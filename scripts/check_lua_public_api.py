@@ -16,6 +16,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -354,6 +355,68 @@ def isolated_temp_dir(prefix: str, base_dir: Path | None = None) -> Iterator[Pat
             shutil.rmtree(path)
 
 
+def _kill_proc_tree(proc: subprocess.Popen[str]) -> None:
+    if os.name != "nt":
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    elif proc.poll() is None:
+        proc.kill()
+
+
+def run_concurrent_workers(
+    cmds: list[list[str]],
+    cwd: Path,
+    envs: list[dict[str, str]],
+    timeout: float = 60.0,
+) -> list[tuple[int, str, str]]:
+    """Run worker subprocesses concurrently in isolated process groups with bounded cleanup."""
+    procs: list[subprocess.Popen[str]] = []
+    had_error = True
+    popen_kwargs: dict[str, object] = {}
+    if os.name == "nt":
+        popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+    else:
+        popen_kwargs["start_new_session"] = True
+    try:
+        for cmd, env in zip(cmds, envs):
+            procs.append(
+                subprocess.Popen(
+                    cmd,
+                    cwd=cwd,
+                    env=env,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    **popen_kwargs,
+                )
+            )
+        with concurrent.futures.ThreadPoolExecutor(max_workers=len(procs)) as pool:
+            futures = [pool.submit(proc.communicate, timeout=timeout) for proc in procs]
+            outputs = [future.result() for future in futures]
+        had_error = False
+        return [
+            (proc.returncode, stdout, stderr)
+            for proc, (stdout, stderr) in zip(procs, outputs)
+        ]
+    finally:
+        for proc in procs:
+            if had_error or proc.poll() is None:
+                _kill_proc_tree(proc)
+                try:
+                    proc.communicate(timeout=5)
+                except subprocess.TimeoutExpired:
+                    _kill_proc_tree(proc)
+                    for stream in (proc.stdout, proc.stderr):
+                        if stream is not None:
+                            stream.close()
+                    try:
+                        proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        pass
+
+
 def self_test_ast_grep_failures() -> None:
     """A failing scanner is an error, never "no violations" (LZ164-b)."""
     assert ast_grep_matches(1, "[]\n", "", "probe") == []
@@ -672,51 +735,75 @@ def self_test(base_dir: Path | None = None) -> None:
         )
         luals_shim.chmod(0o755)
         cmd = [sys.executable, str(Path(__file__).resolve()), "--plugin", "status"]
-        procs: list[subprocess.Popen[str]] = []
-        try:
-            for idx in range(2):
-                env = dict(
-                    os.environ,
-                    PATH=f"{shim_bin}{os.pathsep}{os.environ.get('PATH', '')}",
-                    TMPDIR=str(conc_tmp),
-                    TEMP=str(conc_tmp),
-                    TMP=str(conc_tmp),
-                    MARE_BARRIER_FILE=str(barrier_file),
-                    MARE_WORKER_ID=f"w{idx}",
-                    MARE_LUALS_FAIL="1" if idx == 0 else "0",
-                )
-                procs.append(
-                    subprocess.Popen(
-                        cmd,
-                        cwd=ROOT,
-                        env=env,
-                        stdout=subprocess.PIPE,
-                        stderr=subprocess.PIPE,
-                        text=True,
-                    )
-                )
-            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-                futures = [pool.submit(p.communicate, timeout=60) for p in procs]
-                outputs = [f.result() for f in futures]
-        finally:
-            for proc in procs:
-                if proc.poll() is None:
-                    proc.kill()
-                try:
-                    proc.communicate(timeout=5)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-                    proc.communicate()
-        if procs[0].returncode == 0:
+        barrier_envs = [
+            dict(
+                os.environ,
+                PATH=f"{shim_bin}{os.pathsep}{os.environ.get('PATH', '')}",
+                TMPDIR=str(conc_tmp),
+                TEMP=str(conc_tmp),
+                TMP=str(conc_tmp),
+                MARE_BARRIER_FILE=str(barrier_file),
+                MARE_WORKER_ID=f"w{idx}",
+                MARE_LUALS_FAIL="1" if idx == 0 else "0",
+            )
+            for idx in range(2)
+        ]
+        results = run_concurrent_workers([cmd, cmd], ROOT, barrier_envs, timeout=60.0)
+        if results[0][0] == 0:
             raise RuntimeError("expected failing barrier worker 0 to exit non-zero")
-        if procs[1].returncode != 0:
+        if results[1][0] != 0:
             raise RuntimeError(
-                f"surviving barrier worker 1 failed ({procs[1].returncode}): {outputs[1][0]}{outputs[1][1]}"
+                f"surviving barrier worker 1 failed ({results[1][0]}): {results[1][1]}{results[1][2]}"
             )
         if list(conc_tmp.iterdir()):
             raise RuntimeError(
                 f"barrier test left TMPDIR residue: {list(conc_tmp.iterdir())}"
             )
+
+    # Verify descendant holding stdout/stderr pipes is killed with its process group in bounded time.
+    if os.name != "nt":
+        with isolated_temp_dir("mare-public-api-desc-", base_dir=base_dir) as desc_dir:
+            pid_file = desc_dir / "descendant.pid"
+            # Parent spawns a descendant that inherits stdout/stderr pipes and blocks,
+            # then parent exits so only the descendant keeps the pipes open.
+            parent_script = (
+                "import subprocess, sys; "
+                "subprocess.Popen([sys.executable, '-c', "
+                "'import os, pathlib, signal; "
+                "pathlib.Path(os.environ[\"MARE_DESC_PID_FILE\"]).write_text(str(os.getpid())); "
+                "signal.pause()']); "
+                "sys.stdout.write('parent-done\\n'); sys.stdout.flush()"
+            )
+            desc_env = dict(os.environ, MARE_DESC_PID_FILE=str(pid_file))
+            start = time.monotonic()
+            try:
+                run_concurrent_workers(
+                    [[sys.executable, "-c", parent_script]],
+                    ROOT,
+                    [desc_env],
+                    timeout=0.3,
+                )
+            except subprocess.TimeoutExpired:
+                pass
+            else:
+                raise RuntimeError("run_concurrent_workers did not time out on pipe-holding descendant")
+            elapsed = time.monotonic() - start
+            if elapsed >= 5.0:
+                raise RuntimeError(f"run_concurrent_workers took too long ({elapsed:.2f}s) to clean up descendant")
+            if not pid_file.is_file():
+                raise RuntimeError("descendant did not record its PID")
+            descendant_pid = int(pid_file.read_text(encoding="utf-8").strip())
+            reap_deadline = time.monotonic() + 2.0
+            alive = True
+            while time.monotonic() < reap_deadline:
+                try:
+                    os.kill(descendant_pid, 0)
+                except ProcessLookupError:
+                    alive = False
+                    break
+                os.sched_yield()
+            if alive:
+                raise RuntimeError(f"descendant process {descendant_pid} survived timeout cleanup")
 
     # Verify second-Popen failure terminates and reaps the first started process.
     spawned: list[subprocess.Popen[str]] = []
@@ -756,35 +843,11 @@ def self_test(base_dir: Path | None = None) -> None:
             TMP=str(conc_tmp),
         )
         cmd = [sys.executable, str(Path(__file__).resolve()), "--plugin", "status"]
-        procs = []
-        try:
-            for _ in range(2):
-                procs.append(
-                    subprocess.Popen(
-                        cmd,
-                        cwd=ROOT,
-                        env=env,
-                        stdout=subprocess.PIPE,
-                        stderr=subprocess.PIPE,
-                        text=True,
-                    )
-                )
-            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-                futures = [pool.submit(p.communicate, timeout=120) for p in procs]
-                outputs = [f.result() for f in futures]
-        finally:
-            for proc in procs:
-                if proc.poll() is None:
-                    proc.kill()
-                try:
-                    proc.communicate(timeout=5)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-                    proc.communicate()
-        for idx, (proc, (stdout, stderr)) in enumerate(zip(procs, outputs)):
-            if proc.returncode != 0:
+        results = run_concurrent_workers([cmd, cmd], ROOT, [env, env], timeout=120.0)
+        for idx, (rc, stdout, stderr) in enumerate(results):
+            if rc != 0:
                 raise RuntimeError(
-                    f"concurrent check_lua_public_api worker {idx} failed ({proc.returncode}): {stdout}{stderr}"
+                    f"concurrent check_lua_public_api worker {idx} failed ({rc}): {stdout}{stderr}"
                 )
         if list(conc_tmp.iterdir()):
             raise RuntimeError(

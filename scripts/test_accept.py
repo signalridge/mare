@@ -1,6 +1,7 @@
 """Exercise acceptance temp routing and residue accounting without running Cargo."""
 
 import concurrent.futures
+import contextlib
 import os
 import shutil
 import signal
@@ -28,9 +29,19 @@ def native_path(path):
 
 
 class AcceptanceTempTests(unittest.TestCase):
+    @staticmethod
+    @contextlib.contextmanager
+    def _registered_tempdir(prefix=None, dir=None):
+        with tempfile.TemporaryDirectory(prefix=prefix, dir=dir) as path:
+            reg_file = os.environ.get("MARE_ACCEPT_TEST_TEMP_REGISTRY")
+            if reg_file:
+                with Path(reg_file).open("a", encoding="utf-8") as fh:
+                    fh.write(f"{Path(path).resolve()}\n")
+            yield path
+
     def test_short_disk_tmp_and_only_new_residue_fail(self):
         with (
-            tempfile.TemporaryDirectory(prefix="mare-accept-legacy-") as legacy_tmp,
+            self._registered_tempdir(prefix="mare-accept-legacy-") as legacy_tmp,
             tempfile.TemporaryDirectory(
                 prefix="mare-accept-preexisting-", dir=legacy_tmp
             ) as old,
@@ -43,7 +54,7 @@ class AcceptanceTempTests(unittest.TestCase):
             if not WINDOWS:
                 leaks += ("symlink",)
             for leak in leaks:
-                with self.subTest(leak=leak), tempfile.TemporaryDirectory() as root:
+                with self.subTest(leak=leak), self._registered_tempdir() as root:
                     root = Path(root)
                     scripts = root / "scripts"
                     scripts.mkdir()
@@ -109,7 +120,6 @@ class AcceptanceTempTests(unittest.TestCase):
                         COMMAND_LOG=shell_path(root / "commands"),
                         MAKE_LEAK=leak,
                         RESIDUE=shell_path(residue),
-                        MARE_ACCEPT_LEGACY_TMP_DIR=shell_path(legacy_tmp),
                     )
                     env.pop("MARE_EVIDENCE_BASE", None)
                     env.pop("MARE_UI_RATCHET_BASE", None)
@@ -326,7 +336,6 @@ class AcceptanceTempTests(unittest.TestCase):
                 HOME=shell_path(root / "home"),
                 PATH=os.pathsep.join((str(commands), os.environ["PATH"])),
                 MARE_ACCEPT_MIN_FREE_GB="0",
-                MARE_ACCEPT_LEGACY_TMP_DIR=shell_path(root / "legacy-tmp"),
                 COMMAND_LOG=shell_path(root / "commands"),
             )
             env.pop("MARE_EVIDENCE_BASE", None)
@@ -762,7 +771,6 @@ class AcceptanceCounterProofTests(unittest.TestCase):
                 HOME=shell_path(root / "home"),
                 CARGO_TARGET_DIR=shell_path(root / "target"),
                 MARE_ACCEPT_MIN_FREE_GB="0",
-                MARE_ACCEPT_LEGACY_TMP_DIR=shell_path(root / "legacy-tmp"),
             )
             env.pop("MARE_EVIDENCE_BASE", None)
             env.pop("MARE_UI_RATCHET_BASE", None)
@@ -845,7 +853,6 @@ class AcceptanceCounterProofTests(unittest.TestCase):
                 PATH=os.pathsep.join((str(commands), os.environ["PATH"])),
                 MBX_DISABLE="1",
                 MARE_ACCEPT_MIN_FREE_GB="0",
-                MARE_ACCEPT_LEGACY_TMP_DIR=shell_path(root / "legacy-tmp"),
             )
             env.pop("MARE_EVIDENCE_BASE", None)
             env.pop("MARE_UI_RATCHET_BASE", None)
@@ -926,7 +933,6 @@ class AcceptanceCounterProofTests(unittest.TestCase):
                 CARGO_TARGET_DIR=shell_path(root / "target"),
                 MBX_DISABLE="0",
                 MARE_ACCEPT_MIN_FREE_GB="0",
-                MARE_ACCEPT_LEGACY_TMP_DIR=shell_path(root / "legacy-tmp"),
             )
             env.pop("MARE_EVIDENCE_BASE", None)
             env.pop("MARE_UI_RATCHET_BASE", None)
@@ -1063,7 +1069,6 @@ class AcceptanceCounterProofTests(unittest.TestCase):
                 PATH=os.pathsep.join((str(commands), os.environ["PATH"])),
                 CARGO_TARGET_DIR=shell_path(root / "target"),
                 MARE_ACCEPT_MIN_FREE_GB="0",
-                MARE_ACCEPT_LEGACY_TMP_DIR=shell_path(root / "legacy-tmp"),
             )
 
             for branch in ("feat", "main"):
@@ -1428,8 +1433,7 @@ class AcceptanceCounterProofTests(unittest.TestCase):
                     PATH=os.pathsep.join((str(commands), os.environ["PATH"])),
                     CARGO_TARGET_DIR=shell_path(root / "target"),
                     MARE_ACCEPT_MIN_FREE_GB="0",
-                    MARE_ACCEPT_LEGACY_TMP_DIR=shell_path(root / "legacy-tmp"),
-                )
+                    )
 
                 base_args = [
                     "sh",
@@ -1971,6 +1975,16 @@ if "--rpc" in sys.argv:
             self.assertNotIn("PARTIAL", output)
             self.assertNotIn("historical.rs", output)
 
+    @staticmethod
+    def _kill_proc_tree(proc: subprocess.Popen[str]) -> None:
+        if not WINDOWS:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        elif proc.poll() is None:
+            proc.kill()
+
     def _run_concurrent_workers(
         self,
         cmds: list[list[str]],
@@ -1979,6 +1993,12 @@ if "--rpc" in sys.argv:
         timeout: float = 60.0,
     ) -> list[tuple[int, str, str]]:
         procs: list[subprocess.Popen[str]] = []
+        had_error = True
+        popen_kwargs: dict[str, object] = {}
+        if WINDOWS:
+            popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+        else:
+            popen_kwargs["start_new_session"] = True
         try:
             for cmd, env in zip(cmds, envs):
                 procs.append(
@@ -1989,6 +2009,7 @@ if "--rpc" in sys.argv:
                         stdout=subprocess.PIPE,
                         stderr=subprocess.PIPE,
                         text=True,
+                        **popen_kwargs,
                     )
                 )
             with concurrent.futures.ThreadPoolExecutor(max_workers=len(procs)) as pool:
@@ -1996,19 +2017,26 @@ if "--rpc" in sys.argv:
                     pool.submit(proc.communicate, timeout=timeout) for proc in procs
                 ]
                 outputs = [future.result() for future in futures]
+            had_error = False
             return [
                 (proc.returncode, stdout, stderr)
                 for proc, (stdout, stderr) in zip(procs, outputs)
             ]
         finally:
             for proc in procs:
-                if proc.poll() is None:
-                    proc.kill()
-                try:
-                    proc.communicate(timeout=5)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-                    proc.communicate()
+                if had_error or proc.poll() is None:
+                    self._kill_proc_tree(proc)
+                    try:
+                        proc.communicate(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        self._kill_proc_tree(proc)
+                        for stream in (proc.stdout, proc.stderr):
+                            if stream is not None:
+                                stream.close()
+                        try:
+                            proc.wait(timeout=5)
+                        except subprocess.TimeoutExpired:
+                            pass
 
     def test_concurrent_runs_do_not_interfere_and_leave_no_tmp_residue(self):
         repo_root = Path(__file__).resolve().parents[1]
@@ -2023,34 +2051,35 @@ if "--rpc" in sys.argv:
         if not WINDOWS:
             modes.extend(["slash_tmp", "unset"])
         for mode in modes:
-            with self.subTest(mode=mode), tempfile.TemporaryDirectory(
-                prefix="accept-conc-"
-            ) as tmpdir:
+            with (
+                self.subTest(mode=mode),
+                tempfile.TemporaryDirectory(prefix="accept-conc-") as tmpdir,
+                tempfile.TemporaryDirectory(prefix="accept-reg-") as regdir,
+            ):
                 tmpdir_path = Path(tmpdir)
-                before_system_tmp = (
-                    {
-                        p.name
-                        for p in system_tmp.glob("mare-accept-*")
-                        if p.name != tmpdir_path.name
-                    }
-                    if system_tmp.is_dir()
-                    else set()
-                )
-                worker_env = dict(os.environ)
-                if mode == "isolated":
-                    worker_env["TMPDIR"] = shell_path(tmpdir_path)
-                    worker_env["TEMP"] = shell_path(tmpdir_path)
-                    worker_env["TMP"] = shell_path(tmpdir_path)
-                elif mode == "slash_tmp":
-                    worker_env["TMPDIR"] = "/tmp"
-                    worker_env["TEMP"] = "/tmp"
-                    worker_env["TMP"] = "/tmp"
-                else:
-                    for key in ("TMPDIR", "TEMP", "TMP"):
-                        worker_env.pop(key, None)
+                regdir_path = Path(regdir)
+                worker_envs: list[dict[str, str]] = []
+                reg_files: list[Path] = []
+                for idx in range(2):
+                    worker_env = dict(os.environ)
+                    if mode == "isolated":
+                        worker_env["TMPDIR"] = shell_path(tmpdir_path)
+                        worker_env["TEMP"] = shell_path(tmpdir_path)
+                        worker_env["TMP"] = shell_path(tmpdir_path)
+                    elif mode == "slash_tmp":
+                        worker_env["TMPDIR"] = "/tmp"
+                        worker_env["TEMP"] = "/tmp"
+                        worker_env["TMP"] = "/tmp"
+                    else:
+                        for key in ("TMPDIR", "TEMP", "TMP"):
+                            worker_env.pop(key, None)
+                    reg_file = regdir_path / f"worker-{idx}.txt"
+                    worker_env["MARE_ACCEPT_TEST_TEMP_REGISTRY"] = str(reg_file)
+                    worker_envs.append(worker_env)
+                    reg_files.append(reg_file)
 
                 results = self._run_concurrent_workers(
-                    [cmd, cmd], repo_root, [worker_env, worker_env], timeout=60.0
+                    [cmd, cmd], repo_root, worker_envs, timeout=60.0
                 )
                 for idx, (rc, stdout, stderr) in enumerate(results):
                     self.assertEqual(
@@ -2058,22 +2087,56 @@ if "--rpc" in sys.argv:
                         0,
                         f"concurrent worker {idx} ({mode}) failed (rc={rc}):\n{stdout}\n{stderr}",
                     )
-                self.assertEqual(
-                    list(tmpdir_path.iterdir()),
-                    [],
-                    f"residue left in TMPDIR ({mode}): {list(tmpdir_path.iterdir())}",
-                )
-                if system_tmp.is_dir():
-                    after_system_tmp = {
-                        p.name
-                        for p in system_tmp.glob("mare-accept-*")
-                        if p.name != tmpdir_path.name
-                    }
-                    self.assertEqual(
-                        after_system_tmp - before_system_tmp,
-                        set(),
-                        f"residue left in /tmp ({mode}): {after_system_tmp - before_system_tmp}",
+                registered_by_worker: list[list[Path]] = []
+                for idx, reg_file in enumerate(reg_files):
+                    self.assertTrue(
+                        reg_file.is_file(),
+                        f"worker {idx} ({mode}) did not record its temp dirs",
                     )
+                    paths = [
+                        Path(line)
+                        for line in reg_file.read_text(encoding="utf-8").splitlines()
+                        if line
+                    ]
+                    self.assertTrue(
+                        paths, f"worker {idx} ({mode}) recorded empty temp dir list"
+                    )
+                    for recorded in paths:
+                        self.assertFalse(
+                            recorded.exists(),
+                            f"worker {idx} ({mode}) left registered temp dir: {recorded}",
+                        )
+                    registered_by_worker.append(paths)
+                self.assertTrue(
+                    set(registered_by_worker[0]).isdisjoint(set(registered_by_worker[1])),
+                    f"workers ({mode}) collided on temp dirs: {registered_by_worker}",
+                )
+                if mode == "isolated":
+                    self.assertEqual(
+                        list(tmpdir_path.iterdir()),
+                        [],
+                        f"residue left in TMPDIR ({mode}): {list(tmpdir_path.iterdir())}",
+                    )
+                    expected_parent = tmpdir_path.resolve()
+                    for recorded in registered_by_worker[0] + registered_by_worker[1]:
+                        self.assertEqual(recorded.parent, expected_parent)
+                elif system_tmp.is_dir():
+                    expected_parent = system_tmp.resolve()
+                    for recorded in registered_by_worker[0] + registered_by_worker[1]:
+                        self.assertEqual(recorded.parent, expected_parent)
+
+    @unittest.skipIf(WINDOWS, "/tmp prefix isolation check is Unix-specific")
+    def test_concurrent_runs_ignore_unrelated_tmp_mare_accept_dirs(self):
+        system_tmp = native_path("/tmp")
+        if not system_tmp.is_dir():
+            self.skipTest("/tmp does not exist")
+        unrelated = Path(
+            tempfile.mkdtemp(prefix="mare-accept-unrelated-", dir=str(system_tmp))
+        )
+        try:
+            self.test_concurrent_runs_do_not_interfere_and_leave_no_tmp_residue()
+        finally:
+            shutil.rmtree(unrelated, ignore_errors=True)
 
     def test_concurrent_helper_enforces_timeout_on_full_pipe_and_reaps_on_spawn_error(
         self,
@@ -2100,6 +2163,51 @@ if "--rpc" in sys.argv:
                 repo_root,
                 [dict(os.environ), dict(os.environ)],
                 timeout=5.0,
+            )
+
+    @unittest.skipIf(WINDOWS, "POSIX process-group killpg verification")
+    def test_concurrent_helper_kills_descendants_holding_pipes_in_bounded_time(self):
+        repo_root = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory(prefix="accept-desc-") as tmpdir:
+            pid_file = Path(tmpdir) / "descendant.pid"
+            # Parent spawns a descendant that inherits stdout/stderr pipes and blocks,
+            # then parent exits so only the descendant keeps the pipes open.
+            parent_script = (
+                "import subprocess, sys; "
+                "child = subprocess.Popen([sys.executable, '-c', "
+                "'import os, pathlib, signal; "
+                "pathlib.Path(os.environ[\"MARE_DESC_PID_FILE\"]).write_text(str(os.getpid())); "
+                "signal.pause()']); "
+                "sys.stdout.write('parent-done\\n'); sys.stdout.flush()"
+            )
+            desc_env = dict(os.environ, MARE_DESC_PID_FILE=str(pid_file))
+            start = time.monotonic()
+            with self.assertRaises(subprocess.TimeoutExpired):
+                self._run_concurrent_workers(
+                    [[sys.executable, "-c", parent_script]],
+                    repo_root,
+                    [desc_env],
+                    timeout=0.3,
+                )
+            elapsed = time.monotonic() - start
+            self.assertLess(
+                elapsed,
+                5.0,
+                f"_run_concurrent_workers waited too long on pipe-holding descendant: {elapsed:.2f}s",
+            )
+            self.assertTrue(pid_file.is_file(), "descendant did not record its PID")
+            descendant_pid = int(pid_file.read_text(encoding="utf-8").strip())
+            reap_deadline = time.monotonic() + 2.0
+            alive = True
+            while time.monotonic() < reap_deadline:
+                try:
+                    os.kill(descendant_pid, 0)
+                except ProcessLookupError:
+                    alive = False
+                    break
+                os.sched_yield()
+            self.assertFalse(
+                alive, f"descendant process {descendant_pid} survived timeout cleanup"
             )
 
 
