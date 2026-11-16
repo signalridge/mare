@@ -3,9 +3,18 @@
 //! position holds, the empty value takes that shape (as Neovim's typed conversion takes `{}` for a
 //! Dict, src/nvim/lua/converter.c:886-889). Positions the schema leaves open keep the encoding
 //! they had. Only empty containers change; anything with content already has its shape.
+//!
+//! Only for values converted from Lua: JSON a caller outside the process sent is validated as it
+//! is. The value was bounded when it was converted (STRICT_JSON_MAX_NODES); shaping itself has a
+//! step budget that counts every node it visits and every `oneOf` branch it tries, and stops
+//! shaping (the rest keeps its encoding) when the budget is spent.
 use serde_json::{Map, Value};
 
-/// Which container kinds `schema` admits at this position: (array, object).
+/// Steps one shaping may take (nodes visited plus the size of every branch trial).
+pub const SHAPE_STEPS: usize = 50_000;
+
+/// Which container kinds `schema` admits at this position: (array, object). An open position
+/// (no `type`, or a `oneOf` with an open branch) admits neither for this purpose.
 fn admits(schema: &Value) -> (bool, bool) {
     let mut kinds = (false, false);
     let mut open = true;
@@ -23,48 +32,57 @@ fn admits(schema: &Value) -> (bool, bool) {
         }
         _ => {}
     }
-    for key in ["anyOf", "oneOf"] {
-        if let Some(branches) = schema.get(key).and_then(Value::as_array) {
-            let (mut array, mut object, mut any_open) = (false, false, false);
-            for branch in branches {
-                let (a, o) = admits(branch);
-                if !a
-                    && !o
-                    && branch.get("type").is_none()
-                    && branch.get("anyOf").is_none()
-                    && branch.get("oneOf").is_none()
-                {
-                    any_open = true;
-                }
-                array |= a;
-                object |= o;
+    // contracts accept `oneOf` only (the schema subset has no `anyOf`)
+    if let Some(branches) = schema.get("oneOf").and_then(Value::as_array) {
+        let (mut array, mut object, mut any_open) = (false, false, false);
+        for branch in branches {
+            let (a, o) = admits(branch);
+            if !a && !o && branch.get("type").is_none() && branch.get("oneOf").is_none() {
+                any_open = true;
             }
-            if !any_open {
-                kinds = if open { (array, object) } else { (kinds.0 && array, kinds.1 && object) };
-                open = false;
-            }
+            array |= a;
+            object |= o;
+        }
+        if !any_open {
+            kinds = if open { (array, object) } else { (kinds.0 && array, kinds.1 && object) };
+            open = false;
         }
     }
     if open { (false, false) } else { kinds }
 }
 
-/// The branch of an `anyOf`/`oneOf` that describes a container of this kind, for recursing.
-fn branch_for(schema: &Value, array: bool) -> &Value {
-    for key in ["anyOf", "oneOf"] {
-        if let Some(branch) = schema.get(key).and_then(Value::as_array).and_then(|branches| {
-            branches.iter().find(|branch| {
-                let (a, o) = admits(branch);
-                if array { a } else { o }
-            })
-        }) {
-            return branch;
-        }
+fn size(value: &Value) -> usize {
+    1 + match value {
+        Value::Object(map) => map.values().map(size).sum(),
+        Value::Array(items) => items.iter().map(size).sum(),
+        _ => 0,
     }
-    schema
 }
 
-/// Give every empty container in `value` the shape `schema` declares for its position.
-pub fn shape_empty(value: &mut Value, schema: &Value) {
+struct Budget(usize);
+impl Budget {
+    fn spend(&mut self, steps: usize) -> bool {
+        if self.0 < steps {
+            self.0 = 0;
+            return false;
+        }
+        self.0 -= steps;
+        true
+    }
+}
+
+/// Give every empty container in `value` the shape `schema` declares for its position. False
+/// when the step budget ran out (what was not reached keeps its encoding).
+pub fn shape_empty(value: &mut Value, schema: &Value) -> bool {
+    let mut budget = Budget(SHAPE_STEPS);
+    shape(value, schema, &mut budget);
+    budget.0 > 0
+}
+
+fn shape(value: &mut Value, schema: &Value, budget: &mut Budget) {
+    if !budget.spend(1) {
+        return;
+    }
     let (array, object) = admits(schema);
     let empty_object = matches!(value, Value::Object(map) if map.is_empty());
     let empty_array = matches!(value, Value::Array(items) if items.is_empty());
@@ -76,25 +94,63 @@ pub fn shape_empty(value: &mut Value, schema: &Value) {
         *value = Value::Object(Map::new());
         return;
     }
+    // the position's own properties and items, then the one branch the value satisfies
+    shape_children(value, schema, budget);
+    if (value.is_object() || value.is_array())
+        && let Some(shaped) = satisfied_branch(value, schema, budget)
+    {
+        *value = shaped;
+    }
+}
+
+fn shape_children(value: &mut Value, schema: &Value, budget: &mut Budget) {
     match value {
         Value::Object(map) => {
-            let schema = branch_for(schema, false);
             let properties = schema.get("properties").and_then(Value::as_object);
             let extra = schema.get("additionalProperties").filter(|extra| extra.is_object());
             for (key, child) in map.iter_mut() {
                 if let Some(child_schema) = properties.and_then(|properties| properties.get(key)).or(extra) {
-                    shape_empty(child, child_schema);
+                    shape(child, child_schema, budget);
                 }
             }
         }
         Value::Array(items) => {
-            let schema = branch_for(schema, true);
             if let Some(item_schema) = schema.get("items").filter(|items| items.is_object()) {
                 for item in items {
-                    shape_empty(item, item_schema);
+                    shape(item, item_schema, budget);
                 }
             }
         }
         _ => {}
     }
+}
+
+/// For a container under `oneOf`: the value shaped by the one branch it satisfies once shaped.
+/// The value's own fields decide (a `const` tag, required fields, ...), not only its container
+/// kind. None when no branch or several branches are satisfied (the value keeps its shape and
+/// validation says what is wrong), or when the budget runs out.
+fn satisfied_branch(value: &Value, schema: &Value, budget: &mut Budget) -> Option<Value> {
+    let branches = schema.get("oneOf").and_then(Value::as_array)?;
+    let is_array = value.is_array();
+    let mut found: Option<Value> = None;
+    for branch in branches {
+        let (a, o) = admits(branch);
+        let open = branch.get("type").is_none();
+        if !(open || if is_array { a } else { o }) {
+            continue;
+        }
+        if !budget.spend(size(value)) {
+            return None;
+        }
+        let mut trial = value.clone();
+        shape(&mut trial, branch, budget);
+        let valid = super::Schema::compile_value(branch.clone()).is_ok_and(|check| check.validate(&trial).is_ok());
+        if valid {
+            if found.is_some() {
+                return None;
+            }
+            found = Some(trial);
+        }
+    }
+    found
 }

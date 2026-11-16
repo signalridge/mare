@@ -488,11 +488,18 @@ fn empty_containers_take_the_declared_shape() {
     use serde_json::json;
     let array = json!({ "type": "array" });
     let object = json!({ "type": "object" });
+    let tagged = json!({ "oneOf": [
+        { "type": "object", "properties": { "kind": { "const": "a" }, "x": { "type": "array" } },
+          "required": ["kind", "x"], "additionalProperties": false },
+        { "type": "object", "properties": { "kind": { "const": "b" }, "x": { "type": "object" } },
+          "required": ["kind", "x"], "additionalProperties": false },
+    ] });
     let cases = [
         (json!({}), array.clone(), json!([])),
         (json!([]), object.clone(), json!({})),
         (json!({}), json!({ "type": ["array", "null"] }), json!([])),
-        (json!({}), json!({ "anyOf": [{ "type": "array" }, { "type": "string" }] }), json!([])),
+        // contracts accept oneOf only (the schema subset has no anyOf)
+        (json!({}), json!({ "oneOf": [{ "type": "array" }, { "type": "string" }] }), json!([])),
         (json!({}), json!({ "type": ["array", "object"] }), json!({})),
         (json!({}), json!({}), json!({})),
         (json!([]), json!({}), json!([])),
@@ -511,10 +518,46 @@ fn empty_containers_take_the_declared_shape() {
             json!({ "type": "object", "additionalProperties": { "type": "array" } }),
             json!({ "x": [] }),
         ),
+        // oneOf object branches told apart by a const tag: the value's own fields pick the branch
+        (json!({ "kind": "b", "x": {} }), tagged.clone(), json!({ "kind": "b", "x": {} })),
+        (json!({ "kind": "a", "x": {} }), tagged.clone(), json!({ "kind": "a", "x": [] })),
+        // the parent's own properties and the branch's both apply
+        (
+            json!({ "kind": "b", "x": {}, "tags": {} }),
+            json!({ "type": "object", "properties": { "tags": { "type": "array" } }, "oneOf": [
+                { "type": "object", "properties": { "kind": { "const": "a" }, "x": { "type": "array" } }, "required": ["kind"] },
+                { "type": "object", "properties": { "kind": { "const": "b" }, "x": { "type": "object" } }, "required": ["kind"] },
+            ] }),
+            json!({ "kind": "b", "x": {}, "tags": [] }),
+        ),
+        // a nested open branch leaves an empty table as it is
+        (
+            json!({ "v": {} }),
+            json!({ "type": "object", "properties": { "v": { "oneOf": [{}, { "type": "array" }] } } }),
+            json!({ "v": {} }),
+        ),
+        // no branch satisfied: the value keeps its shape (validation reports it)
+        (json!({ "kind": "c", "x": {} }), tagged.clone(), json!({ "kind": "c", "x": {} })),
     ];
     for (mut value, schema, want) in cases {
         let given = value.clone();
         super::shape_empty(&mut value, &schema);
         assert_eq!(value, want, "{given} under {schema}");
     }
+}
+
+/// Shaping has a step budget: a wide oneOf over many empty values stops early (what is not
+/// reached keeps its encoding) instead of trying every branch for every value.
+#[test]
+fn shaping_stops_when_its_step_budget_is_spent() {
+    use serde_json::json;
+    let branches: Vec<_> = (0..1000)
+        .map(|i| json!({ "type": "object", "properties": { "k": { "const": i }, "x": { "type": "array" } }, "required": ["k"] }))
+        .collect();
+    let schema = json!({ "type": "array", "items": { "oneOf": branches } });
+    let mut value = serde_json::Value::Array((0..30_000).map(|_| json!({ "x": {} })).collect());
+    assert!(!super::shape_empty(&mut value, &schema), "the budget ran out");
+    let mut small = json!([{ "k": 3, "x": {} }]);
+    assert!(super::shape_empty(&mut small, &schema));
+    assert_eq!(small, json!([{ "k": 3, "x": [] }]));
 }

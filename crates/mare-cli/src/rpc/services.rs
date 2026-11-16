@@ -213,6 +213,8 @@ struct RemoteMethod {
     service: String,
     method: String,
     arguments: mare_shared::schema::Schema,
+    /// the parameters' JSON Schema: a Lua caller's empty tables take its shape
+    params: J,
     response: mare_shared::schema::Schema,
     cancel: CancellationToken,
     /// session-scoped: every callback names the session it acts on
@@ -220,8 +222,11 @@ struct RemoteMethod {
 }
 
 impl RemoteMethod {
-    async fn invoke(&self, lua: &mlua::Lua, caller: Value, arguments: J) -> mlua::Result<Value> {
+    async fn invoke(&self, lua: &mlua::Lua, caller: Value, mut arguments: J) -> mlua::Result<Value> {
         use mare_kernel::ServiceCallError as E;
+        // the arguments were converted from Lua here (a Lua caller's, or JSON a caller sent and
+        // the kernel checked before it became Lua): the encoding sent follows the schema
+        mare_shared::schema::shape_empty(&mut arguments, &self.params);
         self.arguments.validate(&arguments).map_err(|error| mlua::Error::external(E::Arguments(error)))?;
         let connection = self.connection.upgrade().ok_or_else(|| mlua::Error::external(E::CallbackDisconnected))?;
         connection.host.kernel.check_service_scope(true).map_err(mlua::Error::external)?;
@@ -425,6 +430,7 @@ async fn register(conn: &Rc<Conn>, definition: proto::services::RegisterParams) 
             service: definition.name.clone(),
             method: name.clone(),
             arguments,
+            params: wire.params.clone(),
             response,
             cancel: cancel.clone(),
             session_scoped: wire.session_scoped,

@@ -365,7 +365,7 @@ return function(ctx, cfg, defaults)
 		table.sort(out, function(a, b)
 			return a.name < b.name
 		end)
-		return { data = out }
+		return { data = mare.json.array(out) }
 	end
 	function service.inspect()
 		local names = {}

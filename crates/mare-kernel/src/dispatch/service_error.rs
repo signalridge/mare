@@ -150,11 +150,12 @@ pub(crate) fn settle_error(
     let label = format!("{service}.{method}");
     let checked = match raised {
         Value::Error(error) => match ServiceCallError::from(*error) {
-            ServiceCallError::Coded(value) => check(service, declared, value),
+            // a value from Rust: a remote implementation's JSON is checked as it was sent
+            ServiceCallError::Coded(value) => check(service, declared, value, false),
             ServiceCallError::Internal { detail, .. } => Err(detail),
             other => Ok(other),
         },
-        Value::Table(table) => from_table(lua, &table).and_then(|value| check(service, declared, value)),
+        Value::Table(table) => from_table(lua, &table).and_then(|value| check(service, declared, value, true)),
         other => Err(other.to_string().unwrap_or_else(|_| format!("a {} error value", other.type_name()))),
     };
     checked.unwrap_or_else(|why| internal(&label, &why))
@@ -165,6 +166,7 @@ fn check(
     service: &str,
     declared: &BTreeMap<String, ErrorSpec>,
     mut value: ErrorValue,
+    from_lua: bool,
 ) -> Result<ServiceCallError, String> {
     // an `internal` value (an inner call's, passed on unchanged) carries an in-process detail:
     // it is internal again here, never a coded value whose message would go out as it is
@@ -186,8 +188,11 @@ fn check(
         (None, Some(_)) => return Err(format!("`{}` declares no data but carries some", value.code)),
         (Some(schema), data) => {
             let mut data = data.unwrap_or(Json::Null);
-            // an empty table is the container the data schema declares
-            mare_shared::schema::shape_empty(&mut data, schema);
+            // a Lua table's empty tables take the shape the data schema declares; JSON from
+            // outside the process is checked as it is
+            if from_lua {
+                mare_shared::schema::shape_empty(&mut data, schema);
+            }
             mare_shared::schema::Schema::compile(schema.clone())
                 .and_then(|schema| schema.validate(&data))
                 .map_err(|why| format!("`{}` data does not match its schema: {why}", value.code))?;

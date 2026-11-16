@@ -64,7 +64,13 @@ async fn call_service_raw(
             serde_json::json!({})
         } else {
             match mare_shared::lua::strict_lua_to_json(&lua, arguments) {
-                Ok(arguments) => arguments,
+                Ok(mut arguments) => {
+                    // a Lua caller's empty tables take the shape the parameters declare
+                    if let Some(spec) = kernel.service_method(&name, &method) {
+                        mare_shared::schema::shape_empty(&mut arguments, &spec.params);
+                    }
+                    arguments
+                }
                 Err(error) => {
                     let error = crate::ServiceCallError::Arguments(error.to_string());
                     return Ok((false, crate::dispatch::service_rpc::error_value(&lua, &error)?));

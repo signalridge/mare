@@ -48,6 +48,23 @@ with tempfile.TemporaryDirectory(prefix="ms-", dir=Path.home() / ".cache") as di
     home = root / "home"
     (home / "config/plugins").mkdir(parents=True)
     (home / "config/init.lua").write_text('mare.setup { peer = { allow = {"services.*","rpc-demo.echo","service-register:peer-demo"} } }\n')
+    # oneOf with two object branches told apart by a const field: the value picks its branch
+    (home / "config/plugins/variant-probe.lua").write_text(r'''
+local variant={oneOf={
+  {type="object",properties={kind={const="a"},x={type="array"}},required={"kind","x"},additionalProperties=false},
+  {type="object",properties={kind={const="b"},x={type="object"}},required={"kind","x"},additionalProperties=false}}}
+return {name="variant-probe",provide={"variant-probe"},contracts={["variant-probe"]={methods={get={doc="variant",expose="both",
+    params={type="object",properties={kind={type="string"}},required={"kind"},additionalProperties=false},
+    order={"kind"},result=variant},
+    take={doc="shapes",expose="both",params={type="object",properties={x={type="object"},ys={type="array"}},required={"x","ys"},additionalProperties=false},
+      order={"x","ys"},result={type="string"}},
+    forward={doc="call a remote provider",expose="both",result={type="object"}}}}},apply=function(ctx)
+    ctx:provide("variant-probe",{get=function(_,_,kind) return {kind=kind,x={}} end,
+      take=function(_,_,x,ys) return "taken" end,
+      -- a Lua caller passing a plain {} for a remote provider's array parameter
+      forward=function() return ctx:inject("rpc-array"):take({}) end})
+end}
+''')
     (home / "config/plugins/service-probe.lua").write_text(r'''
 return {name="service-probe",provide={"lua-probe"},contracts={["lua-probe"]={methods={run={doc="probe",expose="both",
     params={type="object",properties={text={type="string"},confined={type="boolean"}},required={"text"},additionalProperties=false},
@@ -75,6 +92,24 @@ end}
         initialized = client.call("initialize", {"capabilities": {"services": True}, "callbackTimeoutMs": 1500})
         for method in ["services.list", "services.call", "services.register", "services.unregister"]:
             assert method in initialized["capabilities"]["methods"], initialized
+        for kind, x in [("a", []), ("b", {})]:
+            got = client.call("services.call", {"service": "variant-probe", "method": "get", "arguments": {"kind": kind}})
+            assert got == {"kind": kind, "x": x}, got
+        # JSON from outside the process is checked as sent: {} is not an array, [] not an object
+        def take(arguments):
+            return client.call("services.call", {"service": "variant-probe", "method": "take", "arguments": arguments})
+        assert take({"x": {}, "ys": []}) == "taken"
+        refused(lambda: take({"x": [], "ys": []}), "invalid_arguments")
+        refused(lambda: take({"x": {}, "ys": {}}), "invalid_arguments")
+        # a Lua caller's {} for a remote provider's array parameter is sent as []
+        items = {"parameters": schema({"items": {"type": "array"}}, ["items"]), "result": {"type": "object"},
+                 "param_order": ["items"]}
+        array_service = client.call("services.register", {"name": "rpc-array", "methods": {"take": items}})
+        default_handler = client.handler
+        client.handler = lambda message: message["params"]["arguments"]
+        assert client.call("services.call", {"service": "variant-probe", "method": "forward", "arguments": {}}) == {"items": []}
+        client.handler = default_handler
+        assert client.call("services.unregister", {"id": array_service["id"]})["removed"] is True
         first = client.call("services.register", definition)
         assert invoke("echo", {"text": "hello"}) == first["id"] + ":hello"
         rpc_caller = client.callbacks[-1]["params"]["caller_id"]

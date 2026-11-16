@@ -595,6 +595,11 @@ async fn llm_stream_keeps_a_providers_native_error_code_and_kind() {
         )
         .await;
         assert_eq!(kind, "context_overflow");
+        host.shutdown().await;
+    })
+    .await
+}
+
 /// An empty Lua table is an array where the contract's schema says array, an object where it
 /// says object (a marked empty array included), and stays as before where it says nothing, for
 /// results and arguments alike, Lua and JSON callers alike. Scenario after Neovim, whose typed
@@ -639,6 +644,38 @@ async fn empty_tables_take_the_shape_the_contract_declares() {
         let tagged: String =
             eval(&host, "return mare.json.encode(C:call_service('shape', 'tags', { tags = {}, labels = {} }))").await;
         assert_eq!(serde_json::from_str::<serde_json::Value>(&tagged).unwrap()["data"], json!([]));
+        exec(&host, "assert(REMOVE())").await;
+        // oneOf with two object branches told apart by `kind` (const): the value's own fields pick
+        // the branch, so x = {} is an array for kind a and an object for kind b
+        exec(
+            &host,
+            r#"
+            local variant = { oneOf = {
+                { type = 'object', properties = { kind = { const = 'a' }, x = { type = 'array' } },
+                    required = { 'kind', 'x' }, additionalProperties = false },
+                { type = 'object', properties = { kind = { const = 'b' }, x = { type = 'object' } },
+                    required = { 'kind', 'x' }, additionalProperties = false },
+            } }
+            REMOVE = C:provide('variant', {
+                get = function(_, _, kind) return { kind = kind, x = {} } end,
+            }, { contract = { methods = {
+                get = { doc = 'g', expose = 'both', order = { 'kind' }, result = variant,
+                    params = { type = 'object', properties = { kind = { type = 'string' } }, required = { 'kind' },
+                        additionalProperties = false } },
+            } } })
+            V = C:inject('variant')
+            "#,
+        )
+        .await;
+        exec(&host, "assert(V:get('a').kind == 'a' and V:get('b').kind == 'b')").await;
+        for (kind, x) in [("a", json!([])), ("b", json!({}))] {
+            let encoded: String = eval(
+                &host,
+                &format!("return mare.json.encode(C:call_service('variant', 'get', {{ kind = '{kind}' }}))"),
+            )
+            .await;
+            assert_eq!(serde_json::from_str::<serde_json::Value>(&encoded).unwrap(), json!({ "kind": kind, "x": x }));
+        }
         exec(&host, "assert(REMOVE())").await;
         host.shutdown().await;
     })

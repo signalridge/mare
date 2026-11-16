@@ -149,9 +149,9 @@ return function(D)
 		ctx:emit("llm/providers-changed")
 		ctx:emit("llm/logout", { provider = name, removed = res.removed })
 		return {
-			removed = res.removed,
-			warnings = res.warnings,
-			kept = res.kept,
+			removed = mare.json.array(res.removed),
+			warnings = mare.json.array(res.warnings),
+			kept = mare.json.array(res.kept),
 		}
 	end
 	--- providers with something stored in auth.json (the /logout picker)

@@ -365,9 +365,7 @@ impl Kernel {
         if !mare_shared::authority::permits(name, method, definition.spec.access_name()) {
             return Err(ServiceCallError::Denied);
         }
-        // JSON from a Lua caller (ctx:call_service) may hold empty tables: the schema decides
-        let mut arguments = arguments;
-        mare_shared::schema::shape_empty(&mut arguments, &definition.spec.params);
+        // checked as it was sent: a Lua caller (ctx:call_service) shaped its empty tables already
         definition.arguments.validate(&arguments).map_err(ServiceCallError::Arguments)?;
         let arguments = mare_shared::lua::json_to_lua_lossless(self.lua(), &arguments)?;
         let context = mare_shared::exec_ctx::current(self.lua());
