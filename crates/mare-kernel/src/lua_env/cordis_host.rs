@@ -161,6 +161,7 @@ pub(crate) fn prims(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> mlua::Re
             Ok(())
         })?,
     )?;
+    t.set("kernel", kernel_prims(lua, kernel.clone())?)?;
     // a plugin's modules leave `package.loaded` when its fiber unloads (the old path's
     // dispose_plugin did this), so the next apply requires their current files
     let k = kernel.clone();
@@ -195,6 +196,65 @@ pub(crate) fn prims(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> mlua::Re
         })?,
     )?;
     t.set("spawn_root", lua.create_function(move |lua, f: Function| root.spawn(lua, f, "cordis.task"))?)?;
+    Ok(t)
+}
+
+/// `prims.kernel` for the `kernel` host plugin (the old Ctx introspection and reload methods).
+fn kernel_prims(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> mlua::Result<Table> {
+    let t = lua.create_table()?;
+    let k = kernel.clone();
+    // reload(name|nil) -> applied names: the full reload (definitions prepared in Rust, then
+    // boot.lua switches the tree), detached like the old `ctx:reload`, since it may dispose the
+    // caller itself
+    t.set(
+        "reload",
+        lua.create_async_function(move |_, name: Option<String>| {
+            let k = k.clone();
+            async move {
+                let kernel = Kernel::from_weak(&k).ok_or_else(|| mlua::Error::runtime("kernel is gone"))?;
+                let h = mare_shared::authority::spawn_local(async move { kernel.reload(name.as_deref()).await });
+                match h.await {
+                    Ok(Ok(v)) => Ok(v),
+                    Ok(Err(e)) => Err(mlua::Error::runtime(e.to_string())),
+                    Err(e) => Err(mlua::Error::runtime(e.to_string())),
+                }
+            }
+        })?,
+    )?;
+    let k = kernel.clone();
+    // plugins() -> { {name, origin, active, overrides?}, ... } in definition order
+    t.set(
+        "plugins",
+        lua.create_function(move |lua, ()| {
+            let t = lua.create_table()?;
+            let Some(k) = Kernel::from_weak(&k) else { return Ok(t) };
+            let overrides = k.plugin_overrides();
+            for (i, (name, origin, active)) in k.plugin_status().into_iter().enumerate() {
+                let e = lua.create_table()?;
+                e.set("name", name.as_str())?;
+                e.set("origin", origin)?;
+                e.set("active", active)?;
+                if let Some((_, o)) = overrides.iter().find(|(n, _)| *n == name) {
+                    e.set("overrides", o.as_str())?;
+                }
+                t.set(i + 1, e)?;
+            }
+            Ok(t)
+        })?,
+    )?;
+    let k = kernel.clone();
+    t.set(
+        "problems",
+        lua.create_function(move |_, ()| Ok(Kernel::from_weak(&k).map(|k| k.problems()).unwrap_or_default()))?,
+    )?;
+    let k = kernel;
+    // origin(name) -> "builtin" | "user" | ... | nil
+    t.set(
+        "origin",
+        lua.create_function(move |_, name: String| {
+            Ok(Kernel::from_weak(&k).and_then(|k| k.def(&name)).map(|d| d.source.origin.as_str().to_string()))
+        })?,
+    )?;
     Ok(t)
 }
 

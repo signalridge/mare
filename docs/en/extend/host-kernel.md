@@ -34,3 +34,11 @@ that caller's grant to the fibers it rebuilds (CK-1 M3).
 
 `ctx:after(ms, fn)`, `ctx:every(ms, fn)` and `ctx:spawn(fn, ...)` start tasks owned by the
 caller's fiber; they are aborted when it unloads. Every plugin component injects `task`.
+
+## `kernel`
+
+The contracted service `kernel` (`mare_kernel.plugins.kernel`, a `mare.Service`). It replaces the
+old Ctx methods `plugins`, `problems`, `is_builtin`, `provides`, `reload` and `reload_barrier`. The
+transition layer routes those calls here, and every plugin component injects `kernel`.
+`kernel:reload(name?)` takes the full reload path (Rust prepares the definitions, then the tree
+switches), detached from the caller, which the reload may dispose.

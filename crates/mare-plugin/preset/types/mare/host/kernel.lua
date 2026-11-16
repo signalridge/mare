@@ -49,3 +49,33 @@ function Task:every(ms, fn) end
 ---@param fn fun(...)
 ---@return mare.Task
 function Task:spawn(fn, ...) end
+
+--- The `kernel` service (`mare_kernel.plugins.kernel`, a contracted mare.Service): the old Ctx
+--- introspection and reload methods, one service instead of methods on every ctx.
+---@class mare.host.KernelService
+local KernelService = {}
+
+--- The plugin rows in definition order.
+---@return { name: string, origin: string, active: boolean, overrides: string|nil }[]
+function KernelService:plugins() end
+
+--- The current problem lines.
+---@return string[]
+function KernelService:problems() end
+
+---@param name string
+---@return boolean
+function KernelService:is_builtin(name) end
+
+--- Whether the caller's fiber provides `name`.
+---@param name string
+---@return boolean
+function KernelService:provides(name) end
+
+--- Reload plugin `name`, or every plugin (definitions prepared in Rust, then the tree switches).
+---@param name string|nil
+---@return string[] applied
+function KernelService:reload(name) end
+
+--- Wait until no reload is running.
+function KernelService:reload_barrier() end

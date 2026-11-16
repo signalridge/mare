@@ -208,8 +208,7 @@ return function(prims, hooks)
 			return view
 		end
 		function c:provides(name)
-			local impl = ctx.reflect:_getImpl(name, false)
-			return impl ~= nil and impl.ctx.fiber == ctx.fiber
+			return ctx.kernel:provides(name)
 		end
 		function c:with_service(name, fn)
 			hit("with_service")
@@ -232,21 +231,24 @@ return function(prims, hooks)
 		function c:log(level, msg)
 			return prims.owner.enter(owner, mare.log, level, msg)
 		end
+		-- the `kernel` host plugin's service (fable §1.1)
 		function c:reload(name)
 			hit("reload")
-			return prims.reload.gate(hooks.reload, name)
+			return ctx.kernel:reload(name)
 		end
 		function c:reload_barrier()
-			return prims.reload.barrier()
+			return ctx.kernel:reload_barrier()
 		end
 		function c:plugins()
-			return mare.plugins.list()
+			hit("plugins")
+			return ctx.kernel:plugins()
 		end
 		function c:problems()
-			return mare.plugins.failures()
+			hit("problems")
+			return ctx.kernel:problems()
 		end
 		function c:is_builtin()
-			return def.__origin == "builtin"
+			return ctx.kernel:is_builtin(def.name)
 		end
 		function c:profile_mark(label)
 			return mare.profile.mark(label)
@@ -295,9 +297,9 @@ return function(prims, hooks)
 	local function component(def, origin)
 		-- A8: every component injects the host plugins its mixins read (`ctx:after/every/spawn`
 		-- read `task`); upstream's mixin accessors resolve through the consumer's inject
-		local inject = { "task" }
+		local inject = { "task", "kernel" }
 		for _, name in ipairs(def.inject or {}) do
-			if name ~= "task" then
+			if name ~= "task" and name ~= "kernel" then
 				inject[#inject + 1] = name
 			end
 		end

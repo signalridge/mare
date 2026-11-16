@@ -84,17 +84,21 @@ return function(prims)
 	})
 
 	-- CK-2: host plugins, outside the plugin tree
-	root:use(require("mare_kernel.plugins.task"))
-	-- mare-api (ck2-interface.md §10): contract admission and the guarded provision; `legacy` routes
-	-- `ctx:provide` here
-	root:use(require("mare_kernel.plugins.contracts"), { prims = prims })
-	local hooks = {}
 	-- mare.Service (mare-fix, ck2-interface.md §11): built once over prims and reachable to
 	-- plugins as `mare.Service` (`cordis.class("X", mare.Service)`)
 	booted.Service = require("mare_kernel.service")(prims)
 	if type(mare) == "table" then
 		mare.Service = booted.Service
 	end
+
+	root:use(require("mare_kernel.plugins.task"))
+	-- mare-api (ck2-interface.md §10): contract admission and the guarded provision; `legacy` routes
+	-- `ctx:provide` here
+	root:use(require("mare_kernel.plugins.contracts"), { prims = prims })
+	-- the `kernel` service (introspection and reload, the old Ctx methods); a mare.Service, so it
+	-- comes after `mare.Service` and the contracts host plugin
+	booted.kernelFiber = root:use(require("mare_kernel.plugins.kernel")(prims, booted.Service))
+	local hooks = {}
 
 	local legacy = require("mare_kernel.legacy")(prims, hooks)
 	booted.legacy = legacy
