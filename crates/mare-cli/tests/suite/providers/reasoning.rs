@@ -823,17 +823,21 @@ async fn openrouter_host_matching_rejects_backslash_bypass() {
         let mut env = TestEnv::new().await;
         let server = MockServer::start().await;
         let h = provider_host(&mut env, &server, json!({})).await;
-        let (bad_bs, bad_bs_host): (bool, bool) = eval(
+        let (bad_bs, bad_bs_host, ok_pct, bad_pct_path): (bool, bool, bool, bool) = eval(
             &h,
             r#"
             local lib = require("mare_lib")
             return lib.is_openrouter("custom", "https://evil.example\\@openrouter.ai/v1"),
-                lib.is_openrouter("custom", "https://evil.example\\openrouter.ai/v1")
+                lib.is_openrouter("custom", "https://evil.example\\openrouter.ai/v1"),
+                lib.is_openrouter("custom", "https://open%72outer.ai/v1"),
+                lib.is_openrouter("custom", "https://evil.example/https://open%72outer.ai/v1")
             "#,
         )
         .await;
         assert!(!bad_bs, "backslash before @openrouter.ai must not match");
         assert!(!bad_bs_host, "backslash before openrouter.ai must not match");
+        assert!(ok_pct, "percent-encoded host https://open%72outer.ai/v1 must match");
+        assert!(!bad_pct_path, "percent-encoded host in path must not match");
         h.shutdown().await;
     })
     .await

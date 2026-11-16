@@ -728,8 +728,12 @@ function M.is_openrouter(provider, url)
 	if type(url) ~= "string" or url == "" then
 		return false
 	end
-	local authority = url:match("^[Hh][Tt][Tt][Pp][Ss]?://([^/?#\\]+)")
-	if not authority or authority:find("[%s%c]") then
+	local ok, normalized = pcall(mare.http.build_url, url)
+	if not ok or type(normalized) ~= "string" then
+		return false
+	end
+	local authority = normalized:match("^https?://([^/?#]+)")
+	if not authority then
 		return false
 	end
 	authority = authority:match("([^@]+)$") or authority
@@ -740,7 +744,7 @@ function M.is_openrouter(provider, url)
 	if not host or host == "" then
 		return false
 	end
-	host = string.lower(host):gsub("%.$", "")
+	host = host:gsub("%.$", "")
 	return host == "openrouter.ai" or host:sub(-14) == ".openrouter.ai"
 end
 
