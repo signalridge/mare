@@ -311,7 +311,7 @@ async fn model_changed_is_json_and_model_routes_stay_process_local() {
                 SAW_MAPPING = type(e.model.params.custom.wire.responses) == "function"
               end
             end)
-            C:inject('llm'):register_provider({ name = "map-probe", is_configured = function() return true end,
+            L:register_provider({ name = "map-probe", is_configured = function() return true end,
               models = { { id = "m", context_window = 100000, max_output = 4096,
                 extra = "kept", params = { custom = { default = true,
                   wire = { responses = function() end, chat = { ["custom"] = "$value" } },

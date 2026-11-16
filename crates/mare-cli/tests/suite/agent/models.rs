@@ -11,16 +11,16 @@ async fn fallback_rebuilds_dynamic_tool_declarations_for_the_actual_model() {
         expose(&h);
         global(&h, "L", h.service_table("llm").unwrap());
         exec(&h, r#"RAN, FALLBACKS, MIDDLE_TYPE, SEEN_TYPE, SEEN_FALLBACK_ONLY, SEEN_PRIMARY_ONLY = 0, 0, '', '', false, false
-            C:inject('llm'):register_provider({ name = "r7-primary", is_configured = function() return true end,
+            L:register_provider({ name = "r7-primary", is_configured = function() return true end,
                 models = { { id = "m", context_window = 100000, max_output = 4096 } },
                 stream = function() error({ message = "quota exhausted", kind = "quota", retryable = false }) end })
-            C:inject('llm'):register_provider({ name = "r7-middle", is_configured = function() return true end,
+            L:register_provider({ name = "r7-middle", is_configured = function() return true end,
                 models = { { id = "m", context_window = 100000, max_output = 4096 } },
                 stream = function(req)
                     for _, tool in ipairs(req.tools) do if tool.name == "dynamic_fallback" then MIDDLE_TYPE = tool.parameters.properties.v.type end end
                     error({ message = "quota exhausted", kind = "quota", retryable = false })
                 end })
-            C:inject('llm'):register_provider({ name = "r7-fallback", is_configured = function() return true end,
+            L:register_provider({ name = "r7-fallback", is_configured = function() return true end,
                 models = { { id = "m", context_window = 100000, max_output = 4096,
                     params = { custom = { default = true, wire = { responses = function(req) req.test = true end } } } } },
                 stream = function(req)
@@ -60,7 +60,7 @@ async fn dynamic_declarations_follow_same_ref_model_changes_between_turns() {
         global(&h, "L", h.service_table("llm").unwrap());
         exec(&h, r#"TURNS, RAN = 0, 0
             SEEN, REQUEST_DEFS = {}, {}
-            C:inject('llm'):register_provider({ name = "same-ref", is_configured = function() return true end,
+            L:register_provider({ name = "same-ref", is_configured = function() return true end,
                 models = { { id = "m", context_window = 100000, max_output = 4096, choice = { kind = "integer" },
                     params = { custom = { default = true, wire = { responses = function() end } } } } },
                 stream = function(req)
@@ -101,10 +101,10 @@ async fn fallback_request_hook_cannot_change_model_after_declarations() {
         expose(&h);
         global(&h, "L", h.service_table("llm").unwrap());
         exec(&h, r#"SENT = 0
-            C:inject('llm'):register_provider({ name = "guard-primary", is_configured = function() return true end,
+            L:register_provider({ name = "guard-primary", is_configured = function() return true end,
                 models = { { id = "m", context_window = 100000, max_output = 4096 } },
                 stream = function() error({ message = "quota exhausted", kind = "quota", retryable = false }) end })
-            C:inject('llm'):register_provider({ name = "guard-fallback", is_configured = function() return true end,
+            L:register_provider({ name = "guard-fallback", is_configured = function() return true end,
                 models = { { id = "m", context_window = 100000, max_output = 4096 } },
                 stream = function() SENT = SENT + 1 return { role = "assistant", stop_reason = "stop", content = {} } end })
             C:on("request/build", function(req) if req.model.provider == "guard-fallback" then req.model.id = "changed" end return req end)
@@ -152,7 +152,7 @@ async fn primary_request_hook_cannot_change_or_mutate_shared_model() {
             global(&h, "L", h.service_table("llm").unwrap());
             global(&h, "REPLACE", replace);
             exec(&h, r#"SENT = 0
-                C:inject('llm'):register_provider({ name = "guard-main", is_configured = function() return true end,
+                L:register_provider({ name = "guard-main", is_configured = function() return true end,
                     models = { { id = "m", context_window = 100000, max_output = 4096 } },
                     stream = function() SENT = SENT + 1 return { role = "assistant", stop_reason = "stop", content = { { type = "text", text = "done" } } } end })
                 C:on("request/build", function(req)
@@ -178,7 +178,7 @@ async fn primary_model_snapshot_preserves_function_valued_parameter_rules() {
         expose(&h);
         global(&h, "L", h.service_table("llm").unwrap());
         exec(&h, r#"SENT = 0
-            C:inject('llm'):register_provider({ name = "model-functions", is_configured = function() return true end,
+            L:register_provider({ name = "model-functions", is_configured = function() return true end,
                 models = { { id = "m", context_window = 100000, max_output = 4096, extra_array = mare.json.array(),
                     params = { custom = { default = true, wire = { responses = function(req) req.test = true end } } } } },
                 stream = function(req)

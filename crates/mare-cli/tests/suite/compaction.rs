@@ -16,7 +16,7 @@ mod usage_resume;
 /// Record every summary request (llm:complete) as JSON in the global SENT (a list).
 const RECORD_REQUESTS: &str = r#"local orig = L.complete
     SENT = {}
-    L.complete = function(self, c, req) SENT[#SENT + 1] = mare.json.encode(req.messages) return orig(self, c, req) end"#;
+    L.complete = function(self, req) SENT[#SENT + 1] = mare.json.encode(req.messages) return orig(self, req) end"#;
 
 /// A long synthetic history: `n` user/assistant pairs of ~200 words each, tagged OLD-<i>.
 fn long_history(n: usize) -> String {

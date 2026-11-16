@@ -46,7 +46,7 @@ async fn c11_capabilities_detach_param_functions_and_report_unavailable_models()
         exec(
             &host,
             r#"
-            C:inject('llm'):register_provider({
+            LLM:register_provider({
                 name = "probe",
                 label = "Probe",
                 no_key = true,
@@ -71,7 +71,7 @@ async fn c11_capabilities_detach_param_functions_and_report_unavailable_models()
                 },
                 stream = function() return { role = "assistant", content = {}, stop_reason = "stop" } end,
             })
-            C:inject('llm'):define_params({
+            LLM:define_params({
                 provider = "probe",
                 define = {
                     effort = {
@@ -173,7 +173,7 @@ async fn c11_scoped_model_and_effort_selection_validate_and_preserve_global_defa
         exec(
             &host,
             r#"
-            C:inject('llm'):register_provider({
+            LLM:register_provider({
                 name = "probe",
                 no_key = true,
                 models = {
@@ -258,7 +258,7 @@ async fn c11_providers_login_logout_and_usage_through_contracts() {
             &host,
             r#"
             local fake_secret = "sk-fake-secret-9876543210"
-            C:inject('llm'):register_provider({
+            LLM:register_provider({
                 name = "fakeauth",
                 label = "Fake Auth",
                 models = { { id = "m1" } },

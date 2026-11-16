@@ -18,7 +18,7 @@ async fn stream_coalescing_keeps_event_order_and_event_driven_timing() {
             C:on("agent/stream", function(e)
                 EVENTS[#EVENTS + 1] = {type=e.type, id=e.id, delta=e.delta}
             end)
-            C:inject('llm'):register_provider({ name = "p1-order", is_configured = function() return true end,
+            L:register_provider({ name = "p1-order", is_configured = function() return true end,
                 models = { { id = "m", context_window = 100000, max_output = 4096 } },
                 stream = function(req, sink)
                     CLOCK=100; sink({type="text_delta", delta="a"})
@@ -74,7 +74,7 @@ async fn stream_coalescing_preserves_reentrant_listener_and_string_ids() {
                     P1_SINK({type="thinking_delta", id="nested", delta="N"})
                 end
             end)
-            C:inject('llm'):register_provider({ name = "p1-reenter", is_configured = function() return true end,
+            L:register_provider({ name = "p1-reenter", is_configured = function() return true end,
                 models = { { id = "m", context_window = 100000, max_output = 4096 } },
                 stream = function(req, sink)
                     P1_SINK = sink
@@ -132,7 +132,7 @@ async fn stream_listener_mutation_is_read_after_key_change_flush() {
                 if active.nested then feed({type="thinking_delta", id="nested", delta="N"}) end
               end
             end)
-            C:inject('llm'):register_provider({ name="p1-mutate", is_configured=function() return true end,
+            L:register_provider({ name="p1-mutate", is_configured=function() return true end,
               models={{id="m", context_window=100000, max_output=4096}},
               stream=function(req, sink)
                 feed = sink

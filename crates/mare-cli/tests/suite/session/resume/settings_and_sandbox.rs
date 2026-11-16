@@ -444,9 +444,9 @@ async fn fallback_must_not_select_unavailable_provider_model() {
             local p = L:provider('faux')
             local current = L:current()
             local resolve = L.resolve
-            L.resolve = function(self, caller, ref)
+            L.resolve = function(self, ref)
                 if current and ref == current.ref then return nil end
-                return resolve(self, caller, ref)
+                return resolve(self, ref)
             end
             p.unavailable_for = function() return 'route disabled' end
             return p.default_model ~= nil, not p.is_configured or p.is_configured(), L:current() ~= nil
