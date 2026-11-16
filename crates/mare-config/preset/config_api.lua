@@ -836,9 +836,12 @@ function mare.plugin(name, t)
 	C.plugins[name] = C.plugins[name] or {}
 	local own = C.plugins[name]
 	-- what a refused apply puts back: the old values and their sources
-	local old, old_sources = {}, {}
+	-- `existed`: a key the write introduces has no old value (a nil is no entry), so a refusal
+	-- removes it instead of restoring
+	local old, existed, old_sources = {}, {}, {}
 	if runtime then
 		for k in pairs(t or {}) do
+			existed[k] = own[k] ~= nil
 			old[k] = mare._deepcopy(own[k])
 		end
 		local prefix = "plugins." .. name .. "."
@@ -864,8 +867,12 @@ function mare.plugin(name, t)
 		-- applying is part of the write: when the owner refuses it, nothing changes
 		local ok, err = pcall(mare._plugin_changed, name, t or {})
 		if not ok then
-			for k, v in pairs(old) do
-				own[k] = v
+			for k, was in pairs(existed) do
+				if was then
+					own[k] = old[k] -- may be false: never `was and old[k] or nil`
+				else
+					own[k] = nil
+				end
 			end
 			local prefix = "plugins." .. name .. "."
 			for key in pairs(mare._sources) do

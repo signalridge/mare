@@ -185,12 +185,7 @@ pub(super) async fn options_set(
             value = json!({ part: value });
         }
         let own = plugin_writes.entry(plugin.to_string()).or_default();
-        match (own.get_mut(first), value) {
-            (Some(J::Object(existing)), J::Object(more)) => existing.extend(more),
-            (_, value) => {
-                own.insert(first.to_string(), value);
-            }
-        }
+        merge_leaves(own, first, value);
     }
     let lua = host.lua();
     let problems: Vec<String> = {
@@ -282,4 +277,19 @@ pub(super) async fn options_set(
         return Err(e);
     }
     Ok(())
+}
+
+/// Put `value` at `key` in `into`, merging objects leaf by leaf: `a.b.x` and `a.b.y` in one
+/// request both land.
+fn merge_leaves(into: &mut serde_json::Map<String, J>, key: &str, value: J) {
+    match (into.get_mut(key), value) {
+        (Some(J::Object(existing)), J::Object(more)) => {
+            for (k, v) in more {
+                merge_leaves(existing, &k, v);
+            }
+        }
+        (_, value) => {
+            into.insert(key.to_string(), value);
+        }
+    }
 }

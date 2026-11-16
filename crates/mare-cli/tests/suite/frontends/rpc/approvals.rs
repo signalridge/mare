@@ -216,6 +216,23 @@ fn rpc_independent_approval_policy_precedes_host_and_can_switch() {
     let first = rpc.call("prompt", json!({"text":"first","wait":true}), |_| panic!("never must not call host"));
     assert!(first.get("error").is_none(), "{first}");
     assert!(!home.path().join("blocked.txt").exists());
+    // lazy audit 1208 #6 (Codex app-server/tests/suite/v2/config_rpc.rs:2489, several edits in one
+    // batch): sibling leaves under one nested option all land, none overwrites the other
+    let nested = rpc.call(
+        "options.set",
+        json!({"values":{
+            "plugins.approvals.policy.mode":"granular",
+            "plugins.approvals.policy.categories.tool":true,
+            "plugins.approvals.policy.categories.network":false}}),
+        |_| panic!("unexpected callback"),
+    );
+    assert!(nested.get("error").is_none(), "{nested}");
+    let got = rpc.call("options.get", json!({"keys":["plugins.approvals.policy"]}), |_| panic!("unexpected callback"));
+    assert_eq!(
+        got["result"]["plugins.approvals.policy"],
+        json!({"mode":"granular","categories":{"tool":true,"network":false}}),
+        "{got}"
+    );
     let set = rpc
         .call("options.set", json!({"values":{"plugins.approvals.policy":"ask"}}), |_| panic!("unexpected callback"));
     assert!(set.get("error").is_none(), "{set}");
