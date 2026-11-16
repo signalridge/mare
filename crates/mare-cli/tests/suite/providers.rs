@@ -26,6 +26,7 @@ mod request_shape;
 mod retry;
 mod routes;
 mod schema_sanitize;
+mod scripted_model;
 mod signature_roundtrip;
 mod streaming;
 mod terminal_event;

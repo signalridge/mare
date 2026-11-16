@@ -10,6 +10,8 @@ mod pty;
 pub use pty::{MareCmd, PtySession, render_screen, tail};
 pub mod aimock;
 pub mod rpc;
+pub mod scripted;
+mod scripted_render;
 
 use std::fmt::Write as _;
 use std::future::Future;
@@ -564,11 +566,13 @@ impl Request {
 }
 
 type Routes = Arc<Mutex<Vec<(String, Vec<Resp>)>>>;
+type OnRequest = Arc<dyn Fn(&Request) + Send + Sync>;
 
 pub struct MockServer {
     pub base: String,
     routes: Routes,
     requests: Arc<Mutex<Vec<Request>>>,
+    on_request: Arc<Mutex<Option<OnRequest>>>,
 }
 
 impl MockServer {
@@ -577,13 +581,29 @@ impl MockServer {
         let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
         let routes: Routes = Arc::default();
         let requests: Arc<Mutex<Vec<Request>>> = Arc::default();
-        let (r, q) = (routes.clone(), requests.clone());
+        let on_request: Arc<Mutex<Option<OnRequest>>> = Arc::default();
+        let (r, q, h) = (routes.clone(), requests.clone(), on_request.clone());
         tokio::spawn(async move {
             while let Ok((sock, _)) = listener.accept().await {
-                tokio::spawn(handle(sock, r.clone(), q.clone()));
+                tokio::spawn(handle(sock, r.clone(), q.clone(), h.clone()));
             }
         });
-        Self { base, routes, requests }
+        Self { base, routes, requests, on_request }
+    }
+
+    /// Register a capture-time hook invoked for each incoming request before responding.
+    pub fn on_request(&self, f: impl Fn(&Request) + Send + Sync + 'static) {
+        *self.on_request.lock().unwrap() = Some(Arc::new(f));
+    }
+
+    /// Attach a `Notify` barrier to `step` of the route registered under `prefix`.
+    pub fn set_hold(&self, prefix: &str, step: usize, release: Arc<tokio::sync::Notify>) {
+        let mut r = self.routes.lock().unwrap();
+        if let Some((_, q)) = r.iter_mut().find(|(p, _)| p == prefix)
+            && let Some(resp) = q.get_mut(step)
+        {
+            resp.release = Some(release);
+        }
     }
 
     /// Responses for requests whose path starts with `prefix`, served in order.
@@ -607,7 +627,12 @@ impl MockServer {
     }
 }
 
-async fn handle(mut sock: tokio::net::TcpStream, routes: Routes, requests: Arc<Mutex<Vec<Request>>>) {
+async fn handle(
+    mut sock: tokio::net::TcpStream,
+    routes: Routes,
+    requests: Arc<Mutex<Vec<Request>>>,
+    on_request: Arc<Mutex<Option<OnRequest>>>,
+) {
     let mut buf = Vec::new();
     let mut tmp = [0u8; 8192];
     let (head_end, len) = loop {
@@ -640,7 +665,11 @@ async fn handle(mut sock: tokio::net::TcpStream, routes: Routes, requests: Arc<M
         .skip(1)
         .filter_map(|l| l.split_once(':').map(|(k, v)| (k.trim().to_lowercase(), v.trim().to_string())))
         .collect();
-    requests.lock().unwrap().push(Request { path: path.clone(), body, headers });
+    let req = Request { path: path.clone(), body, headers };
+    if let Some(hook) = on_request.lock().unwrap().as_ref().cloned() {
+        hook(&req);
+    }
+    requests.lock().unwrap().push(req);
     let resp = {
         let mut r = routes.lock().unwrap();
         match r.iter_mut().find(|(p, _)| path.starts_with(p.as_str())) {
