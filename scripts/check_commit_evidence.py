@@ -22,6 +22,7 @@ UI_PREFIXES = (
     "crates/mare-tui/",
     "crates/mare-cli/src/app/view/",
     "crates/mare-cli/tests/suite/tui/",
+    "crates/mare-binding/src/ui",
     "crates/mare-plugin/preset/plugins/lua/ui/",
     "crates/mare-plugin/preset/plugins/lua/statusline/",
     "crates/mare-plugin/preset/plugins/lua/theme-default/",
@@ -34,6 +35,12 @@ UI_EXACT_FILES = {
     "crates/mare-plugin/preset/plugins/onboarding.lua",
     "crates/mare-plugin/preset/plugins/terminal.lua",
     "crates/mare-plugin/preset/plugins/changes.lua",
+    "crates/mare-plugin/preset/plugins/lua/session/picker_ui.lua",
+    "crates/mare-plugin/preset/plugins/lua/session/picker_rows.lua",
+    "crates/mare-plugin/preset/plugins/lua/session/pickers.lua",
+    "crates/mare-plugin/preset/plugins/lua/review/viewer.lua",
+    "crates/mare-plugin/preset/plugins/lua/jobs/view.lua",
+    "crates/mare-plugin/preset/plugins/lua/images/render.lua",
     "crates/mare-plugin/preset/ui_components.lua",
     "crates/mare-plugin/preset/ui_prelude.lua",
     "crates/mare-plugin/preset/ui_shell.lua",
@@ -64,8 +71,7 @@ PERSISTENCE_EXACT = {
 }
 
 GLOBAL_FLAG_EXACT = {
-    "Cargo.toml",
-    "Cargo.lock",
+    "crates/mare-shared/src/flags.rs",
     "crates/mare-plugin/preset/types/mare/flags.lua",
 }
 GLOBAL_FLAG_PREFIXES = (
@@ -81,7 +87,17 @@ SECTION_HEADER_RE = re.compile(
     r"(?i)^(?:Net diff|Reference|Refs|Counter-proofs(?:\s*/\s*TDD)?|Signed-off-by)\s*:"
 )
 TEST_CMD_RE = re.compile(
-    r"(?i)(?:\b(?:cargo-slot|cargo\s+(?:test|nextest|clippy|fmt|check|deny)|nextest|python3?|pytest|unittest|just\b|stylua|shellcheck|(?:ba)?sh\s+scripts/|git\s+diff\b|mare\b)|(?:^|(?<=[\s(`\[,;]))(?:\./)?scripts/accept\.sh\b)"
+    r"(?i)(?:"
+    r"\bcargo(?:-slot)?\s+(?:test|nextest)\b"
+    r"|\bnextest\s+run\b"
+    r"|\b(?:pytest|unittest)\b"
+    r"|\bpython3?\s+(?:-m\s+(?:unittest|pytest)\b|[^\s;|&]+\.py\b)"
+    r"|\bjust\s+(?!fmt\b|lint\b|clippy\b|deny\b|shear\b|release\b|build\b)[A-Za-z_][A-Za-z0-9_-]*\b"
+    r"|^(?:(?:ba)?sh\s+(?:\./)?|\./)?scripts/accept\.sh\b"
+    r")"
+)
+UNEXECUTED_TEST_FLAG_RE = re.compile(
+    r"(?i)(?:(?:^|[\s(])(?:--no-run|--list)(?=$|[\s:,)])|\bnextest\s+list\b)"
 )
 NET_DIFF_RE = re.compile(r"(?im)^Net diff:\s*\+(\d+)\s*/\s*-(\d+)\b")
 
@@ -185,11 +201,7 @@ def classify_change_types(files: tuple[str, ...]) -> set[str]:
             types.add("provider_protocol")
         if path.startswith(PERSISTENCE_PREFIXES) or path in PERSISTENCE_EXACT:
             types.add("persistence")
-        if (
-            path in GLOBAL_FLAG_EXACT
-            or path.startswith(GLOBAL_FLAG_PREFIXES)
-            or (path.startswith("crates/") and path.endswith("/Cargo.toml"))
-        ):
+        if path in GLOBAL_FLAG_EXACT or path.startswith(GLOBAL_FLAG_PREFIXES):
             types.add("global_flag")
     return types
 
@@ -271,8 +283,19 @@ def has_passing_result(line: str) -> bool:
     return False
 
 
+def is_executed_test_command(line: str) -> bool:
+    """Return True if at least one command segment in line executes tests (not fmt/lint/--no-run)."""
+    for segment in re.split(r"&&|\|\||;", line):
+        seg = segment.strip().lstrip("`(")
+        if not seg:
+            continue
+        if TEST_CMD_RE.search(seg) and not UNEXECUTED_TEST_FLAG_RE.search(seg):
+            return True
+    return False
+
+
 def is_passing_command_line(line: str) -> bool:
-    return bool(TEST_CMD_RE.search(line)) and has_passing_result(line)
+    return is_executed_test_command(line) and has_passing_result(line)
 
 
 @dataclass(frozen=True)
@@ -604,7 +627,7 @@ def validate_commit_evidence(commit: CommitData, repo_root: Path = ROOT) -> list
         ]
         for line, reason in bad_lines:
             errors.append(f"tests section contains non-passing result ({reason}): {line}")
-        if not any(TEST_CMD_RE.search(line) for line in tests_lines):
+        if not any(is_executed_test_command(line) for line in tests_lines):
             errors.append("tests section missing an executed test command")
         if not any(is_passing_command_line(line) for line in tests_lines):
             errors.append("tests section missing an observed passing test result (e.g. passed, exit 0)")
@@ -669,6 +692,7 @@ def load_git_commit(rev: str, repo_root: Path = ROOT) -> CommitData:
         [
             "git",
             "diff-tree",
+            "-m",
             "--no-commit-id",
             "--numstat",
             "-r",
@@ -877,7 +901,7 @@ class CommitEvidenceSelfTests(unittest.TestCase):
         self.assertEqual(validate_commit_evidence(good), [])
 
     def test_global_flag_requires_full_suite_and_replay(self) -> None:
-        files = ("Cargo.toml",)
+        files = ("crates/mare-config/src/lib.rs",)
         bad = CommitData(message=self._base_msg(), files=files, added=12, deleted=4)
         errs = validate_commit_evidence(bad)
         self.assertTrue(any("full test suite" in e for e in errs), errs)
@@ -895,7 +919,7 @@ class CommitEvidenceSelfTests(unittest.TestCase):
         self.assertEqual(validate_commit_evidence(good), [])
 
     def test_global_flag_rejects_clippy_fmt_check_as_full_suite(self) -> None:
-        files = ("Cargo.toml",)
+        files = ("crates/mare-config/src/lib.rs",)
         non_test_workspace_cmds = (
             "- cargo clippy --workspace --all-targets -- -D warnings (0 warnings, exit 0)",
             "- cargo-slot clippy --workspace (exit 0)",
@@ -940,7 +964,7 @@ class CommitEvidenceSelfTests(unittest.TestCase):
                     self.assertEqual(validate_commit_evidence(good, repo_root=repo), [])
 
     def test_global_flag_rejects_non_full_suite_cargo_forms(self) -> None:
-        files = ("Cargo.toml",)
+        files = ("crates/mare-config/src/lib.rs",)
         non_full_suite_cmds = (
             "- cargo test --workspace --no-run: PASS",
             "- cargo-slot test --workspace --no-run (exit 0)",
@@ -992,7 +1016,7 @@ class CommitEvidenceSelfTests(unittest.TestCase):
                 self.assertEqual(validate_commit_evidence(good), [])
 
     def test_global_flag_rejects_run_ignored_only_and_filtered_just(self) -> None:
-        files = ("Cargo.toml",)
+        files = ("crates/mare-config/src/lib.rs",)
         with tempfile.TemporaryDirectory() as tmp:
             repo = self._write_sample_justfile(tmp)
             rejected_cmds = (
@@ -1049,7 +1073,7 @@ class CommitEvidenceSelfTests(unittest.TestCase):
                     self.assertEqual(validate_commit_evidence(good, repo_root=repo), [])
 
     def test_global_flag_rejects_partial_accept_sh(self) -> None:
-        files = ("Cargo.toml",)
+        files = ("crates/mare-config/src/lib.rs",)
         rejected_cmds = (
             '- sh scripts/accept.sh --steps "cargo fmt --check": exit 0',
             "- sh scripts/accept.sh --steps nextest (exit 0)",
@@ -1101,7 +1125,7 @@ class CommitEvidenceSelfTests(unittest.TestCase):
                 self.assertEqual(validate_commit_evidence(good), [])
 
     def test_just_recipe_expansion_uses_repo_justfile(self) -> None:
-        files = ("Cargo.toml",)
+        files = ("crates/mare-config/src/lib.rs",)
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)
             (repo / "justfile").write_text(
@@ -1251,7 +1275,7 @@ class CommitEvidenceSelfTests(unittest.TestCase):
                 "- cargo-slot nextest run --workspace --no-fail-fast (500 passed, 0 failed)\n"
                 "- cargo-slot test -p mare-cli replay (10 passed, 0 failed)"
             ),
-            files=("Cargo.toml",),
+            files=("crates/mare-config/src/lib.rs",),
             added=12,
             deleted=4,
         )
@@ -1375,6 +1399,246 @@ class CommitEvidenceSelfTests(unittest.TestCase):
             self.assertEqual(check_revs(revs_bad, repo_root=repo), 1)
 
             self.assertEqual(check_revs([c2, c3], repo_root=repo), 1)
+
+    def _init_git_repo(self, repo: Path) -> None:
+        subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo, check=True)
+        subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=repo, check=True)
+        subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True)
+        subprocess.run(["git", "config", "commit.gpgsign", "false"], cwd=repo, check=True)
+
+    def test_counter_rejects_fmt_and_static_checks_as_only_test(self) -> None:
+        cmds = (
+            "- cargo fmt --all --check (exit 0)",
+            "- cargo-slot fmt --check (exit 0)",
+            "- cargo-slot clippy --workspace (exit 0)",
+            "- cargo check --workspace (exit 0)",
+            "- stylua --check crates/mare-plugin/preset (exit 0)",
+            "- shellcheck scripts/accept.sh (exit 0)",
+            "- just lint (exit 0)",
+        )
+        for cmd in cmds:
+            with self.subTest(cmd=cmd):
+                commit = CommitData(
+                    message=(
+                        "fix(core): sample\n\n"
+                        "Reference: crates/mare-shared/src/lib.rs:10\n\n"
+                        f"Tests run:\n{cmd}\n\n"
+                        "Net diff: +1/-1\n"
+                    ),
+                    files=("crates/mare-shared/src/lib.rs",),
+                    added=1,
+                    deleted=1,
+                )
+                errs = validate_commit_evidence(commit)
+                self.assertTrue(errs, f"expected non-test command {cmd!r} to be rejected")
+
+    def test_counter_rejects_no_run_for_behavior_and_categories(self) -> None:
+        behavior = CommitData(
+            message=(
+                "fix(core): sample\n\n"
+                "Reference: crates/mare-shared/src/lib.rs:10\n\n"
+                "Tests run:\n"
+                "- cargo-slot test -p mare-shared --no-run (exit 0)\n\n"
+                "Net diff: +1/-1\n"
+            ),
+            files=("crates/mare-shared/src/lib.rs",),
+            added=1,
+            deleted=1,
+        )
+        self.assertTrue(validate_commit_evidence(behavior), "expected --no-run behavior test to fail")
+
+        provider = CommitData(
+            message=self._base_msg(
+                "- cargo-slot test -p mare-cli replay --no-run (exit 0)\n"
+                "- cargo-slot test -p mare-cli live --no-run (exit 0)"
+            ),
+            files=("crates/mare-plugin/preset/plugins/provider-openai.lua",),
+            added=12,
+            deleted=4,
+        )
+        errs = validate_commit_evidence(provider)
+        self.assertTrue(any("replay" in e for e in errs), errs)
+        self.assertTrue(any("live" in e for e in errs), errs)
+
+        ui = CommitData(
+            message=self._base_msg("- cargo-slot test -p mare-tui snapshot --no-run (exit 0)"),
+            files=("crates/mare-tui/src/editor/mod.rs",),
+            added=12,
+            deleted=4,
+        )
+        self.assertTrue(any("snapshot" in e.lower() for e in validate_commit_evidence(ui)))
+
+        persistence = CommitData(
+            message=self._base_msg("- cargo-slot test -p mare-store roundtrip --no-run (exit 0)"),
+            files=("crates/mare-store/src/lib.rs",),
+            added=12,
+            deleted=4,
+        )
+        self.assertTrue(any("roundtrip" in e for e in validate_commit_evidence(persistence)))
+
+    def test_cli_real_commit_rejects_no_run_and_fmt_only(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            self._init_git_repo(repo)
+            (repo / "crates/mare-plugin/preset/plugins").mkdir(parents=True)
+            target = repo / "crates/mare-plugin/preset/plugins/provider-openai.lua"
+            target.write_text("-- init\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=repo, check=True)
+            subprocess.run(
+                [
+                    "git",
+                    "commit",
+                    "-q",
+                    "-m",
+                    (
+                        "fix(provider): no-run only\n\n"
+                        "Reference: crates/mare-plugin/preset/plugins/provider-openai.lua:1\n\n"
+                        "Tests run:\n"
+                        "- cargo-slot test -p mare-shared (5 passed, 0 failed)\n"
+                        "- cargo-slot test -p mare-cli replay --no-run (exit 0)\n"
+                        "- cargo-slot test -p mare-cli live --no-run (exit 0)\n\n"
+                        "Net diff: +1/-0\n"
+                    ),
+                ],
+                cwd=repo,
+                check=True,
+            )
+            self.assertEqual(check_revs(["HEAD"], repo_root=repo), 1)
+
+            (repo / "crates/mare-shared/src").mkdir(parents=True)
+            (repo / "crates/mare-shared/src/lib.rs").write_text("pub fn x() {}\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=repo, check=True)
+            subprocess.run(
+                [
+                    "git",
+                    "commit",
+                    "-q",
+                    "-m",
+                    (
+                        "fix(core): fmt only\n\n"
+                        "Reference: crates/mare-shared/src/lib.rs:1\n\n"
+                        "Tests run:\n"
+                        "- cargo fmt --all --check (exit 0)\n\n"
+                        "Net diff: +1/-0\n"
+                    ),
+                ],
+                cwd=repo,
+                check=True,
+            )
+            self.assertEqual(check_revs(["HEAD"], repo_root=repo), 1)
+
+    def test_merge_commit_loads_first_parent_diff(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            self._init_git_repo(repo)
+            (repo / "README.md").write_text("base\n", encoding="utf-8")
+            subprocess.run(["git", "add", "README.md"], cwd=repo, check=True)
+            subprocess.run(
+                ["git", "commit", "-q", "-m", "docs: base\n\nTests: docs only\n"],
+                cwd=repo,
+                check=True,
+            )
+            subprocess.run(["git", "checkout", "-q", "-b", "feat/ui"], cwd=repo, check=True)
+            (repo / "crates/mare-tui/src").mkdir(parents=True)
+            (repo / "crates/mare-tui/src/widget.rs").write_text("pub fn w() {}\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=repo, check=True)
+            subprocess.run(
+                [
+                    "git",
+                    "commit",
+                    "-q",
+                    "-m",
+                    (
+                        "feat(ui): widget\n\n"
+                        "Reference: crates/mare-tui/src/widget.rs:1\n\n"
+                        "Tests run:\n"
+                        "- cargo-slot test -p mare-tui snapshot (1 passed)\n\n"
+                        "Net diff: +1/-0\n"
+                    ),
+                ],
+                cwd=repo,
+                check=True,
+            )
+            subprocess.run(["git", "checkout", "-q", "main"], cwd=repo, check=True)
+            subprocess.run(
+                [
+                    "git",
+                    "merge",
+                    "-q",
+                    "--no-ff",
+                    "feat/ui",
+                    "-m",
+                    "merge: feat/ui\n\nTests: docs only\n",
+                ],
+                cwd=repo,
+                check=True,
+            )
+            merged = load_git_commit("HEAD", repo_root=repo)
+            self.assertIn("crates/mare-tui/src/widget.rs", merged.files)
+            self.assertEqual(check_revs(["HEAD"], repo_root=repo), 1)
+
+    def test_ui_classifies_binding_ui_node_and_picker_ui(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            self._init_git_repo(repo)
+            for rel in (
+                "crates/mare-binding/src/ui_node.rs",
+                "crates/mare-plugin/preset/plugins/lua/session/picker_ui.lua",
+            ):
+                p = repo / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text("-- ui\n", encoding="utf-8")
+                subprocess.run(["git", "add", rel], cwd=repo, check=True)
+                subprocess.run(
+                    [
+                        "git",
+                        "commit",
+                        "-q",
+                        "-m",
+                        (
+                            f"fix(ui): {rel}\n\n"
+                            f"Reference: {rel}:1\n\n"
+                            "Tests run:\n"
+                            "- cargo-slot test -p mare-binding (3 passed, 0 failed)\n\n"
+                            "Net diff: +1/-0\n"
+                        ),
+                    ],
+                    cwd=repo,
+                    check=True,
+                )
+                self.assertEqual(
+                    check_revs(["HEAD"], repo_root=repo),
+                    1,
+                    f"expected {rel} without snapshot to fail",
+                )
+
+    def test_dependency_update_not_treated_as_global_flag(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            self._init_git_repo(repo)
+            (repo / "crates/mare-shared").mkdir(parents=True)
+            (repo / "Cargo.toml").write_text("[workspace]\n", encoding="utf-8")
+            (repo / "Cargo.lock").write_text("# lock\n", encoding="utf-8")
+            (repo / "crates/mare-shared/Cargo.toml").write_text("[package]\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=repo, check=True)
+            subprocess.run(
+                [
+                    "git",
+                    "commit",
+                    "-q",
+                    "-m",
+                    (
+                        "chore(deps): bump dep\n\n"
+                        "Reference: crates/mare-shared/Cargo.toml:1\n\n"
+                        "Tests run:\n"
+                        "- cargo-slot test -p mare-shared (5 passed, 0 failed)\n\n"
+                        "Net diff: +3/-0\n"
+                    ),
+                ],
+                cwd=repo,
+                check=True,
+            )
+            self.assertEqual(check_revs(["HEAD"], repo_root=repo), 0)
 
 
 def run_self_test() -> int:

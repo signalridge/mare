@@ -292,19 +292,29 @@ resolve_evidence_range() {
 	have git || return 1
 	git rev-parse --is-inside-work-tree >/dev/null 2>&1 || return 1
 	head_sha=$(git rev-parse --verify HEAD 2>/dev/null) || return 1
-	base_ref=""
+	merge_base=""
 	if [ -n "${MARE_EVIDENCE_BASE:-}" ]; then
-		base_ref=$MARE_EVIDENCE_BASE
+		if ! git rev-parse --verify "${MARE_EVIDENCE_BASE}^{commit}" >/dev/null 2>&1; then
+			echo "accept: invalid MARE_EVIDENCE_BASE '${MARE_EVIDENCE_BASE}': not a valid commit" >&2
+			return 2
+		fi
+		merge_base=$(git merge-base "$MARE_EVIDENCE_BASE" "$head_sha" 2>/dev/null) || {
+			echo "accept: cannot find merge-base between MARE_EVIDENCE_BASE '${MARE_EVIDENCE_BASE}' and HEAD" >&2
+			return 2
+		}
 	else
-		for candidate in main origin/main; do
-			if git rev-parse --verify "$candidate^{commit}" >/dev/null 2>&1; then
-				base_ref=$candidate
+		upstream=$(git rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' 2>/dev/null || true)
+		for candidate in main "$upstream" origin/main; do
+			[ -n "$candidate" ] || continue
+			git rev-parse --verify "${candidate}^{commit}" >/dev/null 2>&1 || continue
+			mb=$(git merge-base "$candidate" "$head_sha" 2>/dev/null) || continue
+			if [ "$mb" != "$head_sha" ]; then
+				merge_base=$mb
 				break
 			fi
 		done
+		[ -n "$merge_base" ] || return 1
 	fi
-	[ -n "$base_ref" ] || return 1
-	merge_base=$(git merge-base "$base_ref" "$head_sha" 2>/dev/null) || return 1
 	[ "$merge_base" != "$head_sha" ] || return 1
 	count=$(git rev-list --count "$merge_base..$head_sha" 2>/dev/null) || return 1
 	[ "${count:-0}" -gt 1 ] || return 1
@@ -340,10 +350,15 @@ esac
 step "acceptance selftests" python3 scripts/test_accept.py
 step "gen_docs selftests" python3 scripts/test_gen_docs.py
 step "commit evidence selftest" python3 scripts/check_commit_evidence.py --self-test
-if evidence_range=$(resolve_evidence_range); then
+evidence_rc=0
+evidence_range=$(resolve_evidence_range) || evidence_rc=$?
+if [ "$evidence_rc" -eq 0 ]; then
 	advisory_step "commit evidence" python3 scripts/check_commit_evidence.py --range "$evidence_range"
-else
+elif [ "$evidence_rc" -eq 1 ]; then
 	advisory_step "commit evidence" python3 scripts/check_commit_evidence.py
+else
+	# shellcheck disable=SC2016
+	advisory_step "commit evidence" sh -c 'printf "accept: failed to resolve commit evidence range (MARE_EVIDENCE_BASE=%s)\n" "$1" >&2; exit 2' - "${MARE_EVIDENCE_BASE:-}"
 fi
 advisory_step "ui ratchet selftest" python3 scripts/check_ui_ratchet.py --self-test
 if [ -n "${MARE_UI_RATCHET_BASE:-}" ]; then

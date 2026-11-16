@@ -103,6 +103,8 @@ class AcceptanceTempTests(unittest.TestCase):
                         MAKE_LEAK=leak,
                         RESIDUE=shell_path(residue),
                     )
+                    env.pop("MARE_EVIDENCE_BASE", None)
+                    env.pop("MARE_UI_RATCHET_BASE", None)
                     if leak == "triple":
                         env["CARGO_BUILD_TARGET"] = "x86_64-unknown-linux-gnu"
                     # a binary at the guessable debug/mare in every case, stale for "triple"
@@ -366,6 +368,170 @@ class AcceptanceTempTests(unittest.TestCase):
             fallback_invocations = (root / "commands").read_text().splitlines()
             self.assertIn("scripts/check_commit_evidence.py", fallback_invocations)
 
+    def _setup_evidence_repo(self, root: Path) -> dict[str, str]:
+        subprocess.run(["git", "init", "-q", "-b", "main"], cwd=root, check=True)
+        subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=root, check=True)
+        subprocess.run(["git", "config", "user.name", "Test"], cwd=root, check=True)
+        subprocess.run(["git", "config", "commit.gpgsign", "false"], cwd=root, check=True)
+
+        scripts = root / "scripts"
+        scripts.mkdir()
+        shutil.copyfile(Path(__file__).with_name("accept.sh"), scripts / "accept.sh")
+        shutil.copyfile(
+            Path(__file__).with_name("check_commit_evidence.py"),
+            scripts / "check_commit_evidence.py",
+        )
+        (scripts / "check_test_flags.sh").write_text("exit 0\n")
+        (root / "README.md").write_text("init\n")
+        subprocess.run(["git", "add", "."], cwd=root, check=True)
+        subprocess.run(
+            ["git", "commit", "-q", "-m", "docs: init\n\nTests: docs only\n"],
+            cwd=root,
+            check=True,
+        )
+
+        commands = root / "bin"
+        commands.mkdir()
+        for name in ("cargo-nextest", "cargo-deny", "stylua", "lua-language-server", "ast-grep", "lua"):
+            cmd = commands / name
+            cmd.write_text("#!/bin/sh\nexit 0\n")
+            cmd.chmod(0o755)
+        cargo = commands / "cargo"
+        cargo.write_text(
+            "#!/bin/sh\n"
+            'case "$1" in build*) b="$CARGO_TARGET_DIR/debug/mare"; mkdir -p "${b%/*}"; '
+            'printf "#!/bin/sh\\nexit 0\\n" >"$b"; chmod +x "$b"; '
+            'printf \'{"reason":"compiler-artifact","target":{"kind":["bin"],"crate_types":["bin"],"name":"mare"},"executable":"%s"}\\n\' "$b";; esac\n'
+            "exit 0\n"
+        )
+        cargo.chmod(0o755)
+        py_wrapper = commands / "python3"
+        py_wrapper.write_text(
+            "#!/bin/sh\n"
+            'printf "%s\\n" "$*" >> "$COMMAND_LOG"\n'
+            'if [ "$1" = "scripts/check_commit_evidence.py" ]; then\n'
+            f'  exec "{shell_path(sys.executable)}" "$@"\n'
+            "fi\n"
+            "exit 0\n"
+        )
+        py_wrapper.chmod(0o755)
+
+        env = dict(
+            os.environ,
+            HOME=shell_path(root / "home"),
+            PATH=os.pathsep.join((str(commands), os.environ["PATH"])),
+            MARE_ACCEPT_MIN_FREE_GB="0",
+            COMMAND_LOG=shell_path(root / "commands"),
+        )
+        env.pop("MARE_EVIDENCE_BASE", None)
+        return env
+
+    def test_current_branch_main_ahead_of_origin_main_checks_all_commits(self):
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root)
+            env = self._setup_evidence_repo(root)
+            base_sha = subprocess.check_output(
+                ["git", "rev-parse", "HEAD"], cwd=root, text=True
+            ).strip()
+            subprocess.run(
+                ["git", "update-ref", "refs/remotes/origin/main", base_sha],
+                cwd=root,
+                check=True,
+            )
+
+            # Stay on `main` and add 2 commits ahead of origin/main; earlier commit lacks evidence.
+            (root / "a.rs").write_text("fn a() {}\n")
+            subprocess.run(["git", "add", "a.rs"], cwd=root, check=True)
+            subprocess.run(
+                ["git", "commit", "-q", "-m", "feat: earlier on main without evidence\n"],
+                cwd=root,
+                check=True,
+            )
+            c1_sha = subprocess.check_output(
+                ["git", "rev-parse", "HEAD"], cwd=root, text=True
+            ).strip()
+
+            (root / "b.rs").write_text("fn b() {}\n")
+            subprocess.run(["git", "add", "b.rs"], cwd=root, check=True)
+            subprocess.run(
+                [
+                    "git",
+                    "commit",
+                    "-q",
+                    "-m",
+                    (
+                        "feat: head on main with valid evidence\n\n"
+                        "Reference: b.rs:1\n\n"
+                        "Tests run:\n"
+                        "- cargo-slot test -p b (1 passed, 0 failed)\n\n"
+                        "Net diff: +1/-0\n"
+                    ),
+                ],
+                cwd=root,
+                check=True,
+            )
+
+            # Even if outer environment has MARE_EVIDENCE_BASE set, _setup_evidence_repo cleared it.
+            result = subprocess.run(
+                ["sh", "scripts/accept.sh"],
+                cwd=root,
+                check=False,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn(f"commit evidence FAIL ({c1_sha}", result.stdout + result.stderr)
+            self.assertIn("| commit evidence | warn |", result.stdout)
+            invocations = (root / "commands").read_text().splitlines()
+            self.assertTrue(
+                any(
+                    line.startswith("scripts/check_commit_evidence.py --range ")
+                    for line in invocations
+                ),
+                f"expected --range invocation when main is ahead of origin/main, got {invocations}",
+            )
+
+    def test_invalid_mare_evidence_base_reports_error_without_falling_back_to_head(self):
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root)
+            env = self._setup_evidence_repo(root)
+            (root / "b.rs").write_text("fn b() {}\n")
+            subprocess.run(["git", "add", "b.rs"], cwd=root, check=True)
+            subprocess.run(
+                [
+                    "git",
+                    "commit",
+                    "-q",
+                    "-m",
+                    (
+                        "feat: valid head\n\n"
+                        "Reference: b.rs:1\n\n"
+                        "Tests run:\n"
+                        "- cargo-slot test -p b (1 passed, 0 failed)\n\n"
+                        "Net diff: +1/-0\n"
+                    ),
+                ],
+                cwd=root,
+                check=True,
+            )
+            bad_env = dict(env, MARE_EVIDENCE_BASE="refs/heads/does-not-exist")
+            result = subprocess.run(
+                ["sh", "scripts/accept.sh"],
+                cwd=root,
+                check=False,
+                env=bad_env,
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("| commit evidence | warn |", result.stdout)
+            self.assertIn("MARE_EVIDENCE_BASE", result.stderr + result.stdout)
+            invocations = (root / "commands").read_text().splitlines()
+            self.assertNotIn("scripts/check_commit_evidence.py", invocations)
+
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -378,6 +544,8 @@ class AcceptanceCounterProofTests(unittest.TestCase):
             PATH=path_env,
             MARE_ACCEPT_MIN_FREE_GB="0",
         )
+        env.pop("MARE_EVIDENCE_BASE", None)
+        env.pop("MARE_UI_RATCHET_BASE", None)
         return subprocess.run(
             ["sh", "scripts/accept.sh", "--steps", steps],
             cwd=REPO_ROOT,
@@ -488,6 +656,8 @@ class AcceptanceCounterProofTests(unittest.TestCase):
                 CARGO_TARGET_DIR=shell_path(root / "target"),
                 MARE_ACCEPT_MIN_FREE_GB="0",
             )
+            env.pop("MARE_EVIDENCE_BASE", None)
+            env.pop("MARE_UI_RATCHET_BASE", None)
 
             def run_generated_options():
                 return subprocess.run(
@@ -566,6 +736,8 @@ class AcceptanceCounterProofTests(unittest.TestCase):
                 MBX_DISABLE="1",
                 MARE_ACCEPT_MIN_FREE_GB="0",
             )
+            env.pop("MARE_EVIDENCE_BASE", None)
+            env.pop("MARE_UI_RATCHET_BASE", None)
             result = subprocess.run(
                 ["sh", "scripts/accept.sh"],
                 cwd=root,
@@ -636,6 +808,8 @@ class AcceptanceCounterProofTests(unittest.TestCase):
                 MBX_DISABLE="0",
                 MARE_ACCEPT_MIN_FREE_GB="0",
             )
+            env.pop("MARE_EVIDENCE_BASE", None)
+            env.pop("MARE_UI_RATCHET_BASE", None)
             result = subprocess.run(
                 ["sh", "scripts/accept.sh"],
                 cwd=root,
