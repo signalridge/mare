@@ -70,23 +70,21 @@ end
 local Fiber = class("Fiber")
 M.Fiber = Fiber
 
--- extension X1: the execution context each user disposer was collected in
-local disposerScopes = setmetatable({}, { __mode = "k" })
-
-local function remember(scope, d)
-  if scope and getmetatable(d) ~= M.Disposer and not future.isInternal(d) then
-    disposerScopes[d] = scope
+-- extension X1: a user disposer runs in the execution context it was collected
+-- in. Each registration gets its own entry (a library-internal closure over the
+-- disposer and that scope), so one function collected from two contexts keeps
+-- both. Library disposers (effect wrappers, internal closures) are kept as is.
+local function remember(host, scope, d)
+  if scope == nil or getmetatable(d) == M.Disposer or future.isInternal(d) then
+    return d
   end
+  return future.internal(function()
+    return future.run(host, scope, d)
+  end)
 end
 
--- library disposers (effect wrappers) run inline; a user disposer runs in the
--- context it was collected in (inline when that is the running one)
 local function callDisposer(host, d)
-  local scope = disposerScopes[d]
-  if scope == nil then
-    return future.call(host, d)
-  end
-  return future.run(host, scope, d)
+  return future.call(host, d)
 end
 
 -- an effect disposer: callable, awaitable, carries `[Context.effect]` meta
@@ -120,8 +118,7 @@ function Fiber:constructor(parent, config, inject, runtime, getOuterStack)
   local this = self
 
   local function collect(dispose)
-    remember(this._scope, dispose)
-    this._disposables:push(dispose)
+    this._disposables:push(remember(this.ctx.host, this._scope, dispose))
   end
 
   if runtime then
@@ -157,6 +154,17 @@ function Fiber:constructor(parent, config, inject, runtime, getOuterStack)
           this.ctx.registry:_unregister(rt)
         end
         this:_setEpoch(INACTIVE)
+        -- A7 (dsh V6): a PENDING fiber can already own effects (an
+        -- internal/plugin observer, `fiber.ctx:effect`). Its epoch was already
+        -- INACTIVE, so `_setEpoch()` drove no transition: unload that
+        -- pre-activation work explicitly before reporting disposal complete.
+        -- (only then: without effects the transitions stay upstream's)
+        if not this.inertia and this._disposables:length() > 0 then
+          this:_updateState(function()
+            this.inertia = this:_unload()
+            return UNLOADING
+          end)
+        end
         -- `inertia` never rejects: `_reload` and `_unload` both log their
         -- own work errors. A rejection here would mean the logger itself
         -- failed, so let it propagate.
@@ -332,28 +340,57 @@ function Fiber:effect(execute, lbl)
 
   local disposables = {}
   local unregister
-  local function dispose()
+  -- A7 (dsh V6): a cleanup in progress; the wrapper stays registered until it
+  -- settles, so an unload of the fiber joins it instead of skipping it
+  local inFlight
+  local function remove()
     if unregister then
       unregister()
       unregister = nil
     end
+  end
+  local function dispose()
     local task
     local list = disposables
     disposables = {}
-    for i = #list, 1, -1 do
-      local d = list[i]
-      if task then
-        task = task:_next(function()
-          return callDisposer(host, d)
-        end)
-      else
-        local result = callDisposer(host, d)
-        if future.isThenable(result) then
-          task = Future.resolve(host, result)
+    local ok, err = pcall(function()
+      for i = #list, 1, -1 do
+        local d = list[i]
+        if task then
+          task = task:_next(function()
+            return callDisposer(host, d)
+          end)
+        else
+          local result = callDisposer(host, d)
+          if future.isThenable(result) then
+            task = Future.resolve(host, result)
+          end
         end
       end
+    end)
+    if not ok then
+      remove()
+      error(err, 0)
     end
-    return task
+    if not task then
+      remove()
+      return nil
+    end
+    local pending
+    pending = task:_next(function()
+      remove()
+      if inFlight == pending then
+        inFlight = nil
+      end
+    end, function(reason)
+      remove()
+      if inFlight == pending then
+        inFlight = nil
+      end
+      error(reason, 0)
+    end)
+    inFlight = pending
+    return pending
   end
 
   local meta = { label = lbl, children = {} }
@@ -366,8 +403,7 @@ function Fiber:effect(execute, lbl)
     epoch = true,
     scope = scope,
     collect = function(d)
-      remember(scope, d)
-      disposables[#disposables + 1] = d
+      disposables[#disposables + 1] = remember(host, scope, d)
       this._disposables:delete(d)
       local m = type(d) == "table" and proto.get(d, S.effect, d)
       if m then
@@ -385,7 +421,7 @@ function Fiber:effect(execute, lbl)
   rawset(wrapper, S.effect, meta)
   wrapper._dispose = function()
     if not runner.epoch then
-      return nil
+      return inFlight
     end
     runner.epoch = false
     if settingUp then
@@ -394,9 +430,12 @@ function Fiber:effect(execute, lbl)
       return f
     end
     if task then
-      return task:_next(function()
+      local pending
+      pending = task:_next(function()
         return dispose()
       end)
+      inFlight = pending
+      return pending
     end
     return dispose()
   end

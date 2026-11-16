@@ -24,6 +24,37 @@ M.isFuture = isFuture
 
 local queues = setmetatable({}, { __mode = "k" })
 
+-- extension X1 (fidelity B2-1): the host a context or a Future exposes is a
+-- facade whose `spawn` starts work in the caller's own context, never in the
+-- host's root context; only this module reaches the real host (the job queue's
+-- own tasks), through this private map
+local realHosts = setmetatable({}, { __mode = "k" })
+
+local function root(host)
+  return realHosts[host] or host
+end
+
+---The facade of `host` for contexts and Futures (idempotent). Without
+---`capture` its `spawn` is the host's; with it, `spawn` runs in the caller's
+---captured context.
+function M.facade(host)
+  if realHosts[host] then
+    return host
+  end
+  local capture = host.capture
+  local facade = {
+    latch = host.latch,
+    sleep = host.sleep,
+    now = host.now,
+    capture = capture,
+    spawn = capture and function(fn)
+      capture().spawn(fn)
+    end or host.spawn,
+  }
+  realHosts[facade] = host
+  return facade
+end
+
 -- Tasks spawned by the library remember their host (see `M.spawn`).
 local taskHosts = setmetatable({}, { __mode = "k" })
 
@@ -32,7 +63,7 @@ local taskHosts = setmetatable({}, { __mode = "k" })
 -- after `spawn` returns, and opening a latch never resumes waiters inline.
 local function defer(host, fn)
   local latch = host.latch()
-  host.spawn(function()
+  root(host).spawn(function()
     taskHosts[coroutine.running()] = host
     latch:wait()
     fn()
@@ -57,7 +88,7 @@ local function startDrainer(host, q)
       local ok, err = pcall(j)
       if not ok then
         -- report like an uncaught error of its own task; the queue goes on
-        host.spawn(function()
+        root(host).spawn(function()
           error(err, 0)
         end)
       end
@@ -143,6 +174,15 @@ function M.run(host, scope, fn, ...)
   end
   if not drainers[coroutine.running()] then
     return M.runSync(host, scope, fn, ...)
+  end
+  return M.start(host, scope, fn, ...)
+end
+
+---Start a user callback as its own task in `scope` and return a Future of its
+---result (with `scope` nil: call it inline, as `M.call`).
+function M.start(host, scope, fn, ...)
+  if scope == nil then
+    return M.call(host, fn, ...)
   end
   local args = table.pack(...)
   local f, resolve, reject = Future.withResolvers(host)
@@ -492,9 +532,15 @@ end
 
 -- ambient host ----------------------------------------------------------------
 
----Spawn `fn` as a host task that knows its host.
+---Spawn `fn` as a host task that knows its host. On a host with `capture` it
+---starts in the caller's context (fidelity B2-1: public, so it never reaches
+---the host's root context).
 function M.spawn(host, fn)
-  host.spawn(function()
+  local real = root(host)
+  local spawn = real.capture and function(body)
+    real.capture().spawn(body)
+  end or real.spawn
+  spawn(function()
     taskHosts[coroutine.running()] = host
     fn()
   end)

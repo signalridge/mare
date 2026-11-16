@@ -36,6 +36,8 @@ end
 function Context.new(options)
   local host = options and options.host
   assert(type(host) == "table" and host.spawn and host.latch, "Context.new: options.host (cordis.Host) is required")
+  -- fidelity B2-1: contexts carry the host's facade (future.facade), not the host
+  host = require("cordis.future").facade(host)
   local Fiber = require("cordis.fiber").Fiber
   local reflect = require("cordis.reflect")
   local RegistryService = require("cordis.registry").RegistryService

@@ -245,6 +245,12 @@ function M.interpolate(ctx, value, getTrace, path)
     -- a table with a metatable (defaults through `__index`, a class instance):
     -- its own fields are interpolated like an object's (utils.ts:41); it is
     -- copied, keeping the metatable, only if something was evaluated
+    -- a protected metatable (`__metatable`): getmetatable returns that field instead, so the
+    -- table cannot be copied with it; it is kept as an opaque value
+    local mt = getmetatable(value)
+    if type(mt) ~= "table" or rawget(mt, "__metatable") ~= nil then
+      return value
+    end
     -- such tables may refer back to themselves; a cycle is left as it is
     if visiting[value] then
       return value
@@ -267,7 +273,7 @@ function M.interpolate(ctx, value, getTrace, path)
     if not changed then
       return value
     end
-    return setmetatable(result, getmetatable(value))
+    return setmetatable(result, mt)
   elseif M.isArray(value) then
     local result = {}
     for index, item in ipairs(value) do

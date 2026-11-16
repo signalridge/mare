@@ -125,7 +125,7 @@ end
 
 ---@deprecated
 function EventsService:dispatch(mode, args)
-  local thisArg, hooks, _, rest = self:_resolve(mode, table.unpack(args, 1, args.n or #args))
+  local thisArg, hooks = self:_resolve(mode, table.unpack(args, 1, args.n or #args))
   local host = self.ctx.host
   local result = {}
   for i, hook in ipairs(hooks) do
@@ -138,13 +138,8 @@ function EventsService:dispatch(mode, args)
         end
         return nil
       end
-      local extra = table.pack(...)
-      local all = table.pack(table.unpack(rest, 1, rest.n))
-      for j = 1, extra.n do
-        all[all.n + j] = extra[j]
-      end
-      all.n = all.n + extra.n
-      return invoke(host, hook, thisArg, all)
+      -- upstream (events.ts:96-106) passes only the closure's own arguments (fidelity B1-3)
+      return invoke(host, hook, thisArg, table.pack(...))
     end
   end
   return result
@@ -157,13 +152,28 @@ local function label(name)
   return string.format('"%s"', tostring(name))
 end
 
-function EventsService:parallel(...)
+local function parallel(self, ...)
   local thisArg, hooks, name, args = self:_resolve("parallel", ...)
   local host = self.ctx.host
   local tasks = {}
   for i, hook in ipairs(hooks) do
     if hook.removed then
       tasks[i] = nil
+    elseif hook.scope then
+      -- extension X1: each listener starts as its own task in its registrant's
+      -- context, so one that blocks natively does not delay the others
+      local ok, result = pcall(future.start, host, hook.scope, function()
+        -- tasks start in order: one removed by an earlier listener is skipped
+        if hook.removed then
+          return nil
+        end
+        return invoke(host, hook, thisArg, args)
+      end)
+      if ok then
+        tasks[i] = Future.resolve(host, result)
+      else
+        tasks[i] = Future.reject(host, result)
+      end
     else
       local ok, result = pcall(invoke, host, hook, thisArg, args)
       if ok then
@@ -223,7 +233,7 @@ function EventsService:_emitIsolated(onError, ...)
   end
 end
 
-function EventsService:serial(...)
+local function serial(self, ...)
   local thisArg, hooks, _, args = self:_resolve("serial", ...)
   local host = self.ctx.host
   local f, resolve, reject = Future.withResolvers(host)
@@ -274,6 +284,9 @@ function EventsService:waterfall(...)
   local host = self.ctx.host
   local inner = args[args.n]
   args = table.pack(table.unpack(args, 1, args.n - 1))
+  -- extension X1: the terminal `inner` belongs to the caller of `waterfall`; it
+  -- runs in the caller's context, not in the last listener's
+  local callerScope = future.capture(host)
   local index = 0
   local dispatch
   dispatch = function()
@@ -283,7 +296,7 @@ function EventsService:waterfall(...)
     end
     local hook = hooks[index]
     if not hook then
-      return inner()
+      return future.runSync(host, callerScope, inner)
     end
     local called = false
     local function nextFn()
@@ -296,6 +309,24 @@ function EventsService:waterfall(...)
     return invoke(host, hook, thisArg, args, nextFn)
   end
   return dispatch()
+end
+
+-- `parallel` / `serial` are async upstream (events.ts:108, :126): an error while
+-- resolving the dispatch rejects the returned Future (fidelity B1-2)
+function EventsService:parallel(...)
+  local ok, result = pcall(parallel, self, ...)
+  if ok then
+    return result
+  end
+  return Future.reject(self.ctx.host, result)
+end
+
+function EventsService:serial(...)
+  local ok, result = pcall(serial, self, ...)
+  if ok then
+    return result
+  end
+  return Future.reject(self.ctx.host, result)
 end
 
 function EventsService:register(lbl, name, callback, options)
@@ -350,7 +381,18 @@ function EventsService:on(name, listener, options)
   -- handle special events
   self.ctx.fiber:assertActive()
   listener = self.ctx.reflect:bind(listener)
-  local result = self:bail(self.ctx, "internal/listener", name, listener, options)
+  -- extension X1: a listener handed to `internal/listener` (e.g. the per-fiber
+  -- `internal/update` hooks) still runs in its registrant's context
+  local host = self.ctx.host
+  local scope = future.capture(host)
+  local special = listener
+  if scope then
+    local bound = listener
+    special = function(...)
+      return future.runSync(host, scope, bound, ...)
+    end
+  end
+  local result = self:bail(self.ctx, "internal/listener", name, special, options)
   if result then
     return result
   end

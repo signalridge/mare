@@ -22,6 +22,8 @@ return function(prims)
 	function host.latch()
 		local token = mare.task.token()
 		return {
+			-- the mare token behind this latch, for host.sleep(ms, latch)
+			_token = token,
 			open = function()
 				token:cancel()
 			end,
@@ -33,11 +35,15 @@ return function(prims)
 
 	-- mare.task.sleep takes whole milliseconds (it truncates): round a positive fraction up so
 	-- that a timer never fires before its deadline (plug-b12 #6)
-	function host.sleep(ms)
-		if ms > 0 then
-			mare.task.sleep(math.ceil(ms))
+	-- with a latch (api-core §1, cordis-lua v0.2.1), the sleep also ends when the latch opens:
+	-- a cleared timer's task ends at once
+	function host.sleep(ms, latch)
+		local token = latch and latch._token
+		ms = ms > 0 and math.ceil(ms) or 0
+		if token then
+			mare.task.sleep(ms, token)
 		else
-			mare.task.sleep(0)
+			mare.task.sleep(ms)
 		end
 	end
 

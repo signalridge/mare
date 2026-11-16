@@ -11,9 +11,18 @@ local Future = cordis.Future
 local unpack = table.unpack
 local future = require("cordis.future")
 
--- extension X1: a timer task runs in the execution context it was scheduled in
-local function spawn(host, fn)
-  future.spawnIn(host, future.capture(host), fn)
+-- extension X1: a timer task runs in `scope`, the execution context its callback was handed in
+-- (captured when the timer was scheduled, or when throttle / debounce was created)
+local function spawn(host, scope, fn)
+  future.spawnIn(host, scope, fn)
+end
+
+-- Node's timers run a delay below 1 ms (0, negative) at 1 ms (TD-1)
+local function delayOf(ms)
+  if type(ms) ~= "number" or ms ~= ms or ms < 1 then
+    return 1
+  end
+  return ms
 end
 
 -- A timer callback that raises is an uncaught exception upstream; here it is
@@ -30,21 +39,27 @@ local TimerService = cordis.class("TimerService", cordis.Service)
 -- Sleep until `deadline` (host.now() time). The deadline is taken when the
 -- timer is registered, as with `setTimeout`, since a host may start the task
 -- that waits for it later.
-local function sleepUntil(host, deadline)
+-- A deadline already reached still yields one turn of the host (`sleep(0)`), so a timer whose
+-- callback overruns its period cannot keep the task from yielding (fidelity B1-4). The handle's
+-- latch ends the sleep early when the timer is cleared, on a host whose sleep takes it (B1-5).
+local function sleepUntil(host, deadline, latch)
   local rest = deadline - host.now()
-  if rest > 0 then
-    host.sleep(rest)
-  end
+  host.sleep(rest > 0 and rest or 0, latch)
 end
 
--- `setTimeout(fn, ms, ...args)` on the host; returns the handle for `clear`
-local function setTimeout(ctx, fn, ms, ...)
+-- a timer handle: `clear` sets the flag and opens the latch
+local function handleOf(host)
+  return { cancelled = false, latch = host.latch() }
+end
+
+-- `setTimeout(fn, ms, ...args)` on the host in `scope`; returns the handle for `clear`
+local function setTimeoutIn(ctx, scope, fn, ms, ...)
   local host = ctx.host
   local args = table.pack(...)
-  local handle = { cancelled = false }
-  local deadline = host.now() + ms
-  spawn(host, function()
-    sleepUntil(host, deadline)
+  local handle = handleOf(host)
+  local deadline = host.now() + delayOf(ms)
+  spawn(host, scope, function()
+    sleepUntil(host, deadline, handle.latch)
     if handle.cancelled then
       return
     end
@@ -54,16 +69,22 @@ local function setTimeout(ctx, fn, ms, ...)
   return handle
 end
 
+-- `setTimeout(fn, ms, ...args)`: in the context of the caller
+local function setTimeout(ctx, fn, ms, ...)
+  return setTimeoutIn(ctx, future.capture(ctx.host), fn, ms, ...)
+end
+
 -- `setInterval(fn, ms)` on the host
 local function setInterval(ctx, fn, ms)
   local host = ctx.host
-  local handle = { cancelled = false }
+  local handle = handleOf(host)
+  local period = delayOf(ms)
   local deadline = host.now()
-  spawn(host, function()
+  spawn(host, future.capture(host), function()
     while true do
       -- ticks missed while the task was not running are skipped, not replayed
-      deadline = math.max(deadline + ms, host.now())
-      sleepUntil(host, deadline)
+      deadline = math.max(deadline + period, host.now())
+      sleepUntil(host, deadline, handle.latch)
       if handle.cancelled then
         return
       end
@@ -77,6 +98,7 @@ end
 local function clear(handle)
   if handle then
     handle.cancelled = true
+    handle.latch:open()
   end
 end
 
@@ -251,12 +273,15 @@ function TimerService:_schedule(label, trigger)
   }, Scheduled)
 end
 
+-- extension X1 (b60 #5): the callback runs in the context it was handed in, captured here; the
+-- leading call runs in it synchronously, trailing calls start as tasks in it
 function TimerService:throttle(callback, delay, noTrailing)
   local host = self.ctx.host
+  local scope = future.capture(host)
   local lastCall = -math.huge
   local function execute(...)
     lastCall = host.now()
-    callback(...)
+    future.runSync(host, scope, callback, ...)
   end
   return self:_schedule("ctx.throttle()", function(args)
     local now = host.now()
@@ -264,15 +289,16 @@ function TimerService:throttle(callback, delay, noTrailing)
     if remaining <= 0 then
       execute(unpack(args, 1, args.n))
     elseif not noTrailing then
-      return setTimeout(self.ctx, execute, remaining, unpack(args, 1, args.n))
+      return setTimeoutIn(self.ctx, nil, execute, remaining, unpack(args, 1, args.n))
     end
   end)
 end
 
 function TimerService:debounce(callback, delay)
   local host = self.ctx.host
+  local scope = future.capture(host)
   return self:_schedule("ctx.debounce()", function(args)
-    return setTimeout(self.ctx, callback, delay, unpack(args, 1, args.n))
+    return setTimeoutIn(self.ctx, scope, callback, delay, unpack(args, 1, args.n))
   end)
 end
 
