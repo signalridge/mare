@@ -26,9 +26,12 @@ def native_path(path):
 
 class AcceptanceTempTests(unittest.TestCase):
     def test_short_disk_tmp_and_only_new_residue_fail(self):
-        with tempfile.TemporaryDirectory(
-            prefix="mare-accept-preexisting-", dir=native_path("/tmp")
-        ) as old:
+        with (
+            tempfile.TemporaryDirectory(prefix="mare-accept-legacy-") as legacy_tmp,
+            tempfile.TemporaryDirectory(
+                prefix="mare-accept-preexisting-", dir=legacy_tmp
+            ) as old,
+        ):
             # "nobinary": cargo reports no mare executable, so the required docs check cannot
             # run, and the stale debug/mare in the shared target directory must not stand in;
             # "triple": CARGO_BUILD_TARGET puts the binary under a target-triple directory
@@ -123,7 +126,13 @@ class AcceptanceTempTests(unittest.TestCase):
                     (sibling / ".tmp-old").touch()
                     try:
                         result = subprocess.run(
-                            ["sh", "scripts/accept.sh", "--allow-no-git"],
+                            [
+                                "sh",
+                                "scripts/accept.sh",
+                                "--allow-no-git",
+                                "--selftest-legacy-tmp-dir",
+                                shell_path(legacy_tmp),
+                            ],
                             cwd=root,
                             check=False,
                             env=env,
@@ -185,7 +194,8 @@ class AcceptanceTempTests(unittest.TestCase):
                                 "crates/mare-cli/tests/test_pty_cleanup.py", invocations
                             )
                         self.assertEqual(
-                            "new /tmp residue:" in result.stdout + result.stderr,
+                            f"new {shell_path(legacy_tmp)} residue:"
+                            in result.stdout + result.stderr,
                             leak == "legacy",
                         )
                         for line in (root / "log").read_text().splitlines():
@@ -221,6 +231,34 @@ class AcceptanceTempTests(unittest.TestCase):
                         self.assertFalse(list(temp_root.glob("mare-accept.*")))
                     finally:
                         shutil.rmtree(residue, ignore_errors=True)
+
+    def test_legacy_tmp_dir_env_var_is_rejected(self):
+        accept_sh = Path(__file__).with_name("accept.sh")
+        for value in ("/tmp/fake", ""):
+            with self.subTest(value=value):
+                env = dict(os.environ, MARE_ACCEPT_LEGACY_TMP_DIR=value)
+                result = subprocess.run(
+                    ["sh", str(accept_sh), "--help"],
+                    check=False,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                )
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertIn(
+                    "MARE_ACCEPT_LEGACY_TMP_DIR env var is not permitted",
+                    result.stderr,
+                )
+
+        bad_flag = subprocess.run(
+            ["sh", str(accept_sh), "--selftest-legacy-tmp-dir", ""],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        self.assertEqual(bad_flag.returncode, 2, bad_flag.stdout + bad_flag.stderr)
 
     def test_multi_commit_branch_reports_without_blocking_when_earlier_commit_lacks_evidence(self):
         # Scenario adapted from dsh scripts/change-scope.spec.ts:100-119,129-143
@@ -276,6 +314,7 @@ class AcceptanceTempTests(unittest.TestCase):
             )
             py_wrapper.chmod(0o755)
 
+            (root / "legacy-tmp").mkdir()
             env = dict(
                 os.environ,
                 HOME=shell_path(root / "home"),
@@ -318,7 +357,12 @@ class AcceptanceTempTests(unittest.TestCase):
             )
 
             result = subprocess.run(
-                ["sh", "scripts/accept.sh"],
+                [
+                    "sh",
+                    "scripts/accept.sh",
+                    "--selftest-legacy-tmp-dir",
+                    shell_path(root / "legacy-tmp"),
+                ],
                 cwd=root,
                 check=False,
                 env=env,
@@ -350,7 +394,12 @@ class AcceptanceTempTests(unittest.TestCase):
             (root / "commands").unlink()
             fallback_env = dict(env, MARE_EVIDENCE_BASE=c1_sha)
             fallback = subprocess.run(
-                ["sh", "scripts/accept.sh"],
+                [
+                    "sh",
+                    "scripts/accept.sh",
+                    "--selftest-legacy-tmp-dir",
+                    shell_path(root / "legacy-tmp"),
+                ],
                 cwd=root,
                 check=False,
                 env=fallback_env,
@@ -416,6 +465,7 @@ class AcceptanceTempTests(unittest.TestCase):
         )
         py_wrapper.chmod(0o755)
 
+        (root / "legacy-tmp").mkdir()
         env = dict(
             os.environ,
             HOME=shell_path(root / "home"),
@@ -473,7 +523,12 @@ class AcceptanceTempTests(unittest.TestCase):
 
             # Even if outer environment has MARE_EVIDENCE_BASE set, _setup_evidence_repo cleared it.
             result = subprocess.run(
-                ["sh", "scripts/accept.sh"],
+                [
+                    "sh",
+                    "scripts/accept.sh",
+                    "--selftest-legacy-tmp-dir",
+                    shell_path(root / "legacy-tmp"),
+                ],
                 cwd=root,
                 check=False,
                 env=env,
@@ -518,7 +573,12 @@ class AcceptanceTempTests(unittest.TestCase):
             )
             bad_env = dict(env, MARE_EVIDENCE_BASE="refs/heads/does-not-exist")
             result = subprocess.run(
-                ["sh", "scripts/accept.sh"],
+                [
+                    "sh",
+                    "scripts/accept.sh",
+                    "--selftest-legacy-tmp-dir",
+                    shell_path(root / "legacy-tmp"),
+                ],
                 cwd=root,
                 check=False,
                 env=bad_env,
@@ -729,6 +789,7 @@ class AcceptanceCounterProofTests(unittest.TestCase):
             subprocess.run(["git", "config", "user.name", "Test"], cwd=root, check=True)
             subprocess.run(["git", "config", "commit.gpgsign", "false"], cwd=root, check=True)
             subprocess.run(["git", "commit", "--allow-empty", "-q", "-m", "init"], cwd=root, check=True)
+            (root / "legacy-tmp").mkdir()
             env = dict(
                 os.environ,
                 HOME=shell_path(root / "home"),
@@ -739,7 +800,12 @@ class AcceptanceCounterProofTests(unittest.TestCase):
             env.pop("MARE_EVIDENCE_BASE", None)
             env.pop("MARE_UI_RATCHET_BASE", None)
             result = subprocess.run(
-                ["sh", "scripts/accept.sh"],
+                [
+                    "sh",
+                    "scripts/accept.sh",
+                    "--selftest-legacy-tmp-dir",
+                    shell_path(root / "legacy-tmp"),
+                ],
                 cwd=root,
                 check=False,
                 env=env,
@@ -800,6 +866,7 @@ class AcceptanceCounterProofTests(unittest.TestCase):
             subprocess.run(["git", "config", "user.name", "Test"], cwd=root, check=True)
             subprocess.run(["git", "config", "commit.gpgsign", "false"], cwd=root, check=True)
             subprocess.run(["git", "commit", "--allow-empty", "-q", "-m", "init"], cwd=root, check=True)
+            (root / "legacy-tmp").mkdir()
             env = dict(
                 os.environ,
                 HOME=shell_path(root / "home"),
@@ -811,7 +878,12 @@ class AcceptanceCounterProofTests(unittest.TestCase):
             env.pop("MARE_EVIDENCE_BASE", None)
             env.pop("MARE_UI_RATCHET_BASE", None)
             result = subprocess.run(
-                ["sh", "scripts/accept.sh"],
+                [
+                    "sh",
+                    "scripts/accept.sh",
+                    "--selftest-legacy-tmp-dir",
+                    shell_path(root / "legacy-tmp"),
+                ],
                 cwd=root,
                 check=False,
                 env=env,
@@ -925,6 +997,11 @@ class AcceptanceCounterProofTests(unittest.TestCase):
                 stdout=subprocess.PIPE,
             )
 
+            (root / "legacy-tmp").mkdir()
+            legacy_args = [
+                "--selftest-legacy-tmp-dir",
+                shell_path(root / "legacy-tmp"),
+            ]
             env = dict(
                 os.environ,
                 HOME=shell_path(root / "home"),
@@ -948,7 +1025,7 @@ class AcceptanceCounterProofTests(unittest.TestCase):
                     )
                 with self.subTest(branch=branch):
                     result = subprocess.run(
-                        ["sh", "scripts/accept.sh"],
+                        ["sh", "scripts/accept.sh"] + legacy_args,
                         cwd=root,
                         check=False,
                         env=env,
@@ -994,7 +1071,12 @@ class AcceptanceCounterProofTests(unittest.TestCase):
 
             # With origin/main at base_sha, main==HEAD must not break early.
             result = subprocess.run(
-                ["sh", "scripts/accept.sh"],
+                [
+                    "sh",
+                    "scripts/accept.sh",
+                    "--selftest-legacy-tmp-dir",
+                    shell_path(root / "legacy-tmp"),
+                ],
                 cwd=root,
                 check=False,
                 env=env,
@@ -1024,7 +1106,7 @@ class AcceptanceCounterProofTests(unittest.TestCase):
                 check=True,
             )
             res_ambiguous = subprocess.run(
-                ["sh", "scripts/accept.sh"],
+                ["sh", "scripts/accept.sh"] + legacy_args,
                 cwd=root,
                 check=False,
                 env=env,
@@ -1051,8 +1133,8 @@ class AcceptanceCounterProofTests(unittest.TestCase):
                 check=True,
             )
             for label, cmd, extra_env in (
-                ("flag", ["sh", "scripts/accept.sh", "--sleep-base", base_sha], {}),
-                ("env", ["sh", "scripts/accept.sh"], {"MARE_SLEEP_BASE": base_sha}),
+                ("flag", ["sh", "scripts/accept.sh", "--sleep-base", base_sha] + legacy_args, {}),
+                ("env", ["sh", "scripts/accept.sh"] + legacy_args, {"MARE_SLEEP_BASE": base_sha}),
             ):
                 with self.subTest(override=label):
                     res = subprocess.run(
@@ -1280,6 +1362,7 @@ class AcceptanceCounterProofTests(unittest.TestCase):
                         stdout=subprocess.PIPE,
                     )
 
+                (root / "legacy-tmp").mkdir()
                 env = dict(
                     os.environ,
                     HOME=shell_path(root / "home"),
@@ -1288,7 +1371,12 @@ class AcceptanceCounterProofTests(unittest.TestCase):
                     MARE_ACCEPT_MIN_FREE_GB="0",
                 )
 
-                base_args = ["sh", "scripts/accept.sh"] + (["--no-git"] if with_git_dir else [])
+                base_args = [
+                    "sh",
+                    "scripts/accept.sh",
+                    "--selftest-legacy-tmp-dir",
+                    shell_path(root / "legacy-tmp"),
+                ] + (["--no-git"] if with_git_dir else [])
                 disallowed = subprocess.run(
                     base_args,
                     cwd=root,
@@ -1468,6 +1556,7 @@ if "--rpc" in sys.argv:
         )
         cargo_cmd.chmod(0o755)
 
+        (root / "legacy-tmp").mkdir()
         env = dict(
             os.environ,
             HOME=shell_path(root / "home"),
@@ -1485,7 +1574,13 @@ if "--rpc" in sys.argv:
             root = Path(root)
             scripts, env = self._prepare_release_mode_repo(root)
             result = subprocess.run(
-                ["sh", "scripts/accept.sh", "--release"],
+                [
+                    "sh",
+                    "scripts/accept.sh",
+                    "--release",
+                    "--selftest-legacy-tmp-dir",
+                    shell_path(root / "legacy-tmp"),
+                ],
                 cwd=root,
                 check=False,
                 env=env,

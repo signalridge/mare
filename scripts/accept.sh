@@ -8,6 +8,11 @@
 set -u
 cd "$(dirname "$0")/.." || exit 2
 
+if [ -n "${MARE_ACCEPT_LEGACY_TMP_DIR+x}" ]; then
+	echo "accept: MARE_ACCEPT_LEGACY_TMP_DIR env var is not permitted; use --selftest-legacy-tmp-dir" >&2
+	exit 2
+fi
+
 # Required tools checked upfront (never silently skipped).
 REQUIRED_TOOLS_COMMON="cargo-nextest cargo-deny stylua python3"
 REQUIRED_TOOLS_UNIX="lua-language-server ast-grep lua"
@@ -17,6 +22,7 @@ steps_filter=""
 no_git=0
 allow_no_git=0
 sleep_base_arg=${MARE_SLEEP_BASE:-}
+legacy_tmp_dir="/tmp"
 while [ "$#" -gt 0 ]; do
 	case "$1" in
 		--release)
@@ -48,6 +54,17 @@ while [ "$#" -gt 0 ]; do
 		--sleep-base=*)
 			sleep_base_arg=${1#--sleep-base=}
 			[ -n "$sleep_base_arg" ] || { echo "accept: --sleep-base requires a non-empty argument" >&2; exit 2; }
+			shift
+			;;
+		--selftest-legacy-tmp-dir)
+			[ "$#" -ge 2 ] || { echo "accept: --selftest-legacy-tmp-dir requires an argument" >&2; exit 2; }
+			[ -n "$2" ] || { echo "accept: --selftest-legacy-tmp-dir requires a non-empty argument" >&2; exit 2; }
+			legacy_tmp_dir=$2
+			shift 2
+			;;
+		--selftest-legacy-tmp-dir=*)
+			legacy_tmp_dir=${1#--selftest-legacy-tmp-dir=}
+			[ -n "$legacy_tmp_dir" ] || { echo "accept: --selftest-legacy-tmp-dir requires a non-empty argument" >&2; exit 2; }
 			shift
 			;;
 		-h|--help)
@@ -110,7 +127,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 snapshot_tmp() {
-	for entry in /tmp/mare-*; do
+	for entry in "$legacy_tmp_dir"/mare-*; do
 		[ -e "$entry" ] || [ -L "$entry" ] || continue
 		printf '%s\n' "$entry"
 	done
@@ -153,10 +170,10 @@ while pending and seen < 80:
         print("accept: residue metadata error:", repr(path), str(error))
 PYMETA
 	fi
-	for entry in /tmp/mare-*; do
+	for entry in "$legacy_tmp_dir"/mare-*; do
 		[ -e "$entry" ] || [ -L "$entry" ] || continue
 		if ! grep -Fqx -- "$entry" "$work/tmp-before"; then
-			echo "accept: new /tmp residue: $entry" >&2
+			echo "accept: new $legacy_tmp_dir residue: $entry" >&2
 			leaked=1
 		fi
 	done
