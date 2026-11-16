@@ -33,6 +33,8 @@ mod signature_roundtrip;
 mod streaming;
 mod terminal_event;
 mod thinking_switches;
+mod third_party_anomalies;
+mod third_party_recordings;
 mod tool_result_images;
 mod transport;
 mod wires;

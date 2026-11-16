@@ -1041,3 +1041,15 @@ Copyright (c) 2026 DeepSeek. Full MIT license: `crates/mare-binding/src/time/LIC
     LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
     OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
     SOFTWARE.
+
+## Third-party provider test fixtures (pi-mono, oh-my-pi, opencode, docker-agent, Codex)
+
+Additional provider replay fixtures under `crates/mare-cli/tests/fixtures/third_party/`:
+
+- **`pi-mono/`** (`earendil-works/pi-mono@7ce13c0`, MIT License, `Copyright (c) 2025 Mario Zechner` — see the pi MIT notice above).
+- **`oh-my-pi/`** (`can1357/oh-my-pi@4193d01`, MIT License, `Copyright (c) 2025 Mario Zechner`, `Copyright (c) 2025-2026 Can Bölük`, `Copyright (c) 2026 Stencil Labs, Inc.` — see MIT terms above).
+- **`opencode/`** (`anomalyco/opencode@367d24b`, MIT License, `Copyright (c) 2025 opencode` — see MIT terms above).
+- **`docker-agent/`** (`docker/docker-agent@e4d121b`, Apache License 2.0 — http://www.apache.org/licenses/LICENSE-2.0).
+- **`codex/`** (`openai/codex@5cb38e7`, Apache License 2.0, `Copyright 2025 OpenAI` — see the Codex Apache-2.0 notice above).
+
+See each directory's `SOURCES.md` for per-file upstream paths, commits, and any extraction/modification notes.
