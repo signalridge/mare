@@ -4,6 +4,7 @@ mod budget;
 mod check;
 mod equal;
 mod multiple_of;
+mod shape;
 #[cfg(test)]
 mod tests;
 
@@ -11,6 +12,7 @@ use budget::{build_validator, validate_with_budget};
 use check::{check_output_schema, check_schema, check_value};
 pub use equal::{json_equal, try_json_equal};
 use serde_json::Value;
+pub use shape::shape_empty;
 
 const MAX_DEPTH: usize = 64;
 const MAX_NODES: usize = 10_000;

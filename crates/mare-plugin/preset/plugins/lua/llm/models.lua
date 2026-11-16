@@ -648,7 +648,7 @@ return function(D)
 			end
 			out[#out + 1] = item
 		end
-		return mare.json.array(out)
+		return out
 	end
 
 	local function text(v)
@@ -728,7 +728,7 @@ return function(D)
 				cycleable = flag(d.cycleable),
 				statusline = d.statusline,
 				visible = d.visible,
-				values = mare.json.array(values),
+				values = values,
 				options = detach_param_options(d.options),
 			}
 		end
@@ -756,9 +756,9 @@ return function(D)
 			unavailable_reason = text(unavailable_reason),
 			ready = ready == true,
 			ready_reason = text(ready_reason),
-			efforts = mare.json.array(strings(efforts)),
+			efforts = strings(efforts),
 			default_effort = text(default_effort),
-			parameters = mare.json.array(parameters),
+			parameters = parameters,
 		}
 	end
 
@@ -768,7 +768,7 @@ return function(D)
 		for _, m in ipairs(self:models(caller)) do
 			data[#data + 1] = self:capabilities(caller, m)
 		end
-		return { data = mare.json.array(data) }
+		return { data = data }
 	end
 
 	--- get_model(ref?) -> the descriptor of the session's current model, or of the model `ref`

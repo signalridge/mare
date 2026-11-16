@@ -595,6 +595,51 @@ async fn llm_stream_keeps_a_providers_native_error_code_and_kind() {
         )
         .await;
         assert_eq!(kind, "context_overflow");
+/// An empty Lua table is an array where the contract's schema says array, an object where it
+/// says object (a marked empty array included), and stays as before where it says nothing, for
+/// results and arguments alike, Lua and JSON callers alike. Scenario after Neovim, whose typed
+/// conversion takes `{}` where a Dict is expected (test/functional/lua/ui_event_spec.lua:329
+/// `nvim_set_hl(0, 'Pmenu', {})`, buffer_updates_spec.lua:1065; src/nvim/lua/converter.c:886-889).
+#[tokio::test]
+async fn empty_tables_take_the_shape_the_contract_declares() {
+    local(async {
+        let env = TestEnv::new().await;
+        let host = env.host().faux(json!([])).build().await;
+        expose(&host);
+        exec(
+            &host,
+            r#"
+            local list = { type = 'object', properties = { data = { type = 'array', items = { type = 'string' } },
+                meta = { type = 'object', additionalProperties = { type = 'string' } }, any = {} },
+                required = { 'data', 'meta' }, additionalProperties = false }
+            REMOVE = C:provide('shape', {
+                list = function() return { data = {}, meta = mare.json.array(), any = {} } end,
+                tags = function(_, _, tags, opts) return { data = tags, meta = opts.labels } end,
+            }, { contract = { methods = {
+                list = { doc = 'l', expose = 'both', result = list },
+                tags = { doc = 't', expose = 'both', order = { 'tags', '...' }, result = list,
+                    params = { type = 'object', properties = { tags = { type = 'array', items = { type = 'string' } },
+                        labels = { type = 'object', additionalProperties = { type = 'string' } } },
+                        required = { 'tags', 'labels' }, additionalProperties = false } },
+            } } })
+            P = C:inject('shape')
+            "#,
+        )
+        .await;
+        // a Lua caller: results and arguments validate with plain empty tables
+        exec(&host, "local r = P:list(); assert(next(r.data) == nil and next(r.meta) == nil)").await;
+        exec(&host, "local r = P:tags({}, { labels = mare.json.array() }); assert(next(r.data) == nil)").await;
+        // a JSON caller: arrays where the schema says array, objects where it says object; the
+        // untyped field keeps the old encoding (an empty table is an object)
+        let listed: String = eval(&host, "return mare.json.encode(C:call_service('shape', 'list', {}))").await;
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&listed).unwrap(),
+            json!({ "data": [], "meta": {}, "any": {} })
+        );
+        let tagged: String =
+            eval(&host, "return mare.json.encode(C:call_service('shape', 'tags', { tags = {}, labels = {} }))").await;
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&tagged).unwrap()["data"], json!([]));
+        exec(&host, "assert(REMOVE())").await;
         host.shutdown().await;
     })
     .await

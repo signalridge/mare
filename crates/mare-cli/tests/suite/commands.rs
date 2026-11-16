@@ -399,8 +399,9 @@ async fn status_works_before_and_after_a_provider_reports_quota() {
         expose(&h);
         fake_ui(&h).await;
         global(&h, "CM", h.service_table("commands").unwrap());
-        let empty: String = eval(&h, r#"return mare.json.encode(C:service("usage"):quota_lines(C))"#).await;
-        assert_eq!(empty, "[]");
+        // an empty result passes the array result guard (the schema gives an empty table its shape)
+        let empty: bool = eval(&h, r#"return next(C:service("usage"):quota_lines(C)) == nil"#).await;
+        assert!(empty);
         exec(&h, r#"CM:run(nil, "/status")"#).await;
         let ov = last_overlay(&h).await;
         assert!(ov.contains("tokens") && !ov.contains("rate limits"), "{ov}");

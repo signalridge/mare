@@ -165,9 +165,13 @@ fn guard(
                 return failure(lua, &enter_meta, "denied", message);
             }
             if let Some((spec, arguments)) = &check {
-                let checked = super::contracts::positional_object(lua, spec, args)
-                    .map_err(|e| e.to_string())
-                    .and_then(|object| arguments.validate(&object));
+                let checked = super::contracts::positional_object(lua, spec, args).map_err(|e| e.to_string()).and_then(
+                    |mut object| {
+                        // an empty table is the container the parameter schema declares
+                        mare_shared::schema::shape_empty(&mut object, &spec.params);
+                        arguments.validate(&object)
+                    },
+                );
                 if let Err(error) = checked {
                     return failure(
                         lua,
@@ -206,6 +210,7 @@ fn guard(
     }
     if let Some(definition) = typed {
         let (registration, response, meta) = (definition.spec.registration, definition.response.clone(), meta.clone());
+        let result_schema = definition.spec.result.clone();
         let (service, method_name, errors) =
             (service.to_owned(), method.to_owned(), super::contracts::method_errors(contract, method));
         guard.set(
@@ -244,7 +249,11 @@ fn guard(
                 }
                 let checked = mare_shared::lua::strict_lua_to_json(lua, value.clone())
                     .map_err(|e| e.to_string())
-                    .and_then(|json| response.validate(&json!({"value": json})));
+                    .and_then(|mut json| {
+                        // an empty table is the container the result schema declares
+                        mare_shared::schema::shape_empty(&mut json, &result_schema);
+                        response.validate(&json!({"value": json}))
+                    });
                 match checked {
                     Ok(()) => Ok((value, Value::Nil)),
                     Err(error) => Ok((
@@ -356,6 +365,9 @@ impl Kernel {
         if !mare_shared::authority::permits(name, method, definition.spec.access_name()) {
             return Err(ServiceCallError::Denied);
         }
+        // JSON from a Lua caller (ctx:call_service) may hold empty tables: the schema decides
+        let mut arguments = arguments;
+        mare_shared::schema::shape_empty(&mut arguments, &definition.spec.params);
         definition.arguments.validate(&arguments).map_err(ServiceCallError::Arguments)?;
         let arguments = mare_shared::lua::json_to_lua_lossless(self.lua(), &arguments)?;
         let context = mare_shared::exec_ctx::current(self.lua());
@@ -386,8 +398,10 @@ impl Kernel {
         let result = if definition.spec.registration {
             self.hold_registration(&caller, result)?
         } else {
-            mare_shared::lua::strict_lua_to_json(self.lua(), result)
-                .map_err(|error| ServiceCallError::Result(error.to_string()))?
+            let mut json = mare_shared::lua::strict_lua_to_json(self.lua(), result)
+                .map_err(|error| ServiceCallError::Result(error.to_string()))?;
+            mare_shared::schema::shape_empty(&mut json, &definition.spec.result);
+            json
         };
         definition.response.validate(&json!({"value":result})).map_err(ServiceCallError::Result)?;
         Ok(result)
@@ -453,10 +467,12 @@ impl Kernel {
                 .as_ref()
                 .and_then(|exports| exports.methods.get(method))
                 .ok_or_else(|| format!("method_not_found: `{name}.{method}` declares no result"))?;
-            definition.response.clone()
+            (definition.response.clone(), definition.spec.result.clone())
         };
-        let json = mare_shared::lua::strict_lua_to_json(self.lua(), value)
+        let (response, result_schema) = response;
+        let mut json = mare_shared::lua::strict_lua_to_json(self.lua(), value)
             .map_err(|e| format!("invalid_result: {name}.{method}: {e}"))?;
+        mare_shared::schema::shape_empty(&mut json, &result_schema);
         response.validate(&json!({"value": json})).map_err(|e| format!("invalid_result: {name}.{method}: {e}"))
     }
 

@@ -161,7 +161,11 @@ pub(crate) fn settle_error(
 }
 
 /// A coded value whose code this caller may see, or why not.
-fn check(service: &str, declared: &BTreeMap<String, ErrorSpec>, value: ErrorValue) -> Result<ServiceCallError, String> {
+fn check(
+    service: &str,
+    declared: &BTreeMap<String, ErrorSpec>,
+    mut value: ErrorValue,
+) -> Result<ServiceCallError, String> {
     // an `internal` value (an inner call's, passed on unchanged) carries an in-process detail:
     // it is internal again here, never a coded value whose message would go out as it is
     if value.code == "internal" {
@@ -177,14 +181,17 @@ fn check(service: &str, declared: &BTreeMap<String, ErrorSpec>, value: ErrorValu
             value.code, value.message
         ));
     };
-    match (&spec.data, &value.data) {
+    match (&spec.data, value.data.take()) {
         (None, None) => {}
         (None, Some(_)) => return Err(format!("`{}` declares no data but carries some", value.code)),
         (Some(schema), data) => {
-            let data = data.clone().unwrap_or(Json::Null);
+            let mut data = data.unwrap_or(Json::Null);
+            // an empty table is the container the data schema declares
+            mare_shared::schema::shape_empty(&mut data, schema);
             mare_shared::schema::Schema::compile(schema.clone())
                 .and_then(|schema| schema.validate(&data))
                 .map_err(|why| format!("`{}` data does not match its schema: {why}", value.code))?;
+            value.data = Some(data);
         }
     }
     Ok(ServiceCallError::Coded(value))

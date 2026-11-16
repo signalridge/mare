@@ -289,8 +289,7 @@ return {
 
 		--- quota lines per provider (shared with /status): { {text, warning} }
 		function usage.quota_lines(_, _)
-			-- a JSON array even when empty (the contract's result is an array)
-			local out = mare.json.array()
+			local out = {}
 			local names = {}
 			for p in pairs(limits) do
 				names[#names + 1] = p

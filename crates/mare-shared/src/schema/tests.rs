@@ -480,3 +480,41 @@ mod value_tests {
         assert!(super::Schema::compile(serde_json::json!({"type":"boolean"})).is_err());
     }
 }
+
+/// An empty container takes the shape its schema position declares; open positions and
+/// containers with content keep theirs.
+#[test]
+fn empty_containers_take_the_declared_shape() {
+    use serde_json::json;
+    let array = json!({ "type": "array" });
+    let object = json!({ "type": "object" });
+    let cases = [
+        (json!({}), array.clone(), json!([])),
+        (json!([]), object.clone(), json!({})),
+        (json!({}), json!({ "type": ["array", "null"] }), json!([])),
+        (json!({}), json!({ "anyOf": [{ "type": "array" }, { "type": "string" }] }), json!([])),
+        (json!({}), json!({ "type": ["array", "object"] }), json!({})),
+        (json!({}), json!({}), json!({})),
+        (json!([]), json!({}), json!([])),
+        (json!({ "a": 1 }), array.clone(), json!({ "a": 1 })),
+        (
+            json!({ "data": {}, "meta": [], "rows": [{ "tags": {} }] }),
+            json!({ "type": "object", "properties": {
+                "data": array,
+                "meta": { "type": "object", "additionalProperties": { "type": "string" } },
+                "rows": { "type": "array", "items": { "type": "object", "properties": { "tags": { "type": "array" } } } },
+            } }),
+            json!({ "data": [], "meta": {}, "rows": [{ "tags": [] }] }),
+        ),
+        (
+            json!({ "x": {} }),
+            json!({ "type": "object", "additionalProperties": { "type": "array" } }),
+            json!({ "x": [] }),
+        ),
+    ];
+    for (mut value, schema, want) in cases {
+        let given = value.clone();
+        super::shape_empty(&mut value, &schema);
+        assert_eq!(value, want, "{given} under {schema}");
+    }
+}
