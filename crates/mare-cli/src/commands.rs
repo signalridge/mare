@@ -70,6 +70,11 @@ pub(crate) async fn dispatch(cmd: &Cmd, cli: &Cli, cwd: &Path) -> Result<Option<
             };
             Ok(Some(code))
         }
+        Cmd::Test { paths, filter, update_snapshots } => {
+            let no_plugins = cli.no_plugins || cli.clean;
+            let trusted = !cli.no_approve && (cli.approve || mare_config::trust::decision(cwd).unwrap_or(false));
+            Ok(Some(crate::test_cmd::run(cwd, trusted, no_plugins, paths, filter.as_deref(), *update_snapshots).await?))
+        }
         Cmd::Mcp { action } => {
             let (name, server) = match action {
                 McpCmd::List => ("list", None),

@@ -41,6 +41,12 @@ function mare.test.expect.error(fn, pattern, msg) end
 ---@param msg? string
 function mare.test.expect.match(str, pattern, msg) end
 
+--- Assert that `value` matches the stored snapshot beside the spec file (`snapshots/<spec_stem>__<name>.snap`).
+--- When `name` is omitted, it is derived from the current test case name.
+---@param value any
+---@param name? string
+function mare.test.expect.snapshot(value, name) end
+
 --- Group related spec cases under a named suite (may be nested).
 ---@param name string
 ---@param fn fun()

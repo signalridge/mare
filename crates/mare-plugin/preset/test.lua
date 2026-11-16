@@ -3,7 +3,10 @@
 -- Returns (public_api, run_spec); the host stores `run_spec` in the Lua registry
 -- so normal runtime callers only see the pure public functions.
 
+local snapshot_io = ...
 local active_suite = nil
+local active_spec = nil
+local active_test = nil
 
 local function format_value(v, depth, seen)
 	depth = depth or 0
@@ -151,6 +154,235 @@ function expect.match(str, pattern, msg)
 	end
 end
 
+local function serialize_snapshot_value(v, indent, seen)
+	local t = type(v)
+	if t == "string" then
+		return string.format("%q", v)
+	elseif t ~= "table" then
+		return tostring(v)
+	end
+	if seen[v] then
+		return "<cycle>"
+	end
+	if next(v) == nil then
+		return is_json_array(v) and "[]" or "{}"
+	end
+	seen[v] = true
+	local pad = string.rep("  ", indent)
+	local child_pad = string.rep("  ", indent + 1)
+	local lines = { "{" }
+	local n = #v
+	local used = {}
+	for i = 1, n do
+		used[i] = true
+		lines[#lines + 1] = child_pad .. serialize_snapshot_value(v[i], indent + 1, seen) .. ","
+	end
+	local keys = {}
+	for k in pairs(v) do
+		if not used[k] then
+			keys[#keys + 1] = k
+		end
+	end
+	table.sort(keys, function(a, b)
+		local ta, tb = type(a), type(b)
+		if ta ~= tb then
+			return ta < tb
+		end
+		return tostring(a) < tostring(b)
+	end)
+	for _, k in ipairs(keys) do
+		local ks = (type(k) == "string" and k:match("^[%a_][%w_]*$")) and k
+			or ("[" .. serialize_snapshot_value(k, indent + 1, seen) .. "]")
+		lines[#lines + 1] = child_pad .. ks .. " = " .. serialize_snapshot_value(v[k], indent + 1, seen) .. ","
+	end
+	lines[#lines + 1] = pad .. "}"
+	seen[v] = nil
+	return table.concat(lines, "\n")
+end
+
+local function serialize_snapshot(v)
+	if type(v) == "string" then
+		return v
+	end
+	return serialize_snapshot_value(v, 0, {})
+end
+
+local function split_lines(s)
+	local lines = {}
+	local start = 1
+	while true do
+		local nl = string.find(s, "\n", start, true)
+		if not nl then
+			lines[#lines + 1] = string.sub(s, start)
+			break
+		end
+		lines[#lines + 1] = string.sub(s, start, nl - 1)
+		start = nl + 1
+	end
+	return lines
+end
+
+local function line_diff(expected, actual)
+	local a = split_lines(expected)
+	local b = split_lines(actual)
+	local na, nb = #a, #b
+	if na * nb > 250000 then
+		local out = {}
+		local max_n = na > nb and na or nb
+		for i = 1, max_n do
+			if a[i] ~= b[i] then
+				if a[i] ~= nil then
+					out[#out + 1] = "- " .. a[i]
+				end
+				if b[i] ~= nil then
+					out[#out + 1] = "+ " .. b[i]
+				end
+			end
+		end
+		return table.concat(out, "\n")
+	end
+
+	local dp = {}
+	for i = 0, na do
+		dp[i] = {}
+		dp[i][0] = 0
+	end
+	for j = 0, nb do
+		dp[0][j] = 0
+	end
+	for i = 1, na do
+		for j = 1, nb do
+			if a[i] == b[j] then
+				dp[i][j] = dp[i - 1][j - 1] + 1
+			else
+				local up = dp[i - 1][j]
+				local left = dp[i][j - 1]
+				dp[i][j] = up >= left and up or left
+			end
+		end
+	end
+
+	local ops = {}
+	local i, j = na, nb
+	while i > 0 or j > 0 do
+		if i > 0 and j > 0 and a[i] == b[j] then
+			ops[#ops + 1] = "  " .. a[i]
+			i = i - 1
+			j = j - 1
+		elseif j > 0 and (i == 0 or dp[i][j - 1] >= dp[i - 1][j]) then
+			ops[#ops + 1] = "+ " .. b[j]
+			j = j - 1
+		else
+			ops[#ops + 1] = "- " .. a[i]
+			i = i - 1
+		end
+	end
+
+	local out = {}
+	for k = #ops, 1, -1 do
+		out[#out + 1] = ops[k]
+	end
+	return table.concat(out, "\n")
+end
+
+local function sanitize_snapshot_name(name)
+	local safe = name:gsub("[^%w%-_]+", "_"):gsub("^_+", ""):gsub("_+$", "")
+	if safe == "" then
+		return "snapshot"
+	end
+	return safe
+end
+
+local function split_spec_path(path)
+	local normalized = path:gsub("\\", "/")
+	local dir, file = normalized:match("^(.*)/([^/]+)$")
+	if not dir then
+		return "", normalized
+	end
+	return dir, file
+end
+
+local function parse_snapshot_body(raw)
+	if raw == nil then
+		return nil
+	end
+	local body = raw:match("^%-%-%-\n.-\n%-%-%-\n(.*)$")
+	if body ~= nil then
+		return body
+	end
+	return raw
+end
+
+function expect.snapshot(value, name)
+	if not active_test then
+		error("expect.snapshot(value, name?) can only be called inside it()", 2)
+	end
+	if not active_spec or type(active_spec.spec_path) ~= "string" or active_spec.spec_path == "" then
+		error("expect.snapshot(value, name?) requires a file-backed spec", 2)
+	end
+	if not snapshot_io then
+		error("expect.snapshot(value, name?) is unavailable in this runtime", 2)
+	end
+
+	active_test.snapshot_index = active_test.snapshot_index + 1
+	local snap_name = name
+	if snap_name ~= nil then
+		if type(snap_name) ~= "string" or snap_name == "" then
+			error("expect.snapshot(value, name?): name must be a non-empty string", 2)
+		end
+	else
+		snap_name = active_test.full_name
+		if active_test.snapshot_index > 1 then
+			snap_name = snap_name .. " #" .. tostring(active_test.snapshot_index)
+		end
+	end
+
+	local spec_dir, spec_file = split_spec_path(active_spec.spec_path)
+	local spec_stem = spec_file:gsub("%.lua$", "")
+	local safe_name = sanitize_snapshot_name(snap_name)
+	local snap_dir = spec_dir ~= "" and (spec_dir .. "/snapshots") or "snapshots"
+	local snap_path = snap_dir .. "/" .. spec_stem .. "__" .. safe_name .. ".snap"
+	local pending_path = snap_path .. ".new"
+
+	local actual_body = serialize_snapshot(value)
+	local existing_raw = snapshot_io.read_file(snap_path)
+	local expected_body = parse_snapshot_body(existing_raw)
+
+	if existing_raw ~= nil and expected_body == actual_body then
+		snapshot_io.remove_file(pending_path)
+		return
+	end
+
+	local mode = snapshot_io.update_mode(active_spec.update_snapshots == true)
+	local full_content = "---\nsource: " .. spec_file .. "\nname: " .. snap_name .. "\n---\n" .. actual_body
+
+	if mode == "always" or (mode == "unseen" and existing_raw == nil) then
+		local ok, err = snapshot_io.write_file(snap_path, full_content)
+		if not ok then
+			error("failed to write snapshot " .. snap_path .. ": " .. tostring(err), 2)
+		end
+		snapshot_io.remove_file(pending_path)
+		return
+	end
+
+	local pending_hint = ""
+	if mode == "new" or mode == "unseen" then
+		local ok, err = snapshot_io.write_file(pending_path, full_content)
+		if ok then
+			pending_hint = "\nwrote pending snapshot: "
+				.. pending_path
+				.. "\nrun with --update-snapshots or MARE_UPDATE_SNAPSHOTS=always to accept"
+		else
+			pending_hint = "\n(failed to write pending snapshot " .. pending_path .. ": " .. tostring(err) .. ")"
+		end
+	end
+
+	if existing_raw == nil then
+		error("snapshot missing: " .. snap_path .. pending_hint, 2)
+	end
+	error("snapshot mismatch (" .. snap_path .. "):\n" .. line_diff(expected_body, actual_body) .. pending_hint, 2)
+end
+
 local function require_active(api_name)
 	if not active_suite then
 		error("mare.test." .. api_name .. "() can only be called while running a spec", 3)
@@ -236,47 +468,56 @@ local function run_suite(suite, prefix, inherited_before, inherited_after, resul
 	local suite_prefix = prefix == "" and suite.name or (suite.name == "" and prefix or (prefix .. " > " .. suite.name))
 
 	for _, test_case in ipairs(suite.tests) do
-		results.total = results.total + 1
 		local full_name = suite_prefix == "" and test_case.name or (suite_prefix .. " > " .. test_case.name)
-		local ok = true
-		local err_msg = nil
+		local filter = active_spec and active_spec.filter
+		if filter ~= nil and filter ~= "" and not string.find(full_name, filter, 1, true) then
+			results.filtered = results.filtered + 1
+		else
+			results.total = results.total + 1
+			local prev_test = active_test
+			active_test = { full_name = full_name, snapshot_index = 0 }
+			local ok = true
+			local err_msg = nil
 
-		for _, hook in ipairs(befores) do
-			local h_ok, h_err = xpcall(hook, traceback_handler)
-			if not h_ok then
-				ok = false
-				err_msg = h_err
-				break
-			end
-		end
-
-		if ok then
-			local t_ok, t_err = xpcall(test_case.fn, traceback_handler)
-			if not t_ok then
-				ok = false
-				err_msg = t_err
-			end
-		end
-
-		for _, hook in ipairs(afters) do
-			local a_ok, a_err = xpcall(hook, traceback_handler)
-			if not a_ok then
-				if ok then
+			for _, hook in ipairs(befores) do
+				local h_ok, h_err = xpcall(hook, traceback_handler)
+				if not h_ok then
 					ok = false
-					err_msg = a_err
-				else
-					err_msg = tostring(err_msg) .. "\n(after_each error: " .. tostring(a_err) .. ")"
+					err_msg = h_err
+					break
 				end
 			end
-		end
 
-		if ok then
-			results.passed = results.passed + 1
-		else
-			results.failures[#results.failures + 1] = {
-				name = full_name,
-				error = tostring(err_msg),
-			}
+			if ok then
+				local t_ok, t_err = xpcall(test_case.fn, traceback_handler)
+				if not t_ok then
+					ok = false
+					err_msg = t_err
+				end
+			end
+
+			for _, hook in ipairs(afters) do
+				local a_ok, a_err = xpcall(hook, traceback_handler)
+				if not a_ok then
+					if ok then
+						ok = false
+						err_msg = a_err
+					else
+						err_msg = tostring(err_msg) .. "\n(after_each error: " .. tostring(a_err) .. ")"
+					end
+				end
+			end
+
+			active_test = prev_test
+
+			if ok then
+				results.passed = results.passed + 1
+			else
+				results.failures[#results.failures + 1] = {
+					name = full_name,
+					error = tostring(err_msg),
+				}
+			end
 		end
 	end
 
@@ -285,7 +526,7 @@ local function run_suite(suite, prefix, inherited_before, inherited_after, resul
 	end
 end
 
-local function run_spec(chunk_fn)
+local function run_spec(chunk_fn, opts)
 	local root = {
 		name = "",
 		tests = {},
@@ -294,14 +535,19 @@ local function run_spec(chunk_fn)
 		after_each = {},
 	}
 	local prev = active_suite
+	local prev_spec = active_spec
 	active_suite = root
+	active_spec = opts or {}
 	local load_ok, load_err = xpcall(chunk_fn, traceback_handler)
 	active_suite = prev
 
 	if not load_ok then
+		active_spec = prev_spec
 		return {
 			total = 0,
 			passed = 0,
+			filtered = 0,
+			load_error = true,
 			failures = {
 				{
 					name = "<spec>",
@@ -314,9 +560,12 @@ local function run_spec(chunk_fn)
 	local results = {
 		total = 0,
 		passed = 0,
+		filtered = 0,
+		load_error = false,
 		failures = {},
 	}
 	run_suite(root, "", {}, {}, results)
+	active_spec = prev_spec
 	return results
 end
 

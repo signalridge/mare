@@ -25,6 +25,7 @@ mod login;
 mod lua_regressions;
 mod lua_specs;
 mod m8_savefail;
+mod mare_test_cli;
 mod mcp;
 mod net;
 mod net_proxy_linux;

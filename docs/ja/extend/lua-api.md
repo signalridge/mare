@@ -1038,6 +1038,7 @@
 | `mare.test.expect.falsy(value, msg)` | Assert that `value` is falsy (`nil` or `false`). |
 | `mare.test.expect.error(fn, pattern, msg)` | Assert that calling `fn` raises an error, optionally matching Lua pattern `pattern`. |
 | `mare.test.expect.match(str, pattern, msg)` | Assert that string `str` matches Lua pattern `pattern`. |
+| `mare.test.expect.snapshot(value, name)` | Assert that `value` matches the stored snapshot beside the spec file (`snapshots/<spec_stem>__<name>.snap`). When `name` is omitted, it is derived from the current test case name. |
 
 ## mare.text
 

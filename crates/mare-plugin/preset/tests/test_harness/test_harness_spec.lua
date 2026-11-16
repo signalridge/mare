@@ -59,6 +59,14 @@ describe("mare.test", function()
 		end, "boom: %d+")
 	end)
 
+	it("supports deterministic expect.snapshot", function()
+		expect.snapshot({
+			z = "last",
+			a = 1,
+			nested = { items = mare.json.array({ "x", "y" }) },
+		}, "basic_table")
+	end)
+
 	describe("hooks ordering", function()
 		local log = {}
 

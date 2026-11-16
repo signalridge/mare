@@ -34,6 +34,7 @@ mod sandbox_cmd;
 mod signals;
 mod startup_error;
 mod terminal;
+mod test_cmd;
 
 use mare_config::Config;
 use mare_host::{Host, HostOptions};

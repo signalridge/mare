@@ -208,6 +208,18 @@ pub(crate) enum Cmd {
         #[command(subcommand)]
         action: SandboxCmd,
     },
+    /// Run Lua *_spec.lua tests using the mare.test harness
+    Test {
+        /// Spec files or directories to run (default: current directory)
+        #[arg(value_name = "PATH")]
+        paths: Vec<PathBuf>,
+        /// Only run test cases whose full name contains this substring
+        #[arg(short, long, value_name = "PATTERN")]
+        filter: Option<String>,
+        /// Update snapshot files directly instead of failing or writing .snap.new
+        #[arg(short, long)]
+        update_snapshots: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
