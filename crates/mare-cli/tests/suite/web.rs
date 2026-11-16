@@ -1165,6 +1165,51 @@ async fn web_fetch_proxy_pins_ip_across_http_https_redirects_and_fake_ip() {
     .await
 }
 
+async fn read_http_request_head(s: &mut tokio::net::TcpStream) -> Result<(), String> {
+    use tokio::io::AsyncReadExt;
+
+    let mut buf = Vec::new();
+    let mut tmp = [0u8; 512];
+    loop {
+        if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+            return Ok(());
+        }
+        if buf.len() > 64 * 1024 {
+            return Err("request headers exceeded 64 KiB".into());
+        }
+        let n = tokio::time::timeout(std::time::Duration::from_secs(2), s.read(&mut tmp))
+            .await
+            .map_err(|_| "timed out reading request headers".to_string())?
+            .map_err(|e| format!("read error in request headers: {e}"))?;
+        if n == 0 {
+            return Err("client closed before finishing request headers".into());
+        }
+        buf.extend_from_slice(&tmp[..n]);
+    }
+}
+
+async fn assert_peer_closed(s: &mut tokio::net::TcpStream) -> Result<(), String> {
+    use tokio::io::AsyncReadExt;
+
+    let mut sink = [0u8; 64];
+    match tokio::time::timeout(std::time::Duration::from_secs(2), s.read(&mut sink)).await {
+        Ok(Ok(0)) => Ok(()),
+        Ok(Err(e))
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::ConnectionReset
+                    | std::io::ErrorKind::BrokenPipe
+                    | std::io::ErrorKind::UnexpectedEof
+            ) =>
+        {
+            Ok(())
+        }
+        Ok(Ok(n)) => Err(format!("expected peer close (EOF), got {n} extra bytes")),
+        Ok(Err(e)) => Err(format!("unexpected read error waiting for close: {e}")),
+        Err(_) => Err("timed out waiting for client to close socket".into()),
+    }
+}
+
 #[tokio::test]
 async fn web_fetch_enforces_size_and_timeout_bounds_and_closes_connections() {
     // 参考测试：deepseek-harness/packages/web/web-fetch-http/tests/fetch-http.spec.ts:441,473,
@@ -1177,47 +1222,6 @@ async fn web_fetch_enforces_size_and_timeout_bounds_and_closes_connections() {
     // - Cancelled in-flight body -> WEB_ABORTED + verified EOF/close
     // - Hanging DNS lookup -> WEB_FETCH_TIMEOUT promptly
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-    async fn read_http_request_head(s: &mut tokio::net::TcpStream) -> Result<(), String> {
-        let mut buf = Vec::new();
-        let mut tmp = [0u8; 512];
-        loop {
-            if buf.windows(4).any(|w| w == b"\r\n\r\n") {
-                return Ok(());
-            }
-            if buf.len() > 64 * 1024 {
-                return Err("request headers exceeded 64 KiB".into());
-            }
-            let n = tokio::time::timeout(std::time::Duration::from_secs(2), s.read(&mut tmp))
-                .await
-                .map_err(|_| "timed out reading request headers".to_string())?
-                .map_err(|e| format!("read error in request headers: {e}"))?;
-            if n == 0 {
-                return Err("client closed before finishing request headers".into());
-            }
-            buf.extend_from_slice(&tmp[..n]);
-        }
-    }
-
-    async fn assert_peer_closed(s: &mut tokio::net::TcpStream) -> Result<(), String> {
-        let mut sink = [0u8; 64];
-        match tokio::time::timeout(std::time::Duration::from_secs(2), s.read(&mut sink)).await {
-            Ok(Ok(0)) => Ok(()),
-            Ok(Err(e))
-                if matches!(
-                    e.kind(),
-                    std::io::ErrorKind::ConnectionReset
-                        | std::io::ErrorKind::BrokenPipe
-                        | std::io::ErrorKind::UnexpectedEof
-                ) =>
-            {
-                Ok(())
-            }
-            Ok(Ok(n)) => Err(format!("expected peer close (EOF), got {n} extra bytes")),
-            Ok(Err(e)) => Err(format!("unexpected read error waiting for close: {e}")),
-            Err(_) => Err("timed out waiting for client to close socket".into()),
-        }
-    }
 
     local(async {
         // 1. Declared Content-Length > max_response_bytes (500)
@@ -1551,6 +1555,86 @@ async fn web_fetch_enforces_size_and_timeout_bounds_and_closes_connections() {
         );
 
         h_cancel.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn web_fetch_rpc_maps_web_fetch_timeout_to_timed_out() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+
+    local(async {
+        let srv_hdr = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = srv_hdr.local_addr().unwrap().port();
+        let (closed_tx, closed_rx) = tokio::sync::oneshot::channel::<Result<(), String>>();
+        tokio::spawn(async move {
+            let res = async {
+                let (mut s, _) = srv_hdr.accept().await.map_err(|e| e.to_string())?;
+                read_http_request_head(&mut s).await?;
+                assert_peer_closed(&mut s).await
+            }
+            .await;
+            let _ = closed_tx.send(res);
+        });
+
+        let env = TestEnv::new().await;
+        let mut b = env.host().no_session().config(json!({
+            "plugins": {
+                "permissions": {
+                    "enabled": true,
+                    "preset": "auto",
+                    "network": { "default": "deny", "allow": ["127.0.0.1"], "allow_local": true }
+                },
+                "approvals": { "policy": "never" },
+                "web-fetch-http": { "timeout_ms": 150 }
+            }
+        }));
+        b.opts.mode = mare_shared::ui::Mode::Rpc;
+        b.opts.project_trusted = true;
+        let h = b.build().await;
+
+        let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+        let (srv_r, srv_w) = tokio::io::split(server_io);
+        let (cli_r, mut cli_w) = tokio::io::split(client_io);
+        let stop = tokio_util::sync::CancellationToken::new();
+        let stop_c = stop.clone();
+        let srv_task = tokio::task::spawn_local(mare_cli::rpc::serve(h.clone(), srv_r, srv_w, true, async move {
+            stop_c.cancelled().await;
+        }));
+
+        let mut lines = tokio::io::BufReader::new(cli_r).lines();
+        let mut rpc_call = async |id: u64, method: &str, params: serde_json::Value| -> serde_json::Value {
+            let req = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
+            cli_w.write_all(format!("{req}\n").as_bytes()).await.unwrap();
+            cli_w.flush().await.unwrap();
+            loop {
+                let line = tokio::time::timeout(std::time::Duration::from_secs(5), lines.next_line())
+                    .await
+                    .expect("RPC response timed out")
+                    .unwrap()
+                    .expect("RPC stream closed");
+                let msg: serde_json::Value = serde_json::from_str(&line).unwrap();
+                if msg.get("id").and_then(|v| v.as_u64()) == Some(id) {
+                    return msg;
+                }
+            }
+        };
+
+        let init = rpc_call(1, "initialize", json!({ "capabilities": {} })).await;
+        assert!(init.get("result").is_some(), "initialize failed: {init}");
+
+        let resp = rpc_call(2, "web.fetch", json!({ "url": format!("http://127.0.0.1:{port}/") })).await;
+        assert_eq!(resp["error"]["code"], json!(-32000), "unexpected RPC response: {resp}");
+        assert_eq!(resp["error"]["data"]["code"], json!("timed_out"), "unexpected RPC response: {resp}");
+        let err_msg = resp["error"]["message"].as_str().unwrap_or("");
+        assert!(err_msg.contains("WEB_FETCH_TIMEOUT"), "unexpected RPC response: {resp}");
+        closed_rx.await.unwrap().expect("stalled-header connection did not close cleanly");
+
+        let _ = rpc_call(3, "shutdown", json!({})).await;
+        stop.cancel();
+        drop(cli_w);
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), srv_task).await;
+        h.shutdown().await;
     })
     .await
 }
