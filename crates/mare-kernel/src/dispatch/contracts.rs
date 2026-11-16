@@ -265,6 +265,7 @@ fn parse_method(lua: &Lua, service: &str, method: &str, table: Table) -> mlua::R
                 | "optional"
                 | "authorizes"
                 | "callbacks"
+                | "lua"
                 | "errors"
         ) {
             return Err(error(service, format!("`{method}` has unknown field `{key}`")));
@@ -355,9 +356,14 @@ fn parse_method(lua: &Lua, service: &str, method: &str, table: Table) -> mlua::R
     };
     let properties: BTreeSet<&String> =
         object.get("properties").and_then(Json::as_object).map(|p| p.keys().collect()).unwrap_or_default();
+    // Lua-only parameters (`lua`) are named in order but have no schema in params
+    let lua_names: BTreeSet<String> = match table.get::<Value>("lua")? {
+        Value::Table(map) => map.pairs::<String, Value>().filter_map(|pair| pair.ok().map(|(name, _)| name)).collect(),
+        _ => BTreeSet::new(),
+    };
     let mut seen = BTreeSet::new();
     for name in &order {
-        if name == REST || !properties.contains(name) || !seen.insert(name) {
+        if name == REST || !(properties.contains(name) || lua_names.contains(name)) || !seen.insert(name) {
             return Err(error(service, format!("`{method}` order must name unique declared parameters, `...` last")));
         }
     }
@@ -396,6 +402,34 @@ fn parse_method(lua: &Lua, service: &str, method: &str, table: Table) -> mlua::R
     }
     if !callbacks.is_empty() && !rest {
         return Err(error(service, format!("`{method}` callbacks are fields of the trailing opts (`...`)")));
+    }
+    // Lua-only parameters (positional or opts fields): Lua values with no wire form (functions,
+    // tables holding them), passed to the provider as they are, typed for LuaLS. They live in
+    // the same map as callbacks: neither is encoded nor checked against `params`.
+    let mut callbacks = callbacks;
+    match table.get::<Value>("lua")? {
+        Value::Nil => {}
+        Value::Table(map) => {
+            if remote {
+                return Err(error(
+                    service,
+                    format!("`{method}` is exported to JSON callers; Lua-only parameters have no wire form"),
+                ));
+            }
+            for pair in map.pairs::<String, String>() {
+                let (name, kind) = pair.map_err(|_| {
+                    error(service, format!("`{method}` lua maps each Lua-only parameter to its LuaLS type"))
+                })?;
+                if !rest && !order.contains(&name) {
+                    return Err(error(
+                        service,
+                        format!("`{method}` Lua-only parameter `{name}` is not in order and there are no opts"),
+                    ));
+                }
+                callbacks.insert(name, kind);
+            }
+        }
+        _ => return Err(error(service, format!("`{method}` lua maps each Lua-only parameter to its LuaLS type"))),
     }
     let errors = match table.get::<Value>("errors")? {
         Value::Nil => None,
@@ -657,14 +691,19 @@ pub fn positional_object(lua: &Lua, spec: &MethodSpec, args: mlua::MultiValue) -
         if value.is_nil() {
             continue;
         }
+        // a Lua-only positional parameter has no wire form: not encoded, not checked
+        if spec.order.get(index).is_some_and(|key| spec.callbacks.contains_key(key)) {
+            continue;
+        }
         // Lua-only callback fields of the opts table stay out of the encoded arguments
         let value = match (&value, spec.order.get(index)) {
             (Value::Table(options), None) if !spec.callbacks.is_empty() => {
                 let copy = lua.create_table()?;
                 for pair in options.pairs::<Value, Value>() {
                     let (key, field) = pair?;
-                    let callback = matches!(&key, Value::String(k) if spec.callbacks.keys().any(|c| k.as_bytes().as_ref() == c.as_bytes()))
-                        && matches!(field, Value::Function(_));
+                    // a callback field when it is a function; a Lua-only field (non-`fun` type) always
+                    let callback = matches!(&key, Value::String(k) if spec.callbacks.iter().any(|(c, kind)| k.as_bytes().as_ref() == c.as_bytes()
+                        && (!kind.starts_with("fun(") || matches!(field, Value::Function(_)))));
                     if !callback {
                         copy.raw_set(key, field)?;
                     }

@@ -115,6 +115,13 @@ pub fn luals_types(service: &str, class: &str, contract: &ServiceContract) -> St
             .collect();
         let mut names = vec![];
         for name in &spec.order {
+            if let Some(kind) = spec.callbacks.get(name) {
+                // a Lua-only parameter: its declared LuaLS type (optional when it ends in `?`)
+                let (kind, optional) = kind.strip_suffix('?').map_or((kind.as_str(), ""), |k| (k, "?"));
+                let _ = writeln!(out, "---@param {name}{optional} {kind}");
+                names.push(name.clone());
+                continue;
+            }
             let schema = properties.and_then(|p| p.get(name)).cloned().unwrap_or(Json::Null);
             let optional = if required.contains(name.as_str()) { "" } else { "?" };
             let _ = writeln!(out, "---@param {name}{optional} {}", luals_type(&schema));
@@ -129,7 +136,7 @@ pub fn luals_types(service: &str, class: &str, contract: &ServiceContract) -> St
                 .filter(|(k, _)| !spec.order.contains(k))
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect();
-            for (name, kind) in &spec.callbacks {
+            for (name, kind) in spec.callbacks.iter().filter(|(name, _)| !spec.order.contains(name)) {
                 rest.insert(name.clone(), json!({ "luals": kind }));
             }
             let rest_required: Vec<&str> = required.iter().copied().filter(|k| rest.contains_key(*k)).collect();

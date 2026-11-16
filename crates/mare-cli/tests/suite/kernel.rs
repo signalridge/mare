@@ -9,6 +9,7 @@ use mare_shared::ui::UiShared;
 mod contracts;
 mod events_and_timers;
 mod lifecycle;
+mod lua_params;
 mod services;
 mod taps;
 
