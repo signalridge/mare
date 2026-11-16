@@ -56,11 +56,13 @@ return function(D)
 		return false
 	end
 
-	ctx:on_dispose(function()
-		for entry in pairs(side_calls) do
-			entry.token:cancel()
+	ctx:effect(function()
+		return function()
+			for entry in pairs(side_calls) do
+				entry.token:cancel()
+			end
 		end
-	end)
+	end, "llm side calls")
 
 	local function err_text(err)
 		if type(err) == "table" then
@@ -74,16 +76,18 @@ return function(D)
 	-- crash, so the next `begin` of the same request must not count one (SPEC §3.6 part four;
 	-- the count of earlier real crashes is kept)
 	local inflight = {}
-	ctx:on_dispose(function()
-		local fps = inflight
-		inflight = {}
-		for fp in pairs(fps) do
-			local ok, err = pcall(mare.crash.release, fp)
-			if not ok then
-				ctx:log("warn", "crash guard: " .. tostring(err))
+	ctx:effect(function()
+		return function()
+			local fps = inflight
+			inflight = {}
+			for fp in pairs(fps) do
+				local ok, err = pcall(mare.crash.release, fp)
+				if not ok then
+					mare.log("warn", "crash guard: " .. tostring(err))
+				end
 			end
 		end
-	end)
+	end, "llm crash marks")
 
 	--- fingerprint(req) -> the crash-guard key of a request (SPEC §3.6 part four): the stable
 	--- request id when the caller has one (the agent generates it on the first submission and
