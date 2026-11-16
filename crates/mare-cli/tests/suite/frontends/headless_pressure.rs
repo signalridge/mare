@@ -125,12 +125,26 @@ fn resumed_stdout_preserves_required_records_and_exact_lagged_order() {
     let mut pressure = Pressure::new(false);
     pressure.blocked();
     let mut stream = pressure.accept_flood_barrier(Duration::from_secs(15));
+    // Drain the tap's buffered notices before releasing the flood barrier so subsequent
+    // required records and their hook/start + hook/end events are admitted without dropping.
+    let mut records = Vec::new();
+    let mut pre_notices = 0usize;
+    let mut line = String::new();
+    while pre_notices < mare_kernel::TAP_CAPACITY {
+        line.clear();
+        let n = pressure.output.read_line(&mut line).unwrap();
+        assert!(n > 0, "stdout closed before buffered notices drained");
+        let record: Value = serde_json::from_str(&line).unwrap();
+        if record["type"] == "agent/notice" {
+            pre_notices += 1;
+        }
+        records.push(record);
+    }
     let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
     let _ = stream.flush();
     drop(stream);
     // There are no additional writers in the test. Closing this duplicate permits real EOF.
     drop(pressure.writer);
-    let mut records = Vec::new();
     for line in pressure.output.lines() {
         records.push(serde_json::from_str::<Value>(&line.unwrap()).unwrap());
     }
@@ -158,8 +172,9 @@ fn resumed_stdout_preserves_required_records_and_exact_lagged_order() {
                 assert!(lagged.is_none(), "best-effort prefix appeared after its Lagged marker");
             }
             "lagged" => {
+                assert!(lagged.is_none(), "expected a single Lagged marker");
                 skipped += record["data"]["skipped"].as_u64().unwrap() as usize;
-                lagged.get_or_insert(index);
+                lagged = Some(index);
             }
             "agent/message" => {
                 assert!(message.is_none());
@@ -171,9 +186,10 @@ fn resumed_stdout_preserves_required_records_and_exact_lagged_order() {
     assert_eq!(notices, 1 + last_notice, "notice prefix must be contiguous before Lagged");
     let dropped_notices = 6001usize.checked_sub(notices).expect("more notices than emitted");
     assert!(dropped_notices > 0, "the paused reader must produce visible best-effort notice loss");
-    // `skipped` counts all dropped selected best-effort events (including kernel hook/start and
-    // hook/end records emitted while the tap is full), so it must at least cover every dropped notice.
-    assert!(skipped >= dropped_notices, "skipped count ({skipped}) must cover all dropped notices ({dropped_notices})");
+    assert_eq!(
+        skipped, dropped_notices,
+        "skipped count ({skipped}) must exactly match dropped notices ({dropped_notices})"
+    );
     assert!(lagged.unwrap() < message.unwrap(), "Lagged must precede the required message");
     assert_eq!(records.last().unwrap()["type"], "settled");
     assert_eq!(records.last().unwrap()["data"]["text"], "pressure-done");
