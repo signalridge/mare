@@ -263,8 +263,8 @@ async fn a_full_reload_recomputes_the_preset() {
 /// only while the `review` plugin is loaded.
 fn rpc_commands(home: &std::path::Path, work: &std::path::Path, args: &[&str]) -> Vec<String> {
     use std::io::BufReader;
-    use std::process::{Command, Stdio};
-    let mut child = Command::new(mare_bin())
+    use std::process::Stdio;
+    let mut child = mare_cmd()
         .args(["--rpc", "--model", "faux/echo", "--no-session"])
         .args(args)
         .env("MARE_HOME", home)

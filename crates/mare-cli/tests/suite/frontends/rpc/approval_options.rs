@@ -16,7 +16,7 @@
 use crate::common::*;
 use serde_json::{Value, json};
 use std::io::BufReader;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 
 /// A store double (as in session/metadata_and_transitions.rs:905): writing the record that saves
 /// approval policy `never` fails, every other write goes through.
@@ -95,7 +95,7 @@ fn spawn(
     if !session {
         args.push("--no-session");
     }
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(args)
         .env("MARE_HOME", home)
         .current_dir(home)
