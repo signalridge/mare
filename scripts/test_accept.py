@@ -692,6 +692,45 @@ class AcceptanceCounterProofTests(unittest.TestCase):
             self.assertIn(": PARTIAL", result.stdout)
             self.assertNotIn(": PASS", result.stdout)
 
+    def test_baseline_triage_alone_refuses_a_left_over_report(self):
+        """Selected without the gate nextest, baseline triage has no run id of its own: it must
+        fail on a report another run left in the target directory, never triage it (M11-R3 b31)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            shims = tmp_path / "bin"
+            shims.mkdir()
+            for name in ("cargo-nextest", "cargo-deny", "stylua", "lua-language-server", "ast-grep", "lua"):
+                cmd = shims / name
+                cmd.write_text("#!/bin/sh\necho '1.0.0'\n")
+                cmd.chmod(0o755)
+            target = tmp_path / "target"
+            junit = target / "nextest" / "gate" / "junit.xml"
+            junit.parent.mkdir(parents=True)
+            junit.write_text(
+                '<?xml version="1.0"?><testsuites name="nextest-run" uuid="left-over-run">'
+                '<testsuite name="x"><testcase classname="x" name="t"/></testsuite></testsuites>'
+            )
+            env = dict(
+                os.environ,
+                HOME=shell_path(tmp_path / "home"),
+                PATH=os.pathsep.join((str(shims), os.environ.get("PATH", ""))),
+                MARE_ACCEPT_MIN_FREE_GB="0",
+                CARGO_TARGET_DIR=shell_path(target),
+            )
+            result = subprocess.run(
+                ["sh", "scripts/accept.sh", "--steps", "baseline triage"],
+                cwd=REPO_ROOT,
+                check=False,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            out = result.stdout + result.stderr
+            self.assertIn("| baseline triage | FAIL |", out)
+            self.assertIn("no nextest run id", out)
+            self.assertNotEqual(result.returncode, 0, out)
+
     def test_stale_generated_options_fails(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -1319,6 +1358,8 @@ class AcceptanceCounterProofTests(unittest.TestCase):
                 (scripts / "check_ui_ratchet.py").write_text("import sys; sys.exit(0)\n")
                 (scripts / "gen_options.py").write_text("import sys; sys.exit(0)\n")
                 (scripts / "check_coverage_floors.py").write_text("import sys; sys.exit(0)\n")
+                # baseline triage is not under test here (test_release_mode… runs the real one)
+                (scripts / "triage.py").write_text("import sys; sys.exit(0)\n")
                 for name in ("check_seams.py", "check_file_size.py", "check_spec_rules.py"):
                     (scripts / name).write_text("import sys; sys.exit(0)\n")
                 pty_test = root / "crates" / "mare-cli" / "tests" / "test_pty_cleanup.py"
@@ -1414,6 +1455,7 @@ class AcceptanceCounterProofTests(unittest.TestCase):
             "check_seams.py",
             "check_file_size.py",
             "check_spec_rules.py",
+            "triage.py",
         ):
             shutil.copyfile(Path(__file__).with_name(name), scripts / name)
         (scripts / "check_test_flags.sh").write_text("exit 0\n")
@@ -1430,6 +1472,8 @@ class AcceptanceCounterProofTests(unittest.TestCase):
             'condition = "debug_assertions or feature = \\"faux\\""\n',
             encoding="utf-8",
         )
+        # the gate run's per-run report name is derived from the real nextest config
+        shutil.copyfile(repo_root / ".config" / "nextest.toml", root / ".config" / "nextest.toml")
         (root / ".config" / "file-size.toml").write_text(
             "[limits]\nrs_max = 1000\nlua_max = 800\n",
             encoding="utf-8",
@@ -1540,6 +1584,17 @@ if "--rpc" in sys.argv:
             'log = pathlib.Path(os.environ["COMMAND_LOG"])\n'
             'with log.open("a", encoding="utf-8") as fh:\n'
             '    fh.write(" ".join(sys.argv[1:]) + "\\n")\n'
+            # the gate nextest run: its report (root uuid = run id) and the line accept.sh reads,
+            # so the real baseline triage runs on this run's report
+            'if sys.argv[1:3] == ["nextest", "run"] and "gate" in sys.argv:\n'
+            '    import re\n'
+            '    cfg = pathlib.Path(sys.argv[sys.argv.index("--config-file") + 1]).read_text()\n'
+            '    name = re.search(r\'^path = "(.*)"$\', cfg, re.M).group(1)\n'
+            '    junit = pathlib.Path(os.environ["CARGO_TARGET_DIR"]) / "nextest" / "gate" / name\n'
+            "    junit.parent.mkdir(parents=True, exist_ok=True)\n"
+            '    junit.write_text(\'<?xml version="1.0"?><testsuites name="nextest-run" uuid="0f0e0d0c-1111-2222-3333-444455556666"/>\')\n'
+            '    print(" Nextest run ID 0f0e0d0c-1111-2222-3333-444455556666 with nextest profile: gate")\n'
+            '    print("     Summary [   0.001s] 0 tests run: 0 passed, 0 skipped")\n'
             'if len(sys.argv) >= 2 and sys.argv[1] == "build":\n'
             '    is_release = "--release" in sys.argv\n'
             '    profile = "release" if is_release else "debug"\n'

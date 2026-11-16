@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Baseline triage: classify this run's test failures against .config/known-failures.toml.
 
-    python3 scripts/triage.py <junit.xml> [--known .config/known-failures.toml] [--today YYYY-MM-DD]
+    python3 scripts/triage.py <junit.xml> --run-id <nextest run id> [--known .config/known-failures.toml]
+                              [--today YYYY-MM-DD]
     python3 scripts/triage.py --self-test
 
 Prints a Markdown "baseline triage" section. Failures fall into: new; known with the recorded
@@ -11,6 +12,13 @@ than 14 days), zero matches (the test is gone or passed: delete the entry), seve
 The triage never turns a failed run into a pass: accept fails on any test failure. Exit status
 is 1 only for entry problems (or bad input), so a stale ledger cannot linger; "known with the
 recorded symptom" is a hint that still needs a person to judge it.
+
+Every failed attempt of a test is compared on its own (the gate retries once, and nextest keeps
+each attempt as its own element of one testcase): the test is "known" only if every attempt shows
+the recorded symptom; one attempt without it makes it "changed". Several testcase records with
+the same name are one test (their attempts are pooled). The report must carry the run id
+`accept.sh` read from this run's nextest output, so a report another run left in the shared
+target directory is refused rather than triaged.
 """
 
 from __future__ import annotations
@@ -41,6 +49,10 @@ def load_known(path: Path) -> list[dict]:
         missing = [f for f in FIELDS if f not in e]
         if missing:
             raise ValueError(f"{path}: entry {i + 1} lacks {', '.join(missing)}")
+        blank = [f for f in ("test", "symptom", "reason", "since", "ledger") if not str(e[f]).strip()]
+        if blank:
+            # an empty symptom would be a substring of every failure: it would mark any failure known
+            raise ValueError(f"{path}: entry {i + 1}: {', '.join(blank)} must not be blank")
         if "$" not in e["test"]:
             raise ValueError(
                 f"{path}: entry {i + 1}: test must be <package>::<binary>$<test path>"
@@ -57,28 +69,50 @@ def load_known(path: Path) -> list[dict]:
     return entries
 
 
+FAILED_ATTEMPT = ("failure", "error", "flakyFailure", "flakyError", "rerunFailure", "rerunError")
+FINAL_FAILURE = ("failure", "error")
+
+
+def element_text(el: ET.Element) -> str:
+    """The message, text and nested output of one element."""
+    return "\n".join(part for e in el.iter() for part in (e.get("message") or "", e.text or "") if part)
+
+
 def read_junit(path: Path) -> dict[str, dict]:
-    """Every test case: {id: {"failed": bool, "text": output}}; id = <binary id>$<test name>."""
+    """Every test: {id: {"failed": bool, "attempts": [text of each failed attempt]}};
+    id = <binary id>$<test name>. Records with the same id are one test."""
     cases: dict[str, dict] = {}
     for case in ET.parse(path).getroot().iter("testcase"):
         test_id = f"{case.get('classname', '')}${case.get('name', '')}"
         # the gate profile retries once and fails flaky tests (flaky-result = "fail"): a test that
         # passed only on retry carries <flakyFailure>/<flakyError> and is a failure of this run
-        failed = any(
-            case.find(tag) is not None
-            for tag in ("failure", "error", "flakyFailure", "flakyError", "rerunFailure", "rerunError")
-        )
-        text = "\n".join(
-            part
-            for el in case
-            for part in (el.get("message") or "", el.text or "")
-            if part
-        )
-        entry = cases.setdefault(test_id, {"failed": False, "text": "", "count": 0})
-        entry["failed"] |= failed
-        entry["text"] += text
-        entry["count"] += 1
+        attempts = []
+        for el in case:
+            if el.tag in FAILED_ATTEMPT:
+                text = element_text(el)
+                if el.tag in FINAL_FAILURE:
+                    # the final attempt's output sits beside its element, at the testcase level
+                    text += "".join(
+                        "\n" + element_text(o) for o in case if o.tag in ("system-out", "system-err")
+                    )
+                attempts.append(text)
+        entry = cases.setdefault(test_id, {"failed": False, "attempts": []})
+        entry["failed"] |= bool(attempts)
+        entry["attempts"] += attempts
     return cases
+
+
+def run_mismatch(path: Path, expected: str) -> str | None:
+    """Why the report at `path` is not this run's (nextest writes its run id as the root `uuid`)."""
+    if not expected:
+        return "no nextest run id: triage needs this run's gate nextest"
+    found = ET.parse(path).getroot().get("uuid") or ""
+    if found != expected:
+        return (
+            f"{path} is from nextest run {found or '?'}, not this run's {expected}"
+            " (another run overwrote it, or it is left over)"
+        )
+    return None
 
 
 def triage(
@@ -95,7 +129,7 @@ def triage(
             out["expired"].append(e)
     for test, entries in by_test.items():
         case = cases.get(test)
-        if len(entries) > 1 or (case and case["count"] > 1):
+        if len(entries) > 1:
             out["multiple"].append(entries[0])
             continue
         if not case or not case["failed"]:
@@ -106,9 +140,10 @@ def triage(
         entries = by_test.get(test)
         if not entries:
             out["new"].append({"test": test})
-        elif len(entries) == 1 and case["count"] == 1:
+        elif len(entries) == 1:
             e = entries[0]
-            (out["known"] if e["symptom"] in case["text"] else out["changed"]).append(e)
+            every = all(e["symptom"] in text for text in case["attempts"])
+            (out["known"] if every else out["changed"]).append(e)
     return out
 
 
@@ -154,6 +189,12 @@ def self_test() -> int:
   <testcase classname="mare-cli::all" name="suite::a::flaky"><flakyFailure message="first try"/></testcase>
   <testcase classname="mare-cli::all" name="suite::a::failed_twice"><failure>again</failure>
     <rerunFailure>first</rerunFailure></testcase>
+  <testcase classname="mare-cli::all" name="suite::a::retry_new_symptom"><failure>a new assertion</failure>
+    <rerunFailure>error: no model configured</rerunFailure></testcase>
+  <testcase classname="mare-cli::all" name="suite::a::retry_same_symptom"><failure>no model configured</failure>
+    <rerunFailure><system-err>error: no model configured</system-err></rerunFailure></testcase>
+  <testcase classname="mare-cli::all" name="suite::a::split"><rerunFailure>no model configured</rerunFailure></testcase>
+  <testcase classname="mare-cli::all" name="suite::a::split"><failure>no model configured</failure></testcase>
 </testsuite></testsuites>"""
     today = dt.date(2026, 11, 16)
     soon = "2026-11-20"
@@ -179,6 +220,11 @@ def self_test() -> int:
             entry("twice", "t"),
             entry("twice", "t"),
             entry("other_platform", "x", platforms='["windows"]'),
+            # every attempt is judged: one attempt without the symptom is a change
+            entry("retry_new_symptom", "no model configured"),
+            entry("retry_same_symptom", "no model configured"),
+            # several records of one test are one test (lazy audit #16), not several matches
+            entry("split", "no model configured"),
         ]
     )
     with tempfile.TemporaryDirectory() as tmp:
@@ -192,14 +238,14 @@ def self_test() -> int:
     want = {
         # a test that passed only on retry is a failure; one failing both tries is one test
         "new": ["failed_twice", "flaky", "new_one"],
-        "known": ["known_same"],
-        "changed": ["known_changed"],
+        "known": ["known_same", "retry_same_symptom", "split"],
+        "changed": ["known_changed", "retry_new_symptom"],
         "expired": ["expired"],
         "zero": ["missing_test", "now_passes"],
         "multiple": ["twice"],
     }
     # the expired entry still matches its failure: it is listed as expired *and* known
-    want["known"] = ["expired", "known_same"]
+    want["known"] = ["expired", "known_same", "retry_same_symptom", "split"]
     if names != want:
         print(f"triage self-test FAILED:\n got  {names}\n want {want}", file=sys.stderr)
         return 1
@@ -212,6 +258,30 @@ def self_test() -> int:
     if hits != [f"{root / 'a.rs'}:2"]:
         print(f"triage self-test FAILED: ignored known {hits}", file=sys.stderr)
         return 1
+    # blank identity fields are refused: an empty symptom would match every failure
+    for field in ("symptom", "reason", "ledger", "since", "test"):
+        bad = entry("known_same", "no model configured").replace(
+            f'{field} = "', f'{field} = "  " #', 1
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            k = Path(tmp, "known.toml")
+            k.write_text(bad)
+            try:
+                load_known(k)
+            except ValueError as e:
+                if "must not be blank" not in str(e):
+                    print(f"triage self-test FAILED: blank {field}: {e}", file=sys.stderr)
+                    return 1
+            else:
+                print(f"triage self-test FAILED: a blank {field} was accepted", file=sys.stderr)
+                return 1
+    # only this run's report: the root uuid must be the run id accept.sh read
+    with tempfile.TemporaryDirectory() as tmp:
+        j = Path(tmp, "junit.xml")
+        j.write_text('<?xml version="1.0"?><testsuites name="nextest-run" uuid="run-1"/>')
+        if run_mismatch(j, "run-1") or not run_mismatch(j, "run-2") or not run_mismatch(j, ""):
+            print("triage self-test FAILED: run id check", file=sys.stderr)
+            return 1
     if not entry_problems(out) or entry_problems({k: [] for k in out}):
         print("triage self-test FAILED: exit status rule", file=sys.stderr)
         return 1
@@ -240,14 +310,22 @@ def main() -> int:
     ap.add_argument("junit", nargs="?", type=Path)
     ap.add_argument("--known", type=Path, default=Path(".config/known-failures.toml"))
     ap.add_argument("--today", type=dt.date.fromisoformat, default=dt.date.today())
+    ap.add_argument("--run-id", default="", help="this run's nextest run id (from its output)")
     ap.add_argument("--self-test", action="store_true")
     args = ap.parse_args()
     if args.self_test:
         return self_test()
     if not args.junit:
         ap.error("junit path required")
+    if not args.run_id:
+        print("## baseline triage\n\nno nextest run id: triage needs this run's gate nextest", file=sys.stderr)
+        return 1
     if not args.junit.exists():
         print(f"## baseline triage\n\nno junit report at {args.junit}", file=sys.stderr)
+        return 1
+    mismatch = run_mismatch(args.junit, args.run_id)
+    if mismatch:
+        print(f"## baseline triage\n\n{mismatch}", file=sys.stderr)
         return 1
     out = triage(read_junit(args.junit), load_known(args.known), args.today, platform())
     print(report(out), end="")

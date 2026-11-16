@@ -395,20 +395,36 @@ step "clippy -D warnings" cargo clippy --workspace --all-targets -- -D warnings
 # SPEC 5.8.1 part four, on its own line: contracts, mare rpc schema, the runtime catalog, LuaLS
 # service types and primitive types agree; schema snapshots (protocol and contract) are current
 step "API parity" cargo nextest run --workspace --no-fail-fast -E 'test(/api_parity::/) | test(contract_schema_snapshot) | test(schema_snapshot) | test(protocol_roots_are_reserved_or_owned_by_a_builtin_contract)'
-# only this run's report may be triaged
-if should_run "nextest"; then rm -f "$target_dir/nextest/gate/junit.xml"; fi
-step "nextest" cargo nextest run --workspace --no-fail-fast --profile gate
+# only this run's report may be triaged: the gate run writes its JUnit under a name of its own (a
+# per-run copy of the nextest config), so accept runs sharing a target directory never read or
+# overwrite each other's report; triage also checks the report's run id
+gate_junit_name="junit-accept-$$.xml"
+gate_junit="$target_dir/nextest/gate/$gate_junit_name"
+gate_config="$work/nextest.toml"
+if [ -f .config/nextest.toml ]; then
+	sed "s|^path = \"junit.xml\"\$|path = \"$gate_junit_name\"|" .config/nextest.toml >"$gate_config"
+else
+	: >"$gate_config"
+fi
+if should_run "nextest"; then rm -f "$gate_junit"; fi
+step "nextest" cargo nextest run --workspace --no-fail-fast --profile gate --config-file "$gate_config"
+nextest_run_id=
 if should_run "nextest"; then
 	nextest_line=$(grep -E 'Summary \[' "$work/last" | tail -n 1 | sed 's/^ *//')
+	# the report this run wrote carries this id as its root uuid; triage refuses any other report
+	# (another run sharing the target directory, or one left over)
+	nextest_run_id=$(grep -o 'Nextest run ID [0-9a-f-]*' "$work/last" | head -n 1 | sed 's/^Nextest run ID //')
 fi
 # Known-baseline triage (SPEC 3.7.1 row 4, .config/known-failures.toml): sorts this run's failures
 # into new / known / known-but-changed in a report section; it never turns a failure into a pass.
 # The step itself fails on stale entries (expired, matching nothing, matching more than one test).
-step "baseline triage" sh -c 'python3 scripts/triage.py --self-test && python3 scripts/triage.py "$1"' \
-	sh "$target_dir/nextest/gate/junit.xml"
+# Run alone (--steps without "nextest") it has no run id and fails rather than read an old report.
+step "baseline triage" sh -c 'python3 scripts/triage.py --self-test && python3 scripts/triage.py "$1" --run-id "$2"' \
+	sh "$gate_junit" "$nextest_run_id"
 if should_run "baseline triage"; then
 	grep -A 1000 '^## baseline triage' "$work/last" >"$work/triage" || :
 fi
+rm -f "$gate_junit"
 step "doctests" cargo test --workspace --doc
 if should_run "doctests"; then
 	# read now: every later step overwrites $work/last
