@@ -110,6 +110,17 @@ end}
         assert client.call("services.call", {"service": "variant-probe", "method": "forward", "arguments": {}}) == {"items": []}
         client.handler = default_handler
         assert client.call("services.unregister", {"id": array_service["id"]})["removed"] is True
+        # JSON through the remote wrapper keeps its shape both ways: {} accepted by a schema that
+        # also admits arrays is forwarded and returned as {}
+        either = {"oneOf": [{"oneOf": [{}]}, {"type": "array", "const": [1]}]}
+        echo_v = {"parameters": schema({"v": either}, ["v"]), "result": either, "param_order": ["v"]}
+        either_service = client.call("services.register", {"name": "rpc-either", "methods": {"echo": echo_v}})
+        client.handler = lambda message: message["params"]["arguments"]["v"]
+        forwarded = client.call("services.call", {"service": "rpc-either", "method": "echo", "arguments": {"v": {}}})
+        assert client.callbacks[-1]["params"]["arguments"] == {"v": {}}, client.callbacks[-1]
+        assert forwarded == {}, forwarded
+        client.handler = default_handler
+        assert client.call("services.unregister", {"id": either_service["id"]})["removed"] is True
         first = client.call("services.register", definition)
         assert invoke("echo", {"text": "hello"}) == first["id"] + ":hello"
         rpc_caller = client.callbacks[-1]["params"]["caller_id"]

@@ -1200,6 +1200,37 @@ pub fn copy_json_metadata(lua: &Lua, source: &Value, target: &Value) -> mlua::Re
     walk(lua, source, target)
 }
 
+/// Give the Lua value the empty-container shapes of `shaped` (its JSON after
+/// schema::shape_empty): an empty table where `shaped` has `[]` gets the array mark, one where it
+/// has `{}` loses it. The tables themselves are kept (identity, callbacks), only marked.
+pub fn apply_shape(lua: &Lua, value: &Value, shaped: &serde_json::Value) -> mlua::Result<()> {
+    let Value::Table(table) = value else { return Ok(()) };
+    match shaped {
+        serde_json::Value::Array(items) if items.is_empty() => {
+            if table.is_empty() {
+                table.set_metatable(Some(lua.array_metatable()))?;
+            }
+        }
+        serde_json::Value::Object(map) if map.is_empty() => {
+            if table.is_empty() && table.metatable().is_some_and(|meta| meta == lua.array_metatable()) {
+                table.set_metatable(None)?;
+            }
+        }
+        serde_json::Value::Object(map) => {
+            for (key, child) in map {
+                apply_shape(lua, &table.raw_get::<Value>(key.as_str())?, child)?;
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for (index, child) in items.iter().enumerate() {
+                apply_shape(lua, &table.raw_get::<Value>(index as i64 + 1)?, child)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

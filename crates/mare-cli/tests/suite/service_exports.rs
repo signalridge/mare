@@ -632,8 +632,14 @@ async fn empty_tables_take_the_shape_the_contract_declares() {
         )
         .await;
         // a Lua caller: results and arguments validate with plain empty tables
-        exec(&host, "local r = P:list(); assert(next(r.data) == nil and next(r.meta) == nil)").await;
-        exec(&host, "local r = P:tags({}, { labels = mare.json.array() }); assert(next(r.data) == nil)").await;
+        // what the proxy delivers is shaped too: the caller's result and the provider's arguments
+        let delivered: String = eval(&host, "return mare.json.encode(P:list())").await;
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&delivered).unwrap(),
+            json!({ "data": [], "meta": {}, "any": {} })
+        );
+        let passed: String = eval(&host, "return mare.json.encode(P:tags({}, { labels = mare.json.array() }))").await;
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&passed).unwrap(), json!({ "data": [], "meta": {} }));
         // a JSON caller: arrays where the schema says array, objects where it says object; the
         // untyped field keeps the old encoding (an empty table is an object)
         let listed: String = eval(&host, "return mare.json.encode(C:call_service('shape', 'list', {}))").await;

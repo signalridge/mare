@@ -561,3 +561,30 @@ fn shaping_stops_when_its_step_budget_is_spent() {
     assert!(super::shape_empty(&mut small, &schema));
     assert_eq!(small, json!([{ "k": 3, "x": [] }]));
 }
+
+/// Ambiguity keeps the shape (terra b7c-1245 #3): two array branches; a value already valid; two
+/// object branches whose `x` schemas both accept the original.
+#[test]
+fn ambiguous_or_already_valid_values_keep_their_shape() {
+    use serde_json::json;
+    let cases = [
+        (json!({}), json!({ "oneOf": [{ "type": "array" }, { "type": "array", "items": { "type": "string" } }] })),
+        (
+            json!({ "v": {} }),
+            json!({ "type": "object", "properties": {
+            "v": { "oneOf": [{ "oneOf": [{}] }, { "type": "array", "const": [1] }] } } }),
+        ),
+        (
+            json!({ "x": {} }),
+            json!({ "oneOf": [
+            { "type": "object", "properties": { "x": { "oneOf": [{ "oneOf": [{}] }, { "type": "array", "const": [1] }] } } },
+            { "type": "object", "properties": { "x": { "oneOf": [{ "oneOf": [{}] }, { "type": "array" }] } } },
+        ] }),
+        ),
+    ];
+    for (value, schema) in cases {
+        let mut shaped = value.clone();
+        super::shape_empty(&mut shaped, &schema);
+        assert_eq!(shaped, value, "{value} under {schema}");
+    }
+}

@@ -594,6 +594,33 @@ pub fn rpc_methods(lua: &Lua, contracts: Value) -> mlua::Result<BTreeMap<String,
 
 /// Positional Lua arguments → the arguments object, the inverse of [`ADAPTER`]. Each parameter
 /// maps once: an opts field never overrides a positional parameter.
+/// Mark the positional Lua arguments with the shapes their shaped JSON object has
+/// (lua::apply_shape): named parameters by name, the trailing opts table field by field.
+pub(crate) fn mark_arguments(lua: &Lua, spec: &MethodSpec, args: &mlua::MultiValue, object: &Json) -> mlua::Result<()> {
+    for (index, value) in args.iter().enumerate() {
+        match spec.order.get(index) {
+            Some(key) => {
+                if let Some(shaped) = object.get(key) {
+                    mare_shared::lua::apply_shape(lua, value, shaped)?;
+                }
+            }
+            None => {
+                if let Value::Table(options) = value {
+                    for pair in options.clone().pairs::<Value, Value>() {
+                        let (key, field) = pair?;
+                        if let (Value::String(key), Some(object)) = (&key, object.as_object())
+                            && let Some(shaped) = object.get(key.to_str()?.as_ref() as &str)
+                        {
+                            mare_shared::lua::apply_shape(lua, &field, shaped)?;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn positional_object(lua: &Lua, spec: &MethodSpec, args: mlua::MultiValue) -> mlua::Result<Json> {
     let limit = spec.order.len() + usize::from(spec.rest);
     if args.len() > limit {

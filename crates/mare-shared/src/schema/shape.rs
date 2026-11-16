@@ -51,6 +51,10 @@ fn admits(schema: &Value) -> (bool, bool) {
     if open { (false, false) } else { kinds }
 }
 
+fn valid(value: &Value, schema: &Value) -> bool {
+    super::Schema::compile_value(schema.clone()).is_ok_and(|check| check.validate(value).is_ok())
+}
+
 fn size(value: &Value) -> usize {
     1 + match value {
         Value::Object(map) => map.values().map(size).sum(),
@@ -74,6 +78,11 @@ impl Budget {
 /// Give every empty container in `value` the shape `schema` declares for its position. False
 /// when the step budget ran out (what was not reached keeps its encoding).
 pub fn shape_empty(value: &mut Value, schema: &Value) -> bool {
+    // a value the schema accepts as it is keeps its shape: JSON a caller sent and validated,
+    // or a Lua value whose encoding already fits, is never reshaped
+    if valid(value, schema) {
+        return true;
+    }
     let mut budget = Budget(SHAPE_STEPS);
     shape(value, schema, &mut budget);
     budget.0 > 0
@@ -86,11 +95,13 @@ fn shape(value: &mut Value, schema: &Value, budget: &mut Budget) {
     let (array, object) = admits(schema);
     let empty_object = matches!(value, Value::Object(map) if map.is_empty());
     let empty_array = matches!(value, Value::Array(items) if items.is_empty());
-    if empty_object && array && !object {
+    // under oneOf only the one satisfied branch decides (satisfied_branch below)
+    let decided = schema.get("oneOf").is_none();
+    if decided && empty_object && array && !object {
         *value = Value::Array(Vec::new());
         return;
     }
-    if empty_array && object && !array {
+    if decided && empty_array && object && !array {
         *value = Value::Object(Map::new());
         return;
     }
@@ -133,10 +144,13 @@ fn satisfied_branch(value: &Value, schema: &Value, budget: &mut Budget) -> Optio
     let branches = schema.get("oneOf").and_then(Value::as_array)?;
     let is_array = value.is_array();
     let mut found: Option<Value> = None;
+    let empty = matches!(value, Value::Object(map) if map.is_empty())
+        || matches!(value, Value::Array(items) if items.is_empty());
     for branch in branches {
         let (a, o) = admits(branch);
         let open = branch.get("type").is_none();
-        if !(open || if is_array { a } else { o }) {
+        // an empty container may become either kind: every container branch is a candidate
+        if !(open || empty && (a || o) || if is_array { a } else { o }) {
             continue;
         }
         if !budget.spend(size(value)) {
@@ -144,8 +158,7 @@ fn satisfied_branch(value: &Value, schema: &Value, budget: &mut Budget) -> Optio
         }
         let mut trial = value.clone();
         shape(&mut trial, branch, budget);
-        let valid = super::Schema::compile_value(branch.clone()).is_ok_and(|check| check.validate(&trial).is_ok());
-        if valid {
+        if valid(&trial, branch) {
             if found.is_some() {
                 return None;
             }

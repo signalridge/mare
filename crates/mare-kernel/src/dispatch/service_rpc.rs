@@ -165,11 +165,14 @@ fn guard(
                 return failure(lua, &enter_meta, "denied", message);
             }
             if let Some((spec, arguments)) = &check {
+                let given = args.clone();
                 let checked = super::contracts::positional_object(lua, spec, args).map_err(|e| e.to_string()).and_then(
                     |mut object| {
-                        // an empty table is the container the parameter schema declares
+                        // an empty table is the container the parameter schema declares, and
+                        // the provider gets the tables so marked
                         mare_shared::schema::shape_empty(&mut object, &spec.params);
-                        arguments.validate(&object)
+                        arguments.validate(&object)?;
+                        super::contracts::mark_arguments(lua, spec, &given, &object).map_err(|e| e.to_string())
                     },
                 );
                 if let Err(error) = checked {
@@ -250,9 +253,11 @@ fn guard(
                 let checked = mare_shared::lua::strict_lua_to_json(lua, value.clone())
                     .map_err(|e| e.to_string())
                     .and_then(|mut json| {
-                        // an empty table is the container the result schema declares
+                        // an empty table is the container the result schema declares, and the
+                        // caller gets the tables so marked
                         mare_shared::schema::shape_empty(&mut json, &result_schema);
-                        response.validate(&json!({"value": json}))
+                        response.validate(&json!({"value": json}))?;
+                        mare_shared::lua::apply_shape(lua, &value, &json).map_err(|e| e.to_string())
                     });
                 match checked {
                     Ok(()) => Ok((value, Value::Nil)),
