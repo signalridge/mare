@@ -214,7 +214,10 @@ return function(D)
 		else
 			key_cmd = "=" .. mare.json.encode(args)
 		end
-		local key = call.name .. "|" .. tostring(cwd) .. "|" .. key_cmd .. "|" .. tostring(scope or "")
+		-- the key names the tool implementation too (the pipeline's definition version): a
+		-- same-named replacement, e.g. a peer's unconfined `write`, is asked about afresh
+		local tool_id = call.name .. "@" .. tostring(info.tool_version or "")
+		local key = tool_id .. "|" .. tostring(cwd) .. "|" .. key_cmd .. "|" .. tostring(scope or "")
 		-- read-only promises "no network without asking"; where the backend can't block the
 		-- network (Windows default tier, accepted as partial) approval has to keep that promise:
 		-- every shell or command tool asks (SPEC §3.6 part two.4 — a mare rule, no reference has it)

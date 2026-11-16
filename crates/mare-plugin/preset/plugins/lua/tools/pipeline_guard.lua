@@ -179,6 +179,9 @@ return function(D, projection)
 				before_info.snapshot = snap.hash
 				before_info.attempt = attempt
 				before_info.call_id = call.id
+				-- the exact registered definition: approvals given for it never carry over to a
+				-- replacement of the same name (another provider's implementation)
+				before_info.tool_version = def._version
 				before_info.cwd = snap.cwd
 				before_info.route = route_desc and table.copy(route_desc) or nil
 				before_info.route_snapshot = route_snapshot

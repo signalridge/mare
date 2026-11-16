@@ -43,7 +43,14 @@ return function(D)
 			v.decision = "ask"
 			local reason = extra.reason or "a policy plugin asks before this call"
 			v.reason = v.reason and (v.reason .. " · " .. reason) or reason
-			v.key = v.key or (call.name .. "|=" .. tostring(call.arguments and call.arguments.command or ""))
+			v.key = v.key
+				or (
+					call.name
+					.. "@"
+					.. tostring(info and info.tool_version or "")
+					.. "|="
+					.. tostring(call.arguments and call.arguments.command or "")
+				)
 		end
 		if v.key or v.request or v.permissions then
 			pending[pending_key(call)] = v
