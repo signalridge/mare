@@ -367,6 +367,9 @@ impl Rule {
             }
             return Ok(if forward { None } else { latest });
         }
+        if !forward {
+            return self.latest_at_or_before(reference, origin, stride);
+        }
         let wall = instant::wall(instant::civil(reference.min(self.until).max(self.start_ms), &self.tz)?)?;
         let decision = self.index(wall.max(instant::wall(self.start)?))?;
         let mut index = origin + (decision - origin).div_euclid(stride) * stride;
@@ -394,5 +397,37 @@ impl Rule {
             }
         }
         Ok(None)
+    }
+    /// The latest occurrence at or before `reference` for a rule without COUNT. Wall time is not
+    /// monotone in a DST fold (after the clocks move back, the second 01:15 is later than the first
+    /// 01:45), so the scan runs in instant space: it starts at the period of `reference + FOLD_SPAN`
+    /// (no later period can hold an instant at or before the reference) and stops once a period's
+    /// earliest candidate is more than FOLD_SPAN before the best found (no earlier period can beat it).
+    fn latest_at_or_before(&self, reference: i64, origin: i64, stride: i64) -> Result<Option<i64>, String> {
+        // Larger than any real UTC offset change (the largest folds are two hours).
+        const FOLD_SPAN_MS: i64 = 3 * 3_600_000;
+        let ahead = reference.saturating_add(FOLD_SPAN_MS).min(self.until).max(self.start_ms);
+        let wall = instant::wall(instant::civil(ahead, &self.tz)?)?;
+        let decision = self.index(wall.max(instant::wall(self.start)?))?;
+        let mut index = (origin + (decision - origin).div_euclid(stride) * stride).max(origin);
+        let mut best: Option<i64> = None;
+        for _ in 0..MAX_PERIODS {
+            if self.bounds(index)?.is_some() {
+                let candidates = self.candidates(index)?;
+                for ms in candidates.iter().copied().filter(|ms| *ms <= reference) {
+                    best = Some(best.map_or(ms, |b| b.max(ms)));
+                }
+                if let (Some(b), Some(first)) = (best, candidates.first().copied())
+                    && first.saturating_add(FOLD_SPAN_MS) <= b
+                {
+                    break;
+                }
+            }
+            index = match index.checked_sub(stride) {
+                Some(v) if v >= origin => v,
+                _ => break,
+            };
+        }
+        Ok(best)
     }
 }

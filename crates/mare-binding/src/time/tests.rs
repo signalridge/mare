@@ -144,3 +144,25 @@ fn host_sample_preserves_one_instant_and_identifies_local_source() {
     }
     assert!(query(json!({"action":"sample","unknown":true})).is_err());
 }
+// dsh packages/util/time/tests/rrule.spec.ts:314-327 ("resolves a repeated wall time to its
+// earlier instant"): after the clocks move back, the second 01:15 is later than the first 01:45.
+#[test]
+fn rrule_resolve_in_a_fold_takes_the_latest_instant_not_the_latest_wall_time() {
+    let resolve = |pattern: &Value, scheduled: &str, accepted: &str| {
+        query(json!({"action":"resolve","pattern":pattern,"scheduled_ms":ms(scheduled),"accepted_ms":ms(accepted)}))
+            .unwrap()
+    };
+    let daily = json!({"kind":"rrule","rrule":"DTSTART;TZID=America/New_York:20261101T013000\nRRULE:FREQ=DAILY"});
+    assert_eq!(next(daily.clone(), "2026-11-01T00:00:00Z"), Some(ms("2026-11-01T05:30:00Z")));
+    let r = resolve(&daily, "2026-11-01T05:30:00Z", "2026-11-01T06:15:00Z");
+    assert_eq!(r["occurrence_ms"].as_i64(), Some(ms("2026-11-01T05:30:00Z")));
+    assert_eq!(r["next_ms"].as_i64(), Some(ms("2026-11-02T06:30:00Z")));
+    let quarter = json!({"kind":"rrule",
+        "rrule":"DTSTART;TZID=America/New_York:20261101T000000\nRRULE:FREQ=MINUTELY;INTERVAL=15"});
+    assert_eq!(next(quarter.clone(), "2026-11-01T06:15:00Z"), Some(ms("2026-11-01T07:00:00Z")));
+    for saved in ["2026-11-01T05:00:00Z", "2026-11-01T05:30:00Z", "2026-11-01T05:45:00Z"] {
+        let r = resolve(&quarter, saved, "2026-11-01T06:15:00Z");
+        assert_eq!(r["occurrence_ms"].as_i64(), Some(ms("2026-11-01T05:45:00Z")), "saved {saved}: {r}");
+        assert_eq!(r["next_ms"].as_i64(), Some(ms("2026-11-01T07:00:00Z")), "saved {saved}: {r}");
+    }
+}
