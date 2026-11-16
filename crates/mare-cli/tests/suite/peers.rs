@@ -836,6 +836,12 @@ fn peer_options_set_cannot_modify_owner_only_authorization_options() {
         ("pkg", json!({ "allow_insecure": true })),
         ("plugins", json!({ "permissions": { "enabled": false } })),
         ("trust_default", json!("trust")),
+        // SPEC 5.9 第零部分第 8 条: what an option does not declare grantable is owner-only,
+        // not just a fixed list of authorization roots (Fable rev-base p2)
+        ("prompt", json!("$")),
+        ("models", json!({ "m": { "context_window": 1 } })),
+        ("editor", json!("evil-editor")),
+        ("fallback_models", json!(["x/y"])),
     ] {
         let resp = c.call("options.set", json!({ "values": { key: val } }), |_| json!(null));
         assert_eq!(err_code(&resp), -32602, "peer must not set `{key}`: {resp}");
@@ -852,7 +858,7 @@ fn peer_options_set_cannot_modify_owner_only_authorization_options() {
     let after = c.call("options.get", json!({ "keys": ["reduce_motion"] }), |_| json!(null));
     assert_eq!(after["result"]["reduce_motion"], before["result"]["reduce_motion"], "no partial write");
 
-    // Non-owner options remain writable when `options.set` is explicitly allowed.
+    // An option declared grantable (`peer = true`) is writable once `options.set` is allowed.
     let ok = c.call("options.set", json!({ "values": { "reduce_motion": true } }), |_| json!(null));
     assert!(ok.get("error").is_none(), "non-owner option should succeed: {ok}");
 

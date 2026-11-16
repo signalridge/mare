@@ -187,37 +187,6 @@ pub(super) fn peer_allow(host: &Host) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Option root keys that control authorization, credentials, plugins, or process execution.
-/// Only the primary (owner/host) connection may mutate these via `options.set`; a peer socket
-/// with `"options.set"` in `peer.allow` must not escalate its own privileges (e.g. `peer.allow`).
-const OWNER_ONLY_OPTIONS: &[&str] = &[
-    "agents",
-    "approval_constraints",
-    "approval_policy",
-    "editor",
-    "lua_memory_mb",
-    "packages",
-    "peer",
-    "permission",
-    "permissions",
-    "pkg",
-    "plugins",
-    "policy_timeout_ms",
-    "providers",
-    "public_events",
-    "tool_commands",
-    "tools_disabled",
-    "tools_enabled",
-    "trust_default",
-    "watchdog_ms",
-];
-
-/// Whether `key` (or its top-level root before `.`) may only be mutated by the primary connection.
-pub(super) fn is_owner_only_option(key: &str) -> bool {
-    let root = key.split('.').next().unwrap_or(key);
-    OWNER_ONLY_OPTIONS.contains(&root)
-}
-
 impl Conn {
     /// May this connection call protocol method `method`? The primary frontend may call
     /// everything; a peer the protocol defaults plus what the session grants.
@@ -287,29 +256,6 @@ mod tests {
             assert!(PRIMARY_ONLY.contains(&method), "{method} must be PRIMARY_ONLY");
             assert!(!PEER_DEFAULT.contains(&method), "{method} must not be PEER_DEFAULT");
             assert!(ALL_METHODS.contains(&method), "{method} must be in ALL_METHODS");
-        }
-    }
-
-    #[test]
-    fn owner_only_options_cover_auth_and_dotted_keys() {
-        for k in [
-            "peer",
-            "peer.allow",
-            "permission",
-            "permissions",
-            "approval_policy",
-            "providers",
-            "providers.openai.api_key",
-            "packages",
-            "pkg",
-            "plugins",
-            "plugins.permissions.preset",
-            "trust_default",
-        ] {
-            assert!(is_owner_only_option(k), "{k} must be owner-only");
-        }
-        for k in ["effort", "model", "reduce_motion", "theme", "flavor"] {
-            assert!(!is_owner_only_option(k), "{k} should not be owner-only");
         }
     }
 

@@ -258,6 +258,8 @@ mare.setup {
 }
 ```
 
+A peer granted `options.set` may change `model` and `effort` only with the `llm.set_model` / `llm.set_effort` grants, and any other option only if its definition declares it grantable to peers (`peer = true`; today `reduce_motion`). Everything else is owner-only.
+
 `peer = false` turns the socket off. A peer never takes over the UI or approvals. Request lines on the peer socket are limited to 1 MiB, and at most 32 inbound messages wait for the user at once.
 
 | Method | Params | Result |

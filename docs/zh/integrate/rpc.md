@@ -258,6 +258,8 @@ mare.setup {
 }
 ```
 
+获准 `options.set` 的 peer 只有同时获准 `llm.set_model` / `llm.set_effort` 才能改 `model`、`effort`；其他选项只有其定义声明可授予 peer（`peer = true`，目前是 `reduce_motion`）时才能改，其余只有 owner 可改。
+
 `peer = false` 会关闭套接字。对等方永远不会接管 UI 或审批。对等套接字上的请求行限制为 1 MiB，同时最多有 32 条入站消息在等待用户处理。
 
 | 方法 | 参数 | 结果 |

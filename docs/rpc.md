@@ -343,7 +343,8 @@ timers, select branches) runs for that peer under default deny: a contract metho
 is a remote method the peer was granted, performs a public operation the peer was granted
 (`authorizes`: session restoration and its default fallbacks need llm.set_model and
 llm.set_effort, checked before the session is published), or is an internal read marked
-`access = "peer"`. options.set model/effort need llm.set_model/llm.set_effort. command.run is
+`access = "peer"`. options.set model/effort need llm.set_model/llm.set_effort; any other option is writable by a
+peer only when its definition declares `peer = true` (today: reduce_motion). command.run is
 never granted to a peer: a slash command can do anything the user can. prompt, steer, follow_up,
 abort and compact hand work to the agent: their grant is the authorization, and the turn runs
 as the agent's own work.

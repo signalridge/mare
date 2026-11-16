@@ -21,7 +21,9 @@ function mare.config_sensitive_paths()
 	return out
 end
 
---- Core options: name -> { type, default, desc }. Plugins' options live in their `config` (opts).
+--- Core options: name -> { type, default, desc, peer? }. `peer = true` lets a peer connection
+--- granted `options.set` write it (SPEC 5.9 第零部分第 8 条); everything else is owner-only.
+--- Plugins' options are declared in their `config_schema`.
 mare.options = mare.options
 	or {
 		model = { type = "string", desc = "model as provider/id" },
@@ -170,6 +172,7 @@ mare.options = mare.options
 		reduce_motion = {
 			type = "boolean",
 			default = false,
+			peer = true,
 			desc = "no spinner animation or other motion: static status text instead (SPEC §6.5)",
 		},
 		working_indicator = {

@@ -128,11 +128,24 @@ pub(super) async fn options_set(
         }
     }
     if !conn.primary {
-        for k in values.keys() {
-            if super::access::is_owner_only_option(k) {
+        // SPEC 5.9 第零部分第 8 条: a peer may write only what the option declares grantable
+        // (`peer = true`); model and effort are their `llm` operations, authorized above.
+        let grantable: Function = host
+            .lua()
+            .load(
+                r#"local key = ...
+                local def = mare.options and mare.options[key:match("^[^.]+")]
+                return def ~= nil and def.peer == true"#,
+            )
+            .set_name("=rpc/options.set peer")
+            .into_function()
+            .map_err(|e| refuse(codes::INTERNAL_ERROR, e.to_string()))?;
+        for k in values.keys().filter(|k| !matches!(k.as_str(), "model" | "effort")) {
+            let ok: bool = grantable.call(k.as_str()).map_err(|e| refuse(codes::INTERNAL_ERROR, e.to_string()))?;
+            if !ok {
                 return Err(refuse(
                     codes::INVALID_PARAMS,
-                    format!("option `{k}` may only be modified by the primary connection"),
+                    format!("option `{k}` is not granted to peers; only the primary connection may modify it"),
                 ));
             }
         }
