@@ -33,9 +33,7 @@
       "crates/mare-cli/src/app/view/lua_components.rs:select_frame",
       "crates/mare-cli/src/app/view/lua_components.rs:working_node",
       "crates/mare-cli/src/app/view/modal.rs:modal_box",
-      "crates/mare-cli/src/app/view/modal.rs:modal_hints",
       "crates/mare-cli/src/app/view/notices.rs:icon_for",
-      "crates/mare-cli/src/app/view/notices.rs:is_first_card",
       "crates/mare-cli/src/app/view/render.rs:append_completion_popup",
       "crates/mare-cli/src/app/view/render.rs:append_editor",
       "crates/mare-cli/src/app/view/render.rs:append_live_blocks",
@@ -58,9 +56,7 @@
       "crates/mare-cli/src/app/view/transcript.rs:iter",
       "crates/mare-cli/src/app/view/transcript.rs:overlay_modal",
       "crates/mare-cli/src/app/view/transcript.rs:render_transcript",
-      "crates/mare-cli/src/app/view/transcript.rs:show_plugin_transcript",
-      "crates/mare-cli/src/app/view/transcript.rs:transcript_overlay",
-      "crates/mare-cli/src/app/view/ui_cmd.rs:handle_modal_cmd"
+      "crates/mare-cli/src/app/view/transcript.rs:show_plugin_transcript"
     ]
   },
   "hardcoded_keys": {

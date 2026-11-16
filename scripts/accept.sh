@@ -289,6 +289,11 @@ else
 fi
 step "ui ratchet selftest" python3 scripts/check_ui_ratchet.py --self-test
 step "ui ratchet lint" python3 scripts/check_ui_ratchet.py
+if [ -n "${MARE_UI_RATCHET_BASE:-}" ]; then
+	step "ui ratchet lint" python3 scripts/check_ui_ratchet.py --base "$MARE_UI_RATCHET_BASE"
+else
+	step "ui ratchet lint" python3 scripts/check_ui_ratchet.py
+fi
 if [ "$is_windows" -eq 1 ]; then
 	na "generated options" "Linux/macOS only"
 	na "PTY cleanup selftests" "Unix PTY only"

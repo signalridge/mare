@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -31,6 +32,10 @@ WIDGET_NAME_RE = re.compile(
 WIDGET_SIG_RE = re.compile(
     r"\b(?:Theme|Line|Node|Span|Paragraph|Block|Rect|Frame|Buffer|Widget|Style|Text|List|Table|Scrollbar|Borders)\b|ratatui::"
 )
+WIDGET_BODY_OP_RE = re.compile(
+    r"\b(?:Theme|Line|Node|Span|Paragraph|Block|Rect|Frame|Buffer|Widget|Style|Text|List|Table|Scrollbar|Borders)\b"
+    r"|ratatui::|\.(?:render_widget|render_stateful_widget|draw)\s*\("
+)
 FN_DEF_RE = re.compile(
     r"(?m)^[ \t]*(?:pub(?:\([^)]*\))?[ \t]+)?(?:async[ \t]+)?fn[ \t]+([A-Za-z_][A-Za-z0-9_]*)\b"
 )
@@ -38,7 +43,18 @@ MODAL_ENUM_RE = re.compile(r"\bpub(?:\([^)]*\))?\s+enum\s+Modal\s*\{")
 LUA_COMPONENT_CALL_RE = re.compile(r"\blua_component\s*\(")
 KEYCODE_RE = re.compile(r"\bKeyCode::")
 UI_KEY_LITERAL_RE = re.compile(
-    r"(?:Ctrl\+|Alt\+|Shift\+|\bEsc\b|\bEnter\b|\bTab\b|\bPgUp\b|\bPgDn\b|\bBackspace\b)"
+    r"(?:Ctrl\+|Alt\+|Shift\+|\b(?:Esc|Tab|PgUp|PgDn|Backspace)\b"
+    r"|^\s*Enter\s*$"
+    r"|\b(?:[Pp]ress|[Hh]it|[Tt]ap)\s+Enter\b"
+    r"|(?:^|[·,/|(\[:\s])Enter(?=\s*[,:/|)\].;]|$)"
+    r"|(?:^|[·,/|(\[:\s])Enter\s+(?:to|sends|confirm|confirms|submits|accepts|selects|opens|closes|once)\b)"
+)
+BOOTSTRAP_EXEMPT_FILES = (
+    "crates/mare-tui/src/keys.rs",
+    "crates/mare-tui/src/term_input.rs",
+    "crates/mare-cli/src/startup_error.rs",
+    "crates/mare-cli/src/app/startup/install_input.rs",
+    "crates/mare-cli/src/app/testkit.rs",
 )
 
 
@@ -286,10 +302,11 @@ def modal_variant_has_lua_component(modal_source: str, variant: str) -> bool:
 
 
 def is_widget_render_fn(name: str, sig_and_body: str) -> bool:
-    """Heuristic: true when a function in `app/view/` renders or builds UI."""
+    """True when a function in `app/view/` has UI types in its signature or widget-rendering ops."""
     brace = sig_and_body.find("{")
     sig = sig_and_body[:brace] if brace != -1 else sig_and_body
-    return bool(WIDGET_NAME_RE.search(name) or WIDGET_SIG_RE.search(sig))
+    body = sig_and_body[brace:] if brace != -1 else ""
+    return bool(WIDGET_SIG_RE.search(sig) or (WIDGET_NAME_RE.search(name) and WIDGET_BODY_OP_RE.search(body)))
 
 
 def collect_view_fns(stripped_source: str) -> list[tuple[str, str]]:
@@ -396,26 +413,151 @@ def check_baseline_monotonicity(baseline: dict, base_baseline: dict) -> list[str
     return violations
 
 
+def _read_git_rust_sources(root: Path, commit_sha: str) -> dict[str, str]:
+    """Read all `crates/**/*.rs` files at `commit_sha` via git ls-tree + cat-file --batch."""
+    tree_res = subprocess.run(
+        ["git", "-C", str(root), "ls-tree", "-r", commit_sha, "--", "crates"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if tree_res.returncode != 0:
+        detail = f": {tree_res.stderr.strip()}" if tree_res.stderr.strip() else ""
+        raise RuntimeError(f"failed to list crates/ at {commit_sha[:8]}{detail}")
+
+    entries: list[tuple[str, str]] = []
+    for line in tree_res.stdout.splitlines():
+        if "\t" not in line:
+            continue
+        meta, rel = line.split("\t", 1)
+        if not rel.endswith(".rs"):
+            continue
+        parts = meta.split()
+        if len(parts) >= 3 and parts[1] == "blob":
+            entries.append((parts[2], rel))
+
+    if not entries:
+        return {}
+
+    batch_input = "".join(f"{oid}\n" for oid, _ in entries).encode("utf-8")
+    cat_res = subprocess.run(
+        ["git", "-C", str(root), "cat-file", "--batch"],
+        input=batch_input,
+        capture_output=True,
+        check=False,
+    )
+    if cat_res.returncode != 0:
+        detail = cat_res.stderr.decode("utf-8", errors="replace").strip()
+        raise RuntimeError(f"failed to read blobs at {commit_sha[:8]}: {detail}")
+
+    raw = cat_res.stdout
+    pos = 0
+    sources: dict[str, str] = {}
+    for _, rel in entries:
+        nl = raw.find(b"\n", pos)
+        if nl == -1:
+            raise RuntimeError(f"unexpected git cat-file --batch header for {rel}")
+        header = raw[pos:nl].decode("utf-8", errors="replace").split()
+        if len(header) < 3 or header[1] != "blob":
+            raise RuntimeError(f"missing blob for {rel} at {commit_sha[:8]}")
+        size = int(header[2])
+        start = nl + 1
+        sources[rel] = raw[start : start + size].decode("utf-8", errors="replace")
+        pos = start + size + 1  # skip trailing LF
+    return sources
+
+
+def derive_baseline_from_git_commit(root: Path, commit_sha: str) -> dict:
+    """Derive a strict UI ratchet baseline from the Rust sources at `commit_sha`."""
+    sources = _read_git_rust_sources(root, commit_sha)
+    exempt_files = [rel for rel in BOOTSTRAP_EXEMPT_FILES if rel in sources]
+    exempt_set = set(exempt_files)
+
+    view_files: list[str] = []
+    modal_variants: list[str] = []
+    render_fns: list[str] = []
+    max_keycode: dict[str, int] = {}
+    max_ui_literals: dict[str, int] = {}
+
+    for rel in sorted(sources):
+        src = sources[rel]
+        stripped = strip_comments_and_cfg_test(src)
+        if rel.startswith("crates/mare-cli/src/app/view/"):
+            view_files.append(rel)
+            if rel == "crates/mare-cli/src/app/view/modal.rs":
+                modal_variants = parse_modal_variants(stripped)
+            for fn_name, fn_text in collect_view_fns(stripped):
+                if is_widget_render_fn(fn_name, fn_text):
+                    render_fns.append(f"{rel}:{fn_name}")
+
+        if not is_test_path(rel) and rel not in exempt_set:
+            kc_count = len(KEYCODE_RE.findall(stripped))
+            if kc_count > 0:
+                max_keycode[rel] = kc_count
+            lit_count = sum(
+                1 for lit in iter_string_literals(stripped) if UI_KEY_LITERAL_RE.search(lit)
+            )
+            if lit_count > 0:
+                max_ui_literals[rel] = lit_count
+
+    return {
+        "rust_only_widgets": {
+            "view_files": view_files,
+            "modal_variants": modal_variants,
+            "render_fns": render_fns,
+        },
+        "hardcoded_keys": {
+            "exempt_files": exempt_files,
+            "max_keycode_by_file": max_keycode,
+            "max_ui_key_literals_by_file": max_ui_literals,
+        },
+    }
+
+
+def _pick_newer_merge_base(root: Path, resolved: list[tuple[str, str]]) -> tuple[str, str]:
+    """Pick the most recent merge-base among `(ref, sha)` pairs (preferring origin/main on tie)."""
+    if len(resolved) == 1:
+        return resolved[0]
+    (ref_a, sha_a), (ref_b, sha_b) = resolved[0], resolved[1]
+    if sha_a == sha_b:
+        return ref_a, sha_a
+    anc_ab = subprocess.run(
+        ["git", "-C", str(root), "merge-base", "--is-ancestor", sha_a, sha_b],
+        capture_output=True,
+        check=False,
+    )
+    if anc_ab.returncode == 0:
+        return ref_b, sha_b
+    anc_ba = subprocess.run(
+        ["git", "-C", str(root), "merge-base", "--is-ancestor", sha_b, sha_a],
+        capture_output=True,
+        check=False,
+    )
+    if anc_ba.returncode == 0:
+        return ref_a, sha_a
+    return ref_a, sha_a
+
+
 def resolve_base_baseline(
     root: Path, baseline_path: Path, base_ref: str | None = None
-) -> tuple[dict | None, str | None]:
-    """Load baseline JSON from git merge-base with `base_ref` (or `main`).
+) -> tuple[dict, str | None]:
+    """Load baseline JSON from git merge-base with `base_ref` (or `origin/main` / `main`).
 
-    Returns `(base_baseline, bootstrap_notice)`. When `merge_base` exists but has
-    no baseline file yet (initial RATCHET-UI merge), enters bootstrap mode and
-    returns `(None, bootstrap_notice)` so the current commit establishes the
-    initial baseline while subsequent commits can only shrink or keep counts.
+    Raises `RuntimeError` if no merge-base can be resolved. When `merge_base` exists
+    but has no baseline file yet (initial RATCHET-UI merge), derives the base baseline
+    directly from `merge_base`'s source tree so new code and initial baseline cannot
+    grow together, and returns `(derived_base, bootstrap_notice)`.
     """
+    if base_ref is None:
+        base_ref = os.environ.get("MARE_UI_RATCHET_BASE") or None
+
     try:
         rel_path = baseline_path.resolve().relative_to(root.resolve()).as_posix()
     except ValueError:
-        if base_ref is not None:
-            raise ValueError(f"baseline path `{baseline_path}` is outside repo root `{root}`")
-        return None, None
+        rel_path = ".config/ui_ratchet.json"
 
-    candidates = (base_ref,) if base_ref is not None else ("main", "origin/main")
-    merge_base: str | None = None
-    resolved_ref: str | None = None
+    candidates = (base_ref,) if base_ref is not None else ("origin/main", "main")
+    resolved: list[tuple[str, str]] = []
     last_err = ""
     for ref in candidates:
         try:
@@ -425,21 +567,22 @@ def resolve_base_baseline(
                 text=True,
                 check=False,
             )
-        except FileNotFoundError:
-            if base_ref is not None:
-                raise RuntimeError("git executable not found")
-            return None, None
+        except FileNotFoundError as exc:
+            raise RuntimeError("git executable not found") from exc
         if res.returncode == 0 and res.stdout.strip():
-            merge_base = res.stdout.strip()
-            resolved_ref = ref
-            break
-        last_err = res.stderr.strip()
+            resolved.append((ref, res.stdout.strip()))
+        elif res.stderr.strip():
+            last_err = res.stderr.strip()
 
-    if merge_base is None or resolved_ref is None:
-        if base_ref is not None:
-            detail = f": {last_err}" if last_err else ""
-            raise RuntimeError(f"failed to resolve merge-base for `--base {base_ref}`{detail}")
-        return None, None
+    if not resolved:
+        tried = f"`--base {base_ref}`" if base_ref is not None else ", ".join(candidates)
+        detail = f": {last_err}" if last_err else ""
+        raise RuntimeError(
+            f"failed to resolve git merge-base for {tried}{detail} "
+            "(pass `--base REF` or set `MARE_UI_RATCHET_BASE`)"
+        )
+
+    resolved_ref, merge_base = _pick_newer_merge_base(root, resolved)
 
     exists_res = subprocess.run(
         ["git", "-C", str(root), "cat-file", "-e", f"{merge_base}:{rel_path}"],
@@ -450,10 +593,9 @@ def resolve_base_baseline(
     if exists_res.returncode != 0:
         notice = (
             f"bootstrap: `{rel_path}` not yet present in merge-base {merge_base[:8]} "
-            f"({resolved_ref}); current commit establishes the initial baseline "
-            "(subsequent commits may only shrink or keep counts, never increase)"
+            f"({resolved_ref}); enforcing monotonicity against merge-base source tree"
         )
-        return None, notice
+        return derive_baseline_from_git_commit(root, merge_base), notice
 
     show_res = subprocess.run(
         ["git", "-C", str(root), "show", f"{merge_base}:{rel_path}"],
@@ -467,8 +609,8 @@ def resolve_base_baseline(
     return json.loads(show_res.stdout), None
 
 
-def load_base_baseline(root: Path, baseline_path: Path, base_ref: str | None = None) -> dict | None:
-    """Load baseline JSON from git merge-base with `base_ref` (or `main`), if available."""
+def load_base_baseline(root: Path, baseline_path: Path, base_ref: str | None = None) -> dict:
+    """Load baseline JSON from git merge-base with `base_ref` (or `origin/main` / `main`)."""
     base_baseline, _ = resolve_base_baseline(root, baseline_path, base_ref=base_ref)
     return base_baseline
 
@@ -607,7 +749,7 @@ class UiRatchetSelfTests(unittest.TestCase):
             encoding="utf-8",
         )
         (tmp / "crates/mare-cli/src/app/view/render.rs").write_text(
-            "impl App {\n    pub fn render(&mut self) {}\n}\n",
+            "impl App {\n    pub fn render(&mut self) { let _ = Rect::default(); }\n}\n",
             encoding="utf-8",
         )
         (tmp / "crates/mare-cli/src/app/input/keys.rs").write_text(
@@ -624,8 +766,8 @@ class UiRatchetSelfTests(unittest.TestCase):
         return {
             "rust_only_widgets": {
                 "view_files": [
-                    "crates/mare-cli/src/app/view/render.rs",
                     "crates/mare-cli/src/app/view/modal.rs",
+                    "crates/mare-cli/src/app/view/render.rs",
                 ],
                 "modal_variants": ["Select", "Help"],
                 "render_fns": [
@@ -925,8 +1067,9 @@ class UiRatchetSelfTests(unittest.TestCase):
             base = self._mini_baseline()
             baseline_path.write_text(json.dumps(base, indent=2), encoding="utf-8")
 
-            # Without git history, load_base_baseline falls back cleanly to None.
-            self.assertIsNone(load_base_baseline(repo, baseline_path))
+            # Without git history / resolvable merge-base, load_base_baseline must fail loudly.
+            with self.assertRaises(RuntimeError):
+                load_base_baseline(repo, baseline_path)
 
             def git(*args: str) -> None:
                 subprocess.run(
@@ -1001,7 +1144,7 @@ class UiRatchetSelfTests(unittest.TestCase):
             git("commit", "-m", "establish initial baseline")
 
             loaded_base, bootstrap_notice = resolve_base_baseline(repo, baseline_path, base_ref="main")
-            self.assertIsNone(loaded_base)
+            self.assertEqual(loaded_base, base)
             self.assertIsNotNone(bootstrap_notice)
             self.assertIn("bootstrap", bootstrap_notice.lower())
             self.assertEqual(check_repo(repo, base, base_baseline=loaded_base), [])
@@ -1078,6 +1221,23 @@ class UiRatchetSelfTests(unittest.TestCase):
             self.assertEqual(bad_boot.returncode, 1)
             self.assertIn("baseline-sync", bad_boot.stderr)
 
+            # Bootstrap commit that ALSO adds new KeyCode:: alongside initial baseline must fail.
+            keys_rs = repo / "crates/mare-cli/src/app/input/keys.rs"
+            orig_keys = keys_rs.read_text(encoding="utf-8")
+            keys_rs.write_text(
+                orig_keys + "\nfn extra_boot(k: KeyEvent) { let _ = k.code == KeyCode::F(11); }\n",
+                encoding="utf-8",
+            )
+            boot_grow_cfg = json.loads(json.dumps(base))
+            boot_grow_cfg["hardcoded_keys"]["max_keycode_by_file"][
+                "crates/mare-cli/src/app/input/keys.rs"
+            ] = 2
+            baseline_path.write_text(json.dumps(boot_grow_cfg, indent=2), encoding="utf-8")
+            boot_grow = run_cli()
+            self.assertEqual(boot_grow.returncode, 1, boot_grow.stdout + boot_grow.stderr)
+            self.assertIn("baseline-growth", boot_grow.stderr)
+            keys_rs.write_text(orig_keys, encoding="utf-8")
+
             # Restore valid baseline, merge to main, then test source+baseline growth fails via CLI.
             baseline_path.write_text(json.dumps(base, indent=2), encoding="utf-8")
             git("checkout", "main")
@@ -1099,6 +1259,75 @@ class UiRatchetSelfTests(unittest.TestCase):
             inflate_res = run_cli()
             self.assertEqual(inflate_res.returncode, 1)
             self.assertIn("baseline-growth", inflate_res.stderr)
+
+    def test_main_branch_false_positives_modal_id_and_placeholder_enter(self):
+        with tempfile.TemporaryDirectory() as d:
+            repo = self._make_mini_repo(Path(d))
+            modal_rs = repo / "crates/mare-cli/src/app/view/modal.rs"
+            modal_rs.write_text(
+                modal_rs.read_text(encoding="utf-8")
+                + "\nimpl Modal {\n"
+                + "    pub(in crate::app) fn modal_id(&self) -> Option<u64> {\n"
+                + "        match self { _ => None }\n"
+                + "    }\n"
+                + "}\n",
+                encoding="utf-8",
+            )
+            ui_q = repo / "crates/mare-binding/src/ui_questions.rs"
+            ui_q.parent.mkdir(parents=True, exist_ok=True)
+            ui_q.write_text(
+                'fn ask() -> (&\'static str, &\'static str) {\n'
+                '    ("Enter answer...", "Enter custom answer...")\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            baseline_path = repo / ".config/ui_ratchet.json"
+            baseline_path.parent.mkdir(parents=True, exist_ok=True)
+            baseline_path.write_text(json.dumps(self._mini_baseline(), indent=2), encoding="utf-8")
+
+            for args in (
+                ["git", "-C", str(repo), "init"],
+                ["git", "-C", str(repo), "checkout", "-B", "main"],
+                ["git", "-C", str(repo), "config", "user.email", "test@example.com"],
+                ["git", "-C", str(repo), "config", "user.name", "Test"],
+                ["git", "-C", str(repo), "add", "."],
+                ["git", "-C", str(repo), "commit", "-m", "base"],
+            ):
+                subprocess.run(args, check=True, capture_output=True, text=True)
+
+            res = subprocess.run(
+                [sys.executable, str(Path(__file__).resolve()), "--root", str(repo)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+
+    def test_missing_merge_base_fails_instead_of_silently_passing(self):
+        with tempfile.TemporaryDirectory() as d:
+            repo = self._make_mini_repo(Path(d))
+            baseline_path = repo / ".config/ui_ratchet.json"
+            baseline_path.parent.mkdir(parents=True, exist_ok=True)
+            baseline_path.write_text(json.dumps(self._mini_baseline(), indent=2), encoding="utf-8")
+
+            for args in (
+                ["git", "-C", str(repo), "init"],
+                ["git", "-C", str(repo), "checkout", "-B", "feat/no-main"],
+                ["git", "-C", str(repo), "config", "user.email", "test@example.com"],
+                ["git", "-C", str(repo), "config", "user.name", "Test"],
+                ["git", "-C", str(repo), "add", "."],
+                ["git", "-C", str(repo), "commit", "-m", "only feature branch"],
+            ):
+                subprocess.run(args, check=True, capture_output=True, text=True)
+
+            res = subprocess.run(
+                [sys.executable, str(Path(__file__).resolve()), "--root", str(repo)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+            self.assertIn("merge-base", res.stderr.lower())
 
 
 def main() -> int:
