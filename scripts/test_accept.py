@@ -960,6 +960,7 @@ class AcceptanceCounterProofTests(unittest.TestCase):
             "gen_docs.py",
             "check_coverage_floors.py",
             "check_spec_rules.py",
+            "triage.py",
         ):
             (scripts / py_name).write_text("import sys; sys.exit(0)\n")
         pty_test = root / "crates" / "mare-cli" / "tests" / "test_pty_cleanup.py"
