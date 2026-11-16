@@ -307,7 +307,8 @@ function M.new_parser(sink, on_error, opts)
 	local P = {
 		blocks = {},
 		usage = { input = 0, output = 0, cache_read = 0, cache_write = 0 },
-		cache_write_reported = false,
+		cache_write_reported = nil,
+		cache_write_5m = nil,
 		stop = nil,
 		error = nil,
 		done = false,
@@ -316,18 +317,32 @@ function M.new_parser(sink, on_error, opts)
 	local function apply_cache_write(u)
 		local reported = type(u.cache_creation_input_tokens) == "number" and u.cache_creation_input_tokens or nil
 		if reported ~= nil then
-			P.cache_write_reported = true
-			P.usage.cache_write = reported
+			P.cache_write_reported = reported
 		end
 		local cc = type(u.cache_creation) == "table" and u.cache_creation or nil
-		if cc and type(cc.ephemeral_1h_input_tokens) == "number" then
-			P.usage.cache_write_1h = cc.ephemeral_1h_input_tokens
-			if not P.cache_write_reported then
-				local m5 = type(cc.ephemeral_5m_input_tokens) == "number" and cc.ephemeral_5m_input_tokens or 0
-				P.usage.cache_write = m5 + cc.ephemeral_1h_input_tokens
+		local has_1h = false
+		local has_5m = false
+		if cc then
+			has_1h = type(cc.ephemeral_1h_input_tokens) == "number"
+			has_5m = type(cc.ephemeral_5m_input_tokens) == "number"
+			if has_1h then
+				P.usage.cache_write_1h = cc.ephemeral_1h_input_tokens
 			end
-		elseif cc and type(cc.ephemeral_5m_input_tokens) == "number" and not P.cache_write_reported then
-			P.usage.cache_write = cc.ephemeral_5m_input_tokens + (P.usage.cache_write_1h or 0)
+			if has_5m then
+				P.cache_write_5m = cc.ephemeral_5m_input_tokens
+			end
+		end
+		if P.cache_write_5m ~= nil and P.usage.cache_write_1h ~= nil then
+			local bucket_sum = P.cache_write_5m + P.usage.cache_write_1h
+			if reported ~= nil and reported ~= bucket_sum then
+				P.usage.cache_write = reported
+			else
+				P.usage.cache_write = bucket_sum
+			end
+		elseif P.cache_write_reported ~= nil then
+			P.usage.cache_write = P.cache_write_reported
+		elseif has_1h or has_5m then
+			P.usage.cache_write = (P.cache_write_5m or 0) + (P.usage.cache_write_1h or 0)
 		end
 	end
 
@@ -342,7 +357,9 @@ function M.new_parser(sink, on_error, opts)
 			P.usage.input = u.input_tokens or 0
 			P.usage.cache_read = u.cache_read_input_tokens or 0
 			P.usage.cache_write = 0
-			P.cache_write_reported = false
+			P.usage.cache_write_1h = nil
+			P.cache_write_5m = nil
+			P.cache_write_reported = nil
 			apply_cache_write(u)
 			P.usage.output = u.output_tokens or 0
 		elseif t == "content_block_start" then
