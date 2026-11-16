@@ -595,7 +595,14 @@ class AcceptanceCounterProofTests(unittest.TestCase):
             py_cmd.chmod(0o755)
             shim = root / "home" / ".local" / "share" / "mbx" / "bin" / "cargo"
             shim.parent.mkdir(parents=True)
-            shim.write_text('#!/bin/sh\n[ "$MBX_DISABLE" = 1 ] || exit 90\nexit 0\n')
+            # acceptance must disable mbx (exit 90 otherwise); a build reports the mare it made (API3 docs step)
+            shim.write_text(
+                '#!/bin/sh\n[ "$MBX_DISABLE" = 1 ] || exit 90\n'
+                'case "$1" in build*) b="$CARGO_TARGET_DIR/debug/mare"; mkdir -p "${b%/*}"; '
+                'printf "#!/bin/sh\\nexit 0\\n" >"$b"; chmod +x "$b"; '
+                'printf \'{"reason":"compiler-artifact","target":{"kind":["bin"],"crate_types":["bin"],"name":"mare"},"executable":"%s"}\\n\' "$b";; esac\n'
+                'exit 0\n'
+            )
             shim.chmod(0o755)
             env = dict(
                 os.environ,
