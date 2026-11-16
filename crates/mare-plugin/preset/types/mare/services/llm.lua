@@ -351,8 +351,8 @@ function LlmService:stream(req, sink) end
 ---@return fun() remove
 function LlmService:constrain_tools(fn) end
 --- Apply the registered tool declaration constraints to a request table, returning a constrained copy.
----@param req mare.StreamReq
----@return mare.StreamReq
+---@param req mare.LlmRequest
+---@return mare.LlmRequest
 function LlmService:constrain_request(req) end
 --- The shared error classifier (SPEC §8.1, after pi utils/retry.ts): user cancel → non-retryable
 --- limits → retryable → context overflow.
