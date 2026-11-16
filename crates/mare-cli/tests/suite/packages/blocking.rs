@@ -167,7 +167,7 @@ async fn a_plugin_failing_on_reload_blocks_only_when_essential() {
         assert_eq!(blocked_reason(&h).await, None);
         exec(&h, "mare.g.break_optional_one = true").await;
         let out = h.reload_all().await.unwrap();
-        assert!(!h.kernel.is_active("optional_one"));
+        assert!(!crate::common::plugin_active(&h.kernel, "optional_one"));
         assert!(out["notices"].to_string().contains("plugin `optional_one` setup failed"), "{out}");
         assert_eq!(blocked_reason(&h).await, None, "a non-essential plugin only warns");
         assert!(h.prompt("hello", json!({})).await.unwrap()["error"].is_null());

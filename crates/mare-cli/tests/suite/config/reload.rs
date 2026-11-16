@@ -61,7 +61,7 @@ async fn failed_plugin_reload_of_an_optional_plugin_only_warns_and_is_retried() 
         std::fs::write(env.config_dir().join("init.lua"), USER_INIT.replace("n = 1,", "n = 2,")).unwrap();
         let failed = h.reload_config().await.unwrap();
         assert!(!failed["failures"].as_array().unwrap().is_empty());
-        assert!(h.kernel.is_active("probe2"), "the running definition stays");
+        assert!(crate::common::plugin_active(&h.kernel, "probe2"), "the running definition stays");
         let prompt = h.prompt("hello", json!({})).await.unwrap();
         assert!(prompt["error"].is_null(), "{prompt}");
         assert_eq!(eval::<i64>(&h, "return mare._guard_builds").await, 1);
@@ -138,7 +138,7 @@ async fn failed_single_plugin_reload_keeps_the_plugin_and_readiness() {
         let plugin = env.config_dir().join("plugins/probe2/init.lua");
         std::fs::write(&plugin, "invalid Lua source!").unwrap();
         assert!(h.kernel.reload(Some("probe2")).await.is_err());
-        assert!(h.kernel.is_active("probe2"));
+        assert!(crate::common::plugin_active(&h.kernel, "probe2"));
         assert!(h.kernel.reload_incomplete().is_empty(), "a finished reload leaves no marker");
         assert_eq!(eval::<String>(&h, "return C:policy('request/ready', {}).decision").await, "allow");
         std::fs::write(plugin, PROBE.replace("NAME", "probe2")).unwrap();
@@ -237,7 +237,7 @@ async fn full_reload_with_an_optional_apply_failure_keeps_requests_running() {
         let failed = h.reload_all().await.unwrap();
         assert!(failed["notices"].to_string().contains("full reload sentinel"), "{failed}");
         // probe2 is optional and back on its previous definition: nothing is blocked
-        assert!(h.kernel.is_active("probe2"));
+        assert!(crate::common::plugin_active(&h.kernel, "probe2"));
         expose(&h);
         assert_eq!(eval::<String>(&h, "return C:policy('request/ready', {}).decision").await, "allow");
         std::fs::write(plugin, PROBE.replace("NAME", "probe2")).unwrap();

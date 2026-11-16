@@ -105,7 +105,7 @@ async fn once_timers_inner() {
         })
         .unwrap();
     k.on(id, "kernel/error", f, 0).unwrap();
-    k.dispose_plugin("t").await;
+    crate::common::unload_plugin(&k, "t").await;
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     assert!(seen.get());
 }
@@ -148,7 +148,7 @@ async fn timers_stop_inner() {
     // the other timer keeps going meanwhile
     wait_until(&k, |(_, b)| b >= b0 + 3).await;
     assert_eq!(count(&k).0, a, "an aborted timer never fires again");
-    k.dispose_plugin("sched").await;
+    crate::common::unload_plugin(&k, "sched").await;
     let (_, b) = count(&k);
     tokio::time::sleep(std::time::Duration::from_millis(30)).await;
     assert_eq!(count(&k), (a, b), "disposing the plugin stops its timers");

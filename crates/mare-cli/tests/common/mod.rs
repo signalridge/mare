@@ -990,6 +990,20 @@ pub fn approval_privacy_fixture(home: &std::path::Path) {
     .unwrap();
 }
 
+/// Whether a plugin is running, through the status the host reports (`plugin_status`, which reads
+/// the plugin tree once CK-2 D4 lands) — not the kernel's internal active set.
+pub fn plugin_active(k: &mare_kernel::Kernel, name: &str) -> bool {
+    k.plugin_status().iter().any(|(n, _, active)| n == name && *active)
+}
+
+/// Unload one plugin the way a reload does: drop its definition and let the kernel follow the new
+/// definition list (CK-2 D4: the plugin tree follows the row list; `dispose_plugin` is gone).
+pub async fn unload_plugin(k: &mare_kernel::Kernel, name: &str) {
+    let defs: Vec<_> = k.def_names().into_iter().filter(|n| n != name).filter_map(|n| k.def(&n)).collect();
+    k.sync_defs(defs).await;
+    let _ = k.reload(None).await;
+}
+
 #[cfg(test)]
 mod cleanup_tests {
     use super::*;

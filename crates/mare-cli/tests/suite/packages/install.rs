@@ -245,7 +245,7 @@ mare.packages {{
         let mut b = env.host().user_config(false);
         b.opts.config = json!({ "model": "faux/echo" });
         let h = mare_host::Host::new(b.opts).await.unwrap();
-        assert!(h.kernel.is_active("alpha"));
+        assert!(crate::common::plugin_active(&h.kernel, "alpha"));
         let (before, runs, broken): (bool, i64, bool) =
             eval(&h, "return mare.g.init_before_apply, mare.g.config_runs, mare.g.broken_config == true").await;
         assert!(before, "init runs before the package's plugins load");
@@ -264,7 +264,7 @@ mare.packages {{
             eval(&h, "local r = mare.reload(); return r.added, r.removed").await;
         assert_eq!(added, ["beta"]);
         assert_eq!(removed, ["alpha"]);
-        assert!(h.kernel.is_active("beta") && !h.kernel.is_active("alpha"));
+        assert!(crate::common::plugin_active(&h.kernel, "beta") && !crate::common::plugin_active(&h.kernel, "alpha"));
         let runs: i64 = eval(&h, "return mare.g.config_runs").await;
         assert_eq!(runs, 2, "packages' config() runs again after the reload");
         let lock = mare_pkg::read_lock().unwrap();

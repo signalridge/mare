@@ -116,7 +116,7 @@ async fn namespace_owner_plugin_unload_cancels_a_waiting_write() {
             async move { eval::<bool>(&h, "return C:bail('namespace-test-waiting') == true").await }
         })
         .await;
-        h.kernel.dispose_plugin("pending-state").await;
+        crate::common::unload_plugin(&h.kernel, "pending-state").await;
         drop(lock);
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         assert_eq!(eval::<String>(&h,"return mare.state.snapshot({namespace='unload.probe'}).snapshot.value").await,"initial","unloaded scope published state");

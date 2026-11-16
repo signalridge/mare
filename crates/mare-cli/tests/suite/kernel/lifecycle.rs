@@ -11,7 +11,7 @@ async fn dispose_reclaims_everything_inner() {
     let defs = vec![k.load_def(&src("registry", REGISTRY)).unwrap(), k.load_def(&src("consumer", CONSUMER)).unwrap()];
     k.set_defs(defs);
     k.start().await.unwrap();
-    assert!(k.is_active("consumer"));
+    assert!(crate::common::plugin_active(&k, "consumer"));
     let lua = k.lua().clone();
     let count = || -> i64 { lua.load("return _G.__reg:count(nil)").eval().unwrap() };
     lua.globals().set("__reg", k.service("registry").unwrap()).unwrap();
@@ -30,8 +30,8 @@ async fn dispose_reclaims_everything_inner() {
 
     let listeners_before = k.total_listeners();
     assert!(k.resource_count("consumer") >= 6);
-    k.dispose_plugin("consumer").await;
-    assert!(!k.is_active("consumer"));
+    crate::common::unload_plugin(&k, "consumer").await;
+    assert!(!crate::common::plugin_active(&k, "consumer"));
     assert_eq!(count(), 0, "items registered through ctx are removed");
     assert_eq!(k.total_listeners(), listeners_before - 3, "listeners removed");
     assert_eq!(m.get::<i64>("_disposed").unwrap(), 1);
@@ -93,7 +93,11 @@ async fn reload_keeps_old_inner() {
     )
     .unwrap();
     k.reload(None).await.unwrap();
-    assert!(k.is_active("a") && k.is_active("b"), "neither is dropped: {:?}", k.problems());
+    assert!(
+        crate::common::plugin_active(&k, "a") && crate::common::plugin_active(&k, "b"),
+        "neither is dropped: {:?}",
+        k.problems()
+    );
     let v: String = k.lua().load("return mare._a").eval().unwrap();
     assert_eq!(v, "v1", "a runs its previous definition");
     assert!(k.problems().iter().any(|p| p.contains("keeping the running one")), "{:?}", k.problems());
@@ -289,7 +293,7 @@ async fn reload_pre_apply_validation_failure_leaves_old_instance_untouched() {
             let dep = file_src(dir.path(), "dep", dep_code);
             k.set_defs(vec![k.load_def(&prov).unwrap(), k.load_def(&dep).unwrap()]);
             k.start().await.unwrap();
-            assert!(k.is_active("prov") && k.is_active("dep"));
+            assert!(crate::common::plugin_active(&k, "prov") && crate::common::plugin_active(&k, "dep"));
 
             let lua = k.lua().clone();
             let call_svc = || -> String {
@@ -523,7 +527,7 @@ async fn reload_apply_failure_when_reenable_also_fails_reports_both_and_stays_in
             let prov = file_src(dir.path(), "prov", v1);
             k.set_defs(vec![k.load_def(&prov).unwrap()]);
             k.start().await.unwrap();
-            assert!(k.is_active("prov"));
+            assert!(crate::common::plugin_active(&k, "prov"));
 
             k.lua().load("mare._block_reenable = true").exec().unwrap();
             write_bumped(
@@ -533,7 +537,7 @@ async fn reload_apply_failure_when_reenable_also_fails_reports_both_and_stays_in
             );
 
             let report = k.reload_report(Some("prov")).await.unwrap();
-            assert!(!k.is_active("prov"), "plugin must not be active when both applies fail");
+            assert!(!crate::common::plugin_active(&k, "prov"), "plugin must not be active when both applies fail");
             assert!(report.applied.is_empty(), "nothing applied: {:?}", report.applied);
             let joined = report.failures.join("\n");
             assert!(

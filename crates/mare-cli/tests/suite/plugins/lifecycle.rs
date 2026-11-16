@@ -138,7 +138,7 @@ async fn reload_with_a_broken_definition_changes_nothing() {
         assert!(err.contains("nothing changed"), "{err}");
         // the running instance was never disposed or re-applied
         assert_eq!(eval::<i64>(&h, "return mare._applies").await, 1);
-        assert!(h.kernel.is_active("rel"));
+        assert!(crate::common::plugin_active(&h.kernel, "rel"));
         global(&h, "S", h.kernel.service("rel").unwrap());
         assert_eq!(eval::<String>(&h, "return S.v()").await, "v1");
         h.shutdown().await;
@@ -183,7 +183,7 @@ async fn full_reload_whose_apply_fails_keeps_the_plugin_running() {
         write_bumped(&f, r#"return { name = "rel", provide = { "rel" }, contracts = { rel = { required = { "v" } } }, apply = function() error("boom") end }"#, 2);
         let out = h.reload_all().await.unwrap();
         assert!(out["notices"].to_string().contains("boom"), "{out}");
-        assert!(h.kernel.is_active("rel"), "never left unloaded");
+        assert!(crate::common::plugin_active(&h.kernel, "rel"), "never left unloaded");
         global(&h, "S", h.kernel.service("rel").unwrap());
         assert_eq!(eval::<String>(&h, "return S.v()").await, "v1");
         h.shutdown().await;
@@ -215,7 +215,7 @@ async fn a_failing_handler_is_notified_every_time() {
         }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         assert_eq!(eval::<(i64, i64)>(&h, "return mare._pings, mare._errors").await, (3, 3), "every time");
-        assert!(h.kernel.is_active("flaky"), "the plugin is not disabled");
+        assert!(crate::common::plugin_active(&h.kernel, "flaky"), "the plugin is not disabled");
         let problems = h.kernel.problems();
         assert_eq!(problems.len(), 1, "{problems:?}");
         assert!(
