@@ -547,6 +547,11 @@ class AcceptanceCounterProofTests(unittest.TestCase):
                 "exit 0\n"
             )
             py.chmod(0o755)
+            subprocess.run(["git", "init", "-q", "-b", "main"], cwd=root, check=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=root, check=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=root, check=True)
+            subprocess.run(["git", "config", "commit.gpgsign", "false"], cwd=root, check=True)
+            subprocess.run(["git", "commit", "--allow-empty", "-q", "-m", "init"], cwd=root, check=True)
             env = dict(
                 os.environ,
                 HOME=shell_path(root / "home"),
@@ -611,6 +616,11 @@ class AcceptanceCounterProofTests(unittest.TestCase):
                 'exit 0\n'
             )
             shim.chmod(0o755)
+            subprocess.run(["git", "init", "-q", "-b", "main"], cwd=root, check=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=root, check=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=root, check=True)
+            subprocess.run(["git", "config", "commit.gpgsign", "false"], cwd=root, check=True)
+            subprocess.run(["git", "commit", "--allow-empty", "-q", "-m", "init"], cwd=root, check=True)
             env = dict(
                 os.environ,
                 HOME=shell_path(root / "home"),
@@ -733,9 +743,12 @@ class AcceptanceCounterProofTests(unittest.TestCase):
                     )
                     output = result.stdout + result.stderr
                     self.assertNotEqual(result.returncode, 0, output)
-                    self.assertIn("scripts/check_new_sleeps.py --base ", output)
-                    self.assertIn("crates/mare-cli/tests/suite/sample.rs:2:", output)
                     self.assertIn("| new sleeps | FAIL |", output)
+                    if branch == "feat":
+                        self.assertIn("scripts/check_new_sleeps.py --base ", output)
+                        self.assertIn("crates/mare-cli/tests/suite/sample.rs:2:", output)
+                    else:
+                        self.assertIn("unable to infer diff base", output)
 
             # Multi-commit FF on main: commit 1 has bare sleep, commit 2 is clean.
             base_sha = subprocess.check_output(
@@ -775,6 +788,37 @@ class AcceptanceCounterProofTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0, output)
             self.assertIn("crates/mare-cli/tests/suite/sample.rs:2:", output)
             self.assertIn("| new sleeps | FAIL |", output)
+
+            # When both main and origin/main are at HEAD, accept.sh without explicit base
+            # must fail/report incomplete rather than silently falling back to HEAD~1 and passing.
+            head_sha = subprocess.check_output(
+                ["git", "-C", str(root), "rev-parse", "HEAD"], text=True
+            ).strip()
+            subprocess.run(
+                [
+                    "git",
+                    "-C",
+                    str(root),
+                    "update-ref",
+                    "refs/remotes/origin/main",
+                    head_sha,
+                ],
+                check=True,
+            )
+            res_ambiguous = subprocess.run(
+                ["sh", "scripts/accept.sh"],
+                cwd=root,
+                check=False,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            out_ambiguous = res_ambiguous.stdout + res_ambiguous.stderr
+            self.assertNotEqual(res_ambiguous.returncode, 0, out_ambiguous)
+            self.assertNotIn(": PASS", out_ambiguous)
+            self.assertIn("| new sleeps | FAIL |", out_ambiguous)
+            self.assertIn("unable to infer diff base", out_ambiguous)
 
             # Even without origin/main, explicit --sleep-base and MARE_SLEEP_BASE catch commit 1.
             subprocess.run(
@@ -826,16 +870,31 @@ class AcceptanceCounterProofTests(unittest.TestCase):
                 (scripts / "check_test_flags.sh").write_text("exit 0\n")
                 (scripts / "check_lua_public_api.py").write_text("import sys; sys.exit(0)\n")
                 (scripts / "test_accept.py").write_text("import sys; sys.exit(0)\n")
+                (scripts / "test_gen_docs.py").write_text("import sys; sys.exit(0)\n")
+                (scripts / "gen_docs.py").write_text("import sys; sys.exit(0)\n")
+                (scripts / "check_commit_evidence.py").write_text("import sys; sys.exit(0)\n")
+                (scripts / "check_ui_ratchet.py").write_text("import sys; sys.exit(0)\n")
+                (scripts / "gen_options.py").write_text("import sys; sys.exit(0)\n")
+                (scripts / "check_coverage_floors.py").write_text("import sys; sys.exit(0)\n")
                 pty_test = root / "crates" / "mare-cli" / "tests" / "test_pty_cleanup.py"
                 pty_test.parent.mkdir(parents=True)
                 pty_test.write_text("import sys; sys.exit(0)\n")
 
                 commands = root / "bin"
                 commands.mkdir()
-                for name in ("cargo", "cargo-nextest", "cargo-deny", "stylua"):
+                for name in ("cargo-nextest", "cargo-deny", "stylua", "lua-language-server", "ast-grep", "lua"):
                     command = commands / name
                     command.write_text("#!/bin/sh\nexit 0\n")
                     command.chmod(0o755)
+                cargo = commands / "cargo"
+                cargo.write_text(
+                    "#!/bin/sh\n"
+                    'case "$1" in build*) b="$CARGO_TARGET_DIR/debug/mare"; mkdir -p "${b%/*}"; '
+                    'printf "#!/bin/sh\\nexit 0\\n" >"$b"; chmod +x "$b"; '
+                    'printf \'{"reason":"compiler-artifact","target":{"kind":["bin"],"crate_types":["bin"],"name":"mare"},"executable":"%s"}\\n\' "$b";; esac\n'
+                    "exit 0\n"
+                )
+                cargo.chmod(0o755)
 
                 if with_git_dir:
                     subprocess.run(

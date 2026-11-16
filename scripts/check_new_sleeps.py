@@ -40,7 +40,7 @@ PYTHON_SLEEP_RE = re.compile(r"\btime\.sleep\(")
 RUST_OK_RE = re.compile(r"//\s*sleep-ok:\s*\S+")
 PYTHON_OK_RE = re.compile(r"#\s*sleep-ok:\s*\S+")
 HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
-CFG_TEST_RE = re.compile(r"#\[\s*cfg\s*\(\s*test\s*\)\s*\]")
+CFG_ATTR_START_RE = re.compile(r"#\s*\[\s*cfg\s*\(")
 
 
 def is_test_file(rel_path: str) -> str | None:
@@ -160,72 +160,236 @@ def _strip_rust_comments_and_strings(text: str) -> str:
     return "".join(out)
 
 
+def _strip_python_comments_and_strings(text: str) -> str:
+    """Replace Python comments and string literals with spaces, preserving newlines."""
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    prefix_re = re.compile(r"[rRbBfFuU]{1,2}(?=['\"])")
+
+    while i < n:
+        ch = text[i]
+        if ch == "#":
+            while i < n and text[i] != "\n":
+                out.append(" ")
+                i += 1
+            continue
+
+        prefix_len = 0
+        if ch in "rRbBfFuU":
+            m = prefix_re.match(text, i)
+            if m:
+                prefix_len = m.end() - i
+                ch = text[i + prefix_len]
+
+        if ch in ("'", '"') and (prefix_len > 0 or text[i] == ch):
+            out.append(" " * prefix_len)
+            i += prefix_len
+            if text.startswith(ch * 3, i):
+                quote = ch * 3
+                out.append("   ")
+                i += 3
+                while i < n:
+                    if text[i] == "\\" and i + 1 < n:
+                        out.append(" \n" if text[i + 1] == "\n" else "  ")
+                        i += 2
+                    elif text.startswith(quote, i):
+                        out.append("   ")
+                        i += 3
+                        break
+                    else:
+                        out.append("\n" if text[i] == "\n" else " ")
+                        i += 1
+            else:
+                quote = ch
+                out.append(" ")
+                i += 1
+                while i < n:
+                    c = text[i]
+                    if c == "\\" and i + 1 < n:
+                        out.append(" \n" if text[i + 1] == "\n" else "  ")
+                        i += 2
+                    elif c == quote:
+                        out.append(" ")
+                        i += 1
+                        break
+                    elif c == "\n":
+                        out.append("\n")
+                        i += 1
+                        break
+                    else:
+                        out.append(" ")
+                        i += 1
+            continue
+
+        out.append(text[i])
+        i += 1
+
+    return "".join(out)
+
+
+def _strip_comments_and_strings(text: str, lang: str) -> str:
+    if lang == "rust":
+        return _strip_rust_comments_and_strings(text)
+    return _strip_python_comments_and_strings(text)
+
+
+def _eval_cfg_expr(expr: str, test_val: str) -> str:
+    """Evaluate a Rust cfg(...) predicate in 3-valued logic ('True', 'False', 'Unknown')."""
+    tokens = re.findall(r'[(),=]|"[^"]*"|[A-Za-z_][A-Za-z0-9_]*', expr)
+    idx = 0
+
+    def _combine_all(vals: list[str]) -> str:
+        if "False" in vals:
+            return "False"
+        if all(v == "True" for v in vals):
+            return "True"
+        return "Unknown"
+
+    def _combine_any(vals: list[str]) -> str:
+        if "True" in vals:
+            return "True"
+        if all(v == "False" for v in vals):
+            return "False"
+        return "Unknown"
+
+    def _parse_pred() -> str:
+        nonlocal idx
+        if idx >= len(tokens):
+            return "Unknown"
+        tok = tokens[idx]
+        if tok in (")", ","):
+            return "Unknown"
+        idx += 1
+        if idx < len(tokens) and tokens[idx] == "(":
+            idx += 1
+            args: list[str] = []
+            while idx < len(tokens) and tokens[idx] != ")":
+                if tokens[idx] == ",":
+                    idx += 1
+                    continue
+                args.append(_parse_pred())
+            if idx < len(tokens) and tokens[idx] == ")":
+                idx += 1
+            if tok == "not":
+                inner = args[0] if args else "Unknown"
+                if inner == "True":
+                    return "False"
+                if inner == "False":
+                    return "True"
+                return "Unknown"
+            if tok == "all":
+                return _combine_all(args)
+            if tok == "any":
+                return _combine_any(args)
+            return "Unknown"
+        if idx < len(tokens) and tokens[idx] == "=":
+            idx += 1
+            if idx < len(tokens) and tokens[idx] not in (")", ","):
+                idx += 1
+            return "Unknown"
+        if tok == "test":
+            return test_val
+        return "Unknown"
+
+    return _parse_pred()
+
+
+def _is_test_cfg_expr(expr: str) -> bool:
+    """Return True if a cfg(...) expression positively gates on `test`."""
+    val_with_test = _eval_cfg_expr(expr, "True")
+    val_without_test = _eval_cfg_expr(expr, "False")
+    return val_with_test != "False" and val_with_test != val_without_test
+
+
+def _match_cfg_attr(text: str, pos: int) -> tuple[int, bool] | None:
+    """If `#[cfg(...)]` starts at `pos`, return `(end_pos, is_test_cfg)`, else None."""
+    m = CFG_ATTR_START_RE.match(text, pos)
+    if not m:
+        return None
+    i = m.end()
+    n = len(text)
+    depth = 1
+    while i < n and depth > 0:
+        if text[i] == "(":
+            depth += 1
+        elif text[i] == ")":
+            depth -= 1
+        i += 1
+    if depth != 0:
+        return None
+    expr = text[m.end() : i - 1]
+    while i < n and text[i] in " \t\r\n":
+        i += 1
+    if i >= n or text[i] != "]":
+        return None
+    return i + 1, _is_test_cfg_expr(expr)
+
+
 def cfg_test_line_numbers(text: str) -> set[int]:
-    """Return 1-based line numbers inside any #[cfg(test)] item in Rust source."""
+    """Return 1-based line numbers inside any test-gated #[cfg(...)] item in Rust source."""
     cleaned = _strip_rust_comments_and_strings(text)
     cfg_lines: set[int] = set()
     brace_depth = 0
     cfg_depths: list[int] = []
     pending_start: int | None = None
+    lineno = 1
+    pos = 0
+    n = len(cleaned)
 
-    for lineno, line in enumerate(cleaned.splitlines(), 1):
-        if cfg_depths:
-            cfg_lines.add(lineno)
+    while pos < n:
+        ch = cleaned[pos]
+        if ch == "\n":
+            if pending_start is not None or cfg_depths:
+                cfg_lines.add(lineno)
+            lineno += 1
+            if cfg_depths:
+                cfg_lines.add(lineno)
+            pos += 1
+            continue
 
-        pos = 0
-        while pos < len(line):
-            if pending_start is None:
-                m = CFG_TEST_RE.search(line, pos)
-                if m:
-                    # Process any braces before the attribute first.
-                    for ch in line[pos : m.start()]:
-                        if ch == "{":
-                            brace_depth += 1
-                        elif ch == "}":
-                            brace_depth = max(0, brace_depth - 1)
-                            if cfg_depths and brace_depth == cfg_depths[-1]:
-                                cfg_depths.pop()
+        if pending_start is None and ch == "#":
+            matched = _match_cfg_attr(cleaned, pos)
+            if matched is not None:
+                end_pos, is_test = matched
+                if is_test:
                     pending_start = lineno
                     cfg_lines.add(lineno)
-                    pos = m.end()
-                    continue
+                for c in cleaned[pos:end_pos]:
+                    if c == "\n":
+                        lineno += 1
+                        if is_test:
+                            cfg_lines.add(lineno)
+                pos = end_pos
+                continue
 
-            ch = line[pos]
-            if ch == "{":
-                if pending_start is not None:
-                    for ln in range(pending_start, lineno + 1):
-                        cfg_lines.add(ln)
-                    cfg_depths.append(brace_depth)
-                    pending_start = None
-                brace_depth += 1
-            elif ch == "}":
-                brace_depth = max(0, brace_depth - 1)
-                if cfg_depths and brace_depth == cfg_depths[-1]:
-                    cfg_depths.pop()
-            elif ch == ";" and pending_start is not None:
+        if ch == "{":
+            if pending_start is not None:
                 for ln in range(pending_start, lineno + 1):
                     cfg_lines.add(ln)
+                cfg_depths.append(brace_depth)
                 pending_start = None
-            pos += 1
+            brace_depth += 1
+        elif ch == "}":
+            brace_depth = max(0, brace_depth - 1)
+            if cfg_depths and brace_depth == cfg_depths[-1]:
+                cfg_depths.pop()
+        elif ch == ";" and pending_start is not None:
+            for ln in range(pending_start, lineno + 1):
+                cfg_lines.add(ln)
+            pending_start = None
+        pos += 1
 
-        if pending_start is not None or cfg_depths:
-            cfg_lines.add(lineno)
+    if pending_start is not None or cfg_depths:
+        cfg_lines.add(lineno)
 
     return cfg_lines
 
 
-def _is_comment_only(line: str, lang: str) -> bool:
-    stripped = line.lstrip()
-    if lang == "rust":
-        return stripped.startswith("//")
-    return stripped.startswith("#")
-
-
-def _has_sleep(line: str, lang: str) -> bool:
-    if _is_comment_only(line, lang):
-        return False
+def _has_sleep(line: str, lang: str, *, stripped: bool = False) -> bool:
+    target = line if stripped else _strip_comments_and_strings(line, lang)
     pattern = RUST_SLEEP_RE if lang == "rust" else PYTHON_SLEEP_RE
-    return bool(pattern.search(line))
+    return bool(pattern.search(target))
 
 
 def _has_sleep_ok(line: str, lang: str) -> bool:
@@ -240,6 +404,7 @@ def check_diff_text(diff_text: str, repo: Path | None = None) -> list[str]:
     lang: str | None = None
     inline_cfg_test = False
     cfg_lines: set[int] | None = None
+    stripped_lines: list[str] | None = None
     hunk_cfg_pending = False
     hunk_cfg_depths: list[int] = []
     hunk_brace_depth = 0
@@ -251,19 +416,14 @@ def check_diff_text(diff_text: str, repo: Path | None = None) -> list[str]:
         in_cfg = bool(hunk_cfg_depths)
         pos = 0
         while pos < len(line_text):
-            if not hunk_cfg_pending:
-                m = CFG_TEST_RE.search(line_text, pos)
-                if m:
-                    for ch in line_text[pos : m.start()]:
-                        if ch == "{":
-                            hunk_brace_depth += 1
-                        elif ch == "}":
-                            hunk_brace_depth = max(0, hunk_brace_depth - 1)
-                            if hunk_cfg_depths and hunk_brace_depth == hunk_cfg_depths[-1]:
-                                hunk_cfg_depths.pop()
-                    hunk_cfg_pending = True
-                    in_cfg = True
-                    pos = m.end()
+            if not hunk_cfg_pending and line_text[pos] == "#":
+                matched = _match_cfg_attr(line_text, pos)
+                if matched is not None:
+                    end_pos, is_test = matched
+                    if is_test:
+                        hunk_cfg_pending = True
+                        in_cfg = True
+                    pos = end_pos
                     continue
             ch = line_text[pos]
             if ch == "{":
@@ -292,18 +452,21 @@ def check_diff_text(diff_text: str, repo: Path | None = None) -> list[str]:
                 lang = None
                 inline_cfg_test = False
                 cfg_lines = None
+                stripped_lines = None
             else:
                 current_file = path
                 lang = is_test_file(path)
                 inline_cfg_test = False
                 cfg_lines = None
+                stripped_lines = None
                 if lang is None and is_rust_source_file(path):
                     lang = "rust"
                     inline_cfg_test = True
-                    if repo is not None and (repo / path).is_file():
-                        cfg_lines = cfg_test_line_numbers(
-                            (repo / path).read_text(encoding="utf-8", errors="replace")
-                        )
+                if lang is not None and repo is not None and (repo / path).is_file():
+                    full_text = (repo / path).read_text(encoding="utf-8", errors="replace")
+                    stripped_lines = _strip_comments_and_strings(full_text, lang).splitlines()
+                    if inline_cfg_test:
+                        cfg_lines = cfg_test_line_numbers(full_text)
             prev_line = ""
             hunk_cfg_pending = False
             hunk_cfg_depths = []
@@ -327,13 +490,17 @@ def check_diff_text(diff_text: str, repo: Path | None = None) -> list[str]:
             continue
         if raw.startswith("+"):
             content = raw[1:]
+            if stripped_lines is not None and 1 <= new_line_no <= len(stripped_lines):
+                stripped_content = stripped_lines[new_line_no - 1]
+            else:
+                stripped_content = _strip_comments_and_strings(content, lang)
             in_scope = True
             if inline_cfg_test:
                 if cfg_lines is not None:
                     in_scope = new_line_no in cfg_lines
                 else:
-                    in_scope = _advance_hunk_cfg(content)
-            if in_scope and _has_sleep(content, lang):
+                    in_scope = _advance_hunk_cfg(stripped_content)
+            if in_scope and _has_sleep(stripped_content, lang, stripped=True):
                 if not (_has_sleep_ok(content, lang) or _has_sleep_ok(prev_line, lang)):
                     violations.append(
                         f"{current_file}:{new_line_no}: new sleep without `sleep-ok: <reason>`: {content.strip()}"
@@ -343,7 +510,11 @@ def check_diff_text(diff_text: str, repo: Path | None = None) -> list[str]:
         elif raw.startswith(" "):
             content = raw[1:]
             if inline_cfg_test and cfg_lines is None:
-                _advance_hunk_cfg(content)
+                if stripped_lines is not None and 1 <= new_line_no <= len(stripped_lines):
+                    stripped_content = stripped_lines[new_line_no - 1]
+                else:
+                    stripped_content = _strip_comments_and_strings(content, lang)
+                _advance_hunk_cfg(stripped_content)
             prev_line = content
             new_line_no += 1
         elif raw == r"\ No newline at end of file":
@@ -353,22 +524,26 @@ def check_diff_text(diff_text: str, repo: Path | None = None) -> list[str]:
 
 
 def check_untracked_file(path: Path, rel_path: str) -> list[str]:
-    """Check an untracked test file (or inline #[cfg(test)] in src/**/*.rs) for unjustified sleep calls."""
+    """Check an untracked test file (or inline test-gated #[cfg(...)] in src/**/*.rs) for unjustified sleep calls."""
     if not path.is_file():
         return []
     lang = is_test_file(rel_path)
+    raw_text = path.read_text(encoding="utf-8", errors="replace")
     cfg_lines: set[int] | None = None
     if lang is None:
         if not is_rust_source_file(rel_path):
             return []
         lang = "rust"
-        cfg_lines = cfg_test_line_numbers(path.read_text(encoding="utf-8", errors="replace"))
+        cfg_lines = cfg_test_line_numbers(raw_text)
         if not cfg_lines:
             return []
+    stripped_lines = _strip_comments_and_strings(raw_text, lang).splitlines()
+    raw_lines = raw_text.splitlines()
     violations: list[str] = []
     prev_line = ""
-    for lineno, content in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
-        if (cfg_lines is None or lineno in cfg_lines) and _has_sleep(content, lang):
+    for lineno, content in enumerate(raw_lines, 1):
+        stripped_content = stripped_lines[lineno - 1] if lineno <= len(stripped_lines) else ""
+        if (cfg_lines is None or lineno in cfg_lines) and _has_sleep(stripped_content, lang, stripped=True):
             if not (_has_sleep_ok(content, lang) or _has_sleep_ok(prev_line, lang)):
                 violations.append(
                     f"{rel_path}:{lineno}: new sleep without `sleep-ok: <reason>`: {content.strip()}"
@@ -394,7 +569,9 @@ def resolve_base(repo: Path, explicit_base: str | None) -> str:
             raise RuntimeError(f"invalid --base {explicit_base!r}: {res.stderr.strip()}")
         return res.stdout.strip()
     head = _git(repo, "rev-parse", "--verify", "HEAD")
-    head_sha = head.stdout.strip() if head.returncode == 0 else ""
+    if head.returncode != 0 or not head.stdout.strip():
+        raise RuntimeError("unable to resolve HEAD")
+    head_sha = head.stdout.strip()
     for candidate in ("main", "origin/main"):
         if _git(repo, "rev-parse", "--verify", candidate).returncode == 0:
             mb = _git(repo, "merge-base", candidate, "HEAD")
@@ -402,15 +579,16 @@ def resolve_base(repo: Path, explicit_base: str | None) -> str:
                 mb_sha = mb.stdout.strip()
                 if mb_sha != head_sha:
                     return mb_sha
+    # Only when HEAD is a root commit (no parent) is empty-tree a complete baseline.
     parent = _git(repo, "rev-parse", "--verify", "HEAD~1")
-    if parent.returncode == 0 and parent.stdout.strip():
-        return parent.stdout.strip()
-    empty_tree = _git(repo, "hash-object", "-t", "tree", "/dev/null")
-    if empty_tree.returncode == 0 and empty_tree.stdout.strip():
-        return empty_tree.stdout.strip()
-    if head_sha:
-        return head_sha
-    raise RuntimeError("unable to resolve git base commit")
+    if parent.returncode != 0:
+        empty_tree = _git(repo, "hash-object", "-t", "tree", "/dev/null")
+        if empty_tree.returncode == 0 and empty_tree.stdout.strip():
+            return empty_tree.stdout.strip()
+    raise RuntimeError(
+        "unable to infer diff base (main/origin/main are at HEAD or absent); "
+        "pass --base <ref>"
+    )
 
 
 def check_repo(repo: Path, explicit_base: str | None = None) -> tuple[bool, list[str]]:
@@ -530,23 +708,26 @@ diff --git a/crates/mare-cli/tests/bar.py b/crates/mare-cli/tests/bar.py
                 self.assertEqual(len(violations), 1, (explicit, violations))
                 self.assertIn("crates/mare-cli/tests/suite/sample.rs:2:", violations[0])
 
-            # Fast-forward to main (HEAD == main, clean working tree): must still catch it.
+            # Fast-forward to main (HEAD == main, no origin/main, clean tree):
+            # without explicit base, cannot infer baseline; with explicit base, catches it.
             subprocess.run(["git", "-C", str(repo), "checkout", "main"], check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             subprocess.run(["git", "-C", str(repo), "merge", "--ff-only", "feat"], check=True, stdout=subprocess.PIPE)
-            for explicit in (None, "HEAD~1"):
-                checked, violations = check_repo(repo, explicit_base=explicit)
-                self.assertTrue(checked)
-                self.assertEqual(len(violations), 1, (explicit, violations))
-                self.assertIn("crates/mare-cli/tests/suite/sample.rs:2:", violations[0])
+            with self.assertRaises(RuntimeError):
+                check_repo(repo, explicit_base=None)
+            checked, violations = check_repo(repo, explicit_base="HEAD~1")
+            self.assertTrue(checked)
+            self.assertEqual(len(violations), 1, violations)
+            self.assertIn("crates/mare-cli/tests/suite/sample.rs:2:", violations[0])
 
-            # Non-fast-forward merge commit on main: must still catch it.
+            # Non-fast-forward merge commit on main: same behavior.
             subprocess.run(["git", "-C", str(repo), "reset", "--hard", "HEAD~1"], check=True, stdout=subprocess.PIPE)
             subprocess.run(["git", "-C", str(repo), "merge", "--no-ff", "feat", "-m", "merge feat"], check=True, stdout=subprocess.PIPE)
-            for explicit in (None, "HEAD~1"):
-                checked, violations = check_repo(repo, explicit_base=explicit)
-                self.assertTrue(checked)
-                self.assertEqual(len(violations), 1, (explicit, violations))
-                self.assertIn("crates/mare-cli/tests/suite/sample.rs:2:", violations[0])
+            with self.assertRaises(RuntimeError):
+                check_repo(repo, explicit_base=None)
+            checked, violations = check_repo(repo, explicit_base="HEAD~1")
+            self.assertTrue(checked)
+            self.assertEqual(len(violations), 1, violations)
+            self.assertIn("crates/mare-cli/tests/suite/sample.rs:2:", violations[0])
 
     def test_inline_cfg_test_in_src_rs(self) -> None:
         diff = """\
@@ -635,6 +816,121 @@ diff --git a/crates/mare-cli/src/lib.rs b/crates/mare-cli/src/lib.rs
             self.assertEqual(len(violations), 1, violations)
             self.assertIn("crates/mare-cli/tests/suite/sample.rs:2:", violations[0])
 
+            # When both main and origin/main are fast-forwarded to HEAD,
+            # default base resolution must refuse to silently fall back to HEAD~1.
+            head_sha = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
+            subprocess.run(["git", "-C", str(repo), "update-ref", "refs/remotes/origin/main", head_sha], check=True)
+            with self.assertRaises(RuntimeError):
+                check_repo(repo)
+            checked, violations = check_repo(repo, explicit_base=base_sha)
+            self.assertTrue(checked)
+            self.assertEqual(len(violations), 1, violations)
+            self.assertIn("crates/mare-cli/tests/suite/sample.rs:2:", violations[0])
+
+    def test_composite_cfg_test_attributes(self) -> None:
+        diff = """\
+diff --git a/crates/mare-cli/src/lib.rs b/crates/mare-cli/src/lib.rs
+--- a/crates/mare-cli/src/lib.rs
++++ b/crates/mare-cli/src/lib.rs
+@@ -1,0 +1,11 @@
++#[cfg(not(test))]
++pub fn prod_only() {
++    std::thread::sleep(Duration::from_millis(5));
++}
++#[cfg(all(test, unix))]
++mod unix_tests {
++    #[test]
++    fn bad_unix_test() {
++        std::thread::sleep(Duration::from_millis(5));
++    }
++}
+"""
+        violations = check_diff_text(diff)
+        self.assertEqual(len(violations), 1, violations)
+        self.assertIn("crates/mare-cli/src/lib.rs:9:", violations[0])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            subprocess.run(["git", "init", "-b", "main", str(repo)], check=True, stdout=subprocess.PIPE)
+            subprocess.run(["git", "-C", str(repo), "config", "user.email", "test@example.com"], check=True)
+            subprocess.run(["git", "-C", str(repo), "config", "user.name", "Test"], check=True)
+
+            src = repo / "crates/mare-cli/src/lib.rs"
+            src.parent.mkdir(parents=True)
+            src.write_text(
+                "#[cfg(all(test, unix))]\nmod unix_tests {\n    fn a() {}\n    fn b() {}\n    fn c() {}\n    fn d() {}\n    fn e() {}\n}\n",
+                encoding="utf-8",
+            )
+            subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+            subprocess.run(["git", "-C", str(repo), "commit", "-m", "base"], check=True, stdout=subprocess.PIPE)
+
+            src.write_text(
+                "#[cfg(all(test, unix))]\nmod unix_tests {\n    fn a() {}\n    fn b() {}\n    fn c() {}\n    fn d() {}\n    fn e() {\n        tokio::time::sleep(d);\n    }\n}\n",
+                encoding="utf-8",
+            )
+            untracked = repo / "crates/mare-cli/src/extra.rs"
+            untracked.write_text(
+                "#[cfg(not(test))]\nfn prod() { std::thread::sleep(d); }\n#[cfg(all(test, unix))]\nmod t {\n    fn bad() { std::thread::sleep(d); }\n}\n",
+                encoding="utf-8",
+            )
+            checked, violations = check_repo(repo)
+            self.assertTrue(checked)
+            self.assertEqual(len(violations), 2, violations)
+            self.assertTrue(any("crates/mare-cli/src/lib.rs:8:" in v for v in violations), violations)
+            self.assertTrue(any("crates/mare-cli/src/extra.rs:5:" in v for v in violations), violations)
+
+    def test_ignores_sleep_in_strings_and_comments(self) -> None:
+        diff = """\
+diff --git a/crates/mare-cli/tests/suite/foo.rs b/crates/mare-cli/tests/suite/foo.rs
+--- a/crates/mare-cli/tests/suite/foo.rs
++++ b/crates/mare-cli/tests/suite/foo.rs
+@@ -1,0 +1,12 @@
++fn t() {
++    let label = "sleep(1)";
++    let raw = r#"tokio::time::sleep(d)"#;
++    /* std::thread::sleep(d); */
++    let x = 1; // sleep(1)
++    // sleep-ok: intentional delay
++    std::thread::sleep(Duration::from_millis(5));
++    std::thread::sleep(Duration::from_millis(10)); // sleep-ok: inline reason
++    let y = 2;
++    std::thread::sleep(Duration::from_millis(20));
++}
+diff --git a/crates/mare-cli/tests/bar.py b/crates/mare-cli/tests/bar.py
+--- a/crates/mare-cli/tests/bar.py
++++ b/crates/mare-cli/tests/bar.py
+@@ -1,0 +1,5 @@
++label = "time.sleep(1)"
++msg = 'time.sleep(0.1)'
++x = 1  # time.sleep(1)
++time.sleep(0.2)
+"""
+        violations = check_diff_text(diff)
+        self.assertEqual(len(violations), 2, violations)
+        self.assertIn("crates/mare-cli/tests/suite/foo.rs:10:", violations[0])
+        self.assertIn("crates/mare-cli/tests/bar.py:4:", violations[1])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            subprocess.run(["git", "init", "-b", "main", str(repo)], check=True, stdout=subprocess.PIPE)
+            subprocess.run(["git", "-C", str(repo), "config", "user.email", "test@example.com"], check=True)
+            subprocess.run(["git", "-C", str(repo), "config", "user.name", "Test"], check=True)
+            base_file = repo / "crates/mare-cli/tests/suite/base.rs"
+            base_file.parent.mkdir(parents=True)
+            base_file.write_text("fn ok() {}\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+            subprocess.run(["git", "-C", str(repo), "commit", "-m", "base"], check=True, stdout=subprocess.PIPE)
+
+            untracked = repo / "crates/mare-cli/tests/suite/new_test.rs"
+            untracked.write_text(
+                'fn t() {\n    let s = "sleep(1)";\n    /* sleep(2); */\n    std::thread::sleep(d);\n}\n',
+                encoding="utf-8",
+            )
+            checked, violations = check_repo(repo)
+            self.assertTrue(checked)
+            self.assertEqual(len(violations), 1, violations)
+            self.assertIn("crates/mare-cli/tests/suite/new_test.rs:4:", violations[0])
+
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Forbid unjustified new sleep() calls in test code.")
@@ -647,7 +943,11 @@ def main() -> int:
         result = unittest.TextTestRunner(verbosity=2).run(suite)
         return 0 if result.wasSuccessful() else 1
 
-    checked, violations = check_repo(ROOT, args.base)
+    try:
+        checked, violations = check_repo(ROOT, args.base)
+    except RuntimeError as err:
+        print(f"new sleeps: {err}", file=sys.stderr)
+        return 2
     if not checked:
         print("new sleeps: n/a (no .git)")
         return 0

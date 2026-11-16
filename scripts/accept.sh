@@ -377,42 +377,44 @@ resolve_sleep_base() {
 			fi
 		fi
 	done
-	if git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
-		git rev-parse --verify HEAD~1
+	if ! git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+		git hash-object -t tree /dev/null
 		return 0
 	fi
-	git hash-object -t tree /dev/null
+	return 1
 }
 
 partial=0
 step "new sleeps selftest" python3 scripts/check_new_sleeps.py --self-test
-if [ "$no_git" -eq 0 ] && [ -e .git ]; then
-	case "$(uname -s)" in
-		MINGW*|MSYS*|CYGWIN*|Windows_NT) skip "new sleeps" "Unix git diff gate only" ;;
-		*)
-			if [ -n "$sleep_base_arg" ]; then
-				step "new sleeps" python3 scripts/check_new_sleeps.py --base "$sleep_base_arg"
-			elif sleep_base=$(resolve_sleep_base); then
-				step "new sleeps" python3 scripts/check_new_sleeps.py --base "$sleep_base"
-			else
-				step "new sleeps" python3 scripts/check_new_sleeps.py
-			fi
-			;;
-	esac
-elif [ "$allow_no_git" -eq 1 ]; then
-	partial=1
-	if [ "$no_git" -eq 1 ]; then
-		skip "new sleeps" "no-git mode (--allow-no-git)"
+if should_run "new sleeps"; then
+	if [ "$no_git" -eq 0 ] && [ -e .git ]; then
+		case "$(uname -s)" in
+			MINGW*|MSYS*|CYGWIN*|Windows_NT) na "new sleeps" "Unix git diff gate only" ;;
+			*)
+				if [ -n "$sleep_base_arg" ]; then
+					step "new sleeps" python3 scripts/check_new_sleeps.py --base "$sleep_base_arg"
+				elif sleep_base=$(resolve_sleep_base); then
+					step "new sleeps" python3 scripts/check_new_sleeps.py --base "$sleep_base"
+				else
+					step "new sleeps" python3 scripts/check_new_sleeps.py
+				fi
+				;;
+		esac
+	elif [ "$allow_no_git" -eq 1 ]; then
+		partial=1
+		if [ "$no_git" -eq 1 ]; then
+			na "new sleeps" "no-git mode (--allow-no-git)"
+		else
+			na "new sleeps" "no .git (--allow-no-git)"
+		fi
 	else
-		skip "new sleeps" "no .git (--allow-no-git)"
-	fi
-else
-	echo "accept: new sleeps gate requires .git (pass --allow-no-git to mark PARTIAL)" >&2
-	failed=1
-	if [ "$no_git" -eq 1 ]; then
-		printf '| %s | FAIL (no-git) | 0s |\n' "new sleeps" >>"$table"
-	else
-		printf '| %s | FAIL (no .git) | 0s |\n' "new sleeps" >>"$table"
+		echo "accept: new sleeps gate requires .git (pass --allow-no-git to mark PARTIAL)" >&2
+		failed=1
+		if [ "$no_git" -eq 1 ]; then
+			printf '| %s | FAIL (no-git) | 0s |\n' "new sleeps" >>"$table"
+		else
+			printf '| %s | FAIL (no .git) | 0s |\n' "new sleeps" >>"$table"
+		fi
 	fi
 fi
 step "temporary-file cleanup" check_tmp_leaks
