@@ -7,9 +7,10 @@
 //! nextest's own report. The same run with the overrides stripped from the config must *not*
 //! show it, so removing the overrides makes this test fail.
 //!
-//! It only means something under nextest: `scripts/accept.sh` and `just test` fall back to
-//! plain `cargo test` where nextest is not installed (terra b25-1610), and there it prints
-//! `SKIPPED[capability=nextest]` and passes. Under nextest (`NEXTEST=1`, set by nextest for every
+//! It only means something under nextest. `scripts/accept.sh` requires nextest; `just test` falls
+//! back to plain `cargo test -- --show-output` where nextest is not installed (terra b25-1610,
+//! WEB-A-c), so the markers stay visible there too, this test's own
+//! `SKIPPED[capability=nextest]` included. Under nextest (`NEXTEST=1`, set by nextest for every
 //! test process) the inner runs are required.
 
 use std::path::{Path, PathBuf};

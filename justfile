@@ -18,9 +18,11 @@ lint:
     python3 scripts/check_ui_ratchet.py
     sh scripts/check_test_flags.sh
 
-# nextest when installed (a process per test, parallel); plain cargo test otherwise
+# nextest when installed (a process per test, parallel); plain cargo test otherwise. The fallback
+# passes libtest --show-output: a security test that lacks a capability passes and prints
+# SKIPPED[capability=…], which libtest's capture would hide (WEB-A-c).
 test *args:
-    if command -v cargo-nextest >/dev/null; then cargo nextest run --workspace {{args}}; else cargo test --workspace {{args}}; fi
+    if command -v cargo-nextest >/dev/null; then cargo nextest run --workspace {{args}}; else echo "cargo-nextest is not installed: plain cargo test, passing tests' output shown so security-test skips (SKIPPED[capability=…]) stay visible" >&2; cargo test --workspace {{args}} -- --show-output; fi
     # nextest doesn't run doctests
     cargo test --workspace --doc
 
