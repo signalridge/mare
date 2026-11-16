@@ -192,13 +192,18 @@ function M.convert_messages(messages, no_cache, opts)
 		elseif m.role == "tool_result" then
 			local tool_use_id = clean_id(m.tool_call_id)
 			local split = split_error_tool_result_images(m, tool_use_id)
-			local parts = {}
+			local parts, has_image = {}, false
 			for _, b in ipairs(split and split.content or m.content) do
 				if b.type == "text" then
 					parts[#parts + 1] = b.text
+				elseif b.type == "image" then
+					has_image = true
 				end
 			end
 			local text = table.concat(parts, "\n")
+			if not text:match("%S") then
+				text = has_image and "(image omitted — not attached to request)" or "(no tool output)"
+			end
 			local refs = {}
 			local loaded = not m.is_error
 				and unreferenced

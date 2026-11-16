@@ -173,6 +173,16 @@ local function transform_messages(messages, model, tools, id_policy, route, defa
 					end
 					c.content = content
 				end
+				local has_content = false
+				for _, b in ipairs(c.content or {}) do
+					if (b.type == "text" and b.text and b.text:match("%S")) or b.type == "image" then
+						has_content = true
+						break
+					end
+				end
+				if not has_content then
+					c.content = { { type = "text", text = "(no tool output)" } }
+				end
 				out[#out + 1] = c
 			end
 		elseif m.role == "custom" then

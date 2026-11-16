@@ -101,7 +101,17 @@ end
 --- provider that produced it: opencode Go's items carry no encrypted_content, only the summary,
 --- which the gateway turns back into DeepSeek's `reasoning_content` (interleaved thinking: an
 --- assistant turn with tool calls must carry its reasoning in the next request).
-function M.convert_messages(messages, model_id, provider)
+local function is_deepseek_responses(model_id, provider)
+	if type(model_id) ~= "string" or model_id:lower():find("deepseek", 1, true) == nil then
+		return false
+	end
+	local p = type(provider) == "string" and provider:lower() or "openai"
+	return p ~= "openai" and p ~= "xai" and p ~= "azure"
+end
+
+function M.convert_messages(messages, model_id, provider, opts)
+	opts = opts or {}
+	local deepseek_r = is_deepseek_responses(model_id, provider)
 	local input = {}
 	for _, m in ipairs(messages) do
 		if m.compaction and type(m.remote) == "table" and m.remote.provider == "openai" and m.remote.items then
@@ -133,42 +143,56 @@ function M.convert_messages(messages, model_id, provider)
 		elseif m.role == "assistant" then
 			local same_provider = (m.provider == nil or m.provider == (provider or "openai"))
 				and (model_id == nil or m.model == nil or m.model == model_id)
+			local turn_items, has_reasoning, has_call = {}, false, false
 			for _, b in ipairs(m.content) do
 				if b.type == "thinking" then
 					if same_provider and b.signature then
 						local item = mare.json.decode(b.signature)
 						if item then
-							input[#input + 1] = item
+							has_reasoning = true
+							turn_items[#turn_items + 1] = item
 						end
 					end
 				elseif b.type == "text" then
 					local annotations = same_provider and type(b.annotations) == "table" and b.annotations
 						or mare.json.array()
-					input[#input + 1] = {
+					turn_items[#turn_items + 1] = {
 						type = "message",
 						role = "assistant",
 						content = { { type = "output_text", text = b.text, annotations = annotations } },
 					}
 				elseif b.type == "provider_raw" then
 					if same_provider and b.provider == "openai" and type(b.raw) == "table" then
-						input[#input + 1] = table.copy(b.raw)
+						turn_items[#turn_items + 1] = table.copy(b.raw)
 					end
 				elseif b.type == "tool_call" and b.custom then
+					has_call = true
 					-- freeform (custom) tool call: raw input, no JSON (Codex custom_tool_call)
-					input[#input + 1] = {
+					turn_items[#turn_items + 1] = {
 						type = "custom_tool_call",
 						call_id = b.id,
 						name = b.name,
 						input = (b.arguments or {}).input or "",
 					}
 				elseif b.type == "tool_call" then
-					input[#input + 1] = {
+					has_call = true
+					turn_items[#turn_items + 1] = {
 						type = "function_call",
 						call_id = b.id,
 						name = b.name,
 						arguments = b.raw_arguments or mare.json.encode(b.arguments or {}),
 					}
 				end
+			end
+			if deepseek_r and not has_reasoning and (has_call or opts.has_tools) then
+				input[#input + 1] = {
+					type = "reasoning",
+					summary = mare.json.array(),
+					content = { { type = "reasoning_text", text = " " } },
+				}
+			end
+			for _, it in ipairs(turn_items) do
+				input[#input + 1] = it
 			end
 		elseif m.role == "tool_result" then
 			local parts, items, has_image = {}, {}, false
@@ -185,13 +209,17 @@ function M.convert_messages(messages, model_id, provider)
 					}
 				end
 			end
+			local text_output = table.concat(parts, "\n")
+			if not has_image and not text_output:match("%S") then
+				text_output = "(no tool output)"
+			end
 			input[#input + 1] = {
 				type = "function_call_output", -- retyped below for custom calls
 				call_id = m.tool_call_id,
 				-- images go back as content items (Codex FunctionCallOutputPayload, pi
 				-- openai-responses-shared); text-only outputs stay a plain string
-				output = has_image and items or table.concat(parts, "\n"),
-				text_output = table.concat(parts, "\n"),
+				output = has_image and items or text_output,
+				text_output = text_output,
 			}
 		end
 	end

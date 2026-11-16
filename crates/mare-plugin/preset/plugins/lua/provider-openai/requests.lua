@@ -230,7 +230,12 @@ return function(D)
 		local body = {
 			model = model.id,
 			instructions = req.system ~= "" and req.system or "You are a helpful assistant.",
-			input = M.convert_messages(req.messages, model.id, prov.name),
+			input = M.convert_messages(
+				req.messages,
+				model.id,
+				prov.name,
+				{ has_tools = type(req.tools) == "table" and #req.tools > 0 }
+			),
 			stream = true,
 			store = false,
 			tool_choice = req.tool_choice == "none" and "none" or "auto",

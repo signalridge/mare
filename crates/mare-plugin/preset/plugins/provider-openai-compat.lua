@@ -157,7 +157,16 @@ function M.listed_model(m)
 	return out
 end
 
-function M.convert_messages(system, messages, endpoint)
+local function is_deepseek_target(endpoint, url, model_id)
+	return (type(endpoint) == "string" and endpoint:lower():find("deepseek", 1, true) ~= nil)
+		or (type(url) == "string" and url:lower():find("deepseek", 1, true) ~= nil)
+		or (type(model_id) == "string" and model_id:lower():find("deepseek", 1, true) ~= nil)
+end
+
+function M.convert_messages(system, messages, endpoint, opts)
+	opts = opts or {}
+	local is_deepseek = is_deepseek_target(endpoint, opts.url, opts.model_id)
+	local after_tool = false
 	local out = {}
 	if system and system ~= "" then
 		out[#out + 1] = { role = "system", content = system }
@@ -177,6 +186,7 @@ function M.convert_messages(system, messages, endpoint)
 	for _, m in ipairs(messages) do
 		if m.role == "user" then
 			flush_tool_images()
+			after_tool = false
 			local parts, has_image = {}, false
 			for _, b in ipairs(m.content) do
 				if b.type == "text" then
@@ -224,12 +234,20 @@ function M.convert_messages(system, messages, endpoint)
 			if #calls > 0 then
 				msg.tool_calls = calls
 			end
-			-- DeepSeek-style thinking with tools needs the reasoning passed back (same endpoint only)
+			-- DeepSeek-style thinking with tools needs the reasoning passed back (same endpoint, or
+			-- a single-space placeholder when missing/cross-provider so relays don't strip it)
 			if #reasoning > 0 and m.provider == endpoint then
-				msg.reasoning_content = table.concat(reasoning)
+				local rc = table.concat(reasoning)
+				if rc ~= "" then
+					msg.reasoning_content = rc
+				end
+			end
+			if is_deepseek and msg.reasoning_content == nil and (#calls > 0 or after_tool or opts.has_tools) then
+				msg.reasoning_content = " "
 			end
 			out[#out + 1] = msg
 		elseif m.role == "tool_result" then
+			after_tool = true
 			local parts, has_images = {}, false
 			for _, b in ipairs(m.content) do
 				if b.type == "text" then
@@ -244,7 +262,7 @@ function M.convert_messages(system, messages, endpoint)
 			end
 			local text_result = table.concat(parts, "\n")
 			local has_text = text_result:match("%S") ~= nil
-			local content = has_text and text_result or (has_images and "(see attached image)" or "")
+			local content = has_text and text_result or (has_images and "(see attached image)" or "(no tool output)")
 			out[#out + 1] = { role = "tool", tool_call_id = m.tool_call_id, content = content }
 		end
 	end
@@ -667,9 +685,16 @@ return {
 				local dialect = schema_sanitize.detect_dialect(name, compat_base, model.id)
 				local wire_url = llm:base_url(name, ep.base_url) .. "/chat/completions"
 				local is_openrouter = require("mare_lib").is_openrouter(name, wire_url)
+				local url = wire_url
+				local has_tools = type(req.tools) == "table" and #req.tools > 0
 				local body = {
 					model = model.id,
-					messages = M.convert_messages(req.system, req.messages, name),
+					messages = M.convert_messages(
+						req.system,
+						req.messages,
+						name,
+						{ url = url, model_id = model.id, has_tools = has_tools }
+					),
 					stream = true,
 					stream_options = { include_usage = true },
 				}

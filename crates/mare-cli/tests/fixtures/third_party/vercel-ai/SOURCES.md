@@ -10,3 +10,6 @@ License: Apache-2.0 (`Copyright 2023 Vercel, Inc.`, see [`licenses/vercel-ai-Apa
 | `anthropic-fallback-mid-output.chunks.txt` | `packages/anthropic/src/__fixtures__/anthropic-fallback-mid-output.chunks.txt` | Synthetic / captured | Mid-output fallback block with `message_delta.usage.iterations`. |
 | `github-copilot-id-rotation.1.chunks.txt` | `packages/openai/src/responses/__fixtures__/github-copilot-id-rotation.1.chunks.txt` | Real recording | Copilot `gpt-5.3-codex` Responses stream rotating `item_id` on every event (sanitized). |
 | `google-stream-tool-call-array-arguments-missing-terminal-function-call.chunks.txt` | `packages/google/src/__fixtures__/google-stream-tool-call-array-arguments-missing-terminal-function-call.chunks.txt` | Real recording | Gemini 3 `partialArgs` JSONPath incremental tool arguments with `willContinue` and no terminal `functionCall` chunk. |
+| `duplicate-message-start.chunks.txt` | `packages/anthropic/src/__fixtures__/duplicate-message-start.chunks.txt` | Synthetic | Duplicate `message_start`. |
+| `spliced-message-start.chunks.txt` | `packages/anthropic/src/__fixtures__/spliced-message-start.chunks.txt` | Synthetic | Spliced `message_start`. |
+| `anthropic-tool-no-args.chunks.txt` | `packages/anthropic/src/__fixtures__/anthropic-tool-no-args.chunks.txt` | Synthetic | Tool call without arguments. |

@@ -42,7 +42,31 @@ local function supports_multimodal_function_response(model_id)
 	return true
 end
 
+local function requires_tool_call_id(model_id)
+	if type(model_id) ~= "string" then
+		return false
+	end
+	local lower = string.lower(model_id)
+	local ver = gemini_major_version(model_id)
+	return lower:sub(1, 7) == "claude-" or lower:sub(1, 8) == "gpt-oss-" or (ver ~= nil and ver >= 3)
+end
+
+local function requires_thought_signature(model_id)
+	local ver = gemini_major_version(model_id)
+	return ver ~= nil and ver >= 3
+end
+
+local function is_valid_thought_signature(sig)
+	if type(sig) ~= "string" or sig == "" or (#sig % 4 ~= 0) then
+		return false
+	end
+	local body, pad = sig:match("^([A-Za-z0-9+/]+)(=*)$")
+	return body ~= nil and #pad <= 2
+end
+
 function M.convert_messages(messages, model_id)
+	local include_id = requires_tool_call_id(model_id)
+	local need_sig = requires_thought_signature(model_id)
 	local contents = {}
 	local names = {} -- tool_call_id -> function name
 	local pending_tool_images = {}
@@ -89,24 +113,46 @@ function M.convert_messages(messages, model_id)
 			push("user", parts)
 		elseif m.role == "assistant" then
 			flush_tool_images()
-			local same = m.provider == nil or m.provider == "google"
+			local same = (m.provider == nil or m.provider == "google")
+				and (model_id == nil or m.model == nil or m.model == model_id)
+			local turn_has_sig = false
+			if same then
+				for _, b in ipairs(m.content) do
+					if is_valid_thought_signature(b.signature) then
+						turn_has_sig = true
+						break
+					end
+				end
+			end
 			local parts = {}
 			for _, b in ipairs(m.content) do
+				local sig = (same and is_valid_thought_signature(b.signature)) and b.signature or nil
 				if b.type == "thinking" then
-					if same and b.signature then
-						parts[#parts + 1] = { text = b.text or "", thought = true, thoughtSignature = b.signature }
+					if sig ~= nil then
+						parts[#parts + 1] = { text = b.text or "", thought = true, thoughtSignature = sig }
 					end
-				elseif b.type == "text" and b.text ~= "" then
-					parts[#parts + 1] = { text = b.text, thoughtSignature = same and b.signature or nil }
+				elseif b.type == "text" then
+					local has_text = type(b.text) == "string" and b.text:match("%S") ~= nil
+					if has_text or sig ~= nil then
+						parts[#parts + 1] = { text = b.text or "", thoughtSignature = sig }
+					end
 				elseif b.type == "tool_call" then
 					names[b.id] = b.name
 					local args = b.arguments
 					if type(args) ~= "table" then
 						args = {}
 					end
+					local fc = { name = b.name, args = args }
+					if include_id then
+						fc.id = b.id
+					end
+					local call_sig = sig
+					if call_sig == nil and need_sig and not turn_has_sig then
+						call_sig = "skip_thought_signature_validator"
+					end
 					parts[#parts + 1] = {
-						functionCall = { name = b.name, args = args },
-						thoughtSignature = same and b.signature or nil,
+						functionCall = fc,
+						thoughtSignature = call_sig,
 					}
 				end
 			end
@@ -125,12 +171,16 @@ function M.convert_messages(messages, model_id)
 			local text_result = table.concat(texts, "\n")
 			local has_text = text_result:match("%S") ~= nil
 			local has_images = #image_parts > 0
-			local response_value = has_text and text_result or (has_images and "(see attached image)" or "")
+			-- an empty result still needs content the API accepts (W1); images travel as parts (I1)
+			local response_value = has_text and text_result or (has_images and "(see attached image)" or "(no tool output)")
 			local response = m.is_error and { error = response_value } or { output = response_value }
 			local fn_resp = {
 				name = m.tool_name or names[m.tool_call_id] or "tool",
 				response = response,
 			}
+			if include_id then
+				fn_resp.id = m.tool_call_id
+			end
 			if has_images then
 				if supports_multimodal_function_response(model_id) then
 					fn_resp.parts = mare.json.array(image_parts)
@@ -306,9 +356,9 @@ function M.new_parser(sink, on_error)
 		return id
 	end
 
-	local function last_of(kind)
+	local function last_of(kind, sig)
 		local b = P.content[#P.content]
-		if b and b.type == kind then
+		if b and b.type == kind and (b.signature == sig) then
 			return b
 		end
 		b = stream.stream_record({ type = kind, text = "" }, { "text" })
@@ -404,7 +454,7 @@ function M.new_parser(sink, on_error)
 					end
 				elseif part.text ~= nil then
 					local kind = part.thought and "thinking" or "text"
-					local b = last_of(kind)
+					local b = last_of(kind, part.thoughtSignature)
 					stream.stream_append(b, "text", part.text)
 					if part.thoughtSignature then
 						b.signature = part.thoughtSignature
