@@ -914,7 +914,7 @@ provider 终态和参数校验 → 调度 → 策略和审批 → 能力匹配 �
 | 注入环境变量 | 工具和 hook 运行时自动带上 `MARE_SESSION_ID`、`MARE_SESSION_MODEL`、`MARE_SESSION_EFFORT`、`MARE_CWD`（pi；名字避开配置层 `MARE_<选项名>`，见第 3.6 节第二部分第 6 条）；会话开了 peer socket 时再带 `MARE_PEER_SOCKET`（第 5.11 节） |
 | 会话格式版本 | 会话文件带格式版本号；不认识的版本明确拒绝，文件和已有备份不改动（第 3.6 节第四部分） |
 | 崩溃安全的存储 | 模型请求和有副作用的工具调用之前，会话先落盘（追加写入加 fsync）；崩溃或被杀后用 `-c` 可以接着这一轮继续（dsh） |
-| 工作区目录列表 | 核心维护当前会话的工作区目录（默认只有 cwd），`@` 补全、项目信任和工具的路径提示都以它为准，供 `/add-dir` 使用（Kimi、Codex）；经 `--add-dir`、`/add-dir`、ACP `additionalDirectories` 加入的目录同时是本会话的**额外可写根**（auto 档可写；read-only 档不变；full-access 无意义），工作区列表与可写根经同一入口一起修改；加入的目录不加载项目资源、不进信任询问（第 5.2 节 `/add-dir`） |
+| 工作区目录列表 | 核心维护当前会话的工作区目录（默认只有 cwd），`@` 补全和工具的路径提示以它为准（项目信任按第 3.3 节的项目资源根判定，不看这张列表），供 `/add-dir` 使用（Kimi、Codex）；经 `--add-dir`、`/add-dir`、ACP `additionalDirectories` 加入的目录同时是本会话的**额外可写根**（auto 档可写；read-only 档不变；full-access 无意义），工作区列表与可写根经同一入口一起修改；加入的目录不加载项目资源、不进信任询问（第 5.2 节 `/add-dir`） |
 | 日志和崩溃记录 | 日志写进 `$XDG_STATE_HOME/mare/log`（轮转和脱敏见第 3.3.1 节）；panic 时先在内存里生成脱敏报告，只有 panic 真正结束 mare（主线程展开出 `main`，或展开经过 TUI 的 TermGuard）才写到 `$XDG_STATE_HOME/mare/crashes/<时间>/report.txt`；报告带版本、平台、堆栈和日志里最近的事件，过脱敏器（键名集合加正则，照 Kimi `_base/log/formatter.ts`，再加上 Codex `secrets/sanitizer.rs` 的 `sk-`、`AKIA`、`Bearer` 等模式），**从不自动上传**；被 mlua 转成 Lua 错误、有意恢复的 panic 不生成报告（pi；思路参考 pi_agent_rust `crash.rs`） |
 
 ### 5.2 内置插件（mare 仓库，打包进二进制）
