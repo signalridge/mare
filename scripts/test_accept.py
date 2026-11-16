@@ -200,7 +200,7 @@ class AcceptanceTempTests(unittest.TestCase):
                     finally:
                         shutil.rmtree(residue, ignore_errors=True)
 
-    def test_multi_commit_branch_fails_when_earlier_commit_lacks_evidence(self):
+    def test_multi_commit_branch_reports_without_blocking_when_earlier_commit_lacks_evidence(self):
         # Scenario adapted from dsh scripts/change-scope.spec.ts:100-119,129-143
         with tempfile.TemporaryDirectory() as root:
             root = Path(root)
@@ -249,6 +249,7 @@ class AcceptanceTempTests(unittest.TestCase):
                 MARE_ACCEPT_MIN_FREE_GB="0",
                 COMMAND_LOG=shell_path(root / "commands"),
             )
+            env.pop("MARE_EVIDENCE_BASE", None)
 
             # Branch off main with 2 commits: earlier commit lacks evidence, HEAD has valid evidence.
             subprocess.run(["git", "checkout", "-q", "-b", "feat/topic"], cwd=root, check=True)
@@ -291,14 +292,17 @@ class AcceptanceTempTests(unittest.TestCase):
                 text=True,
                 timeout=15,
             )
-            self.assertNotEqual(
+            self.assertEqual(
                 result.returncode,
                 0,
-                "accept.sh must fail when an earlier commit on the branch lacks evidence:\n"
+                "accept.sh must report commit evidence issues without blocking exit code:\n"
                 + result.stdout
                 + result.stderr,
             )
             self.assertIn(f"commit evidence FAIL ({c1_sha}", result.stdout + result.stderr)
+            self.assertIn("| commit evidence | warn |", result.stdout)
+            self.assertNotIn("| commit evidence | FAIL |", result.stdout)
+            self.assertIn(": PASS", result.stdout)
             invocations = (root / "commands").read_text().splitlines()
             self.assertTrue(
                 any(

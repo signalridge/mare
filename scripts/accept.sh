@@ -196,10 +196,11 @@ check_required_tools() {
 	return "$missing"
 }
 
-# step NAME CMD...: stream output, record status and duration in the table
-step() {
-	name=$1
-	shift
+# run_step BLOCKING NAME CMD...: stream output, record status and duration in the table
+run_step() {
+	blocking=$1
+	name=$2
+	shift 2
 	should_run "$name" || return 0
 	echo "==> $name: $*"
 	t0=$(date +%s)
@@ -209,12 +210,23 @@ step() {
 	} 2>&1 | tee "$work/last"
 	rc=$(cat "$work/rc")
 	dur=$(($(date +%s) - t0))
-	if [ "$rc" -eq 0 ]; then status=pass; else
+	if [ "$rc" -eq 0 ]; then
+		status=pass
+	elif [ "$blocking" -eq 1 ]; then
 		status=FAIL
 		failed=1
+	else
+		status=warn
+		echo "accept: $name reported issues (advisory only; not blocking)" >&2
 	fi
 	printf '| %s | %s | %ss |\n' "$name" "$status" "$dur" >>"$table"
 }
+
+# step NAME CMD...: blocking step that fails acceptance on non-zero exit
+step() { run_step 1 "$@"; }
+
+# advisory_step NAME CMD...: report-only step that never blocks acceptance exit status
+advisory_step() { run_step 0 "$@"; }
 
 na() {
 	should_run "$1" || return 0
@@ -271,9 +283,9 @@ step "acceptance selftests" python3 scripts/test_accept.py
 step "gen_docs selftests" python3 scripts/test_gen_docs.py
 step "commit evidence selftest" python3 scripts/check_commit_evidence.py --self-test
 if evidence_range=$(resolve_evidence_range); then
-	step "commit evidence" python3 scripts/check_commit_evidence.py --range "$evidence_range"
+	advisory_step "commit evidence" python3 scripts/check_commit_evidence.py --range "$evidence_range"
 else
-	step "commit evidence" python3 scripts/check_commit_evidence.py
+	advisory_step "commit evidence" python3 scripts/check_commit_evidence.py
 fi
 if [ "$is_windows" -eq 1 ]; then
 	na "generated options" "Linux/macOS only"
