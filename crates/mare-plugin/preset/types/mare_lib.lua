@@ -171,4 +171,11 @@ function M.is_openrouter(provider, url) end
 ---@return number|nil
 function M.openrouter_cost(usage) end
 
+--- Compute one request's USD cost from provider-reported `usage.cost` or `model.cost` catalog rates.
+---@param model mare.Model|nil
+---@param usage table
+---@param subscription? boolean
+---@return number|nil
+function M.usage_cost(model, usage, subscription) end
+
 return M

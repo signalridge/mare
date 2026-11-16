@@ -1455,6 +1455,9 @@
             "cache_write": {
               "type": "integer"
             },
+            "cache_write_1h": {
+              "type": "integer"
+            },
             "cost": {
               "type": "number"
             },

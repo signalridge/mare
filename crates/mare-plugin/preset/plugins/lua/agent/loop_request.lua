@@ -5,14 +5,21 @@ return function(D)
 	local outcome = require("agent.outcome")
 	local orphans, append, persist = D.persist.orphans, D.persist.append, D.persist.persist
 
-	local function add_usage(total, u)
+	local function add_usage(S, u, model, subscription)
 		if not u then
 			return
 		end
 		for k, v in pairs(u) do
-			if type(v) == "number" then
-				total[k] = (total[k] or 0) + v
+			if k ~= "cost" and type(v) == "number" then
+				S.usage[k] = (S.usage[k] or 0) + v
 			end
+		end
+		local req_cost = require("mare_lib").usage_cost(model, u, subscription)
+		if req_cost == nil or S.usage_cost_incomplete then
+			S.usage_cost_incomplete = true
+			S.usage.cost = nil
+		else
+			S.usage.cost = (S.usage.cost or 0) + req_cost
 		end
 	end
 
@@ -182,7 +189,7 @@ return function(D)
 		request_lease:release()
 		flush()
 		msg.timestamp = mare.task.now()
-		add_usage(S.usage, msg.usage)
+		add_usage(S, msg.usage, req.model, msg.subscription)
 		if msg.stop_reason == "error" then
 			ctx:emit("agent/request-error", { error = msg.error, kind = msg.error_kind })
 		end

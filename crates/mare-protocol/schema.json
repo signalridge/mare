@@ -12909,6 +12909,13 @@
               "type": "number",
               "format": "double"
             },
+            "cache_write_1h": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "double"
+            },
             "cost": {
               "type": "number",
               "format": "double"
@@ -17380,6 +17387,13 @@
               "type": "number",
               "format": "double"
             },
+            "cache_write_1h": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "double"
+            },
             "cost": {
               "type": "number",
               "format": "double"
@@ -19508,6 +19522,13 @@
             },
             "cache_write": {
               "type": "number",
+              "format": "double"
+            },
+            "cache_write_1h": {
+              "type": [
+                "number",
+                "null"
+              ],
               "format": "double"
             },
             "cost": {

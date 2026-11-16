@@ -29,6 +29,8 @@ return {
 		}
 		local limits = {} -- provider -> latest rate-limit snapshot {primary, secondary, …, at}
 		local unassigned = {} -- late usage is kept in memory, never attributed to a different session
+		local cost_unknown = false
+		local usage_cost = require("mare_lib").usage_cost
 
 		local function warn_unsaved(detail)
 			local text = "Usage was not saved and will be lost" .. (detail and (": " .. tostring(detail)) or "")
@@ -38,27 +40,11 @@ return {
 			end
 		end
 
-		local function cost_of(model, u)
-			local c = model and model.cost
-			if not c then
-				return 0
-			end
-			-- Anthropic charges 2x base input for 1h cache writes (pi models.ts:1290-1296).
-			local long_write = math.min(u.cache_write or 0, math.max(0, u.cache_write_1h or 0))
-			local short_write = (u.cache_write or 0) - long_write
-			return (
-				(u.input or 0) * (c.input or 0)
-				+ (u.output or 0) * (c.output or 0)
-				+ (u.cache_read or 0) * (c.cache_read or (c.input or 0) * 0.1)
-				+ short_write * (c.cache_write or (c.input or 0) * 1.25)
-				+ long_write * (c.cache_write_1h or (c.input or 0) * 2)
-			) / 1e6
-		end
-
 		local function zero()
 			for k in pairs(U) do
 				U[k] = 0
 			end
+			cost_unknown = false
 		end
 
 		--- add one request's usage; `ctx_too` = it occupies the conversation's window
@@ -71,10 +57,13 @@ return {
 			U.requests = U.requests + 1
 			if subscription then
 				U.subscription_requests = U.subscription_requests + 1
-			elseif type(u.cost) == "number" and u.cost == u.cost and u.cost >= 0 then
-				U.cost = U.cost + u.cost
 			else
-				U.cost = U.cost + cost_of(model, u)
+				local req_cost = usage_cost(model, u, false)
+				if req_cost ~= nil then
+					U.cost = U.cost + req_cost
+				else
+					cost_unknown = true
+				end
 			end
 			if side then
 				U.side_requests = U.side_requests + 1
@@ -128,7 +117,10 @@ return {
 			if U.subscription_requests > 0 and billed == 0 then
 				return "subscription, not billed"
 			end
-			local s = fmt:format(U.cost)
+			local s = (cost_unknown and U.cost == 0) and "unknown" or fmt:format(U.cost)
+			if cost_unknown and U.cost > 0 then
+				s = s .. " (incomplete)"
+			end
 			if U.subscription_requests > 0 then
 				s = s
 					.. (" (+%d subscription request%s, not billed)"):format(

@@ -238,6 +238,222 @@ async fn openrouter_reported_cost_overrides_catalog_estimate() {
     .await
 }
 
+/// OpenRouter detection must match the parsed URL hostname (case-insensitive, ignoring port),
+/// never substrings in userinfo, paths, queries, or lookalike domains.
+#[tokio::test]
+async fn openrouter_host_matching_rejects_spoofed_urls() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let h = provider_host(&mut env, &server, json!({})).await;
+        let (ok_exact, ok_port_case, ok_sub, bad_query, bad_prefix, bad_suffix, bad_userinfo, bad_path): (
+            bool,
+            bool,
+            bool,
+            bool,
+            bool,
+            bool,
+            bool,
+            bool,
+        ) = eval(
+            &h,
+            r#"
+            local lib = require("mare_lib")
+            return lib.is_openrouter("custom", "https://openrouter.ai/api/v1"),
+                lib.is_openrouter("custom", "https://OpenRouter.AI:8443/api/v1"),
+                lib.is_openrouter("custom", "https://api.openrouter.ai/v1"),
+                lib.is_openrouter("custom", "https://evil.example/?next=openrouter.ai"),
+                lib.is_openrouter("custom", "https://notopenrouter.ai/api/v1"),
+                lib.is_openrouter("custom", "https://openrouter.ai.evil.com/api/v1"),
+                lib.is_openrouter("custom", "https://openrouter.ai@evil.com/api/v1"),
+                lib.is_openrouter("custom", "http://localhost:8080/openrouter.ai")
+            "#,
+        )
+        .await;
+        assert!(ok_exact, "exact openrouter.ai host");
+        assert!(ok_port_case, "case-insensitive host with port");
+        assert!(ok_sub, "subdomain of openrouter.ai");
+        assert!(!bad_query, "query param containing openrouter.ai must not match");
+        assert!(!bad_prefix, "notopenrouter.ai must not match");
+        assert!(!bad_suffix, "openrouter.ai.evil.com must not match");
+        assert!(!bad_userinfo, "userinfo openrouter.ai@evil.com must not match");
+        assert!(!bad_path, "path containing openrouter.ai must not match");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Missing `cost.input` must not price 1h cache writes at $0: fall back to `cost.cache_write`
+/// when present, or mark cost unknown when neither `input` nor `cache_write` is configured.
+#[tokio::test]
+async fn missing_input_price_for_1h_cache_write_uses_cache_write_fallback_or_unknown() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({
+                "models": {
+                    "anthropic/claude-write-only": {
+                        "cost": { "cache_write": 3.75 }
+                    },
+                    "anthropic/claude-output-only": {
+                        "cost": { "output": 15 }
+                    }
+                }
+            }),
+        )
+        .await;
+        expose(&h);
+        global(&h, "USAGE", h.service_table("usage").unwrap());
+
+        let (cost_write_only, cost_text_after_unknown): (f64, String) = eval(
+            &h,
+            r#"
+            C:emit("agent/message", {
+                message = {
+                    role = "assistant",
+                    provider = "anthropic",
+                    model = "claude-write-only",
+                    usage = { input = 0, output = 0, cache_read = 0, cache_write = 1000000, cache_write_1h = 1000000 }
+                }
+            })
+            local after_first = USAGE:totals(nil).cost
+            C:emit("agent/message", {
+                message = {
+                    role = "assistant",
+                    provider = "anthropic",
+                    model = "claude-output-only",
+                    usage = { input = 0, output = 0, cache_read = 0, cache_write = 1000000, cache_write_1h = 1000000 }
+                }
+            })
+            return after_first, USAGE:cost_text(nil)
+            "#,
+        )
+        .await;
+        assert!((cost_write_only - 3.75).abs() < 1e-6, "expected 3.75 fallback, got {cost_write_only}");
+        assert!(
+            cost_text_after_unknown.contains("unknown") || cost_text_after_unknown.contains("incomplete"),
+            "expected unknown/incomplete marker when price is missing, got {cost_text_after_unknown}"
+        );
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// `agent/end.usage.cost` must combine provider-reported actual costs and catalog estimates across
+/// turns (never publishing a partial subtotal when one turn lacks reported `usage.cost`).
+#[tokio::test]
+async fn agent_end_usage_cost_handles_mixed_reported_and_estimated_requests() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        env.set_var("OPENROUTER_API_KEY", "test-openrouter");
+        let server = MockServer::start().await;
+        let tool_call = json!({
+            "choices": [{
+                "index": 0,
+                "delta": {
+                    "tool_calls": [{
+                        "index": 0,
+                        "id": "call_1",
+                        "type": "function",
+                        "function": { "name": "nonexistent_tool", "arguments": "{}" }
+                    }]
+                },
+                "finish_reason": "tool_calls"
+            }]
+        });
+        let turn1 = compat_events(&[
+            tool_call,
+            json!({"choices": [], "usage": { "prompt_tokens": 100, "completion_tokens": 10, "cost": 0.10, "is_byok": false }}),
+        ]);
+        let turn2 = compat_events(&[
+            compat_text("done"),
+            compat_stop(),
+            json!({"choices": [], "usage": { "prompt_tokens": 1_000_000, "completion_tokens": 0, "cost": null, "is_byok": false }}),
+        ]);
+        server.route("/openrouter", vec![Resp::sse(turn1), Resp::sse(turn2)]);
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({ "plugins": { "provider-openai-compat": { "endpoints": {
+                "openrouter": { "base_url": format!("{}/openrouter", server.base) }
+            } } } }),
+        )
+        .await;
+        expose(&h);
+        global(&h, "AGENT", h.service_table("agent").unwrap());
+        global(&h, "USAGE", h.service_table("usage").unwrap());
+        exec(&h, r#"LLM:set_model(nil, "openrouter/anthropic/claude-sonnet-5-5")"#).await;
+
+        let (end_cost, usage_cost): (Option<f64>, f64) = eval(
+            &h,
+            r#"
+            local captured
+            C:on("agent/end", function(ev) captured = ev end)
+            AGENT:prompt(nil, "hi", {})
+            return captured and captured.usage and captured.usage.cost or nil, USAGE:totals(nil).cost
+            "#,
+        )
+        .await;
+        // Turn 1 reported $0.10 + Turn 2 catalog fallback (1M input * $3/M = $3.00) = $3.10.
+        assert!((usage_cost - 3.10).abs() < 1e-6, "expected usage service 3.10, got {usage_cost}");
+        assert!(
+            end_cost.is_some_and(|c| (c - 3.10).abs() < 1e-6),
+            "agent/end.usage.cost must equal 3.10 (not partial 0.10), got {end_cost:?}"
+        );
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Anthropic wire must check `endpoint.provider` (not only `endpoint.name` / `label`) so a
+/// custom proxy URL with `provider = "openrouter"` still captures OpenRouter `usage.cost`.
+#[tokio::test]
+async fn anthropic_wire_recognizes_openrouter_via_endpoint_provider() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let sse = format!(
+            "event: message_start\ndata: {}\n\n\
+             event: content_block_start\ndata: {{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{{\"type\":\"text\",\"text\":\"\"}}}}\n\n\
+             event: content_block_delta\ndata: {{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{{\"type\":\"text_delta\",\"text\":\"ok\"}}}}\n\n\
+             event: content_block_stop\ndata: {{\"type\":\"content_block_stop\",\"index\":0}}\n\n\
+             event: message_delta\ndata: {}\n\n\
+             event: message_stop\ndata: {{\"type\":\"message_stop\"}}\n\n",
+            json!({"type": "message_start", "message": {"id": "msg_1", "usage": {"input_tokens": 10, "output_tokens": 0}}}),
+            json!({
+                "type": "message_delta",
+                "delta": {"stop_reason": "end_turn"},
+                "usage": { "input_tokens": 10, "output_tokens": 5, "cost": 0.042, "is_byok": false }
+            }),
+        );
+        server.route("/proxy-or", vec![Resp::sse(sse)]);
+        let h = provider_host(&mut env, &server, json!({})).await;
+        let url = format!("{}/proxy-or", server.base);
+        let cost: Option<f64> = eval(
+            &h,
+            &format!(
+                r#"
+                local wire = LLM:wire(nil, "anthropic-messages")
+                local m = assert(LLM:resolve(nil, "anthropic/claude-sonnet-5-5"))
+                local msg = wire(
+                    {{ provider = "openrouter", label = "Custom Proxy", url = "{url}", key = "k" }},
+                    {{ model = m, messages = {{ {{ role = "user", content = {{ {{ type = "text", text = "hi" }} }} }} }} }},
+                    function() end
+                )
+                return msg.usage and msg.usage.cost
+                "#
+            ),
+        )
+        .await;
+        assert!(cost.is_some_and(|c| (c - 0.042).abs() < 1e-9), "expected 0.042, got {cost:?}");
+        h.shutdown().await;
+    })
+    .await
+}
+
 /// One `llm:stream` call at a given effort; the message as JSON.
 async fn stream_effort(h: &Host, model: &str, effort: &str) -> Value {
     let f = h

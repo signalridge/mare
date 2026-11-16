@@ -253,6 +253,7 @@ payload!(UsageChanged {
     output: f64,
     cache_read: f64,
     cache_write: f64,
+    cache_write_1h: Option<f64>,
     cost: f64,
     requests: f64,
     subscription_requests: f64,
@@ -829,5 +830,25 @@ mod tests {
         ] {
             assert!(validate_builtin(name, &bad).is_err(), "{name} must reject invalid payload {bad}");
         }
+    }
+
+    #[test]
+    fn usage_changed_roundtrips_cache_write_1h() {
+        let ev = BuiltinEvent::UsageChanged(UsageChanged {
+            input: 1.0,
+            output: 2.0,
+            cache_read: 3.0,
+            cache_write: 10.0,
+            cache_write_1h: Some(4.0),
+            cost: 0.5,
+            requests: 1.0,
+            subscription_requests: 0.0,
+            side_requests: 0.0,
+            last_context: 16.0,
+            last_cache_read: 3.0,
+            extra: Default::default(),
+        });
+        let val = serde_json::to_value(&ev).unwrap();
+        assert_eq!(val["data"]["cache_write_1h"], 4.0);
     }
 }
