@@ -466,24 +466,48 @@ end
 
 local TEXT_PART_SEP = "\n\n"
 
-local function append_non_empty_part(parts, text)
+local function count_leading_newlines(s)
+	local i = 1
+	while i <= #s and s:byte(i) == 10 do
+		i = i + 1
+	end
+	return i - 1
+end
+
+local function count_trailing_newlines(s)
+	local i = #s
+	while i >= 1 and s:byte(i) == 10 do
+		i = i - 1
+	end
+	return #s - i
+end
+
+local function append_non_empty_part(parts, text, trailing_nl)
 	if type(text) ~= "string" or text == "" then
-		return 0
+		return 0, trailing_nl
 	end
 	local sep_len = 0
 	if #parts > 0 then
-		parts[#parts + 1] = TEXT_PART_SEP
-		sep_len = #TEXT_PART_SEP
+		local missing = math.max(0, #TEXT_PART_SEP - (trailing_nl + count_leading_newlines(text)))
+		if missing > 0 then
+			parts[#parts + 1] = string.rep("\n", missing)
+			sep_len = missing
+		end
 	end
 	parts[#parts + 1] = text
-	return sep_len
+	local text_trailing = count_trailing_newlines(text)
+	if text_trailing == #text then
+		return sep_len, trailing_nl + sep_len + #text
+	end
+	return sep_len, text_trailing
 end
 
 --- Streaming state machine: feed SSE events, get the final assistant message.
 function M.new_parser(sink)
 	local stream = require("mare_lib")
 	local P = { content = {}, tools = {}, usage = nil, stop = "stop", text_idx = {}, error = nil }
-	local has_text_part, need_part_sep, last_text_key = false, false, nil
+	local has_text_part, need_part_sep, in_newline_only_boundary, last_text_key, trailing_nl =
+		false, false, false, nil, 0
 
 	local function emit_text_delta(d)
 		local delta = d.delta
@@ -494,11 +518,32 @@ function M.new_parser(sink)
 			return
 		end
 		local key = tostring(d.item_id or "") .. ":" .. tostring(d.content_index or 0)
-		if has_text_part and (need_part_sep or (last_text_key ~= nil and last_text_key ~= key)) then
-			sink({ type = "text_delta", delta = TEXT_PART_SEP })
+		local at_boundary = has_text_part and (need_part_sep or (last_text_key ~= nil and last_text_key ~= key))
+		if at_boundary then
+			local leading_nl = count_leading_newlines(delta)
+			if leading_nl == #delta then
+				trailing_nl = trailing_nl + #delta
+				need_part_sep = trailing_nl < #TEXT_PART_SEP
+				in_newline_only_boundary = need_part_sep
+			else
+				local missing = math.max(0, #TEXT_PART_SEP - (trailing_nl + leading_nl))
+				if missing > 0 then
+					sink({ type = "text_delta", delta = string.rep("\n", missing) })
+				end
+				need_part_sep = false
+				in_newline_only_boundary = false
+				trailing_nl = count_trailing_newlines(delta)
+			end
+		else
+			in_newline_only_boundary = false
+			local delta_trailing = count_trailing_newlines(delta)
+			if delta_trailing == #delta then
+				trailing_nl = trailing_nl + #delta
+			else
+				trailing_nl = delta_trailing
+			end
 		end
 		has_text_part = true
-		need_part_sep = false
 		last_text_key = key
 		sink({ type = "text_delta", delta = delta })
 	end
@@ -517,7 +562,8 @@ function M.new_parser(sink)
 		if t == "response.output_item.added" then
 			local item = d.item or {}
 			if item.type == "message" then
-				has_text_part, need_part_sep, last_text_key = false, false, nil
+				has_text_part, need_part_sep, in_newline_only_boundary, last_text_key, trailing_nl =
+					false, false, false, nil, 0
 			elseif item.type == "function_call" or item.type == "custom_tool_call" then
 				P.tools[item.id or item.call_id] = stream.stream_record(
 					{ id = item.call_id, name = item.name, args = "" },
@@ -552,6 +598,11 @@ function M.new_parser(sink)
 		elseif t == "response.content_part.done" then
 			local part_type = type(d.part) == "table" and d.part.type or nil
 			if has_text_part and (part_type == nil or part_type == "output_text" or part_type == "refusal") then
+				if in_newline_only_boundary and trailing_nl < #TEXT_PART_SEP then
+					sink({ type = "text_delta", delta = string.rep("\n", #TEXT_PART_SEP - trailing_nl) })
+					trailing_nl = #TEXT_PART_SEP
+				end
+				in_newline_only_boundary = false
 				need_part_sep = true
 			end
 		elseif t == "response.reasoning_summary_text.delta" or t == "response.reasoning_text.delta" then
@@ -578,12 +629,15 @@ function M.new_parser(sink)
 					{ type = "thinking", text = table.concat(parts, "\n\n"), signature = mare.json.encode(item) }
 				)
 			elseif item.type == "message" then
-				has_text_part, need_part_sep, last_text_key = false, false, nil
-				local parts, citations, annotations, offset = {}, {}, {}, 0
+				has_text_part, need_part_sep, in_newline_only_boundary, last_text_key, trailing_nl =
+					false, false, false, nil, 0
+				local parts, citations, annotations, offset, part_trailing_nl = {}, {}, {}, 0, 0
 				for _, c in ipairs(item.content or {}) do
 					if c.type == "output_text" then
 						local t = c.text or ""
-						offset = offset + append_non_empty_part(parts, t)
+						local sep_len, next_trailing_nl = append_non_empty_part(parts, t, part_trailing_nl)
+						offset = offset + sep_len
+						part_trailing_nl = next_trailing_nl
 						if type(c.annotations) == "table" then
 							for _, ann in ipairs(c.annotations) do
 								if type(ann) == "table" then
@@ -610,7 +664,9 @@ function M.new_parser(sink)
 						offset = offset + #t
 					elseif c.type == "refusal" then
 						local r = c.refusal or ""
-						offset = offset + append_non_empty_part(parts, r) + #r
+						local sep_len, next_trailing_nl = append_non_empty_part(parts, r, part_trailing_nl)
+						offset = offset + sep_len + #r
+						part_trailing_nl = next_trailing_nl
 					end
 				end
 				local block = { type = "text", text = table.concat(parts) }

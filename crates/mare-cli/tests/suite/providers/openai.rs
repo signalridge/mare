@@ -454,10 +454,11 @@ async fn openai_hosted_web_search_coexists_with_web_search_function_tool() {
     .await
 }
 
-/// Regression: OpenAI Responses SSE decoding must preserve `\n`, `\n\n`, and paragraph breaks
-/// across `response.output_text.delta`, multiple `content_part`s, and `response.output_item.done`
+/// Regression: OpenAI Responses SSE decoding must preserve paragraph breaks across multiple
+/// `content_part`s in both streaming deltas and final `response.output_item.done` assembly
 /// (adapted from dsh `packages/subagent/subagent-codex/tests/responses-fixture.ts:116-140` and
 /// pi-mono `packages/ai/test/openai-codex-stream.test.ts:67-76`).
+/// Without the multi-part separator fix, both streaming and final text collapse to `"段落一段落二"`.
 #[tokio::test]
 async fn openai_responses_sse_preserves_newlines_and_content_parts() {
     local(async {
@@ -465,49 +466,7 @@ async fn openai_responses_sse_preserves_newlines_and_content_parts() {
         let server = MockServer::start().await;
         let ev = |t: &str, d: Value| format!("event: {t}\ndata: {d}\n\n");
 
-        // 1. Single output_text part with explicit `\n`, `\n\n`, and standalone newline deltas.
-        let sse_deltas = [
-            ev(
-                "response.output_item.added",
-                json!({
-                    "type": "response.output_item.added",
-                    "output_index": 0,
-                    "item": { "id": "msg_1", "type": "message", "role": "assistant", "status": "in_progress", "content": [] }
-                }),
-            ),
-            ev(
-                "response.content_part.added",
-                json!({
-                    "type": "response.content_part.added",
-                    "item_id": "msg_1",
-                    "output_index": 0,
-                    "content_index": 0,
-                    "part": { "type": "output_text", "text": "" }
-                }),
-            ),
-            ev("response.output_text.delta", json!({ "type": "response.output_text.delta", "item_id": "msg_1", "output_index": 0, "content_index": 0, "delta": "第一段第一行" })),
-            ev("response.output_text.delta", json!({ "type": "response.output_text.delta", "item_id": "msg_1", "output_index": 0, "content_index": 0, "delta": "\n" })),
-            ev("response.output_text.delta", json!({ "type": "response.output_text.delta", "item_id": "msg_1", "output_index": 0, "content_index": 0, "delta": "第一段第二行\n\n" })),
-            ev("response.output_text.delta", json!({ "type": "response.output_text.delta", "item_id": "msg_1", "output_index": 0, "content_index": 0, "delta": "第二段" })),
-            ev("response.content_part.done", json!({ "type": "response.content_part.done", "item_id": "msg_1", "output_index": 0, "content_index": 0, "part": { "type": "output_text", "text": "第一段第一行\n第一段第二行\n\n第二段" } })),
-            ev(
-                "response.output_item.done",
-                json!({
-                    "type": "response.output_item.done",
-                    "output_index": 0,
-                    "item": {
-                        "id": "msg_1",
-                        "type": "message",
-                        "role": "assistant",
-                        "content": [{ "type": "output_text", "text": "第一段第一行\n第一段第二行\n\n第二段", "annotations": [] }]
-                    }
-                }),
-            ),
-            ev("response.completed", json!({ "type": "response.completed", "response": { "usage": { "input_tokens": 5, "output_tokens": 5 } } })),
-        ]
-        .concat();
-
-        // 2. Multiple content_part blocks in one message item (each part without trailing `\n\n`).
+        // Multiple content_part blocks in one message item (each part without trailing `\n\n`).
         let sse_multipart = [
             ev(
                 "response.output_item.added",
@@ -561,34 +520,108 @@ async fn openai_responses_sse_preserves_newlines_and_content_parts() {
         ]
         .concat();
 
-        server.route("/openai", vec![Resp::sse(sse_deltas), Resp::sse(sse_multipart)]);
+        server.route("/openai", vec![Resp::sse(sse_multipart)]);
         let h = provider_host(&mut env, &server, json!({})).await;
 
         let out_json: String = eval(
             &h,
             r#"
             local oa = assert(LLM:resolve(nil, "openai/gpt-6.1-terra"))
-            local function run_one()
-                local chunks = {}
-                local msg = LLM:stream(nil, {
-                    model = oa, system = "S",
-                    messages = { { role = "user", content = { { type = "text", text = "hi" } } } },
-                }, function(e)
-                    if e.type == "text_delta" then
-                        chunks[#chunks + 1] = e.delta
-                    end
-                end)
-                return { streamed = table.concat(chunks), final = LLM:text_of(nil, msg) }
-            end
-            return mare.json.encode({ r1 = run_one(), r2 = run_one() })
+            local chunks = {}
+            local msg = LLM:stream(nil, {
+                model = oa, system = "S",
+                messages = { { role = "user", content = { { type = "text", text = "hi" } } } },
+            }, function(e)
+                if e.type == "text_delta" then
+                    chunks[#chunks + 1] = e.delta
+                end
+            end)
+            return mare.json.encode({ streamed = table.concat(chunks), final = LLM:text_of(nil, msg) })
             "#,
         )
         .await;
         let out: Value = serde_json::from_str(&out_json).unwrap();
-        assert_eq!(out["r1"]["streamed"], "第一段第一行\n第一段第二行\n\n第二段");
-        assert_eq!(out["r1"]["final"], "第一段第一行\n第一段第二行\n\n第二段");
-        assert_eq!(out["r2"]["streamed"], "段落一\n\n段落二");
-        assert_eq!(out["r2"]["final"], "段落一\n\n段落二");
+        assert_eq!(out["streamed"], "段落一\n\n段落二");
+        assert_eq!(out["final"], "段落一\n\n段落二");
+
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Baseline invariant: a single `output_text` part with explicit `\n`, `\n\n`, and standalone
+/// newline deltas forwards them verbatim without dropping or duplicating newlines.
+#[tokio::test]
+async fn openai_responses_sse_single_part_preserves_explicit_newlines() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let ev = |t: &str, d: Value| format!("event: {t}\ndata: {d}\n\n");
+
+        let sse_deltas = [
+            ev(
+                "response.output_item.added",
+                json!({
+                    "type": "response.output_item.added",
+                    "output_index": 0,
+                    "item": { "id": "msg_1", "type": "message", "role": "assistant", "status": "in_progress", "content": [] }
+                }),
+            ),
+            ev(
+                "response.content_part.added",
+                json!({
+                    "type": "response.content_part.added",
+                    "item_id": "msg_1",
+                    "output_index": 0,
+                    "content_index": 0,
+                    "part": { "type": "output_text", "text": "" }
+                }),
+            ),
+            ev("response.output_text.delta", json!({ "type": "response.output_text.delta", "item_id": "msg_1", "output_index": 0, "content_index": 0, "delta": "第一段第一行" })),
+            ev("response.output_text.delta", json!({ "type": "response.output_text.delta", "item_id": "msg_1", "output_index": 0, "content_index": 0, "delta": "\n" })),
+            ev("response.output_text.delta", json!({ "type": "response.output_text.delta", "item_id": "msg_1", "output_index": 0, "content_index": 0, "delta": "第一段第二行\n\n" })),
+            ev("response.output_text.delta", json!({ "type": "response.output_text.delta", "item_id": "msg_1", "output_index": 0, "content_index": 0, "delta": "第二段" })),
+            ev("response.content_part.done", json!({ "type": "response.content_part.done", "item_id": "msg_1", "output_index": 0, "content_index": 0, "part": { "type": "output_text", "text": "第一段第一行\n第一段第二行\n\n第二段" } })),
+            ev(
+                "response.output_item.done",
+                json!({
+                    "type": "response.output_item.done",
+                    "output_index": 0,
+                    "item": {
+                        "id": "msg_1",
+                        "type": "message",
+                        "role": "assistant",
+                        "content": [{ "type": "output_text", "text": "第一段第一行\n第一段第二行\n\n第二段", "annotations": [] }]
+                    }
+                }),
+            ),
+            ev("response.completed", json!({ "type": "response.completed", "response": { "usage": { "input_tokens": 5, "output_tokens": 5 } } })),
+        ]
+        .concat();
+
+        server.route("/openai", vec![Resp::sse(sse_deltas)]);
+        let h = provider_host(&mut env, &server, json!({})).await;
+
+        let out_json: String = eval(
+            &h,
+            r#"
+            local oa = assert(LLM:resolve(nil, "openai/gpt-6.1-terra"))
+            local chunks = {}
+            local msg = LLM:stream(nil, {
+                model = oa, system = "S",
+                messages = { { role = "user", content = { { type = "text", text = "hi" } } } },
+            }, function(e)
+                if e.type == "text_delta" then
+                    chunks[#chunks + 1] = e.delta
+                end
+            end)
+            return mare.json.encode({ streamed = table.concat(chunks), final = LLM:text_of(nil, msg) })
+            "#,
+        )
+        .await;
+        let out: Value = serde_json::from_str(&out_json).unwrap();
+        assert_eq!(out["streamed"], "第一段第一行\n第一段第二行\n\n第二段");
+        assert_eq!(out["final"], "第一段第一行\n第一段第二行\n\n第二段");
 
         h.shutdown().await;
     })
@@ -726,6 +759,209 @@ async fn openai_responses_sse_ignores_empty_content_parts() {
         assert_eq!(anns[1]["end_index"], 11);
         assert_eq!(out["r2"]["streamed"], "");
         assert_eq!(out["r2"]["final"], "");
+
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Regression: adjacent content parts that already carry leading/trailing newlines (including
+/// newline-only parts and separators split across multiple deltas) must not receive duplicate
+/// `\n\n` separators, and streaming must match `output_item.done` text and annotation offsets
+/// (self-written).
+#[tokio::test]
+async fn openai_responses_sse_respects_existing_boundary_newlines() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let ev = |t: &str, d: Value| format!("event: {t}\ndata: {d}\n\n");
+
+        // Helper to build a two-part or multi-part SSE stream from `(part_deltas, done_parts)`.
+        type BoundaryPart<'a> = (&'a [&'a str], &'a str, Option<(usize, usize)>);
+        let make_stream = |id: &str, parts: &[BoundaryPart<'_>], with_part_done: bool| {
+            let mut events = vec![ev(
+                "response.output_item.added",
+                json!({
+                    "type": "response.output_item.added",
+                    "output_index": 0,
+                    "item": { "id": id, "type": "message", "role": "assistant", "status": "in_progress", "content": [] }
+                }),
+            )];
+            let mut done_content = Vec::new();
+            for (idx, (deltas, full_text, ann)) in parts.iter().enumerate() {
+                for delta in *deltas {
+                    events.push(ev(
+                        "response.output_text.delta",
+                        json!({
+                            "type": "response.output_text.delta",
+                            "item_id": id,
+                            "output_index": 0,
+                            "content_index": idx,
+                            "delta": delta
+                        }),
+                    ));
+                }
+                if with_part_done {
+                    events.push(ev(
+                        "response.content_part.done",
+                        json!({
+                            "type": "response.content_part.done",
+                            "item_id": id,
+                            "output_index": 0,
+                            "content_index": idx,
+                            "part": { "type": "output_text", "text": full_text }
+                        }),
+                    ));
+                }
+                let anns = match ann {
+                    Some((s, e)) => json!([{
+                        "type": "url_citation",
+                        "url": "https://b.example",
+                        "title": "B",
+                        "start_index": s,
+                        "end_index": e
+                    }]),
+                    None => json!([]),
+                };
+                done_content.push(json!({ "type": "output_text", "text": full_text, "annotations": anns }));
+            }
+            events.push(ev(
+                "response.output_item.done",
+                json!({
+                    "type": "response.output_item.done",
+                    "output_index": 0,
+                    "item": { "id": id, "type": "message", "role": "assistant", "content": done_content }
+                }),
+            ));
+            events.push(ev(
+                "response.completed",
+                json!({ "type": "response.completed", "response": { "usage": { "input_tokens": 5, "output_tokens": 5 } } }),
+            ));
+            events.concat()
+        };
+
+        let cases = vec![
+            // 1. Trailing `\n\n` in part 1 + `"beta"` in part 2 -> `"alpha\n\nbeta"` (not 4 newlines).
+            make_stream(
+                "m1",
+                &[(&["alpha\n\n"], "alpha\n\n", None), (&["beta"], "beta", Some((0, 4)))],
+                true,
+            ),
+            // 2. Trailing `\n` in part 1 + `"beta"` in part 2 -> adds 1 `\n`.
+            make_stream(
+                "m2",
+                &[(&["alpha\n"], "alpha\n", None), (&["beta"], "beta", Some((0, 4)))],
+                true,
+            ),
+            // 3. `"alpha"` in part 1 + leading `\n\nbeta` in part 2 -> adds 0 `\n`.
+            make_stream(
+                "m3",
+                &[(&["alpha"], "alpha", None), (&["\n\nbeta"], "\n\nbeta", Some((2, 6)))],
+                true,
+            ),
+            // 4. `"alpha\n"` in part 1 + leading `\nbeta` in part 2 -> adds 0 `\n`.
+            make_stream(
+                "m4",
+                &[(&["alpha\n"], "alpha\n", None), (&["\nbeta"], "\nbeta", Some((1, 5)))],
+                true,
+            ),
+            // 5. Newline-only middle part: `"alpha"` + `"\n"` + `"beta"` -> `"alpha\n\nbeta"`.
+            make_stream(
+                "m5",
+                &[
+                    (&["alpha"], "alpha", None),
+                    (&["\n"], "\n", None),
+                    (&["beta"], "beta", Some((0, 4))),
+                ],
+                true,
+            ),
+            // 6. Newline-only trailing part: `"alpha"` + `"\n"` -> `"alpha\n\n"`.
+            make_stream("m6", &[(&["alpha"], "alpha", None), (&["\n"], "\n", None)], true),
+            // 7. Separator spanning across deltas: `["\n", "\n", "beta"]` -> `"alpha\n\nbeta"`.
+            make_stream(
+                "m7",
+                &[(&["alpha"], "alpha", None), (&["\n", "\n", "beta"], "\n\nbeta", Some((2, 6)))],
+                true,
+            ),
+            // 8. Separator spanning across deltas: `["\n", "beta"]` -> `"alpha\n\nbeta"`.
+            make_stream(
+                "m8",
+                &[(&["alpha"], "alpha", None), (&["\n", "beta"], "\nbeta", Some((1, 5)))],
+                true,
+            ),
+            // 9. Separator spanning across deltas: `["\n", "\nbeta"]` -> `"alpha\n\nbeta"`.
+            make_stream(
+                "m9",
+                &[(&["alpha"], "alpha", None), (&["\n", "\nbeta"], "\n\nbeta", Some((2, 6)))],
+                true,
+            ),
+            // 10. Boundary without `content_part.done` (content_index transition + newline-only part).
+            make_stream(
+                "m10",
+                &[
+                    (&["alpha"], "alpha", None),
+                    (&["\n"], "\n", None),
+                    (&["beta"], "beta", Some((0, 4))),
+                ],
+                false,
+            ),
+        ];
+
+        let n_cases = cases.len();
+        server.route("/openai", cases.into_iter().map(Resp::sse).collect());
+        let h = provider_host(&mut env, &server, json!({})).await;
+
+        let lua_script = format!(
+            r#"
+            local oa = assert(LLM:resolve(nil, "openai/gpt-6.1-terra"))
+            local results = {{}}
+            for i = 1, {n_cases} do
+                local chunks = {{}}
+                local msg = LLM:stream(nil, {{
+                    model = oa, system = "S",
+                    messages = {{ {{ role = "user", content = {{ {{ type = "text", text = "hi" }} }} }} }},
+                }}, function(e)
+                    if e.type == "text_delta" then
+                        chunks[#chunks + 1] = e.delta
+                    end
+                end)
+                results[i] = {{
+                    streamed = table.concat(chunks),
+                    final = LLM:text_of(nil, msg),
+                    annotations = msg.content[1] and msg.content[1].annotations or nil,
+                }}
+            end
+            return mare.json.encode(results)
+            "#
+        );
+
+        let out_json: String = eval(&h, &lua_script).await;
+        let results: Vec<Value> = serde_json::from_str(&out_json).unwrap();
+        assert_eq!(results.len(), n_cases);
+
+        let expected = [
+            ("alpha\n\nbeta", Some((7, 11))),
+            ("alpha\n\nbeta", Some((7, 11))),
+            ("alpha\n\nbeta", Some((7, 11))),
+            ("alpha\n\nbeta", Some((7, 11))),
+            ("alpha\n\nbeta", Some((7, 11))),
+            ("alpha\n\n", None),
+            ("alpha\n\nbeta", Some((7, 11))),
+            ("alpha\n\nbeta", Some((7, 11))),
+            ("alpha\n\nbeta", Some((7, 11))),
+            ("alpha\n\nbeta", Some((7, 11))),
+        ];
+
+        for (i, (exp_text, exp_ann)) in expected.iter().enumerate() {
+            assert_eq!(results[i]["streamed"], *exp_text, "case {} streamed", i + 1);
+            assert_eq!(results[i]["final"], *exp_text, "case {} final", i + 1);
+            if let Some((s, e)) = exp_ann {
+                let anns = results[i]["annotations"].as_array().expect("annotations array");
+                assert_eq!(anns.len(), 1, "case {} ann len", i + 1);
+                assert_eq!(anns[0]["start_index"], *s, "case {} start_index", i + 1);
+                assert_eq!(anns[0]["end_index"], *e, "case {} end_index", i + 1);
+            }
+        }
 
         h.shutdown().await;
     })
