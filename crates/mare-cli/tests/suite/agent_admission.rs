@@ -1313,7 +1313,7 @@ fn rpc_wait_false_cancel_during_agent_queue_preserves_idempotent_receipt() {
 }
 
 /// Regression (`admit-r4` #3): cancelling a `wait=true` RPC request after `claim_prompt`
-/// sets `A.busy = true` and before `agent/start` listeners run (e.g. during `hook/start`)
+/// sets `A.busy = true` and before `agent/start` listeners run (paused in the first `agent/start` listener)
 /// must not strand `A.busy = true` permanently.
 #[test]
 fn rpc_cancel_wait_true_before_agent_start_does_not_leak_busy() {
@@ -1335,13 +1335,15 @@ fn rpc_cancel_wait_true_before_agent_start_does_not_leak_busy() {
                 name = "hook-gate-start-test",
                 apply = function(ctx)
                     local fired = false
-                    ctx:on("agent/start", function() end)
-                    ctx:on("hook/start", function(info)
-                        if not fired and info and info.event == "agent/start" then
+                    -- the pause point is this plugin's own agent/start listener, ordered before every other one
+                    -- (CK-E condition 2: `priority` while ctx:on is on the Rust engine, `prepend` on
+                    -- cordis events; each side ignores the other key). hook/* is gone on the tree.
+                    ctx:on("agent/start", function()
+                        if not fired then
                             fired = true
                             mare.http.request({{ url = "{url}", timeout_ms = 10000 }})
                         end
-                    end)
+                    end, {{ priority = 1000000, prepend = true }})
                 end,
             }}
             "#
@@ -1374,7 +1376,7 @@ fn rpc_cancel_wait_true_before_agent_start_does_not_leak_busy() {
     rpc.call("events.subscribe", json!({ "include": ["agent/end"] }), |_| json!(null));
     rpc.call("session.new", json!({}), |_| json!(null));
 
-    // Send wait=true prompt; claim_prompt sets A.busy = true, then hook/start pauses before agent/start listener.
+    // Send wait=true prompt; claim_prompt sets A.busy = true, then the test plugin's first agent/start listener pauses.
     let req_a = rpc.request("prompt", json!({ "text": "first", "wait": true, "requestId": "req-wait-true-cancel" }));
     let (accept_tx, accept_rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -1382,7 +1384,7 @@ fn rpc_cancel_wait_true_before_agent_start_does_not_leak_busy() {
     });
     let (mut stream, _) = accept_rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap().unwrap();
 
-    // Cancel while paused in hook/start (before agent/start listener).
+    // Cancel while paused in the first agent/start listener (before the others run).
     rpc.notify("$/cancelRequest", json!({ "id": req_a }));
     // The cancel is handled while the turn is still parked: A's reply arrives before the release.
     let resp_a = rpc.wait(req_a, |_| json!(null));
@@ -1393,7 +1395,7 @@ fn rpc_cancel_wait_true_before_agent_start_does_not_leak_busy() {
         "{resp_a}"
     );
 
-    // Release the hook/start barrier.
+    // Release the barrier.
     let mut buf = [0u8; 256];
     let _ = stream.read(&mut buf);
     let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
@@ -1419,7 +1421,7 @@ fn rpc_cancel_wait_true_before_agent_start_does_not_leak_busy() {
     let _ = child.wait();
 }
 
-/// Regression (`admit-r4` #2): `wait=false` cancelled via `$/cancelRequest` during `hook/start`
+/// Regression (`admit-r4` #2): `wait=false` cancelled via `$/cancelRequest` while paused in the first `agent/queue` listener
 /// for `agent/queue` (after durable inbox commit, before `agent/queue` listener runs) must still
 /// record the idempotent receipt so retrying with the same `requestId` returns `queued: true, duplicate: true`.
 #[test]
@@ -1442,13 +1444,15 @@ fn rpc_wait_false_cancel_in_hook_start_before_agent_queue_preserves_receipt() {
                 name = "hook-gate-queue-test",
                 apply = function(ctx)
                     local fired = false
-                    ctx:on("agent/queue", function() end)
-                    ctx:on("hook/start", function(info)
-                        if not fired and info and info.event == "agent/queue" then
+                    -- the pause point is this plugin's own agent/queue listener, ordered before every other one
+                    -- (CK-E condition 2: `priority` while ctx:on is on the Rust engine, `prepend` on
+                    -- cordis events; each side ignores the other key). hook/* is gone on the tree.
+                    ctx:on("agent/queue", function()
+                        if not fired then
                             fired = true
                             mare.http.request({{ url = "{url}", timeout_ms = 10000 }})
                         end
-                    end)
+                    end, {{ priority = 1000000, prepend = true }})
                 end,
             }}
             "#
@@ -1492,7 +1496,7 @@ fn rpc_wait_false_cancel_in_hook_start_before_agent_queue_preserves_receipt() {
         }
     }
 
-    // Request A (wait=false) commits to the inbox and pauses in hook/start for agent/queue.
+    // Request A (wait=false) commits to the inbox and pauses in the first agent/queue listener.
     let req_a =
         rpc.request("prompt", json!({ "text": "follow once", "wait": false, "requestId": "req-hook-start-cancel" }));
     let (accept_tx, accept_rx) = std::sync::mpsc::channel();
@@ -1501,7 +1505,7 @@ fn rpc_wait_false_cancel_in_hook_start_before_agent_queue_preserves_receipt() {
     });
     let (mut stream, _) = accept_rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap().unwrap();
 
-    // Cancel A while it is in hook/start (after inbox commit, before agent/queue listener), then release the barrier.
+    // Cancel A while it is paused there (after inbox commit, before the other agent/queue listeners), then release the barrier.
     rpc.notify("$/cancelRequest", json!({ "id": req_a }));
     // The cancel is handled while A is still parked: its own reply arrives before the release.
     let resp_a = rpc.wait(req_a, |_| json!(null));
@@ -1553,12 +1557,16 @@ fn rpc_cross_request_agent_start_does_not_forge_started_receipt() {
                 name = "cross-gate-test",
                 apply = function(ctx)
                     local blocked = false
-                    ctx:on("hook/start", function(info)
-                        if not blocked and info and info.event == "frontend/prompt" then
+                    -- the pause point is this plugin's own frontend/prompt listener, ordered before every other one
+                    -- (CK-E condition 2: `priority` while ctx:on is on the Rust engine, `prepend` on
+                    -- cordis events; each side ignores the other key). hook/* is gone on the tree.
+                    -- frontend/prompt is a bail: returning nothing passes the prompt on unchanged
+                    ctx:on("frontend/prompt", function()
+                        if not blocked then
                             blocked = true
                             mare.http.request({{ url = "{url}", timeout_ms = 10000 }})
                         end
-                    end)
+                    end, {{ priority = 1000000, prepend = true }})
                     ctx:on("session/commit-ready", function(ev)
                         if ev and ev.inbox and ev.inbox.follow then
                             for _, item in ipairs(ev.inbox.follow) do

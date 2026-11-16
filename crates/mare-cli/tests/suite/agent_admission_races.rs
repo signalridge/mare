@@ -227,12 +227,16 @@ fn rpc_prompt_is_refused_when_the_session_changes_before_admission() {
                 name = "prompt-gate-test",
                 apply = function(ctx)
                     local fired = false
-                    ctx:on("hook/start", function(info)
-                        if not fired and info and info.event == "frontend/prompt" then
+                    -- the pause point is this plugin's own frontend/prompt listener, ordered before every other one
+                    -- (CK-E condition 2: `priority` while ctx:on is on the Rust engine, `prepend` on
+                    -- cordis events; each side ignores the other key). hook/* is gone on the tree.
+                    -- frontend/prompt is a bail: returning nothing passes the prompt on unchanged
+                    ctx:on("frontend/prompt", function()
+                        if not fired then
                             fired = true
                             mare.http.request({{ url = "{url}", timeout_ms = 10000 }})
                         end
-                    end)
+                    end, {{ priority = 1000000, prepend = true }})
                 end,
             }}
             "#
@@ -329,14 +333,17 @@ fn rpc_with_nth_prompt_gate(
                 name = "nth-prompt-gate-test",
                 apply = function(ctx)
                     local seen = 0
-                    ctx:on("hook/start", function(info)
-                        if info and info.event == "frontend/prompt" then
-                            seen = seen + 1
-                            if seen == {nth} then
-                                mare.http.request({{ url = "{url}", timeout_ms = 20000 }})
-                            end
+                    -- the pause point is this plugin's own frontend/prompt listener, ordered before every other one
+                    -- (CK-E condition 2: `priority` while ctx:on is on the Rust engine, `prepend` on
+                    -- cordis events; each side ignores the other key). hook/* is gone on the tree.
+                    -- frontend/prompt is a bail: returning nothing passes the prompt on unchanged;
+                    -- this listener runs once per prompt, so `seen` counts prompts
+                    ctx:on("frontend/prompt", function()
+                        seen = seen + 1
+                        if seen == {nth} then
+                            mare.http.request({{ url = "{url}", timeout_ms = 20000 }})
                         end
-                    end)
+                    end, {{ priority = 1000000, prepend = true }})
                 end,
             }}
             "#
