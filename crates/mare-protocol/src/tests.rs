@@ -159,4 +159,11 @@ fn every_sent_error_has_a_vocabulary_code() {
     );
     assert_eq!(sent(RpcError::coded("cancelled", "c"))["code"], -32800);
     assert_eq!(sent(RpcError::coded("theme.not_found", "n"))["code"], -32000);
+    // a code outside the vocabulary and without a service's shape is `internal`
+    let unknown = sent(RpcError::coded("not_a_real_code", "x"));
+    assert_eq!(
+        (unknown["code"].clone(), unknown["data"]["code"].clone()),
+        (serde_json::json!(-32603), serde_json::json!("internal"))
+    );
+    assert_eq!(sent(RpcError::coded("Theme.NotFound", "x"))["data"]["code"], "internal");
 }

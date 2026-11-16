@@ -170,8 +170,9 @@ async fn lua_proxies_registrations_and_results_follow_the_contract() {
             assert(not pcall(probe.pick, probe, 12))
             assert(not pcall(probe.pick, probe, 'dark', {name = 'other'}), 'opts may not override a positional')
             -- explicit nil is an error on both paths, not {}
-            assert(not pcall(probe.none, probe))
-            assert(not pcall(C.call_service, C, 'guard-probe', 'none', {}))
+            local _, lua_nil = pcall(probe.none, probe)
+            local _, json_nil = pcall(C.call_service, C, 'guard-probe', 'none', {})
+            assert(lua_nil.code == 'invalid_result' and json_nil.code == 'invalid_result', tostring(lua_nil) .. ' / ' .. tostring(json_nil))
             assert(not pcall(probe.remote, probe), 'remote-only methods are not Lua API')
             -- a JSON caller's registration is held by the kernel for its owner
             HELD = OWNER:call_service('guard-probe', 'reg', {}).registration_id

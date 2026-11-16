@@ -871,7 +871,7 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
         }
         methods::OPTIONS_SET => {
             let sp: proto::OptionsSetParams = params_req(p).map_err(invalid)?;
-            options_set(conn, sp.values).await.map_err(|(c, m)| rpc_err(c, m))?;
+            options_set(conn, sp.values).await?;
             Ok(ok())
         }
         methods::CONFIG_DESCRIBE => {

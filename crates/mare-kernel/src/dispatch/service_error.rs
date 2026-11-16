@@ -34,7 +34,6 @@ pub enum ServiceCallError {
     },
     CallbackTimeout,
     CallbackDisconnected,
-    CallbackRejected(String),
     Unconfined,
     /// The connection this work acts for may not perform the operation.
     Denied,
@@ -54,7 +53,6 @@ impl ServiceCallError {
             Self::Internal { .. } => "internal",
             Self::CallbackTimeout => "timed_out",
             Self::CallbackDisconnected => "disconnected",
-            Self::CallbackRejected(_) => "rejected",
             Self::Unconfined | Self::Denied => "denied",
             Self::Coded(value) => &value.code,
         }
@@ -108,7 +106,6 @@ impl std::fmt::Display for Message<'_> {
             Internal { label, detail } => write!(formatter, "{label} failed: {detail}"),
             CallbackTimeout => formatter.write_str("service callback timed out"),
             CallbackDisconnected => formatter.write_str("service callback disconnected"),
-            CallbackRejected(message) => write!(formatter, "service callback rejected: {message}"),
             Unconfined => formatter.write_str("unconfined service backend is unavailable inside a sandbox"),
             Denied => formatter.write_str("operation is not allowed for the connection this runs for"),
             Coded(value) => formatter.write_str(&value.message),
@@ -130,7 +127,7 @@ impl From<mlua::Error> for ServiceCallError {
 
 /// `internal` for `label` (`service.method`). The original is logged; callers outside the
 /// process see only [`ServiceCallError::public_message`].
-pub(crate) fn internal(label: &str, original: &str) -> ServiceCallError {
+pub fn internal(label: &str, original: &str) -> ServiceCallError {
     let detail = mare_shared::errors::internal_message(original);
     tracing::warn!(target: "mare::service", "{label} failed: {detail}");
     ServiceCallError::Internal { label: label.to_owned(), detail }
@@ -151,6 +148,7 @@ pub(crate) fn settle_error(
     let checked = match raised {
         Value::Error(error) => match ServiceCallError::from(*error) {
             ServiceCallError::Coded(value) => check(service, declared, value),
+            ServiceCallError::Internal { detail, .. } => Err(detail),
             other => Ok(other),
         },
         Value::Table(table) => from_table(lua, &table).and_then(|value| check(service, declared, value)),
@@ -161,6 +159,11 @@ pub(crate) fn settle_error(
 
 /// A coded value whose code this caller may see, or why not.
 fn check(service: &str, declared: &BTreeMap<String, ErrorSpec>, value: ErrorValue) -> Result<ServiceCallError, String> {
+    // an `internal` value (an inner call's, passed on unchanged) carries an in-process detail:
+    // it is internal again here, never a coded value whose message would go out as it is
+    if value.code == "internal" {
+        return Err(value.message);
+    }
     if mare_shared::errors::is_core(&value.code) {
         return Ok(ServiceCallError::Coded(value));
     }

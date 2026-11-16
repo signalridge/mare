@@ -395,7 +395,9 @@ impl Conn {
                         data,
                     }))
                 } else {
-                    Err(mare_kernel::ServiceCallError::CallbackRejected(error.message))
+                    // no structured code: an unexpected failure of the remote implementation,
+                    // bounded and logged like any other `internal`
+                    Err(mare_kernel::internal_error(&format!("remote implementation of {method}"), &error.message))
                 }
             }
             Some(Err(_)) => Err(mare_kernel::ServiceCallError::CallbackDisconnected),

@@ -81,9 +81,8 @@ end}
         assert client.call("services.call", {"service": "lua-probe", "method": "run", "arguments": {"text": "Lua"}}) == first["id"] + ":Lua"
         assert client.callbacks[-1]["params"]["caller_id"] != rpc_caller, "native Lua caller identity was replaced by the RPC caller"
         count = len(client.callbacks)
-        # refused inside the sandbox; the refusal crosses mare.exec.run, which keeps only its text,
-        # so the caller sees `internal` (follow-up: coded errors through Rust wrappers)
-        refused(lambda: client.call("services.call", {"service":"lua-probe","method":"run","arguments":{"text":"must stay confined","confined":True}}), "'internal'")
+        # refused inside the sandbox; the coded refusal crosses mare.exec.run as it is
+        refused(lambda: client.call("services.call", {"service":"lua-probe","method":"run","arguments":{"text":"must stay confined","confined":True}}), "unconfined")
         assert len(client.callbacks) == count, "a local wrapper bypassed remote-backend confinement"
         assert next(row for row in client.call("services.list") if row["name"]=="rpc-demo")["methods"]["echo"]["unconfined"] is True
         refused(lambda: invoke("echo", {"text": 12}))
@@ -151,7 +150,9 @@ end}
             client.send({"id": message["id"]})
             return SILENT
         client.handler = malformed
-        refused(lambda: invoke("echo", {"text": "missing reply value"}), "exactly one")
+        # a reply that is neither a result nor a coded error: the remote failed in an unknown
+        # way, so callers get `internal` (the detail is logged)
+        refused(lambda: invoke("echo", {"text": "missing reply value"}), "'internal'")
         client.handler = lambda message: SILENT
         refused(lambda: invoke("echo", {"text": "timeout"}), "timed out")
         request = client.request("services.call", {"service": "rpc-demo", "method": "echo", "arguments": {"text": "cancel"}})

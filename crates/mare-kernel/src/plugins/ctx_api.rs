@@ -37,7 +37,71 @@ fn parse_policy_options(opts: Option<&Table>) -> mlua::Result<crate::PolicyOptio
     Ok(out)
 }
 
+/// ctx:call_service without the raise: `(true, value)` or `(false, mare.Error value)`.
+async fn call_service_raw(
+    lua: Lua,
+    (caller, name, method, arguments, options): (AnyUserData, String, String, Value, Option<Table>),
+) -> mlua::Result<(bool, Value)> {
+    {
+        let kernel = {
+            let ctx = caller.borrow::<Ctx>()?;
+            ctx.k()?
+        };
+        if let Some(options) = &options {
+            for key in options.clone().pairs::<String, Value>() {
+                if key?.0 != "cancel" {
+                    let error = crate::ServiceCallError::Arguments("unknown service call option".into());
+                    return Ok((false, crate::dispatch::service_rpc::error_value(&lua, &error)?));
+                }
+            }
+        }
+        let cancel =
+            match options.and_then(|options| options.get::<Option<AnyUserData>>("cancel").transpose()).transpose()? {
+                Some(token) => token.borrow::<mare_shared::lua::Token>()?.0.clone(),
+                None => tokio_util::sync::CancellationToken::new(),
+            };
+        let arguments = if arguments.is_nil() {
+            serde_json::json!({})
+        } else {
+            match mare_shared::lua::strict_lua_to_json(&lua, arguments) {
+                Ok(arguments) => arguments,
+                Err(error) => {
+                    let error = crate::ServiceCallError::Arguments(error.to_string());
+                    return Ok((false, crate::dispatch::service_rpc::error_value(&lua, &error)?));
+                }
+            }
+        };
+        match kernel.call_service_export(caller, &name, &method, arguments, cancel).await {
+            Ok(value) => Ok((true, mare_shared::lua::json_to_lua_lossless(&lua, &value)?)),
+            Err(error) => Ok((false, crate::dispatch::service_rpc::error_value(&lua, &error)?)),
+        }
+    }
+}
+
+/// `ctx:call_service(...)`: raises the call's mare.Error value itself (SPEC 5.8.1: the same
+/// value a proxy caller catches), which only a Lua function can raise.
+const CALL_SERVICE: &str = r#"
+local raw = ...
+return function(self, ...)
+  local ok, value = raw(self, ...)
+  if not ok then error(value, 2) end
+  return value
+end
+"#;
+
 impl UserData for Ctx {
+    fn add_fields<F: mlua::UserDataFields<Self>>(f: &mut F) {
+        f.add_field_function_get("call_service", |lua, this| {
+            if let Ok(wrapper) = lua.named_registry_value::<Function>("mare.ctx.call_service") {
+                return Ok(wrapper);
+            }
+            let _ = this;
+            let raw = lua.create_async_function(call_service_raw)?;
+            let wrapper: Function = lua.load(CALL_SERVICE).set_name("=ctx:call_service").call(raw)?;
+            lua.set_named_registry_value("mare.ctx.call_service", &wrapper)?;
+            Ok(wrapper)
+        });
+    }
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
         add_subscription_methods(m);
         add_dispatch_methods(m);
@@ -197,36 +261,6 @@ fn add_service_methods<M: UserDataMethods<Ctx>>(m: &mut M) {
         registration.set(Some(id));
         Ok(remove)
     });
-    m.add_async_function(
-        "call_service",
-        |lua, (caller, name, method, arguments, options): (AnyUserData, String, String, Value, Option<Table>)| async move {
-            let kernel = {
-                let ctx = caller.borrow::<Ctx>()?;
-                ctx.k()?
-            };
-            if let Some(options) = &options {
-                for key in options.clone().pairs::<String, Value>() {
-                    if key?.0 != "cancel" {
-                        return Err(mlua::Error::runtime("unknown service call option"));
-                    }
-                }
-            }
-            let cancel = match options.and_then(|options| options.get::<Option<AnyUserData>>("cancel").transpose()).transpose()? {
-                Some(token) => token.borrow::<mare_shared::lua::Token>()?.0.clone(),
-                None => tokio_util::sync::CancellationToken::new(),
-            };
-            let arguments = if arguments.is_nil() {
-                serde_json::json!({})
-            } else {
-                mare_shared::lua::strict_lua_to_json(&lua, arguments)?
-            };
-            let value = kernel
-                .call_service_export(caller, &name, &method, arguments, cancel)
-                .await
-                .map_err(mlua::Error::external)?;
-            mare_shared::lua::json_to_lua_lossless(&lua, &value)
-        },
-    );
     // ctx:inject(name) -> proxy | nil  (also available as ctx.<name>)
     m.add_function("inject", |_, (ud, name): (AnyUserData, String)| {
         let this = ud.borrow::<Ctx>()?;

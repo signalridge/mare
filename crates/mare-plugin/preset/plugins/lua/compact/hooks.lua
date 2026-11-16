@@ -5,13 +5,18 @@ local M = {}
 local function setup_model_admission(ctx, S, metrics, compact)
 	-- Admission precedes changes to the model, pinned parameters and saved defaults.
 	ctx:on_local("llm/model-changing", function(ev)
+		-- refusals are expected outcomes: ev.refuse makes them the declared llm.model_unavailable
+		-- (a dispatch without it, such as a resume, raises them as they are)
+		local refuse = ev.refuse or function(message)
+			error(message, 0)
+		end
 		-- The loaded context already belongs to the restored model. An explicit override
 		-- is admitted separately, after restoring that model as the summarization source.
 		if ev.restoring then
 			return
 		end
 		if S.busy or S.target_model then
-			error("cannot switch models while compacting")
+			refuse("cannot switch models while compacting")
 		end
 		if not ev.source_unknown and (not ev.previous or ev.previous.ref == ev.model.ref) then
 			return
@@ -19,7 +24,7 @@ local function setup_model_admission(ctx, S, metrics, compact)
 		local b, err = metrics.budgets(ev.model)
 		if not b then
 			metrics.check_model(ev.model)
-			error(err)
+			refuse(tostring(err))
 		end
 		-- An explicit auto threshold cannot waive the target request pressure budget.
 		b.limit = math.min(b.limit, b.pressure)
@@ -27,7 +32,7 @@ local function setup_model_admission(ctx, S, metrics, compact)
 			return
 		end
 		if ev.source_unknown then
-			error(
+			refuse(
 				"Cannot switch to "
 					.. ev.model.ref
 					.. ": context exceeds the target budget and no source model is recorded; select a larger context window or restore an explicit source model first"
@@ -58,11 +63,16 @@ local function setup_model_admission(ctx, S, metrics, compact)
 			ok, why = nil, "the context is still above the target model threshold"
 		end
 		if not called or not ok then
-			error(
+			-- compaction reporting why it failed is an expected refusal and says why; compaction
+			-- raising is unexpected and goes on as it is (outside callers see `internal`)
+			if not called then
+				error(ok, 0)
+			end
+			refuse(
 				"Cannot switch to "
 					.. ev.model.ref
 					.. ": context compaction failed: "
-					.. tostring(called and why or ok)
+					.. tostring(why)
 					.. ". The previous model is preserved; retry or select a larger context window."
 			)
 		end

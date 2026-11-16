@@ -87,32 +87,45 @@ pub(super) async fn config_describe(host: &Host, keys: Option<Vec<String>>) -> R
     Ok(serde_json::to_value(proto::ConfigDescribeResult { options, warnings })?)
 }
 
+/// The model and effort options are the llm contract operations themselves: the same
+/// authorization, session addressing and structured errors as `services.call`.
+async fn llm_operation(conn: &Rc<Conn>, method: &str, mut arguments: J) -> std::result::Result<(), proto::RpcError> {
+    if let Some((session, _)) = super::services::open_session(conn).await {
+        arguments["session_id"] = J::String(session);
+    }
+    super::services::call(conn, "llm", method, arguments).await.map(|_| ())
+}
+
 pub(super) async fn options_set(
-    conn: &Conn,
+    conn: &Rc<Conn>,
     values: serde_json::Map<String, J>,
-) -> std::result::Result<(), (i64, String)> {
+) -> std::result::Result<(), proto::RpcError> {
+    let refuse = |code: i64, message: String| proto::RpcError { code, message, data: None };
     let host = &conn.host;
     // An option backed by a contract operation is that operation: the same authorization.
     for (key, operation) in [("model", "set_model"), ("effort", "set_effort")] {
         if values.contains_key(key) && !super::services::permits(conn, "llm", operation) {
-            return Err((codes::INVALID_PARAMS, format!("option `{key}` needs `llm.{operation}` on this connection")));
+            return Err(refuse(
+                codes::INVALID_PARAMS,
+                format!("option `{key}` needs `llm.{operation}` on this connection"),
+            ));
         }
     }
     if !conn.primary {
         for k in values.keys() {
             if super::access::is_owner_only_option(k) {
-                return Err((
+                return Err(refuse(
                     codes::INVALID_PARAMS,
                     format!("option `{k}` may only be modified by the primary connection"),
                 ));
             }
         }
     }
-    let internal = |e: anyhow::Error| (codes::INTERNAL_ERROR, e.to_string());
+    let internal = |e: anyhow::Error| refuse(codes::INTERNAL_ERROR, e.to_string());
     // Model admission can compact or fail. Do it before effort or other settings mutate so a
     // rejected model switch cannot leave half of the requested settings behind.
     if let Some(model) = values.get("model") {
-        call_service(host, "llm", "set_model", vec![model.clone()]).await.map_err(internal)?;
+        llm_operation(conn, "set_model", json!({ "ref": model })).await?;
     }
     for (k, v) in values {
         match k.as_str() {
@@ -123,7 +136,7 @@ pub(super) async fn options_set(
             }
             "model" => {}
             "effort" => {
-                call_service(host, "llm", "set_effort", vec![v]).await.map_err(internal)?;
+                llm_operation(conn, "set_effort", json!({ "effort": v })).await?;
             }
             _ => {
                 let lua = host.lua();

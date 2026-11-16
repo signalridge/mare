@@ -1967,7 +1967,6 @@ An error's `data.code` says what failed and `data.data` carries its additional d
 | `cancelled` | `-32800` | cancelled by the caller, an owner release or a shutdown |
 | `timed_out` | `-32000` | a deadline passed before the work finished |
 | `disconnected` | `-32000` | the connection that implements or awaits the call went away |
-| `rejected` | `-32000` | a remote implementation refused the call |
 | `denied` | `-32000` | not allowed for the connection this work runs for |
 | `unavailable` | `-32000` | the service or its provider is not available |
 | `unknown_session` | `-32000` | no session with that id |

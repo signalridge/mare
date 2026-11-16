@@ -14,7 +14,6 @@ pub const CORE: &[(&str, &str)] = &[
     ("cancelled", "cancelled by the caller, an owner release or a shutdown"),
     ("timed_out", "a deadline passed before the work finished"),
     ("disconnected", "the connection that implements or awaits the call went away"),
-    ("rejected", "a remote implementation refused the call"),
     ("denied", "not allowed for the connection this work runs for"),
     ("unavailable", "the service or its provider is not available"),
     ("unknown_session", "no session with that id"),
@@ -64,6 +63,15 @@ pub fn valid_name(name: &str) -> bool {
     let mut chars = name.chars();
     chars.next().is_some_and(|c| c.is_ascii_lowercase())
         && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+}
+
+/// Has `code` the shape of a declared service error, `<service>.<name>`? (Whether the service
+/// declares it is the kernel's check against the contract.)
+pub fn is_domain_code(code: &str) -> bool {
+    let Some((service, name)) = code.rsplit_once('.') else { return false };
+    !service.is_empty()
+        && service.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-' || c == '.')
+        && valid_name(name)
 }
 
 /// `<service>.<name>` of a declared service error.

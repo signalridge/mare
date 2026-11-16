@@ -649,7 +649,8 @@ local name, r = ...
 if r.n == 0 then return {} end
 if r[1] == nil then
   if r[2] ~= nil then error(r[2], 0) end
-  error(("service method `%s` returned nil"):format(name), 0)
+  -- the same coded value the Lua guard gives (invalid_result), not text
+  error({ code = "invalid_result", message = ("%s: returned nil"):format(name) }, 0)
 end
 return r[1]
 "#;

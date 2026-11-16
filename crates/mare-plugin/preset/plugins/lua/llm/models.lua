@@ -293,9 +293,11 @@ return function(D)
 		end
 		local commit
 		local pinned = (mare.config.model_alias_params or {})[ref]
-		-- a listener refusing the switch (context budget, compaction) is an expected outcome the
-		-- caller sees as llm.model_unavailable; a coded error passes as it is
-		local admitted, refusal = pcall(ctx.emit_checked_local, ctx, "llm/model-changing", {
+		-- a listener refuses the switch with ev.refuse(message) (compaction's budget check): the
+		-- caller gets llm.model_unavailable with that message. Any other listener error is
+		-- unexpected and reaches outside callers as `internal`.
+		local refusal
+		local admitted, failure = pcall(ctx.emit_checked_local, ctx, "llm/model-changing", {
 			previous = self:current(caller),
 			model = m,
 			effort = self:clamp_effort(caller, m, pinned and pinned.effort),
@@ -307,12 +309,16 @@ return function(D)
 				assert(not commit, "a model change already has a staged commit")
 				commit = fn
 			end,
+			refuse = function(message)
+				refusal = tostring(message)
+				error(refusal, 0)
+			end,
 		})
 		if not admitted then
-			if type(refusal) == "table" and type(refusal.code) == "string" then
-				error(refusal, 0)
+			if refusal then
+				lib.fail("llm.model_unavailable", refusal)
 			end
-			lib.fail("llm.model_unavailable", ("%s was refused: %s"):format(m.ref, tostring(refusal)))
+			error(failure, 0)
 		end
 		if commit then
 			commit(function()

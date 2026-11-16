@@ -246,8 +246,11 @@ impl RpcError {
             Some(other) => serde_json::Map::from_iter([("data".to_owned(), other)]),
             None => serde_json::Map::new(),
         };
+        // a core code, or a service's own `<service>.<name>` (the kernel checked it against the
+        // contract); anything else is `internal`
         let code = match object.remove("code") {
-            Some(Value::String(code)) => code,
+            Some(Value::String(code)) if errors::is_core(&code) || errors::is_domain_code(&code) => code,
+            Some(Value::String(_)) => "internal".to_owned(),
             _ => match self.code {
                 codes::PARSE_ERROR => "parse_error",
                 codes::INVALID_REQUEST => "invalid_request",

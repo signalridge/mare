@@ -95,3 +95,12 @@ function ReviewService:viewer(only) end
 ---@field code string
 ---@field message string
 ---@field data? any
+
+--- A mare.Error value to raise with `error(value, 0)`: a core code or one the service declares
+--- (`<service>.<name>`), with data its declaration describes. It keeps its fields through
+--- service proxies, ctx:call_service and mare.exec.run.
+---@param code string
+---@param message string
+---@param data? any
+---@return mare.Error
+function mare.error(code, message, data) end

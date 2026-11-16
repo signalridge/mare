@@ -149,7 +149,7 @@ tokio::task_local! {
 
 /// The current session instance: its id and its generation (new whenever a session is loaded
 /// or replaced, so switching away and back is not the same instance).
-async fn open_session(conn: &Conn) -> Option<(String, String)> {
+pub(super) async fn open_session(conn: &Conn) -> Option<(String, String)> {
     let info = call_service(&conn.host, "session", "info", vec![]).await.ok()?;
     let id = info.get("id").and_then(J::as_str)?.to_owned();
     let generation = info.get("generation").map(|g| g.to_string()).unwrap_or_default();

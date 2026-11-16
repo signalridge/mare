@@ -233,7 +233,7 @@ mare 以请求的形式发送这些回调。对每一个都要用结果或错误
 | `unsupported_version` | `-32000` | 不支持的协议版本。 |
 | `request_id_conflict` | `-32000` | `prompt` 的 `requestId` 被不同内容重复使用。 |
 | `unsupported` | `-32000` | 不支持的能力或媒体输入；`data.data.capability` 说明是哪一项。 |
-| `timed_out`、`disconnected`、`denied`、`rejected` | `-32000` | 服务调用超时、回调断开、对本连接不允许、远端实现拒绝。 |
+| `timed_out`、`disconnected`、`denied` | `-32000` | 服务调用超时、回调断开、对本连接不允许。远端实现返回的错误没有结构化码时为 `internal`。 |
 
 ## 限制
 

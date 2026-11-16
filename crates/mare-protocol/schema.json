@@ -19945,10 +19945,6 @@
       "number": -32000,
       "meaning": "the connection that implements or awaits the call went away"
     },
-    "rejected": {
-      "number": -32000,
-      "meaning": "a remote implementation refused the call"
-    },
     "denied": {
       "number": -32000,
       "meaning": "not allowed for the connection this work runs for"

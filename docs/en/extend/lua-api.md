@@ -528,7 +528,7 @@ Defined in `types/mare/services/web.lua`.
 
 ## mare
 
-Defined in `types/mare.lua`, `types/mare/config.lua`, `types/mare/loader.lua`.
+Defined in `types/mare.lua`, `types/mare/config.lua`, `types/mare/loader.lua`, `types/mare/services/extras.lua`.
 
 | | |
 |---|---|
@@ -553,6 +553,7 @@ Defined in `types/mare.lua`, `types/mare/config.lua`, `types/mare/loader.lua`.
 | `mare.request_lease()` | The request gate (SPEC §3.6 part five): a model request holds this lease from assembly through streaming, so no `/reload` or `/reload config` replaces plugins under it. Refused while a reload is running or incomplete, while startup blocks requests, or while another request holds it — returns nil and the reason. Hold it in a `<close>` variable: `local lease <close> = assert(mare.request_lease())`. Tools run after it is released. |
 | `mare.reload_version()` | The host's reload state as an opaque string: it changes with every config or plugin reload (and while one is running or incomplete). Compare it with an earlier value to tell whether a cached decision (e.g. a tool approval) predates a reload. `"closed"` once the host is gone. |
 | `mare.deprecate(old, new, version)` | Mark an API deprecated (Neovim `vim.deprecate`): call it from the old function; warns once per call site, naming the caller. Returns the message, or nil when already shown. |
+| `mare.error(code, message, data)` | A mare.Error value to raise with `error(value, 0)`: a core code or one the service declares (`<service>.<name>`), with data its declaration describes. It keeps its fields through service proxies, ctx:call_service and mare.exec.run. |
 | `mare.log(level, msg)` |  |
 | `mare.date(fmt, ms)` |  |
 

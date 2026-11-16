@@ -31,7 +31,7 @@ pub use dispatch::contracts;
 pub use dispatch::events::recent_events;
 pub use dispatch::policy::PolicyOptions;
 pub use dispatch::runtime_fields::{ProjectedEventArgs, project_event_args, restore_event_result};
-pub use dispatch::service_rpc::{ErrorValue, SERVICE_SCHEMA_MAX_BYTES, ServiceCallError};
+pub use dispatch::service_rpc::{ErrorValue, SERVICE_SCHEMA_MAX_BYTES, ServiceCallError, internal_error};
 pub use dispatch::tap::{
     HeadlessEvent, HeadlessFilter, HeadlessRecord, HeadlessSelection, HeadlessTapHandle, ReliableEvent, TAP_CAPACITY,
     TapEvent,

@@ -256,7 +256,7 @@ five standard JSON-RPC numbers (`-32700` parse_error, `-32600` invalid_request, 
 before a successful `initialize`, `-32601` method_not_found, also a method not allowed on the
 peer socket, `-32602` invalid_arguments, `-32603` internal), `-32800` cancelled, and `-32000`
 for every other code: `overloaded`, `busy`, `unsupported_version`, `request_id_conflict`,
-`unsupported` (`data.data.capability`), `timed_out`, `disconnected`, `denied`, `rejected`, the
+`unsupported` (`data.data.capability`), `timed_out`, `disconnected`, `denied`, the
 state namespace codes, and a service's own `<service>.<name>` codes. `mare rpc schema` lists them
 under `errors`.
 
@@ -304,10 +304,12 @@ of them. Values that cannot be encoded fail the call.
 Lua callers go through the same contract: the ctx:inject proxy (and ctx:service for a plugin
 that does not provide the service) checks typed methods against their schemas, resolves the
 check with the provider it calls, refuses remote-only methods, and raises errors as values
-{code, message} that print as "code: message". spi methods are provider plumbing, not shipped
-with the public types. Service errors carry the JSON-RPC class code plus error.data.code from
-one vocabulary (invalid_arguments, invalid_result, method_not_found, unavailable, cancelled,
-timeout, disconnected, rejected, denied, failed, unknown_session, stale_session).
+{code, message, data?} that print as "code: message" (ctx:call_service and calls inside
+mare.exec.run raise the same value). spi methods are provider plumbing, not shipped with the
+public types. Service errors carry error.data.code from the one vocabulary in `errors` below
+(invalid_arguments, invalid_result, method_not_found, unavailable, cancelled, timed_out,
+disconnected, denied, internal, unknown_session, stale_session, ...) or a code the service
+declares, and its data in error.data.data.
 
 services.list returns each visible service's remote methods with their contract entries.
 services.call {service, method, arguments} reaches the same method through the same access,

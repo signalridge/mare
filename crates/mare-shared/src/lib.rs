@@ -9,6 +9,7 @@ pub mod exec_ctx;
 pub mod flags;
 pub mod logfile;
 pub mod lua;
+pub mod lua_error;
 pub mod markdown;
 pub mod paths;
 pub mod private;

@@ -96,13 +96,8 @@ return function(D)
 		if not (lio and (lio.key or lio.ask)) and mare.mode == "rpc" and not mare.ui.connected() then
 			lib.fail("llm.needs_ui", "interactive login requires a connected UI or an explicit key")
 		end
-		local logged_in, failure = pcall(p.login, llm.login_io(llm, caller, lio))
-		if not logged_in then
-			if type(failure) == "table" and type(failure.code) == "string" then
-				error(failure, 0)
-			end
-			lib.fail("llm.login_failed", tostring(failure))
-		end
+		-- a provider's failure is unexpected unless it raises llm.login_failed itself
+		p.login(llm.login_io(llm, caller, lio))
 		key_cache[name] = nil
 		ctx:emit("llm/providers-changed")
 		ctx:emit("llm/login", { provider = name })

@@ -48,7 +48,7 @@ impl Drop for CallBinding {
     }
 }
 
-pub use super::service_error::{ErrorValue, ServiceCallError};
+pub use super::service_error::{ErrorValue, ServiceCallError, internal as internal_error};
 
 fn invalid(message: impl ToString) -> mlua::Error {
     mlua::Error::runtime(message.to_string())
@@ -108,6 +108,11 @@ impl ServiceExports {
     }
 }
 
+/// The `mare.Error` value of `error`, for a Lua caller of a bridge (ctx:call_service).
+pub(crate) fn error_value(lua: &Lua, error: &ServiceCallError) -> mlua::Result<Value> {
+    super::service_error::lua_error(lua, &failure_metatable(lua)?, error)
+}
+
 /// Does the provider implement `method`? An optional contract method may be absent; it is then
 /// neither listed nor callable. The set was read at registration exactly as validation reads
 /// the provider (metatable `__index` included), so Lua and JSON callers see the same methods.
@@ -117,16 +122,8 @@ fn implemented(entry: &crate::ServiceEntry, method: &str) -> bool {
 
 /// Errors a guard raises are values `{code, message, data?}` (SPEC 5.8.1) that print as
 /// `code: message`.
-fn failure_metatable(lua: &Lua) -> mlua::Result<Table> {
-    let meta = lua.create_table()?;
-    meta.set(
-        "__tostring",
-        lua.create_function(|_, error: Table| {
-            Ok(format!("{}: {}", error.get::<String>("code")?, error.get::<String>("message")?))
-        })?,
-    )?;
-    meta.set("__name", "mare.Error")?;
-    Ok(meta)
+pub(crate) fn failure_metatable(lua: &Lua) -> mlua::Result<Table> {
+    mare_shared::lua_error::error_metatable(lua)
 }
 
 fn failure(lua: &Lua, meta: &Table, code: &str, message: String) -> mlua::Result<Value> {
@@ -191,10 +188,13 @@ fn guard(
         guard.set(
             "fail",
             lua.create_function(move |lua, raised: Value| {
-                // an error table without a code is a provider's own shape that predates the
-                // vocabulary (llm.stream's {kind, status, ...}): in-process callers read it as
-                // it is until its domain declares codes; JSON callers get `internal`
-                if let Value::Table(table) = &raised
+                // the one coordinated exception (until API6 declares its codes): the provider
+                // request methods (llm.stream and its complete/with_response) raise provider
+                // error tables {kind, status, ...} that in-process callers (the agent, retries)
+                // read as they are; JSON callers get `internal`
+                if service == "llm"
+                    && matches!(method_name.as_str(), "stream" | "complete" | "with_response")
+                    && let Value::Table(table) = &raised
                     && !matches!(table.raw_get::<Value>("code"), Ok(Value::String(_)))
                 {
                     return Ok(raised);

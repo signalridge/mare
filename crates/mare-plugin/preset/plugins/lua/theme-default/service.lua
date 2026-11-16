@@ -400,7 +400,7 @@ return function(ctx, cfg, defaults)
 		return copy(snapshot())
 	end
 	function service.select(_, _, name, opts)
-		assert(name == "auto" or lookup(name), "unknown theme: " .. tostring(name))
+		-- resolved() raises theme.unknown_theme for a name it does not know (as preview does)
 		resolved(name)
 		if opts and opts.save then
 			mare.state.set("flavor", name)

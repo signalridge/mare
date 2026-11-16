@@ -233,7 +233,7 @@ mare はこれらをリクエストとして送ります。それぞれに、結
 | `unsupported_version` | `-32000` | 非対応のプロトコルバージョン。 |
 | `request_id_conflict` | `-32000` | `prompt` の `requestId` が異なる内容で再利用された。 |
 | `unsupported` | `-32000` | 非対応の機能またはメディア入力。`data.data.capability` が対象を示します。 |
-| `timed_out`、`disconnected`、`denied`、`rejected` | `-32000` | サービス呼び出しのタイムアウト、コールバックの切断、この接続には許可されない、リモート実装の拒否。 |
+| `timed_out`、`disconnected`、`denied` | `-32000` | サービス呼び出しのタイムアウト、コールバックの切断、この接続には許可されない。構造化コードのないリモート実装のエラーは `internal` です。 |
 
 ## 制限
 

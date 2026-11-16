@@ -128,14 +128,8 @@ local RETRY_PATTERNS = {
 --- A coded error value for a service contract (SPEC 5.8.1): `code` is a core code or one the
 --- service declares (`<service>.<name>`); it prints as `code: message`, also when the provider
 --- calls its own method directly.
-local FAILURE = {
-	__name = "mare.Error",
-	__tostring = function(e)
-		return e.code .. ": " .. e.message
-	end,
-}
 function M.fail(code, message, data)
-	error(setmetatable({ code = code, message = message, data = data }, FAILURE), 0)
+	error(mare.error(code, message, data), 0)
 end
 
 function M.retry_after_from_text(message)

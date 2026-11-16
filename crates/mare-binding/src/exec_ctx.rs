@@ -489,31 +489,73 @@ impl exec_ctx::Enforcer for BindingEnforcer {
 /// inheritance for `coroutine.create/wrap` and checks on the raw stdlib escape hatches
 /// (`io.open`, `io.lines`, `io.output`, `os.remove`, `os.rename`; `io.popen` and
 /// `os.execute` are refused while a policy is active — they can't be confined).
+// The run thread ends with the function's error exactly as before (the host sees a failed run
+// and closes it the same way). A mare.Error the function raised comes back from the thread as its
+// text only; the Rust side recalls the value by that text (lua_error) and this wrapper raises it.
+const RUN: &str = r#"
+local raw = ...
+local pack, unpack = table.pack, table.unpack
+return function(ctx, f, ...)
+  local r = pack(raw(ctx, f, ...))
+  if not r[1] then error(r[2], 0) end
+  return unpack(r, 2, r.n)
+end
+"#;
+
+/// The text a thread's error carried, if it is a plain runtime error.
+fn runtime_text(error: &mlua::Error) -> Option<&str> {
+    match error {
+        mlua::Error::RuntimeError(text) => Some(text),
+        mlua::Error::CallbackError { cause, .. } => runtime_text(cause),
+        _ => None,
+    }
+}
+
 pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     exec_ctx::install_enforcer(lua, std::rc::Rc::new(BindingEnforcer));
     let t = lua.create_table()?;
-    t.set(
-        "run",
-        lua.create_async_function(|lua, (ctx, f, args): (Table, mlua::Function, mlua::MultiValue)| {
-            // Nested runs narrow the outer policy, and all runs honor the session barrier.
-            let unpoisoned = crate::exec_gate::check_unpoisoned(&lua);
-            let ctx = match exec_ctx::current(&lua) {
-                Some(outer) => freeze_nested(&lua, ctx, outer),
-                None => crate::exec_gate::admit(&lua, &ctx).and_then(|()| freeze(&lua, ctx)),
-            };
-            let th = lua.create_thread(f);
-            async move {
-                unpoisoned?;
-                let ctx = ctx?;
-                let th = th?;
-                mare_shared::lua::attach_cov_hook(&lua, &th);
-                exec_ctx::bind(&lua, &th, Some(ctx))?;
-                let _guard = exec_ctx::ThreadGuard::new(&lua, th.clone())?;
-                th.into_async::<mlua::MultiValue>(args)?.await
+    let run = lua.create_async_function(|lua, (ctx, f, args): (Table, mlua::Function, mlua::MultiValue)| {
+        // Nested runs narrow the outer policy, and all runs honor the session barrier.
+        let unpoisoned = crate::exec_gate::check_unpoisoned(&lua);
+        let ctx = match exec_ctx::current(&lua) {
+            Some(outer) => freeze_nested(&lua, ctx, outer),
+            None => crate::exec_gate::admit(&lua, &ctx).and_then(|()| freeze(&lua, ctx)),
+        };
+        let th = lua.create_thread(f);
+        async move {
+            unpoisoned?;
+            let ctx = ctx?;
+            let th = th?;
+            mare_shared::lua::attach_cov_hook(&lua, &th);
+            exec_ctx::bind(&lua, &th, Some(ctx))?;
+            let _guard = exec_ctx::ThreadGuard::new(&lua, th.clone())?;
+            match th.into_async::<mlua::MultiValue>(args)?.await {
+                Ok(mut values) => {
+                    values.push_front(mlua::Value::Boolean(true));
+                    Ok(values)
+                }
+                Err(error) => {
+                    match runtime_text(&error).and_then(|text| mare_shared::lua_error::recall_error(&lua, text)) {
+                        Some(value) => {
+                            Ok(mlua::MultiValue::from_vec(vec![mlua::Value::Boolean(false), mlua::Value::Table(value)]))
+                        }
+                        None => Err(error),
+                    }
+                }
             }
+        }
+    })?;
+    // A mare.Error the function raised reaches the caller as that value.
+    t.set("run", lua.load(RUN).set_name("=mare.exec.run").call::<mlua::Function>(run)?)?;
+    t.set("current", lua.create_function(|lua, ()| public_current(lua))?)?;
+    // mare.error(code, message, data?): a mare.Error value, raised with error(value, 0); here
+    // because mare.exec.run is the bridge that has to recall it
+    mare.set(
+        "error",
+        lua.create_function(|lua, (code, message, data): (String, String, mlua::Value)| {
+            mare_shared::lua_error::error_value(lua, &code, &message, data)
         })?,
     )?;
-    t.set("current", lua.create_function(|lua, ()| public_current(lua))?)?;
     t.set("check", lua.create_function(|lua, (op, target): (String, String)| check(lua, &op, &target))?)?;
     // Lua's native file APIs resolve relative names against the process cwd, not the
     // tool's frozen cwd. Check the same path that the native API will open.

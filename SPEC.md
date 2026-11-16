@@ -704,7 +704,7 @@ provider 终态和参数校验 → 调度 → 策略和审批 → 能力匹配 �
 | 标为 `required = true` 的 MCP server | 等它完成连接、工具注册并保持可用，不设时限；每次请求前检查 | 失败或断线则拒绝请求并写明原因；用户可取消等待 |
 | 模型目录 | 用磁盘缓存，后台刷新 | — |
 
-模型切换的进程内 `llm/model-changing` checked 监听器（声明 `expose = spi`，以 `{checked = true}` 派发，见 5.8.3）只准备目标上下文；事件的 `stage(fn)` 允许一个拥有者登记最终提交，第二个拥有者拒绝。所有监听器成功后才执行该单一提交；摘要和仅投影压缩均在私有上下文中准备。最终输入校验、摘要或 prune 与目标 model 的持久 batch、历史与模型的内存发布共享一个无 yield 的提交边界。后续监听器报错或超时不得留下摘要、prune 或目标模型记录；持久写失败不发布内存。提交后的 `llm/model-changed` 与 `model/changed` 为观察通知，不能否决已提交切换。参考 dsh `compaction-basic/src/index.ts:181-200`（先等路由选择完成）、`region.ts:430-509`（准备后复核并同步替换），Codex `core/src/compact.rs:374` 的统一历史替换入口。
+模型切换的进程内 `llm/model-changing` checked 监听器（声明 `expose = spi`，以 `{checked = true}` 派发，见 5.8.3）只准备目标上下文；事件的 `stage(fn)` 允许一个拥有者登记最终提交，第二个拥有者拒绝。监听器拒绝切换用事件的 `refuse(message)`：调用方得到声明错误 `llm.model_unavailable`，消息即该说明；其他监听器异常属于意外，进程外调用方只得到 `internal`（5.8.1 错误）。所有监听器成功后才执行该单一提交；摘要和仅投影压缩均在私有上下文中准备。最终输入校验、摘要或 prune 与目标 model 的持久 batch、历史与模型的内存发布共享一个无 yield 的提交边界。后续监听器报错或超时不得留下摘要、prune 或目标模型记录；持久写失败不发布内存。提交后的 `llm/model-changed` 与 `model/changed` 为观察通知，不能否决已提交切换。参考 dsh `compaction-basic/src/index.ts:181-200`（先等路由选择完成）、`region.ts:430-509`（准备后复核并同步替换），Codex `core/src/compact.rs:374` 的统一历史替换入口。
 
 内置 agent 先以 `{checked = true}` 的 `emit` 发 `request/prepare` 刷新数据，再对 `request/ready` 做拒绝式 policy 投票；准备监听器报错或超时、就绪拒绝、就绪监听器报错或超时都在构建模型请求之前停止；等待用户交互的监听器可显式取消该监听器时限，但底层连接仍有自己的超时。MCP 插件在该投票中逐次检查必需 server，普通 `emit` 只记录监听器错误，不能单独充当阻断。这个流程由可替换的 Lua agent 调用，替换 agent 必须遵守同一契约；当前宿主不会强制阻止自行绕过它的第三方实现。
 
