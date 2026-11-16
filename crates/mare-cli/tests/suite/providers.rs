@@ -21,6 +21,7 @@ mod reasoning;
 mod request_shape;
 mod retry;
 mod routes;
+mod signature_roundtrip;
 mod streaming;
 mod tool_result_images;
 mod transport;

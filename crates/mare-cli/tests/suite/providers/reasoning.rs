@@ -539,7 +539,7 @@ async fn opencode_go_deepseek_sends_high_and_max_as_they_are() {
 }
 
 /// History with a tool call, then a second request built from what the first one returned.
-const ROUND_TRIP: &str = r#"
+pub(super) const ROUND_TRIP: &str = r#"
 local ref = ...
 local m = assert(LLM:resolve(nil, ref))
 local history = { { role = "user", content = { { type = "text", text = "read main" } } } }
