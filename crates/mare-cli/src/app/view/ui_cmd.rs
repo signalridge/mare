@@ -186,6 +186,8 @@ impl App {
                 }
                 // never start on a group heading
                 selected = skip_unselectable(&items, &filter_items(&items, &filter), selected, true);
+                self.modal_body_scroll_max = usize::MAX;
+                self.modal_preview_scroll_max = usize::MAX;
                 self.modal = Some(Modal::Select {
                     title,
                     title_right,
@@ -198,6 +200,8 @@ impl App {
                     kind,
                     keys,
                     body,
+                    body_scroll: 0,
+                    preview_scroll: 0,
                     searching,
                     vim,
                     count: 0,

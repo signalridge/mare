@@ -61,6 +61,8 @@ impl App {
             paste_guard: Default::default(),
             reflow_cap: mare_tui::reflow::max_rows(&|k| std::env::var(k).ok()),
             info_scroll_max: usize::MAX,
+            modal_body_scroll_max: usize::MAX,
+            modal_preview_scroll_max: usize::MAX,
             held: Default::default(),
             held_seq: 0,
             image_hold: Default::default(),

@@ -19,8 +19,34 @@ struct SelectNavCtx<'a> {
     searching: &'a mut bool,
     vim: bool,
     count: &'a mut usize,
+    body_scroll: &'a mut usize,
+    body_max: usize,
+    preview_scroll: &'a mut usize,
+    preview_max: usize,
     visible: &'a [usize],
     step: usize,
+}
+
+fn scroll_pane(scroll: &mut usize, max: usize, delta: isize) {
+    if delta < 0 {
+        *scroll = scroll.saturating_sub(delta.unsigned_abs());
+    } else {
+        *scroll = scroll.saturating_add(delta as usize).min(max);
+    }
+}
+
+fn apply_scroll_key(code: KeyCode, scroll: &mut usize, max: usize, page: isize, vim: bool) -> bool {
+    match code {
+        KeyCode::Up => scroll_pane(scroll, max, -1),
+        KeyCode::Down => scroll_pane(scroll, max, 1),
+        KeyCode::Char(c @ ('k' | 'j')) if vim => scroll_pane(scroll, max, if c == 'k' { -1 } else { 1 }),
+        KeyCode::PageUp => scroll_pane(scroll, max, -page),
+        KeyCode::PageDown => scroll_pane(scroll, max, page),
+        KeyCode::Home => *scroll = 0,
+        KeyCode::End => *scroll = max,
+        _ => return false,
+    }
+    true
 }
 
 impl App {
@@ -31,17 +57,47 @@ impl App {
 
     fn handle_modal_key_inner(&mut self, key: KeyEvent) {
         let info_max = self.info_scroll_max;
+        let body_max = self.modal_body_scroll_max;
+        let preview_max = self.modal_preview_scroll_max;
         let Some(modal) = self.modal.as_mut() else { return };
         let mut close = false;
         let mut open_help = false;
         let mut help_choice: Option<Option<usize>> = None;
         match modal {
-            Modal::Select { selected, reply, kind, .. } if kind == "confirm" => {
-                close = handle_confirm_modal_key(key, selected, reply);
+            Modal::Select { selected, body_scroll, reply, kind, .. } if kind == "confirm" => {
+                close = handle_confirm_modal_key(key, selected, body_scroll, body_max, reply);
             }
-            Modal::Select { items, filter, selected, reply, tabs, tab, searching, keys, vim, count, .. } => {
+            Modal::Select {
+                items,
+                filter,
+                selected,
+                reply,
+                tabs,
+                tab,
+                searching,
+                keys,
+                vim,
+                count,
+                body_scroll,
+                preview_scroll,
+                ..
+            } => {
                 match handle_select_modal_key(
-                    key, items, filter, selected, reply, tabs, tab, searching, keys, *vim, count,
+                    key,
+                    items,
+                    filter,
+                    selected,
+                    reply,
+                    tabs,
+                    tab,
+                    searching,
+                    keys,
+                    *vim,
+                    count,
+                    body_scroll,
+                    body_max,
+                    preview_scroll,
+                    preview_max,
                 ) {
                     SelectOutcome::Continue => {}
                     SelectOutcome::Close => close = true,
@@ -93,6 +149,8 @@ impl App {
 fn handle_confirm_modal_key(
     key: KeyEvent,
     selected: &mut usize,
+    body_scroll: &mut usize,
+    body_max: usize,
     reply: &mut Option<oneshot::Sender<Option<SelectReply>>>,
 ) -> bool {
     let answer = |r: &mut Option<oneshot::Sender<Option<SelectReply>>>, i: Option<usize>| {
@@ -101,18 +159,15 @@ fn handle_confirm_modal_key(
         }
     };
     match key.code {
-        KeyCode::Char('y' | 'Y') => {
-            answer(reply, Some(0));
-            true
-        }
-        KeyCode::Char('n' | 'N') => {
-            answer(reply, Some(1));
+        KeyCode::Char(c @ ('y' | 'Y' | 'n' | 'N')) => {
+            answer(reply, Some(usize::from(matches!(c, 'n' | 'N'))));
             true
         }
         KeyCode::Left | KeyCode::Right | KeyCode::Tab | KeyCode::BackTab | KeyCode::Char('h' | 'l') => {
             *selected = 1 - (*selected).min(1);
             false
         }
+        code if apply_scroll_key(code, body_scroll, body_max, 5, true) => false,
         KeyCode::Enter => {
             answer(reply, Some(*selected));
             true
@@ -142,6 +197,10 @@ fn handle_select_modal_key(
     keys: &[(char, String)],
     vim: bool,
     count: &mut usize,
+    body_scroll: &mut usize,
+    body_max: usize,
+    preview_scroll: &mut usize,
+    preview_max: usize,
 ) -> SelectOutcome {
     let visible = filter_items(items, filter);
     // Ctrl+<letter> action keys are kept as control characters (`keys = {"ctrl+d"}`):
@@ -209,10 +268,29 @@ fn handle_select_modal_key(
             outcome = SelectOutcome::OpenHelp;
         }
         _ => {
-            let mut ctx =
-                SelectNavCtx { items, filter, selected, tabs, tab, searching, vim, count, visible: &visible, step };
+            let prev_selected = *selected;
+            let prev_tab = *tab;
+            let mut ctx = SelectNavCtx {
+                items,
+                filter,
+                selected,
+                tabs,
+                tab,
+                searching,
+                vim,
+                count,
+                body_scroll,
+                body_max,
+                preview_scroll,
+                preview_max,
+                visible: &visible,
+                step,
+            };
             if !handle_select_nav_key(&key, &mut ctx) {
                 handle_select_filter_key(&key, ctx.filter, ctx.searching, ctx.selected);
+            }
+            if *selected != prev_selected || *tab != prev_tab {
+                *preview_scroll = 0;
             }
         }
     }
@@ -231,6 +309,26 @@ fn handle_select_nav_key(key: &KeyEvent, ctx: &mut SelectNavCtx<'_>) -> bool {
     let mv = |selected: &mut usize, to: usize, down: bool| {
         *selected = skip_unselectable(ctx.items, ctx.visible, to, down);
     };
+    if key.modifiers.contains(Modifiers::SHIFT) {
+        let (scroll, max) = if ctx.preview_max > 0 {
+            (&mut *ctx.preview_scroll, ctx.preview_max)
+        } else {
+            (&mut *ctx.body_scroll, ctx.body_max)
+        };
+        if apply_scroll_key(key.code, scroll, max, 5, false) {
+            return true;
+        }
+    }
+    if key.modifiers.contains(Modifiers::CONTROL) {
+        let (scroll, max) = if ctx.body_max > 0 {
+            (&mut *ctx.body_scroll, ctx.body_max)
+        } else {
+            (&mut *ctx.preview_scroll, ctx.preview_max)
+        };
+        if apply_scroll_key(key.code, scroll, max, 5, false) {
+            return true;
+        }
+    }
     match key.code {
         KeyCode::Char(d @ '0'..='9') if ctx.vim && !*ctx.searching && (d != '0' || *ctx.count > 0) => {
             *ctx.count = (*ctx.count * 10 + d.to_digit(10).unwrap_or(0) as usize).min(9999);
@@ -406,11 +504,11 @@ fn handle_input_modal_key(
 }
 
 fn handle_info_modal_key(key: KeyEvent, scroll: &mut usize, info_max: usize) -> bool {
+    if apply_scroll_key(key.code, scroll, info_max, 10, true) {
+        return false;
+    }
     match key.code {
-        KeyCode::Up | KeyCode::Char('k') => *scroll = scroll.saturating_sub(1),
-        KeyCode::Down | KeyCode::Char('j') => *scroll = (*scroll + 1).min(info_max),
-        KeyCode::PageUp => *scroll = scroll.saturating_sub(10),
-        KeyCode::PageDown | KeyCode::Char(' ') => *scroll = (*scroll + 10).min(info_max),
+        KeyCode::Char(' ') => *scroll = (*scroll + 10).min(info_max),
         // Ctrl+D does nothing over an overlay (SPEC §6.8.1 row 6)
         KeyCode::Char('d') if key.modifiers.contains(Modifiers::CONTROL) => {}
         _ => return true,

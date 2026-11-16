@@ -690,7 +690,7 @@ option_proxy = function(name, path)
 			local p = { table.unpack(path) }
 			p[#p + 1] = k
 			local own, d = key_get(C[name], p), default_at(p)
-			if type(d) == "table" and (own == nil or type(own) == "table") then
+			if type(own) == "table" or (type(d) == "table" and own == nil) then
 				-- own fields over the default's, at any depth
 				return option_proxy(name, p)
 			end

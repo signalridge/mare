@@ -91,6 +91,21 @@ async fn layout_invalid_config_errors_and_keeps_previous_layout() {
                 mare.o.ui = { layout = { regions = { completion = { max_height = 2 } } } }
             end)
             out[#out + 1] = ok_cmp and "OK" or tostring(e_cmp)
+            -- Nested mutations on already-set tables/arrays must also go through pre-commit validation
+            mare.o.ui = {
+                layout = {
+                    order = { "status", "live", "editor" },
+                    regions = { editor = { max_height = 5 } },
+                },
+            }
+            local ok_nested_reg, e_nested_reg = pcall(function()
+                mare.o.ui.layout.regions.editor.max_height = 0
+            end)
+            out[#out + 1] = ok_nested_reg and "OK" or tostring(e_nested_reg)
+            local ok_nested_ord, e_nested_ord = pcall(function()
+                mare.o.ui.layout.order[2] = "broken"
+            end)
+            out[#out + 1] = ok_nested_ord and "OK" or tostring(e_nested_ord)
             -- Changing another shell option must not overwrite `set_layout`'s persisted `mare.o.ui`
             mare.o.border = "single"
             return out
@@ -102,13 +117,14 @@ async fn layout_invalid_config_errors_and_keeps_previous_layout() {
         }
         assert!(errs[3].contains("editor"), "typo 'editer' should suggest 'editor': {}", errs[3]);
 
-        // Verify `mare.o.ui.layout.order` still holds the previous valid layout.
-        let order: Vec<String> = eval(
+        // Verify `mare.o.ui.layout.order` and `regions.editor.max_height` still hold the previous valid values.
+        let (order, ed_max): (Vec<String>, i64) = eval(
             &t.vt.host,
-            "local out = {}; for i = 1, #mare.o.ui.layout.order do out[i] = mare.o.ui.layout.order[i] end; return out",
+            "local out = {}; for i = 1, #mare.o.ui.layout.order do out[i] = mare.o.ui.layout.order[i] end; return out, mare.o.ui.layout.regions.editor.max_height",
         )
         .await;
         assert_eq!(order, vec!["status", "live", "editor"]);
+        assert_eq!(ed_max, 5);
 
         // Previous valid layout (status at top) must still be intact on screen (even after `border = "single"`).
         t.step().await;
@@ -284,6 +300,70 @@ async fn oversized_modals_stay_within_terminal_height() {
         // Multiline input modal on 76x9 must keep borders & cursor line visible.
         t.until("multiline input modal fits with borders", |s| {
             s.contains("─ Notes ─") && s.contains('╭') && s.contains('╰')
+        })
+        .await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn oversized_modals_scroll_internally_to_tail() {
+    local(async {
+        // Short narrow terminal: 76x9 -> max_h = 8, wide = false (< 84).
+        let mut t = Term::new(json!([]), 76, 9).await;
+        expose(&t.vt.host);
+        exec(
+            &t.vt.host,
+            r#"
+            C:spawn(function()
+                mare.ui.select({
+                    title = "NotesPick",
+                    body = {
+                        "BODY_LINE_01", "BODY_LINE_02", "BODY_LINE_03", "BODY_LINE_04",
+                        "BODY_LINE_05", "BODY_LINE_06", "BODY_LINE_07", "BODY_TAIL_MARKER",
+                    },
+                    items = { { label = "Item1" }, { label = "Item2" } },
+                })
+                mare.ui.select({
+                    title = "PreviewPick",
+                    items = {
+                        { label = "Alpha", preview = mare.ui.Lines({
+                            mare.ui.Line("PV_1"), mare.ui.Line("PV_2"), mare.ui.Line("PV_3"),
+                            mare.ui.Line("PV_4"), mare.ui.Line("PV_5"), mare.ui.Line("PV_TAIL_MARKER"),
+                        }) },
+                        { label = "Beta" },
+                    },
+                })
+                mare.ui.confirm(("Very long confirmation message "):rep(12) .. "CONFIRM_TAIL_MARKER")
+            end)
+            "#,
+        )
+        .await;
+
+        t.until("select with body opened", |s| s.contains("─ NotesPick ─") && s.contains("BODY_LINE_01")).await;
+        let body_init = t.screen();
+        assert!(!body_init.contains("BODY_TAIL_MARKER"), "body tail should initially be off-screen:\n{body_init}");
+        t.key(KeyCode::PageDown, Modifiers::CONTROL);
+        t.until("select body scrolled to tail", |s| s.contains("BODY_TAIL_MARKER")).await;
+        t.key(KeyCode::Escape, Modifiers::NONE);
+
+        t.until("select with preview opened", |s| s.contains("─ PreviewPick ─") && s.contains("PV_1")).await;
+        let pv_init = t.screen();
+        assert!(!pv_init.contains("PV_TAIL_MARKER"), "preview tail should initially be off-screen:\n{pv_init}");
+        t.key(KeyCode::PageDown, Modifiers::SHIFT);
+        t.until("select preview scrolled to tail", |s| s.contains("PV_TAIL_MARKER")).await;
+        t.key(KeyCode::Escape, Modifiers::NONE);
+
+        // Long confirm message: initially clipped, scrolls to CONFIRM_TAIL_MARKER while keeping buttons visible.
+        t.until("confirm opened", |s| s.contains("─ Confirm ─") && s.contains("[Y]es") && s.contains("[N]o")).await;
+        let confirm_init = t.screen();
+        assert!(
+            !confirm_init.contains("CONFIRM_TAIL_MARKER"),
+            "confirm tail should initially be off-screen:\n{confirm_init}"
+        );
+        t.key(KeyCode::End, Modifiers::NONE);
+        t.until("confirm scrolled to tail", |s| {
+            s.contains("CONFIRM_TAIL_MARKER") && s.contains("[Y]es") && s.contains("[N]o")
         })
         .await;
     })

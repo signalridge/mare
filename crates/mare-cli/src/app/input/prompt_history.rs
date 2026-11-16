@@ -136,6 +136,8 @@ impl App {
             kind: "list".into(),
             keys: vec![],
             body: vec![],
+            body_scroll: 0,
+            preview_scroll: 0,
             searching: true,
             vim: false,
             count: 0,

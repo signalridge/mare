@@ -21,6 +21,10 @@ pub(in crate::app) enum Modal {
         keys: Vec<(char, String)>,
         /// explanatory lines above the options (`mare.ui.select{body=…}`)
         body: Vec<String>,
+        /// scroll offset for confirm message or `body` lines when they exceed available height
+        body_scroll: usize,
+        /// scroll offset for the preview pane when it exceeds available height
+        preview_scroll: usize,
         /// `/` pressed (or typing): the border turns to the search color
         searching: bool,
         /// vim-style keys while not searching (`mare.ui.select{vim=true}`)
@@ -166,8 +170,10 @@ impl App {
             let (list, scroll) = frame::list_items(&rows, highlighted, true, cap_h.min(total.max(1)), inner, theme);
             (list, scroll, n)
         };
+        let mut body_scroll_max = 0;
+        let mut preview_scroll_max = 0;
         match &self.modal {
-            Some(Modal::Select { title, items, selected, kind, .. }) if kind == "confirm" => {
+            Some(Modal::Select { title, items, selected, kind, body_scroll, .. }) if kind == "confirm" => {
                 // centered dialog: title, then [Y]es [N]o with the current one reversed (Yazi
                 // confirm) — drawn by the Lua component `mare.ui.Confirm`, this as the fallback
                 pop_w = w.saturating_sub(4).clamp(24, 60);
@@ -197,7 +203,7 @@ impl App {
                     let inner = pop_w - 4;
                     let pad = inner.saturating_sub(buttons.width()) / 2;
                     let inner_max = max_h.saturating_sub(2).max(1);
-                    let mut wrapped = wrap_line(&Line::raw(title.clone()), inner);
+                    let wrapped = wrap_line(&Line::raw(title.clone()), inner);
                     let reserved = if inner_max >= 4 {
                         3
                     } else if inner_max >= 2 {
@@ -206,23 +212,25 @@ impl App {
                         0
                     };
                     let title_budget = inner_max.saturating_sub(reserved);
-                    if wrapped.len() > title_budget {
-                        wrapped.truncate(title_budget);
-                        if let Some(last) = wrapped.last_mut() {
-                            last.push(Span::raw("…"));
-                        }
-                    }
+                    let total_wrapped = wrapped.len();
+                    body_scroll_max = total_wrapped.saturating_sub(title_budget);
+                    let sc = (*body_scroll).min(body_scroll_max);
+                    let shown: Vec<Line> = wrapped.into_iter().skip(sc).take(title_budget).collect();
                     let mut content = vec![];
                     if inner_max >= 4 {
                         content.push(Line::empty());
                     }
-                    content.extend(wrapped);
+                    content.extend(shown);
                     if inner_max >= 4 {
                         content.push(Line::empty());
                     }
                     content.push(buttons.prefixed(vec![Span::raw(" ".repeat(pad))]));
                     let mut o = frame::BoxOpts::new(set, theme.style("MareBorderActive"));
                     o.title = vec![Span::styled("Confirm", theme.style("MareTitle"))];
+                    if total_wrapped > title_budget {
+                        o.scroll = Some(frame::Scroll { top: sc, visible: title_budget, total: total_wrapped });
+                        o.scrollbar_style = theme.style("MareScrollbar");
+                    }
                     boxed = frame::boxed(&content, pop_w, &o);
                 }
             }
@@ -237,6 +245,8 @@ impl App {
                 tab,
                 searching,
                 body,
+                body_scroll,
+                preview_scroll,
                 ..
             }) => {
                 let preview = filter_items(items, filter).get(*selected).and_then(|&i| items[i].preview.as_ref());
@@ -259,9 +269,9 @@ impl App {
                 }
                 let search_rows = usize::from(*searching || !filter.is_empty());
                 let head_budget = max_h.saturating_sub(3 + search_rows);
-                if head.len() > head_budget {
-                    head.truncate(head_budget);
-                }
+                body_scroll_max = head.len().saturating_sub(head_budget);
+                let body_sc = (*body_scroll).min(body_scroll_max);
+                let head: Vec<Line> = head.into_iter().skip(body_sc).take(head_budget).collect();
                 let chrome = 2 + search_rows + head.len();
                 let (cap_h, pv_inner_max) = if preview.is_some() && !wide {
                     if max_h >= chrome + 4 {
@@ -299,18 +309,25 @@ impl App {
                 boxed = match preview {
                     Some(pv) if wide || pv_inner_max > 0 => {
                         let pw = if wide { pop_w - list_w - 1 } else { pop_w };
-                        let mut lines = render_node(pv, pw - 4, theme, frame);
+                        let lines = render_node(pv, pw - 4, theme, frame);
                         let max = if wide {
                             list_box.len().saturating_sub(2).max(3).min(max_h.saturating_sub(2).max(1))
                         } else {
                             pv_inner_max
                         };
-                        lines.truncate(max);
+                        let total = lines.len();
+                        preview_scroll_max = total.saturating_sub(max);
+                        let pv_sc = (*preview_scroll).min(preview_scroll_max);
+                        let mut lines: Vec<Line> = lines.into_iter().skip(pv_sc).take(max).collect();
                         while wide && lines.len() < max {
                             lines.push(Line::empty());
                         }
                         let mut po = frame::BoxOpts::new(set, theme.style(&fr.preview_border));
                         po.title = fr.preview_title.clone();
+                        if total > max {
+                            po.scroll = Some(frame::Scroll { top: pv_sc, visible: max, total });
+                            po.scrollbar_style = theme.style("MareScrollbar");
+                        }
                         let pv_box = frame::boxed(&lines, pw, &po);
                         if wide {
                             frame::split(list_box, pv_box, 1)
@@ -379,6 +396,8 @@ impl App {
             }
             None => {}
         }
+        self.modal_body_scroll_max = body_scroll_max;
+        self.modal_preview_scroll_max = preview_scroll_max;
         (boxed, pop_cursor, pop_w)
     }
 }

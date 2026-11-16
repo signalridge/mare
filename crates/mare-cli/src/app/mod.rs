@@ -87,6 +87,9 @@ struct App {
     /// the info overlay's last scroll position with its last line on screen (set when drawn),
     /// so scrolling past the end doesn't pile up key presses to come back
     info_scroll_max: usize,
+    /// max scroll offsets for Select/Confirm body/message and preview panes (set when drawn)
+    modal_body_scroll_max: usize,
+    modal_preview_scroll_max: usize,
     /// commits held for `ui/commit:before` (SPEC §6.4.1 extension points)
     held: std::collections::VecDeque<HeldCommit>,
     held_seq: u64,
