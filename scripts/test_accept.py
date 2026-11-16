@@ -559,6 +559,64 @@ class AcceptanceCounterProofTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("advisory only; not blocking", result.stderr)
             self.assertIn("| coverage floors | warn |", result.stdout)
+
+    def test_advisory_ui_ratchet_failure_warns_without_failing_acceptance(self):
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root)
+            scripts = root / "scripts"
+            scripts.mkdir()
+            shutil.copyfile(
+                Path(__file__).with_name("accept.sh"), scripts / "accept.sh"
+            )
+            (scripts / "check_test_flags.sh").write_text("exit 0\n")
+            commands = root / "bin"
+            commands.mkdir()
+            # every tool accept.sh requires (M11-R1/R2) and a cargo that reports a built mare (API3 docs step)
+            for name in ("cargo-nextest", "cargo-deny", "stylua", "lua-language-server", "ast-grep", "lua"):
+                command = commands / name
+                command.write_text("#!/bin/sh\nexit 0\n")
+                command.chmod(0o755)
+            cargo = commands / "cargo"
+            cargo.write_text(
+                "#!/bin/sh\n"
+                'case "$1" in build*) b="$CARGO_TARGET_DIR/debug/mare"; mkdir -p "${b%/*}"; '
+                'printf "#!/bin/sh\\nexit 0\\n" >"$b"; chmod +x "$b"; '
+                'printf \'{"reason":"compiler-artifact","target":{"kind":["bin"],"crate_types":["bin"],"name":"mare"},"executable":"%s"}\\n\' "$b";; esac\n'
+                "exit 0\n"
+            )
+            cargo.chmod(0o755)
+            py_cmd = commands / "python3"
+            py_cmd.write_text(
+                "#!/bin/sh\n"
+                'case "$*" in *"scripts/check_ui_ratchet.py"*) '
+                'case "$*" in *--self-test*) exit 0;; *) echo "mock ui ratchet failure" >&2; exit 1;; esac;; esac\n'
+                "exit 0\n"
+            )
+            py_cmd.chmod(0o755)
+            shim = root / "home" / ".local" / "share" / "mbx" / "bin" / "cargo"
+            shim.parent.mkdir(parents=True)
+            shim.write_text('#!/bin/sh\n[ "$MBX_DISABLE" = 1 ] || exit 90\nexit 0\n')
+            shim.chmod(0o755)
+            env = dict(
+                os.environ,
+                HOME=shell_path(root / "home"),
+                PATH=os.pathsep.join((str(commands), os.environ["PATH"])),
+                CARGO_TARGET_DIR=shell_path(root / "target"),
+                MBX_DISABLE="0",
+                MARE_ACCEPT_MIN_FREE_GB="0",
+            )
+            result = subprocess.run(
+                ["sh", "scripts/accept.sh"],
+                cwd=root,
+                check=False,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("WARNING: advisory step 'ui ratchet lint' failed", result.stderr)
+            self.assertIn("| ui ratchet lint | warn |", result.stdout)
             self.assertIn(": PASS", result.stdout)
 
 

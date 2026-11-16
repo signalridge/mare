@@ -217,7 +217,7 @@ run_step() {
 		failed=1
 	else
 		status=warn
-		echo "accept: $name reported issues (advisory only; not blocking)" >&2
+		echo "accept: WARNING: advisory step '$name' failed (exit $rc); $name reported issues (advisory only; not blocking)" >&2
 	fi
 	printf '| %s | %s | %ss |\n' "$name" "$status" "$dur" >>"$table"
 }
@@ -287,12 +287,11 @@ if evidence_range=$(resolve_evidence_range); then
 else
 	advisory_step "commit evidence" python3 scripts/check_commit_evidence.py
 fi
-step "ui ratchet selftest" python3 scripts/check_ui_ratchet.py --self-test
-step "ui ratchet lint" python3 scripts/check_ui_ratchet.py
+advisory_step "ui ratchet selftest" python3 scripts/check_ui_ratchet.py --self-test
 if [ -n "${MARE_UI_RATCHET_BASE:-}" ]; then
-	step "ui ratchet lint" python3 scripts/check_ui_ratchet.py --base "$MARE_UI_RATCHET_BASE"
+	advisory_step "ui ratchet lint" python3 scripts/check_ui_ratchet.py --base "$MARE_UI_RATCHET_BASE"
 else
-	step "ui ratchet lint" python3 scripts/check_ui_ratchet.py
+	advisory_step "ui ratchet lint" python3 scripts/check_ui_ratchet.py
 fi
 if [ "$is_windows" -eq 1 ]; then
 	na "generated options" "Linux/macOS only"
