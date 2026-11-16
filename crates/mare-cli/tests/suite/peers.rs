@@ -1071,13 +1071,14 @@ fn a_withdrawn_grant_stops_an_already_registered_peer_hook() {
     answering.join().unwrap();
 }
 
-/// Seed two sessions whose ids share the prefix `abcd` and whose names are recognisable.
+/// Seed two sessions whose ids share the prefix `abcd` and a third, `Secret Gamma`, to archive.
 fn seed_ambiguous_sessions(s: &Session) {
     let dir = s._home.path().join("state/sessions/seeded");
     std::fs::create_dir_all(&dir).unwrap();
     for (n, id, name) in [
         (1, "abcd1111-0000-0000-0000-000000000001", "Secret Alpha"),
         (2, "abcd2222-0000-0000-0000-000000000002", "Secret Beta"),
+        (3, "efef3333-0000-0000-0000-000000000003", "Secret Gamma"),
     ] {
         std::fs::write(
             dir.join(format!("2026-01-0{n}T00-00-00_{n}.jsonl")),
@@ -1091,25 +1092,52 @@ fn seed_ambiguous_sessions(s: &Session) {
     }
 }
 
-/// b13a MERGE-FIX: a selector error from `session.resume` is an argument error for everyone, but
-/// only a caller that may list sessions hears which sessions matched; a peer granted only
-/// `session.resume` learns nothing about other sessions from it.
-/// Reference test: Kimi packages/acp-server/test/e2e-turn.test.ts:659 (internal details never
-/// cross the wire to the client).
+/// The whole error object a restricted caller received must not carry these.
+const OTHER_SESSIONS: [&str; 6] = ["Secret Alpha", "Secret Beta", "abcd1111", "abcd2222", "efef3333", "2 sessions"];
+
+fn assert_names_no_other_session(resp: &Value, ctx: &str) {
+    let whole = resp["error"].to_string();
+    for leak in OTHER_SESSIONS {
+        assert!(!whole.contains(leak), "{ctx}: `{leak}` in {whole}");
+    }
+}
+
+/// b13a / b16 SELECTOR-LEAK: a selector error from `session.resume` is an argument error for
+/// everyone, but only a caller that may list sessions hears which sessions matched (ambiguous
+/// prefix: titles and short ids; archived match: its short id). A peer granted only
+/// `session.resume` learns nothing about other sessions — checked on the whole serialized error
+/// object, not just its message.
+/// Reference test: Kimi packages/acp-server/test/e2e-turn.test.ts:635 and :659 (the serialized
+/// error carries no internal secret).
 #[test]
 fn session_resume_selector_errors_name_other_sessions_only_to_callers_who_may_list() {
     for (grant, may_list) in
         [(r#"allow = { "session.resume" }"#, false), (r#"allow = { "session.resume", "session.list" }"#, true)]
     {
-        let s = session(json!([]), grant);
+        let mut s = session(json!([]), grant);
         seed_ambiguous_sessions(&s);
+        let archived =
+            s.primary
+                .call("session.archive", json!({ "session": "efef3333-0000-0000-0000-000000000003" }), |_| json!(null));
+        assert!(archived.get("error").is_none(), "{archived}");
         let mut c = s.peer();
+
         let ambiguous = c.call("session.resume", json!({ "session": "abcd" }), |_| json!(null));
         assert_eq!(ambiguous["error"]["data"]["code"], "invalid_arguments", "{ambiguous}");
-        let msg = ambiguous["error"]["message"].as_str().unwrap();
-        assert!(msg.contains("give more of the id"), "{ambiguous}");
-        for leak in ["Secret", "abcd1111", "abcd2222", "2 sessions"] {
-            assert_eq!(msg.contains(leak), may_list, "grant {grant}: `{leak}` in {msg}");
+        assert!(ambiguous["error"]["message"].as_str().unwrap().contains("give more of the id"), "{ambiguous}");
+        let by_name = c.call("session.resume", json!({ "session": "Secret Gamma" }), |_| json!(null));
+        assert_eq!(by_name["error"]["data"]["code"], "invalid_arguments", "{by_name}");
+        assert!(by_name["error"]["message"].as_str().unwrap().contains("archived"), "{by_name}");
+        if may_list {
+            let msg = ambiguous["error"]["message"].as_str().unwrap();
+            assert!(
+                msg.contains("Secret Alpha") && msg.contains("abcd2222") && msg.contains("2 sessions"),
+                "{ambiguous}"
+            );
+            assert!(by_name["error"]["message"].as_str().unwrap().contains("efef3333"), "{by_name}");
+        } else {
+            assert_names_no_other_session(&ambiguous, "ambiguous, resume-only grant");
+            assert_names_no_other_session(&by_name, "archived, resume-only grant");
         }
         let none = c.call("session.resume", json!({ "session": "zzzz-none" }), |_| json!(null));
         assert_eq!(none["error"]["data"]["code"], "invalid_arguments", "{none}");
@@ -1118,4 +1146,60 @@ fn session_resume_selector_errors_name_other_sessions_only_to_callers_who_may_li
         assert_eq!(empty["error"]["data"]["code"], "invalid_arguments", "{empty}");
         s.shutdown();
     }
+}
+
+/// b16 SELECTOR-LEAK (should-fix): the grant is read at each call, so on one connection the
+/// details follow `session.list` being revoked and granted again.
+/// Reference test: dsh packages/api/gateway/tests/gateway-access.host.spec.ts:286 (one peer
+/// before and after its access changes).
+#[test]
+fn selector_error_detail_follows_a_live_session_list_grant_on_the_same_connection() {
+    let mut s = session(json!([]), r#"allow = { "session.resume", "session.list" }"#);
+    seed_ambiguous_sessions(&s);
+    let mut c = s.peer();
+    let detailed = |c: &mut Sock| {
+        let r = c.call("session.resume", json!({ "session": "abcd" }), |_| json!(null));
+        assert_eq!(r["error"]["data"]["code"], "invalid_arguments", "{r}");
+        r["error"].to_string().contains("Secret Alpha")
+    };
+    assert!(detailed(&mut c), "granted: details");
+    let set = |s: &mut Session, allow: Value| {
+        let r = s.primary.call("options.set", json!({ "values": { "peer": { "allow": allow } } }), |_| json!(null));
+        assert!(r.get("error").is_none(), "{r}");
+    };
+    set(&mut s, json!(["session.resume"]));
+    assert!(!detailed(&mut c), "revoked: the next call must not name other sessions");
+    set(&mut s, json!(["session.resume", "session.list"]));
+    assert!(detailed(&mut c), "granted again: details again");
+    s.shutdown();
+}
+
+/// b16 SELECTOR-LEAK: a failure that is not the caller's selector (here the session service's
+/// listing throws, through a replacement service) stays a masked `internal` error even for a
+/// caller who may list — nothing of the failure crosses the wire.
+/// Reference test: Kimi packages/acp-server/test/e2e-turn.test.ts:659.
+#[test]
+fn session_resume_lookup_failure_is_masked_internal_for_peers() {
+    let home_marker = tempfile::tempdir().unwrap();
+    let marker = home_marker.path().join("fault-reached");
+    // a replacement session service (same stub as the RPC selector tests) whose list() fails
+    let plugin = format!(
+        "local MARKER = {:?}\n{}",
+        marker.to_string_lossy(),
+        include_str!("../fixtures/failing_session_list.lua")
+    );
+    let s = session_env(
+        json!([]),
+        r#"allow = { "session.resume", "session.list" }"#,
+        false,
+        &[],
+        &[("session.lua", plugin.as_str())],
+    );
+    let mut c = s.peer();
+    let r = c.call("session.resume", json!({ "session": "abcd" }), |_| json!(null));
+    assert!(marker.exists(), "the injected listing failure was never reached: {r}");
+    assert_eq!(r["error"]["data"]["code"], "internal", "{r}");
+    let whole = r["error"].to_string();
+    assert!(!whole.contains("SECRET-MARKER") && !whole.contains("/secret/"), "{whole}");
+    s.shutdown();
 }
