@@ -1163,6 +1163,9 @@ async fn send_authorized(
         let host = url.host_str().unwrap_or_default().trim_start_matches('[').trim_end_matches(']').to_string();
         let port = url.port_or_known_default().unwrap_or(80);
         let resolved_proxy = resolve_proxy_for_url(&url, p.route.proxy.as_deref()).map_err(rt_err)?;
+        if let Some(rp) = &resolved_proxy {
+            check_offline_proxy(&rp.url).map_err(rt_err)?;
+        }
         let route = match &resolved_proxy {
             None => crate::netauth::ProxyRoute::Direct,
             Some(rp) if crate::netauth::is_local_proxy_host(&rp.host) => crate::netauth::ProxyRoute::LocalProxy,
@@ -1200,6 +1203,7 @@ async fn send_authorized(
                 return Err(crate::exec_ctx::deny_network(lua, a, &host, "invalid direct proxy route"));
             }
             (Some(rp), crate::netauth::AuthTarget::ViaLocalProxyByName) => {
+                check_offline_url(url.as_str()).map_err(rt_err)?;
                 cb = cb.proxy(build_reqwest_proxy(rp)?);
             }
             (Some(rp), crate::netauth::AuthTarget::Pinned(addrs)) if !np.allows_local() => {

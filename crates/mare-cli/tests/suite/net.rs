@@ -885,7 +885,8 @@ fn recording_http_proxy() -> (u16, std::sync::Arc<std::sync::Mutex<Vec<String>>>
 #[tokio::test]
 async fn fake_ip_local_proxy_uses_hostname_remote_proxy_rejected_and_config_off_disables() {
     local(async {
-        let env = TestEnv::new().await;
+        let mut env = TestEnv::new().await;
+        env.set_var("MARE_TEST_ALLOW_LIVE", "1");
         std::fs::create_dir_all(env.config_dir()).unwrap();
         std::fs::write(env.config_dir().join("init.lua"), r#"mare.setup({ net = { fake_ip = "auto" } })"#).unwrap();
         let h = env.host().no_session().user_config(false).build().await;
@@ -1084,7 +1085,8 @@ async fn explicit_proxy_with_whitespace_pins_ip_and_allows_authorized_host() {
             vec!["93.184.216.34".parse().unwrap()],
         )])));
 
-        let env = TestEnv::new().await;
+        let mut env = TestEnv::new().await;
+        env.set_var("MARE_TEST_ALLOW_LIVE", "1");
         let h = env.host().no_session().build().await;
         global(&h, "SPACED_PROXY", format!(" http://127.0.0.1:{up_port} "));
         global(&h, "TARGET_URL", format!("http://rebind.test:{srv_port}/hello"));
@@ -1190,7 +1192,8 @@ async fn pinned_proxy_shim_cleans_up_tasks_and_sockets_on_cancel_and_close() {
             "rebind.test".to_string(),
             vec!["93.184.216.34".parse().unwrap()],
         )])));
-        let env = TestEnv::new().await;
+        let mut env = TestEnv::new().await;
+        env.set_var("MARE_TEST_ALLOW_LIVE", "1");
         let h = env.host().no_session().build().await;
         global(&h, "STALL_PROXY", format!("http://127.0.0.1:{stall_port}"));
         global(&h, "KEEPOPEN_PROXY", format!("http://127.0.0.1:{keepopen_port}"));
@@ -1279,7 +1282,8 @@ async fn allow_local_true_preserves_proxy_basic_auth_for_regular_and_fake_ip_tar
             "fake.test".to_string(),
             vec!["198.18.0.5".parse().unwrap()],
         )])));
-        let env = TestEnv::new().await;
+        let mut env = TestEnv::new().await;
+        env.set_var("MARE_TEST_ALLOW_LIVE", "1");
         std::fs::create_dir_all(env.config_dir()).unwrap();
         std::fs::write(env.config_dir().join("init.lua"), r#"mare.setup({ net = { fake_ip = "auto" } })"#).unwrap();
         let h = env.host().no_session().user_config(false).build().await;
@@ -1323,7 +1327,8 @@ async fn allow_local_true_rejects_fake_ip_via_remote_proxy_and_https_proxy_when_
             ("fake.test".to_string(), vec!["198.18.0.5".parse().unwrap()]),
             ("rebind.test".to_string(), vec!["93.184.216.34".parse().unwrap()]),
         ])));
-        let env = TestEnv::new().await;
+        let mut env = TestEnv::new().await;
+        env.set_var("MARE_TEST_ALLOW_LIVE", "1");
         std::fs::create_dir_all(env.config_dir()).unwrap();
         std::fs::write(env.config_dir().join("init.lua"), r#"mare.setup({ net = { fake_ip = "auto" } })"#).unwrap();
         let h = env.host().no_session().user_config(false).build().await;
@@ -1431,7 +1436,8 @@ async fn concurrent_close_unblocks_stalled_read_and_sse() {
             "rebind.test".to_string(),
             vec!["93.184.216.34".parse().unwrap()],
         )])));
-        let env = TestEnv::new().await;
+        let mut env = TestEnv::new().await;
+        env.set_var("MARE_TEST_ALLOW_LIVE", "1");
         let h = env.host().no_session().build().await;
         global(&h, "READ_PROXY", format!("http://127.0.0.1:{read_port}"));
         global(&h, "SSE_PROXY", format!("http://127.0.0.1:{sse_port}"));
@@ -1504,6 +1510,80 @@ async fn concurrent_close_unblocks_stalled_read_and_sse() {
             *sse_eof.lock().unwrap(),
             Some("Ok(0)".to_string()),
             "upstream SSE proxy socket must see EOF after close()"
+        );
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn offline_guard_blocks_fake_ip_local_proxy_and_selected_non_loopback_proxy_unless_noproxy() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        std::fs::create_dir_all(env.config_dir()).unwrap();
+        std::fs::write(env.config_dir().join("init.lua"), r#"mare.setup({ net = { fake_ip = "auto" } })"#).unwrap();
+        let (srv_port, _) = http_server(String::new());
+        let (proxy_port, seen_http) = recording_http_proxy();
+        mare_binding::netauth::set_resolver_override(Some(std::collections::HashMap::from([(
+            "fake.test".to_string(),
+            vec!["198.18.0.5".parse().unwrap()],
+        )])));
+
+        // Set HTTP_PROXY to a non-loopback proxy and NO_PROXY=127.0.0.1 so direct loopback
+        // succeeds when NO_PROXY excludes it, while an explicit non-loopback proxy is blocked.
+        env.set_var("HTTP_PROXY", "http://203.0.113.10:8080");
+        env.set_var("NO_PROXY", "127.0.0.1");
+
+        let h = env.host().no_session().user_config(false).build().await;
+        global(&h, "LOCAL_PROXY", format!("http://127.0.0.1:{proxy_port}"));
+        global(&h, "FAKE_URL", format!("http://fake.test:{srv_port}/hello"));
+        global(&h, "LOOPBACK_URL", format!("http://127.0.0.1:{srv_port}/hello"));
+        global(&h, "LOCALHOST_URL", format!("http://localhost:{srv_port}/hello"));
+
+        let (ok_fake, fake_err, ok_remote_proxy, remote_proxy_err, ok_noproxy, noproxy_res): (
+            bool,
+            String,
+            bool,
+            String,
+            bool,
+            String,
+        ) = eval(
+            &h,
+            r#"
+            local ctx = { sandbox = { level = "workspace-write", network = { allow = { "fake.test", "127.0.0.1", "localhost" }, allow_local = true } } }
+            return mare.exec.run(ctx, function()
+                local ok1, r1 = pcall(function()
+                    return mare.http.request({ url = FAKE_URL, proxy = LOCAL_PROXY }):text()
+                end)
+                local ok2, r2 = pcall(function()
+                    return mare.http.request({ url = LOCALHOST_URL, proxy = "http://203.0.113.10:8080" }):text()
+                end)
+                local ok3, r3 = pcall(function()
+                    return mare.http.request({ url = LOOPBACK_URL }):text()
+                end)
+                return ok1, tostring(r1), ok2, tostring(r2), ok3, tostring(r3)
+            end)
+        "#,
+        )
+        .await;
+        mare_binding::netauth::set_resolver_override(None);
+
+        assert!(
+            !ok_fake && fake_err.contains("offline test guard"),
+            "ViaLocalProxyByName must reject non-loopback target under offline guard: ok={ok_fake}, err={fake_err}"
+        );
+        assert!(
+            seen_http.lock().unwrap().is_empty(),
+            "local proxy must not be contacted when offline guard rejects target: {:?}",
+            seen_http.lock().unwrap()
+        );
+        assert!(
+            !ok_remote_proxy && remote_proxy_err.contains("offline test guard"),
+            "selected non-loopback proxy must be rejected under offline guard: ok={ok_remote_proxy}, err={remote_proxy_err}"
+        );
+        assert!(
+            ok_noproxy && noproxy_res == "ok",
+            "NO_PROXY-excluded non-loopback proxy must not block loopback request: ok={ok_noproxy}, res={noproxy_res}"
         );
         h.shutdown().await;
     })
