@@ -419,6 +419,71 @@ async fn parallel_safe_calls_respect_max_parallel_and_keep_model_order() {
     .await
 }
 
+/// An abort in the middle of a parallel batch (AGENT-LOOP-P0b; Kimi agent-core-v2
+/// toolExecutor.test.ts:848 "every tool.call.started still has a matching tool.result when aborted
+/// mid-batch", :807 "does not start a queued conflicting tool after abort"): two concurrency-safe
+/// calls run together, a third (not concurrency-safe) waits behind them. Aborting while both run
+/// gives every call exactly one result: the two running ones cancelled, the queued one never
+/// started and aborted.
+#[tokio::test]
+async fn abort_mid_parallel_batch_answers_every_call_once_and_never_starts_the_queued_one() {
+    local(async {
+        let env = TestEnv::new().await;
+        let calls: Vec<_> = (1..=3).map(|i| json!({ "name": "probe", "arguments": { "i": i } })).collect();
+        let script = json!([{ "tool_calls": calls }]);
+        let h = env
+            .host()
+            .faux(script)
+            .no_session()
+            .config(json!({ "plugins": { "agent": { "max_parallel": 2 } } }))
+            .build()
+            .await;
+        expose(&h);
+        exec(
+            &h,
+            r#"RUNNING, STARTED, RESULTS = 0, {}, {}
+            T:register(C, "probe", { description = "x", parameters = { type = "object", properties = {} },
+                concurrency_safe = function(args) return args.i ~= 3 end,
+                execute = function(args)
+                    STARTED[#STARTED + 1] = args.i
+                    RUNNING = RUNNING + 1
+                    mare.task.sleep(60000)
+                    return "r" .. args.i
+                end })
+            C:on("agent/message", function(ev)
+                local m = ev.message
+                if m.role == "tool_result" then
+                    RESULTS[#RESULTS + 1] = m.tool_call_id .. "=" .. ((m.content[1] or {}).text or "")
+                end
+            end)"#,
+        )
+        .await;
+        let run = {
+            let h = h.clone();
+            tokio::task::spawn_local(async move { h.prompt("go", json!({})).await.unwrap() })
+        };
+        wait_until(WAIT_SECS, "both safe calls to run", || {
+            let h = h.clone();
+            async move { eval::<i64>(&h, "return RUNNING").await == 2 }
+        })
+        .await;
+        h.abort().await.unwrap();
+        let res = tokio::time::timeout(std::time::Duration::from_secs(10), run).await.unwrap().unwrap();
+        assert_eq!(res["error"], "aborted", "{res}");
+        let (started, results): (Vec<i64>, Vec<String>) = eval(&h, "return STARTED, RESULTS").await;
+        h.shutdown().await;
+        let mut started = started;
+        started.sort();
+        assert_eq!(started, [1, 2], "the queued call must never start: {started:?}");
+        assert_eq!(results.len(), 3, "one result per call: {results:?}");
+        let ids: std::collections::BTreeSet<&str> = results.iter().map(|r| r.split('=').next().unwrap()).collect();
+        assert_eq!(ids.len(), 3, "a call answered twice or one missing: {results:?}");
+        assert_eq!(results.iter().filter(|r| r.contains("cancelled")).count(), 2, "{results:?}");
+        assert_eq!(results.iter().filter(|r| r.contains("Aborted")).count(), 1, "{results:?}");
+    })
+    .await
+}
+
 #[tokio::test]
 async fn a_paused_turn_continues_without_a_user_message() {
     local(async {
