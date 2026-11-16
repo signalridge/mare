@@ -56,33 +56,52 @@ fn start_notifier(host: Weak<Host>) -> Notifier {
     tokio::task::spawn_local(async move {
         while let Some(n) = rx.recv().await {
             let Some(h) = host.upgrade() else { break };
+            let lua = h.lua().clone();
             let k = h.kernel.clone();
             drop(h);
             // each batch in its own task, started in order: the notifier never waits on a
             // listener, so a listener that writes config and waits for it does not wait on the
             // notifier (its write's announcements start while the outer listener waits)
-            tokio::task::spawn_local(announce(k, n));
+            tokio::task::spawn_local(announce(lua, k, n));
         }
     });
     Notifier(tx)
 }
 
-/// Emit one batch's `option/changed`, then answer its writer, then schedule its reloads.
-async fn announce(k: mare_kernel::Kernel, n: Notice) {
+/// Emit `option/changed`, reload affected plugins, and answer the writer (truthfully returning any
+/// reload error without rolling back the committed config).
+async fn announce(lua: mlua::Lua, k: mare_kernel::Kernel, n: Notice) {
     for t in n.notices {
         k.emit("option/changed", MultiValue::from_vec(vec![Value::Table(t)])).await;
     }
-    if let Some((reply, values)) = n.reply {
-        let _ = reply.send(values);
-    }
-    for name in n.reload {
-        if k.is_active(&name) {
-            let k = k.clone();
-            tokio::task::spawn_local(async move {
-                if let Err(e) = k.reload(Some(&name)).await {
-                    k.add_problem(format!("plugin {name} reload after a runtime option write failed: {e}"));
+    let definitions = k.def_names();
+    let cfg = k.config();
+    let mut reload_err = None;
+    for name in &n.reload {
+        let enabled =
+            cfg.get("plugins").and_then(|p| p.get(name)).and_then(|p| p.get("enabled")).and_then(|v| v.as_bool())
+                != Some(false);
+        if k.is_active(name) || (enabled && definitions.iter().any(|d| d == name)) {
+            let err = match k.reload_report(Some(name)).await {
+                Ok(report) if report.failures.is_empty() => None,
+                Ok(report) => Some(report.failures.join("; ")),
+                Err(e) => Some(e.to_string()),
+            };
+            if let Some(err) = err {
+                if reload_err.is_none() {
+                    reload_err = Some(format!("plugin {name} reload failed: {err}"));
                 }
-            });
+                if n.reply.is_none() {
+                    k.add_problem(format!("plugin {name} reload after a runtime option write failed: {err}"));
+                }
+            }
+        }
+    }
+    if let Some((reply, values)) = n.reply {
+        if let Some(err) = reload_err {
+            let _ = reply.send(failure(&lua, &err));
+        } else {
+            let _ = reply.send(values);
         }
     }
 }

@@ -591,3 +591,65 @@ async fn the_deprecated_core_options_are_gone() {
     })
     .await
 }
+
+#[tokio::test]
+async fn non_contiguous_or_keyed_list_is_rejected() {
+    local(async {
+        let (_env, h) = probe_host("mare.plugin('probe', { names = { 'a', extra = 'b' } })").await;
+        let (cfg, w) = cfg_and_warnings(&h).await;
+        assert!(w.contains("names"), "non-list key in list must warn: {w}");
+        assert_eq!(cfg["names"], json!([]), "invalid list must fall back to default");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn mistyped_permission_rules_are_rejected() {
+    local(async {
+        let (_env, h) = probe_host("").await;
+        let problems: String = eval(
+            &h,
+            "return table.concat(mare._validate_options({ plugins = { permissions = { rules = { { argv = 123, decision = 'bogus', extra = true } } } } }), '\\n')",
+        )
+        .await;
+        assert!(problems.contains("rules[1].argv"), "mistyped rule argv must be reported: {problems}");
+        assert!(problems.contains("rules[1].decision"), "mistyped rule decision must be reported: {problems}");
+        assert!(problems.contains("rules[1].extra"), "unknown rule field must be reported: {problems}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn numeric_enum_choices_are_accepted_and_invalid_values_rejected() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.config_dir().join("plugins")).unwrap();
+        std::fs::write(
+            env.config_dir().join("plugins/numenum.lua"),
+            r#"return { name = "numenum",
+                config_schema = {
+                    scale = { type = "enum", choices = { 1, 2 }, default = 1, desc = "scale" },
+                },
+                apply = function(_, cfg) mare._numenum_scale = cfg.scale end }"#,
+        )
+        .unwrap();
+        std::fs::write(
+            env.config_dir().join("init.lua"),
+            "mare.setup { model = 'faux/echo' }\nmare.plugin('numenum', { scale = 2 })",
+        )
+        .unwrap();
+        let h = env.host().user_config(false).no_session().build().await;
+        let w: String = eval(&h, "return table.concat(mare.config_warnings(), '\\n')").await;
+        assert!(!w.contains("scale"), "valid numeric enum value 2 must not warn: {w}");
+        assert_eq!(eval::<i64>(&h, "return mare._numenum_scale").await, 2);
+        let err: String =
+            eval(&h, "local ok, e = pcall(mare.plugin, 'numenum', { scale = 3 }); return ok and 'ok' or tostring(e)")
+                .await;
+        assert!(err.contains("scale"), "invalid numeric enum value 3 must be rejected: {err}");
+        assert_eq!(eval::<i64>(&h, "return mare._numenum_scale").await, 2);
+        h.shutdown().await;
+    })
+    .await
+}

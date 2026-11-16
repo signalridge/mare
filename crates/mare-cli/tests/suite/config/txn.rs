@@ -726,3 +726,104 @@ async fn g_a_dotted_map_key_keeps_its_sensitive_field_redacted() {
     })
     .await
 }
+
+#[tokio::test]
+async fn h_runtime_write_triggering_reload_failure_reports_error_without_rolling_back_committed_config() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.config_dir().join("plugins")).unwrap();
+        std::fs::write(
+            env.config_dir().join("plugins/coldplug.lua"),
+            r#"return { name = "coldplug",
+                config_schema = {
+                    mode = { type = "string", default = "ok", desc = "mode" },
+                },
+                apply = function(_, cfg)
+                    if cfg.mode == "boom" then error("rejected in apply") end
+                    mare._coldplug_mode = cfg.mode
+                end }"#,
+        )
+        .unwrap();
+        std::fs::write(env.config_dir().join("init.lua"), "mare.setup { model = 'faux/echo' }").unwrap();
+        let h = env.host().user_config(false).no_session().build().await;
+        assert_eq!(eval::<String>(&h, "return mare._coldplug_mode").await, "ok");
+        let err: String = eval(
+            &h,
+            "local ok, e = pcall(mare.plugin, 'coldplug', { mode = 'boom' }); return ok and 'ok' or tostring(e)",
+        )
+        .await;
+        assert!(err.contains("rejected in apply"), "reload failure must be returned to the caller: {err}");
+        assert_eq!(eval::<String>(&h, "return mare._coldplug_mode").await, "ok");
+        assert_eq!(
+            h.kernel.config().pointer("/plugins/coldplug/mode"),
+            Some(&json!("boom")),
+            "committed config is kept as-is without post-reload rollback: {}",
+            h.kernel.config()
+        );
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn i_same_value_retry_after_busy_reload_schedules_reload_and_applies() {
+    local(async {
+        let (_env, h) = host("").await;
+        exec(
+            &h,
+            r#"C:on('request/build', function(req)
+                mare._busy_started = true
+                for _ = 1, 12000 do if mare._busy_release then break end mare.task.sleep(5) end
+                return req
+            end)"#,
+        )
+        .await;
+        let (prompt, ()) = tokio::join!(h.prompt("hello", json!({})), async {
+            wait_until(WAIT_SECS, "busy_started", || async {
+                eval::<bool>(&h, "return mare._busy_started == true").await
+            })
+            .await;
+            let err: String = eval(
+                &h,
+                "local ok, e = pcall(mare.plugin, 'approvals', { review_all = true }); return ok and 'ok' or tostring(e)",
+            )
+            .await;
+            assert!(err.contains("reload") || err.contains("model request"), "busy reload must fail: {err}");
+            exec(&h, "mare._busy_release = true").await;
+        });
+        prompt.unwrap();
+        let retry: String = eval(
+            &h,
+            "local ok, e = pcall(mare.plugin, 'approvals', { review_all = true }); return ok and 'ok' or tostring(e)",
+        )
+        .await;
+        assert_eq!(retry, "ok", "same-value retry must succeed: {retry}");
+        global(&h, "AP", h.service_table("approvals").unwrap());
+        assert!(eval::<bool>(&h, "return AP:review_required()").await, "approvals must apply review_all = true");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn j_required_plugin_disabled_after_failed_reload_recovers_when_fixed() {
+    local(async {
+        let (_env, h) = host("").await;
+        let err: String = eval(
+            &h,
+            "local ok, e = pcall(mare.plugin, 'approvals', { review_timeout_ms = 0 }); return ok and 'ok' or tostring(e)",
+        )
+        .await;
+        assert_ne!(err, "ok", "review_timeout_ms = 0 must fail reload: {err}");
+        assert!(!h.kernel.is_active("approvals"), "failed reload leaves approvals inactive");
+        let fixed: String = eval(
+            &h,
+            "local ok, e = pcall(mare.plugin, 'approvals', { review_timeout_ms = 30000 }); return ok and 'ok' or tostring(e)",
+        )
+        .await;
+        assert_eq!(fixed, "ok", "fixing review_timeout_ms must reload and recover approvals: {fixed}");
+        assert!(h.kernel.is_active("approvals"), "approvals must be active again after fix");
+        h.shutdown().await;
+    })
+    .await
+}

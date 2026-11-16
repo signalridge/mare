@@ -4,6 +4,7 @@ mare._warnings = mare._warnings or {}
 -- plugin -> the first invalid `on_invalid = "fail"` option: that plugin does not start (an
 -- essential service failing to start fails startup); reset with the warnings per evaluation
 mare._plugin_failed = mare._plugin_failed or {}
+mare._plugin_error = mare._plugin_error or {}
 mare._layer = mare._layer or "user"
 mare._plugin_defaults = mare._plugin_defaults or {}
 -- plugin name → its `config_schema` (SPEC 5.8.2 第 2 条): what check_plugin checks values against
@@ -336,6 +337,9 @@ end
 mare._warn = warn
 
 local function luatype(v)
+	if mare.json and mare.json.null and rawequal(v, mare.json.null) then
+		return "null"
+	end
 	local t = type(v)
 	if t == "number" then
 		return "number"
@@ -616,32 +620,53 @@ end
 local function article(t)
 	return (t:match("^[aeiou]") and "an " or "a ") .. t
 end
-local function check_object(plugin, fields, v, path)
+local function check_object(plugin, fields, v, path, entry)
+	local atomic = entry and (entry.atomic or entry.on_invalid == "error" or entry.on_invalid == "fail")
+	local ok = true
 	for k, x in pairs(v) do
 		local sub = type(k) == "string" and fields[k] or nil
 		if not sub then
 			local near = type(k) == "string" and mare._closest(k, fields) or nil
-			warn(
-				("plugin `%s` has no option `%s.%s`%s"):format(
-					plugin,
-					path,
-					tostring(k),
-					near and (" — did you mean `" .. path .. "." .. near .. "`?") or ""
-				)
+			local msg = ("plugin `%s` has no option `%s.%s`%s"):format(
+				plugin,
+				path,
+				tostring(k),
+				near and (" — did you mean `" .. path .. "." .. near .. "`?") or ""
 			)
-			v[k] = nil
+			warn((atomic and "error: " or "") .. msg)
+			if atomic then
+				if plugin and not collecting then
+					if entry.on_invalid == "fail" and not mare._config_stage then
+						mare._plugin_failed[plugin] = mare._plugin_failed[plugin] or msg
+					else
+						mare._plugin_error[plugin] = mare._plugin_error[plugin] or msg
+					end
+				end
+				ok = false
+			else
+				v[k] = nil
+			end
 		elseif not check_entry(plugin, sub, x, path .. "." .. k) then
-			v[k] = nil
+			if atomic then
+				ok = false
+			else
+				v[k] = nil
+			end
 		end
 	end
-	return true
+	return ok
 end
 check_entry = function(plugin, entry, v, path)
 	local function say(msg)
 		local fail = entry.on_invalid == "fail"
-		warn(((entry.on_invalid == "error" or fail) and "error: " or "") .. msg)
-		if fail and plugin and not collecting then
-			mare._plugin_failed[plugin] = mare._plugin_failed[plugin] or msg
+		local err = entry.on_invalid == "error"
+		warn(((err or fail) and "error: " or "") .. msg)
+		if plugin and not collecting then
+			if fail and not mare._config_stage then
+				mare._plugin_failed[plugin] = mare._plugin_failed[plugin] or msg
+			elseif err or (fail and mare._config_stage) then
+				mare._plugin_error[plugin] = mare._plugin_error[plugin] or msg
+			end
 		end
 		return false
 	end
@@ -677,13 +702,18 @@ check_entry = function(plugin, entry, v, path)
 	end
 	local actual = luatype(v)
 	local expected = ({
-		enum = "string",
 		integer = "number",
 		list = "table",
 		object = "table",
 		map = "table",
 		union = "table",
-	})[want] or want
+	})[want]
+	if expected == nil and want ~= "enum" then
+		expected = want
+	end
+	if want == "enum" and (not entry.choices or #entry.choices == 0) then
+		expected = "string"
+	end
 	if expected and actual ~= expected then
 		return say(("%s expects %s, got %s"):format(label, article(want == "enum" and "string" or want), actual))
 	end
@@ -700,21 +730,37 @@ check_entry = function(plugin, entry, v, path)
 	end
 	if entry.choices and (want == "enum" or want == "string") then
 		local ok = false
+		local labels = {}
 		for _, c in ipairs(entry.choices) do
 			ok = ok or c == v
+			labels[#labels + 1] = tostring(c)
 		end
 		if not ok then
-			return say(("%s: `%s` is not one of %s"):format(label, tostring(v), table.concat(entry.choices, ", ")))
+			return say(("%s: `%s` is not one of %s"):format(label, tostring(v), table.concat(labels, ", ")))
 		end
 	end
-	if want == "list" and entry.items then
-		for i, x in ipairs(v) do
-			if not check_entry(plugin, entry.items, x, ("%s[%d]"):format(path, i)) then
-				return false -- a list is one value: invalid as a whole
+	if want == "list" then
+		local count = 0
+		for k in pairs(v) do
+			if type(k) ~= "number" or math.type(k) ~= "integer" or k < 1 then
+				return say(("%s expects a list, got non-list key `%s`"):format(label, tostring(k)))
+			end
+			count = count + 1
+		end
+		for i = 1, count do
+			if v[i] == nil then
+				return say(("%s expects a contiguous list"):format(label))
+			end
+		end
+		if entry.items then
+			for i = 1, count do
+				if not check_entry(plugin, entry.items, v[i], ("%s[%d]"):format(path, i)) then
+					return false -- a list is one value: invalid as a whole
+				end
 			end
 		end
 	elseif want == "object" and type(entry.fields) == "table" then
-		return check_object(plugin, entry.fields, v, path)
+		return check_object(plugin, entry.fields, v, path, entry)
 	elseif want == "map" and entry.values then
 		for k, x in pairs(v) do
 			if not check_entry(plugin, entry.values, x, path .. "." .. tostring(k)) then

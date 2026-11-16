@@ -379,3 +379,50 @@ async fn cancelled_reload_restores_previous_configuration() {
     })
     .await
 }
+
+async fn reject_then_fix_greeting(on_invalid: Option<&str>) -> (Option<String>, String, String) {
+    let env = TestEnv::new().await;
+    std::fs::create_dir_all(env.config_dir().join("plugins")).unwrap();
+    let on_invalid_field = on_invalid.map(|v| format!(", on_invalid = {v:?}")).unwrap_or_default();
+    let plugin = format!(
+        r#"return {{ name = "cfg", config_schema = {{ greeting = {{ type = "string", default = "default", desc = "a greeting"{on_invalid_field} }} }},
+  apply = function(_ctx, cfg)
+    mare._cfg_applied = (mare._cfg_applied or 0) + 1
+    mare._greeting = cfg.greeting
+  end }}"#
+    );
+    std::fs::write(env.config_dir().join("plugins/cfg.lua"), plugin).unwrap();
+    std::fs::write(env.config_dir().join("init.lua"), r#"mare.plugin("cfg", { greeting = "one" })"#).unwrap();
+    let h = env.host().user_config(false).no_session().build().await;
+    std::fs::write(env.config_dir().join("init.lua"), r#"mare.plugin("cfg", { greeting = 42 })"#).unwrap();
+    let report = h.reload_config().await;
+    let kept: Option<String> = eval(&h, "return type(mare._greeting) == 'string' and mare._greeting or nil").await;
+    let warnings = format!("{report:?} {:?}", h.plugin_warnings());
+    std::fs::write(env.config_dir().join("init.lua"), r#"mare.plugin("cfg", { greeting = "fixed" })"#).unwrap();
+    h.reload_config().await.unwrap();
+    let fixed: String = eval(&h, "return mare._greeting").await;
+    h.shutdown().await;
+    (kept, fixed, warnings)
+}
+
+#[tokio::test]
+async fn a_wrong_typed_plugin_config_falls_back_to_its_default_and_a_corrected_edit_applies() {
+    local(async {
+        let (kept, fixed, w) = reject_then_fix_greeting(None).await;
+        assert_eq!(kept.as_deref(), Some("default"), "the wrong value reached the plugin, or no default: {w}");
+        assert!(w.contains("greeting"), "the rejected option is not reported: {w}");
+        assert_eq!(fixed, "fixed");
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_rejected_strict_plugin_config_keeps_the_previous_one_and_a_corrected_edit_applies() {
+    local(async {
+        let (kept, fixed, w) = reject_then_fix_greeting(Some("error")).await;
+        assert_eq!(kept.as_deref(), Some("one"), "a rejected config replaced the running one: {w}");
+        assert!(w.contains("greeting"), "the rejected option is not reported: {w}");
+        assert_eq!(fixed, "fixed");
+    })
+    .await
+}

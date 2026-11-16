@@ -135,6 +135,7 @@ impl Host {
             "_sources",
             "_warnings",
             "_plugin_failed",
+            "_plugin_error",
             "_layer",
             "_on_now",
             "_layer_runtime",
@@ -199,6 +200,7 @@ impl Host {
         }
         mare.set("_warnings", lua.create_table()?)?;
         mare.set("_plugin_failed", lua.create_table()?)?;
+        mare.set("_plugin_error", lua.create_table()?)?;
         mare.set("_pending_on", lua.create_table()?)?;
         mare.set("_plugin_defaults", lua.create_table()?)?;
         mare.set("_plugin_schemas", lua.create_table()?)?;
@@ -206,10 +208,51 @@ impl Host {
         mare.set("_config_old_sources", mare.get::<Value>("_sources")?)?;
         mare.set("_config_stage", lua.create_table()?)?;
         mare.set("_config_previous_keymaps", rollback.previous_keymaps.clone())?;
-        let new =
+        let mut new =
             evaluate_config(&lua, &mare, &self.cwd, self.reload.project_trusted.get(), &self.reload.cli, None).await?;
         if !unchanged.call::<bool>(())? {
             anyhow::bail!("config changed during reload; retry after concurrent updates finish");
+        }
+        // SPEC 5.8.2 #3: an invalid `on_invalid = "error"` option fails before taking effect and
+        // preserves the plugin's running configuration.
+        if let Some(errors) = mare.get::<Option<Table>>("_plugin_error")? {
+            let old_lua_cfg =
+                rollback.saved.iter().find(|(k, _)| *k == "config").and_then(|(_, v)| v.as_table().cloned());
+            let new_lua_cfg: Option<Table> = mare.get("config").ok();
+            for kv in errors.pairs::<String, Value>() {
+                let (plugin, _) = kv?;
+                match old.get("plugins").and_then(|p| p.get(&plugin)) {
+                    Some(prev) => {
+                        if let Some(root) = new.as_object_mut() {
+                            let plugins = root.entry("plugins").or_insert_with(|| serde_json::json!({}));
+                            if let Some(map) = plugins.as_object_mut() {
+                                map.insert(plugin.clone(), prev.clone());
+                            }
+                        }
+                    }
+                    None => {
+                        if let Some(map) = new.get_mut("plugins").and_then(|p| p.as_object_mut()) {
+                            map.remove(&plugin);
+                        }
+                    }
+                }
+                if let Some(new_cfg) = &new_lua_cfg {
+                    let prev_lua = old_lua_cfg
+                        .as_ref()
+                        .and_then(|c| c.get::<Option<Table>>("plugins").ok().flatten())
+                        .and_then(|p| p.get::<Value>(plugin.as_str()).ok())
+                        .unwrap_or(Value::Nil);
+                    let plugins_tbl: Table = match new_cfg.get::<Option<Table>>("plugins")? {
+                        Some(t) => t,
+                        None => {
+                            let t = lua.create_table()?;
+                            new_cfg.set("plugins", t.clone())?;
+                            t
+                        }
+                    };
+                    plugins_tbl.set(plugin.as_str(), prev_lua)?;
+                }
+            }
         }
         mare.set("_config_old_sources", Value::Nil)?;
         mare.set("_config_api_undo", Value::Nil)?;

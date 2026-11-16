@@ -150,6 +150,9 @@ function mare._config_run(job)
 	-- 1: stage (nothing shared is written)
 	local candidate = {}
 	for _, o in ipairs(ops) do
+		if not candidate[o.p] then
+			candidate[o.p] = copy((C.plugins or {})[o.p] or {})
+		end
 		local own = (C.plugins or {})[o.p] or {}
 		o.old_c = snap(own[o.k])
 		o.old_eff = snap(effective(o.p, o.k, o.old_c))
@@ -162,6 +165,11 @@ function mare._config_run(job)
 				o.new_c = { present = true, value = copy(o.base.value) }
 			else
 				o.new_c = { present = false }
+			end
+			if o.new_c.present then
+				candidate[o.p][o.k] = copy(o.new_c.value)
+			else
+				candidate[o.p][o.k] = nil
 			end
 		else
 			local patch = o.op.patch
@@ -314,7 +322,7 @@ function mare._config_run(job)
 			local safe, redacted = mare.config_redact(leaf.path, copy(leaf.new.value))
 			notices[#notices + 1] = { name = leaf.path, value = safe, redacted = redacted or nil }
 		end
-		if not live(o.p, o.k) and not seen[o.p] and (#o.changes > 0 or not equal(o.old_c, o.new_c)) then
+		if not live(o.p, o.k) and not seen[o.p] then
 			seen[o.p] = true
 			reload[#reload + 1] = o.p
 		end

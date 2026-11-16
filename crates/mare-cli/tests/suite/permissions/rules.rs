@@ -1450,3 +1450,57 @@ async fn command_v_lookup_is_allowed_while_command_sh_c_triggers_fallback() {
     })
     .await
 }
+
+#[tokio::test]
+async fn mistyped_deny_args_rejects_rule_instead_of_allowing_bypass() {
+    local(async {
+        let env = TestEnv::new().await;
+        // Startup: full-access + valid forbidden (`git push`) + invalid allow (`deny_args = {"-c", 0}`)
+        // must fail closed on startup rather than dropping `rules` and allowing `git push`.
+        let rules = json!([
+            { "argv": ["git", "push"], "decision": "forbidden" },
+            { "argv": ["npm"], "decision": "allow", "scope": "all", "deny_args": ["-c", 0] }
+        ]);
+        let b = env
+            .host()
+            .user_config(false)
+            .config(json!({ "plugins": { "permissions": { "enabled": true, "preset": "full-access", "rules": rules } } }))
+            .args(json!({ "no_session": true }));
+        match mare_host::Host::new(b.opts).await {
+            Err(_) => {}
+            Ok(h) => {
+                let diag: String = eval(&h, "return mare.json.encode({ failed = mare._plugin_failed, warnings = mare.config_warnings() })").await;
+                assert!(!h.kernel.is_active("permissions"), "permissions must not start when rules are invalid: {diag}");
+                h.shutdown().await;
+            }
+        }
+
+        drop(env);
+
+        // Reload: full-access + valid forbidden (`git push`), followed by a reload with an invalid
+        // allow rule (`deny_args = {"-c", 0}`), must preserve the previous safe `rules` so `git push`
+        // remains denied.
+        let env2 = TestEnv::new().await;
+        std::fs::create_dir_all(env2.config_dir()).unwrap();
+        std::fs::write(
+            env2.config_dir().join("init.lua"),
+            r#"mare.setup { model = "faux/echo" }
+mare.plugin("permissions", { preset = "full-access", rules = { { argv = { "git", "push" }, decision = "forbidden" } } })"#,
+        )
+        .unwrap();
+        let h2 = env2.host().user_config(false).no_session().build().await;
+        expose(&h2);
+        exec(&h2, VOTE).await;
+        std::fs::write(
+            env2.config_dir().join("init.lua"),
+            r#"mare.setup { model = "faux/echo" }
+mare.plugin("permissions", { preset = "full-access", rules = { { argv = { "git", "push" }, decision = "forbidden" }, { argv = { "npm" }, decision = "allow", scope = "all", deny_args = { "-c", 0 } } } })"#,
+        )
+        .unwrap();
+        h2.reload_config().await.unwrap();
+        let decision: String = eval(&h2, r#"return VOTE(BASH("git push", "all", "x")).decision"#).await;
+        h2.shutdown().await;
+        assert_eq!(decision, "deny", "reload with mistyped deny_args must preserve the previous forbidden rule");
+    })
+    .await
+}

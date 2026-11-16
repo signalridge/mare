@@ -170,6 +170,14 @@ fn rpc_options_set_validates_the_whole_batch_before_committing() {
     let ok = rpc.call("options.set", json!({"values": {"reduce_motion": true}}), |_| panic!("unexpected callback"));
     assert!(ok.get("error").is_none(), "{ok}");
     assert_eq!(get(&mut rpc)["reduce_motion"], true);
+    for null_values in [
+        json!({"reduce_motion": null}),
+        json!({"plugins.approvals.policy": null}),
+        json!({"plugins.approvals.policy": {"mode": null}}),
+    ] {
+        let r = rpc.call("options.set", json!({ "values": null_values }), |_| panic!("unexpected callback"));
+        assert!(r["error"].is_object(), "{null_values}: null must be rejected, not silently ignored: {r}");
+    }
     let shutdown = rpc.call("shutdown", json!({}), |_| panic!("unexpected callback"));
     assert!(shutdown.get("error").is_none(), "{shutdown}");
     drop(rpc);

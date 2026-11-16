@@ -214,7 +214,7 @@ pub(super) async fn options_set(
         if !plugin_writes.is_empty() {
             all.insert("plugins".into(), serde_json::to_value(&plugin_writes).map_err(|e| internal(e.into()))?);
         }
-        let t = json_to_lua(lua, &J::Object(all)).map_err(|e| internal(e.into()))?;
+        let t = mare_shared::lua::json_to_lua_with_null(lua, &J::Object(all)).map_err(|e| internal(e.into()))?;
         f.call_async(t).await.map_err(|e| internal(e.into()))?
     };
     if !problems.is_empty() {
@@ -255,9 +255,13 @@ pub(super) async fn options_set(
         }
         for (k, v) in &generic {
             let old: Value = raw.call_async(("get", k.as_str())).await.map_err(|e| internal(e.into()))?;
-            raw.call_async::<()>(("set", k.as_str(), json_to_lua(lua, v).map_err(|e| internal(e.into()))?))
-                .await
-                .map_err(|e| internal(e.into()))?;
+            raw.call_async::<()>((
+                "set",
+                k.as_str(),
+                mare_shared::lua::json_to_lua_with_null(lua, v).map_err(|e| internal(e.into()))?,
+            ))
+            .await
+            .map_err(|e| internal(e.into()))?;
             done.push(Undo::Option(k.clone(), old));
         }
         // every `plugins.*` key of the batch is one transaction (config_txn.lua): validated,
@@ -265,8 +269,11 @@ pub(super) async fn options_set(
         // config, running cfg and live state restored (b35a CFG). It goes last, so nothing after
         // it needs undoing.
         if !plugin_writes.is_empty() {
-            let batch = json_to_lua(lua, &serde_json::to_value(&plugin_writes).map_err(|e| internal(e.into()))?)
-                .map_err(|e| internal(e.into()))?;
+            let batch = mare_shared::lua::json_to_lua_with_null(
+                lua,
+                &serde_json::to_value(&plugin_writes).map_err(|e| internal(e.into()))?,
+            )
+            .map_err(|e| internal(e.into()))?;
             let mut marks = serde_json::Map::new();
             for path in &dotted {
                 let mut parts = path.splitn(3, '.').skip(1);
