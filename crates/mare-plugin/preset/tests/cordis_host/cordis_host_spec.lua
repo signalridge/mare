@@ -117,4 +117,29 @@ describe("cordis host on mare.task", function()
 		expect.eq(fired >= 2.4, true)
 		cordis.await(timers:dispose())
 	end)
+
+	-- fidelity review B2-2: listeners that block natively (mare.task) and depend on each other;
+	-- parallel starts every listener before waiting, as upstream does (events.ts:108)
+	it("runs parallel listeners that wait on each other natively", function()
+		local token = mare.task.token()
+		local order = {}
+		local fiber = cordis.await(root:use(function(ctx)
+			ctx:on("cordis_host/probe", function()
+				order[#order + 1] = "first waits"
+				token:wait()
+				order[#order + 1] = "first done"
+			end)
+			ctx:on("cordis_host/probe", function()
+				order[#order + 1] = "second opens"
+				mare.task.sleep(5)
+				token:cancel()
+			end)
+		end))
+		local t0 = host.now()
+		local f = root:parallel("cordis_host/probe")
+		expect.eq(host.now() - t0 < 5, true) -- returned before any listener finished
+		f:await()
+		expect.eq(table.concat(order, " | "), "first waits | second opens | first done")
+		cordis.await(fiber:dispose())
+	end)
 end)
