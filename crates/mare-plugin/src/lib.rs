@@ -535,6 +535,9 @@ pub async fn run_spec_with_options(
 }
 
 #[cfg(test)]
+mod tool_constraints_tests;
+
+#[cfg(test)]
 mod tests {
     /// `mare.builtins.profile = "minimal"` keeps a built-in by its definition's `tags`, not by a
     /// `provider-` name: a tagged provider with any name stays, an untagged `provider-*` goes.

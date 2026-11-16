@@ -178,6 +178,10 @@ return {
 		D.models = require("llm.models")(D)
 		require("llm.params_api")(D)
 		require("llm.api_errors")(D)
+		D.constrain_tools = require("llm.tool_constraints")(D)
+		function llm.constrain_request(_, _, req)
+			return D.constrain_tools(req)
+		end
 		require("llm.stream")(D)
 		D.auth_store = require("llm.auth_store")(D)
 		D.api_keys = require("llm.api_keys")(D)

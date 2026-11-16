@@ -216,6 +216,8 @@ return {
 			side_requests_pending = { optional = true, access = "peer" },
 			capabilities = { optional = true, access = "peer" },
 			auth_status = { optional = true, access = "peer" },
+			constrain_tools = {},
+			constrain_request = {},
 		},
 	},
 }

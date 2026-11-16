@@ -339,6 +339,17 @@ function LlmService:spawn_params(model_ref) end
 ---@param sink? fun(ev: mare.StreamEvent)
 ---@return mare.Message
 function LlmService:stream(req, sink) end
+--- Register a final, monotone tool declaration constraint, applied after `request/build` and before
+--- executable binding on every provider attempt, retry and fallback. The callback receives request
+--- metadata and returns nil (no narrowing) or a dense list of allowed tool names; constraints
+--- intersect. Returns `remove`; the constraint also ends with the registering plugin.
+---@param fn fun(info: {purpose?: string, session_id?: string, model_ref?: string}): string[]|nil
+---@return fun() remove
+function LlmService:constrain_tools(fn) end
+--- Apply the registered tool declaration constraints to a request table, returning a constrained copy.
+---@param req mare.StreamReq
+---@return mare.StreamReq
+function LlmService:constrain_request(req) end
 --- The shared error classifier (SPEC §8.1, after pi utils/retry.ts): user cancel → non-retryable
 --- limits → retryable → context overflow.
 ---@param err any provider error table or message
