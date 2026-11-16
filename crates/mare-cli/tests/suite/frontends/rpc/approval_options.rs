@@ -139,7 +139,9 @@ fn a_failed_policy_save_or_a_later_refusal_leaves_everything_as_it_was() {
     assert!(ok.get("error").is_none(), "positive control: {ok}");
     assert_eq!(get(&mut rpc, "plugins.approvals.policy"), "untrusted");
 
-    // b35a should-fix: the saved policy records are the same before and after the failed call
+    // b35a should-fix: the saved policy records are the same before and after the failed call.
+    // The session files only: a failed write's entries go to state/quarantine as evidence, which
+    // nothing reads back (session load and resume never replay it)
     let records = |home: &std::path::Path| -> Vec<String> {
         walk(&home.join("state")).lines().filter(|l| l.contains("approval/policy")).map(str::to_string).collect()
     };
@@ -166,13 +168,36 @@ fn a_failed_policy_save_or_a_later_refusal_leaves_everything_as_it_was() {
     let saved: String = walk(&home.path().join("state"));
     let never = saved.lines().filter(|l| l.contains("approval/policy") && l.contains(r#""never""#)).collect::<Vec<_>>();
     assert!(never.is_empty(), "no saved `never` policy record: {never:?}");
+    // the refused record is kept as quarantine evidence of the failed write, not as session state
+    let quarantined = walk_all(&home.path().join("state/quarantine"));
+    assert!(
+        quarantined.lines().any(|l| l.contains("approval/policy") && l.contains(r#""never""#)),
+        "the failed write is quarantined: {quarantined}"
+    );
 }
 
+fn walk_all(dir: &std::path::Path) -> String {
+    let mut out = String::new();
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            out += &walk_all(&p);
+        } else if let Ok(s) = std::fs::read_to_string(&p) {
+            out += &s;
+        }
+    }
+    out
+}
+
+/// The session state under `dir`, without the quarantine evidence of failed writes.
 fn walk(dir: &std::path::Path) -> String {
     let mut out = String::new();
     for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let p = e.path();
         if p.is_dir() {
+            if p.file_name().is_some_and(|name| name == "quarantine") {
+                continue;
+            }
             out += &walk(&p);
         } else if let Ok(s) = std::fs::read_to_string(&p) {
             out += &s;
