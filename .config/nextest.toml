@@ -6,7 +6,7 @@
 slow-timeout = { period = "30s", terminate-after = 4 }
 
 [[profile.default.overrides]]
-filter = "package(mare-binding) and (test(/ossandbox::s8_tests::/) or test(/http_serve_sec_tests::/))"
+filter = "package(mare-binding) and (test(/ossandbox::s8_tests::/) or test(/http_serve::sec_tests::/))"
 success-output = "immediate-final"
 
 [profile.gate]
@@ -24,7 +24,7 @@ fail-fast = false
 final-status-level = "flaky"
 
 [[profile.gate.overrides]]
-filter = "package(mare-binding) and (test(/ossandbox::s8_tests::/) or test(/http_serve_sec_tests::/))"
+filter = "package(mare-binding) and (test(/ossandbox::s8_tests::/) or test(/http_serve::sec_tests::/))"
 success-output = "immediate-final"
 
 [profile.gate.junit]

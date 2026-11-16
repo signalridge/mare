@@ -783,6 +783,16 @@ async fn listener_cookie_names_are_unique_for_same_port() {
                     c2.split('=').next().unwrap(),
                     "sequential same-port listeners must have distinct cookie names"
                 );
+                // the second listener accepts its own cookie (else rejecting c1 below proves nothing)
+                let own = no_redirect
+                    .get(format!("http://{a2}/"))
+                    .header("cookie", &c2)
+                    .header("connection", "close")
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(own.status(), 200, "the second listener must accept its own cookie");
+                assert_eq!(own.text().await.unwrap(), "two");
                 let cross = no_redirect
                     .get(format!("http://{a2}/"))
                     .header("cookie", &c1)
@@ -808,7 +818,11 @@ async fn per_listener_cookie_names_do_not_collide_on_same_port() {
         .run_until(async {
             // Probe which second loopback address genuinely has listen capability before starting servers.
             let mut candidate_host = None;
-            for host in ["::1", "127.0.0.2"] {
+            // MARE_TEST_NO_SECOND_LOOPBACK simulates a host without one (the skip-report check in
+            // ossandbox::s8_tests drives this test through nextest that way)
+            let hosts: &[&str] =
+                if std::env::var_os("MARE_TEST_NO_SECOND_LOOPBACK").is_some() { &[] } else { &["::1", "127.0.0.2"] };
+            for &host in hosts {
                 match tokio::net::TcpListener::bind((host, 0)).await {
                     Ok(probe) => {
                         drop(probe);

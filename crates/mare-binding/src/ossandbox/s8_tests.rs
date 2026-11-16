@@ -1092,11 +1092,10 @@ fn bwrap_blocks_relative_mare_home_parent_rename_and_refuses_relative_symlink() 
     use std::io::{BufRead, BufReader, Write};
     use std::process::{Command, Stdio};
 
-    if !require_bwrap_or_skip("bwrap_blocks_relative_mare_home_parent_rename_and_refuses_relative_symlink") {
-        return;
-    }
     const CHILD: &str = "MARE_TEST_BWRAP_RELATIVE_MARE_HOME";
     if let Ok(ws_str) = std::env::var(CHILD) {
+        // the child never skips: the parent already probed bwrap and requires it here
+        assert_eq!(backend(), Backend::Bwrap, "relative MARE_HOME child needs bwrap");
         let ws = std::path::Path::new(&ws_str);
         std::env::set_current_dir(ws).unwrap();
 
@@ -1151,22 +1150,35 @@ fn bwrap_blocks_relative_mare_home_parent_rename_and_refuses_relative_symlink() 
         let status = child.wait().unwrap();
         assert!(status.success(), "bwrap relative MARE_HOME barrier failed: {status:?}");
         assert_eq!(rest.trim(), "BLOCKED");
+        // printed only after every assertion above held; the parent requires it
+        println!("RELATIVE_MARE_HOME_VERIFIED");
         return;
     }
 
+    if !require_bwrap_or_skip("bwrap_blocks_relative_mare_home_parent_rename_and_refuses_relative_symlink") {
+        return;
+    }
     let tmp = tempfile::tempdir().unwrap();
     let ws = dunce::canonicalize(tmp.path()).unwrap();
     let out = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
             "ossandbox::s8_tests::bwrap_blocks_relative_mare_home_parent_rename_and_refuses_relative_symlink",
+            "--nocapture",
         ])
         .env(CHILD, &ws)
+        .env("MARE_TEST_REQUIRE_BWRAP", "1")
         .output()
         .unwrap();
     assert!(
         out.status.success(),
         "relative MARE_HOME subprocess failed: {out:?}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("RELATIVE_MARE_HOME_VERIFIED"),
+        "the child did not complete its assertions:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
 }
