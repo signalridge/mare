@@ -78,7 +78,23 @@ impl Kernel {
             let row = lua.create_table()?;
             row.set("id", d.name.as_str())?;
             row.set("name", d.name.as_str())?;
-            let (config, print) = self.row_state(d)?;
+            // R2: an invalid option fails this plugin only (the old path's apply did the same):
+            // the row is not started, the failure is recorded once, the other rows go on
+            let (config, print) = match self.row_state(d) {
+                Ok(state) => state,
+                Err(e) => {
+                    let msg = format!("plugin {} failed: {e}", d.name);
+                    if !self.problems().contains(&msg) {
+                        tracing::warn!("{msg}");
+                        self.add_problem(msg.clone());
+                    }
+                    row.set("origin", d.source.origin.as_str())?;
+                    row.set("disabled", true)?;
+                    row.set("config_error", e.to_string())?;
+                    rows.push(row)?;
+                    continue;
+                }
+            };
             row.set("config", config)?;
             row.set("origin", d.source.origin.as_str())?;
             if let Some(p) = &d.source.path {

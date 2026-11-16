@@ -162,14 +162,20 @@ pub(crate) fn prims(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> mlua::Re
     let k = kernel.clone();
     t.set(
         "mark_active",
-        lua.create_function(move |_, (name, owner): (String, Option<u64>)| {
+        // R2: and the `cfg` the plugin's fiber received, which runtime config writes update in
+        // place (Kernel::plugin_cfg, CFG's `mare._plugin_running`), as the old path's apply did
+        lua.create_function(move |_, (name, owner, cfg): (String, Option<u64>, Option<mlua::Table>)| {
             if let Some(kernel) = Kernel::from_weak(&k) {
                 let mut st = kernel.st();
                 match owner {
                     Some(id) => {
+                        if let Some(cfg) = cfg {
+                            st.cfgs.insert(name.clone(), cfg);
+                        }
                         st.active.insert(name, id);
                     }
                     None => {
+                        st.cfgs.remove(&name);
                         st.active.remove(&name);
                     }
                 }

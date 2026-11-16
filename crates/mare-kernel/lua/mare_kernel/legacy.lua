@@ -367,7 +367,7 @@ return function(prims, hooks)
 				end, "owner")
 				if not apply then
 					if prims.mark_active then
-						prims.mark_active(def.name, owner)
+						prims.mark_active(def.name, owner, config)
 					end
 					applies[def.name] = (applies[def.name] or 0) + 1
 					return
@@ -382,7 +382,7 @@ return function(prims, hooks)
 				applies[def.name] = (applies[def.name] or 0) + 1
 				-- interim: the kernel's active set follows the fiber (prims.mark_active)
 				if prims.mark_active then
-					prims.mark_active(def.name, owner)
+					prims.mark_active(def.name, owner, config)
 					ctx:effect(function()
 						return function()
 							prims.mark_active(def.name, nil)

@@ -61,6 +61,8 @@ function MareLoader:constructor(ctx, config)
 	local component = assert(config and config.component, "loader: config.component is required")
 	-- the definitions refused before the tree (static provide check), for dump (review A5)
 	self._refused = config.prims and config.prims.refused
+	-- the current rows, for replace() (R2: a reload by name runs with the committed config)
+	self._rowsNow = config.prims and config.prims.rows
 	-- the only way the tree gets a component (cordis-lua LD-3); an unknown name raises
 	-- "module '<name>' not found:", which the loader reports for that row only
 	local record = config.prims and config.prims.profile_record
@@ -223,6 +225,20 @@ function MareLoader:replace(name, component)
 			error(cordis.Error.new("loader: plugin " .. tostring(name) .. " is not running"), 0)
 		end
 		local old = fiber.runtime.callback
+		-- R2: the restart runs with the plugin's current config (a runtime option write that
+		-- reloads the plugin, a config change), not the one the fiber started with; one restart
+		if self._rowsNow then
+			for _, row in ipairs(self._rowsNow()) do
+				if row.id == name and row.config ~= nil then
+					local entry = self.store[name]
+					if entry then
+						entry.options.config = row.config
+					end
+					fiber.config = row.config
+					break
+				end
+			end
+		end
 		local registry = self.ctx.registry
 		local fibers = registry:replace(old, component)
 		local failure
@@ -290,7 +306,10 @@ function MareLoader:dump()
 			startup = startupLabel(row),
 		}
 		local fiber = fiberOf(self, row.id)
-		if held[row.id] then
+		if row.config_error then
+			item.state = "FAILED"
+			item.error = row.config_error
+		elseif held[row.id] then
 			item.state = "DEFERRED"
 		elseif fiber then
 			item.state = stateNames[fiber.state]
