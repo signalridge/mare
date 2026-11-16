@@ -914,3 +914,157 @@ async fn progress_tracker_reclaims_completed_tokens() {
 
     assert_eq!(tracker.token_count(), 0, "completed progress tokens must be reclaimed from tracker");
 }
+
+async fn send_progress_notifications(writer: &mut tokio::io::DuplexStream, prefix: &str, count: usize) {
+    use tokio::io::AsyncWriteExt;
+    for i in 0..count {
+        let notif = serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/progress",
+            "params": { "progressToken": format!("{prefix}-{i}"), "progress": 1, "total": 1 }
+        });
+        writer.write_all(format!("{notif}\n").as_bytes()).await.unwrap();
+    }
+    writer.flush().await.unwrap();
+}
+
+#[tokio::test]
+async fn initialize_dropped_progress_notifications_do_not_leak_tracker() {
+    use rmcp::ServiceExt as _;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+
+    let spec = Spec::parse(serde_json::json!({ "command": "unused" })).unwrap();
+    let inner = Inner::new(spec, None);
+    let (mut writer, client_read) = tokio::io::duplex(65536);
+    let (client_write, remote_read) = tokio::io::duplex(65536);
+    let handler = inner.handler();
+    let tracker = handler.progress_tracker.clone();
+    let tracked = crate::mcp::conn_handler::ProgressTrackingTransport::new(
+        rmcp::transport::IntoTransport::into_transport((client_read, client_write)),
+        tracker.clone(),
+    );
+
+    let server = tokio::spawn(async move {
+        let mut reader = tokio::io::BufReader::new(remote_read);
+        let mut line = String::new();
+        reader.read_line(&mut line).await.unwrap();
+        let req: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(req["method"], "initialize");
+
+        send_progress_notifications(&mut writer, "init-tok", 5).await;
+
+        let resp = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": req["id"],
+            "result": {
+                "protocolVersion": "2024-11-05",
+                "capabilities": {},
+                "serverInfo": { "name": "test-server", "version": "1.0.0" }
+            }
+        });
+        writer.write_all(format!("{resp}\n").as_bytes()).await.unwrap();
+        writer.flush().await.unwrap();
+
+        let mut initialized = String::new();
+        reader.read_line(&mut initialized).await.unwrap();
+        writer
+    });
+
+    let svc = handler.serve(tracked).await.expect("initialize should succeed");
+    let _writer = server.await.unwrap();
+
+    assert_eq!(tracker.token_count(), 0, "progress tokens sent during initialize must not leak");
+    let _ = svc.cancel().await;
+}
+
+#[tokio::test]
+async fn initialize_failure_and_cancel_reclaim_progress_tokens() {
+    use rmcp::ServiceExt as _;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+
+    // Case 1: initialize returns JSON-RPC error after sending progress notifications.
+    {
+        let spec = Spec::parse(serde_json::json!({ "command": "unused" })).unwrap();
+        let inner = Inner::new(spec, None);
+        let (mut writer, client_read) = tokio::io::duplex(65536);
+        let (client_write, remote_read) = tokio::io::duplex(65536);
+        let handler = inner.handler();
+        let tracker = handler.progress_tracker.clone();
+        let tracked = crate::mcp::conn_handler::ProgressTrackingTransport::new(
+            rmcp::transport::IntoTransport::into_transport((client_read, client_write)),
+            tracker.clone(),
+        );
+
+        let server = tokio::spawn(async move {
+            let mut reader = tokio::io::BufReader::new(remote_read);
+            let mut line = String::new();
+            reader.read_line(&mut line).await.unwrap();
+            let req: serde_json::Value = serde_json::from_str(&line).unwrap();
+
+            send_progress_notifications(&mut writer, "fail-tok", 3).await;
+
+            let err = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": req["id"],
+                "error": { "code": -32600, "message": "init failed" }
+            });
+            writer.write_all(format!("{err}\n").as_bytes()).await.unwrap();
+            writer.flush().await.unwrap();
+        });
+
+        let res = handler.serve(tracked).await;
+        assert!(res.is_err(), "initialize should fail on error response");
+        server.await.unwrap();
+        assert_eq!(tracker.token_count(), 0, "progress tokens sent before initialize failure must not leak");
+    }
+
+    // Case 2: initialize is cancelled after server sends progress notifications.
+    {
+        let spec = Spec::parse(serde_json::json!({ "command": "unused" })).unwrap();
+        let inner = Inner::new(spec, None);
+        let (mut writer, client_read) = tokio::io::duplex(65536);
+        let (client_write, remote_read) = tokio::io::duplex(65536);
+        let handler = inner.handler();
+        let tracker = handler.progress_tracker.clone();
+        let tracked = crate::mcp::conn_handler::ProgressTrackingTransport::new(
+            rmcp::transport::IntoTransport::into_transport((client_read, client_write)),
+            tracker.clone(),
+        );
+
+        let (sent_tx, sent_rx) = oneshot::channel();
+        let _server = tokio::spawn(async move {
+            let mut reader = tokio::io::BufReader::new(remote_read);
+            let mut line = String::new();
+            reader.read_line(&mut line).await.unwrap();
+            send_progress_notifications(&mut writer, "cancel-tok", 3).await;
+            let _ = sent_tx.send(());
+            std::future::pending::<()>().await;
+            drop(writer);
+        });
+
+        let ct = CancellationToken::new();
+        let ct_cancel = ct.clone();
+        let cancel_task = tokio::spawn(async move {
+            let _ = sent_rx.await;
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            ct_cancel.cancel();
+        });
+
+        let res = handler.serve_with_ct(tracked, ct).await;
+        assert!(res.is_err(), "initialize should fail when cancelled");
+        cancel_task.await.unwrap();
+        assert_eq!(tracker.token_count(), 0, "progress tokens sent before initialize cancel must not leak");
+    }
+}
+
+#[tokio::test]
+async fn reconnect_resets_progress_tracker_state() {
+    let spec = Spec::parse(serde_json::json!({ "command": "nonexistent-mcp-server-for-test" })).unwrap();
+    let inner = Inner::new(spec, None);
+    let tok = ProgressToken(rmcp::model::NumberOrString::String("stale-reconnect-tok".into()));
+    let _seq = inner.progress_tracker.begin(&tok);
+    assert_eq!(inner.progress_tracker.token_count(), 1);
+
+    let _ = inner.reconnect().await;
+    assert_eq!(inner.progress_tracker.token_count(), 0, "reconnect must reset/reclaim prior tracker state");
+}

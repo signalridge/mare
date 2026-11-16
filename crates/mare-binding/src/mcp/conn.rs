@@ -144,7 +144,17 @@ impl Inner {
             listings.tools_generation = generation;
             Ok::<_, String>((svc, proc, listings))
         };
-        let (svc, proc, listings) = tokio::time::timeout(self.spec.startup, fut).await.map_err(|_| timeout_msg())??;
+        let (svc, proc, listings) = match tokio::time::timeout(self.spec.startup, fut).await {
+            Ok(Ok(v)) => v,
+            Ok(Err(e)) => {
+                self.progress_tracker.clear();
+                return Err(e);
+            }
+            Err(_) => {
+                self.progress_tracker.clear();
+                return Err(timeout_msg());
+            }
+        };
         conn.info = svc.peer_info().map(|i| serde_json::to_value(i.as_ref()).unwrap_or_default()).unwrap_or_default();
         conn.svc = Some(svc);
         conn.proc = proc;
@@ -153,13 +163,14 @@ impl Inner {
         Ok(())
     }
 
-    async fn teardown(conn: &mut Conn) {
+    async fn teardown(&self, conn: &mut Conn) {
         if let Some(mut svc) = conn.svc.take() {
             let _ = svc.close_with_timeout(Duration::from_millis(500)).await;
         }
         if let Some(p) = conn.proc.take() {
             p.stop().await;
         }
+        self.progress_tracker.clear();
     }
 
     fn alive(conn: &Conn) -> bool {
@@ -186,7 +197,7 @@ impl Inner {
             return Err("sandbox: MCP reconnect cannot be safely confined with deny_read".into());
         }
         let had = conn.connects > 0;
-        Self::teardown(&mut conn).await;
+        self.teardown(&mut conn).await;
         if had {
             let _gate = self.dispatch_gate.lock().await;
             self.gens[0].fetch_add(1, Ordering::SeqCst);
@@ -206,7 +217,7 @@ impl Inner {
             let _gate = self.dispatch_gate.lock().await;
             self.gens[0].fetch_add(1, Ordering::SeqCst);
         }
-        Self::teardown(&mut conn).await;
+        self.teardown(&mut conn).await;
         self.open(&mut conn).await.map_err(|e| redact_str(&e))?;
         let _ = self.tx.send(Event::Reconnected);
         Ok(())
@@ -215,7 +226,7 @@ impl Inner {
     pub(crate) async fn close(&self) {
         self.closed.cancel();
         let mut conn = self.conn.lock().await;
-        Self::teardown(&mut conn).await;
+        self.teardown(&mut conn).await;
         for (_, tx) in self.pending.lock().unwrap_or_else(|e| e.into_inner()).drain() {
             let _ = tx.send(serde_json::json!({ "action": "cancel" }));
         }

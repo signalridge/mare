@@ -75,8 +75,25 @@ pub(crate) fn mcp_log(server: &str, level: &str, msg: &str) {
 
 // ---- the client handler -------------------------------------------------------------------
 
-#[derive(Clone, Copy)]
-struct ProgressSeq(u64);
+/// RAII lease attached to a `ProgressNotification`'s extensions at transport receive time.
+/// Ensures `ProgressTracker::end` runs even if `rmcp` drops the notification before
+/// `Handler::on_progress` (such as during the `initialize` handshake or teardown).
+#[derive(Clone)]
+struct ProgressLease {
+    _inner: Arc<ProgressLeaseInner>,
+}
+
+struct ProgressLeaseInner {
+    tracker: Arc<ProgressTracker>,
+    token: rmcp::model::ProgressToken,
+    seq: u64,
+}
+
+impl Drop for ProgressLeaseInner {
+    fn drop(&mut self) {
+        self.tracker.end(&self.token, self.seq);
+    }
+}
 
 /// Tracks in-flight `notifications/progress` tasks from transport receive through `on_progress`
 /// completion so `call_tool` does not drain and return before a spawned handler finishes.
@@ -108,6 +125,11 @@ impl ProgressTracker {
             }
         }
         drop(map);
+        self.notify.notify_waiters();
+    }
+
+    pub(crate) fn clear(&self) {
+        self.tokens.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.notify.notify_waiters();
     }
 
@@ -176,7 +198,13 @@ impl<T: rmcp::transport::Transport<RoleClient>> rmcp::transport::Transport<RoleC
             && let rmcp::model::ServerNotification::ProgressNotification(ref mut p) = n.notification
         {
             let seq = self.tracker.begin(&p.params.progress_token);
-            p.extensions.insert(ProgressSeq(seq));
+            p.extensions.insert(ProgressLease {
+                _inner: Arc::new(ProgressLeaseInner {
+                    tracker: self.tracker.clone(),
+                    token: p.params.progress_token.clone(),
+                    seq,
+                }),
+            });
         }
         msg
     }
@@ -295,17 +323,8 @@ impl ClientHandler for Handler {
         self.debounced(0);
     }
     async fn on_progress(&self, params: ProgressNotificationParam, context: NotificationContext<RoleClient>) {
-        let seq = context.extensions.get::<ProgressSeq>().map(|s| s.0);
+        let _lease = context.extensions.get::<ProgressLease>().cloned();
         let token = params.progress_token;
-        struct Finish<'a>(&'a ProgressTracker, &'a rmcp::model::ProgressToken, Option<u64>);
-        impl Drop for Finish<'_> {
-            fn drop(&mut self) {
-                if let Some(seq) = self.2 {
-                    self.0.end(self.1, seq);
-                }
-            }
-        }
-        let _finish = Finish(&self.progress_tracker, &token, seq);
         #[cfg(test)]
         if let Some((entered, hold)) = &self.progress_hold {
             let _ = entered.send(());
