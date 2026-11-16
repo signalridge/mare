@@ -48,7 +48,7 @@ return function(D)
 		return nil
 	end
 
-	local function handle_turn_end(S, msg, calls)
+	local function handle_turn_end(S, msg, calls, terminate)
 		if A.halt then
 			S.run_error = A.halt
 			S.termination_reason = "error"
@@ -68,7 +68,8 @@ return function(D)
 		if noted then
 			append(note_message(drain(A.notes)))
 		end
-		if #calls == 0 and #steered == 0 and not noted then
+		-- no tool calls, or a batch whose results all terminate: the run is ready to stop
+		if (#calls == 0 or terminate) and #steered == 0 and not noted then
 			local follow = consume_or_fail(S, "follow")
 			if not follow then
 				return false
@@ -131,9 +132,9 @@ return function(D)
 			elseif action == "continue" then
 				goto continue
 			end
-			local calls, results = tools_dispatch.dispatch_calls(msg, truncated, S.token, decl_holder)
+			local calls, results, terminate = tools_dispatch.dispatch_calls(msg, truncated, S.token, decl_holder)
 			ctx:emit("agent/turn-end", { message = msg, results = results, usage = msg.usage })
-			if not handle_turn_end(S, msg, calls) then
+			if not handle_turn_end(S, msg, calls, terminate) then
 				break
 			end
 			::continue::

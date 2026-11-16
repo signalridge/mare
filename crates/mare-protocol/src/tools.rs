@@ -95,6 +95,10 @@ pub struct ToolCallResult {
     pub content: ToolResultContent,
     #[serde(default)]
     pub is_error: bool,
+    /// when every result of a tool batch sets it, the run stops instead of asking the model
+    /// again (`agent/turn-stopping` still decides)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub terminate: bool,
 }
 
 /// Host tool content is lossless text or the public text/image content blocks.

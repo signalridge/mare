@@ -252,6 +252,32 @@ def queued_image_prompt(mare, env, work, crash=False):
         server.server_close()
 
 
+def host_tool_terminate(mare, env, work):
+    """A host tool result with terminate=true ends the run without another model request
+    (pi agent-loop.ts:281); the second scripted reply is never asked for."""
+    with tempfile.TemporaryDirectory() as tmp:
+        script = os.path.join(tmp, "faux.json")
+        with open(script, "w") as f:
+            json.dump([{"tool_calls": [{"name": "finish_tool", "arguments": {}}]}, {"text": "asked again"}], f)
+        rpc_env = dict(env, MARE_HOME=os.path.join(tmp, "home"), MARE_FAUX_SCRIPT=script)
+        c = Client([mare, "--rpc", "--yolo", "--model", "faux/echo"], rpc_env, work)
+        try:
+            c.call("initialize", {"capabilities": {"tools": True}, "callbackTimeoutMs": 10000})
+            c.call("tools.register", {"tools": [{"name": "finish_tool", "description": "Ends the run",
+                                                  "parameters": {"type": "object", "properties": {}}, "readonly": True}]})
+            c.on_tool = lambda m: {"content": "final answer", "terminate": True}
+            c.call("prompt", {"text": "go", "wait": True})
+            c.wait_status("idle")
+            starts = [e for e in c.events if e["type"] == "agent/turn-start"]
+            assert len(starts) == 1, starts
+            texts = [e for e in c.events if e["type"] == "agent/message"
+                     and e["data"]["message"].get("role") == "assistant"
+                     and "asked again" in json.dumps(e["data"]["message"])]
+            assert texts == [], texts
+        finally:
+            c.p.kill()
+
+
 def empty_and_image_only_tool_results(mare, env, work):
     """Empty {"content": []} and image-only host tool results emit JSON arrays in RPC events."""
     png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC"
@@ -768,6 +794,7 @@ def main():
         queued_image_prompt(mare, env, work)
         with tempfile.TemporaryDirectory() as recovery_home:
             queued_image_prompt(mare, dict(env, MARE_HOME=recovery_home), work, crash=True)
+        host_tool_terminate(mare, env, work)
         empty_and_image_only_tool_results(mare, env, work)
 
         options_redaction_and_describe(mare, work)

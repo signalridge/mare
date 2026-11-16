@@ -60,6 +60,7 @@ mod task_select;
 mod terminal;
 mod time_queries;
 mod tool_result_schema;
+mod tool_terminate;
 mod tools;
 mod trust;
 mod tui;

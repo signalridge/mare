@@ -199,6 +199,9 @@ pub(super) async fn register_tool(conn: &Rc<Conn>, t: proto::ToolSpec) -> mlua::
                 }
             }
             out.set("is_error", r.is_error)?;
+            if r.terminate {
+                out.set("terminate", true)?;
+            }
             Ok(out)
         }
     })?;

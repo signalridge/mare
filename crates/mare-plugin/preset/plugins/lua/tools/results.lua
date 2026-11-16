@@ -65,7 +65,7 @@ return function(D)
 			is_error = result.is_error,
 			error_code = result.error_code,
 			cancelled = result.cancelled,
-			conclude_turn = result.conclude_turn,
+			terminate = result.terminate,
 			stop_unconfirmed = result.stop_unconfirmed,
 			sandbox_denials = result.sandbox_denials,
 		}))
@@ -150,7 +150,7 @@ return function(D)
 			display = wf_res or display
 		end
 		display = truncate_result(display)
-		display.conclude_turn = program.conclude_turn
+		display.terminate = program.terminate
 		return display, program
 	end
 	local function coded_failure(err)

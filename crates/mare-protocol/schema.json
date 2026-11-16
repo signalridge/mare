@@ -14078,6 +14078,10 @@
           "isError": {
             "type": "boolean",
             "default": false
+          },
+          "terminate": {
+            "description": "when every result of a tool batch sets it, the run stops instead of asking the model\nagain (`agent/turn-stopping` still decides)",
+            "type": "boolean"
           }
         },
         "required": [

@@ -142,7 +142,12 @@ return function(D)
 		local function exec_call(call)
 			return run_one(call, truncated, token, declared_tools)
 		end
+		-- the batch ends the run when every result says so (`terminate`, pi agent-loop.ts:281)
+		local terminating = 0
 		local function commit_call(k, res)
+			if type(res) == "table" and res.terminate == true then
+				terminating = terminating + 1
+			end
 			commit_result(calls[k], k, res, results, images)
 		end
 		local i = 1
@@ -167,7 +172,7 @@ return function(D)
 			end
 			append(note)
 		end
-		return calls, results
+		return calls, results, #calls > 0 and terminating == #calls
 	end
 
 	return { dispatch_calls = dispatch_calls }

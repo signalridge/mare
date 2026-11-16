@@ -12,6 +12,7 @@
 ---@field error_code? "tool_timeout"|string set by the tools service (e.g. the call hit its timeout)
 ---@field cancelled? boolean the call was cancelled (Esc, or its plugin was reloaded)
 ---@field refused? boolean
+---@field terminate? boolean when every result of a tool batch sets it, the run stops instead of asking the model again (`agent/turn-stopping` still decides)
 
 ---@class mare.ToolsService
 ---@field output_channel? fun(self: mare.ToolsService): any, string?
