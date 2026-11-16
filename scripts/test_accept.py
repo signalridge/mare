@@ -1,5 +1,6 @@
 """Exercise acceptance temp routing and residue accounting without running Cargo."""
 
+import concurrent.futures
 import os
 import shutil
 import signal
@@ -1970,75 +1971,136 @@ if "--rpc" in sys.argv:
             self.assertNotIn("PARTIAL", output)
             self.assertNotIn("historical.rs", output)
 
+    def _run_concurrent_workers(
+        self,
+        cmds: list[list[str]],
+        cwd: Path,
+        envs: list[dict[str, str]],
+        timeout: float = 60.0,
+    ) -> list[tuple[int, str, str]]:
+        procs: list[subprocess.Popen[str]] = []
+        try:
+            for cmd, env in zip(cmds, envs):
+                procs.append(
+                    subprocess.Popen(
+                        cmd,
+                        cwd=cwd,
+                        env=env,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                        text=True,
+                    )
+                )
+            with concurrent.futures.ThreadPoolExecutor(max_workers=len(procs)) as pool:
+                futures = [
+                    pool.submit(proc.communicate, timeout=timeout) for proc in procs
+                ]
+                outputs = [future.result() for future in futures]
+            return [
+                (proc.returncode, stdout, stderr)
+                for proc, (stdout, stderr) in zip(procs, outputs)
+            ]
+        finally:
+            for proc in procs:
+                if proc.poll() is None:
+                    proc.kill()
+                try:
+                    proc.communicate(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.communicate()
+
     def test_concurrent_runs_do_not_interfere_and_leave_no_tmp_residue(self):
         repo_root = Path(__file__).resolve().parents[1]
         system_tmp = native_path("/tmp")
-        before_system_tmp = (
-            {p.name for p in system_tmp.glob("mare-accept-*")}
-            if system_tmp.is_dir()
-            else set()
-        )
-        saw_system_tmp_entry = False
-        with tempfile.TemporaryDirectory(prefix="mare-accept-concurrent-") as tmpdir:
-            tmpdir_path = Path(tmpdir)
-            env = dict(
-                os.environ,
-                TMPDIR=shell_path(tmpdir_path),
-                TEMP=shell_path(tmpdir_path),
-                TMP=shell_path(tmpdir_path),
-            )
-            cmd = [
-                sys.executable,
-                "-m",
-                "unittest",
-                "scripts.test_accept.AcceptanceTempTests.test_short_disk_tmp_and_only_new_residue_fail",
-            ]
-            procs = [
-                subprocess.Popen(
-                    cmd,
-                    cwd=repo_root,
-                    env=env,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    text=True,
+        cmd = [
+            sys.executable,
+            "-m",
+            "unittest",
+            "scripts.test_accept.AcceptanceTempTests.test_short_disk_tmp_and_only_new_residue_fail",
+        ]
+        modes = ["isolated"]
+        if not WINDOWS:
+            modes.extend(["slash_tmp", "unset"])
+        for mode in modes:
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory(
+                prefix="accept-conc-"
+            ) as tmpdir:
+                tmpdir_path = Path(tmpdir)
+                before_system_tmp = (
+                    {
+                        p.name
+                        for p in system_tmp.glob("mare-accept-*")
+                        if p.name != tmpdir_path.name
+                    }
+                    if system_tmp.is_dir()
+                    else set()
                 )
-                for _ in range(2)
-            ]
-            try:
-                while any(proc.poll() is None for proc in procs):
-                    if system_tmp.is_dir():
-                        current = {p.name for p in system_tmp.glob("mare-accept-*")}
-                        if current - before_system_tmp:
-                            saw_system_tmp_entry = True
-                results = [proc.communicate(timeout=60) for proc in procs]
-            finally:
-                for proc in procs:
-                    if proc.poll() is None:
-                        proc.kill()
-                        proc.wait()
+                worker_env = dict(os.environ)
+                if mode == "isolated":
+                    worker_env["TMPDIR"] = shell_path(tmpdir_path)
+                    worker_env["TEMP"] = shell_path(tmpdir_path)
+                    worker_env["TMP"] = shell_path(tmpdir_path)
+                elif mode == "slash_tmp":
+                    worker_env["TMPDIR"] = "/tmp"
+                    worker_env["TEMP"] = "/tmp"
+                    worker_env["TMP"] = "/tmp"
+                else:
+                    for key in ("TMPDIR", "TEMP", "TMP"):
+                        worker_env.pop(key, None)
 
-            for idx, (proc, (stdout, stderr)) in enumerate(zip(procs, results)):
-                self.assertEqual(
-                    proc.returncode,
-                    0,
-                    f"concurrent worker {idx} failed (rc={proc.returncode}):\n{stdout}\n{stderr}",
+                results = self._run_concurrent_workers(
+                    [cmd, cmd], repo_root, [worker_env, worker_env], timeout=60.0
                 )
-            self.assertFalse(
-                saw_system_tmp_entry,
-                "test_short_disk_tmp_and_only_new_residue_fail wrote mare-accept-* into /tmp instead of TMPDIR",
-            )
-            self.assertEqual(
-                list(tmpdir_path.iterdir()),
-                [],
-                f"residue left in TMPDIR: {list(tmpdir_path.iterdir())}",
-            )
-            if system_tmp.is_dir():
-                after_system_tmp = {p.name for p in system_tmp.glob("mare-accept-*")}
+                for idx, (rc, stdout, stderr) in enumerate(results):
+                    self.assertEqual(
+                        rc,
+                        0,
+                        f"concurrent worker {idx} ({mode}) failed (rc={rc}):\n{stdout}\n{stderr}",
+                    )
                 self.assertEqual(
-                    after_system_tmp - before_system_tmp,
-                    set(),
-                    f"residue left in /tmp: {after_system_tmp - before_system_tmp}",
+                    list(tmpdir_path.iterdir()),
+                    [],
+                    f"residue left in TMPDIR ({mode}): {list(tmpdir_path.iterdir())}",
                 )
+                if system_tmp.is_dir():
+                    after_system_tmp = {
+                        p.name
+                        for p in system_tmp.glob("mare-accept-*")
+                        if p.name != tmpdir_path.name
+                    }
+                    self.assertEqual(
+                        after_system_tmp - before_system_tmp,
+                        set(),
+                        f"residue left in /tmp ({mode}): {after_system_tmp - before_system_tmp}",
+                    )
+
+    def test_concurrent_helper_enforces_timeout_on_full_pipe_and_reaps_on_spawn_error(
+        self,
+    ):
+        repo_root = Path(__file__).resolve().parents[1]
+        noisy_hang = [
+            sys.executable,
+            "-c",
+            "import sys, time; sys.stdout.write('x' * 200000); sys.stdout.flush(); time.sleep(30)",
+        ]
+        with self.assertRaises(subprocess.TimeoutExpired):
+            self._run_concurrent_workers(
+                [noisy_hang, noisy_hang],
+                repo_root,
+                [dict(os.environ), dict(os.environ)],
+                timeout=0.5,
+            )
+        with self.assertRaises(OSError):
+            self._run_concurrent_workers(
+                [
+                    [sys.executable, "-c", "import time; time.sleep(30)"],
+                    ["/nonexistent-mare-binary-for-cleanup-test"],
+                ],
+                repo_root,
+                [dict(os.environ), dict(os.environ)],
+                timeout=5.0,
+            )
 
 
     @unittest.skipIf(WINDOWS, "POSIX process-group signals and chmod 0555 are Unix-only")

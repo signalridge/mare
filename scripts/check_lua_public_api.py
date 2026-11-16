@@ -10,6 +10,7 @@ public. LuaLS supplies the parser, alias resolution and type checker.
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import contextlib
 import json
 import os
@@ -18,6 +19,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from urllib.parse import unquote, urlparse
@@ -93,10 +95,15 @@ def diagnose(workspace: Path) -> dict:
         raise RuntimeError(f"LuaLS failed ({result.returncode}): {result.stdout}")
     report_text = report.read_text().strip()
     if not report_text:
-        if result.returncode == 0:
-            return {}
-        raise RuntimeError(f"LuaLS wrote empty report ({result.returncode}): {result.stdout}")
-    return json.loads(report_text)
+        raise RuntimeError(
+            f"LuaLS wrote empty report ({result.returncode}): {result.stdout}"
+        )
+    try:
+        return json.loads(report_text)
+    except json.JSONDecodeError as error:
+        raise RuntimeError(
+            f"LuaLS wrote invalid JSON report ({result.returncode}): {error}"
+        ) from error
 
 
 def workspace_at(path: Path) -> None:
@@ -343,7 +350,8 @@ def isolated_temp_dir(prefix: str, base_dir: Path | None = None) -> Iterator[Pat
     try:
         yield path
     finally:
-        shutil.rmtree(path, ignore_errors=True)
+        if path.exists():
+            shutil.rmtree(path)
 
 
 def self_test_ast_grep_failures() -> None:
@@ -564,6 +572,182 @@ def self_test(base_dir: Path | None = None) -> None:
             raise RuntimeError(
                 f"isolated_temp_dir leaked on failure: {list(err_root.iterdir())}"
             )
+    with isolated_temp_dir("mare-public-api-rmtree-", base_dir=base_dir) as rmtree_root:
+        orig_rmtree = shutil.rmtree
+        created_dir: Path | None = None
+
+        def failing_rmtree(target: str | os.PathLike[str], *args: object, **kwargs: object) -> None:
+            raise PermissionError(f"simulated rmtree failure for {target}")
+
+        try:
+            shutil.rmtree = failing_rmtree  # type: ignore[assignment]
+            try:
+                with isolated_temp_dir("mare-public-api-perm-", base_dir=rmtree_root) as d:
+                    created_dir = d
+                    (d / "marker").write_text("x")
+            except PermissionError:
+                pass
+            else:
+                raise RuntimeError("isolated_temp_dir silently ignored cleanup failure")
+        finally:
+            shutil.rmtree = orig_rmtree
+        if created_dir is not None and created_dir.exists():
+            shutil.rmtree(created_dir)
+
+    with isolated_temp_dir("mare-public-api-empty-", base_dir=base_dir) as empty_root:
+        shim_bin = empty_root / "bin"
+        shim_bin.mkdir()
+        luals_empty = shim_bin / "lua-language-server"
+        luals_empty.write_text(
+            "#!/usr/bin/env python3\n"
+            "import sys\n"
+            "from pathlib import Path\n"
+            "for arg in sys.argv[1:]:\n"
+            "    if arg.startswith('--check_out_path='):\n"
+            "        Path(arg.split('=', 1)[1]).write_text('')\n"
+            "sys.exit(0)\n"
+        )
+        luals_empty.chmod(0o755)
+        ws_empty = empty_root / "ws"
+        workspace_at(ws_empty)
+        orig_path = os.environ.get("PATH", "")
+        try:
+            os.environ["PATH"] = f"{shim_bin}{os.pathsep}{orig_path}"
+            try:
+                diagnose(ws_empty)
+            except RuntimeError as error:
+                if "empty report" not in str(error):
+                    raise
+            else:
+                raise RuntimeError("diagnose accepted empty report with exit 0")
+        finally:
+            os.environ["PATH"] = orig_path
+
+    # Deterministic cross-process barrier + failure isolation test (adapted from Kimi Code
+    # oauth-manager-multi-process.test.ts:60 & native-stage.test.ts:894).
+    with isolated_temp_dir("mare-public-api-barrier-", base_dir=base_dir) as bar_root:
+        shim_bin = bar_root / "bin"
+        shim_bin.mkdir()
+        barrier_file = bar_root / "barrier.txt"
+        conc_tmp = bar_root / "tmp"
+        conc_tmp.mkdir()
+        luals_shim = shim_bin / "lua-language-server"
+        luals_shim.write_text(
+            "#!/usr/bin/env python3\n"
+            "import fcntl, os, sys, time\n"
+            "from pathlib import Path\n"
+            "args = dict(a.split('=', 1) for a in sys.argv[1:] if '=' in a)\n"
+            "meta = Path(args['--metapath'])\n"
+            "ws = Path(args['--check'])\n"
+            "report = Path(args['--check_out_path'])\n"
+            "meta.mkdir(parents=True, exist_ok=True)\n"
+            "(meta / 'marker.txt').write_text(os.environ['MARE_WORKER_ID'])\n"
+            "barrier = Path(os.environ['MARE_BARRIER_FILE'])\n"
+            "with barrier.open('a+') as fh:\n"
+            "    fcntl.flock(fh, fcntl.LOCK_EX)\n"
+            "    fh.write(f\"{os.environ['MARE_WORKER_ID']}|{meta}|{ws}\\n\")\n"
+            "    fh.flush()\n"
+            "deadline = time.monotonic() + 15\n"
+            "lines = []\n"
+            "while time.monotonic() < deadline:\n"
+            "    lines = [l for l in barrier.read_text().splitlines() if l]\n"
+            "    if len(lines) >= 2:\n"
+            "        break\n"
+            "    time.sleep(0.02)\n"
+            "if len(lines) < 2:\n"
+            "    raise SystemExit('barrier timed out')\n"
+            "metas = {l.split('|')[1] for l in lines}\n"
+            "if len(metas) != 2:\n"
+            "    raise SystemExit(f'expected 2 distinct metapaths, got {metas}')\n"
+            "if os.environ.get('MARE_LUALS_FAIL') == '1':\n"
+            "    raise SystemExit(2)\n"
+            "peer_meta = Path([l.split('|')[1] for l in lines if not l.startswith(os.environ['MARE_WORKER_ID'] + '|')][0])\n"
+            "while time.monotonic() < deadline and peer_meta.exists():\n"
+            "    time.sleep(0.02)\n"
+            "if peer_meta.exists():\n"
+            "    raise SystemExit('failing peer metapath was not cleaned up')\n"
+            "if not (meta / 'marker.txt').is_file() or not ws.is_dir():\n"
+            "    raise SystemExit('sibling cleanup deleted active worker files')\n"
+            "report.write_text('{}')\n"
+        )
+        luals_shim.chmod(0o755)
+        cmd = [sys.executable, str(Path(__file__).resolve()), "--plugin", "status"]
+        procs: list[subprocess.Popen[str]] = []
+        try:
+            for idx in range(2):
+                env = dict(
+                    os.environ,
+                    PATH=f"{shim_bin}{os.pathsep}{os.environ.get('PATH', '')}",
+                    TMPDIR=str(conc_tmp),
+                    TEMP=str(conc_tmp),
+                    TMP=str(conc_tmp),
+                    MARE_BARRIER_FILE=str(barrier_file),
+                    MARE_WORKER_ID=f"w{idx}",
+                    MARE_LUALS_FAIL="1" if idx == 0 else "0",
+                )
+                procs.append(
+                    subprocess.Popen(
+                        cmd,
+                        cwd=ROOT,
+                        env=env,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                        text=True,
+                    )
+                )
+            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+                futures = [pool.submit(p.communicate, timeout=60) for p in procs]
+                outputs = [f.result() for f in futures]
+        finally:
+            for proc in procs:
+                if proc.poll() is None:
+                    proc.kill()
+                try:
+                    proc.communicate(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.communicate()
+        if procs[0].returncode == 0:
+            raise RuntimeError("expected failing barrier worker 0 to exit non-zero")
+        if procs[1].returncode != 0:
+            raise RuntimeError(
+                f"surviving barrier worker 1 failed ({procs[1].returncode}): {outputs[1][0]}{outputs[1][1]}"
+            )
+        if list(conc_tmp.iterdir()):
+            raise RuntimeError(
+                f"barrier test left TMPDIR residue: {list(conc_tmp.iterdir())}"
+            )
+
+    # Verify second-Popen failure terminates and reaps the first started process.
+    spawned: list[subprocess.Popen[str]] = []
+    try:
+        spawned.append(
+            subprocess.Popen(
+                [sys.executable, "-c", "import time; time.sleep(30)"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+        )
+        try:
+            spawned.append(
+                subprocess.Popen(
+                    ["/nonexistent-mare-binary-for-cleanup-test"],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+            )
+        except OSError:
+            pass
+    finally:
+        for proc in spawned:
+            if proc.poll() is None:
+                proc.kill()
+            proc.communicate(timeout=5)
+    if spawned[0].returncode is None:
+        raise RuntimeError("first process was not terminated after second Popen failure")
+
     with isolated_temp_dir("mare-public-api-conc-", base_dir=base_dir) as conc_tmp:
         env = dict(
             os.environ,
@@ -572,24 +756,31 @@ def self_test(base_dir: Path | None = None) -> None:
             TMP=str(conc_tmp),
         )
         cmd = [sys.executable, str(Path(__file__).resolve()), "--plugin", "status"]
-        procs = [
-            subprocess.Popen(
-                cmd,
-                cwd=ROOT,
-                env=env,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-            )
-            for _ in range(2)
-        ]
+        procs = []
         try:
-            outputs = [proc.communicate(timeout=120) for proc in procs]
+            for _ in range(2):
+                procs.append(
+                    subprocess.Popen(
+                        cmd,
+                        cwd=ROOT,
+                        env=env,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                        text=True,
+                    )
+                )
+            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+                futures = [pool.submit(p.communicate, timeout=120) for p in procs]
+                outputs = [f.result() for f in futures]
         finally:
             for proc in procs:
                 if proc.poll() is None:
                     proc.kill()
-                    proc.wait()
+                try:
+                    proc.communicate(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.communicate()
         for idx, (proc, (stdout, stderr)) in enumerate(zip(procs, outputs)):
             if proc.returncode != 0:
                 raise RuntimeError(
