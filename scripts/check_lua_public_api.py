@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -110,8 +111,18 @@ def ast_grep_matches(returncode: int, stdout: str, stderr: str, what: str) -> li
         matches = json.loads(stdout)
     except json.JSONDecodeError as err:
         raise RuntimeError(f"{what} produced invalid JSON: {err}") from err
-    if not isinstance(matches, list) or not all(isinstance(m, dict) for m in matches):
+    if not isinstance(matches, list):
         raise RuntimeError(f"{what} produced {type(matches).__name__}, not an array of matches")
+    for match in matches:
+        # what the callers read: the file and the byte range of the match
+        offset = match.get("range", {}).get("byteOffset") if isinstance(match, dict) else None
+        if not (
+            isinstance(match.get("file") if isinstance(match, dict) else None, str)
+            and isinstance(offset, dict)
+            and isinstance(offset.get("start"), int)
+            and isinstance(offset.get("end"), int)
+        ):
+            raise RuntimeError(f"{what} produced an entry that is not a match: {match!r:.200}")
     return matches
 
 
@@ -314,14 +325,17 @@ def module_violations(workspace: Path, owner: str) -> list[dict]:
 def self_test_ast_grep_failures() -> None:
     """A failing scanner is an error, never "no violations" (LZ164-b)."""
     assert ast_grep_matches(1, "[]\n", "", "probe") == []
-    assert ast_grep_matches(0, '[{"file": "a.lua"}]', "", "probe") == [{"file": "a.lua"}]
+    good = '[{"file": "a.lua", "range": {"byteOffset": {"start": 0, "end": 3}}}]'
+    assert ast_grep_matches(0, good, "", "probe") == json.loads(good)
     for args, expected in [
         ((8, "", "Error: Cannot parse rule"), "probe failed (exit 8): Error: Cannot parse rule"),
         ((0, "[]", "ERROR: a.lua: invalid utf-8"), "probe reported an error: ERROR: a.lua: invalid utf-8"),
         ((1, "", ""), "probe produced no output (expected a JSON array)"),
         ((0, "  \n", ""), "probe produced no output (expected a JSON array)"),
         ((0, '{"file": "a.lua"}', ""), "probe produced dict, not an array of matches"),
-        ((0, "[1, 2]", ""), "probe produced list, not an array of matches"),
+        ((0, "[1, 2]", ""), "probe produced an entry that is not a match: 1"),
+        ((0, "[{}]", ""), "probe produced an entry that is not a match: {}"),
+        ((0, '[{"file": "a.lua"}]', ""), "probe produced an entry that is not a match"),
         ((0, "[{", ""), "probe produced invalid JSON"),
     ]:
         try:
@@ -332,9 +346,61 @@ def self_test_ast_grep_failures() -> None:
             raise AssertionError(f"{args} was accepted as matches")
 
 
+def self_test_scanner_entry_points() -> None:
+    """Both scanners inside `module_violations` (the import parser and the AST scanner) refuse a
+    broken ast-grep: driven through the real entry point with a fake `ast-grep` first on PATH."""
+    with tempfile.TemporaryDirectory(prefix="mare-public-api-fake-sg-") as directory:
+        root = Path(directory)
+        workspace = root / "workspace"
+        workspace_at(workspace)
+        (workspace / "probe.lua").write_text("local x = 1\n")
+        bin_dir = root / "bin"
+        bin_dir.mkdir()
+        fake = bin_dir / "ast-grep"
+        # mode per subcommand: `scan` is the AST scanner, `run` the import parser
+        fake.write_text(
+            "#!/bin/sh\n"
+            'mode="$FAKE_SG_SCAN"; [ "$1" = run ] && mode="$FAKE_SG_RUN"\n'
+            'case "$mode" in\n'
+            "  ok) echo '[]'; exit 1 ;;\n"
+            "  error) echo '[]'; echo 'ERROR: probe.lua: cannot parse' >&2; exit 0 ;;\n"
+            "  empty) exit 0 ;;\n"
+            "  object) echo '{}'; exit 0 ;;\n"
+            "  junk) echo '[{}]'; exit 0 ;;\n"
+            "esac\n"
+        )
+        fake.chmod(0o755)
+        saved = {k: os.environ.get(k) for k in ("PATH", "FAKE_SG_SCAN", "FAKE_SG_RUN")}
+        try:
+            os.environ["PATH"] = f"{bin_dir}{os.pathsep}{saved['PATH'] or ''}"
+            for scan, run, expected in [
+                ("error", "ok", "Lua AST scanner reported an error"),
+                ("empty", "ok", "Lua AST scanner produced no output"),
+                ("object", "ok", "Lua AST scanner produced dict"),
+                ("junk", "ok", "Lua AST scanner produced an entry that is not a match"),
+                ("ok", "error", "Lua import parser reported an error"),
+                ("ok", "empty", "Lua import parser produced no output"),
+                ("ok", "junk", "Lua import parser produced an entry that is not a match"),
+            ]:
+                os.environ["FAKE_SG_SCAN"], os.environ["FAKE_SG_RUN"] = scan, run
+                try:
+                    module_violations(workspace, "probe")
+                except RuntimeError as err:
+                    assert str(err).startswith(expected), f"scan={scan} run={run}: {err}"
+                else:
+                    raise AssertionError(f"scan={scan} run={run}: a broken ast-grep read as no violations")
+        finally:
+            for k, v in saved.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+
+
 def self_test() -> None:
     """Prove that aliases cannot infer undocumented API from implementation files."""
     self_test_ast_grep_failures()
+    self_test_scanner_entry_points()
     with tempfile.TemporaryDirectory(prefix="mare-public-api-test-") as directory:
         workspace = Path(directory) / "workspace"
         workspace_at(workspace)
