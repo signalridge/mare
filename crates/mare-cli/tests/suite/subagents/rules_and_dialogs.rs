@@ -544,18 +544,14 @@ async fn child_approval_completes_after_questions_and_editor_timeouts() {
         assert_ne!(ids[0], ids[1]);
         assert_ne!(ids[1], ids[2]);
         assert_ne!(ids[0], ids[2]);
-        assert_eq!(
-            log,
-            vec![
-                format!("start:{}", ids[0]),
-                format!("end:{}", ids[0]),
-                format!("start:{}", ids[1]),
-                format!("end:{}", ids[1]),
-                format!("start:{}", ids[2]),
-                format!("end:{}", ids[2]),
-            ],
-            "start/end hooks must complete in order and exactly once per wait id"
-        );
+        assert_eq!(log.len(), 6, "expected 3 start + 3 end entries, got {log:?}");
+        for id in &ids {
+            let s_pos = log.iter().position(|e| e == &format!("start:{id}"));
+            let e_pos = log.iter().position(|e| e == &format!("end:{id}"));
+            assert_eq!(log.iter().filter(|e| *e == &format!("start:{id}")).count(), 1, "start count for {id}: {log:?}");
+            assert_eq!(log.iter().filter(|e| *e == &format!("end:{id}")).count(), 1, "end count for {id}: {log:?}");
+            assert!(s_pos < e_pos, "start must precede end for wait id {id}: {log:?}");
+        }
         h.shutdown().await;
     })
     .await;

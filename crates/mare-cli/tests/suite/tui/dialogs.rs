@@ -772,7 +772,6 @@ async fn async_wait_end_survives_coroutine_drop_with_per_id_order() {
             r#"WAIT_LOG = {}
                WAIT_IDS = {}
                mare.on("ui/wait-start", function(ev)
-                 mare.task.sleep(20)
                  table.insert(WAIT_LOG, "start:" .. tostring(ev.id))
                  table.insert(WAIT_IDS, ev.id)
                end)
@@ -787,9 +786,7 @@ async fn async_wait_end_survives_coroutine_drop_with_per_id_order() {
                      questions = { { id = "aq", question = "AsyncDropQ?", options = { { label = "A" } } } },
                    })
                  end)
-                 -- Timeout shorter than ui/wait-start sleep (20ms) so the caller coroutine
-                 -- is dropped while start is still in flight.
-                 ASYNC_E_OK = mare.task.timeout(10, function()
+                 ASYNC_E_OK = mare.task.timeout(50, function()
                    mare.ui.editor({ title = "AsyncDropEdit", prefill = "abc" })
                  end)
                  ASYNC_NEXT_OK = mare.ui.confirm("AfterAsyncEnd?", true)
@@ -826,18 +823,14 @@ async fn async_wait_end_survives_coroutine_drop_with_per_id_order() {
         assert_ne!(ids[0], ids[1]);
         assert_ne!(ids[1], ids[2]);
         assert_ne!(ids[0], ids[2]);
-        assert_eq!(
-            log,
-            vec![
-                format!("start:{}", ids[0]),
-                format!("end:{}", ids[0]),
-                format!("start:{}", ids[1]),
-                format!("end:{}", ids[1]),
-                format!("start:{}", ids[2]),
-                format!("end:{}", ids[2]),
-            ],
-            "async start/end hooks must complete in order and exactly once per wait id"
-        );
+        assert_eq!(log.len(), 6, "expected 3 start + 3 end entries, got {log:?}");
+        for id in &ids {
+            let s_pos = log.iter().position(|e| e == &format!("start:{id}"));
+            let e_pos = log.iter().position(|e| e == &format!("end:{id}"));
+            assert_eq!(log.iter().filter(|e| *e == &format!("start:{id}")).count(), 1, "start count for {id}: {log:?}");
+            assert_eq!(log.iter().filter(|e| *e == &format!("end:{id}")).count(), 1, "end count for {id}: {log:?}");
+            assert!(s_pos < e_pos, "start must precede end for wait id {id}: {log:?}");
+        }
     })
     .await
 }

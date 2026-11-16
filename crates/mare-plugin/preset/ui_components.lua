@@ -739,44 +739,6 @@ do
 			pcall(h, phase, info)
 		end
 	end
-	-- Dispatch wait hooks on an independent worker task so async listeners survive
-	-- coroutine cancellation (__close cannot yield), while preserving FIFO order.
-	local queue_tx, queue_rx = mare.task.channel()
-	local worker_started = false
-	local worker_co
-	local function ensure_worker()
-		if worker_started then
-			return
-		end
-		worker_started = true
-		mare.task.spawn(function()
-			worker_co = coroutine.running()
-			while true do
-				local item = queue_rx:recv()
-				if not item then
-					break
-				end
-				hook(item.phase, item.info)
-				if item.ack then
-					item.ack:send(true)
-				end
-			end
-		end)
-	end
-	local function dispatch(phase, info, sync_wait)
-		if coroutine.running() == worker_co then
-			hook(phase, info)
-			return
-		end
-		ensure_worker()
-		if sync_wait and coroutine.isyieldable() then
-			local ack_tx, ack_rx = mare.task.channel()
-			queue_tx:send({ phase = phase, info = info, ack = ack_tx })
-			pcall(ack_rx.recv, ack_rx)
-		else
-			queue_tx:send({ phase = phase, info = info })
-		end
-	end
 	local function wrap(kind, f)
 		local w = function(...)
 			local a = ...
@@ -796,7 +758,33 @@ do
 					closed = true
 					depth[co] = d > 1 and d - 1 or nil
 					if info then
-						dispatch("end", info, true)
+						-- Synchronously release the host wait counter so UiWaits::until_idle()
+						-- never stalls; the async `ui/wait-end` event is best-effort dispatched
+						-- in a per-call spawned task (preserving caller context/authority,
+						-- without a global queue). If the caller context tears down first,
+						-- `ui/wait-end` may still truncate, while the host count is always freed.
+						local close_fn = rawget(ui, "_wait_close")
+						if close_fn then
+							pcall(close_fn)
+						end
+						local phase = close_fn and "end_emit" or "end"
+						if mare.task and mare.task.spawn then
+							local done_tx, done_rx
+							if coroutine.isyieldable() then
+								done_tx, done_rx = mare.task.channel()
+							end
+							mare.task.spawn(function()
+								hook(phase, info)
+								if done_tx then
+									done_tx:send(true)
+								end
+							end)
+							if done_rx then
+								pcall(done_rx.recv, done_rx)
+							end
+						else
+							hook(phase, info)
+						end
 					end
 				end,
 			})
@@ -804,7 +792,7 @@ do
 				next_id = next_id + 1
 				-- `id` pairs the end with its start (status keeps a stack of open waits)
 				info = { kind = k, title = title ~= nil and tostring(title) or nil, id = next_id }
-				dispatch("start", info, true)
+				hook("start", info)
 			end
 			return f(...)
 		end
