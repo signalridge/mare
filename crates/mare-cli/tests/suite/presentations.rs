@@ -324,7 +324,6 @@ mod pty_graphics {
         session_report: PathBuf,
         new_report: PathBuf,
         cancel_started: PathBuf,
-        cancel_done: PathBuf,
     }
 
     fn start_presentation_pty(
@@ -344,11 +343,8 @@ mod pty_graphics {
             .env("TERM_PROGRAM", "mare-test-pty");
         let session_report = cmd.home_path().join("session.json");
         let cancel_started = cmd.home_path().join("cancel-started");
-        let cancel_done = cmd.home_path().join("cancel-done");
-        cmd = cmd
-            .env("PRESENTATION_SESSION_REPORT", &session_report)
-            .env("PRESENTATION_CANCEL_STARTED", &cancel_started)
-            .env("PRESENTATION_CANCEL_DONE", &cancel_done);
+        cmd =
+            cmd.env("PRESENTATION_SESSION_REPORT", &session_report).env("PRESENTATION_CANCEL_STARTED", &cancel_started);
         if wait_agent_end {
             cmd = cmd.env("PRESENTATION_WAIT_AGENT_END", "1");
         }
@@ -376,7 +372,7 @@ mod pty_graphics {
         let expected = if images { "kitty" } else { "none" };
         assert_eq!(caps["images"], expected, "caps: {caps}");
         p.wait_file(&ready_report);
-        PresentationPty { pty: p, session_report, new_report, cancel_started, cancel_done }
+        PresentationPty { pty: p, session_report, new_report, cancel_started }
     }
 
     #[test]
@@ -394,9 +390,13 @@ mod pty_graphics {
         assert!(offsets.contains(&4) && offsets.contains(&6), "expected offsets 4 and 6, got {offsets:?}");
         let pngs: BTreeSet<&[u8]> = records.iter().map(|r| r.png.as_slice()).collect();
         assert_eq!(pngs.len(), 1, "same PNG data must remain unchanged across occurrences");
-        let sc = p.screen();
-        assert!(sc.contains("before") && sc.contains("after"), "screen:\n{sc}");
         let session = p.wait_file(&session_report);
+        let raw = p.bytes();
+        assert!(
+            find_subslice(&raw, b"before").is_some() && find_subslice(&raw, b"after").is_some(),
+            "missing before/after in PTY output:\n{}",
+            p.screen()
+        );
         let session_path = session["path"].as_str().expect("session path").to_string();
         p.send(b"\x04");
         p.wait_exit(15);
@@ -450,22 +450,29 @@ mod pty_graphics {
             { "text": body, "delay_ms": 30 },
             { "text": "```drawing\nnew generation\n```" }
         ]);
-        let PresentationPty { pty: mut p, cancel_started, cancel_done, .. } =
+        let PresentationPty { pty: mut p, cancel_started, .. } =
             start_presentation_pty(script, &["--no-session"], true, false);
         p.send(b"cancel diagram\r");
         p.wait_raw("CANCEL-TAIL", |raw| find_subslice(raw, b"CANCEL-TAIL").is_some());
         p.wait_file(&cancel_started);
         p.send(b"\x03");
         p.wait_text("interrupted", |s| s.to_ascii_lowercase().contains("interrupted"));
-        p.wait_file(&cancel_done);
+        // Timing-independent terminal output barrier: `slow-cancel` yields once after
+        // `r.cancel:wait()` so any late render delivery is queued ahead of `ctx.ui:invalidate("cancel-barrier")`
+        // on the `UiCmd` FIFO. Seeing `CANCEL-BARRIER-1` in the PTY stream proves the TUI render
+        // loop processed all prior UI commands and flushed that frame. Draining via `wait_exit`
+        // after the next turn ensures no late `variant_png` (`size.0 < size.1`) was emitted.
+        p.wait_raw("CANCEL-BARRIER-1", |raw| find_subslice(raw, b"CANCEL-BARRIER-1").is_some());
         assert!(image_records(&p.bytes()).is_empty(), "cancelled occurrence produced late image bytes");
         p.send(b"next\r");
         p.wait_raw("next turn image", |raw| !image_records(raw).is_empty());
-        for rec in image_records(&p.bytes()) {
-            assert!(rec.size.0 >= rec.size.1, "stale cancelled variant leaked: {:?}", rec.size);
-        }
         p.send(b"\x03\x03");
         p.wait_exit(15);
+        let recs = image_records(&p.bytes());
+        assert!(!recs.is_empty(), "expected next turn image");
+        for rec in recs {
+            assert!(rec.size.0 >= rec.size.1, "stale cancelled variant leaked: {:?}", rec.size);
+        }
 
         let script = json!([{ "text": "```drawing\nslow\ncomplete source\n```" }]);
         let PresentationPty { pty: mut plain, session_report, .. } =
@@ -500,7 +507,7 @@ mod pty_graphics {
             { "text": "```drawing\nslow-cancel\n```\n\nAFTER-GEN" },
             { "text": "```drawing\nnew scope\n```" }
         ]);
-        let PresentationPty { pty: mut p, new_report, cancel_started, cancel_done, .. } =
+        let PresentationPty { pty: mut p, new_report, cancel_started, .. } =
             start_presentation_pty(script, &["--no-session"], true, false);
         p.send(b"old scope\r");
         p.wait_raw("AFTER-GEN", |raw| find_subslice(raw, b"AFTER-GEN").is_some());
@@ -510,14 +517,17 @@ mod pty_graphics {
         p.wait_screen("/new", |s| s.contains("/new"));
         p.send(b"\r");
         p.wait_file(&new_report);
-        p.wait_file(&cancel_done);
+        // Same `UiCmd` FIFO barrier + PTY exit drain as `cancelled_turn_and_no_image_terminal`.
+        p.wait_raw("CANCEL-BARRIER-1", |raw| find_subslice(raw, b"CANCEL-BARRIER-1").is_some());
         assert!(image_records(&p.bytes()).is_empty(), "old generation emitted a late graph");
         p.send(b"new scope\r");
         p.wait_raw("new scope image", |raw| !image_records(raw).is_empty());
-        for rec in image_records(&p.bytes()) {
-            assert!(rec.size.0 >= rec.size.1, "stale old generation variant leaked: {:?}", rec.size);
-        }
         p.send(b"\x03\x03");
         p.wait_exit(15);
+        let recs = image_records(&p.bytes());
+        assert!(!recs.is_empty(), "expected new scope image");
+        for rec in recs {
+            assert!(rec.size.0 >= rec.size.1, "stale old generation variant leaked: {:?}", rec.size);
+        }
     }
 }

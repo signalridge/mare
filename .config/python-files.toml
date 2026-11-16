@@ -10,7 +10,7 @@ max_lines = 515
 [[file]]
 path = "scripts/check_python.py"
 category = "check"
-max_lines = 244
+max_lines = 304
 
 [[file]]
 path = "scripts/test_accept.py"
@@ -137,18 +137,62 @@ max_lines = 302
 path = "evals/tasks/*/tests/check.py"
 category = "eval"
 max_lines = 244
+files = [
+  "evals/tasks/dev-add-feature/tests/check.py",
+  "evals/tasks/dev-multifile-bug/tests/check.py",
+  "evals/tasks/dev-sandbox-escalation/tests/check.py",
+  "evals/tasks/dev-todo-web/tests/check.py",
+  "evals/tasks/pompeii/tests/check.py",
+  "evals/tasks/qin-shi-huang/tests/check.py",
+  "evals/tasks/tools-1-read-modify-read/tests/check.py",
+  "evals/tasks/tools-2-read-before-edit/tests/check.py",
+  "evals/tasks/tools-3-ambiguous-edit/tests/check.py",
+  "evals/tasks/tools-4-apply-patch/tests/check.py",
+  "evals/tasks/tools-5-cd-carries-over/tests/check.py",
+  "evals/tasks/tools-6-parallel-reads/tests/check.py",
+  "evals/tasks/tools-7-background/tests/check.py",
+  "evals/tasks/tools-8-error-recovery/tests/check.py",
+]
 
 [[file]]
 path = "evals/tasks/*/tests/orig/*.py"
 category = "eval"
 max_lines = 54
+files = [
+  "evals/tasks/dev-add-feature/tests/orig/test_cart.py",
+  "evals/tasks/dev-add-feature/tests/orig/test_money.py",
+  "evals/tasks/dev-multifile-bug/tests/orig/test_timesheet.py",
+]
 
 [[file]]
 path = "evals/tasks/*/tests/hidden/*.py"
 category = "eval"
 max_lines = 124
+files = [
+  "evals/tasks/dev-add-feature/tests/hidden/test_coupons_hidden.py",
+  "evals/tasks/dev-multifile-bug/tests/hidden/test_overnight_hidden.py",
+]
 
 [[file]]
 path = "evals/tasks/*/environment/**/*.py"
 category = "eval"
 max_lines = 66
+files = [
+  "evals/tasks/dev-add-feature/environment/repo/shopcart/__init__.py",
+  "evals/tasks/dev-add-feature/environment/repo/shopcart/cart.py",
+  "evals/tasks/dev-add-feature/environment/repo/shopcart/catalog.py",
+  "evals/tasks/dev-add-feature/environment/repo/shopcart/errors.py",
+  "evals/tasks/dev-add-feature/environment/repo/shopcart/money.py",
+  "evals/tasks/dev-add-feature/environment/repo/tests/test_cart.py",
+  "evals/tasks/dev-add-feature/environment/repo/tests/test_money.py",
+  "evals/tasks/dev-multifile-bug/environment/repo/tests/test_timesheet.py",
+  "evals/tasks/dev-multifile-bug/environment/repo/timesheet/__init__.py",
+  "evals/tasks/dev-multifile-bug/environment/repo/timesheet/__main__.py",
+  "evals/tasks/dev-multifile-bug/environment/repo/timesheet/clock.py",
+  "evals/tasks/dev-multifile-bug/environment/repo/timesheet/invoice.py",
+  "evals/tasks/dev-multifile-bug/environment/repo/timesheet/model.py",
+  "evals/tasks/dev-multifile-bug/environment/repo/timesheet/money.py",
+  "evals/tasks/dev-multifile-bug/environment/repo/timesheet/parse.py",
+  "evals/tasks/dev-multifile-bug/environment/repo/timesheet/report.py",
+  "evals/tasks/dev-multifile-bug/environment/repo/timesheet/validate.py",
+]

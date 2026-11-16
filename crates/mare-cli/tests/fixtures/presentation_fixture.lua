@@ -18,12 +18,21 @@ return {
 			end
 		end)
 		local slow_done_tx, slow_done_rx = mare.task.channel()
+		local cancel_seq, cancel_barrier = 0, nil
+		ctx.ui:widget("cancel-barrier", {
+			slot = "above-editor",
+			render = function()
+				return cancel_barrier and mare.ui.Span(cancel_barrier) or nil
+			end,
+		})
 		ctx.ui:markdown_presenter("drawing", {
 			render = function(r)
 				if r.source:find("rpc-cancel", 1, true) then
 					r.cancel:wait()
 					slow_done_tx:send(true)
 				elseif r.source:find("slow-cancel", 1, true) then
+					cancel_seq = cancel_seq + 1
+					local seq = cancel_seq
 					local s = mare.env("PRESENTATION_CANCEL_STARTED")
 					if s then
 						mare.fs.write(s, "1")
@@ -31,10 +40,8 @@ return {
 					r.cancel:wait()
 					mare.task.spawn(function()
 						mare.task.yield()
-						local d = mare.env("PRESENTATION_CANCEL_DONE")
-						if d then
-							mare.fs.write(d, "1")
-						end
+						cancel_barrier = "CANCEL-BARRIER-" .. seq
+						ctx.ui:invalidate("cancel-barrier")
 					end)
 				elseif r.source:find("fence", 1, true) then
 					slow_done_rx:recv()

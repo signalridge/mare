@@ -47,6 +47,10 @@ def list_python_files(root: pathlib.Path) -> tuple[list[str], set[str] | None]:
     return sorted(files), None
 
 
+def is_glob(pattern: str) -> bool:
+    return any(ch in pattern for ch in "*?[")
+
+
 def match_pattern(path: str, pattern: str) -> bool:
     """Match a POSIX relative path against a manifest glob pattern."""
     if "**" in pattern:
@@ -81,6 +85,7 @@ def check_repo(root: pathlib.Path) -> list[str]:
         return ["manifest: [[file]] must be an array of tables"]
 
     py_files, tracked = list_python_files(root)
+    py_file_set = set(py_files)
 
     if tracked is not None:
         for t in sorted(tracked):
@@ -107,10 +112,27 @@ def check_repo(root: pathlib.Path) -> list[str]:
             if not isinstance(mig_id, str) or not mig_id.strip():
                 errors.append(f"entry {pattern}: migrating entry must carry non-empty 'id'")
 
-        hits = [f for f in py_files if match_pattern(f, pattern)]
-        if not hits:
-            errors.append(f"registered path does not match any file: {pattern}")
-            continue
+        if is_glob(pattern):
+            members = entry.get("files")
+            if (
+                not isinstance(members, list)
+                or not members
+                or not all(isinstance(m, str) and m for m in members)
+            ):
+                errors.append(f"entry {pattern}: glob pattern must list expected 'files'")
+                continue
+            for m in members:
+                if not match_pattern(m, pattern):
+                    errors.append(f"entry {pattern}: listed file {m} does not match pattern")
+                elif m not in py_file_set:
+                    errors.append(f"registered file missing: {m} (under {pattern})")
+            member_set = set(members)
+            hits = [f for f in py_files if match_pattern(f, pattern) and f in member_set]
+        else:
+            hits = [f for f in py_files if match_pattern(f, pattern)]
+            if not hits:
+                errors.append(f"registered path does not match any file: {pattern}")
+                continue
 
         for f in hits:
             matched_files[f].append(entry)
@@ -194,6 +216,44 @@ def run_self_test() -> None:
         )
         errs = check_repo(root)
         assert any("does not match any file" in e for e in errs), errs
+
+    with tempfile.TemporaryDirectory() as d:
+        root = setup_tree(
+            pathlib.Path(d),
+            '[[file]]\npath = "evals/tasks/*/tests/check.py"\ncategory = "eval"\nmax_lines = 5\n'
+            'files = ["evals/tasks/t1/tests/check.py", "evals/tasks/t2/tests/check.py"]\n',
+            {"evals/tasks/t1/tests/check.py": "x = 1\n"},
+        )
+        errs = check_repo(root)
+        assert any("evals/tasks/t2/tests/check.py" in e for e in errs), errs
+
+    with tempfile.TemporaryDirectory() as d:
+        root = setup_tree(
+            pathlib.Path(d),
+            '[[file]]\npath = "evals/tasks/*/tests/check.py"\ncategory = "eval"\nmax_lines = 5\n',
+            {"evals/tasks/t1/tests/check.py": "x = 1\n"},
+        )
+        errs = check_repo(root)
+        assert any("must list expected 'files'" in e for e in errs), errs
+
+    with tempfile.TemporaryDirectory() as d:
+        root = setup_tree(
+            pathlib.Path(d),
+            '[[file]]\npath = "evals/tasks/*/tests/check.py"\ncategory = "eval"\nmax_lines = 5\n'
+            'files = ["evals/tasks/t1/tests/check.py"]\n',
+            {"evals/tasks/t1/tests/check.py": "x = 1\n", "evals/tasks/t2/tests/check.py": "x = 1\n"},
+        )
+        errs = check_repo(root)
+        assert any("unregistered python file: evals/tasks/t2/tests/check.py" in e for e in errs), errs
+
+    with tempfile.TemporaryDirectory() as d:
+        root = setup_tree(
+            pathlib.Path(d),
+            '[[file]]\npath = "evals/tasks/*/tests/check.py"\ncategory = "eval"\nmax_lines = 5\n'
+            'files = ["evals/tasks/t1/tests/check.py", "evals/tasks/t2/tests/check.py"]\n',
+            {"evals/tasks/t1/tests/check.py": "x = 1\n", "evals/tasks/t2/tests/check.py": "x = 1\n"},
+        )
+        assert check_repo(root) == [], check_repo(root)
 
     with tempfile.TemporaryDirectory() as d:
         root = setup_tree(
