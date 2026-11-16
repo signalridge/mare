@@ -238,7 +238,10 @@ async fn unknown_group_observation_keeps_the_target_until_the_group_is_seen_empt
     let pid = child.id().unwrap();
     let (feed, feed_rx) = mpsc::channel();
     let (report_tx, report) = mpsc::channel();
-    OBSERVE_HOOKS.lock().unwrap().push((pid, ObserveHook { feed: Some(feed_rx), report: report_tx }));
+    OBSERVE_HOOKS
+        .lock()
+        .unwrap()
+        .push((pid, ObserveHook { feed: Some(feed_rx), proc_root: None, pid_alive: None, report: report_tx }));
     monitor.attach(Some(pid)).unwrap();
     drop(child.stdin.take());
     child.wait().await.unwrap();
@@ -258,19 +261,89 @@ async fn unknown_group_observation_keeps_the_target_until_the_group_is_seen_empt
     assert!(!dir.path().join(".mare").exists());
 }
 
-/// Known defect (FLAKY-SANDBOX): one observation restarts the whole /proc scan whenever any
-/// numeric entry vanishes between readdir and reading its `stat` (mod.rs `scan_process_group`
-/// `std::fs::read(..)?`; `group_has_live_processes` retries up to `MAX_PROC_OBSERVATIONS`). Ordinary
-/// churn of unrelated short-lived processes (a build, a parallel test run) makes every attempt
-/// fail, so the observation never completes: the legacy watcher (`ProcessWatch::wait`) keeps the
-/// target indefinitely and `can_inspect_lifecycle` on kernels without the lifecycle gate reports a
-/// spurious gap. Measured on a 24-core host: 8 shell loops of `/bin/true` → 20/20 observations
-/// "process visibility remained unstable" after 3–12 s each; without the loops 20/20 Ok in 9–60 ms.
-/// Run: `cargo nextest run -p mare-binding --run-ignored ignored-only -E 'test(unrelated_process_churn_does_not_starve_group_observation)'`.
+/// Real-scan conflict end-to-end test: runs `Prepared::from_policy` -> `start_monitor()` ->
+/// `ProcessWatch::wait` -> `group_has_live_processes` -> `scan_process_group` (no `feed` bypass).
+/// While a numeric `/proc/<pid>` entry has missing `stat` and `pid_is_alive` reports the PID as
+/// still alive, `scan_process_group` fails, retries exhaust to an explicit unknown error, and `.mare`
+/// MUST remain on disk. Once the conflict clears (`pid_is_alive` confirms ESRCH), the next real
+/// scan returns `Ok(false)`, the monitor finishes, and `.mare` is released.
+#[tokio::test]
+async fn scan_conflict_keeps_target_via_real_watcher_until_resolved() {
+    use crate::platform::{self, ProcessBackend};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Arc, mpsc};
+    if crate::ossandbox::backend::backend() != Backend::Bwrap {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let fixture = tempfile::tempdir().unwrap();
+    std::fs::create_dir(fixture.path().join("99999")).unwrap();
+    let conflict = Arc::new(AtomicBool::new(true));
+    let conflict_check = Arc::clone(&conflict);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let calls_check = Arc::clone(&calls);
+
+    let prepared = Prepared::from_policy(policy(dir.path()), dir.path()).unwrap();
+    prepared.use_legacy_lifecycle_for_test();
+    let monitor = prepared.start_monitor().unwrap().unwrap();
+    let mut command = tokio::process::Command::new("sh");
+    command.args(["-c", "read _"]).stdin(std::process::Stdio::piped()).kill_on_drop(true);
+    <platform::Process as ProcessBackend>::isolate(&mut command);
+    let mut child = platform::spawn(&mut command).unwrap();
+    let pid = child.id().unwrap();
+    let (report_tx, report) = mpsc::channel();
+    OBSERVE_HOOKS.lock().unwrap().push((
+        pid,
+        ObserveHook {
+            feed: None,
+            proc_root: Some(fixture.path().to_path_buf()),
+            pid_alive: Some(Arc::new(move |_| {
+                calls_check.fetch_add(1, Ordering::SeqCst);
+                Ok(conflict_check.load(Ordering::SeqCst))
+            })),
+            report: report_tx,
+        },
+    ));
+    monitor.attach(Some(pid)).unwrap();
+    drop(child.stdin.take());
+    child.wait().await.unwrap();
+
+    let (observed, released) = report.recv_timeout(Duration::from_secs(60)).expect("the watcher took no observation");
+    assert!(
+        observed.as_ref().is_err_and(|msg| msg.contains("process visibility remained unstable")) && !released,
+        "a real scan conflict must exhaust retries with unstable visibility and keep the target: {observed:?}, released={released}"
+    );
+    let calls_during_conflict = calls.load(Ordering::SeqCst);
+    assert!(
+        calls_during_conflict >= MAX_PROC_OBSERVATIONS,
+        "pid_alive must be invoked across all {MAX_PROC_OBSERVATIONS} retries, got {calls_during_conflict}"
+    );
+    assert!(dir.path().join(".mare").exists(), "the target must stay while scan conflict persists");
+
+    conflict.store(false, Ordering::SeqCst);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        assert!(!remaining.is_zero(), "watcher never observed empty group after conflict resolved");
+        let (observed, released) = report.recv_timeout(remaining).expect("the watcher stopped reporting");
+        if matches!(observed, Ok(false)) && released {
+            break;
+        }
+    }
+    assert!(calls.load(Ordering::SeqCst) > calls_during_conflict, "resolved ESRCH scan must also invoke pid_alive");
+    tokio::time::timeout(Duration::from_secs(60), monitor.finished()).await.expect("monitor never finished");
+    assert!(!dir.path().join(".mare").exists());
+}
+
+/// Regression test for FLAKY-SANDBOX (BWRAP-SCAN): unrelated short-lived process churn must not
+/// starve `/proc` process-group observation, `can_inspect_lifecycle`, or `.mare` target release.
 #[test]
-#[ignore = "known: FLAKY-SANDBOX"]
 fn unrelated_process_churn_does_not_starve_group_observation() {
     use std::os::unix::process::CommandExt;
+    if super::super::mount_inspection::visible_proc().is_err() {
+        eprintln!("skipped: complete procfs visibility is unavailable");
+        return;
+    }
     struct Churn(Vec<std::process::Child>);
     impl Drop for Churn {
         fn drop(&mut self) {
@@ -295,6 +368,12 @@ fn unrelated_process_churn_does_not_starve_group_observation() {
             started.elapsed()
         );
     }
+    if super::super::mount_inspection::visible_proc().is_ok() {
+        assert!(
+            can_inspect_lifecycle(),
+            "unrelated process churn must not make can_inspect_lifecycle report a false gap"
+        );
+    }
 }
 
 #[test]
@@ -308,6 +387,21 @@ fn unreadable_or_malformed_process_stat_is_unknown() {
     std::fs::create_dir(pid.join("stat")).unwrap();
     assert!(scan_process_group(dir.path(), 123).is_err());
     std::fs::remove_dir_all(&pid).unwrap();
+
+    // Deterministic PID-liveness injection covering ESRCH, live PID, and EPERM.
+    let dead = dir.path().join("99998");
+    std::fs::create_dir(&dead).unwrap();
+    TEST_PID_ALIVE.with(|cell| *cell.borrow_mut() = Some(std::sync::Arc::new(|_| Ok(false))));
+    assert!(!scan_process_group(dir.path(), 123).unwrap(), "ENOENT with ESRCH must be tolerated");
+    TEST_PID_ALIVE.with(|cell| *cell.borrow_mut() = Some(std::sync::Arc::new(|_| Ok(true))));
+    assert!(scan_process_group(dir.path(), 123).is_err(), "ENOENT for a live PID must fail");
+    TEST_PID_ALIVE.with(|cell| {
+        *cell.borrow_mut() = Some(std::sync::Arc::new(|_| Err(std::io::Error::from_raw_os_error(libc::EPERM))));
+    });
+    assert!(scan_process_group(dir.path(), 123).is_err(), "ENOENT with EPERM must fail");
+    TEST_PID_ALIVE.with(|cell| *cell.borrow_mut() = None);
+    std::fs::remove_dir_all(&dead).unwrap();
+
     let live = dir.path().join(std::process::id().to_string());
     std::fs::create_dir(&live).unwrap();
     assert!(scan_process_group(dir.path(), 123).is_err(), "ENOENT for a live PID is not proof of exit");
@@ -399,7 +493,10 @@ async fn exited_wrapper_retains_target_while_group_member_is_live() {
     let pid = child.id().unwrap();
     // the watcher reports each real observation, so the test knows it has *seen* the member
     let (report_tx, report) = std::sync::mpsc::channel();
-    OBSERVE_HOOKS.lock().unwrap().push((pid, ObserveHook { feed: None, report: report_tx }));
+    OBSERVE_HOOKS
+        .lock()
+        .unwrap()
+        .push((pid, ObserveHook { feed: None, proc_root: None, pid_alive: None, report: report_tx }));
     struct KillGroup(u32);
     impl Drop for KillGroup {
         fn drop(&mut self) {

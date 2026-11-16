@@ -71,6 +71,9 @@ thread_local! {
     pub(super) static FAIL_PROC_INSPECTION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Scan this directory instead of /proc (a fixture tree), for deterministic retry checks.
     pub(super) static TEST_PROC_ROOT: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+    /// Override PID liveness checks in scan_process_group for deterministic ESRCH/live/EPERM tests.
+    pub(super) static TEST_PID_ALIVE: std::cell::RefCell<Option<std::sync::Arc<dyn Fn(u32) -> std::io::Result<bool> + Send + Sync>>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// Test seam for the legacy group watcher (`ProcessWatch::wait`), registered per watched pid
@@ -80,6 +83,8 @@ thread_local! {
 #[cfg(test)]
 pub(super) struct ObserveHook {
     pub(super) feed: Option<std::sync::mpsc::Receiver<std::io::Result<bool>>>,
+    pub(super) proc_root: Option<PathBuf>,
+    pub(super) pid_alive: Option<std::sync::Arc<dyn Fn(u32) -> std::io::Result<bool> + Send + Sync>>,
     pub(super) report: std::sync::mpsc::Sender<(Result<bool, String>, bool)>,
 }
 
@@ -279,6 +284,15 @@ impl ProcessWatch {
             let mut hooks = OBSERVE_HOOKS.lock().unwrap();
             hooks.iter().position(|(p, _)| *p == pid).map(|i| hooks.swap_remove(i).1)
         };
+        #[cfg(test)]
+        if let Some(hook) = &hook {
+            if let Some(root) = &hook.proc_root {
+                TEST_PROC_ROOT.with(|cell| *cell.borrow_mut() = Some(root.clone()));
+            }
+            if let Some(pid_alive) = &hook.pid_alive {
+                TEST_PID_ALIVE.with(|cell| *cell.borrow_mut() = Some(pid_alive.clone()));
+            }
+        }
         loop {
             #[cfg(test)]
             let observed = match hook.as_ref().and_then(|h| h.feed.as_ref()) {
@@ -317,8 +331,9 @@ pub(crate) fn group_has_live_processes(group: u32) -> std::io::Result<bool> {
     if FAIL_PROC_INSPECTION.with(|flag| flag.get()) {
         return Err(std::io::Error::other("injected procfs failure"));
     }
-    // A process can disappear between readdir and stat. Restart the entire observation; a
-    // persistent ENOENT (including one disguised by access policy) remains an error.
+    // A process can disappear between readdir and stat. Ignore entries whose PID is confirmed
+    // dead (ESRCH), and retry the observation only if a still-live process returned ENOENT/ESRCH
+    // (e.g., access policy); persistent failures remain an error ("unknown").
     #[cfg(test)]
     let proc_root = TEST_PROC_ROOT.with(|root| root.borrow().clone()).unwrap_or_else(|| PathBuf::from("/proc"));
     #[cfg(not(test))]
@@ -332,11 +347,31 @@ pub(crate) fn group_has_live_processes(group: u32) -> std::io::Result<bool> {
                 }
                 return Ok(live);
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => std::thread::yield_now(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound || e.raw_os_error() == Some(libc::ESRCH) => {
+                std::thread::yield_now();
+            }
             Err(e) => return Err(e),
         }
     }
     Err(std::io::Error::other("process visibility remained unstable"))
+}
+
+fn pid_is_alive(pid: u32) -> std::io::Result<bool> {
+    #[cfg(test)]
+    if let Some(check) = TEST_PID_ALIVE.with(|cell| cell.borrow().clone()) {
+        return check(pid);
+    }
+    let Ok(pid_t) = libc::pid_t::try_from(pid) else {
+        return Err(std::io::Error::from(std::io::ErrorKind::InvalidInput));
+    };
+    if pid_t <= 0 {
+        return Err(std::io::Error::from(std::io::ErrorKind::InvalidInput));
+    }
+    if unsafe { libc::kill(pid_t, 0) } == 0 {
+        return Ok(true);
+    }
+    let err = std::io::Error::last_os_error();
+    if err.raw_os_error() == Some(libc::ESRCH) { Ok(false) } else { Err(err) }
 }
 
 fn scan_process_group(proc_root: &Path, group: u32) -> std::io::Result<bool> {
@@ -352,14 +387,25 @@ fn scan_process_group(proc_root: &Path, group: u32) -> std::io::Result<bool> {
     });
     for entry in std::fs::read_dir(proc_root)? {
         let entry = entry?;
-        if entry.file_name().to_string_lossy().parse::<u32>().is_err() {
+        let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else {
             continue;
-        }
-        // ENOENT can be produced by access policy as well as process exit. Retry the whole
-        // observation instead of treating any unreadable numeric entry as absent.
+        };
+        // ENOENT/ESRCH on stat can be produced by process exit or by access policy. Only ignore it
+        // when pid_is_alive confirms the process is genuinely gone (ESRCH); if it is still live
+        // or the check fails (e.g., EPERM), propagate the error so the observation retries or
+        // reports unknown.
         // comm is an arbitrary byte sequence, not necessarily UTF-8. Only the numeric fields
         // after the final closing parenthesis are interpreted as ASCII.
-        let stat = std::fs::read(entry.path().join("stat"))?;
+        let stat = match std::fs::read(entry.path().join("stat")) {
+            Ok(stat) => stat,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound || e.raw_os_error() == Some(libc::ESRCH) => {
+                match pid_is_alive(pid) {
+                    Ok(false) => continue,
+                    Ok(true) | Err(_) => return Err(e),
+                }
+            }
+            Err(e) => return Err(e),
+        };
         let end = stat
             .windows(2)
             .rposition(|bytes| bytes == b") ")
