@@ -1477,9 +1477,11 @@ async fn queued_follow_up_with_registered_value_stays_projected_after_steer_cons
 async fn prompt_content_and_busy_custom_follow_up_project_registered_values_in_public_events() {
     local(async {
         let env = TestEnv::new().await;
+        // The model's reply and the tool's result both carry the registered value, so
+        // agent/turn-end (message + results) and message-start/-end really have it as input.
         let script = json!([
             { "tool_calls": [{ "name": "pause_probe", "arguments": {} }] },
-            { "text": "first done" },
+            { "text": "first done STRUCTURED_CUSTOM_SECRET_73" },
             { "text": "followup done" }
         ]);
         let h = env
@@ -1514,7 +1516,7 @@ async fn prompt_content_and_busy_custom_follow_up_project_registered_values_in_p
                 execute = function()
                     tool_entered_tx:send(true)
                     tool_release_rx:recv()
-                    return { content = "ok" }
+                    return { content = "ok " .. secret }
                 end,
             })
             local agent = C:inject("agent")
@@ -1537,13 +1539,30 @@ async fn prompt_content_and_busy_custom_follow_up_project_registered_values_in_p
             tool_release_tx:send(true)
             local res = done_rx:recv()
             assert(not res.error, "prompt failed: " .. tostring(res.error))
-            assert(#PUBLIC_PAYLOADS >= 4, "expected public events to be captured")
-            assert((CAPTURED_EVENTS["agent/message-start"] or 0) >= 1, "expected agent/message-start event")
-            assert((CAPTURED_EVENTS["agent/message-end"] or 0) >= 1, "expected agent/message-end event")
-            assert((CAPTURED_EVENTS["agent/turn-end"] or 0) >= 1, "expected agent/turn-end event")
             for _, entry in ipairs(PUBLIC_PAYLOADS) do
                 assert(not entry:find(secret, 1, true), "raw secret leaked in public event: " .. entry)
             end
+            -- each event that carried the value shows its reference instead (not just "an event came")
+            local function carried(prefix)
+                for _, entry in ipairs(PUBLIC_PAYLOADS) do
+                    if entry:sub(1, #prefix) == prefix and entry:find(KEEP.reference, 1, true) then
+                        return true
+                    end
+                end
+                return false
+            end
+            local turn_results, turn_message = false, false
+            for _, entry in ipairs(PUBLIC_PAYLOADS) do
+                if entry:sub(1, 15) == "agent/turn-end:" then
+                    local ev = mare.json.decode(entry:sub(16))
+                    if mare.json.encode(ev.results or {}):find(KEEP.reference, 1, true) then turn_results = true end
+                    if mare.json.encode(ev.message or {}):find(KEEP.reference, 1, true) then turn_message = true end
+                end
+            end
+            assert(turn_results, "agent/turn-end results (tool output) must carry the reference")
+            assert(turn_message, "agent/turn-end message (model reply) must carry the reference")
+            assert(carried("agent/message-start:"), "agent/message-start must carry the reference")
+            assert(carried("agent/message-end:"), "agent/message-end must carry the reference")
         "#,
         )
         .await;
