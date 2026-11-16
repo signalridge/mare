@@ -172,11 +172,27 @@ impl ProgressTracker {
 pub(crate) struct ProgressTrackingTransport<T> {
     inner: T,
     tracker: Arc<ProgressTracker>,
+    #[cfg(test)]
+    on_progress_received: Option<mpsc::UnboundedSender<rmcp::model::ProgressToken>>,
 }
 
 impl<T> ProgressTrackingTransport<T> {
     pub(crate) fn new(inner: T, tracker: Arc<ProgressTracker>) -> Self {
-        Self { inner, tracker }
+        Self {
+            inner,
+            tracker,
+            #[cfg(test)]
+            on_progress_received: None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_progress_received_tx(
+        inner: T,
+        tracker: Arc<ProgressTracker>,
+        tx: mpsc::UnboundedSender<rmcp::model::ProgressToken>,
+    ) -> Self {
+        Self { inner, tracker, on_progress_received: Some(tx) }
     }
 }
 
@@ -205,6 +221,10 @@ impl<T: rmcp::transport::Transport<RoleClient>> rmcp::transport::Transport<RoleC
                     seq,
                 }),
             });
+            #[cfg(test)]
+            if let Some(ref tx) = self.on_progress_received {
+                let _ = tx.send(p.params.progress_token.clone());
+            }
         }
         msg
     }

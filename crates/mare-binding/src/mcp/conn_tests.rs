@@ -1026,18 +1026,18 @@ async fn initialize_failure_and_cancel_reclaim_progress_tokens() {
         let (client_write, remote_read) = tokio::io::duplex(65536);
         let handler = inner.handler();
         let tracker = handler.progress_tracker.clone();
-        let tracked = crate::mcp::conn_handler::ProgressTrackingTransport::new(
+        let (recv_tx, mut recv_rx) = tokio::sync::mpsc::unbounded_channel();
+        let tracked = crate::mcp::conn_handler::ProgressTrackingTransport::with_progress_received_tx(
             rmcp::transport::IntoTransport::into_transport((client_read, client_write)),
             tracker.clone(),
+            recv_tx,
         );
 
-        let (sent_tx, sent_rx) = oneshot::channel();
         let _server = tokio::spawn(async move {
             let mut reader = tokio::io::BufReader::new(remote_read);
             let mut line = String::new();
             reader.read_line(&mut line).await.unwrap();
             send_progress_notifications(&mut writer, "cancel-tok", 3).await;
-            let _ = sent_tx.send(());
             std::future::pending::<()>().await;
             drop(writer);
         });
@@ -1045,8 +1045,21 @@ async fn initialize_failure_and_cancel_reclaim_progress_tokens() {
         let ct = CancellationToken::new();
         let ct_cancel = ct.clone();
         let cancel_task = tokio::spawn(async move {
-            let _ = sent_rx.await;
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            if tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                for i in 0..3 {
+                    let tok = recv_rx.recv().await.expect("transport must receive progress notification");
+                    assert_eq!(
+                        tok,
+                        ProgressToken(rmcp::model::NumberOrString::String(format!("cancel-tok-{i}").into()))
+                    );
+                }
+            })
+            .await
+            .is_err()
+            {
+                ct_cancel.cancel();
+                panic!("timed out waiting for 3 progress notifications before initialize cancel");
+            }
             ct_cancel.cancel();
         });
 
