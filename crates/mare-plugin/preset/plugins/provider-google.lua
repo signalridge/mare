@@ -164,9 +164,145 @@ local call_counter = 0
 
 --- new_parser(sink, on_error?) — `on_error(api_err)` turns a mid-stream `{"error": …}` into the
 --- error raised at the end (the provider passes llm:stream_error so code / status count).
+--- Parse and strictly validate a JSONPath string like "$.operations[0].action" or "$.items[]".
+local function parse_json_path(raw_path)
+	if type(raw_path) ~= "string" or raw_path == "" or raw_path:sub(1, 1) ~= "$" then
+		return nil, false
+	end
+	local is_array_term = raw_path:sub(-2) == "[]"
+	local path = is_array_term and raw_path:sub(1, -3) or raw_path
+	if #path <= 1 then
+		return nil, is_array_term
+	end
+	local segments = {}
+	local pos = 2
+	local len = #path
+	while pos <= len do
+		local ch = path:sub(pos, pos)
+		if ch == "." then
+			pos = pos + 1
+			if pos > len then
+				return nil, is_array_term
+			end
+			local next_ch = path:sub(pos, pos)
+			if next_ch == "." or next_ch == "[" then
+				return nil, is_array_term
+			end
+			local dot_or_br = path:find("[%.%[]", pos)
+			local key = dot_or_br and path:sub(pos, dot_or_br - 1) or path:sub(pos)
+			if key == "" or key:find("]", 1, true) then
+				return nil, is_array_term
+			end
+			segments[#segments + 1] = key
+			pos = dot_or_br or (len + 1)
+		elseif ch == "[" then
+			local close = path:find("]", pos + 1, true)
+			if not close then
+				return nil, is_array_term
+			end
+			local inner = path:sub(pos + 1, close - 1)
+			if not inner:match("^%d+$") then
+				return nil, is_array_term
+			end
+			segments[#segments + 1] = tonumber(inner)
+			pos = close + 1
+			if pos <= len then
+				local after = path:sub(pos, pos)
+				if after ~= "." and after ~= "[" then
+					return nil, is_array_term
+				end
+			end
+		else
+			return nil, is_array_term
+		end
+	end
+	return #segments > 0 and segments or nil, is_array_term
+end
+
+--- Apply Gemini 3 streaming `partialArgs` into `target` table. Returns an error string if invalid.
+local function apply_partial_args(target, partial_args, lossless_partial_args, incomplete_paths)
+	local json_null = mare.json and mare.json.null
+	for i, arg in ipairs(partial_args) do
+		if type(arg) ~= "table" then
+			return "partialArgs entry is not an object"
+		end
+		local larg = type(lossless_partial_args) == "table" and lossless_partial_args[i] or nil
+		local segments, is_array_term = parse_json_path(arg.jsonPath)
+		if not segments then
+			return "partialArgs entry missing or invalid jsonPath"
+		end
+		if incomplete_paths then
+			if arg.willContinue == true then
+				incomplete_paths[arg.jsonPath] = true
+			else
+				incomplete_paths[arg.jsonPath] = nil
+			end
+		end
+		local cur = target
+		for s = 1, #segments - 1 do
+			local seg = segments[s]
+			local key = type(seg) == "number" and (seg + 1) or seg
+			local next_seg = segments[s + 1]
+			if cur[key] == nil or cur[key] == json_null then
+				cur[key] = type(next_seg) == "number" and mare.json.array() or {}
+			end
+			cur = cur[key]
+		end
+		local leaf = segments[#segments]
+		local leaf_key = type(leaf) == "number" and (leaf + 1) or leaf
+		local existing = cur[leaf_key]
+		if arg.stringValue ~= nil then
+			if type(existing) == "string" then
+				cur[leaf_key] = existing .. arg.stringValue
+			else
+				cur[leaf_key] = arg.stringValue
+			end
+		elseif arg.numberValue ~= nil then
+			cur[leaf_key] = larg and larg.numberValue or arg.numberValue
+		elseif arg.boolValue ~= nil then
+			cur[leaf_key] = arg.boolValue
+		elseif arg.nullValue ~= nil or (larg and larg.nullValue ~= nil) then
+			cur[leaf_key] = json_null
+		elseif existing == nil and arg.willContinue ~= true then
+			cur[leaf_key] = is_array_term and mare.json.array() or {}
+		end
+	end
+	return nil
+end
+
 function M.new_parser(sink, on_error)
 	local stream = require("mare_lib")
-	local P = { content = {}, usage = nil, finish = nil, ids = {} }
+	local P = { content = {}, usage = nil, finish = nil, ids = {}, active_tool = nil }
+
+	local function finalize_active_tool(from_end)
+		local tc = P.active_tool
+		if not tc then
+			return
+		end
+		P.active_tool = nil
+		local perr = tc.parse_error
+		if not perr and (next(tc.incomplete_paths) ~= nil or (from_end and tc.incomplete_call)) then
+			perr = "incomplete streaming functionCall (willContinue=true)"
+		end
+		P.content[#P.content + 1] = {
+			type = "tool_call",
+			id = tc.id,
+			name = tc.name,
+			arguments = not perr and tc.args or nil,
+			parse_error = perr,
+			signature = tc.signature,
+		}
+	end
+
+	local function next_call_id(fc)
+		local id = type(fc.id) == "string" and fc.id ~= "" and fc.id or nil
+		if not id or P.ids[id] then
+			call_counter = call_counter + 1
+			id = ("%s_%d_%d"):format(fc.name or "call", math.floor(mare.task.now()), call_counter)
+		end
+		P.ids[id] = true
+		return id
+	end
 
 	local function last_of(kind)
 		local b = P.content[#P.content]
@@ -209,22 +345,61 @@ function M.new_parser(sink, on_error)
 						lossless_parts = type(candidate.content) == "table" and candidate.content.parts or {}
 					end
 					local fc = part.functionCall
-					local id = type(fc.id) == "string" and fc.id ~= "" and fc.id or nil
-					if not id or P.ids[id] then
-						call_counter = call_counter + 1
-						id = ("%s_%d_%d"):format(fc.name or "call", math.floor(mare.task.now()), call_counter)
+					local lfc = lossless_parts[part_index].functionCall
+					local is_streaming = fc.partialArgs ~= nil or (fc.name ~= nil and fc.willContinue == true)
+					local is_terminal = fc.name == nil
+						and fc.args == nil
+						and fc.partialArgs == nil
+						and fc.willContinue == nil
+					if is_streaming then
+						if fc.name ~= nil then
+							finalize_active_tool(true)
+							local id = next_call_id(fc)
+							sink({ type = "tool_call_start", id = id, name = fc.name })
+							P.active_tool = {
+								id = id,
+								name = fc.name,
+								args = {},
+								signature = part.thoughtSignature,
+								incomplete_call = fc.willContinue == true,
+								incomplete_paths = {},
+							}
+						end
+						if P.active_tool and type(fc.partialArgs) == "table" then
+							if part.thoughtSignature and not P.active_tool.signature then
+								P.active_tool.signature = part.thoughtSignature
+							end
+							local perr = apply_partial_args(
+								P.active_tool.args,
+								fc.partialArgs,
+								lfc and lfc.partialArgs,
+								P.active_tool.incomplete_paths
+							)
+							if perr and not P.active_tool.parse_error then
+								P.active_tool.parse_error = perr
+							end
+							P.active_tool.incomplete_call = fc.willContinue == true
+							if not P.active_tool.incomplete_call and next(P.active_tool.incomplete_paths) == nil then
+								finalize_active_tool(false)
+							end
+						end
+					elseif is_terminal and P.active_tool then
+						P.active_tool.incomplete_call = false
+						finalize_active_tool(false)
+					else
+						finalize_active_tool(true)
+						local id = next_call_id(fc)
+						sink({ type = "tool_call_start", id = id, name = fc.name })
+						local arguments = lfc.args
+						P.content[#P.content + 1] = {
+							type = "tool_call",
+							id = id,
+							name = fc.name,
+							arguments = arguments,
+							parse_error = type(arguments) ~= "table" and "arguments are not a JSON object" or nil,
+							signature = part.thoughtSignature,
+						}
 					end
-					P.ids[id] = true
-					sink({ type = "tool_call_start", id = id, name = fc.name })
-					local arguments = lossless_parts[part_index].functionCall.args
-					P.content[#P.content + 1] = {
-						type = "tool_call",
-						id = id,
-						name = fc.name,
-						arguments = arguments,
-						parse_error = type(arguments) ~= "table" and "arguments are not a JSON object" or nil,
-						signature = part.thoughtSignature,
-					}
 				elseif part.text ~= nil then
 					local kind = part.thought and "thinking" or "text"
 					local b = last_of(kind)
@@ -249,7 +424,7 @@ function M.new_parser(sink, on_error)
 				output = (u.candidatesTokenCount or 0) + (u.thoughtsTokenCount or 0),
 				cache_read = cached,
 				cache_write = 0,
-				reasoning = u.thoughtsTokenCount or 0,
+				reasoning = tonumber(u.thoughtsTokenCount),
 			}
 		end
 	end
@@ -271,6 +446,7 @@ function M.new_parser(sink, on_error)
 		if not P.finish then
 			error({ message = "Google: stream closed before finishReason", kind = "stream_closed" })
 		end
+		finalize_active_tool(true)
 		local has_tool = false
 		local content = {}
 		for _, b in ipairs(P.content) do
@@ -280,11 +456,33 @@ function M.new_parser(sink, on_error)
 			end
 		end
 		-- truncation wins over tool calls: an incomplete response never runs tools (SPEC §3.6)
-		local FILTERED = { SAFETY = true, RECITATION = true, PROHIBITED_CONTENT = true, BLOCKLIST = true, SPII = true }
-		local stop = P.finish == "MAX_TOKENS" and "length"
-			or (FILTERED[P.finish] and "filtered")
-			or (has_tool and "tool_use" or "stop")
-		return { role = "assistant", content = content, usage = P.usage or {}, stop_reason = stop }
+		local FILTERED = {
+			SAFETY = true,
+			RECITATION = true,
+			PROHIBITED_CONTENT = true,
+			BLOCKLIST = true,
+			SPII = true,
+			IMAGE_SAFETY = true,
+			IMAGE_PROHIBITED_CONTENT = true,
+			IMAGE_RECITATION = true,
+			IMAGE_OTHER = true,
+		}
+		local msg = { role = "assistant", content = content, usage = P.usage or {} }
+		if P.finish == "MAX_TOKENS" or P.finish == "CONTINUATION" then
+			msg.stop_reason = "length"
+		elseif FILTERED[P.finish] then
+			msg.stop_reason = "filtered"
+			msg.raw_stop_reason = P.finish
+			msg.error = ("the model output was filtered (%s)"):format(P.finish)
+		elseif P.finish == "STOP" then
+			msg.stop_reason = has_tool and "tool_use" or "stop"
+		else
+			-- pi google-shared.ts:500-530: MALFORMED_FUNCTION_CALL, OTHER, etc. are errors, not "stop"
+			msg.stop_reason = "error"
+			msg.raw_stop_reason = P.finish
+			msg.error = "Provider finishReason: " .. tostring(P.finish)
+		end
+		return msg
 	end
 
 	return P

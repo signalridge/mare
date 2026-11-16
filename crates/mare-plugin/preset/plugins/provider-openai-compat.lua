@@ -203,7 +203,7 @@ function M.parse_usage(u, opts)
 		output = tonumber(u.completion_tokens) or 0,
 		cache_read = cached,
 		cache_write = written,
-		reasoning = tonumber(cdetails.reasoning_tokens) or 0,
+		reasoning = tonumber(cdetails.reasoning_tokens) or tonumber(u.reasoning_tokens),
 	}
 	if opts and opts.is_openrouter then
 		local reported = require("mare_lib").openrouter_cost(u)
@@ -273,10 +273,16 @@ function M.new_parser(sink, on_error, opts)
 			P.error = type(d.error) == "table" and d.error or { message = tostring(d.error) }
 			return true
 		end
-		if type(d.usage) == "table" then
-			P.usage = M.parse_usage(d.usage, opts)
-		end
 		local c = d.choices and d.choices[1]
+		local raw_usage = (type(d.usage) == "table" and next(d.usage) ~= nil and d.usage)
+			or (c and type(c.usage) == "table" and next(c.usage) ~= nil and c.usage)
+			or nil
+		if raw_usage then
+			local parsed = M.parse_usage(raw_usage, opts)
+			if parsed then
+				P.usage = parsed
+			end
+		end
 		if not c then
 			return
 		end
@@ -286,9 +292,18 @@ function M.new_parser(sink, on_error, opts)
 			stream.stream_append(P, "thinking", r)
 			sink({ type = "thinking_delta", delta = r })
 		end
+		local gextra = type(delta.extra_content) == "table"
+				and type(delta.extra_content.google) == "table"
+				and delta.extra_content.google
+			or nil
 		if type(delta.content) == "string" and delta.content ~= "" then
-			stream.stream_append(P, "text", delta.content)
-			sink({ type = "text_delta", delta = delta.content })
+			if gextra and gextra.thought == true then
+				stream.stream_append(P, "thinking", delta.content)
+				sink({ type = "thinking_delta", delta = delta.content })
+			else
+				stream.stream_append(P, "text", delta.content)
+				sink({ type = "text_delta", delta = delta.content })
+			end
 		end
 		-- real servers send arguments before the name, or no id at all (Kimi
 		-- chat-completions-stream.ts, MIT): buffer arguments until the name is known, synthesize an
@@ -338,6 +353,9 @@ function M.new_parser(sink, on_error, opts)
 		if P.finish == "network_error" then
 			-- pi openai-completions.ts:1579: the upstream connection dropped mid-answer
 			error({ message = "provider reported finish_reason network_error", kind = "transport" })
+		elseif P.finish == "error" then
+			-- magpie fallback.go:3984-4000: 200 stream ending with finish_reason="error" is a failure
+			error({ message = "provider reported finish_reason error", kind = "server", usage = P.usage })
 		end
 		local content = {}
 		if P.thinking ~= "" then
@@ -367,16 +385,36 @@ function M.new_parser(sink, on_error, opts)
 				raw_arguments = perr and c.args or nil,
 			}
 		end
+		local FILTERED_REASONS = {
+			content_filter = true,
+			sensitive = true,
+			data_inspection_failed = true,
+			DataInspectionFailed = true,
+			censorship_blocked = true,
+		}
+		local NORMAL_REASONS = {
+			stop = true,
+			["end"] = true,
+			tool_calls = true,
+			function_call = true,
+		}
 		-- truncation wins over tool calls: an incomplete response never runs tools (SPEC §3.6)
-		local stop = "stop"
+		local msg = { role = "assistant", content = content, usage = P.usage or {} }
 		if P.finish == "length" then
-			stop = "length"
-		elseif P.finish == "content_filter" then
-			stop = "filtered"
-		elseif #P.calls > 0 then
-			stop = "tool_use"
+			msg.stop_reason = "length"
+		elseif FILTERED_REASONS[P.finish] then
+			msg.stop_reason = "filtered"
+			msg.raw_stop_reason = P.finish
+			msg.error = ("the model output was filtered (%s)"):format(P.finish)
+		elseif NORMAL_REASONS[P.finish] then
+			msg.stop_reason = #P.calls > 0 and "tool_use" or "stop"
+		else
+			-- pi openai-completions.ts:1582: unknown finish_reason must not silently become "stop"
+			msg.stop_reason = "error"
+			msg.raw_stop_reason = P.finish
+			msg.error = "Provider finish_reason: " .. tostring(P.finish)
 		end
-		return { role = "assistant", content = content, usage = P.usage or {}, stop_reason = stop }
+		return msg
 	end
 
 	return P

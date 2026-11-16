@@ -479,10 +479,44 @@ function M.new_parser(sink, on_error, opts)
 			local function num(v)
 				return type(v) == "number" and v or nil
 			end
-			P.usage.input = num(u.input_tokens) or P.usage.input
+			local iter_input, iter_cache_read, iter_cache_write
+			if type(u.iterations) == "table" and #u.iterations > 0 then
+				local sum_in, sum_cr, sum_cw = 0, 0, 0
+				local has_in, has_cr, has_cw = false, false, false
+				for _, it in ipairs(u.iterations) do
+					if type(it) == "table" then
+						if num(it.input_tokens) then
+							sum_in = sum_in + it.input_tokens
+							has_in = true
+						end
+						if num(it.cache_read_input_tokens) then
+							sum_cr = sum_cr + it.cache_read_input_tokens
+							has_cr = true
+						end
+						if num(it.cache_creation_input_tokens) then
+							sum_cw = sum_cw + it.cache_creation_input_tokens
+							has_cw = true
+						end
+					end
+				end
+				if has_in then
+					iter_input = sum_in
+				end
+				if has_cr then
+					iter_cache_read = sum_cr
+				end
+				if has_cw then
+					iter_cache_write = sum_cw
+				end
+			end
+			P.usage.input = num(u.input_tokens) or iter_input or P.usage.input
 			P.usage.output = num(u.output_tokens) or P.usage.output
-			P.usage.cache_read = num(u.cache_read_input_tokens) or P.usage.cache_read
-			apply_cache_write(u)
+			P.usage.cache_read = num(u.cache_read_input_tokens) or iter_cache_read or P.usage.cache_read
+			if iter_cache_write and u.cache_creation_input_tokens == nil and type(u.cache_creation) ~= "table" then
+				apply_cache_write({ cache_creation_input_tokens = iter_cache_write })
+			else
+				apply_cache_write(u)
+			end
 			local details = type(u.output_tokens_details) == "table" and u.output_tokens_details or {}
 			P.usage.reasoning = num(details.thinking_tokens) or P.usage.reasoning
 			if opts and opts.is_openrouter then

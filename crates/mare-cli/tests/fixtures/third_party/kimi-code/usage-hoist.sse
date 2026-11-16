@@ -1,0 +1,3 @@
+data: {"id":"chat-kimi","choices":[{"delta":{"content":"ok"},"finish_reason":"stop","usage":{"prompt_tokens":5,"completion_tokens":1}}]}
+
+data: [DONE]

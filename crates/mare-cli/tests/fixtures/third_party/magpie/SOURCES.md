@@ -1,0 +1,11 @@
+# Third-Party Fixtures: magpie
+
+Source repository: `yetone/magpie@f9807c5`
+License: MIT (`Copyright (c) 2026 yetone`)
+
+| Local file | Original path | Type | Notes |
+|---|---|---|---|
+| `reasoning-uncounted-deepseek-anthropic.sse` | `internal/gateway/testdata/reasoning-uncounted-deepseek-anthropic.sse` | Real recording | 2026-10-31, DeepSeek V4 Pro Messages endpoint; thinking deltas without `thinking_tokens` in `message_delta.usage`. |
+| `copilot_rotating_ids.sse` | `internal/gateway/testdata/copilot_rotating_ids.sse` | Real recording | Copilot `gpt-5.5` Responses SSE rotating `item_id` per event while `output_index` stays stable. |
+| `vertex_openai_thoughts.sse` | `internal/gateway/testdata/vertex_openai_thoughts.sse` | Real recording | Vertex OpenAI-compatible `gemini-3.8-flash` Chat SSE using `delta.extra_content.google.thought`. |
+| `clinepass_stream.sse` | `internal/gateway/testdata/clinepass_stream.sse` | Real recording | ClinePass DeepSeek V4.1 Flash Chat SSE (MIT, originally from `wkeking/clinepass-channel-monitor`) with `provider_metadata`, `cost`, and `reasoning_tokens: 16`. |

@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 mod anthropic_cache_usage;
 mod auth;
 mod errors;
+mod finish_and_usage;
 mod golden_wire;
 mod models;
 mod openai;

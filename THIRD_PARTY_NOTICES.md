@@ -940,3 +940,17 @@ and the first Codex section above). Upstream `NOTICE` attribution retained in
     This project includes code derived from Ratatui (https://github.com/ratatui/ratatui), licensed under the MIT license.
     Copyright (c) 2016-2022 Florian Dehau
     Copyright (c) 2023-2025 The Ratatui Developers
+
+## Vercel AI SDK — test stream fixtures (Apache License 2.0)
+
+`crates/mare-cli/tests/fixtures/third_party/vercel-ai/*.chunks.txt` are unmodified stream
+fixtures from Vercel AI SDK (`vercel/ai@8ba3940`):
+- `packages/openai-compatible/src/chat/__fixtures__/placeholder-first-chunk.chunks.txt`
+- `packages/anthropic/src/__fixtures__/anthropic-message-delta-input-tokens.chunks.txt`
+- `packages/anthropic/src/__fixtures__/anthropic-fallback-mid-output.chunks.txt`
+- `packages/openai/src/responses/__fixtures__/github-copilot-id-rotation.1.chunks.txt`
+- `packages/google/src/__fixtures__/google-stream-tool-call-array-arguments-missing-terminal-function-call.chunks.txt`
+
+    Copyright 2023 Vercel, Inc.
+    Licensed under the Apache License, Version 2.0
+    ([`licenses/vercel-ai-Apache-2.0.txt`](licenses/vercel-ai-Apache-2.0.txt)).

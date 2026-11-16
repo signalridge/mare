@@ -246,6 +246,7 @@ return function(D)
 				error = err_text(res),
 				error_kind = kind or (type(res) == "table" and res.kind) or nil,
 				original_error_kind = original_kind or (type(res) == "table" and res.original_kind) or nil,
+				usage = type(res) == "table" and res.usage or nil,
 				model = model.id,
 				provider = model.provider,
 			}
@@ -414,6 +415,7 @@ return function(D)
 					and res.stop_reason ~= "filtered"
 					and res.stop_reason ~= "paused"
 					and (#(res.content or {}) == 0 or (res.stop_reason == "length" and not has_visible))
+					and res.stop_reason ~= "error"
 				then
 					if res.stop_reason == "length" then
 						local cw = type(model) == "table" and tonumber(model.context_window) or nil

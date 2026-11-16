@@ -14,7 +14,8 @@ function M.usage(u)
 		output = u.output_tokens or 0,
 		cache_read = cached,
 		cache_write = written,
-		reasoning = u.output_tokens_details and u.output_tokens_details.reasoning_tokens or 0,
+		reasoning = (u.output_tokens_details and tonumber(u.output_tokens_details.reasoning_tokens))
+			or tonumber(u.reasoning_tokens),
 	}
 end
 
@@ -505,9 +506,34 @@ end
 --- Streaming state machine: feed SSE events, get the final assistant message.
 function M.new_parser(sink, on_error)
 	local stream = require("mare_lib")
-	local P = { content = {}, tools = {}, usage = nil, stop = "stop", text_idx = {}, error = nil }
+	local P = {
+		content = {},
+		tools = {},
+		tools_by_index = {},
+		item_key_by_id = {},
+		item_key_by_index = {},
+		usage = nil,
+		stop = "stop",
+		text_idx = {},
+		error = nil,
+	}
 	local has_text_part, need_part_sep, in_newline_only_boundary, last_text_key, trailing_nl =
 		false, false, false, nil, 0
+
+	local function canonical_item_key(item_id, output_index)
+		local id = type(item_id) == "string" and item_id ~= "" and item_id or nil
+		local canon = (output_index ~= nil and P.item_key_by_index[output_index])
+			or (id and P.item_key_by_id[id])
+			or (output_index ~= nil and ("idx:" .. tostring(output_index)))
+			or ("id:" .. tostring(id or ""))
+		if output_index ~= nil then
+			P.item_key_by_index[output_index] = canon
+		end
+		if id then
+			P.item_key_by_id[id] = canon
+		end
+		return canon
+	end
 
 	local function flush_boundary_sep()
 		if in_newline_only_boundary and trailing_nl < #TEXT_PART_SEP then
@@ -525,7 +551,8 @@ function M.new_parser(sink, on_error)
 			end
 			return
 		end
-		local key = tostring(d.item_id or "") .. ":" .. tostring(d.content_index or 0)
+		local item_key = canonical_item_key(d.item_id, d.output_index)
+		local key = item_key .. ":" .. tostring(d.content_index or 0)
 		if last_text_key ~= nil and last_text_key ~= key then
 			flush_boundary_sep()
 		end
@@ -575,15 +602,19 @@ function M.new_parser(sink, on_error)
 		local t = d.type or ev.event
 		if t == "response.output_item.added" then
 			local item = d.item or {}
+			canonical_item_key(item.id, d.output_index)
 			if item.type == "message" then
 				flush_boundary_sep()
 				has_text_part, need_part_sep, in_newline_only_boundary, last_text_key, trailing_nl =
 					false, false, false, nil, 0
 			elseif item.type == "function_call" or item.type == "custom_tool_call" then
-				P.tools[item.id or item.call_id] = stream.stream_record(
-					{ id = item.call_id, name = item.name, args = "" },
-					{ "args" }
-				)
+				local rec = stream.stream_record({ id = item.call_id, name = item.name, args = "" }, { "args" })
+				if item.id or item.call_id then
+					P.tools[item.id or item.call_id] = rec
+				end
+				if d.output_index ~= nil then
+					P.tools_by_index[d.output_index] = rec
+				end
 				sink({ type = "tool_call_start", id = item.call_id, name = item.name })
 			elseif item.type == "web_search_call" then
 				sink({ type = "web_search_start", id = item.id, status = item.status, action = item.action })
@@ -623,7 +654,7 @@ function M.new_parser(sink, on_error)
 		elseif t == "response.refusal.delta" then
 			emit_text_delta(d)
 		elseif t == "response.function_call_arguments.delta" or t == "response.custom_tool_call_input.delta" then
-			local tc = P.tools[d.item_id]
+			local tc = P.tools[d.item_id] or (d.output_index ~= nil and P.tools_by_index[d.output_index])
 			if tc then
 				stream.stream_append(tc, "args", d.delta or "")
 				sink({ type = "tool_call_delta", id = tc.id, delta = d.delta })
@@ -718,7 +749,9 @@ function M.new_parser(sink, on_error)
 		elseif t == "response.completed" or t == "response.incomplete" then
 			P.completed = true
 			local r = d.response or {}
-			P.usage = M.usage(r.usage)
+			if type(r.usage) == "table" and next(r.usage) ~= nil then
+				P.usage = M.usage(r.usage)
+			end
 			if t == "response.incomplete" then
 				-- max_output_tokens → a normal "length" stop (the agent fails the truncated tool
 				-- calls); any other reason (content filter, …) is an error naming it (Codex)
