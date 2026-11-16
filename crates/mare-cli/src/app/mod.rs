@@ -169,6 +169,8 @@ struct App {
     confirm_cache: std::cell::RefCell<Option<(String, Option<Vec<Line>>)>>,
     /// select mode (SPEC §6.5): mouse selection in the live area, copied on release
     select: SelectMode,
+    /// validated stacked region layout (`ui.layout`, M9 §1.1 / U10)
+    layout: mare_shared::layout::LayoutConfig,
 }
 
 impl App {

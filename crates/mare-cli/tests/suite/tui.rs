@@ -24,6 +24,7 @@ mod dialogs;
 mod images;
 mod input;
 mod keys;
+mod layout;
 mod overlays;
 mod resume;
 mod screen;

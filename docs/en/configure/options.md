@@ -50,6 +50,7 @@ Plugin options are set with `mare.plugin("name", { ... })`; `/config` shows ever
 | `terminal_caps` | table |  | terminal capability overrides { { match = { TERM_PROGRAM = "…" }, caps = { sync = false, … } }, … }; ui/caps listeners may also adjust them |
 | `theme` | table |  | named style overrides { MareX = spec } |
 | `trust_default` | string | `"ask"` | project trust for a folder with no saved decision (after --approve/--no-approve and trust/resolve plugins): ask\|trust\|distrust |
+| `ui` | table | `{ layout = { regions = {  } } }` | UI layout configuration: { layout = { order = { ... }, regions = { ... } } } |
 | `update_check` | boolean | `true` | check GitHub releases for a newer mare (at most daily, interactive sessions; nothing else is sent) |
 | `watchdog_ms` | number | `10000` | **Invocation only.** per-callback limit for Lua that never yields (ms). CLI/env only: --set watchdog_ms=… or MARE_WATCHDOG_MS (the watchdog starts before init.lua, so a value written in init.lua has no effect) |
 | `working_indicator` | string or table | `"spinner"` | the working line: a preset (spinner \| codex \| cc \| kimi \| combined \| shimmer \| pulse \| dots) optionally followed by element overrides "combined,glyph=braille,label=accent,time=codex,tokens=on,esc=on,sep=dot"; or a table { preset = …, glyph = …, …, verbs = { thinking, responding, tool, exploring } }; everything holds still under reduce_motion |

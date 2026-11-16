@@ -4,6 +4,7 @@ use super::block::node_has_spinner;
 use super::notices::icon_for;
 use super::selection::highlight_selection;
 use crate::app::*;
+use mare_shared::layout::{RegionLines, StackRegion, clip_regions};
 
 impl App {
     pub(in crate::app) fn animating(&self) -> bool {
@@ -58,54 +59,134 @@ impl App {
 
         // 1. commit finished leading blocks & streaming answer into scrollback
         self.commit_finished_blocks(&mut commit, w, &theme, frame);
-        let stream_rows = self.commit_streaming_block(&mut commit, w, &theme, frame);
+        let mut stream_rows = self.commit_streaming_block(&mut commit, w, &theme, frame);
 
         // 1c. `ui/commit:before` may rewrite or append to the lines (held until it answers;
         //     they stay visible in the live area meanwhile, and commits keep their order)
         let commit = self.route_commit(commit);
 
-        // 2. live area
-        let mut live: Vec<Line> = vec![];
-        let stream_end = self.append_live_blocks(&mut live, stream_rows, w, &theme, frame);
-        let working_row = self.append_working_indicator(&mut live, w, &theme, frame);
-        for ((slot, _, _), n) in &self.widgets {
-            if slot == "above-editor" {
-                live.extend(render_node(n, w, &theme, frame));
-            }
-        }
-        // notifications: expire old cards (drawn later, over the right of the live area)
+        // 2. stacked regions in configured order (`ui.layout`)
+        // notifications: expire old cards (drawn later in overlay z-order)
         self.notices.expire();
         // the interrupted work has stopped: the next Ctrl+C is a normal one again
         if self.interrupted.is_some() && !self.stopping() {
             self.interrupted = None;
         }
-        self.append_completion_popup(&mut live, w, &theme);
-
-        // Popups (select / confirm / help / input / info) are rounded panels composited over the
-        // live area just above the editor (SPEC §6.1, §6.3.1); the area grows if needed.
-        let set = frame::BorderSet::named(&theme.border);
-        let (mut boxed, pop_cursor, mut pop_w) = self.modal_box(w, &theme, frame);
-        if let Some((wk_box, wk_w)) = self.which_key_box(w, &theme, set) {
-            boxed = wk_box;
-            pop_w = wk_w;
-        }
-
-        // editor (always drawn; popups sit above it)
-        let (mut editor_top, mut cursor) = self.append_editor(&mut live, w, &theme);
-        let pop_top = overlay_popup(&mut live, &boxed, pop_w, pop_cursor, w, &mut editor_top, &mut cursor);
-
-        for ((slot, _, _), n) in &self.widgets {
-            if slot == "below-editor" {
-                live.extend(render_node(n, w, &theme, frame));
-            }
-        }
-        live.push(self.status_line(w, &theme, frame));
         let max_h = self.height.saturating_sub(1).max(4);
+        let order = self.layout.order.clone();
+        let mut regions: Vec<RegionLines> = Vec::with_capacity(order.len());
+        let mut live_stream_end = 0usize;
+        for kind in order {
+            let mut lines = Vec::new();
+            let mut region_cursor = None;
+            match kind {
+                StackRegion::Live => {
+                    live_stream_end = self.append_live_blocks(&mut lines, stream_rows.take(), w, &theme, frame);
+                }
+                StackRegion::Working => {
+                    if !self.layout.is_hidden(StackRegion::Working) {
+                        self.append_working_indicator(&mut lines, w, &theme, frame);
+                    }
+                }
+                StackRegion::AboveEditor => {
+                    if !self.layout.is_hidden(StackRegion::AboveEditor) {
+                        for ((slot, _, _), n) in &self.widgets {
+                            if slot == "above-editor" {
+                                lines.extend(render_node(n, w, &theme, frame));
+                            }
+                        }
+                        if let Some(mh) = self.layout.max_height(StackRegion::AboveEditor) {
+                            lines.truncate(mh);
+                        }
+                    }
+                }
+                StackRegion::BelowEditor => {
+                    if !self.layout.is_hidden(StackRegion::BelowEditor) {
+                        for ((slot, _, _), n) in &self.widgets {
+                            if slot == "below-editor" {
+                                lines.extend(render_node(n, w, &theme, frame));
+                            }
+                        }
+                        if let Some(mh) = self.layout.max_height(StackRegion::BelowEditor) {
+                            lines.truncate(mh);
+                        }
+                    }
+                }
+                StackRegion::Completion => {
+                    self.append_completion_popup(
+                        &mut lines,
+                        w,
+                        &theme,
+                        self.layout.max_height(StackRegion::Completion),
+                    );
+                }
+                StackRegion::Editor => {
+                    let (ed_lines, ed_cur) = self.append_editor(w, &theme, self.layout.max_height(StackRegion::Editor));
+                    lines = ed_lines;
+                    region_cursor = Some(ed_cur);
+                }
+                StackRegion::Status => {
+                    lines.push(self.status_line(w, &theme, frame, false));
+                }
+            }
+            regions.push(RegionLines { kind, lines, cursor: region_cursor });
+        }
+
+        // 3. height-insufficient clipping: `live` -> slots -> `working` -> `status` non-`keep`
+        //    -> `editor` (keeping at least the cursor row)
+        clip_regions(&mut regions, max_h, &mut live_stream_end, || self.status_line(w, &theme, frame, true));
+
+        let mut live: Vec<Line> = vec![];
+        let mut stream_end = 0usize;
+        let mut working_row: Option<usize> = None;
+        let mut editor_top = 0usize;
+        let mut cursor: Option<(usize, usize)> = None;
+        for r in regions {
+            let start = live.len();
+            match r.kind {
+                StackRegion::Live => stream_end = start + live_stream_end.min(r.lines.len()),
+                StackRegion::Working if !r.lines.is_empty() => working_row = Some(start),
+                StackRegion::Editor => {
+                    editor_top = start;
+                    if self.modal.is_none()
+                        && let Some((cr, cc)) = r.cursor
+                    {
+                        cursor = Some((start + cr, cc));
+                    }
+                }
+                _ => {}
+            }
+            live.extend(r.lines);
+        }
+
+        // 4. overlays in fixed z-order: `which-key` < `notices` < `modal` (overlays do not
+        //    change stacked region heights)
+        let set = frame::BorderSet::named(&theme.border);
+        let mut pop_top = None;
+        if let Some((wk_box, _wk_w)) = self.which_key_box(w, &theme, set) {
+            pop_top = overlay_popup(&mut live, &wk_box, None, w, &mut editor_top, max_h, &mut cursor);
+        }
+
+        let (boxed, pop_cursor, _pop_w) = self.modal_box(w, max_h, &theme, frame);
+        if !boxed.is_empty() {
+            if editor_top < boxed.len() {
+                let extra = (boxed.len() - editor_top).min(max_h.saturating_sub(live.len()));
+                for _ in 0..extra {
+                    live.insert(editor_top, Line::empty());
+                }
+                editor_top += extra;
+                cursor = cursor.map(|(r, c)| (r + extra, c));
+            }
+            pop_top = Some(editor_top.saturating_sub(boxed.len()).min(live.len().saturating_sub(boxed.len())));
+        }
 
         let layout = NoticeLayout { stream_end, pop_top, working_row, editor_top, max_h };
-        self.overlay_notices(&mut live, layout, w, &theme, set, &mut cursor);
+        let notice_pad = self.overlay_notices(&mut live, layout, w, &theme, set, &mut cursor);
+        editor_top += notice_pad;
 
-        // cap to the terminal height (keep the bottom: editor + status)
+        if !boxed.is_empty() {
+            overlay_popup(&mut live, &boxed, pop_cursor, w, &mut editor_top, max_h, &mut cursor);
+        }
         if live.len() > max_h {
             let cut = live.len() - max_h;
             live.drain(..cut);
@@ -274,7 +355,7 @@ impl App {
     }
 
     /// Completion popup: a rounded list with icons, file-type colors (Yazi cmp).
-    fn append_completion_popup(&self, live: &mut Vec<Line>, w: usize, theme: &Theme) {
+    fn append_completion_popup(&self, live: &mut Vec<Line>, w: usize, theme: &Theme, max_height: Option<usize>) {
         let Some(c) = &self.completion.popup else {
             return;
         };
@@ -305,7 +386,8 @@ impl App {
                 l
             })
             .collect();
-        let height = rows.len().min(10);
+        let cap = max_height.map(|mh| mh.saturating_sub(2).max(1)).unwrap_or(10);
+        let height = rows.len().min(10).min(cap);
         let (list, scroll) = frame::list_rows(&rows, Some(c.selected), true, height, cw - 4, theme);
         let mut o = frame::BoxOpts::new(frame::BorderSet::named(&theme.border), theme.style("MareBorder"));
         let commands = c.items.first().is_some_and(|i| i.insert.starts_with('/'));
@@ -313,7 +395,11 @@ impl App {
         o.footer = Some(format!("{} of {}", c.selected + 1, c.items.len()));
         o.scroll = Some(scroll);
         o.scrollbar_style = theme.style("MareScrollbar");
-        live.extend(frame::boxed(&list, cw, &o));
+        let mut boxed = frame::boxed(&list, cw, &o);
+        if let Some(mh) = max_height {
+            boxed.truncate(mh);
+        }
+        live.extend(boxed);
     }
 
     /// Which-key popup: continuations of the pending prefix (Yazi `which`).
@@ -347,7 +433,7 @@ impl App {
         Some((frame::boxed(&rows, pop_w, &o), pop_w))
     }
 
-    fn append_editor(&self, live: &mut Vec<Line>, w: usize, theme: &Theme) -> (usize, Option<(usize, usize)>) {
+    fn append_editor(&self, w: usize, theme: &Theme, max_height: Option<usize>) -> (Vec<Line>, (usize, usize)) {
         let placeholder = if self.working.is_some() {
             self.editor_busy_placeholder
                 .clone()
@@ -364,6 +450,11 @@ impl App {
             Some(s) if shell == 1 => s.placeholder.clone(),
             Some(s) => s.private_placeholder.clone(),
         };
+        let content_max = match max_height {
+            Some(mh) if mh >= 3 => mh - 2,
+            Some(_) => 1,
+            None => (self.height / 3).max(3),
+        };
         let opts = EditorRenderOpts {
             prompt: if style.is_some() {
                 format!("{} ", "!".repeat(shell as usize))
@@ -371,18 +462,25 @@ impl App {
                 self.editor_prompt.clone()
             },
             placeholder,
-            max_height: (self.height / 3).max(3),
+            max_height: content_max,
             border_color: match style {
                 Some(s) => s.border.clone(),
                 None => self.editor_border.clone(),
             },
         };
-        let r = self.editor.render(w, theme, &opts);
-        let editor_top = live.len();
-        let cursor =
-            if self.modal.is_none() { Some((live.len() + r.cursor.0 as usize, r.cursor.1 as usize)) } else { None };
-        live.extend(r.lines);
-        (editor_top, cursor)
+        let mut r = self.editor.render(w, theme, &opts);
+        let mut cr = r.cursor.0 as usize;
+        let cc = r.cursor.1 as usize;
+        if let Some(mh) = max_height
+            && mh < 3
+            && r.lines.len() > mh
+        {
+            let keep = mh.max(1);
+            let start = cr.saturating_sub(keep - 1).min(r.lines.len() - keep);
+            r.lines = r.lines.drain(start..start + keep).collect();
+            cr -= start;
+        }
+        (r.lines, (cr, cc))
     }
 
     /// Notification cards at the right of the live area, newest at the top (Yazi notify). With
@@ -396,9 +494,9 @@ impl App {
         theme: &Theme,
         set: frame::BorderSet,
         cursor: &mut Option<(usize, usize)>,
-    ) {
+    ) -> usize {
         if self.notices.is_empty() {
-            return;
+            return 0;
         }
         // the rows above the popup that stay on screen
         let budget = layout.pop_top.map(|top| top.saturating_sub(live.len().saturating_sub(layout.max_h)));
@@ -427,23 +525,25 @@ impl App {
         } else {
             layout.pop_top.unwrap_or(layout.editor_top).min(layout.working_row.unwrap_or(usize::MAX))
         };
+        let mut extra = 0;
         if room < cards.len() {
-            let extra = cards.len() - room;
+            extra = (cards.len() - room).min(layout.max_h.saturating_sub(live.len()));
             for _ in 0..extra {
                 live.insert(0, Line::empty());
             }
             *cursor = cursor.map(|(r, c)| (r + extra, c));
         }
-        for (i, (x, c)) in cards.iter().enumerate() {
+        for (i, (x, c)) in cards.iter().take(live.len()).enumerate() {
             live[i] = overlay_line(&live[i], *x, c);
         }
         if deferred {
             let now = Instant::now();
             self.notices.defer(now);
         }
+        extra
     }
 
-    pub(super) fn status_line(&self, w: usize, theme: &Theme, frame: usize) -> Line {
+    pub(super) fn status_line(&self, w: usize, theme: &Theme, frame: usize, drop_non_keep: bool) -> Line {
         // an overlay is open: the status bar becomes its key hints (lazygit options bar)
         let mut hints: Vec<(String, String)> =
             self.modal_hints().into_iter().map(|(k, d)| (k.to_string(), d.to_string())).collect();
@@ -475,6 +575,9 @@ impl App {
         // the left segments flagged `keep` (the permission-mode badge): whole when narrow
         let mut badge_end = 0;
         for ((align, _, _), (n, keep)) in &self.status {
+            if drop_non_keep && !*keep {
+                continue;
+            }
             let spans: Vec<Span> =
                 render_node(n, w, theme, frame).into_iter().next().map(|l| l.spans).unwrap_or_default();
             if spans.is_empty() {
@@ -489,11 +592,11 @@ impl App {
                 badge_end = left.len();
             }
         }
-        if self.startup.error.is_some() {
+        if !drop_non_keep && self.startup.error.is_some() {
             left.push(sep.clone());
             left.push(Span::styled("Startup blocked", theme.fg("dim")));
         }
-        if let Some(h) = &self.hint {
+        if !drop_non_keep && let Some(h) = &self.hint {
             left.push(sep.clone());
             left.push(Span::styled(h.clone(), theme.fg("dim")));
         }
@@ -547,28 +650,30 @@ struct NoticeLayout {
 fn overlay_popup(
     live: &mut Vec<Line>,
     boxed: &[Line],
-    pop_w: usize,
     pop_cursor: Option<(usize, usize)>,
     w: usize,
     editor_top: &mut usize,
+    max_h: usize,
     cursor: &mut Option<(usize, usize)>,
 ) -> Option<usize> {
     if boxed.is_empty() {
         return None;
     }
-    let bw = boxed.iter().map(Line::width).max().unwrap_or(pop_w);
-    // grow the live area if there is not enough room above the editor
+    let bw = boxed.iter().map(Line::width).max().unwrap_or(0);
+    // Reserve space above the editor when the terminal has room (`<= max_h`), so modals sit
+    // above the editor without covering it; on tiny terminals, float without exceeding `max_h`.
     if *editor_top < boxed.len() {
-        let extra = boxed.len() - *editor_top;
+        let needed = boxed.len() - *editor_top;
+        let extra = needed.min(max_h.saturating_sub(live.len()));
         for _ in 0..extra {
             live.insert(*editor_top, Line::empty());
         }
         *editor_top += extra;
         *cursor = cursor.map(|(r, c)| (r + extra, c));
     }
+    let top = editor_top.saturating_sub(boxed.len()).min(live.len().saturating_sub(boxed.len()));
     let x = (w.saturating_sub(bw)) / 2;
-    let top = *editor_top - boxed.len();
-    for (i, b) in boxed.iter().enumerate() {
+    for (i, b) in boxed.iter().take(live.len().saturating_sub(top)).enumerate() {
         live[top + i] = overlay_line(&live[top + i], x, b);
     }
     if let Some((cr, cc)) = pop_cursor {

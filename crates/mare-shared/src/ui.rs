@@ -435,6 +435,8 @@ pub enum UiCmd {
     ExitGuard {
         on: bool,
     },
+    /// Updated stacked region layout configuration (`ui.layout`).
+    Layout(crate::layout::LayoutConfig),
 }
 
 pub struct UiShared {
@@ -461,6 +463,8 @@ pub struct UiShared {
     pub transcript_title: RwLock<Option<String>>,
     /// terminal capabilities (static table + startup probe + `ui/caps` listeners): `mare.ui.caps()`
     pub caps: RwLock<serde_json::Value>,
+    /// validated stacked region layout (`ui.layout`)
+    pub layout: RwLock<crate::layout::LayoutConfig>,
 }
 
 /// The TUI layer's functions, installed once by the binary (or a test harness) that links the
@@ -499,6 +503,7 @@ impl UiShared {
             queue_mode: std::sync::atomic::AtomicU8::new(0),
             transcript_title: RwLock::new(None),
             caps: RwLock::new(serde_json::Value::Object(Default::default())),
+            layout: RwLock::new(crate::layout::LayoutConfig::default()),
         })
     }
     pub fn send(&self, cmd: UiCmd) -> bool {

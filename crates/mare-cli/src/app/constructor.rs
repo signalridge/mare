@@ -14,6 +14,7 @@ impl App {
     ) -> Self {
         let keymap = ui.keymap.read().unwrap().clone();
         let startup_hint = crate::terminal::first_launch_hint(&mare_shared::paths::state_dir());
+        let layout = ui.layout.read().unwrap().clone();
         let mut app = Self {
             host,
             ui,
@@ -71,6 +72,7 @@ impl App {
             frame_cache: Default::default(),
             confirm_cache: Default::default(),
             select: SelectMode::new(),
+            layout,
         };
         app.renderer.height = h as usize;
         app

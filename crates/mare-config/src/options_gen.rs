@@ -46,6 +46,7 @@ pub const CORE_OPTIONS: &[&str] = &[
     "terminal_caps",
     "theme",
     "trust_default",
+    "ui",
     "update_check",
     "watchdog_ms",
     "working_indicator",

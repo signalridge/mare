@@ -48,6 +48,7 @@ return function(D)
 	--- status(id, {align="left"|"right", order=, render=function() -> node}) — a Status child
 	local status_ids = {}
 	function service.status(_, caller, id, def)
+		U._validate_status_align(def.align)
 		local side = def.align == "right" and U.Status.RIGHT or U.Status.LEFT
 		if status_ids[id] then
 			U.Status:children_remove(status_ids[id].cid)
@@ -253,6 +254,23 @@ return function(D)
 		-- the working line's style (`mare.o.working_indicator`, ui.working; default the spinner),
 		-- and whether running tool rows keep their own spinner
 		require("ui.working").apply(o)
+		-- stacked region layout (`mare.o.ui.layout`, M9 §1.1 / U10)
+		local function plain_copy(v)
+			if type(v) ~= "table" then
+				return v
+			end
+			local out = {}
+			for k, item in pairs(v) do
+				out[k] = plain_copy(item)
+			end
+			return out
+		end
+		local layout = type(o.ui) == "table" and plain_copy(o.ui.layout) or nil
+		local ok, err = pcall(U._apply_layout, layout)
+		if not ok then
+			ctx:log("error", "ui.layout: " .. tostring(err))
+			U.notify("ui.layout: " .. tostring(err), "error")
+		end
 		redraw_all()
 	end
 	apply_shell()
@@ -264,6 +282,7 @@ return function(D)
 		spinner = true,
 		reduce_motion = true,
 		working_indicator = true,
+		ui = true,
 	}
 	ctx:on("option/changed", function(ev)
 		if SHELL_OPTS[ev.name] then

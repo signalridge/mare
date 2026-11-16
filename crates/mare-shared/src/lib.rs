@@ -24,3 +24,4 @@ pub mod trusted_callers;
 pub mod ui;
 
 pub mod image_resource;
+pub mod layout;

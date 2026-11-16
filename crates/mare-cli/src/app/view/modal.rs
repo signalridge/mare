@@ -124,6 +124,7 @@ impl App {
     pub(super) fn modal_box(
         &mut self,
         w: usize,
+        max_h: usize,
         theme: &Theme,
         frame: usize,
     ) -> (Vec<Line>, Option<(usize, usize)>, usize) {
@@ -131,37 +132,40 @@ impl App {
         let mut boxed: Vec<Line> = vec![];
         let mut pop_cursor: Option<(usize, usize)> = None;
         let mut pop_w = w.saturating_sub(4).clamp(20, 96);
-        let list_height = (self.height / 2).clamp(5, 15);
-        let render_list =
-            |items: &[SelectItem], filter: &str, selected: usize, inner: usize| -> (Vec<Line>, frame::Scroll, usize) {
-                let visible = filter_items(items, filter);
-                let hl = theme.style("MareAccent").bold();
-                // an item is one row (`label  detail`), or its own `lines` (a card)
-                let rows: Vec<Vec<Line>> = visible
-                    .iter()
-                    .map(|&i| {
-                        let it = &items[i];
-                        if it.header {
-                            return vec![Line::styled(it.label.clone(), theme.fg("MareDim"))];
-                        }
-                        if !it.lines.is_empty() {
-                            return it.lines.iter().map(|l| frame::highlight_line(l, filter, hl)).collect();
-                        }
-                        let mut l = Line::new(frame::highlight_matches(&it.label, filter, Style::new(), hl));
-                        if let Some(d) = &it.detail {
-                            l.push(Span::styled("  ", Style::new()));
-                            l.spans.extend(frame::highlight_matches(d, filter, theme.style("MareMuted"), hl));
-                        }
-                        vec![l]
-                    })
-                    .collect();
-                let n = rows.len();
-                let total: usize = rows.iter().map(|r| r.len()).sum();
-                let highlighted = visible.get(selected).filter(|&&i| items[i].is_selectable()).map(|_| selected);
-                let (list, scroll) =
-                    frame::list_items(&rows, highlighted, true, list_height.min(total.max(1)), inner, theme);
-                (list, scroll, n)
-            };
+        let default_list_h = (self.height / 2).clamp(1, 15);
+        let render_list = |items: &[SelectItem],
+                           filter: &str,
+                           selected: usize,
+                           inner: usize,
+                           cap_h: usize|
+         -> (Vec<Line>, frame::Scroll, usize) {
+            let visible = filter_items(items, filter);
+            let hl = theme.style("MareAccent").bold();
+            // an item is one row (`label  detail`), or its own `lines` (a card)
+            let rows: Vec<Vec<Line>> = visible
+                .iter()
+                .map(|&i| {
+                    let it = &items[i];
+                    if it.header {
+                        return vec![Line::styled(it.label.clone(), theme.fg("MareDim"))];
+                    }
+                    if !it.lines.is_empty() {
+                        return it.lines.iter().map(|l| frame::highlight_line(l, filter, hl)).collect();
+                    }
+                    let mut l = Line::new(frame::highlight_matches(&it.label, filter, Style::new(), hl));
+                    if let Some(d) = &it.detail {
+                        l.push(Span::styled("  ", Style::new()));
+                        l.spans.extend(frame::highlight_matches(d, filter, theme.style("MareMuted"), hl));
+                    }
+                    vec![l]
+                })
+                .collect();
+            let n = rows.len();
+            let total: usize = rows.iter().map(|r| r.len()).sum();
+            let highlighted = visible.get(selected).filter(|&&i| items[i].is_selectable()).map(|_| selected);
+            let (list, scroll) = frame::list_items(&rows, highlighted, true, cap_h.min(total.max(1)), inner, theme);
+            (list, scroll, n)
+        };
         match &self.modal {
             Some(Modal::Select { title, items, selected, kind, .. }) if kind == "confirm" => {
                 // centered dialog: title, then [Y]es [N]o with the current one reversed (Yazi
@@ -169,7 +173,9 @@ impl App {
                 pop_w = w.saturating_sub(4).clamp(24, 60);
                 let yes = items.first().map(|i| i.label.as_str()).unwrap_or("Yes");
                 let no = items.get(1).map(|i| i.label.as_str()).unwrap_or("No");
-                if let Some(rows) = self.confirm_rows(title, yes, no, *selected, pop_w, theme) {
+                if let Some(rows) = self.confirm_rows(title, yes, no, *selected, pop_w, theme)
+                    && rows.len() <= max_h
+                {
                     boxed = rows;
                 } else {
                     let btn = |label: &str, on: bool| {
@@ -190,11 +196,30 @@ impl App {
                     ]);
                     let inner = pop_w - 4;
                     let pad = inner.saturating_sub(buttons.width()) / 2;
-                    let mut content = vec![Line::empty()];
-                    for part in wrap_line(&Line::raw(title.clone()), inner) {
-                        content.push(part);
+                    let inner_max = max_h.saturating_sub(2).max(1);
+                    let mut wrapped = wrap_line(&Line::raw(title.clone()), inner);
+                    let reserved = if inner_max >= 4 {
+                        3
+                    } else if inner_max >= 2 {
+                        1
+                    } else {
+                        0
+                    };
+                    let title_budget = inner_max.saturating_sub(reserved);
+                    if wrapped.len() > title_budget {
+                        wrapped.truncate(title_budget);
+                        if let Some(last) = wrapped.last_mut() {
+                            last.push(Span::raw("…"));
+                        }
                     }
-                    content.push(Line::empty());
+                    let mut content = vec![];
+                    if inner_max >= 4 {
+                        content.push(Line::empty());
+                    }
+                    content.extend(wrapped);
+                    if inner_max >= 4 {
+                        content.push(Line::empty());
+                    }
                     content.push(buttons.prefixed(vec![Span::raw(" ".repeat(pad))]));
                     let mut o = frame::BoxOpts::new(set, theme.style("MareBorderActive"));
                     o.title = vec![Span::styled("Confirm", theme.style("MareTitle"))];
@@ -225,7 +250,30 @@ impl App {
                 } else {
                     pop_w
                 };
-                let (mut rows, scroll, n) = render_list(items, filter, *selected, list_w - 4);
+                let mut head = vec![];
+                if !body.is_empty() {
+                    for b in body {
+                        head.extend(wrap_line(&Line::raw(b.clone()), list_w.saturating_sub(4).max(8)));
+                    }
+                    head.push(Line::empty());
+                }
+                let search_rows = usize::from(*searching || !filter.is_empty());
+                let head_budget = max_h.saturating_sub(3 + search_rows);
+                if head.len() > head_budget {
+                    head.truncate(head_budget);
+                }
+                let chrome = 2 + search_rows + head.len();
+                let (cap_h, pv_inner_max) = if preview.is_some() && !wide {
+                    if max_h >= chrome + 4 {
+                        let pv_box_h = (max_h / 3).clamp(3, 10).min(max_h - (chrome + 1));
+                        (default_list_h.min(max_h - pv_box_h - chrome), pv_box_h - 2)
+                    } else {
+                        (default_list_h.min(max_h.saturating_sub(chrome).max(1)), 0)
+                    }
+                } else {
+                    (default_list_h.min(max_h.saturating_sub(chrome).max(1)), 0)
+                };
+                let (mut rows, scroll, n) = render_list(items, filter, *selected, list_w - 4, cap_h);
                 let names: Vec<String> = tabs.iter().map(|t| t.name.clone()).collect();
                 let fr = self.select_frame(title, &names, *tab, *searching || !filter.is_empty(), theme);
                 if *searching || !filter.is_empty() {
@@ -237,12 +285,7 @@ impl App {
                 if n == 0 {
                     rows.push(fr.empty.clone());
                 }
-                if !body.is_empty() {
-                    let mut head = vec![];
-                    for b in body {
-                        head.extend(wrap_line(&Line::raw(b.clone()), list_w.saturating_sub(4).max(8)));
-                    }
-                    head.push(Line::empty());
+                if !head.is_empty() {
                     rows.splice(0..0, head);
                 }
                 let mut o = frame::BoxOpts::new(set, theme.style(&fr.border));
@@ -254,10 +297,14 @@ impl App {
                 o.scrollbar_style = theme.style("MareScrollbar");
                 let list_box = frame::boxed(&rows, list_w, &o);
                 boxed = match preview {
-                    Some(pv) => {
+                    Some(pv) if wide || pv_inner_max > 0 => {
                         let pw = if wide { pop_w - list_w - 1 } else { pop_w };
                         let mut lines = render_node(pv, pw - 4, theme, frame);
-                        let max = if wide { list_box.len().saturating_sub(2).max(3) } else { 8 };
+                        let max = if wide {
+                            list_box.len().saturating_sub(2).max(3).min(max_h.saturating_sub(2).max(1))
+                        } else {
+                            pv_inner_max
+                        };
                         lines.truncate(max);
                         while wide && lines.len() < max {
                             lines.push(Line::empty());
@@ -273,11 +320,12 @@ impl App {
                             v
                         }
                     }
-                    None => list_box,
+                    _ => list_box,
                 };
             }
             Some(Modal::Help { items, filter, selected, .. }) => {
-                let (mut rows, scroll, n) = render_list(items, filter, *selected, pop_w - 4);
+                let cap_h = default_list_h.min(max_h.saturating_sub(3).max(1));
+                let (mut rows, scroll, n) = render_list(items, filter, *selected, pop_w - 4, cap_h);
                 let fr = self.select_frame("Keys", &[], 0, !filter.is_empty(), theme);
                 let mut l = Line::new(fr.search.clone());
                 l.push(Span::raw(filter.clone()));
@@ -296,7 +344,11 @@ impl App {
             }
             Some(Modal::Input { title, editor, secret, placeholder, .. }) => {
                 let iw = pop_w - 4;
-                let opts = EditorRenderOpts { placeholder: placeholder.clone(), ..Default::default() };
+                let opts = EditorRenderOpts {
+                    placeholder: placeholder.clone(),
+                    max_height: max_h.saturating_sub(2).max(1),
+                    ..Default::default()
+                };
                 let r = if *secret {
                     let mut masked = Editor::new();
                     masked.set_text(&"•".repeat(editor.raw_text().chars().count()));
@@ -311,7 +363,7 @@ impl App {
             }
             Some(Modal::Info { title, node, scroll }) => {
                 let lines = render_node(node, pop_w - 4, theme, frame);
-                let max = self.height.saturating_sub(8).max(5);
+                let max = self.height.saturating_sub(8).max(5).min(max_h.saturating_sub(2).max(1));
                 let sc = (*scroll).min(lines.len().saturating_sub(max));
                 self.info_scroll_max = lines.len().saturating_sub(max);
                 let mut o = frame::BoxOpts::new(set, theme.style("MareBorderActive"));

@@ -563,13 +563,16 @@ pub(super) fn forward_ui(conn: &Rc<Conn>) -> mlua::Result<()> {
     ui.set(
         "set_widget",
         lua.create_function(move |_, (id, slot, v, order): (String, Option<String>, Value, Option<i64>)| {
+            let slot = match slot.as_deref() {
+                Some(name) => mare_shared::layout::validate_widget_slot(name).map_err(mlua::Error::RuntimeError)?,
+                None => "above-editor",
+            };
             if let Some(conn) = w.upgrade() {
                 let text = match v {
                     Value::Nil => None,
                     v => Some(mare_binding::ui::render_node_text(&conn.host.ui, v, 80)?),
                 };
-                let params =
-                    proto::UiWidgetParams { id, slot: slot.unwrap_or_default(), order: order.unwrap_or(0), text };
+                let params = proto::UiWidgetParams { id, slot: slot.into(), order: order.unwrap_or(0), text };
                 conn.notify(methods::UI_WIDGET, serde_json::to_value(params).unwrap_or(J::Null));
             }
             Ok(())
@@ -581,6 +584,12 @@ pub(super) fn forward_ui(conn: &Rc<Conn>) -> mlua::Result<()> {
         "set_status",
         lua.create_function(
             move |_, (id, align, v, order, keep): (String, Option<String>, Value, Option<i64>, Option<bool>)| {
+                let align = match align.as_deref() {
+                    Some(name) => {
+                        mare_shared::layout::validate_status_align(name).map_err(mlua::Error::RuntimeError)?
+                    }
+                    None => "left",
+                };
                 if let Some(conn) = w.upgrade() {
                     let text = match v {
                         Value::Nil => None,
@@ -588,7 +597,7 @@ pub(super) fn forward_ui(conn: &Rc<Conn>) -> mlua::Result<()> {
                     };
                     let params = proto::UiStatusParams {
                         id,
-                        align: align.unwrap_or_default(),
+                        align: align.into(),
                         order: order.unwrap_or(0),
                         keep: keep.unwrap_or(false),
                         text,

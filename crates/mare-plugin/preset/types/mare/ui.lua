@@ -800,6 +800,22 @@ function ui.node_from_wire(wire) end
 ---@return integer
 function ui.image_id() end
 
+---@class mare.UiRegionOpts
+---@field max_height? integer Maximum height in rows for this region (>= 1; >= 3 for `completion`).
+---@field hidden? boolean Whether to hide this region (`working`, `above-editor`, `below-editor`).
+
+---@class mare.UiLayoutOpts
+---@field order? string[] Ordered list of stacked region names.
+---@field regions? table<string, mare.UiRegionOpts> Per-region overrides.
+
+---@class mare.UiOpts
+---@field layout? string[]|mare.UiLayoutOpts Stacked region layout order and/or per-region overrides.
+
+--- Configure the stacked region layout (`ui.layout`). Errors on invalid region names, missing
+--- `editor`/`status`, duplicate regions, or invalid region options, keeping the previous layout.
+---@param layout? string[]|mare.UiLayoutOpts|nil
+function ui.set_layout(layout) end
+
 --- Opaque process layout revision; changes on theme/style/width-rule writes. Pure observation,
 --- not a session identity. Used to coalesce presentation invalidation without polling or IO.
 ---@return integer

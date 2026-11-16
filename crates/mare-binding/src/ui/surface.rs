@@ -131,17 +131,16 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
     ui.set(
         "set_widget",
         lua.create_function(move |_, (id, slot, v, order): (String, Option<String>, Value, Option<i64>)| {
+            let slot = match slot.as_deref() {
+                Some(name) => mare_shared::layout::validate_widget_slot(name).map_err(mlua::Error::RuntimeError)?,
+                None => "above-editor",
+            };
             let theme = s.theme.read().unwrap().clone();
             let node = match v {
                 Value::Nil => None,
                 v => Some(node_from(&theme, v)?),
             };
-            s.send(UiCmd::Widget {
-                id,
-                slot: slot.unwrap_or_else(|| "above-editor".into()),
-                order: order.unwrap_or(0),
-                node,
-            });
+            s.send(UiCmd::Widget { id, slot: slot.into(), order: order.unwrap_or(0), node });
             Ok(())
         })?,
     )?;
@@ -151,6 +150,12 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
         "set_status",
         lua.create_function(
             move |_, (id, align, v, order, keep): (String, Option<String>, Value, Option<i64>, Option<bool>)| {
+                let align = match align.as_deref() {
+                    Some(name) => {
+                        mare_shared::layout::validate_status_align(name).map_err(mlua::Error::RuntimeError)?
+                    }
+                    None => "left",
+                };
                 let theme = s.theme.read().unwrap().clone();
                 let node = match v {
                     Value::Nil => None,
@@ -158,7 +163,7 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
                 };
                 s.send(UiCmd::Status {
                     id,
-                    align: align.unwrap_or_else(|| "left".into()),
+                    align: align.into(),
                     order: order.unwrap_or(0),
                     node,
                     keep: keep.unwrap_or(false),
@@ -166,6 +171,46 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
                 Ok(())
             },
         )?,
+    )?;
+    // set_layout(layout|nil) — validates, persists to `mare.o.ui` when available, and applies
+    let s = sh!();
+    ui.set(
+        "set_layout",
+        lua.create_function(move |lua, spec: Value| {
+            let cfg = parse_layout_config(spec.clone(), None)?;
+            if let Ok(mare_tbl) = lua.globals().get::<Table>("mare")
+                && let Ok(Value::Table(o)) = mare_tbl.get::<Value>("o")
+            {
+                let ui_tbl = lua.create_table()?;
+                let layout_tbl = normalize_layout_for_option(lua, spec)?;
+                ui_tbl.set("layout", layout_tbl)?;
+                o.set("ui", ui_tbl)?;
+            }
+            *s.layout.write().unwrap() = cfg.clone();
+            s.send(UiCmd::Layout(cfg));
+            Ok(())
+        })?,
+    )?;
+    // _apply_layout(layout|nil) — internal apply from `ui/service.lua` option/changed handler
+    let s = sh!();
+    ui.set(
+        "_apply_layout",
+        lua.create_function(move |_, spec: Value| {
+            let cfg = parse_layout_config(spec, None)?;
+            *s.layout.write().unwrap() = cfg.clone();
+            s.send(UiCmd::Layout(cfg));
+            Ok(())
+        })?,
+    )?;
+    // _validate_status_align(align) — used by `ui` service before queuing into Status
+    ui.set(
+        "_validate_status_align",
+        lua.create_function(|_, align: Option<String>| {
+            if let Some(a) = align.as_deref() {
+                mare_shared::layout::validate_status_align(a).map_err(mlua::Error::RuntimeError)?;
+            }
+            Ok(())
+        })?,
     )?;
     // working(label|nil, detail, {background = true}) — `background`: a shell command the
     // background key can move aside
@@ -344,4 +389,215 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
         })?,
     )?;
     Ok(())
+}
+
+fn parse_layout_config(spec: Value, extra_regions: Option<Table>) -> mlua::Result<mare_shared::layout::LayoutConfig> {
+    use mare_shared::layout::{LayoutConfig, RawRegionConfig};
+    use std::collections::BTreeMap;
+
+    let mut order: Option<Vec<String>> = None;
+    let mut raw_regions: BTreeMap<String, RawRegionConfig> = BTreeMap::new();
+
+    let parse_regions_table = |reg_tbl: &Table, out: &mut BTreeMap<String, RawRegionConfig>| -> mlua::Result<()> {
+        for pair in reg_tbl.pairs::<Value, Value>() {
+            let (k, v) = pair?;
+            let name = match k {
+                Value::String(s) => s.to_str()?.to_string(),
+                other => {
+                    return Err(mlua::Error::RuntimeError(format!(
+                        "ui.layout.regions key must be a string, got {}",
+                        other.type_name()
+                    )));
+                }
+            };
+            if name.len() > mare_shared::layout::MAX_REGION_NAME_LEN {
+                return Err(mlua::Error::RuntimeError(format!(
+                    "unknown layout region (name too long: {} bytes, max {})",
+                    name.len(),
+                    mare_shared::layout::MAX_REGION_NAME_LEN
+                )));
+            }
+            let entry_tbl = match v {
+                Value::Table(t) => t,
+                other => {
+                    return Err(mlua::Error::RuntimeError(format!(
+                        "ui.layout.regions.{name} must be a table, got {}",
+                        other.type_name()
+                    )));
+                }
+            };
+            let mut raw = RawRegionConfig::default();
+            for ep in entry_tbl.pairs::<Value, Value>() {
+                let (ek, ev) = ep?;
+                let key = match ek {
+                    Value::String(s) => s.to_str()?.to_string(),
+                    other => {
+                        return Err(mlua::Error::RuntimeError(format!(
+                            "ui.layout.regions.{name} key must be a string, got {}",
+                            other.type_name()
+                        )));
+                    }
+                };
+                match key.as_str() {
+                    "max_height" => match ev {
+                        Value::Integer(n) if n >= 0 => raw.max_height = Some(n as usize),
+                        Value::Number(n) if n >= 0.0 && n.fract() == 0.0 => raw.max_height = Some(n as usize),
+                        _ => {
+                            return Err(mlua::Error::RuntimeError(format!(
+                                "ui.layout.regions.{name}.max_height must be a positive integer"
+                            )));
+                        }
+                    },
+                    "hidden" => match ev {
+                        Value::Boolean(b) => raw.hidden = Some(b),
+                        _ => {
+                            return Err(mlua::Error::RuntimeError(format!(
+                                "ui.layout.regions.{name}.hidden must be a boolean"
+                            )));
+                        }
+                    },
+                    other => {
+                        return Err(mlua::Error::RuntimeError(format!(
+                            "unknown key `{other}` in ui.layout.regions.{name}"
+                        )));
+                    }
+                }
+            }
+            out.insert(name, raw);
+        }
+        Ok(())
+    };
+
+    if let Some(ref reg_tbl) = extra_regions {
+        parse_regions_table(reg_tbl, &mut raw_regions)?;
+    }
+
+    match spec {
+        Value::Nil => {}
+        Value::Table(t) => {
+            let len = t.raw_len();
+            let mut array_items = Vec::new();
+            if len > 0 {
+                for i in 1..=len {
+                    match t.raw_get::<Value>(i)? {
+                        Value::String(s) => array_items.push(s.to_str()?.to_string()),
+                        other => {
+                            return Err(mlua::Error::RuntimeError(format!(
+                                "ui.layout[{i}] must be a region name string, got {}",
+                                other.type_name()
+                            )));
+                        }
+                    }
+                }
+                order = Some(array_items);
+            }
+            for pair in t.pairs::<Value, Value>() {
+                let (k, v) = pair?;
+                match k {
+                    Value::Integer(i) if i >= 1 && (i as usize) <= len => {}
+                    Value::String(s) => {
+                        let key = s.to_str()?.to_string();
+                        match key.as_str() {
+                            "order" => {
+                                if order.is_some() {
+                                    return Err(mlua::Error::RuntimeError(
+                                        "ui.layout cannot specify both array items and `order`".into(),
+                                    ));
+                                }
+                                let ot = match v {
+                                    Value::Table(ot) => ot,
+                                    other => {
+                                        return Err(mlua::Error::RuntimeError(format!(
+                                            "ui.layout.order must be a list of region names, got {}",
+                                            other.type_name()
+                                        )));
+                                    }
+                                };
+                                let olen = ot.raw_len();
+                                let mut items = Vec::with_capacity(olen);
+                                for i in 1..=olen {
+                                    match ot.raw_get::<Value>(i)? {
+                                        Value::String(rs) => items.push(rs.to_str()?.to_string()),
+                                        other => {
+                                            return Err(mlua::Error::RuntimeError(format!(
+                                                "ui.layout.order[{i}] must be a region name string, got {}",
+                                                other.type_name()
+                                            )));
+                                        }
+                                    }
+                                }
+                                order = Some(items);
+                            }
+                            "regions" => {
+                                let rt = match v {
+                                    Value::Table(rt) => rt,
+                                    other => {
+                                        return Err(mlua::Error::RuntimeError(format!(
+                                            "ui.layout.regions must be a table, got {}",
+                                            other.type_name()
+                                        )));
+                                    }
+                                };
+                                parse_regions_table(&rt, &mut raw_regions)?;
+                            }
+                            other => {
+                                return Err(mlua::Error::RuntimeError(format!("unknown key `{other}` in ui.layout")));
+                            }
+                        }
+                    }
+                    other => {
+                        return Err(mlua::Error::RuntimeError(format!(
+                            "unexpected key `{}` in ui.layout",
+                            other.type_name()
+                        )));
+                    }
+                }
+            }
+        }
+        other => {
+            return Err(mlua::Error::RuntimeError(format!(
+                "ui.layout must be a table or nil, got {}",
+                other.type_name()
+            )));
+        }
+    }
+
+    LayoutConfig::validate(order, raw_regions).map_err(mlua::Error::RuntimeError)
+}
+
+fn normalize_layout_for_option(lua: &Lua, spec: Value) -> mlua::Result<Table> {
+    let out = lua.create_table()?;
+    match spec {
+        Value::Nil => {
+            let order = lua.create_table()?;
+            for (i, r) in mare_shared::layout::DEFAULT_STACK_ORDER.iter().enumerate() {
+                order.set(i + 1, r.as_str())?;
+            }
+            out.set("order", order)?;
+            out.set("regions", lua.create_table()?)?;
+        }
+        Value::Table(t) => {
+            let len = t.raw_len();
+            if len > 0 {
+                let order = lua.create_table()?;
+                for i in 1..=len {
+                    order.set(i, t.raw_get::<Value>(i)?)?;
+                }
+                out.set("order", order)?;
+            } else if let Ok(v) = t.get::<Value>("order")
+                && !v.is_nil()
+            {
+                out.set("order", v)?;
+            }
+            if let Ok(v) = t.get::<Value>("regions")
+                && !v.is_nil()
+            {
+                out.set("regions", v)?;
+            } else {
+                out.set("regions", lua.create_table()?)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(out)
 }

@@ -523,9 +523,10 @@ impl App {
             return None;
         }
         let (w, frame) = (self.width.max(10), self.anim_frame());
-        let (boxed, cursor, _) = self.modal_box(w, theme, frame);
+        let max_h = self.height.saturating_sub(1).max(4);
+        let (boxed, cursor, _) = self.modal_box(w, max_h, theme, frame);
         let last = screen.len() - 1;
-        screen[last] = self.status_line(w, theme, frame);
+        screen[last] = self.status_line(w, theme, frame, false);
         let bw = boxed.iter().map(Line::width).max().unwrap_or(0);
         let x = w.saturating_sub(bw) / 2;
         let shown = boxed.len().min(last);
