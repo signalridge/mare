@@ -255,7 +255,7 @@ return {
   - `policy`：**安全类事件专用**（`tool/before` 属于此类），规则照 oh-my-pi 的 `hooks/runner.ts`、Codex 的 `permission_request.rs`、pi 的 `tool_call`（这是 policy 规则的权威定义，其他章节只引用）：
     - 按注册顺序依次执行；**遇到第一个 `deny` 就停止**，`deny` 是最终结果，后面的监听者不能改成允许；没有 `deny` 时按 `ask` > `allow` 汇总；
     - **出错、超时、取消、返回值不合法，一律算 `deny`**（fail-closed，照 pi、oh-my-pi；**不学 Kimi 的 `runHook.ts` 和 Codex `pre_tool_use.rs` 把出错当放行**）；
-    - 返回值格式严格：`decision` 只能是 `allow`、`deny`、`ask`；其余字段只能是 `grant`、`abort`、`unavailable`、`reason`、`amendment`、`sandbox`、`arguments`；不认识的值和字段一律按 `deny` 处理（照 Cursor CLI 的 hook 输出校验）。这是第 1 节“格式能演进：不认识的字段原样保留”的**例外**：安全投票里的未知字段不保留、不忽略，而是拒绝；
+    - 返回值格式严格：`decision` 只能是 `allow`、`deny`、`ask`；其余字段只能是 `reason`、`amendment`、`grant`（仅 allow）、`abort` 与 `unavailable`（仅 deny）、`category` 与 `categories`（仅 ask，审批类别，第 5.9 节 granular）、`sandbox`（单次收窄）、`sandbox_constraints`（额外的收窄，一并取交集）、`sandbox_grant`（显式越级候选，只在 `tool/before`、非 deny 时有效，每次分发至多一个），`tool/approval` 的 allow 另可带 `permissions`、`permission_constraints`、`scope`（第 5.9 节结构化授权）；`arguments` 只属于改写阶段，投票里出现即按 `deny`（见下）；监听者收到的 `info.access` 是冻结后的工具资源声明（第 5.6 节），是投票的输入，不是投票字段；不认识的值和字段一律按 `deny` 处理（照 Cursor CLI 的 hook 输出校验）。这是第 1 节“格式能演进：不认识的字段原样保留”的**例外**：安全投票里的未知字段不保留、不忽略，而是拒绝；
     - **改写和投票分成两个阶段**（顺序照 Codex：`hook_runtime.rs` 先改写 → `exec_policy.rs` → `orchestrator.rs` 审批；参数冻结照 dsh `core/tools/src/pipeline.ts`）：
       1. **改写阶段**：`tool/rewrite` 事件，监听者按注册顺序依次改写参数（pi 依次传递；不学 Codex 按完成先后取最后一个）；改写的监听者出错、超时、返回值不是参数表，都拒绝这次调用；改写完重新做 schema 校验，不通过就拒绝；
       2. **冻结**：把改写后的参数、解析好的工作目录、要求的沙箱策略、当前策略的版本号（`permission/changed` 的计数加 `mare.proc.sandbox.generation()`）、工具定义的版本和声明 schema，做成一份快照，键排序后算出哈希；之后的步骤都只看这份快照，参数深度冻结，谁也改不了；
@@ -439,8 +439,11 @@ LazyVim 在 lazy.nvim 之上分两层：默认全开的核心插件，加上一�
 - 第一次在某个目录运行时询问是否信任，决定记在 `$XDG_STATE_HOME/mare/trust.json`（格式 `{ version, decisions }`，原子写入：临时文件 → fsync → rename → fsync 目录）；按目录记录，判断时从当前目录往上找，**用最近的一条已保存的决定**（照 pi `coding-agent/docs/security.md`：命令行的 `--approve` / `--no-approve` 优先，其次是插件，再其次是当前目录或父目录里最近的已保存决定，都没有就按全局默认，默认是询问）；
 - **哪些算项目资源**（照 pi `coding-agent/src/core/package-manager.ts:507-520`、`:2665-2668`）：`.mare/` 下的受保护资源只看当前目录；`.agents/skills` 从当前目录往上找，**找到 git 根就停**（不在 git 仓库里时找到文件系统根），并且**排除用户级的 `~/.agents/skills`**（它是全局资源，不需要项目信任）；没有任何受保护资源时不询问；
 - **项目资源根（2026-11-16 定，决策批 2 的 CFG-ROOT；取代上一条里“`.mare/` 下的受保护资源只看当前目录”）**：进程 cwd、项目资源根、工作区身份 `{env_id, cwd}` 是三件事，只新增资源根，cwd 与工作区身份不变（会话列表、MCP 启停状态仍按 cwd 记）。适用于 `.mare/init.lua`、`.mare/plugins/`、`.mare/skills/`、`.mare/agents/`、`.mare/` 里声明的包、`.mare/mcp.json` 与同级 `.mcp.json`，查找与信任一条规则。**查找**：从解析符号链接后的 cwd 逐级向上，上界是第一个含 `.git`（目录或文件都算，worktree 与子模块就以它为界）的目录；不在 git 仓库里只看 cwd；资源根 = 这段路径上离 cwd 最近的含 `.mare/` 或 `.mcp.json` 的目录，只取这一层，更上层的标记在 `mare doctor` 与 `/config` 里列为已忽略；`.mare` 或 `.mcp.json` 是指向资源根之外的符号链接时按不存在处理并提示；用户配置目录永远不当作资源根。**信任**（读取任何祖先资源之前判定）：cwd 到资源根这段路径上任何一个目录有明确拒绝就不加载；只有资源根本身有明确允许才加载，记在子目录上的旧允许不向上传；资源根没有记录时交互模式询问（写明资源根和启动目录，回答记在资源根上），headless 与 RPC 按未信任处理。MCP 项目 server 审批另算，审批合并后最终生效配置的指纹。资源根不等于 cwd 时，资源根下的 `.mare/` 与 `.mcp.json` 同样是受保护路径。验收：子目录启动加载仓库根配置；起点拒绝压过根允许；子目录旧允许不升级；无 git 不上溯；嵌套仓库、子模块与 worktree 止于内层；指向根外的符号链接被忽略；两种 MCP 项目文件走同一个资源根；会话列表与工作区身份不随资源根变。
-- **询问的界面**（照 Codex `tui/src/onboarding/trust_directory.rs`，不用启动前的纯文本 `[y/N]`）：在 TUI 里显示一个和其他选择器同样风格的浮层：标题“Trust this folder?”；正文写出目录（家目录缩写成 `~`）、发现的受保护资源按类别列出数量、一句话说明信任的含义（“不信任也能正常使用，只是这些资源不加载”）；选项 `Trust and load`（记住）、`Don't trust`（记住）、`Not now`（这次不加载，下次再问），Esc 等于 `Not now`；按键提示行照常显示；headless 和 RPC 模式不弹窗，照现有规则用 `--approve` / `--no-approve` 和已保存的决定，都没有就按不信任处理并在 stderr 说明；
-- **实现**：`trust::resolve_with` 不读 stdin；TUI 下需要询问时返回 `Pending`（按不信任算，`mare.args.trust = "undecided"`），第一帧画完后由 TUI 弹出浮层（普通的 select，加 `body` 说明行），命令行带的 prompt 等回答之后才发；回答交给 `Host::answer_trust`：`Trust and load` 记住，并在当前会话加载受保护资源（重新执行含 `.mare/init.lua` 的配置；加载 `.mare/plugins`，同名的替换并重载、新的启动；再重载负责 `context` 服务的插件（按服务找，不认插件名），加载 skills、提示词模板和项目系统提示词），本会话的权限预设仍保持不信任时的起始值；`Don't trust` 记住、不加载；`Not now` 不记住、不加载；三者都发 `trust/changed {trusted, saved}`；headless 和 RPC 没有决定时在 stderr 说明项目资源没有加载，提示用 `--approve`，或在这个目录打开 mare 回答一次；
+- **询问的界面**（照 Codex `tui/src/onboarding/trust_directory.rs`，不用启动前的纯文本 `[y/N]`）：在 TUI 里显示一个和其他选择器同样风格的浮层：标题“Trust this folder?”；正文写出资源根（家目录缩写成 `~`；启动目录不同于资源根时另写启动目录）、受保护资源的静态明细（见下一条）、一句话说明信任的含义（“不信任也能正常使用，只是这些资源不加载”）；四个选项：`Trust and load`（保存在资源根）、`Trust this session only`（本次加载，不保存）、`Don't trust`（保存）、`Not now`（这次不加载，下次再问），Esc、Ctrl+C 等于 `Not now`；按键提示行照常显示；headless 和 RPC 模式不弹窗，照现有规则用 `--approve` / `--no-approve` 和已保存的决定，都没有就按不信任处理并在 stderr 说明；
+- **询问的明细（2026-11-16 定，决策批 3 TRUST-UI）**：只做不执行代码的静态枚举，不执行任何项目代码、不展开环境变量、不读 `env_file`。项目配置只列 `.mare/init.lua` 是否存在，下面紧跟一行固定说明：“init.lua 可以在加载后再声明插件、包、MCP server 和 hook；这些在信任之前无法列出。”；插件目录、技能目录、提示词模板、系统提示文件按目录项列名字；MCP 只读 `.mare/mcp.json` 与 `.mcp.json` 的 JSON 文本，列 server 名加可执行文件名或 URL 的主机部分（不显示参数、查询串、userinfo、环境变量值），并注明“信任后每个 server 仍单独询问”，MCP 的独立审批与最终配置指纹检查不变；项目声明的包不列（只能由 `init.lua` 声明，静态拿不到）。每组默认显示前 6 项和 `+N more`，一个按键展开成完整列表，决定前可以看全；
+- **与已保存决定的关系**：“仅本会话信任”不会碰到已有拒绝，因为路径上有拒绝时根本不询问；`--approve` 维持现有语义，是用户在命令行上对这一次运行的显式覆盖，优先于任何已保存的决定（含路径上的拒绝），不保存；上面 CFG-ROOT 一条说的是已保存记录之间的关系，两者不冲突；
+- **`mare trust [<目录>] [--revoke]`**：只给指定目录自己记一条决定（供脚本预先信任某个资源根），**不向下继承**，对它下面的各个仓库不起作用；不提供任何“信任整棵目录树”的入口。`--add-dir` 加入的附加目录不加载项目资源，不进信任询问；
+- **实现**：`trust::resolve_with` 不读 stdin；TUI 下需要询问时返回 `Pending`（按不信任算，`mare.args.trust = "undecided"`），第一帧画完后由 TUI 弹出浮层（普通的 select，加 `body` 说明行），命令行带的 prompt 等回答之后才发；回答交给 `Host::answer_trust`：`Trust and load` 记住，并在当前会话加载受保护资源（重新执行含 `.mare/init.lua` 的配置；加载 `.mare/plugins`，同名的替换并重载、新的启动；再重载负责 `context` 服务的插件（按服务找，不认插件名），加载 skills、提示词模板和项目系统提示词），本会话的权限预设仍保持不信任时的起始值；`Don't trust` 记住、不加载；`Trust this session only` 不记住，照 `Trust and load` 在当前会话加载；`Not now` 不记住、不加载；四者都发 `trust/changed {trusted, saved}`；headless 和 RPC 没有决定时在 stderr 说明项目资源没有加载，提示用 `--approve`，或在这个目录打开 mare 回答一次；
 - **不信任时不加载的项目资源**（照 pi `coding-agent/docs/security.md` 列出的受信任保护资源）：`.mare/plugins`、`.mare/init.lua`、项目级 hook、项目里的 skills（`.mare/skills`、`.agents/skills`）、提示词模板、项目级系统提示词；
 - **AGENTS.md 和 CLAUDE.md 不受信任约束**（它们是给模型看的说明，不执行代码；pi 同样处理），但：
   - 发现规则：从当前目录往上一直找到 git 根，每一层的 `AGENTS.md`（没有就 `CLAUDE.md`）按从根到当前目录的顺序拼接；再加上全局的 `$XDG_CONFIG_HOME/mare/AGENTS.md`；子目录里的 AGENTS.md 在模型读到那个目录的文件时才作为补充上下文加入；
@@ -903,14 +906,15 @@ provider 终态和参数校验 → 调度 → 策略和审批 → 能力匹配 �
 | 图片输入原语 | 读取剪贴板里的图片、识别拖入的图片路径、缩放和编码；输入框里显示为附件标签（pi、dsh、Kimi、Codex） |
 | 外部编辑器 | 暂停 TUI，用 `$EDITOR` 打开当前输入，保存退出后回填（pi、Kimi、Codex），默认绑定 Ctrl+G |
 | 终端通知原语 | 发送 OSC 9 或响铃；跟踪终端是否失焦，可以设成只在失焦时通知（Codex、Kimi） |
-| CLI 参数和管道输入 | `--model`、`--thinking`、`-c`（续接最近的会话）、`-r`（选择会话续接）、`--tools`、`--append-system-prompt`、`--max-turns <n>`、`--timeout <时长>`、`--output-schema <文件>`（最终回答须是符合该 JSON Schema 的 JSON：`settled.structured` 带解析结果；不符合时退出 `1`，`-p` 不打印文本；Codex `exec/src/cli.rs:42`）、`--no-session`（不落盘、不能续接、没有崩溃恢复保证，状态栏和 headless 首行标出 `ephemeral`）；管道输入作为提示，输出不是终端时自动切到 headless，`@文件` 作为附件（pi） |
+| CLI 参数和管道输入 | `--model`、`--thinking`、`-c`（续接最近的会话）、`-r`（选择会话续接）、`--tools`、`--exclude-tools <a,b>`（支持 `*`；与 `--tools` 同给时先取白名单再减去排除项；前置：工具禁用表支持通配，并在生成工具声明和执行入口两处判断，覆盖之后才注册的工具（MCP、延迟声明）和随配置继承的子代理）、`--add-dir <目录>`（可重复，语义同 `/add-dir`，见第 5.2 节）、`--append-system-prompt`、`--max-turns <n>`、`--timeout <时长>`、`--output-schema <文件>`（最终回答须是符合该 JSON Schema 的 JSON：`settled.structured` 带解析结果；不符合时退出 `1`，`-p` 不打印文本；Codex `exec/src/cli.rs:42`）、`--no-session`（不落盘、不能续接、没有崩溃恢复保证，状态栏和 headless 首行标出 `ephemeral`）；管道输入作为提示，输出不是终端时自动切到 headless，`@文件` 作为附件（pi） |
+| `mare session` 子命令 | API6 管理面之后（CLI-SESS）：`mare session list [--all] [--archived] [--limit N] [--json]`、`fork <会话> [--name]`、`archive`、`unarchive`、`delete <会话> [--yes]`，寻址统一用 SES-ADDR 的规则（决策批 2）。`mare sandbox run`、`mare permission check`、headless 跑斜杠命令以后再做，`--restore`、`--session-dir`、`mare export`、`mare review` 子命令不做（第 5.3 节） |
 | headless 退出码 | `0` 正常完成；`1` 运行出错；`2` 参数或配置错误；`3` 本轮因审批而中止（本轮以 aborted 结束，并且本轮里有一次审批结果的 `decision` 是 `abort`；没人能回答的拒绝本身不影响退出码，和审批无关的中止——比如 `tool/before` 策略的 `abort`——退出 `1`，即使本轮早些时候有调用被拒；`settled.error` 此时写“an approval was needed and nobody could answer (denied)”）。**只是有调用因没人能回答而被拒绝、本轮照常完成的，退出码仍是 `0`，也没有 `settled.error`**（Codex `exec/src/lib.rs:1795-1797`：单次拒绝不置错误；pi `print-mode.ts:146-169`；dsh `headless/README.md:96`）；被拒的调用不进 `settled`，事件流里的 `tool/approval-result` 已带 `call`、`decision`、`source`，由 stderr 逐条列出：一行 `mare: N approval(s) were needed and nobody could answer (denied)`，每个被拒的调用一行 `mare:   denied <工具>: <命令或输入的一行摘要，截断> (<原因或来源>)`（照 Codex `event_processor_with_human_output.rs:144-148` 对每条被拒命令打一行 `declined`）；`4` 到了 `--max-turns` 或 `--timeout` 的上限；`130` 被 SIGINT 中断；`141` stdout 被关闭（比如 `| head` 已经退出，本轮随即中止，不再继续花 token）；JSON 事件流的最后一行 `settled` 记录里带 `exit_code` 和 `reason` |
 | `mare doctor` | 检查配置、登录状态、provider 连通性（只检查配置了的 provider）和插件加载错误；在所有平台上按静态表报告终端能力，并检查按键冲突；`mare doctor --fix` 建缺的 config、state、data、sessions、log 目录（0700），把 `auth.json` 和会话文件改成 0600、目录改成 0700（残留的锁和溢出文件启动时已经自动清理）；凭据文件对组或其他用户可读时提示 `chmod 600`（照 dsh `credentials-local`），**拒绝使用这样的凭据已经做了**（`llm.auth_get` 读到对组或其他用户可读的 `auth.json` 时报错并提示 `mare doctor --fix`，`lua/llm/auth_store.lua:40-44`，测试 `permissions/protected_paths.rs:79` 的 `credential_files_readable_by_others_are_refused`）；插件可以通过 `doctor` 事件补充自己的检查项（Kimi、jcode） |
 | `mare runtime`、`mare init` | 打印运行时目录；生成默认的 `init.lua` 和 `.luarc.json`（第 3.5 节） |
 | 注入环境变量 | 工具和 hook 运行时自动带上 `MARE_SESSION_ID`、`MARE_SESSION_MODEL`、`MARE_SESSION_EFFORT`、`MARE_CWD`（pi；名字避开配置层 `MARE_<选项名>`，见第 3.6 节第二部分第 6 条）；会话开了 peer socket 时再带 `MARE_PEER_SOCKET`（第 5.11 节） |
 | 会话格式版本 | 会话文件带格式版本号；不认识的版本明确拒绝，文件和已有备份不改动（第 3.6 节第四部分） |
 | 崩溃安全的存储 | 模型请求和有副作用的工具调用之前，会话先落盘（追加写入加 fsync）；崩溃或被杀后用 `-c` 可以接着这一轮继续（dsh） |
-| 工作区目录列表 | 核心维护当前会话的工作区目录（默认只有 cwd），`@` 补全、项目信任和工具的路径提示都以它为准，供 `/add-dir` 使用（Kimi、Codex） |
+| 工作区目录列表 | 核心维护当前会话的工作区目录（默认只有 cwd），`@` 补全、项目信任和工具的路径提示都以它为准，供 `/add-dir` 使用（Kimi、Codex）；经 `--add-dir`、`/add-dir`、ACP `additionalDirectories` 加入的目录同时是本会话的**额外可写根**（auto 档可写；read-only 档不变；full-access 无意义），工作区列表与可写根经同一入口一起修改；加入的目录不加载项目资源、不进信任询问（第 5.2 节 `/add-dir`） |
 | 日志和崩溃记录 | 日志写进 `$XDG_STATE_HOME/mare/log`（轮转和脱敏见第 3.3.1 节）；panic 时先在内存里生成脱敏报告，只有 panic 真正结束 mare（主线程展开出 `main`，或展开经过 TUI 的 TermGuard）才写到 `$XDG_STATE_HOME/mare/crashes/<时间>/report.txt`；报告带版本、平台、堆栈和日志里最近的事件，过脱敏器（键名集合加正则，照 Kimi `_base/log/formatter.ts`，再加上 Codex `secrets/sanitizer.rs` 的 `sk-`、`AKIA`、`Bearer` 等模式），**从不自动上传**；被 mlua 转成 Lua 错误、有意恢复的 panic 不生成报告（pi；思路参考 pi_agent_rust `crash.rs`） |
 
 ### 5.2 内置插件（mare 仓库，打包进二进制）
@@ -942,7 +946,7 @@ provider 终态和参数校验 → 调度 → 策略和审批 → 能力匹配 �
 | `notify`：一轮结束或需要你回应时发终端通知 | Codex、Kimi | 一 |
 | 图片输入：Ctrl+V 粘贴图片、拖入图片，`read` 读取图片文件，provider 按各自的格式发送 | pi、dsh、Kimi、Codex | 一 |
 | `session` 增补：放弃分支时自动总结（用 `/tree` 切走时把被放弃的那一支总结后带过去）；`/archive`、`/delete`、`/label`（给会话树节点打标签） | pi、Codex、jcode | 二 |
-| `/add-dir`：把另一个目录加入工作区 | Kimi、Codex | 二 |
+| `/add-dir`：把另一个目录加入工作区。`--add-dir <目录>`（可重复）、`/add-dir`、ACP `additionalDirectories` 三个入口同一语义（2026-11-16 定，决策批 3）：只接受已存在的绝对物理目录（不是符号链接），否则报错；加入工作区列表，并作为本会话的额外可写根（`workspace.add` 与预设展开两套机制经一个入口一起改，两步要么都成功要么都不改，失败时报错并保持原状）；授权来源：CLI 旗标与 `/add-dir` 是用户本人输入，ACP 只接受建立会话的那个客户端在 `session/new` 里给出的目录（它已经在指定 cwd，权限等价），其他 RPC 对端没有这个入口；写进会话日志，续接时重新校验（仍存在、仍是目录、真实路径未变），不通过的跳过并警告一次，工作区列表与可写根同步去掉；不加载该目录里的项目资源 | Kimi、Codex、Claude Code、dsh | 二 |
 | `jobs`：后台任务，照 dsh 的 `jobs/jobs`、`jobs/tool-jobs`、`shell/tool-bash` 实现，设计见第 5.7 节 | dsh | 二 |
 | `/debug`：查看日志和最近的崩溃记录 | pi | 二 |
 | `status`：统一的 agent 状态，以及 Lua、shell、RPC 三种回调，设计见第 5.10 节 | herdr、Claude Code 的 hook | 二 |
@@ -1023,11 +1027,31 @@ MCP 输入回调由当前 agent 请求拥有：`agent/end` 在成功、失败或
 | `mermaid`：在终端里显示 Mermaid 流程图（渲染成图片后用核心的图片原语显示，不支持图片时显示源码），插件仓库以后再做 | jcode（`jcode-tui-mermaid`） | 图片原语（第 6.5.1 节）、组件 `render` |
 | `ralph`：照 dsh 的 `tool-ralph`，做成一个工具，参数是固定的目标和最大轮数（默认 256）。每轮新开一个不继承任何上下文的子 agent，它只能看到目标、当前轮次和上一轮的结构化交接报告（状态是继续、完成或受阻，加上摘要、证据、下一步、受阻原因，大小有上限），工作区本身就是跨轮次的记忆；状态为完成、受阻，或者达到轮数上限时停止。用一段固定的 workflow 脚本实现，模型只提供数据，改不了循环本身；只在用户明确要求时使用 | dsh | agent 运行器原语、`workflow` 插件 |
 
+**`plan-mode` 门禁**（2026-11-16 定，决策批 3 PLAN-GATE）：`plugins.plan-mode.enforce = true`（默认）时是硬门禁，**承诺范围只有“本机文件写入被阻止”**，用 `tool/before` 投票实现，不加核心原语。plan 生效期间按下表顺序判断，命中即止：
+
+| 序 | 调用 | 投票 |
+|---|---|---|
+| 1 | `exit_plan_mode`，以及 `allow_tools` 里列出的工具 | 不投票 |
+| 2 | 带 `sandbox_permissions` 或 `additional_permissions` 的越级申请 | `deny` |
+| 3 | 派生子代理的工具（`subagent`；`subagent_steer` 同样，它能让已有子代理继续干活） | `deny`，理由写明 plan 期间不能派生 |
+| 4 | 持久终端工具 | `deny`，理由 “terminal is unavailable in plan mode” |
+| 5 | `unconfined = true` 的工具（不管它自报的 `side_effect`） | `ask`，不带 `amendment`；理由写明“此工具在本机沙箱之外运行，可能产生 plan 模式拦不住的副作用” |
+| 6 | `side_effect = "write"` 的本机工具 | `deny` |
+| 7 | 受沙箱约束的 `external` 工具（`bash`、`powershell`） | `allow`，带一条只降写维度的收窄约束 |
+| 8 | `side_effect = "read"` 的本机工具 | 不投票 |
+
+- **第 7 行的约束**：读当前有效策略（`mare.proc.sandbox.current()`），复制它的 `network`、`accept_partial`、`readable`、`deny_read`，只把 `level` 换成 `read-only`、去掉可写根；当前无沙箱（full-access）时用 `{ level = "read-only", network = true }`。后端做不到只读时沿用现有规则（`SANDBOX_INSUFFICIENT` 拒绝，或用户已接受的 PARTIAL 并显示标记）。
+- **第 5 行每次都问**：投票按 deny > ask > allow 汇总，plan 插件自己的 `ask` 不会被 permissions 的“本会话允许”或已记住的规则盖掉，不新增审批约束；审批框仍会显示“本会话允许”这类选项，选了只影响 permissions 那一票，plan 期间下次照问。
+- **对外措辞与三条不保证**：横幅与进入提示写 “PLAN — local writes blocked”。文档写明：外部工具（MCP、RPC 宿主工具）逐次询问，批准后的副作用不受控；网络不受 plan 影响，仍由权限预设决定；`enforce = false` 回到纯提示。
+- **门禁随插件存在**：plan 的状态和投票都在这个插件里，插件没加载就没有 plan 模式，也没有横幅，续接一个之前处于 plan 的会话时同样如此；不为它引入必需服务或策略版本。插件在 `apply` 里发现会话记录里有未结束的 plan 状态时照常恢复。
+- **验收**：`read-only / auto / full-access` × 网络可控与否 × 有无已接受的 PARTIAL，各跑：写工具被拒、`apply_patch` 被拒、shell 写文件失败而联网不变、越级被拒、`subagent` 被拒（含父级已有持久 allow 规则的情况）、终端被拒、自报只读的 MCP 工具照样询问、已有“本会话允许”的 MCP 工具照样询问。
+- **以后再做**：plan 期间开放子代理与终端，前提是有一个父级审批与共享规则都抬不动的约束，单独设计；MVP 不做跨 VM 不可抬高的 plan 约束。
+
 会话查询公开原语（C7）：`mare.store.search_sessions`、`mare.store.search_events`、`mare.store.read_event`、`mare.store.trace_session`、`mare.store.trace_event` 仅可在工具执行上下文调用，cwd 来自调用，不接路径/cwd；目录及候选逐一受冻结读策略约束，拒读元数据不写入结果。直接读取严格一致的有界日志快照（支持 `.jsonl` 与 `.jsonl.gz`，可选 `live_sessions` 叠加实时会话及 `step_bound` 可见性），不借后台宿主/SQLite 索引权限；最多 10000 候选项、32 层 native 存储容器、32 MiB 选中 corpus、8 MiB/file、20 命中/页；超预算明确 `QUERY_BUDGET_EXCEEDED`。命中含 `event_id`、原始记录 `seq`（header=0）、正文字符位置及 `surface`（`current` / `shadowed` / `log-only`）；稳定游标绑定授权 corpus `generation` 与查询/过滤条件，变化明确报错而非套用旧 offset。仅把已授权一致快照的正文建立到临时内存 FTS5 `unicode61`，支持 `title_query`、`sort_key`、`sort_direction` 与多维 `filters`/`event_filters`。精读支持邻域（前后各最多 10 条）及 UTF-8 边界分块（`offset`/`max_bytes`，单事件未分块超 64 KiB 明确 `QUERY_EVENT_TOO_LARGE`）。`trace_session` 与 `trace_event` 分别返回仅基于已授权 header 的祖先/后代谱系（拒读父级只给匿名 boundary）及事件 surface/压缩替换与派生关系。跳过源显式 `incomplete`；未知/跨 cwd/拒读目标不泄漏 ID、标题或路径。RPC `session.search_sessions`、`session.search_events`、`session.read_event`、`session.trace_session`、`session.trace_event` 使用同一公开 API，以当前 host cwd 及会话 sandbox 创建执行上下文，自动注入 `session.live_snapshot()`，采用 camelCase wire 类型，peer 默认不开放。
 
-不做：分享链接（`/share`）、Web UI，以及 dsh 里所有 Web、客户端、桌面端相关的插件。第二次调查时也决定不做：续接时恢复原来的目录和模型、缓存预热、`/fast` 服务层级、按 thinking 等级调采样参数、委托给 Claude Code 或 Codex 的子代理、每个会话一个 worktree、从 Claude Code 或 Codex 导入。
+不做：分享链接（`/share`）、Web UI，以及 dsh 里所有 Web、客户端、桌面端相关的插件。第二次调查时也决定不做：续接时恢复原来的目录和模型、缓存预热、`/fast` 服务层级、按 thinking 等级调采样参数、委托给 Claude Code 或 Codex 的子代理、每个会话一个 worktree、从 Claude Code 或 Codex 导入。决策批 3（2026-11-16）另定不做：**实时音频会话**（随 API6 命名迁移删除空壳：RPC `realtime.start` / `append` / `stop`、`realtime/*` 事件与 `realtime.audio_delta` 通知、实时类型与语音列表、Lua 侧 `realtime` 服务类型，以及能力协商里的 `capabilities.media` 与顶层 `video`、`realtime` 字段；以后若要实时音频，做成 extras 插件，由契约派生 RPC 与事件），`/voice` 同样不做；`--restore`（`-c` 能接着被中断的主回合，但不恢复当时在跑的子代理，子代理对话不是可恢复会话，MVP 接受这个差异）；`--session-dir`（MVP）、`mare export`、`mare review` 子命令；默认的 `deny_read` 清单、核心的权限模式叠加原语、用工具的 `access` 声明做并发调度、把批准写进项目目录、任何“信任整棵目录树”的入口。**音视频输入的识别与明确拒绝保留**：附件与内容类型里的 `video`、`audio` 取值和 unsupported 错误留着（错误文案里的 “realtime” 改成 “audio”）；验收：prompt 的附件与内容两个入口，分别用 `kind`、文件扩展名、MIME、`data:` URL、base64 五种方式给出视频和音频，都得到明确的 unsupported 错误，没有一种落进图片或普通文件分支。
 
-以后再做（真有需要时）：`--max-budget-usd`（要维护一张价格表）、会话自动清理（`max_age_days`）、tmux 里 Shift+Enter 的专门解析、transcript 浮层复用渲染结果（先测量）。
+以后再做（真有需要时）：`--max-budget-usd`（要维护一张价格表）、会话自动清理（`max_age_days`）、tmux 里 Shift+Enter 的专门解析、transcript 浮层复用渲染结果（先测量）；决策批 3 列入：MEDIA-IN（视频附件、`read` 读视频、音频文件作附件，按需）、`mare sandbox run`、`mare permission check`、headless 跑斜杠命令（`mare -p "/review base main"`，语法以 review 插件为准；前置：API5 的命令完成契约，review 命令改成返回可等待、可取消、带结果的任务，文本与 JSON 两种输出和失败退出码有验收；只有 headless 的主输入这样解析，RPC `commands.run` 的 primary-only 限制不变，普通 peer 发来的文本不会被当成命令）、URL 权限规则、路径范围的“总是允许”、MCP 工具的路径识别与参数模式、`/permission rules` 按来源列出与删除、`/status` 和 `mare doctor` 显示信任状态与记录位置、`/trust` 命令。
 
 ### 5.3.1 会话中途切换模型和 provider
 
@@ -1177,7 +1201,7 @@ pi 每轮发出去的上下文明显比 Claude Code、Codex 少，靠的是下�
 
 ### 5.6 用户自定义工具
 
-内置工具只有 read、write、edit、bash、ls。其余工具（包括 grep、find）由用户在 Lua 里自己注册，有两种写法：
+内置工具只有 read、write、edit、apply_patch、bash、ls。其余工具（包括 grep、find）由用户在 Lua 里自己注册，有两种写法：
 
 **写法一：`mare.tool.command`**，用来包一层现成的命令，几行就写完。调用时按参数填好命令模板并执行，输出走统一的截断规则：
 
@@ -1200,6 +1224,20 @@ mare.tool.command {
 **写法二：`ctx.tools:register`**，写在插件里，适合需要自定义逻辑的工具。宿主提供 `mare.fs`、`mare.proc` 等原语和统一的截断规则。
 
 两种写法注册的工具和内置工具完全平等：同样有超时、截断、UI 显示。同名注册会覆盖内置工具，`mare.tools.disable { "ls" }` 可以关掉某个内置工具。
+
+**资源声明 `access`**（2026-11-16 定，决策批 3 TOOL-ACCESS；字段形状随 API5 进 ToolSpec 契约，第 5.8.1 节第五部分第 5 步）：工具可以声明它这次调用要访问哪些文件，供权限规则（第 5.9 节第五部分）和凭据提醒（第 5.9 节第五点六部分）判断。
+
+```lua
+access = function(args, ctx)
+  return { { kind = "file", op = "read" | "write", path = "...", recursive = false }, ... }
+end
+```
+
+- MVP 只有 `kind = "file"`。
+- **三种状态分开**：未声明 `access` = 访问未知，只能按工具名写规则，凭据提醒不适用，是否询问仍由现有逻辑决定（预设、规则、缓存、`unconfined`）；声明了且求值成功 = 结果冻结后放进 `tool/before` 的 `info.access`；声明了但求值出错、返回格式不对或路径无法解析 = **拒绝执行**，工具结果写明原因，不降级为未知。
+- **内置工具的声明**：`read` → 读；`ls` → 读（目录本身，非递归）；`write`、`edit` → 读 + 写同一路径（经先读后改保护会读待覆盖的文件）；`apply_patch` → 从补丁头解析出全部路径（不读文件内容）：新增 = 写，删除 = 写，更新 = 读 + 写，移动 = 源读写 + 目标写；补丁解析失败按上面第三种状态处理。
+- RPC 注册的工具可给静态声明（指明哪个参数是路径及其 `op`），不做跨进程回调。
+- 资源声明是权限判断的输入，**不代表并发安全**；并发仍由 `concurrency_safe` 与文件锁决定。
 
 ### 5.7 后台任务（内置，照 dsh）
 
@@ -1318,7 +1356,7 @@ Lua API 和 RPC 必须**同一套语义**（概念和对象、归属和释放、
 2. 契约带 schema，内核据此派生适配；先迁 `theme`、`usage`、`llm`，删除它们手写的导出、RPC 模块和协议结构；
 3. 一致性检查上线；
 4. 从契约生成 LuaLS 服务类型、RPC schema 条目和文档；
-5. 统一注册模型和回调，迁 `tools`、`commands`、`web`、`message`、压缩阶段、presenter；
+5. 统一注册模型和回调，迁 `tools`、`commands`、`web`、`message`、压缩阶段、presenter；ToolSpec 契约同批加 `access` 字段（三种状态与失败即拒，第 5.6 节）；
 6. 迁其余领域（`session`、`mcp`、`agent` 的提示与队列、`output`、`terminal` 等），同时套用命名规则和错误词表；
 7. 全部完成后协议升到 3.0。
 
@@ -1441,7 +1479,7 @@ Lua API 和 RPC 必须**同一套语义**（概念和对象、归属和释放、
    - **策略跟着每次调用走**，不是全局固定的：越出沙箱后重试，是一次新的调用，带着更宽的策略，只对这一次生效；
    - **有读限制时越级也不出沙箱**（2026-11-11 用户决定 PERMS2(1)，照 Codex `core/src/tools/sandboxing.rs:247-252`（有 deny-read 就 `NoOverride`）、`:271-283`（`unsandboxed_execution_allowed` / `has_denied_read_restrictions`）、`:285-299`（`sandbox_permissions_preserving_denied_reads`：`RequireEscalated` 退回默认沙箱））：会话的有效策略（当前策略与继承上限的交集）带 `restrict_read` 时，批准的越级和规则放行的越级（主 agent、子代理的父级批准和共享规则都一样）照样在沙箱里跑：`all` / `danger-full-access` 退回会话自己的沙箱，`network`、`write:` 等增量只加批准的那几项，读的范围钉在会话的读范围上（新加的可写根不顺带可读）；后端做不到 `fs_read`（Windows 默认档；bubblewrap、Landlock 探测失败时）就拒绝并写明原因（`SANDBOX_INSUFFICIENT`），绝不悄悄丢掉读限制；没有读限制时照旧出沙箱；`mare doctor` 的 `sandbox deny-read` 和 `/permission caps` 显示本机是哪一种（实现在 `crates/mare-binding/src/ossandbox/deny_read.rs`）。限制读时 `/run` 不在可读范围里（和 Codex `linux-sandbox/src/bwrap.rs:45-54` 的默认可读根一致，2026-11-11 用户决定不加）：`/etc/resolv.conf` 指向 `/run` 的系统（如 Ubuntu 的 systemd-resolved）上，批准了 `network` 的调用要解析域名，需要把对应目录（如 `/run/systemd/resolve`）加进 `readable`；
    - **Windows 增强档只认用户自己配的 deny-read**（2026-11-11 用户决定 DENYREAD2 选项 B，照 Codex `windows-sandbox-rs/src/identity.rs:154`：交给 ACL 的只有策略里显式的 deny 路径）：内置默认清单（`~/.ssh`、`~/.aws` 等）照样加 deny-read ACE，但不算“有读限制”，只有默认清单时批准的 `all` 越级照旧出沙箱；`sandbox.deny_read` / `--deny-read` 里有一条用户自己的路径，越级就留在会话的沙箱里跑（ACE 照样生效）；setup 文件分开记下用户配的那部分，旧的 setup 文件把默认清单以外的都算用户的；
-   - **显式逐路径拒读**：`permissions.deny_read` 默认是空列表，可按需配置字面路径，例如 `~/.ssh`、`~/.aws`、`~/.config/gcloud`、`~/.gnupg`；它是与 `fs_read` 独立的 `fs_deny_read` 能力。当前没有后端声明完整能力；进程内工具的路径检查也无法完整识别硬链接等别名，因此严格模式在工具开始前拒绝执行。只有明确接受 `fs_deny_read` 才允许执行并显示 PARTIAL。bubblewrap 在其他绑定之后遮盖可解析的普通文件和目录（`/dev`、`/proc` 等特殊挂载除外），Seatbelt 的生成配置添加读拒绝规则，原始 profile 不改写；Landlock 无法从可读父目录中排除子项。不存在或未解析的条目保留为缺口，不遮盖后续创建的目标，其他可处理条目仍尽力执行；工具内对未解析条目采用保守拒绝。部分隐式触碰宿主文件的管理入口在工具带 deny 时拒绝。符号链接重定向、路径替换、硬链接、其他挂载别名、已打开的描述符、进程内数据和 IPC 等不受完整保障；这不是凭据绝对不可访问的承诺。macOS 的规则尚须实机验证。在后端对实际条目与执行方式的能力经过验证之前，维持严格拒绝或显式 PARTIAL；将来采用路径级保证时，只对每次调用中真实可强制的条目声明，并写明不覆盖的别名、特殊挂载、原始 profile、已打开的描述符和 IPC。
+   - **显式逐路径拒读**：`permissions.deny_read` 默认是空列表，可按需配置字面路径，例如 `~/.ssh`、`~/.aws`、`~/.config/gcloud`、`~/.gnupg`；它是与 `fs_read` 独立的 `fs_deny_read` 能力。它作用于**有效策略**：有效策略带显式拒读时越级不再出沙箱（见上文“有读限制时越级也不出沙箱”）；`full-access` 没有沙箱，只配 `permissions.deny_read` 在该档不生效；默认保持空列表，凭据路径默认只做提醒（第五点六部分）。当前没有后端声明完整能力；进程内工具的路径检查也无法完整识别硬链接等别名，因此严格模式在工具开始前拒绝执行。只有明确接受 `fs_deny_read` 才允许执行并显示 PARTIAL。bubblewrap 在其他绑定之后遮盖可解析的普通文件和目录（`/dev`、`/proc` 等特殊挂载除外），Seatbelt 的生成配置添加读拒绝规则，原始 profile 不改写；Landlock 无法从可读父目录中排除子项。不存在或未解析的条目保留为缺口，不遮盖后续创建的目标，其他可处理条目仍尽力执行；工具内对未解析条目采用保守拒绝。部分隐式触碰宿主文件的管理入口在工具带 deny 时拒绝。符号链接重定向、路径替换、硬链接、其他挂载别名、已打开的描述符、进程内数据和 IPC 等不受完整保障；这不是凭据绝对不可访问的承诺。macOS 的规则尚须实机验证。在后端对实际条目与执行方式的能力经过验证之前，维持严格拒绝或显式 PARTIAL；将来采用路径级保证时，只对每次调用中真实可强制的条目声明，并写明不覆盖的别名、特殊挂载、原始 profile、已打开的描述符和 IPC。
    - 嵌套工具的有效沙箱是外层冻结策略与内层申请的交集；两边各自的拒读缺口都必须得到明确接受，不含拒读的普通收窄不会撤销已有接受。内层路径拒绝同时记入内外各层的独立证据。执行时按实际冻结策略在工具结果中标记 PARTIAL，折叠的读取结果也显示该标记；不会仅凭会话预设判断单次调用的覆盖情况。工具内复用已连接的 MCP 属于 IPC，若连接断开则不会在 deny 策略下隐式重连或重启；活跃的现有 MCP 连接仍可能通过 IPC 产生外部副作用，其后台 stderr 和日志通知也可能写入宿主日志，这些不受拒读路径的完整保障；
    - 额外的可写目录必须是真实存在的绝对路径；不存在的路径、文件、符号链接（包括两次调用之间被换成符号链接的目录）都拒绝；`permissions` 预设配置里的 `writable` 是用户写的配置，不存在（或不是目录）的项在展开预设时跳过，不让整个预设失效，但**不静默**：写一条 warn 日志，界面就绪后用警告通知提示一次，写明路径（`Writable root <路径> does not exist — skipped`，不是目录时 `is not a directory`），同一路径之后切换预设、重载都不重复；子代理和 headless 只写日志；
    - **`.git` 和 `.mare` 默认只读**（照 Codex `protocol/src/permissions.rs`：可写根下的 `.git`、worktree 的 `.git` 文件指向的 gitdir、`.codex` 都是只读子路径）：改 git hooks 和配置等于在沙箱外执行代码；`git commit`、`git checkout` 这类要写 `.git` 的命令走越级申请或 `allow` 规则（申请范围 `write:.git`）；
@@ -1454,8 +1492,8 @@ Lua API 和 RPC 必须**同一套语义**（概念和对象、归属和释放、
 
 | 预设 | 沙箱 | 什么时候问 |
 |---|---|---|
-| `read-only`（胶囊 `READ`） | 只能读 | 写文件、联网都要问 |
-| `auto`（默认值，胶囊 `AUTO`） | 只能写工作区目录和临时目录，可以联网（网络可以单独关掉，照 Codex 的 `network_access`） | 只在模型申请越出沙箱时问 |
+| `read-only`（胶囊 `READ`） | 只能读 | 写文件、联网都要问；访问凭据清单内的路径时先提醒询问（第五点六部分） |
+| `auto`（默认值，胶囊 `AUTO`） | 只能写工作区目录和临时目录，可以联网（网络可以单独关掉，照 Codex 的 `network_access`） | 只在模型申请越出沙箱、或访问凭据清单内的路径（凭据提醒，第五点六部分）时问 |
 | `full-access`（胶囊 `FULL`） | 不限制 | 从不问（危险命令清单除外，第五点五部分；其余等于 Codex 的 `full-access`、Claude Code 的 `--dangerously-skip-permissions`） |
 
 - **`custom`**（照 dsh）：用户在 `init.lua` 里单独调了沙箱或审批、和三个预设都对不上时，胶囊显示 `CUSTOM`，`/permission` 里标出当前不属于任何预设；可以从 `custom` 切到预设，但不能选择 `custom`。
@@ -1529,6 +1567,13 @@ mare.plugin("permissions", {
 - 批准弹窗里选“以后都不问”时，生成的规则记录：可执行文件和参数、工作目录、范围、有效期；
 - 有些命令即使匹配也可能执行别的程序（比如 `git` 会运行 hooks、读取 `-c` 配置），规则里可以用 `deny_args = { "-c", "--exec" }` 排除这类参数；
 - `prompt`：即使在沙箱里也先问；`forbidden`：直接拒绝，把理由和替代做法交给模型（照 Codex）。
+- **工具规则的 `path` / `op` 键**（2026-11-16 定，决策批 3 PERM-RULES；依赖第 5.6 节的 `access` 声明，未声明 `access` 的工具只能按工具名写规则）：例如 `{ tool = "edit", path = "docs/**", decision = "allow" }`、`{ tool = "read", path = "~/.ssh/**", op = "read", decision = "forbidden" }`。
+  - 汇总仍是 forbidden > prompt > allow。一次调用有多条访问时：任一条命中 `forbidden` 即拒；任一条命中 `prompt` 即问；**每一条**都被某条 `allow` 覆盖才算规则放行；
+  - 递归访问：只有以 `/**` 结尾且前缀包含该目录的 `allow` 才覆盖它；某条 `forbidden` 或 `prompt` 的模式可能匹配到该目录之下时，按该规则的结果处理（相交即从严）。MVP 内置工具里没有递归访问，这条是给第三方工具的契约；
+  - 路径：相对路径相对项目资源根；`~` 和绝对路径照字面。匹配时原始规范化路径与真实路径都算，任一命中 `forbidden` / `prompt` 即生效，而 `allow` 要求两者都被覆盖；新建文件用最近存在的祖先解析；解析不了不算被 `allow` 覆盖；
+  - 工具规则只管该工具，不是跨工具的硬拒绝（`read` 上的 `forbidden` 不管 `bash`）；
+  - 规则来源维持现有几处（第七部分），不新增：命令行用 `--set plugins.permissions.rules=...`，受信任项目的 `.mare/init.lua` 可以写规则；不做“把批准写进项目目录”；审批框不给“总是拒绝”；
+  - URL 规则不进 MVP（工具审批的 URL 规则与网络授权层的关系要单独设计）。
 
 #### 五点五、危险命令和审计
 
@@ -1541,10 +1586,25 @@ mare.plugin("permissions", {
 - 所有被自动放行的调用（规则匹配、本会话允许、`full-access`）都写进 `/permission log`，带上放行的依据；
 - 外部的检查器（RPC 宿主的 `canUseTool` 等）**存在但出错时按拒绝处理**，不能当作“没有检查器”而少了规则（第 3.2 节 policy 规则）。
 
+#### 五点六、凭据路径提醒（2026-11-16 定，决策批 3 SECRET-PATHS）
+
+默认**提醒式询问**：已声明文件访问的工具调用、以及 shell 命令里可识别的路径参数，命中凭据清单时先问。**这是提醒，不是隔离**：能拦住模型直接点名读凭据文件这种最常见的形态，拦不住有意绕行；文档、`/permission` 说明和询问文案都用“提醒”一词，不出现“保护”“隔离”。不默认拒绝，不往 `deny_read` 填默认值。
+
+- **位置与优先级**：permissions 投票里一个独立阶段，与 `dangerous` 并列，不进规则排序（规则仍是 forbidden > prompt > allow）。顺序：`forbidden` 规则 → 凭据提醒 → `dangerous` → 预设与其余规则；
+- **什么能免问**：只有一条针对该工具、路径为字面量（不含通配）且等于被访问路径的 `allow` 规则（用户配置或用户点过“记住”产生的），与 `dangerous` 的“只有精确 allow 才免问”同一口径；带通配的 allow、本会话缓存都不能免；
+- **覆盖**：声明了 `access` 的工具（`read`、`write`、`edit`、`ls`、`apply_patch`，第 5.6 节）的每一条文件访问；shell 命令里能分析出的 argv 中、解析后命中清单的路径参数；不能分析的脚本按词扫描；
+- **不覆盖**：递归或通配读取（`rg --hidden --no-ignore x .`、`cat *`）、变量和命令替换拼出的路径、脚本和子进程内部的读取、硬链接；未声明 `access` 的工具；`unconfined` 工具；进程外 RPC 的 `fs.read`（它走自己的调用方授权与沙箱检查，不经过 `tool/before`）；
+- **内置清单**：文件名 `.env`、`.env.*`（仅豁免 `.env.example`、`.env.sample`、`.env.template` 这三个具体名字）；`id_rsa`、`id_ed25519`、`id_ecdsa` 及其 `-`、`_` 后缀与 `.bak` 等变体（仅豁免三个对应的 `.pub`）；`.netrc`、`.git-credentials`、`.npmrc`、`.pypirc`。目录及其下全部：`~/.ssh`、`~/.aws`、`~/.azure`、`~/.gnupg`、`~/.kube`、`~/.docker`、`~/.config/gcloud`、`~/.config/gh`、`~/.gcp`。mare 自己的凭据文件：路径取自 `mare.paths`（受 `MARE_HOME`、`XDG_CONFIG_HOME` 影响），不写死。不收任意目录下名为 `credentials` 的通用文件名（误报多；`.aws/credentials` 等已被目录规则覆盖）。一致性测试：Lua 清单的目录部分是 Windows 增强档 Rust 默认清单 home 相对项的超集；
+- **路径匹配**：原始规范化路径与解析后的真实路径都拿去匹配，任一命中即算；新建文件解析最近存在的祖先再拼上剩余部分；解析失败按命中处理；
+- **各档**：read-only、auto 询问；full-access 不问；headless、`--approval-policy never` 下拒绝，错误文本给出放行办法（上面免问的那条规则，或 `sensitive.disable`）；
+- **配置**：`plugins.permissions.sensitive = { enabled = true, disable = {}, patterns = {} }`；
+- **想要更严**：针对某个工具的拒绝写 `{ tool = "read", path = "~/.ssh/**", decision = "forbidden" }`，它只管这个工具，不管 `bash`；沙箱层配 `deny_read`，代价与缺口见第一部分“显式逐路径拒读”（作用于有效策略、full-access 不生效、只能到 PARTIAL、别名与描述符不在保障内），不称为隔离保证；
+- **以后再做**：路径范围的“总是允许”；MCP 工具的路径识别。
+
 #### 六、其他
 
 - 子代理继承父 agent 的预设，只能更严、不能更松；策略和版本号分别保存在各自的 Lua VM 中，子代理启动前由宿主捕获父级有效策略，作为子 VM 的不可放宽上限；工具执行上下文和 `set_current` 都与该上限取交集。父子或兄弟 VM 的后续切换互不修改对方的策略或版本。子代理的审批请求冒泡到主界面，标明来源。**父级审批路径（用户弹窗、RPC 宿主或父级的 `tool/approval` 监听器）批准的调用，和主 agent 批准的调用完全一样越级**（用户决定，照 Codex `core/src/codex_delegate.rs` 由父会话回答 delegate 的审批、`core/src/tools/orchestrator.rs` 对 delegate 走同一套被拒后越级重试）：按批准时那一次调用的沙箱运行（`read-only` 下批准的写入可写工作区，`sandbox_permissions = "all"` 在沙箱外运行），不再被继承的上限截回；“允许这一次”只管这一次调用，“这个会话”管这个子代理里完全相同的调用（工具、参数、目录相同），只留在这个子代理里，不进父级的会话缓存；批准记录由宿主在父级回答时写入子 VM 的策略状态，子 VM 里的 Lua 无法自行授予。**子代理里选“以后都不问”，和主 agent 的“以后都不问”一样写进共享规则表**（用户决定，照 Codex `core/src/exec_policy.rs:437-484`：amendment 由持有 exec policy 的父会话追加）：写入发生在父级（顶层会话的 `permissions` 插件在 `tool/approval-result` 里写），子 VM 从不写规则文件；**存下的就是子代理提议、弹窗里显示的那条规则，原样不改**（用户决定，照 Codex：delegate 把 `proposed_execpolicy_amendment` 转给父会话的审批 `core/src/codex_delegate.rs:519`、`:576`，TUI 选项直接写出 amendment 的前缀 “don't ask again for commands that start with …” `tui/src/bottom_pane/approval_overlay.rs:848-855`，批准后持久化的就是这同一个 amendment `core/src/session/handlers.rs:381-387` → `core/src/exec_policy.rs:437`）：父级不重建、不校验；弹窗文字由 `agent-approvals` 插件按宿主给它的规则快照副本的字段生成（命令前缀或工具名、决定、`scope`、`cwd`（没有就写“任何目录”）、`deny_args`、会话范围），不显示子代理自带的 `description`；显示的那一刻宿主把规则快照下来（去掉 `description`），用户选“以后都不问”时把**这个快照**连同一次性的 `rule_token` 放进父级的 `tool/approval-result`，`permissions` 插件凭 token 从宿主取回快照再写（`mare.agent.take_rule`，实现在 `crates/mare-host/src/approvals/proposed_rule.rs`）；之后再随子代理调用到来的任何别的 amendment（没有 token、token 已用过）一律不存。父级的 `tool/approval` 监听者（RPC 宿主）回答“以后都不问”时，带回的 amendment 必须就是提议的那条，否则不存。存下后父级、其他子代理（每次投票前按文件的大小和修改时间重新读）和以后的会话都能看到。会话范围的规则（`expires = "session"`，比如“这个会话里都允许 write”）同“这个会话”一样只留在这个子代理里；这个子代理里完全相同的调用照旧按批准时的策略越级。**共享的“以后都不问”规则让每个子代理越级**（用户决定，照 Codex 5548c95d66：配置层一致时子代理直接用父会话的 exec policy，`core/src/agent/control.rs:648-653`、`core/src/exec_policy.rs:180-202`；前缀 `Allow` 命中就跳过审批并 `bypass_sandbox = true`，在问审批策略之前，`exec_policy.rs:413-427`、`core/src/tools/sandboxing.rs:255-263`）：mare 里“配置层一致”指**子代理用父级的权限配置运行，spawn 时的 `config` 里没有 `plugins.permissions`**；这样的子代理自己的投票放行了一次带单次沙箱的调用时，宿主去问父级的 `permissions.rule_verdict(call, info)`：父级只按它配置的和记住的规则判断（父级自己的会话范围规则除外），规则放行就把这一次调用的继承上限抬到规则给的沙箱（规则的 `scope`，和主 agent 一样只放宽规则里写的范围），由宿主记录，子 VM 里的 Lua 不能自己授予；**例外照旧挡住**：`forbidden` 规则（子代理自己的投票和父级的判断都会拒绝），以及限制读取的上限（上限带 `restrict_read` 时只放宽规则给的那几项、照样在沙箱里跑、读限制不变，照 Codex `sandboxing.rs:246-252`、`:271-283`：有 deny-read 的策略从不放到沙箱外，见上文“有读限制时越级也不出沙箱”）；spawn 时 `config` 带进来的规则不是父级的规则，这样的子代理也不和父级共享配置，照旧受上限约束（实现在 `crates/mare-host/src/approvals/shared_rule.rs`）。**排队的子代理审批请求**轮到时先按同一套判断重新评估，**和一次新调用完全一样**：期间存下的规则放行就不开弹窗直接放行（`tool/approval-result` 的 `source = "rule"`，越级同上，限制读取的上限照旧不出沙箱），`forbidden` 规则拒绝就直接拒绝，都不命中才照常问；不学 Kimi `apps/kimi-code/src/tui/reverse-rpc/approval/controller.ts:14-25` 按“同一动作”把排队的请求一并批准；排队显示不变；**并发审批**（照 Codex `tui/src/app/thread_routing.rs:906-935`、`tui/src/bottom_pane/pending_thread_approvals.rs:40-55`）：父级一次只开一个子代理审批弹窗，按到达顺序逐个回答；弹窗标题写明来源 `[<label> · run <run_id> · <phase> · <任务>]`；其余在排队的请求由宿主发 `agent/approval-queue { pending = [origin, …] }`（最早的在前，不含正在回答的那个），`agent-approvals` 插件在编辑框下、状态栏上方显示一行 `! approval needed: <子代理> (+N)`（mare 自己的配色；`below-editor` widget；`agents` 动作在输入框有键时行尾加 `· <键> for agents`，比如 `· ← for agents`，键名按当前 keymap，照 Codex `pending_thread_approvals.rs:58-66` 的 `/agent to switch threads`），没人排队时这一行消失；**呈现和策略分开**（照 dsh：策略 `interaction/user-approval/src/index.ts:167` 的 `ApprovalService`，呈现 `client/ui-approval` 只是 `approval/request` 的一个回答者；没有回答者、回答者抛错或返回词表外的值一律 `unavailable`，`index.ts:306-317`）：弹窗是 `agent-approvals` 插件对 bail 事件 `agent/approval-dialog {call, info, verdict, rule?}` 的回答，只能返回封闭的 `{choice = "allow"|"allow_session"|"allow_amend"|"deny"|"abort", reason?}`（没有 `choice` = 关掉了弹窗，按拒绝处理），宿主据此构造投票，“以后都不问”存的永远是宿主自己的快照，回答里带的任何 amendment 都不用；插件关掉、出错、返回别的东西，请求一律记为 `unavailable`（拒绝，`tool/approval-result` 的 `source` 是 `none` 或 `error`），绝不放行；优先级更高的监听者可以替换弹窗；排队、一次一个、等其他弹窗关闭（被顶掉就重问）、headless 判定、快照和 token、越级都留在宿主（`crates/mare-host/src/approvals/child.rs`）；拒绝、没人回答（headless、无 UI、没有 `tool/approval` 监听器）照旧拒绝：不开弹窗，父级的 `tool/approval-result` 记为 `unavailable`（headless 退出码 3 照此计数），子代理的工具结果写明没人能回答；
-- plan 模式插件优先：plan 模式下，除了计划文件，所有写操作都被拦下；
+- plan 模式插件优先：plan 模式下本机文件写入被阻止（`exit_plan_mode` 和 `allow_tools` 列出的工具除外），越级、派生子代理和持久终端被拒，不受本机沙箱约束的工具逐次询问；顺序、范围与三条不保证见第 5.3 节 `plan-mode` 门禁；
 - 每一次越出沙箱的申请和结果都写进会话，`/permission log` 查看；
 - 每个会话的预设切换和保留规则见本节第一部分（照 dsh 的 `sandbox-policy`）；
 - 预设、可写和只读目录、网络白名单、前缀规则都能在 `init.lua` 里配置；两层都可以换成自己的实现。
