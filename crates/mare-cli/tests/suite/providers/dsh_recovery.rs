@@ -192,7 +192,6 @@ async fn compat_malformed_json_in_sse_fails_without_retry() {
 /// dsh `llm-mock-server/src/index.ts:530` (`malformed_event`): an Anthropic SSE event with
 /// `content_block: null` fails without retrying.
 #[tokio::test]
-#[ignore = "BUG: provider-anthropic/wire.lua:408-434 ignores content_block_start when content_block is null/typeless instead of raising malformed_response, causing empty_response retries (ref dsh llm-mock-server/src/index.ts:530)"]
 async fn anthropic_malformed_event_null_content_block_fails_without_retry() {
     local(async {
         let bad_event = "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":null}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";

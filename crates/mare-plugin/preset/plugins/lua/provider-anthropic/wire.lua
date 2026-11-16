@@ -408,7 +408,10 @@ function M.new_parser(sink, on_error, opts)
 			apply_cache_write(u)
 			P.usage.output = u.output_tokens or 0
 		elseif t == "content_block_start" then
-			local cb = d.content_block or {}
+			local cb = d.content_block
+			if type(cb) ~= "table" or type(cb.type) ~= "string" or cb.type == "" then
+				malformed("content_block_start without content_block.type")
+			end
 			local b
 			if cb.type == "text" then
 				b = { type = "text", text = cb.text or "" }
