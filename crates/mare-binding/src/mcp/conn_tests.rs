@@ -1289,3 +1289,107 @@ async fn event_queue_full_preserves_coalesced_list_changed_notifications() {
 
     inner.close().await;
 }
+
+#[tokio::test]
+async fn continuous_list_changed_does_not_starve_queued_elicitations() {
+    let raw = serde_json::json!({ "url": "http://127.0.0.1:1/mcp" });
+    let inner = Inner::new(Spec::parse(raw).unwrap(), None);
+
+    // Enqueue several elicitations in the bounded queue.
+    for i in 0..4u64 {
+        inner
+            .tx
+            .try_send(Event::Elicit { id: i, params: serde_json::json!({}), cancel: CancellationToken::new() })
+            .unwrap();
+    }
+
+    // Re-arm tools_changed before every next_event() poll (simulating continuous remote churn).
+    let mut elicit_seen = 0usize;
+    for _ in 0..16 {
+        inner.pending_changed[0].store(true, std::sync::atomic::Ordering::SeqCst);
+        inner.changed_notify.notify_one();
+        let ev = tokio::time::timeout(Duration::from_secs(1), inner.next_event())
+            .await
+            .expect("next_event timed out")
+            .expect("next_event returned None");
+        if matches!(ev, Event::Elicit { .. }) {
+            elicit_seen += 1;
+        }
+    }
+
+    assert_eq!(elicit_seen, 4, "continuous ToolsChanged starved queued elicitations (saw {elicit_seen}/4)");
+    inner.close().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn elicitation_timeout_covers_full_queue_wait() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    let (inner, service, mut writer, mut reader, _seen) = progress_test_client();
+
+    // Fill the bounded event queue so create_elicitation blocks trying to enqueue.
+    for i in 0..EVENT_CAPACITY {
+        inner
+            .tx
+            .try_send(Event::Elicit { id: i as u64, params: serde_json::json!({}), cancel: CancellationToken::new() })
+            .unwrap();
+    }
+
+    let request = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 901,
+        "method": "elicitation/create",
+        "params": { "mode": "form", "message": "blocked", "requestedSchema": { "type": "object", "properties": {} } }
+    });
+    writer.write_all(format!("{request}\n").as_bytes()).await.unwrap();
+    tokio::task::yield_now().await;
+
+    // Advance past ELICIT_TIMEOUT (600s); deadline must cover the full-queue send wait.
+    tokio::time::advance(Duration::from_secs(601)).await;
+    tokio::task::yield_now().await;
+
+    let mut line = String::new();
+    let read_res = tokio::time::timeout(Duration::from_millis(200), reader.read_line(&mut line)).await;
+    assert!(read_res.is_ok(), "elicitation stuck in full queue did not time out within 600s");
+    read_res.unwrap().unwrap();
+    let answer: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(answer["result"]["action"], "cancel", "{answer}");
+
+    drop(service);
+    inner.close().await;
+}
+
+#[tokio::test]
+async fn debounce_reuses_single_task_per_kind_under_burst() {
+    use super::super::conn_handler::DEBOUNCE;
+
+    let raw = serde_json::json!({ "url": "http://127.0.0.1:1/mcp" });
+    let inner = Inner::new(Spec::parse(raw).unwrap(), None);
+    let handler = inner.handler();
+
+    for _ in 0..500 {
+        handler.debounced(0);
+    }
+    assert_eq!(
+        inner.active_debounce_tasks.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "burst of 500 notifications must reuse a single debounce task"
+    );
+
+    for _ in 0..100 {
+        handler.debounced(1);
+        handler.debounced(2);
+    }
+    assert!(
+        inner.active_debounce_tasks.load(std::sync::atomic::Ordering::SeqCst) <= 3,
+        "at most 1 debounce task per notification kind"
+    );
+
+    tokio::time::sleep(DEBOUNCE + Duration::from_millis(100)).await;
+    assert_eq!(
+        inner.active_debounce_tasks.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "debounce tasks must exit after firing"
+    );
+
+    inner.close().await;
+}

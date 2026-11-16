@@ -107,7 +107,12 @@ pub(crate) struct ChildProc {
 
 impl ChildProc {
     pub(super) async fn stop(mut self) {
-        crate::proc::stop_tree(&mut self.child, self.tree.pid(), Duration::from_secs(1)).await;
+        // Run stop_tree in a detached task so a caller timeout cannot drop `self.tree`
+        // mid-sequence (which would SIGKILL + unregister before `end_all_graceful` confirms).
+        let handle = tokio::spawn(async move {
+            crate::proc::stop_tree(&mut self.child, self.tree.pid(), Duration::from_secs(1)).await;
+        });
+        let _ = handle.await;
     }
 }
 

@@ -469,3 +469,68 @@ fn rpc_session_rewind_summarize_failure_reports_error_with_leaf() {
     drop(rpc);
     assert!(child.wait().unwrap().success());
 }
+
+#[test]
+fn rpc_session_transition_and_archive_do_not_self_cancel_on_session_changed() {
+    use std::{
+        io::BufReader,
+        process::{Command, Stdio},
+    };
+    let home = tempfile::tempdir().unwrap();
+    // Register a yielding session/changed listener in init.lua so session.new yields
+    // after rotate_session_cancel() fires on the old session token.
+    std::fs::write(
+        home.path().join("init.lua"),
+        r#"
+        mare.on("session/changed", function()
+            mare.task.sleep(20)
+        end)
+        "#,
+    )
+    .unwrap();
+    let mut child = mare_cmd()
+        .args(["--rpc", "--model", "faux/echo"])
+        .env("MARE_HOME", home.path())
+        .current_dir(home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let _ = rpc.call("initialize", json!({}), |_| json!(null));
+
+    let s1 = rpc.call("session.new", json!({}), |_| json!(null))["result"].clone();
+    let p1 = rpc.call("prompt", json!({ "text": "first", "wait": true }), |_| json!(null));
+    assert!(p1.get("error").is_none(), "{p1}");
+
+    // Archiving the current session switches via session.new and then annotates the old session.
+    // It must not cancel itself when session/changed rotates the old session cancel token.
+    let arch = rpc.call("session.archive", json!({}), |_| json!(null));
+    assert!(arch.get("error").is_none(), "session.archive self-cancelled: {arch}");
+    assert_eq!(arch["result"]["archived_id"], s1["id"], "{arch}");
+    assert_ne!(arch["result"]["id"], s1["id"], "{arch}");
+
+    // Transitioning with records and initial input switches via session.new, writes records,
+    // and runs the initial turn. It must not cancel itself on session/changed.
+    let cur = arch["result"].clone();
+    let tr = rpc.call(
+        "session.transition",
+        json!({
+            "spec": {
+                "mode": "new",
+                "records": [{"kind": "handoff/rpc", "data": {"n": 7}, "scope": "session"}],
+                "initial": { "kind": "input", "content": "follow-up", "source": "handoff" }
+            },
+            "expected": { "session_id": cur["id"], "generation": cur["generation"] }
+        }),
+        |_| json!(null),
+    );
+    assert!(tr.get("error").is_none(), "session.transition self-cancelled: {tr}");
+    assert_eq!(tr["result"]["status"], "applied", "{tr}");
+    assert_ne!(tr["result"]["target"]["session_id"], cur["id"], "{tr}");
+
+    let _ = rpc.call("shutdown", json!({}), |_| json!(null));
+    drop(rpc);
+    assert!(child.wait().unwrap().success());
+}

@@ -7,7 +7,7 @@
 //! really fetched again. Page cap and list budget after dsh `mcp-client/src/probe.ts` (MIT).
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
@@ -18,7 +18,7 @@ use rmcp::service::{ClientCacheConfig, Peer, PeerRequestOptions, RoleClient};
 use tokio::sync::{Mutex, Notify, broadcast, mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
-use super::conn_handler::{Handler, ProgressTracker, Service};
+use super::conn_handler::{DebounceSlot, Handler, ProgressTracker, Service};
 use super::conn_transport::{ChildProc, Listings, connect_http, prefetch, roots_of, spawn_stdio};
 #[cfg(test)]
 use super::conn_transport::{DEFAULT_STARTUP, MAX_STARTUP, env_value, is_retryable_http};
@@ -58,8 +58,10 @@ pub(crate) struct Inner {
     pending: Arc<StdMutex<HashMap<u64, oneshot::Sender<serde_json::Value>>>>,
     next_id: Arc<AtomicU64>,
     gens: Arc<[AtomicU64; 3]>,
+    debounce_slots: Arc<[DebounceSlot; 3]>,
     pending_changed: Arc<[AtomicBool; 3]>,
     changed_notify: Arc<Notify>,
+    poll_cursor: AtomicUsize,
     dispatch_gate: Arc<Mutex<()>>,
     progress: broadcast::Sender<ProgressUpdate>,
     progress_tracker: Arc<ProgressTracker>,
@@ -72,6 +74,8 @@ pub(crate) struct Inner {
     owner: Option<crate::trees::Owner>,
     #[cfg(test)]
     pub(crate) response_received: StdMutex<Option<mpsc::UnboundedSender<()>>>,
+    #[cfg(test)]
+    active_debounce_tasks: Arc<AtomicUsize>,
 }
 
 impl Inner {
@@ -92,8 +96,10 @@ impl Inner {
             pending: Default::default(),
             next_id: Arc::new(AtomicU64::new(1)),
             gens: Arc::new([AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)]),
+            debounce_slots: Arc::new([DebounceSlot::default(), DebounceSlot::default(), DebounceSlot::default()]),
             pending_changed: Arc::new([AtomicBool::new(false), AtomicBool::new(false), AtomicBool::new(false)]),
             changed_notify: Arc::new(Notify::new()),
+            poll_cursor: AtomicUsize::new(0),
             dispatch_gate: Arc::new(Mutex::new(())),
             progress,
             progress_tracker: Arc::new(ProgressTracker::default()),
@@ -105,6 +111,8 @@ impl Inner {
             owner,
             #[cfg(test)]
             response_received: StdMutex::new(None),
+            #[cfg(test)]
+            active_debounce_tasks: Arc::new(AtomicUsize::new(0)),
         })
     }
 
@@ -117,12 +125,15 @@ impl Inner {
             next_id: self.next_id.clone(),
             roots: Arc::new(roots_of(&self.spec)),
             gens: self.gens.clone(),
+            debounce_slots: self.debounce_slots.clone(),
             pending_changed: self.pending_changed.clone(),
             changed_notify: self.changed_notify.clone(),
             dispatch_gate: self.dispatch_gate.clone(),
             progress: self.progress.clone(),
             progress_tracker: self.progress_tracker.clone(),
             human_waits: self.human_waits.clone(),
+            #[cfg(test)]
+            active_debounce_tasks: self.active_debounce_tasks.clone(),
             #[cfg(test)]
             notification_seen: None,
             #[cfg(test)]
@@ -289,12 +300,21 @@ impl Inner {
         self.stderr.lock().unwrap_or_else(|e| e.into_inner()).iter().cloned().collect()
     }
 
-    fn take_pending_changed(&self) -> Option<Event> {
-        const KINDS: [fn() -> Event; 3] =
+    fn take_next_fair(&self, rx: &mut mpsc::Receiver<Event>) -> Option<Event> {
+        const CHANGED: [fn() -> Event; 3] =
             [|| Event::ToolsChanged, || Event::PromptsChanged, || Event::ResourcesChanged];
-        for (i, make) in KINDS.iter().enumerate() {
-            if self.pending_changed[i].swap(false, Ordering::SeqCst) {
-                return Some(make());
+        let start = self.poll_cursor.fetch_add(1, Ordering::Relaxed) % 4;
+        for offset in 0..4 {
+            let slot = (start + offset) % 4;
+            if slot == 0 {
+                if let Ok(ev) = rx.try_recv() {
+                    return Some(ev);
+                }
+            } else {
+                let idx = slot - 1;
+                if self.pending_changed[idx].swap(false, Ordering::SeqCst) {
+                    return Some(CHANGED[idx]());
+                }
             }
         }
         None
@@ -304,12 +324,6 @@ impl Inner {
         if self.closed.is_cancelled() {
             return None;
         }
-        if self.reconnected.swap(false, Ordering::SeqCst) {
-            return Some(Event::Reconnected);
-        }
-        if let Some(ev) = self.take_pending_changed() {
-            return Some(ev);
-        }
         let mut rx = self.rx.lock().await;
         loop {
             if self.closed.is_cancelled() {
@@ -318,11 +332,10 @@ impl Inner {
             if self.reconnected.swap(false, Ordering::SeqCst) {
                 return Some(Event::Reconnected);
             }
-            if let Some(ev) = self.take_pending_changed() {
+            if let Some(ev) = self.take_next_fair(&mut rx) {
                 return Some(ev);
             }
             tokio::select! {
-                biased;
                 _ = self.closed.cancelled() => return None,
                 _ = self.reconnected_notify.notified() => {
                     if self.reconnected.swap(false, Ordering::SeqCst) {
@@ -330,7 +343,7 @@ impl Inner {
                     }
                 }
                 _ = self.changed_notify.notified() => {
-                    if let Some(ev) = self.take_pending_changed() {
+                    if let Some(ev) = self.take_next_fair(&mut rx) {
                         return Some(ev);
                     }
                 }

@@ -329,33 +329,41 @@ impl Host {
     }
 
     /// Run the shutdown sequence (M8-F): cancel the host root token, wait up to
-    /// `shutdown_grace_ms` for cooperative tasks, then run process-tree termination to
-    /// completion without truncating it by the cooperative budget. Unconfirmed tasks or
+    /// `shutdown_grace_ms` per cooperative stage so an uncooperative stage never skips
+    /// subsequent cleanup (`app/shutdown`, plugin release, blocking scope), then run
+    /// process-tree termination to completion without truncating it. Unconfirmed tasks or
     /// process trees are logged and reported as `stop_unconfirmed`.
     pub async fn shutdown_report(&self) -> crate::ShutdownReport {
         // Cancel the host root token (and child tokens: session_cancel, package ops) first.
         self.cancel.cancel();
         let scope = self.lua().app_data_ref::<crate::agent_tree::Scope>().map(|s| s.clone());
         let grace = self.shutdown_grace();
-        let cooperative = async {
-            if let Some(scope) = &scope {
-                scope.drain().await;
-            }
-            self.kernel.emit("app/shutdown", MultiValue::new()).await;
-            self.kernel.shutdown().await;
-            mare_binding::blocking::close_and_wait(self.lua()).await;
-        };
         let mut unconfirmed_tasks = Vec::new();
-        if tokio::time::timeout(grace, cooperative).await.is_err() {
-            let blocking_pending = mare_binding::blocking::close(self.lua());
-            if let Some(scope) = &scope
-                && scope.active_count() > 0
-            {
-                unconfirmed_tasks.push("agent_tree");
-            }
-            if blocking_pending {
+
+        if let Some(scope) = &scope
+            && tokio::time::timeout(grace, scope.drain()).await.is_err()
+            && scope.active_count() > 0
+        {
+            unconfirmed_tasks.push("agent_tree");
+        }
+
+        if tokio::time::timeout(grace, self.kernel.emit("app/shutdown", MultiValue::new())).await.is_err() {
+            unconfirmed_tasks.push("app_shutdown");
+        }
+
+        if tokio::time::timeout(grace, self.kernel.shutdown()).await.is_err() {
+            unconfirmed_tasks.push("kernel_shutdown");
+        }
+
+        if tokio::time::timeout(grace, mare_binding::blocking::close_and_wait(self.lua())).await.is_err() {
+            if mare_binding::blocking::close(self.lua()) {
+                unconfirmed_tasks.push("blocking_scope");
+            } else if unconfirmed_tasks.is_empty() {
                 unconfirmed_tasks.push("blocking_scope");
             }
+        }
+
+        if !unconfirmed_tasks.is_empty() {
             unconfirmed_tasks.push("cooperative_shutdown");
             tracing::warn!(
                 grace_ms = grace.as_millis() as u64,
@@ -363,6 +371,7 @@ impl Host {
                 "stop_unconfirmed: cooperative shutdown exceeded shutdown_grace_ms"
             );
         }
+
         // Process-tree termination is never truncated by `shutdown_grace_ms` (SPEC §3.6 / M8-F).
         let unconfirmed_trees = mare_binding::trees::end_all_graceful(self.lua()).await;
         if !unconfirmed_trees.is_empty() {

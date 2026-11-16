@@ -1482,3 +1482,147 @@ fn acp_slow_set_config_option_does_not_block_other_session_or_reorder_same_sessi
     drop(rpc);
     drop(child);
 }
+
+#[test]
+fn acp_close_session_propagates_stop_unconfirmed_and_retains_closing_state() {
+    use std::{
+        io::BufReader,
+        process::{Command, Stdio},
+    };
+    let home = tempfile::tempdir().unwrap();
+    let cfg_dir = home.path().join("config");
+    let plugin_dir = cfg_dir.join("plugins");
+    std::fs::create_dir_all(&plugin_dir).unwrap();
+    std::fs::write(cfg_dir.join("config.json"), r#"{"shutdown_grace_ms": 50}"#).unwrap();
+    std::fs::write(
+        plugin_dir.join("hang_shutdown.lua"),
+        r#"return {
+  name = "hang-shutdown",
+  apply = function(C)
+    C:on("app/shutdown", function()
+      local _, never_rx = mare.task.channel()
+      never_rx:recv()
+    end, { timeout_ms = false })
+  end,
+}"#,
+    )
+    .unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dunce::canonicalize(dir.path()).unwrap();
+
+    let mut child = mare_cmd()
+        .args(["--model", "faux/echo", "acp"])
+        .env("MARE_HOME", home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let _ = rpc.call("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
+
+    let sid = rpc.call("session/new", json!({ "cwd": cwd, "mcpServers": [] }), |_| json!(null))["result"]["sessionId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let p = rpc.call(
+        "session/prompt",
+        json!({ "sessionId": sid, "prompt": [{ "type": "text", "text": "persist" }] }),
+        |_| json!(null),
+    );
+    assert_eq!(p["result"]["stopReason"], "end_turn", "{p}");
+
+    let close_resp = rpc.call("session/close", json!({ "sessionId": sid }), |_| json!(null));
+    assert!(close_resp.get("error").is_some(), "unconfirmed shutdown must not reply success: {close_resp}");
+    let err_data = close_resp["error"]["data"].as_str().unwrap_or("");
+    assert!(err_data.contains("stop_unconfirmed"), "expected stop_unconfirmed in error: {close_resp}");
+
+    // Session must retain its closing state and refuse resume/reuse.
+    let resume_after =
+        rpc.call("session/resume", json!({ "sessionId": sid, "cwd": cwd, "mcpServers": [] }), |_| json!(null));
+    assert!(resume_after.get("error").is_some(), "unconfirmed closing session must not be resumable: {resume_after}");
+
+    drop(rpc);
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[test]
+fn acp_cancel_succeeds_when_normal_request_queue_is_flooded() {
+    use std::{
+        io::BufReader,
+        process::{Command, Stdio},
+    };
+    let home = tempfile::tempdir().unwrap();
+    let faux_path = home.path().join("faux.json");
+    std::fs::write(
+        &faux_path,
+        serde_json::to_string(&json!([
+            { "tool_calls": [{ "name": "write", "arguments": { "path": "never.txt", "content": "x" } }] },
+            { "text": "done" }
+        ]))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let dir_a = tempfile::tempdir().unwrap();
+    let dir_b = tempfile::tempdir().unwrap();
+    let cwd_a = dunce::canonicalize(dir_a.path()).unwrap();
+    let cwd_b = dunce::canonicalize(dir_b.path()).unwrap();
+
+    let mut child = mare_cmd()
+        .args(["--model", "faux/echo", "--permission", "read-only", "--approval-policy", "ask", "acp"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &faux_path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let _ = rpc.call("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
+
+    let _s_a =
+        rpc.call("session/new", json!({ "cwd": cwd_a, "mcpServers": [] }), |_| json!(null))["result"]["sessionId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+    let s_b =
+        rpc.call("session/new", json!({ "cwd": cwd_b, "mcpServers": [] }), |_| json!(null))["result"]["sessionId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+    // Start a prompt on session B that blocks waiting for permission.
+    let prompt_b_id = rpc
+        .request("session/prompt", json!({ "sessionId": s_b, "prompt": [{ "type": "text", "text": "write file" }] }));
+    // Wait until session B's permission request arrives so we know the turn is in-flight.
+    loop {
+        let msg = rpc.read();
+        if msg.get("method").and_then(|m| m.as_str()) == Some("session/request_permission")
+            && msg["params"]["sessionId"] == s_b
+        {
+            break;
+        }
+    }
+
+    // Flood >256 normal requests without reading replies, then send session/cancel for session B.
+    for _ in 0..300 {
+        let _ = rpc.request("session/list", json!({ "cwd": cwd_a }));
+    }
+    rpc.notify("session/cancel", json!({ "sessionId": s_b }));
+
+    let prompt_b_resp = rpc.wait(prompt_b_id, |_| json!(null));
+    assert_eq!(
+        prompt_b_resp["result"]["stopReason"], "cancelled",
+        "session/cancel was blocked by normal request flood: {prompt_b_resp}"
+    );
+
+    drop(rpc);
+    let _ = child.kill();
+    let _ = child.wait();
+}

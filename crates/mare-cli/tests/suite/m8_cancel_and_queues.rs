@@ -305,3 +305,48 @@ async fn inputs_lock_cancel_race_does_not_leak_lock_token() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn shutdown_hook_timeout_does_not_skip_plugin_release() {
+    local(async {
+        let env = TestEnv::new().await;
+        let plugins_dir = env.config_dir().join("plugins");
+        std::fs::create_dir_all(&plugins_dir).unwrap();
+        std::fs::write(
+            plugins_dir.join("test_release.lua"),
+            r#"
+            return {
+                name = "test_release",
+                apply = function(ctx)
+                    mare._plugin_released = false
+                    ctx:on_dispose(function()
+                        mare._plugin_released = true
+                    end)
+                end,
+            }
+            "#,
+        )
+        .unwrap();
+
+        let h = env.host().user_plugins().no_session().config(json!({ "shutdown_grace_ms": 50 })).build().await;
+        expose(&h);
+
+        exec(
+            &h,
+            r#"
+            C:on("app/shutdown", function()
+                local _, never_rx = mare.task.channel()
+                never_rx:recv()
+            end)
+            "#,
+        )
+        .await;
+
+        let report = h.shutdown_report().await;
+        assert!(report.stop_unconfirmed(), "{report:?}");
+
+        let released: bool = eval(&h, "return mare._plugin_released == true").await;
+        assert!(released, "plugin release (kernel.shutdown) was skipped when app/shutdown timed out");
+    })
+    .await;
+}

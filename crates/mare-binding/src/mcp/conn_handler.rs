@@ -242,9 +242,9 @@ pub(crate) struct Handler {
     pub(super) pending: Arc<StdMutex<HashMap<u64, oneshot::Sender<serde_json::Value>>>>,
     pub(super) next_id: Arc<AtomicU64>,
     pub(super) roots: Arc<Vec<Root>>,
-    /// per kind (tools, prompts, resources): bumped on every notification; the debounce task
-    /// fires only when no newer one arrived meanwhile
+    /// per kind (tools, prompts, resources): bumped on every notification
     pub(super) gens: Arc<[AtomicU64; 3]>,
+    pub(super) debounce_slots: Arc<[DebounceSlot; 3]>,
     /// coalesced pending list_changed flags (tools, prompts, resources), never dropped on full queue
     pub(super) pending_changed: Arc<[AtomicBool; 3]>,
     pub(super) changed_notify: Arc<Notify>,
@@ -253,6 +253,8 @@ pub(crate) struct Handler {
     pub(super) progress_tracker: Arc<ProgressTracker>,
     pub(super) human_waits: crate::human_wait::HumanWaits,
     #[cfg(test)]
+    pub(super) active_debounce_tasks: Arc<std::sync::atomic::AtomicUsize>,
+    #[cfg(test)]
     pub(super) notification_seen: Option<mpsc::UnboundedSender<()>>,
     #[cfg(test)]
     pub(super) progress_seen: Option<mpsc::UnboundedSender<rmcp::model::ProgressToken>>,
@@ -260,6 +262,25 @@ pub(crate) struct Handler {
     pub(super) progress_hold: Option<(mpsc::UnboundedSender<()>, tokio::sync::watch::Receiver<bool>)>,
     #[cfg(test)]
     pub(super) progress_hold_per_notif: Option<mpsc::UnboundedSender<(Option<String>, oneshot::Sender<()>)>>,
+}
+
+struct DebounceState {
+    deadline: tokio::time::Instant,
+    running: bool,
+}
+
+pub(super) struct DebounceSlot {
+    state: StdMutex<DebounceState>,
+    notify: Notify,
+}
+
+impl Default for DebounceSlot {
+    fn default() -> Self {
+        Self {
+            state: StdMutex::new(DebounceState { deadline: tokio::time::Instant::now(), running: false }),
+            notify: Notify::new(),
+        }
+    }
 }
 
 fn client_config() -> ClientConfig {
@@ -271,22 +292,67 @@ fn client_config() -> ClientConfig {
 
 impl Handler {
     pub(super) fn debounced(&self, kind: usize) {
-        let g = self.gens[kind].fetch_add(1, Ordering::SeqCst) + 1;
-        let gens = self.gens.clone();
+        self.gens[kind].fetch_add(1, Ordering::SeqCst);
+        let slot = &self.debounce_slots[kind];
+        let should_spawn = {
+            let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+            st.deadline = tokio::time::Instant::now() + DEBOUNCE;
+            if st.running {
+                false
+            } else {
+                st.running = true;
+                true
+            }
+        };
+        if !should_spawn {
+            slot.notify.notify_one();
+            return;
+        }
+        let slots = self.debounce_slots.clone();
         let pending_changed = self.pending_changed.clone();
         let changed_notify = self.changed_notify.clone();
         let closed = self.closed.clone();
+        #[cfg(test)]
+        let active = self.active_debounce_tasks.clone();
+        #[cfg(test)]
+        active.fetch_add(1, Ordering::SeqCst);
         tokio::spawn(async move {
-            tokio::select! {
-                biased;
-                _ = closed.cancelled() => return,
-                _ = tokio::time::sleep(DEBOUNCE) => {}
+            #[cfg(test)]
+            struct Guard(Arc<std::sync::atomic::AtomicUsize>);
+            #[cfg(test)]
+            impl Drop for Guard {
+                fn drop(&mut self) {
+                    self.0.fetch_sub(1, Ordering::SeqCst);
+                }
             }
-            if closed.is_cancelled() || gens[kind].load(Ordering::SeqCst) != g {
-                return;
+            #[cfg(test)]
+            let _guard = Guard(active);
+
+            let slot = &slots[kind];
+            loop {
+                let target = {
+                    let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+                    if tokio::time::Instant::now() >= st.deadline {
+                        st.running = false;
+                        break;
+                    }
+                    st.deadline
+                };
+                tokio::select! {
+                    biased;
+                    _ = closed.cancelled() => {
+                        let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+                        st.running = false;
+                        return;
+                    }
+                    _ = tokio::time::sleep_until(target) => {}
+                    _ = slot.notify.notified() => {}
+                }
             }
-            pending_changed[kind].store(true, Ordering::SeqCst);
-            changed_notify.notify_one();
+            if !closed.is_cancelled() {
+                pending_changed[kind].store(true, Ordering::SeqCst);
+                changed_notify.notify_one();
+            }
         });
     }
 }
@@ -326,16 +392,17 @@ impl ClientHandler for Handler {
         self.pending.lock().unwrap_or_else(|e| e.into_inner()).insert(id, tx);
         let _pending = PendingElicitation { pending: self.pending.clone(), id };
         let params = serde_json::to_value(&request).unwrap_or_default();
+        let deadline = tokio::time::Instant::now() + ELICIT_TIMEOUT;
         let send_res = tokio::select! {
-            res = self.tx.send(Event::Elicit { id, params, cancel: cancelled.clone() }) => res,
+            res = tokio::time::timeout_at(deadline, self.tx.send(Event::Elicit { id, params, cancel: cancelled.clone() })) => res,
             _ = cancelled.cancelled() => return cancel().map_err(|e| McpError::internal_error(e.to_string(), None)),
             _ = self.closed.cancelled() => return cancel().map_err(|e| McpError::internal_error(e.to_string(), None)),
         };
-        if send_res.is_err() {
+        let Ok(Ok(())) = send_res else {
             return cancel().map_err(|e| McpError::internal_error(e.to_string(), None));
-        }
+        };
         let answer = tokio::select! {
-            result = tokio::time::timeout(ELICIT_TIMEOUT, rx) => result,
+            result = tokio::time::timeout_at(deadline, rx) => result,
             _ = cancelled.cancelled() => return cancel().map_err(|e| McpError::internal_error(e.to_string(), None)),
             _ = self.closed.cancelled() => return cancel().map_err(|e| McpError::internal_error(e.to_string(), None)),
         };

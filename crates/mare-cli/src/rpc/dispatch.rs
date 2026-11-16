@@ -904,7 +904,7 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             if input.defer {
                 opts["defer"] = J::Bool(true);
             }
-            super::call_service_scoped(host, "session", "transition", vec![input.spec, opts], true).await
+            super::call_service_scoped(host, "session", "transition", vec![input.spec, opts], false).await
         }
         methods::SESSION_RENAME => {
             let rp: proto::SessionRenameParams = params_req(p).map_err(invalid)?;
@@ -919,7 +919,7 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
         methods::SESSION_ARCHIVE => {
             let ap: proto::SessionArchiveParams = params(p).map_err(invalid)?;
             let opts = ap.session.map(|s| json!({ "session": s })).unwrap_or(J::Null);
-            super::call_service_scoped(host, "session", "archive", vec![opts], true).await
+            super::call_service_scoped(host, "session", "archive", vec![opts], false).await
         }
         methods::SESSION_UNARCHIVE => {
             let up: proto::SessionUnarchiveParams = params_req(p).map_err(invalid)?;
