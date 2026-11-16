@@ -417,3 +417,55 @@ fn rpc_session_metadata_and_transition_parity() {
     drop(rpc);
     assert!(child.wait().unwrap().success());
 }
+
+#[test]
+fn rpc_session_rewind_summarize_failure_reports_error_with_leaf() {
+    use std::{io::BufReader, process::Stdio};
+    let home = tempfile::tempdir().unwrap();
+    let script_path = home.path().join("script.json");
+    std::fs::write(
+        &script_path,
+        json!([
+            { "text": "first reply" },
+            { "text": "second reply" },
+            { "error": "provider down", "kind": "api_error", "retryable": false }
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    let mut child = mare_cmd()
+        .args(["--rpc", "--model", "faux/echo"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &script_path)
+        .current_dir(home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let _ = rpc.call("initialize", json!({}), |_| json!(null));
+    let _ = rpc.call("session.new", json!({}), |_| json!(null));
+
+    let p1 = rpc.call("prompt", json!({ "text": "first", "wait": true }), |_| json!(null));
+    assert!(p1.get("error").is_none(), "{p1}");
+    let entries1 = rpc.call("session.entries", json!({}), |_| json!(null));
+    let target_leaf = entries1["result"]["leaf"]
+        .as_str()
+        .unwrap_or_else(|| panic!("expected leaf in session.entries: {entries1}"))
+        .to_owned();
+
+    let p2 = rpc.call("prompt", json!({ "text": "second", "wait": true }), |_| json!(null));
+    assert!(p2.get("error").is_none(), "{p2}");
+
+    let rew = rpc.call("session.rewind", json!({ "beforeEntry": target_leaf, "summarize": true }), |_| json!(null));
+    assert!(rew.get("error").is_some(), "expected RPC error when summarize failed, got: {rew}");
+    let msg = rew["error"]["message"].as_str().unwrap_or("");
+    assert!(msg.contains("provider down"), "expected summarize failure reason in message: {rew}");
+    assert_eq!(rew["error"]["data"]["data"]["rewound"], true, "{rew}");
+    assert_eq!(rew["error"]["data"]["data"]["leaf"], target_leaf, "{rew}");
+
+    let _ = rpc.call("shutdown", json!({}), |_| json!(null));
+    drop(rpc);
+    assert!(child.wait().unwrap().success());
+}

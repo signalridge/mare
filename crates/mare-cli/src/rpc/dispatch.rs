@@ -914,7 +914,44 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             if rp.summarize {
                 opts.insert("summarize".into(), J::Bool(true));
             }
-            call_service(host, "session", "rewind", vec![before, J::Object(opts)]).await.map_err(internal)
+            let lua = host.lua();
+            let mut mv = mlua::MultiValue::new();
+            mv.push_back(json_to_lua(lua, &before).map_err(|e| internal(e.into()))?);
+            mv.push_back(json_to_lua(lua, &J::Object(opts)).map_err(|e| internal(e.into()))?);
+            let mut r = host.call_service("session", "rewind", mv).await.map_err(|e| internal(coded(lua, e)))?;
+            match r.pop_front() {
+                Some(mlua::Value::Nil) | None => {
+                    let err = r
+                        .pop_front()
+                        .map(|v| lua_to_json(lua, v))
+                        .transpose()
+                        .map_err(|e| internal(e.into()))?
+                        .unwrap_or(J::Null);
+                    let detail = r
+                        .pop_front()
+                        .map(|v| lua_to_json(lua, v))
+                        .transpose()
+                        .map_err(|e| internal(e.into()))?
+                        .filter(|v| !v.is_null());
+                    let msg = err.as_str().map(str::to_owned).unwrap_or_else(|| "session.rewind failed".to_owned());
+                    let code = if detail.as_ref().and_then(|d| d.get("rewound")).and_then(|v| v.as_bool()) == Some(true)
+                    {
+                        "unavailable"
+                    } else if msg.contains("turn is running") {
+                        "busy"
+                    } else if msg.contains("no such session entry") {
+                        "invalid_arguments"
+                    } else {
+                        "internal"
+                    };
+                    let mut rpc = proto::RpcError::coded(code, msg);
+                    if let Some(data) = detail {
+                        rpc = rpc.with_data(data);
+                    }
+                    Err(rpc)
+                }
+                Some(v) => lua_to_json(lua, v).map_err(|e| internal(e.into())),
+            }
         }
         methods::PROMPT => {
             let cancel = super::request_cancel();

@@ -308,8 +308,8 @@ return {
 				return
 			end
 			if mode == "summary" then
-				local ok, err = ctx.session:rewind_conversation(meta.before, { summarize = true })
-				if not ok then
+				local ok, err, detail = ctx.session:rewind_conversation(meta.before, { summarize = true })
+				if not ok and not (detail and detail.rewound) then
 					ui.notify("Not rewound: " .. tostring(err), "warning")
 				end
 				return

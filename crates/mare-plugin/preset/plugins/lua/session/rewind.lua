@@ -22,7 +22,7 @@ return function(D)
 		opts = opts or {}
 		local owner = S.id
 		if not ctx.llm then
-			return
+			return nil, "llm service unavailable"
 		end
 		local prompt = BRANCH_PROMPT
 		if opts.instructions and opts.instructions ~= "" then
@@ -99,17 +99,18 @@ return function(D)
 			mare.ui.working(nil)
 		end
 		if S.id ~= owner or ferr == "compaction cancelled" then
-			return
+			return nil, ferr or "session changed"
 		end
 		if opts.cancelled and opts.cancelled() then
-			return
+			return nil, "compaction cancelled"
 		end
 		if not summary then
-			ui.notify("Branch summary failed: " .. tostring(ferr), "warning")
-			return
+			local msg = tostring(ferr or "branch summary failed")
+			ui.notify("Branch summary failed: " .. msg, "warning")
+			return nil, msg
 		end
 		if summary == "" then
-			return
+			return true
 		end
 		-- its own entry (pi branch_summary): where it came from and the files it touched,
 		-- accumulated from earlier branch summaries on the abandoned path
@@ -146,11 +147,13 @@ return function(D)
 		})
 		if not ok then
 			S.entries[id] = nil
-			ui.notify("Branch summary not saved: " .. tostring(err), "warning")
-			return
+			local msg = tostring(err or "branch summary not saved")
+			ui.notify("Branch summary not saved: " .. msg, "warning")
+			return nil, msg
 		end
 		S.leaf = id
 		ctx.agent:set_messages(context_for(S.leaf))
+		return true
 	end
 
 	local user_text = msg_text
@@ -209,7 +212,17 @@ return function(D)
 			ui.set_editor(opts.text, { keep_draft = true })
 		end
 		if opts.summarize and #abandoned > 0 then
-			summarize_branch(abandoned, from_leaf, {})
+			local sok, serr = summarize_branch(abandoned, from_leaf, {})
+			if not sok then
+				local reason = tostring(serr or "branch summary failed")
+				return nil,
+					"rewound, but branch summary failed: " .. reason,
+					{
+						rewound = true,
+						leaf = S.leaf,
+						summarize_error = reason,
+					}
+			end
 		end
 		return true
 	end

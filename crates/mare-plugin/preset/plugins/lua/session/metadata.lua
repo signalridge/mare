@@ -261,8 +261,21 @@ return function(D)
 	end
 
 	function session.rewind(_, _, before, opts)
-		local ok, err = session.rewind_conversation(session, ctx, before, opts)
+		local ok, err, detail = session.rewind_conversation(session, ctx, before, opts)
 		if not ok then
+			if type(detail) == "table" and detail.rewound then
+				return nil,
+					err,
+					{
+						rewound = true,
+						id = S.id,
+						generation = S.generation,
+						path = S.path,
+						name = S.name,
+						leaf = S.leaf,
+						summarizeError = detail.summarize_error,
+					}
+			end
 			return nil, err
 		end
 		return {

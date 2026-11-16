@@ -112,7 +112,7 @@ function SessionService:delete(session) end
 --- Rewind the conversation to `before` (entry id or nil/false for start) and return updated version/leaf metadata.
 ---@param before string|false|nil
 ---@param opts? {text?: string, summarize?: boolean}
----@return {id?: string, generation?: string, path?: string, name?: string, leaf?: string}|nil, string? err
+---@return {id?: string, generation?: string, path?: string, name?: string, leaf?: string}|nil, string? err, {rewound?: boolean, id?: string, generation?: string, path?: string, name?: string, leaf?: string, summarizeError?: string}? detail
 function SessionService:rewind(before, opts) end
 --- New session with the path before `before_id` (or the whole current path with `keep_all`),
 --- with the copied entries' labels, prunes, model record and the sandbox mode. `opts.id` /
@@ -126,7 +126,7 @@ function SessionService:fork(before_id, keep_all, opts) end
 --- (/rewind "files and conversation" / "summarize from here"). Refused while a turn runs.
 ---@param before string|false|nil
 ---@param opts? {text?: string, summarize?: boolean}
----@return boolean|nil ok, string? err
+---@return boolean|nil ok, string? err, {rewound?: boolean, leaf?: string, summarize_error?: string}? detail
 function SessionService:rewind_conversation(before, opts) end
 ---@param all? boolean
 ---@return table[]
