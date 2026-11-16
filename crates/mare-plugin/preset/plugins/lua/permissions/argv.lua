@@ -18,13 +18,13 @@ return function(D)
 	-- approvals keep path separators so a path-named program (`./git`) never borrows a bare-name
 	-- allow rule (`git`).
 	local FOLD = mare.os == "macos" or mare.os == "windows"
+	local WIN = mare.os == "windows"
 	local function is_win_path(w)
 		return w:match("^[/\\]") or w:match("^%.%.?[/\\]") or w:match("^%a:[/\\]")
 	end
 	local function exe_norm(w, strip_dir, shell)
 		w = tostring(w or "")
-		local win = mare.os == "windows" or shell == "powershell"
-		if shell == "powershell" or (win and is_win_path(w)) then
+		if shell == "powershell" or (WIN and is_win_path(w)) then
 			w = w:gsub("\\", "/")
 		else
 			w = w:gsub("\\", "")
@@ -32,10 +32,10 @@ return function(D)
 		if strip_dir then
 			w = w:match("([^/]+)$") or w
 		end
-		if win then
+		if WIN then
 			w = w:gsub("%.[eE][xX][eE]$", "")
 		end
-		return (FOLD or win) and w:lower() or w
+		return FOLD and w:lower() or w
 	end
 	local function exe_key(w, shell)
 		return exe_norm(w, true, shell)

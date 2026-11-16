@@ -1013,7 +1013,8 @@ async fn a_path_named_program_does_not_borrow_a_command_name_allow_rule() {
 
 /// PowerShell / Windows backslash paths: `\git.exe` and `C:\tools\git.exe` are path-qualified
 /// and must not borrow a bare-name `allow` rule, while `forbidden` and `prompt` rules still
-/// match the basename across both `/` and `\` (and strip `.exe`).
+/// match the basename across both `/` and `\`. `.exe` stripping and case-folding apply only on
+/// Windows (and case-folding on macOS), not on Linux `pwsh` (`git.exe` != `git`).
 #[tokio::test]
 async fn powershell_backslash_path_does_not_borrow_allow_and_still_matches_deny_prompt() {
     local(async {
@@ -1031,7 +1032,17 @@ async fn powershell_backslash_path_does_not_borrow_allow_and_still_matches_deny_
                    return { id = "c" .. math.random(1e9), name = "powershell", arguments = { command = cmd } }
                end
                local out = {}
-               for _, s in ipairs({ "git.exe status", "\\git.exe status", "C:\\tools\\git.exe status", "C:\\tools\\git.exe push", ".\\sudo.exe id" }) do
+               for _, s in ipairs({
+                   "git status",
+                   "git.exe status",
+                   "Git status",
+                   "\\git status",
+                   "\\git.exe status",
+                   "C:\\tools\\git.exe status",
+                   "C:\\tools\\git push",
+                   "C:\\tools\\git.exe push",
+                   ".\\sudo id",
+               }) do
                    local v = VOTE(PWSH(s))
                    out[#out + 1] = s .. " => " .. tostring(v.decision) .. "/" .. (v.sandbox == "danger-full-access" and "unsandboxed" or "sandboxed")
                end
@@ -1039,11 +1050,58 @@ async fn powershell_backslash_path_does_not_borrow_allow_and_still_matches_deny_
         )
         .await;
         h.shutdown().await;
-        assert!(votes[0].ends_with("=> allow/unsandboxed"), "control: bare git.exe status uses the rule (scope all): {votes:?}");
-        let borrowed: Vec<_> = votes[1..3].iter().filter(|v| v.ends_with("allow/unsandboxed")).collect();
+        assert!(votes[0].ends_with("=> allow/unsandboxed"), "control: bare git status uses the rule (scope all): {votes:?}");
+        assert_eq!(
+            votes[1].ends_with("=> allow/unsandboxed"),
+            cfg!(windows),
+            "git.exe only borrows git allow on Windows: {votes:?}"
+        );
+        assert_eq!(
+            votes[2].ends_with("=> allow/unsandboxed"),
+            cfg!(any(target_os = "macos", windows)),
+            "Git status only case-folds on macOS/Windows: {votes:?}"
+        );
+        let borrowed: Vec<_> = votes[3..6].iter().filter(|v| v.ends_with("allow/unsandboxed")).collect();
         assert!(borrowed.is_empty(), "a backslash-path program used the git allow rule: {borrowed:?} (all: {votes:?})");
-        assert!(votes[3].contains("=> deny"), "forbidden rules still match the basename across backslashes: {votes:?}");
-        assert!(votes[4].contains("=> ask"), "prompt rules still match the basename across backslashes: {votes:?}");
+        assert!(votes[6].contains("=> deny"), "forbidden rules still match the basename across backslashes: {votes:?}");
+        assert_eq!(
+            votes[7].contains("=> deny"),
+            cfg!(windows),
+            "C:\\tools\\git.exe push only strips .exe on Windows: {votes:?}"
+        );
+        assert!(votes[8].contains("=> ask"), "prompt rules still match the basename across backslashes: {votes:?}");
+    })
+    .await
+}
+
+/// POSIX bash backslash escaping (`\git`, `./\git`) is character escaping rather than a path
+/// separator: `\git status` still hits the bare `git` allow rule and `\git push` hits `forbidden`,
+/// while `./git status` and `./\git status` remain path-qualified and do not borrow `allow`.
+#[tokio::test]
+async fn bash_backslash_escaped_command_matches_bare_name_while_path_does_not() {
+    local(async {
+        let env = TestEnv::new().await;
+        let rules = json!([
+            { "argv": ["git", "status"], "decision": "allow", "scope": "all" },
+            { "argv": ["git", "push"], "decision": "forbidden" },
+        ]);
+        let h = host(&env, true, json!({ "preset": "auto", "rules": rules }), json!({ "no_session": true })).await;
+        exec(&h, VOTE).await;
+        let votes: Vec<String> = eval(
+            &h,
+            r#"local out = {}
+               for _, s in ipairs({ "\\git status", "\\git push", "./git status", "./\\git status" }) do
+                   local v = VOTE(BASH(s))
+                   out[#out + 1] = s .. " => " .. tostring(v.decision) .. "/" .. (v.sandbox == "danger-full-access" and "unsandboxed" or "sandboxed")
+               end
+               return out"#,
+        )
+        .await;
+        h.shutdown().await;
+        assert!(votes[0].ends_with("=> allow/unsandboxed"), "\\git status should hit bare git allow rule: {votes:?}");
+        assert!(votes[1].contains("=> deny"), "\\git push should hit forbidden rule: {votes:?}");
+        assert!(!votes[2].ends_with("allow/unsandboxed"), "./git status must not borrow allow rule: {votes:?}");
+        assert!(!votes[3].ends_with("allow/unsandboxed"), "./\\git status must not borrow allow rule: {votes:?}");
     })
     .await
 }
