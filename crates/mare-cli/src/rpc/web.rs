@@ -155,7 +155,10 @@ fn map_web_error(lua: &mlua::Lua, err: anyhow::Error) -> anyhow::Error {
         "denied"
     } else if msg.starts_with("WEB_CANCELLED") || msg.starts_with("WEB_ABORTED") {
         "cancelled"
-    } else if msg.starts_with("WEB_TIMEOUT") || msg.starts_with("WEB_CALLBACK_TIMEOUT") {
+    } else if msg.starts_with("WEB_TIMEOUT")
+        || msg.starts_with("WEB_CALLBACK_TIMEOUT")
+        || msg.starts_with("WEB_FETCH_TIMEOUT")
+    {
         "timed_out"
     } else if msg.starts_with("WEB_INVALID_") || msg.starts_with("WEB_DUPLICATE_PROVIDER") {
         "invalid_arguments"
@@ -173,4 +176,19 @@ fn map_web_error(lua: &mlua::Lua, err: anyhow::Error) -> anyhow::Error {
         return err;
     };
     anyhow::Error::new(mare_shared::errors::Coded { code, message: msg })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn map_web_error_maps_web_fetch_timeout_to_timed_out() {
+        let lua = mlua::Lua::new();
+        let err = anyhow::Error::new(mlua::Error::runtime("WEB_FETCH_TIMEOUT: request timed out"));
+        let mapped = map_web_error(&lua, err);
+        let coded = mapped.downcast_ref::<mare_shared::errors::Coded>().expect("expected Coded error");
+        assert_eq!(coded.code, "timed_out");
+        assert!(coded.message.starts_with("WEB_FETCH_TIMEOUT"), "{}", coded.message);
+    }
 }
