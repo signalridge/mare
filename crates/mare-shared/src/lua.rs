@@ -614,14 +614,23 @@ pub fn order_schema(v: &mut serde_json::Value) {
             *props = sorted;
         }
     }
-    for key in ["items", "additionalProperties"] {
+    for key in ["items", "additionalProperties", "not", "if", "then", "else", "propertyNames", "contains"] {
         if let Some(value) = m.get_mut(key) {
             order_schema(value);
         }
     }
-    if let Some(serde_json::Value::Array(branches)) = m.get_mut("oneOf") {
-        for branch in branches {
-            order_schema(branch);
+    for key in ["oneOf", "anyOf", "allOf", "prefixItems"] {
+        if let Some(serde_json::Value::Array(branches)) = m.get_mut(key) {
+            for branch in branches {
+                order_schema(branch);
+            }
+        }
+    }
+    for key in ["$defs", "definitions", "patternProperties"] {
+        if let Some(serde_json::Value::Object(defs)) = m.get_mut(key) {
+            for schema in defs.values_mut() {
+                order_schema(schema);
+            }
         }
     }
 }

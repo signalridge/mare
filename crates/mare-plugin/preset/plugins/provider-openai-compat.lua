@@ -600,7 +600,7 @@ return {
 						name,
 						compat_base,
 						model.id,
-						{ output_schema = true, strict = true }
+						{ output_schema = true, strict = (name == "openai") }
 					)
 					body.response_format = {
 						type = "json_schema",

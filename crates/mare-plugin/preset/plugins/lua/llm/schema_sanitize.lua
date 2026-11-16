@@ -22,6 +22,26 @@ local function host_of(url)
 	return h:lower()
 end
 
+local function host_matches(host, domain)
+	if type(host) ~= "string" or host == "" then
+		return false
+	end
+	if host == domain then
+		return true
+	end
+	return #host > #domain and host:sub(-(#domain + 1)) == "." .. domain
+end
+
+local function id_matches(s, name)
+	if type(s) ~= "string" or s == "" then
+		return false
+	end
+	if s == name then
+		return true
+	end
+	return s:match("^" .. name .. "[-_/.]") ~= nil
+end
+
 --- Detect target provider schema dialects from provider id, endpoint base URL, and model id.
 function M.detect_dialect(provider_id, base_url, model_id, opts)
 	opts = opts or {}
@@ -30,28 +50,25 @@ function M.detect_dialect(provider_id, base_url, model_id, opts)
 	local m = type(model_id) == "string" and model_id:lower() or ""
 
 	return {
-		deepseek = p:find("deepseek", 1, true) ~= nil
-			or host:find("deepseek", 1, true) ~= nil
-			or m:find("deepseek", 1, true) ~= nil,
-		kimi = p:find("kimi", 1, true) ~= nil
-			or p:find("moonshot", 1, true) ~= nil
-			or host:find("kimi", 1, true) ~= nil
-			or host:find("moonshot", 1, true) ~= nil
-			or m:find("kimi", 1, true) ~= nil
-			or m:find("moonshot", 1, true) ~= nil,
-		grok = p:find("xai", 1, true) ~= nil or p:find("grok", 1, true) ~= nil or host == "api.x.ai" or host:find(
-			"%.x%.ai$"
-		) ~= nil or m:find("grok", 1, true) ~= nil,
-		openrouter_xgrammar = p:find("openrouter", 1, true) ~= nil
-			or p:find("cline", 1, true) ~= nil
-			or p:find("kilo", 1, true) ~= nil
-			or host:find("openrouter.ai", 1, true) ~= nil
-			or host:find("api.cline.bot", 1, true) ~= nil
-			or host:find("kilocode", 1, true) ~= nil,
+		deepseek = id_matches(p, "deepseek") or host_matches(host, "deepseek.com") or id_matches(m, "deepseek"),
+		kimi = id_matches(p, "kimi") or id_matches(p, "moonshot") or host_matches(host, "kimi.com") or host_matches(
+			host,
+			"moonshot.cn"
+		) or host_matches(host, "moonshot.ai") or id_matches(m, "kimi") or id_matches(m, "moonshot"),
+		grok = id_matches(p, "xai") or id_matches(p, "grok") or host_matches(host, "x.ai") or id_matches(m, "grok"),
+		openrouter_xgrammar = id_matches(p, "openrouter")
+			or id_matches(p, "cline")
+			or id_matches(p, "kilo")
+			or id_matches(p, "kilocode")
+			or host_matches(host, "openrouter.ai")
+			or host_matches(host, "api.cline.bot")
+			or host_matches(host, "kilo.ai")
+			or host_matches(host, "kilocode.ai"),
 		google_vertex = p == "google"
-			or host:find("googleapis.com", 1, true) ~= nil
-			or m:find("gemini", 1, true) ~= nil,
-		anthropic = p == "anthropic" or host:find("anthropic.com", 1, true) ~= nil or opts.route == "anthropic",
+			or id_matches(p, "google-vertex")
+			or host_matches(host, "googleapis.com")
+			or id_matches(m, "gemini"),
+		anthropic = p == "anthropic" or host_matches(host, "anthropic.com") or opts.route == "anthropic",
 		openai_strict = opts.strict == true,
 		output_schema = opts.output_schema == true,
 	}
@@ -110,18 +127,26 @@ function M.ecma_class_for_rust(pattern)
 			out[#out + 1] = "\\" .. nxt
 			i = i + 2
 		elseif not in_class then
-			out[#out + 1] = ch
-			if ch == "[" then
-				in_class = true
-				class_start = i
-				if i + 1 <= n and pattern:sub(i + 1, i + 1) == "^" then
-					out[#out + 1] = "^"
-					i = i + 2
+			if pattern:sub(i, i + 2) == "[^]" then
+				out[#out + 1] = "[\\s\\S]"
+				i = i + 3
+			elseif pattern:sub(i, i + 1) == "[]" then
+				out[#out + 1] = "[^\\s\\S]"
+				i = i + 2
+			else
+				out[#out + 1] = ch
+				if ch == "[" then
+					in_class = true
+					class_start = i
+					if i + 1 <= n and pattern:sub(i + 1, i + 1) == "^" then
+						out[#out + 1] = "^"
+						i = i + 2
+					else
+						i = i + 1
+					end
 				else
 					i = i + 1
 				end
-			else
-				i = i + 1
 			end
 		else
 			local is_leading_close = (
@@ -150,6 +175,25 @@ function M.ecma_class_for_rust(pattern)
 	return table.concat(out)
 end
 
+local function is_array_table(t)
+	if type(t) ~= "table" then
+		return false
+	end
+	if mare and mare.json and mare.json.is_array and mare.json.is_array(t) then
+		return true
+	end
+	local n = #t
+	if n == 0 then
+		return false
+	end
+	for k in pairs(t) do
+		if type(k) ~= "number" or k < 1 or k > n or k % 1 ~= 0 then
+			return false
+		end
+	end
+	return true
+end
+
 local function value_json_type(v)
 	local tv = type(v)
 	if tv == "string" then
@@ -159,11 +203,52 @@ local function value_json_type(v)
 	elseif tv == "number" then
 		return (v % 1 == 0) and "integer" or "number"
 	elseif tv == "table" then
-		return #v > 0 and "array" or "object"
+		return is_array_table(v) and "array" or "object"
 	elseif is_null(v) then
 		return "null"
 	end
 	return nil
+end
+
+local function json_eq(a, b)
+	if is_null(a) and is_null(b) then
+		return true
+	end
+	if is_null(a) or is_null(b) then
+		return false
+	end
+	if type(a) ~= type(b) then
+		return false
+	end
+	if type(a) ~= "table" then
+		return a == b
+	end
+	local a_arr, b_arr = is_array_table(a), is_array_table(b)
+	if a_arr ~= b_arr then
+		return false
+	end
+	if a_arr then
+		if #a ~= #b then
+			return false
+		end
+		for i = 1, #a do
+			if not json_eq(a[i], b[i]) then
+				return false
+			end
+		end
+		return true
+	end
+	for k, v in pairs(a) do
+		if not json_eq(v, b[k]) then
+			return false
+		end
+	end
+	for k in pairs(b) do
+		if a[k] == nil then
+			return false
+		end
+	end
+	return true
 end
 
 local function infer_enum_type(values)
@@ -204,35 +289,23 @@ local function infer_enum_type(values)
 	return seen_non_null
 end
 
-local function is_array_table(t)
-	if type(t) ~= "table" then
-		return false
-	end
-	local n = #t
-	if n == 0 then
-		return false
-	end
-	for k in pairs(t) do
-		if type(k) ~= "number" or k < 1 or k > n or k % 1 ~= 0 then
-			return false
-		end
-	end
-	return true
-end
-
-local function infer_branch_common_type(branches)
+local function infer_branch_common_type(branches, is_intersection)
 	if type(branches) ~= "table" or #branches == 0 then
 		return nil
 	end
 	local common = nil
 	for _, b in ipairs(branches) do
-		if type(b) == "table" and b.type ~= nil and b.type ~= "null" then
-			local bt = type(b.type) == "table" and b.type[1] or b.type
+		if type(b) ~= "table" then
+			return nil
+		end
+		if type(b.type) == "string" then
 			if common == nil then
-				common = bt
-			elseif common ~= bt then
+				common = b.type
+			elseif common ~= b.type then
 				return nil
 			end
+		elseif not is_intersection then
+			return nil
 		end
 	end
 	return common
@@ -246,10 +319,10 @@ local function infer_vertex_type(s)
 		return "array"
 	end
 	if s.enum ~= nil then
-		return infer_enum_type(s.enum) or "string"
+		return infer_enum_type(s.enum)
 	end
 	if s.const ~= nil then
-		return value_json_type(s.const) or "string"
+		return value_json_type(s.const)
 	end
 	if s.pattern ~= nil or s.format ~= nil or s.minLength ~= nil or s.maxLength ~= nil then
 		return "string"
@@ -263,16 +336,9 @@ local function infer_vertex_type(s)
 	then
 		return "number"
 	end
-	local common = infer_branch_common_type(s.anyOf)
-		or infer_branch_common_type(s.oneOf)
-		or infer_branch_common_type(s.allOf)
-	if common then
-		return common
-	end
-	if s["$ref"] ~= nil then
-		return nil
-	end
-	return "string"
+	return infer_branch_common_type(s.anyOf, false)
+		or infer_branch_common_type(s.oneOf, false)
+		or infer_branch_common_type(s.allOf, true)
 end
 
 local function shallow_copy(t)
@@ -304,14 +370,149 @@ local ANTHROPIC_SUPPORTED_FORMATS = {
 	date = true,
 	duration = true,
 	email = true,
-	["idn-email"] = true,
 	hostname = true,
-	["idn-hostname"] = true,
 	ipv4 = true,
 	ipv6 = true,
 	uuid = true,
 	uri = true,
 }
+
+local function anthropic_pattern_supported(pat)
+	if type(pat) ~= "string" then
+		return false
+	end
+	if pat:find("%(%?[=!<]") ~= nil or pat:find("\\[1-9]") ~= nil then
+		return false
+	end
+	return true
+end
+
+local function schema_has_type(t, want)
+	if type(t) == "string" then
+		return t == want
+	end
+	if type(t) == "table" then
+		for _, v in ipairs(t) do
+			if v == want then
+				return true
+			end
+		end
+	end
+	return false
+end
+
+local function branch_type_set(b)
+	if type(b) ~= "table" then
+		return nil
+	end
+	local t = b.type
+	if t == nil then
+		if b.const ~= nil then
+			t = value_json_type(b.const)
+		elseif type(b.enum) == "table" and #b.enum > 0 then
+			t = infer_enum_type(b.enum)
+		end
+	end
+	if type(t) == "string" then
+		return { [t == "integer" and "number" or t] = true }
+	end
+	if type(t) == "table" and #t > 0 then
+		local set = {}
+		for _, v in ipairs(t) do
+			if type(v) ~= "string" then
+				return nil
+			end
+			set[v == "integer" and "number" or v] = true
+		end
+		return set
+	end
+	return nil
+end
+
+local function branch_const_values(b)
+	if type(b) ~= "table" then
+		return nil
+	end
+	if b.const ~= nil then
+		return { b.const }
+	end
+	if type(b.enum) == "table" then
+		return b.enum
+	end
+	return nil
+end
+
+local function values_disjoint(a_vals, b_vals)
+	for _, av in ipairs(a_vals) do
+		for _, bv in ipairs(b_vals) do
+			if json_eq(av, bv) then
+				return false
+			end
+		end
+	end
+	return true
+end
+
+local function has_required_key(b, key)
+	if type(b.required) ~= "table" then
+		return false
+	end
+	for _, k in ipairs(b.required) do
+		if k == key then
+			return true
+		end
+	end
+	return false
+end
+
+local function pair_provably_disjoint(a, b)
+	if type(a) ~= "table" or type(b) ~= "table" then
+		return false
+	end
+	local ta, tb = branch_type_set(a), branch_type_set(b)
+	if ta and tb then
+		local overlap = false
+		for k in pairs(ta) do
+			if tb[k] then
+				overlap = true
+				break
+			end
+		end
+		if not overlap then
+			return true
+		end
+	end
+	local va, vb = branch_const_values(a), branch_const_values(b)
+	if va and vb and values_disjoint(va, vb) then
+		return true
+	end
+	if type(a.properties) == "table" and type(b.properties) == "table" then
+		for k, pa in pairs(a.properties) do
+			local pb = b.properties[k]
+			if pb ~= nil and has_required_key(a, k) and has_required_key(b, k) then
+				local pva, pvb = branch_const_values(pa), branch_const_values(pb)
+				if pva and pvb and values_disjoint(pva, pvb) then
+					return true
+				end
+			end
+		end
+	end
+	return false
+end
+
+local function branches_provably_disjoint(branches)
+	if type(branches) ~= "table" then
+		return false
+	end
+	for i = 1, #branches do
+		for j = i + 1, #branches do
+			if not pair_provably_disjoint(branches[i], branches[j]) then
+				return false
+			end
+		end
+	end
+	return true
+end
 
 local function append_constraint_notes(s, notes)
 	if #notes == 0 then
@@ -393,7 +594,15 @@ sanitize_node = function(node, d)
 	end
 
 	-- 2. Apply dialect-specific schema normalizations on this node.
-	if d.openrouter_xgrammar and s.oneOf ~= nil and s.anyOf == nil then
+	if d.openrouter_xgrammar and s.oneOf ~= nil then
+		if s.anyOf ~= nil then
+			error("openrouter/xgrammar: schema node cannot combine oneOf and anyOf")
+		end
+		if not branches_provably_disjoint(s.oneOf) then
+			error(
+				"openrouter/xgrammar: cannot rewrite non-disjoint oneOf to anyOf without relaxing exact-one semantics"
+			)
+		end
 		s.anyOf = s.oneOf
 		s.oneOf = nil
 	end
@@ -429,16 +638,26 @@ sanitize_node = function(node, d)
 			end
 		end
 		if s.const ~= nil then
-			if s.enum == nil then
-				s.enum = { s.const }
+			if s.enum ~= nil then
+				local found = false
+				for _, v in ipairs(s.enum) do
+					if json_eq(v, s.const) then
+						found = true
+						break
+					end
+				end
+				if not found then
+					error("unsatisfiable schema: const value does not match enum")
+				end
 			end
+			s.enum = { s.const }
 			s.const = nil
 		end
 	end
 
 	if d.anthropic and d.output_schema then
 		local notes = {}
-		if s.type == "number" or s.type == "integer" then
+		if schema_has_type(s.type, "number") or schema_has_type(s.type, "integer") then
 			for _, spec in ipairs(ANTHROPIC_NUM_CONSTRAINTS) do
 				local k, label = spec[1], spec[2]
 				if s[k] ~= nil then
@@ -446,15 +665,20 @@ sanitize_node = function(node, d)
 					s[k] = nil
 				end
 			end
-		elseif s.type == "string" then
+		end
+		if schema_has_type(s.type, "string") then
 			for _, spec in ipairs(ANTHROPIC_STR_CONSTRAINTS) do
 				local k, label = spec[1], spec[2]
-				if s[k] ~= nil and (k ~= "format" or not ANTHROPIC_SUPPORTED_FORMATS[s[k]]) then
+				local unsupported = (k == "format" and not ANTHROPIC_SUPPORTED_FORMATS[s[k]])
+					or (k == "pattern" and not anthropic_pattern_supported(s[k]))
+					or (k ~= "format" and k ~= "pattern")
+				if s[k] ~= nil and unsupported then
 					notes[#notes + 1] = label .. ": " .. tostring(s[k])
 					s[k] = nil
 				end
 			end
-		elseif s.type == "object" and s.additionalProperties == nil then
+		end
+		if schema_has_type(s.type, "object") and s.additionalProperties == nil then
 			s.additionalProperties = false
 		end
 		append_constraint_notes(s, notes)

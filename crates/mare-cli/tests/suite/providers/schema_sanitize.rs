@@ -63,6 +63,10 @@ local kimi_in = {
         on = { const = true },
         mixed = { enum = { "a", 1 } },
         maybe = { enum = { "a", mare.json.null } },
+        empty_arr_const = { const = mare.json.array() },
+        empty_arr_enum = { enum = { mare.json.array() } },
+        empty_obj_const = { const = {} },
+        empty_obj_enum = { enum = { {} } },
     },
     ["$defs"] = {
         mode = { enum = { "fast", "slow" } },
@@ -75,8 +79,21 @@ assert(kimi_out.properties.scale.type == "number")
 assert(kimi_out.properties.on.type == "boolean")
 assert(kimi_out.properties.mixed.type == nil, "mixed enum types must remain untyped")
 assert(kimi_out.properties.maybe.type[1] == "string" and kimi_out.properties.maybe.type[2] == "null")
+assert(kimi_out.properties.empty_arr_const.type == "array", "empty array const must infer array, not object")
+assert(kimi_out.properties.empty_arr_enum.type == "array", "empty array enum must infer array, not object")
+assert(kimi_out.properties.empty_obj_const.type == "object")
+assert(kimi_out.properties.empty_obj_enum.type == "object")
 assert(kimi_out["$defs"].mode.type == "string")
 assert(kimi_in.properties.level.type == nil, "kimi input must not be mutated")
+
+local ds_out_schema = S.sanitize(
+    { type = "object", properties = { p = { type = "string", pattern = "^[^\\0]*$" } } },
+    "deepseek",
+    "https://api.deepseek.com/v1",
+    "deepseek-reasoner",
+    { output_schema = true }
+)
+assert(ds_out_schema.properties.p.pattern == "^[^\\u0000]*$")
 
 -- 3. Grok Rust regex character-class escaping (magpie grok_schema_test.go:11-29)
 assert(S.ecma_class_for_rust("^[^\\s[\\]]+$") == "^[^\\s\\[\\]]+$")
@@ -85,8 +102,10 @@ assert(S.ecma_class_for_rust("[a&&b]") == "[a&\\&b]")
 assert(S.ecma_class_for_rust("[+--]") == "[+-\\-]")
 assert(S.ecma_class_for_rust("[~~]") == "[~\\~]")
 assert(S.ecma_class_for_rust("a&&b--c~~d\\[x") == "a&&b--c~~d\\[x")
+assert(S.ecma_class_for_rust("^[^][a-z]+$") == "^[\\s\\S][a-z]+$")
+assert(S.ecma_class_for_rust("[]") == "[^\\s\\S]")
 
--- 4. OpenRouter/xgrammar oneOf -> anyOf, leaving property named 'oneOf' intact (magpie oneof_schema_test.go:19-64)
+-- 4. OpenRouter/xgrammar oneOf -> anyOf only for provably disjoint branches (dsh json-schema.spec.ts:384)
 local or_in = {
     type = "object",
     properties = {
@@ -99,12 +118,38 @@ assert(or_out.properties.oneOf.type == "string", "property named oneOf must rema
 assert(or_out.properties.change.oneOf == nil and type(or_out.properties.change.anyOf) == "table")
 assert(or_in.properties.change.oneOf ~= nil, "openrouter input must not be mutated")
 
--- 5. Google/Vertex missing type inference + const -> enum (magpie gemini_schema_test.go + vercel google test)
+local ok_overlap = pcall(
+    S.sanitize,
+    { oneOf = { { type = "number" }, { type = "integer" } } },
+    "openrouter",
+    "https://openrouter.ai/api/v1",
+    "anthropic/claude-sonnet"
+)
+assert(not ok_overlap, "overlapping number/integer oneOf must not be silently relaxed to anyOf")
+
+local ok_both = pcall(
+    S.sanitize,
+    { oneOf = { { type = "string" }, { type = "null" } }, anyOf = { { type = "boolean" } } },
+    "openrouter",
+    "https://openrouter.ai/api/v1",
+    "anthropic/claude-sonnet"
+)
+assert(not ok_both, "combined oneOf+anyOf must be rejected")
+
+-- Hostname boundary check (#7)
+local not_or = S.detect_dialect("custom", "https://notopenrouter.ai.example.net/v1", "custom-model")
+assert(not not_or.openrouter_xgrammar, "substring host must not match openrouter")
+assert(not not_or.openai_strict)
+
+-- 5. Google/Vertex missing type inference + const/enum intersection (codex json_schema_tests.rs:313)
 local g_in = {
     type = "object",
     properties = {
         scope = { const = "global" },
+        intersect = { const = "a", enum = { "a", "b" } },
         target = { anyOf = { { description = "box", properties = { x = { minimum = 0 } } }, { type = "null" } } },
+        mixed_union = { anyOf = { { type = "string" }, { type = "number" } } },
+        metadata = { properties = { extra = {} } },
     },
     ["$defs"] = {
         tag = { const = "v1" },
@@ -113,26 +158,42 @@ local g_in = {
 local g_out = S.sanitize(g_in, "google", "https://generativelanguage.googleapis.com/v1beta", "gemini-2.5-flash")
 assert(g_out.properties.scope.type == "string")
 assert(g_out.properties.scope.const == nil and g_out.properties.scope.enum[1] == "global")
+assert(g_out.properties.intersect.const == nil and #g_out.properties.intersect.enum == 1 and g_out.properties.intersect.enum[1] == "a")
 assert(g_out["$defs"].tag.const == nil and g_out["$defs"].tag.enum[1] == "v1")
 assert(g_out.properties.target.anyOf[1].type == "object")
 assert(g_out.properties.target.anyOf[1].properties.x.type == "number")
-assert(g_out.properties.target.type == "object")
+assert(g_out.properties.target.type == nil, "nullable union must not drop null via parent type")
+assert(g_out.properties.mixed_union.type == nil, "mixed union must remain untyped")
+assert(g_out.properties.metadata.properties.extra.type == nil, "nested empty schema {} must stay open")
 assert(g_in.properties.scope.const == "global", "google input must not be mutated")
 
--- 6. Anthropic output_schema constraint stripping (vercel anthropic sanitize-json-schema.test.ts:5-66)
+local ok_empty_inter = pcall(
+    S.sanitize,
+    { const = "c", enum = { "a", "b" } },
+    "google",
+    "https://generativelanguage.googleapis.com/v1beta",
+    "gemini-2.5-flash"
+)
+assert(not ok_empty_inter, "disjoint const+enum intersection must be rejected")
+
+-- 6. Anthropic output_schema constraint stripping aligned with official docs (#8, #9)
 local a_in = {
     type = "object",
     properties = {
-        n = { type = "number", minimum = 1, maximum = 60 },
-        s = { type = "string", description = "slug", minLength = 1, pattern = "^[a-z]+$", format = "regex" },
+        n = { type = { "number", "null" }, minimum = 1, maximum = 60 },
+        s = { type = { "string", "null" }, description = "slug", minLength = 1, pattern = "^[a-z]+$", format = "idn-email" },
+        look = { type = "string", pattern = "^(?=a)[a-z]+$", format = "email" },
     },
 }
 local a_out = S.sanitize(a_in, "anthropic", "https://api.anthropic.com", "claude-sonnet-5-5", { route = "anthropic", output_schema = true })
 assert(a_out.additionalProperties == false)
 assert(a_out.properties.n.minimum == nil and a_out.properties.n.maximum == nil)
 assert(a_out.properties.n.description:find("minimum: 1", 1, true))
-assert(a_out.properties.s.minLength == nil and a_out.properties.s.pattern == nil and a_out.properties.s.format == nil)
-assert(a_out.properties.s.description:find("slug", 1, true) and a_out.properties.s.description:find("pattern: ^[a-z]+$", 1, true))
+assert(a_out.properties.s.minLength == nil and a_out.properties.s.format == nil)
+assert(a_out.properties.s.pattern == "^[a-z]+$", "simple pattern supported by Anthropic must be preserved")
+assert(a_out.properties.s.description:find("slug", 1, true) and a_out.properties.s.description:find("format: idn-email", 1, true))
+assert(a_out.properties.look.pattern == nil and a_out.properties.look.format == "email")
+assert(a_out.properties.look.description:find("pattern: ^(?=a)[a-z]+$", 1, true))
 
 -- 7. OpenAI strict output_schema propertyNames + additionalProperties (vercel openai normalize-openai-json-schema.test.ts:9-76)
 local o_in = {
@@ -195,6 +256,11 @@ async fn wire_sanitizes_tool_and_output_schemas_per_provider() {
                                 "base_url": format!("{}/compat", server.base),
                                 "api_key": "k",
                                 "models": { "or-m": { "name": "OR" } }
+                            },
+                            "custom": {
+                                "base_url": format!("{}/compat", server.base),
+                                "api_key": "k",
+                                "models": { "m": { "name": "Custom" } }
                             }
                         }
                     }
@@ -308,14 +374,20 @@ return {
         assert_eq!(gos["type"], json!("string"));
         assert_eq!(gos["enum"], json!(["done"]));
 
-        // 6. Anthropic: output_schema strips unsupported constraints & sets additionalProperties: false
+        // 6. Anthropic: output_schema handles type arrays, preserves simple patterns, strips idn-* formats
         lua_call(
             &h,
             lua_probe,
             json!([
                 "anthropic/claude-sonnet-5-5",
                 { "type": "object", "properties": { "x": { "type": "string" } } },
-                { "type": "object", "properties": { "n": { "type": "number", "minimum": 1 } } }
+                {
+                    "type": "object",
+                    "properties": {
+                        "n": { "type": ["number", "null"], "minimum": 1 },
+                        "s": { "type": ["string", "null"], "minLength": 2, "pattern": "^[a-z]+$", "format": "idn-email" }
+                    }
+                }
             ]),
         )
         .await;
@@ -323,6 +395,9 @@ return {
         let aos = &body["output_config"]["format"]["schema"];
         assert_eq!(aos["additionalProperties"], json!(false));
         assert!(aos["properties"]["n"].get("minimum").is_none());
+        assert!(aos["properties"]["s"].get("minLength").is_none());
+        assert!(aos["properties"]["s"].get("format").is_none());
+        assert_eq!(aos["properties"]["s"]["pattern"], json!("^[a-z]+$"));
 
         // 7. OpenAI strict: output_schema strips propertyNames & sets additionalProperties: false
         lua_call(
@@ -341,6 +416,154 @@ return {
         assert_eq!(oos["properties"]["m"]["additionalProperties"], json!(false));
         assert!(oos["properties"]["m"].get("propertyNames").is_none());
 
+        // 8. Custom compat endpoint: does NOT apply OpenAI strict stripping or OpenRouter oneOf rewrite (#7)
+        lua_call(
+            &h,
+            lua_probe,
+            json!([
+                "custom/m",
+                { "type": "object", "properties": { "x": { "type": "string" } } },
+                {
+                    "type": "object",
+                    "properties": {
+                        "dict": { "type": "object", "propertyNames": { "type": "string" } },
+                        "u": { "oneOf": [{ "type": "number" }, { "type": "integer" }] }
+                    }
+                }
+            ]),
+        )
+        .await;
+        let body: Value = serde_json::from_str(&server.requests().pop().unwrap().body).unwrap();
+        let cos = &body["response_format"]["json_schema"]["schema"];
+        assert!(cos.get("additionalProperties").is_none(), "custom compat must not force additionalProperties:false");
+        assert!(cos["properties"]["dict"]["propertyNames"].is_object(), "custom compat must preserve propertyNames");
+        assert!(cos["properties"]["u"]["oneOf"].is_array(), "custom compat must preserve oneOf");
+
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn registered_tool_orders_nested_oneof_and_validates_runtime_args() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let tool_call = |id: &str, name: &str, args: &str| {
+            json!({
+                "choices": [{
+                    "index": 0,
+                    "delta": {
+                        "tool_calls": [{
+                            "index": 0,
+                            "id": id,
+                            "type": "function",
+                            "function": { "name": name, "arguments": args }
+                        }]
+                    }
+                }]
+            })
+        };
+        let tool_stop = || json!({"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]});
+        server.route(
+            "/compat",
+            vec![
+                Resp::sse(compat_events(&[
+                    tool_call("c1", "ordered_union", r#"{"payload":{"kind":"a","zeta":"z","alpha":"a"}}"#),
+                    tool_stop(),
+                ])),
+                Resp::sse(compat_events(&[
+                    tool_call("c2", "ordered_union", r#"{"payload":{"kind":"a","zeta":"z","alpha":"a","bogus":true}}"#),
+                    tool_stop(),
+                ])),
+                Resp::sse(compat_events(&[compat_text("done"), compat_stop()])),
+            ],
+        );
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({
+                "model": "openrouter/or-m",
+                "plugins": {
+                    "provider-openai-compat": {
+                        "endpoints": {
+                            "openrouter": {
+                                "base_url": format!("{}/compat", server.base),
+                                "api_key": "k",
+                                "models": { "or-m": { "name": "OR" } }
+                            }
+                        }
+                    }
+                }
+            }),
+        )
+        .await;
+        expose(&h);
+        exec(
+            &h,
+            r#"
+            _G.executed_calls = 0
+            C.tools:register("ordered_union", {
+                description = "union tool with nested ordering",
+                side_effect = "read",
+                parameters = {
+                    type = "object",
+                    properties = {
+                        payload = {
+                            oneOf = {
+                                {
+                                    type = "object",
+                                    ["x-mare-order"] = { "zeta", "alpha" },
+                                    properties = {
+                                        alpha = { type = "string" },
+                                        kind = { const = "a" },
+                                        zeta = { type = "string" },
+                                    },
+                                    required = { "kind", "zeta", "alpha" },
+                                    additionalProperties = false,
+                                },
+                                {
+                                    type = "object",
+                                    properties = {
+                                        kind = { const = "b" },
+                                    },
+                                    required = { "kind" },
+                                    additionalProperties = false,
+                                },
+                            },
+                        },
+                    },
+                    required = { "payload" },
+                    additionalProperties = false,
+                },
+                execute = function()
+                    _G.executed_calls = _G.executed_calls + 1
+                    return "ok"
+                end,
+            })
+            "#,
+        )
+        .await;
+        let res = h.prompt("go", json!({})).await.unwrap();
+        assert_eq!(res["text"], "done");
+        let executed: i64 = eval(&h, "return _G.executed_calls").await;
+        assert_eq!(executed, 1, "only valid args call should execute; bogus extra key must be rejected");
+        let reqs = server.requests();
+        let body: Value = serde_json::from_str(&reqs[0].body).unwrap();
+        let tool = body["tools"].as_array().unwrap().iter().find(|t| t["function"]["name"] == "ordered_union").unwrap();
+        let params = &tool["function"]["parameters"]["properties"]["payload"];
+        assert!(params.get("oneOf").is_none() && params["anyOf"].is_array());
+        assert!(!tool.to_string().contains("x-mare-order"), "nested x-mare-order must be stripped");
+        let keys: Vec<&String> = params["anyOf"][0]["properties"].as_object().unwrap().keys().collect();
+        assert_eq!(keys.first().map(|s| s.as_str()), Some("zeta"), "nested order in anyOf[0]: {keys:?}");
+        let third_body: Value = serde_json::from_str(&reqs[2].body).unwrap();
+        let msgs = third_body["messages"].as_array().unwrap();
+        let rejected = msgs.iter().rfind(|m| m["role"] == "tool").unwrap();
+        assert!(
+            rejected["content"].as_str().unwrap_or("").contains("bogus")
+                || rejected["content"].to_string().contains("Additional properties"),
+            "{rejected}"
+        );
         h.shutdown().await;
     })
     .await;
