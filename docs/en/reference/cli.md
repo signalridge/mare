@@ -28,6 +28,7 @@ Commands:
   rpc         RPC protocol helpers
   sandbox     Windows enhanced sandbox: install, remove or inspect (SPEC §2.2, §5.9)
   test        Run Lua *_spec.lua tests using the mare.test harness (cases in the same spec file share an isolated file-level Lua environment)
+  token       Host runtime authentication token management (SPEC §5.13)
   help        Print this message or the help of the given subcommand(s)
 
 Arguments:
@@ -1014,4 +1015,78 @@ Options:
       --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took (jcode startup_profile.rs)
   -C, --cwd <CWD>                    Working directory
   -h, --help                         Print help
+```
+
+## mare token
+
+```text
+Host runtime authentication token management (SPEC §5.13)
+
+Usage: mare token [OPTIONS] <COMMAND>
+
+Commands:
+  rotate  Generate a new 32-byte host token (0600) and immediately invalidate the previous token
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+  -m, --model <MODEL>                Model, e.g. openai/gpt-6.1-terra
+  -e, --effort <EFFORT>              Reasoning effort (off, minimal, low, medium, high, xhigh, max) [alias: --thinking]
+      --tools <TOOLS>                Only enable these tools (comma separated), e.g. --tools read,bash
+      --append-system-prompt <TEXT>  Append text to the system prompt
+      --name <NAME>                  Name the session (also `mare session new --name …`)
+      --set <KEY=VALUE>              Override config values: --set plugins.tools.edit_mode=replace
+      --strict-config                In headless (`-p`/`--json`) and `--rpc` modes, refuse to start when the configuration has warnings (unknown options, type errors, unparseable MARE_* values) instead of printing them
+      --no-plugins                   Skip user/project config, user plugins, and packages (builtins only; same as `--clean`)
+      --approve                      Trust this project for this run (load its plugins, skills, prompts, system prompt); overrides the saved decision, saves nothing (pi `--approve`)
+      --no-approve                   Don't trust this project for this run, whatever was saved (pi `--no-approve`)
+      --approve-mcps                 Approve the project's and $MARE_MCP_CONFIG's MCP servers (remembered by name and configuration hash) without asking — for headless runs (SPEC §5.2.1)
+      --clean                        Like `nvim --clean`: no user/project config, no user plugins, no packages (same as `--no-plugins`)
+      --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
+      --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took (jcode startup_profile.rs)
+  -C, --cwd <CWD>                    Working directory
+  -h, --help                         Print help
+```
+
+### mare token rotate
+
+```text
+Generate a new 32-byte host token (0600) and immediately invalidate the previous token
+
+Usage: mare token rotate [OPTIONS]
+
+Options:
+      --accept-partial <ACCEPT_PARTIAL>
+          Accept missing sandbox protection explicitly (e.g. fs_host_protect)
+  -m, --model <MODEL>
+          Model, e.g. openai/gpt-6.1-terra
+  -e, --effort <EFFORT>
+          Reasoning effort (off, minimal, low, medium, high, xhigh, max) [alias: --thinking]
+      --tools <TOOLS>
+          Only enable these tools (comma separated), e.g. --tools read,bash
+      --append-system-prompt <TEXT>
+          Append text to the system prompt
+      --name <NAME>
+          Name the session (also `mare session new --name …`)
+      --set <KEY=VALUE>
+          Override config values: --set plugins.tools.edit_mode=replace
+      --strict-config
+          In headless (`-p`/`--json`) and `--rpc` modes, refuse to start when the configuration has warnings (unknown options, type errors, unparseable MARE_* values) instead of printing them
+      --no-plugins
+          Skip user/project config, user plugins, and packages (builtins only; same as `--clean`)
+      --approve
+          Trust this project for this run (load its plugins, skills, prompts, system prompt); overrides the saved decision, saves nothing (pi `--approve`)
+      --no-approve
+          Don't trust this project for this run, whatever was saved (pi `--no-approve`)
+      --approve-mcps
+          Approve the project's and $MARE_MCP_CONFIG's MCP servers (remembered by name and configuration hash) without asking — for headless runs (SPEC §5.2.1)
+      --clean
+          Like `nvim --clean`: no user/project config, no user plugins, no packages (same as `--no-plugins`)
+      --startuptime <FILE>
+          Write startup timing to a file (like Neovim's --startuptime)
+      --profile-startup
+          Start the TUI, quit once it is ready, and print how long each startup stage took (jcode startup_profile.rs)
+  -C, --cwd <CWD>
+          Working directory
+  -h, --help
+          Print help
 ```
