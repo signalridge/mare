@@ -211,11 +211,24 @@ impl AuthState {
         is_ws_upgrade: bool,
         peer_addr: SocketAddr,
     ) -> AuthOutcome {
+        self.authenticate_at(method, path, headers, query, is_ws_upgrade, peer_addr, Instant::now())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn authenticate_at(
+        &self,
+        method: &Method,
+        path: &str,
+        headers: &HeaderMap,
+        query: &[(String, String)],
+        is_ws_upgrade: bool,
+        peer_addr: SocketAddr,
+        now: Instant,
+    ) -> AuthOutcome {
         if !self.is_enabled() {
             return AuthOutcome::Allowed;
         }
 
-        let now = Instant::now();
         let ip = peer_addr.ip();
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let inner = &mut *inner;
@@ -578,4 +591,86 @@ pub(super) fn validate_request_origin(
         "http request rejected by origin fence"
     );
     Some(plain_status_response(StatusCode::FORBIDDEN, "forbidden Origin header"))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+
+    use super::*;
+
+    fn status_of(outcome: AuthOutcome) -> StatusCode {
+        match outcome {
+            AuthOutcome::Allowed => StatusCode::OK,
+            AuthOutcome::Redirect(r) | AuthOutcome::Denied(r) => r.status(),
+        }
+    }
+
+    #[test]
+    fn failure_table_caps_aggregate_rate_limits_and_expires_entries() {
+        let auth = AuthState::new(TokenSource::Static("secret".into())).unwrap();
+        let headers = HeaderMap::new();
+        let t0 = Instant::now();
+
+        // 1. Fill the per-IP failure table up to MAX_FAILURE_ENTRIES (1024) distinct IPs.
+        for i in 0..MAX_FAILURE_ENTRIES {
+            let ip = IpAddr::V4(Ipv4Addr::from(0x0a00_0001u32 + i as u32));
+            let addr = SocketAddr::new(ip, 12345);
+            assert_eq!(
+                status_of(auth.authenticate_at(&Method::GET, "/", &headers, &[], false, addr, t0)),
+                StatusCode::UNAUTHORIZED
+            );
+        }
+        assert_eq!(auth.inner.lock().unwrap().failures.len(), MAX_FAILURE_ENTRIES);
+
+        // 2. Overflow IPs share the aggregate failure bucket and trigger 429 once threshold is reached.
+        let t1 = t0 + Duration::from_secs(1);
+        let overflow_ip1 = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 1)), 12345);
+        let overflow_ip2 = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 2)), 12345);
+        for _ in 0..MAX_CONSECUTIVE_AUTH_FAILURES {
+            assert_eq!(
+                status_of(auth.authenticate_at(&Method::GET, "/", &headers, &[], false, overflow_ip1, t1)),
+                StatusCode::UNAUTHORIZED
+            );
+        }
+        assert_eq!(auth.inner.lock().unwrap().failures.len(), MAX_FAILURE_ENTRIES);
+
+        // A different overflow IP is now rate-limited by the aggregate bucket.
+        let denied = auth.authenticate_at(&Method::GET, "/", &headers, &[], false, overflow_ip2, t1);
+        match denied {
+            AuthOutcome::Denied(resp) => {
+                assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
+                assert!(resp.headers().contains_key(http::header::RETRY_AFTER));
+            }
+            _ => panic!("expected 429 Too Many Requests from aggregate bucket"),
+        }
+
+        // 3. After AUTH_LOCKOUT_DURATION (30s) but before FAILURE_ENTRY_TTL (300s),
+        //    aggregate lockout clears while the 1024 entries remain.
+        let t2 = t1 + AUTH_LOCKOUT_DURATION + Duration::from_secs(1);
+        assert_eq!(
+            status_of(auth.authenticate_at(&Method::GET, "/", &headers, &[], false, overflow_ip2, t2)),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(auth.inner.lock().unwrap().failures.len(), MAX_FAILURE_ENTRIES);
+
+        // 4. After FAILURE_ENTRY_TTL (300s), expired entries are pruned so new IPs get their own buckets.
+        let t3 = t2 + FAILURE_ENTRY_TTL + Duration::from_secs(1);
+        for _ in 0..MAX_CONSECUTIVE_AUTH_FAILURES {
+            assert_eq!(
+                status_of(auth.authenticate_at(&Method::GET, "/", &headers, &[], false, overflow_ip1, t3)),
+                StatusCode::UNAUTHORIZED
+            );
+        }
+        assert_eq!(auth.inner.lock().unwrap().failures.len(), 1);
+        // overflow_ip1 is locked out, but overflow_ip2 is NOT locked out because they no longer share aggregate.
+        assert_eq!(
+            status_of(auth.authenticate_at(&Method::GET, "/", &headers, &[], false, overflow_ip1, t3)),
+            StatusCode::TOO_MANY_REQUESTS
+        );
+        assert_eq!(
+            status_of(auth.authenticate_at(&Method::GET, "/", &headers, &[], false, overflow_ip2, t3)),
+            StatusCode::UNAUTHORIZED
+        );
+    }
 }

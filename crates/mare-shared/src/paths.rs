@@ -22,8 +22,18 @@ fn env_dir(var: &str, fallback: &[&str]) -> PathBuf {
 }
 
 /// `MARE_HOME` overrides everything (used by tests): config/state/data become subdirs.
+/// Relative values are anchored to the current working directory while preserving symlink
+/// components so sandbox ancestor checks can still detect them.
 fn mare_home() -> Option<PathBuf> {
-    std::env::var("MARE_HOME").ok().filter(|s| !s.is_empty()).map(PathBuf::from)
+    let raw = std::env::var("MARE_HOME").ok().filter(|s| !s.is_empty())?;
+    let p = PathBuf::from(raw);
+    if p.is_absolute() {
+        Some(p)
+    } else if let Ok(cwd) = std::env::current_dir() {
+        Some(cwd.join(p))
+    } else {
+        Some(p)
+    }
 }
 
 pub fn config_dir() -> PathBuf {

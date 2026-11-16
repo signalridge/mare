@@ -712,14 +712,13 @@ return {
 
 #[test]
 fn token_rotate_creates_0600_token_and_rotates_without_printing_secret() {
-    let assert_rotate_pair = |extra_env: &[(&str, &str)], extra_args: &[&str]| {
-        let home = tempfile::tempdir().unwrap();
-        let token_path = home.path().join("state").join("host").join("token");
+    let assert_rotate_pair_at = |home_path: &std::path::Path, extra_env: &[(&str, &str)], extra_args: &[&str]| {
+        let token_path = home_path.join("state").join("host").join("token");
 
         let mut args1 = vec!["token", "rotate"];
         args1.extend_from_slice(extra_args);
         let mut cmd1 = mare_cmd();
-        cmd1.args(&args1).env("MARE_HOME", home.path()).stdin(Stdio::null());
+        cmd1.args(&args1).env("MARE_HOME", home_path).stdin(Stdio::null());
         for (k, v) in extra_env {
             cmd1.env(k, v);
         }
@@ -738,7 +737,7 @@ fn token_rotate_creates_0600_token_and_rotates_without_printing_secret() {
         }
 
         let mut cmd2 = mare_cmd();
-        cmd2.args(&args1).env("MARE_HOME", home.path()).stdin(Stdio::null());
+        cmd2.args(&args1).env("MARE_HOME", home_path).stdin(Stdio::null());
         for (k, v) in extra_env {
             cmd2.env(k, v);
         }
@@ -751,13 +750,17 @@ fn token_rotate_creates_0600_token_and_rotates_without_printing_secret() {
         assert!(!String::from_utf8_lossy(&out2.stderr).contains(&tok2));
     };
 
-    let assert_refused = |extra_env: &[(&str, &str)], extra_args: &[&str]| {
+    let assert_rotate_pair = |extra_env: &[(&str, &str)], extra_args: &[&str]| {
         let home = tempfile::tempdir().unwrap();
-        let token_path = home.path().join("state").join("host").join("token");
+        assert_rotate_pair_at(home.path(), extra_env, extra_args);
+    };
+
+    let assert_refused_at = |home_path: &std::path::Path, extra_env: &[(&str, &str)], extra_args: &[&str]| {
+        let token_path = home_path.join("state").join("host").join("token");
         let mut args = vec!["token", "rotate"];
         args.extend_from_slice(extra_args);
         let mut cmd = mare_cmd();
-        cmd.args(&args).env("MARE_HOME", home.path()).stdin(Stdio::null());
+        cmd.args(&args).env("MARE_HOME", home_path).stdin(Stdio::null());
         for (k, v) in extra_env {
             cmd.env(k, v);
         }
@@ -769,14 +772,23 @@ fn token_rotate_creates_0600_token_and_rotates_without_printing_secret() {
         assert!(!token_path.exists(), "refused token rotate must not create {}", token_path.display());
     };
 
-    // 1. Default host backend: succeeds only if fs_host_protect is natively available; otherwise strictly refuses
-    //    until `--accept-partial fs_host_protect` is passed.
+    let assert_refused = |extra_env: &[(&str, &str)], extra_args: &[&str]| {
+        let home = tempfile::tempdir().unwrap();
+        assert_refused_at(home.path(), extra_env, extra_args);
+    };
+
+    // 1. Default host backend: evaluate `host_protect_available()` against the exact same
+    //    `MARE_HOME` passed to the `mare token rotate` subprocess.
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let env = rt.block_on(TestEnv::new());
+    let default_home = env.home.path().to_path_buf();
     if mare_binding::ossandbox::protected::host_protect_available() {
-        assert_rotate_pair(&[], &[]);
+        assert_rotate_pair_at(&default_home, &[], &[]);
     } else {
-        assert_refused(&[], &[]);
-        assert_rotate_pair(&[], &["--accept-partial", "fs_host_protect"]);
+        assert_refused_at(&default_home, &[], &[]);
+        assert_rotate_pair_at(&default_home, &[], &["--accept-partial", "fs_host_protect"]);
     }
+    drop(env);
 
     // 2. All platforms: narrowed caps without fs_host_protect strictly refuse unless explicitly accepted.
     let no_host_caps = [("MARE_SANDBOX_CAPS", "fs_read,fs_write,net_block,net_proxy,unix_socket")];

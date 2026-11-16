@@ -120,19 +120,35 @@ impl Policy {
             if resolved.starts_with("/proc") || resolved.starts_with("/dev") {
                 continue;
             }
-            if entry.shape == super::protected::HostShape::Dir {
-                for w in &writable_binds {
-                    if has_symlink_ancestor_under(&entry.path, w) {
-                        continue;
-                    }
-                    if let Some(lock_target) = parent_lock_target(&resolved, w)
-                        && !parent_ro_binds.contains(&lock_target)
-                    {
-                        parent_ro_binds.push(lock_target);
+            let aliases = match host_protection_aliases(self, &resolved, &writable_binds) {
+                Ok(aliases) => aliases,
+                Err(e) => {
+                    tracing::warn!(
+                        path = %resolved.display(),
+                        error = %e,
+                        "bwrap: cannot prove mount aliases for protected host path"
+                    );
+                    vec![resolved.clone()]
+                }
+            };
+            for alias in aliases {
+                if alias.starts_with("/proc") || alias.starts_with("/dev") {
+                    continue;
+                }
+                if entry.shape == super::protected::HostShape::Dir {
+                    for w in &writable_binds {
+                        if has_symlink_ancestor_under(&entry.path, w) || has_symlink_ancestor_under(&alias, w) {
+                            continue;
+                        }
+                        if let Some(lock_target) = parent_lock_target(&alias, w)
+                            && !parent_ro_binds.contains(&lock_target)
+                        {
+                            parent_ro_binds.push(lock_target);
+                        }
                     }
                 }
+                host_entries.push((entry.clone(), alias));
             }
-            host_entries.push((entry, resolved));
         }
         for p in &parent_ro_binds {
             let s = p.to_string_lossy().into_owned();
@@ -163,14 +179,14 @@ impl Policy {
             }
             let s = resolved.to_string_lossy().into_owned();
             match entry.shape {
-                super::protected::HostShape::Dir => {
+                super::protected::HostShape::Dir if std::fs::metadata(&resolved).is_ok_and(|m| m.is_dir()) => {
                     a.extend(["--perms".into(), "000".into(), "--tmpfs".into(), s.clone(), "--remount-ro".into(), s]);
                     covered.push(resolved);
                 }
-                super::protected::HostShape::File if resolved.exists() => {
+                super::protected::HostShape::Dir | super::protected::HostShape::File if resolved.exists() => {
                     a.extend(["--ro-bind".into(), "/dev/null".into(), s]);
                 }
-                super::protected::HostShape::File => {}
+                super::protected::HostShape::Dir | super::protected::HostShape::File => {}
             }
         }
         if masked {
@@ -197,14 +213,47 @@ fn bwrap_writable_binds(policy: &Policy, grants: Option<&[PathBuf]>) -> Vec<Path
     binds
 }
 
+fn abs_lexical(path: &Path) -> PathBuf {
+    let abs =
+        if path.is_absolute() { path.to_path_buf() } else { std::env::current_dir().unwrap_or_default().join(path) };
+    crate::realpath::lexical(&abs)
+}
+
+fn host_protection_aliases(
+    policy: &Policy,
+    resolved: &Path,
+    writable_binds: &[PathBuf],
+) -> std::io::Result<Vec<PathBuf>> {
+    #[cfg(target_os = "linux")]
+    {
+        let visible_roots = match crate::read_mask::visible(policy) {
+            Some(mut roots) => {
+                roots.extend(writable_binds.iter().cloned());
+                roots.extend(passthrough_dirs());
+                roots.push(resolved.to_path_buf());
+                roots
+            }
+            None => vec![PathBuf::from("/")],
+        };
+        super::mount_inspection::protection_aliases(&[resolved.to_path_buf()], &visible_roots)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (policy, writable_binds);
+        Ok(vec![resolved.to_path_buf()])
+    }
+}
+
 fn has_symlink_ancestor_under(path: &Path, root: &Path) -> bool {
+    let path_abs = abs_lexical(path);
+    let root_abs = abs_lexical(root);
     let root_res = crate::realpath::resolve(root);
-    let mut cur = path.parent();
+    let mut cur = path_abs.parent();
     while let Some(anc) = cur {
-        if anc == root || anc == root_res {
+        if anc == root_abs || anc == root_res {
             break;
         }
-        if (anc.starts_with(root) || anc.starts_with(&root_res))
+        if (anc.starts_with(&root_abs) || anc.starts_with(&root_res))
             && std::fs::symlink_metadata(anc).is_ok_and(|m| m.file_type().is_symlink())
         {
             return true;
@@ -226,9 +275,9 @@ fn parent_lock_target(resolved_protected: &Path, writable_root: &Path) -> Option
 }
 
 /// Whether `args` contains an unconditional `--perms 000 --tmpfs <dir> --remount-ro <dir>` mask
-/// covering every `Refuse` `Dir` entry in [`super::protected::host_protected`] (either directly or
-/// via an ancestor `deny_read` mask) AND locks down any parent directory inside writable binds
-/// against rename/symlink redirection (W4(a)).
+/// covering every `Refuse` `Dir` entry in [`super::protected::host_protected`] (including all
+/// visible bind-mount aliases, either directly or via an ancestor `deny_read` mask) AND locks down
+/// any parent directory inside writable binds against rename/symlink redirection (W4(a)).
 pub(super) fn args_mask_host_protected(policy: &Policy, args: &[String], grants: Option<&[PathBuf]>) -> bool {
     let masked_dirs: Vec<&Path> = args
         .windows(6)
@@ -243,6 +292,10 @@ pub(super) fn args_mask_host_protected(policy: &Policy, args: &[String], grants:
     let ro_binds: Vec<&Path> = args
         .windows(3)
         .filter_map(|w| if w[0] == "--ro-bind" && w[1] == w[2] { Some(Path::new(w[1].as_str())) } else { None })
+        .collect();
+    let ro_dev_null_binds: Vec<&Path> = args
+        .windows(3)
+        .filter_map(|w| if w[0] == "--ro-bind" && w[1] == "/dev/null" { Some(Path::new(w[2].as_str())) } else { None })
         .collect();
     let writable_binds = bwrap_writable_binds(policy, grants);
 
@@ -259,20 +312,36 @@ pub(super) fn args_mask_host_protected(policy: &Policy, args: &[String], grants:
             {
                 return false;
             }
-            if !masked_dirs.iter().any(|m| resolved.starts_with(m)) {
+            if writable_binds.iter().any(|w| has_symlink_ancestor_under(&entry.path, w)) {
                 return false;
             }
-            writable_binds.iter().all(|w| {
-                if has_symlink_ancestor_under(&entry.path, w) {
+            let Ok(aliases) = host_protection_aliases(policy, &resolved, &writable_binds) else {
+                return false;
+            };
+            aliases.iter().all(|alias| {
+                if alias.starts_with("/proc") || alias.starts_with("/dev") {
                     return false;
                 }
-                match parent_lock_target(&resolved, w) {
-                    Some(lock_target) => {
-                        masked_dirs.iter().any(|m| lock_target.starts_with(m))
-                            || ro_binds.contains(&lock_target.as_path())
-                    }
-                    None => true,
+                let is_masked = if std::fs::metadata(alias).is_ok_and(|m| m.is_dir()) {
+                    masked_dirs.iter().any(|m| alias.starts_with(m))
+                } else {
+                    ro_dev_null_binds.contains(&alias.as_path()) || masked_dirs.iter().any(|m| alias.starts_with(m))
+                };
+                if !is_masked {
+                    return false;
                 }
+                writable_binds.iter().all(|w| {
+                    if has_symlink_ancestor_under(alias, w) {
+                        return false;
+                    }
+                    match parent_lock_target(alias, w) {
+                        Some(lock_target) => {
+                            masked_dirs.iter().any(|m| lock_target.starts_with(m))
+                                || ro_binds.contains(&lock_target.as_path())
+                        }
+                        None => true,
+                    }
+                })
             })
         })
 }

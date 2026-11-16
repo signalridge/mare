@@ -174,12 +174,15 @@ async fn runtime_token_persisted_0600_cookie_exchange_and_immediate_rotation() {
             assert!(true_res.as_string().is_some());
 
             // Start server with omitted `token`: creates 0600 32-byte base64url runtime token file.
-            let srv = start_with_token_path(
-                &lua,
-                r#"{ handler = function(req) return { status = 200, body = req.path .. ":" .. (req.query.k or "") } end }"#,
-                token_path.clone(),
-            )
-            .await;
+            // On backends without fs_host_protect (e.g. Landlock-only, Windows default tier),
+            // explicitly accept the gap here; strict refusal is tested separately in
+            // `http_serve_enforces_fs_host_protect_strictly_unless_accepted`.
+            let opts_expr = if crate::ossandbox::protected::host_protect_available() {
+                r#"{ handler = function(req) return { status = 200, body = req.path .. ":" .. (req.query.k or "") } end }"#
+            } else {
+                r#"{ accept_partial = { "fs_host_protect" }, handler = function(req) return { status = 200, body = req.path .. ":" .. (req.query.k or "") } end }"#
+            };
+            let srv = start_with_token_path(&lua, opts_expr, token_path.clone()).await;
             let addr: String = srv.call_method("addr", ()).unwrap();
             let tok1 = std::fs::read_to_string(&token_path).unwrap();
             assert_eq!(tok1.len(), 43, "32 bytes base64url unpadded should be 43 chars");
@@ -668,6 +671,173 @@ async fn per_listener_cookie_names_do_not_collide_across_ports() {
 
             s1.call_async_method::<()>("close", ()).await.unwrap();
             s2.call_async_method::<()>("close", ()).await.unwrap();
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn per_listener_cookie_names_do_not_collide_on_same_port() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let lua = Lua::new();
+            let s1 = start_server(
+                &lua,
+                r#"{ host = "127.0.0.1", port = 0, token = "tok-one", handler = function() return { status = 200, body = "one" } end }"#,
+            )
+            .await;
+            let a1: String = s1.call_method("addr", ()).unwrap();
+            let port: u16 = a1.rsplit(':').next().unwrap().parse().unwrap();
+
+            // Bind a second listener on the EXACT same port on another loopback address (`::1` or `127.0.0.2`).
+            let opts2_v6: mlua::Table = lua
+                .load(format!(
+                    r#"{{ host = "::1", port = {port}, token = "tok-two", handler = function() return {{ status = 200, body = "two" }} end }}"#
+                ))
+                .eval()
+                .unwrap();
+            let s2 = match super::serve(lua.clone(), opts2_v6).await.unwrap().into_iter().next().unwrap() {
+                mlua::Value::UserData(ud) => ud,
+                _ => {
+                    let opts2_v4: mlua::Table = lua
+                        .load(format!(
+                            r#"{{ host = "127.0.0.2", port = {port}, token = "tok-two", handler = function() return {{ status = 200, body = "two" }} end }}"#
+                        ))
+                        .eval()
+                        .unwrap();
+                    match super::serve(lua.clone(), opts2_v4).await.unwrap().into_iter().next().unwrap() {
+                        mlua::Value::UserData(ud) => ud,
+                        other => panic!("expected HttpServer userdata on second loopback, got {other:?}"),
+                    }
+                }
+            };
+            let a2: String = s2.call_method("addr", ()).unwrap();
+            let no_redirect = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap();
+
+            let r1 = no_redirect.get(format!("http://{a1}/?token=tok-one")).send().await.unwrap();
+            assert_eq!(r1.status(), 303);
+            let c1 = r1.headers().get("set-cookie").unwrap().to_str().unwrap().split(';').next().unwrap().to_string();
+
+            let r2 = no_redirect.get(format!("http://{a2}/?token=tok-two")).send().await.unwrap();
+            assert_eq!(r2.status(), 303);
+            let c2 = r2.headers().get("set-cookie").unwrap().to_str().unwrap().split(';').next().unwrap().to_string();
+
+            assert_ne!(
+                c1.split('=').next().unwrap(),
+                c2.split('=').next().unwrap(),
+                "same-port listeners on different loopbacks must have distinct cookie names"
+            );
+            let jar = format!("{c1}; {c2}");
+
+            // Shared browser cookie jar authenticates both listeners, while c1 alone cannot auth s2.
+            let ok1 = no_redirect.get(format!("http://{a1}/")).header("cookie", &jar).send().await.unwrap();
+            assert_eq!(ok1.status(), 200);
+            assert_eq!(ok1.text().await.unwrap(), "one");
+
+            let ok2 = no_redirect.get(format!("http://{a2}/")).header("cookie", &jar).send().await.unwrap();
+            assert_eq!(ok2.status(), 200);
+            assert_eq!(ok2.text().await.unwrap(), "two");
+
+            let cross = no_redirect.get(format!("http://{a2}/")).header("cookie", &c1).send().await.unwrap();
+            assert_eq!(cross.status(), 401);
+
+            s1.call_async_method::<()>("close", ()).await.unwrap();
+            s2.call_async_method::<()>("close", ()).await.unwrap();
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn runtime_token_rejects_empty_truncated_and_inflight_corruption() {
+    let local = tokio::task::LocalSet::new();
+    local
+        .run_until(async {
+            let dir = tempfile::tempdir().unwrap();
+            let token_path = dir.path().join("host").join("token");
+            std::fs::create_dir_all(token_path.parent().unwrap()).unwrap();
+
+            // 1. Empty token file must be rejected.
+            std::fs::write(&token_path, "").unwrap();
+            assert!(ensure_host_token_at(&token_path).is_err(), "empty token file must fail");
+
+            // 2. Truncated / non-canonical token file must be rejected.
+            std::fs::write(&token_path, "too-short").unwrap();
+            assert!(ensure_host_token_at(&token_path).is_err(), "truncated token file must fail");
+
+            // Remove corrupt file and start real server with valid runtime token.
+            std::fs::remove_file(&token_path).unwrap();
+            let lua = setup_lua();
+            let opts_expr = if crate::ossandbox::protected::host_protect_available() {
+                r#"{ handler = function() return { status = 200, body = "ok" } end }"#
+            } else {
+                r#"{ accept_partial = { "fs_host_protect" }, handler = function() return { status = 200, body = "ok" } end }"#
+            };
+            let srv = start_with_token_path(&lua, opts_expr, token_path.clone()).await;
+            let addr: String = srv.call_method("addr", ()).unwrap();
+            let tok1 = std::fs::read_to_string(&token_path).unwrap();
+            let no_redirect = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap();
+
+            let r_cookie = no_redirect.get(format!("http://{addr}/?token={tok1}")).send().await.unwrap();
+            assert_eq!(r_cookie.status(), 303);
+            let cookie =
+                r_cookie.headers().get("set-cookie").unwrap().to_str().unwrap().split(';').next().unwrap().to_string();
+
+            // 3. In-flight corruption (truncated / empty): old token, corrupt token, and old cookie all fail closed.
+            std::fs::write(&token_path, "corrupt").unwrap();
+            assert_eq!(
+                no_redirect
+                    .get(format!("http://{addr}/"))
+                    .header("authorization", format!("Bearer {tok1}"))
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                401
+            );
+            assert_eq!(
+                no_redirect
+                    .get(format!("http://{addr}/"))
+                    .header("authorization", "Bearer corrupt")
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                401
+            );
+            assert_eq!(
+                no_redirect
+                    .get(format!("http://{addr}/"))
+                    .header("cookie", &cookie)
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                401
+            );
+
+            // 4. Restoring a valid rotated token recovers auth while keeping pre-corruption cookie invalid.
+            let tok2 = rotate_host_token_at(&token_path).unwrap();
+            assert_eq!(
+                no_redirect
+                    .get(format!("http://{addr}/"))
+                    .header("cookie", &cookie)
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                401
+            );
+            assert_eq!(
+                no_redirect
+                    .get(format!("http://{addr}/"))
+                    .header("authorization", format!("Bearer {tok2}"))
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                200
+            );
+
+            srv.call_async_method::<()>("close", ()).await.unwrap();
         })
         .await;
 }
