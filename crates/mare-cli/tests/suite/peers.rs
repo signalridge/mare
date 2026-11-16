@@ -1130,10 +1130,9 @@ fn session_resume_selector_errors_name_other_sessions_only_to_callers_who_may_li
         assert!(by_name["error"]["message"].as_str().unwrap().contains("archived"), "{by_name}");
         if may_list {
             let msg = ambiguous["error"]["message"].as_str().unwrap();
-            assert!(
-                msg.contains("Secret Alpha") && msg.contains("abcd2222") && msg.contains("2 sessions"),
-                "{ambiguous}"
-            );
+            for detail in ["Secret Alpha", "Secret Beta", "abcd1111", "abcd2222", "2 sessions"] {
+                assert!(msg.contains(detail), "granted: `{detail}` missing from {ambiguous}");
+            }
             assert!(by_name["error"]["message"].as_str().unwrap().contains("efef3333"), "{by_name}");
         } else {
             assert_names_no_other_session(&ambiguous, "ambiguous, resume-only grant");
@@ -1157,20 +1156,27 @@ fn selector_error_detail_follows_a_live_session_list_grant_on_the_same_connectio
     let mut s = session(json!([]), r#"allow = { "session.resume", "session.list" }"#);
     seed_ambiguous_sessions(&s);
     let mut c = s.peer();
-    let detailed = |c: &mut Sock| {
+    // granted: every detail is there; revoked: none of them anywhere in the error object
+    let ambiguous = |c: &mut Sock| {
         let r = c.call("session.resume", json!({ "session": "abcd" }), |_| json!(null));
         assert_eq!(r["error"]["data"]["code"], "invalid_arguments", "{r}");
-        r["error"].to_string().contains("Secret Alpha")
+        r
     };
-    assert!(detailed(&mut c), "granted: details");
+    let assert_detailed = |r: &Value, ctx: &str| {
+        let whole = r["error"].to_string();
+        for detail in ["Secret Alpha", "Secret Beta", "abcd1111", "abcd2222", "2 sessions"] {
+            assert!(whole.contains(detail), "{ctx}: `{detail}` missing from {whole}");
+        }
+    };
+    assert_detailed(&ambiguous(&mut c), "granted");
     let set = |s: &mut Session, allow: Value| {
         let r = s.primary.call("options.set", json!({ "values": { "peer": { "allow": allow } } }), |_| json!(null));
         assert!(r.get("error").is_none(), "{r}");
     };
     set(&mut s, json!(["session.resume"]));
-    assert!(!detailed(&mut c), "revoked: the next call must not name other sessions");
+    assert_names_no_other_session(&ambiguous(&mut c), "revoked on the same connection");
     set(&mut s, json!(["session.resume", "session.list"]));
-    assert!(detailed(&mut c), "granted again: details again");
+    assert_detailed(&ambiguous(&mut c), "granted again");
     s.shutdown();
 }
 
