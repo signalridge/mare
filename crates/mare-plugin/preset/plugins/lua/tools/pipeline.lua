@@ -246,7 +246,7 @@ return function(D)
 								source = recheck.source or "policy",
 							}
 						else
-							a = { decision = "retry" }
+							a = { decision = "retry", voided = true }
 						end
 					end
 					-- Every answer, including opts.approve and child replies, meets here. Source
@@ -281,6 +281,17 @@ return function(D)
 						a.source = "policy"
 					end
 					if a.decision == "retry" then
+						if a.voided then
+							-- an approval was given under the old policy: it is void, start over
+							ctx:emit_local(
+								"tool/snapshot-void",
+								{ call = frozen, reason = "the permission policy changed before it ran" }
+							)
+							ctx:emit("tool/snapshot-void", {
+								call = { id = frozen.id, name = frozen.name },
+								reason = "the permission policy changed before it ran",
+							})
+						end
 						goto retry
 					end
 					if a.unavailable ~= nil then

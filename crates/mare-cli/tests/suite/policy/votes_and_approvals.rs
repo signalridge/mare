@@ -145,8 +145,10 @@ async fn unknown_host_asks_net_approval_once_per_session() {
         expose(&h);
         exec(
             &h,
+            // net/approval is the policy vote (re-run as a veto even on a cached grant);
+            // net/approval-host is who answers, and that answer is cached for the session.
             r#"ASKED, OUTCOMES = {}, {}
-               C:on("net/approval", function(req) ASKED[#ASKED + 1] = req.host .. ":" .. req.port; return { decision = "allow", grant = "allow_session" } end)
+               C:on("net/approval-host", function(req) ASKED[#ASKED + 1] = req.host .. ":" .. req.port; return { decision = "allow", grant = "allow_session" } end)
                C:on("net/approval-result", function(e) OUTCOMES[#OUTCOMES + 1] = e.decision end)"#,
         )
         .await;
@@ -184,7 +186,7 @@ async fn net_approval_is_isolated_per_session() {
         exec(
             &h1,
             r#"ASKED = {}
-               C:on("net/approval", function(req)
+               C:on("net/approval-host", function(req)
                    ASKED[#ASKED + 1] = req.host .. ":" .. req.port
                    return { decision = "allow", grant = "allow_session" }
                end)"#,
@@ -193,7 +195,7 @@ async fn net_approval_is_isolated_per_session() {
         exec(
             &h2,
             r#"ASKED = {}
-               C:on("net/approval", function(req)
+               C:on("net/approval-host", function(req)
                    ASKED[#ASKED + 1] = req.host .. ":" .. req.port
                    return { decision = "deny" }
                end)"#,

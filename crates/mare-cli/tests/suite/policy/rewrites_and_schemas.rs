@@ -119,27 +119,29 @@ async fn a_preset_switch_while_an_approval_is_pending_voids_it() {
     .await
 }
 
+// The approver receives its own copy of the frozen call (A1): mutating it cannot change
+// what runs, so there is nothing to void and no second rewrite.
 #[tokio::test]
-async fn a_call_changed_after_approval_restarts_from_the_rewrite() {
+async fn an_approver_mutating_its_view_of_the_call_cannot_change_what_runs() {
     local(async {
         let (_env, h) = echo_host().await;
-        let (out, rewrites): (String, i64) = eval(
+        let (out, rewrites, voids): (String, i64, i64) = eval(
             &h,
-            r#"REWRITES = 0
+            r#"REWRITES, VOIDS = 0, 0
                C:on("tool/rewrite", function() REWRITES = REWRITES + 1 end)
+               C:on("tool/snapshot-void", function() VOIDS = VOIDS + 1 end)
                C:on("tool/before", function() return "ask" end)
                local r = T:execute(nil, { id = "1", name = "echo", arguments = { text = "x" } }, {
                  approve = function(call)
-                   -- something mutates the approved call in place: the snapshot no longer matches
-                   if REWRITES == 1 then call.arguments.text = "swapped" end
+                   call.arguments.text = "swapped"
                    return { decision = "allow", source = "user" }
                  end,
                })
-               return r.content, REWRITES"#,
+               return r.content, REWRITES, VOIDS"#,
         )
         .await;
-        assert_eq!(rewrites, 2, "the changed call goes back through the rewrite phase");
-        assert_eq!(out, "ran:x", "what runs is the re-frozen original, never the mutated table");
+        assert_eq!(out, "ran:x", "what runs is the frozen original, never the approver's mutated copy");
+        assert_eq!((rewrites, voids), (1, 0), "an unchanged snapshot is neither voided nor rewritten again");
         h.shutdown().await;
     })
     .await

@@ -64,7 +64,9 @@
 -- agent/approval-queue {pending = [origin, …]} (sub-agent approval requests waiting behind the
 --   one being answered, oldest first; agent-approvals shows them under the editor),
 -- net/approval (policy {host, port}: a sandboxed command wants a host outside the network
---   allow list; nobody listening = refused; allow_session / allow_amend are cached per
+--   allow list; a vote, re-run as a veto even when a cached grant exists), net/approval-host
+--   (policy {host, port, approval_binding?}: the human/RPC answerer; without one, an `allow`
+--   vote answers; nobody answering = refused; allow_session / allow_amend are cached per
 --   session and host:port in core), net/approval-result {host, port, decision},
 -- agent/tool-state (bail {call_id, name, state = "prepared"|"started"|"completed", side_effect,
 --   idempotent}; the session stores it durably),
