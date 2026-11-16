@@ -236,7 +236,7 @@ return function(D)
 			end
 			return out
 		end
-		local function failed(res, kind)
+		local function failed(res, kind, original_kind)
 			local content = partial_content()
 			return {
 				role = "assistant",
@@ -245,6 +245,7 @@ return function(D)
 				stop_reason = "error",
 				error = err_text(res),
 				error_kind = kind or (type(res) == "table" and res.kind) or nil,
+				original_error_kind = original_kind or (type(res) == "table" and res.original_kind) or nil,
 				model = model.id,
 				provider = model.provider,
 			}
@@ -435,7 +436,8 @@ return function(D)
 								err_text(res)
 							),
 							kind = "retry_delay_too_long",
-						}, "retry_delay_too_long")
+							original_kind = kind,
+						}, "retry_delay_too_long", kind)
 					end
 					delay = server_ms
 				else

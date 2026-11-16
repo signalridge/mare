@@ -1105,3 +1105,124 @@ async fn compaction_clears_busy_when_post_stage_measure_throws_and_allows_retry(
     })
     .await
 }
+
+/// Overflow progress must compare local message estimates on the same scale before and after
+/// projection, never provider-reported usage before vs local estimate after:
+/// - grew (e.g. prune_tool_result_chars=2000 with default 4096 head / 1024 tail on a ~3000-char
+///   tool result): must NOT report progressed
+/// - unchanged: must NOT report progressed
+/// - shrank: MUST report progressed
+#[tokio::test]
+async fn overflow_progressed_compares_local_estimate_consistently_across_grew_same_and_shrank() {
+    local(async {
+        let env = TestEnv::new().await;
+        // 1. Actual growth: ~3000-char tool result with prune_tool_result_chars=2000 and default
+        //    head=4096 / tail=1024 duplicates overlapping head+tail when force-pruned on overflow.
+        let cfg_grew = json!({ "plugins": { "compact": {
+            "auto": false,
+            "keep_recent_tokens": 1,
+            "recent_user_tokens": 0,
+            "prune_tool_result_chars": 2000,
+            "prune_protect_tokens": 0,
+            "prune_min_saving_tokens": 1,
+            "stages": ["prune"]
+        } } });
+        let h = env.host().faux(json!([])).config(cfg_grew).no_session().build().await;
+        expose(&h);
+        global(&h, "K", h.service_table("compact").unwrap());
+        global(&h, "U", h.service_table("usage").unwrap());
+        let (ok_grew, err_grew, before_est, after_est): (bool, String, i64, i64) = eval(
+            &h,
+            r#"A:set_messages(nil, {
+                   { role = "user", content = { { type = "text", text = "read it" } } },
+                   { role = "assistant", content = { { type = "tool_call", id = "c1", name = "read", arguments = { path = "x" } } } },
+                   { role = "tool_result", tool_call_id = "c1", tool_name = "read", content = { { type = "text", text = string.rep("A", 3000) } } },
+                   { role = "assistant", content = { { type = "text", text = "done" } } },
+                   { role = "user", content = { { type = "text", text = "next" } } },
+                   { role = "assistant", content = { { type = "text", text = "ok" } } }
+               })
+               local before_est = K:measure(nil)
+               U:set_context(nil, 50000)
+               local ok, err = K:run(nil, nil, { reason = "overflow" })
+               local after_est = K:measure(nil)
+               return ok == true, tostring(err), before_est, after_est"#,
+        )
+        .await;
+        assert!(
+            after_est > before_est,
+            "expected tool result to grow: {before_est} -> {after_est} (ok={ok_grew}, err={err_grew})"
+        );
+        assert!(
+            !ok_grew,
+            "overflow must NOT report progress when local estimate grew ({before_est} -> {after_est}): {err_grew}"
+        );
+        h.shutdown().await;
+
+        // 2. Unchanged size: projection commits same-size messages while provider usage was higher.
+        let cfg_same = json!({ "plugins": { "compact": {
+            "auto": false,
+            "stages": ["same_proj"]
+        } } });
+        let h2 = env.host().faux(json!([])).config(cfg_same).no_session().build().await;
+        expose(&h2);
+        global(&h2, "K", h2.service_table("compact").unwrap());
+        global(&h2, "U", h2.service_table("usage").unwrap());
+        let (ok_same, err_same): (bool, String) = eval(
+            &h2,
+            r#"A:set_messages(nil, {
+                   { role = "user", content = { { type = "text", text = "hello world" } } },
+                   { role = "assistant", content = { { type = "text", text = "reply world" } } }
+               })
+               K:register_stage(nil, "same_proj", function()
+                   local msgs = A:messages(nil)
+                   A:set_messages(nil, msgs)
+                   U:set_context(nil, 1000)
+                   return true
+               end)
+               U:set_context(nil, 50000)
+               local ok, err = K:run(nil, nil, { reason = "overflow" })
+               return ok == true, tostring(err)"#,
+        )
+        .await;
+        assert!(!ok_same, "overflow must NOT report progress when local estimate is unchanged: {err_same}");
+        h2.shutdown().await;
+
+        // 3. Actually shrank: prune shrinks a large tool result and overflow reports progress.
+        let cfg_shrank = json!({ "plugins": { "compact": {
+            "auto": false,
+            "keep_recent_tokens": 1,
+            "recent_user_tokens": 0,
+            "prune_tool_result_chars": 200,
+            "prune_head_chars": 50,
+            "prune_tail_chars": 50,
+            "prune_protect_tokens": 0,
+            "prune_min_saving_tokens": 1,
+            "stages": ["prune"]
+        } } });
+        let h3 = env.host().faux(json!([])).config(cfg_shrank).no_session().build().await;
+        expose(&h3);
+        global(&h3, "K", h3.service_table("compact").unwrap());
+        global(&h3, "U", h3.service_table("usage").unwrap());
+        let (ok_shrank, err_shrank, b3, a3): (bool, String, i64, i64) = eval(
+            &h3,
+            r#"A:set_messages(nil, {
+                   { role = "user", content = { { type = "text", text = "read it" } } },
+                   { role = "assistant", content = { { type = "tool_call", id = "c1", name = "read", arguments = { path = "x" } } } },
+                   { role = "tool_result", tool_call_id = "c1", tool_name = "read", content = { { type = "text", text = string.rep("B", 3000) } } },
+                   { role = "assistant", content = { { type = "text", text = "done" } } },
+                   { role = "user", content = { { type = "text", text = "next" } } },
+                   { role = "assistant", content = { { type = "text", text = "ok" } } }
+               })
+               local b = K:measure(nil)
+               U:set_context(nil, 50000)
+               local ok, err = K:run(nil, nil, { reason = "overflow" })
+               local a = K:measure(nil)
+               return ok == true, tostring(err), b, a"#,
+        )
+        .await;
+        assert!(a3 < b3, "expected tool result to shrink: {b3} -> {a3}");
+        assert!(ok_shrank, "overflow MUST report progress when local estimate shrank ({b3} -> {a3}): {err_shrank}");
+        h3.shutdown().await;
+    })
+    .await
+}

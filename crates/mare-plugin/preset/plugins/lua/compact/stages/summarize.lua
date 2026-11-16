@@ -52,7 +52,11 @@ return function(D)
 			return nil, "compaction cancelled", "cancelled"
 		end
 		if res.stop_reason == "error" then
-			return nil, res.error or "summarization failed", res.error_kind
+			local kind = res.error_kind
+			if kind == "retry_delay_too_long" and res.original_error_kind then
+				kind = res.original_error_kind
+			end
+			return nil, res.error or "summarization failed", kind
 		end
 		if res.stop_reason == "length" then
 			return nil, "summary hit the token cap and is incomplete"
@@ -237,6 +241,7 @@ return function(D)
 					tools = tools,
 					tool_choice = "none",
 					max_tokens = out_cap,
+					no_fallback = allow_fallback or nil,
 					messages = msgs,
 				}, need - extra)
 			end

@@ -178,6 +178,7 @@ return function(D)
 			force_prune = reason == "overflow",
 		}
 		local version_before = S.version
+		local local_before = estimate(messages())
 		local did, summarized, errs = false, false, {}
 		local ok, perr = pcall(function()
 			if my_token:is_cancelled() then
@@ -243,7 +244,8 @@ return function(D)
 			errs[#errs + 1] = tostring(perr)
 		end
 		local after = measure()
-		local progressed = (did or S.version > version_before) and after < before
+		local local_after = estimate(messages())
+		local progressed = (did or S.version > version_before) and local_after < local_before
 		local success
 		if reason == "model_switch" then
 			success = not cancelled and ok and after < limit

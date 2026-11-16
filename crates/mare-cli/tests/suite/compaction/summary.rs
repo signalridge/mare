@@ -403,66 +403,62 @@ async fn an_overlong_summary_request_trims_tool_results_before_dropping_anything
 async fn summary_model_window_or_limit_failure_falls_back_to_current_model_and_records_both_usages() {
     local(async {
         let env = TestEnv::new().await;
-        let cfg = json!({ "plugins": { "compact": {
-            "auto": false,
-            "keep_recent_tokens": 1,
-            "recent_user_tokens": 0,
-            "summary_model": "faux/echo2",
-            "stages": ["local"]
-        } } });
+        let cfg = json!({ "plugins": {
+            "llm": { "retries": 0 },
+            "compact": {
+                "auto": false,
+                "keep_recent_tokens": 1,
+                "recent_user_tokens": 0,
+                "summary_model": "faux/echo2",
+                "stages": ["local"]
+            }
+        } });
         let h = env.host().faux(json!([])).config(cfg).no_session().build().await;
         expose(&h);
         global(&h, "L", h.service_table("llm").unwrap());
         global(&h, "K", h.service_table("compact").unwrap());
+        global(&h, "U", h.service_table("usage").unwrap());
         exec(&h, &long_history(3)).await;
         exec(
             &h,
-            r##"local m = A:messages(nil)
+            r###"local m = A:messages(nil)
                m[#m + 1] = { role = "user", content = { { type = "text", text = "TAIL" } } }
                A:set_messages(nil, m)
                MODELS, USAGES, MODE = {}, {}, "rate_limit"
                C:on("llm/usage", function(ev)
                    USAGES[#USAGES + 1] = { model = ev.model, purpose = ev.purpose, input = ev.usage and ev.usage.input }
                end)
-               L.complete = function(self, caller, req)
+               local fp = L:provider(nil, "faux")
+               fp.stream = function(req, sink)
                    MODELS[#MODELS + 1] = req.model and req.model.ref or "nil"
                    if #MODELS == 1 then
-                       C:emit("llm/usage", {
+                       error({
+                           message = MODE == "rate_limit" and "rate limit exceeded" or "context length exceeded",
+                           kind = MODE,
                            usage = { input = 111, output = 7 },
-                           model = req.model.ref,
-                           provider = req.model.provider,
-                           purpose = req.purpose,
                        })
-                       return {
-                           role = "assistant",
-                           stop_reason = "error",
-                           error = MODE == "rate_limit" and "rate limit exceeded" or "context length exceeded",
-                           error_kind = MODE,
-                       }
                    end
-                   C:emit("llm/usage", {
-                       usage = { input = 222, output = 13 },
-                       model = req.model.ref,
-                       provider = req.model.provider,
-                       purpose = req.purpose,
-                   })
+                   sink({ type = "text_delta", id = "t1", delta = "## Summary\nFALLBACK-OK" })
                    return {
                        role = "assistant",
                        stop_reason = "stop",
-                       content = { { type = "text", text = '## Summary\nFALLBACK-OK' } },
+                       usage = { input = 222, output = 13 },
+                       content = { { type = "text", text = "## Summary\nFALLBACK-OK" } },
                    }
-               end"##,
+               end"###,
         )
         .await;
-        let (ok, err, models, usages, text): (bool, String, Vec<String>, String, String) = eval(
+        let (ok, err, models, usages, total_in, text): (bool, String, Vec<String>, String, i64, String) = eval(
             &h,
             r#"local ok, err = K:run(nil)
-               return ok == true, tostring(err), MODELS, mare.json.encode(USAGES), mare.json.encode(A:messages(nil))"#,
+               local tot = U:totals(nil)
+               return ok == true, tostring(err), MODELS, mare.json.encode(USAGES), tot and tot.input or 0, mare.json.encode(A:messages(nil))"#,
         )
         .await;
         assert!(ok, "fallback to current model must succeed: {err}");
         assert_eq!(models, vec!["faux/echo2", "faux/echo"]);
         assert!(text.contains("FALLBACK-OK"), "{text}");
+        assert_eq!(total_in, 333, "usage service must sum both attempts: {total_in}");
         let parsed: Vec<serde_json::Value> = serde_json::from_str(&usages).unwrap();
         assert_eq!(parsed.len(), 2, "both attempts must record usage: {usages}");
         assert_eq!(parsed[0]["model"], "faux/echo2");
@@ -591,6 +587,136 @@ async fn summary_model_budget_failure_falls_back_to_current_model() {
         assert!(ok, "budget failure on summary_model must fall back to current model: {err}");
         assert_eq!(models, vec!["faux/echo"]);
         assert!(text.contains("BUDGET-FALLBACK-OK"), "{text}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Summary fallback must try `summary_model -> current` even when global `fallback_models` is
+/// configured and the global fallback fails (or would succeed before `current` is tried).
+/// Runs through the real `llm.stream` wrapper (`stream_with_fallback`).
+#[tokio::test]
+async fn summary_model_quota_falls_back_to_current_model_despite_global_fallback_models() {
+    local(async {
+        let env = TestEnv::new().await;
+        let cfg = json!({
+            "fallback_models": ["testfb/fb1"],
+            "plugins": { "compact": {
+                "auto": false,
+                "keep_recent_tokens": 1,
+                "recent_user_tokens": 0,
+                "summary_model": "faux/echo2",
+                "stages": ["local"]
+            } }
+        });
+        let h = env.host().faux(json!([])).config(cfg).no_session().build().await;
+        expose(&h);
+        global(&h, "L", h.service_table("llm").unwrap());
+        global(&h, "K", h.service_table("compact").unwrap());
+        exec(&h, &long_history(3)).await;
+        exec(
+            &h,
+            r###"local m = A:messages(nil)
+               m[#m + 1] = { role = "user", content = { { type = "text", text = "TAIL" } } }
+               A:set_messages(nil, m)
+               MODELS = {}
+               L:register_provider(C, {
+                   name = "testfb",
+                   is_configured = function() return true end,
+                   models = {
+                       { id = "fb1", ref = "testfb/fb1", provider = "testfb", context_window = 128000, max_output = 4096 },
+                   },
+                   stream = function(req, sink)
+                       MODELS[#MODELS + 1] = req.model and req.model.ref or "nil"
+                       error({ message = "bad api key", kind = "auth" })
+                   end,
+               })
+               local fp = L:provider(nil, "faux")
+               fp.stream = function(req, sink)
+                   MODELS[#MODELS + 1] = req.model and req.model.ref or "nil"
+                   if req.model and req.model.ref == "faux/echo2" then
+                       error({ message = "quota exceeded", kind = "quota" })
+                   end
+                   sink({ type = "text_delta", id = "t1", delta = "## Summary\nCURRENT-AFTER-QUOTA" })
+                   return {
+                       role = "assistant",
+                       stop_reason = "stop",
+                       content = { { type = "text", text = "## Summary\nCURRENT-AFTER-QUOTA" } },
+                   }
+               end"###,
+        )
+        .await;
+        let (ok, err, models, text): (bool, String, Vec<String>, String) = eval(
+            &h,
+            r#"local ok, err = K:run(nil)
+               return ok == true, tostring(err), MODELS, mare.json.encode(A:messages(nil))"#,
+        )
+        .await;
+        assert!(ok, "quota on summary_model must fall back to current model, not global fallback: {err}");
+        assert_eq!(models, vec!["faux/echo2", "faux/echo"]);
+        assert!(text.contains("CURRENT-AFTER-QUOTA"), "{text}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// When `llm.stream` aborts retries because `retry_after_ms > retry_after_max_ms`, the original
+/// `rate_limit` kind must be preserved so summary fallback still retries with the current model.
+#[tokio::test]
+async fn summary_model_long_retry_after_falls_back_to_current_model_via_real_llm_stream() {
+    local(async {
+        let env = TestEnv::new().await;
+        let cfg = json!({
+            "plugins": {
+                "llm": { "retry_after_max_ms": 1000 },
+                "compact": {
+                    "auto": false,
+                    "keep_recent_tokens": 1,
+                    "recent_user_tokens": 0,
+                    "summary_model": "faux/echo2",
+                    "stages": ["local"]
+                }
+            }
+        });
+        let h = env.host().faux(json!([])).config(cfg).no_session().build().await;
+        expose(&h);
+        global(&h, "L", h.service_table("llm").unwrap());
+        global(&h, "K", h.service_table("compact").unwrap());
+        exec(&h, &long_history(3)).await;
+        exec(
+            &h,
+            r###"local m = A:messages(nil)
+               m[#m + 1] = { role = "user", content = { { type = "text", text = "TAIL" } } }
+               A:set_messages(nil, m)
+               MODELS = {}
+               local fp = L:provider(nil, "faux")
+               fp.stream = function(req, sink)
+                   MODELS[#MODELS + 1] = req.model and req.model.ref or "nil"
+                   if req.model and req.model.ref == "faux/echo2" then
+                       error({
+                           message = "rate limit exceeded",
+                           kind = "rate_limit",
+                           retry_after_ms = 120000,
+                       })
+                   end
+                   sink({ type = "text_delta", id = "t1", delta = "## Summary\nCURRENT-AFTER-LONG-RETRY" })
+                   return {
+                       role = "assistant",
+                       stop_reason = "stop",
+                       content = { { type = "text", text = "## Summary\nCURRENT-AFTER-LONG-RETRY" } },
+                   }
+               end"###,
+        )
+        .await;
+        let (ok, err, models, text): (bool, String, Vec<String>, String) = eval(
+            &h,
+            r#"local ok, err = K:run(nil)
+               return ok == true, tostring(err), MODELS, mare.json.encode(A:messages(nil))"#,
+        )
+        .await;
+        assert!(ok, "long Retry-After rate_limit must still fall back to current model: {err}");
+        assert_eq!(models, vec!["faux/echo2", "faux/echo"]);
+        assert!(text.contains("CURRENT-AFTER-LONG-RETRY"), "{text}");
         h.shutdown().await;
     })
     .await
