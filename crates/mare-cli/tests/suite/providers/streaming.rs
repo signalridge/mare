@@ -26,6 +26,99 @@ async fn truncated_response_with_a_tool_call_never_runs_it() {
     .await
 }
 
+/// The same on the other three wires (provider corpus P0 #4): Anthropic `stop_reason:
+/// max_tokens` with a complete `tool_use` block, Google `finishReason: MAX_TOKENS` with a
+/// `functionCall`, Chat Completions `finish_reason: length` with complete `tool_calls`. Each
+/// call's arguments are whole and valid, so only the stop reason keeps it from running; the
+/// next request tells the model why. All wires run before the verdict.
+#[tokio::test]
+async fn truncated_response_with_a_tool_call_never_runs_it_on_every_wire() {
+    let mut problems = Vec::new();
+    for wire in ["anthropic", "google", "compat"] {
+        local(async {
+            let mut env = TestEnv::new().await;
+            let server = MockServer::start().await;
+            let marker = env.cwd.join(format!("written-{wire}"));
+            let args = json!({ "path": marker, "content": "x" });
+            let anthropic = |events: &[Value]| -> String {
+                events.iter().map(|e| format!("event: {}\ndata: {e}\n\n", e["type"].as_str().unwrap())).collect()
+            };
+            let start = json!({ "type": "message_start", "message": { "id": "m1", "type": "message",
+                "role": "assistant", "content": [], "usage": { "input_tokens": 5, "output_tokens": 1 } } });
+            let (route, model, truncated, answer) = match wire {
+                "anthropic" => (
+                    "/anthropic",
+                    "anthropic/claude-sonnet-5-5",
+                    anthropic(&[
+                        start.clone(),
+                        json!({ "type": "content_block_start", "index": 0, "content_block": {
+                            "type": "tool_use", "id": "toolu_w", "name": "write", "input": {} } }),
+                        json!({ "type": "content_block_delta", "index": 0, "delta": {
+                            "type": "input_json_delta", "partial_json": args.to_string() } }),
+                        json!({ "type": "content_block_stop", "index": 0 }),
+                        json!({ "type": "message_delta", "delta": { "stop_reason": "max_tokens" },
+                            "usage": { "output_tokens": 20 } }),
+                        json!({ "type": "message_stop" }),
+                    ]),
+                    anthropic(&[
+                        start.clone(),
+                        json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "text", "text": "" } }),
+                        json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "text_delta", "text": "ok" } }),
+                        json!({ "type": "content_block_stop", "index": 0 }),
+                        json!({ "type": "message_delta", "delta": { "stop_reason": "end_turn" }, "usage": { "output_tokens": 1 } }),
+                        json!({ "type": "message_stop" }),
+                    ]),
+                ),
+                "google" => (
+                    "/google",
+                    "google/gemini-2.5-pro",
+                    format!(
+                        "data: {}\n\n",
+                        json!({ "candidates": [{ "content": { "role": "model", "parts": [
+                            { "functionCall": { "name": "write", "args": args } }] }, "finishReason": "MAX_TOKENS" }] })
+                    ),
+                    format!(
+                        "data: {}\n\n",
+                        json!({ "candidates": [{ "content": { "role": "model", "parts": [{ "text": "ok" }] },
+                            "finishReason": "STOP" }] })
+                    ),
+                ),
+                _ => (
+                    "/compat",
+                    "deepseek/deepseek-reasoner",
+                    compat_events(&[
+                        json!({ "choices": [{ "index": 0, "delta": { "tool_calls": [{ "index": 0, "id": "call_w",
+                            "type": "function", "function": { "name": "write", "arguments": args.to_string() } }] } }] }),
+                        json!({ "choices": [{ "index": 0, "delta": {}, "finish_reason": "length" }] }),
+                    ]),
+                    compat_events(&[compat_text("ok"), compat_stop()]),
+                ),
+            };
+            server.route(route, vec![Resp::sse(truncated), Resp::sse(answer)]);
+            let h = provider_host(&mut env, &server, json!({ "model": model })).await;
+            let res = h.prompt("write it", json!({})).await.unwrap();
+            h.shutdown().await;
+            if marker.exists() {
+                problems.push(format!("{wire}: a tool call from a truncated response ran"));
+            }
+            let reqs = server.requests();
+            match reqs.last() {
+                Some(next) if reqs.len() == 2 && next.body.contains("output token limit") => {}
+                _ => {
+                    let tail = reqs.last().map(|r| r.body.chars().rev().take(300).collect::<Vec<_>>()).unwrap_or_default();
+                    let tail: String = tail.into_iter().rev().collect();
+                    problems.push(format!(
+                        "{wire}: the next request must tell the model why ({} requests, result {res}): …{tail}",
+                        reqs.len()
+                    ))
+                }
+            }
+        })
+        .await;
+    }
+    assert!(problems.is_empty(), "{problems:#?}");
+}
+
 /// Tool arguments that aren't valid JSON are never run as `{}`: the parse error goes back to the
 /// model as the call's result (openai-compat, chat completions).
 #[tokio::test]
