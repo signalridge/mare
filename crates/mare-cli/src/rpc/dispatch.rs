@@ -1130,8 +1130,9 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             }
             let prompt_err = |r: &J| {
                 let msg = r.get("error").and_then(J::as_str).unwrap_or("prompt rejected");
-                let is_invalid =
-                    r.get("error_kind").and_then(J::as_str) == Some("invalid") || msg.contains("output_schema");
+                // classified by the kind the agent gave, never by the text: a failure whose text
+                // happens to mention output_schema stays internal
+                let is_invalid = r.get("error_kind").and_then(J::as_str) == Some("invalid");
                 if is_invalid {
                     rpc_err(codes::INVALID_PARAMS, msg.replace("output_schema", "outputSchema"))
                 } else {

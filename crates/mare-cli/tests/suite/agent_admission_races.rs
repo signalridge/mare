@@ -492,7 +492,7 @@ fn rpc_prompt_queue_write_failure_is_masked_internal() {
                 ctx:on("session/commit-ready", function(ev)
                     for _, item in ipairs((ev and ev.inbox and ev.inbox.follow) or {}) do
                         if item.text == "follow" then
-                            return { decision = "deny", reason = "SECRET-MARKER-41c write failed at /secret/session/path" }
+                            return { decision = "deny", reason = "SECRET-MARKER-41c output_schema write failed at /secret/session/path" }
                         end
                     end
                     return { decision = "allow" }
@@ -514,14 +514,21 @@ fn rpc_prompt_queue_write_failure_is_masked_internal() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let mut rpc = LineRpc::new(std::io::BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    rpc.call("initialize", json!({}), |_| json!(null));
-    rpc.call("session.new", json!({}), |_| json!(null));
-    let busy = rpc.call("prompt", json!({ "text": "busy turn", "wait": false }), |_| json!(null));
+    use super::agent_admission::{Inbox, KillOnDrop, TimedLines};
+    let mut lines = TimedLines::spawn(child.stdout.take().unwrap());
+    let mut rpc = LineRpc::new(std::io::BufReader::new(std::io::empty()), child.stdin.take().unwrap());
+    let mut child = KillOnDrop(Some(child));
+    let mut inbox = Inbox::default();
+    let mut call = |rpc: &mut LineRpc<_, _>, method: &str, params: serde_json::Value| {
+        let id = rpc.request(method, params);
+        inbox.reply(&mut lines, id)
+    };
+    call(&mut rpc, "initialize", json!({}));
+    call(&mut rpc, "session.new", json!({}));
+    let busy = call(&mut rpc, "prompt", json!({ "text": "busy turn", "wait": false }));
     assert_eq!(busy["result"]["started"], true, "{busy}");
     // the agent is busy: this prompt goes to the queue, whose write the policy refuses
-    let resp =
-        rpc.call("prompt", json!({ "text": "follow", "wait": false, "requestId": "req-queue-fail" }), |_| json!(null));
+    let resp = call(&mut rpc, "prompt", json!({ "text": "follow", "wait": false, "requestId": "req-queue-fail" }));
     assert_eq!(
         (resp["error"]["code"].as_i64(), resp["error"]["data"]["code"].as_str()),
         (Some(-32603), Some("internal")),
@@ -529,10 +536,9 @@ fn rpc_prompt_queue_write_failure_is_masked_internal() {
     );
     let whole = resp["error"].to_string();
     assert!(!whole.contains("SECRET-MARKER") && !whole.contains("/secret/"), "{whole}");
-    rpc.call("abort", json!({}), |_| json!(null));
-    drop(rpc);
-    let _ = child.kill();
-    let _ = child.wait();
+    call(&mut rpc, "abort", json!({}));
+    call(&mut rpc, "shutdown", json!({}));
+    child.exit_ok(std::time::Duration::from_secs(30));
 }
 
 /// Counts `agent/start` / `agent/end` notifications while waiting for responses.

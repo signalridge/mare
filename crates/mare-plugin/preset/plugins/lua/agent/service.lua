@@ -215,6 +215,7 @@ local function agent_prompt(s, _, _, text, opts)
 		if opts.output_schema ~= nil then
 			return {
 				error = "output_schema is not supported when queueing a follow-up on a busy agent",
+				error_kind = "invalid",
 				rejected = true,
 			}
 		end

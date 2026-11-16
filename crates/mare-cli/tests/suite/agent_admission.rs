@@ -564,9 +564,9 @@ fn rpc_compact_and_prompt_are_mutually_exclusive_and_abort_cancels_compact() {
         .unwrap();
     // writes through LineRpc; reads through a bounded reader thread, and the child is killed if
     // the test ends early (panics included)
-    let mut lines = TimedLines::spawn(child.stdout.take().unwrap(), std::time::Duration::from_secs(60));
+    let mut lines = TimedLines::spawn(child.stdout.take().unwrap());
     let mut rpc = LineRpc::new(BufReader::new(std::io::empty()), child.stdin.take().unwrap());
-    let _kill = KillOnDrop(Some(child));
+    let mut child = KillOnDrop(Some(child));
     // Every message is kept until asked for: a reply or event that arrives while another reply is
     // awaited is never dropped (b11 ADMIT #2: `call`/`wait` discarded them and the test could hang).
     let mut inbox = Inbox::default();
@@ -613,6 +613,11 @@ fn rpc_compact_and_prompt_are_mutually_exclusive_and_abort_cancels_compact() {
         prompt_during_compact.get("error").is_some(),
         "RPC prompt must be rejected while compaction is running: {prompt_during_compact}"
     );
+    assert_eq!(
+        (prompt_during_compact["error"]["code"].as_i64(), prompt_during_compact["error"]["data"]["code"].as_str()),
+        (Some(-32000), Some("busy")),
+        "{prompt_during_compact}"
+    );
     let id = rpc.request(
         "prompt.try",
         json!({ "text": "during compact", "sessionId": owner["id"], "generation": owner["generation"] }),
@@ -631,51 +636,75 @@ fn rpc_compact_and_prompt_are_mutually_exclusive_and_abort_cancels_compact() {
 
     let id = rpc.request("shutdown", json!({}));
     inbox.reply(&mut lines, id);
+    child.exit_ok(std::time::Duration::from_secs(30));
 }
 
-/// Where an Inbox reads its next message from.
-trait Source {
-    fn next_msg(&mut self) -> serde_json::Value;
+/// Where an Inbox reads its next message from; `deadline` bounds the whole wait.
+pub(super) trait Source {
+    fn next_msg(&mut self, deadline: std::time::Instant) -> serde_json::Value;
 }
 
-/// Lines from a child's stdout through a reader thread, each wait bounded by `limit`.
-struct TimedLines {
-    rx: std::sync::mpsc::Receiver<serde_json::Value>,
-    limit: std::time::Duration,
+/// Lines from a child's stdout through a reader thread. A line that is not JSON fails the test
+/// (as `LineRpc::read` does) instead of being skipped.
+pub(super) struct TimedLines {
+    rx: std::sync::mpsc::Receiver<Result<serde_json::Value, String>>,
 }
 
 impl TimedLines {
-    fn spawn(out: std::process::ChildStdout, limit: std::time::Duration) -> Self {
+    pub(super) fn spawn(out: std::process::ChildStdout) -> Self {
         use std::io::BufRead;
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             for line in std::io::BufReader::new(out).lines() {
                 let Ok(line) = line else { break };
-                if let Ok(v) = serde_json::from_str(&line)
-                    && tx.send(v).is_err()
-                {
+                let parsed = serde_json::from_str(&line).map_err(|e| format!("not JSON ({e}): {line}"));
+                if tx.send(parsed).is_err() {
                     break;
                 }
             }
         });
-        Self { rx, limit }
+        Self { rx }
     }
 }
 
 impl Source for TimedLines {
-    fn next_msg(&mut self) -> serde_json::Value {
-        self.rx.recv_timeout(self.limit).unwrap_or_else(|e| panic!("no message from mare within {:?}: {e}", self.limit))
+    fn next_msg(&mut self, deadline: std::time::Instant) -> serde_json::Value {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        match self.rx.recv_timeout(left) {
+            Ok(Ok(v)) => v,
+            Ok(Err(e)) => panic!("mare wrote a bad RPC line: {e}"),
+            Err(e) => panic!("the awaited message never arrived before the deadline ({e})"),
+        }
     }
 }
 
 /// A scripted stream: the awaited message must be in it, in some order.
 impl Source for std::collections::VecDeque<serde_json::Value> {
-    fn next_msg(&mut self) -> serde_json::Value {
+    fn next_msg(&mut self, _deadline: std::time::Instant) -> serde_json::Value {
         self.pop_front().expect("the scripted stream ended before the awaited message")
     }
 }
 
-struct KillOnDrop(Option<std::process::Child>);
+/// Kills the child if the test ends early (panics included); `exit_ok` checks a clean exit.
+pub(super) struct KillOnDrop(pub(super) Option<std::process::Child>);
+
+impl KillOnDrop {
+    /// After `shutdown`: the child must exit on its own, successfully, within `limit`.
+    pub(super) fn exit_ok(&mut self, limit: std::time::Duration) {
+        let child = self.0.as_mut().expect("child already reaped");
+        let deadline = std::time::Instant::now() + limit;
+        loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                assert!(status.success(), "mare exited with {status}");
+                self.0 = None;
+                return;
+            }
+            assert!(std::time::Instant::now() < deadline, "mare did not exit within {limit:?} after shutdown");
+            // sleep-ok: poll interval on the child's exit; bounded by `deadline`
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+}
 
 impl Drop for KillOnDrop {
     fn drop(&mut self) {
@@ -686,10 +715,21 @@ impl Drop for KillOnDrop {
     }
 }
 
+/// Unmatched messages an Inbox keeps before it gives up (a missing reply behind an endless
+/// stream of other messages must fail, not grow).
+const INBOX_MAX_KEPT: usize = 100_000;
+
 /// Messages read off an RPC connection and not yet asked for (replies by id, events by type).
-#[derive(Default)]
-struct Inbox {
+/// Every wait has one deadline (`limit` from its start), however many other messages arrive.
+pub(super) struct Inbox {
     kept: Vec<serde_json::Value>,
+    limit: std::time::Duration,
+}
+
+impl Default for Inbox {
+    fn default() -> Self {
+        Self { kept: Vec::new(), limit: std::time::Duration::from_secs(60) }
+    }
 }
 
 impl Inbox {
@@ -707,25 +747,50 @@ impl Inbox {
         self.kept.retain(|m| m["method"] != "event");
     }
 
-    /// The reply to `id`, keeping everything else read meanwhile.
-    fn reply(&mut self, src: &mut impl Source, id: u64) -> serde_json::Value {
+    fn wait(
+        &mut self,
+        src: &mut impl Source,
+        what: &str,
+        mut take: impl FnMut(&mut Self) -> Option<serde_json::Value>,
+    ) -> serde_json::Value {
+        let deadline = std::time::Instant::now() + self.limit;
         loop {
-            if let Some(m) = self.take_reply(id) {
+            if let Some(m) = take(self) {
                 return m;
             }
-            self.kept.push(src.next_msg());
+            assert!(std::time::Instant::now() < deadline, "{what} never arrived within {:?}", self.limit);
+            assert!(self.kept.len() < INBOX_MAX_KEPT, "{what} never arrived; {} other messages kept", self.kept.len());
+            self.kept.push(src.next_msg(deadline));
         }
     }
 
-    /// The next event of type `ty`, keeping everything else read meanwhile.
-    fn event(&mut self, src: &mut impl Source, ty: &str) -> serde_json::Value {
-        loop {
-            if let Some(m) = self.take_event(ty) {
-                return m;
-            }
-            self.kept.push(src.next_msg());
-        }
+    /// The reply to `id`, keeping everything else read meanwhile.
+    pub(super) fn reply(&mut self, src: &mut impl Source, id: u64) -> serde_json::Value {
+        self.wait(src, &format!("the reply to {id}"), |me| me.take_reply(id))
     }
+
+    /// The next event of type `ty`, keeping everything else read meanwhile.
+    pub(super) fn event(&mut self, src: &mut impl Source, ty: &str) -> serde_json::Value {
+        self.wait(src, &format!("event {ty}"), |me| me.take_event(ty))
+    }
+}
+
+/// An endless stream of unrelated events, like a turn that keeps streaming.
+struct Chatter;
+
+impl Source for Chatter {
+    fn next_msg(&mut self, _deadline: std::time::Instant) -> serde_json::Value {
+        json!({ "jsonrpc": "2.0", "method": "event", "params": { "type": "agent/stream" } })
+    }
+}
+
+/// b25 ADMIT #3: a reply that never comes behind an endless stream of other messages fails at
+/// the wait's deadline instead of re-arming forever.
+#[test]
+#[should_panic(expected = "never arrived")]
+fn inbox_fails_when_the_reply_never_comes_behind_endless_chatter() {
+    let mut inbox = Inbox { limit: std::time::Duration::from_millis(50), ..Inbox::default() };
+    inbox.reply(&mut Chatter, 1);
 }
 
 /// b20 ADMIT #2: both orders the RPC compact test can see — `agent/end` before or after the

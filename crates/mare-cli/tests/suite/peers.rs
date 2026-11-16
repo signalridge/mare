@@ -1310,6 +1310,60 @@ fn session_resume_lookup_failure_is_masked_internal_for_peers() {
     assert_eq!(r["error"]["data"]["code"], "internal", "{r}");
     let whole = r["error"].to_string();
     assert!(!whole.contains("SECRET-MARKER") && !whole.contains("/secret/"), "{whole}");
+/// b25 ADMIT #2: an inbound peer message whose delivery fails internally (here the receiving
+/// session is poisoned with a reason carrying a secret marker and a path) tells the sender only
+/// a fixed reason — for an ordinary delivery and for `queue_only`. The compaction-busy test above
+/// keeps the positive case (a caller-actionable reason is passed on).
+/// Reference test: Kimi packages/acp-server/test/e2e-turn.test.ts:659.
+#[test]
+fn inbound_message_internal_delivery_failure_reaches_the_sender_masked() {
+    let poison = r#"
+        return {
+            name = "poison-on-ready-test",
+            apply = function(ctx)
+                ctx:on("app/ready", function()
+                    mare.task.fail_session("SECRET-MARKER-9d2 journal broken at /secret/journal/path")
+                end)
+            end,
+        }
+    "#;
+    let mut s = session_env(json!([]), "", true, &[], &[("poison_on_ready.lua", poison)]);
+    let _wd = watchdog(s.child.id(), 45);
+    let mut c = s.peer();
+    for queue_only in [false, true] {
+        let mut msg = message("trusted-admin");
+        msg["queueOnly"] = json!(queue_only);
+        let r = c.call("peer.message", msg, |_| json!(null));
+        assert_eq!(r["result"]["status"], "held", "{r}");
+        let t0 = Instant::now();
+        let ask = loop {
+            assert!(t0.elapsed() < Duration::from_secs(30), "the receiving user was never asked");
+            let m = s.primary.read();
+            if m["method"] == "ui.select" {
+                break m;
+            }
+        };
+        s.primary.send(json!({ "jsonrpc": "2.0", "id": ask["id"], "result": { "index": 0 } }));
+        let t0 = Instant::now();
+        let status = loop {
+            assert!(t0.elapsed() < Duration::from_secs(30), "sender got no status");
+            let m = c.read();
+            if m["method"] == "peer.message_status" {
+                break m;
+            }
+        };
+        assert_eq!(status["params"]["status"], "rejected", "queue_only={queue_only}: {status}");
+        let whole = status["params"].to_string();
+        assert!(
+            !whole.contains("SECRET-MARKER") && !whole.contains("/secret/"),
+            "queue_only={queue_only}: the internal failure crossed to the sender: {whole}"
+        );
+        assert_eq!(
+            status["params"]["reason"], "internal error (details are in the log)",
+            "queue_only={queue_only}: {status}"
+        );
+    }
+    drop(c);
     s.shutdown();
 }
 
