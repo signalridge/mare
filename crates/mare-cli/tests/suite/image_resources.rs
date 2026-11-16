@@ -81,13 +81,34 @@ async fn image_resources_resolve_readonly_on_demand_and_revoke_native_and_wire_i
 }
 
 #[tokio::test]
-#[ignore = "CK-2: ui/images.lua:9 reads the output service once at apply; an output provider that comes later (here the test's, with the built-in turned off) is never seen — optional service read at apply (mare-fix, flip checklist R1/2e)"]
 async fn output_resource_pressure_evicts_and_rematerializes_without_history_bytes() {
     local(async {
         let env=TestEnv::new().await;
         // the test provides its own `output` reader below: with one service slot (CK-2) the built-in
-        // output plugin is turned off so the slot is free
-        let h=env.host().config(serde_json::json!({ "plugins": { "output": { "enabled": false } } })).no_session().build().await;
+        // output plugin is turned off so the slot is free, and the provider is a user plugin (the root
+        // ctx is kernel-held: its provide never reaches the cordis registry)
+        let plugins = env.home.path().join("config/plugins");
+        std::fs::create_dir_all(&plugins).unwrap();
+        std::fs::write(
+            plugins.join("test-output.lua"),
+            r#"return { name = "test-output", provide = { "output" }, apply = function(ctx)
+  -- a lightweight output reader so artifact_image exercises its output resolver
+  ctx:provide("output", {
+    register = function() return function() end end,
+    list = function() return {} end,
+    save = function() error("unused") end,
+    read = function() error("unused") end,
+    remove = function() return false end,
+    save_bytes = function() error("unused") end,
+    read_bytes = function(_, _, session_id, handle, opts)
+      local bytes = assert((mare._backing or {})[handle])
+      return { bytes = bytes, size = #bytes, more = false }
+    end,
+  })
+end }"#,
+        )
+        .unwrap();
+        let h=env.host().user_plugins().config(serde_json::json!({ "plugins": { "output": { "enabled": false } } })).no_session().build().await;
         expose(&h);
         exec(&h,r#"
             local owner=C.session:info()
@@ -130,18 +151,8 @@ async fn output_resource_pressure_evicts_and_rematerializes_without_history_byte
         assert!(references[0].load().is_err());
         exec(&h,r#"
             -- Provide a lightweight output reader so artifact_image exercises its output resolver.
-            h_provide_output = C:provide("output", {
-                register = function() return function() end end,
-                list = function() return {} end,
-                save = function() error("unused") end,
-                read = function() error("unused") end,
-                remove = function() return false end,
-                save_bytes = function() error("unused") end,
-                read_bytes = function(_, _, session_id, handle, opts)
-                    local bytes = assert(BACKING[handle])
-                    return { bytes = bytes, size = #bytes, more = false }
-                end,
-            })
+            -- the test's output reader (plugin test-output, below) reads these bytes
+            mare._backing = BACKING
             local ref=mare.json.decode(REFS[1].key)
             DEFAULT_IMAGE=C.ui:artifact_image({session_id=ref.session_id,handle=ref.handle,sha256=ref.sha256,width=32,height=16},
                 {fallback=ui.Code("complete source","text")})
