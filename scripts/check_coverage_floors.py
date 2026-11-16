@@ -47,16 +47,8 @@ DEFAULT_FLOORS_PATH = REPO_ROOT / ".config" / "coverage-floors.toml"
 LUAC_LINE_RE = re.compile(r"^\s*\d+\s+\[(\d+)\]\s+")
 EXPECTED_LUAC_VERSION = "Lua 5.4"
 
-# Empirically measured across 3 identical `cargo-slot llvm-cov nextest --workspace --ignore-run-fail`
-# runs on main@68ae995c:
-# - 718 / 742 tracked files had 0.00% variance across all 3 runs.
-# - Across the two clean/consistent runs (run 2 vs run 3), the maximum Rust file spread was
-#   3.54% (crates/mare-shared/src/paths.rs: 96.90% vs 93.36%), followed by 2.54% (rpc/web.rs),
-#   1.34% (tty.rs), 1.15% (proc/mod.rs), and < 0.70% for the remaining 5 varying files.
-# - Baseline floors in .config/coverage-floors.toml are set to min(run1, run2, run3), and this
-#   3.60 percentage-point noise margin absorbs run-to-run llvm-cov/nextest jitter while blocking
-#   real regressions.
-COVERAGE_NOISE_MARGIN_PCT = 3.60
+# Per-file noise margins are stored in `.config/coverage-floors.toml` under `[noise_margins]`
+# based on empirically measured run-to-run spread (default 0.00% for stable files).
 FLOORS_SCHEMA_VERSION = 2
 
 
@@ -192,20 +184,25 @@ def parse_lua_cov_dir(
 ) -> dict[str, float]:
     luac = require_luac(luac_bin)
     covered_by_file: dict[str, set[int]] = {}
-    if lua_cov_dir.is_dir():
-        for cov_file in sorted(lua_cov_dir.glob("*.luacov")):
-            for line in cov_file.read_text(encoding="utf-8").splitlines():
-                if not line.strip():
-                    continue
-                parts = line.split("\t", 1)
-                if len(parts) != 2:
-                    continue
-                rel_path, nums_str = parts
-                target = covered_by_file.setdefault(rel_path, set())
-                for item in nums_str.split(","):
-                    item = item.strip()
-                    if item.isdigit():
-                        target.add(int(item))
+    cov_files = sorted(lua_cov_dir.glob("*.luacov")) if lua_cov_dir.is_dir() else []
+    for cov_file in cov_files:
+        for line in cov_file.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            parts = line.split("\t", 1)
+            if len(parts) != 2:
+                continue
+            rel_path, nums_str = parts
+            target = covered_by_file.setdefault(rel_path, set())
+            for item in nums_str.split(","):
+                item = item.strip()
+                if item.isdigit():
+                    target.add(int(item))
+
+    if lua_files and (not cov_files or not covered_by_file):
+        raise RuntimeError(
+            f"no Lua coverage records found in {lua_cov_dir}; refusing to silently establish 0% floors"
+        )
 
     result: dict[str, float] = {}
     for rel in lua_files:
@@ -234,6 +231,12 @@ def load_platform_exceptions(floors_path: Path) -> dict[str, str]:
     data = tomllib.loads(floors_path.read_text(encoding="utf-8"))
     raw_exceptions = data.get("platform_exceptions", {})
     return {str(k): str(v).strip().lower() for k, v in raw_exceptions.items()}
+
+
+def load_noise_margins(floors_path: Path) -> dict[str, float]:
+    data = tomllib.loads(floors_path.read_text(encoding="utf-8"))
+    raw_margins = data.get("noise_margins", {})
+    return {str(k): max(0.0, float(v)) for k, v in raw_margins.items()}
 
 
 def is_platform_exempt(
@@ -271,6 +274,8 @@ def check_ratchet(
     prev_sources: set[str] | None = None,
     platform_exceptions: dict[str, str] | None = None,
     host_platform: str | None = None,
+    noise_margins: dict[str, float] | None = None,
+    prev_noise_margins: dict[str, float] | None = None,
 ) -> list[str]:
     errors: list[str] = []
     for path, prev_val in sorted(prev_floors.items()):
@@ -280,6 +285,15 @@ def check_ratchet(
             errors.append(f"ratchet: {path} removed from floors while still present in repo (was {prev_val:.2f}%)")
         elif current_floors[path] + 1e-9 < prev_val:
             errors.append(f"ratchet: {path} floor decreased from {prev_val:.2f}% to {current_floors[path]:.2f}%")
+    if prev_noise_margins is not None and noise_margins is not None:
+        for path, curr_margin in sorted(noise_margins.items()):
+            if existing_sources is not None and path not in existing_sources:
+                continue
+            prev_margin = prev_noise_margins.get(path, 0.0)
+            if curr_margin > prev_margin + 1e-9:
+                errors.append(
+                    f"ratchet: {path} noise_margin increased from {prev_margin:.2f}% to {curr_margin:.2f}%"
+                )
     baseline_median = compute_median_floor(prev_floors)
     if existing_sources is not None:
         for path in sorted(existing_sources):
@@ -310,7 +324,7 @@ def check_coverage(
     all_sources: list[str],
     prev_floors: dict[str, float] | None = None,
     prev_sources: set[str] | None = None,
-    noise_margin: float = COVERAGE_NOISE_MARGIN_PCT,
+    noise_margins: dict[str, float] | None = None,
     platform_exceptions: dict[str, str] | None = None,
     host_platform: str | None = None,
 ) -> tuple[list[str], float]:
@@ -340,7 +354,8 @@ def check_coverage(
         else:
             required = median_floor
             kind = "new-file median"
-        if actual + noise_margin < required:
+        margin = (noise_margins or {}).get(path, 0.0)
+        if actual + margin + 1e-6 < required:
             failures.append(f"{path}: {actual:.2f}% < {required:.2f}% ({kind})")
     return failures, median_floor
 
@@ -349,6 +364,7 @@ def write_floors_toml(
     floors_path: Path,
     floors: dict[str, float],
     platform_exceptions: dict[str, str] | None = None,
+    noise_margins: dict[str, float] | None = None,
 ) -> None:
     lines = [
         "# Per-file line coverage floors (percentage, 0.0..=100.0).",
@@ -362,6 +378,11 @@ def write_floors_toml(
         lines.extend(["", "[platform_exceptions]"])
         for path in sorted(platform_exceptions):
             lines.append(f'"{path}" = "{platform_exceptions[path]}"')
+    non_zero_margins = {k: v for k, v in (noise_margins or {}).items() if v > 0.0}
+    if non_zero_margins:
+        lines.extend(["", "[noise_margins]"])
+        for path in sorted(non_zero_margins):
+            lines.append(f'"{path}" = {non_zero_margins[path]:.2f}')
     lines.extend(["", "[files]"])
     for path in sorted(floors):
         val = math.floor(floors[path] * 100.0) / 100.0
@@ -462,6 +483,26 @@ def git_list_sources(repo_root: Path, git_ref: str) -> set[str]:
     return {line.strip() for line in proc.stdout.splitlines() if line.strip() and is_tracked_source_path(line.strip())}
 
 
+def git_history_had_v2(repo_root: Path, git_ref: str, rel_path: str) -> bool:
+    proc = subprocess.run(
+        ["git", "log", "--format=%H", git_ref, "--", rel_path],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        return False
+    for sha in proc.stdout.splitlines():
+        sha = sha.strip()
+        if not sha:
+            continue
+        data = git_show_floors_data(repo_root, sha, rel_path)
+        if data is not None and int(data.get("meta", {}).get("version", 1)) >= 2:
+            return True
+    return False
+
+
 def resolve_prev_floors(
     repo_root: Path,
     floors_path: Path,
@@ -472,6 +513,12 @@ def resolve_prev_floors(
     if prev_floors_path is not None:
         if not prev_floors_path.exists():
             raise ValueError(f"previous floors file missing: {prev_floors_path}")
+        prev_version = load_floors_version(prev_floors_path)
+        curr_version = load_floors_version(floors_path) if floors_path.exists() else prev_version
+        if curr_version < prev_version:
+            raise ValueError(
+                f"coverage floors version downgrade rejected: {prev_version} -> {curr_version}"
+            )
         return load_floors(prev_floors_path), f"ratchet (prev-floors: {prev_floors_path})", None
 
     ref = git_ratchet_ref.strip()
@@ -501,7 +548,25 @@ def resolve_prev_floors(
     if prev_data is not None:
         prev_version = int(prev_data.get("meta", {}).get("version", 1))
         curr_version = load_floors_version(floors_path) if floors_path.exists() else prev_version
+        if curr_version < prev_version:
+            raise ValueError(
+                f"coverage floors version downgrade rejected: {prev_version} -> {curr_version}"
+            )
+        if curr_version > FLOORS_SCHEMA_VERSION or prev_version < 1:
+            raise ValueError(
+                f"unsupported coverage floors schema version transition: {prev_version} -> {curr_version}"
+            )
         if prev_version == 1 and curr_version == 2:
+            if ref != "main" and git_ref_exists(repo_root, "main"):
+                main_data = git_show_floors_data(repo_root, "main", rel_path=rel_floors)
+                if main_data is not None and int(main_data.get("meta", {}).get("version", 1)) >= 2:
+                    raise ValueError(
+                        "re-bootstrap rejected: 'main' already has v2 baseline"
+                    )
+            if git_history_had_v2(repo_root, effective_ref, rel_floors):
+                raise ValueError(
+                    f"re-bootstrap rejected: {effective_ref} history already contained a v2 baseline"
+                )
             return (
                 None,
                 f"re-bootstrap ({effective_ref}:{rel_floors} v1 -> v2; full baseline reset)",
@@ -535,7 +600,7 @@ class CoverageFloorsSelfTests(unittest.TestCase):
     def test_below_floor_fails(self) -> None:
         floors = {"crates/a/src/lib.rs": 70.0, "crates/b/src/lib.rs": 80.0}
         measured = {"crates/a/src/lib.rs": 69.5, "crates/b/src/lib.rs": 85.0}
-        failures, _ = check_coverage(measured, floors, sorted(floors), noise_margin=0.0)
+        failures, _ = check_coverage(measured, floors, sorted(floors))
         self.assertEqual(len(failures), 1)
         self.assertIn("crates/a/src/lib.rs: 69.50% < 70.00% (floor)", failures[0])
 
@@ -1086,18 +1151,110 @@ class CoverageFloorsSelfTests(unittest.TestCase):
                 sys.stdout, sys.stderr = orig_out, orig_err
             self.assertEqual(rc, 0)
 
-    def test_noise_margin_absorbs_small_drop_and_rejects_real_regression(self) -> None:
-        floors = {"crates/a/src/lib.rs": 80.0}
-        # Within COVERAGE_NOISE_MARGIN_PCT (3.60%) -> passes
-        measured_jitter = {"crates/a/src/lib.rs": 80.0 - (COVERAGE_NOISE_MARGIN_PCT - 0.5)}
-        failures_ok, _ = check_coverage(measured_jitter, floors, ["crates/a/src/lib.rs"])
-        self.assertEqual(failures_ok, [])
+    def test_per_file_noise_margin_only_relaxes_configured_file(self) -> None:
+        floors = {
+            "crates/a/src/lib.rs": 97.29,
+            "crates/b/src/lib.rs": 96.90,
+        }
+        # File a has 0.00% variance (not in noise_margins), file b has 3.54% measured spread.
+        margins = {"crates/b/src/lib.rs": 3.55}
+        # File a dropping from 97.29% to 94.00% MUST FAIL (no global 3.60% margin).
+        measured_a_drop = {
+            "crates/a/src/lib.rs": 94.00,
+            "crates/b/src/lib.rs": 96.90,
+        }
+        failures_a, _ = check_coverage(
+            measured_a_drop,
+            floors,
+            sorted(floors),
+            noise_margins=margins,
+        )
+        self.assertEqual(len(failures_a), 1)
+        self.assertIn("crates/a/src/lib.rs: 94.00% < 97.29%", failures_a[0])
 
-        # Beyond COVERAGE_NOISE_MARGIN_PCT -> fails
-        measured_drop = {"crates/a/src/lib.rs": 80.0 - (COVERAGE_NOISE_MARGIN_PCT + 0.5)}
-        failures_bad, _ = check_coverage(measured_drop, floors, ["crates/a/src/lib.rs"])
-        self.assertEqual(len(failures_bad), 1)
-        self.assertIn("crates/a/src/lib.rs:", failures_bad[0])
+        # File b dropping within its own 3.55% margin passes; dropping beyond it fails.
+        measured_b_jitter = {
+            "crates/a/src/lib.rs": 97.29,
+            "crates/b/src/lib.rs": 93.36,
+        }
+        failures_b_ok, _ = check_coverage(
+            measured_b_jitter,
+            floors,
+            sorted(floors),
+            noise_margins=margins,
+        )
+        self.assertEqual(failures_b_ok, [])
+
+        measured_b_drop = {
+            "crates/a/src/lib.rs": 97.29,
+            "crates/b/src/lib.rs": 93.00,
+        }
+        failures_b_bad, _ = check_coverage(
+            measured_b_drop,
+            floors,
+            sorted(floors),
+            noise_margins=margins,
+        )
+        self.assertEqual(len(failures_b_bad), 1)
+        self.assertIn("crates/b/src/lib.rs: 93.00% < 96.90%", failures_b_bad[0])
+
+    def test_ratchet_rejects_noise_margin_increase(self) -> None:
+        prev = {"crates/a/src/lib.rs": 90.0}
+        curr = {"crates/a/src/lib.rs": 90.0}
+        errors = check_ratchet(
+            curr,
+            prev,
+            existing_sources=set(prev),
+            noise_margins={"crates/a/src/lib.rs": 5.0},
+            prev_noise_margins={},
+        )
+        self.assertEqual(len(errors), 1)
+        self.assertIn("noise_margin", errors[0])
+
+    def test_version_downgrade_and_rebootstrap_bypass_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init", "-b", "main"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=root, check=True, capture_output=True)
+
+            floors_path = root / ".config" / "coverage-floors.toml"
+            floors_path.parent.mkdir(parents=True)
+            # Commit 1: v1 baseline
+            floors_path.write_text('[meta]\nversion = 1\n\n[files]\n"crates/a/src/lib.rs" = 90.00\n', encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "v1"], cwd=root, check=True, capture_output=True)
+
+            # Commit 2: v1 -> v2 re-bootstrap on main
+            floors_path.write_text('[meta]\nversion = 2\n\n[files]\n"crates/a/src/lib.rs" = 80.00\n', encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "v2"], cwd=root, check=True, capture_output=True)
+
+            # Attempting v2 -> v1 downgrade in working tree must be rejected.
+            floors_path.write_text('[meta]\nversion = 1\n\n[files]\n"crates/a/src/lib.rs" = 80.00\n', encoding="utf-8")
+            with self.assertRaises(ValueError) as ctx_down:
+                resolve_prev_floors(root, floors_path, None, "main")
+            self.assertIn("downgrade", str(ctx_down.exception).lower())
+
+            # Even if a v1 commit existed after v2 (e.g. forced), v1 -> v2 re-bootstrap must be rejected
+            # when an ancestor or main already had v2.
+            subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "forced v1"], cwd=root, check=True, capture_output=True)
+            floors_path.write_text('[meta]\nversion = 2\n\n[files]\n"crates/a/src/lib.rs" = 0.00\n', encoding="utf-8")
+            with self.assertRaises(ValueError) as ctx_re:
+                resolve_prev_floors(root, floors_path, None, "main")
+            self.assertIn("re-bootstrap", str(ctx_re.exception).lower())
+
+    def test_parse_lua_cov_dir_rejects_missing_records(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            lua_file = root / "crates" / "mare-plugin" / "preset" / "demo.lua"
+            lua_file.parent.mkdir(parents=True)
+            lua_file.write_text("local x = 1\nreturn x\n", encoding="utf-8")
+            empty_cov_dir = root / "luacov"
+            empty_cov_dir.mkdir()
+            with self.assertRaises(RuntimeError):
+                parse_lua_cov_dir(empty_cov_dir, root, ["crates/mare-plugin/preset/demo.lua"])
 
     def test_platform_exception_exempts_new_non_host_file_from_median(self) -> None:
         prev = {
@@ -1220,13 +1377,25 @@ def main(argv: list[str] | None = None, repo_root: Path | None = None) -> int:
         return 1
 
     if args.write_floors:
+        if not args.run and discover_lua_sources(effective_root) and args.lua_cov_dir is None:
+            print(
+                "coverage floors FAILED: --write-floors requires --lua-cov-dir when Lua sources exist",
+                file=sys.stderr,
+            )
+            return 1
         existing = load_floors(args.floors) if args.floors.exists() else {}
         platform_exceptions = load_platform_exceptions(args.floors) if args.floors.exists() else {}
+        noise_margins = load_noise_margins(args.floors) if args.floors.exists() else {}
         merged: dict[str, float] = {}
         for path in all_sources:
             pct = math.floor(measured.get(path, 0.0) * 100.0) / 100.0
             merged[path] = max(pct, existing.get(path, 0.0))
-        write_floors_toml(args.floors, merged, platform_exceptions=platform_exceptions)
+        write_floors_toml(
+            args.floors,
+            merged,
+            platform_exceptions=platform_exceptions,
+            noise_margins=noise_margins,
+        )
         print(f"wrote {len(merged)} file floors to {args.floors}")
         return 0
 
@@ -1236,6 +1405,7 @@ def main(argv: list[str] | None = None, repo_root: Path | None = None) -> int:
 
     floors = load_floors(args.floors)
     platform_exceptions = load_platform_exceptions(args.floors)
+    noise_margins = load_noise_margins(args.floors)
     try:
         prev_floors, mode, effective_ref = resolve_prev_floors(
             effective_root,
@@ -1246,6 +1416,15 @@ def main(argv: list[str] | None = None, repo_root: Path | None = None) -> int:
     except ValueError as exc:
         print(f"coverage floors FAILED: {exc}", file=sys.stderr)
         return 1
+
+    prev_noise_margins: dict[str, float] | None = None
+    if args.prev_floors is not None:
+        prev_noise_margins = load_noise_margins(args.prev_floors)
+    elif effective_ref is not None and prev_floors is not None:
+        rel_floors = args.floors.resolve().relative_to(effective_root.resolve()).as_posix()
+        prev_data = git_show_floors_data(effective_root, effective_ref, rel_path=rel_floors)
+        if prev_data is not None:
+            prev_noise_margins = {str(k): max(0.0, float(v)) for k, v in prev_data.get("noise_margins", {}).items()}
 
     effective_prev_floors = prev_floors
     prev_sources: set[str] | None = git_list_sources(effective_root, effective_ref) if effective_ref is not None else None
@@ -1261,6 +1440,8 @@ def main(argv: list[str] | None = None, repo_root: Path | None = None) -> int:
             set(all_sources),
             prev_sources=prev_sources,
             platform_exceptions=platform_exceptions,
+            noise_margins=noise_margins,
+            prev_noise_margins=prev_noise_margins,
         )
     else:
         ratchet_errors = check_completeness(floors, all_sources)
@@ -1271,13 +1452,14 @@ def main(argv: list[str] | None = None, repo_root: Path | None = None) -> int:
         all_sources,
         prev_floors=effective_prev_floors,
         prev_sources=prev_sources,
+        noise_margins=noise_margins,
         platform_exceptions=platform_exceptions,
     )
     all_errors = ratchet_errors + failures
     if all_errors:
         print(
             f"coverage floors FAILED [{mode}] ({len(all_errors)} violations, "
-            f"median={median_floor:.2f}%, margin={COVERAGE_NOISE_MARGIN_PCT:.2f}%):",
+            f"median={median_floor:.2f}%, per-file-margins={len(noise_margins)}):",
             file=sys.stderr,
         )
         for err in all_errors:

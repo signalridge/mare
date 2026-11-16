@@ -318,5 +318,6 @@ impl Host {
         // Windows a survivor holding a child's output pipes would keep the runtime from shutting
         // down
         mare_binding::trees::end_all(self.lua());
+        mare_plugin::flush_lua_cov(self.lua());
     }
 }

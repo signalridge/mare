@@ -20,11 +20,12 @@ struct CovState {
 
 struct LuaCovGuard {
     dir: PathBuf,
+    seq: u64,
     state: Arc<Mutex<CovState>>,
 }
 
-impl Drop for LuaCovGuard {
-    fn drop(&mut self) {
+impl LuaCovGuard {
+    fn flush(&self) {
         let Ok(guard) = self.state.lock() else { return };
         if guard.files.is_empty() {
             return;
@@ -32,8 +33,7 @@ impl Drop for LuaCovGuard {
         if std::fs::create_dir_all(&self.dir).is_err() {
             return;
         }
-        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = self.dir.join(format!("{}-{seq}.luacov", std::process::id()));
+        let path = self.dir.join(format!("{}-{}.luacov", std::process::id(), self.seq));
         let mut out = String::new();
         for (file, lines) in &guard.files {
             if lines.is_empty() {
@@ -52,6 +52,19 @@ impl Drop for LuaCovGuard {
             out.push('\n');
         }
         let _ = std::fs::write(path, out);
+    }
+}
+
+impl Drop for LuaCovGuard {
+    fn drop(&mut self) {
+        self.flush();
+    }
+}
+
+/// Flush any recorded Lua line coverage for `lua` to disk immediately.
+pub(crate) fn flush(lua: &Lua) {
+    if let Some(guard) = lua.app_data_ref::<LuaCovGuard>() {
+        guard.flush();
     }
 }
 
@@ -100,7 +113,8 @@ fn attach_with_dir(lua: &Lua, dir: PathBuf) -> mlua::Result<()> {
     unsafe {
         mare_shared::lua::install_cov_hook(lua, record_line, ctx)?;
     }
-    lua.set_app_data(LuaCovGuard { dir, state });
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    lua.set_app_data(LuaCovGuard { dir, seq, state });
     Ok(())
 }
 

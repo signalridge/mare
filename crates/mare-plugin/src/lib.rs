@@ -141,6 +141,11 @@ pub fn new_lua() -> mlua::Result<Lua> {
     Ok(lua)
 }
 
+/// Flush any recorded Lua line coverage for `lua` to `MARE_LUA_COV_DIR`.
+pub fn flush_lua_cov(lua: &Lua) {
+    lua_cov::flush(lua);
+}
+
 pub use mare_shared::lua::isolated_env;
 
 /// Make the standard library tables read-only for new keys and lock their metatables.

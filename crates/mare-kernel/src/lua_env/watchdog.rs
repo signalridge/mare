@@ -30,7 +30,12 @@ pub fn install_watchdog(
         lua.exec_raw::<()>((), |state| {
             mlua::ffi::lua_pushlightuserdata(state, ptr);
             mlua::ffi::lua_rawsetp(state, mlua::ffi::LUA_REGISTRYINDEX, &WATCHDOG_KEY as *const u8 as *const _);
-            mlua::ffi::lua_sethook(state, Some(watchdog_hook), mlua::ffi::LUA_MASKCOUNT, WATCHDOG_EVERY);
+            let mask = if mare_shared::lua::has_cov_hook_raw(state) {
+                mlua::ffi::LUA_MASKCOUNT | mlua::ffi::LUA_MASKLINE
+            } else {
+                mlua::ffi::LUA_MASKCOUNT
+            };
+            mlua::ffi::lua_sethook(state, Some(watchdog_hook), mask, WATCHDOG_EVERY);
         })?;
     }
     // the tick task stores `start.elapsed()` here (it only runs while Lua is yielded)
@@ -59,13 +64,18 @@ pub fn install_watchdog(
 
 /// Stop the watchdog tick task and unhook Lua so nothing outlives a shut-down kernel.
 pub(crate) async fn stop_watchdog(lua: &Lua) {
+    let mut restore_cov = false;
     let _ = unsafe {
         lua.exec_raw::<()>((), |state| {
             mlua::ffi::lua_sethook(state, None, 0, 0);
             mlua::ffi::lua_pushnil(state);
             mlua::ffi::lua_rawsetp(state, mlua::ffi::LUA_REGISTRYINDEX, &WATCHDOG_KEY as *const u8 as *const _);
+            restore_cov = mare_shared::lua::has_cov_hook_raw(state);
         })
     };
+    if restore_cov {
+        mare_shared::lua::attach_cov_hook(lua, &lua.current_thread());
+    }
     if let Some(mut hold) = lua.remove_app_data::<WatchdogHold>() {
         hold.cancel.cancel();
         if let Some(task) = hold.task.take() {
@@ -123,10 +133,14 @@ impl Drop for ActiveTaskGuard {
     }
 }
 
-unsafe extern "C-unwind" fn watchdog_hook(state: *mut mlua::ffi::lua_State, _ar: *mut mlua::ffi::lua_Debug) {
+unsafe extern "C-unwind" fn watchdog_hook(state: *mut mlua::ffi::lua_State, ar: *mut mlua::ffi::lua_Debug) {
     use mlua::ffi;
     use std::sync::atomic::Ordering;
     unsafe {
+        if !ar.is_null() && (*ar).event == ffi::LUA_HOOKLINE as std::ffi::c_int {
+            mare_shared::lua::dispatch_cov_line_hook(state, ar);
+            return;
+        }
         ffi::lua_rawgetp(state, ffi::LUA_REGISTRYINDEX, &WATCHDOG_KEY as *const u8 as *const _);
         let p = ffi::lua_touserdata(state, -1) as *const Watchdog;
         ffi::lua_settop(state, -2);
@@ -140,8 +154,13 @@ unsafe extern "C-unwind" fn watchdog_hook(state: *mut mlua::ffi::lua_State, _ar:
             // the runtime got control recently: nothing ran away (or it's over)
             w.stall_since.store(0, Ordering::Relaxed);
             w.latched.store(0, Ordering::Relaxed);
-            if ffi::lua_gethookmask(state) != ffi::LUA_MASKCOUNT {
-                ffi::lua_sethook(state, Some(watchdog_hook), ffi::LUA_MASKCOUNT, WATCHDOG_EVERY);
+            let desired_mask = if mare_shared::lua::has_cov_hook_raw(state) {
+                ffi::LUA_MASKCOUNT | ffi::LUA_MASKLINE
+            } else {
+                ffi::LUA_MASKCOUNT
+            };
+            if ffi::lua_gethookmask(state) != desired_mask {
+                ffi::lua_sethook(state, Some(watchdog_hook), desired_mask, WATCHDOG_EVERY);
             }
             return;
         }
@@ -229,6 +248,50 @@ mod tests {
 
                 k.shutdown().await;
                 assert_eq!(ACTIVE_WATCHDOG_TASKS.load(Ordering::SeqCst), 0);
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn watchdog_preserves_lua_cov_line_hook() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                use std::sync::{Arc, Mutex};
+
+                fn record(ctx: *mut std::ffi::c_void, src: &str, line: usize) {
+                    let log = unsafe { &*(ctx as *const Mutex<Vec<(String, usize)>>) };
+                    log.lock().unwrap().push((src.to_string(), line));
+                }
+
+                let lua = Lua::new();
+                let log: Arc<Mutex<Vec<(String, usize)>>> = Arc::new(Mutex::new(Vec::new()));
+                let ctx = Arc::as_ptr(&log) as *mut std::ffi::c_void;
+                unsafe {
+                    mare_shared::lua::install_cov_hook(&lua, record, ctx).unwrap();
+                }
+
+                install_watchdog(&lua, std::time::Duration::from_secs(5)).unwrap();
+
+                // Main thread execution after install_watchdog must still record lines.
+                lua.load("local x = 1\nlocal y = 2\nreturn x + y\n")
+                    .set_name("@builtin/lua/agent/loop.lua")
+                    .exec()
+                    .unwrap();
+                assert!(
+                    log.lock().unwrap().iter().any(|(s, _)| s == "@builtin/lua/agent/loop.lua"),
+                    "expected coverage lines after install_watchdog, got {:?}",
+                    *log.lock().unwrap()
+                );
+
+                // Stopping watchdog must restore the coverage line hook.
+                log.lock().unwrap().clear();
+                stop_watchdog(&lua).await;
+                lua.load("local z = 3\nreturn z\n").set_name("@builtin/lua/agent/service.lua").exec().unwrap();
+                assert!(
+                    log.lock().unwrap().iter().any(|(s, _)| s == "@builtin/lua/agent/service.lua"),
+                    "expected coverage lines after stop_watchdog, got {:?}",
+                    *log.lock().unwrap()
+                );
             })
             .await;
     }

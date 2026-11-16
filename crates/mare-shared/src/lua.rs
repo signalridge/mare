@@ -755,7 +755,24 @@ struct CovTarget {
     ctx: *mut std::ffi::c_void,
 }
 
-unsafe extern "C-unwind" fn cov_c_line_hook(l: *mut mlua::ffi::lua_State, ar: *mut mlua::ffi::lua_Debug) {
+/// Returns true if `COV_TARGET_REGISTRY` is installed in `l`'s registry.
+///
+/// # Safety
+/// `l` must be a valid Lua state pointer.
+pub unsafe fn has_cov_hook_raw(l: *mut mlua::ffi::lua_State) -> bool {
+    unsafe {
+        mlua::ffi::lua_getfield(l, mlua::ffi::LUA_REGISTRYINDEX, c"mare.lua_cov_target".as_ptr());
+        let ptr = mlua::ffi::lua_touserdata(l, -1);
+        mlua::ffi::lua_pop(l, 1);
+        !ptr.is_null()
+    }
+}
+
+/// Dispatch a `LUA_HOOKLINE` event to the installed `CovTarget` (if any).
+///
+/// # Safety
+/// `l` and `ar` must be valid pointers provided by a Lua debug hook.
+pub unsafe fn dispatch_cov_line_hook(l: *mut mlua::ffi::lua_State, ar: *mut mlua::ffi::lua_Debug) {
     unsafe {
         if mlua::ffi::lua_getinfo(l, c"Sl".as_ptr(), ar) == 0 {
             return;
@@ -778,6 +795,12 @@ unsafe extern "C-unwind" fn cov_c_line_hook(l: *mut mlua::ffi::lua_State, ar: *m
             let target = &*ptr;
             (target.cb)(target.ctx, source, line as usize);
         }
+    }
+}
+
+unsafe extern "C-unwind" fn cov_c_line_hook(l: *mut mlua::ffi::lua_State, ar: *mut mlua::ffi::lua_Debug) {
+    unsafe {
+        dispatch_cov_line_hook(l, ar);
     }
 }
 
@@ -815,12 +838,16 @@ pub fn attach_cov_hook(lua: &Lua, th: &mlua::Thread) {
         return;
     };
     unsafe {
-        mlua::ffi::lua_sethook(
-            th.to_pointer() as *mut mlua::ffi::lua_State,
-            Some(cov_c_line_hook),
-            mlua::ffi::LUA_MASKLINE as _,
-            0,
-        );
+        let state = th.to_pointer() as *mut mlua::ffi::lua_State;
+        if let Some(existing) = mlua::ffi::lua_gethook(state) {
+            let mask = mlua::ffi::lua_gethookmask(state);
+            let count = mlua::ffi::lua_gethookcount(state);
+            if (mask & mlua::ffi::LUA_MASKLINE as std::ffi::c_int) == 0 {
+                mlua::ffi::lua_sethook(state, Some(existing), mask | mlua::ffi::LUA_MASKLINE as std::ffi::c_int, count);
+            }
+        } else {
+            mlua::ffi::lua_sethook(state, Some(cov_c_line_hook), mlua::ffi::LUA_MASKLINE as _, 0);
+        }
     }
 }
 
