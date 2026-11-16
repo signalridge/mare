@@ -337,25 +337,54 @@ async fn a_broken_config_edit_keeps_the_last_good_one_and_the_next_valid_edit_ap
     .await
 }
 
-/// A value of the wrong type for a plugin's config is refused and the plugin keeps its previous
-/// config; a corrected edit applies. dsh config-reload.spec.ts:232 ("keeps the previous fiber
-/// config after schema rejection and retries a valid edit").
+const CFG_STRICT: &str = r#"return { name = "cfg", config_schema = { greeting = { type = "string", default = "default", desc = "a greeting", on_invalid = "error" } },
+  apply = function(ctx, cfg)
+    mare._cfg_applied = (mare._cfg_applied or 0) + 1
+    mare._greeting = cfg.greeting
+  end }"#;
+
+/// Runs init.lua edits one, 42 (wrong type), fixed: the greeting the plugin ran with after the
+/// rejected edit and after the corrected one, and the config warnings after the rejected one.
+async fn reject_then_fix(def: &str) -> (Option<String>, String, String) {
+    let env = TestEnv::new().await;
+    write_plugin(&env, "cfg", def);
+    let h = configured(&env, r#"mare.plugin("cfg", { greeting = "one" })"#).await;
+    set_init(&env, r#"mare.plugin("cfg", { greeting = 42 })"#);
+    let report = h.reload_config().await;
+    let kept: Option<String> = eval(&h, "return type(mare._greeting) == 'string' and mare._greeting or nil").await;
+    let warnings = format!("{report:?} {:?} {}", h.plugin_warnings(), problems(&h));
+    set_init(&env, r#"mare.plugin("cfg", { greeting = "fixed" })"#);
+    h.reload_config().await.unwrap();
+    let fixed: String = eval(&h, "return mare._greeting").await;
+    h.shutdown().await;
+    (kept, fixed, warnings)
+}
+
+/// A value of the wrong type for a plugin's config is reported and never reaches the plugin; with
+/// the default `on_invalid` (warn_default) the declared default stays, and a corrected edit
+/// applies. SPEC 5.8.2 #3; suite/config/schema.rs invalid_leaves_are_reported_and_keep_the_default
+/// for the startup side; dsh config-reload.spec.ts:232 for reload-then-retry.
 #[tokio::test]
-#[ignore = "config_schema: a plugin's config is not validated (SPEC 9.x; no implementation yet) — a wrong-typed value is accepted at startup and on reload"]
-async fn a_rejected_plugin_config_keeps_the_previous_one_and_a_corrected_edit_applies() {
+async fn a_wrong_typed_plugin_config_falls_back_to_its_default_and_a_corrected_edit_applies() {
     local(async {
-        let env = TestEnv::new().await;
-        write_plugin(&env, "cfg", CFG);
-        let h = configured(&env, r#"mare.plugin("cfg", { greeting = "one" })"#).await;
-        set_init(&env, r#"mare.plugin("cfg", { greeting = 42 })"#);
-        let _ = h.reload_config().await;
-        let kept: Option<String> = eval(&h, "return type(mare._greeting) == 'string' and mare._greeting or nil").await;
-        set_init(&env, r#"mare.plugin("cfg", { greeting = "fixed" })"#);
-        h.reload_config().await.unwrap();
-        let fixed: String = eval(&h, "return mare._greeting").await;
-        let p = problems(&h);
-        h.shutdown().await;
-        assert_eq!(kept.as_deref(), Some("one"), "a rejected config replaced the running one: {p}");
+        let (kept, fixed, w) = reject_then_fix(CFG).await;
+        assert_eq!(kept.as_deref(), Some("default"), "the wrong value reached the plugin, or no default: {w}");
+        assert!(w.contains("greeting"), "the rejected option is not reported: {w}");
+        assert_eq!(fixed, "fixed");
+    })
+    .await
+}
+
+/// With `on_invalid = "error"` a rejected edit keeps the plugin's previous config ("生效前报错，保持原
+/// 状态", SPEC 5.8.2 #3); a corrected edit applies. dsh config-reload.spec.ts:232 ("keeps the
+/// previous fiber config after schema rejection and retries a valid edit").
+#[tokio::test]
+#[ignore = "BUG: on_invalid = \"error\" on a config reload reports the error but still marks plugins.<p> changed and restarts the plugin on the declared default, instead of keeping the running value (SPEC 5.8.2 #3 生效前报错，保持原状态)"]
+async fn a_rejected_strict_plugin_config_keeps_the_previous_one_and_a_corrected_edit_applies() {
+    local(async {
+        let (kept, fixed, w) = reject_then_fix(CFG_STRICT).await;
+        assert_eq!(kept.as_deref(), Some("one"), "a rejected config replaced the running one: {w}");
+        assert!(w.contains("greeting"), "the rejected option is not reported: {w}");
         assert_eq!(fixed, "fixed");
     })
     .await
@@ -381,10 +410,9 @@ async fn a_config_change_restarts_only_the_plugin_it_belongs_to() {
     .await
 }
 
-/// A plugin turned off after it ran is reported inactive by the status query (and its effects are
-/// gone). dsh packages/extensions/tool-cordis/tests/config.spec.ts:98.
+/// A plugin turned off after it ran (`plugins.cfg.enabled = false`) is reported off and not running
+/// by the status query (`mare.plugins.status`). dsh packages/extensions/tool-cordis/tests/config.spec.ts:98.
 #[tokio::test]
-#[ignore = "CK-2: disabled rows via loader apply_rows — today reload_config leaves a running plugin active after `enabled = false` (at startup the same config keeps it off)"]
 async fn a_plugin_turned_off_after_running_is_reported_inactive() {
     local(async {
         let env = TestEnv::new().await;
@@ -392,11 +420,10 @@ async fn a_plugin_turned_off_after_running_is_reported_inactive() {
         let h = configured(&env, r#"mare.plugin("cfg", { greeting = "one" })"#).await;
         set_init(&env, r#"mare.plugin("cfg", { enabled = false })"#);
         h.reload_config().await.unwrap();
-        let active: Option<bool> =
-            eval(&h, "for _, p in ipairs(C:plugins()) do if p.name == 'cfg' then return p.active end end return nil")
-                .await;
+        let (active, disabled): (bool, bool) =
+            eval(&h, "local s = mare.plugins.status('cfg') return s.active, s.disabled").await;
         h.shutdown().await;
-        assert_eq!(active, Some(false), "the status query must list it, inactive");
+        assert_eq!((active, disabled), (false, true), "the status query must report it off and not running");
     })
     .await
 }
@@ -469,6 +496,7 @@ end }"#;
 /// alive — and it ends on the latest service. Cordis service.spec.ts:190 (cordis-lua
 /// service_spec.lua:186); old mare kernel/services.rs with_service_serializes_rapid_replacements.
 #[tokio::test]
+#[ignore = "CK-2: tree-only until the default flip (Cordis semantics; just ck2-tests runs it with --run-ignored on the tree)"]
 async fn rapid_service_replacements_never_overlap_two_dependent_instances() {
     local(async {
         let env = TestEnv::new().await;
@@ -508,6 +536,7 @@ async fn rapid_service_replacements_never_overlap_two_dependent_instances() {
 /// V25 (disposal awaits in-flight cleanup); old mare kernel/services.rs
 /// with_service_disposal_joins_in_flight_cleanup (mode 0: "cleanup end A" before "provider disposed").
 #[tokio::test]
+#[ignore = "CK-2: tree-only until the default flip (Cordis semantics; just ck2-tests runs it with --run-ignored on the tree)"]
 async fn a_provider_outlives_its_dependents_in_flight_cleanup() {
     local(async {
         let env = TestEnv::new().await;

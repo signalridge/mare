@@ -305,7 +305,7 @@ async fn turning_a_builtin_off_lets_a_plugin_provide_its_service() {
     local(async {
         let env = TestEnv::new().await;
         std::fs::create_dir_all(env.config_dir()).unwrap();
-        std::fs::write(env.config_dir().join("init.lua"), "mare.builtins.disable { 'usage' }\n").unwrap();
+        std::fs::write(env.config_dir().join("init.lua"), "mare.plugin('usage', { enabled = false })\n").unwrap();
         write_plugin(&env, "my-usage", MY_USAGE);
         let b = env.host().user_config(false).no_session();
         let h = mare_host::Host::new(b.opts).await.unwrap();
