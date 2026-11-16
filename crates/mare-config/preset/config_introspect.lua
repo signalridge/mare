@@ -260,11 +260,11 @@ local function plugin_meta(k)
 	end
 	local parts = split_dots(rest)
 	local def = walk_path(mare._plugin_defaults and mare._plugin_defaults[name], parts, 1)
-	-- the declared type of a top-level option (`config_schema`)
-	local entry = (#parts == 1)
-		and mare._plugin_schemas
-		and mare._plugin_schemas[name]
-		and mare._plugin_schemas[name][parts[1]]
+	-- the declaration at this path (`config_schema`; an object's `fields` below it)
+	local entry = mare._plugin_schemas and mare._plugin_schemas[name] and mare._plugin_schemas[name][parts[1]]
+	for i = 2, #parts do
+		entry = (type(entry) == "table" and type(entry.fields) == "table") and entry.fields[parts[i]] or nil
+	end
 	local function label(e)
 		if type(e.type) == "table" then
 			return table.concat(e.type, "|")
@@ -282,7 +282,35 @@ local function plugin_meta(k)
 	if ty == nil and def ~= nil then
 		ty = type(def)
 	end
-	return def, ty
+	return def, ty, entry and entry.desc or nil
+end
+
+--- Every declared plugin option, leaf by leaf (`plugins.<plugin>.<path>`; an object's fields are
+--- its leaves, a list, map or union is one), sorted: `/config` and `config.describe` list these
+--- whether or not anything set them (SPEC 5.8.2 第 2 条).
+function mare.config_declared()
+	local out = {}
+	local function walk(prefix, entry)
+		if type(entry) ~= "table" then
+			return
+		end
+		if entry.type == "object" and type(entry.fields) == "table" and next(entry.fields) ~= nil then
+			for k, sub in pairs(entry.fields) do
+				walk(prefix .. "." .. k, sub)
+			end
+		else
+			out[#out + 1] = prefix
+		end
+	end
+	for name, schema in pairs(mare._plugin_schemas or {}) do
+		if type(schema) == "table" then
+			for k, entry in pairs(schema) do
+				walk("plugins." .. name .. "." .. k, entry)
+			end
+		end
+	end
+	table.sort(out)
+	return out
 end
 
 function mare.config_describe(keys, opts)
@@ -311,13 +339,23 @@ function mare.config_describe(keys, opts)
 		add_keys(sources)
 		add_keys(overrides)
 		add_keys(mare.config_sensitive_paths and mare.config_sensitive_paths() or nil)
+		for _, k in ipairs(mare.config_declared()) do
+			if not seen[k] then
+				seen[k] = true
+				target_keys[#target_keys + 1] = k
+			end
+		end
 		table.sort(target_keys)
 	end
 	local out = {}
 	for _, k in ipairs(target_keys) do
 		local def = mare.options and mare.options[k]
-		local pdef, ptype = plugin_meta(k)
-		local def_raw = (def and def.default ~= nil) and def.default or pdef
+		local pdef, ptype, pdesc = plugin_meta(k)
+		-- a false default is a default: never `x and false or y`
+		local def_raw = pdef
+		if def and def.default ~= nil then
+			def_raw = def.default
+		end
 		local eff_raw, overridden = resolve_value(k, overrides)
 		local sens_opt = { sensitive = def and def.sensitive }
 		local eff_safe, eff_redacted = mare.config_redact(k, eff_raw, sens_opt)
@@ -341,7 +379,7 @@ function mare.config_describe(keys, opts)
 			effective = eff_safe,
 			default = def_safe,
 			source = src,
-			description = def and def.desc or nil,
+			description = (def and def.desc) or pdesc,
 			type = ty,
 			deprecated = (def and def.deprecated) and true or nil,
 			sensitive = (def and def.sensitive == true) or mare.config_is_sensitive(k),

@@ -516,3 +516,48 @@ async fn config_clear_removes_one_layer_and_lets_the_one_below_show() {
     })
     .await
 }
+
+/// SPEC 5.8.2 第 2 条: `/config` and `config.describe` enumerate every loaded declaration, leaf by
+/// leaf — a plugin option nobody set is listed with its declared default, type and description
+/// (nested object fields too), and a `false` default is reported as false, not missing.
+///
+/// Reference tests: dsh `packages/boot/app-boot/tests/config-schema.spec.ts:106` (the schema dump
+/// keeps descriptions and defaults) and `:131` (disabled and conditional rows are included);
+/// Codex `codex-rs/app-server/tests/suite/v2/config_rpc.rs:885` (`config/read` returns effective
+/// values with their layers). Kimi has no runtime listing (only a static manifest test).
+#[tokio::test]
+async fn config_lists_every_declared_option_with_its_default() {
+    local(async {
+        let (_env, h) = probe_host("").await;
+        global(&h, "CM", h.service_table("commands").unwrap());
+        global(&h, "RC", mare_kernel::root_ctx(&h.kernel).unwrap());
+        let (described, view): (String, String) = eval(
+            &h,
+            r#"
+            local d = mare.config_describe()
+            local pick = {}
+            for _, k in ipairs({ 'plugins.probe.count', 'plugins.probe.mode', 'plugins.probe.nested.flag', 'reduce_motion' }) do
+              local e = d[k]
+              pick[k] = e and { default = e.default, description = e.description, type = e.type } or 'missing'
+            end
+            local overlay, connected = ui.overlay, ui.connected
+            ui.connected = function() return false end
+            ui.overlay = function(_, node) mare._captured_overlay = mare.json.encode(node) end
+            CM:run(RC, '/config probe')
+            ui.overlay, ui.connected = overlay, connected
+            return mare.json.encode(pick), mare._captured_overlay
+            "#,
+        )
+        .await;
+        let d: Value = serde_json::from_str(&described).unwrap();
+        assert_eq!(d["plugins.probe.count"], json!({ "default": 1, "description": "how many", "type": "integer" }), "{d}");
+        assert_eq!(d["plugins.probe.mode"]["default"], "fast", "{d}");
+        assert_eq!(d["plugins.probe.nested.flag"], json!({ "default": false, "description": "a flag", "type": "boolean" }), "{d}");
+        assert_eq!(d["reduce_motion"]["default"], false, "{d}");
+        for leaf in ["plugins.probe.count", "plugins.probe.nested.flag", "plugins.probe.nested.label"] {
+            assert!(view.contains(leaf), "/config lists the unset {leaf}: {view}");
+        }
+        h.shutdown().await;
+    })
+    .await
+}

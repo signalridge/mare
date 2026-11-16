@@ -103,21 +103,41 @@ return function(ctx, args)
 			})
 		end
 	end
-	-- plugin opts set by the user (plugins.<name>.<key>)
-	local pkeys = {}
-	for k in pairs(sources) do
-		if string.find(k, "^plugins%.") then
+	-- plugin opts: every declared leaf (set or not, SPEC 5.8.2 第 2 条) and anything else set
+	local pkeys, pseen = {}, {}
+	local function padd(k)
+		if not pseen[k] then
+			pseen[k] = true
 			pkeys[#pkeys + 1] = k
 		end
 	end
+	for _, k in ipairs(mare.config_declared and mare.config_declared() or {}) do
+		padd(k)
+	end
+	for k in pairs(sources) do
+		if string.find(k, "^plugins%.") then
+			padd(k)
+		end
+	end
 	table.sort(pkeys)
+	-- effective value (or the declared default) of a plugin leaf, from the one describer
+	local described = mare.config_describe and mare.config_describe(pkeys) or {}
+	local function pvalue(k)
+		local d = described[k]
+		if d == nil then
+			return nil
+		end
+		if d.effective ~= nil then
+			return d.effective
+		end
+		return d.default
+	end
 	if #pkeys > 0 then
 		lines[#lines + 1] = ui.Gap()
 		lines[#lines + 1] = ui.Line({ ui.Span("plugin opts"):hl("MareDim") })
 		for _, k in ipairs(pkeys) do
 			if not filter or string.find(k, filter, 1, true) then
-				local _, name, opt = string.match(k, "^(plugins)%.([^%.]+)%.(.+)$")
-				local v = C.plugins and C.plugins[name] and C.plugins[name][opt]
+				local v = pvalue(k)
 				lines[#lines + 1] = ui.Line({
 					ui.Span(("%-24s "):format(k)):hl("MareAccent"),
 					ui.Span(("%-30s "):format(show(k, v, nil, true))),
@@ -187,9 +207,10 @@ return function(ctx, args)
 	end
 	local plug_items = {}
 	for _, k in ipairs(pkeys) do
-		local _, name, opt = string.match(k, "^(plugins)%.([^%.]+)%.(.+)$")
-		local v = C.plugins and C.plugins[name] and C.plugins[name][opt]
-		plug_items[#plug_items + 1] = { label = k, detail = show(k, v, nil, true), preview = preview(k, v) }
+		local v = pvalue(k)
+		local d = described[k] or {}
+		local def = { default = d.default, type = d.type, desc = d.description, sensitive = d.sensitive }
+		plug_items[#plug_items + 1] = { label = k, detail = show(k, v, def, true), preview = preview(k, v, def) }
 	end
 	local warn_items = {}
 	for _, w in ipairs(warns) do

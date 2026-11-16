@@ -75,6 +75,11 @@ function mare.plugin(name, overrides) end
 --- and announced like a write. Clearing what nothing set does nothing.
 ---@param path string
 function mare.config_clear(path) end
+--- Every declared plugin option, leaf by leaf (`"plugins.<plugin>.<path>"`; an object's fields are
+--- its leaves, a list, map or union is one), sorted — set or not. `/config` and `config.describe`
+--- list these.
+---@return string[]
+function mare.config_declared() end
 --- Hide a configuration path and all its descendants in `/config` diagnostics (for example,
 --- `plugins.myplugin.private_value`). This does not encrypt the configuration or redact arbitrary
 --- plugin output. Marks are retained during config reloads.
