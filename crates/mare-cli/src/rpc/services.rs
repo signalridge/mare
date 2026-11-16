@@ -244,7 +244,16 @@ impl RemoteMethod {
         // bound by an RPC entry, else (a Lua caller) the session current at the call
         let session_id = match CALL_SESSION.try_with(Clone::clone) {
             Ok(id) => Some(id),
-            Err(_) if self.session_scoped => open_session(&connection).await.map(|(id, _)| id),
+            Err(_) if self.session_scoped => match open_session(&connection).await {
+                Some((id, _)) => Some(id),
+                // a session method acts on one session: without one to bind, it is not called
+                None => {
+                    return Err(mlua::Error::external(E::coded(
+                        "unknown_session",
+                        format!("{}.{} needs an open session to bind", self.service, self.method),
+                    )));
+                }
+            },
             Err(_) => None,
         };
         let params = serde_json::to_value(proto::services::CallbackParams {
