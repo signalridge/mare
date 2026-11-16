@@ -463,6 +463,15 @@ function M.classify(message, code, status, err)
 			resets_at = resets_at,
 		}
 	end
+	if code == "model_not_found" or etype == "model_not_found" then
+		return {
+			message = message,
+			retryable = false,
+			kind = "model_not_found",
+			status = status,
+			code = "model_not_found",
+		}
+	end
 	local fatal = FATAL[code] or FATAL[etype]
 	if fatal then
 		local hint = FATAL_HINTS[code ~= "" and code or etype]
@@ -803,8 +812,11 @@ function M.new_parser(sink, on_error)
 			return true
 		elseif t == "response.failed" then
 			local r = d.response or {}
-			P.error = (r.error and r.error.message) or "response failed"
-			P.error_code = r.error and r.error.code
+			local code = r.error and r.error.code
+			P.error = (r.error and r.error.message)
+				or (code and ("response failed: " .. tostring(code)))
+				or "response failed"
+			P.error_code = code
 			P.error_obj = r.error
 			return true
 		elseif t == "error" then

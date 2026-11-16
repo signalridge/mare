@@ -86,6 +86,7 @@ local FATAL_KINDS = {
 	invalid = true,
 	refusal = true,
 	fatal = true,
+	model_not_found = true,
 	auth = true,
 	malformed_response = true,
 	payload_too_large = true,

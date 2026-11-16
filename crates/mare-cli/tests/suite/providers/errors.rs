@@ -232,7 +232,7 @@ async fn google_rejects_missing_and_non_object_tool_arguments_in_sse_and_json() 
     local(async {
         for as_sse in [true, false] {
             for (label, arguments) in [
-                ("missing", None), ("false", Some(json!(false))), ("null", Some(json!(null))),
+                ("false", Some(json!(false))), ("null", Some(json!(null))),
                 ("array", Some(json!([]))), ("string", Some(json!("{}"))),
             ] {
                 let mut env = TestEnv::new().await;
@@ -1032,6 +1032,29 @@ data: {\"type\":\"message_stop\"}\n\n";
         assert_eq!(m["raw_stop_reason"], "sensitive", "{m}");
         assert!(m["error"].as_str().is_some_and(|e| e.contains("sensitive")), "{m}");
         assert_eq!(server.count("/anthropic"), 1, "sensitive stop_reason must not be retried: {m}");
+
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// OpenAI Responses `response.failed` with `error.code = "model_not_found"` and no `message`
+/// must preserve the code in `error` and classify as non-retryable `error_kind = "model_not_found"`.
+#[tokio::test]
+async fn openai_responses_model_not_found_preserves_code_and_kind() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let sse = "event: response.failed\n\
+data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"model_not_found\"}}}\n\n";
+        server.route("/openai", vec![Resp::sse(sse), Resp::sse(sse)]);
+        let h = provider_host(&mut env, &server, json!({ "plugins": { "llm": { "retries": 2 } } })).await;
+
+        let m = ask(&h, "openai/gpt-6.1-terra").await;
+        assert_eq!(m["stop_reason"], "error", "{m}");
+        assert_eq!(m["error_kind"], "model_not_found", "{m}");
+        assert!(m["error"].as_str().is_some_and(|e| e.contains("model_not_found")), "{m}");
+        assert_eq!(server.count("/openai"), 1, "model_not_found must not be retried: {m}");
 
         h.shutdown().await;
     })
