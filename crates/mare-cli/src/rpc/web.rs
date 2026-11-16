@@ -28,7 +28,7 @@ pub(super) async fn invoke(conn: &Rc<Conn>, kind: proto::WebKind, request: J, ti
     context.set("cancel", lua.create_userdata(mare_binding::task::Token(cancel.clone()))?)?;
     context.set("cwd", conn.host.cwd.to_string_lossy().as_ref())?;
     let args = MultiValue::from_vec(vec![json_to_lua(lua, &request)?, Value::Table(context)]);
-    let call = conn.host.call_service("web", kind_name(&kind), args);
+    let call = conn.host.call_service_confined("web", kind_name(&kind), args);
     tokio::pin!(call);
     let interrupted = tokio::select! {
         value = &mut call => return checked_result(&kind, lua_to_json(lua, value?.into_iter().next().unwrap_or(Value::Nil))?),

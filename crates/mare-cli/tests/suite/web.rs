@@ -486,3 +486,382 @@ async fn web_rpc_builtin_http_text_works_by_default() {
     drop(rpc);
     assert!(child.wait().unwrap().success());
 }
+
+struct ResolverGuard;
+impl Drop for ResolverGuard {
+    fn drop(&mut self) {
+        mare_binding::netauth::set_resolver_override(None);
+    }
+}
+
+fn redirect_resp(location: &str) -> Resp {
+    let mut r = Resp::status(302, "");
+    r.headers = vec![("location".into(), location.into())];
+    r
+}
+
+fn host_port(base: &str) -> u16 {
+    base.rsplit(':').next().unwrap().parse().unwrap()
+}
+
+#[tokio::test]
+async fn web_fetch_model_tool_enforces_readonly_approvals_ssrf_and_redirects() {
+    local(async {
+        let server = MockServer::start().await;
+        let port = host_port(&server.base);
+        server.route("/plain", vec![resp_with(200, "text/plain; charset=utf-8", "loopback-ok")]);
+        server.route("/steal", vec![resp_with(200, "text/plain; charset=utf-8", "stolen")]);
+        server.route(
+            "/to-evil",
+            vec![
+                redirect_resp(&format!("http://evil.test:{port}/steal")),
+                redirect_resp(&format!("http://evil.test:{port}/steal")),
+            ],
+        );
+        server.route("/to-fakeip", vec![redirect_resp("http://198.18.0.5/steal")]);
+
+        // 1. read-only preset with approval_policy = "never" blocks web_fetch to local/private IP.
+        {
+            let env = TestEnv::new().await;
+            let script = json!([
+                { "tool_calls": [{ "name": "web_fetch", "arguments": { "url": format!("{}/plain", server.base) } }] },
+                { "text": "done" }
+            ]);
+            let h = env
+                .host()
+                .faux(script)
+                .args(json!({ "no_session": true }))
+                .config(json!({
+                    "plugins": {
+                        "permissions": { "enabled": true, "preset": "read-only" },
+                        "approvals": { "policy": "never" }
+                    }
+                }))
+                .build()
+                .await;
+            let res = h.prompt("fetch", json!({})).await.unwrap();
+            assert!(res.to_string().contains("WEB_BLOCKED_URL"), "{res}");
+            assert_eq!(server.count("/plain"), 0);
+            h.shutdown().await;
+        }
+
+        // 2. Approval on web_fetch (untrusted policy: deny then allow with allow_local=true).
+        {
+            let env = TestEnv::new().await;
+            let script = json!([
+                { "tool_calls": [{ "name": "web_fetch", "arguments": { "url": format!("{}/plain", server.base) } }] },
+                { "text": "denied-turn" },
+                { "tool_calls": [{ "name": "web_fetch", "arguments": { "url": format!("{}/plain", server.base) } }] },
+                { "text": "allowed-turn" }
+            ]);
+            let mut b = env
+                .host()
+                .faux(script)
+                .args(json!({ "no_session": true }))
+                .config(json!({
+                    "plugins": {
+                        "permissions": {
+                            "enabled": true,
+                            "preset": "auto",
+                            "network": { "default": "deny", "allow": ["127.0.0.1"], "allow_local": true }
+                        },
+                        "approvals": { "policy": "untrusted" }
+                    }
+                }));
+            b.opts.project_trusted = true;
+            let h = b.build().await;
+            expose(&h);
+            exec(
+                &h,
+                r#"
+                APPROVAL_CALLS = 0
+                C:on("tool/approval", function()
+                    APPROVAL_CALLS = APPROVAL_CALLS + 1
+                    if APPROVAL_CALLS == 1 then
+                        return { decision = "deny", reason = "test-deny" }
+                    end
+                    return { decision = "allow" }
+                end)
+                C:on("net/approval", function()
+                    return { decision = "allow" }
+                end)
+            "#,
+            )
+            .await;
+            let r1 = h.prompt("first", json!({})).await.unwrap();
+            let s1 = r1.to_string();
+            assert!(s1.contains("test-deny") || s1.contains("denied"), "{r1}");
+            assert_eq!(server.count("/plain"), 0);
+
+            let r2 = h.prompt("second", json!({})).await.unwrap();
+            assert!(r2.to_string().contains("loopback-ok"), "{r2}");
+            assert_eq!(server.count("/plain"), 1);
+            h.shutdown().await;
+        }
+
+        // 3. Non-public addresses (SSRF) + 4. Hop-by-hop redirects via real model tool web_fetch.
+        {
+            let _guard = ResolverGuard;
+            let ip: std::net::IpAddr = "127.0.0.1".parse().unwrap();
+            mare_binding::netauth::set_resolver_override(Some(std::collections::HashMap::from([
+                ("good.test".to_string(), vec![ip]),
+                ("evil.test".to_string(), vec![ip]),
+                ("rebind.test".to_string(), vec![ip]),
+            ])));
+            {
+                let env = TestEnv::new().await;
+                let script = json!([
+                    { "tool_calls": [{ "name": "web_fetch", "arguments": { "url": format!("http://rebind.test:{port}/plain") } }] },
+                    { "text": "ssrf-rebind" },
+                    { "tool_calls": [{ "name": "web_fetch", "arguments": { "url": "http://198.18.0.5/plain" } }] },
+                    { "text": "ssrf-fakeip" }
+                ]);
+                let mut b = env
+                    .host()
+                    .faux(script)
+                    .args(json!({ "no_session": true }))
+                    .config(json!({
+                        "plugins": {
+                            "permissions": {
+                                "enabled": true,
+                                "preset": "auto",
+                                "network": { "default": "deny", "allow": ["good.test", "rebind.test"], "allow_local": false }
+                            },
+                            "approvals": { "policy": "never" },
+                            "web-fetch-http": { "redirect": "follow" }
+                        }
+                    }));
+                b.opts.project_trusted = true;
+                let h = b.build().await;
+                let r_rebind = h.prompt("rebind", json!({})).await.unwrap();
+                assert!(r_rebind.to_string().contains("WEB_BLOCKED_URL"), "{r_rebind}");
+
+                let r_fakeip = h.prompt("fakeip", json!({})).await.unwrap();
+                assert!(r_fakeip.to_string().contains("WEB_BLOCKED_URL"), "{r_fakeip}");
+                h.shutdown().await;
+            }
+
+            // Now with allow_local = true for good.test, verify redirect hops to evil.test and 198.18.0.5 are blocked.
+            {
+                let env2 = TestEnv::new().await;
+                let script2 = json!([
+                    { "tool_calls": [{ "name": "web_fetch", "arguments": { "url": format!("http://good.test:{port}/to-evil") } }] },
+                    { "text": "redir-evil" },
+                    { "tool_calls": [{ "name": "web_fetch", "arguments": { "url": format!("http://good.test:{port}/to-fakeip") } }] },
+                    { "text": "redir-fakeip" }
+                ]);
+                let mut b2 = env2
+                    .host()
+                    .faux(script2)
+                    .args(json!({ "no_session": true }))
+                    .config(json!({
+                        "plugins": {
+                            "permissions": {
+                                "enabled": true,
+                                "preset": "auto",
+                                "network": { "default": "deny", "allow": ["good.test"], "allow_local": true }
+                            },
+                            "approvals": { "policy": "never" },
+                            "web-fetch-http": { "redirect": "follow" }
+                        }
+                    }));
+                b2.opts.project_trusted = true;
+                let h2 = b2.build().await;
+                let r_evil = h2.prompt("evil", json!({})).await.unwrap();
+                assert!(r_evil.to_string().contains("WEB_BLOCKED_URL"), "{r_evil}");
+
+                let r_rfake = h2.prompt("rfake", json!({})).await.unwrap();
+                assert!(r_rfake.to_string().contains("WEB_BLOCKED_URL"), "{r_rfake}");
+                assert_eq!(server.count("/steal"), 0);
+                h2.shutdown().await;
+            }
+        }
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn web_fetch_rpc_enforces_readonly_approvals_ssrf_and_redirects() {
+    let server = MockServer::start().await;
+    server.route(
+        "/plain",
+        vec![
+            resp_with(200, "text/plain; charset=utf-8", "rpc-loopback-ok"),
+            resp_with(200, "text/plain; charset=utf-8", "rpc-loopback-ok-2"),
+            resp_with(200, "text/plain; charset=utf-8", "rpc-loopback-ok-3"),
+        ],
+    );
+    server.route("/steal", vec![resp_with(200, "text/plain; charset=utf-8", "stolen")]);
+    server
+        .route("/to-fakeip", vec![redirect_resp("http://198.18.0.5/steal"), redirect_resp("http://198.18.0.5/steal")]);
+
+    // Part A: --permission read-only --approval-policy ask (no --yolo)
+    {
+        let home = tempfile::tempdir().unwrap();
+        let script = home.path().join("faux-ro.json");
+        std::fs::write(
+            &script,
+            json!([
+                { "tool_calls": [{ "name": "web_fetch", "arguments": { "url": format!("{}/plain", server.base) } }] },
+                { "text": "ro-local-blocked" },
+                { "tool_calls": [{ "name": "web_fetch", "arguments": { "url": "http://93.184.216.34/plain" } }] },
+                { "text": "ro-public-denied" }
+            ])
+            .to_string(),
+        )
+        .unwrap();
+
+        let mut child = Command::new(mare_bin())
+            .args([
+                "--rpc",
+                "--permission",
+                "read-only",
+                "--approval-policy",
+                "ask",
+                "--model",
+                "faux/echo",
+                "--no-session",
+            ])
+            .env("MARE_HOME", home.path())
+            .env("MARE_FAUX_SCRIPT", &script)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        let _init = rpc.call("initialize", json!({ "capabilities": { "approvals": true } }), |_| json!(null));
+
+        // Direct web.fetch RPC in read-only blocks non-public address 127.0.0.1.
+        let ro_rpc_local = rpc.call("web.fetch", json!({ "url": format!("{}/plain", server.base) }), |_| json!(null));
+        let ro_rpc_msg = ro_rpc_local["error"]["message"].as_str().unwrap_or("");
+        assert!(ro_rpc_msg.contains("WEB_BLOCKED_URL"), "{ro_rpc_local}");
+
+        // Direct web.fetch RPC in read-only asks approval for public IP; denying returns WEB_BLOCKED_URL.
+        let mut rpc_approvals = 0;
+        let ro_rpc_pub = rpc.call("web.fetch", json!({ "url": "http://93.184.216.34/plain" }), |req| {
+            assert_eq!(req["method"], "approval.request", "{req}");
+            rpc_approvals += 1;
+            json!({ "decision": "deny" })
+        });
+        assert_eq!(rpc_approvals, 1);
+        assert!(ro_rpc_pub["error"]["message"].as_str().unwrap_or("").contains("WEB_BLOCKED_URL"), "{ro_rpc_pub}");
+
+        // Model tool web_fetch via prompt in read-only blocks 127.0.0.1 without hitting server.
+        let p1 = rpc.call("prompt", json!({ "text": "go", "wait": true }), |_| panic!("unexpected approval"));
+        assert!(p1.get("error").is_none(), "{p1}");
+        assert_eq!(server.count("/plain"), 0);
+
+        // Model tool web_fetch via prompt in read-only asks approval for public IP; denying blocks it.
+        let mut tool_approvals = 0;
+        let p2 = rpc.call("prompt", json!({ "text": "go2", "wait": true }), |req| {
+            assert_eq!(req["method"], "approval.request", "{req}");
+            tool_approvals += 1;
+            json!({ "decision": "deny" })
+        });
+        assert!(p2.get("error").is_none(), "{p2}");
+        assert_eq!(tool_approvals, 1);
+
+        assert_eq!(rpc.call("shutdown", json!({}), |_| json!(null))["result"]["ok"], true);
+        drop(rpc);
+        assert!(child.wait().unwrap().success());
+    }
+
+    // Part B: --permission auto --approval-policy untrusted with allow={"127.0.0.1"}, allow_local=true, redirect="follow"
+    {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(home.path().join("config")).unwrap();
+        std::fs::write(
+            home.path().join("config/init.lua"),
+            r#"mare.setup({
+                trust_default = "trust",
+                plugins = {
+                    permissions = { network = { default = "deny", allow = { "127.0.0.1" }, allow_local = true } },
+                    ["web-fetch-http"] = { redirect = "follow" },
+                }
+            })"#,
+        )
+        .unwrap();
+        let script = home.path().join("faux-auto.json");
+        std::fs::write(
+            &script,
+            json!([
+                { "tool_calls": [{ "name": "web_fetch", "arguments": { "url": format!("{}/plain", server.base) } }] },
+                { "text": "denied" },
+                { "tool_calls": [{ "name": "web_fetch", "arguments": { "url": format!("{}/plain", server.base) } }] },
+                { "text": "allowed" },
+                { "tool_calls": [{ "name": "web_fetch", "arguments": { "url": format!("{}/to-fakeip", server.base) } }] },
+                { "text": "redir-blocked" }
+            ])
+            .to_string(),
+        )
+        .unwrap();
+
+        let mut child = Command::new(mare_bin())
+            .args([
+                "--rpc",
+                "--permission",
+                "auto",
+                "--approval-policy",
+                "untrusted",
+                "--model",
+                "faux/echo",
+                "--no-session",
+            ])
+            .current_dir(home.path())
+            .env("MARE_HOME", home.path())
+            .env("MARE_FAUX_SCRIPT", &script)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        let _init = rpc.call("initialize", json!({ "capabilities": { "approvals": true } }), |_| json!(null));
+
+        // Model tool web_fetch asks approval under untrusted -> deny -> allow.
+        let mut a1 = 0;
+        let _ = rpc.call("prompt", json!({ "text": "t1", "wait": true }), |req| {
+            assert_eq!(req["method"], "approval.request", "{req}");
+            a1 += 1;
+            json!({ "decision": "deny" })
+        });
+        assert_eq!(a1, 1);
+        assert_eq!(server.count("/plain"), 0);
+
+        let mut a2 = 0;
+        let _ = rpc.call("prompt", json!({ "text": "t2", "wait": true }), |req| {
+            assert_eq!(req["method"], "approval.request", "{req}");
+            a2 += 1;
+            json!({ "decision": "allow" })
+        });
+        assert_eq!(a2, 1);
+        assert_eq!(server.count("/plain"), 1);
+
+        // Model tool web_fetch approved at tool/before, then redirect hop to 198.18.0.5 is blocked without hitting /steal.
+        let mut a3 = 0;
+        let _ = rpc.call("prompt", json!({ "text": "t3", "wait": true }), |req| {
+            assert_eq!(req["method"], "approval.request", "{req}");
+            a3 += 1;
+            json!({ "decision": "allow" })
+        });
+        assert_eq!(a3, 1);
+        assert_eq!(server.count("/steal"), 0);
+
+        // Direct web.fetch RPC: allowed host works, and redirect hop to 198.18.0.5 is blocked.
+        let ok_rpc = rpc.call("web.fetch", json!({ "url": format!("{}/plain", server.base) }), |req| {
+            panic!("unexpected approval for allowed host: {req}");
+        });
+        assert!(ok_rpc["result"]["content"].as_str().unwrap_or("").contains("rpc-loopback-ok"), "{ok_rpc}");
+
+        let redir_rpc = rpc.call("web.fetch", json!({ "url": format!("{}/to-fakeip", server.base) }), |req| {
+            panic!("SSRF redirect must not ask: {req}")
+        });
+        assert!(redir_rpc["error"]["message"].as_str().unwrap_or("").contains("WEB_BLOCKED_URL"), "{redir_rpc}");
+        assert_eq!(server.count("/steal"), 0);
+
+        assert_eq!(rpc.call("shutdown", json!({}), |_| json!(null))["result"]["ok"], true);
+        drop(rpc);
+        assert!(child.wait().unwrap().success());
+    }
+}

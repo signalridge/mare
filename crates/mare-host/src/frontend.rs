@@ -6,6 +6,18 @@ use mlua::{Function, MultiValue, Value};
 use crate::Host;
 
 impl Host {
+    fn resolve_service_call(&self, service: &str, method: &str, args: MultiValue) -> Result<(Function, MultiValue)> {
+        let proxy = self.kernel.service_proxy(service, Value::UserData(self.root.clone()))?;
+        let Value::Table(t) = proxy else {
+            anyhow::bail!("service `{service}` is not available");
+        };
+        let f: Function = t.get(method).with_context(|| format!("{service}:{method}"))?;
+        let mut a = MultiValue::new();
+        a.push_back(Value::Table(t));
+        a.extend(args);
+        Ok((f, a))
+    }
+
     /// Call `service:method(...)` with the root ctx as caller.
     pub async fn call_service(&self, service: &str, method: &str, args: MultiValue) -> Result<MultiValue> {
         if (service == "agent" && matches!(method, "prompt" | "continue" | "steer" | "follow_up" | "append" | "notify"))
@@ -14,28 +26,21 @@ impl Host {
         {
             mare_binding::exec_gate::check_unpoisoned(self.lua())?;
         }
-        let proxy = self.kernel.service_proxy(service, Value::UserData(self.root.clone()))?;
-        let Value::Table(t) = proxy else {
-            anyhow::bail!("service `{service}` is not available");
-        };
-        let f: Function = t.get(method).with_context(|| format!("{service}:{method}"))?;
-        let mut a = MultiValue::new();
-        a.push_back(Value::Table(t));
-        a.extend(args);
+        let (f, a) = self.resolve_service_call(service, method, args)?;
         Ok(f.call_async::<MultiValue>(a).await?)
+    }
+
+    /// Call `service:method(...)` with the root ctx as caller inside a frozen execution context
+    /// that enforces the session's active sandbox policy.
+    pub async fn call_service_confined(&self, service: &str, method: &str, args: MultiValue) -> Result<MultiValue> {
+        let (f, a) = self.resolve_service_call(service, method, args)?;
+        Ok(mare_binding::exec_ctx::run_host_query(self.lua(), &self.cwd, f, a).await?)
     }
 
     /// Call `service:method(...)` with the root ctx as caller inside an `ephemeral-read-only`
     /// frozen execution context (read-only, no network).
     pub async fn call_service_ephemeral(&self, service: &str, method: &str, args: MultiValue) -> Result<MultiValue> {
-        let proxy = self.kernel.service_proxy(service, Value::UserData(self.root.clone()))?;
-        let Value::Table(t) = proxy else {
-            anyhow::bail!("service `{service}` is not available");
-        };
-        let f: Function = t.get(method).with_context(|| format!("{service}:{method}"))?;
-        let mut a = MultiValue::new();
-        a.push_back(Value::Table(t));
-        a.extend(args);
+        let (f, a) = self.resolve_service_call(service, method, args)?;
         Ok(mare_binding::exec_ctx::run_host_ephemeral_query(self.lua(), &self.cwd, f, a).await?)
     }
 
