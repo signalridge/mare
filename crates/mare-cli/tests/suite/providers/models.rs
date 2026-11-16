@@ -1071,3 +1071,84 @@ return d_text.images, d_vision.images, d_unknown.images, r_unknown.images == nil
     })
     .await
 }
+
+#[tokio::test]
+async fn catalog_listed_images_false_is_preserved_over_input_modalities() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let h = provider_host(&mut env, &server, json!({})).await;
+
+        let (desc_images, raw_images_false, converted_has_no_image, converted_has_attachment): (
+            bool,
+            bool,
+            bool,
+            bool,
+        ) = eval(
+            &h,
+            r#"
+LLM:register_provider({ on_dispose = function() end }, {
+  name = "listed-images-test",
+  is_configured = function() return true end,
+  list_models = function()
+    return {
+      {
+        id = "vision-disabled",
+        name = "Vision Disabled",
+        input = { "text", "image" },
+        images = false,
+      },
+    }
+  end,
+})
+local out = LLM:refresh_catalog(nil, { name = "listed-images-test", force = true })
+assert(out["listed-images-test"] == 1, "expected 1 listed model, got: " .. tostring(out["listed-images-test"]))
+
+local d = LLM:get_model(nil, "listed-images-test/vision-disabled")
+local r = assert(LLM:resolve(nil, "listed-images-test/vision-disabled"))
+
+local history = {
+  { role = "user", content = { { type = "text", text = "look" }, { type = "image", data = "AAAA", mime = "image/png", path = "/tmp/shot.png" } } },
+  { role = "assistant", provider = "other", content = {
+      { type = "tool_call", id = "call_1", name = "read", arguments = { path = "/tmp/shot.png" } } } },
+  { role = "tool_result", tool_call_id = "call_1", tool_name = "read", content = {
+      { type = "image", data = "AAAA", mime = "image/png", path = "/tmp/tool.png" } } },
+}
+local converted = LLM:transform_messages(nil, history, r)
+local has_image, has_attachment = false, false
+for _, m in ipairs(converted) do
+  for _, b in ipairs(m.content or {}) do
+    if b.type == "image" then
+      has_image = true
+    elseif b.type == "text" and b.text == "Attachment: /tmp/shot.png" then
+      has_attachment = true
+    end
+  end
+end
+
+return d.images, r.images == false, not has_image, has_attachment
+"#,
+        )
+        .await;
+
+        assert!(
+            !desc_images,
+            "listed model with input=['text','image'] and explicit images=false must report descriptor images=false"
+        );
+        assert!(
+            raw_images_false,
+            "listed model with explicit images=false must preserve raw m.images == false"
+        );
+        assert!(
+            converted_has_no_image,
+            "transform_messages must strip images when listed model has images=false"
+        );
+        assert!(
+            converted_has_attachment,
+            "transform_messages must downgrade image to Attachment text when listed model has images=false"
+        );
+
+        h.shutdown().await;
+    })
+    .await
+}

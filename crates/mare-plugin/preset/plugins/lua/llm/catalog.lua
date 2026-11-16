@@ -63,6 +63,10 @@ return function(D)
 				if not models[ref] then
 					added = added + 1
 				end
+				local images
+				if type(l.images) == "boolean" then
+					images = l.images
+				end
 				models[ref] = apply_overrides({
 					id = l.id,
 					name = l.name or l.id,
@@ -81,7 +85,7 @@ return function(D)
 					default_effort = type(l.default_effort) == "string" and l.default_effort or nil,
 					edit_tool = type(l.edit_tool) == "string" and l.edit_tool or nil,
 					input = type(l.input) == "table" and l.input or nil,
-					images = type(l.images) == "boolean" and l.images or nil,
+					images = images,
 					cost = type(l.cost) == "table" and l.cost or nil,
 					-- models.dev's wire protocol for the model (llm/routes layer 4)
 					protocol = type(l.protocol) == "string" and l.protocol or nil,
