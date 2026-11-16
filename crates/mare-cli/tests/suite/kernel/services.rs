@@ -435,3 +435,115 @@ fn builtin_llm_contract_covers_session_resume_fallbacks() {
         assert!(!spec.get::<Option<bool>>("optional").unwrap().unwrap_or(false), "{method} must be required");
     }
 }
+
+/// M7-4 (R7 item 3 / SPEC §3.6 part 5 item 7): A `with_service` follower rebinds its child scope
+/// (cleaning up the old scope before binding the new provider) across provider reload, validation
+/// failure (no rebind), and `apply` failure with old-definition fallback — without restarting the
+/// follower plugin itself.
+#[tokio::test]
+async fn with_service_follower_rebinds_without_restarting_across_provider_reload() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let k = kernel();
+            let dir = tempfile::tempdir().unwrap();
+            let prov_path = dir.path().join("prov.lua");
+            let write_prov = |code: &str, secs: u64| {
+                std::fs::write(&prov_path, code).unwrap();
+                let t = std::time::SystemTime::now() + std::time::Duration::from_secs(secs);
+                std::fs::File::options().write(true).open(&prov_path).unwrap().set_modified(t).unwrap();
+            };
+            write_prov(
+                r#"return {
+                    name = "prov",
+                    provide = { "svc" },
+                    apply = function(ctx)
+                        ctx:provide("svc", { version = function() return "v1" end })
+                    end,
+                }"#,
+                0,
+            );
+            let prov = super::PluginSource {
+                name_hint: "prov".into(),
+                origin: Origin::User,
+                path: Some(prov_path.clone()),
+                code: None,
+            };
+            let follower = src(
+                "follower",
+                r#"return {
+                    name = "follower",
+                    apply = function(ctx)
+                        mare._follower_applies = (mare._follower_applies or 0) + 1
+                        mare._watch_events = mare._watch_events or {}
+                        ctx:on_dispose(function()
+                            mare._follower_disposes = (mare._follower_disposes or 0) + 1
+                        end)
+                        ctx:with_service("svc", function(svc, scope)
+                            local v = svc.version()
+                            mare._bound_svc = svc
+                            table.insert(mare._watch_events, "bind:" .. v)
+                            scope:on_dispose(function()
+                                table.insert(mare._watch_events, "scope_dispose:" .. v)
+                            end)
+                        end)
+                    end,
+                }"#,
+            );
+            k.set_defs(vec![k.load_def(&follower).unwrap(), k.load_def(&prov).unwrap()]);
+            k.start().await.unwrap();
+            settle().await;
+
+            let lua = k.lua().clone();
+            let events = || lua.load("return table.concat(mare._watch_events, ',')").eval::<String>().unwrap();
+            let counts = || {
+                lua.load("return mare._follower_applies, mare._follower_disposes or 0").eval::<(i64, i64)>().unwrap()
+            };
+            assert_eq!(counts(), (1, 0));
+            assert_eq!(events(), "bind:v1");
+
+            // 1. Provider reload succeeds -> child scope disposes before rebinding to v2; follower does not restart.
+            write_prov(
+                r#"return {
+                    name = "prov",
+                    provide = { "svc" },
+                    apply = function(ctx)
+                        ctx:provide("svc", { version = function() return "v2" end })
+                    end,
+                }"#,
+                2,
+            );
+            let report = k.reload_report(Some("prov")).await.unwrap();
+            settle().await;
+            assert_eq!(report.applied, vec!["prov".to_string()]);
+            assert_eq!(counts(), (1, 0), "follower must not restart on provider reload");
+            assert_eq!(events(), "bind:v1,scope_dispose:v1,bind:v2");
+            assert_eq!(lua.load("return mare._bound_svc.version()").eval::<String>().unwrap(), "v2");
+
+            // 2. Provider reload fails pre-apply validation -> neither follower nor child scope is touched.
+            write_prov("return { name = 'prov', apply = function( end }", 4);
+            assert!(k.reload_report(Some("prov")).await.is_err());
+            settle().await;
+            assert_eq!(counts(), (1, 0));
+            assert_eq!(events(), "bind:v1,scope_dispose:v1,bind:v2");
+
+            // 3. Provider reload fails in `apply` and re-enables v2 -> child scope cleans up and rebinds,
+            //    follower still does not restart.
+            write_prov(
+                r#"return {
+                    name = "prov",
+                    provide = { "svc" },
+                    apply = function() error("v3 apply boom") end,
+                }"#,
+                6,
+            );
+            let report = k.reload_report(Some("prov")).await.unwrap();
+            settle().await;
+            assert_eq!(report.applied, vec!["prov".to_string()]);
+            assert!(report.failures.iter().any(|f| f.contains("v3 apply boom")), "{:?}", report.failures);
+            assert_eq!(counts(), (1, 0), "follower must not restart on provider apply failure");
+            assert_eq!(events(), "bind:v1,scope_dispose:v1,bind:v2,scope_dispose:v2,bind:v2");
+
+            k.shutdown().await;
+        })
+        .await;
+}
