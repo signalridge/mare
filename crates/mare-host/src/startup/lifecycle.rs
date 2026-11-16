@@ -328,34 +328,39 @@ impl Host {
         let _ = self.shutdown_report().await;
     }
 
-    /// Run the shutdown sequence (M8-F): cancel the host root token, wait up to
-    /// `shutdown_grace_ms` per cooperative stage so an uncooperative stage never skips
-    /// subsequent cleanup (`app/shutdown`, plugin release, blocking scope), then run
-    /// process-tree termination to completion without truncating it. Unconfirmed tasks or
-    /// process trees are logged and reported as `stop_unconfirmed`.
+    /// Run the shutdown sequence (M8-F): cancel the host root token, give the cooperative
+    /// stages (agent tree, `app/shutdown`, plugin release, blocking scope) one shared
+    /// `shutdown_grace_ms` budget (SPEC §3.6.7) — every stage is still started after the budget
+    /// runs out, so an uncooperative stage never skips later cleanup — then run process-tree
+    /// termination to completion without truncating it. Unconfirmed tasks or process trees are
+    /// logged and reported as `stop_unconfirmed`.
     pub async fn shutdown_report(&self) -> crate::ShutdownReport {
         // Cancel the host root token (and child tokens: session_cancel, package ops) first.
         self.cancel.cancel();
         let scope = self.lua().app_data_ref::<crate::agent_tree::Scope>().map(|s| s.clone());
         let grace = self.shutdown_grace();
+        let deadline = tokio::time::Instant::now() + grace;
+        let left = || deadline.saturating_duration_since(tokio::time::Instant::now());
         let mut unconfirmed_tasks = Vec::new();
 
         if let Some(scope) = &scope
-            && tokio::time::timeout(grace, scope.drain()).await.is_err()
+            && tokio::time::timeout(left(), scope.drain()).await.is_err()
             && scope.active_count() > 0
         {
             unconfirmed_tasks.push("agent_tree");
         }
 
-        if tokio::time::timeout(grace, self.kernel.emit("app/shutdown", MultiValue::new())).await.is_err() {
+        if tokio::time::timeout(left(), self.kernel.emit("app/shutdown", MultiValue::new())).await.is_err() {
             unconfirmed_tasks.push("app_shutdown");
         }
 
-        if tokio::time::timeout(grace, self.kernel.shutdown()).await.is_err() {
+        let unreleased = self.kernel.shutdown_until(deadline).await;
+        if !unreleased.is_empty() {
+            tracing::warn!(plugins = ?unreleased, "stop_unconfirmed: plugin release did not finish within shutdown_grace_ms");
             unconfirmed_tasks.push("kernel_shutdown");
         }
 
-        if tokio::time::timeout(grace, mare_binding::blocking::close_and_wait(self.lua())).await.is_err() {
+        if tokio::time::timeout(left(), mare_binding::blocking::close_and_wait(self.lua())).await.is_err() {
             if mare_binding::blocking::close(self.lua()) {
                 unconfirmed_tasks.push("blocking_scope");
             } else if unconfirmed_tasks.is_empty() {

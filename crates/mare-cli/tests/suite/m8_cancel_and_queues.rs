@@ -350,3 +350,65 @@ async fn shutdown_hook_timeout_does_not_skip_plugin_release() {
     })
     .await;
 }
+
+/// Two user plugins: `a_released` records its release; `z_stuck` (activated after it, so
+/// released first) never finishes its release.
+fn stuck_and_released_plugins(env: &TestEnv) {
+    let plugins_dir = env.config_dir().join("plugins");
+    std::fs::create_dir_all(&plugins_dir).unwrap();
+    std::fs::write(
+        plugins_dir.join("a_released.lua"),
+        r#"return { name = "a_released", apply = function(ctx)
+            mare._a_released = false
+            ctx:on_dispose(function() mare._a_released = true end)
+        end }"#,
+    )
+    .unwrap();
+    std::fs::write(
+        plugins_dir.join("z_stuck.lua"),
+        r#"return { name = "z_stuck", apply = function(ctx)
+            ctx:on_dispose(function() local _, never = mare.task.channel() never:recv() end)
+        end }"#,
+    )
+    .unwrap();
+}
+
+/// b7b M8-CG #5: one plugin whose release never finishes must not keep the plugins after it
+/// from being released; the stuck one is reported unconfirmed. Reference: Codex
+/// core/tests/suite/shutdown (each MCP client shut down independently; one hung server does not
+/// block the rest) — mare's plugins are released in reverse activation order.
+#[tokio::test]
+async fn a_stuck_plugin_release_does_not_skip_the_plugins_after_it() {
+    local(async {
+        let env = TestEnv::new().await;
+        stuck_and_released_plugins(&env);
+        let h = env.host().user_plugins().no_session().config(json!({ "shutdown_grace_ms": 200 })).build().await;
+        expose(&h);
+        let report = h.shutdown_report().await;
+        assert!(report.stop_unconfirmed(), "{report:?}");
+        let released: bool = eval(&h, "return mare._a_released == true").await;
+        assert!(released, "the release after the stuck one was skipped: {report:?}");
+    })
+    .await;
+}
+
+/// b7b M8-CG #6: `shutdown_grace_ms` is one budget for the whole cooperative shutdown (SPEC
+/// §3.6.7), not a fresh grace for every stage.
+#[tokio::test]
+async fn shutdown_grace_is_one_budget_for_all_cooperative_stages() {
+    local(async {
+        let env = TestEnv::new().await;
+        stuck_and_released_plugins(&env);
+        let h = env.host().user_plugins().no_session().config(json!({ "shutdown_grace_ms": 1000 })).build().await;
+        expose(&h);
+        // a second stage that also never finishes
+        exec(&h, r#"C:on("app/shutdown", function() local _, never = mare.task.channel() never:recv() end)"#).await;
+        let t0 = std::time::Instant::now();
+        let report = h.shutdown_report().await;
+        let elapsed = t0.elapsed();
+        assert!(report.stop_unconfirmed(), "{report:?}");
+        // two stuck stages took a full grace each before (>= 2 s); one budget ends near 1 s
+        assert!(elapsed < std::time::Duration::from_millis(1800), "cooperative shutdown took {elapsed:?}");
+    })
+    .await;
+}

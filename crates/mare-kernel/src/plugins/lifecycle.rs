@@ -229,12 +229,29 @@ impl Kernel {
 
     /// Dispose everything in reverse activation order and stop the Lua watchdog task.
     pub async fn shutdown(&self) {
+        let _ = self.shutdown_until(tokio::time::Instant::now() + std::time::Duration::from_secs(86_400 * 365)).await;
+    }
+
+    /// [`Kernel::shutdown`] bounded by `deadline`: every release is started (a disposal runs in
+    /// its own task, so starting it is not waiting for it) and waited for until the deadline; one
+    /// that does not finish in time never keeps the ones after it from starting. Returns what
+    /// did not confirm: plugin names, then "release retries" / "watchdog".
+    pub async fn shutdown_until(&self, deadline: tokio::time::Instant) -> Vec<String> {
+        let left = || deadline.saturating_duration_since(tokio::time::Instant::now());
+        let mut unconfirmed = Vec::new();
         let order = self.st().order.clone();
         for name in order.iter().rev() {
-            self.dispose_plugin(name).await;
+            if tokio::time::timeout(left(), self.dispose_plugin(name)).await.is_err() {
+                unconfirmed.push(name.clone());
+            }
         }
-        self.retry_releases().await;
-        crate::lua_env::watchdog::stop_watchdog(self.lua()).await;
+        if tokio::time::timeout(left(), self.retry_releases()).await.is_err() {
+            unconfirmed.push("release retries".into());
+        }
+        if tokio::time::timeout(left(), crate::lua_env::watchdog::stop_watchdog(self.lua())).await.is_err() {
+            unconfirmed.push("watchdog".into());
+        }
+        unconfirmed
     }
 
     pub fn is_active(&self, name: &str) -> bool {
