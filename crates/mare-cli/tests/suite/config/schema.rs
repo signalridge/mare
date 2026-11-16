@@ -428,3 +428,28 @@ async fn a_union_matches_one_form_and_a_refused_apply_fails_the_write() {
     })
     .await
 }
+
+/// terra (CFG acceptance): core options and plugin options go through one validator, so an
+/// invalid core value is reported and the default stays — it is not applied anyway (a string
+/// `reduce_motion` was truthy, so motion was reduced although the value was refused in words).
+/// Same entry points: init.lua, the command line layer.
+#[tokio::test]
+async fn an_invalid_core_value_is_reported_and_keeps_the_default() {
+    local(async {
+        let (_env, h) = probe_host("mare.setup { reduce_motion = 'oops', border = 42, editor = 'vi' }").await;
+        let (motion, border, editor): (String, String, String) =
+            eval(&h, "return tostring(mare.o.reduce_motion), mare.o.border, mare.o.editor").await;
+        assert_eq!(motion, "false", "the default stays");
+        assert_eq!(border, "rounded");
+        assert_eq!(editor, "vi", "a valid sibling is taken");
+        let w: String = eval(&h, "return table.concat(mare.config_warnings(), '\\n')").await;
+        assert!(w.contains("option `reduce_motion` expects a boolean, got string"), "{w}");
+        assert!(w.contains("option `border` expects a string, got number"), "{w}");
+        exec(&h, "mare._check_config({ reduce_motion = 'again' }, 'cli')").await;
+        let checked: String =
+            eval(&h, "return mare.json.encode(mare._check_config({ reduce_motion = 'again', editor = 'ed' }, 'cli'))").await;
+        assert_eq!(checked, r#"{"editor":"ed"}"#, "the command line layer drops it the same way");
+        h.shutdown().await;
+    })
+    .await
+}

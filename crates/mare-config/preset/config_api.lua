@@ -340,19 +340,8 @@ local function luatype(v)
 	return t
 end
 
-local function check_type(expected, value, label)
-	if value == nil or not expected then
-		return
-	end
-	local choices = type(expected) == "table" and expected or { expected }
-	local actual = luatype(value)
-	for _, choice in ipairs(choices) do
-		if choice == actual then
-			return
-		end
-	end
-	warn(("%s expects a %s, got %s"):format(label, table.concat(choices, " or "), actual))
-end
+-- declared below (one validator for plugin and core options); check_option uses it
+local check_entry
 
 local UI_STACK_REGIONS = {
 	live = { hideable = false, max_height = false },
@@ -507,8 +496,9 @@ local function check_option(name, value)
 	end
 	if name == "ui" then
 		validate_ui_config(value)
-	else
-		check_type(o.type, value, ("option `%s`"):format(name))
+	-- the same check as a plugin option's (SPEC 5.8.2 第 2 条): an invalid value is dropped
+	elseif value ~= nil and o.type and not check_entry(nil, o, value, name) then
+		return false
 	end
 	if o.deprecated then
 		-- once per evaluation, however often it is set (the warning list is per evaluation)
@@ -620,7 +610,6 @@ end
 -- declaration `{ type, choices?, min?, max?, fields?, items?, values?, variants?, on_invalid? }`. Returns false
 -- when the value as a whole is invalid (the caller drops it, so the declared default stays); an
 -- object or map keeps its valid keys and drops the rest. `on_invalid = "error"` reports an error.
-local check_entry
 local function article(t)
 	return (t:match("^[aeiou]") and "an " or "a ") .. t
 end
@@ -648,12 +637,13 @@ check_entry = function(plugin, entry, v, path)
 	local function say(msg)
 		local fail = entry.on_invalid == "fail"
 		warn(((entry.on_invalid == "error" or fail) and "error: " or "") .. msg)
-		if fail and not collecting then
+		if fail and plugin and not collecting then
 			mare._plugin_failed[plugin] = mare._plugin_failed[plugin] or msg
 		end
 		return false
 	end
-	local label = ("plugin `%s` option `%s`"):format(plugin, path)
+	-- one validator for plugin options and core options (`plugin == nil`)
+	local label = plugin and ("plugin `%s` option `%s`"):format(plugin, path) or ("option `%s`"):format(path)
 	local want = entry.type
 	if want == "union" then
 		-- `{ type = "union", variants = { entry, … } }`: the value matches one form exactly (an
@@ -792,7 +782,11 @@ check_options = function(t)
 		return
 	end
 	for name, value in pairs(t) do
-		check_option(name, value)
+		-- an unknown name only warns (it may be read by code that registers it later); a known
+		-- option's invalid value is taken out, so its default stays
+		if not check_option(name, value) and mare.options[name] then
+			t[name] = nil
+		end
 		if name == "plugins" and type(value) == "table" then
 			for plugin, opts in pairs(value) do
 				check_plugin(plugin, opts)
@@ -1068,12 +1062,19 @@ mare.o = setmetatable({}, {
 		if own ~= nil then
 			return own
 		end
-		return o and o.default or nil
+		if o then
+			return o.default -- may be false: never `o and o.default or nil`
+		end
+		return nil
 	end,
 	__newindex = function(_, name, value)
 		guard_option_write()
 		if not runtime_write() then
-			check_options({ [name] = value })
+			local t = { [name] = value }
+			check_options(t)
+			if value ~= nil and t[name] == nil then
+				return -- invalid: reported, the default stays
+			end
 		else
 			-- a runtime write commits only a valid candidate; the old value stays otherwise
 			local problems = mare._validate_options({ [name] = value })
