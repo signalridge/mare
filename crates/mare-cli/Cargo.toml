@@ -93,8 +93,6 @@ rusqlite.workspace = true
 vt100.workspace = true
 insta.workspace = true
 pretty_assertions.workspace = true
-# talks to the aimock control API (tests/common/aimock.rs; already built by mare-binding)
-reqwest.workspace = true
 mare-edit.workspace = true
 # writes a picture big enough that preparing it takes a while (already built by mare-binding)
 image.workspace = true

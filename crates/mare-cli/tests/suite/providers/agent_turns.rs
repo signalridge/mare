@@ -25,17 +25,20 @@ async fn tool_round_with_a_cut_answer_is_retried_saved_and_resumed(wire: &str) {
         let mock = Aimock::start();
         // Gemini function results carry no call id, so the answer turns match on "has a tool
         // result" (turn-scoped) and its occurrence, not on `toolCallId`
-        mock.fixtures(json!([
-            fx::tool_call(
-                json!({ "userMessage": "what does note.txt say?", "hasToolResult": false }),
-                "call_r1",
-                "read",
-                json!({ "path": "note.txt" })
-            ),
-            fx::cut(fx::text(json!({ "hasToolResult": true, "sequenceIndex": 0 }), ANSWER), 3),
-            fx::text(json!({ "hasToolResult": true, "sequenceIndex": 1 }), ANSWER),
-            fx::text(json!({ "userMessage": "and now?" }), "Still hello."),
-        ]))
+        mock.fixtures(fx::native(
+            wire,
+            json!([
+                fx::tool_call(
+                    json!({ "userMessage": "what does note.txt say?", "hasToolResult": false }),
+                    "call_r1",
+                    "read",
+                    json!({ "path": "note.txt" })
+                ),
+                fx::cut(fx::text(json!({ "hasToolResult": true, "sequenceIndex": 0 }), ANSWER), 3),
+                fx::text(json!({ "hasToolResult": true, "sequenceIndex": 1 }), ANSWER),
+                fx::text(json!({ "userMessage": "and now?" }), "Still hello."),
+            ]),
+        ))
         .await;
 
         let (h, spy) = host(&mut env, &mock, wire, false).await;
@@ -298,7 +301,7 @@ async fn finish_checks_each_fixtures_consumption() {
         .await;
     for _ in 0..2 {
         let body = json!({ "model": "x", "messages": [{ "role": "user", "content": "a" }] });
-        mock.http().post(format!("{}/v1/chat/completions", mock.url)).json(&body).send().await.unwrap();
+        mock.send("POST", "/v1/chat/completions", Some(&body)).await;
     }
     let check = tokio::spawn(async move { mock.finish("compat", 2, &[1, 1]).await });
     assert!(check.await.unwrap_err().is_panic(), "finish passed with fixture A answering twice and B never");
@@ -311,11 +314,11 @@ async fn journal_refuses_a_truncated_body() {
     let mock = Aimock::start();
     mock.fixtures(json!([fx::text(json!({ "userMessage": "big" }), "ok")])).await;
     let small = json!({ "model": "x", "messages": [{ "role": "user", "content": "big" }] });
-    mock.http().post(format!("{}/v1/chat/completions", mock.url)).json(&small).send().await.unwrap();
+    mock.send("POST", "/v1/chat/completions", Some(&small)).await;
     assert_eq!(mock.journal().await.len(), 1);
     let large =
         json!({ "model": "x", "messages": [{ "role": "user", "content": format!("big {}", "x".repeat(70 * 1024)) }] });
-    mock.http().post(format!("{}/v1/chat/completions", mock.url)).json(&large).send().await.unwrap();
+    mock.send("POST", "/v1/chat/completions", Some(&large)).await;
     let check = tokio::spawn(async move {
         let _ = mock.journal().await;
     });

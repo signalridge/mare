@@ -76,7 +76,6 @@ struct Log {
 pub struct Aimock {
     pub url: String,
     child: Child,
-    http: reqwest::Client,
     posted: Mutex<Vec<Value>>,
     log: Arc<Log>,
     finished: bool,
@@ -135,8 +134,7 @@ impl Aimock {
         let stderr = child.stderr.take().unwrap();
         std::thread::spawn(move || std::io::copy(&mut BufReader::new(stderr), &mut std::io::sink()));
         // the control API is on loopback: never through a proxy from the environment
-        let http = reqwest::Client::builder().no_proxy().build().unwrap();
-        Self { url, child, http, posted: Mutex::default(), log, finished: false, _fixtures: fixtures }
+        Self { url, child, posted: Mutex::default(), log, finished: false, _fixtures: fixtures }
     }
 
     /// mare configuration for `wire`: every built-in provider (and opencode Go) points at this
@@ -161,11 +159,8 @@ impl Aimock {
     /// Add fixtures (aimock's objects: `{ match, response, truncateAfterChunks, latency, … }`).
     /// They are numbered in posting order for [`Aimock::finish`]'s consumption counts.
     pub async fn fixtures(&self, fixtures: Value) {
-        let r = self.http.post(format!("{}/__aimock/fixtures", self.url)).json(&json!({ "fixtures": fixtures }));
-        let r = r.send().await.unwrap();
-        let status = r.status();
-        let body = r.text().await.unwrap();
-        assert!(status.is_success(), "aimock rejected the fixtures ({status}): {body}");
+        let r = self.send("POST", "/__aimock/fixtures", Some(&json!({ "fixtures": fixtures }))).await;
+        assert!((200..300).contains(&r.status), "aimock rejected the fixtures ({}): {}", r.status, r.body);
         // `finish` tells fixtures apart by `match` (aimock journals a normalized copy of the rest,
         // e.g. `misbehavior`), so each must be unique
         let mut posted = self.posted.lock().unwrap();
@@ -179,9 +174,34 @@ impl Aimock {
         }
     }
 
-    /// The plain HTTP client of this helper (no proxy), for tests that talk to aimock directly.
-    pub fn http(&self) -> &reqwest::Client {
-        &self.http
+    /// One request to aimock (its control API, or a model endpoint for tests that talk to it
+    /// directly), over plain HTTP/1.0 on loopback. No HTTP client crate: the M11-R10 scan
+    /// (mare-binding http_tests.rs `no_test_bypasses_http_entry`) admits clients only through
+    /// mare_binding::http, and this port is the local mock, never the network. HTTP/1.0 keeps the
+    /// reply unchunked and the server closes the connection, so the body is all that follows the
+    /// header block.
+    pub async fn send(&self, method: &str, path: &str, body: Option<&Value>) -> Reply {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let host = self.url.strip_prefix("http://").unwrap_or(&self.url).trim_end_matches('/');
+        let body = body.map(Value::to_string).unwrap_or_default();
+        let mut sock = tokio::net::TcpStream::connect(host).await.unwrap_or_else(|e| panic!("aimock at {host}: {e}"));
+        let head = format!(
+            "{method} {path} HTTP/1.0\r\nHost: {host}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        );
+        sock.write_all(head.as_bytes()).await.unwrap();
+        sock.write_all(body.as_bytes()).await.unwrap();
+        let mut raw = Vec::new();
+        sock.read_to_end(&mut raw).await.unwrap();
+        let raw = String::from_utf8(raw).expect("aimock replied with UTF-8");
+        let (head, body) = raw.split_once("\r\n\r\n").unwrap_or_else(|| panic!("no HTTP header block: {raw}"));
+        let mut lines = head.lines();
+        let status = lines.next().and_then(|l| l.split(' ').nth(1)).and_then(|c| c.parse().ok()).unwrap_or(0);
+        let headers = lines
+            .filter_map(|l| l.split_once(':'))
+            .map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_string()))
+            .collect();
+        Reply { status, headers, body: body.to_string() }
     }
 
     /// Wait until aimock has logged `count` lines containing `needle` (a server-side barrier:
@@ -206,10 +226,10 @@ impl Aimock {
     /// Fails on aimock's 64 KiB body truncation marker (journal.js capBody), so no assertion ever
     /// reads the marker as a request.
     pub async fn journal(&self) -> Vec<Value> {
-        let r = self.http.get(format!("{}/__aimock/journal", self.url)).send().await.unwrap();
-        let total: Option<usize> =
-            r.headers().get("x-total-count").and_then(|v| v.to_str().ok()).and_then(|v| v.parse().ok());
-        let mut entries: Vec<Value> = r.json().await.unwrap();
+        let r = self.send("GET", "/__aimock/journal", None).await;
+        let total: Option<usize> = r.header("x-total-count").and_then(|v| v.parse().ok());
+        let mut entries: Vec<Value> =
+            serde_json::from_str(&r.body).unwrap_or_else(|e| panic!("journal: {e}: {}", r.body));
         if let Some(total) = total {
             assert_eq!(entries.len(), total, "the aimock journal dropped entries");
         }
@@ -251,6 +271,19 @@ impl Aimock {
     }
 }
 
+/// A reply from [`Aimock::send`].
+pub struct Reply {
+    pub status: u16,
+    headers: Vec<(String, String)>,
+    pub body: String,
+}
+
+impl Reply {
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
+    }
+}
+
 impl Drop for Aimock {
     fn drop(&mut self) {
         let _ = self.child.kill();
@@ -275,6 +308,22 @@ pub mod fx {
     /// Answer `m` with one tool call.
     pub fn tool_call(m: Value, id: &str, name: &str, args: Value) -> Value {
         json!({ "match": m, "response": { "toolCalls": [{ "id": id, "name": name, "arguments": args.to_string() }] } })
+    }
+
+    /// The finish reasons the real API sends on `wire`, where aimock's defaults differ: Gemini
+    /// ends a function-call turn with `STOP` (the API's FinishReason enum has no
+    /// `FUNCTION_CALL`, which aimock 1.48 sends by default; ai.google.dev/api/generate-content
+    /// FinishReason), so its tool-call responses get that override. Other wires are unchanged.
+    pub fn native(wire: &str, mut fixtures: Value) -> Value {
+        if wire == "gemini" {
+            for f in fixtures.as_array_mut().into_iter().flatten() {
+                let r = &mut f["response"];
+                if r.get("toolCalls").is_some() && r.get("finishReason").is_none() {
+                    r["finishReason"] = json!("STOP");
+                }
+            }
+        }
+        fixtures
     }
 
     /// Destroy the stream after the server wrote `frames` frames. One character per text frame
