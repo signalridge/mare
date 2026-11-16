@@ -332,7 +332,8 @@ return {
 			return out
 		end
 		-- provided once every method of its contract is defined
-		ctx:provide("usage", usage)
+		-- a mare.Service (SPEC 3.2, CK-3)
+		require("mare_lib").service(ctx, "usage", usage)
 
 		-- registered while the optional `commands` service is up (a child fiber on the cordis tree)
 		ctx:inject({ "commands" }, function(ctx)
