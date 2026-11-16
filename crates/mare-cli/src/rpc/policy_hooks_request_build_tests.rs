@@ -552,3 +552,67 @@ async fn rpc_bail_result_is_not_measured_against_the_argument() {
         })
         .await;
 }
+
+/// b2a-1530 terra API1c 必修: a plain or checked emit inside a waterfall listener does not
+/// inherit the outer waterfall's replacement semantics (its listeners' answers are ignored),
+/// while a waterfall nested the same way is still restore-checked.
+#[tokio::test]
+async fn rpc_nested_checked_emit_does_not_inherit_the_outer_waterfall() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let Rig { host, server, mut cr, mut cw, _dir } = rig(None).await;
+            for (id, event) in [(9, "probe/inner"), (10, "probe/inner_wf"), (11, "probe/inner_emit")] {
+                rpc_send(
+                    &mut cw,
+                    json!({"jsonrpc":"2.0","id":id,"method":"hooks.subscribe",
+                           "params":{"hooks":[{"event":event,"mode":"bail"}]}}),
+                )
+                .await;
+                while rpc_read(&mut cr).await["id"] != id {}
+            }
+            let client = tokio::task::spawn_local(async move {
+                while let Some(msg) = read_until_eof(&mut cr).await {
+                    if msg["method"] == methods::HOOK_CALL {
+                        let answer = match msg["params"]["event"].as_str() {
+                            Some("probe/inner_wf") => {
+                                let mut m = msg["params"]["args"][0].clone();
+                                m["name"] = json!("renamed");
+                                m
+                            }
+                            _ => json!(true),
+                        };
+                        rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":msg["id"],"result":{"value":answer}})).await;
+                    }
+                }
+            });
+            let out: String = host
+                .lua()
+                .load(
+                    r#"
+                    local M = { id = "m", provider = "p", name = "M",
+                        params = { custom = { default = true, wire = { responses = function(r) r.x = true end } } } }
+                    local seen = {}
+                    rb_ctx:on("probe/outer", function(v)
+                        local ok, e = pcall(rb_ctx.emit_checked, rb_ctx, "probe/inner", { model = M })
+                        seen[#seen + 1] = ok and "checked ok" or ("checked failed: " .. tostring(e))
+                        rb_ctx:emit("probe/inner_emit", M)
+                        local wok, we = pcall(rb_ctx.waterfall_checked, rb_ctx, "probe/inner_wf", M)
+                        seen[#seen + 1] = wok and "inner waterfall accepted" or ("inner waterfall refused: " .. tostring(we))
+                        return v
+                    end)
+                    rb_ctx:waterfall("probe/outer", 1)
+                    return table.concat(seen, "|")
+                    "#,
+                )
+                .eval_async()
+                .await
+                .unwrap();
+            let (checked, inner) = out.split_once('|').unwrap_or((&out, ""));
+            assert_eq!(checked, "checked ok", "{out}");
+            assert!(inner.starts_with("inner waterfall refused") && inner.contains("functions"), "{out}");
+            client.abort();
+            finish(host, server).await;
+        })
+        .await;
+}

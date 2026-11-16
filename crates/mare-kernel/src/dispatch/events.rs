@@ -247,12 +247,13 @@ impl Kernel {
 
     /// Notify every listener in order; return values are ignored.
     pub async fn emit(&self, event: &str, args: MultiValue) {
-        self.emit_dispatch(event, args, false).await
+        // a notification's answers are ignored: never a replacement, even inside a waterfall
+        REPLACING.scope(false, self.emit_dispatch(event, args, false)).await
     }
 
     /// Dispatch only to in-process listeners; values never enter frontend event streams.
     pub async fn emit_local(&self, event: &str, args: MultiValue) {
-        self.emit_dispatch(event, args, true).await
+        REPLACING.scope(false, self.emit_dispatch(event, args, true)).await
     }
 
     async fn emit_dispatch(&self, event: &str, args: MultiValue, local_only: bool) {
@@ -285,12 +286,12 @@ impl Kernel {
     /// whose failure must prevent the caller from proceeding (ordinary notifications remain best
     /// effort). Listener order and once/disposal semantics match `emit`.
     pub async fn emit_checked(&self, event: &str, args: MultiValue) -> mlua::Result<()> {
-        self.emit_checked_dispatch(event, args, false).await
+        REPLACING.scope(false, self.emit_checked_dispatch(event, args, false)).await
     }
 
     /// Dispatch only to in-process listeners; values never enter frontend event streams.
     pub async fn emit_checked_local(&self, event: &str, args: MultiValue) -> mlua::Result<()> {
-        self.emit_checked_dispatch(event, args, true).await
+        REPLACING.scope(false, self.emit_checked_dispatch(event, args, true)).await
     }
 
     async fn emit_checked_dispatch(&self, event: &str, args: MultiValue, local_only: bool) -> mlua::Result<()> {
@@ -553,27 +554,26 @@ impl Kernel {
         if Self::in_hook_lifecycle() {
             return;
         }
-        IN_HOOK_LIFECYCLE
-            .scope(true, async move {
-                record_event(hook_event);
-                let Ok(arg) = json_to_lua(self.lua(), &payload) else {
-                    return;
-                };
-                let args = MultiValue::from_vec(vec![arg]);
-                self.tap_event(hook_event, &args).await;
-                for (id, f, plugin) in self.listeners_channel(hook_event, false) {
-                    if !self.alive(hook_event, id) {
-                        continue;
-                    }
-                    self.consume(hook_event, id);
-                    let (r, busy) = timed(mare_shared::lua::call_async::<()>(self.lua(), &f, args.clone())).await;
-                    if let Err(e) = r {
-                        self.report(hook_event, &plugin, &e);
-                    }
-                    self.record_slow_callback(hook_event, &plugin, busy);
+        let lifecycle = IN_HOOK_LIFECYCLE.scope(true, async move {
+            record_event(hook_event);
+            let Ok(arg) = json_to_lua(self.lua(), &payload) else {
+                return;
+            };
+            let args = MultiValue::from_vec(vec![arg]);
+            self.tap_event(hook_event, &args).await;
+            for (id, f, plugin) in self.listeners_channel(hook_event, false) {
+                if !self.alive(hook_event, id) {
+                    continue;
                 }
-            })
-            .await;
+                self.consume(hook_event, id);
+                let (r, busy) = timed(f.call_async::<()>(args.clone())).await;
+                if let Err(e) = r {
+                    self.report(hook_event, &plugin, &e);
+                }
+                self.record_slow_callback(hook_event, &plugin, busy);
+            }
+        });
+        REPLACING.scope(false, lifecycle).await;
     }
 }
 
