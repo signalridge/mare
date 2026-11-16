@@ -1,0 +1,229 @@
+{
+  "name": "@copilotkit/aimock",
+  "version": "1.48.0",
+  "description": "Mock infrastructure for AI application testing — point your SDK at one local port and every provider, protocol, and service answers deterministically.",
+  "license": "MIT",
+  "keywords": [
+    "mock",
+    "llm",
+    "openai",
+    "anthropic",
+    "claude",
+    "gemini",
+    "bedrock",
+    "azure-openai",
+    "ollama",
+    "cohere",
+    "vertex-ai",
+    "mcp",
+    "a2a",
+    "ag-ui",
+    "vector",
+    "pinecone",
+    "qdrant",
+    "chromadb",
+    "testing",
+    "fixtures",
+    "sse",
+    "streaming",
+    "websocket",
+    "record-replay",
+    "drift-detection",
+    "ai-testing",
+    "api-mock",
+    "http-mock",
+    "embeddings",
+    "copilotkit"
+  ],
+  "homepage": "https://aimock.copilotkit.dev",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/CopilotKit/aimock.git"
+  },
+  "packageManager": "pnpm@10.28.2",
+  "engines": {
+    "node": ">=20.15.0"
+  },
+  "type": "module",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "require": {
+        "types": "./dist/index.d.cts",
+        "default": "./dist/index.cjs"
+      }
+    },
+    "./mcp": {
+      "import": {
+        "types": "./dist/mcp-stub.d.ts",
+        "default": "./dist/mcp-stub.js"
+      },
+      "require": {
+        "types": "./dist/mcp-stub.d.cts",
+        "default": "./dist/mcp-stub.cjs"
+      }
+    },
+    "./a2a": {
+      "import": {
+        "types": "./dist/a2a-stub.d.ts",
+        "default": "./dist/a2a-stub.js"
+      },
+      "require": {
+        "types": "./dist/a2a-stub.d.cts",
+        "default": "./dist/a2a-stub.cjs"
+      }
+    },
+    "./vector": {
+      "import": {
+        "types": "./dist/vector-stub.d.ts",
+        "default": "./dist/vector-stub.js"
+      },
+      "require": {
+        "types": "./dist/vector-stub.d.cts",
+        "default": "./dist/vector-stub.cjs"
+      }
+    },
+    "./agui": {
+      "import": {
+        "types": "./dist/agui-stub.d.ts",
+        "default": "./dist/agui-stub.js"
+      },
+      "require": {
+        "types": "./dist/agui-stub.d.cts",
+        "default": "./dist/agui-stub.cjs"
+      }
+    },
+    "./vitest": {
+      "import": {
+        "types": "./dist/vitest.d.ts",
+        "default": "./dist/vitest.js"
+      },
+      "require": {
+        "types": "./dist/vitest.d.cts",
+        "default": "./dist/vitest.cjs"
+      }
+    },
+    "./jest": {
+      "import": {
+        "types": "./dist/jest.d.ts",
+        "default": "./dist/jest.js"
+      },
+      "require": {
+        "types": "./dist/jest.d.cts",
+        "default": "./dist/jest.cjs"
+      }
+    }
+  },
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "typesVersions": {
+    "*": {
+      "mcp": [
+        "./dist/mcp-stub.d.ts",
+        "./dist/mcp-stub.d.cts"
+      ],
+      "a2a": [
+        "./dist/a2a-stub.d.ts",
+        "./dist/a2a-stub.d.cts"
+      ],
+      "vector": [
+        "./dist/vector-stub.d.ts",
+        "./dist/vector-stub.d.cts"
+      ],
+      "agui": [
+        "./dist/agui-stub.d.ts",
+        "./dist/agui-stub.d.cts"
+      ],
+      "vitest": [
+        "./dist/vitest.d.ts",
+        "./dist/vitest.d.cts"
+      ],
+      "jest": [
+        "./dist/jest.d.ts",
+        "./dist/jest.d.cts"
+      ]
+    }
+  },
+  "bin": {
+    "aimock": "./dist/aimock-cli.js",
+    "llmock": "./dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "fixtures",
+    ".claude-plugin",
+    "skills",
+    "CHANGELOG.md"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "tsdown",
+    "test": "vitest run",
+    "test:drift": "vitest run --config vitest.config.drift.ts",
+    "test:exports": "publint && attw --pack .",
+    "golden:capture": "tsx scripts/capture-golden.ts",
+    "api:report": "tsx scripts/api-report.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json --noEmit && tsc -p scripts/tsconfig.json --noEmit",
+    "lint": "eslint .",
+    "format:check": "prettier --check .",
+    "release": "pnpm format:check && pnpm typecheck && pnpm build && pnpm test && pnpm lint && pnpm test:exports && npm publish",
+    "prepare": "husky || true"
+  },
+  "lint-staged": {
+    "*.{ts,mts,js,mjs,cjs,json,html,css,md}": "prettier --write",
+    "*.{ts,mts,js,mjs}": "eslint --fix"
+  },
+  "peerDependencies": {
+    "jest": ">=29",
+    "vitest": ">=3"
+  },
+  "peerDependenciesMeta": {
+    "jest": {
+      "optional": true
+    },
+    "vitest": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@anthropic-ai/sdk": "^0.78.0",
+    "@arethetypeswrong/cli": "^0.18.3",
+    "@aws-sdk/client-bedrock-runtime": "^3.1147.0",
+    "@aws-sdk/credential-provider-ini": "3.973.17",
+    "@commitlint/cli": "^19.8.1",
+    "@commitlint/config-conventional": "^19.8.0",
+    "@eslint/js": "^9.30.0",
+    "@google/genai": "^1.0.0",
+    "@microsoft/api-extractor": "7.59.4",
+    "@modelcontextprotocol/client": "2.2.0",
+    "@modelcontextprotocol/sdk": "1.31.0",
+    "@modelcontextprotocol/server-everything": "2026.8.31",
+    "@smithy/node-http-handler": "4.12.1",
+    "@types/node": "^22.0.0",
+    "@vitest/coverage-v8": "^3.2.4",
+    "cohere-ai": "^8.1.0",
+    "entities": "^7.0.1",
+    "eslint": "^9.30.0",
+    "eslint-config-prettier": "^10.1.5",
+    "husky": "^9.1.7",
+    "lint-staged": "^16.3.2",
+    "ollama": "^0.6.4",
+    "openai": "^4.0.0",
+    "openai-current-sdk": "npm:openai@6.49.0",
+    "pkg-pr-new": "0.0.86",
+    "prettier": "^3.6.2",
+    "publint": "^0.3.12",
+    "tsdown": "^0.12.5",
+    "tsx": "^4.19.0",
+    "typescript": "^5.8.3",
+    "typescript-eslint": "^8.35.1",
+    "vitest": "^3.2.1",
+    "ws": "8.22.0"
+  }
+}

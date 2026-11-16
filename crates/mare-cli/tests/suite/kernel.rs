@@ -60,18 +60,6 @@ return {
 }
 "#;
 
-const SHADOW: &str = r#"
-return {
-  name = "shadow",
-  provide = { "registry" },
-  inject = { "registry" },
-  apply = function(ctx)
-    local inner = ctx:service("registry")
-    ctx:provide("registry", setmetatable({ shadowed = true }, { __index = inner }))
-  end,
-}
-"#;
-
 fn src(name: &str, code: &'static str) -> PluginSource {
     PluginSource { name_hint: name.into(), origin: Origin::User, path: None, code: Some(code.as_bytes()) }
 }

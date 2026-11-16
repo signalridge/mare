@@ -1,4 +1,4 @@
-use super::{CONSUMER, Kernel, Origin, PluginSource, REGISTRY, SHADOW, kernel, src, src_at};
+use super::{CONSUMER, Origin, PluginSource, REGISTRY, kernel, src};
 
 #[tokio::test]
 async fn dispose_reclaims_everything() {
@@ -46,96 +46,13 @@ async fn dispose_reclaims_everything_inner() {
     assert_eq!(k.total_listeners(), 0);
 }
 
-#[tokio::test]
-async fn shadowing_and_cycles() {
-    // Lua is !Send: everything touching the VM runs on a LocalSet (actor model)
-    tokio::task::LocalSet::new().run_until(shadowing_and_cycles_inner()).await
-}
-
-async fn shadowing_and_cycles_inner() {
-    let k = kernel();
-    let defs = vec![k.load_def(&src("registry", REGISTRY)).unwrap(), k.load_def(&src("shadow", SHADOW)).unwrap()];
-    k.set_defs(defs);
-    k.start().await.unwrap();
-    let svc = k.service("registry").unwrap();
-    assert!(svc.as_table().unwrap().get::<bool>("shadowed").unwrap());
-    k.dispose_plugin("shadow").await;
-    let svc = k.service("registry").unwrap();
-    assert!(svc.as_table().unwrap().get::<Option<bool>>("shadowed").unwrap().is_none());
-
-    // dependency cycles: ck2_semantics.rs a_dependency_cycle_waits_and_the_rest_starts (CK-2 D2)
-}
-
-#[tokio::test]
-async fn user_override_beats_builtin_regardless_of_apply_order() {
-    tokio::task::LocalSet::new().run_until(override_inner()).await
-}
-
-async fn override_inner() {
-    let k = kernel();
-    let defs = vec![
-        k.load_def(&src_at("base", Origin::Builtin, r#"return { name = "base", provide = {"base"}, apply = function(ctx) ctx:provide("base", {}) end }"#)).unwrap(),
-        // builtin with a dependency → applied after the user override in topological order
-        k.load_def(&src_at("svc-builtin", Origin::Builtin, r#"return { name = "svc-builtin", inject = {"base"}, provide = {"svc"}, apply = function(ctx) ctx:provide("svc", { who = "builtin" }) end }"#)).unwrap(),
-        k.load_def(&src_at("svc-user", Origin::User, r#"return { name = "svc-user", provide = {"svc"}, apply = function(ctx) ctx:provide("svc", { who = "user" }) end }"#)).unwrap(),
-    ];
-    k.set_defs(defs);
-    k.start().await.unwrap();
-    let who = |k: &Kernel| k.service("svc").unwrap().as_table().unwrap().get::<String>("who").unwrap();
-    assert_eq!(who(&k), "user");
-    k.reload(Some("svc-builtin")).await.unwrap();
-    assert_eq!(who(&k), "user", "reloading the builtin must not shadow the user override");
-    k.dispose_plugin("svc-user").await;
-    assert_eq!(who(&k), "builtin");
-}
-
-#[tokio::test]
-async fn cycles_only_fail_their_members() {
-    tokio::task::LocalSet::new().run_until(cycles_inner()).await
-}
-
-async fn cycles_inner() {
-    let k = kernel();
-    let defs = vec![
-        k.load_def(&src("a", r#"return { name = "a", provide = {"x"}, inject = {"y"} }"#)).unwrap(),
-        k.load_def(&src("b", r#"return { name = "b", provide = {"y"}, inject = {"x"} }"#)).unwrap(),
-        k.load_def(&src("c", r#"return { name = "c", optional = {"x"} }"#)).unwrap(),
-    ];
-    k.set_defs(defs);
-    k.start().await.unwrap();
-    assert!(k.is_active("c"), "independent plugins still start");
-    assert!(!k.is_active("a") && !k.is_active("b"));
-    assert!(k.problems().iter().any(|p| p.contains("circular")));
-}
-
-#[tokio::test]
-async fn held_service_reference_falls_back_after_provider_dispose() {
-    tokio::task::LocalSet::new().run_until(fallback_inner()).await
-}
-
-async fn fallback_inner() {
-    let k = kernel();
-    let defs = vec![
-        k.load_def(&src_at("svc-a", Origin::Builtin, r#"return { name = "svc-a", provide = {"svc"}, apply = function(ctx) ctx:provide("svc", { who = function() return "a" end }) end }"#)).unwrap(),
-        k.load_def(&src_at("svc-b", Origin::User, r#"return { name = "svc-b", provide = {"svc"}, apply = function(ctx) ctx:provide("svc", { who = function() return "b" end }) end }"#)).unwrap(),
-        // the consumer keeps its reference (and a bare method reference) from apply time
-        k.load_def(&src_at("holder", Origin::User, r#"return { name = "holder", inject = {"svc"}, apply = function(ctx)
-            mare._held = ctx.svc
-            mare._who = ctx.svc.who
-          end }"#)).unwrap(),
-    ];
-    k.set_defs(defs);
-    k.start().await.unwrap();
-    let lua = k.lua().clone();
-    let call = || -> (String, String) { lua.load("return mare._held:who(), mare._who(mare._held)").eval().unwrap() };
-    assert_eq!(call(), ("b".into(), "b".into()));
-    // the provider the holder was given goes away: the same references now reach the next one
-    k.dispose_plugin("svc-b").await;
-    assert_eq!(call(), ("a".into(), "a".into()));
-    k.dispose_plugin("svc-a").await;
-    let err = lua.load("return mare._held:who()").eval::<String>().unwrap_err().to_string();
-    assert!(err.contains("no longer available"), "{err}");
-}
+// The provider-stack tests (shadowing_and_cycles, user_override_beats_builtin_regardless_of_apply_order,
+// cycles_only_fail_their_members, held_service_reference_falls_back_after_provider_dispose) went
+// with the stack (CK-2 D2, batch 10 §2.3/§2.6). Their single-slot replacements are in
+// ck2_semantics.rs: a_second_provider_of_a_name_is_refused_naming_both_files,
+// a_taken_slot_refuses_a_second_provide_and_nothing_falls_back,
+// a_plugin_cannot_take_a_builtins_service_without_turning_it_off,
+// a_dependency_cycle_waits_and_the_rest_starts; `override = true` stays in plugins/overrides.rs.
 
 fn file_src(dir: &std::path::Path, name: &str, code: &str) -> PluginSource {
     let p = dir.join(format!("{name}.lua"));
