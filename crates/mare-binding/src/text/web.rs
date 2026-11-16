@@ -3,6 +3,7 @@ use mare_shared::lua::rt_err;
 use mlua::{Lua, Table};
 
 const MAX_INPUT: usize = 5_000_000;
+const MAX_HTML_INPUT: usize = MAX_INPUT * 4;
 const MAX_OUTPUT: usize = 1_000_000;
 const MAX_TAGS: usize = 100_000;
 const MAX_NODES: usize = 50_000;
@@ -127,16 +128,28 @@ fn format_table_cell(content: &str) -> String {
     out
 }
 
-fn format_table_row(cells: &[String], cols: usize) -> String {
-    let mut line = String::from("|");
+struct TableBudget {
+    remaining: std::sync::atomic::AtomicUsize,
+    truncated: std::sync::atomic::AtomicBool,
+}
+
+fn append_bounded_row<'a>(
+    out: &mut String,
+    cols: usize,
+    limit: usize,
+    mut cell_at: impl FnMut(usize) -> &'a str,
+) -> bool {
+    out.push('|');
     for i in 0..cols {
-        let cell = cells.get(i).map(String::as_str).unwrap_or("");
-        line.push(' ');
-        line.push_str(cell);
-        line.push_str(" |");
+        if out.len() >= limit {
+            return false;
+        }
+        out.push(' ');
+        out.push_str(cell_at(i));
+        out.push_str(" |");
     }
-    line.push('\n');
-    line
+    out.push('\n');
+    out.len() < limit
 }
 
 fn extract_tr_cells(
@@ -168,7 +181,13 @@ fn extract_tr_cells(
 fn render_gfm_table(
     handlers: &dyn htmd::element_handler::Handlers,
     element: htmd::Element,
+    budget: &TableBudget,
 ) -> Option<htmd::element_handler::HandlerResult> {
+    let limit = budget.remaining.load(std::sync::atomic::Ordering::Relaxed);
+    if limit == 0 {
+        budget.truncated.store(true, std::sync::atomic::Ordering::Relaxed);
+        return Some(String::new().into());
+    }
     let mut captions = Vec::new();
     let mut rows: Vec<(Vec<String>, Vec<&'static str>, bool)> = Vec::new();
     for child in element.node.children.borrow().iter() {
@@ -216,18 +235,39 @@ fn render_gfm_table(
     }
     let mut out = String::from("\n\n");
     for cap in captions {
+        if out.len() >= limit {
+            budget.truncated.store(true, std::sync::atomic::Ordering::Relaxed);
+            break;
+        }
         out.push_str(&cap);
         out.push('\n');
     }
     let has_header = rows.first().is_some_and(|(_, _, is_header)| *is_header);
+    let mut hit_limit = false;
     for (idx, (cells, aligns, _)) in rows.iter().enumerate() {
-        out.push_str(&format_table_row(cells, cols));
-        if idx == 0 && has_header {
-            let sep: Vec<String> = (0..cols).map(|i| aligns.get(i).copied().unwrap_or("---").to_owned()).collect();
-            out.push_str(&format_table_row(&sep, cols));
+        if !append_bounded_row(&mut out, cols, limit, |i| cells.get(i).map(String::as_str).unwrap_or("")) {
+            hit_limit = true;
+            break;
+        }
+        if idx == 0
+            && has_header
+            && !append_bounded_row(&mut out, cols, limit, |i| aligns.get(i).copied().unwrap_or("---"))
+        {
+            hit_limit = true;
+            break;
         }
     }
-    out.push('\n');
+    if hit_limit {
+        budget.truncated.store(true, std::sync::atomic::Ordering::Relaxed);
+    } else {
+        out.push('\n');
+    }
+    let used = out.len();
+    let _ = budget.remaining.try_update(
+        std::sync::atomic::Ordering::Relaxed,
+        std::sync::atomic::Ordering::Relaxed,
+        |cur| Some(cur.saturating_sub(used)),
+    );
     Some(out.into())
 }
 
@@ -247,6 +287,11 @@ fn html(
     if input.bytes().filter(|b| *b == b'<').take(max_tags + 1).count() > max_tags {
         return Err("HTML exceeds max_tags complexity budget".into());
     }
+    let budget = std::sync::Arc::new(TableBudget {
+        remaining: std::sync::atomic::AtomicUsize::new(max_output.saturating_add(1)),
+        truncated: std::sync::atomic::AtomicBool::new(false),
+    });
+    let budget_handler = budget.clone();
     let converter = htmd::HtmlToMarkdown::builder()
         .options(htmd::options::Options {
             bullet_list_marker: htmd::options::BulletListMarker::Dash,
@@ -254,7 +299,12 @@ fn html(
             ..Default::default()
         })
         .skip_tags(vec!["script", "style", "head", "template", "noscript"])
-        .add_handler(vec!["table"], render_gfm_table)
+        .add_handler(
+            vec!["table"],
+            move |handlers: &dyn htmd::element_handler::Handlers, element: htmd::Element<'_>| {
+                render_gfm_table(handlers, element, &budget_handler)
+            },
+        )
         .build();
     let tree = converter.html_to_tree(input).map_err(|e| e.to_string())?;
     let mut pending = vec![(tree.clone(), 0usize)];
@@ -283,7 +333,7 @@ fn html(
         visible.extend(children.iter().cloned());
     }
     let output = converter.tree_to_markdown(&tree);
-    let truncated = output.len() > max_output;
+    let truncated = output.len() > max_output || budget.truncated.load(std::sync::atomic::Ordering::Relaxed);
     Ok((String::from_utf8_lossy(super::cut(output.as_bytes(), max_output, false, false)).into_owned(), truncated))
 }
 
@@ -306,7 +356,7 @@ pub(super) fn install(lua: &Lua, t: &Table) -> mlua::Result<()> {
                 Ok(n)
             };
             let limits = (
-                get("max_bytes", MAX_INPUT, MAX_INPUT),
+                get("max_bytes", MAX_HTML_INPUT, MAX_HTML_INPUT),
                 get("max_output_bytes", MAX_OUTPUT, MAX_OUTPUT),
                 get("max_tags", MAX_TAGS, MAX_TAGS),
                 get("max_nodes", MAX_NODES, MAX_NODES),
@@ -449,5 +499,38 @@ mod decoding_prefixes {
         assert!(
             html("<p>a</p><p>b</p>", MAX_INPUT, MAX_OUTPUT, 3, MAX_NODES, MAX_DEPTH).unwrap_err().contains("max_tags")
         );
+    }
+
+    #[test]
+    fn wide_sparse_html_table_respects_output_budget() {
+        // ~324 KB page: 1 row with 12,000 empty cells + 12,000 rows with 1 empty cell.
+        // Well under MAX_INPUT (5 MB), MAX_TAGS (100k), MAX_NODES (50k), but naive
+        // rectangular padding to max_cols would allocate ~432 MB.
+        let wide_row = format!("<tr>{}</tr>", "<td></td>".repeat(12_000));
+        let narrow_rows = "<tr><td></td></tr>".repeat(12_000);
+        let page = format!("<table>{wide_row}{narrow_rows}</table>");
+        assert!(page.len() < 400_000, "unexpected page size: {}", page.len());
+
+        let start = std::time::Instant::now();
+        let (md, truncated) = html(&page, MAX_INPUT, 100_000, MAX_TAGS, MAX_NODES, MAX_DEPTH).unwrap();
+        let elapsed = start.elapsed();
+
+        assert!(truncated, "wide sparse table must be marked truncated");
+        assert!(md.len() <= 100_000, "output exceeded budget: {}", md.len());
+        assert!(elapsed < std::time::Duration::from_secs(2), "conversion took too long: {elapsed:?}");
+    }
+
+    #[test]
+    fn multibyte_expansion_under_raw_limit_succeeds() {
+        // 3 MB of Windows-1252 0xe9 ('é') is under MAX_INPUT (5 MB) raw bytes,
+        // but expands to ~6 MB in UTF-8 after decoding.
+        let mut raw = b"<p>".to_vec();
+        raw.extend(std::iter::repeat_n(0xe9u8, 3_000_000));
+        raw.extend_from_slice(b"</p>");
+        let decoded = decode(&raw, "windows-1252", true).unwrap();
+        assert!(decoded.len() > MAX_INPUT, "expected UTF-8 expansion > MAX_INPUT, got {}", decoded.len());
+        let (md, truncated) = html(&decoded, MAX_HTML_INPUT, MAX_OUTPUT, MAX_TAGS, MAX_NODES, MAX_DEPTH).unwrap();
+        assert!(truncated);
+        assert!(md.starts_with("é"));
     }
 }

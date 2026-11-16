@@ -491,7 +491,87 @@ struct ResolverGuard;
 impl Drop for ResolverGuard {
     fn drop(&mut self) {
         mare_binding::netauth::set_resolver_override(None);
+        mare_binding::netauth::set_resolver_delay(None);
     }
+}
+
+struct EnvVarGuard {
+    saved: Vec<(&'static str, Option<String>)>,
+}
+
+impl EnvVarGuard {
+    fn set(vars: &[(&'static str, &str)]) -> Self {
+        let mut saved = Vec::with_capacity(vars.len());
+        for &(k, v) in vars {
+            saved.push((k, std::env::var(k).ok()));
+            unsafe { std::env::set_var(k, v) };
+        }
+        Self { saved }
+    }
+}
+
+impl Drop for EnvVarGuard {
+    fn drop(&mut self) {
+        for (k, v) in self.saved.drain(..) {
+            match v {
+                Some(val) => unsafe { std::env::set_var(k, val) },
+                None => unsafe { std::env::remove_var(k) },
+            }
+        }
+    }
+}
+
+/// Minimal upstream HTTP CONNECT proxy: records request lines and tunnels `CONNECT <host>:<port>`
+/// to `127.0.0.1:<port>`. Non-CONNECT requests are recorded and closed with 400.
+fn upstream_connect_proxy() -> (u16, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    use std::io::{Read, Write};
+    let srv = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = srv.local_addr().unwrap().port();
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
+    let s2 = seen.clone();
+    std::thread::spawn(move || {
+        for c in srv.incoming() {
+            let Ok(mut c) = c else { break };
+            let s2 = s2.clone();
+            std::thread::spawn(move || {
+                let mut head = vec![];
+                let mut b = [0u8; 1];
+                while !head.ends_with(b"\r\n\r\n") {
+                    if c.read(&mut b).unwrap_or(0) == 0 {
+                        return;
+                    }
+                    head.push(b[0]);
+                }
+                let text = String::from_utf8_lossy(&head).into_owned();
+                let line = text.lines().next().unwrap_or("").to_string();
+                s2.lock().unwrap().push(line.clone());
+                if !line.starts_with("CONNECT ") {
+                    let _ = c.write_all(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n");
+                    return;
+                }
+                let target_port: u16 = line
+                    .split_whitespace()
+                    .nth(1)
+                    .and_then(|t| t.rsplit(':').next())
+                    .and_then(|p| p.parse().ok())
+                    .unwrap_or(0);
+                let Ok(mut t) = std::net::TcpStream::connect(("127.0.0.1", target_port)) else {
+                    let _ = c.write_all(b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n");
+                    return;
+                };
+                if c.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n").is_err() {
+                    return;
+                }
+                let (mut c2, mut t2) = (c.try_clone().unwrap(), t.try_clone().unwrap());
+                std::thread::spawn(move || {
+                    let _ = std::io::copy(&mut c2, &mut t2);
+                });
+                let _ = std::io::copy(&mut t, &mut c);
+                let _ = c.shutdown(std::net::Shutdown::Both);
+            });
+        }
+    });
+    (port, seen)
 }
 
 fn redirect_resp(location: &str) -> Resp {
@@ -600,21 +680,27 @@ async fn web_fetch_model_tool_enforces_readonly_approvals_ssrf_and_redirects() {
         }
 
         // 3. Non-public addresses (SSRF) + 4. Hop-by-hop redirects via real model tool web_fetch.
+        // Hold TestEnv's process-wide lock before replacing the global DNS override (Should-fix 1).
         {
+            let env = TestEnv::new().await;
             let _guard = ResolverGuard;
             let ip: std::net::IpAddr = "127.0.0.1".parse().unwrap();
+            let pub_ip: std::net::IpAddr = "93.184.216.34".parse().unwrap();
+            let fake_ip: std::net::IpAddr = "198.18.0.5".parse().unwrap();
             mare_binding::netauth::set_resolver_override(Some(std::collections::HashMap::from([
-                ("good.test".to_string(), vec![ip]),
-                ("evil.test".to_string(), vec![ip]),
+                ("public.test".to_string(), vec![pub_ip]),
                 ("rebind.test".to_string(), vec![ip]),
+                ("fake.test".to_string(), vec![fake_ip]),
             ])));
+            server.route("/to-rebind", vec![redirect_resp(&format!("http://rebind.test:{port}/steal"))]);
             {
-                let env = TestEnv::new().await;
                 let script = json!([
                     { "tool_calls": [{ "name": "web_fetch", "arguments": { "url": format!("http://rebind.test:{port}/plain") } }] },
                     { "text": "ssrf-rebind" },
                     { "tool_calls": [{ "name": "web_fetch", "arguments": { "url": "http://198.18.0.5/plain" } }] },
-                    { "text": "ssrf-fakeip" }
+                    { "text": "ssrf-fakeip" },
+                    { "tool_calls": [{ "name": "web_fetch", "arguments": { "url": "http://fake.test/plain" } }] },
+                    { "text": "ssrf-fake-host" }
                 ]);
                 let mut b = env
                     .host()
@@ -625,7 +711,7 @@ async fn web_fetch_model_tool_enforces_readonly_approvals_ssrf_and_redirects() {
                             "permissions": {
                                 "enabled": true,
                                 "preset": "auto",
-                                "network": { "default": "deny", "allow": ["good.test", "rebind.test"], "allow_local": false }
+                                "network": { "default": "deny", "allow": ["public.test", "rebind.test", "fake.test"], "allow_local": false }
                             },
                             "approvals": { "policy": "never" },
                             "web-fetch-http": { "redirect": "follow" }
@@ -634,21 +720,45 @@ async fn web_fetch_model_tool_enforces_readonly_approvals_ssrf_and_redirects() {
                 b.opts.project_trusted = true;
                 let h = b.build().await;
                 let r_rebind = h.prompt("rebind", json!({})).await.unwrap();
-                assert!(r_rebind.to_string().contains("WEB_BLOCKED_URL"), "{r_rebind}");
+                assert!(
+                    r_rebind.to_string().contains("WEB_BLOCKED_URL")
+                        && r_rebind.to_string().contains("local/private"),
+                    "{r_rebind}"
+                );
 
                 let r_fakeip = h.prompt("fakeip", json!({})).await.unwrap();
                 assert!(r_fakeip.to_string().contains("WEB_BLOCKED_URL"), "{r_fakeip}");
+
+                // Default net.fake_ip = "off" rejects 198.18.x.x even for an allowlisted hostname.
+                let r_fake_host = h.prompt("fakehost", json!({})).await.unwrap();
+                assert!(
+                    r_fake_host.to_string().contains("WEB_BLOCKED_URL")
+                        && r_fake_host.to_string().contains("local/private"),
+                    "{r_fake_host}"
+                );
                 h.shutdown().await;
             }
+            drop(env);
 
-            // Now with allow_local = true for good.test, verify redirect hops to evil.test and 198.18.0.5 are blocked.
+            // Redirect to an allowlisted domain (`rebind.test`) that resolves to 127.0.0.1 must be
+            // rejected by the non-public IP check (not masked by whitelist), and never hit /steal.
             {
                 let env2 = TestEnv::new().await;
+                let _guard2 = ResolverGuard;
+                mare_binding::netauth::set_resolver_override(Some(std::collections::HashMap::from([
+                    ("public.test".to_string(), vec![pub_ip]),
+                    ("rebind.test".to_string(), vec![ip]),
+                ])));
+                let (proxy_port, proxy_reqs) = upstream_connect_proxy();
+                let proxy_url = format!("http://127.0.0.1:{proxy_port}");
+                let _env_guard = EnvVarGuard::set(&[
+                    ("HTTP_PROXY", &proxy_url),
+                    ("HTTPS_PROXY", &proxy_url),
+                    ("NO_PROXY", ""),
+                ]);
                 let script2 = json!([
-                    { "tool_calls": [{ "name": "web_fetch", "arguments": { "url": format!("http://good.test:{port}/to-evil") } }] },
-                    { "text": "redir-evil" },
-                    { "tool_calls": [{ "name": "web_fetch", "arguments": { "url": format!("http://good.test:{port}/to-fakeip") } }] },
-                    { "text": "redir-fakeip" }
+                    { "tool_calls": [{ "name": "web_fetch", "arguments": { "url": format!("http://public.test:{port}/to-rebind") } }] },
+                    { "text": "redir-rebind" }
                 ]);
                 let mut b2 = env2
                     .host()
@@ -659,7 +769,7 @@ async fn web_fetch_model_tool_enforces_readonly_approvals_ssrf_and_redirects() {
                             "permissions": {
                                 "enabled": true,
                                 "preset": "auto",
-                                "network": { "default": "deny", "allow": ["good.test"], "allow_local": true }
+                                "network": { "default": "deny", "allow": ["public.test", "rebind.test"], "allow_local": false }
                             },
                             "approvals": { "policy": "never" },
                             "web-fetch-http": { "redirect": "follow" }
@@ -667,12 +777,17 @@ async fn web_fetch_model_tool_enforces_readonly_approvals_ssrf_and_redirects() {
                     }));
                 b2.opts.project_trusted = true;
                 let h2 = b2.build().await;
-                let r_evil = h2.prompt("evil", json!({})).await.unwrap();
-                assert!(r_evil.to_string().contains("WEB_BLOCKED_URL"), "{r_evil}");
-
-                let r_rfake = h2.prompt("rfake", json!({})).await.unwrap();
-                assert!(r_rfake.to_string().contains("WEB_BLOCKED_URL"), "{r_rfake}");
+                let r_rebind = h2.prompt("rebind", json!({})).await.unwrap();
+                assert!(
+                    r_rebind.to_string().contains("WEB_BLOCKED_URL")
+                        && r_rebind.to_string().contains("local/private"),
+                    "{r_rebind}"
+                );
                 assert_eq!(server.count("/steal"), 0);
+                assert_eq!(
+                    proxy_reqs.lock().unwrap().as_slice(),
+                    [format!("CONNECT 93.184.216.34:{port} HTTP/1.1")]
+                );
                 h2.shutdown().await;
             }
         }
@@ -864,4 +979,324 @@ async fn web_fetch_rpc_enforces_readonly_approvals_ssrf_and_redirects() {
         drop(rpc);
         assert!(child.wait().unwrap().success());
     }
+}
+
+#[tokio::test]
+async fn web_fetch_rpc_blocks_allowlisted_redirect_to_private_ip_via_proxy() {
+    // Item 5 (RPC path): `rebind.test` is in `allow`, so only the resolved non-public IP check
+    // rejects the redirect hop. Removing the IP check causes `rebind.test` to hit `/steal`.
+    local(async {
+        let server = MockServer::start().await;
+        let port = host_port(&server.base);
+        server.route("/to-rebind", vec![redirect_resp(&format!("http://rebind.test:{port}/steal"))]);
+        server.route("/steal", vec![resp_with(200, "text/plain", "stolen")]);
+
+        let env = TestEnv::new().await;
+        let _guard = ResolverGuard;
+        let pub_ip: std::net::IpAddr = "93.184.216.34".parse().unwrap();
+        let priv_ip: std::net::IpAddr = "127.0.0.1".parse().unwrap();
+        mare_binding::netauth::set_resolver_override(Some(std::collections::HashMap::from([
+            ("public.test".to_string(), vec![pub_ip]),
+            ("rebind.test".to_string(), vec![priv_ip]),
+        ])));
+        let (proxy_port, proxy_reqs) = upstream_connect_proxy();
+        let proxy_url = format!("http://127.0.0.1:{proxy_port}");
+        let _env_guard = EnvVarGuard::set(&[("HTTP_PROXY", &proxy_url), ("NO_PROXY", "")]);
+
+        let mut b = env.host().no_session().config(json!({
+            "plugins": {
+                "permissions": {
+                    "enabled": true,
+                    "preset": "auto",
+                    "network": { "default": "deny", "allow": ["public.test", "rebind.test"], "allow_local": false }
+                },
+                "approvals": { "policy": "never" },
+                "web-fetch-http": { "redirect": "follow" }
+            }
+        }));
+        b.opts.mode = mare_shared::ui::Mode::Rpc;
+        b.opts.project_trusted = true;
+        let h = b.build().await;
+
+        let lua = h.lua();
+        let ctx = lua.create_table().unwrap();
+        let tok = mare_binding::task::Token(tokio_util::sync::CancellationToken::new());
+        ctx.set("cancel", lua.create_userdata(tok).unwrap()).unwrap();
+        let req = mare_shared::lua::json_to_lua(lua, &json!({ "url": format!("http://public.test:{port}/to-rebind") }))
+            .unwrap();
+        let err = h
+            .call_service_confined("web", "fetch", mlua::MultiValue::from_vec(vec![req, mlua::Value::Table(ctx)]))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("WEB_BLOCKED_URL") && err.contains("local/private"), "unexpected error: {err}");
+        assert_eq!(server.count("/steal"), 0);
+        assert_eq!(proxy_reqs.lock().unwrap().as_slice(), [format!("CONNECT 93.184.216.34:{port} HTTP/1.1")]);
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn web_fetch_proxy_pins_ip_across_http_https_redirects_and_fake_ip() {
+    // Items 1 & 2 (ref: dsh proxy.spec.ts:71-101):
+    // - HTTP & HTTPS via upstream proxy pin the authorized IP (`CONNECT <pinned_ip>:<port>`) on every hop.
+    // - Fake-IP (198.18.x.x) is rejected by default (`net.fake_ip = "off"`) and via remote proxy even when `"auto"`.
+    local(async {
+        let server = MockServer::start().await;
+        let port = host_port(&server.base);
+        server.route("/hop1", vec![redirect_resp(&format!("http://hop2.test:{port}/hop2"))]);
+        server.route("/hop2", vec![resp_with(200, "text/plain", "pinned-redirect-ok")]);
+
+        // Minimal TCP listener for https:// CONNECT check: proxy must receive CONNECT <pinned_ip>:<port>.
+        let tls_srv = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let tls_port = tls_srv.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for c in tls_srv.incoming().flatten() {
+                drop(c);
+            }
+        });
+
+        let env = TestEnv::new().await;
+        let _guard = ResolverGuard;
+        let pub_ip: std::net::IpAddr = "93.184.216.34".parse().unwrap();
+        let fake_ip: std::net::IpAddr = "198.18.0.5".parse().unwrap();
+        mare_binding::netauth::set_resolver_override(Some(std::collections::HashMap::from([
+            ("hop1.test".to_string(), vec![pub_ip]),
+            ("hop2.test".to_string(), vec![pub_ip]),
+            ("tls.test".to_string(), vec![pub_ip]),
+            ("fake.test".to_string(), vec![fake_ip]),
+        ])));
+        let (proxy_port, proxy_reqs) = upstream_connect_proxy();
+        let proxy_url = format!("http://127.0.0.1:{proxy_port}");
+        let _env_guard = EnvVarGuard::set(&[
+            ("HTTP_PROXY", &proxy_url),
+            ("HTTPS_PROXY", &proxy_url),
+            ("NO_PROXY", ""),
+        ]);
+
+        let script = json!([
+            { "tool_calls": [{ "name": "web_fetch", "arguments": { "url": format!("http://hop1.test:{port}/hop1") } }] },
+            { "text": "http-redir" },
+            { "tool_calls": [{ "name": "web_fetch", "arguments": { "url": format!("https://tls.test:{tls_port}/") } }] },
+            { "text": "https-connect" },
+            { "tool_calls": [{ "name": "web_fetch", "arguments": { "url": format!("http://fake.test:{port}/hop2") } }] },
+            { "text": "fake-blocked" }
+        ]);
+        let mut b = env
+            .host()
+            .faux(script)
+            .args(json!({ "no_session": true }))
+            .config(json!({
+                "plugins": {
+                    "permissions": {
+                        "enabled": true,
+                        "preset": "auto",
+                        "network": {
+                            "default": "deny",
+                            "allow": ["hop1.test", "hop2.test", "tls.test", "fake.test"],
+                            "allow_local": false
+                        }
+                    },
+                    "approvals": { "policy": "never" },
+                    "web-fetch-http": { "redirect": "follow" }
+                }
+            }));
+        b.opts.project_trusted = true;
+        let h = b.build().await;
+
+        let r1 = h.prompt("http-redir", json!({})).await.unwrap().to_string();
+        assert!(r1.contains("pinned-redirect-ok"), "{r1}");
+
+        // HTTPS fails at TLS handshake (dummy TCP listener closes), AFTER proxy receives CONNECT 93.184.216.34:<tls_port>.
+        let _ = h.prompt("https-connect", json!({})).await.unwrap();
+
+        let r3 = h.prompt("fake-blocked", json!({})).await.unwrap().to_string();
+        assert!(r3.contains("WEB_BLOCKED_URL"), "{r3}");
+
+        let seen = proxy_reqs.lock().unwrap().clone();
+        assert_eq!(
+            seen,
+            vec![
+                format!("CONNECT 93.184.216.34:{port} HTTP/1.1"),
+                format!("CONNECT 93.184.216.34:{port} HTTP/1.1"),
+                format!("CONNECT 93.184.216.34:{tls_port} HTTP/1.1"),
+            ],
+            "proxy must receive pinned IP CONNECT for every HTTP/HTTPS hop and never for fake.test: {seen:?}"
+        );
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn web_fetch_enforces_size_and_timeout_bounds_and_closes_connections() {
+    // Items 4 & 6 (ref: dsh fetch-http.spec.ts:435-453, 471-503):
+    // - Declared Content-Length > max_response_bytes -> WEB_FETCH_TOO_LARGE
+    // - Chunked stream > max_response_bytes -> truncated=true, <= max_response_bytes, early server close
+    // - Stalled headers -> WEB_FETCH_TIMEOUT + connection closed
+    // - Stalled body -> WEB_FETCH_TIMEOUT + connection closed
+    // - Hanging DNS lookup -> WEB_FETCH_TIMEOUT promptly
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    local(async {
+        // 1. Declared Content-Length > max_response_bytes (500)
+        let srv_cl = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port_cl = srv_cl.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            if let Ok((mut s, _)) = srv_cl.accept().await {
+                let mut buf = [0u8; 1024];
+                let _ = s.read(&mut buf).await;
+                let _ = s
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 5000\r\n\r\nhello")
+                    .await;
+                let _ = s.shutdown().await;
+            }
+        });
+
+        // 2. Chunked stream (no Content-Length) exceeding max_response_bytes (500): tracks bytes_sent & early close
+        let srv_chunk = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port_chunk = srv_chunk.local_addr().unwrap().port();
+        let chunk_sent = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let chunk_closed = std::sync::Arc::new(tokio::sync::Notify::new());
+        let chunk_sent_c = chunk_sent.clone();
+        let chunk_closed_c = chunk_closed.clone();
+        tokio::spawn(async move {
+            if let Ok((mut s, _)) = srv_chunk.accept().await {
+                let mut buf = [0u8; 1024];
+                let _ = s.read(&mut buf).await;
+                let _ = s
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\r\n")
+                    .await;
+                let chunk = vec![b'a'; 200];
+                for _ in 0..20 {
+                    let hdr = format!("{:x}\r\n", chunk.len());
+                    if s.write_all(hdr.as_bytes()).await.is_err()
+                        || s.write_all(&chunk).await.is_err()
+                        || s.write_all(b"\r\n").await.is_err()
+                    {
+                        break;
+                    }
+                    chunk_sent_c.fetch_add(chunk.len(), std::sync::atomic::Ordering::SeqCst);
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+                chunk_closed_c.notify_one();
+            }
+        });
+
+        // 3. Stalled headers -> timeout & close
+        let srv_hdr = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port_hdr = srv_hdr.local_addr().unwrap().port();
+        let hdr_closed = std::sync::Arc::new(tokio::sync::Notify::new());
+        let hdr_closed_c = hdr_closed.clone();
+        tokio::spawn(async move {
+            if let Ok((mut s, _)) = srv_hdr.accept().await {
+                let mut buf = [0u8; 1024];
+                let _ = s.read(&mut buf).await;
+                let mut sink = [0u8; 64];
+                let _ = s.read(&mut sink).await; // returns 0 when client closes
+                hdr_closed_c.notify_one();
+            }
+        });
+
+        // 4. Stalled body -> timeout & close
+        let srv_body = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port_body = srv_body.local_addr().unwrap().port();
+        let body_closed = std::sync::Arc::new(tokio::sync::Notify::new());
+        let body_closed_c = body_closed.clone();
+        tokio::spawn(async move {
+            if let Ok((mut s, _)) = srv_body.accept().await {
+                let mut buf = [0u8; 1024];
+                let _ = s.read(&mut buf).await;
+                let _ = s
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 100\r\n\r\npart")
+                    .await;
+                let mut sink = [0u8; 64];
+                let _ = s.read(&mut sink).await;
+                body_closed_c.notify_one();
+            }
+        });
+
+        let env = TestEnv::new().await;
+        let _guard = ResolverGuard;
+        mare_binding::netauth::set_resolver_override(Some(std::collections::HashMap::from([(
+            "slow-dns.test".to_string(),
+            vec!["127.0.0.1".parse().unwrap()],
+        )])));
+        let mut b = env
+            .host()
+            .no_session()
+            .config(json!({
+                "plugins": {
+                    "permissions": {
+                        "enabled": true,
+                        "preset": "auto",
+                        "network": { "default": "deny", "allow": ["127.0.0.1", "slow-dns.test"], "allow_local": true }
+                    },
+                    "approvals": { "policy": "never" },
+                    "web-fetch-http": { "max_response_bytes": 500, "max_output_bytes": 500, "timeout_ms": 150 }
+                }
+            }));
+        b.opts.project_trusted = true;
+        let h = b.build().await;
+        expose(&h);
+        global(&h, "U_CL", format!("http://127.0.0.1:{port_cl}/"));
+        global(&h, "U_CHUNK", format!("http://127.0.0.1:{port_chunk}/"));
+        global(&h, "U_HDR", format!("http://127.0.0.1:{port_hdr}/"));
+        global(&h, "U_BODY", format!("http://127.0.0.1:{port_body}/"));
+
+        let (ok_cl, err_cl, ch_len, ch_trunc, ok_hdr, err_hdr, ok_body, err_body): (
+            bool,
+            String,
+            usize,
+            bool,
+            bool,
+            String,
+            bool,
+            String,
+        ) = eval(
+            &h,
+            r#"
+            local tok = { cancel = mare.task.token() }
+            local ok_cl, err_cl = pcall(function() return C.web:fetch({ url = U_CL }, tok) end)
+            local ch = C.web:fetch({ url = U_CHUNK }, tok)
+            local ok_hdr, err_hdr = pcall(function() return C.web:fetch({ url = U_HDR }, tok) end)
+            local ok_body, err_body = pcall(function() return C.web:fetch({ url = U_BODY }, tok) end)
+            return ok_cl, tostring(err_cl), #ch.content, ch.truncated, ok_hdr, tostring(err_hdr), ok_body, tostring(err_body)
+            "#,
+        )
+        .await;
+
+        assert!(!ok_cl && err_cl.contains("WEB_FETCH_TOO_LARGE"), "{err_cl}");
+        assert!(ch_trunc && ch_len == 500, "len={ch_len} trunc={ch_trunc}");
+        tokio::time::timeout(std::time::Duration::from_secs(2), chunk_closed.notified()).await.unwrap();
+        assert!(chunk_sent.load(std::sync::atomic::Ordering::SeqCst) < 4000, "server kept sending after cap");
+
+        assert!(!ok_hdr && err_hdr.contains("WEB_FETCH_TIMEOUT"), "{err_hdr}");
+        tokio::time::timeout(std::time::Duration::from_secs(2), hdr_closed.notified()).await.unwrap();
+
+        assert!(!ok_body && err_body.contains("WEB_FETCH_TIMEOUT"), "{err_body}");
+        tokio::time::timeout(std::time::Duration::from_secs(2), body_closed.notified()).await.unwrap();
+
+        // 5. Hanging DNS lookup must be interrupted by timeout_ms = 150ms (well under 5s delay).
+        mare_binding::netauth::set_resolver_delay(Some(std::time::Duration::from_secs(5)));
+        let start = std::time::Instant::now();
+        let lua = h.lua();
+        let ctx = lua.create_table().unwrap();
+        let tok = mare_binding::task::Token(tokio_util::sync::CancellationToken::new());
+        ctx.set("cancel", lua.create_userdata(tok).unwrap()).unwrap();
+        let req = mare_shared::lua::json_to_lua(lua, &json!({ "url": "http://slow-dns.test/" })).unwrap();
+        let err_dns = h
+            .call_service_confined("web", "fetch", mlua::MultiValue::from_vec(vec![req, mlua::Value::Table(ctx)]))
+            .await
+            .unwrap_err()
+            .to_string();
+        let dns_elapsed = start.elapsed();
+        mare_binding::netauth::set_resolver_delay(None);
+        assert!(err_dns.contains("WEB_FETCH_TIMEOUT"), "{err_dns}");
+        assert!(dns_elapsed < std::time::Duration::from_secs(2), "DNS wait ignored timeout_ms: {dns_elapsed:?}");
+
+        h.shutdown().await;
+    })
+    .await
 }

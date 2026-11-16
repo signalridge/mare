@@ -49,6 +49,7 @@ pub struct Response {
     /// idle watchdog (SPEC §8.1 part one, dsh `adapter.ts:68-77`): no bytes at all for this long
     /// fails the read. Measured on raw bytes, so SSE heartbeat comments count as activity.
     idle: Option<Duration>,
+    deadline: Option<tokio::time::Instant>,
     last_activity: std::sync::Arc<std::sync::Mutex<std::time::Instant>>,
 }
 
@@ -114,26 +115,45 @@ fn stamped(s: ByteStream, last: std::sync::Arc<std::sync::Mutex<std::time::Insta
     }))
 }
 
-/// `next()` on a stream under the cancel/close token and the idle watchdog: wakes when the idle
-/// period since the last *byte* (not the last parsed event) has passed, or on cancel/`close()`.
+/// `next()` on a stream under the cancel/close token, overall request deadline, and idle watchdog:
+/// wakes on cancel/`close()`, when the deadline passes, or when the idle period since the last
+/// *byte* (not the last parsed event) has passed.
 async fn next_watched<S: Stream + Unpin>(this: &Response, s: &mut S) -> mlua::Result<Option<S::Item>> {
     if this.close_token.is_cancelled() {
         return Err(rt_err("aborted"));
     }
-    let Some(idle) = this.idle else {
+    if this.idle.is_none() && this.deadline.is_none() {
         return tokio::select! {
             biased;
             _ = this.close_token.cancelled() => Err(rt_err("aborted")),
             v = s.next() => Ok(v),
         };
-    };
+    }
     let mut next = s.next();
     loop {
-        let since = this.last_activity.lock().map(|l| l.elapsed()).unwrap_or_default();
-        if since >= idle {
-            return Err(rt_err(format!("{TRANSPORT}stream idle for {}s", idle.as_secs())));
-        }
-        let wait = tokio::time::sleep(idle - since);
+        let idle_wait = match this.idle {
+            Some(idle) => {
+                let since = this.last_activity.lock().map(|l| l.elapsed()).unwrap_or_default();
+                if since >= idle {
+                    return Err(rt_err(format!("{TRANSPORT}stream idle for {}s", idle.as_secs())));
+                }
+                Some(idle - since)
+            }
+            None => None,
+        };
+        let deadline_wait = match this.deadline {
+            Some(dl) => match dl.checked_duration_since(tokio::time::Instant::now()) {
+                Some(rem) if !rem.is_zero() => Some(rem),
+                _ => return Err(rt_err(format!("{TRANSPORT}request timed out"))),
+            },
+            None => None,
+        };
+        let wait_dur = match (idle_wait, deadline_wait) {
+            (Some(a), Some(b)) => a.min(b),
+            (Some(a), None) | (None, Some(a)) => a,
+            (None, None) => unreachable!("checked above"),
+        };
+        let wait = tokio::time::sleep(wait_dur);
         tokio::select! {
             biased;
             _ = this.close_token.cancelled() => return Err(rt_err("aborted")),
@@ -189,7 +209,11 @@ impl UserData for Response {
                 Ok(Some(Ok(b))) => Ok(Value::String(lua.create_string(&b)?)),
                 Ok(Some(Err(e))) => {
                     g.take();
-                    Err(rt_err(format!("{TRANSPORT}{e}")))
+                    if e.is_timeout() {
+                        Err(rt_err(format!("{TRANSPORT}request timed out: {e}")))
+                    } else {
+                        Err(rt_err(format!("{TRANSPORT}{e}")))
+                    }
                 }
                 Ok(None) => {
                     g.take();
@@ -1144,6 +1168,7 @@ async fn send_authorized(
     p: &Parts,
     url: &str,
     tok: &Option<CancellationToken>,
+    deadline: Option<tokio::time::Instant>,
 ) -> mlua::Result<(reqwest::Response, Option<ShimGuard>)> {
     let mut url = url::Url::parse(url)
         .map_err(|e| rt_err(format!("invalid url {}: {e}", mare_shared::redact::redact_str(url))))?;
@@ -1151,7 +1176,6 @@ async fn send_authorized(
     let mut with_body = true;
     let first_host = url.host_str().unwrap_or_default().to_string();
     let first_origin = url.origin();
-    let deadline = p.timeout.map(|timeout| tokio::time::Instant::now() + timeout);
     let approver = crate::netauth::approver(lua);
     for hop in 0..=p.max_redirects {
         if !matches!(url.scheme(), "http" | "https") {
@@ -1175,7 +1199,20 @@ async fn send_authorized(
             crate::netauth::FakeIpMode::Off => crate::netauth::FakeIpMode::Off,
             crate::netauth::FakeIpMode::Auto => np.fake_ip,
         };
-        let target = match np.authorize_target(&host, port, approver.as_ref(), route, fake_ip_mode).await {
+        let auth_fut = np.authorize_target(&host, port, approver.as_ref(), route, fake_ip_mode);
+        let auth_res = match deadline {
+            Some(dl) => {
+                let remaining = dl
+                    .checked_duration_since(tokio::time::Instant::now())
+                    .ok_or_else(|| rt_err(format!("{TRANSPORT}request timed out")))?;
+                match tokio::time::timeout(remaining, cancellable(tok, auth_fut)).await {
+                    Ok(res) => res?,
+                    Err(_) => return Err(rt_err(format!("{TRANSPORT}request timed out"))),
+                }
+            }
+            None => cancellable(tok, auth_fut).await?,
+        };
+        let target = match auth_res {
             Ok(t) => t,
             Err(reason) => return Err(crate::exec_ctx::deny_network(lua, a, &host, &reason)),
         };
@@ -1288,10 +1325,11 @@ async fn request(lua: Lua, opts: Table, authz: Option<crate::exec_ctx::Active>) 
     let url: String = opts.get("url")?;
     let p = parts(&lua, &opts)?;
     let tok = opt_token(&Some(opts.clone()));
+    let deadline = p.timeout.map(|timeout| tokio::time::Instant::now() + timeout);
     let (resp, shim_guard) = match &authz {
         Some(a) => {
             let crate::ossandbox::Network::Proxy(np) = &a.policy.network else { unreachable!() };
-            send_authorized(&lua, a, np, &p, &url, &tok).await?
+            send_authorized(&lua, a, np, &p, &url, &tok, deadline).await?
         }
         None => {
             let env = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
@@ -1343,6 +1381,7 @@ async fn request(lua: Lua, opts: Table, authz: Option<crate::exec_ctx::Active>) 
         bad_utf8: Default::default(),
         caps,
         idle,
+        deadline,
         last_activity,
     })
 }

@@ -18,6 +18,7 @@ use mlua::{Lua, Table};
 
 /// Test/debug resolver override: `name -> addresses` (consulted before the system resolver).
 static RESOLVER: RwLock<Option<HashMap<String, Vec<IpAddr>>>> = RwLock::new(None);
+static RESOLVER_DELAY: RwLock<Option<std::time::Duration>> = RwLock::new(None);
 
 /// Replace the resolver override (tests: map a fake name to a local server to observe pinning
 /// and the private-address check without real DNS). `None` restores the system resolver.
@@ -28,7 +29,18 @@ pub fn set_resolver_override(map: Option<HashMap<String, Vec<IpAddr>>>) {
     }
 }
 
+/// Optional artificial delay in [`lookup`] (tests: verify fetch timeout covers DNS resolution).
+#[doc(hidden)]
+pub fn set_resolver_delay(delay: Option<std::time::Duration>) {
+    if let Ok(mut g) = RESOLVER_DELAY.write() {
+        *g = delay;
+    }
+}
+
 async fn lookup(host: &str, port: u16) -> Result<Vec<SocketAddr>, String> {
+    if let Some(delay) = RESOLVER_DELAY.read().ok().and_then(|g| *g) {
+        tokio::time::sleep(delay).await;
+    }
     if let Ok(ip) = host.parse::<IpAddr>() {
         return Ok(vec![SocketAddr::new(ip, port)]);
     }
