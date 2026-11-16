@@ -204,9 +204,7 @@ pub(crate) fn prims(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> mlua::Re
     let in_root = root.clone();
     t.set(
         "run_root",
-        lua.create_async_function(move |lua, (f, args): (Function, MultiValue)| {
-            in_root.clone().run(lua, f, args)
-        })?,
+        lua.create_async_function(move |lua, (f, args): (Function, MultiValue)| in_root.clone().run(lua, f, args))?,
     )?;
     t.set(
         "spawn_root",

@@ -254,7 +254,9 @@ fn add_service_methods<M: UserDataMethods<Ctx>>(m: &mut M) {
                 return k.service_proxy(&name, Value::UserData(ud));
             }
             (Value::Table(names), Some(_)) => names.sequence_values::<String>().collect::<mlua::Result<Vec<_>>>()?,
-            _ => return Err(mlua::Error::runtime("ctx:inject takes a service name, or a list of names and a function")),
+            _ => {
+                return Err(mlua::Error::runtime("ctx:inject takes a service name, or a list of names and a function"));
+            }
         };
         let func = func.expect("matched above");
         let noop = lua.create_function(|_, ()| Ok(()))?;

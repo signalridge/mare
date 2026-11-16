@@ -87,8 +87,20 @@ function Contracts.permitted(service, method) end
 ---@return true
 function Contracts.validate(service, method, value) end
 
---- Public (were `ctx:permitted` / `ctx:validate`): the same two checks, for any plugin.
+--- Public (were `ctx:permitted` / `ctx:validate`): the same two checks, for any plugin. Installed by the
+--- `contracts` host plugin (tree mode).
 ---@class mare.contracts
----@field permitted fun(service: string, method: string): boolean
----@field validate fun(service: string, method: string, value: any): true raises `invalid_result: ...`
 mare.contracts = {}
+
+--- Whether work done now (a peer's grant included) may call `service.method`.
+---@param service string
+---@param method string
+---@return boolean
+function mare.contracts.permitted(service, method) end
+
+--- Check `value` against `service.method`'s result contract without calling anything.
+---@param service string
+---@param method string
+---@param value any
+---@return true ok raises `invalid_result: ...` otherwise
+function mare.contracts.validate(service, method, value) end

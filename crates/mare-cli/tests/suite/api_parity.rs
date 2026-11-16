@@ -663,6 +663,12 @@ const NOT_IN_PLUGIN_RUNTIME: &[(&str, &str)] = &[
     ("ui.input", "installed with a frontend"),
     ("ui.questions", "installed with a frontend"),
     ("ui.select", "installed with a frontend"),
+    // installed by the cordis tree's host plugins: tree mode only until it is the default (CK-2)
+    ("mare.contracts.permitted", "contracts host plugin (tree mode)"),
+    ("mare.contracts.validate", "contracts host plugin (tree mode)"),
+    ("mare.Service.constructor", "built by boot.lua (tree mode)"),
+    ("mare.Service.new", "built by boot.lua (tree mode)"),
+    ("mare.Service.is", "built by boot.lua (tree mode)"),
 ];
 
 /// Declared primitives that exist only while init.lua runs (checked there below).
@@ -735,7 +741,9 @@ async fn primitive_types_match_the_runtime_both_ways() {
                 if seen[t] or depth > 4 then return end
                 seen[t] = true
                 for k, v in pairs(t) do
-                    if type(k) == "string" and not k:match("^_") then
+                    -- `super` is a class's inheritance link (mare.Service -> cordis.Service): its
+                    -- methods are the parent's, typed under types/cordis
+                    if type(k) == "string" and not k:match("^_") and k ~= "super" then
                         local name = prefix .. "." .. k
                         if type(v) == "function" then out[#out + 1] = name
                         elseif type(v) == "table" then walk(name, v, depth + 1) end
