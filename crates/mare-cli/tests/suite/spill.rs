@@ -423,10 +423,115 @@ async fn binary_output_uses_the_same_owner_permissions_and_release_lifecycle() {
     .await
 }
 
-#[cfg(unix)]
 #[test]
 fn binary_output_real_rpc_roundtrip_resume_and_fork_owner_boundary() {
-    python_helper("output_bytes_client.py");
+    use std::collections::BTreeMap;
+    use std::path::PathBuf;
+
+    use base64::Engine as _;
+    use serde_json::json;
+
+    fn walk_files(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_dir() {
+                    walk_files(&p, out);
+                } else {
+                    out.push(p);
+                }
+            }
+        }
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let work = tmp.path().join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let script = tmp.path().join("faux.json");
+    std::fs::write(&script, serde_json::to_string(&json!([{ "text": "durable owner" }])).unwrap()).unwrap();
+    let home = tmp.path().join("home");
+    let config = home.join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    let output_root = tmp.path().join("configured-output");
+    std::fs::write(
+        config.join("init.lua"),
+        format!(
+            "mare.plugin(\"output\", {{root={},cleanup_period_days=0}})\n",
+            json!(output_root.display().to_string())
+        ),
+    )
+    .unwrap();
+    let env = BTreeMap::from([
+        ("MARE_HOME".to_string(), home.display().to_string()),
+        ("MARE_FAUX_SCRIPT".to_string(), script.display().to_string()),
+    ]);
+    let mut client = crate::common::rpc::RpcClient::spawn(&["--rpc", "--yolo", "--model", "faux/echo"], &env, &work);
+    client.call("initialize", json!({ "protocolVersion": "2.0" }));
+    client.call("prompt", json!({ "text": "create persistent session", "wait": true }));
+    assert_eq!(client.call("output.backends", json!({})), json!([{ "name": "local", "selected": true }]));
+    client.call_err("output.spill", json!({ "content": "x", "backend": "missing" }));
+
+    let original = client.call("session.fork", json!({}));
+    assert!(
+        original["id"].as_str().is_some_and(|s| !s.is_empty())
+            && original["path"].as_str().is_some_and(|s| !s.is_empty()),
+        "{original}"
+    );
+
+    let mut data: Vec<u8> = (0u8..=255).cycle().take(256 * 511).collect();
+    data.extend_from_slice(b"\x00\xff\x89PNG\r\n\x1a\n");
+    let saved = client.call(
+        "output.spillBytes",
+        json!({ "data": base64::engine::general_purpose::STANDARD.encode(&data), "backend": "local" }),
+    );
+    assert!(saved["size"] == data.len() as u64 && saved.get("path").is_none(), "{saved}");
+
+    let mut out_files = Vec::new();
+    walk_files(&output_root, &mut out_files);
+    assert!(
+        out_files
+            .iter()
+            .any(|p| p.extension().is_some_and(|e| e == "txt") && std::fs::read(p).is_ok_and(|b| b == data))
+    );
+
+    let mut home_files = Vec::new();
+    walk_files(&home, &mut home_files);
+    let types: Vec<PathBuf> =
+        home_files.into_iter().filter(|p| p.ends_with("types/mare/services/output.lua")).collect();
+    assert!(!types.is_empty() && std::fs::read_to_string(&types[0]).unwrap().contains("mare.OutputService"));
+
+    let mut recovered = Vec::new();
+    let mut cursor = 0u64;
+    loop {
+        let page =
+            client.call("output.readBytes", json!({ "handle": saved["handle"], "cursor": cursor, "limit": 999 }));
+        let chunk = base64::engine::general_purpose::STANDARD.decode(page["data"].as_str().unwrap()).unwrap();
+        recovered.extend_from_slice(&chunk);
+        let next_byte = page["nextByte"].as_u64().unwrap();
+        assert!(page["size"] == data.len() as u64 && next_byte > cursor, "{page}");
+        cursor = next_byte;
+        if !page["more"].as_bool().unwrap() {
+            break;
+        }
+    }
+    assert_eq!(recovered, data);
+
+    for encoded in ["!", "AA", "AA==\n", "AB=="] {
+        client.call_err("output.spillBytes", json!({ "data": encoded }));
+    }
+    client.call_err("output.readBytes", json!({ "handle": saved["handle"], "limit": 0 }));
+    client.call_err("output.readBytes", json!({ "handle": saved["handle"], "cursor": data.len() + 1 }));
+    client.call_err("output.readBytes", json!({ "handle": saved["handle"], "path": "/secret" }));
+
+    let fork = client.call("session.fork", json!({}));
+    assert_ne!(fork["id"], original["id"]);
+    client.call_err("output.readBytes", json!({ "handle": saved["handle"] }));
+    client.call("session.resume", json!({ "session": original["path"] }));
+    let page = client.call("output.readBytes", json!({ "handle": saved["handle"] }));
+    assert_eq!(base64::engine::general_purpose::STANDARD.decode(page["data"].as_str().unwrap()).unwrap(), data);
+    client.call("output.release", json!({ "handle": saved["handle"] }));
+    client.call_err("output.readBytes", json!({ "handle": saved["handle"] }));
+    client.shutdown_and_wait();
 }
 
 #[tokio::test]
