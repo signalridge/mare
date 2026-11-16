@@ -9,6 +9,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 from dataclasses import dataclass
 from pathlib import Path
@@ -98,8 +99,10 @@ TEST_CMD_RE = re.compile(
     r")"
 )
 UNEXECUTED_TEST_FLAG_RE = re.compile(
-    r"(?i)(?:(?:^|[\s(])(?:--no-run|--list|--help|-h|--collect-only|--co|--dry-run|-n)(?=$|[\s:,)])|\bnextest\s+(?:list|archive|show-config)\b)"
+    r"(?i)(?:(?:^|[\s(])(?:--no-run|--list|--help|-h|--collect-only|--co|--dry-run)(?=$|[\s:,)])|\bnextest\s+(?:list|archive|show-config)\b)"
 )
+JUST_DRY_RUN_N_RE = re.compile(r"(?:^|[\s(])-n(?=$|[\s:,)])")
+SKIPPABLE_TEST_CMD_RE = re.compile(r"(?i)\bjust\s+tui-e2e\b")
 NET_DIFF_RE = re.compile(r"(?im)^Net diff:\s*\+(\d+)\s*/\s*-(\d+)\b")
 
 SNAPSHOT_RE = re.compile(r"(?i)(?:snapshot|insta_update|pending snapshots|快照)")
@@ -279,14 +282,33 @@ def has_non_passing_result(line: str) -> str | None:
 def has_passing_result(line: str) -> bool:
     if has_non_passing_result(line) is not None:
         return False
-    if PASS_COUNT_RE.search(line) or ZERO_FAILED_RE.search(line) or EXIT_ZERO_RE.search(line):
+    clean_line = line.replace("`", "")
+    if SKIPPABLE_TEST_CMD_RE.search(clean_line):
+        if PASS_COUNT_RE.search(clean_line) or ZERO_FAILED_RE.search(clean_line):
+            return True
+        if re.search(r"(?i)(?<![-\w])passed(?![-\w])", clean_line):
+            return True
+        for match in FRACTION_RE.finditer(clean_line):
+            num, den = int(match.group(1)), int(match.group(2))
+            if num > 0 and num == den:
+                return True
+        return False
+    if PASS_COUNT_RE.search(clean_line) or ZERO_FAILED_RE.search(clean_line) or EXIT_ZERO_RE.search(clean_line):
         return True
-    if PASS_WORD_RE.search(line):
+    if PASS_WORD_RE.search(clean_line):
         return True
-    for match in FRACTION_RE.finditer(line):
+    for match in FRACTION_RE.finditer(clean_line):
         num, den = int(match.group(1)), int(match.group(2))
         if num > 0 and num == den:
             return True
+    return False
+
+
+def _is_unexecuted_command_segment(seg: str) -> bool:
+    if UNEXECUTED_TEST_FLAG_RE.search(seg):
+        return True
+    if re.search(r"(?i)\bjust\b", seg) and JUST_DRY_RUN_N_RE.search(seg):
+        return True
     return False
 
 
@@ -306,18 +328,19 @@ def _just_recipe_runs_tests(
             continue
         for segment in re.split(r";|&&|\|\|", body_line):
             sub_cmd = JUST_SHELL_PREFIX_RE.sub("", segment.strip()).strip()
-            if sub_cmd and TEST_CMD_RE.search(sub_cmd) and not UNEXECUTED_TEST_FLAG_RE.search(sub_cmd):
+            if sub_cmd and TEST_CMD_RE.search(sub_cmd) and not _is_unexecuted_command_segment(sub_cmd):
                 return True
     return any(_just_recipe_runs_tests(dep, recipes, next_visited) for dep in recipe.deps)
 
 
 def is_executed_test_command(line: str, repo_root: Path = ROOT) -> bool:
     """Return True if at least one command segment in line executes tests (not fmt/lint/--no-run)."""
-    for segment in re.split(r"&&|\|\||;", line):
-        seg = segment.strip().lstrip("`(")
+    clean_line = line.replace("`", "")
+    for segment in re.split(r"&&|\|\||;", clean_line):
+        seg = segment.strip().lstrip("(")
         if not seg:
             continue
-        if UNEXECUTED_TEST_FLAG_RE.search(seg):
+        if _is_unexecuted_command_segment(seg):
             continue
         if TEST_CMD_RE.search(seg):
             return True
@@ -545,11 +568,12 @@ def _is_full_suite_command_impl(
     recipes: dict[str, JustRecipe] | None = None,
     visited: frozenset[str] = frozenset(),
 ) -> bool:
-    match = FULL_SUITE_RE.search(cmd)
+    clean_cmd = cmd.replace("`", "")
+    match = FULL_SUITE_RE.search(clean_cmd)
     if not match:
         return False
 
-    cmd_tail = cmd[match.start() :]
+    cmd_tail = clean_cmd[match.start() :]
     matched_cmd = match.group(0).lstrip().lower()
     if matched_cmd.endswith("scripts/accept.sh"):
         return _accept_sh_runs_full_suite(_split_tokens(cmd_tail))
@@ -805,6 +829,101 @@ def _commit_diff_base_args(rev: str, repo_root: Path) -> list[str]:
     return ["--root", rev]
 
 
+def _toml_feature_signature(toml_text: str | None) -> tuple[dict[str, object], dict[tuple[str, str], tuple[tuple[str, ...], object]]]:
+    """Extract normalized [features] and per-dependency feature settings from a Cargo.toml."""
+    if not toml_text:
+        return {}, {}
+    data = tomllib.loads(toml_text)
+    raw_features = data.get("features")
+    features: dict[str, object] = {}
+    if isinstance(raw_features, dict):
+        for key, val in raw_features.items():
+            if isinstance(val, list) and all(isinstance(item, str) for item in val):
+                features[str(key)] = tuple(sorted(val))
+            else:
+                features[str(key)] = val
+
+    deps: dict[tuple[str, str], tuple[tuple[str, ...], object]] = {}
+
+    def record_dep_table(section: str, table: object) -> None:
+        if not isinstance(table, dict):
+            return
+        for dep_name, dep_val in table.items():
+            if not isinstance(dep_val, dict):
+                continue
+            raw_dep_feats = dep_val.get("features")
+            dep_feats = (
+                tuple(sorted(str(item) for item in raw_dep_feats))
+                if isinstance(raw_dep_feats, list)
+                else ()
+            )
+            default_features = dep_val.get("default-features", True)
+            if dep_feats or default_features is not True:
+                deps[(section, str(dep_name))] = (dep_feats, default_features)
+
+    for dep_kind in ("dependencies", "dev-dependencies", "build-dependencies"):
+        record_dep_table(dep_kind, data.get(dep_kind))
+    workspace_tbl = data.get("workspace")
+    if isinstance(workspace_tbl, dict):
+        record_dep_table("workspace.dependencies", workspace_tbl.get("dependencies"))
+    target_tbl = data.get("target")
+    if isinstance(target_tbl, dict):
+        for target_cfg, target_entry in target_tbl.items():
+            if isinstance(target_entry, dict):
+                for dep_kind in ("dependencies", "dev-dependencies", "build-dependencies"):
+                    record_dep_table(f"target.{target_cfg}.{dep_kind}", target_entry.get(dep_kind))
+
+    return features, deps
+
+
+def _git_show_optional(rev: str, path: str, repo_root: Path) -> str | None:
+    proc = subprocess.run(
+        ["git", "show", f"{rev}:{path}"],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+    )
+    if proc.returncode != 0:
+        return None
+    return proc.stdout
+
+
+def _manifest_files_have_feature_change(
+    rev: str,
+    diff_target: list[str],
+    manifest_files: list[str],
+    repo_root: Path,
+) -> bool:
+    parent_rev = None if diff_target[0] == "--root" else diff_target[0]
+    fallback_files: list[str] = []
+    for path in manifest_files:
+        old_text = _git_show_optional(parent_rev, path, repo_root) if parent_rev else None
+        new_text = _git_show_optional(rev, path, repo_root)
+        try:
+            if _toml_feature_signature(old_text) != _toml_feature_signature(new_text):
+                return True
+        except tomllib.TOMLDecodeError:
+            fallback_files.append(path)
+
+    if fallback_files:
+        patch = subprocess.check_output(
+            [
+                "git",
+                "diff-tree",
+                "--no-commit-id",
+                "-p",
+                "-U3",
+                *diff_target,
+                "--",
+                *fallback_files,
+            ],
+            cwd=repo_root,
+            text=True,
+        )
+        return _patch_has_cargo_feature_change(patch)
+    return False
+
+
 def load_git_commit(rev: str, repo_root: Path = ROOT) -> CommitData:
     message = subprocess.check_output(
         ["git", "log", "-1", "--format=%B", rev],
@@ -843,21 +962,9 @@ def load_git_commit(rev: str, repo_root: Path = ROOT) -> CommitData:
     manifest_files = [p for p in files if _is_cargo_manifest(p)]
     has_cargo_feature_change = False
     if manifest_files:
-        patch = subprocess.check_output(
-            [
-                "git",
-                "diff-tree",
-                "--no-commit-id",
-                "-p",
-                "-U3",
-                *diff_target,
-                "--",
-                *manifest_files,
-            ],
-            cwd=repo_root,
-            text=True,
+        has_cargo_feature_change = _manifest_files_have_feature_change(
+            rev, diff_target, manifest_files, repo_root
         )
-        has_cargo_feature_change = _patch_has_cargo_feature_change(patch)
 
     return CommitData(
         message=message,
@@ -1906,6 +2013,258 @@ class CommitEvidenceSelfTests(unittest.TestCase):
                 )
                 errs = validate_commit_evidence(commit)
                 self.assertTrue(errs, f"expected non-test command {cmd!r} to be rejected")
+
+    def test_multiline_cargo_features_middle_edit_and_dependency_swap(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            self._init_git_repo(repo)
+            (repo / "Cargo.toml").write_text(
+                '[workspace]\n'
+                'members = []\n\n'
+                '[features]\n'
+                'default = [\n'
+                '    "feat-a",\n'
+                '    "feat-b",\n'
+                '    "feat-c",\n'
+                '    "feat-d",\n'
+                '    "feat-e",\n'
+                ']\n\n'
+                '[workspace.dependencies]\n'
+                'serde_json = { version = "1.0", features = ["preserve_order"] }\n\n'
+                '[workspace.dependencies.serde]\n'
+                'version = "1.0.1"\n',
+                encoding="utf-8",
+            )
+            subprocess.run(["git", "add", "Cargo.toml"], cwd=repo, check=True)
+            subprocess.run(
+                [
+                    "git",
+                    "commit",
+                    "-q",
+                    "-m",
+                    (
+                        "chore: init\n\nReference: Cargo.toml:1\n\n"
+                        "Tests run:\n- cargo-slot test --workspace (1 passed)\n"
+                        "- cargo-slot test -p mare-cli replay (1 passed)\n\n"
+                        "Net diff: +17/-0\n"
+                    ),
+                ],
+                cwd=repo,
+                check=True,
+            )
+
+            # 1. Adding multiline features = [...] under [workspace.dependencies.serde]
+            (repo / "Cargo.toml").write_text(
+                '[workspace]\n'
+                'members = []\n\n'
+                '[features]\n'
+                'default = [\n'
+                '    "feat-a",\n'
+                '    "feat-b",\n'
+                '    "feat-c",\n'
+                '    "feat-d",\n'
+                '    "feat-e",\n'
+                ']\n\n'
+                '[workspace.dependencies]\n'
+                'serde_json = { version = "1.0", features = ["preserve_order"] }\n\n'
+                '[workspace.dependencies.serde]\n'
+                'version = "1.0.1"\n'
+                'features = [\n'
+                '    "derive",\n'
+                ']\n',
+                encoding="utf-8",
+            )
+            subprocess.run(["git", "add", "Cargo.toml"], cwd=repo, check=True)
+            subprocess.run(
+                [
+                    "git",
+                    "commit",
+                    "-q",
+                    "-m",
+                    (
+                        "feat(deps): add multiline serde features\n\nReference: Cargo.toml:18\n\n"
+                        "Tests run:\n- cargo-slot test -p mare-shared (5 passed, 0 failed)\n\n"
+                        "Net diff: +3/-0\n"
+                    ),
+                ],
+                cwd=repo,
+                check=True,
+            )
+            self.assertEqual(
+                check_revs(["HEAD"], repo_root=repo),
+                1,
+                "expected adding multiline workspace dependency features to require global_flag evidence",
+            )
+
+            # 2. Modifying middle line of multiline [features] array outside -U3 header context
+            (repo / "Cargo.toml").write_text(
+                '[workspace]\n'
+                'members = []\n\n'
+                '[features]\n'
+                'default = [\n'
+                '    "feat-a",\n'
+                '    "feat-b",\n'
+                '    "feat-x",\n'
+                '    "feat-d",\n'
+                '    "feat-e",\n'
+                ']\n\n'
+                '[workspace.dependencies]\n'
+                'serde_json = { version = "1.0", features = ["preserve_order"] }\n\n'
+                '[workspace.dependencies.serde]\n'
+                'version = "1.0.1"\n'
+                'features = [\n'
+                '    "derive",\n'
+                ']\n',
+                encoding="utf-8",
+            )
+            subprocess.run(["git", "add", "Cargo.toml"], cwd=repo, check=True)
+            subprocess.run(
+                [
+                    "git",
+                    "commit",
+                    "-q",
+                    "-m",
+                    (
+                        "feat(features): edit middle line of multiline feature\n\nReference: Cargo.toml:8\n\n"
+                        "Tests run:\n- cargo-slot test -p mare-shared (5 passed, 0 failed)\n\n"
+                        "Net diff: +1/-1\n"
+                    ),
+                ],
+                cwd=repo,
+                check=True,
+            )
+            self.assertEqual(
+                check_revs(["HEAD"], repo_root=repo),
+                1,
+                "expected middle-line edit in multiline [features] to require global_flag evidence",
+            )
+
+            # 3. Swapping features between two dependencies in the same hunk
+            (repo / "Cargo.toml").write_text(
+                '[workspace]\n'
+                'members = []\n\n'
+                '[features]\n'
+                'default = [\n'
+                '    "feat-a",\n'
+                '    "feat-b",\n'
+                '    "feat-x",\n'
+                '    "feat-d",\n'
+                '    "feat-e",\n'
+                ']\n\n'
+                '[workspace.dependencies]\n'
+                'serde_json = { version = "1.0", features = ["derive"] }\n\n'
+                '[workspace.dependencies.serde]\n'
+                'version = "1.0.1"\n'
+                'features = [\n'
+                '    "preserve_order",\n'
+                ']\n',
+                encoding="utf-8",
+            )
+            subprocess.run(["git", "add", "Cargo.toml"], cwd=repo, check=True)
+            subprocess.run(
+                [
+                    "git",
+                    "commit",
+                    "-q",
+                    "-m",
+                    (
+                        "feat(deps): swap features between dependencies\n\nReference: Cargo.toml:14\n\n"
+                        "Tests run:\n- cargo-slot test -p mare-shared (5 passed, 0 failed)\n\n"
+                        "Net diff: +2/-2\n"
+                    ),
+                ],
+                cwd=repo,
+                check=True,
+            )
+            self.assertEqual(
+                check_revs(["HEAD"], repo_root=repo),
+                1,
+                "expected swapping features between dependencies to require global_flag evidence",
+            )
+
+    def test_just_tui_e2e_exit_zero_without_execution_count_rejected(self) -> None:
+        for bad_line in ("- just tui-e2e (exit 0)", "- just tui-e2e (skipped, exit 0)"):
+            with self.subTest(line=bad_line):
+                solo_commit = CommitData(
+                    message=(
+                        "fix(core): sample\n\n"
+                        "Reference: crates/mare-shared/src/lib.rs:10\n\n"
+                        f"Tests run:\n{bad_line}\n\n"
+                        "Net diff: +1/-1\n"
+                    ),
+                    files=("crates/mare-shared/src/lib.rs",),
+                    added=1,
+                    deleted=1,
+                )
+                errs = validate_commit_evidence(solo_commit)
+                self.assertTrue(errs, f"expected {bad_line!r} alone to be rejected")
+
+        good_commit = CommitData(
+            message=(
+                "fix(core): sample\n\n"
+                "Reference: crates/mare-shared/src/lib.rs:10\n\n"
+                "Tests run:\n- just tui-e2e (3 passed, 0 failed)\n\n"
+                "Net diff: +1/-1\n"
+            ),
+            files=("crates/mare-shared/src/lib.rs",),
+            added=1,
+            deleted=1,
+        )
+        self.assertEqual(validate_commit_evidence(good_commit), [])
+
+    def test_backtick_quoted_just_recipe_and_pytest_xdist_n_accepted(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            (repo / "justfile").write_text(
+                "default: check\n"
+                "check: test\n"
+                "test *args:\n"
+                "    cargo nextest run --workspace {{args}}\n",
+                encoding="utf-8",
+            )
+            for test_line in (
+                "- `just default` (exit 0)",
+                "- `just test` (5 passed, 0 failed)",
+                "- pytest -n 2 (4 passed, 0 failed)",
+            ):
+                with self.subTest(line=test_line):
+                    commit = CommitData(
+                        message=(
+                            "fix(core): sample\n\n"
+                            "Reference: crates/mare-shared/src/lib.rs:10\n\n"
+                            f"Tests run:\n{test_line}\n\n"
+                            "Net diff: +1/-1\n"
+                        ),
+                        files=("crates/mare-shared/src/lib.rs",),
+                        added=1,
+                        deleted=1,
+                    )
+                    self.assertEqual(
+                        validate_commit_evidence(commit, repo_root=repo),
+                        [],
+                        f"expected {test_line!r} to be accepted",
+                    )
+
+            self.assertTrue(
+                is_full_suite_command_line("`just default` (exit 0)", repo_root=repo),
+                "expected backtick-quoted `just default` to count as full suite",
+            )
+
+            dry_run_commit = CommitData(
+                message=(
+                    "fix(core): sample\n\n"
+                    "Reference: crates/mare-shared/src/lib.rs:10\n\n"
+                    "Tests run:\n- just -n test (exit 0)\n\n"
+                    "Net diff: +1/-1\n"
+                ),
+                files=("crates/mare-shared/src/lib.rs",),
+                added=1,
+                deleted=1,
+            )
+            self.assertTrue(
+                validate_commit_evidence(dry_run_commit, repo_root=repo),
+                "expected `just -n test` to be rejected as dry-run",
+            )
 
 
 def run_self_test() -> int:
