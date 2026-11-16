@@ -805,11 +805,6 @@ mod tests {
             ("agent/steer", json!({"text": "stop"})),
             ("agent/child-start", json!({"id": 1})),
             ("agent/child-end", json!({"id": 1, "ok": true})),
-            ("hook/start", json!({"id": "hook-1", "event": "tool/before", "plugin": "permissions", "mode": "policy"})),
-            (
-                "hook/end",
-                json!({"id": "hook-1", "event": "tool/before", "plugin": "permissions", "mode": "policy", "status": "completed", "duration_ms": 0.5}),
-            ),
             (
                 "tool/approval-result",
                 json!({"call": {"id": "c-1", "name": "write"}, "decision": "allow", "source": "user"}),
@@ -898,11 +893,6 @@ mod tests {
             ("agent/message-start", json!({"message": "not-an-object"})),
             ("agent/message-update", json!({"event": {"type": "text_delta", "delta": 12}})),
             ("agent/message-end", json!({})),
-            ("hook/start", json!({"id": "", "event": "tool/before", "plugin": "p", "mode": "policy"})),
-            (
-                "hook/end",
-                json!({"id": "h-1", "event": "tool/before", "plugin": "p", "mode": "policy", "status": "bogus", "duration_ms": 1.0}),
-            ),
         ] {
             assert!(validate_builtin(name, &bad).is_err(), "{name} must reject invalid payload {bad}");
         }

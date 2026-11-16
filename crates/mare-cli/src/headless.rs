@@ -860,8 +860,9 @@ mod tests {
             !super::json_event("agent/message-update", &[], false)
                 && super::json_event("agent/message-update", &[], true)
         );
-        assert!(super::json_event("hook/start", &[], false));
-        assert!(super::json_event("hook/end", &[], false));
+        // per-listener hook/start / hook/end are not public on the cordis tree (cke-interface.md, A)
+        assert!(!super::json_event("hook/start", &[], false));
+        assert!(!super::json_event("hook/end", &[], false));
         assert!(!super::json_event("agent/stream", &[], false) && super::json_event("agent/stream", &[], true));
     }
 }

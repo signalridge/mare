@@ -33,8 +33,6 @@ pub const PUBLIC_EVENTS: &[&str] = &[
     "agent/steer",
     "agent/child-start",
     "agent/child-end",
-    "hook/start",
-    "hook/end",
     "tool/approval-result",
     "llm/retry",
     "compact/start",
