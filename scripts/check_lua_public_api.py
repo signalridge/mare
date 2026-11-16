@@ -96,6 +96,25 @@ def workspace_at(path: Path) -> None:
     shutil.copytree(PRESET / "types-internal", path / "types-internal")
 
 
+def ast_grep_matches(returncode: int, stdout: str, stderr: str, what: str) -> list[dict]:
+    """ast-grep's --json=compact result, or an error: a scanner that failed must never read as
+    zero violations. No match is `[]` with exit status 1; anything else is a failure: another
+    status, an `ERROR:` line on stderr, empty output, or JSON that isn't an array of matches."""
+    if returncode not in (0, 1):
+        raise RuntimeError(f"{what} failed (exit {returncode}): {stderr.strip()}")
+    if "ERROR:" in stderr:
+        raise RuntimeError(f"{what} reported an error: {stderr.strip()}")
+    if not stdout.strip():
+        raise RuntimeError(f"{what} produced no output (expected a JSON array)")
+    try:
+        matches = json.loads(stdout)
+    except json.JSONDecodeError as err:
+        raise RuntimeError(f"{what} produced invalid JSON: {err}") from err
+    if not isinstance(matches, list) or not all(isinstance(m, dict) for m in matches):
+        raise RuntimeError(f"{what} produced {type(matches).__name__}, not an array of matches")
+    return matches
+
+
 def module_violations(workspace: Path, owner: str) -> list[dict]:
     """Check imports and dynamic/raw loader bypasses with ast-grep's Lua parser."""
     public = {
@@ -131,9 +150,7 @@ def module_violations(workspace: Path, owner: str) -> list[dict]:
             timeout=30,
             check=False,
         )
-        if result.returncode not in (0, 1):
-            raise RuntimeError(f"Lua import parser failed: {result.stderr}")
-        return json.loads(result.stdout or "[]")
+        return ast_grep_matches(result.returncode, result.stdout, result.stderr, "Lua import parser")
 
     def scanned(rules_yaml: str) -> list[dict]:
         result = subprocess.run(
@@ -144,9 +161,7 @@ def module_violations(workspace: Path, owner: str) -> list[dict]:
             timeout=30,
             check=False,
         )
-        if result.returncode not in (0, 1):
-            raise RuntimeError(f"Lua AST scanner failed: {result.stderr}")
-        return json.loads(result.stdout or "[]")
+        return ast_grep_matches(result.returncode, result.stdout, result.stderr, "Lua AST scanner")
 
     blocks_by_file: dict[str, list[tuple[int, int]]] = {}
     for match in scanned("id: block\nlanguage: lua\nrule:\n  kind: block"):
@@ -296,8 +311,30 @@ def module_violations(workspace: Path, owner: str) -> list[dict]:
     return errors
 
 
+def self_test_ast_grep_failures() -> None:
+    """A failing scanner is an error, never "no violations" (LZ164-b)."""
+    assert ast_grep_matches(1, "[]\n", "", "probe") == []
+    assert ast_grep_matches(0, '[{"file": "a.lua"}]', "", "probe") == [{"file": "a.lua"}]
+    for args, expected in [
+        ((8, "", "Error: Cannot parse rule"), "probe failed (exit 8): Error: Cannot parse rule"),
+        ((0, "[]", "ERROR: a.lua: invalid utf-8"), "probe reported an error: ERROR: a.lua: invalid utf-8"),
+        ((1, "", ""), "probe produced no output (expected a JSON array)"),
+        ((0, "  \n", ""), "probe produced no output (expected a JSON array)"),
+        ((0, '{"file": "a.lua"}', ""), "probe produced dict, not an array of matches"),
+        ((0, "[1, 2]", ""), "probe produced list, not an array of matches"),
+        ((0, "[{", ""), "probe produced invalid JSON"),
+    ]:
+        try:
+            ast_grep_matches(*args, "probe")
+        except RuntimeError as err:
+            assert str(err).startswith(expected), f"{args}: {err}"
+        else:
+            raise AssertionError(f"{args} was accepted as matches")
+
+
 def self_test() -> None:
     """Prove that aliases cannot infer undocumented API from implementation files."""
+    self_test_ast_grep_failures()
     with tempfile.TemporaryDirectory(prefix="mare-public-api-test-") as directory:
         workspace = Path(directory) / "workspace"
         workspace_at(workspace)
