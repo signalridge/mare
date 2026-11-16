@@ -53,16 +53,75 @@ EXPECTED_LUAC_VERSION = "Lua 5.4"
 CORE_LUA_COV_FILES: frozenset[str] = frozenset(
     {
         "crates/mare-plugin/preset/plugins/agent.lua",
-        "crates/mare-plugin/preset/plugins/lua/agent/loop.lua",
-        "crates/mare-plugin/preset/plugins/lua/agent/service.lua",
+        "crates/mare-plugin/preset/plugins/lua/agent/activity.lua",
+        "crates/mare-plugin/preset/plugins/lua/agent/admission.lua",
         "crates/mare-plugin/preset/plugins/lua/agent/inputs.lua",
+        "crates/mare-plugin/preset/plugins/lua/agent/loop.lua",
+        "crates/mare-plugin/preset/plugins/lua/agent/loop_preflight.lua",
+        "crates/mare-plugin/preset/plugins/lua/agent/loop_request.lua",
+        "crates/mare-plugin/preset/plugins/lua/agent/loop_tools.lua",
+        "crates/mare-plugin/preset/plugins/lua/agent/outcome.lua",
         "crates/mare-plugin/preset/plugins/lua/agent/persist.lua",
+        "crates/mare-plugin/preset/plugins/lua/agent/service.lua",
+        "crates/mare-plugin/preset/plugins/lua/agent/service_events.lua",
+        "crates/mare-plugin/preset/plugins/lua/agent/service_session.lua",
+        "crates/mare-plugin/preset/plugins/lua/agent/service_validate.lua",
         "crates/mare-plugin/preset/plugins/lua/agent/tool_exec.lua",
         "crates/mare-plugin/preset/plugins/llm.lua",
+        "crates/mare-plugin/preset/plugins/lua/mare_lib.lua",
+        "crates/mare-plugin/preset/plugins/lua/llm/api_errors.lua",
+        "crates/mare-plugin/preset/plugins/lua/llm/api_keys.lua",
+        "crates/mare-plugin/preset/plugins/lua/llm/auth_store.lua",
+        "crates/mare-plugin/preset/plugins/lua/llm/catalog.lua",
+        "crates/mare-plugin/preset/plugins/lua/llm/credentials.lua",
+        "crates/mare-plugin/preset/plugins/lua/llm/errors.lua",
+        "crates/mare-plugin/preset/plugins/lua/llm/history.lua",
+        "crates/mare-plugin/preset/plugins/lua/llm/login.lua",
+        "crates/mare-plugin/preset/plugins/lua/llm/models.lua",
+        "crates/mare-plugin/preset/plugins/lua/llm/params.lua",
+        "crates/mare-plugin/preset/plugins/lua/llm/params_api.lua",
+        "crates/mare-plugin/preset/plugins/lua/llm/routes.lua",
+        "crates/mare-plugin/preset/plugins/lua/llm/stream.lua",
         "crates/mare-plugin/preset/plugins/session.lua",
+        "crates/mare-plugin/preset/plugins/lua/session/children.lua",
+        "crates/mare-plugin/preset/plugins/lua/session/compaction.lua",
+        "crates/mare-plugin/preset/plugins/lua/session/fork.lua",
+        "crates/mare-plugin/preset/plugins/lua/session/history.lua",
+        "crates/mare-plugin/preset/plugins/lua/session/lifecycle.lua",
+        "crates/mare-plugin/preset/plugins/lua/session/metadata.lua",
+        "crates/mare-plugin/preset/plugins/lua/session/operations.lua",
+        "crates/mare-plugin/preset/plugins/lua/session/pickers.lua",
+        "crates/mare-plugin/preset/plugins/lua/session/queries.lua",
+        "crates/mare-plugin/preset/plugins/lua/session/recorder.lua",
+        "crates/mare-plugin/preset/plugins/lua/session/rewind.lua",
+        "crates/mare-plugin/preset/plugins/lua/session/snapshots.lua",
+        "crates/mare-plugin/preset/plugins/lua/session/startup.lua",
+        "crates/mare-plugin/preset/plugins/lua/session/store.lua",
+        "crates/mare-plugin/preset/plugins/lua/session/tool_state.lua",
+        "crates/mare-plugin/preset/plugins/lua/session/transitions.lua",
         "crates/mare-plugin/preset/plugins/commands.lua",
+        "crates/mare-plugin/preset/plugins/lua/commands/builtins.lua",
+        "crates/mare-plugin/preset/plugins/lua/commands/completion.lua",
+        "crates/mare-plugin/preset/plugins/lua/commands/keymaps.lua",
+        "crates/mare-plugin/preset/plugins/lua/commands/registry.lua",
         "crates/mare-plugin/preset/plugins/tools.lua",
+        "crates/mare-plugin/preset/plugins/lua/tools/approval.lua",
+        "crates/mare-plugin/preset/plugins/lua/tools/bash_output.lua",
+        "crates/mare-plugin/preset/plugins/lua/tools/bash_run.lua",
+        "crates/mare-plugin/preset/plugins/lua/tools/command_tools.lua",
+        "crates/mare-plugin/preset/plugins/lua/tools/executors.lua",
+        "crates/mare-plugin/preset/plugins/lua/tools/file_guard.lua",
+        "crates/mare-plugin/preset/plugins/lua/tools/file_tools.lua",
+        "crates/mare-plugin/preset/plugins/lua/tools/nested.lua",
+        "crates/mare-plugin/preset/plugins/lua/tools/pipeline.lua",
+        "crates/mare-plugin/preset/plugins/lua/tools/prompt.lua",
+        "crates/mare-plugin/preset/plugins/lua/tools/registry.lua",
+        "crates/mare-plugin/preset/plugins/lua/tools/results.lua",
+        "crates/mare-plugin/preset/plugins/lua/tools/shell_env.lua",
+        "crates/mare-plugin/preset/plugins/lua/tools/shell_tools.lua",
         "crates/mare-plugin/preset/plugins/ui.lua",
+        "crates/mare-plugin/preset/plugins/lua/ui/service.lua",
+        "crates/mare-plugin/preset/ui_components.lua",
         "crates/mare-plugin/preset/ui_shell.lua",
         "crates/mare-plugin/preset/ui_prelude.lua",
     }
@@ -207,6 +266,7 @@ def parse_lua_cov_dir(
     """Parse `.luacov` line-hit files and fail if required Lua coverage records are missing."""
     luac = require_luac(luac_bin)
     covered_by_file: dict[str, set[int]] = {}
+    invalid_records: set[str] = set()
     cov_files = sorted(lua_cov_dir.glob("*.luacov")) if lua_cov_dir.is_dir() else []
     for cov_file in cov_files:
         for line in cov_file.read_text(encoding="utf-8").splitlines():
@@ -216,11 +276,15 @@ def parse_lua_cov_dir(
             if len(parts) != 2:
                 continue
             rel_path, nums_str = parts
-            target = covered_by_file.setdefault(rel_path, set())
-            for item in nums_str.split(","):
-                item = item.strip()
-                if item.isdigit():
-                    target.add(int(item))
+            parsed_lines = {
+                int(item)
+                for raw in nums_str.split(",")
+                if (item := raw.strip()).isdigit() and int(item) > 0
+            }
+            if parsed_lines:
+                covered_by_file.setdefault(rel_path, set()).update(parsed_lines)
+            else:
+                invalid_records.add(rel_path)
 
     if lua_files and (not cov_files or not covered_by_file):
         raise RuntimeError(
@@ -231,6 +295,8 @@ def parse_lua_cov_dir(
         set(lua_files) & CORE_LUA_COV_FILES
     )
     missing_required: list[str] = []
+    invalid_required: list[str] = []
+    unmatched_required: list[str] = []
     result: dict[str, float] = {}
     for rel in lua_files:
         abs_path = repo_root / rel
@@ -238,11 +304,30 @@ def parse_lua_cov_dir(
         if not exec_lines:
             result[rel] = 100.0
             continue
-        if rel in effective_required and rel not in covered_by_file:
-            missing_required.append(rel)
-            continue
-        cov_lines = covered_by_file.get(rel, set()) & exec_lines
+        if rel in effective_required:
+            if rel not in covered_by_file:
+                if rel in invalid_records:
+                    invalid_required.append(rel)
+                else:
+                    missing_required.append(rel)
+                continue
+            cov_lines = covered_by_file[rel] & exec_lines
+            if not cov_lines:
+                unmatched_required.append(rel)
+                continue
+        else:
+            cov_lines = covered_by_file.get(rel, set()) & exec_lines
         result[rel] = 100.0 * len(cov_lines) / len(exec_lines)
+    if invalid_required:
+        raise RuntimeError(
+            f"invalid or empty Lua coverage records for required files in {lua_cov_dir}: "
+            f"{', '.join(invalid_required)}; refusing to silently establish 0% floors"
+        )
+    if unmatched_required:
+        raise RuntimeError(
+            f"Lua coverage records have no executable hit lines for required files in {lua_cov_dir}: "
+            f"{', '.join(unmatched_required)}; refusing to silently establish 0% floors"
+        )
     if missing_required:
         raise RuntimeError(
             f"missing Lua coverage records for required files in {lua_cov_dir}: "
@@ -1146,6 +1231,8 @@ class CoverageFloorsSelfTests(unittest.TestCase):
         all_sources = discover_all_sources(REPO_ROOT)
         missing = [path for path in all_sources if path not in floors]
         self.assertEqual(missing, [], f"unregistered source files in {DEFAULT_FLOORS_PATH}: {missing}")
+        missing_core = sorted(path for path in CORE_LUA_COV_FILES if path not in all_sources)
+        self.assertEqual(missing_core, [], f"CORE_LUA_COV_FILES contains unknown files: {missing_core}")
 
     def test_check_registered_cli_fails_when_source_unregistered(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1319,6 +1406,86 @@ class CoverageFloorsSelfTests(unittest.TestCase):
             self.assertAlmostEqual(parsed[service_rel], 100.0)
             self.assertAlmostEqual(parsed[loop_rel], 50.0)
             self.assertAlmostEqual(parsed[debug_rel], 0.0)
+
+    def test_parse_lua_cov_dir_rejects_omitted_unconditional_core_submodules(self) -> None:
+        # 参考测试：dsh scripts/coverage-partitions.spec.ts:691 (missing shard data)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            present_core = [
+                "crates/mare-plugin/preset/plugins/agent.lua",
+                "crates/mare-plugin/preset/plugins/lua/agent/loop.lua",
+                "crates/mare-plugin/preset/plugins/lua/agent/service.lua",
+            ]
+            omitted_core = [
+                "crates/mare-plugin/preset/plugins/lua/agent/activity.lua",
+                "crates/mare-plugin/preset/plugins/lua/agent/loop_preflight.lua",
+                "crates/mare-plugin/preset/plugins/lua/agent/loop_request.lua",
+                "crates/mare-plugin/preset/plugins/lua/agent/loop_tools.lua",
+                "crates/mare-plugin/preset/plugins/lua/agent/outcome.lua",
+                "crates/mare-plugin/preset/plugins/lua/agent/service_validate.lua",
+                "crates/mare-plugin/preset/plugins/lua/agent/admission.lua",
+                "crates/mare-plugin/preset/plugins/lua/agent/service_session.lua",
+                "crates/mare-plugin/preset/plugins/lua/agent/service_events.lua",
+                "crates/mare-plugin/preset/plugins/lua/commands/registry.lua",
+            ]
+            for target in omitted_core:
+                lua_files = [*present_core, target]
+                for rel in lua_files:
+                    p = root / rel
+                    p.parent.mkdir(parents=True, exist_ok=True)
+                    p.write_text("local x = 1\nreturn x\n", encoding="utf-8")
+                cov_dir = root / "luacov"
+                cov_dir.mkdir(exist_ok=True)
+                (cov_dir / "1-0.luacov").write_text(
+                    "".join(f"{rel}\t1,2\n" for rel in present_core),
+                    encoding="utf-8",
+                )
+                with self.assertRaises(RuntimeError, msg=f"expected missing record failure for {target}") as ctx:
+                    parse_lua_cov_dir(cov_dir, root, lua_files)
+                self.assertIn("missing Lua coverage records", str(ctx.exception))
+                self.assertIn(target, str(ctx.exception))
+
+    def test_parse_lua_cov_dir_rejects_empty_malformed_and_mismatched_core_records(self) -> None:
+        # 参考测试：dsh scripts/coverage-partitions.spec.ts:464 (missing/malformed result)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            service_rel = "crates/mare-plugin/preset/plugins/lua/agent/service.lua"
+            loop_rel = "crates/mare-plugin/preset/plugins/lua/agent/loop.lua"
+            for rel in (service_rel, loop_rel):
+                p = root / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text("local x = 1\nreturn x\n", encoding="utf-8")
+
+            cov_dir = root / "luacov"
+            cov_dir.mkdir()
+            cov_file = cov_dir / "1-0.luacov"
+
+            # Empty hit lines (e.g. truncated write `path<TAB>`).
+            cov_file.write_text(f"{service_rel}\t1,2\n{loop_rel}\t\n", encoding="utf-8")
+            with self.assertRaises(RuntimeError) as ctx:
+                parse_lua_cov_dir(cov_dir, root, [service_rel, loop_rel])
+            self.assertIn("invalid or empty Lua coverage records", str(ctx.exception))
+            self.assertIn(loop_rel, str(ctx.exception))
+
+            # Malformed hit lines (non-digits / non-positive line numbers).
+            cov_file.write_text(f"{service_rel}\t1,2\n{loop_rel}\tabc,-1,0\n", encoding="utf-8")
+            with self.assertRaises(RuntimeError) as ctx:
+                parse_lua_cov_dir(cov_dir, root, [service_rel, loop_rel])
+            self.assertIn("invalid or empty Lua coverage records", str(ctx.exception))
+            self.assertIn(loop_rel, str(ctx.exception))
+
+            # Mismatched hit lines (none intersect executable lines).
+            cov_file.write_text(f"{service_rel}\t1,2\n{loop_rel}\t999\n", encoding="utf-8")
+            with self.assertRaises(RuntimeError) as ctx:
+                parse_lua_cov_dir(cov_dir, root, [service_rel, loop_rel])
+            self.assertIn("no executable hit lines", str(ctx.exception))
+            self.assertIn(loop_rel, str(ctx.exception))
+
+            # Valid intersecting hit line succeeds.
+            cov_file.write_text(f"{service_rel}\t1,2\n{loop_rel}\t1\n", encoding="utf-8")
+            parsed = parse_lua_cov_dir(cov_dir, root, [service_rel, loop_rel])
+            self.assertAlmostEqual(parsed[service_rel], 100.0)
+            self.assertAlmostEqual(parsed[loop_rel], 50.0)
 
     def test_platform_exception_exempts_new_non_host_file_from_median(self) -> None:
         prev = {
