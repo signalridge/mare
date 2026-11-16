@@ -325,10 +325,10 @@ impl Host {
             }
         }
         // "remember": the rule the dialog showed, handed to the persisting side (proposed_rule.rs)
-        let (rule_token, commit_state) = if source == "cancelled" {
-            (None, None)
+        let rule_token = if source == "cancelled" {
+            None
         } else {
-            vote.get("amendment").map(|r| proposed_rule::approve(self.lua(), r)).unzip()
+            vote.get("amendment").map(|r| proposed_rule::approve(self.lua(), r))
         };
         let decision = match (s(&vote, "decision").as_deref(), vote.get("unavailable"), vote.get("abort")) {
             (Some("allow"), _, _) => s(&vote, "grant").unwrap_or_else(|| "allow".into()),
@@ -359,62 +359,14 @@ impl Host {
                 return;
             }
         };
-        let mut emit_fut =
-            std::pin::pin!(self.kernel.emit_local("tool/approval-result", MultiValue::from_vec(vec![local_result])));
-        let cancelled_during_result = tokio::select! {
-            biased;
-            _ = reply.closed() => {
-                // Only abort emit_local if no rule commit has started yet. Once take_rule()
-                // claims the token, finish the in-flight commit/listeners so we never orphan
-                // a background write or emit a contradictory cancelled result.
-                if let Some(state) = &commit_state
-                    && state
-                        .compare_exchange(
-                            proposed_rule::COMMIT_PENDING,
-                            proposed_rule::COMMIT_CANCELLED,
-                            std::sync::atomic::Ordering::AcqRel,
-                            std::sync::atomic::Ordering::Acquire,
-                        )
-                        .is_err()
-                {
-                    emit_fut.await;
-                    false
-                } else {
-                    true
-                }
-            }
-            _ = &mut emit_fut => false,
-        };
-        if cancelled_during_result
-            || (reply.is_closed()
-                && commit_state
-                    .as_ref()
-                    .is_none_or(|s| s.load(std::sync::atomic::Ordering::Acquire) != proposed_rule::COMMIT_COMMITTED))
-        {
-            if let Some(token) = rule_token {
-                proposed_rule::revoke(self.lua(), token);
-            }
-            vote = serde_json::json!({ "decision": "deny", "reason": "sub-agent cancelled" });
-            source = "cancelled";
-            human_approved = false;
-            let cancelled_event = serde_json::json!({
-                "call": call,
-                "info": info,
-                "child_approval_id": ticket,
-                "decision": "deny",
-                "source": "cancelled",
-                "reason": vote.get("reason"),
-                "origin": origin,
-            });
-            if let Ok(local_cancelled) = mare_shared::lua::json_to_lua(self.lua(), &cancelled_event) {
-                self.kernel.emit_local("tool/approval-result", MultiValue::from_vec(vec![local_cancelled])).await;
-            }
-            self.kernel
-                .emit_json("tool/approval-result", mare_binding::approval::public_result(&cancelled_event))
-                .await;
-            vote["source"] = source.into();
-            let _ = reply.send(child_events::ChildApprovalReply { vote, human_approved });
-            return;
+        // One terminal state per approval, fixed here before any listener sees it: the
+        // cancellation check above (no await since) decided between this result and
+        // `cancelled`. Publication then completes even if the child is cancelled meanwhile —
+        // observers never get a second, contradictory result for the same approval.
+        self.kernel.emit_local("tool/approval-result", MultiValue::from_vec(vec![local_result])).await;
+        // A rule no listener took is withdrawn; a taken one was persisted as approved.
+        if let Some(token) = rule_token {
+            proposed_rule::revoke(self.lua(), token);
         }
         self.kernel.emit_json("tool/approval-result", mare_binding::approval::public_result(&result_event)).await;
         vote["source"] = source.into();

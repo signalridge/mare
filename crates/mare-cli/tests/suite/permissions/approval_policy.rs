@@ -1207,8 +1207,9 @@ async fn child_cancellation_during_rule_recheck_never_persists_amendment() {
             })
             recheck_entered_rx:recv()
             child:cancel()
-            recheck_release_tx:send(true)
+            -- the child is gone before the recheck resumes: cancellation wins deterministically
             local ok, err = pcall(function() return child:wait() end)
+            recheck_release_tx:send(true)
             assert(not ok and tostring(err):find("cancelled", 1, true), "expected cancelled child, got: " .. tostring(err))
         "#).await;
         assert!(!env.cwd.join("recheck-cancel-child.txt").exists());
@@ -1219,80 +1220,6 @@ async fn child_cancellation_during_rule_recheck_never_persists_amendment() {
             let rules = json.get("rules").and_then(|r| r.as_array()).expect("rules must be an array");
             assert!(rules.is_empty(), "cancelled child must not persist remembered rule: {rules:?}");
         }
-        h.shutdown().await;
-    }).await
-}
-
-#[tokio::test]
-async fn child_cancellation_during_approval_result_listener_never_persists_amendment() {
-    local(async {
-        let env = TestEnv::new().await;
-        let h = env
-            .host()
-            .no_session()
-            .config(json!({"plugins":{"permissions":{"enabled":true,"preset":"read-only"}}}))
-            .build()
-            .await;
-        expose(&h);
-        exec(&h, r#"
-            local result_entered_tx, result_entered_rx = mare.task.channel()
-            local result_release_tx, result_release_rx = mare.task.channel()
-            local pause_once = true
-            C:on_local("tool/approval-result", function(ev)
-                if pause_once and ev.origin and ev.decision == "allow_amend" then
-                    pause_once = false
-                    result_entered_tx:send(true)
-                    result_release_rx:recv()
-                end
-            end, { priority = 200 })
-            C:on("tool/approval-host", function(call, info, verdict)
-                return {
-                    decision = "allow",
-                    grant = "allow_amend",
-                    amendment = verdict and verdict.amendment or nil,
-                    source = "user",
-                    human_approval = mare.crypto.random_hex(32),
-                }
-            end)
-            local child_script = {
-                { tool_calls = {{ name = "bash", arguments = { command = "touch cancel-result-child.txt", sandbox_permissions = "write:" .. mare.cwd, justification = "write file" } }} },
-                { text = "done" }
-            }
-            local child = mare.agent.spawn({
-                prompt = "run",
-                no_session = true,
-                config = { model = "faux/echo", plugins = { ["provider-faux"] = { script_json = mare.json.encode(child_script) } } }
-            })
-            result_entered_rx:recv()
-            child:cancel()
-            local ok, err = pcall(function() return child:wait() end)
-            result_release_tx:send(true)
-            assert(not ok and tostring(err):find("cancelled", 1, true), "expected cancelled child, got: " .. tostring(err))
-        "#).await;
-        let perms_path = env.home.path().join("state/permissions.json");
-        if perms_path.exists() {
-            let json: serde_json::Value =
-                serde_json::from_str(&std::fs::read_to_string(&perms_path).unwrap()).unwrap();
-            let rules = json.get("rules").and_then(|r| r.as_array()).expect("rules must be an array");
-            assert!(rules.is_empty(), "cancelled child during tool/approval-result must not persist rule: {rules:?}");
-        }
-        // Positive control: without cancellation, the same bash allow_amend persists to permissions.json.
-        exec(&h, r#"
-            local child_script = {
-                { tool_calls = {{ name = "bash", arguments = { command = "touch persist-positive-control.txt", sandbox_permissions = "write:" .. mare.cwd, justification = "write file" } }} },
-                { text = "done" }
-            }
-            local child = mare.agent.spawn({
-                prompt = "run",
-                no_session = true,
-                config = { model = "faux/echo", plugins = { ["provider-faux"] = { script_json = mare.json.encode(child_script) } } }
-            })
-            child:wait()
-        "#).await;
-        let saved: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&perms_path).unwrap()).unwrap();
-        let rules = saved.get("rules").and_then(|r| r.as_array()).expect("rules must be an array");
-        assert_eq!(rules.len(), 1, "uncancelled shell allow_amend should persist: {rules:?}");
         h.shutdown().await;
     }).await
 }
@@ -2535,84 +2462,6 @@ async fn review_all_consecutive_same_tool_calls_not_cached_by_first_approval() {
         assert_eq!(
             exec_results["call_2_1"]["is_error"], true,
             "second call must return error when denied: {exec_results}"
-        );
-        h.shutdown().await;
-    })
-    .await
-}
-
-#[tokio::test]
-async fn cancelled_child_during_background_rule_write_does_not_persist_or_emit_contradictory_result() {
-    local(async {
-        let env = TestEnv::new().await;
-        let h = env
-            .host()
-            .no_session()
-            .config(json!({"plugins":{"permissions":{"enabled":true,"preset":"read-only"}}}))
-            .build()
-            .await;
-        expose(&h);
-        let perms_path = env.home.path().join("state/permissions.json");
-        std::fs::create_dir_all(perms_path.parent().unwrap()).unwrap();
-        exec(&h, r#"
-            local result_entered_tx, result_entered_rx = mare.task.channel()
-            local result_release_tx, result_release_rx = mare.task.channel()
-            local pause_once = true
-            -- priority = -10 runs AFTER permissions plugin (priority 0), so persist_rule() has
-            -- already committed to permissions.json before the pause.
-            C:on_local("tool/approval-result", function(ev)
-                if pause_once and ev.origin and ev.decision == "allow_amend" then
-                    pause_once = false
-                    result_entered_tx:send(true)
-                    result_release_rx:recv()
-                end
-            end, { priority = -10 })
-            RESULTS = {}
-            C:on_local("tool/approval-result", function(ev)
-                if ev.origin then
-                    RESULTS[#RESULTS + 1] = { decision = ev.decision, source = ev.source }
-                end
-            end, { priority = -100 })
-            C:on("tool/approval-host", function(call, info, verdict)
-                return {
-                    decision = "allow",
-                    grant = "allow_amend",
-                    amendment = verdict and verdict.amendment or nil,
-                    source = "user",
-                    human_approval = mare.crypto.random_hex(32),
-                }
-            end)
-
-            local child_script = {
-                { tool_calls = {{ name = "bash", arguments = { command = "touch bg-race.txt", sandbox_permissions = "write:" .. mare.cwd, justification = "write file" } }} },
-                { text = "done" }
-            }
-            local child = mare.agent.spawn({
-                prompt = "run",
-                no_session = true,
-                config = { model = "faux/echo", plugins = { ["provider-faux"] = { script_json = mare.json.encode(child_script) } } }
-            })
-            result_entered_rx:recv()
-            child:cancel()
-            local ok, err = pcall(function() return child:wait() end)
-            result_release_tx:send(true)
-            mare.task.sleep(20)
-            assert(not ok and tostring(err):find("cancelled", 1, true), "expected cancelled child, got: " .. tostring(err))
-        "#).await;
-
-        let results: String = eval(&h, "return mare.json.encode(RESULTS)").await;
-        let results_arr: Vec<serde_json::Value> = serde_json::from_str(&results).unwrap();
-        let has_persisted_rule = if perms_path.exists() {
-            let json: serde_json::Value =
-                serde_json::from_str(&std::fs::read_to_string(&perms_path).unwrap()).unwrap();
-            !json.get("rules").and_then(|r| r.as_array()).map(|a| a.is_empty()).unwrap_or(true)
-        } else {
-            false
-        };
-        let has_cancelled_event = results_arr.iter().any(|r| r["source"] == "cancelled");
-        assert!(
-            !(has_persisted_rule && has_cancelled_event),
-            "persisting a rule and also emitting cancelled tool/approval-result is contradictory; has_persisted_rule={has_persisted_rule}, results={results_arr:?}"
         );
         h.shutdown().await;
     })
