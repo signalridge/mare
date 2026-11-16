@@ -252,7 +252,7 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     // later frontend or tool admission can observe the committed state as ready.
     t.set(
         "spawn_completion",
-        lua.create_function(|lua, (ctx, f): (AnyUserData, Function)| {
+        lua.create_function(|lua, (ctx, f): (Value, Function)| {
             if mare_shared::exec_ctx::current(lua).is_some() {
                 return Err(mlua::Error::runtime("session completion is unavailable inside a tool call"));
             }
@@ -266,7 +266,17 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
             if crate::exec_gate::take_completion_wrap_failure(lua) {
                 mare_shared::lua::fail_next_task_wrap(lua);
             }
-            match ctx.call_method::<Value>("spawn", f) {
+            // the plugin's ctx: a cordis ctx (or the transition layer's compatible one, both
+            // tables whose `spawn` is the `task` host plugin's) or a kernel-held ctx userdata
+            let spawned = match &ctx {
+                Value::Table(t) => t.get::<Function>("spawn").and_then(|spawn| spawn.call::<Value>((t.clone(), f))),
+                Value::UserData(ud) => ud.call_method::<Value>("spawn", f),
+                other => Err(mlua::Error::runtime(format!(
+                    "spawn_completion needs the plugin's ctx, got {}",
+                    other.type_name()
+                ))),
+            };
+            match spawned {
                 Ok(task) => Ok(task),
                 Err(err) => {
                     crate::exec_gate::poison(lua, format!("session completion could not start: {err}"));
@@ -481,5 +491,29 @@ mod tests {
                 assert!(ok);
             })
             .await;
+    }
+
+    /// CK-2: a plugin's ctx is a cordis ctx (a table whose `spawn` is the task host plugin's), so
+    /// session completion starts through any ctx's `spawn`; something that is no ctx poisons.
+    #[test]
+    fn spawn_completion_starts_through_a_table_ctx_and_poisons_without_one() {
+        let lua = mlua::Lua::new();
+        let mare = lua.create_table().unwrap();
+        super::install(&lua, &mare).unwrap();
+        lua.globals().set("mare", mare).unwrap();
+        let started: String = lua
+            .load(
+                r#"local ctx = { spawn = function(self, f) self.started = f() return "task" end }
+                local task = mare.task.spawn_completion(ctx, function() return "ran" end)
+                return task .. ":" .. ctx.started"#,
+            )
+            .eval()
+            .unwrap();
+        assert_eq!(started, "task:ran");
+        assert!(lua.load("return mare.task.session_error()").eval::<mlua::Value>().unwrap().is_nil());
+        let err = lua.load("mare.task.spawn_completion(42, function() end)").exec().unwrap_err();
+        assert!(err.to_string().contains("needs the plugin's ctx"), "{err}");
+        let reason: String = lua.load("return mare.task.session_error()").eval().unwrap();
+        assert!(reason.contains("could not start"), "{reason}");
     }
 }
