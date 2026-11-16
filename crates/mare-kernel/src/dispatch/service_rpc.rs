@@ -520,13 +520,12 @@ impl Kernel {
     /// Release every registration a disposed ctx still holds, each under its lock. A disposer
     /// that fails keeps its handle in the kernel's pending list, retried by
     /// [`Kernel::retry_releases`] (each later disposal, and shutdown).
+    /// Release `held` for `plugin`. Every handle is queued first and leaves the queue only once
+    /// released, so a release cancelled midway (a shutdown deadline) loses none: the next
+    /// retry_releases picks them up.
     pub(crate) async fn release_all(&self, plugin: &str, held: Vec<crate::Registration>) {
-        for handle in held {
-            if let Err(error) = self.release_held(&handle).await {
-                self.notify_error(plugin, "registration release", &error.to_string());
-                self.st().pending_releases.push((plugin.to_owned(), handle));
-            }
-        }
+        self.st().pending_releases.extend(held.into_iter().map(|handle| (plugin.to_owned(), handle)));
+        self.retry_releases().await;
     }
 
     async fn release_held(&self, handle: &crate::Registration) -> mlua::Result<()> {
@@ -541,11 +540,12 @@ impl Kernel {
     /// Retry the releases that failed when their owners were disposed; returns how many are
     /// still pending.
     pub async fn retry_releases(&self) -> usize {
-        let pending = std::mem::take(&mut self.st().pending_releases);
+        // a snapshot to walk; each handle stays queued until its release succeeds
+        let pending: Vec<(String, crate::Registration)> = self.st().pending_releases.clone();
         for (plugin, handle) in pending {
-            if let Err(error) = self.release_held(&handle).await {
-                self.notify_error(&plugin, "registration release", &error.to_string());
-                self.st().pending_releases.push((plugin, handle));
+            match self.release_held(&handle).await {
+                Ok(()) => self.st().pending_releases.retain(|(_, queued)| !std::rc::Rc::ptr_eq(queued, &handle)),
+                Err(error) => self.notify_error(&plugin, "registration release", &error.to_string()),
             }
         }
         self.st().pending_releases.len()

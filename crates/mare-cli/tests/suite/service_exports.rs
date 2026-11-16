@@ -838,3 +838,35 @@ async fn a_session_hold_outlives_the_session_providers_replacement() {
     })
     .await
 }
+
+/// Releasing an owner's registrations can be cancelled midway (a shutdown deadline): every
+/// handle stays queued until released, so a later retry still releases it (API2c 6; terra api2
+/// r4 #8: handles taken out of the queue were dropped with the cancelled future).
+#[tokio::test]
+async fn a_cancelled_release_keeps_its_handles_for_the_retry() {
+    local(async {
+        let env = TestEnv::new().await;
+        let host = env.host().faux(json!([])).build().await;
+        expose(&host);
+        let owner = mare_kernel::root_ctx(&host.kernel).unwrap();
+        let owner_id = owner.borrow::<mare_kernel::Ctx>().unwrap().id;
+        global(&host, "OWNER", owner);
+        exec(
+            &host,
+            r#"RELEASED = 0
+               C:provide('slow-release', { reg = function()
+                   return function() mare.task.sleep(200) RELEASED = RELEASED + 1 end
+               end }, { contract = { methods = { reg = { doc = 'r', expose = 'both', registration = true } } } })
+               OWNER:call_service('slow-release', 'reg', {})
+               OWNER:call_service('slow-release', 'reg', {})"#,
+        )
+        .await;
+        let cancelled =
+            tokio::time::timeout(std::time::Duration::from_millis(50), host.kernel.dispose_ctx(owner_id)).await;
+        assert!(cancelled.is_err(), "the release was cancelled midway");
+        assert_eq!(host.kernel.retry_releases().await, 0, "nothing left pending after the retry");
+        assert_eq!(eval::<i64>(&host, "return RELEASED").await, 2, "both registrations were released");
+        host.shutdown().await;
+    })
+    .await
+}
