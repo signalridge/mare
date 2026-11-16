@@ -314,6 +314,53 @@ pub(super) fn subscribe_hooks_batch(
             return Err((codes::INVALID_PARAMS, format!("not a public event for a peer hook: {}", h.event)));
         }
     }
+    // the cordis tree: a remote hook is a listener on the connection's fiber (policy mode keeps the
+    // Rust engine until the policy service replaces it)
+    if mare_kernel::Kernel::cordis_tree() {
+        let mut tree: Vec<(String, mlua::Value)> = vec![];
+        let mut engine: Vec<(String, u64)> = vec![];
+        let undo = |tree: Vec<(String, mlua::Value)>, engine: Vec<(String, u64)>| {
+            for (_, disposer) in tree.into_iter().rev() {
+                super::tree_hooks::dispose(conn, disposer);
+            }
+            for (_, listener_id) in engine.into_iter().rev() {
+                conn.host.kernel.off(listener_id);
+            }
+        };
+        for h in hooks {
+            let id = alloc_reg_id(conn, "hook");
+            if h.mode == proto::HookMode::Policy {
+                match subscribe_hook(conn, h) {
+                    Ok(listener_id) => engine.push((id, listener_id)),
+                    Err(err) => {
+                        undo(tree, engine);
+                        return Err((codes::INTERNAL_ERROR, err.to_string()));
+                    }
+                }
+            } else {
+                match super::tree_hooks::subscribe(conn, &id, &h) {
+                    Ok(dispose) => tree.push((id, dispose)),
+                    Err(err) => {
+                        undo(tree, engine);
+                        return Err(err);
+                    }
+                }
+            }
+        }
+        let mut ids = vec![];
+        for (id, dispose) in tree {
+            ids.push(id.clone());
+            conn.tree_hooks.borrow_mut().insert(id, dispose);
+        }
+        for (id, listener_id) in engine {
+            ids.push(id.clone());
+            conn.hook_registrations.borrow_mut().insert(id, listener_id);
+        }
+        return Ok(ids);
+    }
+    if let Some(h) = hooks.iter().find(|h| matches!(h.mode, proto::HookMode::Parallel | proto::HookMode::Serial)) {
+        return Err((codes::INVALID_PARAMS, format!("`{}`: parallel and serial hooks need the cordis tree", h.event)));
+    }
     let mut subscribed: Vec<(String, u64)> = Vec::with_capacity(hooks.len());
     for h in hooks {
         match subscribe_hook(conn, h) {
@@ -340,6 +387,12 @@ pub(super) fn unsubscribe_hooks(conn: &Conn, ids: Vec<String>) -> Vec<String> {
     let mut map = conn.hook_registrations.borrow_mut();
     let mut removed = Vec::new();
     for id in ids {
+        let tree = conn.tree_hooks.borrow_mut().remove(&id);
+        if let Some(disposer) = tree {
+            super::tree_hooks::dispose(conn, disposer);
+            removed.push(id);
+            continue;
+        }
         if let Some(listener_id) = map.remove(&id) {
             conn.host.kernel.off(listener_id);
             removed.push(id);
@@ -421,6 +474,8 @@ fn hook_callback(conn: &Rc<Conn>, h: &proto::HookSpec, category: DispatchCategor
                 event: event.clone(),
                 mode,
                 args: projected.json_args.clone(),
+                hook: None,
+                next_id: None,
             }) {
                 Ok(params) => params,
                 Err(why) => {

@@ -104,6 +104,7 @@ pub(super) const ALL_METHODS: &[&str] = &[
     methods::TOOLS_UNREGISTER,
     methods::HOOKS_SUBSCRIBE,
     methods::HOOKS_UNSUBSCRIBE,
+    methods::HOOKS_NEXT,
     methods::SESSION_MESSAGES,
     methods::SESSION_ENTRIES,
     methods::SESSION_RECORD,

@@ -48,6 +48,7 @@ mod readiness;
 mod render;
 mod replay_corpus;
 mod rpc_tool_updates;
+mod rpc_tree_hooks;
 mod sandbox;
 mod service_exports;
 mod session;

@@ -5115,10 +5115,15 @@
                 "default": "bail"
               },
               "priority": {
-                "description": "listeners with higher priority run first",
+                "description": "listeners with higher priority run first (the Rust engine; the cordis tree has none)",
                 "type": "integer",
                 "format": "int64",
                 "default": 0
+              },
+              "prepend": {
+                "description": "the cordis tree (SPEC 5.8.3): run before the listeners registered earlier",
+                "type": "boolean",
+                "default": false
               }
             },
             "required": [
@@ -5146,6 +5151,16 @@
                 "description": "security vote (SPEC §3.6): every listener votes, deny > ask > allow; `{\"decision\":\n\"allow\"|\"ask\"|\"deny\", \"reason\": …}` (or `{\"block\": reason}`). A host that times out,\ndisconnects or answers invalidly votes deny. Used by `tool/before` and `tool/approval`.",
                 "type": "string",
                 "const": "policy"
+              },
+              {
+                "description": "the cordis tree (SPEC 5.8.3): every listener runs, the dispatch waits for all; the answer is\nthis listener's result",
+                "type": "string",
+                "const": "parallel"
+              },
+              {
+                "description": "the cordis tree: listeners in turn, the first non-empty answer ends the dispatch",
+                "type": "string",
+                "const": "serial"
               }
             ]
           }
@@ -5208,6 +5223,33 @@
           "ok",
           "removed"
         ]
+      }
+    },
+    "hooks.next": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "HooksNextParams",
+        "description": "`hooks.next` (host → mare, the cordis tree): run the inner part of a remote waterfall step\nonce and return its value; the host then answers its `hook.call` with `{ value }`.",
+        "type": "object",
+        "properties": {
+          "nextId": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "nextId"
+        ]
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "HooksNextResult",
+        "type": "object",
+        "properties": {
+          "value": {
+            "default": null
+          }
+        }
       }
     },
     "session.messages": {
@@ -13872,6 +13914,80 @@
       "required": [
         "processHandle"
       ]
+    },
+    "hook.notify": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "title": "HookCallParams",
+      "description": "`hook.call` (mare → host)",
+      "type": "object",
+      "properties": {
+        "event": {
+          "type": "string"
+        },
+        "mode": {
+          "$ref": "#/notifications/hook.notify/$defs/HookMode"
+        },
+        "args": {
+          "description": "the event arguments (for waterfall: the current value first)",
+          "type": "array",
+          "items": true
+        },
+        "hook": {
+          "description": "the cordis tree: the hook's id (from `hooks.subscribe`)",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "nextId": {
+          "description": "the cordis tree, an asynchronous waterfall: a one-time id for `hooks.next`",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "event",
+        "mode",
+        "args"
+      ],
+      "$defs": {
+        "HookMode": {
+          "oneOf": [
+            {
+              "description": "notification: the result is ignored",
+              "type": "string",
+              "const": "emit"
+            },
+            {
+              "description": "first non-null result wins (e.g. `tool/before` → `{\"block\": \"reason\"}`)",
+              "type": "string",
+              "const": "bail"
+            },
+            {
+              "description": "the result replaces the value (e.g. `request/build`, `context/transform`)",
+              "type": "string",
+              "const": "waterfall"
+            },
+            {
+              "description": "security vote (SPEC §3.6): every listener votes, deny > ask > allow; `{\"decision\":\n\"allow\"|\"ask\"|\"deny\", \"reason\": …}` (or `{\"block\": reason}`). A host that times out,\ndisconnects or answers invalidly votes deny. Used by `tool/before` and `tool/approval`.",
+              "type": "string",
+              "const": "policy"
+            },
+            {
+              "description": "the cordis tree (SPEC 5.8.3): every listener runs, the dispatch waits for all; the answer is\nthis listener's result",
+              "type": "string",
+              "const": "parallel"
+            },
+            {
+              "description": "the cordis tree: listeners in turn, the first non-empty answer ends the dispatch",
+              "type": "string",
+              "const": "serial"
+            }
+          ]
+        }
+      }
     }
   },
   "uiImageResource": {
@@ -14170,6 +14286,20 @@
             "description": "the event arguments (for waterfall: the current value first)",
             "type": "array",
             "items": true
+          },
+          "hook": {
+            "description": "the cordis tree: the hook's id (from `hooks.subscribe`)",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "nextId": {
+            "description": "the cordis tree, an asynchronous waterfall: a one-time id for `hooks.next`",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -14199,6 +14329,16 @@
                 "description": "security vote (SPEC §3.6): every listener votes, deny > ask > allow; `{\"decision\":\n\"allow\"|\"ask\"|\"deny\", \"reason\": …}` (or `{\"block\": reason}`). A host that times out,\ndisconnects or answers invalidly votes deny. Used by `tool/before` and `tool/approval`.",
                 "type": "string",
                 "const": "policy"
+              },
+              {
+                "description": "the cordis tree (SPEC 5.8.3): every listener runs, the dispatch waits for all; the answer is\nthis listener's result",
+                "type": "string",
+                "const": "parallel"
+              },
+              {
+                "description": "the cordis tree: listeners in turn, the first non-empty answer ends the dispatch",
+                "type": "string",
+                "const": "serial"
               }
             ]
           }
@@ -14212,6 +14352,13 @@
         "properties": {
           "value": {
             "default": null
+          },
+          "next": {
+            "description": "the cordis tree, an asynchronous waterfall: pass on (or, after `hooks.next`, keep its value)",
+            "type": [
+              "boolean",
+              "null"
+            ]
           }
         }
       }

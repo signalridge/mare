@@ -393,6 +393,10 @@ pub mod methods {
     pub const TOOLS_UNREGISTER: &str = "tools.unregister";
     pub const HOOKS_SUBSCRIBE: &str = "hooks.subscribe";
     pub const HOOKS_UNSUBSCRIBE: &str = "hooks.unsubscribe";
+    /// host → mare (the cordis tree): the inner value of a remote waterfall step
+    pub const HOOKS_NEXT: &str = "hooks.next";
+    /// mare → host notification (the cordis tree): an `emit` event a remote hook listens to
+    pub const HOOK_NOTIFY: &str = "hook.notify";
     /// read the conversation of the current session (pi `get_messages`)
     pub const SESSION_MESSAGES: &str = "session.messages";
     /// raw session entries (tree: id/parent) and the current leaf (pi `get_entries`/`get_tree`)
@@ -1118,6 +1122,11 @@ pub enum HookMode {
     /// "allow"|"ask"|"deny", "reason": …}` (or `{"block": reason}`). A host that times out,
     /// disconnects or answers invalidly votes deny. Used by `tool/before` and `tool/approval`.
     Policy,
+    /// the cordis tree (SPEC 5.8.3): every listener runs, the dispatch waits for all; the answer is
+    /// this listener's result
+    Parallel,
+    /// the cordis tree: listeners in turn, the first non-empty answer ends the dispatch
+    Serial,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
@@ -1153,9 +1162,12 @@ pub struct HookSpec {
     pub event: String,
     #[serde(default)]
     pub mode: HookMode,
-    /// listeners with higher priority run first
+    /// listeners with higher priority run first (the Rust engine; the cordis tree has none)
     #[serde(default)]
     pub priority: i64,
+    /// the cordis tree (SPEC 5.8.3): run before the listeners registered earlier
+    #[serde(default)]
+    pub prepend: bool,
 }
 
 /// `hook.call` (mare → host)
@@ -1166,6 +1178,27 @@ pub struct HookCallParams {
     pub mode: HookMode,
     /// the event arguments (for waterfall: the current value first)
     pub args: Vec<Value>,
+    /// the cordis tree: the hook's id (from `hooks.subscribe`)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hook: Option<String>,
+    /// the cordis tree, an asynchronous waterfall: a one-time id for `hooks.next`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_id: Option<String>,
+}
+
+/// `hooks.next` (host → mare, the cordis tree): run the inner part of a remote waterfall step
+/// once and return its value; the host then answers its `hook.call` with `{ value }`.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HooksNextParams {
+    pub next_id: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct HooksNextResult {
+    #[serde(default)]
+    pub value: Option<Value>,
 }
 
 /// `hook.call` result: `null`/absent `value` = don't intervene
@@ -1174,6 +1207,9 @@ pub struct HookCallParams {
 pub struct HookCallResult {
     #[serde(default)]
     pub value: Option<Value>,
+    /// the cordis tree, an asynchronous waterfall: pass on (or, after `hooks.next`, keep its value)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<bool>,
 }
 
 // ---------------------------------------------------------------------------

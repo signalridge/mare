@@ -1694,6 +1694,10 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             let ids = subscribe_hooks_batch(conn, hp.hooks).map_err(|(code, msg)| rpc_err(code, msg))?;
             Ok(serde_json::to_value(proto::HooksSubscribeResult { ok: true, ids }).unwrap_or_else(|_| ok()))
         }
+        methods::HOOKS_NEXT => {
+            let np: proto::HooksNextParams = params_req(p).map_err(invalid)?;
+            super::tree_hooks::next(conn, np).await.map_err(|(code, msg)| rpc_err(code, msg))
+        }
         methods::HOOKS_UNSUBSCRIBE => {
             let up: proto::HooksUnsubscribeParams = params_req(p).map_err(invalid)?;
             let removed = unsubscribe_hooks(conn, up.ids);

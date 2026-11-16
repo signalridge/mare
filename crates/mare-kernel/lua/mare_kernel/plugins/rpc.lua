@@ -64,7 +64,11 @@ end
 -- the event's arguments as the request's `args`: strictly encodable (SPEC 5.8.1 "转换严格": a
 -- value that cannot be encoded fails the dispatch, never becomes null)
 local function args(...)
-	return table.pack(...)
+	local out = mare.json.array()
+	for i = 1, select("#", ...) do
+		out[i] = select(i, ...)
+	end
+	return out
 end
 
 function RpcService:hook(id, hook, event, mode, prepend)
@@ -97,9 +101,9 @@ function RpcService:hook(id, hook, event, mode, prepend)
 	elseif mode == "waterfall" then
 		listener = function(...)
 			local n = select("#", ...)
-			local packed = table.pack(...)
-			local next = packed[n]
-			packed[n], packed.n = nil, n - 1
+			local next = select(n, ...)
+			local packed = args(...)
+			packed[n] = nil
 			this.serial = this.serial + 1
 			local next_id = ("%s:%d"):format(tostring(hook), this.serial)
 			local slots = this.nexts[id]

@@ -61,6 +61,7 @@ mod sandbox;
 mod serve;
 mod services;
 mod terminal;
+mod tree_hooks;
 #[cfg(test)]
 mod wait_probe;
 mod web;
@@ -155,6 +156,8 @@ struct Conn {
     owned_disposers: RefCell<HashMap<String, Function>>,
     tool_registrations: RefCell<HashMap<String, Function>>,
     hook_registrations: RefCell<HashMap<String, u64>>,
+    /// remote hooks on the cordis tree: registration id -> the listener's dispose
+    tree_hooks: RefCell<HashMap<String, mlua::Value>>,
     sandbox_runs: RefCell<HashMap<String, mare_binding::task::Token>>,
     next_id: Cell<u64>,
     caps: RefCell<proto::ClientCapabilities>,

@@ -1,0 +1,138 @@
+//! Remote hooks on the cordis tree (CK-E, SPEC 5.8.3 parts four and seven; fidelity A3). Every
+//! connection is a fiber of the `rpc` host plugin (mare_kernel/plugins/rpc.lua); a hook is an
+//! ordinary listener on it whose body is one reverse request through this connection's
+//! [`mare_kernel::RemoteChannel`]. Remote participants attach to asynchronous dispatch only: an
+//! event the protocol does not list for remote participants (mare-protocol `REMOTE_HOOKS`), or a
+//! synchronous mode, is refused with `invalid_arguments`. Policy-mode hooks keep the Rust engine
+//! until the `policy` service replaces them.
+
+use super::*;
+
+/// The `rpc` host plugin's service, once the tree is booted.
+fn rpc_service(conn: &Conn) -> Option<Table> {
+    match conn.host.kernel.service("rpc") {
+        Some(mlua::Value::Table(t)) => Some(t),
+        _ => None,
+    }
+}
+
+/// `svc[m](svc, ...)`: the service is cordis's traceable proxy, whose methods are callable tables
+fn invoker(conn: &Conn) -> mlua::Result<Function> {
+    conn.host
+        .lua()
+        .load("local svc, m = ...; return svc[m](svc, select(3, ...))")
+        .set_name("=rpc-invoke")
+        .into_function()
+}
+
+struct ConnRemote(std::rc::Weak<Conn>);
+
+impl mare_kernel::RemoteChannel for ConnRemote {
+    fn request(
+        &self,
+        method: &str,
+        params: J,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<J, mare_kernel::ServiceCallError>>>> {
+        let (conn, method) = (self.0.clone(), method.to_owned());
+        Box::pin(async move {
+            let Some(conn) = conn.upgrade() else { return Err(mare_kernel::ServiceCallError::CallbackDisconnected) };
+            conn.call_result(&method, params, Some(conn.timeout.get())).await
+        })
+    }
+    fn notify(&self, method: &str, params: J) {
+        if let Some(conn) = self.0.upgrade() {
+            conn.notify(method, params);
+        }
+    }
+}
+
+/// On the tree: the connection's fiber and its reverse channel. No-op on the Rust engine.
+pub(super) async fn connect(conn: &Rc<Conn>) {
+    if !mare_kernel::Kernel::cordis_tree() {
+        return;
+    }
+    let kernel = &conn.host.kernel;
+    kernel.set_remote_hooks(proto::headless::REMOTE_HOOKS);
+    kernel.set_remote_channel(conn.ctx_id, Some(Rc::new(ConnRemote(Rc::downgrade(conn)))));
+    if let Some(rpc) = rpc_service(conn)
+        && let Ok(invoke) = invoker(conn)
+        && let Err(error) = invoke.call_async::<mlua::Value>((rpc, "connect", conn.ctx_id)).await
+    {
+        tracing::warn!("rpc connection fiber: {error}");
+    }
+}
+
+/// The connection is gone: its fiber (and every hook on it) and its channel.
+pub(super) async fn disconnect(conn: &Rc<Conn>) {
+    if !mare_kernel::Kernel::cordis_tree() {
+        return;
+    }
+    if let Some(rpc) = rpc_service(conn)
+        && let Ok(invoke) = invoker(conn)
+        && let Err(error) = invoke.call_async::<mlua::Value>((rpc, "disconnect", conn.ctx_id)).await
+    {
+        tracing::warn!("rpc connection fiber dispose: {error}");
+    }
+    conn.host.kernel.set_remote_channel(conn.ctx_id, None);
+}
+
+fn mode_name(mode: proto::HookMode) -> Option<&'static str> {
+    match mode {
+        proto::HookMode::Emit => Some("emit"),
+        proto::HookMode::Parallel => Some("parallel"),
+        proto::HookMode::Serial => Some("serial"),
+        proto::HookMode::Waterfall => Some("waterfall"),
+        // synchronous on the tree (fidelity A3): never remote
+        proto::HookMode::Bail | proto::HookMode::Policy => None,
+    }
+}
+
+/// One non-policy hook on the tree: `rpc:hook(...)`, returning its dispose function.
+/// Dispose a hook (cordis's effect disposer: a callable table).
+pub(super) fn dispose(conn: &Conn, disposer: mlua::Value) {
+    if let Ok(call) = conn.host.lua().load("local d = ...; d()").set_name("=rpc-dispose").into_function() {
+        let _ = call.call::<()>(disposer);
+    }
+}
+
+pub(super) fn subscribe(conn: &Rc<Conn>, id: &str, hook: &proto::HookSpec) -> Result<mlua::Value, (i64, String)> {
+    let invalid = |message: String| (codes::INVALID_PARAMS, message);
+    let mode = mode_name(hook.mode).ok_or_else(|| {
+        invalid(format!(
+            "`{}`: a remote hook attaches to asynchronous dispatch only (emit, parallel, serial, waterfall)",
+            hook.event
+        ))
+    })?;
+    let rpc = rpc_service(conn).ok_or_else(|| (codes::INTERNAL_ERROR, "the rpc host plugin is not running".into()))?;
+    let call = invoker(conn).map_err(|e| (codes::INTERNAL_ERROR, e.to_string()))?;
+    // the plugin raises coded values ({code, message}): read the code off the value, never the text
+    let pcall: Function = conn.host.lua().globals().get("pcall").map_err(|e| (codes::INTERNAL_ERROR, e.to_string()))?;
+    let (ok, value): (bool, mlua::Value) = pcall
+        .call((call, rpc, "hook", conn.ctx_id, id, hook.event.as_str(), mode, hook.prepend))
+        .map_err(|e| (codes::INTERNAL_ERROR, e.to_string()))?;
+    match (ok, value) {
+        (true, disposer @ (mlua::Value::Function(_) | mlua::Value::Table(_))) => Ok(disposer),
+        (false, mlua::Value::Table(error)) => {
+            let code: String = error.get("code").unwrap_or_default();
+            let message: String = error.get("message").unwrap_or_default();
+            Err((if code == "invalid_arguments" { codes::INVALID_PARAMS } else { codes::INTERNAL_ERROR }, message))
+        }
+        (_, other) => Err((codes::INTERNAL_ERROR, format!("rpc:hook returned {}", other.type_name()))),
+    }
+}
+
+/// `hooks.next { next_id }`: the inner value of this connection's remote waterfall step.
+pub(super) async fn next(conn: &Rc<Conn>, params: proto::HooksNextParams) -> Result<J, (i64, String)> {
+    if !mare_kernel::Kernel::cordis_tree() {
+        return Err((codes::METHOD_NOT_FOUND, "hooks.next needs the cordis tree".into()));
+    }
+    let rpc = rpc_service(conn).ok_or_else(|| (codes::INTERNAL_ERROR, "the rpc host plugin is not running".into()))?;
+    let invoke = invoker(conn).map_err(|e| (codes::INTERNAL_ERROR, e.to_string()))?;
+    let value = invoke
+        .call_async::<mlua::Value>((rpc, "next", conn.ctx_id, params.next_id))
+        .await
+        .map_err(|error| (codes::INVALID_PARAMS, error.to_string()))?;
+    let value = mare_shared::lua::strict_lua_to_json(conn.host.lua(), value)
+        .map_err(|error| (codes::INTERNAL_ERROR, error.to_string()))?;
+    Ok(serde_json::to_value(proto::HooksNextResult { value: Some(value) }).unwrap_or(J::Null))
+}

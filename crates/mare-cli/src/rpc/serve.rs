@@ -159,6 +159,7 @@ async fn serve_inner<R, W>(
         owned_disposers: RefCell::new(HashMap::new()),
         tool_registrations: RefCell::new(HashMap::new()),
         hook_registrations: RefCell::new(HashMap::new()),
+        tree_hooks: RefCell::new(HashMap::new()),
         sandbox_runs: RefCell::new(HashMap::new()),
         next_id: Cell::new(1),
         caps: RefCell::new(proto::ClientCapabilities::default()),
@@ -200,6 +201,8 @@ async fn serve_inner<R, W>(
         lingering_trees: RefCell::new(Vec::new()),
         lingering_reaper_active: Cell::new(false),
     });
+    // the cordis tree: this connection is a fiber of the rpc host plugin (remote hooks hang on it)
+    super::tree_hooks::connect(&conn).await;
 
     // event stream → `event` notifications (same shape as `mare -p --json`)
     let (tap_tx, mut tap_rx) = mpsc::channel(mare_kernel::TAP_CAPACITY);
@@ -572,6 +575,7 @@ async fn serve_inner<R, W>(
     fs_rpc::cleanup_watches(&conn).await;
     proc_rpc::cleanup_procs(&conn).await;
     restore_ui(&conn);
+    super::tree_hooks::disconnect(&conn).await;
     host.kernel.dispose_ctx(conn.ctx_id).await;
     conn.owned_disposers.borrow_mut().clear();
     events.abort();
