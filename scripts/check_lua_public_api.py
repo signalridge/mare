@@ -10,12 +10,15 @@ public. LuaLS supplies the parser, alias resolution and type checker.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
+from collections.abc import Iterator
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
@@ -77,7 +80,8 @@ def diagnose(workspace: Path) -> dict:
             f"--check={workspace}",
             "--check_format=json",
             f"--check_out_path={report}",
-            f"--logpath={workspace / 'logs'}",
+            f"--logpath={workspace.parent / 'logs'}",
+            f"--metapath={workspace.parent / 'meta'}",
         ],
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
@@ -87,7 +91,12 @@ def diagnose(workspace: Path) -> dict:
     )
     if result.returncode not in (0, 1) or not report.is_file():
         raise RuntimeError(f"LuaLS failed ({result.returncode}): {result.stdout}")
-    return json.loads(report.read_text())
+    report_text = report.read_text().strip()
+    if not report_text:
+        if result.returncode == 0:
+            return {}
+        raise RuntimeError(f"LuaLS wrote empty report ({result.returncode}): {result.stdout}")
+    return json.loads(report_text)
 
 
 def workspace_at(path: Path) -> None:
@@ -322,6 +331,21 @@ def module_violations(workspace: Path, owner: str) -> list[dict]:
     return errors
 
 
+@contextlib.contextmanager
+def isolated_temp_dir(prefix: str, base_dir: Path | None = None) -> Iterator[Path]:
+    parent = (
+        base_dir
+        if base_dir is not None
+        else Path(os.environ.get("TMPDIR") or tempfile.gettempdir())
+    )
+    parent.mkdir(parents=True, exist_ok=True)
+    path = Path(tempfile.mkdtemp(prefix=prefix, dir=str(parent)))
+    try:
+        yield path
+    finally:
+        shutil.rmtree(path, ignore_errors=True)
+
+
 def self_test_ast_grep_failures() -> None:
     """A failing scanner is an error, never "no violations" (LZ164-b)."""
     assert ast_grep_matches(1, "[]\n", "", "probe") == []
@@ -397,11 +421,11 @@ def self_test_scanner_entry_points() -> None:
                     os.environ[k] = v
 
 
-def self_test() -> None:
+def self_test(base_dir: Path | None = None) -> None:
     """Prove that aliases cannot infer undocumented API from implementation files."""
     self_test_ast_grep_failures()
     self_test_scanner_entry_points()
-    with tempfile.TemporaryDirectory(prefix="mare-public-api-test-") as directory:
+    with isolated_temp_dir("mare-public-api-test-", base_dir=base_dir) as directory:
         workspace = Path(directory) / "workspace"
         workspace_at(workspace)
         probe_lines = [
@@ -526,14 +550,63 @@ def self_test() -> None:
             raise RuntimeError(
                 f"lua-console boundary regression: expected {{3, 4, 5, 6}}, got {sorted(console_imports)}"
             )
+    with isolated_temp_dir("mare-public-api-err-", base_dir=base_dir) as err_root:
+        leaked_path: Path | None = None
+        try:
+            with isolated_temp_dir("mare-public-api-fail-", base_dir=err_root) as d:
+                leaked_path = d
+                (d / "marker").write_text("x")
+                raise RuntimeError("simulated failure")
+        except RuntimeError as error:
+            if str(error) != "simulated failure":
+                raise
+        if leaked_path is None or leaked_path.exists() or list(err_root.iterdir()):
+            raise RuntimeError(
+                f"isolated_temp_dir leaked on failure: {list(err_root.iterdir())}"
+            )
+    with isolated_temp_dir("mare-public-api-conc-", base_dir=base_dir) as conc_tmp:
+        env = dict(
+            os.environ,
+            TMPDIR=str(conc_tmp),
+            TEMP=str(conc_tmp),
+            TMP=str(conc_tmp),
+        )
+        cmd = [sys.executable, str(Path(__file__).resolve()), "--plugin", "status"]
+        procs = [
+            subprocess.Popen(
+                cmd,
+                cwd=ROOT,
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            for _ in range(2)
+        ]
+        try:
+            outputs = [proc.communicate(timeout=120) for proc in procs]
+        finally:
+            for proc in procs:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait()
+        for idx, (proc, (stdout, stderr)) in enumerate(zip(procs, outputs)):
+            if proc.returncode != 0:
+                raise RuntimeError(
+                    f"concurrent check_lua_public_api worker {idx} failed ({proc.returncode}): {stdout}{stderr}"
+                )
+        if list(conc_tmp.iterdir()):
+            raise RuntimeError(
+                f"concurrent check_lua_public_api left TMPDIR residue: {list(conc_tmp.iterdir())}"
+            )
     print("public Lua type isolation: positive and negative fixtures passed")
 
 
-def audit(name: str) -> int:
+def audit(name: str, base_dir: Path | None = None) -> int:
     entry = PRESET / "plugins" / f"{name}.lua"
     if not entry.is_file():
         raise ValueError(f"unknown builtin: {name}")
-    with tempfile.TemporaryDirectory(prefix="mare-public-api-") as directory:
+    with isolated_temp_dir("mare-public-api-", base_dir=base_dir) as directory:
         workspace = Path(directory) / "workspace"
         workspace_at(workspace)
         # Contextual typing is essential: the runtime loader is deliberately absent from
@@ -592,14 +665,14 @@ def audit(name: str) -> int:
         return count
 
 
-def audit_specs() -> int:
+def audit_specs(base_dir: Path | None = None) -> int:
     tests_dir = PRESET / "tests"
     if not tests_dir.is_dir():
         return 0
     specs = sorted(tests_dir.rglob("*_spec.lua"))
     if not specs:
         return 0
-    with tempfile.TemporaryDirectory(prefix="mare-public-api-specs-") as directory:
+    with isolated_temp_dir("mare-public-api-specs-", base_dir=base_dir) as directory:
         workspace = Path(directory) / "workspace"
         workspace.mkdir(parents=True)
         shutil.copytree(PRESET / "types", workspace / "types")
@@ -649,19 +722,20 @@ def main() -> int:
         parser.error("lua-language-server is required")
     if not shutil.which("ast-grep"):
         parser.error("ast-grep with Lua support is required")
-    if args.self_test:
-        self_test()
-        return 0
-    names = args.plugin or sorted(
-        path.stem for path in (PRESET / "plugins").glob("*.lua")
-    )
-    count = sum(audit(name) for name in names)
-    spec_count = 0
-    if not args.plugin:
-        spec_count = audit_specs()
-        count += spec_count
-    print(f"public Lua API: {count} diagnostics across {len(names)} builtin(s) and preset/tests")
-    return int(count != 0)
+    with isolated_temp_dir("mare-public-api-") as run_dir:
+        if args.self_test:
+            self_test(base_dir=run_dir)
+            return 0
+        names = args.plugin or sorted(
+            path.stem for path in (PRESET / "plugins").glob("*.lua")
+        )
+        count = sum(audit(name, base_dir=run_dir) for name in names)
+        spec_count = 0
+        if not args.plugin:
+            spec_count = audit_specs(base_dir=run_dir)
+            count += spec_count
+        print(f"public Lua API: {count} diagnostics across {len(names)} builtin(s) and preset/tests")
+        return int(count != 0)
 
 
 if __name__ == "__main__":

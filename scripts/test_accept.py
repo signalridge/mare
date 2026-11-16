@@ -108,6 +108,7 @@ class AcceptanceTempTests(unittest.TestCase):
                         COMMAND_LOG=shell_path(root / "commands"),
                         MAKE_LEAK=leak,
                         RESIDUE=shell_path(residue),
+                        MARE_ACCEPT_LEGACY_TMP_DIR=shell_path(legacy_tmp),
                     )
                     env.pop("MARE_EVIDENCE_BASE", None)
                     env.pop("MARE_UI_RATCHET_BASE", None)
@@ -324,6 +325,7 @@ class AcceptanceTempTests(unittest.TestCase):
                 HOME=shell_path(root / "home"),
                 PATH=os.pathsep.join((str(commands), os.environ["PATH"])),
                 MARE_ACCEPT_MIN_FREE_GB="0",
+                MARE_ACCEPT_LEGACY_TMP_DIR=shell_path(root / "legacy-tmp"),
                 COMMAND_LOG=shell_path(root / "commands"),
             )
             env.pop("MARE_EVIDENCE_BASE", None)
@@ -759,6 +761,7 @@ class AcceptanceCounterProofTests(unittest.TestCase):
                 HOME=shell_path(root / "home"),
                 CARGO_TARGET_DIR=shell_path(root / "target"),
                 MARE_ACCEPT_MIN_FREE_GB="0",
+                MARE_ACCEPT_LEGACY_TMP_DIR=shell_path(root / "legacy-tmp"),
             )
             env.pop("MARE_EVIDENCE_BASE", None)
             env.pop("MARE_UI_RATCHET_BASE", None)
@@ -841,6 +844,7 @@ class AcceptanceCounterProofTests(unittest.TestCase):
                 PATH=os.pathsep.join((str(commands), os.environ["PATH"])),
                 MBX_DISABLE="1",
                 MARE_ACCEPT_MIN_FREE_GB="0",
+                MARE_ACCEPT_LEGACY_TMP_DIR=shell_path(root / "legacy-tmp"),
             )
             env.pop("MARE_EVIDENCE_BASE", None)
             env.pop("MARE_UI_RATCHET_BASE", None)
@@ -921,6 +925,7 @@ class AcceptanceCounterProofTests(unittest.TestCase):
                 CARGO_TARGET_DIR=shell_path(root / "target"),
                 MBX_DISABLE="0",
                 MARE_ACCEPT_MIN_FREE_GB="0",
+                MARE_ACCEPT_LEGACY_TMP_DIR=shell_path(root / "legacy-tmp"),
             )
             env.pop("MARE_EVIDENCE_BASE", None)
             env.pop("MARE_UI_RATCHET_BASE", None)
@@ -1057,6 +1062,7 @@ class AcceptanceCounterProofTests(unittest.TestCase):
                 PATH=os.pathsep.join((str(commands), os.environ["PATH"])),
                 CARGO_TARGET_DIR=shell_path(root / "target"),
                 MARE_ACCEPT_MIN_FREE_GB="0",
+                MARE_ACCEPT_LEGACY_TMP_DIR=shell_path(root / "legacy-tmp"),
             )
 
             for branch in ("feat", "main"):
@@ -1421,6 +1427,7 @@ class AcceptanceCounterProofTests(unittest.TestCase):
                     PATH=os.pathsep.join((str(commands), os.environ["PATH"])),
                     CARGO_TARGET_DIR=shell_path(root / "target"),
                     MARE_ACCEPT_MIN_FREE_GB="0",
+                    MARE_ACCEPT_LEGACY_TMP_DIR=shell_path(root / "legacy-tmp"),
                 )
 
                 base_args = [
@@ -1962,6 +1969,76 @@ if "--rpc" in sys.argv:
             self.assertIn("(release): PASS", output)
             self.assertNotIn("PARTIAL", output)
             self.assertNotIn("historical.rs", output)
+
+    def test_concurrent_runs_do_not_interfere_and_leave_no_tmp_residue(self):
+        repo_root = Path(__file__).resolve().parents[1]
+        system_tmp = native_path("/tmp")
+        before_system_tmp = (
+            {p.name for p in system_tmp.glob("mare-accept-*")}
+            if system_tmp.is_dir()
+            else set()
+        )
+        saw_system_tmp_entry = False
+        with tempfile.TemporaryDirectory(prefix="mare-accept-concurrent-") as tmpdir:
+            tmpdir_path = Path(tmpdir)
+            env = dict(
+                os.environ,
+                TMPDIR=shell_path(tmpdir_path),
+                TEMP=shell_path(tmpdir_path),
+                TMP=shell_path(tmpdir_path),
+            )
+            cmd = [
+                sys.executable,
+                "-m",
+                "unittest",
+                "scripts.test_accept.AcceptanceTempTests.test_short_disk_tmp_and_only_new_residue_fail",
+            ]
+            procs = [
+                subprocess.Popen(
+                    cmd,
+                    cwd=repo_root,
+                    env=env,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+                for _ in range(2)
+            ]
+            try:
+                while any(proc.poll() is None for proc in procs):
+                    if system_tmp.is_dir():
+                        current = {p.name for p in system_tmp.glob("mare-accept-*")}
+                        if current - before_system_tmp:
+                            saw_system_tmp_entry = True
+                results = [proc.communicate(timeout=60) for proc in procs]
+            finally:
+                for proc in procs:
+                    if proc.poll() is None:
+                        proc.kill()
+                        proc.wait()
+
+            for idx, (proc, (stdout, stderr)) in enumerate(zip(procs, results)):
+                self.assertEqual(
+                    proc.returncode,
+                    0,
+                    f"concurrent worker {idx} failed (rc={proc.returncode}):\n{stdout}\n{stderr}",
+                )
+            self.assertFalse(
+                saw_system_tmp_entry,
+                "test_short_disk_tmp_and_only_new_residue_fail wrote mare-accept-* into /tmp instead of TMPDIR",
+            )
+            self.assertEqual(
+                list(tmpdir_path.iterdir()),
+                [],
+                f"residue left in TMPDIR: {list(tmpdir_path.iterdir())}",
+            )
+            if system_tmp.is_dir():
+                after_system_tmp = {p.name for p in system_tmp.glob("mare-accept-*")}
+                self.assertEqual(
+                    after_system_tmp - before_system_tmp,
+                    set(),
+                    f"residue left in /tmp: {after_system_tmp - before_system_tmp}",
+                )
 
 
     @unittest.skipIf(WINDOWS, "POSIX process-group signals and chmod 0555 are Unix-only")
