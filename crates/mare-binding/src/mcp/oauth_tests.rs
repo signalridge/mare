@@ -157,6 +157,7 @@ async fn mcp_oauth_callback_listener_reports_error_param() {
         let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
         // the request line arrives in two writes: the reader must not stop at the first
         s.write_all(b"GET /callback?error=access_denied&error_descr").await.unwrap();
+        // sleep-ok: moved unchanged from mcp/oauth.rs; the gap splits the request line across two reads
         tokio::time::sleep(Duration::from_millis(50)).await;
         s.write_all(b"iption=nope HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").await.unwrap();
         let mut out = String::new();

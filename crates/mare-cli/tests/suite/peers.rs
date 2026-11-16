@@ -1310,6 +1310,8 @@ fn session_resume_lookup_failure_is_masked_internal_for_peers() {
     assert_eq!(r["error"]["data"]["code"], "internal", "{r}");
     let whole = r["error"].to_string();
     assert!(!whole.contains("SECRET-MARKER") && !whole.contains("/secret/"), "{whole}");
+}
+
 /// b25 ADMIT #2: an inbound peer message whose delivery fails internally (here the receiving
 /// session is poisoned with a reason carrying a secret marker and a path) tells the sender only
 /// a fixed reason — for an ordinary delivery and for `queue_only`. The compaction-busy test above

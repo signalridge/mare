@@ -63,6 +63,9 @@ pub(super) fn registry_usable(policy: &Policy) -> bool {
 }
 
 #[cfg(test)]
+pub(super) type PidAliveHook = std::sync::Arc<dyn Fn(u32) -> std::io::Result<bool> + Send + Sync>;
+
+#[cfg(test)]
 thread_local! {
     static AFTER_MARKER_CHECK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = std::cell::RefCell::new(None);
     static FORCE_SCAN_ENOENT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -72,7 +75,7 @@ thread_local! {
     /// Scan this directory instead of /proc (a fixture tree), for deterministic retry checks.
     pub(super) static TEST_PROC_ROOT: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
     /// Override PID liveness checks in scan_process_group for deterministic ESRCH/live/EPERM tests.
-    pub(super) static TEST_PID_ALIVE: std::cell::RefCell<Option<std::sync::Arc<dyn Fn(u32) -> std::io::Result<bool> + Send + Sync>>> =
+    pub(super) static TEST_PID_ALIVE: std::cell::RefCell<Option<PidAliveHook>> =
         const { std::cell::RefCell::new(None) };
 }
 
