@@ -176,6 +176,39 @@ end
 function buildTraceable(ctx, value, tracker)
   local defSite = get(ctx, S.shadow, ctx) or ctx
   local useSite = get(ctx, S.shadow, ctx) and proto.getPrototypeOf(ctx) or ctx
+  -- P4: the shadow method of a data property, per receiver and name; reused while
+  -- the method and the def site it shadows (the value of `tracker.property`) are
+  -- unchanged. Upstream builds a shadow context and two proxies on every read.
+  local methods = setmetatable({}, { __mode = "k" })
+  -- P4: the use site's accessor table (`reflect.props`, one table for the life of
+  -- the reflect service, so later accessors are still seen), read once instead of
+  -- through the context proxy on every property read
+  -- P4: the shadow of a receiver, reused while the def site it carries (the value
+  -- of `tracker.property`) is unchanged; upstream builds a new shadow context and
+  -- proxy on every getter read, write, method read and call
+  local shadows = setmetatable({}, { __mode = "k" })
+  local function shadowOf(target, receiver)
+    if type(receiver) ~= "table" or not tracker.property then
+      return createShadow(useSite, target, tracker.property, receiver)
+    end
+    local site = getDataValue(target, tracker.property)
+    local hit = shadows[receiver]
+    if hit and rawequal(hit[1], site) then
+      return hit[2]
+    end
+    local shadow = createShadow(useSite, target, tracker.property, receiver)
+    shadows[receiver] = { site, shadow }
+    return shadow
+  end
+  local assocPrefix = tracker.associate and (tracker.associate .. ".")
+  local assocProps
+  local function associated(prop)
+    if not assocPrefix then
+      return false
+    end
+    assocProps = assocProps or useSite.reflect.props
+    return assocProps[assocPrefix .. prop] ~= nil
+  end
   local proxy
   proxy = proto.proxy(value, {
     get = function(target, prop, receiver)
@@ -193,7 +226,7 @@ function buildTraceable(ctx, value, tracker)
       end
       -- `ctx` rather than `useSite`, so that `ctx.foo.bar` and `ctx['foo.bar']`
       -- are governed by the same def site
-      if tracker.associate and useSite.reflect.props[tracker.associate .. "." .. prop] then
+      if associated(prop) then
         return get(ctx, tracker.associate .. "." .. prop, withProp(ctx, S.receiver, receiver))
       end
       local shadow, innerValue
@@ -201,7 +234,7 @@ function buildTraceable(ctx, value, tracker)
       if isData then
         innerValue = v
       else
-        shadow = createShadow(useSite, target, tracker.property, receiver)
+        shadow = shadowOf(target, receiver)
         innerValue = get(target, prop, shadow)
       end
       local innerTracker = isObject(innerValue)
@@ -210,7 +243,22 @@ function buildTraceable(ctx, value, tracker)
       if innerTracker then
         return M.createTraceable(useSite, innerValue, innerTracker)
       elseif not tracker.noShadow and proto.callable(innerValue) and not symbols.isSymbol(innerValue) then
-        shadow = shadow or createShadow(useSite, target, tracker.property, receiver)
+        if isData and type(receiver) == "table" then
+          local site = tracker.property and getDataValue(target, tracker.property) or nil
+          local byName = methods[receiver]
+          local hit = byName and byName[prop]
+          if hit and rawequal(hit[1], innerValue) and rawequal(hit[2], site) then
+            return hit[3]
+          end
+          local method = createShadowMethod(useSite, innerValue, receiver, shadowOf(target, receiver))
+          if not byName then
+            byName = {}
+            methods[receiver] = byName
+          end
+          byName[prop] = { innerValue, site, method }
+          return method
+        end
+        shadow = shadow or shadowOf(target, receiver)
         return createShadowMethod(useSite, innerValue, receiver, shadow)
       else
         return innerValue
@@ -229,14 +277,14 @@ function buildTraceable(ctx, value, tracker)
       if symbols.isSymbol(prop) or type(prop) ~= "string" then
         return set(target, prop, v, receiver)
       end
-      if tracker.associate and useSite.reflect.props[tracker.associate .. "." .. prop] then
+      if associated(prop) then
         return set(ctx, tracker.associate .. "." .. prop, v, withProp(ctx, S.receiver, receiver))
       end
-      local shadow = createShadow(useSite, target, tracker.property, receiver)
+      local shadow = shadowOf(target, receiver)
       return set(target, prop, v, shadow)
     end,
     apply = function(target, _, ...)
-      local receiver = tracker.noShadow and proxy or createShadow(useSite, target, tracker.property, proxy)
+      local receiver = tracker.noShadow and proxy or shadowOf(target, proxy)
       return applyTraceable(receiver, target, ...)
     end,
   })
