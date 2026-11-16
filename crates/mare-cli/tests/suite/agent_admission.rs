@@ -562,49 +562,53 @@ fn rpc_compact_and_prompt_are_mutually_exclusive_and_abort_cancels_compact() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    // writes through LineRpc; reads through a bounded reader thread, and the child is killed if
+    // the test ends early (panics included)
+    let mut lines = TimedLines::spawn(child.stdout.take().unwrap(), std::time::Duration::from_secs(60));
+    let mut rpc = LineRpc::new(BufReader::new(std::io::empty()), child.stdin.take().unwrap());
+    let _kill = KillOnDrop(Some(child));
     // Every message is kept until asked for: a reply or event that arrives while another reply is
     // awaited is never dropped (b11 ADMIT #2: `call`/`wait` discarded them and the test could hang).
     let mut inbox = Inbox::default();
     let id = rpc.request("initialize", json!({}));
-    inbox.reply(&mut rpc, id);
+    inbox.reply(&mut lines, id);
     let id = rpc.request(
         "events.subscribe",
         json!({ "include": ["agent/stream", "agent/end", "compact/start", "compact/end"] }),
     );
-    inbox.reply(&mut rpc, id);
+    inbox.reply(&mut lines, id);
     let id = rpc.request("session.new", json!({}));
-    let info = inbox.reply(&mut rpc, id);
+    let info = inbox.reply(&mut lines, id);
     let owner = info["result"].clone();
 
     // Build enough history for compaction.
     for text in ["msg 1", "msg 2", "msg 3"] {
         let id = rpc.request("prompt", json!({ "text": text, "wait": true }));
-        inbox.reply(&mut rpc, id);
+        inbox.reply(&mut lines, id);
     }
     inbox.clear_events();
 
     // (a) A slow turn (long enough that it cannot end on its own here), then compact -> rejected.
     let id = rpc.request("prompt", json!({ "text": "slow", "wait": false }));
-    let started = inbox.reply(&mut rpc, id);
+    let started = inbox.reply(&mut lines, id);
     assert_eq!(started["result"]["started"], true, "{started}");
-    inbox.event(&mut rpc, "agent/stream");
+    inbox.event(&mut lines, "agent/stream");
     let id = rpc.request("compact", json!({}));
-    let compact_while_busy = inbox.reply(&mut rpc, id);
+    let compact_while_busy = inbox.reply(&mut lines, id);
     assert!(
         compact_while_busy.get("error").is_some() || compact_while_busy["result"]["ok"] == false,
         "RPC compact must be rejected while agent turn is busy: {compact_while_busy}"
     );
     let id = rpc.request("abort", json!({}));
-    inbox.reply(&mut rpc, id);
-    inbox.event(&mut rpc, "agent/end");
+    inbox.reply(&mut lines, id);
+    inbox.event(&mut lines, "agent/end");
 
     // (b) & (c) A slow compaction: prompt is rejected, prompt.try reports busy, abort cancels it.
     let compact_id = rpc.request("compact", json!({}));
-    inbox.event(&mut rpc, "compact/start");
+    inbox.event(&mut lines, "compact/start");
     assert!(inbox.take_reply(compact_id).is_none(), "compact finished before its abort");
     let id = rpc.request("prompt", json!({ "text": "during compact", "wait": false }));
-    let prompt_during_compact = inbox.reply(&mut rpc, id);
+    let prompt_during_compact = inbox.reply(&mut lines, id);
     assert!(
         prompt_during_compact.get("error").is_some(),
         "RPC prompt must be rejected while compaction is running: {prompt_during_compact}"
@@ -613,21 +617,73 @@ fn rpc_compact_and_prompt_are_mutually_exclusive_and_abort_cancels_compact() {
         "prompt.try",
         json!({ "text": "during compact", "sessionId": owner["id"], "generation": owner["generation"] }),
     );
-    let try_during_compact = inbox.reply(&mut rpc, id);
+    let try_during_compact = inbox.reply(&mut lines, id);
     assert_eq!(
         try_during_compact["result"]["status"], "busy",
         "RPC prompt.try must report busy while compaction is running: {try_during_compact}"
     );
     let abort_id = rpc.request("abort", json!({}));
     // either reply may come first; both are kept
-    let abort_res = inbox.reply(&mut rpc, abort_id);
+    let abort_res = inbox.reply(&mut lines, abort_id);
     assert_eq!(abort_res["result"]["ok"], true, "{abort_res}");
-    let compact_res = inbox.reply(&mut rpc, compact_id);
+    let compact_res = inbox.reply(&mut lines, compact_id);
     assert_eq!(compact_res["result"]["ok"], false, "aborted compaction must return ok=false: {compact_res}");
 
     let id = rpc.request("shutdown", json!({}));
-    inbox.reply(&mut rpc, id);
-    assert!(child.wait().unwrap().success());
+    inbox.reply(&mut lines, id);
+}
+
+/// Where an Inbox reads its next message from.
+trait Source {
+    fn next_msg(&mut self) -> serde_json::Value;
+}
+
+/// Lines from a child's stdout through a reader thread, each wait bounded by `limit`.
+struct TimedLines {
+    rx: std::sync::mpsc::Receiver<serde_json::Value>,
+    limit: std::time::Duration,
+}
+
+impl TimedLines {
+    fn spawn(out: std::process::ChildStdout, limit: std::time::Duration) -> Self {
+        use std::io::BufRead;
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for line in std::io::BufReader::new(out).lines() {
+                let Ok(line) = line else { break };
+                if let Ok(v) = serde_json::from_str(&line)
+                    && tx.send(v).is_err()
+                {
+                    break;
+                }
+            }
+        });
+        Self { rx, limit }
+    }
+}
+
+impl Source for TimedLines {
+    fn next_msg(&mut self) -> serde_json::Value {
+        self.rx.recv_timeout(self.limit).unwrap_or_else(|e| panic!("no message from mare within {:?}: {e}", self.limit))
+    }
+}
+
+/// A scripted stream: the awaited message must be in it, in some order.
+impl Source for std::collections::VecDeque<serde_json::Value> {
+    fn next_msg(&mut self) -> serde_json::Value {
+        self.pop_front().expect("the scripted stream ended before the awaited message")
+    }
+}
+
+struct KillOnDrop(Option<std::process::Child>);
+
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
 }
 
 /// Messages read off an RPC connection and not yet asked for (replies by id, events by type).
@@ -652,27 +708,46 @@ impl Inbox {
     }
 
     /// The reply to `id`, keeping everything else read meanwhile.
-    fn reply<R: std::io::BufRead, W: std::io::Write>(&mut self, rpc: &mut LineRpc<R, W>, id: u64) -> serde_json::Value {
+    fn reply(&mut self, src: &mut impl Source, id: u64) -> serde_json::Value {
         loop {
             if let Some(m) = self.take_reply(id) {
                 return m;
             }
-            self.kept.push(rpc.read());
+            self.kept.push(src.next_msg());
         }
     }
 
     /// The next event of type `ty`, keeping everything else read meanwhile.
-    fn event<R: std::io::BufRead, W: std::io::Write>(
-        &mut self,
-        rpc: &mut LineRpc<R, W>,
-        ty: &str,
-    ) -> serde_json::Value {
+    fn event(&mut self, src: &mut impl Source, ty: &str) -> serde_json::Value {
         loop {
             if let Some(m) = self.take_event(ty) {
                 return m;
             }
-            self.kept.push(rpc.read());
+            self.kept.push(src.next_msg());
         }
+    }
+}
+
+/// b20 ADMIT #2: both orders the RPC compact test can see — `agent/end` before or after the
+/// abort reply, and the cancelled compact reply before or after the abort reply — are served
+/// from a scripted stream. A reader that drops what it did not ask for (as `LineRpc::wait`
+/// does) runs the stream dry in the "early" order.
+#[test]
+fn inbox_keeps_early_events_and_replies_in_either_order() {
+    let end = json!({ "jsonrpc": "2.0", "method": "event", "params": { "type": "agent/end" } });
+    let abort = json!({ "jsonrpc": "2.0", "id": 7, "result": { "ok": true } });
+    let compact = json!({ "jsonrpc": "2.0", "id": 5, "result": { "ok": false } });
+    for order in [vec![end.clone(), abort.clone()], vec![abort.clone(), end.clone()]] {
+        let mut src: std::collections::VecDeque<_> = order.into();
+        let mut inbox = Inbox::default();
+        assert_eq!(inbox.reply(&mut src, 7)["result"]["ok"], true);
+        assert_eq!(inbox.event(&mut src, "agent/end")["params"]["type"], "agent/end");
+    }
+    for order in [vec![compact.clone(), abort.clone()], vec![abort.clone(), compact.clone()]] {
+        let mut src: std::collections::VecDeque<_> = order.into();
+        let mut inbox = Inbox::default();
+        assert_eq!(inbox.reply(&mut src, 7)["result"]["ok"], true);
+        assert_eq!(inbox.reply(&mut src, 5)["result"]["ok"], false);
     }
 }
 
@@ -1148,6 +1223,11 @@ fn rpc_wait_false_cancel_during_agent_queue_preserves_idempotent_receipt() {
     // The cancel is handled while A is still parked: its own reply arrives before the release.
     let resp_a = rpc.wait(req_a, |_| json!(null));
     assert_eq!(resp_a["error"]["message"], "connection closed", "{resp_a}");
+    assert_eq!(
+        (resp_a["error"]["code"].as_i64(), resp_a["error"]["data"]["code"].as_str()),
+        (Some(-32800), Some("cancelled")),
+        "{resp_a}"
+    );
     let mut buf = [0u8; 256];
     let _ = stream.read(&mut buf);
     let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
@@ -1242,6 +1322,11 @@ fn rpc_cancel_wait_true_before_agent_start_does_not_leak_busy() {
     // The cancel is handled while the turn is still parked: A's reply arrives before the release.
     let resp_a = rpc.wait(req_a, |_| json!(null));
     assert_eq!(resp_a["error"]["message"], "connection closed", "{resp_a}");
+    assert_eq!(
+        (resp_a["error"]["code"].as_i64(), resp_a["error"]["data"]["code"].as_str()),
+        (Some(-32800), Some("cancelled")),
+        "{resp_a}"
+    );
 
     // Release the hook/start barrier.
     let mut buf = [0u8; 256];
@@ -1356,6 +1441,11 @@ fn rpc_wait_false_cancel_in_hook_start_before_agent_queue_preserves_receipt() {
     // The cancel is handled while A is still parked: its own reply arrives before the release.
     let resp_a = rpc.wait(req_a, |_| json!(null));
     assert_eq!(resp_a["error"]["message"], "connection closed", "{resp_a}");
+    assert_eq!(
+        (resp_a["error"]["code"].as_i64(), resp_a["error"]["data"]["code"].as_str()),
+        (Some(-32800), Some("cancelled")),
+        "{resp_a}"
+    );
     let mut buf = [0u8; 256];
     let _ = stream.read(&mut buf);
     let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");

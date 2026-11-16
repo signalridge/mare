@@ -1135,14 +1135,13 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
                 if is_invalid {
                     rpc_err(codes::INVALID_PARAMS, msg.replace("output_schema", "outputSchema"))
                 } else {
-                    // a refusal before the work started is the caller's to act on (retry, or
-                    // re-read the session): it keeps its message under a vocabulary code
-                    let kind = r
-                        .get("error_kind")
-                        .and_then(J::as_str)
-                        .filter(|k| mare_shared::errors::is_core(k) && *k != "internal")
-                        .unwrap_or("busy");
-                    proto::RpcError::coded(kind, msg)
+                    // only refusals the agent marked as the caller's to act on keep their message
+                    // (retry later, re-read the session, drop the media); anything else — a
+                    // failed queue write, a poisoned session — is internal and stays masked
+                    match r.get("error_kind").and_then(J::as_str) {
+                        Some(kind @ ("busy" | "stale_session" | "unsupported")) => proto::RpcError::coded(kind, msg),
+                        _ => rpc_err(codes::INTERNAL_ERROR, msg),
+                    }
                 }
             };
 

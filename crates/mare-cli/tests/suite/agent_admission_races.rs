@@ -280,6 +280,11 @@ fn rpc_prompt_is_refused_when_the_session_changes_before_admission() {
     let resp_a = seen.wait(&mut rpc, req_a);
     let msg = resp_a["error"]["message"].as_str().unwrap_or_default();
     assert!(msg.contains("session changed"), "A must be refused, not admitted into the new session: {resp_a}");
+    assert_eq!(
+        (resp_a["error"]["code"].as_i64(), resp_a["error"]["data"]["code"].as_str()),
+        (Some(-32000), Some("stale_session")),
+        "{resp_a}"
+    );
 
     let id = rpc.request("prompt", params.clone());
     let retry = seen.wait(&mut rpc, id);
@@ -398,6 +403,11 @@ fn rpc_prompt_is_refused_when_the_same_session_is_reloaded_before_admission() {
     let resp_a = seen.wait(&mut rpc, req_a);
     let msg = resp_a["error"]["message"].as_str().unwrap_or_default();
     assert!(msg.contains("session changed"), "same id, new generation: A must be refused: {resp_a}");
+    assert_eq!(
+        (resp_a["error"]["code"].as_i64(), resp_a["error"]["data"]["code"].as_str()),
+        (Some(-32000), Some("stale_session")),
+        "{resp_a}"
+    );
     let id = rpc.request("prompt", params.clone());
     let retry = seen.wait(&mut rpc, id);
     assert_eq!(retry["result"]["started"], true, "{retry}");
@@ -440,6 +450,11 @@ fn rpc_prompt_is_not_queued_into_a_busy_session_it_was_not_keyed_to() {
     let resp_a = seen.wait(&mut rpc, req_a);
     let msg = resp_a["error"]["message"].as_str().unwrap_or_default();
     assert!(msg.contains("session changed"), "A must not be queued into the new session: {resp_a}");
+    assert_eq!(
+        (resp_a["error"]["code"].as_i64(), resp_a["error"]["data"]["code"].as_str()),
+        (Some(-32000), Some("stale_session")),
+        "{resp_a}"
+    );
     let id = rpc.request("prompt", params.clone());
     let retry = seen.wait(&mut rpc, id);
     assert_eq!(retry["result"]["queued"], true, "{retry}");
@@ -453,6 +468,68 @@ fn rpc_prompt_is_not_queued_into_a_busy_session_it_was_not_keyed_to() {
     let drafts = aborted["result"]["cancelled"].as_array().cloned().unwrap_or_default();
     let copies = drafts.iter().filter(|d| d.to_string().contains("follow me")).count();
     assert_eq!(copies, 1, "the follow-up was queued exactly once: {aborted}");
+    drop(rpc);
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// b20 ADMIT #1: a queue write that fails (here a commit-ready policy refuses it with a reason
+/// carrying a secret marker and a path) is not a `busy` the caller may act on: the prompt reply
+/// is a masked `internal` error with neither the marker nor the path in the error object.
+/// Reference test: Kimi packages/acp-server/test/e2e-turn.test.ts:659.
+#[test]
+fn rpc_prompt_queue_write_failure_is_masked_internal() {
+    use std::process::{Command, Stdio};
+    let home = tempfile::tempdir().unwrap();
+    let plugins_dir = home.path().join("config/plugins");
+    std::fs::create_dir_all(&plugins_dir).unwrap();
+    std::fs::write(
+        plugins_dir.join("deny_queue.lua"),
+        r#"
+        return {
+            name = "deny-queue-test",
+            apply = function(ctx)
+                ctx:on("session/commit-ready", function(ev)
+                    for _, item in ipairs((ev and ev.inbox and ev.inbox.follow) or {}) do
+                        if item.text == "follow" then
+                            return { decision = "deny", reason = "SECRET-MARKER-41c write failed at /secret/session/path" }
+                        end
+                    end
+                    return { decision = "allow" }
+                end)
+            end,
+        }
+        "#,
+    )
+    .unwrap();
+    let faux = home.path().join("script.json");
+    std::fs::write(&faux, json!([{ "text": "slow turn ".repeat(5000), "delay_ms": 20 }]).to_string()).unwrap();
+    let mut child = Command::new(mare_bin())
+        .args(["--rpc", "--yolo", "--model", "faux/echo"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", faux)
+        .current_dir(home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut rpc = LineRpc::new(std::io::BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    rpc.call("initialize", json!({}), |_| json!(null));
+    rpc.call("session.new", json!({}), |_| json!(null));
+    let busy = rpc.call("prompt", json!({ "text": "busy turn", "wait": false }), |_| json!(null));
+    assert_eq!(busy["result"]["started"], true, "{busy}");
+    // the agent is busy: this prompt goes to the queue, whose write the policy refuses
+    let resp =
+        rpc.call("prompt", json!({ "text": "follow", "wait": false, "requestId": "req-queue-fail" }), |_| json!(null));
+    assert_eq!(
+        (resp["error"]["code"].as_i64(), resp["error"]["data"]["code"].as_str()),
+        (Some(-32603), Some("internal")),
+        "{resp}"
+    );
+    let whole = resp["error"].to_string();
+    assert!(!whole.contains("SECRET-MARKER") && !whole.contains("/secret/"), "{whole}");
+    rpc.call("abort", json!({}), |_| json!(null));
     drop(rpc);
     let _ = child.kill();
     let _ = child.wait();

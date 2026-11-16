@@ -174,7 +174,7 @@ fn escape_peer_data(text: &str) -> String {
 /// queued while busy or queue-only, or rejected if admission fails (e.g. during compaction).
 async fn deliver_inbound(host: &Arc<Host>, text: &str, payload: &J, queue_only: bool) -> Result<(), String> {
     if queue_only {
-        host.follow_up_with(text, json!({ "source": "peer", "peer_message": true })).await.map_err(|e| e.to_string())?;
+        host.follow_up_with(text, json!({ "source": "peer", "peer_message": true })).await.map_err(masked)?;
         host.emit_json("peer/message", payload.clone()).await;
         return Ok(());
     }
@@ -182,12 +182,24 @@ async fn deliver_inbound(host: &Arc<Host>, text: &str, payload: &J, queue_only: 
     // `source`: not the user's prompt (the jobs plugin's wake-up limit doesn't reset)
     // `wait: false`: atomic admission in Lua — starts, queues as follow-up if busy, or rejects.
     let opts = json!({ "turn_id": new_turn_id(), "source": "peer", "peer_message": true, "wait": false });
-    let r = host.prompt(text, opts).await.map_err(|e| e.to_string())?;
+    let r = host.prompt(text, opts).await.map_err(masked)?;
     if r.get("rejected").and_then(J::as_bool) == Some(true) {
-        return Err(r.get("error").and_then(J::as_str).unwrap_or("prompt rejected").to_string());
+        let msg = r.get("error").and_then(J::as_str).unwrap_or("prompt rejected");
+        // the reason goes to the sending peer: only refusals marked as the caller's to act on
+        // keep their text (as in the RPC `prompt` reply); anything else stays in the log
+        return Err(match r.get("error_kind").and_then(J::as_str) {
+            Some("busy" | "stale_session" | "unsupported") => msg.to_string(),
+            _ => masked(msg),
+        });
     }
     host.emit_json("peer/message", payload.clone()).await;
     Ok(())
+}
+
+/// An internal failure crosses to another process only as a fixed message; its text is logged.
+fn masked(err: impl std::fmt::Display) -> String {
+    tracing::warn!(target: "mare::rpc", "peer message delivery failed: {err}");
+    "internal error (details are in the log)".to_string()
 }
 
 /// IDs identify resources within a connection; they cannot address another connection's set.

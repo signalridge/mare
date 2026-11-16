@@ -195,10 +195,10 @@ local function agent_prompt(s, _, _, text, opts)
 	end
 	local media_err = s.check_media_support(opts)
 	if media_err then
-		return { error = media_err, rejected = true }
+		return { error = media_err, error_kind = "unsupported", rejected = true }
 	end
 	if switching(s) then
-		return { error = "session switch in progress; retry", rejected = true }
+		return { error = "session switch in progress; retry", error_kind = "busy", rejected = true }
 	end
 	local schema_err = s.validate_output_schema(opts)
 	if schema_err then
@@ -223,13 +223,15 @@ local function agent_prompt(s, _, _, text, opts)
 		end
 		local accepted, err = enqueue(s, s.A.follow, text, opts)
 		if not accepted then
+			-- a queue write that failed (persistence, policy, owner change) is not the caller's to
+			-- act on: no error_kind, so frontends treat it as internal
 			return { error = err, rejected = true }
 		end
 		s.ctx:emit("agent/steer", { text = mare.projection.project(text) })
 		return { queued = true }
 	end
 	if compacting(s) then
-		return { error = "compaction in progress; retry", rejected = true }
+		return { error = "compaction in progress; retry", error_kind = "busy", rejected = true }
 	end
 	if opts.messages then
 		s.A.messages = opts.messages
