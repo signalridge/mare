@@ -6,7 +6,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
@@ -17,7 +17,7 @@ use rmcp::model::{
     LoggingMessageNotificationParam, ProgressNotificationParam, Root,
 };
 use rmcp::service::{NotificationContext, RequestContext, RoleClient, RunningService};
-use tokio::sync::{Mutex, broadcast, mpsc, oneshot};
+use tokio::sync::{Mutex, Notify, broadcast, mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use mare_shared::redact::redact_str;
@@ -245,6 +245,9 @@ pub(crate) struct Handler {
     /// per kind (tools, prompts, resources): bumped on every notification; the debounce task
     /// fires only when no newer one arrived meanwhile
     pub(super) gens: Arc<[AtomicU64; 3]>,
+    /// coalesced pending list_changed flags (tools, prompts, resources), never dropped on full queue
+    pub(super) pending_changed: Arc<[AtomicBool; 3]>,
+    pub(super) changed_notify: Arc<Notify>,
     pub(super) dispatch_gate: Arc<Mutex<()>>,
     pub(super) progress: broadcast::Sender<super::conn::ProgressUpdate>,
     pub(super) progress_tracker: Arc<ProgressTracker>,
@@ -270,9 +273,9 @@ impl Handler {
     pub(super) fn debounced(&self, kind: usize) {
         let g = self.gens[kind].fetch_add(1, Ordering::SeqCst) + 1;
         let gens = self.gens.clone();
-        let tx = self.tx.clone();
+        let pending_changed = self.pending_changed.clone();
+        let changed_notify = self.changed_notify.clone();
         let closed = self.closed.clone();
-        let server = self.server.clone();
         tokio::spawn(async move {
             tokio::select! {
                 biased;
@@ -282,14 +285,8 @@ impl Handler {
             if closed.is_cancelled() || gens[kind].load(Ordering::SeqCst) != g {
                 return;
             }
-            let ev = match kind {
-                0 => Event::ToolsChanged,
-                1 => Event::PromptsChanged,
-                _ => Event::ResourcesChanged,
-            };
-            if let Err(mpsc::error::TrySendError::Full(_)) = tx.try_send(ev) {
-                mcp_log(&server, "warn", "event queue full; dropping debounced list_changed event");
-            }
+            pending_changed[kind].store(true, Ordering::SeqCst);
+            changed_notify.notify_one();
         });
     }
 }

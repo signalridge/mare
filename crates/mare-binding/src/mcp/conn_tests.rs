@@ -1222,3 +1222,70 @@ async fn event_queue_full_reconnect_and_close_finish_without_deadlock() {
 
     server.abort();
 }
+
+#[tokio::test]
+async fn event_queue_full_preserves_coalesced_list_changed_notifications() {
+    use super::super::conn_handler::DEBOUNCE;
+
+    let raw = serde_json::json!({ "url": "http://127.0.0.1:1/mcp" });
+    let inner = Inner::new(Spec::parse(raw).unwrap(), None);
+
+    // Fill the bounded event queue completely with elicitations.
+    for i in 0..EVENT_CAPACITY {
+        inner
+            .tx
+            .try_send(Event::Elicit { id: i as u64, params: serde_json::json!({}), cancel: CancellationToken::new() })
+            .unwrap();
+    }
+
+    // Fire tools/prompts/resources_changed (with duplicate tools_changed) while the queue is full.
+    let handler = inner.handler();
+    handler.debounced(0);
+    handler.debounced(0);
+    handler.debounced(1);
+    handler.debounced(2);
+
+    // Wait for debounce timers to fire while the queue is still full.
+    tokio::time::sleep(DEBOUNCE + Duration::from_millis(100)).await;
+
+    // Drain all queued elicitations plus the 3 coalesced change notifications.
+    let mut elicit_count = 0usize;
+    let mut tools_changed = 0usize;
+    let mut prompts_changed = 0usize;
+    let mut resources_changed = 0usize;
+
+    for _ in 0..(EVENT_CAPACITY + 3) {
+        let ev = tokio::time::timeout(Duration::from_secs(1), inner.next_event())
+            .await
+            .expect("timed out waiting for event after full-queue list_changed")
+            .expect("unexpected None from next_event()");
+        match ev {
+            Event::Elicit { .. } => elicit_count += 1,
+            Event::ToolsChanged => tools_changed += 1,
+            Event::PromptsChanged => prompts_changed += 1,
+            Event::ResourcesChanged => resources_changed += 1,
+            Event::Reconnected => panic!("unexpected Reconnected event"),
+        }
+    }
+
+    assert_eq!(elicit_count, EVENT_CAPACITY);
+    assert_eq!(tools_changed, 1, "coalesced ToolsChanged must be delivered once");
+    assert_eq!(prompts_changed, 1, "coalesced PromptsChanged must be delivered once");
+    assert_eq!(resources_changed, 1, "coalesced ResourcesChanged must be delivered once");
+
+    // No extra duplicate events should remain.
+    let extra = tokio::time::timeout(Duration::from_millis(50), inner.next_event()).await;
+    assert!(extra.is_err(), "unexpected extra event after draining coalesced notifications: {extra:?}");
+
+    // Also verify next_event() wakes up when a debounced notification arrives while waiting.
+    let waiter = tokio::spawn({
+        let inner = inner.clone();
+        async move { tokio::time::timeout(Duration::from_secs(2), inner.next_event()).await }
+    });
+    tokio::task::yield_now().await;
+    handler.debounced(0);
+    let woken = waiter.await.unwrap().expect("next_event() did not wake on list_changed");
+    assert!(matches!(woken, Some(Event::ToolsChanged)));
+
+    inner.close().await;
+}

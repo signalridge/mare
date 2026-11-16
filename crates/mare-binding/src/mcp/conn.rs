@@ -58,6 +58,8 @@ pub(crate) struct Inner {
     pending: Arc<StdMutex<HashMap<u64, oneshot::Sender<serde_json::Value>>>>,
     next_id: Arc<AtomicU64>,
     gens: Arc<[AtomicU64; 3]>,
+    pending_changed: Arc<[AtomicBool; 3]>,
+    changed_notify: Arc<Notify>,
     dispatch_gate: Arc<Mutex<()>>,
     progress: broadcast::Sender<ProgressUpdate>,
     progress_tracker: Arc<ProgressTracker>,
@@ -90,6 +92,8 @@ impl Inner {
             pending: Default::default(),
             next_id: Arc::new(AtomicU64::new(1)),
             gens: Arc::new([AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)]),
+            pending_changed: Arc::new([AtomicBool::new(false), AtomicBool::new(false), AtomicBool::new(false)]),
+            changed_notify: Arc::new(Notify::new()),
             dispatch_gate: Arc::new(Mutex::new(())),
             progress,
             progress_tracker: Arc::new(ProgressTracker::default()),
@@ -113,6 +117,8 @@ impl Inner {
             next_id: self.next_id.clone(),
             roots: Arc::new(roots_of(&self.spec)),
             gens: self.gens.clone(),
+            pending_changed: self.pending_changed.clone(),
+            changed_notify: self.changed_notify.clone(),
             dispatch_gate: self.dispatch_gate.clone(),
             progress: self.progress.clone(),
             progress_tracker: self.progress_tracker.clone(),
@@ -283,12 +289,26 @@ impl Inner {
         self.stderr.lock().unwrap_or_else(|e| e.into_inner()).iter().cloned().collect()
     }
 
+    fn take_pending_changed(&self) -> Option<Event> {
+        const KINDS: [fn() -> Event; 3] =
+            [|| Event::ToolsChanged, || Event::PromptsChanged, || Event::ResourcesChanged];
+        for (i, make) in KINDS.iter().enumerate() {
+            if self.pending_changed[i].swap(false, Ordering::SeqCst) {
+                return Some(make());
+            }
+        }
+        None
+    }
+
     pub(crate) async fn next_event(&self) -> Option<Event> {
         if self.closed.is_cancelled() {
             return None;
         }
         if self.reconnected.swap(false, Ordering::SeqCst) {
             return Some(Event::Reconnected);
+        }
+        if let Some(ev) = self.take_pending_changed() {
+            return Some(ev);
         }
         let mut rx = self.rx.lock().await;
         loop {
@@ -298,12 +318,20 @@ impl Inner {
             if self.reconnected.swap(false, Ordering::SeqCst) {
                 return Some(Event::Reconnected);
             }
+            if let Some(ev) = self.take_pending_changed() {
+                return Some(ev);
+            }
             tokio::select! {
                 biased;
                 _ = self.closed.cancelled() => return None,
                 _ = self.reconnected_notify.notified() => {
                     if self.reconnected.swap(false, Ordering::SeqCst) {
                         return Some(Event::Reconnected);
+                    }
+                }
+                _ = self.changed_notify.notified() => {
+                    if let Some(ev) = self.take_pending_changed() {
+                        return Some(ev);
                     }
                 }
                 ev = rx.recv() => return ev,
