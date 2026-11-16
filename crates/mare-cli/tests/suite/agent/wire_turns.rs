@@ -25,9 +25,38 @@ async fn register_probes(h: &mare_host::Host) {
              execute = function() STARTED = true; mare.task.sleep(60000); return "slow done" end })
            T:register(C, "mark_probe", { description = "mark",
              parameters = { type = "object", properties = { n = { type = "number" } } },
-             execute = function(_, args) RAN[#RAN + 1] = args.n; return "marked" end })"#,
+             execute = function(args) RAN[#RAN + 1] = args.n or "no n"; return "marked" end })"#,
     )
     .await;
+}
+
+/// Positive control for the probes above: a mark_probe call that does run records its `n`
+/// (so an empty RAN after an abort means the calls did not run, not that the probe is mute).
+#[tokio::test]
+async fn mark_probe_records_a_call_that_runs() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let mock = Aimock::start();
+        mock.fixtures(json!([
+            fx::tool_call(
+                json!({ "userMessage": "mark", "sequenceIndex": 0 }),
+                "call_m",
+                "mark_probe",
+                json!({ "n": 7 })
+            ),
+            fx::text(json!({ "userMessage": "mark", "sequenceIndex": 1 }), "marked it"),
+        ]))
+        .await;
+        let (h, spy) = aimock::agent_host(&mut env, &mock, "responses", false).await;
+        register_probes(&h).await;
+        let res = h.prompt("mark", json!({})).await.unwrap();
+        assert_eq!(res["text"], "marked it", "{res}");
+        let ran: Vec<i64> = eval(&h, "return RAN").await;
+        h.shutdown().await;
+        assert_eq!(ran, [7], "the probe did not record the call's argument");
+        mock.finish("responses", spy.requests().len(), &[1, 1]).await;
+    })
+    .await
 }
 
 /// Agent-loop corpus P0 #1 (pi packages/agent/test/agent-loop.test.ts:1003; Kimi

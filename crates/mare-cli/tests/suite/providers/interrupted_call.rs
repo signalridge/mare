@@ -1,7 +1,8 @@
 //! An abort while a tool call's arguments are half-streamed (agent-loop corpus P0 #3;
 //! deepseek-harness packages/core/agent-loop/tests/cancel.spec.ts:699): the history mare sends
-//! next has no dangling call — the unfinished call is dropped whole, or answered — and the text
-//! the model completed before it is kept.
+//! next has no trace of the unfinished call — dropped whole, as dsh requires: its arguments
+//! were never complete, so replaying it (even answered) would show a call the model never
+//! finished — and the text the model completed before it is kept.
 
 use super::*;
 use crate::common::aimock;
@@ -40,9 +41,11 @@ fn half_call(wire: &str) -> String {
 }
 
 /// Both wires: the first response streams a complete text and the first bytes of a call's
-/// arguments, then stays silent; once the agent has started that call the user aborts and
-/// prompts again. The second request must pair every call with a result and keep the text. All
-/// wires run before the verdict.
+/// arguments (`{"pa`), then stays silent. Barrier: the agent's activity snapshot shows that call
+/// streaming with exactly those raw arguments, so the parser has consumed the fragment (the
+/// stream event itself may still sit in the coalescer). Then the user aborts and prompts again.
+/// The second request must pair every call, carry no trace of the half call and keep the text.
+/// All wires run before the verdict.
 #[tokio::test]
 async fn abort_mid_tool_arguments_leaves_no_dangling_call_and_keeps_the_text_before_it() {
     let mut problems = Vec::new();
@@ -77,27 +80,22 @@ async fn abort_mid_tool_arguments_leaves_no_dangling_call_and_keeps_the_text_bef
                 json!({ "model": model, "plugins": { "provider-openai": { "transport": "http" } } }),
             )
             .await;
-            let (tx, mut rx) = tokio::sync::mpsc::channel(4096);
-            h.kernel.add_tap(tx);
+            global(&h, "AGENT", h.service_table("agent").unwrap());
             let run = {
                 let h = h.clone();
                 tokio::task::spawn_local(async move { h.prompt("go", json!({})).await.unwrap() })
             };
-            // barrier: the agent has started the half call (`tool_call_start` reached the stream sink;
-            // the argument delta itself may still sit in the stream coalescer, mare.stream.coalescer)
-            let mut seen = Vec::new();
-            loop {
-                let Ok(ev) = tokio::time::timeout(std::time::Duration::from_secs(30), rx.recv()).await else {
-                    panic!("{wire}: the half call never reached the agent; stream events: {seen:?}")
-                };
-                let ev = ev.expect("tap closed");
-                if ev.name == "agent/stream" {
-                    seen.push(ev.payload["type"].clone());
-                }
-                if ev.name == "agent/stream" && ev.payload["type"] == "tool_call_start" {
-                    break;
-                }
-            }
+            // barrier: the parser consumed the fragment — the activity snapshot holds the
+            // streaming call with exactly `{"pa` as its raw arguments
+            let consumed = r#"for _, b in ipairs(AGENT:activity(nil).streaming or {}) do
+                                  if b.type == "tool_call" and b.raw_arguments == '{"pa' then return true end
+                              end
+                              return false"#;
+            wait_until(30, "the parser to consume the argument fragment", || {
+                let h = h.clone();
+                async move { eval::<bool>(&h, consumed).await }
+            })
+            .await;
             h.abort().await.unwrap();
             let res = tokio::time::timeout(std::time::Duration::from_secs(10), run).await.unwrap().unwrap();
             assert_eq!(res["error"], "aborted", "{wire}: {res}");
@@ -113,6 +111,10 @@ async fn abort_mid_tool_arguments_leaves_no_dangling_call_and_keeps_the_text_bef
             if let Err(e) = std::panic::catch_unwind(|| aimock::assert_tool_pairs(wire, &wrapped["json"], &[])) {
                 let msg = e.downcast_ref::<String>().cloned().unwrap_or_default();
                 problems.push(format!("{wire}: dangling call in the next request: {}", msg.lines().next().unwrap_or("")));
+            }
+            let half = if wire == "anthropic" { "toolu_half" } else { "call_half" };
+            if req.to_string().contains(half) {
+                problems.push(format!("{wire}: the half call {half} is still in the next request"));
             }
             if !req.to_string().contains("LEAD-TEXT") {
                 problems.push(format!("{wire}: the completed text before the half call was dropped"));
