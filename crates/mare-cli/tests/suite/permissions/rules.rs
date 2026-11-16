@@ -1390,3 +1390,34 @@ async fn persistent_bash_refuses_when_shell_cwd_changes_while_waiting_for_lock()
     })
     .await
 }
+
+#[tokio::test]
+async fn forbidden_segment_after_mid_word_hash_or_non_analyzable_stays_deny() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(
+            &env,
+            true,
+            json!({ "preset": "full-access", "rules": [{ "argv": ["git", "push"], "decision": "forbidden" }] }),
+            json!({ "no_session": true }),
+        )
+        .await;
+        exec(&h, VOTE).await;
+        let (echo_hash, hash_then_push, var_then_push, wrapped_then_push): (String, String, String, String) = eval(
+            &h,
+            r#"
+            return VOTE(BASH("echo foo#bar")).decision,
+                   VOTE(BASH("echo foo#bar && git push")).decision,
+                   VOTE(BASH("echo ${foo} && git push")).decision,
+                   VOTE(BASH("timeout 60 sh -c 'echo ok' && git push")).decision
+            "#,
+        )
+        .await;
+        h.shutdown().await;
+        assert_eq!(echo_hash, "allow", "echo foo#bar is analyzable in bash and allowed in full-access");
+        assert_eq!(hash_then_push, "deny", "echo foo#bar && git push must deny");
+        assert_eq!(var_then_push, "deny", "echo ${{foo}} && git push must deny, not downgrade to ask");
+        assert_eq!(wrapped_then_push, "deny", "timeout 60 sh -c 'echo ok' && git push must deny, not downgrade to ask");
+    })
+    .await
+}

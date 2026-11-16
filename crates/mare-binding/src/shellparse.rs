@@ -146,6 +146,7 @@ fn parse_bash(src: &str, budget: Budget, depth: u8, sinks: &[String]) -> Parsed 
     let mut stack = vec![root];
     let mut commands: Vec<Node> = vec![];
     let mut ops: Vec<(usize, String)> = vec![];
+    let mut reject_reason: Option<String> = None;
     while let Some(node) = stack.pop() {
         nodes += 1;
         if nodes > budget.max_nodes {
@@ -155,13 +156,14 @@ fn parse_bash(src: &str, budget: Budget, depth: u8, sinks: &[String]) -> Parsed 
         if node.is_named() {
             if kind == "file_redirect" {
                 if !fixed_sink(node, src, sinks) {
-                    return Parsed::no("redirection");
+                    reject_reason.get_or_insert_with(|| "redirection".into());
                 }
-                continue; // validated; its children are the target, not a command
+                continue; // validated (or rejected); its children are the target, not a command
             }
             if !ALLOWED.contains(&kind) {
                 let backticks = kind == "command_substitution" && src[node.start_byte()..].starts_with('`');
-                return Parsed::no(if backticks { "backticks".into() } else { describe(kind) });
+                reject_reason.get_or_insert_with(|| if backticks { "backticks".into() } else { describe(kind) });
+                continue; // don't descend into disallowed subtrees (e.g. subshell / $(...))
             }
             if kind == "command" {
                 commands.push(node);
@@ -169,7 +171,8 @@ fn parse_bash(src: &str, budget: Budget, depth: u8, sinks: &[String]) -> Parsed 
         } else if OPS.contains(&kind) {
             ops.push((node.start_byte(), kind.to_string()));
         } else if !(kind == "\"" || kind == "'" || kind == "\n" || kind.trim().is_empty()) {
-            return Parsed::no(describe(kind));
+            reject_reason.get_or_insert_with(|| describe(kind));
+            continue;
         }
         let mut cursor = node.walk();
         for child in node.children(&mut cursor) {
@@ -181,12 +184,14 @@ fn parse_bash(src: &str, budget: Budget, depth: u8, sinks: &[String]) -> Parsed 
 
     let mut segments = Vec::with_capacity(commands.len());
     let mut prev_end = 0usize;
-    for (i, cmd) in commands.iter().enumerate() {
+    for cmd in &commands {
         let Some(argv) = plain_words(*cmd, src) else {
-            return Parsed::no_with("non-literal word", segments);
+            reject_reason.get_or_insert_with(|| "non-literal word".into());
+            prev_end = cmd.end_byte();
+            continue;
         };
         // the operator between the previous command and this one (a newline acts like `;`)
-        let op = if i == 0 {
+        let op = if segments.is_empty() {
             None
         } else {
             Some(
@@ -200,13 +205,16 @@ fn parse_bash(src: &str, budget: Budget, depth: u8, sinks: &[String]) -> Parsed 
         prev_end = cmd.end_byte();
         segments.push(Segment { argv, op });
     }
+    if let Some(reason) = reject_reason {
+        return Parsed::no_with(reason, segments);
+    }
     if segments.is_empty() {
         return Parsed::no("no command");
     }
     for s in &segments {
         let name = shell_name(&s.argv[0]);
         if matches!(name.as_str(), "eval" | "exec" | "source" | ".") {
-            return Parsed::no(format!("`{name}` runs arbitrary code"));
+            return Parsed::no_with(format!("`{name}` runs arbitrary code"), segments);
         }
     }
     // `bash -lc '<script>'`: parse the inner script once (only when it's the whole command)
@@ -296,10 +304,11 @@ fn plain_words(cmd: Node, src: &str) -> Option<Vec<String>> {
 /// The argv word an unquoted source word becomes, when that is certain. Brace, glob and tilde
 /// expansion (and Zsh's `=cmd` and extended globs) rewrite a word at run time, so its spelling is
 /// not its argv: such a word is not a literal and the command is not analyzable (Codex
-/// shell-command/src/bash.rs:257 `is_literal_word_or_number`). A backslash escape has one meaning
-/// (`\x` is `x`) and is resolved, so a rule naming `push` matches `pu\sh` (PERM-ESCAPE).
+/// shell-command/src/bash.rs:257 `is_literal_word_or_number`). A `#` in the middle of a word is
+/// literal in POSIX/bash (only `#` at the start of a word starts a comment). A backslash escape has
+/// one meaning (`\x` is `x`) and is resolved, so a rule naming `push` matches `pu\sh` (PERM-ESCAPE).
 fn plain_literal(word: &str) -> Option<String> {
-    if word.starts_with('=') || word.contains(['{', '}', '*', '?', '[', ']', '~', '^', '#', '$', '`']) {
+    if word.starts_with(['=', '#']) || word.contains(['{', '}', '*', '?', '[', ']', '~', '^', '$', '`']) {
         return None;
     }
     let mut out = String::with_capacity(word.len());
@@ -522,7 +531,6 @@ mod tests {
             "find . -delet[e]",
             "echo ~",
             "echo HEAD^",
-            "echo foo#bar",
             "echo =sh",
             r#"echo "\$HOME""#,
             r#"echo "a\\b""#,
@@ -585,6 +593,38 @@ mod tests {
         assert!(!p.analyzable);
         assert_eq!(p.reason.as_deref(), Some("shell behind a command wrapper"));
         assert_eq!(argvs(&p), vec![vec!["git", "push"], vec!["timeout", "60", "sh", "-c", "echo ok"]]);
+    }
+
+    #[test]
+    fn mid_word_hash_is_analyzable_in_bash() {
+        let p = bash("echo foo#bar");
+        assert!(p.analyzable, "echo foo#bar should be analyzable: {p:?}");
+        assert_eq!(argvs(&p), vec![vec!["echo", "foo#bar"]]);
+
+        let p2 = bash("echo foo#bar && git push");
+        assert!(p2.analyzable, "echo foo#bar && git push should be analyzable: {p2:?}");
+        assert_eq!(argvs(&p2), vec![vec!["echo", "foo#bar"], vec!["git", "push"]]);
+
+        let p_comment = bash("echo # comment");
+        assert!(p_comment.analyzable, "{p_comment:?}");
+        assert_eq!(argvs(&p_comment), vec![vec!["echo"]]);
+        assert!(!bash("# just a comment").analyzable);
+    }
+
+    #[test]
+    fn non_analyzable_segment_still_collects_subsequent_segments() {
+        for cmd in ["echo ${foo} && git push", "echo $(whoami) && git push", "echo ~ && git push"] {
+            let p = bash(cmd);
+            assert!(!p.analyzable, "{cmd} should not be analyzable");
+            assert_eq!(argvs(&p), vec![vec!["git", "push"]], "{cmd}: {p:?}");
+        }
+        let wrapped = bash("timeout 60 sh -c 'echo ok' && git push");
+        assert!(!wrapped.analyzable);
+        assert_eq!(wrapped.reason.as_deref(), Some("shell behind a command wrapper"));
+        assert_eq!(argvs(&wrapped), vec![vec!["timeout", "60", "sh", "-c", "echo ok"], vec!["git", "push"]]);
+
+        let nested_after_bad = bash("echo ${foo} && bash -c 'ls'");
+        assert!(!nested_after_bad.analyzable, "must not unwrap nested shell after non-analyzable segment");
     }
 
     #[test]
