@@ -250,9 +250,11 @@ fn invocation_config_overrides_warn_and_strict_config_refuses() {
         ("custom_switch", "oops", "option `custom_switch` expects a boolean, got string", 0),
         ("reduce_motion", "oops", "option `reduce_motion` expects a boolean, got string", 0),
         ("editor", "42", "option `editor` expects a string, got number", 0),
-        // an invalid policy is dropped (the declared default stays); `--strict-config` refuses on the
-        // warning itself (exit 2)
-        ("plugins.approvals.policy", "42", "plugin `approvals` option `policy` matches none of its forms", 0),
+        // b12 #2: an invalid restrictive policy never falls back to `ask` — the approvals plugin
+        // (`on_invalid = "fail"`, an essential service) does not start (exit 1); `--strict-config`
+        // refuses earlier on the warning itself (exit 2). Wrong type and wrong word alike.
+        ("plugins.approvals.policy", "42", "plugin `approvals` option `policy` matches none of its forms", 1),
+        ("plugins.approvals.policy", "sometimes", "plugin `approvals` option `policy` matches none of its forms", 1),
         ("logo", "42", "option `logo` expects a boolean or string, got number", 0),
         ("peer", "42", "option `peer` expects a boolean or table, got number", 0),
         ("working_indicator", "42", "option `working_indicator` expects a string or table, got number", 0),
@@ -318,6 +320,17 @@ fn invocation_config_overrides_warn_and_strict_config_refuses() {
     assert_eq!(code, Some(0), "{err}");
     assert_eq!(out.trim_end(), "echo: hi");
     assert!(!err.contains("config warning"), "{err}");
+    // b12 #2: a granular table the schema accepts but the approvals plugin cannot use (no
+    // categories) also fails startup instead of running with `ask`, strict or not
+    for strict in [false, true] {
+        let mut args = vec!["--set", r#"plugins.approvals.policy={"mode":"granular"}"#, "hi"];
+        if strict {
+            args.insert(0, "--strict-config");
+        }
+        let (code, out, err) = headless(home.path(), &args, None);
+        assert_eq!(code, Some(1), "strict={strict}: {err}");
+        assert!(!out.contains("echo: hi") && err.contains("approval policy must be"), "strict={strict}: {err}");
+    }
     for (var, val, expected, non_strict_code) in [("MARE_REDUCE_MOTION", "oops", "expects a boolean", 0)] {
         for strict in [false, true] {
             let mut cmd = mare_cmd();

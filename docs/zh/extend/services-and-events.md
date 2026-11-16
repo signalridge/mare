@@ -208,6 +208,7 @@ end)
 | `compact/before` | bail | `false` 取消一次压缩。 |
 | `compact/end` | 通知 | `{ summary, tokens_before, tokens_after, error, ... }` |
 | `option/changed` | 通知 | 在 `mare.o.<name> = value` 或重新加载之后的 `{ name, value }`。 |
+| `option/apply` | checked | 运行时写入插件选项时、宣布之前的 `{ name = "plugins.<p>.<path>", value }`：所属插件在此应用，出错则写入失败并全部恢复。 |
 | `theme/changed` | 通知 | 主题快照。 |
 | `theme/palette` | waterfall | 在构建样式之前调整某个风格的调色板。 |
 | `ui/caps` | waterfall | 添加或覆盖终端能力。 |

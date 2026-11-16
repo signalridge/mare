@@ -48,7 +48,7 @@ mare は、次の順序でプラグインのソースを集めます。後のソ
 | `optional` | 文字列のリスト | あれば使えるサービス。このプラグインより先に起動します。 |
 | `provide` | 文字列のリスト | `ctx:provide` で提供するサービス。ここで宣言する必要があります。 |
 | `contracts` | テーブル | 新たに定義するサービスのメソッド一覧。[サービスとイベント](services-and-events.md) を参照。 |
-| `config_schema` | テーブル | プラグインのオプションを 1 項目ずつ宣言します: `{ type, default, desc, choices?, min?, max?, fields?, items?, values?, variants?, on_invalid?, apply? }`。`apply` が `cfg` として受け取る既定値と、すべての入口 (init.lua、`--set`、`MARE_*`、実行時の `mare.plugin` 書き込み) で行うチェックはここから決まります。無効な値は報告され、既定値が残ります。`type = "union", variants = {…}` は、いずれか 1 つの形にちょうど一致する値を受け付けます。実行時の書き込みは所有プラグインが `option/changed` で適用し、その完了を待ちます。所有プラグインが拒否した場合 (リスナーのエラー、保存の失敗など) は書き込みが失敗し、何も変わりません。ユーザーは `mare.plugin(name, {...})` でオプションを設定します。 |
+| `config_schema` | テーブル | プラグインのオプションを 1 項目ずつ宣言します: `{ type, default, desc, choices?, min?, max?, fields?, items?, values?, variants?, on_invalid?, apply? }`。`apply` が `cfg` として受け取る既定値と、すべての入口 (init.lua、`--set`、`MARE_*`、実行時の `mare.plugin` 書き込み) で行うチェックはここから決まります。無効な値は報告され、既定値が残ります。`type = "union", variants = {…}` は、いずれか 1 つの形にちょうど一致する値を受け付けます。`on_invalid = "fail"` は、既定値に戻す代わりにプラグインを起動させません (承認ポリシーのような制限的な設定向け)。実行時の書き込みは、まず `option/apply` で所有プラグインに渡され (そこでのエラー、たとえば保存の失敗で書き込みは失敗し、何も変わりません)、反映後に `option/changed` で通知されます。ユーザーは `mare.plugin(name, {...})` でオプションを設定します。 |
 | `config_api` | テーブル | `init.lua` で `mare.<name>` になる関数。後述。 |
 | `apply` | 関数 | `apply(ctx, cfg)`。起動時と再読み込みのたびに実行されます。yield できます。 |
 | `required` | 真偽値 | 起動に失敗すると、完全な `/reload` が成功するまで、すべてのモデルリクエストが拒否されます。 |

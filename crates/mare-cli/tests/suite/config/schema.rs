@@ -311,14 +311,24 @@ return { name = "guard",
   apply = function(ctx, cfg)
     ctx:provide("guard", { read = function() return mare.json.encode(cfg.policy) end,
       note = function() return tostring(cfg.note) end })
-    -- an observer earlier in the listener order (a UI, an RPC event stream): its last view must
-    -- end on the value in effect, also after a refused write
+    -- an observer (a UI, an RPC event stream): its last view must end on the value in effect, and
+    -- at each event the config it reads back must already say the same (b12 #6)
     ctx:on("option/changed", function(ev)
-      if ev.name == "plugins.guard.policy" then mare.g.guard_seen = mare.json.encode(ev.value) end
+      if ev.name == "plugins.guard.policy" then
+        mare.g.guard_seen = mare.json.encode(ev.value)
+        if mare.json.encode(mare.config.plugins.guard.policy) ~= mare.g.guard_seen then
+          mare.g.guard_torn = (mare.g.guard_torn or 0) + 1
+        end
+      end
     end)
-    -- the owner applies the change and can refuse it (a failed save): the write must fail too
-    ctx:on("option/changed", function(ev)
+    -- the owner applies the change and can refuse it (a failed save): the write must fail too.
+    -- `note = "slow"` waits for mare.g.release first, so another write can land meanwhile (b12 #5)
+    ctx:on("option/apply", function(ev)
       if ev.name == "plugins.guard.policy" and ev.value == "never" then error("policy could not be saved") end
+      if ev.name == "plugins.guard.note" and ev.value == "slow" then
+        while not mare.g.release do mare.task.sleep(1) end
+        error("slow note refused")
+      end
     end)
   end,
 }
@@ -384,6 +394,36 @@ async fn a_union_matches_one_form_and_a_refused_apply_fails_the_write() {
         assert_eq!((note_cfg.as_str(), note_run.as_str(), note_src), ("nil", "nil", false), "the new key is gone everywhere");
         assert_eq!(write("'ask'").await, "ok");
         assert_eq!(eval::<String>(&h, "return G:read()").await, r#""ask""#);
+        assert_eq!(eval::<i64>(&h, "return mare.g.guard_torn or 0").await, 0, "an observer read a config the event did not describe");
+
+        // b12 #5: write A waits in its owner's apply, write B of another key succeeds meanwhile,
+        // then A is refused: A's rollback must not take B back (config, kernel copy, running cfg,
+        // sources)
+        exec(&h, "mare.g.release = false; mare.task.spawn(function() mare.g.a_done = tostring(select(2, pcall(mare.plugin, 'guard', { note = 'slow' }))) end)").await;
+        for _ in 0..50 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(write("{ mode = 'granular', categories = { network = true } }").await, "ok", "B lands while A waits");
+        exec(&h, "mare.g.release = true").await;
+        let mut a = String::new();
+        for _ in 0..2000 {
+            a = eval::<Option<String>>(&h, "return mare.g.a_done").await.unwrap_or_default();
+            if !a.is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
+        assert!(a.contains("slow note refused"), "A is refused: {a}");
+        let b = r#"{"categories":{"network":true},"mode":"granular"}"#;
+        assert_eq!(eval::<String>(&h, "return mare.json.encode(mare.config.plugins.guard.policy)").await, b);
+        assert_eq!(eval::<String>(&h, "return G:read()").await, b, "running cfg keeps B");
+        assert_eq!(
+            h.kernel.config()["plugins"]["guard"]["policy"],
+            json!({ "mode": "granular", "categories": { "network": true } }),
+            "the kernel copy keeps B"
+        );
+        assert_eq!(eval::<String>(&h, "return mare.config_sources()['plugins.guard.policy'].layer").await, "runtime");
+        assert_eq!(eval::<String>(&h, "return G:note()").await, "nil", "A left nothing");
         h.shutdown().await;
     })
     .await

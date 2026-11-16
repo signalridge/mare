@@ -208,6 +208,7 @@ Payloads are Lua tables. This is not the full list; the comments in the runtime 
 | `compact/before` | bail | `false` cancels a compaction. |
 | `compact/end` | notify | `{ summary, tokens_before, tokens_after, error, ... }` |
 | `option/changed` | notify | `{ name, value }` after `mare.o.<name> = value` or a reload. |
+| `option/apply` | checked | `{ name = "plugins.<p>.<path>", value }` for a runtime plugin option write, before it is announced: the owner applies it, and an error fails the write and puts everything back. |
 | `theme/changed` | notify | A theme snapshot. |
 | `theme/palette` | waterfall | Adjust a flavor's palette before styles are built. |
 | `ui/caps` | waterfall | Add or override terminal capabilities. |

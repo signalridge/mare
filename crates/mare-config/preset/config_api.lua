@@ -1,6 +1,9 @@
 local mare, C = ...
 mare._sources = mare._sources or {}
 mare._warnings = mare._warnings or {}
+-- plugin -> the first invalid `on_invalid = "fail"` option: that plugin does not start (an
+-- essential service failing to start fails startup); reset with the warnings per evaluation
+mare._plugin_failed = mare._plugin_failed or {}
 mare._layer = mare._layer or "user"
 mare._plugin_defaults = mare._plugin_defaults or {}
 -- plugin name → its `config_schema` (SPEC 5.8.2 第 2 条): what check_plugin checks values against
@@ -26,6 +29,8 @@ end
 --- Plugins' options are declared in their `config_schema`.
 mare.options = mare.options
 	or {
+		-- model and effort carry no `peer = true` by design: a peer sets them exactly when it holds
+		-- `llm.set_model` / `llm.set_effort` (the operation is the authorization; 协调 b12 #1)
 		model = { type = "string", desc = "model as provider/id" },
 		agents = {
 			type = "table",
@@ -641,7 +646,11 @@ local function check_object(plugin, fields, v, path)
 end
 check_entry = function(plugin, entry, v, path)
 	local function say(msg)
-		warn((entry.on_invalid == "error" and "error: " or "") .. msg)
+		local fail = entry.on_invalid == "fail"
+		warn(((entry.on_invalid == "error" or fail) and "error: " or "") .. msg)
+		if fail and not collecting then
+			mare._plugin_failed[plugin] = mare._plugin_failed[plugin] or msg
+		end
 		return false
 	end
 	local label = ("plugin `%s` option `%s`"):format(plugin, path)
@@ -818,6 +827,79 @@ function mare._check_config(t, layer)
 	return t
 end
 
+-- the sources at `key` and below it
+local function clear_sources(key)
+	for k in pairs(mare._sources) do
+		if k == key or k:sub(1, #key + 1) == key .. "." then
+			mare._sources[k] = nil
+		end
+	end
+end
+
+--- What a runtime write of `t` to plugin `name` touches, to put back on a refusal: per top-level
+--- key whether it existed (a nil is no entry: a key the write introduces is removed), its value
+--- and the sources at and below it. Only these keys: a concurrent write to another key or plugin
+--- is never rolled back with this one.
+local function plugin_snapshot(name, t)
+	local own = (C.plugins or {})[name] or {}
+	local snap = { keys = {}, existed = {}, old = {}, sources = {} }
+	for k in pairs(t) do
+		snap.keys[#snap.keys + 1] = k
+		snap.existed[k] = own[k] ~= nil
+		snap.old[k] = mare._deepcopy(own[k])
+		local key = "plugins." .. name .. "." .. k
+		for sk, src in pairs(mare._sources) do
+			if sk == key or sk:sub(1, #key + 1) == key .. "." then
+				snap.sources[sk] = src
+			end
+		end
+	end
+	return snap
+end
+
+-- the committed values of `keys` to the kernel copy and the running cfg (absent keys removed)
+local function plugin_sync(name, keys)
+	local own = (C.plugins or {})[name] or {}
+	local values = {}
+	for _, k in ipairs(keys) do
+		values[k] = mare._deepcopy(own[k])
+	end
+	mare._plugin_sync(name, keys, values)
+end
+
+local function plugin_restore(name, snap)
+	C.plugins = C.plugins or {}
+	C.plugins[name] = C.plugins[name] or {}
+	local own = C.plugins[name]
+	for _, k in ipairs(snap.keys) do
+		if snap.existed[k] then
+			own[k] = snap.old[k] -- may be false: never `existed and old or nil`
+		else
+			own[k] = nil
+		end
+		clear_sources("plugins." .. name .. "." .. k)
+	end
+	for sk, src in pairs(snap.sources) do
+		mare._sources[sk] = src
+	end
+	plugin_sync(name, snap.keys)
+end
+
+--- RPC `options.set` across several plugins: a later refusal puts an earlier, applied write back.
+--- `effective` holds the values in effect before it (a service's live state where it has one, so
+--- a policy set with `/approval` is what returns); the owner re-applies them and observers hear.
+function mare._plugin_snapshot(name, t)
+	return plugin_snapshot(name, t)
+end
+function mare._plugin_undo(name, snap, effective)
+	plugin_restore(name, snap)
+	local ok, err = pcall(mare._plugin_apply, name, effective)
+	if not ok then
+		warn(("plugin `%s`: restoring options after a refused batch failed: %s"):format(name, tostring(err)))
+	end
+	mare._plugin_notify(name, effective)
+end
+
 --- mare.plugin(name, opts): deep-merge over the plugin's default opts
 function mare.plugin(name, t)
 	guard_option_write()
@@ -834,54 +916,31 @@ function mare.plugin(name, t)
 	end
 	C.plugins = C.plugins or {}
 	C.plugins[name] = C.plugins[name] or {}
+	local snap = runtime and plugin_snapshot(name, t or {}) or nil
 	local own = C.plugins[name]
-	-- what a refused apply puts back: the old values and their sources
-	-- `existed`: a key the write introduces has no old value (a nil is no entry), so a refusal
-	-- removes it instead of restoring
-	local old, existed, old_sources = {}, {}, {}
-	if runtime then
-		for k in pairs(t or {}) do
-			existed[k] = own[k] ~= nil
-			old[k] = mare._deepcopy(own[k])
-		end
-		local prefix = "plugins." .. name .. "."
-		for key, src in pairs(mare._sources) do
-			if key:sub(1, #prefix) == prefix then
-				old_sources[key] = src
-			end
-		end
-	end
 	merge(own, t or {})
-	-- a union or a list is one value: replaced, never merged into the old one
 	local schema = mare._plugin_schemas[name] or {}
 	for k, v in pairs(t or {}) do
 		local entry = schema[k]
 		if entry and (entry.type == "union" or entry.type == "list") then
+			-- a union or a list is one value: replaced, never merged into the old one (nor its
+			-- leaves' sources)
 			own[k] = mare._deepcopy(v)
+			clear_sources("plugins." .. name .. "." .. k)
 		end
-	end
-	for k, v in pairs(t or {}) do
 		record_leaves("plugins." .. name .. "." .. k, v, runtime and mare._layer_runtime or nil, at)
 	end
-	if runtime and mare._plugin_changed then
-		-- applying is part of the write: when the owner refuses it, nothing changes
-		local ok, err = pcall(mare._plugin_changed, name, t or {})
+	if runtime and mare._plugin_apply then
+		-- applying is part of the write (SPEC 5.8.2 第 6 条): the kernel copy and the running cfg
+		-- follow the committed values, the owner applies on `option/apply` and may refuse; only a
+		-- write that took effect is announced on `option/changed`
+		plugin_sync(name, snap.keys)
+		local ok, err = pcall(mare._plugin_apply, name, t or {})
 		if not ok then
-			for k, was in pairs(existed) do
-				if was then
-					own[k] = old[k] -- may be false: never `was and old[k] or nil`
-				else
-					own[k] = nil
-				end
-			end
-			local prefix = "plugins." .. name .. "."
-			for key in pairs(mare._sources) do
-				if key:sub(1, #prefix) == prefix then
-					mare._sources[key] = old_sources[key]
-				end
-			end
+			plugin_restore(name, snap)
 			error(err, 2)
 		end
+		mare._plugin_notify(name, t or {})
 	end
 end
 

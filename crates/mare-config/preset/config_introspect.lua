@@ -181,6 +181,25 @@ local function resolve_value(k, overrides)
 	if overrides and overrides[k] ~= nil then
 		return overrides[k], true
 	end
+	-- a path below an overridden key reads inside that value, so a leaf and its whole option
+	-- report the same live state (b12 #8)
+	if overrides and type(k) == "string" then
+		local parts = split_dots(k)
+		for n = #parts - 1, 1, -1 do
+			local base = overrides[table.concat(parts, ".", 1, n)]
+			if base ~= nil then
+				local v = base
+				for i = n + 1, #parts do
+					if type(v) == "table" then
+						v = v[parts[i]] -- may be false
+					else
+						v = nil
+					end
+				end
+				return v, true
+			end
+		end
+	end
 	local o = rawget(mare, "o")
 	local C = mare.config or {}
 	if o then

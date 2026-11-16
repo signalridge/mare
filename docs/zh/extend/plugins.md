@@ -48,7 +48,7 @@ mare 按以下顺序收集插件来源。靠后的来源优先级更高。
 | `optional` | 字符串列表 | 如果存在就可以使用的服务。它们先于此插件启动。 |
 | `provide` | 字符串列表 | 它用 `ctx:provide` 提供的服务。必须在此声明。 |
 | `contracts` | 表 | 它定义的新服务的方法列表。见[服务与事件](services-and-events.md)。 |
-| `config_schema` | 表 | 插件的选项，每项一条声明：`{ type, default, desc, choices?, min?, max?, fields?, items?, values?, variants?, on_invalid?, apply? }`。由它得出 `apply` 收到的 `cfg` 默认值，并对每个入口（init.lua、`--set`、`MARE_*`、运行时 `mare.plugin` 写入）做同样的检查；无效值会报告并保留默认值。`type = "union", variants = {…}` 要求值恰好符合其中一种形式。运行时写入由所属插件经 `option/changed` 应用并等待其完成：所属插件拒绝（监听器出错，如写盘失败）时写入失败、什么都不变。用户用 `mare.plugin(name, {...})` 设置选项。 |
+| `config_schema` | 表 | 插件的选项，每项一条声明：`{ type, default, desc, choices?, min?, max?, fields?, items?, values?, variants?, on_invalid?, apply? }`。由它得出 `apply` 收到的 `cfg` 默认值，并对每个入口（init.lua、`--set`、`MARE_*`、运行时 `mare.plugin` 写入）做同样的检查；无效值会报告并保留默认值。`type = "union", variants = {…}` 要求值恰好符合其中一种形式。`on_invalid = "fail"` 让插件不启动，而不是退回默认值（用于审批策略这类限制性设置）。运行时写入先经 `option/apply` 交给所属插件应用（那里出错，如写盘失败，写入即失败、什么都不变），生效后再发 `option/changed`。用户用 `mare.plugin(name, {...})` 设置选项。 |
 | `config_api` | 表 | 在 `init.lua` 中成为 `mare.<name>` 的函数。见下文。 |
 | `apply` | 函数 | `apply(ctx, cfg)`。在启动时和每次重新加载后运行。可以 yield。 |
 | `required` | 布尔值 | 如果启动失败，所有模型请求都会被拒绝，直到完整的 `/reload` 成功。 |

@@ -397,6 +397,6 @@ function Ctx:is_builtin() end
 ---@field items? mare.ConfigEntry a `list`'s elements
 ---@field values? mare.ConfigEntry a `map`'s values (its keys are open)
 ---@field variants? mare.ConfigEntry[] a `union`'s forms: the value matches one of them exactly
----@field on_invalid? "warn_default"|"error" what an invalid value does (default: warn, keep the default)
+---@field on_invalid? "warn_default"|"error"|"fail" what an invalid value does (default: warn, keep the default; "fail": the plugin does not start)
 ---@field apply? "live"|"next_op"|"reload"|"restart" when a runtime write takes effect (default: reload)
 ---@field scope? "lua" a value that cannot leave Lua (a function)

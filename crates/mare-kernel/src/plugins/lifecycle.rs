@@ -27,6 +27,16 @@ impl Kernel {
 
     fn plugin_config(&self, d: &PluginDef) -> mlua::Result<Table> {
         let lua = self.lua();
+        // an invalid option declared `on_invalid = "fail"` keeps the plugin from starting rather
+        // than falling back to its default (a restrictive policy never silently becomes `ask`)
+        let failed: Option<String> = lua
+            .globals()
+            .get::<Option<Table>>("mare")?
+            .and_then(|m| m.get::<Option<Table>>("_plugin_failed").ok().flatten())
+            .and_then(|f| f.get::<Option<String>>(d.name.as_str()).ok().flatten());
+        if let Some(why) = failed {
+            return Err(mlua::Error::runtime(format!("invalid configuration: {why}")));
+        }
         // the declaration's defaults (`config_schema`, SPEC 5.8.2 第 2 条)
         let defaults: Value = match d.table.get::<Value>("config_schema")? {
             Value::Table(schema) => Value::Table(mare_shared::config_schema::defaults(lua, &schema)?),

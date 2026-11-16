@@ -10,6 +10,9 @@ return {
 			type = "union",
 			default = "ask",
 			apply = "live",
+			-- a wrong restrictive policy must not fall back to `ask` (SPEC 5.9): the plugin, an
+			-- essential service, refuses to start
+			on_invalid = "fail",
 			desc = "Approval policy: ask, never, untrusted, or a granular table.",
 			variants = {
 				{ type = "enum", choices = { "ask", "never", "untrusted" } },
@@ -75,7 +78,11 @@ return {
 			inherited_untrusted = inherited_untrusted or value == "untrusted"
 			inherited_never = inherited_never or value == "never"
 		end
-		local default = validate((mare.args and mare.args.approval_policy) or cfg.policy)
+		-- the default a new or unrecorded session starts from: the command line over the current
+		-- `plugins.approvals.policy` (a runtime write changes `cfg` in place, so this is read anew)
+		local function default()
+			return validate((mare.args and mare.args.approval_policy) or cfg.policy)
+		end
 		local function changed()
 			revision = revision + 1
 			ctx:emit("approval/changed", { policy = copy(policy), revision = revision })
@@ -83,7 +90,7 @@ return {
 		local function restore()
 			local records = ctx.session and ctx.session:records("approval/policy") or {}
 			local last = records[#records]
-			policy = validate((mare.args and mare.args.approval_policy) or (last and last.policy) or default)
+			policy = validate((mare.args and mare.args.approval_policy) or (last and last.policy) or default())
 			changed()
 		end
 		local function set(value)
@@ -102,10 +109,10 @@ return {
 		restore()
 		ctx:on("session/loaded", restore)
 		ctx:on("session/new", function()
-			policy = copy(default)
+			policy = default()
 			changed()
 		end)
-		ctx:on("option/changed", function(ev)
+		ctx:on("option/apply", function(ev)
 			-- a runtime write of `plugins.approvals.policy` is applied here and waited for: a failed
 			-- save fails the write (SPEC 5.8.2 第 6 条)
 			if ev.name == "plugins.approvals.policy" then

@@ -134,6 +134,7 @@ impl Host {
             "config",
             "_sources",
             "_warnings",
+            "_plugin_failed",
             "_layer",
             "_on_now",
             "_layer_runtime",
@@ -197,6 +198,7 @@ impl Host {
             mare.set(k, Value::Nil)?;
         }
         mare.set("_warnings", lua.create_table()?)?;
+        mare.set("_plugin_failed", lua.create_table()?)?;
         mare.set("_pending_on", lua.create_table()?)?;
         mare.set("_plugin_defaults", lua.create_table()?)?;
         mare.set("_plugin_schemas", lua.create_table()?)?;

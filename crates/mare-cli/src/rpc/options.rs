@@ -118,7 +118,9 @@ pub(super) async fn options_set(
 ) -> std::result::Result<(), proto::RpcError> {
     let refuse = |code: i64, message: String| proto::RpcError { code, message, data: None };
     let host = &conn.host;
-    // An option backed by a contract operation is that operation: the same authorization.
+    // An option backed by a contract operation is that operation: the same authorization. By
+    // design (协调 2026-11-16, b12 #1) `model` and `effort` are not gated by `peer = true`: a peer
+    // may set them exactly when it holds `llm.set_model` / `llm.set_effort`.
     for (key, operation) in [("model", "set_model"), ("effort", "set_effort")] {
         if values.contains_key(key) && !super::services::permits(conn, "llm", operation) {
             return Err(refuse(
@@ -166,6 +168,7 @@ pub(super) async fn options_set(
     // option, written through `mare.plugin` (validated, applied and waited for by its owner). A
     // later refusal rolls back what this call already committed.
     let mut plugin_writes: BTreeMap<String, serde_json::Map<String, J>> = BTreeMap::new();
+    let mut dotted: std::collections::BTreeSet<String> = Default::default();
     let mut generic = serde_json::Map::new();
     for (k, v) in &values {
         if matches!(k.as_str(), "model" | "effort") {
@@ -180,12 +183,37 @@ pub(super) async fn options_set(
             return Err(invalid(format!("option `{k}`: name a plugin option as plugins.<plugin>.<option>")));
         };
         // `plugins.p.a.b = v` is `{ a = { b = v } }`
+        let deeper: Vec<&str> = rest.split('.').skip(2).collect();
+        if !deeper.is_empty() {
+            dotted.insert(format!("plugins.{plugin}.{first}"));
+        }
         let mut value = v.clone();
-        for part in rest.split('.').skip(2).collect::<Vec<_>>().into_iter().rev() {
+        for part in deeper.into_iter().rev() {
             value = json!({ part: value });
         }
         let own = plugin_writes.entry(plugin.to_string()).or_default();
         merge_leaves(own, first, value);
+    }
+    // b12 #4: a dotted write changes leaves of the option's current value (a union is replaced as a
+    // whole, so `policy.categories.tool` alone must keep `mode` and the sibling categories); a
+    // write of the whole option replaces it.
+    if !dotted.is_empty() {
+        let current = read_options(host, Some(dotted.iter().cloned().collect()), false).await.map_err(internal)?;
+        for path in &dotted {
+            let mut parts = path.splitn(3, '.').skip(1);
+            let (Some(plugin), Some(first)) = (parts.next(), parts.next()) else { continue };
+            let whole_written = values.contains_key(path.as_str());
+            let Some(own) = plugin_writes.get_mut(plugin) else { continue };
+            if let (false, Some(J::Object(base)), Some(J::Object(patch))) =
+                (whole_written, current.get(path.as_str()), own.get(first))
+            {
+                let mut merged = base.clone();
+                for (k, v) in patch.clone() {
+                    merge_leaves(&mut merged, &k, v);
+                }
+                own.insert(first.to_string(), J::Object(merged));
+            }
+        }
     }
     let lua = host.lua();
     let problems: Vec<String> = {
@@ -214,12 +242,7 @@ pub(super) async fn options_set(
                 if mare._option_changed then mare._option_changed(k, v) end
                 return
             end
-            if op == "plugin_get" then
-                -- the effective values of the options about to change, to put back on a refusal
-                local old = {}
-                for key in pairs(v) do old[key] = mare._deepcopy(mare._resolve_config_key("plugins." .. k .. "." .. key)) end
-                return old
-            end
+            if op == "snapshot" then return mare._plugin_snapshot(k, v) end
             if op == "plugin" then return mare.plugin(k, v) end
             local o = rawget(mare, "o")
             if o then o[k] = v else mare.config[k] = v end"#,
@@ -231,7 +254,8 @@ pub(super) async fn options_set(
     enum Undo {
         Service(&'static str, &'static str, J),
         Option(String, Value),
-        Plugin(String, Value),
+        /// plugin, what the write touched, the values in effect before it
+        Plugin(String, Value, Value),
     }
     let mut done: Vec<Undo> = vec![];
     let result: std::result::Result<(), proto::RpcError> = async {
@@ -253,22 +277,41 @@ pub(super) async fn options_set(
         }
         for (plugin, patch) in &plugin_writes {
             let patch = json_to_lua(lua, &J::Object(patch.clone())).map_err(|e| internal(e.into()))?;
-            let old: Value =
-                raw.call_async(("plugin_get", plugin.as_str(), patch.clone())).await.map_err(|e| internal(e.into()))?;
+            // b12 #3: what to put back if a later write is refused — the touched keys as they were
+            // in the config (absent ones removed) and the values in effect, from a service's live
+            // state where it has one (a policy set with `/approval` returns, not the config default)
+            let snap: Value =
+                raw.call_async(("snapshot", plugin.as_str(), patch.clone())).await.map_err(|e| internal(e.into()))?;
+            let keys: Vec<String> = patch_keys(&patch).into_iter().map(|k| format!("plugins.{plugin}.{k}")).collect();
+            let effective_now = read_options(host, Some(keys), false).await.map_err(internal)?;
+            let mut effective = serde_json::Map::new();
+            for (k, v) in effective_now.as_object().into_iter().flatten() {
+                if let Some(key) = k.rsplit('.').next() {
+                    effective.insert(key.to_string(), v.clone());
+                }
+            }
+            let effective = json_to_lua(lua, &J::Object(effective)).map_err(|e| internal(e.into()))?;
             raw.call_async::<()>(("plugin", plugin.as_str(), patch)).await.map_err(|e| invalid(e.to_string()))?;
-            done.push(Undo::Plugin(plugin.clone(), old));
+            done.push(Undo::Plugin(plugin.clone(), snap, effective));
         }
         Ok(())
     }
     .await;
     if let Err(e) = result {
+        let undo_plugin: Function = lua
+            .load("return mare._plugin_undo(...)")
+            .set_name("=rpc/options.set undo")
+            .into_function()
+            .map_err(|e| internal(e.into()))?;
         for undo in done.into_iter().rev() {
             let restored = match undo {
                 Undo::Service(service, method, old) => {
                     service_set(conn, host, service, method, old).await.map_err(|e| anyhow::anyhow!(e.message))
                 }
                 Undo::Option(k, old) => raw.call_async::<()>(("restore", k, old)).await.map_err(Into::into),
-                Undo::Plugin(p, old) => raw.call_async::<()>(("plugin", p, old)).await.map_err(Into::into),
+                Undo::Plugin(p, snap, effective) => {
+                    undo_plugin.call_async::<()>((p, snap, effective)).await.map_err(Into::into)
+                }
             };
             if let Err(why) = restored {
                 tracing::warn!("options.set rollback failed: {why}");
@@ -291,5 +334,12 @@ fn merge_leaves(into: &mut serde_json::Map<String, J>, key: &str, value: J) {
         (_, value) => {
             into.insert(key.to_string(), value);
         }
+    }
+}
+
+fn patch_keys(patch: &Value) -> Vec<String> {
+    match patch {
+        Value::Table(t) => t.pairs::<String, Value>().flatten().map(|(k, _)| k).collect(),
+        _ => vec![],
     }
 }
