@@ -14,6 +14,7 @@ mod auth;
 mod errors;
 mod finish_and_usage;
 mod golden_wire;
+mod interrupted_call;
 mod models;
 mod openai;
 mod opencode_go;
