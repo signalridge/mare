@@ -8,6 +8,7 @@ use crate::common::*;
 use mare_host::Host;
 use serde_json::{Value, json};
 
+mod anthropic_cache_usage;
 mod auth;
 mod errors;
 mod golden_wire;

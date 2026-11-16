@@ -97,7 +97,7 @@
 -- model/changed {ref, provider, id}, llm/retry {attempt, delay_ms, error, kind?, reset},
 -- usage/changed {input, output, cache_read, cache_write, cache_write_1h?, cost, cost_unknown?, requests, subscription_requests,
 --   side_requests, last_context, last_cache_read},
--- llm/usage {usage = {input, output, cache_read, cache_write, cache_write_1h?, reasoning?, cost?}, model (ref), provider,
+-- llm/usage {usage = {input, output, cache_read, cache_write, cache_write_1h?, reasoning?, cost?, cost_unknown?}, model (ref), provider,
 --   subscription?, purpose, request_id?, session_id?, at?} (after every provider request that reported usage, each
 --   fallback attempt on its own; purpose "agent" = the conversation's requests, which also arrive
 --   on their assistant message — usage plugins count the others from here),

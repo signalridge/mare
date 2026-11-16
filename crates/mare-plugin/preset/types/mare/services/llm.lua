@@ -37,7 +37,7 @@
 ---@class mare.Message
 ---@field role "user"|"assistant"|"tool_result"
 ---@field content table[]
----@field usage? {input?: integer, output?: integer, cache_read?: integer, cache_write?: integer, cache_write_1h?: integer, reasoning?: integer, cost?: number}
+---@field usage? {input?: integer, output?: integer, cache_read?: integer, cache_write?: integer, cache_write_1h?: integer, reasoning?: integer, cost?: number, cost_unknown?: boolean} `cost_unknown`: the provider's counts cannot be split between prices (e.g. a cache-write total that disagrees with its 5m/1h breakdown); the request is priced as unknown
 --- `paused`: Anthropic pause_turn (the turn is sent back as it is, no user message); `filtered`:
 --- refusal / content filter (never retried); `other`: a stop reason mare doesn't know (`raw_stop_reason`)
 ---@field stop_reason? "stop"|"tool_use"|"length"|"error"|"aborted"|"paused"|"filtered"|"other"

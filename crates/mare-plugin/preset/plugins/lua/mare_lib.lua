@@ -761,6 +761,10 @@ function M.usage_cost(model, u, subscription)
 	if valid_cost(u.cost) then
 		return u.cost, "actual"
 	end
+	-- the provider could not tell how its tokens split between prices
+	if u.cost_unknown == true then
+		return nil, "unknown"
+	end
 	local c = type(model) == "table" and model.cost or nil
 	if type(c) ~= "table" then
 		return nil, "unknown"

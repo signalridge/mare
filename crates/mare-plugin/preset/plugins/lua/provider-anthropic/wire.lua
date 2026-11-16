@@ -307,43 +307,60 @@ function M.new_parser(sink, on_error, opts)
 	local P = {
 		blocks = {},
 		usage = { input = 0, output = 0, cache_read = 0, cache_write = 0 },
-		cache_write_reported = nil,
-		cache_write_5m = nil,
+		usage_seq = 0,
 		stop = nil,
 		error = nil,
 		done = false,
 	}
 
+	-- Cache-write usage. Every usage field an event carries is the cumulative value so far
+	-- (Anthropic streaming docs: message_delta counts are cumulative); an absent field keeps
+	-- its value. The total (`cache_creation_input_tokens`) and the 5m/1h breakdown
+	-- (`cache_creation`) are tracked separately with the event that last set them:
+	--   total and both buckets: equal sum -> exact; otherwise the parts disagree -> cost unknown;
+	--   total and one bucket from the same event -> the other is the remainder (exact); from
+	--   different events nobody can tell whether the total is still current -> cost unknown;
+	--   total only -> all 5m (no breakdown reported); buckets only -> their sum.
+	-- An unknown cost keeps the larger token count, so tokens are never under-reported.
+	local function resolve_cache_write()
+		local total, b5, b1 = P.cw_total, P.cw_5m, P.cw_1h
+		local cw, long, unknown
+		if total and b5 and b1 then
+			local sum = b5.value + b1.value
+			cw, long, unknown = math.max(total.value, sum), b1.value, sum ~= total.value
+		elseif total and (b5 or b1) then
+			local bucket = b5 or b1
+			local exact = bucket.seq == total.seq and bucket.value <= total.value
+			cw, unknown = math.max(total.value, bucket.value), not exact
+			if b1 then
+				long = b1.value
+			elseif exact then
+				long = total.value - b5.value
+			end
+		elseif total then
+			cw = total.value
+		elseif b5 or b1 then
+			cw, long = (b5 and b5.value or 0) + (b1 and b1.value or 0), b1 and b1.value or nil
+		else
+			cw = 0
+		end
+		P.usage.cache_write, P.usage.cache_write_1h = cw, long
+		P.usage.cost_unknown = unknown or nil
+	end
 	local function apply_cache_write(u)
-		local reported = type(u.cache_creation_input_tokens) == "number" and u.cache_creation_input_tokens or nil
-		if reported ~= nil then
-			P.cache_write_reported = reported
+		P.usage_seq = P.usage_seq + 1
+		local seq = P.usage_seq
+		if type(u.cache_creation_input_tokens) == "number" then
+			P.cw_total = { value = u.cache_creation_input_tokens, seq = seq }
 		end
 		local cc = type(u.cache_creation) == "table" and u.cache_creation or nil
-		local has_1h = false
-		local has_5m = false
-		if cc then
-			has_1h = type(cc.ephemeral_1h_input_tokens) == "number"
-			has_5m = type(cc.ephemeral_5m_input_tokens) == "number"
-			if has_1h then
-				P.usage.cache_write_1h = cc.ephemeral_1h_input_tokens
-			end
-			if has_5m then
-				P.cache_write_5m = cc.ephemeral_5m_input_tokens
-			end
+		if cc and type(cc.ephemeral_5m_input_tokens) == "number" then
+			P.cw_5m = { value = cc.ephemeral_5m_input_tokens, seq = seq }
 		end
-		if P.cache_write_5m ~= nil and P.usage.cache_write_1h ~= nil then
-			local bucket_sum = P.cache_write_5m + P.usage.cache_write_1h
-			if reported ~= nil and reported ~= bucket_sum then
-				P.usage.cache_write = reported
-			else
-				P.usage.cache_write = bucket_sum
-			end
-		elseif P.cache_write_reported ~= nil then
-			P.usage.cache_write = P.cache_write_reported
-		elseif has_1h or has_5m then
-			P.usage.cache_write = (P.cache_write_5m or 0) + (P.usage.cache_write_1h or 0)
+		if cc and type(cc.ephemeral_1h_input_tokens) == "number" then
+			P.cw_1h = { value = cc.ephemeral_1h_input_tokens, seq = seq }
 		end
+		resolve_cache_write()
 	end
 
 	function P.feed(ev)
@@ -356,10 +373,7 @@ function M.new_parser(sink, on_error, opts)
 			local u = d.message and d.message.usage or {}
 			P.usage.input = u.input_tokens or 0
 			P.usage.cache_read = u.cache_read_input_tokens or 0
-			P.usage.cache_write = 0
-			P.usage.cache_write_1h = nil
-			P.cache_write_5m = nil
-			P.cache_write_reported = nil
+			P.cw_total, P.cw_5m, P.cw_1h = nil, nil, nil
 			apply_cache_write(u)
 			P.usage.output = u.output_tokens or 0
 		elseif t == "content_block_start" then
