@@ -281,9 +281,14 @@ async fn resume_matches_an_id_prefix_or_a_name_and_refuses_ambiguity() {
         for (arg, want) in [("ALPHA", "abc11111-x"), ("abc2", "abc22222-y")] {
             exec(&h, &format!(r#"CM:run(nil, "/resume {arg}")"#)).await;
             let want = want.to_string();
+            // The new id is published before the switch finishes (store_switch.lua `publish`
+            // vs `finish_switch`); a /resume issued inside that window is refused ("another
+            // switch is in progress; retry"). Wait for the switch itself to be over.
             wait_until(WAIT_SECS, "the resume", || {
                 let (h, want) = (h.clone(), want.clone());
-                async move { eval::<String>(&h, "return S:info(nil).id").await == want }
+                async move {
+                    eval::<(String, bool)>(&h, "return S:info(nil).id, S:switching(nil)").await == (want, false)
+                }
             })
             .await;
         }
