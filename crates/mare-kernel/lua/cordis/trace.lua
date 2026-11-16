@@ -119,6 +119,13 @@ local function createShadow(useSite, target, property, receiver)
   return withProp(receiver, property, useSite:extend({ [S.shadow] = defSite }))
 end
 
+-- the result of a traced call: upstream traces its single result; a Lua method
+-- may return several values, the first is traced and the rest pass through
+-- (deviation D2)
+local function traceResults(ctx, first, ...)
+  return M.getTraceable(ctx, first), ...
+end
+
 -- a traced method: calling it with the outer proxy as receiver substitutes
 -- the shadow (deviation D2: the receiver is the first argument)
 local function createShadowMethod(ctx, value, outer, shadow)
@@ -127,7 +134,7 @@ local function createShadowMethod(ctx, value, outer, shadow)
       if rawequal(thisArg, outer) then
         thisArg = shadow
       end
-      return M.getTraceable(ctx, proto.apply(target, thisArg, thisArg, ...))
+      return traceResults(ctx, proto.apply(target, thisArg, thisArg, ...))
     end,
   })
 end
