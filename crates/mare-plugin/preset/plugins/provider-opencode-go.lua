@@ -16,37 +16,58 @@ return {
 	inject = { "llm" },
 	-- a provider: the minimal profile keeps it (SPEC §3.5.1)
 	tags = { "provider" },
-	config = {
-		-- the gateway root; each route's address is base_url .. path
-		base_url = "https://opencode.ai/inference/go",
+	config_schema = {
+		base_url = {
+			type = "string",
+			default = "https://opencode.ai/inference/go",
+			desc = "The gateway root; each route's address is base_url .. path.",
+		},
 		-- route → { path, wire (llm wire name), auth, replay_unsigned_thinking, drop_fields }. A
 		-- route's address is base_url .. path .. the wire's own path (its `describe`); a wire
 		-- that isn't there is blamed on the plugin declaring it (`wires = { … }`)
 		routes = {
-			responses = { path = "/openai/v1", wire = "openai-responses" },
-			-- Bearer auth like the Responses route (a Claude Code capture sends Authorization, no
-			-- x-api-key); the gateway returns glm's thinking unsigned: replayed within the
-			-- current tool loop
-			anthropic = {
-				path = "/anthropic",
-				wire = "anthropic-messages",
-				auth = "bearer",
-				replay_unsigned_thinking = true,
+			type = "map",
+			desc = "Gateway routes by name: path, llm wire, auth and per-route wire options.",
+			default = {
+				responses = { path = "/openai/v1", wire = "openai-responses" },
+				-- Bearer auth like the Responses route (a Claude Code capture sends Authorization, no
+				-- x-api-key); the gateway returns glm's thinking unsigned: replayed within the
+				-- current tool loop
+				anthropic = {
+					path = "/anthropic",
+					wire = "anthropic-messages",
+					auth = "bearer",
+					replay_unsigned_thinking = true,
+				},
+				-- models.dev lists glm / deepseek on Chat Completions; no chat wire is registered yet
+				-- chat = { path = "/openai/v1", wire = "openai-chat" },
 			},
-			-- models.dev lists glm / deepseek on Chat Completions; no chat wire is registered yet
-			-- chat = { path = "/openai/v1", wire = "openai-chat" },
 		},
-		-- every model's route unless something below picks another (today's behaviour)
-		default_route = "responses",
-		-- { ["<glob>"] = route } over model ids (or provider/id); the longest pattern wins
-		model_routes = {},
-		-- take a listed model's route from its models.dev protocol (only onto configured routes)
-		models_dev_routes = false,
-		-- a stable per-session header on every request of a session, main and auxiliary
-		-- (400 MissingSessionID without it; opencode docs console/go)
-		session_header = "x-opencode-session",
-		-- the gateway rejects `custom` (freeform) tools with a 400 (found by the Harbor evals)
-		custom_tools = false,
+		default_route = {
+			type = "string",
+			default = "responses",
+			desc = "Route of every model unless something below picks another.",
+		},
+		model_routes = {
+			type = "map",
+			default = {},
+			desc = "Glob over model ids (or provider/id) to route; the longest pattern wins.",
+		},
+		models_dev_routes = {
+			type = "boolean",
+			default = false,
+			desc = "Take a listed model's route from its models.dev protocol (only onto configured routes).",
+		},
+		session_header = {
+			type = "string",
+			default = "x-opencode-session",
+			desc = "Stable per-session header on every request, main and auxiliary (400 MissingSessionID without it).",
+		},
+		custom_tools = {
+			type = "boolean",
+			default = false,
+			desc = "Send `custom` (freeform) tools; the gateway rejects them with a 400.",
+		},
 	},
 	apply = function(ctx, cfg)
 		require("provider-opencode-go.provider")({ ctx = ctx, cfg = cfg, llm = ctx.llm })

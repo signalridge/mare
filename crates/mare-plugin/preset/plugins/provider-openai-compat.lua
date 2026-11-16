@@ -528,95 +528,107 @@ return {
 	inject = { "llm" },
 	-- a provider: the minimal profile keeps it (SPEC §3.5.1)
 	tags = { "provider" },
-	config = {
-		headers = {}, -- extra request headers for every endpoint (SPEC §4 "能增补"); per-endpoint `headers` win
-		transport = "auto", -- "auto" | "http" | a transport plugin's name (`provider/transport`)
+	config_schema = {
+		headers = {
+			type = "map",
+			default = {},
+			desc = "Extra request headers for every endpoint (SPEC §4); per-endpoint `headers` win.",
+		},
+		transport = {
+			type = "string",
+			default = "auto",
+			desc = '"auto", "http" or a transport plugin\'s name (`provider/transport`).',
+		},
 		endpoints = {
-			deepseek = {
-				base_url = "https://api.deepseek.com",
-				api_key_env = "DEEPSEEK_API_KEY",
-				default_model = "deepseek-chat",
-				models = {
-					{
-						id = "deepseek-chat",
-						name = "DeepSeek V3.2",
-						context_window = 128000,
-						max_output = 8192,
-						cost = { input = 0.28, output = 0.42, cache_read = 0.028 },
-					},
-					{
-						id = "deepseek-reasoner",
-						-- DeepSeek API docs: deepseek-reasoner is always-on thinking mode and does
-						-- not support disabling thinking (`efforts = { "high" }` omits `"off"`).
-						name = "DeepSeek V3.2 (thinking; always on)",
-						context_window = 128000,
-						max_output = 64000,
-						reasoning = true,
-						efforts = { "high" },
-						cost = { input = 0.28, output = 0.42, cache_read = 0.028 },
-					},
-				},
-			},
-			kimi = {
-				base_url = "https://api.moonshot.ai/v1",
-				api_key_env = "MOONSHOT_API_KEY",
-				default_model = "kimi-k2-0905-preview",
-				models = {
-					{
-						id = "kimi-k2-0905-preview",
-						name = "Kimi K2",
-						context_window = 256000,
-						max_output = 32768,
-						cost = { input = 0.6, output = 2.5, cache_read = 0.15 },
-					},
-					{
-						id = "kimi-k2-thinking",
-						name = "Kimi K2 Thinking",
-						context_window = 256000,
-						max_output = 32768,
-						reasoning = true,
-						efforts = { "high" },
-						cost = { input = 0.6, output = 2.5, cache_read = 0.15 },
+			type = "map",
+			desc = "Endpoints by name: base_url, api_key_env, default_model, models and more.",
+			default = {
+				deepseek = {
+					base_url = "https://api.deepseek.com",
+					api_key_env = "DEEPSEEK_API_KEY",
+					default_model = "deepseek-chat",
+					models = {
+						{
+							id = "deepseek-chat",
+							name = "DeepSeek V3.2",
+							context_window = 128000,
+							max_output = 8192,
+							cost = { input = 0.28, output = 0.42, cache_read = 0.028 },
+						},
+						{
+							id = "deepseek-reasoner",
+							-- DeepSeek API docs: deepseek-reasoner is always-on thinking mode and does
+							-- not support disabling thinking (`efforts = { "high" }` omits `"off"`).
+							name = "DeepSeek V3.2 (thinking; always on)",
+							context_window = 128000,
+							max_output = 64000,
+							reasoning = true,
+							efforts = { "high" },
+							cost = { input = 0.28, output = 0.42, cache_read = 0.028 },
+						},
 					},
 				},
-			},
-			openrouter = {
-				base_url = "https://openrouter.ai/api/v1",
-				api_key_env = "OPENROUTER_API_KEY",
-				effort_param = "openrouter",
-				default_model = "anthropic/claude-sonnet-5-5",
-				models = {
-					{
-						id = "anthropic/claude-sonnet-5-5",
-						name = "Claude Sonnet 5.5 (OpenRouter)",
-						context_window = 200000,
-						max_output = 64000,
-						reasoning = true,
-						efforts = EFFORTS,
-						cost = { input = 3, output = 15 },
-					},
-					{
-						id = "google/gemini-2.5-pro",
-						name = "Gemini 2.5 Pro (OpenRouter)",
-						context_window = 1048576,
-						max_output = 65536,
-						reasoning = true,
-						efforts = EFFORTS,
-						cost = { input = 1.25, output = 10 },
-					},
-					{
-						id = "deepseek/deepseek-chat",
-						name = "DeepSeek (OpenRouter)",
-						context_window = 128000,
-						max_output = 8192,
-						cost = { input = 0.28, output = 0.42 },
+				kimi = {
+					base_url = "https://api.moonshot.ai/v1",
+					api_key_env = "MOONSHOT_API_KEY",
+					default_model = "kimi-k2-0905-preview",
+					models = {
+						{
+							id = "kimi-k2-0905-preview",
+							name = "Kimi K2",
+							context_window = 256000,
+							max_output = 32768,
+							cost = { input = 0.6, output = 2.5, cache_read = 0.15 },
+						},
+						{
+							id = "kimi-k2-thinking",
+							name = "Kimi K2 Thinking",
+							context_window = 256000,
+							max_output = 32768,
+							reasoning = true,
+							efforts = { "high" },
+							cost = { input = 0.6, output = 2.5, cache_read = 0.15 },
+						},
 					},
 				},
-			},
-			ollama = {
-				base_url = "http://localhost:11434/v1",
-				no_key = true,
-				models = {},
+				openrouter = {
+					base_url = "https://openrouter.ai/api/v1",
+					api_key_env = "OPENROUTER_API_KEY",
+					effort_param = "openrouter",
+					default_model = "anthropic/claude-sonnet-5-5",
+					models = {
+						{
+							id = "anthropic/claude-sonnet-5-5",
+							name = "Claude Sonnet 5.5 (OpenRouter)",
+							context_window = 200000,
+							max_output = 64000,
+							reasoning = true,
+							efforts = EFFORTS,
+							cost = { input = 3, output = 15 },
+						},
+						{
+							id = "google/gemini-2.5-pro",
+							name = "Gemini 2.5 Pro (OpenRouter)",
+							context_window = 1048576,
+							max_output = 65536,
+							reasoning = true,
+							efforts = EFFORTS,
+							cost = { input = 1.25, output = 10 },
+						},
+						{
+							id = "deepseek/deepseek-chat",
+							name = "DeepSeek (OpenRouter)",
+							context_window = 128000,
+							max_output = 8192,
+							cost = { input = 0.28, output = 0.42 },
+						},
+					},
+				},
+				ollama = {
+					base_url = "http://localhost:11434/v1",
+					no_key = true,
+					models = {},
+				},
 			},
 		},
 	},

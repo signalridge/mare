@@ -16,34 +16,63 @@ return {
 	tags = { "provider" },
 	-- the llm wire it registers (llm:register_wire), known even while this plugin is off
 	wires = { "openai-responses" },
-	config_types = { base_url = "string", verbosity = "string", session_header = "string", web_search = "string" },
-	config = {
-		base_url = nil, -- API-key endpoint override (default https://api.openai.com/v1)
-		codex_base_url = "https://chatgpt.com/backend-api",
-		auth_base_url = AUTH_BASE,
-		verbosity = nil, -- override the model default (low|medium|high)
-		stream_idle_timeout_ms = 300000,
-		originator = "mare",
-		-- extra request headers, merged over the computed ones (e.g. a proxy's auth header)
-		headers = {},
+	config_schema = {
+		base_url = { type = "string", desc = "API-key endpoint override (default https://api.openai.com/v1)." },
+		codex_base_url = {
+			type = "string",
+			default = "https://chatgpt.com/backend-api",
+			desc = "ChatGPT (Codex) endpoint root.",
+		},
+		auth_base_url = { type = "string", default = AUTH_BASE, desc = "Auth endpoint root." },
+		verbosity = { type = "string", desc = "Overrides the model default (low|medium|high)." },
+		stream_idle_timeout_ms = {
+			type = "integer",
+			default = 300000,
+			desc = "No bytes for this long ends a stream as a transport error.",
+		},
+		originator = { type = "string", default = "mare", desc = "Originator reported to the API." },
+		headers = {
+			type = "map",
+			default = {},
+			desc = "Extra request headers, merged over the computed ones (e.g. a proxy's auth header).",
+		},
 		-- "auto" | "websocket" | "http" | any name a transport plugin answers on
 		-- `provider/transport`. auto: a Responses WebSocket (one long connection reused across
 		-- turns, Codex responses_websocket.rs) on the official OpenAI / ChatGPT endpoints, HTTP
 		-- streaming elsewhere (custom base URLs, gateways) and whenever a proxy is configured;
 		-- a WebSocket that can't connect falls back to HTTP for the rest of the session
-		transport = "auto",
-		websocket_connect_timeout_ms = 15000,
-		-- request header carrying the session id on every request of a session (main and
-		-- auxiliary: compaction, summaries), for endpoints that require one; nil = none
-		session_header = nil,
+		transport = {
+			type = "string",
+			default = "auto",
+			desc = '"auto", "websocket", "http" or a transport plugin\'s name (`provider/transport`).',
+		},
+		websocket_connect_timeout_ms = { type = "integer", default = 15000, desc = "WebSocket connect timeout." },
+		callback_ports = {
+			type = "list",
+			items = { type = "integer" },
+			desc = "Local ports tried for the browser login callback (default 1455, 1457).",
+		},
+		device_code_timeout_ms = {
+			type = "integer",
+			desc = "How long the device-code login waits (default 15 minutes).",
+		},
+		reasoning_summary = { type = "string", desc = 'Reasoning summary mode sent with requests (default "auto").' },
+		session_header = {
+			type = "string",
+			desc = "Request header carrying the session id on every request of a session; nil = none.",
+		},
 		-- OpenAI hosted web_search tool (Codex hosted_spec.rs / tool_spec.rs):
 		-- nil / "disabled" = off (explicit opt-in);
 		-- "cached" | "indexed" | "live" = declare `{ type = "web_search", ... }` on OpenAI requests.
-		web_search = nil,
+		web_search = {
+			type = "enum",
+			choices = { "disabled", "cached", "indexed", "live" },
+			desc = 'OpenAI hosted web_search tool; nil / "disabled" = off (explicit opt-in).',
+		},
 		-- Optional policy/config passthrough: { filters = { allowed_domains = ... },
 		-- user_location = { type = "approximate", country?, region?, city?, timezone? },
 		-- search_context_size = "low"|"medium"|"high", search_content_types = { "text", "image" } }
-		web_search_config = nil,
+		web_search_config = { type = "map", desc = "Policy / config passthrough of the web_search tool." },
 	},
 	M = M,
 	apply = function(ctx, cfg)

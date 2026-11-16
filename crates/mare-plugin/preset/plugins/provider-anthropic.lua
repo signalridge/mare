@@ -15,15 +15,31 @@ return {
 	tags = { "provider" },
 	-- the llm wire it registers (llm:register_wire), known even while this plugin is off
 	wires = { "anthropic-messages" },
-	config = {
-		base_url = "https://api.anthropic.com",
+	config_schema = {
+		base_url = { type = "string", default = "https://api.anthropic.com", desc = "API endpoint root." },
 		-- thinking budget per effort (non-adaptive models) and the room kept for the answer
-		thinking_budgets = BUDGETS,
-		thinking_display = "summarized",
-		answer_headroom = 8192,
-		default_max_output = 32000,
-		headers = {}, -- extra request headers (SPEC §4 "能增补")
-		transport = "auto", -- "auto" | "http" | a transport plugin's name (`provider/transport`)
+		thinking_budgets = {
+			type = "map",
+			default = BUDGETS,
+			desc = "Thinking budget per effort for non-adaptive models.",
+		},
+		thinking_display = {
+			type = "string",
+			default = "summarized",
+			desc = 'How thinking is returned: "summarized" or "omitted".',
+		},
+		answer_headroom = {
+			type = "integer",
+			default = 8192,
+			desc = "Room kept for the answer next to the thinking budget.",
+		},
+		default_max_output = { type = "integer", default = 32000, desc = "Output cap when the model declares none." },
+		headers = { type = "map", default = {}, desc = "Extra request headers (SPEC §4)." },
+		transport = {
+			type = "string",
+			default = "auto",
+			desc = '"auto", "http" or a transport plugin\'s name (`provider/transport`).',
+		},
 	},
 	M = M,
 	apply = function(ctx, cfg)

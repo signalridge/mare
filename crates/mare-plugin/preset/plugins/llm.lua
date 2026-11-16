@@ -96,36 +96,70 @@ return {
 		end,
 	},
 	provide = { "llm" },
-	config = {
-		retries = 5,
+	config_schema = {
+		retries = { type = "integer", default = 5, desc = "Retries of a failed request." },
 		-- backoff 0.5s doubling to an 8s cap (pi provider-retry.ts:67); a server asking to wait
 		-- longer than retry_after_max_ms fails at once (pi provider-retry.ts:41-50, dsh
 		-- llm-retry:224-231: clamping only hits the 429 again)
-		retry_base_ms = 500,
-		retry_max_ms = 8000,
-		retry_after_max_ms = 60000,
+		retry_base_ms = { type = "integer", default = 500, desc = "First retry backoff." },
+		retry_max_ms = { type = "integer", default = 8000, desc = "Largest retry backoff." },
+		retry_after_max_ms = {
+			type = "integer",
+			default = 60000,
+			desc = "A server asking to wait longer than this fails at once.",
+		},
 		-- 529 / overloaded: retried, but fewer times (Anthropic usually recovers quickly)
-		overloaded_retries = 3,
+		overloaded_retries = { type = "integer", default = 3, desc = "Retries of a 529 / overloaded response." },
 		-- no bytes at all for this long (heartbeats count) → transport error; scaled by effort.
 		-- The same budget bounds the wait for response headers (jcode transport.rs)
-		stream_idle_timeout_ms = 300000,
+		stream_idle_timeout_ms = {
+			type = "integer",
+			default = 300000,
+			desc = "No bytes at all for this long (heartbeats count) is a transport error.",
+		},
 		-- size caps on SSE streams: a line, or an event's lines together, longer than this is a
 		-- malformed_response (not retried); the idle watchdog alone never ends an endless line
-		sse_max_line_bytes = 16 * 1024 * 1024,
-		sse_max_event_bytes = 16 * 1024 * 1024,
-		-- a request that crashed mare this many times is not sent again (SPEC §3.6 part four)
-		crash_limit = 3,
+		sse_max_line_bytes = {
+			type = "integer",
+			default = 16 * 1024 * 1024,
+			desc = "Longest SSE line; longer is a malformed_response.",
+		},
+		sse_max_event_bytes = {
+			type = "integer",
+			default = 16 * 1024 * 1024,
+			desc = "Longest SSE event (its lines together); longer is a malformed_response.",
+		},
+		crash_limit = {
+			type = "integer",
+			default = 3,
+			desc = "A request that crashed mare this many times is not sent again (SPEC §3.6 part four).",
+		},
 		-- model catalogue (SPEC §4): providers with `list_models` have their listed models cached
 		-- in <state>/models-cache/<provider>.json; read at registration, refreshed in the
 		-- background after ui/ready when older than this; the static table stays the fallback
-		catalog_refresh_ms = 24 * 3600 * 1000,
-		-- opening /model refreshes the configured providers' lists older than this (SPEC §3.3.2)
-		catalog_open_refresh_ms = 10 * 60 * 1000,
+		catalog_refresh_ms = {
+			type = "integer",
+			default = 24 * 3600 * 1000,
+			desc = "Age after which a provider's cached model list is refreshed in the background.",
+		},
+		catalog_open_refresh_ms = {
+			type = "integer",
+			default = 10 * 60 * 1000,
+			desc = "Opening /model refreshes the configured providers' lists older than this (SPEC §3.3.2).",
+		},
 		-- model metadata (price, input modalities, reasoning, limits) merged into listed models
 		-- (SPEC §3.3.2): fetched with the catalogue, trimmed to the registered providers and cached
 		-- in <state>/models-cache/models.dev.json; false turns it off
-		models_dev = true,
-		models_dev_url = "https://models.dev/api.json",
+		models_dev = {
+			type = "boolean",
+			default = true,
+			desc = "Merge models.dev metadata (price, modalities, reasoning, limits) into listed models.",
+		},
+		models_dev_url = {
+			type = "string",
+			default = "https://models.dev/api.json",
+			desc = "Where the models.dev metadata is fetched from.",
+		},
 	},
 	apply = function(ctx, cfg)
 		local providers = {}

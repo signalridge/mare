@@ -408,7 +408,7 @@ async fn provider_failure_knows_the_endpoints_openai_compat_ships() {
             r#"
             local def = load(SRC)()
             local names = {}
-            for n in pairs(def.config.endpoints) do names[#names + 1] = n end
+            for n in pairs(def.config_schema.endpoints.default) do names[#names + 1] = n end
             table.sort(names)
             local known = { table.unpack(require("llm.provider_failure").COMPAT_BUILTIN) }
             table.sort(known)

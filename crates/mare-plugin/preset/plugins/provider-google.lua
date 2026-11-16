@@ -559,10 +559,18 @@ return {
 	inject = { "llm" },
 	-- a provider: the minimal profile keeps it (SPEC §3.5.1)
 	tags = { "provider" },
-	config = {
-		base_url = "https://generativelanguage.googleapis.com/v1beta",
-		headers = {}, -- extra request headers (SPEC §4 "能增补")
-		transport = "auto", -- "auto" | "http" | a transport plugin's name (`provider/transport`)
+	config_schema = {
+		base_url = {
+			type = "string",
+			default = "https://generativelanguage.googleapis.com/v1beta",
+			desc = "API endpoint root.",
+		},
+		headers = { type = "map", default = {}, desc = "Extra request headers (SPEC §4)." },
+		transport = {
+			type = "string",
+			default = "auto",
+			desc = '"auto", "http" or a transport plugin\'s name (`provider/transport`).',
+		},
 	},
 	M = M,
 	apply = function(ctx, cfg)
