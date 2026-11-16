@@ -412,7 +412,7 @@ pub(crate) fn parse_cli(specs: &[FlagSpec]) -> ParsedCli {
         Ok(p) => p,
         Err(e) => {
             use clap::error::ErrorKind;
-            let args: Vec<String> = std::env::args().collect();
+            let args: Vec<OsString> = std::env::args_os().collect();
             let json = args.iter().any(|a| a == "--json" || a == "--mode=json")
                 || args.windows(2).any(|w| w[0] == "--mode" && w[1] == "json");
             if json && !matches!(e.kind(), ErrorKind::DisplayHelp | ErrorKind::DisplayVersion) {

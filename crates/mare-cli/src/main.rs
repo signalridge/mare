@@ -63,26 +63,28 @@ fn join_prompt_args(args: &[String], cwd: &std::path::Path) -> String {
 
 /// The `mare` binary's entry point (`src/bin/mare.rs` calls this).
 pub fn main() -> Result<()> {
-    if std::env::args().nth(1).as_deref() == Some(mare_binding::sandbox::WORKER_ARG) {
+    let first_arg = std::env::args_os().nth(1);
+    let first_arg = first_arg.as_deref();
+    if first_arg == Some(std::ffi::OsStr::new(mare_binding::sandbox::WORKER_ARG)) {
         hardening::apply();
         return mare_binding::sandbox::worker_main();
     }
     // `mare __sandbox-exec …`: the Windows sandbox runner (spawned in place of a confined
     // command, like sandbox-exec / bwrap) — no runtime, no config, just start and mirror the child
-    if std::env::args().nth(1).as_deref() == Some(mare_binding::winsandbox::RUNNER_ARG) {
-        let args: Vec<String> = std::env::args().skip(2).collect();
+    if first_arg == Some(std::ffi::OsStr::new(mare_binding::winsandbox::RUNNER_ARG)) {
+        let args: Vec<String> = std::env::args_os().skip(2).map(|a| a.to_string_lossy().into_owned()).collect();
         mare_binding::platform::exit(mare_binding::winsandbox::runner_main(&args));
     }
     // `mare __netns-proxy …`: inside bubblewrap's network namespace, the loopback bridge to the
     // sandbox proxy, then the confined command (Linux `net_proxy`)
     #[cfg(target_os = "linux")]
-    if std::env::args().nth(1).as_deref() == Some(mare_binding::ossandbox::NETNS_ARG) {
-        let args: Vec<String> = std::env::args().skip(2).collect();
+    if first_arg == Some(std::ffi::OsStr::new(mare_binding::ossandbox::NETNS_ARG)) {
+        let args: Vec<String> = std::env::args_os().skip(2).map(|a| a.to_string_lossy().into_owned()).collect();
         mare_binding::platform::exit(mare_binding::ossandbox::netns_main(&args));
     }
     // `mare __sandbox-selftest …`: the enhanced tier's self-test, run inside the sandbox
-    if std::env::args().nth(1).as_deref() == Some(mare_binding::winsandbox_user::SELFTEST_ARG) {
-        let args: Vec<String> = std::env::args().skip(2).collect();
+    if first_arg == Some(std::ffi::OsStr::new(mare_binding::winsandbox_user::SELFTEST_ARG)) {
+        let args: Vec<String> = std::env::args_os().skip(2).map(|a| a.to_string_lossy().into_owned()).collect();
         mare_binding::platform::exit(mare_binding::winsandbox_user::selftest_main(&args));
     }
     // before any thread exists: no core dumps / debugger attach / LD_* or DYLD_* injection

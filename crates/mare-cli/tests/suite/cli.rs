@@ -854,3 +854,41 @@ fn attached_short_cwd_approves_that_project_and_never_runs_the_current_directory
     assert!(!a.path().join("a-ran").exists(), "the unapproved current directory's init.lua ran");
     assert!(b.path().join("b-ran").exists(), "the approved -C project was not the one evaluated");
 }
+
+/// Non-UTF-8 `-C` / `--cwd=` arguments must not panic in `main.rs` startup dispatch or in
+/// `cli.rs` parse-error handling (lazy#50 #3).
+#[cfg(unix)]
+#[test]
+fn non_utf8_cwd_args_do_not_panic_in_startup_or_parse_error() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let home = tempfile::tempdir().unwrap();
+    for arg in [OsStr::from_bytes(b"-C/tmp/nonutf8-\xff"), OsStr::from_bytes(b"--cwd=/tmp/nonutf8-\xff")] {
+        let out = mare_cmd()
+            .args([arg, OsStr::new("--help")])
+            .env("MARE_HOME", home.path())
+            .current_dir(home.path())
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!stderr.contains("panicked"), "panic on {arg:?}: {stderr}");
+        assert!(out.status.success(), "expected exit 0 for {arg:?} --help, got {:?}: {stderr}", out.status.code());
+    }
+
+    let out = mare_cmd()
+        .args([
+            OsStr::new("--json"),
+            OsStr::new("--nonexistent-flag-for-test"),
+            OsStr::from_bytes(b"-C/tmp/nonutf8-\xff"),
+        ])
+        .env("MARE_HOME", home.path())
+        .current_dir(home.path())
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!stderr.contains("panicked"), "panic on --json parse error: {stderr}");
+    assert_eq!(out.status.code(), Some(2), "expected usage error exit 2, got {:?}: {stderr}", out.status.code());
+}
