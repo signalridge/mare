@@ -112,7 +112,7 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
             .await
         {
             Ok(res) => res.map_err(error),
-            Err(_) => Err(failure(codes::SERVICE_CANCELLED, "cancelled", format!("`{service}.{method}` cancelled"))),
+            Err(_) => Err(failure("cancelled", format!("`{service}.{method}` cancelled"))),
         };
     let after = open_session(conn).await;
     drop(hold);

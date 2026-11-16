@@ -1360,11 +1360,11 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             let session_cancel = host.session_cancel_token();
             let (op_cancel, _cancel_guard) = link_cancel(&cancel, &session_cancel);
             if op_cancel.is_cancelled() {
-                return Err(rpc_err(codes::SERVICE_CANCELLED, "cancelled"));
+                return Err(rpc_err(codes::CANCELLED, "cancelled"));
             }
             match host.steer_with_cancel(&tp.text, json!({ "source": source }), op_cancel.clone()).await {
                 Ok(()) => Ok(ok()),
-                Err(_) if op_cancel.is_cancelled() => Err(rpc_err(codes::SERVICE_CANCELLED, "cancelled")),
+                Err(_) if op_cancel.is_cancelled() => Err(rpc_err(codes::CANCELLED, "cancelled")),
                 Err(e) => Err(internal(e)),
             }
         }
@@ -1375,11 +1375,11 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             let session_cancel = host.session_cancel_token();
             let (op_cancel, _cancel_guard) = link_cancel(&cancel, &session_cancel);
             if op_cancel.is_cancelled() {
-                return Err(rpc_err(codes::SERVICE_CANCELLED, "cancelled"));
+                return Err(rpc_err(codes::CANCELLED, "cancelled"));
             }
             match host.follow_up_with_cancel(&tp.text, json!({ "source": source }), op_cancel.clone()).await {
                 Ok(()) => Ok(ok()),
-                Err(_) if op_cancel.is_cancelled() => Err(rpc_err(codes::SERVICE_CANCELLED, "cancelled")),
+                Err(_) if op_cancel.is_cancelled() => Err(rpc_err(codes::CANCELLED, "cancelled")),
                 Err(e) => Err(internal(e)),
             }
         }

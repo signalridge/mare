@@ -501,7 +501,7 @@ pub(crate) async fn call_service_scoped(
     {
         Ok(res) => res.map_err(|e| proto::RpcError { code: codes::INTERNAL_ERROR, message: e.to_string(), data: None }),
         Err(_) => Err(proto::RpcError {
-            code: codes::SERVICE_CANCELLED,
+            code: codes::CANCELLED,
             message: format!("`{service}.{method}` cancelled"),
             data: Some(json!({ "code": "cancelled" })),
         }),

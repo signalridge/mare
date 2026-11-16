@@ -1521,7 +1521,7 @@ pub(super) mod tests {
                 // Rotate session cancel (as on session switch/close).
                 host.rotate_session_cancel();
                 let reply = rpc_read_reply(&mut cr, 2).await;
-                assert_eq!(reply["error"]["code"], codes::SERVICE_CANCELLED, "{reply}");
+                assert_eq!(reply["error"]["code"], codes::CANCELLED, "{reply}");
                 assert_eq!(reply["error"]["message"], "cancelled", "{reply}");
 
                 drop(cw);
@@ -1613,7 +1613,7 @@ pub(super) mod tests {
                 // Cancel the RPC caller's request while post-commit completion is running.
                 rpc_send(&mut cw, json!({"jsonrpc":"2.0","method":"$/cancelRequest","params":{"id":2}})).await;
                 let reply = rpc_read_reply(&mut cr, 2).await;
-                assert_eq!(reply["error"]["code"], codes::SERVICE_CANCELLED, "{reply}");
+                assert_eq!(reply["error"]["code"], codes::CANCELLED, "{reply}");
 
                 // Release post-commit completion and verify it finishes without rolling back.
                 release_completion.notify_one();
@@ -1836,7 +1836,7 @@ pub(super) mod tests {
                     let reply = rpc_read_reply(&mut cr, req_id).await;
                     assert_eq!(
                         reply["error"]["code"],
-                        codes::SERVICE_CANCELLED,
+                        codes::CANCELLED,
                         "expected cancel error for {method}: {reply}"
                     );
 
