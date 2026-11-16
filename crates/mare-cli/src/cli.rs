@@ -329,44 +329,9 @@ const LONG_VERSION: &str = concat!(
     env!("MARE_TARGET"),
 );
 
-pub(crate) struct PreScan {
-    pub cwd: Option<PathBuf>,
-    pub no_plugins: bool,
-    pub cli_trust: Option<bool>,
-    pub skip_discovery: bool,
-}
-
-/// Inspect raw CLI arguments before `clap` parses so extension flag discovery knows the working
-/// directory, `--no-plugins`/`--clean`, and explicit `--approve`/`--no-approve`.
-pub(crate) fn pre_scan_args<I, S>(args: I) -> PreScan
-where
-    I: IntoIterator<Item = S>,
-    S: Into<OsString>,
-{
-    let mut out = PreScan { cwd: None, no_plugins: false, cli_trust: None, skip_discovery: false };
-    let mut iter = args.into_iter().skip(1);
-    while let Some(raw) = iter.next() {
-        let s = raw.into().to_string_lossy().into_owned();
-        if s == "--" {
-            break;
-        }
-        match s.as_str() {
-            "--no-plugins" | "--clean" => out.no_plugins = true,
-            "--approve" => out.cli_trust = Some(true),
-            "--no-approve" => out.cli_trust = Some(false),
-            "-V" | "--version" => out.skip_discovery = true,
-            "-C" | "--cwd" => {
-                if let Some(dir) = iter.next() {
-                    out.cwd = Some(PathBuf::from(dir.into()));
-                }
-            }
-            _ if s.starts_with("--cwd=") => out.cwd = Some(PathBuf::from(&s["--cwd=".len()..])),
-            _ if s.starts_with("-C=") => out.cwd = Some(PathBuf::from(&s["-C=".len()..])),
-            _ => {}
-        }
-    }
-    out
-}
+#[path = "cli_prescan.rs"]
+mod prescan;
+pub(crate) use prescan::pre_scan_args;
 
 pub(crate) struct ParsedCli {
     pub cli: Cli,
@@ -513,5 +478,39 @@ mod tests {
         assert!(help.contains("--ext-bool"), "{help}");
         assert!(help.contains("--ext-str <VALUE>"), "{help}");
         assert!(help.contains("Enable custom mode"), "{help}");
+    }
+
+    /// The pre-scan decides which project's `init.lua` runs (and whether `--approve` applies)
+    /// before clap parses, so it must read the working directory and trust flags exactly as
+    /// clap will: attached short values (`-C/b`), short clusters (`-pC/b`), and values of other
+    /// options that look like these flags. (terra api-audit-mid #3)
+    #[test]
+    fn pre_scan_agrees_with_clap_on_the_working_directory_and_trust() {
+        let cases: &[&[&str]] = &[
+            &["mare", "-C/safe/b", "--approve", "-p", "hi"],
+            &["mare", "-C=/safe/b", "--approve"],
+            &["mare", "-pC/safe/b", "--approve", "hi"],
+            &["mare", "-C", "/safe/b", "--no-approve"],
+            &["mare", "--cwd=/safe/b"],
+            &["mare", "--cwd", "/safe/b", "--approve"],
+            &["mare", "-r", "-2", "-C", "/safe/b"],
+            &["mare", "--append-system-prompt=--approve", "-C/safe/b"],
+            &["mare", "-m", "x/-C/elsewhere", "-C/safe/b"],
+            &["mare", "--", "-C/elsewhere", "--approve"],
+            &["mare", "-p", "--", "--approve"],
+        ];
+        for args in cases {
+            let cli = Cli::try_parse_from(*args).unwrap_or_else(|e| panic!("{args:?}: {e}"));
+            let pre = pre_scan_args(args.iter().copied());
+            assert_eq!(pre.cwd, cli.cwd, "cwd for {args:?}");
+            let trust = if cli.approve {
+                Some(true)
+            } else if cli.no_approve {
+                Some(false)
+            } else {
+                None
+            };
+            assert_eq!(pre.cli_trust, trust, "trust for {args:?}");
+        }
     }
 }

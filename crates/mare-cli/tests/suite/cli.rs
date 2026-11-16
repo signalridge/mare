@@ -826,3 +826,31 @@ fn token_rotate_creates_0600_token_and_rotates_without_printing_secret() {
         assert_rotate_pair(&ll_env, &["--accept-partial", "fs_host_protect"]);
     }
 }
+
+/// `-C/dir` is clap's attached short value: approving the project at `dir` must evaluate that
+/// project's configuration, never the untrusted current directory's (terra api-audit-mid #3).
+#[test]
+fn attached_short_cwd_approves_that_project_and_never_runs_the_current_directorys_config() {
+    let home = tempfile::tempdir().unwrap();
+    let a = tempfile::tempdir().unwrap();
+    let b = tempfile::tempdir().unwrap();
+    for (dir, mark) in [(a.path(), "a-ran"), (b.path(), "b-ran")] {
+        std::fs::create_dir_all(dir.join(".mare")).unwrap();
+        let marker = dir.join(mark);
+        std::fs::write(
+            dir.join(".mare/init.lua"),
+            format!("local f = io.open({:?}, 'w'); f:write('x'); f:close()\n", marker.display().to_string()),
+        )
+        .unwrap();
+    }
+    let out = mare_cmd()
+        .current_dir(a.path())
+        .args([format!("-C{}", b.path().display()), "--approve".into(), "--help".into()])
+        .env("MARE_HOME", home.path())
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(!a.path().join("a-ran").exists(), "the unapproved current directory's init.lua ran");
+    assert!(b.path().join("b-ran").exists(), "the approved -C project was not the one evaluated");
+}
