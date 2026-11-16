@@ -343,94 +343,416 @@ fn parse_ndjson(raw: &str) -> Vec<Value> {
         .collect()
 }
 
-fn assert_same_shape_keys(real: &Value, ours: &Value, keys: &[&str], label: &str) {
-    for &k in keys {
-        assert!(real.get(k).is_some_and(|v| !v.is_null()), "{label}: real recording missing key {k:?}: {real}");
-        assert!(ours.get(k).is_some_and(|v| !v.is_null()), "{label}: rendered frame missing key {k:?}: {ours}");
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct NormalizedUsage {
+    input: u64,
+    output: u64,
+    cached: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct NormalizedStream {
+    event_types: Vec<String>,
+    tool_calls: Vec<(String, Value)>,
+    finish_reason: Option<String>,
+    signatures: Vec<String>,
+    usage: Option<NormalizedUsage>,
+}
+
+fn push_dedup(out: &mut Vec<String>, ty: &str) {
+    if out.last().map(String::as_str) != Some(ty) {
+        out.push(ty.to_string());
     }
+}
+
+fn normalize_responses(events: &[(Option<String>, Value)]) -> NormalizedStream {
+    let mut event_types = Vec::new();
+    let mut tool_calls = Vec::new();
+    let mut finish_reason = None;
+    let mut signatures = Vec::new();
+    let mut usage = None;
+
+    for (ev, v) in events {
+        let Some(ty) = ev.as_deref() else { continue };
+        if ty == "response.in_progress" {
+            continue;
+        }
+        push_dedup(&mut event_types, ty);
+        match ty {
+            "response.output_item.done" => {
+                let item = &v["item"];
+                match item["type"].as_str() {
+                    Some("function_call") => {
+                        let name = item["name"].as_str().unwrap_or_default().to_string();
+                        let args: Value = item["arguments"]
+                            .as_str()
+                            .and_then(|s| serde_json::from_str(s).ok())
+                            .unwrap_or(Value::Null);
+                        tool_calls.push((name, args));
+                    }
+                    Some("reasoning") => {
+                        if let Some(sig) = item["encrypted_content"].as_str() {
+                            signatures.push(sig.to_string());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            "response.completed" | "response.incomplete" => {
+                let resp = &v["response"];
+                finish_reason = resp["incomplete_details"]["reason"]
+                    .as_str()
+                    .or_else(|| resp["status"].as_str())
+                    .map(str::to_string);
+                if let Some(u) = resp.get("usage").filter(|u| !u.is_null()) {
+                    usage = Some(NormalizedUsage {
+                        input: u["input_tokens"].as_u64().unwrap_or(0),
+                        output: u["output_tokens"].as_u64().unwrap_or(0),
+                        cached: u["input_tokens_details"]["cached_tokens"].as_u64().unwrap_or(0),
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+
+    NormalizedStream { event_types, tool_calls, finish_reason, signatures, usage }
+}
+
+fn normalize_anthropic(events: &[Value]) -> NormalizedStream {
+    let mut event_types = Vec::new();
+    let mut tool_calls = Vec::new();
+    let mut finish_reason = None;
+    let mut signatures = Vec::new();
+    let mut usage = None;
+    let mut active_tools: HashMap<u64, (String, String)> = HashMap::new();
+
+    for v in events {
+        let Some(ty) = v["type"].as_str() else { continue };
+        if ty == "ping" {
+            continue;
+        }
+        push_dedup(&mut event_types, ty);
+        match ty {
+            "content_block_start" => {
+                let idx = v["index"].as_u64().unwrap_or(0);
+                if v["content_block"]["type"] == "tool_use" {
+                    let name = v["content_block"]["name"].as_str().unwrap_or_default().to_string();
+                    active_tools.insert(idx, (name, String::new()));
+                }
+            }
+            "content_block_delta" => {
+                let idx = v["index"].as_u64().unwrap_or(0);
+                match v["delta"]["type"].as_str() {
+                    Some("input_json_delta") => {
+                        if let Some((_, buf)) = active_tools.get_mut(&idx)
+                            && let Some(part) = v["delta"]["partial_json"].as_str()
+                        {
+                            buf.push_str(part);
+                        }
+                    }
+                    Some("signature_delta") => {
+                        if let Some(sig) = v["delta"]["signature"].as_str() {
+                            signatures.push(sig.to_string());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            "content_block_stop" => {
+                let idx = v["index"].as_u64().unwrap_or(0);
+                if let Some((name, raw)) = active_tools.remove(&idx) {
+                    let args = serde_json::from_str(&raw).unwrap_or(Value::Null);
+                    tool_calls.push((name, args));
+                }
+            }
+            "message_delta" => {
+                finish_reason = v["delta"]["stop_reason"].as_str().map(str::to_string);
+                if let Some(u) = v.get("usage").filter(|u| !u.is_null()) {
+                    usage = Some(NormalizedUsage {
+                        input: u["input_tokens"].as_u64().unwrap_or(0),
+                        output: u["output_tokens"].as_u64().unwrap_or(0),
+                        cached: u["cache_read_input_tokens"].as_u64().unwrap_or(0),
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+
+    NormalizedStream { event_types, tool_calls, finish_reason, signatures, usage }
+}
+
+fn normalize_compat(events: &[Value]) -> NormalizedStream {
+    let mut event_types = Vec::new();
+    let mut tool_calls_map: Vec<(String, String)> = Vec::new();
+    let mut finish_reason = None;
+    let mut usage = None;
+
+    for v in events {
+        let choice = &v["choices"][0];
+        let delta = &choice["delta"];
+        if delta.get("role").is_some_and(|r| !r.is_null()) {
+            push_dedup(&mut event_types, "role");
+        }
+        if delta.get("reasoning_content").is_some_and(|r| !r.is_null()) {
+            push_dedup(&mut event_types, "reasoning");
+        }
+        if delta.get("content").is_some_and(|c| !c.is_null()) {
+            push_dedup(&mut event_types, "content");
+        }
+        if let Some(tcs) = delta["tool_calls"].as_array() {
+            push_dedup(&mut event_types, "tool_calls");
+            for tc in tcs {
+                let idx = tc["index"].as_u64().unwrap_or(0) as usize;
+                while tool_calls_map.len() <= idx {
+                    tool_calls_map.push((String::new(), String::new()));
+                }
+                if let Some(name) = tc["function"]["name"].as_str() {
+                    tool_calls_map[idx].0.push_str(name);
+                }
+                if let Some(args) = tc["function"]["arguments"].as_str() {
+                    tool_calls_map[idx].1.push_str(args);
+                }
+            }
+        }
+        if let Some(fr) = choice["finish_reason"].as_str() {
+            push_dedup(&mut event_types, "finish");
+            finish_reason = Some(fr.to_string());
+        }
+        if let Some(u) = v.get("usage").filter(|u| !u.is_null()) {
+            usage = Some(NormalizedUsage {
+                input: u["prompt_tokens"].as_u64().unwrap_or(0),
+                output: u["completion_tokens"].as_u64().unwrap_or(0),
+                cached: u["prompt_tokens_details"]["cached_tokens"].as_u64().unwrap_or(0),
+            });
+        }
+    }
+
+    let tool_calls = tool_calls_map
+        .into_iter()
+        .map(|(name, raw)| (name, serde_json::from_str(&raw).unwrap_or(Value::Null)))
+        .collect();
+    NormalizedStream { event_types, tool_calls, finish_reason, signatures: Vec::new(), usage }
+}
+
+fn set_json_path(root: &mut Value, path: &str, val: Value) {
+    let rest = path.strip_prefix("$.").unwrap_or(path);
+    let mut cur = root;
+    let mut segments = rest.split('.').peekable();
+    while let Some(seg) = segments.next() {
+        let is_last = segments.peek().is_none();
+        if let Some((field, idx_str)) = seg.split_once('[') {
+            let idx: usize = idx_str.trim_end_matches(']').parse().expect("valid array index");
+            if !cur.is_object() {
+                *cur = json!({});
+            }
+            let arr = cur.as_object_mut().unwrap().entry(field).or_insert_with(|| json!([]));
+            let vec = arr.as_array_mut().unwrap();
+            while vec.len() <= idx {
+                vec.push(json!({}));
+            }
+            if is_last {
+                vec[idx] = val;
+                return;
+            }
+            cur = &mut vec[idx];
+        } else {
+            if !cur.is_object() {
+                *cur = json!({});
+            }
+            let obj = cur.as_object_mut().unwrap();
+            if is_last {
+                match (obj.get_mut(seg), val) {
+                    (Some(Value::String(existing)), Value::String(s)) => existing.push_str(&s),
+                    (_, v) => {
+                        obj.insert(seg.to_string(), v);
+                    }
+                }
+                return;
+            }
+            cur = obj.entry(seg).or_insert_with(|| json!({}));
+        }
+    }
+}
+
+fn normalize_gemini(events: &[Value]) -> NormalizedStream {
+    let mut event_types = Vec::new();
+    let mut tool_calls: Vec<(String, Value)> = Vec::new();
+    let mut finish_reason = None;
+    let mut signatures = Vec::new();
+    let mut usage = None;
+
+    for v in events {
+        let cand = &v["candidates"][0];
+        if let Some(parts) = cand["content"]["parts"].as_array() {
+            for part in parts {
+                if let Some(sig) = part["thoughtSignature"].as_str() {
+                    signatures.push(sig.to_string());
+                }
+                if part.get("thought") == Some(&Value::Bool(true)) {
+                    push_dedup(&mut event_types, "thought");
+                } else if let Some(fc) = part.get("functionCall") {
+                    push_dedup(&mut event_types, "function_call");
+                    if let Some(name) = fc["name"].as_str() {
+                        let args = fc.get("args").cloned().unwrap_or_else(|| json!({}));
+                        tool_calls.push((name.to_string(), args));
+                    }
+                    if let Some(partials) = fc["partialArgs"].as_array()
+                        && let Some((_, args)) = tool_calls.last_mut()
+                    {
+                        for pa in partials {
+                            let jp = pa["jsonPath"].as_str().unwrap_or_default();
+                            let val = if let Some(s) = pa["stringValue"].as_str() {
+                                json!(s)
+                            } else if let Some(n) = pa.get("numberValue") {
+                                n.clone()
+                            } else if let Some(b) = pa.get("boolValue") {
+                                b.clone()
+                            } else {
+                                continue;
+                            };
+                            set_json_path(args, jp, val);
+                        }
+                    }
+                } else if let Some(txt) = part["text"].as_str()
+                    && !txt.is_empty()
+                {
+                    push_dedup(&mut event_types, "text");
+                }
+            }
+        }
+        if let Some(fr) = cand["finishReason"].as_str() {
+            push_dedup(&mut event_types, "finish");
+            finish_reason = Some(fr.to_string());
+        }
+        if let Some(u) = v.get("usageMetadata").filter(|u| u.get("promptTokenCount").is_some()) {
+            usage = Some(NormalizedUsage {
+                input: u["promptTokenCount"].as_u64().unwrap_or(0),
+                output: u["candidatesTokenCount"].as_u64().unwrap_or(0),
+                cached: u["cachedContentTokenCount"].as_u64().unwrap_or(0),
+            });
+        }
+    }
+
+    NormalizedStream { event_types, tool_calls, finish_reason, signatures, usage }
+}
+
+fn compare_normalized(
+    real: &NormalizedStream,
+    ours: &NormalizedStream,
+    exact_events: bool,
+    label: &str,
+) -> Result<(), String> {
+    if exact_events && real.event_types != ours.event_types {
+        return Err(format!("{label}: event order mismatch: real={:?} ours={:?}", real.event_types, ours.event_types));
+    }
+    if real.tool_calls != ours.tool_calls {
+        return Err(format!("{label}: tool_calls mismatch: real={:?} ours={:?}", real.tool_calls, ours.tool_calls));
+    }
+    if real.finish_reason != ours.finish_reason {
+        return Err(format!(
+            "{label}: finish_reason mismatch: real={:?} ours={:?}",
+            real.finish_reason, ours.finish_reason
+        ));
+    }
+    if real.signatures != ours.signatures {
+        return Err(format!("{label}: signatures mismatch: real={:?} ours={:?}", real.signatures, ours.signatures));
+    }
+    if real.usage != ours.usage {
+        return Err(format!("{label}: usage mismatch: real={:?} ours={:?}", real.usage, ours.usage));
+    }
+    Ok(())
 }
 
 #[test]
 fn upstream_real_recordings_match_rendered_structure_for_all_four_wires() {
-    // 1. Responses (magpie/grok_reasoning_then_call.sse — Real recording: reasoning + function_call)
+    // 1. Responses (magpie/grok_reasoning_then_call.sse — Real recording: reasoning + text + function_call + usage)
     let real_resp = parse_sse_json(
         &std::fs::read_to_string(fixture_path("third_party/magpie/grok_reasoning_then_call.sse")).unwrap(),
     );
-    let real_resp_types: Vec<&str> = real_resp.iter().filter_map(|(e, _)| e.as_deref()).collect();
+    let real_resp_norm = normalize_responses(&real_resp);
+    let real_resp_reasoning = real_resp
+        .iter()
+        .find_map(|(e, v)| {
+            (e.as_deref() == Some("response.reasoning_summary_text.done"))
+                .then(|| v["text"].as_str().unwrap().to_string())
+        })
+        .unwrap();
+    let real_resp_text = real_resp
+        .iter()
+        .find_map(|(e, v)| {
+            (e.as_deref() == Some("response.output_text.done")).then(|| v["text"].as_str().unwrap().to_string())
+        })
+        .unwrap();
+    let real_resp_call_id = real_resp
+        .iter()
+        .find_map(|(e, v)| {
+            (e.as_deref() == Some("response.output_item.done") && v["item"]["type"] == "function_call")
+                .then(|| v["item"]["call_id"].as_str().unwrap().to_string())
+        })
+        .unwrap();
+    let resp_usage = real_resp_norm.usage.as_ref().unwrap();
     let our_resp = parse_sse_json(
         &render(
             Wire::Responses,
             &[
-                Part::Reasoning { text: "thinking".into(), signature: None },
+                Part::Reasoning { text: real_resp_reasoning, signature: real_resp_norm.signatures.first().cloned() },
+                Part::Text(real_resp_text),
                 Part::ToolCall {
-                    id: "call_1".into(),
-                    name: "session_title".into(),
-                    args: json!({ "session_title": "x" }),
+                    id: real_resp_call_id,
+                    name: real_resp_norm.tool_calls[0].0.clone(),
+                    args: real_resp_norm.tool_calls[0].1.clone(),
                 },
+                Part::Usage { input: resp_usage.input, output: resp_usage.output, cached: resp_usage.cached },
             ],
         )
         .concat(),
     );
-    let our_resp_types: Vec<&str> = our_resp.iter().filter_map(|(e, _)| e.as_deref()).collect();
+    let our_resp_norm = normalize_responses(&our_resp);
     let resp_seq = &[
         "response.created",
         "response.output_item.added",
         "response.reasoning_summary_part.added",
         "response.reasoning_summary_text.delta",
         "response.output_item.added",
+        "response.output_text.delta",
+        "response.output_item.added",
         "response.function_call_arguments.delta",
+        "response.completed",
     ];
-    assert_subsequence(&real_resp_types, resp_seq, "real grok responses");
-    assert_subsequence(&our_resp_types, resp_seq, "rendered responses");
-    let find_ev = |evs: &[(Option<String>, Value)], ty: &str, pred: fn(&Value) -> bool| {
-        evs.iter().find(|(e, v)| e.as_deref() == Some(ty) && pred(v)).unwrap().1.clone()
-    };
-    assert_same_shape_keys(
-        &find_ev(&real_resp, "response.created", |_| true)["response"],
-        &find_ev(&our_resp, "response.created", |_| true)["response"],
-        &["id", "object", "status"],
-        "responses.created",
-    );
-    assert_same_shape_keys(
-        &find_ev(&real_resp, "response.output_item.added", |v| v["item"]["type"] == "function_call")["item"],
-        &find_ev(&our_resp, "response.output_item.added", |v| v["item"]["type"] == "function_call")["item"],
-        &["id", "type", "call_id", "name", "arguments", "status"],
-        "responses.function_call",
-    );
+    let real_resp_refs: Vec<&str> = real_resp_norm.event_types.iter().map(String::as_str).collect();
+    let our_resp_refs: Vec<&str> = our_resp_norm.event_types.iter().map(String::as_str).collect();
+    assert_subsequence(&real_resp_refs, resp_seq, "real grok responses");
+    assert_subsequence(&our_resp_refs, resp_seq, "rendered responses");
+    compare_normalized(&real_resp_norm, &our_resp_norm, false, "responses").unwrap();
 
-    // 2. Anthropic (vercel-ai/anthropic-message-delta-input-tokens.chunks.txt — Real recording: text + usage)
+    // 2. Anthropic (vercel-ai/anthropic-message-delta-input-tokens.chunks.txt — Real recording: text + finish + usage)
     let real_anth = parse_ndjson(
         &std::fs::read_to_string(fixture_path("third_party/vercel-ai/anthropic-message-delta-input-tokens.chunks.txt"))
             .unwrap(),
     );
-    let real_anth_types: Vec<&str> = real_anth.iter().filter_map(|v| v["type"].as_str()).collect();
+    let real_anth_norm = normalize_anthropic(&real_anth);
+    let real_anth_text: String = real_anth
+        .iter()
+        .filter(|v| v["type"] == "content_block_delta" && v["delta"]["type"] == "text_delta")
+        .filter_map(|v| v["delta"]["text"].as_str())
+        .collect();
+    let anth_usage = real_anth_norm.usage.as_ref().unwrap();
     let our_anth = parse_sse_json(
-        &render(Wire::Anthropic, &[Part::Text("pong".into()), Part::Usage { input: 61, output: 2, cached: 0 }])
-            .concat(),
+        &render(
+            Wire::Anthropic,
+            &[
+                Part::Text(real_anth_text),
+                Part::Finish(Finish::Stop),
+                Part::Usage { input: anth_usage.input, output: anth_usage.output, cached: anth_usage.cached },
+            ],
+        )
+        .concat(),
     );
-    let our_anth_types: Vec<&str> = our_anth.iter().filter_map(|(e, _)| e.as_deref()).collect();
-    let anth_seq = &[
-        "message_start",
-        "content_block_start",
-        "content_block_delta",
-        "content_block_stop",
-        "message_delta",
-        "message_stop",
-    ];
-    assert_subsequence(&real_anth_types, anth_seq, "real anthropic");
-    assert_subsequence(&our_anth_types, anth_seq, "rendered anthropic");
-    assert_same_shape_keys(
-        &real_anth.iter().find(|v| v["type"] == "message_start").unwrap()["message"],
-        &find_ev(&our_anth, "message_start", |_| true)["message"],
-        &["id", "type", "role", "content", "usage"],
-        "anthropic.message_start",
-    );
-    assert_same_shape_keys(
-        real_anth.iter().find(|v| v["type"] == "message_delta").unwrap(),
-        &find_ev(&our_anth, "message_delta", |_| true),
-        &["type", "delta", "usage"],
-        "anthropic.message_delta",
-    );
+    let our_anth_vals: Vec<Value> = our_anth.into_iter().map(|(_, v)| v).collect();
+    let our_anth_norm = normalize_anthropic(&our_anth_vals);
+    compare_normalized(&real_anth_norm, &our_anth_norm, true, "anthropic").unwrap();
 
     // 3. Compat (magpie/clinepass_stream.sse — Real recording: role delta + finish + usage + [DONE])
     let real_compat_raw = std::fs::read_to_string(fixture_path("third_party/magpie/clinepass_stream.sse")).unwrap();
@@ -441,17 +763,26 @@ fn upstream_real_recordings_match_rendered_structure_for_all_four_wires() {
         .filter(|d| !d.is_empty() && *d != "[DONE]")
         .map(|d| serde_json::from_str::<Value>(d).unwrap())
         .collect();
-    let our_compat_raw =
-        render(Wire::Compat, &[Part::Text("ok".into()), Part::Usage { input: 37, output: 16, cached: 0 }]).concat();
+    let real_compat_norm = normalize_compat(&real_compat);
+    let compat_usage = real_compat_norm.usage.as_ref().unwrap();
+    let compat_finish = match real_compat_norm.finish_reason.as_deref() {
+        Some("length") => Finish::Length,
+        Some("content_filter") => Finish::ContentFilter,
+        Some("tool_calls") => Finish::ToolCalls,
+        _ => Finish::Stop,
+    };
+    let our_compat_raw = render(
+        Wire::Compat,
+        &[
+            Part::Finish(compat_finish),
+            Part::Usage { input: compat_usage.input, output: compat_usage.output, cached: compat_usage.cached },
+        ],
+    )
+    .concat();
     assert!(our_compat_raw.ends_with("data: [DONE]\n\n"));
-    let our_compat = parse_sse_json(&our_compat_raw);
-    assert_same_shape_keys(&real_compat[0], &our_compat[0].1, &["id", "object", "choices"], "compat.role_chunk");
-    assert_same_shape_keys(
-        real_compat.last().unwrap(),
-        &our_compat.last().unwrap().1,
-        &["id", "object", "choices", "usage"],
-        "compat.finish_chunk",
-    );
+    let our_compat: Vec<Value> = parse_sse_json(&our_compat_raw).into_iter().map(|(_, v)| v).collect();
+    let our_compat_norm = normalize_compat(&our_compat);
+    compare_normalized(&real_compat_norm, &our_compat_norm, true, "compat").unwrap();
 
     // 4. Gemini (vercel-ai/google-stream-tool-call-array-arguments-missing-terminal-function-call.chunks.txt — Real recording)
     let real_gem = parse_ndjson(
@@ -460,38 +791,57 @@ fn upstream_real_recordings_match_rendered_structure_for_all_four_wires() {
         ))
         .unwrap(),
     );
+    let real_gem_norm = normalize_gemini(&real_gem);
+    let gem_usage = real_gem_norm.usage.as_ref().unwrap();
     let our_gem = parse_sse_json(
         &render(
             Wire::Gemini,
             &[
                 Part::SignedToolCall {
                     id: String::new(),
-                    name: "writeItems".into(),
-                    args: json!({}),
-                    signature: "sig-real".into(),
+                    name: real_gem_norm.tool_calls[0].0.clone(),
+                    args: real_gem_norm.tool_calls[0].1.clone(),
+                    signature: real_gem_norm.signatures[0].clone(),
                 },
-                Part::Usage { input: 54, output: 74, cached: 0 },
+                Part::Finish(Finish::Stop),
+                Part::Usage { input: gem_usage.input, output: gem_usage.output, cached: gem_usage.cached },
             ],
         )
         .concat(),
     );
-    assert_same_shape_keys(&real_gem[0], &our_gem[0].1, &["responseId", "candidates"], "gemini.tool_call_chunk");
-    assert_same_shape_keys(
-        &real_gem[0]["candidates"][0]["content"]["parts"][0],
-        &our_gem[0].1["candidates"][0]["content"]["parts"][0],
-        &["functionCall", "thoughtSignature"],
-        "gemini.tool_call_part",
-    );
-    assert_same_shape_keys(
-        &real_gem.last().unwrap()["candidates"][0],
-        &our_gem.last().unwrap().1["candidates"][0],
-        &["content", "finishReason"],
-        "gemini.finish_candidate",
-    );
-    assert_same_shape_keys(
-        &real_gem.last().unwrap()["usageMetadata"],
-        &our_gem.last().unwrap().1["usageMetadata"],
-        &["promptTokenCount", "candidatesTokenCount"],
-        "gemini.usage",
-    );
+    let our_gem_vals: Vec<Value> = our_gem.into_iter().map(|(_, v)| v).collect();
+    let our_gem_norm = normalize_gemini(&our_gem_vals);
+    compare_normalized(&real_gem_norm, &our_gem_norm, true, "gemini").unwrap();
+}
+
+#[test]
+fn normalized_comparison_rejects_field_and_order_mismatches() {
+    let base = NormalizedStream {
+        event_types: vec!["a".into(), "b".into()],
+        tool_calls: vec![("read".into(), json!({ "path": "a.txt" }))],
+        finish_reason: Some("stop".into()),
+        signatures: vec!["sig-1".into()],
+        usage: Some(NormalizedUsage { input: 10, output: 5, cached: 2 }),
+    };
+    assert!(compare_normalized(&base, &base, true, "same").is_ok());
+
+    let mut bad_order = base.clone();
+    bad_order.event_types.reverse();
+    assert!(compare_normalized(&base, &bad_order, true, "order").unwrap_err().contains("event order"));
+
+    let mut bad_args = base.clone();
+    bad_args.tool_calls[0].1 = json!({ "path": "b.txt" });
+    assert!(compare_normalized(&base, &bad_args, true, "args").unwrap_err().contains("tool_calls"));
+
+    let mut bad_finish = base.clone();
+    bad_finish.finish_reason = Some("length".into());
+    assert!(compare_normalized(&base, &bad_finish, true, "finish").unwrap_err().contains("finish_reason"));
+
+    let mut bad_sig = base.clone();
+    bad_sig.signatures[0] = "sig-tampered".into();
+    assert!(compare_normalized(&base, &bad_sig, true, "sig").unwrap_err().contains("signatures"));
+
+    let mut bad_usage = base.clone();
+    bad_usage.usage.as_mut().unwrap().cached = 99;
+    assert!(compare_normalized(&base, &bad_usage, true, "usage").unwrap_err().contains("usage"));
 }

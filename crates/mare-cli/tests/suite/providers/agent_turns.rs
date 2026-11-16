@@ -3,9 +3,11 @@
 
 use super::*;
 use crate::common::Request;
-use crate::common::scripted::{Part, ScriptedModel, Step, Wire, tool_rounds, validate_request};
+use crate::common::scripted::{Part, ScriptedModel, Step, Wire, render, tool_rounds, validate_request};
 
 const ANSWER: &str = "The note says: hello from the note.";
+const PARTIAL_CUT_FRAG: &str = "PARTIAL_CUT_FRAG";
+const UNREACHED_CUT_TAIL: &str = " UNREACHED_CUT_TAIL";
 
 /// SPEC §8.1 at the agent level: the model reads a file, the request carrying the tool result has
 /// its answer stream cut, the retry resends the same history (the tool round exactly once,
@@ -15,6 +17,16 @@ async fn tool_round_with_a_cut_answer_is_retried_saved_and_resumed(wire: Wire) {
     local(async {
         let mut env = TestEnv::new().await;
         std::fs::write(env.cwd.join("note.txt"), "hello from the note\n").unwrap();
+        let cut_parts = vec![Part::Text(PARTIAL_CUT_FRAG.into()), Part::Text(UNREACHED_CUT_TAIL.into())];
+        let cut_events = render(wire, &cut_parts)
+            .iter()
+            .position(|ev| ev.contains(PARTIAL_CUT_FRAG))
+            .expect("cut stream must emit a text delta event")
+            + 1;
+        let cut_prefix = render(wire, &cut_parts)[..cut_events].concat();
+        assert!(cut_prefix.contains(PARTIAL_CUT_FRAG), "{wire}: cut prefix missing partial fragment");
+        assert!(!cut_prefix.contains(UNREACHED_CUT_TAIL), "{wire}: cut prefix should stop before tail");
+
         let mock = ScriptedModel::start(
             wire,
             vec![
@@ -23,7 +35,7 @@ async fn tool_round_with_a_cut_answer_is_retried_saved_and_resumed(wire: Wire) {
                     name: "read".into(),
                     args: json!({ "path": "note.txt" }),
                 }]),
-                Step::CutAfter { parts: vec![Part::Text(ANSWER.into())], events: 1 },
+                Step::CutAfter { parts: cut_parts, events: cut_events },
                 Step::Reply(vec![Part::Text(ANSWER.into())]),
                 Step::Reply(vec![Part::Text("Still hello.".into())]),
             ],
@@ -31,24 +43,52 @@ async fn tool_round_with_a_cut_answer_is_retried_saved_and_resumed(wire: Wire) {
         .await;
 
         let h = mock.host(&mut env, false).await;
-        exec(&h, r#"RETRIES = 0; C:on("llm/retry", function() RETRIES = RETRIES + 1 end)"#).await;
+        exec(
+            &h,
+            r#"
+                RETRIES = 0
+                PRE_RETRY_DELTAS = {}
+                C:on("agent/stream", function(e)
+                    if e.type == "text_delta" and RETRIES == 0 then
+                        table.insert(PRE_RETRY_DELTAS, e.delta)
+                    end
+                end)
+                C:on("llm/retry", function() RETRIES = RETRIES + 1 end)
+            "#,
+        )
+        .await;
         let res = h.prompt("what does note.txt say?", json!({})).await.unwrap();
         assert!(res["error"].is_null(), "{wire}: {res}");
         assert_eq!(res["text"], ANSWER, "{wire}: {res}");
         assert_eq!(eval::<i64>(&h, "return RETRIES").await, 1, "{wire}: the cut answer is retried once");
+        let pre_retry_streamed: String = eval(&h, "return table.concat(PRE_RETRY_DELTAS)").await;
+        assert!(
+            pre_retry_streamed.contains(PARTIAL_CUT_FRAG),
+            "{wire}: host/stream did not observe partial text fragment before retry: {pre_retry_streamed:?}"
+        );
         let path: String = eval(&h, "return S:info(nil).path").await;
         h.shutdown().await;
 
         let sent = mock.requests();
+        let turns = mock.turns();
         assert_eq!(sent.len(), 3, "{wire}: tool call, cut answer, retried answer");
         pretty_assertions::assert_eq!(sent[1].json(), sent[2].json(), "{wire}: the retry changed the request");
         let rounds = tool_rounds(wire, &sent[2].json());
         assert_eq!(rounds.len(), 1, "{wire}: {rounds:?}");
         assert_eq!((rounds[0].0.as_str(), &rounds[0].1["path"]), ("read", &json!("note.txt")), "{wire}");
         assert!(rounds[0].2.contains("hello from the note"), "{wire}: {rounds:?}");
-        assert!(!sent[2].body.contains("The note says"), "{wire}: part of the cut answer was sent back");
+        assert!(!sent[2].body.contains(PARTIAL_CUT_FRAG), "{wire}: partial cut fragment leaked into retry request");
+        assert!(
+            !turns[2].text.iter().any(|t| t.contains(PARTIAL_CUT_FRAG)),
+            "{wire}: partial cut fragment leaked into retry turns(): {:?}",
+            turns[2].text
+        );
 
         let records = mare_store::read_entries(std::path::Path::new(&path)).unwrap();
+        assert!(
+            !records.iter().any(|r| r.to_string().contains(PARTIAL_CUT_FRAG)),
+            "{wire}: partial cut fragment leaked into persisted session history"
+        );
         let answers: Vec<&Value> = records
             .iter()
             .filter(|r| r["type"] == "message" && r["message"]["role"] == "assistant")
@@ -71,6 +111,7 @@ async fn tool_round_with_a_cut_answer_is_retried_saved_and_resumed(wire: Wire) {
         assert_eq!((rounds[0].0.as_str(), &rounds[0].1["path"]), ("read", &json!("note.txt")), "{wire}");
         assert!(rounds[0].2.contains("hello from the note"), "{wire}: {rounds:?}");
         let body = resumed.json().to_string();
+        assert!(!body.contains(PARTIAL_CUT_FRAG), "{wire}: partial cut fragment leaked into resumed request");
         for part in ["what does note.txt say?", ANSWER, "and now?"] {
             assert!(body.contains(part), "{wire}: the resumed request lacks {part:?}");
         }
