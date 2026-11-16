@@ -337,9 +337,13 @@ impl RpcClient {
         }
     }
 
+    /// Close stdin without sending `shutdown` (for disconnect-mid-callback tests).
+    pub fn close_stdin(&mut self) {
+        self.stdin.take();
+    }
+
     /// Close stdin and wait up to 20s for the process to exit cleanly with status 0.
-    pub fn shutdown_and_wait(&mut self) {
-        self.call("shutdown", json!({}));
+    pub fn wait_exit(&mut self) {
         self.stdin.take();
         let deadline = Instant::now() + RPC_TIMEOUT;
         loop {
@@ -358,6 +362,12 @@ impl RpcClient {
                 }
             }
         }
+    }
+
+    /// Send `shutdown`, close stdin, and wait up to 20s for exit status 0.
+    pub fn shutdown_and_wait(&mut self) {
+        self.call("shutdown", json!({}));
+        self.wait_exit();
     }
 
     /// Close stdin/stdout and kill the process (for crash-recovery and timeout cleanup).
