@@ -447,7 +447,9 @@ return {
 					},
 					{
 						id = "deepseek-reasoner",
-						name = "DeepSeek V3.2 (thinking)",
+						-- DeepSeek API docs: deepseek-reasoner is always-on thinking mode and does
+						-- not support disabling thinking (`efforts = { "high" }` omits `"off"`).
+						name = "DeepSeek V3.2 (thinking; always on)",
 						context_window = 128000,
 						max_output = 64000,
 						reasoning = true,

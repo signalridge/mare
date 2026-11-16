@@ -131,6 +131,30 @@ assert(msg and not msg.error, tostring(msg and msg.error))
         let b: Value = serde_json::from_str(&server.requests().pop().unwrap().body).unwrap();
         assert_eq!(b["reasoning"], json!({ "enabled": false }));
 
+        // 6. Session-level effort selection (LLM:set_model + LLM:set_effort):
+        //    - deepseek-reasoner only declares efforts={"high"} (always-on thinking per DeepSeek docs),
+        //      so session effort="off" clamps to "high" -> thinking.type="enabled".
+        //    - zai/glm-5 declares "off", so session effort="off" sends thinking.type="disabled".
+        let session_probe = r#"
+local model_ref, effort = ...
+LLM:set_model(nil, model_ref, { save = false })
+LLM:set_effort(nil, effort, { save = false })
+local m = assert(LLM:resolve(nil, model_ref))
+local msg = LLM:stream(nil, {
+    model = m,
+    system = "sys",
+    messages = { { role = "user", content = { { type = "text", text = "hi" } } } },
+}, function() end)
+assert(msg and not msg.error, tostring(msg and msg.error))
+"#;
+        lua_call(&h, session_probe, json!(["deepseek/deepseek-reasoner", "off"])).await;
+        let b: Value = serde_json::from_str(&server.requests().pop().unwrap().body).unwrap();
+        assert_eq!(b["thinking"], json!({ "type": "enabled" }));
+
+        lua_call(&h, session_probe, json!(["zai/glm-5", "off"])).await;
+        let b: Value = serde_json::from_str(&server.requests().pop().unwrap().body).unwrap();
+        assert_eq!(b["thinking"], json!({ "type": "disabled" }));
+
         h.shutdown().await;
     })
     .await;
