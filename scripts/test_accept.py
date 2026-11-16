@@ -227,10 +227,22 @@ class AcceptanceTempTests(unittest.TestCase):
 
             commands = root / "bin"
             commands.mkdir()
-            for name in ("cargo", "cargo-nextest", "cargo-deny", "stylua"):
+            # every tool accept.sh requires (M11-R1/R2 REQUIRED_TOOLS_COMMON + _UNIX); python3 is wrapped below
+            for name in ("cargo-nextest", "cargo-deny", "stylua", "lua-language-server", "ast-grep", "lua"):
                 cmd = commands / name
                 cmd.write_text("#!/bin/sh\nexit 0\n")
                 cmd.chmod(0o755)
+            # cargo reports the built mare binary as real cargo does, so the generated-docs step
+            # (API3) has a binary to run and only the evidence step is under test here
+            cargo = commands / "cargo"
+            cargo.write_text(
+                "#!/bin/sh\n"
+                'case "$1" in build*) b="$CARGO_TARGET_DIR/debug/mare"; mkdir -p "${b%/*}"; '
+                'printf "#!/bin/sh\\nexit 0\\n" >"$b"; chmod +x "$b"; '
+                'printf \'{"reason":"compiler-artifact","target":{"kind":["bin"],"crate_types":["bin"],"name":"mare"},"executable":"%s"}\\n\' "$b";; esac\n'
+                "exit 0\n"
+            )
+            cargo.chmod(0o755)
             py_wrapper = commands / "python3"
             py_wrapper.write_text(
                 "#!/bin/sh\n"
