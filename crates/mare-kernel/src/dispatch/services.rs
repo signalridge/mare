@@ -334,7 +334,7 @@ impl Kernel {
             }
             // a full contract is the whole public surface: a function it does not declare is
             // either declared (lua/spi) or kept local to the provider (SPEC 5.8.1 part one)
-            if !contract.methods.is_empty() {
+            if contract.full {
                 let mut undeclared = BTreeSet::new();
                 // the table and the prototype tables its `__index` chain names (a function
                 // `__index` cannot be enumerated; the proxy still refuses undeclared keys)

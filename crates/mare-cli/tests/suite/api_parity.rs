@@ -375,6 +375,20 @@ async fn a_full_contract_refuses_methods_it_does_not_declare() {
         )
         .await;
         assert!(prototype.contains("method `reset` is not in its contract"), "{prototype}");
+        // a full contract with no methods is still a full contract: nothing else is accepted,
+        // and the proxy refuses every key (API2c: it was treated as no contract at all)
+        let empty: String = eval(
+            &host,
+            r#"local ok, e = pcall(C.provide, C, "empty-svc", { reset = function() end }, { contract = { methods = {} } })
+               if ok then
+                 local p = C:inject("empty-svc")
+                 local ok2 = pcall(function() return p:reset() end)
+                 return ok2 and "accepted and callable" or "accepted"
+               end
+               return tostring(e)"#,
+        )
+        .await;
+        assert!(empty.contains("method `reset` is not in its contract"), "{empty}");
         let problems = provider_problems(&host);
         assert!(problems.iter().any(|p| p.contains("`reset` is not in its contract")), "{problems:?}");
         let read: String = eval(

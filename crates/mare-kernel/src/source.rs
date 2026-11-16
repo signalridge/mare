@@ -78,6 +78,9 @@ pub struct ServiceContract {
     /// The service's own error codes (`errors = { name = "doc" }`), raised as `<service>.<name>`
     /// (SPEC 5.8.1); full contracts only.
     pub errors: BTreeMap<String, crate::dispatch::contracts::ErrorSpec>,
+    /// A full contract (`methods = {...}`, even with no methods): the whole public surface,
+    /// guarded by the proxy. False for the name-only form.
+    pub full: bool,
 }
 
 /// A loaded (evaluated) plugin definition.

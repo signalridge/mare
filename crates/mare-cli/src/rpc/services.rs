@@ -380,7 +380,7 @@ fn remote_spec(
 /// (registration handles arrive with the unified registration model, API5).
 fn remotely_implementable(service: &str, contract: &mare_kernel::ServiceContract) -> Result<(), String> {
     use mare_kernel::contracts::Expose;
-    if contract.methods.is_empty() {
+    if !contract.full {
         return Err(format!("`{service}` has no wire contract yet; it cannot be provided over RPC"));
     }
     // the reasons in order of what blocks most: plumbing, registrations, then missing wire forms

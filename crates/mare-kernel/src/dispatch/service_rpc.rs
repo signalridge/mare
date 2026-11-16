@@ -77,7 +77,7 @@ impl ServiceExports {
     /// Derive one JSON adapter per remote contract method. The schemas were validated when the
     /// contract was parsed; nothing here reads the provider implementation.
     pub(crate) fn derive(lua: &Lua, name: &str, contract: &ServiceContract) -> mlua::Result<Option<Self>> {
-        if contract.methods.is_empty() {
+        if !contract.full {
             return Ok(None);
         }
         let mut methods = BTreeMap::new();
@@ -448,7 +448,7 @@ impl Kernel {
         let contract = {
             let state = self.st();
             match state.services.get(name).and_then(|v| v.iter().rev().find(|e| !e.lifetime.is_cancelled())) {
-                Some(entry) if !entry.contract.methods.is_empty() => entry.contract.clone(),
+                Some(entry) if entry.contract.full => entry.contract.clone(),
                 _ => return true,
             }
         };

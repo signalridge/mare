@@ -528,6 +528,7 @@ fn parse_one(lua: &Lua, name: &str, contract: Table) -> mlua::Result<ServiceCont
             doc: contract.get("doc")?,
             methods,
             errors,
+            full: true,
         });
     }
     for key in contract.clone().pairs::<String, Value>() {
@@ -558,7 +559,7 @@ fn parse_one(lua: &Lua, name: &str, contract: Table) -> mlua::Result<ServiceCont
             return Err(error(name, format!("empty or duplicate method `{method}`")));
         }
     }
-    Ok(ServiceContract { required, optional, doc: None, methods: BTreeMap::new(), errors: BTreeMap::new() })
+    Ok(ServiceContract { required, optional, doc: None, methods: BTreeMap::new(), errors: BTreeMap::new(), full: false })
 }
 
 /// Read service contracts without inferring them from any provider implementation.
