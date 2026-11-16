@@ -214,8 +214,15 @@ impl RpcClient {
     }
 
     pub fn read(&mut self) -> Value {
+        self.read_timeout(RPC_TIMEOUT).unwrap_or_else(|| {
+            self.kill_and_wait();
+            panic!("timed out after {}s waiting for mare --rpc stdout line", RPC_TIMEOUT.as_secs());
+        })
+    }
+
+    pub fn read_timeout(&mut self, timeout: Duration) -> Option<Value> {
         let rx = self.lines.as_ref().expect("stdout already closed");
-        let line = match rx.recv_timeout(RPC_TIMEOUT) {
+        let line = match rx.recv_timeout(timeout) {
             Ok(Ok(Some(line))) => line,
             Ok(Ok(None)) => {
                 self.kill_and_wait();
@@ -225,10 +232,7 @@ impl RpcClient {
                 self.kill_and_wait();
                 panic!("read mare stdout: {e}");
             }
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                self.kill_and_wait();
-                panic!("timed out after {}s waiting for mare --rpc stdout line", RPC_TIMEOUT.as_secs());
-            }
+            Err(mpsc::RecvTimeoutError::Timeout) => return None,
             Err(mpsc::RecvTimeoutError::Disconnected) => {
                 self.kill_and_wait();
                 panic!("mare stdout reader disconnected");
@@ -237,7 +241,7 @@ impl RpcClient {
         let msg: Value =
             serde_json::from_str(&line).unwrap_or_else(|e| panic!("non-JSON on mare stdout ({e}): {line}"));
         assert_eq!(msg.get("jsonrpc").and_then(Value::as_str), Some("2.0"), "{msg}");
-        msg
+        Some(msg)
     }
 
     pub fn dispatch(&mut self, msg: Value) -> Option<Value> {

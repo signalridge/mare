@@ -262,10 +262,207 @@ async fn render_done_correlates_unique_requests_across_same_block_rerender() {
     .await
 }
 
-#[cfg(unix)]
 #[test]
 fn real_rpc_frontend_consumes_native_positions_and_png_descriptions() {
-    python_helper("presentation_client.py");
+    use std::cell::RefCell;
+    use std::collections::BTreeMap;
+    use std::rc::Rc;
+    use std::time::{Duration, Instant};
+
+    use base64::Engine as _;
+    use image::ImageEncoder as _;
+    use serde_json::{Value, json};
+
+    fn png_bytes(variant: bool) -> Vec<u8> {
+        let (width, height) = if variant { (16, 32) } else { (32, 16) };
+        let color = if variant { [200, 30, 50, 255] } else { [30, 180, 210, 255] };
+        let img = image::RgbaImage::from_pixel(width, height, image::Rgba(color));
+        let mut buf = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut buf)
+            .write_image(img.as_raw(), width, height, image::ExtendedColorType::Rgba8)
+            .unwrap();
+        buf
+    }
+
+    fn html_escape(s: &str) -> String {
+        s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+    }
+
+    fn component_html(node: &Value, expected_png: &[u8]) -> String {
+        let kind = node["type"].as_str().unwrap();
+        match kind {
+            "image" => {
+                assert!(node.get("bytes").is_none() && node.get("path").is_none());
+                let data = node["data"].as_str().unwrap();
+                let raw = base64::engine::general_purpose::STANDARD.decode(data).unwrap();
+                assert_eq!(raw, expected_png);
+                let w = u32::from_be_bytes(raw[16..20].try_into().unwrap());
+                let h = u32::from_be_bytes(raw[20..24].try_into().unwrap());
+                assert_eq!((w, h), (32, 16));
+                format!("<img alt=\"diagram\" src=\"data:image/png;base64,{data}\">")
+            }
+            "lines" => node["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|child| component_html(child, expected_png))
+                .collect::<String>(),
+            "code" => format!("<pre>{}</pre>", html_escape(node["code"].as_str().unwrap())),
+            "presented_markdown" => {
+                let source = node["text"].as_str().unwrap().as_bytes();
+                let mut cursor = 0usize;
+                let mut pieces = Vec::new();
+                for block in node["blocks"].as_array().unwrap() {
+                    let start = block["start"].as_u64().unwrap() as usize;
+                    let end = block["end"].as_u64().unwrap() as usize;
+                    assert!(cursor <= start && start < end && end <= source.len());
+                    pieces.push(format!(
+                        "<pre>{}</pre>",
+                        html_escape(std::str::from_utf8(&source[cursor..start]).unwrap())
+                    ));
+                    pieces.push(component_html(&block["node"], expected_png));
+                    cursor = end;
+                }
+                pieces.push(format!("<pre>{}</pre>", html_escape(std::str::from_utf8(&source[cursor..]).unwrap())));
+                pieces.join("")
+            }
+            other => panic!("unsupported fixture component: {other}"),
+        }
+    }
+
+    let expected_png = png_bytes(false);
+    let encoded = base64::engine::general_purpose::STANDARD.encode(&expected_png);
+    let other = base64::engine::general_purpose::STANDARD.encode(png_bytes(true));
+
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("home");
+    let work = temp.path().join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let plugins_dir = home.join("config/plugins");
+    std::fs::create_dir_all(&plugins_dir).unwrap();
+    std::fs::write(
+        plugins_dir.join("presentation-fixture.lua"),
+        format!(
+            "return {{name='presentation-fixture',inject={{'ui','session'}},apply=function(ctx)\n\
+            ctx:on('ui/caps',function(c) local p=mare.env('PRESENTATION_CAPS_REPORT'); if p then mare.fs.write(p,mare.json.encode({{mode=mare.mode,caps=c}})) end; return c end)\n\
+            ctx:on('agent/end',function() local p=mare.env('PRESENTATION_SESSION_REPORT'); if p then mare.fs.write(p,mare.json.encode(ctx.session:info())) end end)\n\
+            local slow_done_tx, slow_done_rx = mare.task.channel()\n\
+            ctx.ui:markdown_presenter('drawing',{{render=function(r)\n\
+            if r.source:find('rpc-cancel',1,true) then r.cancel:wait(); slow_done_tx:send(true) elseif r.source:find('slow-cancel',1,true) then r.cancel:wait() elseif r.source:find('fence',1,true) then slow_done_rx:recv() elseif r.source:find('slow',1,true) then mare.task.sleep(200) end\n\
+            return mare.ui.Lines({{mare.ui.Code('viewport:'..r.width,'text'),\n\
+            mare.ui.image{{bytes=mare.crypto.base64_decode((r.source:find('cancel',1,true)) and '{other}' or '{encoded}'),max_rows=8,max_cols=40}}}})\n\
+            end}})\nend}}\n"
+        ),
+    )
+    .unwrap();
+
+    let env = BTreeMap::from([("MARE_HOME".to_string(), home.display().to_string())]);
+    let mut client =
+        crate::common::rpc::RpcClient::spawn(&["--rpc", "--no-session", "--yolo", "--model", "faux/echo"], &env, &work);
+    let presentations: Rc<RefCell<Vec<Value>>> = Rc::new(RefCell::new(Vec::new()));
+    let pres_clone = presentations.clone();
+    client.on_method = Some(Box::new(move |_, msg| {
+        if msg.get("method").and_then(Value::as_str) == Some("ui.markdown.changed") {
+            pres_clone.borrow_mut().push(msg["params"].clone());
+            return true;
+        }
+        false
+    }));
+
+    let settled = |c: &mut crate::common::rpc::RpcClient, identity: &str| -> Value {
+        let is_settled = |v: &Value| !v["pending"].as_bool().unwrap_or(false);
+        let result = c.call("ui.markdown.snapshot", json!({ "id": identity }));
+        if !result.is_null() && is_settled(&result) {
+            return result;
+        }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            let rem = deadline.saturating_duration_since(Instant::now());
+            let Some(msg) = c.read_timeout(rem) else {
+                break;
+            };
+            c.dispatch(msg);
+            if presentations.borrow().iter().rev().any(|note| note["id"] == identity && is_settled(note)) {
+                return c.call("ui.markdown.snapshot", json!({ "id": identity }));
+            }
+        }
+        panic!(
+            "presentation did not settle: {identity}; last snapshot: {:?}; presentations: {:?}",
+            c.call("ui.markdown.snapshot", json!({ "id": identity })),
+            presentations.borrow()
+        );
+    };
+
+    client.call("initialize", json!({ "protocolVersion": "2.0" }));
+    assert!(
+        client
+            .call("ui.markdown.presenters", json!({}))
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["language"] == "drawing")
+    );
+    let source = "前置\n\n> ~~~DRAWING info\n> same\n> ~~~\n\n```drawing\nsame\n```\n\nafter";
+    let result = client.call(
+        "ui.markdown.present",
+        json!({ "id": "document", "source": source, "viewport": { "supportsImages": true, "width": 50 } }),
+    );
+    assert_eq!(result["source"], source);
+    let result = settled(&mut client, "document");
+    assert!(result["enhanced"] == true && result["node"]["blocks"].as_array().unwrap().len() == 2, "{result}");
+    let document = component_html(&result["node"], &expected_png);
+    assert!(
+        document.matches("<img alt=\"diagram\"").count() == 2
+            && document.contains("前置")
+            && document.contains("after")
+    );
+    assert!(presentations.borrow().last().is_some_and(|p| p["id"] == "document"));
+    let result_json = serde_json::to_string(&result).unwrap();
+    assert!(!result_json.contains("cancel") && !result_json.contains("userdata"));
+
+    client.call(
+        "ui.markdown.present",
+        json!({ "id": "document", "source": source, "viewport": { "supportsImages": true, "width": 30 } }),
+    );
+    let resized = settled(&mut client, "document");
+    assert!(resized["revision"].as_u64().unwrap() > result["revision"].as_u64().unwrap());
+    let before_ids: Vec<&Value> =
+        result["node"]["blocks"].as_array().unwrap().iter().map(|b| &b["node"]["items"][1]["image_id"]).collect();
+    let after_ids: Vec<&Value> =
+        resized["node"]["blocks"].as_array().unwrap().iter().map(|b| &b["node"]["items"][1]["image_id"]).collect();
+    assert_eq!(before_ids, after_ids, "occurrence image identity must survive profile updates");
+    assert_eq!(resized["node"]["blocks"][0]["node"]["items"][0]["code"], "viewport:30");
+
+    client.call(
+        "ui.markdown.present",
+        json!({ "id": "plain", "source": source, "viewport": { "supportsImages": false } }),
+    );
+    let plain = settled(&mut client, "plain");
+    assert!(plain["source"] == source && plain["enhanced"] == false && plain["node"]["blocks"] == json!([]));
+
+    client.call(
+        "ui.markdown.present",
+        json!({ "id": "open", "source": "```drawing\nopen", "viewport": { "supportsImages": true } }),
+    );
+    assert_eq!(settled(&mut client, "open")["enhanced"], false);
+
+    client.call(
+        "ui.markdown.present",
+        json!({ "id": "cancel", "source": "```drawing\nrpc-cancel\n```", "viewport": { "supportsImages": true } }),
+    );
+    assert_eq!(client.call("ui.markdown.cancel", json!({ "id": "cancel" }))["ok"], true);
+    client.call(
+        "ui.markdown.present",
+        json!({ "id": "fence-wait", "source": "```drawing\nfence\n```", "viewport": { "supportsImages": true } }),
+    );
+    settled(&mut client, "fence-wait");
+    assert_eq!(settled(&mut client, "cancel")["enhanced"], false);
+    assert_eq!(client.call("ui.markdown.release", json!({ "id": "cancel" }))["ok"], true);
+    assert_eq!(client.call("ui.markdown.snapshot", json!({ "id": "cancel" })), Value::Null);
+
+    client.call_err("ui.markdown.present", json!({ "id": "bad", "source": "x", "viewport": { "width": 0 } }));
+    client.call_err("ui.markdown.present", json!({ "id": "bad", "source": "x", "extra": true }));
+    client.shutdown_and_wait();
 }
 
 // Unix-only: asserts raw Kitty graphics APC sequences (`\x1b_G...`) which ConPTY does not pass through.
