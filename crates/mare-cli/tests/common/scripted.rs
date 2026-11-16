@@ -110,10 +110,24 @@ pub enum Part {
 #[derive(Clone, Debug)]
 pub enum Step {
     Reply(Vec<Part>),
-    HttpError { status: u16, retry_after: Option<String>, message: String },
-    StreamError { message: String, code: Option<String> },
-    CutAfter { parts: Vec<Part>, events: usize },
-    StallAfter { parts: Vec<Part>, events: usize, ms: u64 },
+    HttpError {
+        status: u16,
+        retry_after: Option<String>,
+        message: String,
+    },
+    StreamError {
+        message: String,
+        code: Option<String>,
+    },
+    CutAfter {
+        parts: Vec<Part>,
+        events: usize,
+    },
+    StallAfter {
+        parts: Vec<Part>,
+        events: usize,
+        ms: u64,
+    },
     Empty,
     /// A hand-written response (status, headers, body) for shapes the renderers don't produce:
     /// an upstream's exact error body, an error event with nested headers. Requests to it are
