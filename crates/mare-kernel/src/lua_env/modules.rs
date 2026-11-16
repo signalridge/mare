@@ -222,7 +222,65 @@ impl Kernel {
     /// directory plugin's `lua/` folder; for a built-in, its `<name>.*` modules in the shared
     /// `preset/plugins/lua/` (source tree, `MARE_DEV_PLUGINS`) or embedded in the binary.
     pub(crate) fn add_module_dir(&self, d: &PluginDef) {
-        let dir = match &d.source.path {
+        let Some(dir) = module_dir_of(d) else { return };
+        let Ok(env) = self.lua().create_registry_value(d.env.clone()) else { return };
+        let mut m = self.0.modules.lock().unwrap();
+        m.dirs.retain(|(n, _, _)| n != &d.name);
+        m.dirs.push((d.name.clone(), dir, env));
+    }
+
+    /// Feed `h` with what a plugin's `require` can load from its module dir (the files under a
+    /// directory plugin's `lua/`; a built-in's `<name>.…` and shared modules), so a full reload
+    /// can tell whether the plugin's implementation changed (CK-2, rows.rs `fingerprint`).
+    /// Embedded modules cannot change while the process runs: their address and size suffice.
+    pub(crate) fn hash_modules(d: &PluginDef, h: &mut impl std::hash::Hasher) {
+        use std::hash::Hash;
+        fn walk(
+            dir: &std::path::Path,
+            root: &std::path::Path,
+            keep: &dyn Fn(&str) -> bool,
+            h: &mut dyn FnMut(&std::path::Path, &str),
+        ) {
+            let Ok(rd) = std::fs::read_dir(dir) else { return };
+            let mut entries: Vec<_> = rd.filter_map(Result::ok).map(|e| e.path()).collect();
+            entries.sort();
+            for p in entries {
+                if p.is_dir() {
+                    walk(&p, root, keep, h);
+                } else if p.extension().is_some_and(|e| e == "lua") {
+                    let rel = p.strip_prefix(root).unwrap_or(&p).with_extension("");
+                    let mut name = rel.to_string_lossy().replace(['/', '\\'], ".");
+                    if let Some(s) = name.strip_suffix(".init") {
+                        name = s.to_string();
+                    }
+                    if keep(&name) {
+                        h(&p, &name);
+                    }
+                }
+            }
+        }
+        let mut file = |p: &std::path::Path, name: &str| {
+            name.hash(h);
+            std::fs::read(p).unwrap_or_default().hash(h);
+        };
+        match module_dir_of(d) {
+            Some(ModuleDir::Own(root)) => walk(&root, &root, &|_| true, &mut file),
+            Some(ModuleDir::Shared(root)) => walk(&root, &root, &|n| builtin_may_require(n, &d.name), &mut file),
+            Some(ModuleDir::Embedded) => {
+                for (n, code) in builtin_modules().iter().filter(|(n, _)| builtin_may_require(n, &d.name)) {
+                    n.hash(h);
+                    (code.as_ptr() as usize, code.len()).hash(h);
+                }
+            }
+            None => {}
+        }
+    }
+}
+
+/// Where `d`'s implementation modules come from, if it has any.
+fn module_dir_of(d: &PluginDef) -> Option<ModuleDir> {
+    {
+        match &d.source.path {
             Some(p) if p.is_dir() => p.join("lua").is_dir().then(|| ModuleDir::Own(p.join("lua"))),
             Some(p) if d.source.origin == Origin::Builtin => {
                 p.parent().map(|dir| dir.join("lua")).filter(|l| l.is_dir()).map(ModuleDir::Shared)
@@ -231,14 +289,11 @@ impl Kernel {
                 builtin_modules().iter().any(|(n, _)| builtin_may_require(n, &d.name)).then_some(ModuleDir::Embedded)
             }
             _ => None,
-        };
-        let Some(dir) = dir else { return };
-        let Ok(env) = self.lua().create_registry_value(d.env.clone()) else { return };
-        let mut m = self.0.modules.lock().unwrap();
-        m.dirs.retain(|(n, _, _)| n != &d.name);
-        m.dirs.push((d.name.clone(), dir, env));
+        }
     }
+}
 
+impl Kernel {
     /// Drop a plugin's modules from `package.loaded` (lazy.nvim `deactivate`).
     pub(crate) fn unload_modules(&self, plugin: &str) {
         let names: Vec<String> = {

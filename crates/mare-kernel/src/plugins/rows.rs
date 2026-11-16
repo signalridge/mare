@@ -57,6 +57,7 @@ impl Kernel {
             if off(&d.name) {
                 row.set("disabled", true)?;
             }
+            row.set("fingerprint", fingerprint(d))?;
             rows.push(row)?;
         }
         // turned off by the config (`plugins.<name>.enabled = false`, a builtins profile): the
@@ -151,4 +152,21 @@ pub(crate) fn rows_prim(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> mlua
     lua.create_function(move |_, ()| {
         Kernel::from_weak(&kernel).ok_or_else(|| mlua::Error::runtime("kernel is gone"))?.plugin_rows()
     })
+}
+
+/// What a full reload compares to tell whether a plugin's definition changed: its origin and
+/// source (the file's bytes; embedded code by address and size) and the modules its `require`
+/// can load ([`Kernel::hash_modules`]). A row whose fingerprint changed is rebuilt by
+/// `loader:apply_rows`; the others are left alone (CK-2).
+fn fingerprint(d: &crate::PluginDef) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    d.source.origin.as_str().hash(&mut h);
+    d.source.path.hash(&mut h);
+    match d.source.file() {
+        Some(f) => std::fs::read(f).unwrap_or_default().hash(&mut h),
+        None => d.source.code.map(|c| (c.as_ptr() as usize, c.len())).hash(&mut h),
+    }
+    Kernel::hash_modules(d, &mut h);
+    format!("{:016x}", h.finish())
 }
