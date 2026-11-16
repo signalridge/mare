@@ -1310,8 +1310,55 @@ fn acp_set_config_option_is_session_scoped_and_resumable() {
 #[test]
 fn acp_slow_set_config_option_does_not_block_other_session_or_reorder_same_session() {
     use std::io::{Read, Write};
-    use std::net::TcpListener;
+    use std::net::{TcpListener, TcpStream};
     use std::time::{Duration, Instant};
+
+    struct ChildGuard(Option<std::process::Child>);
+    impl Drop for ChildGuard {
+        fn drop(&mut self) {
+            if let Some(mut child) = self.0.take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+    }
+
+    fn accept_and_read_with_deadline(listener: &TcpListener, timeout: Duration) -> TcpStream {
+        let deadline = Instant::now() + timeout;
+        listener.set_nonblocking(true).unwrap();
+        let mut stream = loop {
+            match listener.accept() {
+                Ok((stream, _)) => break stream,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    assert!(Instant::now() < deadline, "timed out waiting for HTTP barrier connection");
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(e) => panic!("barrier accept failed: {e}"),
+            }
+        };
+        listener.set_nonblocking(false).unwrap();
+        stream.set_nonblocking(true).unwrap();
+        let mut buf = [0u8; 512];
+        let mut total = 0;
+        loop {
+            match stream.read(&mut buf[total..]) {
+                Ok(0) => break,
+                Ok(n) => {
+                    total += n;
+                    if buf[..total].windows(4).any(|w| w == b"\r\n\r\n") || total == buf.len() {
+                        break;
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    assert!(Instant::now() < deadline, "timed out reading HTTP barrier request");
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(e) => panic!("barrier read failed: {e}"),
+            }
+        }
+        stream.set_nonblocking(false).unwrap();
+        stream
+    }
 
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -1348,17 +1395,21 @@ fn acp_slow_set_config_option_does_not_block_other_session_or_reorder_same_sessi
     let cwd_b = dunce::canonicalize(dir_b.path()).unwrap();
     std::fs::write(cwd_a.join(".slow-switch"), "1").unwrap();
 
-    let mut child = mare_cmd()
-        .args(["--model", "faux/echo", "--permission", "read-only", "--approval-policy", "ask", "acp"])
-        .env("MARE_HOME", home.path())
-        .env("MARE_FAUX_SCRIPT", &faux_path)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+    let mut child = ChildGuard(Some(
+        mare_cmd()
+            .args(["--model", "faux/echo", "--permission", "read-only", "--approval-policy", "ask", "acp"])
+            .env("MARE_HOME", home.path())
+            .env("MARE_FAUX_SCRIPT", &faux_path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    ));
 
-    let mut rpc = TimedLineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let stdout = child.0.as_mut().unwrap().stdout.take().unwrap();
+    let stdin = child.0.as_mut().unwrap().stdin.take().unwrap();
+    let mut rpc = TimedLineRpc::new(BufReader::new(stdout), stdin);
     let _ = rpc.call("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
 
     let s_a =
@@ -1389,9 +1440,7 @@ fn acp_slow_set_config_option_does_not_block_other_session_or_reorder_same_sessi
     // Start a slow model switch on session A; its model/changed hook will block on the HTTP barrier.
     let set_a1_id = rpc
         .request("session/set_config_option", json!({ "sessionId": s_a, "configId": "model", "value": "faux/echo" }));
-    let (mut barrier1_stream, _) = listener.accept().unwrap();
-    let mut req_buf = [0u8; 512];
-    let _ = barrier1_stream.read(&mut req_buf);
+    let mut barrier1_stream = accept_and_read_with_deadline(&listener, Duration::from_secs(10));
 
     // Queue a second config mutation on session A while the first is still pending.
     let set_a2_id = rpc
@@ -1421,8 +1470,7 @@ fn acp_slow_set_config_option_does_not_block_other_session_or_reorder_same_sessi
     let set_a1_resp = rpc.wait_timeout(set_a1_id, Duration::from_secs(5), |_| json!(null)).unwrap();
     assert!(set_a1_resp["result"]["configOptions"].is_array(), "{set_a1_resp}");
 
-    let (mut barrier2_stream, _) = listener.accept().unwrap();
-    let _ = barrier2_stream.read(&mut req_buf);
+    let mut barrier2_stream = accept_and_read_with_deadline(&listener, Duration::from_secs(10));
     barrier2_stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").unwrap();
     drop(barrier2_stream);
 
@@ -1430,6 +1478,5 @@ fn acp_slow_set_config_option_does_not_block_other_session_or_reorder_same_sessi
     assert!(set_a2_resp["result"]["configOptions"].is_array(), "{set_a2_resp}");
 
     drop(rpc);
-    let _ = child.kill();
-    let _ = child.wait();
+    drop(child);
 }
