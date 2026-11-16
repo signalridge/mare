@@ -1212,6 +1212,13 @@ impl TaskHandle {
             let _ = tx.send(r);
         });
         let abort = h.abort_handle();
+        // the same allocation boundary as [`Self::wrap`] (the cordis tree's `ctx:spawn` comes here
+        // through `mare.task.spawn`): an injected failure aborts the task it would have owned
+        #[cfg(debug_assertions)]
+        if lua.app_data_ref::<FailNextTaskWrap>().is_some_and(|fail| fail.0.replace(false)) {
+            abort.abort();
+            return Err(mlua::Error::runtime("injected task handle allocation failure"));
+        }
         lua.create_userdata(Self {
             handle: AsyncMutex::new(Some(h)),
             abort,
