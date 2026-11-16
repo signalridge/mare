@@ -166,9 +166,20 @@ pub struct RawProcess {
 impl RawProcess {
     /// Wait briefly for protection-monitor cleanup after the child exits.
     pub async fn finish_monitor(self) {
-        if let Some(monitor) = self.monitor {
+        self.finish_monitor_with_linger(false).await;
+    }
+
+    /// Wait briefly for protection-monitor cleanup after the child exits, optionally
+    /// keeping surviving background descendants registered until host shutdown.
+    pub async fn finish_monitor_with_linger(self, linger: bool) {
+        let Self { monitor, tree, sandbox, .. } = self;
+        if let Some(monitor) = monitor {
             let _ = tokio::time::timeout(PROTECTION_CLEANUP_GRACE, monitor.finished()).await;
         }
+        if linger {
+            tree.linger();
+        }
+        drop(sandbox);
     }
 }
 

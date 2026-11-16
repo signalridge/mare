@@ -920,6 +920,128 @@ async fn rpc_process_write_pty_close_stdin_writes_zero_bytes_on_error() {
 }
 
 #[tokio::test]
+async fn rpc_process_spawn_non_pty_exits_and_frees_slot_when_descendant_inherits_pipes() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let ws = tempfile::tempdir().unwrap();
+            let marker = ws.path().join("child.pid");
+            let host = Host::new(mare_host::HostOptions {
+                cwd: ws.path().to_owned(),
+                mode: mare_plugin::Mode::Print,
+                config: json!({"model": "faux/echo", "plugins": {"permissions": {"enabled": false}}}),
+                load_init: false,
+                project_trusted: false,
+                args: json!({"no_session": true}),
+                no_user_plugins: true,
+            })
+            .await
+            .unwrap();
+
+            let (client, server) = tokio::io::duplex(65536);
+            let (sr, sw) = tokio::io::split(server);
+            let server_task = tokio::task::spawn_local(serve(host.clone(), sr, sw, true, std::future::pending()));
+            let (cr, mut cw) = tokio::io::split(client);
+            let mut cr = BufReader::new(cr);
+
+            let init = call_rpc(&mut cw, &mut cr, 1, "initialize", json!({"capabilities": {}})).await;
+            assert_eq!(init["result"]["protocolVersion"], proto::PROTOCOL_VERSION);
+
+            // Spawn a non-PTY process that starts a long-lived background child inheriting
+            // stdout/stderr and exits immediately.
+            let cmd = format!("sleep 30 & echo $! > '{}'; echo complete", marker.display());
+            let sp = call_rpc(
+                &mut cw,
+                &mut cr,
+                2,
+                "process.spawn",
+                json!({"processHandle": "p-bg", "command": ["sh", "-c", cmd], "tty": false}),
+            )
+            .await;
+            assert!(sp.get("error").is_none(), "{sp}");
+
+            let mut out = String::new();
+            let exited = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                loop {
+                    let msg = rpc_read(&mut cr).await;
+                    match msg.get("method").and_then(J::as_str) {
+                        Some("process/outputDelta") if msg["params"]["processHandle"] == "p-bg" => {
+                            let bytes = STANDARD.decode(msg["params"]["dataBase64"].as_str().unwrap()).unwrap();
+                            out.push_str(&String::from_utf8_lossy(&bytes));
+                        }
+                        Some("process/exited") if msg["params"]["processHandle"] == "p-bg" => {
+                            return msg["params"].clone();
+                        }
+                        _ => {}
+                    }
+                }
+            })
+            .await
+            .expect("process/exited must arrive promptly even when a descendant keeps pipes open");
+
+            assert_eq!(exited["exitCode"], 0, "{exited}");
+            assert_eq!(exited["outputDrainTimedOut"], true, "{exited}");
+            assert!(out.contains("complete"), "stdout: {out:?}");
+
+            // Handle and slot must be released so reusing the handle succeeds.
+            tokio::task::yield_now().await;
+            assert_eq!(proc_rpc::active_proc_count(), 0);
+            let reuse = call_rpc(
+                &mut cw,
+                &mut cr,
+                3,
+                "process.spawn",
+                json!({"processHandle": "p-bg", "command": ["sh", "-c", "echo reused"], "tty": false}),
+            )
+            .await;
+            assert!(reuse.get("error").is_none(), "slot/handle must be released: {reuse}");
+            loop {
+                let msg = rpc_read(&mut cr).await;
+                if msg.get("method").and_then(J::as_str) == Some("process/exited")
+                    && msg["params"]["processHandle"] == "p-bg"
+                {
+                    assert_eq!(msg["params"]["exitCode"], 0);
+                    assert!(msg["params"].get("outputDrainTimedOut").is_none(), "{msg}");
+                    break;
+                }
+            }
+
+            // Background child should still be alive until host shutdown, and cleaned up on shutdown.
+            let child_pid: u32 = std::fs::read_to_string(&marker).unwrap().trim().parse().unwrap();
+            #[cfg(unix)]
+            assert!(
+                std::process::Command::new("kill").args(["-0", &child_pid.to_string()]).status().unwrap().success(),
+                "background child {child_pid} should still be alive before host shutdown"
+            );
+
+            drop(cr);
+            drop(cw);
+            server_task.await.unwrap();
+            assert_eq!(proc_rpc::active_proc_count(), 0);
+            host.shutdown().await;
+
+            #[cfg(unix)]
+            {
+                let mut dead = false;
+                for _ in 0..50 {
+                    if !std::process::Command::new("kill")
+                        .args(["-0", &child_pid.to_string()])
+                        .status()
+                        .unwrap()
+                        .success()
+                    {
+                        dead = true;
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+                assert!(dead, "background child {child_pid} must be cleaned up on host shutdown");
+            }
+        })
+        .await;
+}
+
+#[tokio::test]
 async fn rpc_prompt_and_try_enforce_read_policy_and_emit_ordered_mention_blocks() {
     // 1x1 transparent PNG
     const PNG_1X1: &[u8] = &[

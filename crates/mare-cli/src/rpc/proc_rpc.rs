@@ -16,6 +16,7 @@ use super::fs_rpc::{active_policy, check_policy};
 use super::*;
 
 pub(super) const MAX_PROCS_PER_CONN: usize = 32;
+const IO_DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(250);
 
 #[cfg(test)]
 static ACTIVE_PROCS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -91,12 +92,52 @@ fn emit_delta(conn: &Conn, handle: &str, stream: proto::ProcessOutputStream, byt
     conn.notify(methods::PROCESS_OUTPUT_DELTA, serde_json::to_value(note).unwrap_or(J::Null));
 }
 
-fn emit_exited(conn: &Conn, handle: &str, exit_code: Option<i32>) {
+fn emit_exited(conn: &Conn, handle: &str, exit_code: Option<i32>, output_drain_timed_out: bool) {
     if conn.closed.get() {
         return;
     }
-    let note = proto::ProcessExitedNotification { process_handle: handle.to_string(), exit_code };
+    let note = proto::ProcessExitedNotification {
+        process_handle: handle.to_string(),
+        exit_code,
+        output_drain_timed_out: output_drain_timed_out.then_some(true),
+    };
     conn.notify(methods::PROCESS_EXITED, serde_json::to_value(note).unwrap_or(J::Null));
+}
+
+async fn drain_pipe_tasks(
+    mut out_task: Option<tokio::task::JoinHandle<()>>,
+    mut err_task: Option<tokio::task::JoinHandle<()>>,
+    timeout: std::time::Duration,
+) -> bool {
+    let sleep = tokio::time::sleep(timeout);
+    tokio::pin!(sleep);
+    let mut timed_out = false;
+    while out_task.is_some() || err_task.is_some() {
+        tokio::select! {
+            biased;
+            res = async { out_task.as_mut().unwrap().await }, if out_task.is_some() => {
+                let _ = res;
+                out_task = None;
+            }
+            res = async { err_task.as_mut().unwrap().await }, if err_task.is_some() => {
+                let _ = res;
+                err_task = None;
+            }
+            _ = &mut sleep => {
+                timed_out = true;
+                if let Some(t) = out_task.take() {
+                    t.abort();
+                    let _ = t.await;
+                }
+                if let Some(t) = err_task.take() {
+                    t.abort();
+                    let _ = t.await;
+                }
+                break;
+            }
+        }
+    }
+    timed_out
 }
 
 async fn pump_pipe(
@@ -173,7 +214,7 @@ pub(super) async fn handle_spawn(conn: &Rc<Conn>, p: &Option<J>) -> Result<J, (&
                 }
             }
             p_conn.procs.borrow_mut().remove(&p_handle);
-            emit_exited(&p_conn, &p_handle, exit_code);
+            emit_exited(&p_conn, &p_handle, exit_code, false);
         });
         conn.procs.borrow_mut().insert(handle.clone(), ProcEntry::Pty { pty: pty_proc, task });
     } else {
@@ -207,22 +248,17 @@ pub(super) async fn handle_spawn(conn: &Rc<Conn>, p: &Option<J>) -> Result<J, (&
                     pump_pipe(c, h, proto::ProcessOutputStream::Stderr, err).await;
                 })
             });
-            let exit_code = tokio::select! {
-                status = raw.child.wait() => status.ok().and_then(|s| s.code()),
+            let (exit_code, killed) = tokio::select! {
+                status = raw.child.wait() => (status.ok().and_then(|s| s.code()), false),
                 _ = kill_rx => {
                     let _ = raw.child.start_kill();
-                    raw.child.wait().await.ok().and_then(|s| s.code())
+                    (raw.child.wait().await.ok().and_then(|s| s.code()), true)
                 }
             };
-            if let Some(t) = out_task {
-                let _ = t.await;
-            }
-            if let Some(t) = err_task {
-                let _ = t.await;
-            }
-            raw.finish_monitor().await;
+            let drain_timed_out = drain_pipe_tasks(out_task, err_task, IO_DRAIN_TIMEOUT).await;
+            raw.finish_monitor_with_linger(!killed).await;
             p_conn.procs.borrow_mut().remove(&p_handle);
-            emit_exited(&p_conn, &p_handle, exit_code);
+            emit_exited(&p_conn, &p_handle, exit_code, drain_timed_out);
         });
         conn.procs.borrow_mut().insert(handle.clone(), ProcEntry::Piped { pid, stdin, kill_tx: Some(kill_tx), task });
     }

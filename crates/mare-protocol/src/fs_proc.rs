@@ -194,4 +194,6 @@ pub struct ProcessExitedNotification {
     pub process_handle: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit_code: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_drain_timed_out: Option<bool>,
 }
