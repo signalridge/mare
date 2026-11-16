@@ -355,14 +355,150 @@ def isolated_temp_dir(prefix: str, base_dir: Path | None = None) -> Iterator[Pat
             shutil.rmtree(path)
 
 
-def _kill_proc_tree(proc: subprocess.Popen[str]) -> None:
+def _win_kernel32():
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateJobObjectW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p]
+    kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+    kernel32.SetInformationJobObject.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+    ]
+    kernel32.SetInformationJobObject.restype = wintypes.BOOL
+    kernel32.AssignProcessToJobObject.argtypes = [
+        wintypes.HANDLE,
+        wintypes.HANDLE,
+    ]
+    kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
+    kernel32.TerminateJobObject.argtypes = [
+        wintypes.HANDLE,
+        wintypes.UINT,
+    ]
+    kernel32.TerminateJobObject.restype = wintypes.BOOL
+    kernel32.OpenProcess.argtypes = [
+        wintypes.DWORD,
+        wintypes.BOOL,
+        wintypes.DWORD,
+    ]
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.WaitForSingleObject.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+    ]
+    kernel32.WaitForSingleObject.restype = wintypes.DWORD
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    kernel32.SwitchToThread.argtypes = []
+    kernel32.SwitchToThread.restype = wintypes.BOOL
+    return kernel32
+
+
+def _assign_win_job(proc: subprocess.Popen[str]) -> int | None:
+    import ctypes
+    from ctypes import wintypes
+
+    class _IoCounters(ctypes.Structure):
+        _fields_ = [
+            ("ReadOperationCount", ctypes.c_uint64),
+            ("WriteOperationCount", ctypes.c_uint64),
+            ("OtherOperationCount", ctypes.c_uint64),
+            ("ReadTransferCount", ctypes.c_uint64),
+            ("WriteTransferCount", ctypes.c_uint64),
+            ("OtherTransferCount", ctypes.c_uint64),
+        ]
+
+    class _JobBasicLimit(ctypes.Structure):
+        _fields_ = [
+            ("PerProcessUserTimeLimit", ctypes.c_int64),
+            ("PerJobUserTimeLimit", ctypes.c_int64),
+            ("LimitFlags", wintypes.DWORD),
+            ("MinimumWorkingSetSize", ctypes.c_size_t),
+            ("MaximumWorkingSetSize", ctypes.c_size_t),
+            ("ActiveProcessLimit", wintypes.DWORD),
+            ("Affinity", ctypes.c_size_t),
+            ("PriorityClass", wintypes.DWORD),
+            ("SchedulingClass", wintypes.DWORD),
+        ]
+
+    class _JobExtendedLimit(ctypes.Structure):
+        _fields_ = [
+            ("BasicLimitInformation", _JobBasicLimit),
+            ("IoInfo", _IoCounters),
+            ("ProcessMemoryLimit", ctypes.c_size_t),
+            ("JobMemoryLimit", ctypes.c_size_t),
+            ("PeakProcessMemoryUsed", ctypes.c_size_t),
+            ("PeakJobMemoryUsed", ctypes.c_size_t),
+        ]
+
+    kernel32 = _win_kernel32()
+    job = kernel32.CreateJobObjectW(None, None)
+    if not job:
+        return None
+    info = _JobExtendedLimit()
+    info.BasicLimitInformation.LimitFlags = 0x00002000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    if not kernel32.SetInformationJobObject(
+        job, 9, ctypes.byref(info), ctypes.sizeof(info)
+    ):
+        kernel32.CloseHandle(job)
+        return None
+    if not kernel32.AssignProcessToJobObject(job, int(proc._handle)):
+        kernel32.CloseHandle(job)
+        return None
+    return int(job)
+
+
+def _kill_proc_tree(
+    proc: subprocess.Popen[str], job_handle: int | None = None
+) -> None:
     if os.name != "nt":
         try:
             os.killpg(proc.pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
-    elif proc.poll() is None:
+        return
+
+    terminated = False
+    if job_handle is not None:
+        terminated = bool(_win_kernel32().TerminateJobObject(job_handle, 1))
+    if not terminated:
+        try:
+            subprocess.run(
+                ["taskkill", "/T", "/F", "/PID", str(proc.pid)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+                timeout=5,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    if proc.poll() is None:
         proc.kill()
+
+
+def _is_pid_alive(pid: int) -> bool:
+    if os.name != "nt":
+        try:
+            os.kill(pid, 0)
+            return True
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+
+    import ctypes
+
+    kernel32 = _win_kernel32()
+    handle = kernel32.OpenProcess(0x00101000, False, pid)
+    if not handle:
+        return ctypes.get_last_error() == 5
+    try:
+        return kernel32.WaitForSingleObject(handle, 0) == 0x00000102
+    finally:
+        kernel32.CloseHandle(handle)
 
 
 def run_concurrent_workers(
@@ -373,6 +509,7 @@ def run_concurrent_workers(
 ) -> list[tuple[int, str, str]]:
     """Run worker subprocesses concurrently in isolated process groups with bounded cleanup."""
     procs: list[subprocess.Popen[str]] = []
+    jobs: list[int | None] = []
     had_error = True
     popen_kwargs: dict[str, object] = {}
     if os.name == "nt":
@@ -381,17 +518,17 @@ def run_concurrent_workers(
         popen_kwargs["start_new_session"] = True
     try:
         for cmd, env in zip(cmds, envs):
-            procs.append(
-                subprocess.Popen(
-                    cmd,
-                    cwd=cwd,
-                    env=env,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    text=True,
-                    **popen_kwargs,
-                )
+            proc = subprocess.Popen(
+                cmd,
+                cwd=cwd,
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                **popen_kwargs,
             )
+            procs.append(proc)
+            jobs.append(_assign_win_job(proc) if os.name == "nt" else None)
         with concurrent.futures.ThreadPoolExecutor(max_workers=len(procs)) as pool:
             futures = [pool.submit(proc.communicate, timeout=timeout) for proc in procs]
             outputs = [future.result() for future in futures]
@@ -401,20 +538,24 @@ def run_concurrent_workers(
             for proc, (stdout, stderr) in zip(procs, outputs)
         ]
     finally:
-        for proc in procs:
-            if had_error or proc.poll() is None:
-                _kill_proc_tree(proc)
-                try:
-                    proc.communicate(timeout=5)
-                except subprocess.TimeoutExpired:
-                    _kill_proc_tree(proc)
-                    for stream in (proc.stdout, proc.stderr):
-                        if stream is not None:
-                            stream.close()
+        for proc, job_handle in zip(procs, jobs):
+            try:
+                if had_error or proc.poll() is None:
+                    _kill_proc_tree(proc, job_handle)
                     try:
-                        proc.wait(timeout=5)
+                        proc.communicate(timeout=5)
                     except subprocess.TimeoutExpired:
-                        pass
+                        _kill_proc_tree(proc, job_handle)
+                        for stream in (proc.stdout, proc.stderr):
+                            if stream is not None:
+                                stream.close()
+                        try:
+                            proc.wait(timeout=5)
+                        except subprocess.TimeoutExpired:
+                            pass
+            finally:
+                if job_handle is not None:
+                    _win_kernel32().CloseHandle(job_handle)
 
 
 def self_test_ast_grep_failures() -> None:
@@ -760,50 +901,50 @@ def self_test(base_dir: Path | None = None) -> None:
                 f"barrier test left TMPDIR residue: {list(conc_tmp.iterdir())}"
             )
 
-    # Verify descendant holding stdout/stderr pipes is killed with its process group in bounded time.
-    if os.name != "nt":
-        with isolated_temp_dir("mare-public-api-desc-", base_dir=base_dir) as desc_dir:
-            pid_file = desc_dir / "descendant.pid"
-            # Parent spawns a descendant that inherits stdout/stderr pipes and blocks,
-            # then parent exits so only the descendant keeps the pipes open.
-            parent_script = (
-                "import subprocess, sys; "
-                "subprocess.Popen([sys.executable, '-c', "
-                "'import os, pathlib, signal; "
-                "pathlib.Path(os.environ[\"MARE_DESC_PID_FILE\"]).write_text(str(os.getpid())); "
-                "signal.pause()']); "
-                "sys.stdout.write('parent-done\\n'); sys.stdout.flush()"
+    # Verify descendant holding stdout/stderr pipes is killed with its process tree in bounded time.
+    with isolated_temp_dir("mare-public-api-desc-", base_dir=base_dir) as desc_dir:
+        pid_file = desc_dir / "descendant.pid"
+        # Parent spawns a descendant that inherits stdout/stderr pipes and blocks,
+        # then parent exits so only the descendant keeps the pipes open.
+        parent_script = (
+            "import subprocess, sys; "
+            "subprocess.Popen([sys.executable, '-c', "
+            "'import os, pathlib, threading; "
+            "pathlib.Path(os.environ[\"MARE_DESC_PID_FILE\"]).write_text(str(os.getpid())); "
+            "threading.Event().wait()']); "
+            "sys.stdout.write('parent-done\\n'); sys.stdout.flush()"
+        )
+        desc_env = dict(os.environ, MARE_DESC_PID_FILE=str(pid_file))
+        start = time.monotonic()
+        try:
+            run_concurrent_workers(
+                [[sys.executable, "-c", parent_script]],
+                ROOT,
+                [desc_env],
+                timeout=0.8,
             )
-            desc_env = dict(os.environ, MARE_DESC_PID_FILE=str(pid_file))
-            start = time.monotonic()
-            try:
-                run_concurrent_workers(
-                    [[sys.executable, "-c", parent_script]],
-                    ROOT,
-                    [desc_env],
-                    timeout=0.3,
-                )
-            except subprocess.TimeoutExpired:
-                pass
+        except subprocess.TimeoutExpired:
+            pass
+        else:
+            raise RuntimeError("run_concurrent_workers did not time out on pipe-holding descendant")
+        elapsed = time.monotonic() - start
+        if elapsed >= 5.0:
+            raise RuntimeError(f"run_concurrent_workers took too long ({elapsed:.2f}s) to clean up descendant")
+        if not pid_file.is_file():
+            raise RuntimeError("descendant did not record its PID")
+        descendant_pid = int(pid_file.read_text(encoding="utf-8").strip())
+        reap_deadline = time.monotonic() + 2.0
+        alive = True
+        while time.monotonic() < reap_deadline:
+            if not _is_pid_alive(descendant_pid):
+                alive = False
+                break
+            if os.name == "nt":
+                _win_kernel32().SwitchToThread()
             else:
-                raise RuntimeError("run_concurrent_workers did not time out on pipe-holding descendant")
-            elapsed = time.monotonic() - start
-            if elapsed >= 5.0:
-                raise RuntimeError(f"run_concurrent_workers took too long ({elapsed:.2f}s) to clean up descendant")
-            if not pid_file.is_file():
-                raise RuntimeError("descendant did not record its PID")
-            descendant_pid = int(pid_file.read_text(encoding="utf-8").strip())
-            reap_deadline = time.monotonic() + 2.0
-            alive = True
-            while time.monotonic() < reap_deadline:
-                try:
-                    os.kill(descendant_pid, 0)
-                except ProcessLookupError:
-                    alive = False
-                    break
                 os.sched_yield()
-            if alive:
-                raise RuntimeError(f"descendant process {descendant_pid} survived timeout cleanup")
+        if alive:
+            raise RuntimeError(f"descendant process {descendant_pid} survived timeout cleanup")
 
     # Verify second-Popen failure terminates and reaps the first started process.
     spawned: list[subprocess.Popen[str]] = []
