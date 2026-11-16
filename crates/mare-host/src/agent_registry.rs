@@ -529,7 +529,7 @@ mod tests {
         assert!(full_err.contains("full"), "expected full-queue error, got: {full_err}");
 
         // Draining one message frees capacity for a subsequent steer.
-        assert_eq!(steer_rx.recv().await.as_deref(), Some("msg-0"));
+        assert_eq!(steer_rx.recv().await, Some(("msg-0".into(), None)));
         assert!(reg.steer("worker", "recovered".into()).unwrap());
 
         // Dropping receiver (or cancelling/finishing) stops delivery without panicking or blocking.

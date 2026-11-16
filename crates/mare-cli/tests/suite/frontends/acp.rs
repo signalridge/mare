@@ -1485,10 +1485,7 @@ fn acp_slow_set_config_option_does_not_block_other_session_or_reorder_same_sessi
 
 #[test]
 fn acp_close_session_propagates_stop_unconfirmed_and_releases_once_stop_is_confirmed() {
-    use std::{
-        io::BufReader,
-        process::{Command, Stdio},
-    };
+    use std::{io::BufReader, process::Stdio};
     let home = tempfile::tempdir().unwrap();
     let cfg_dir = home.path().join("config");
     let plugin_dir = cfg_dir.join("plugins");
@@ -1606,7 +1603,7 @@ fn release_barrier(mut barrier: std::net::TcpStream) {
 fn acp_cancel_succeeds_while_the_session_actor_is_blocked_and_the_queue_is_full() {
     use std::io::BufReader;
     use std::net::TcpListener;
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
 
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/", listener.local_addr().unwrap());
@@ -1705,7 +1702,7 @@ fn acp_cancel_succeeds_while_the_session_actor_is_blocked_and_the_queue_is_full(
 fn acp_cancel_right_after_prompt_covers_the_prompt_not_yet_started() {
     use std::io::BufReader;
     use std::net::TcpListener;
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
 
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/", listener.local_addr().unwrap());
@@ -1717,7 +1714,7 @@ fn acp_cancel_right_after_prompt_covers_the_prompt_not_yet_started() {
     let dir_c = tempfile::Builder::new().prefix("acpblock").tempdir().unwrap();
     let cwd = dunce::canonicalize(dir.path()).unwrap();
     let cwd_c = dunce::canonicalize(dir_c.path()).unwrap();
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(["--model", "faux/echo", "acp"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &faux_path)

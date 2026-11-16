@@ -472,10 +472,7 @@ fn rpc_session_rewind_summarize_failure_reports_error_with_leaf() {
 
 #[test]
 fn rpc_session_transition_and_archive_do_not_self_cancel_on_session_changed() {
-    use std::{
-        io::BufReader,
-        process::{Command, Stdio},
-    };
+    use std::{io::BufReader, process::Stdio};
     let home = tempfile::tempdir().unwrap();
     // Register a yielding session/changed listener in init.lua so session.new yields
     // after rotate_session_cancel() fires on the old session token.
