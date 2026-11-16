@@ -105,39 +105,28 @@ fn emit_exited(conn: &Conn, handle: &str, exit_code: Option<i32>, output_drain_t
 }
 
 async fn drain_pipe_tasks(
-    mut out_task: Option<tokio::task::JoinHandle<()>>,
-    mut err_task: Option<tokio::task::JoinHandle<()>>,
+    out_task: Option<tokio::task::JoinHandle<()>>,
+    err_task: Option<tokio::task::JoinHandle<()>>,
     timeout: std::time::Duration,
 ) -> bool {
-    let sleep = tokio::time::sleep(timeout);
-    tokio::pin!(sleep);
-    let mut timed_out = false;
-    while out_task.is_some() || err_task.is_some() {
-        tokio::select! {
-            biased;
-            res = async { out_task.as_mut().unwrap().await }, if out_task.is_some() => {
-                let _ = res;
-                out_task = None;
-            }
-            res = async { err_task.as_mut().unwrap().await }, if err_task.is_some() => {
-                let _ = res;
-                err_task = None;
-            }
-            _ = &mut sleep => {
-                timed_out = true;
-                if let Some(t) = out_task.take() {
-                    t.abort();
-                    let _ = t.await;
-                }
-                if let Some(t) = err_task.take() {
-                    t.abort();
-                    let _ = t.await;
-                }
-                break;
-            }
+    let deadline = tokio::time::Instant::now() + timeout;
+    async fn drain_one(task: Option<tokio::task::JoinHandle<()>>, deadline: tokio::time::Instant) -> bool {
+        let Some(mut task) = task else {
+            return false;
+        };
+        if tokio::time::timeout_at(deadline, &mut task).await.is_err() {
+            task.abort();
+            let _ = task.await;
+            return true;
         }
+        false
     }
-    timed_out
+    let (out_timed_out, err_timed_out) = tokio::join!(drain_one(out_task, deadline), drain_one(err_task, deadline));
+    out_timed_out || err_timed_out
+}
+
+fn reap_lingering_trees(conn: &Conn) {
+    conn.lingering_trees.borrow_mut().retain(proc::LingeringProcess::is_alive);
 }
 
 async fn pump_pipe(
@@ -156,6 +145,10 @@ async fn pump_pipe(
 }
 
 pub(super) async fn handle_spawn(conn: &Rc<Conn>, p: &Option<J>) -> Result<J, (&'static str, String)> {
+    if conn.procs_cleaned_up.get() || conn.closed.get() {
+        return Err(("invalid_arguments", "connection is closing".into()));
+    }
+    reap_lingering_trees(conn);
     let req: proto::ProcessSpawnParams = params_req(p).map_err(|e| ("invalid_arguments", e))?;
     if req.process_handle.is_empty() {
         return Err(("invalid_arguments", "processHandle must not be empty".into()));
@@ -256,26 +249,16 @@ pub(super) async fn handle_spawn(conn: &Rc<Conn>, p: &Option<J>) -> Result<J, (&
                 }
             };
             let drain_timed_out = drain_pipe_tasks(out_task, err_task, IO_DRAIN_TIMEOUT).await;
-            let tree = raw.finish_monitor_into_tree().await;
-            if !killed && tree.is_alive() {
-                let tree_id = p_conn.next_id.get();
-                p_conn.next_id.set(tree_id + 1);
-                p_conn.lingering_trees.borrow_mut().insert(tree_id, tree);
-                let weak_conn = Rc::downgrade(&p_conn);
-                tokio::task::spawn_local(async move {
-                    while let Some(conn) = weak_conn.upgrade() {
-                        let still_alive =
-                            conn.lingering_trees.borrow().get(&tree_id).is_some_and(trees::Tree::is_alive);
-                        if !still_alive {
-                            conn.lingering_trees.borrow_mut().remove(&tree_id);
-                            break;
-                        }
-                        drop(conn);
-                        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-                    }
-                });
+            let lingering = raw.finish_monitor_into_lingering().await;
+            if !killed && !p_conn.procs_cleaned_up.get() && !p_conn.closed.get() {
+                reap_lingering_trees(&p_conn);
+                if lingering.is_alive() {
+                    p_conn.lingering_trees.borrow_mut().push(lingering);
+                } else {
+                    drop(lingering);
+                }
             } else {
-                drop(tree);
+                drop(lingering);
             }
             p_conn.procs.borrow_mut().remove(&p_handle);
             emit_exited(&p_conn, &p_handle, exit_code, drain_timed_out);
@@ -286,6 +269,7 @@ pub(super) async fn handle_spawn(conn: &Rc<Conn>, p: &Option<J>) -> Result<J, (&
 }
 
 pub(super) async fn handle_write(conn: &Rc<Conn>, p: &Option<J>) -> Result<J, (&'static str, String)> {
+    reap_lingering_trees(conn);
     let req: proto::ProcessWriteParams = params_req(p).map_err(|e| ("invalid_arguments", e))?;
     let bytes = if req.data_base64.is_empty() {
         Vec::new()
@@ -333,6 +317,7 @@ pub(super) async fn handle_write(conn: &Rc<Conn>, p: &Option<J>) -> Result<J, (&
 }
 
 pub(super) async fn handle_kill(conn: &Rc<Conn>, p: &Option<J>) -> Result<J, (&'static str, String)> {
+    reap_lingering_trees(conn);
     let req: proto::ProcessKillParams = params_req(p).map_err(|e| ("invalid_arguments", e))?;
     let mut procs = conn.procs.borrow_mut();
     let entry = procs
@@ -343,6 +328,7 @@ pub(super) async fn handle_kill(conn: &Rc<Conn>, p: &Option<J>) -> Result<J, (&'
 }
 
 pub(super) async fn handle_resize(conn: &Rc<Conn>, p: &Option<J>) -> Result<J, (&'static str, String)> {
+    reap_lingering_trees(conn);
     let req: proto::ProcessResizeParams = params_req(p).map_err(|e| ("invalid_arguments", e))?;
     let pty = {
         let procs = conn.procs.borrow();
@@ -361,6 +347,7 @@ pub(super) async fn handle_resize(conn: &Rc<Conn>, p: &Option<J>) -> Result<J, (
 }
 
 pub(super) async fn cleanup_procs(conn: &Conn) {
+    conn.procs_cleaned_up.set(true);
     let entries: Vec<_> = conn.procs.borrow_mut().drain().collect();
     for (_, mut entry) in entries {
         entry.kill();
@@ -369,6 +356,45 @@ pub(super) async fn cleanup_procs(conn: &Conn) {
         };
         let _ = tokio::time::timeout(std::time::Duration::from_secs(2), task).await;
     }
-    let lingering: Vec<_> = conn.lingering_trees.borrow_mut().drain().collect();
+    let lingering: Vec<_> = conn.lingering_trees.borrow_mut().drain(..).collect();
     drop(lingering);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn drain_pipe_tasks_shares_single_deadline_when_one_pipe_closes_early() {
+        let (mut r1, w1) = tokio::io::duplex(64);
+        let (mut r2, _w2) = tokio::io::duplex(64);
+        drop(w1); // Close pipe 1 immediately; keep pipe 2 open.
+
+        let t1 = tokio::spawn(async move {
+            let mut buf = [0u8; 16];
+            while let Ok(n) = r1.read(&mut buf).await {
+                if n == 0 {
+                    break;
+                }
+            }
+        });
+        let t2 = tokio::spawn(async move {
+            let mut buf = [0u8; 16];
+            while let Ok(n) = r2.read(&mut buf).await {
+                if n == 0 {
+                    break;
+                }
+            }
+        });
+
+        let started = tokio::time::Instant::now();
+        let timed_out = drain_pipe_tasks(Some(t1), Some(t2), IO_DRAIN_TIMEOUT).await;
+        let elapsed = started.elapsed();
+
+        assert!(timed_out, "open second pipe must trigger timeout");
+        assert!(
+            elapsed < std::time::Duration::from_millis(450),
+            "drain_pipe_tasks must share a single 250ms deadline across stdout and stderr, took {elapsed:?}"
+        );
+    }
 }

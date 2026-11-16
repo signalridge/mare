@@ -210,9 +210,12 @@ struct Conn {
     watch_wake: tokio::sync::Notify,
     /// active spawned processes owned by this connection
     procs: RefCell<HashMap<String, proc_rpc::ProcEntry>>,
+    /// set once `proc_rpc::cleanup_procs` begins on disconnect so in-flight drain tasks
+    /// drop their `Tree` immediately instead of inserting into `lingering_trees`
+    procs_cleaned_up: Cell<bool>,
     /// process trees whose root exited normally while background descendants still run;
-    /// dropped on connection teardown so peer disconnect ends its lingering trees
-    lingering_trees: RefCell<HashMap<u64, mare_binding::trees::Tree>>,
+    /// reaped on demand and dropped on connection teardown so peer disconnect ends them
+    lingering_trees: RefCell<Vec<mare_binding::proc::LingeringProcess>>,
 }
 
 #[derive(Default)]

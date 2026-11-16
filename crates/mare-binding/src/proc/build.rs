@@ -163,6 +163,20 @@ pub struct RawProcess {
     pub tree: super::super::trees::Tree,
 }
 
+/// Surviving process tree and its associated sandbox/network-proxy guard for a process
+/// whose root exited while background descendants continue running.
+pub struct LingeringProcess {
+    tree: super::super::trees::Tree,
+    _sandbox: Option<Prepared>,
+}
+
+impl LingeringProcess {
+    /// Returns whether any process in this lingering tree is still alive.
+    pub fn is_alive(&self) -> bool {
+        self.tree.is_alive()
+    }
+}
+
 impl RawProcess {
     /// Wait briefly for protection-monitor cleanup after the child exits.
     pub async fn finish_monitor(self) {
@@ -170,23 +184,24 @@ impl RawProcess {
     }
 
     /// Wait briefly for protection-monitor cleanup after the child exits, returning
-    /// the process-tree handle so the caller can manage lingering descendants.
-    pub async fn finish_monitor_into_tree(self) -> super::super::trees::Tree {
+    /// the process-tree handle and sandbox/network-proxy guard so the caller can keep
+    /// lingering descendants confined and networked until they exit or disconnect.
+    pub async fn finish_monitor_into_lingering(self) -> LingeringProcess {
         let Self { monitor, tree, sandbox, .. } = self;
         if let Some(monitor) = monitor {
             let _ = tokio::time::timeout(PROTECTION_CLEANUP_GRACE, monitor.finished()).await;
         }
-        drop(sandbox);
-        tree
+        LingeringProcess { tree, _sandbox: sandbox }
     }
 
     /// Wait briefly for protection-monitor cleanup after the child exits, optionally
     /// keeping surviving background descendants registered until host shutdown.
     pub async fn finish_monitor_with_linger(self, linger: bool) {
-        let tree = self.finish_monitor_into_tree().await;
+        let LingeringProcess { tree, _sandbox } = self.finish_monitor_into_lingering().await;
         if linger {
             tree.linger();
         }
+        drop(_sandbox);
     }
 }
 

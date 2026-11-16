@@ -16,7 +16,7 @@ use super::ossandbox::Prepared;
 use super::platform::{self, ProcessBackend, Signal};
 use mare_shared::lua::rt_err;
 
-pub use build::{RawProcess, spawn_confined};
+pub use build::{LingeringProcess, RawProcess, spawn_confined};
 pub(crate) use build::{SpawnOpts, build, parse_opts};
 
 pub(crate) fn signal_num(s: &str) -> Signal {

@@ -919,6 +919,34 @@ async fn rpc_process_write_pty_close_stdin_writes_zero_bytes_on_error() {
         .await;
 }
 
+#[cfg(unix)]
+fn pid_terminated(pid: u32) -> bool {
+    if !std::process::Command::new("kill").args(["-0", &pid.to_string()]).status().unwrap().success() {
+        return true;
+    }
+    // Killed but not yet reaped by PID 1 in containers: treat zombie state as terminated.
+    #[cfg(target_os = "linux")]
+    if std::fs::read_to_string(format!("/proc/{pid}/stat"))
+        .is_ok_and(|s| s.rsplit_once(')').is_some_and(|(_, rest)| rest.trim_start().starts_with('Z')))
+    {
+        return true;
+    }
+    false
+}
+
+#[cfg(unix)]
+async fn assert_pid_terminated(pid: u32, msg: &str) {
+    let mut dead = false;
+    for _ in 0..50 {
+        if pid_terminated(pid) {
+            dead = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(dead, "{msg}: pid {pid}");
+}
+
 #[tokio::test]
 async fn rpc_process_spawn_non_pty_exits_and_frees_slot_when_descendant_inherits_pipes() {
     tokio::task::LocalSet::new()
@@ -1021,22 +1049,7 @@ async fn rpc_process_spawn_non_pty_exits_and_frees_slot_when_descendant_inherits
             host.shutdown().await;
 
             #[cfg(unix)]
-            {
-                let mut dead = false;
-                for _ in 0..50 {
-                    if !std::process::Command::new("kill")
-                        .args(["-0", &child_pid.to_string()])
-                        .status()
-                        .unwrap()
-                        .success()
-                    {
-                        dead = true;
-                        break;
-                    }
-                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-                }
-                assert!(dead, "background child {child_pid} must be cleaned up on host shutdown");
-            }
+            assert_pid_terminated(child_pid, "background child must be cleaned up on host shutdown").await;
         })
         .await;
 }
@@ -1147,22 +1160,176 @@ async fn rpc_peer_disconnect_cleans_up_lingering_non_pty_descendants() {
             assert_eq!(proc_rpc::active_proc_count(), 0);
 
             #[cfg(unix)]
-            {
-                let mut dead = false;
-                for _ in 0..50 {
-                    if !std::process::Command::new("kill")
-                        .args(["-0", &child_pid.to_string()])
-                        .status()
-                        .unwrap()
-                        .success()
-                    {
-                        dead = true;
-                        break;
+            assert_pid_terminated(child_pid, "lingering background child must be terminated on peer disconnect").await;
+
+            host.shutdown().await;
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn rpc_process_spawn_non_pty_single_open_pipe_times_out_within_single_deadline() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let ws = tempfile::tempdir().unwrap();
+            let marker = ws.path().join("single_pipe.pid");
+            let host = Host::new(mare_host::HostOptions {
+                cwd: ws.path().to_owned(),
+                mode: mare_plugin::Mode::Print,
+                config: json!({
+                    "model": "faux/echo",
+                    "plugins": {"permissions": {"enabled": false}},
+                    "peer": {"allow": ["process.spawn"]}
+                }),
+                load_init: false,
+                project_trusted: false,
+                args: json!({"no_session": true}),
+                no_user_plugins: true,
+            })
+            .await
+            .unwrap();
+
+            let (client, server) = tokio::io::duplex(65536);
+            let (sr, sw) = tokio::io::split(server);
+            let peer_task = tokio::task::spawn_local(serve_peer(host.clone(), sr, sw, None));
+            let (cr, mut cw) = tokio::io::split(client);
+            let mut cr = BufReader::new(cr);
+
+            let init = call_rpc(&mut cw, &mut cr, 1, "initialize", json!({"capabilities": {}})).await;
+            assert_eq!(init["result"]["protocolVersion"], proto::PROTOCOL_VERSION);
+
+            // Descendant closes stdout (redirects to /dev/null) so stdout EOFs immediately
+            // when the shell exits, while stderr stays open via the lingering background child.
+            let cmd = format!("sleep 30 >/dev/null & echo $! > '{}'; echo complete", marker.display());
+            let started = tokio::time::Instant::now();
+            let sp = call_rpc(
+                &mut cw,
+                &mut cr,
+                2,
+                "process.spawn",
+                json!({"processHandle": "p-single-pipe", "command": ["sh", "-c", cmd], "tty": false}),
+            )
+            .await;
+            assert!(sp.get("error").is_none(), "{sp}");
+
+            let mut out = String::new();
+            let exited = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                loop {
+                    let msg = rpc_read(&mut cr).await;
+                    match msg.get("method").and_then(J::as_str) {
+                        Some("process/outputDelta") if msg["params"]["processHandle"] == "p-single-pipe" => {
+                            let bytes = STANDARD.decode(msg["params"]["dataBase64"].as_str().unwrap()).unwrap();
+                            out.push_str(&String::from_utf8_lossy(&bytes));
+                        }
+                        Some("process/exited") if msg["params"]["processHandle"] == "p-single-pipe" => {
+                            return msg["params"].clone();
+                        }
+                        _ => {}
                     }
-                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
                 }
-                assert!(dead, "lingering background child {child_pid} must be terminated on peer disconnect");
-            }
+            })
+            .await
+            .expect("process/exited must arrive promptly");
+            let elapsed = started.elapsed();
+
+            assert_eq!(exited["exitCode"], 0, "{exited}");
+            assert_eq!(exited["outputDrainTimedOut"], true, "{exited}");
+            assert!(out.contains("complete"), "stdout: {out:?}");
+            assert!(
+                elapsed < std::time::Duration::from_millis(450),
+                "process/exited must share a single ~250ms deadline across stdout/stderr, took {elapsed:?}"
+            );
+
+            let child_pid: u32 = std::fs::read_to_string(&marker).unwrap().trim().parse().unwrap();
+            drop(cr);
+            drop(cw);
+            peer_task.await.unwrap();
+            assert_eq!(proc_rpc::active_proc_count(), 0);
+
+            #[cfg(unix)]
+            assert_pid_terminated(child_pid, "lingering child must be terminated on peer disconnect").await;
+
+            host.shutdown().await;
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn rpc_peer_disconnect_during_pipe_drain_terminates_lingering_descendant() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let ws = tempfile::tempdir().unwrap();
+            let marker = ws.path().join("in_flight_drain.pid");
+            let host = Host::new(mare_host::HostOptions {
+                cwd: ws.path().to_owned(),
+                mode: mare_plugin::Mode::Print,
+                config: json!({
+                    "model": "faux/echo",
+                    "plugins": {"permissions": {"enabled": false}},
+                    "peer": {"allow": ["process.spawn"]}
+                }),
+                load_init: false,
+                project_trusted: false,
+                args: json!({"no_session": true}),
+                no_user_plugins: true,
+            })
+            .await
+            .unwrap();
+
+            let (client, server) = tokio::io::duplex(65536);
+            let (sr, sw) = tokio::io::split(server);
+            let peer_task = tokio::task::spawn_local(serve_peer(host.clone(), sr, sw, None));
+            let (cr, mut cw) = tokio::io::split(client);
+            let mut cr = BufReader::new(cr);
+
+            let init = call_rpc(&mut cw, &mut cr, 1, "initialize", json!({"capabilities": {}})).await;
+            assert_eq!(init["result"]["protocolVersion"], proto::PROTOCOL_VERSION);
+
+            let cmd = format!("sleep 30 & echo $! > '{}'; echo complete", marker.display());
+            let sp = call_rpc(
+                &mut cw,
+                &mut cr,
+                2,
+                "process.spawn",
+                json!({"processHandle": "p-drain-dc", "command": ["sh", "-c", cmd], "tty": false}),
+            )
+            .await;
+            assert!(sp.get("error").is_none(), "{sp}");
+
+            // Wait only for stdout delta ("complete") and disconnect immediately while pipe drain
+            // (250ms) is still in flight, before process/exited arrives.
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                let mut out = String::new();
+                loop {
+                    let msg = rpc_read(&mut cr).await;
+                    if msg.get("method").and_then(J::as_str) == Some("process/outputDelta")
+                        && msg["params"]["processHandle"] == "p-drain-dc"
+                    {
+                        let bytes = STANDARD.decode(msg["params"]["dataBase64"].as_str().unwrap()).unwrap();
+                        out.push_str(&String::from_utf8_lossy(&bytes));
+                        if out.contains("complete") {
+                            break;
+                        }
+                    }
+                }
+            })
+            .await
+            .expect("expected stdout delta from spawned process");
+
+            let child_pid: u32 = std::fs::read_to_string(&marker).unwrap().trim().parse().unwrap();
+            drop(cr);
+            drop(cw);
+            peer_task.await.unwrap();
+            assert_eq!(proc_rpc::active_proc_count(), 0);
+
+            #[cfg(unix)]
+            assert_pid_terminated(
+                child_pid,
+                "lingering child must be terminated when peer disconnects during pipe drain",
+            )
+            .await;
 
             host.shutdown().await;
         })
