@@ -1,0 +1,285 @@
+//! CK-2 kernel semantics (decision batch 10 §2.3, §2.6, §3.2; handoff/ck2-interface.md §9), through
+//! public paths only: plugins are files in the user plugin directory, a plugin goes away when its
+//! file is removed and the host reloads, and what is observed is what services do and what the
+//! host reports. Tests of behaviour that CK-2 has not landed yet are ignored as `CK-2: <change>`;
+//! the commit that lands the change removes the ignore.
+//!
+//! - single slot: a second provider of a name is refused (statically, naming both files; at run
+//!   time, `has been registered`); nothing falls back to an earlier provider;
+//! - a plugin whose `inject` has no provider waits (PENDING) and starts when one appears;
+//! - registrations made through a `registration = true` method belong to the caller (M7-1 A1–A4);
+//! - cleanup order and errors, failed apply (M7-1 B9, B10).
+
+use crate::common::*;
+use std::sync::Arc;
+
+fn write_plugin(env: &TestEnv, name: &str, src: &str) -> std::path::PathBuf {
+    let dir = env.home.path().join("config/plugins");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(format!("{name}.lua"));
+    std::fs::write(&path, src).unwrap();
+    path
+}
+
+/// A host with the user plugins, whatever problems they cause (the tests read them).
+async fn host(env: &TestEnv) -> Arc<mare_host::Host> {
+    let b = env.host().user_plugins().no_session();
+    let h = mare_host::Host::new(b.opts).await.unwrap();
+    expose(&h);
+    h
+}
+
+fn problems(h: &mare_host::Host) -> String {
+    h.kernel.problems().join("\n")
+}
+
+/// The `echo` service's contract (a user plugin's service needs one).
+macro_rules! echo_contract {
+    () => {
+        r#"{ contract = { methods = { who = { doc = "who answers", expose = "lua",
+             params = { type = "object", properties = {}, additionalProperties = false }, order = {} } } } }"#
+    };
+}
+
+const ECHO_A: &str = concat!(
+    r#"local ECHO_CONTRACT = "#,
+    echo_contract!(),
+    r#"
+return { name = "echo-a", provide = { "echo" }, apply = function(ctx)
+  ctx:provide("echo", { who = function() return "a" end }, ECHO_CONTRACT)
+end }"#
+);
+
+const ECHO_B: &str = concat!(
+    r#"local ECHO_CONTRACT = "#,
+    echo_contract!(),
+    r#"
+return { name = "echo-b", provide = { "echo" }, apply = function(ctx)
+  ctx:provide("echo", { who = function() return "b" end }, ECHO_CONTRACT)
+end }"#
+);
+
+/// Two enabled definitions provide the same name: the loader refuses the later one before it runs
+/// and names both files; the first keeps the slot (batch 10 §2.3 "加载前的静态检查").
+#[tokio::test]
+#[ignore = "CK-2: static provide check (cordis-ext provide_check.rs)"]
+async fn a_second_provider_of_a_name_is_refused_naming_both_files() {
+    local(async {
+        let env = TestEnv::new().await;
+        let a = write_plugin(&env, "echo-a", ECHO_A);
+        let b = write_plugin(&env, "echo-b", ECHO_B);
+        let h = host(&env).await;
+        let who: String = eval(&h, r#"return C:inject("echo"):who()"#).await;
+        let p = problems(&h);
+        h.shutdown().await;
+        assert_eq!(who, "a", "the first in load order keeps the slot");
+        for f in [&a, &b] {
+            let name = f.file_name().unwrap().to_string_lossy().to_string();
+            assert!(p.contains(&name), "the problem names {name}: {p}");
+        }
+        assert!(p.contains("already provided"), "{p}");
+    })
+    .await
+}
+
+const LATE_PROVIDER: &str = concat!(
+    r#"local ECHO_CONTRACT = "#,
+    echo_contract!(),
+    r#"
+return { name = "late", apply = function(ctx)
+  local ok, err = pcall(ctx.provide, ctx, "echo", { who = function() return "late" end }, ECHO_CONTRACT)
+  mare._late = ok and "provided" or tostring(err)
+end }"#
+);
+
+/// A provide at run time into a taken slot is an error (`has been registered`), the holder keeps
+/// answering, and when the holder goes away nothing falls back: the name has no provider until a
+/// plugin provides it again (no stack, batch 10 §2.3).
+#[tokio::test]
+#[ignore = "CK-2: single service slot (Cordis provide)"]
+async fn a_taken_slot_refuses_a_second_provide_and_nothing_falls_back() {
+    local(async {
+        let env = TestEnv::new().await;
+        let a = write_plugin(&env, "echo-a", ECHO_A);
+        write_plugin(&env, "late", LATE_PROVIDER);
+        let h = host(&env).await;
+        let (late, who): (String, String) = eval(&h, r#"return mare._late, C:inject("echo"):who()"#).await;
+        assert!(late.contains("has been registered"), "{late}");
+        assert_eq!(who, "a");
+        std::fs::remove_file(&a).unwrap();
+        h.reload_all().await.unwrap();
+        let gone: bool = eval(&h, r#"return C:inject("echo") == nil"#).await;
+        h.shutdown().await;
+        assert!(gone, "a refused provide must not take over when the holder goes away");
+    })
+    .await
+}
+
+const NEEDS_ECHO: &str = r#"return { name = "needs-echo", inject = { "echo" }, apply = function(ctx)
+  mare._needs = ctx.echo:who()
+end }"#;
+
+/// A plugin whose `inject` has no provider is not a failure: it waits, the host reports what it
+/// waits for, and it starts as soon as a provider appears (batch 10 §2.6, PENDING).
+#[tokio::test]
+#[ignore = "CK-2: missing inject is PENDING (loader + fiber state)"]
+async fn a_plugin_missing_its_inject_waits_and_starts_when_the_provider_appears() {
+    local(async {
+        let env = TestEnv::new().await;
+        write_plugin(&env, "needs-echo", NEEDS_ECHO);
+        let h = host(&env).await;
+        let before: Option<String> = eval(&h, "return mare._needs").await;
+        assert_eq!(before, None, "it must not run without its provider");
+        assert!(!problems(&h).contains("failed"), "waiting is not a failure: {}", problems(&h));
+        write_plugin(&env, "echo-a", ECHO_A);
+        h.reload_all().await.unwrap();
+        let after: Option<String> = eval(&h, "return mare._needs").await;
+        h.shutdown().await;
+        assert_eq!(after.as_deref(), Some("a"), "it starts once the provider is there");
+    })
+    .await
+}
+
+const REG_PROVIDER: &str = r#"return { name = "reg-svc", provide = { "reg" }, apply = function(ctx)
+  mare._items = mare._items or {}
+  ctx:provide("reg", {
+    -- deliberately no caller-side cleanup: ownership is the kernel's
+    add = function(_, _caller, item)
+      mare._items[item] = (mare._items[item] or 0) + 1
+      return function() mare._items[item] = mare._items[item] - 1 end
+    end,
+  }, { contract = { methods = { add = { doc = "add one item", expose = "both", registration = true,
+    params = { type = "object", properties = { item = { type = "string" } }, required = { "item" },
+      additionalProperties = false }, order = { "item" } } } } })
+end }"#;
+
+const REG_USER: &str = r#"return { name = "reg-user", inject = { "reg" }, apply = function(ctx)
+  mare._proxy = ctx.reg
+  mare._release = ctx.reg:add("held")
+  ctx.reg:add("kept")
+end }"#;
+
+/// M7-1 A1–A4 (checklist A; feat/m7-1-registration-owner registrations.rs; rutis
+/// tests/generation_registration.rs:140, Cordis TS INACTIVE_EFFECT): the release a caller gets is
+/// idempotent; what it still holds is released when it goes away even though the provider never
+/// tied it to the caller; an explicit release is not released again; a proxy kept past its
+/// owner's end is refused (`inactive_ctx`) before the provider runs.
+#[tokio::test]
+#[ignore = "CK-2: registration ownership on the caller's fiber (effect)"]
+async fn a_callers_registrations_are_its_own_and_end_with_it() {
+    local(async {
+        let env = TestEnv::new().await;
+        write_plugin(&env, "reg-svc", REG_PROVIDER);
+        let user = write_plugin(&env, "reg-user", REG_USER);
+        let h = host(&env).await;
+        let count = |item: &'static str| {
+            let h = h.clone();
+            async move { eval::<i64>(&h, &format!("return mare._items['{item}'] or 0")).await }
+        };
+        assert_eq!((count("held").await, count("kept").await), (1, 1), "{}", problems(&h));
+        exec(&h, "mare._release() mare._release()").await;
+        assert_eq!(count("held").await, 0, "A1: the release is idempotent");
+        std::fs::remove_file(&user).unwrap();
+        h.reload_all().await.unwrap();
+        assert_eq!(count("kept").await, 0, "A2: the registration outlived its owner");
+        assert_eq!(count("held").await, 0, "A3: a released registration was released again");
+        let refused: String = eval(
+            &h,
+            "local ok, e = pcall(mare._proxy.add, mare._proxy, 'late') return ok and 'ok' or tostring(e.code or e)",
+        )
+        .await;
+        let late = count("late").await;
+        h.shutdown().await;
+        assert_eq!(refused, "inactive_ctx", "A4: a proxy past its owner registers nothing");
+        assert_eq!(late, 0, "A4: the provider must not have run");
+    })
+    .await
+}
+
+const PROVIDER_GOES: &str = r#"return { name = "reg-user2", inject = { "reg" }, apply = function(ctx)
+  mare._release2 = ctx.reg:add("x")
+end }"#;
+
+/// M7-1 B7 (Cordis TS tests/service.spec.ts:190/202/216): the provider goes away first; the
+/// release its former caller holds does nothing and never calls into the unloaded provider.
+#[tokio::test]
+#[ignore = "CK-2: registration ownership on the caller's fiber (effect)"]
+async fn a_release_after_its_provider_is_gone_does_nothing() {
+    local(async {
+        let env = TestEnv::new().await;
+        let svc = write_plugin(&env, "reg-svc", REG_PROVIDER);
+        write_plugin(&env, "reg-user2", PROVIDER_GOES);
+        let h = host(&env).await;
+        let held: i64 = eval(&h, "return mare._items.x").await;
+        assert_eq!(held, 1, "{}", problems(&h));
+        std::fs::remove_file(&svc).unwrap();
+        h.reload_all().await.unwrap();
+        // the provider's own fiber is gone; its disposer must not run again from the old release
+        exec(&h, "mare._items.x = 100").await;
+        let ok: bool = eval(&h, "return (pcall(mare._release2))").await;
+        let after: i64 = eval(&h, "return mare._items.x").await;
+        h.shutdown().await;
+        assert!(ok, "the stale release must not raise");
+        assert_eq!(after, 100, "the stale release called into the unloaded provider");
+    })
+    .await
+}
+
+const WATCHER: &str = r#"return { name = "watcher", apply = function(ctx)
+  mare._errors = mare._errors or {}
+  ctx:on("kernel/error", function(ev) table.insert(mare._errors, tostring(ev.message)) end)
+end }"#;
+
+const CLEANUP: &str = r#"return { name = "cleanup", apply = function(ctx)
+  mare._order = {}
+  ctx:on_dispose(function() mare._order[#mare._order + 1] = "first" end)
+  ctx:on_dispose(function() error("CLEANUP-BOOM") end)
+  ctx:on_dispose(function() mare._order[#mare._order + 1] = "third" end)
+end }"#;
+
+/// M7-1 B9 (Cordis TS tests/dispose.spec.ts:205/217/230/242; rutis tests/cleanup_errors.rs:9/20):
+/// cleanups run last-in first-out, each exactly once; one that raises does not stop the others,
+/// and its error is reported once.
+#[tokio::test]
+async fn cleanups_run_last_in_first_out_and_one_error_does_not_stop_the_rest() {
+    local(async {
+        let env = TestEnv::new().await;
+        write_plugin(&env, "watcher", WATCHER);
+        let f = write_plugin(&env, "cleanup", CLEANUP);
+        let h = host(&env).await;
+        std::fs::remove_file(&f).unwrap();
+        h.reload_all().await.unwrap();
+        let (order, errors): (Vec<String>, Vec<String>) = eval(&h, "return mare._order, mare._errors").await;
+        h.shutdown().await;
+        assert_eq!(order, ["third", "first"], "last in, first out; the raising one does not stop the rest");
+        let boom = errors.iter().filter(|e| e.contains("CLEANUP-BOOM")).count();
+        assert_eq!(boom, 1, "the error is reported once (kernel/error): {errors:?}");
+    })
+    .await
+}
+
+const FAILS: &str = r#"return { name = "fails", provide = { "half" }, apply = function(ctx)
+  ctx:provide("half", { x = function() return 1 end },
+    { contract = { methods = { x = { doc = "x", expose = "lua", params = { type = "object", properties = {}, additionalProperties = false }, order = {} } } } })
+  ctx:on_dispose(function() mare._rolled_back = true end)
+  error("APPLY-BOOM")
+end }"#;
+
+/// M7-1 B10 (cordis-rs tests/lifecycle_v3.rs:182): a failed apply is rolled back — what it
+/// provided and registered is gone, its cleanups ran — before the failure is reported.
+#[tokio::test]
+async fn a_failed_apply_is_rolled_back_before_it_is_reported() {
+    local(async {
+        let env = TestEnv::new().await;
+        write_plugin(&env, "fails", FAILS);
+        let h = host(&env).await;
+        let (rolled, gone): (bool, bool) =
+            eval(&h, r#"return mare._rolled_back == true, C:inject("half") == nil"#).await;
+        let p = problems(&h);
+        h.shutdown().await;
+        assert!(p.contains("APPLY-BOOM"), "the failure is reported: {p}");
+        assert!(rolled, "its cleanups ran");
+        assert!(gone, "what it provided is gone");
+    })
+    .await
+}
