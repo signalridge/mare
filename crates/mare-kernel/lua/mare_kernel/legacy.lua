@@ -194,6 +194,17 @@ return function(prims, hooks)
 			if type(value) ~= "table" or cordis.Service.is(value) then
 				return value
 			end
+			-- one view per caller and provided value: the same provider gives the same view (callers
+			-- compare them with rawequal to see whether the provider changed, e.g.
+			-- session/store_switch.lua), a new provision gives a new one
+			local views = rawget(c, "__views")
+			if not views then
+				views = setmetatable({}, { __mode = "k" })
+				rawset(c, "__views", views)
+			end
+			if views[value] then
+				return views[value]
+			end
 			local view
 			view = setmetatable({}, {
 				__index = function(_, k)
@@ -209,6 +220,7 @@ return function(prims, hooks)
 					end
 				end,
 			})
+			views[value] = view
 			return view
 		end
 		function c:provides(name)
