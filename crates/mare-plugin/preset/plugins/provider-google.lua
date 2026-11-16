@@ -147,13 +147,15 @@ function M.convert_messages(messages, model_id)
 	return contents
 end
 
-function M.convert_tools(tools)
+function M.convert_tools(tools, dialect)
 	if not tools or #tools == 0 then
 		return nil
 	end
+	local sanitize = dialect and require("llm.schema_sanitize").sanitize or nil
 	local decls = {}
 	for _, t in ipairs(tools) do
-		decls[#decls + 1] = { name = t.name, description = t.description, parametersJsonSchema = t.parameters }
+		local params = sanitize and sanitize(t.parameters, dialect) or t.parameters
+		decls[#decls + 1] = { name = t.name, description = t.description, parametersJsonSchema = params }
 	end
 	return { { functionDeclarations = decls } }
 end
@@ -518,23 +520,25 @@ return {
 				})
 			end
 			local model = req.model
+			local base_url = llm:base_url("google", cfg.base_url)
+			local schema_sanitize = require("llm.schema_sanitize")
+			local dialect = schema_sanitize.detect_dialect("google", base_url, model.id)
 			local body = {
 				contents = M.convert_messages(req.messages, model.id),
 				generationConfig = { maxOutputTokens = req.max_tokens or model.max_output },
 			}
 			if req.output_schema ~= nil then
+				local out_dialect =
+					schema_sanitize.detect_dialect("google", base_url, model.id, { output_schema = true })
 				body.generationConfig.responseMimeType = "application/json"
-				body.generationConfig.responseJsonSchema = req.output_schema
+				body.generationConfig.responseJsonSchema = schema_sanitize.sanitize(req.output_schema, out_dialect)
 			end
 			if req.system and req.system ~= "" then
 				body.systemInstruction = { parts = { { text = req.system } } }
 			end
-			body.tools = M.convert_tools(req.tools)
+			body.tools = M.convert_tools(req.tools, dialect)
 			local guard_tools = require("mare_lib").guard_tool_declarations(body)
-			local url = ("%s/models/%s:streamGenerateContent?alt=sse"):format(
-				llm:base_url("google", cfg.base_url),
-				model.id
-			)
+			local url = ("%s/models/%s:streamGenerateContent?alt=sse"):format(base_url, model.id)
 			local headers = { accept = "text/event-stream" }
 			-- the model's parameters (effort → thinkingLevel or thinkingBudget; mappings below)
 			llm:apply_params(req, { body = body, headers = headers })

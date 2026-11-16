@@ -304,6 +304,8 @@ end
 --- define JSON `parameters` (apply_patch: `{input}`), like Codex's function-type apply_patch.
 function M.convert_tools(tools, lookup, opts)
 	local custom_ok = not (opts and opts.custom == false)
+	local dialect = opts and opts.dialect or nil
+	local sanitize = dialect and require("llm.schema_sanitize").sanitize or nil
 	local out = {}
 	for _, t in ipairs(tools or {}) do
 		if t.type == "web_search" then
@@ -319,11 +321,12 @@ function M.convert_tools(tools, lookup, opts)
 					format = { type = "grammar", syntax = ff.syntax or "lark", definition = ff.definition },
 				}
 			else
+				local params = sanitize and sanitize(t.parameters, dialect) or t.parameters
 				out[#out + 1] = {
 					type = "function",
 					name = t.name,
 					description = t.description,
-					parameters = t.parameters,
+					parameters = params,
 					strict = false,
 				}
 			end

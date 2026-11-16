@@ -171,12 +171,14 @@ function M.convert_messages(system, messages, endpoint)
 	return out
 end
 
-function M.convert_tools(tools)
+function M.convert_tools(tools, dialect)
 	local out = {}
+	local sanitize = dialect and require("llm.schema_sanitize").sanitize or nil
 	for _, t in ipairs(tools or {}) do
+		local params = sanitize and sanitize(t.parameters, dialect) or t.parameters
 		out[#out + 1] = {
 			type = "function",
-			["function"] = { name = t.name, description = t.description, parameters = t.parameters },
+			["function"] = { name = t.name, description = t.description, parameters = params },
 		}
 	end
 	return out
@@ -573,13 +575,16 @@ return {
 					})
 				end
 				local model = req.model
+				local schema_sanitize = require("llm.schema_sanitize")
+				local compat_base = llm:base_url(name, ep.base_url)
+				local dialect = schema_sanitize.detect_dialect(name, compat_base, model.id)
 				local body = {
 					model = model.id,
 					messages = M.convert_messages(req.system, req.messages, name),
 					stream = true,
 					stream_options = { include_usage = true },
 				}
-				local tools = M.convert_tools(req.tools)
+				local tools = M.convert_tools(req.tools, dialect)
 				if #tools > 0 then
 					body.tools = tools
 					if req.tool_choice == "none" then
@@ -591,12 +596,18 @@ return {
 					body.max_tokens = req.max_tokens
 				end
 				if req.output_schema ~= nil then
+					local out_dialect = schema_sanitize.detect_dialect(
+						name,
+						compat_base,
+						model.id,
+						{ output_schema = true, strict = true }
+					)
 					body.response_format = {
 						type = "json_schema",
 						json_schema = {
 							name = "mare_output_schema",
 							strict = true,
-							schema = req.output_schema,
+							schema = schema_sanitize.sanitize(req.output_schema, out_dialect),
 						},
 					}
 				end

@@ -283,10 +283,12 @@ function M.convert_messages(messages, no_cache, opts)
 	return out
 end
 
-function M.convert_tools(tools)
+function M.convert_tools(tools, dialect)
 	local out = {}
+	local sanitize = dialect and require("llm.schema_sanitize").sanitize or nil
 	for _, t in ipairs(tools or {}) do
-		local entry = { name = t.name, description = t.description, input_schema = t.parameters }
+		local params = sanitize and sanitize(t.parameters, dialect) or t.parameters
+		local entry = { name = t.name, description = t.description, input_schema = params }
 		if t.defer_loading then
 			entry.defer_loading = true
 		end

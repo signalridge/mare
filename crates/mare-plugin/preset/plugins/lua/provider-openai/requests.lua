@@ -261,9 +261,11 @@ return function(D)
 		if sh and session_value(req) then
 			headers[sh] = session_value(req)
 		end
+		local schema_sanitize = require("llm.schema_sanitize")
+		local oai_dialect = schema_sanitize.detect_dialect(prov.name or "openai", prov.base_url, model.id)
 		local tools = M.convert_tools(req.tools, function(name)
 			return ctx.tools and ctx.tools:get(name)
-		end, { custom = prov.custom_tools ~= false })
+		end, { custom = prov.custom_tools ~= false, dialect = oai_dialect })
 		local supports_ws
 		if prov.supports_web_search ~= nil then
 			supports_ws = prov.supports_web_search == true
@@ -309,12 +311,18 @@ return function(D)
 			body.max_output_tokens = M.output_cap(model, body.instructions, body.input, body.tools)
 		end
 		if req.output_schema ~= nil then
+			local out_dialect = schema_sanitize.detect_dialect(
+				prov.name or "openai",
+				prov.base_url,
+				model.id,
+				{ output_schema = true, strict = true }
+			)
 			body.text = body.text or {}
 			body.text.format = {
 				type = "json_schema",
 				name = "mare_output_schema",
 				strict = true,
-				schema = req.output_schema,
+				schema = schema_sanitize.sanitize(req.output_schema, out_dialect),
 			}
 		end
 		-- the model's parameters (effort → reasoning.effort, verbosity → text.verbosity, only
@@ -532,9 +540,12 @@ return function(D)
 			input = input,
 			parallel_tool_calls = true,
 		}
+		local schema_sanitize = require("llm.schema_sanitize")
+		local oai_dialect =
+			schema_sanitize.detect_dialect(model and model.provider or "openai", url, model and model.id)
 		local tools = M.convert_tools(req.tools or {}, function(name)
 			return ctx.tools and ctx.tools:get(name)
-		end)
+		end, { dialect = oai_dialect })
 		if #tools > 0 then
 			body.tools = tools
 		end

@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use crate::common::*;
 use mare_host::Host;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 mod anthropic_cache_usage;
 mod auth;
@@ -22,6 +22,7 @@ mod reasoning;
 mod request_shape;
 mod retry;
 mod routes;
+mod schema_sanitize;
 mod signature_roundtrip;
 mod streaming;
 mod terminal_event;

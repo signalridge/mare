@@ -17,7 +17,10 @@ return function(D)
 	local function stream(endpoint, req, sink)
 		local model = req.model
 		local max_tokens = req.max_tokens or model.max_output or cfg.default_max_output
-		local tools = M.convert_tools(req.tools)
+		local schema_sanitize = require("llm.schema_sanitize")
+		local ep_name = endpoint.name or endpoint.id or "anthropic"
+		local dialect = schema_sanitize.detect_dialect(ep_name, endpoint.base_url, model.id, { route = "anthropic" })
+		local tools = M.convert_tools(req.tools, dialect)
 		local deferred_tools = {}
 		local has_deferred = false
 		for _, t in ipairs(tools) do
@@ -54,10 +57,16 @@ return function(D)
 		end
 		local guard_tools = require("mare_lib").guard_tool_declarations(body)
 		if req.output_schema ~= nil then
+			local out_dialect = schema_sanitize.detect_dialect(
+				ep_name,
+				endpoint.base_url,
+				model.id,
+				{ route = "anthropic", output_schema = true }
+			)
 			body.output_config = body.output_config or {}
 			body.output_config.format = {
 				type = "json_schema",
-				schema = req.output_schema,
+				schema = schema_sanitize.sanitize(req.output_schema, out_dialect),
 			}
 		end
 		local headers = {
