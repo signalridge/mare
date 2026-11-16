@@ -16,11 +16,12 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use crate::common::*;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -465,32 +466,8 @@ fn redact_key(s: &str, key: &str) -> String {
     if key.is_empty() { s.to_string() } else { s.replace(key, "[REDACTED]") }
 }
 
-fn run_headless_turn(
-    home: &Path,
-    cwd: &Path,
-    model_ref: &str,
-    prompt: &str,
-    resume: Option<&Path>,
-    api_key: &str,
-) -> (Vec<Value>, String) {
-    // replay and MARE_RECORD=1 both talk to a local server (the recorder proxies in-process)
-    let mut cmd = mare_cmd();
-    cmd.args(["-p", "--json", "--permission", "auto", "--model", model_ref, "--effort", "high"]);
-    if let Some(p) = resume {
-        cmd.args(["--resume", &p.to_string_lossy()]);
-    }
-    cmd.arg(prompt).current_dir(cwd).env("MARE_HOME", home).env("OPENCODE_API_KEY", api_key).stdin(Stdio::null());
-    let out = cmd.output().unwrap();
-    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
-    let stderr = redact_key(&String::from_utf8_lossy(&out.stderr), api_key);
-    assert!(out.status.success(), "mare -p failed (status={}):\nstderr:\n{stderr}\nstdout:\n{stdout}", out.status);
-    let events: Vec<Value> = stdout
-        .lines()
-        .filter(|l| !l.trim().is_empty())
-        .map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("invalid JSON line ({e}): {l}")))
-        .collect();
-    (events, stdout)
-}
+const HEADLESS_TURN_TIMEOUT: Duration = Duration::from_secs(180);
+const RPC_COMPACT_TIMEOUT: Duration = Duration::from_secs(120);
 
 async fn run_headless_turn_async(
     home: PathBuf,
@@ -500,92 +477,138 @@ async fn run_headless_turn_async(
     resume: Option<PathBuf>,
     api_key: String,
 ) -> (Vec<Value>, String) {
-    tokio::task::spawn_blocking(move || {
-        run_headless_turn(&home, &cwd, &model_ref, &prompt, resume.as_deref(), &api_key)
-    })
-    .await
-    .unwrap()
+    // replay and MARE_RECORD=1 both talk to a local server (the recorder proxies in-process)
+    let mut std_cmd = mare_cmd();
+    std_cmd.args(["-p", "--json", "--permission", "auto", "--model", &model_ref, "--effort", "high"]);
+    if let Some(p) = resume.as_deref() {
+        std_cmd.args(["--resume", &p.to_string_lossy()]);
+    }
+    std_cmd
+        .arg(&prompt)
+        .current_dir(&cwd)
+        .env("MARE_HOME", &home)
+        .env("OPENCODE_API_KEY", &api_key)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let mut cmd = tokio::process::Command::from(std_cmd);
+    cmd.kill_on_drop(true);
+    let child = cmd.spawn().unwrap();
+    let out = tokio::time::timeout(HEADLESS_TURN_TIMEOUT, child.wait_with_output())
+        .await
+        .unwrap_or_else(|_| panic!("mare -p timed out after {HEADLESS_TURN_TIMEOUT:?}"))
+        .unwrap();
+
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    let stderr = redact_key(&String::from_utf8_lossy(&out.stderr), &api_key);
+    assert!(out.status.success(), "mare -p failed (status={}):\nstderr:\n{stderr}\nstdout:\n{stdout}", out.status);
+    let events: Vec<Value> = stdout
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("invalid JSON line ({e}): {l}")))
+        .collect();
+    (events, stdout)
 }
 
-fn run_rpc_compact(home: &Path, cwd: &Path, model_ref: &str, sess_path: &Path, api_key: &str) {
-    use std::io::{BufRead as _, BufReader};
+async fn read_rpc_reply_with_deadline<R: AsyncBufRead + Unpin>(
+    reader: &mut R,
+    expected_id: i64,
+    deadline: tokio::time::Instant,
+) -> Result<Value, String> {
+    let mut line = String::new();
+    loop {
+        line.clear();
+        let n = tokio::time::timeout_at(deadline, reader.read_line(&mut line))
+            .await
+            .map_err(|_| format!("timed out waiting for RPC reply id={expected_id}"))?
+            .map_err(|e| format!("error reading RPC stdout waiting for id={expected_id}: {e}"))?;
+        if n == 0 {
+            return Err(format!("mare --rpc closed stdout waiting for id={expected_id}"));
+        }
+        if line.trim().is_empty() {
+            continue;
+        }
+        let frame: Value = serde_json::from_str(&line).map_err(|e| format!("invalid RPC JSON line ({e}): {line}"))?;
+        if frame.get("id").and_then(|v| v.as_i64()) == Some(expected_id) {
+            return Ok(frame);
+        }
+    }
+}
 
-    let mut child = mare_cmd()
+async fn run_rpc_compact_async(home: PathBuf, cwd: PathBuf, model_ref: String, sess_path: PathBuf, api_key: String) {
+    let mut std_cmd = mare_cmd();
+    std_cmd
         .args([
             "--rpc",
             "--permission",
             "auto",
             "--model",
-            model_ref,
+            &model_ref,
             "--effort",
             "high",
             "--resume",
             &sess_path.to_string_lossy(),
         ])
-        .current_dir(cwd)
-        .env("MARE_HOME", home)
-        .env("OPENCODE_API_KEY", api_key)
+        .current_dir(&cwd)
+        .env("MARE_HOME", &home)
+        .env("OPENCODE_API_KEY", &api_key)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+        .stderr(Stdio::piped());
 
+    let mut cmd = tokio::process::Command::from(std_cmd);
+    cmd.kill_on_drop(true);
+    let mut child = cmd.spawn().unwrap();
     let mut stdin = child.stdin.take().unwrap();
     let mut reader = BufReader::new(child.stdout.take().unwrap());
+    let deadline = tokio::time::Instant::now() + RPC_COMPACT_TIMEOUT;
 
-    let read_reply = |reader: &mut BufReader<std::process::ChildStdout>, expected_id: i64| -> Value {
-        let mut line = String::new();
-        loop {
-            line.clear();
-            let n = reader.read_line(&mut line).unwrap();
-            assert!(n > 0, "mare --rpc closed stdout waiting for id={expected_id}");
-            if line.trim().is_empty() {
-                continue;
-            }
-            let frame: Value =
-                serde_json::from_str(&line).unwrap_or_else(|e| panic!("invalid RPC JSON line ({e}): {line}"));
-            if frame.get("id").and_then(|v| v.as_i64()) == Some(expected_id) {
-                return frame;
-            }
+    let run_result: Result<std::process::Output, String> = async {
+        stdin
+            .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}\n")
+            .await
+            .map_err(|e| format!("failed writing initialize: {e}"))?;
+        stdin.flush().await.map_err(|e| format!("failed flushing initialize: {e}"))?;
+        let init_reply = read_rpc_reply_with_deadline(&mut reader, 1, deadline).await?;
+        if init_reply.get("error").is_some() {
+            return Err(format!("RPC initialize returned error: {init_reply}"));
         }
-    };
 
-    writeln!(stdin, r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{}}}}"#).unwrap();
-    stdin.flush().unwrap();
-    let init_reply = read_reply(&mut reader, 1);
-    assert!(init_reply.get("error").is_none(), "RPC initialize returned error: {init_reply}");
+        stdin
+            .write_all(
+                b"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"compact\",\"params\":{\"instructions\":\"Preserve the summary of corpus.txt.\"}}\n",
+            )
+            .await
+            .map_err(|e| format!("failed writing compact: {e}"))?;
+        stdin.flush().await.map_err(|e| format!("failed flushing compact: {e}"))?;
+        let compact_reply = read_rpc_reply_with_deadline(&mut reader, 2, deadline).await?;
+        if compact_reply.get("error").is_some() {
+            return Err(format!("RPC compact returned error: {compact_reply}"));
+        }
+        if compact_reply.pointer("/result/ok").and_then(|v| v.as_bool()) != Some(true) {
+            return Err(format!("RPC compact did not succeed: {compact_reply}"));
+        }
 
-    writeln!(
-        stdin,
-        r#"{{"jsonrpc":"2.0","id":2,"method":"compact","params":{{"instructions":"Preserve the summary of corpus.txt."}}}}"#
-    )
-    .unwrap();
-    stdin.flush().unwrap();
-    let compact_reply = read_reply(&mut reader, 2);
-    assert!(compact_reply.get("error").is_none(), "RPC compact returned error: {compact_reply}");
+        stdin
+            .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"shutdown\",\"params\":{}}\n")
+            .await
+            .map_err(|e| format!("failed writing shutdown: {e}"))?;
+        stdin.flush().await.map_err(|e| format!("failed flushing shutdown: {e}"))?;
+        let _ = read_rpc_reply_with_deadline(&mut reader, 3, deadline).await?;
+        drop(stdin);
+        drop(reader);
 
-    writeln!(stdin, r#"{{"jsonrpc":"2.0","id":3,"method":"shutdown","params":{{}}}}"#).unwrap();
-    stdin.flush().unwrap();
-    let _ = read_reply(&mut reader, 3);
-    drop(stdin);
-    drop(reader);
+        tokio::time::timeout_at(deadline, child.wait_with_output())
+            .await
+            .map_err(|_| format!("mare --rpc compact wait timed out after {RPC_COMPACT_TIMEOUT:?}"))?
+            .map_err(|e| format!("failed waiting on mare --rpc compact: {e}"))
+    }
+    .await;
 
-    let out = child.wait_with_output().unwrap();
-    let stderr = redact_key(&String::from_utf8_lossy(&out.stderr), api_key);
+    let out = run_result.unwrap_or_else(|err| panic!("{err}"));
+    let stderr = redact_key(&String::from_utf8_lossy(&out.stderr), &api_key);
     assert!(out.status.success(), "mare --rpc compact failed (status={}):\nstderr:\n{stderr}", out.status);
-}
-
-async fn run_rpc_compact_async(
-    home: PathBuf,
-    cwd: PathBuf,
-    model_ref: String,
-    sess_path: PathBuf,
-    api_key: String,
-) {
-    tokio::task::spawn_blocking(move || run_rpc_compact(&home, &cwd, &model_ref, &sess_path, &api_key))
-        .await
-        .unwrap();
 }
 
 async fn run_replay_case(
@@ -657,7 +680,7 @@ async fn run_replay_case_from_path(
             turns: vec![RecordedTurn { responses: turn1_responses }, RecordedTurn { responses: turn2_responses }],
         };
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, serde_json::to_string_pretty(&corpus).unwrap() + "\n").unwrap();
+        std::fs::write(path, serde_json::to_string_pretty(&corpus).unwrap() + "\n").unwrap();
         return;
     }
 
@@ -806,8 +829,15 @@ async fn run_replay_case_from_path(
             "resumed request missing compaction summary ({summary:?}): {resume_body_raw}"
         );
     } else {
-        verify_resume_request_history(route, &resume_body, prompt_turn1, prompt_turn2, text1, expect_thinking_on_resume)
-            .unwrap_or_else(|err| panic!("resume request history check failed ({route}): {err}\n{resume_body_raw}"));
+        verify_resume_request_history(
+            route,
+            &resume_body,
+            prompt_turn1,
+            prompt_turn2,
+            text1,
+            expect_thinking_on_resume,
+        )
+        .unwrap_or_else(|err| panic!("resume request history check failed ({route}): {err}\n{resume_body_raw}"));
     }
 
     let full_sess_text = std::fs::read_to_string(&sess_path).unwrap();
@@ -1021,4 +1051,31 @@ fn replay_resume_history_check_rejects_omitted_tool_history() {
         ]
     });
     assert!(verify_resume_request_history("openai-completions", &completions_no_tool, p1, p2, reply, false).is_err());
+}
+
+#[tokio::test]
+async fn replay_rpc_reply_deadline_bounds_hung_and_chatty_streams() {
+    local(async {
+        let (_writer, reader_half) = tokio::io::duplex(256);
+        let mut reader = BufReader::new(reader_half);
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(100);
+        let err = read_rpc_reply_with_deadline(&mut reader, 1, deadline).await.unwrap_err();
+        assert!(err.contains("timed out"), "expected timeout error, got: {err}");
+
+        let (mut writer, reader_half) = tokio::io::duplex(1024);
+        let writer_task = tokio::spawn(async move {
+            loop {
+                if writer.write_all(b"{\"jsonrpc\":\"2.0\",\"method\":\"event\",\"params\":{}}\n").await.is_err() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        });
+        let mut reader = BufReader::new(reader_half);
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(120);
+        let err = read_rpc_reply_with_deadline(&mut reader, 42, deadline).await.unwrap_err();
+        assert!(err.contains("timed out"), "expected timeout error on chatty stream, got: {err}");
+        writer_task.abort();
+    })
+    .await;
 }
