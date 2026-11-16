@@ -830,7 +830,7 @@ fn acp_prompt_preserves_origin_and_does_not_attach_files_without_permissions() {
     let ws = tempfile::tempdir().unwrap();
     std::fs::write(ws.path().join("secret.txt"), "acp-top-secret-body").unwrap();
 
-    let mut cmd = Command::new(mare_bin());
+    let mut cmd = mare_cmd();
     cmd.args(["--model", "faux/echo", "acp"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &faux_path)
@@ -920,7 +920,7 @@ fn acp_prompt_resets_jobs_max_wakeups() {
     .unwrap();
     let ws = tempfile::tempdir().unwrap();
 
-    let mut cmd = Command::new(mare_bin());
+    let mut cmd = mare_cmd();
     cmd.args(["--yolo", "--model", "faux/echo", "acp"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &faux_path)

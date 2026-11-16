@@ -1273,7 +1273,7 @@ async fn cli_print_cd_spaced_file_ref_and_policy_matrix() {
     )
     .unwrap();
 
-    let out_spaced = std::process::Command::new(env!("CARGO_BIN_EXE_mare"))
+    let out_spaced = mare_cmd()
         .current_dir(tmp.path())
         .env("MARE_HOME", &home)
         .env("MARE_DEV_PLUGINS", concat!(env!("CARGO_MANIFEST_DIR"), "/../mare-plugin/preset/plugins"))
@@ -1284,7 +1284,7 @@ async fn cli_print_cd_spaced_file_ref_and_policy_matrix() {
     let stdout_spaced = String::from_utf8_lossy(&out_spaced.stdout);
     assert!(stdout_spaced.contains("spaced-file-contents"), "expected spaced @file under -C: {stdout_spaced}");
 
-    let out_matrix = std::process::Command::new(env!("CARGO_BIN_EXE_mare"))
+    let out_matrix = mare_cmd()
         .current_dir(tmp.path())
         .env("MARE_HOME", &home)
         .env("MARE_DEV_PLUGINS", concat!(env!("CARGO_MANIFEST_DIR"), "/../mare-plugin/preset/plugins"))

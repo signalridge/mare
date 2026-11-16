@@ -772,7 +772,7 @@ fn primary_rpc_prompt_resets_jobs_max_wakeups() {
         .to_string(),
     )
     .unwrap();
-    let mut cmd = Command::new(mare_bin());
+    let mut cmd = mare_cmd();
     cmd.args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &faux)
@@ -911,7 +911,7 @@ fn wait_end<W: std::io::Write>(
 #[cfg(unix)]
 #[test]
 fn wait_end_times_out_and_kills_hung_child_before_collecting_diagnostics() {
-    let mut child = Command::new("sh")
+    let mut child = std::process::Command::new("sh")
         .args(["-c", "echo hung-diag >&2; exec sleep 60"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -960,7 +960,7 @@ fn wait_end_kills_descendant_holding_stderr_and_returns_diagnostics_within_deadl
 
     let dir = tempfile::tempdir().unwrap();
     let pid_file = dir.path().join("descendant.pid");
-    let mut cmd = Command::new("sh");
+    let mut cmd = std::process::Command::new("sh");
     cmd.args([
         "-c",
         "echo hung-diag >&2; sleep 60 & echo $! > \"$1.tmp\" && mv \"$1.tmp\" \"$1\"; exec sleep 60",
@@ -1034,7 +1034,7 @@ fn wait_end_kills_descendant_holding_stderr_and_returns_diagnostics_within_deadl
 #[cfg(unix)]
 #[test]
 fn read_stderr_bounded_enforces_timeout_and_byte_cap() {
-    let mut sleeping = Command::new("sh")
+    let mut sleeping = std::process::Command::new("sh")
         .args(["-c", "echo partial-diag >&2; exec sleep 60"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -1051,7 +1051,7 @@ fn read_stderr_bounded_enforces_timeout_and_byte_cap() {
     assert!(bounded.contains("[stderr read timed out]"), "expected timeout marker in bounded stderr: {bounded:?}");
     assert!(elapsed < std::time::Duration::from_secs(1), "bounded read took too long: {elapsed:?}");
 
-    let mut noisy = Command::new("sh")
+    let mut noisy = std::process::Command::new("sh")
         .args(["-c", "head -c 80000 /dev/zero | tr '\\0' 'a' >&2"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -1096,7 +1096,7 @@ fn pid_stopped(pid: libc::pid_t) -> bool {
 #[cfg(unix)]
 #[test]
 fn pid_stopped_treats_unreaped_zombie_as_stopped() {
-    let mut running = Command::new("sleep")
+    let mut running = std::process::Command::new("sleep")
         .arg("60")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -1109,7 +1109,7 @@ fn pid_stopped_treats_unreaped_zombie_as_stopped() {
     let _ = running.wait();
     assert!(pid_stopped(running_pid), "killed and reaped process {running_pid} must be treated as stopped");
 
-    let mut zombie_child = Command::new("sh")
+    let mut zombie_child = std::process::Command::new("sh")
         .args(["-c", "exit 0"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
