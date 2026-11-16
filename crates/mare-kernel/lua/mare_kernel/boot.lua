@@ -158,6 +158,7 @@ return function(prims)
 		local list = rows()
 		local failures = {}
 		local running = false
+		local restarted = {}
 		if name then
 			for _, item in ipairs(loader():dump()) do
 				if item.id == name and item.state ~= nil and item.state ~= "NONE" then
@@ -173,10 +174,32 @@ return function(prims)
 				failures[#failures + 1] = "plugin " .. name .. " failed: " .. tostring(err)
 			end
 		else
+			-- which rows restart. With definition fingerprints on the rows (`row.fingerprint`:
+			-- the definition source and its lua/ modules, rows.rs), a full reload restarts only
+			-- the rows whose fingerprint changed, as Cordis' HMR does; their dependents follow
+			-- through cordis' dependency tracking, and every other fiber stays as it is. Rows
+			-- without fingerprints (older rows.rs) fall back to Rust's target list.
 			local restart = {}
-			for _, t in ipairs(targets or {}) do
-				restart[t] = true
+			local old = {}
+			for _, row in ipairs(loader().root.data) do
+				old[row.id] = row
 			end
+			local fingerprinted = false
+			for _, row in ipairs(list) do
+				if row.fingerprint ~= nil then
+					fingerprinted = true
+					local before = old[row.id]
+					if before and before.fingerprint ~= nil and before.fingerprint ~= row.fingerprint then
+						restart[row.id] = true
+					end
+				end
+			end
+			if not fingerprinted then
+				for _, t in ipairs(targets or {}) do
+					restart[t] = true
+				end
+			end
+			restarted = restart
 			-- one at a time, last row first: first the rows that are gone (the old path unloaded
 			-- them before reloading), then the targets
 			local current = {}
@@ -208,8 +231,14 @@ return function(prims)
 			failures[#failures + 1] = f
 		end
 		local applied = {}
-		for _, t in ipairs(targets or (name and { name } or {})) do
-			applied[#applied + 1] = t
+		if name then
+			applied[1] = name
+		else
+			for _, row in ipairs(list) do
+				if restarted[row.id] then
+					applied[#applied + 1] = row.id
+				end
+			end
 		end
 		return { applied = applied, failures = failures }
 	end

@@ -299,10 +299,20 @@ return function(prims, hooks)
 			inject = inject,
 			provide = def.provide,
 			apply = function(ctx, config)
+				-- the plugin's lua/ dir, again on every apply: the previous fiber's unload dropped it
+				-- together with its modules (unload_modules), possibly after this definition's
+				-- component was built
+				if prims.module_dir then
+					prims.module_dir(def.name)
+				end
 				local owner = prims.owner.open(def.name, origin or "builtin")
 				ctx:effect(function()
 					return function()
 						prims.owner.close(owner)
+						-- its modules go with it (the next apply requires their current files)
+						if prims.unload_modules then
+							prims.unload_modules(def.name)
+						end
 					end
 				end, "owner")
 				if not apply then

@@ -13,6 +13,7 @@ typed part as their config. Not listed (the boot fragment's own): `capture`, `sp
 | entry | |
 |---|---|
 | `handler_failed(plugin, what, err)` | report a plugin callback's error: problem line, log, `kernel/error` |
+| `unload_modules(name)` | drop the plugin's modules from `package.loaded` (called when its fiber unloads) |
 | `mark_active(name, owner \| nil)` | transitional: the kernel's active set follows the fibers |
 
 The owner, event, definition and reload tables are in [the prims types](../../../crates/mare-plugin/preset/types/mare/host/prims.lua). The rows are in [the loader host plugin](host-loader.md).

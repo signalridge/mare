@@ -159,6 +159,18 @@ pub(crate) fn prims(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> mlua::Re
             Ok(())
         })?,
     )?;
+    // a plugin's modules leave `package.loaded` when its fiber unloads (the old path's
+    // dispose_plugin did this), so the next apply requires their current files
+    let k = kernel.clone();
+    t.set(
+        "unload_modules",
+        lua.create_function(move |_, name: String| {
+            if let Some(kernel) = Kernel::from_weak(&k) {
+                kernel.unload_modules(&name);
+            }
+            Ok(())
+        })?,
+    )?;
     // a plugin callback's error, reported like the old path did (problems, log, `kernel/error`)
     let k = kernel.clone();
     t.set(

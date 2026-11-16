@@ -16,6 +16,11 @@ local KernelPrims = {}
 ---@param err string
 function KernelPrims.handler_failed(plugin, what, err) end
 
+--- Drop plugin `name`'s modules from `package.loaded`; the next `require` reads their files
+--- again. The transition layer calls it when a plugin's fiber unloads.
+---@param name string
+function KernelPrims.unload_modules(name) end
+
 --- Transitional (CK-2, removed when the plugin-state work lands): mark plugin `name` active with
 --- its owner id in the kernel's active set, or inactive with `nil`.
 ---@param name string
