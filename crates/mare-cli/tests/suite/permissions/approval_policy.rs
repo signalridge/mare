@@ -2487,16 +2487,20 @@ async fn parent_tool_approval_allow_does_not_bypass_shared_deny_rule_for_child()
         b.opts.project_trusted = true;
         let h = b.build().await;
         expose(&h);
-        let decision: String = eval(
+        // The child's write reaches the parent's policy gate, which allows it with no host to
+        // ask; the shared forbidden rule must still decide (SPEC 5.9.0: only the answer can
+        // allow, and after it only deny/narrow). Observe the path, not just the missing file.
+        let observed: String = eval(
             &h,
             r#"
-            local decision
+            local gate_calls, results, tool_result = 0, {}, nil
             C:inject("permissions"):add_rules({ { tool = "write", decision = "forbidden", justification = "no writes" } })
-            C:on("tool/approval", function()
+            C:on("tool/approval", function(call)
+                if call.origin and call.name == "write" then gate_calls = gate_calls + 1 end
                 return { decision = "allow", source = "policy" }
             end)
-            C:on("tool/approval-result", function(ev)
-                decision = ev.decision
+            C:on_local("tool/approval-result", function(ev)
+                if ev.origin then results[#results + 1] = { decision = ev.decision, source = ev.source } end
             end)
             local child_script = {
                 { tool_calls = {{ name = "write", arguments = { path = "child-shared-deny.txt", content = "nope" } }} },
@@ -2510,15 +2514,23 @@ async fn parent_tool_approval_allow_does_not_bypass_shared_deny_rule_for_child()
                     plugins = { ["provider-faux"] = { script_json = mare.json.encode(child_script) } }
                 }
             })
-            child:wait()
-            return decision or "none"
+            local res = child:wait()
+            for _, m in ipairs(res.messages or {}) do
+                if m.role == "tool_result" then tool_result = { is_error = m.is_error == true } end
+            end
+            return mare.json.encode({ gate_calls = gate_calls, results = results, tool_result = tool_result })
             "#,
         )
         .await;
-        assert!(
-            !env.cwd.join("child-shared-deny.txt").exists(),
-            "parent tool/approval allow must not bypass shared forbidden rule for child (decision={decision})"
+        let observed: serde_json::Value = serde_json::from_str(&observed).unwrap();
+        assert!(observed["gate_calls"].as_i64().unwrap() >= 1, "the child's write must reach the parent gate: {observed}");
+        assert_eq!(
+            observed["results"],
+            json!([{ "decision": "deny", "source": "rule" }]),
+            "the shared rule, not the gate's allow, decides the child's call: {observed}"
         );
+        assert_eq!(observed["tool_result"], json!({ "is_error": true }), "{observed}");
+        assert!(!env.cwd.join("child-shared-deny.txt").exists());
         h.shutdown().await;
     })
     .await
