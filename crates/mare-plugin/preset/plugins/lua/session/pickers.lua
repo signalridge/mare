@@ -52,6 +52,9 @@ return function(D)
 				open_transcript = function(path, title)
 					return session.open_transcript(session, ctx, path, title)
 				end,
+				switching = function()
+					return D.store.switching()
+				end,
 			})
 		end
 		return browser
@@ -83,7 +86,14 @@ return function(D)
 		return session_browser().short_id(id)
 	end
 	after_pick = function(s, opts)
-		load_file(s.path, s)
+		local ok, err = pcall(load_file, s.path, s)
+		if not ok then
+			if opts and opts.propagate_error then
+				error(err, 0)
+			end
+			ui.notify(type(err) == "table" and err.message or tostring(err), "warning")
+			return
+		end
 		-- --fork-session: continue in a copy (a session that had to be forked anyway already is)
 		if opts and opts.fork and S.path == s.path then
 			session.fork(session, ctx, nil, true, opts.fork)

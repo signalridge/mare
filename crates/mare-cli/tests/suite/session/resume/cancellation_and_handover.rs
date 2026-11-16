@@ -768,3 +768,377 @@ async fn locked_fork_keeps_the_selected_working_directory() {
     })
     .await
 }
+
+#[tokio::test]
+async fn resume_rejected_during_active_session_switch_emits_ui_notice() {
+    local(async {
+        let env = TestEnv::new().await;
+        let target_a = env.write_session("switch-a.jsonl", &[msg("a1", None, "user", "SESSION-A")]);
+        let target_b = env.write_session("switch-b.jsonl", &[msg("b1", None, "user", "SESSION-B")]);
+        let h = env.host().faux(json!([])).build().await;
+        expose(&h);
+        fake_ui(&h).await;
+        global(&h, "CM", h.service_table("commands").unwrap());
+        global(&h, "TARGET_A", target_a.to_string_lossy().to_string());
+        global(&h, "TARGET_B", target_b.to_string_lossy().to_string());
+        exec(
+            &h,
+            r#"
+            CHANGED_TX, CHANGED_RX = mare.task.channel()
+            RELEASE_TX, RELEASE_RX = mare.task.channel()
+            LOADED_COUNT = 0
+            C:on("session/changed", function(e)
+                if e.reason == "resume" then
+                    CHANGED_TX:send(true)
+                    RELEASE_RX:recv()
+                end
+            end)
+            C:on("session/loaded", function()
+                LOADED_COUNT = LOADED_COUNT + 1
+            end)
+            LOAD_TASK = mare.task.spawn(function()
+                S:load(nil, TARGET_A)
+            end)
+            assert(mare.task.timeout(2000, function() return CHANGED_RX:recv() end), "switch did not reach barrier")
+            assert(S:switching(nil), "expected session switch to be active")
+        "#,
+        )
+        .await;
+
+        exec(
+            &h,
+            r#"
+            N = {}
+            CM:run(nil, "/resume " .. TARGET_B)
+            mare.task.yield()
+        "#,
+        )
+        .await;
+        let arg_notices = notices(&h).await;
+        assert!(
+            arg_notices.to_lowercase().contains("switch"),
+            "expected visible UI notice for `/resume <path>` during switch, got: {arg_notices:?}"
+        );
+
+        exec(
+            &h,
+            r#"
+            N = {}
+            CM:run(nil, "/resume")
+            mare.task.yield()
+        "#,
+        )
+        .await;
+        let picker_notices = notices(&h).await;
+        assert!(
+            picker_notices.to_lowercase().contains("switch"),
+            "expected visible UI notice for `/resume` during switch, got: {picker_notices:?}"
+        );
+
+        exec(&h, "RELEASE_TX:send(true); LOAD_TASK:wait()").await;
+        wait_until(WAIT_SECS, "first switch completes", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return not S:switching(nil) and LOADED_COUNT == 1").await }
+        })
+        .await;
+        let active: String = eval(&h, "return S:info(nil).path").await;
+        assert_eq!(active, target_a.to_string_lossy());
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn startup_picker_load_failure_aborts_startup_without_naming_wrong_session() {
+    local(async {
+        let env = TestEnv::new().await;
+        let target = env.write_session("startup-target.jsonl", &[msg("m1", None, "user", "TARGET-HISTORY")]);
+        let plugins_dir = env.config_dir().join("plugins");
+        std::fs::create_dir_all(&plugins_dir).unwrap();
+        let target_escaped = serde_json::to_string(&target.to_string_lossy().to_string()).unwrap();
+        std::fs::write(
+            plugins_dir.join("startup_picker_fail.lua"),
+            format!(
+                r#"
+return {{
+    name = "startup-picker-fail-probe",
+    apply = function(ctx)
+        mare.g.STARTUP_NOTICES = {{}}
+        mare.g.SESSION_START_EVENTS = {{}}
+        mare.ui.connected = function() return true end
+        mare.ui.notify = function(msg)
+            local t = mare.g.STARTUP_NOTICES or {{}}
+            t[#t + 1] = tostring(msg)
+            mare.g.STARTUP_NOTICES = t
+        end
+        mare.ui.select = function(opts)
+            if opts and opts.title == "Resume session" then
+                os.remove({target_escaped})
+                return 2
+            end
+            return nil
+        end
+        ctx:on("session/start", function(e)
+            mare.g.SESSION_START_EVENTS[#mare.g.SESSION_START_EVENTS + 1] = e
+        end)
+    end,
+}}
+"#
+            ),
+        )
+        .unwrap();
+        let h = env
+            .host()
+            .user_config(true)
+            .faux(json!([]))
+            .args(json!({ "resume": "", "fork_session": true, "name": "SHOULD-NOT-APPLY" }))
+            .build()
+            .await;
+        expose(&h);
+        let (name, resume_error, start_count, resumed_start_count, notices_text): (
+            Option<String>,
+            Option<String>,
+            i64,
+            i64,
+            String,
+        ) = eval(
+            &h,
+            r#"
+                local info = S:info(nil)
+                local starts = #(mare.g.SESSION_START_EVENTS or {})
+                local resumed_starts = 0
+                for _, e in ipairs(mare.g.SESSION_START_EVENTS or {}) do
+                    if e.resumed then
+                        resumed_starts = resumed_starts + 1
+                    end
+                end
+                return info.name, info.resume_error, starts, resumed_starts, table.concat(mare.g.STARTUP_NOTICES or {}, "\n")
+            "#,
+        )
+        .await;
+        assert_eq!(name, None, "failed startup picker load must not name the unresumed session");
+        assert!(
+            resume_error.as_deref().is_some_and(|e| !e.is_empty()),
+            "expected startup resume_error when picker load fails, got: {resume_error:?}"
+        );
+        assert_eq!(resumed_start_count, 0, "must not emit resumed session/start on failure (starts={start_count})");
+        assert!(
+            !notices_text.is_empty(),
+            "expected visible UI notice on startup picker failure (resume_error={resume_error:?})"
+        );
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn startup_picker_post_publish_failure_aborts_without_resumed_start() {
+    local(async {
+        let env = TestEnv::new().await;
+        let _target = env.write_session(
+            "startup-post-publish.jsonl",
+            &[
+                json!({
+                    "type": "custom",
+                    "id": "m2",
+                    "parent": null,
+                    "kind": "sandbox/mode",
+                    "scope": "session",
+                    "provenance": "session-host",
+                    "data": { "level": "read-only" }
+                }),
+                msg("m1", Some("m2"), "user", "TARGET-HISTORY"),
+            ],
+        );
+        let plugins_dir = env.config_dir().join("plugins");
+        std::fs::create_dir_all(&plugins_dir).unwrap();
+        std::fs::write(
+            plugins_dir.join("startup_post_publish_fail.lua"),
+            r#"
+return {
+    name = "startup-post-publish-fail-probe",
+    apply = function(ctx)
+        mare.g.STARTUP_NOTICES = {}
+        mare.g.SESSION_START_EVENTS = {}
+        mare.ui.connected = function() return true end
+        mare.ui.notify = function(msg)
+            local t = mare.g.STARTUP_NOTICES or {}
+            t[#t + 1] = tostring(msg)
+            mare.g.STARTUP_NOTICES = t
+        end
+        mare.ui.select = function(opts)
+            if opts and opts.title == "Resume session" then
+                return 2
+            end
+            return nil
+        end
+        local orig_set = mare.proc.sandbox.set_current
+        mare.proc.sandbox.set_current = function(spec)
+            orig_set(spec)
+            error("injected post-publish failure", 0)
+        end
+        ctx:on("session/start", function(e)
+            local t = mare.g.SESSION_START_EVENTS or {}
+            t[#t + 1] = e
+            mare.g.SESSION_START_EVENTS = t
+        end)
+    end,
+}
+"#,
+        )
+        .unwrap();
+        let h = env
+            .host()
+            .user_config(true)
+            .faux(json!([]))
+            .args(json!({ "resume": "", "name": "SHOULD-NOT-APPLY" }))
+            .build()
+            .await;
+        expose(&h);
+        let (name, resume_error, start_count, resumed_start_count, notices_text): (
+            Option<String>,
+            Option<String>,
+            i64,
+            i64,
+            String,
+        ) = eval(
+            &h,
+            r#"
+                local info = S:info(nil)
+                local starts = #(mare.g.SESSION_START_EVENTS or {})
+                local resumed_starts = 0
+                for _, e in ipairs(mare.g.SESSION_START_EVENTS or {}) do
+                    if e.resumed then
+                        resumed_starts = resumed_starts + 1
+                    end
+                end
+                return info.name, info.resume_error, starts, resumed_starts, table.concat(mare.g.STARTUP_NOTICES or {}, "\n")
+            "#,
+        )
+        .await;
+        assert_eq!(name, None, "post-publish startup picker failure must not apply --name");
+        assert!(
+            resume_error.as_deref().is_some_and(|e| e.contains("injected post-publish failure")),
+            "expected startup resume_error on post-publish failure, got: {resume_error:?}"
+        );
+        assert_eq!(resumed_start_count, 0, "must not emit resumed session/start on post-publish failure (starts={start_count})");
+        assert_eq!(start_count, 0, "must not emit session/start when startup failed");
+        assert!(!notices_text.is_empty(), "expected visible UI notice on post-publish failure");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn resume_late_switch_race_after_entry_check_emits_ui_notice() {
+    local(async {
+        let env = TestEnv::new().await;
+        let target_a = env.write_session("race-a.jsonl", &[msg("a1", None, "user", "RACE-A")]);
+        let target_b = env.write_session("race-b.jsonl", &[msg("b1", None, "user", "RACE-B")]);
+        std::fs::write(
+            &target_a,
+            std::fs::read_to_string(&target_a).unwrap().replacen("\"id\":\"s1\"", "\"id\":\"race-a\"", 1),
+        )
+        .unwrap();
+        std::fs::write(
+            &target_b,
+            std::fs::read_to_string(&target_b).unwrap().replacen("\"id\":\"s1\"", "\"id\":\"race-b\"", 1),
+        )
+        .unwrap();
+        let h = env.host().faux(json!([])).build().await;
+        expose(&h);
+        fake_ui(&h).await;
+        global(&h, "CM", h.service_table("commands").unwrap());
+        global(&h, "TARGET_A", target_a.to_string_lossy().to_string());
+        global(&h, "TARGET_B", target_b.to_string_lossy().to_string());
+        exec(
+            &h,
+            r#"
+            A_CHANGED_TX, A_CHANGED_RX = mare.task.channel()
+            A_RELEASE_TX, A_RELEASE_RX = mare.task.channel()
+            B_GATE_TX, B_GATE_RX = mare.task.channel()
+            B_RELEASE_TX, B_RELEASE_RX = mare.task.channel()
+            HOLD_B_GATE = false
+            C:on("session/before-switch", function(e)
+                if HOLD_B_GATE and e and type(e.target_path) == "string" and e.target_path:find("race%-b%.jsonl$") then
+                    HOLD_B_GATE = false
+                    B_GATE_TX:send(true)
+                    B_RELEASE_RX:recv()
+                end
+                return { decision = "allow" }
+            end)
+            C:on("session/changed", function(e)
+                local p = S:info(nil).path or ""
+                if e.reason == "resume" and p:find("race%-a%.jsonl$") then
+                    A_CHANGED_TX:send(true)
+                    A_RELEASE_RX:recv()
+                end
+            end)
+        "#,
+        )
+        .await;
+
+        // 1. Direct `/resume <path>` race: passes `refuse_busy`, pauses before `begin_switch`,
+        //    then `TARGET_A` enters `begin_switch` before `TARGET_B` resumes.
+        exec(
+            &h,
+            r#"
+            N = {}
+            HOLD_B_GATE = true
+            CM:run(nil, "/resume " .. TARGET_B)
+            assert(mare.task.timeout(2000, function() return B_GATE_RX:recv() end), "direct /resume did not reach gate")
+            LOAD_A = mare.task.spawn(function() S:load(nil, TARGET_A) end)
+            assert(mare.task.timeout(2000, function() return A_CHANGED_RX:recv() end), "TARGET_A did not enter switch")
+            B_RELEASE_TX:send(true)
+        "#,
+        )
+        .await;
+        wait_until(WAIT_SECS, "direct /resume late-race notice", || {
+            let h = h.clone();
+            async move { notices(&h).await.to_lowercase().contains("switch") }
+        })
+        .await;
+        exec(&h, "A_RELEASE_TX:send(true); LOAD_A:wait()").await;
+
+        // 2. Picker `/resume` race: `after_pick` passes `refuse_busy`, pauses before `begin_switch`,
+        //    then `TARGET_A` (via another session) or `S:load` enters `begin_switch`.
+        exec(
+            &h,
+            r#"
+            N = {}
+            HOLD_B_GATE = true
+            SELECT_DBG = "not-called"
+            mare.ui.select = function(opts)
+                SELECT_DBG = "title=" .. tostring(opts and opts.title)
+                if opts and opts.title == "Resume session" then
+                    local items = (opts.tabs and opts.tabs[1] and opts.tabs[1].items) or opts.items or {}
+                    SELECT_DBG = SELECT_DBG .. " count=" .. tostring(#items)
+                    for idx, item in ipairs(items) do
+                        local enc = mare.json.encode(item)
+                        if enc:find("RACE%-B") then
+                            SELECT_DBG = SELECT_DBG .. " picked=" .. tostring(idx)
+                            return idx
+                        end
+                    end
+                    SELECT_DBG = SELECT_DBG .. " no-match"
+                end
+                return nil
+            end
+            CM:run(nil, "/resume")
+            assert(mare.task.timeout(2000, function() return B_GATE_RX:recv() end), "picker /resume did not reach gate: " .. SELECT_DBG .. " N=" .. table.concat(N, ";") .. " sw=" .. tostring(S:switching(nil)))
+            LOAD_A2 = mare.task.spawn(function() S:load(nil, TARGET_A) end)
+            assert(mare.task.timeout(2000, function() return A_CHANGED_RX:recv() end), "TARGET_A did not enter switch (2)")
+            B_RELEASE_TX:send(true)
+        "#,
+        )
+        .await;
+        wait_until(WAIT_SECS, "picker /resume late-race notice", || {
+            let h = h.clone();
+            async move { notices(&h).await.to_lowercase().contains("switch") }
+        })
+        .await;
+        exec(&h, "A_RELEASE_TX:send(true); LOAD_A2:wait()").await;
+        h.shutdown().await;
+    })
+    .await
+}

@@ -439,11 +439,19 @@ return function(deps)
 		end
 	end
 
-	--- refuse a command that moves the session position while a turn runs (SPEC §5.3.2): the
-	--- running turn would write its messages under the moved leaf
+	--- refuse a command that moves the session position while a turn or session switch runs
+	--- (SPEC §5.3.2): the running turn would write its messages under the moved leaf, and a
+	--- concurrent switch would fail inside `begin_switch` without surfacing a UI notice
 	local function refuse_busy(cmd)
 		if ctx.agent:busy() then
 			ui.notify(("A turn is running — interrupt it first (Esc), then %s"):format(cmd), "warning")
+			return true
+		end
+		if deps.switching and deps.switching() then
+			ui.notify(
+				("A session switch is already in progress — wait for it to finish, then %s"):format(cmd),
+				"warning"
+			)
 			return true
 		end
 		return false

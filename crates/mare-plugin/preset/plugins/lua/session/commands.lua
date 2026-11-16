@@ -93,7 +93,10 @@ return function(D)
 				if args ~= "" and args ~= "all" then
 					local p, known = resolve_resume(args, true)
 					if p then
-						load_file(p, type(known) == "table" and known or nil)
+						local ok, err = pcall(load_file, p, type(known) == "table" and known or nil)
+						if not ok then
+							ui.notify(type(err) == "table" and err.message or tostring(err), "warning")
+						end
 					else
 						ui.notify(known or ("No session matches " .. args), "warning")
 					end

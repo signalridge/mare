@@ -78,7 +78,11 @@ return function(D)
 			if search then
 				-- not a full id (Claude Code `-r <text>`): the picker opens with it as the
 				-- search text — "(no matches)" when nothing fits, Esc shows the whole list
-				pick_session(args.all, { fork = fork, search = args.resume })
+				local pok, perr =
+					pcall(pick_session, args.all, { fork = fork, search = args.resume, propagate_error = true })
+				if not pok then
+					err = type(perr) == "table" and perr.message or tostring(perr)
+				end
 			elseif not target then
 				err = known
 				known = nil
@@ -88,7 +92,10 @@ return function(D)
 				-- app/ready is the startup barrier: finish the picker before queued input runs.
 				-- A cancelled picker (or none to pick) starts a new session, as without -r:
 				-- an error here would block the TUI's input behind a failed startup.
-				pick_session(args.all, { fork = fork })
+				local pok, perr = pcall(pick_session, args.all, { fork = fork, propagate_error = true })
+				if not pok then
+					err = type(perr) == "table" and perr.message or tostring(perr)
+				end
 			else
 				err = "--resume without a session needs the interactive picker; give an id, a name or -N"
 			end
@@ -125,6 +132,7 @@ return function(D)
 			else
 				ctx:log("warn", err)
 			end
+			return
 		end
 		ctx:emit("session/start", { id = S.id, path = S.path or S.planned, resumed = S.path ~= nil })
 	end)
