@@ -19,14 +19,22 @@ return {
 		end)
 		local slow_done_tx, slow_done_rx = mare.task.channel()
 		local cancel_seq, cancel_barrier = 0, nil
-		local pending_cancel_blocks = {}
+		local pending_cancel_requests = {}
 		ctx:on("ui/presentation-render-done", function(ev)
-			local key = ev and (tostring(ev.block_id) .. ":" .. tostring(ev.generation))
-			local seq = key and pending_cancel_blocks[key]
-			if seq then
-				pending_cancel_blocks[key] = nil
-				cancel_barrier = "CANCEL-BARRIER-" .. seq
-				ctx.ui:invalidate("cancel-barrier")
+			local req_id = ev and ev.request_id
+			local entry = req_id and pending_cancel_requests[req_id]
+			if
+				entry
+				and ev.block_id == entry.block_id
+				and ev.generation == entry.generation
+				and ev.revision == entry.revision
+				and ev.accepted == false
+			then
+				pending_cancel_requests[req_id] = nil
+				if next(pending_cancel_requests) == nil then
+					cancel_barrier = "CANCEL-BARRIER-" .. cancel_seq
+					ctx.ui:invalidate("cancel-barrier")
+				end
 			end
 		end)
 		ctx.ui:widget("cancel-barrier", {
@@ -42,10 +50,24 @@ return {
 					slow_done_tx:send(true)
 				elseif r.source:find("slow-cancel", 1, true) then
 					cancel_seq = cancel_seq + 1
-					pending_cancel_blocks[tostring(r.block_id) .. ":" .. tostring(r.generation)] = cancel_seq
+					pending_cancel_requests[r.request_id] = {
+						seq = cancel_seq,
+						block_id = r.block_id,
+						generation = r.generation,
+						revision = r.revision,
+					}
 					local s = mare.env("PRESENTATION_CANCEL_STARTED")
 					if s then
-						mare.fs.write(s, "1")
+						mare.fs.write(
+							s,
+							mare.json.encode({
+								seq = cancel_seq,
+								request_id = r.request_id,
+								block_id = r.block_id,
+								generation = r.generation,
+								revision = r.revision,
+							})
+						)
 					end
 					r.cancel:wait()
 				elseif r.source:find("fence", 1, true) then

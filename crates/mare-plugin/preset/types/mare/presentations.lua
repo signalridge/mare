@@ -16,6 +16,7 @@
 ---@field phase "open"|"closed"
 ---@field revision integer Revision at admission; a later unchanged block can reuse this work
 ---@field generation integer Presentation generation (changes on session replacement)
+---@field request_id integer Unique presenter task request identifier
 ---@field session_id? string Owning session identity captured with the source
 ---@field session_generation? string Owning session generation; facts, not execution authority
 ---@field width integer

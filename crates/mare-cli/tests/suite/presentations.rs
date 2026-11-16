@@ -203,6 +203,65 @@ async fn supersede_cancel_timeout_and_invalid_nodes_keep_source() {
     .await
 }
 
+// 参考测试：/mnt/riku/ghq/github.com/deepseek-ai/deepseek-harness/python/sdk/tests/test_client.py#L506
+#[tokio::test]
+async fn render_done_correlates_unique_requests_across_same_block_rerender() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        expose(&h);
+        let ok: bool = eval(
+            &h,
+            r##"
+            local entered_tx, entered_rx = mare.task.channel()
+            local release_a_tx, release_a_rx = mare.task.channel()
+            local release_b_tx, release_b_rx = mare.task.channel()
+            local done_tx, done_rx = mare.task.channel()
+            C:on("ui/presentation-render-done", function(ev)
+                done_tx:send(ev)
+            end)
+            local reqs = {}
+            C.ui:markdown_presenter("rerender", {
+                render = function(r)
+                    reqs[#reqs + 1] = {
+                        request_id = r.request_id,
+                        block_id = r.block_id,
+                        generation = r.generation,
+                        revision = r.revision,
+                    }
+                    entered_tx:send(#reqs)
+                    if #reqs == 1 then
+                        release_a_rx:recv()
+                    else
+                        release_b_rx:recv()
+                    end
+                    return mare.ui.Code("ok:" .. tostring(r.revision), "text")
+                end,
+            })
+            C.ui:markdown_document("doc", "```rerender\nsame\n```")
+            assert(entered_rx:recv() == 1)
+            -- Force a same-block, same-generation rerender at a new revision while A is in-flight.
+            C.theme:select("light")
+            assert(entered_rx:recv() == 2)
+            local a, b = reqs[1], reqs[2]
+            assert(a.request_id ~= nil and b.request_id ~= nil and a.request_id ~= b.request_id, "unique request_id required")
+            assert(a.block_id == b.block_id and a.generation == b.generation and a.revision ~= b.revision)
+            release_a_tx:send(true)
+            local ev1 = done_rx:recv()
+            assert(ev1.request_id == a.request_id and ev1.revision == a.revision and ev1.accepted == false)
+            release_b_tx:send(true)
+            local ev2 = done_rx:recv()
+            assert(ev2.request_id == b.request_id and ev2.revision == b.revision and ev2.accepted == true)
+            return true
+            "##,
+        )
+        .await;
+        assert!(ok);
+        h.shutdown().await;
+    })
+    .await
+}
+
 #[cfg(unix)]
 #[test]
 fn real_rpc_frontend_consumes_native_positions_and_png_descriptions() {
@@ -458,16 +517,28 @@ mod pty_graphics {
             start_presentation_pty(script, &["--no-session"], true, false);
         p.send(b"cancel diagram\r");
         p.wait_raw("CANCEL-TAIL", |raw| find_subslice(raw, b"CANCEL-TAIL").is_some());
-        p.wait_file(&cancel_started);
+        let first_cancel = p.wait_file(&cancel_started);
+        assert_eq!(first_cancel["seq"], 1);
+        // Force a same-block, same-generation re-render at a new revision while render 1 is in-flight.
+        let _ = std::fs::remove_file(&cancel_started);
+        p.resize(97, 30);
+        let second_cancel = p.wait_file(&cancel_started);
+        assert_eq!(second_cancel["seq"], 2);
+        assert_ne!(second_cancel["request_id"], first_cancel["request_id"]);
+        assert_ne!(second_cancel["revision"], first_cancel["revision"]);
+        assert!(
+            find_subslice(&p.bytes(), b"CANCEL-BARRIER-2").is_none(),
+            "superseded render A must not arm CANCEL-BARRIER-2 while render B is still in-flight"
+        );
         p.send(b"\x03");
         p.wait_text("interrupted", |s| s.to_ascii_lowercase().contains("interrupted"));
-        // Timing-independent terminal output barrier: `slow-cancel` arms `CANCEL-BARRIER-1`
-        // only when `ui/presentation-render-done` fires after the outer presenter task finishes
-        // handling the render return value (and sending any `BlockUpdate`). Then trigger a resize
-        // reflow (`ui/reflow`) so any debounced `BlockUpdate` replay and background image
-        // preparation run before we proceed, and again after the next turn's image so cached
-        // images are flushed before `wait_exit` drains PTY.
-        p.wait_raw("CANCEL-BARRIER-1", |raw| find_subslice(raw, b"CANCEL-BARRIER-1").is_some());
+        // Timing-independent terminal output barrier: `slow-cancel` arms `CANCEL-BARRIER-<seq>`
+        // only when `ui/presentation-render-done` fires with matching request_id/revision/
+        // generation/block_id and `accepted == false`, and all pending cancelled renders settle.
+        // Then trigger a resize reflow (`ui/reflow`) so any debounced `BlockUpdate` replay and
+        // background image preparation run before we proceed, and again after the next turn's
+        // image so cached images are flushed before `wait_exit` drains PTY.
+        p.wait_raw("CANCEL-BARRIER-2", |raw| find_subslice(raw, b"CANCEL-BARRIER-2").is_some());
         let _ = std::fs::remove_file(&reflow_report);
         p.resize(99, 30);
         p.wait_file(&reflow_report);

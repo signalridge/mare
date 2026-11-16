@@ -2,7 +2,7 @@
 -- nodes never replace source text. All callbacks run in owned tasks, outside the draw path.
 return function(D, service)
 	local ctx, U = D.ctx, D.U
-	local stacks, documents, owners, generation, next_registration = {}, {}, {}, 0, 0
+	local stacks, documents, owners, generation, next_registration, next_request_id = {}, {}, {}, 0, 0, 0
 	local refresh
 	local registry_revision = 0
 
@@ -189,7 +189,9 @@ return function(D, service)
 					goto continue
 				end
 				local token = mare.task.token()
-				local pending = { key = key, token = token }
+				next_request_id = next_request_id + 1
+				local request_id = next_request_id
+				local pending = { key = key, token = token, request_id = request_id }
 				doc.requests[block.start] = pending
 				local request = {
 					document_id = doc.id,
@@ -203,6 +205,7 @@ return function(D, service)
 					phase = block.closed and "closed" or "open",
 					revision = revision,
 					generation = owned_generation,
+					request_id = request_id,
 					width = width,
 					height = height,
 					capabilities = U.snapshot_node(capabilities),
@@ -234,7 +237,9 @@ return function(D, service)
 						ctx:emit("ui/presentation-render-done", {
 							document_id = doc.id,
 							block_id = request.block_id,
+							revision = revision,
 							generation = owned_generation,
+							request_id = request_id,
 							accepted = false,
 						})
 						return
@@ -300,7 +305,9 @@ return function(D, service)
 					ctx:emit("ui/presentation-render-done", {
 						document_id = doc.id,
 						block_id = request.block_id,
+						revision = revision,
 						generation = owned_generation,
+						request_id = request_id,
 						accepted = ok and finished and value ~= nil and doc.blocks[block.start] ~= nil,
 					})
 				end)
