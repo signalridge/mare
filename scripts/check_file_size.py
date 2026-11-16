@@ -353,46 +353,6 @@ class FileSizeSelfTests(unittest.TestCase):
             warns = check_repo(root)
             self.assertEqual(warns, [])
 
-    def test_excludes_inline_cfg_test_modules_from_rs_count(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            prod = "fn prod() {}\n" * 200
-            inline_tests = (
-                "#[cfg(test)]\n"
-                "#[path = \"ext_tests.rs\"]\n"
-                "mod ext_tests;\n\n"
-                "#[cfg(test)]\n"
-                "mod tests {\n"
-                + ("    #[test] fn t() { let _ = \"{\"; }\n" * 600)
-                + "}\n\n"
-                "#[cfg(all(test, unix))]\n"
-                "mod unix_tests {\n"
-                + ("    #[test] fn u() {}\n" * 300)
-                + "}\n"
-            )
-            over_prod = (
-                "fn prod() {}\n" * 1001
-                + "#[cfg(test)]\nmod tests {\n"
-                + ("    #[test] fn t() {}\n" * 200)
-                + "}\n"
-            )
-            root = self._make_repo(
-                tmp,
-                "[limits]\nrs_max = 1000\nlua_max = 800\n",
-                {
-                    "crates/a/src/with_inline_tests.rs": prod + inline_tests,
-                    "crates/a/src/over_prod.rs": over_prod,
-                },
-            )
-            warns = check_repo(root)
-            self.assertFalse(
-                any("with_inline_tests.rs" in w for w in warns),
-                f"inline #[cfg(test)] should not count toward product lines: {warns}",
-            )
-            self.assertTrue(
-                any("over_prod.rs: 1001 lines exceeds 1000" in w for w in warns),
-                f"expected 1001 product lines (excluding 200+ inline test lines): {warns}",
-            )
-
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)

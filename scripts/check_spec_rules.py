@@ -315,6 +315,30 @@ class SpecRulesSelfTests(unittest.TestCase):
             (root / "scripts" / "check_commit_evidence.py").write_text("#!/usr/bin/env python3\n", encoding="utf-8")
             self.assertEqual(check_spec_rules(root, table_path=table, platform="linux"), [])
 
+    def test_release_rule_missing_debug_seams_active_step_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, table = self._make_tree(
+                tmp,
+                "设计已审，执行待落地",
+                "| 6 | 接缝 | `release tests compile`、`release seams inert`、`release faux absent`、`debug seams active`（`just accept --release`） | 全部 | 已落地 |",
+                'step "release tests compile" true\n'
+                'step "release seams inert" true\n'
+                'step "release faux absent" true\n'
+                'step "debug seams active" true\n',
+                "| release tests compile | pass | 0s |\n"
+                "| release seams inert | pass | 0s |\n"
+                "| release faux absent | pass | 0s |\n",
+            )
+            errs = check_spec_rules(root, table_path=table, platform="linux", mode="release")
+            self.assertTrue(any("debug seams active" in e for e in errs), errs)
+
+    def test_repo_real_spec_rules_pass(self):
+        repo_root = pathlib.Path(__file__).resolve().parent.parent
+        if not (repo_root / "SPEC.md").is_file():
+            self.skipTest("repo SPEC.md not present")
+        self.assertEqual(check_spec_rules(repo_root, platform="linux", mode="standard"), [])
+        self.assertEqual(check_spec_rules(repo_root, platform="linux", mode="release"), [])
+
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)

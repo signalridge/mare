@@ -1376,6 +1376,12 @@ if "--rpc" in sys.argv:
                 else:
                     os.environ["MOCK_MODE"] = orig_mode
 
+    def test_repo_real_seams_inventory_passes(self):
+        repo_root = pathlib.Path(__file__).resolve().parent.parent
+        if not (repo_root / DEFAULT_CONFIG).is_file():
+            self.skipTest("repo .config/seams.toml not present")
+        self.assertEqual(check_inventory(repo_root), [])
+
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)

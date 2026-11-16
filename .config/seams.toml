@@ -52,13 +52,13 @@ location = "crates/mare-cli/src/rpc/dispatch.rs"
 condition = "cfg(test)"
 purpose = "Explicitly binds resolve_session to the isolated temporary sessions root in unit/RPC concurrency tests."
 
-[[seam]]
+[[cfg_test_seam]]
 name = "before_controlled_write"
 location = "crates/mare-binding/src/fs/lua_api.rs"
 condition = "cfg(test)"
 purpose = "Per-VM hook in mare.fs.write running after exec_ctx::check and before spawn_blocking writes to stage symlink-swap TOCTOU races."
 
-[[seam]]
+[[cfg_test_seam]]
 name = "WRITE_SEAM"
 location = "crates/mare-binding/src/fs/write.rs"
 condition = "cfg(test)"

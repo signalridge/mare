@@ -801,7 +801,7 @@ provider 终态和参数校验 → 调度 → 策略和审批 → 能力匹配 �
 | 3 | 验收运行完整测试集，任何失败即失败；重试后才通过的测试算失败 | `nextest`（`gate` profile） | 全部 | 已落地 |
 | 4 | 已知失败只登记在 `.config/known-failures.toml`（完整测试身份、平台、失败现象、台账 ID、不超过 14 天的期限），只用于分诊报告，不改变验收结论；条目过期、匹配不到或匹配多个时验收失败，现象变化单独列出 | `baseline triage` | 全部 | 执行待落地 |
 | 5 | 产品代码里的测试钩子只在 debug 构建生效，登记在接缝清单；faux provider 只在 debug 构建或 `faux` feature 下打包 | `seam inventory` | linux、macos | 已落地 |
-| 6 | 标准 release 构建下全部测试目标可编译；清单内接缝在正式二进制里不起作用、在 debug 构建里能触发；默认 release 不含 faux。编译覆盖不等于这些测试已运行，被排除的测试模块在报告中列出 | `release tests compile`、`release seams inert`、`release faux absent`（`just accept --release`） | 全部 | 已落地 |
+| 6 | 标准 release 构建下全部测试目标可编译；清单内接缝在正式二进制里不起作用、在 debug 构建里能触发；默认 release 不含 faux。编译覆盖不等于这些测试已运行，被排除的测试模块在报告中列出 | `release tests compile`、`release seams inert`、`release faux absent`、`debug seams active`（`just accept --release`） | 全部 | 已落地 |
 | 7 | 发布只在同一提交的验收作业实际成功后进行 | `release.yml` 的门作业 | — | 已落地 |
 | 8 | 文件超过第 2.1 节的行数时只提醒、不失败（测试、生成文件、数据表不计）；报告列出新增超线与明显增长的文件 | `file size`（提醒） | linux、macos | 已落地 |
 | 9 | 测试等待用实际条件、事件或有上限的轮询；测试代码新增固定 sleep 必须写明理由（`sleep-ok`） | `new sleeps` | linux、macos | 已落地 |
