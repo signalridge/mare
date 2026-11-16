@@ -1004,11 +1004,10 @@ fn wait_end_kills_descendant_holding_stderr_and_returns_diagnostics_within_deadl
                 !err.contains("[stderr read timed out]"),
                 "stderr diagnostics should reach EOF without hitting the read timeout fallback: {err}"
             );
-            // Verify before PgGuard drops that the descendant itself is dead and reaped.
+            // Verify before PgGuard drops that the descendant itself has stopped (reaped or zombie).
             let reap_deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
             loop {
-                let rc = unsafe { libc::kill(desc_pid, 0) };
-                if rc == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
+                if pid_stopped(desc_pid) {
                     break;
                 }
                 assert!(
@@ -1061,4 +1060,70 @@ fn read_stderr_bounded_enforces_timeout_and_byte_cap() {
     let _ = noisy.wait();
     assert_eq!(capped.len(), 64 * 1024, "expected 64 KiB cap, got {} bytes", capped.len());
     assert!(!capped.contains("[stderr read timed out]"), "byte-capped read should stop without timeout marker");
+}
+
+#[cfg(unix)]
+fn pid_stopped(pid: libc::pid_t) -> bool {
+    let rc = unsafe { libc::kill(pid, 0) };
+    if rc == -1 {
+        return std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            && let Some((_, rest)) = stat.rsplit_once(')')
+            && let Some(state) = rest.trim_start().chars().next()
+        {
+            return matches!(state, 'Z' | 'X' | 'x');
+        }
+        false
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        if let Ok(out) = std::process::Command::new("ps").args(["-o", "state=", "-p", &pid.to_string()]).output() {
+            if !out.status.success() {
+                return unsafe { libc::kill(pid, 0) } == -1
+                    && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
+            }
+            return String::from_utf8_lossy(&out.stdout).trim_start().starts_with('Z');
+        }
+        false
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn pid_stopped_treats_unreaped_zombie_as_stopped() {
+    let mut running = Command::new("sleep")
+        .arg("60")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let running_pid = running.id() as libc::pid_t;
+    assert!(!pid_stopped(running_pid), "running process {running_pid} must not be treated as stopped");
+    let _ = running.kill();
+    let _ = running.wait();
+    assert!(pid_stopped(running_pid), "killed and reaped process {running_pid} must be treated as stopped");
+
+    let mut zombie_child = Command::new("sh")
+        .args(["-c", "exit 0"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let zombie_pid = zombie_child.id() as libc::pid_t;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while !pid_stopped(zombie_pid) {
+        if std::time::Instant::now() >= deadline {
+            let _ = zombie_child.wait();
+            panic!("unreaped zombie {zombie_pid} was not treated as stopped");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(unsafe { libc::kill(zombie_pid, 0) }, 0, "unreaped zombie {zombie_pid} still has a PID entry");
+    let _ = zombie_child.wait();
+    assert!(pid_stopped(zombie_pid), "reaped zombie {zombie_pid} must still be treated as stopped");
 }
