@@ -1086,7 +1086,7 @@ class AcceptanceCounterProofTests(unittest.TestCase):
                 "#!/bin/sh\n"
                 "shift\n"
                 f'printf "%s\\n" "$*" >> "{ssh_log}"\n'
-                'exec "$@"\n'
+                'exec env -u MARE_SLEEP_BASE "$@"\n'
             )
             fake_ssh.chmod(0o755)
 
@@ -1196,6 +1196,7 @@ class AcceptanceCounterProofTests(unittest.TestCase):
                 ),
             ):
                 with self.subTest(override=label):
+                    ssh_log.unlink(missing_ok=True)
                     res_remote = subprocess.run(
                         cmd,
                         cwd=root,
@@ -1208,6 +1209,9 @@ class AcceptanceCounterProofTests(unittest.TestCase):
                     out_remote = res_remote.stdout + res_remote.stderr
                     self.assertNotEqual(res_remote.returncode, 0, out_remote)
                     self.assertIn(f"--sleep-base {base_sha}", ssh_log.read_text())
+                    self.assertIn(
+                        f"scripts/check_new_sleeps.py --base {base_sha}", out_remote
+                    )
                     self.assertIn("crates/mare-cli/tests/suite/sample.rs:2:", out_remote)
                     self.assertIn("| new sleeps | FAIL |", out_remote)
 
@@ -1459,6 +1463,7 @@ if "--rpc" in sys.argv:
                 CARGO_TARGET_DIR=shell_path(root / "target"),
                 MBX_DISABLE="1",
                 MARE_ACCEPT_MIN_FREE_GB="0",
+                MARE_SLEEP_BASE="HEAD",
                 COMMAND_LOG=shell_path(root / "commands"),
             )
             result = subprocess.run(
