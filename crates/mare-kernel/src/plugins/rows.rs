@@ -4,8 +4,12 @@
 //!
 //! ```lua
 //! { id, name, config, disabled = true|nil,
-//!   origin, path, overrides, refused }   -- kept on the entry for --dump; cordis.loader ignores them
+//!   origin, path, overrides }   -- kept on the entry for --dump; cordis.loader ignores them
 //! ```
+//!
+//! A refused definition is never a row (fidelity review A5): a row's id is its plugin name, and
+//! the loader's group keys entries by id, so a refused row could stand in for the running one.
+//! Refusals are a separate list ([`Kernel::refused_definitions`], `prims.refused()`).
 
 use mlua::{Function, Lua, Table};
 
@@ -14,8 +18,8 @@ use crate::{Kernel, KernelInner};
 
 impl Kernel {
     /// The rows for the current definitions and config. A definition refused by the static provide
-    /// check ([`provide_check`]) stays a row with `disabled = true` and `refused`; its conflict is
-    /// recorded as a problem once.
+    /// check ([`provide_check`]) is left out (it is in [`Self::refused_definitions`]); its conflict
+    /// is recorded as a problem once.
     pub(crate) fn plugin_rows(&self) -> mlua::Result<Table> {
         let lua = self.lua();
         let (defs, declared) = {
@@ -30,7 +34,7 @@ impl Kernel {
             }
         }
         let rows = lua.create_table()?;
-        for d in &defs {
+        for d in defs.iter().filter(|d| !conflicts.iter().any(|c| c.refused == d.name)) {
             let row = lua.create_table()?;
             row.set("id", d.name.as_str())?;
             row.set("name", d.name.as_str())?;
@@ -41,10 +45,6 @@ impl Kernel {
             }
             if let Some(o) = d.replaced {
                 row.set("overrides", o.as_str())?;
-            }
-            if let Some(c) = conflicts.iter().find(|c| c.refused == d.name) {
-                row.set("disabled", true)?;
-                row.set("refused", c.reason())?;
             }
             rows.push(row)?;
         }
@@ -64,6 +64,36 @@ impl Kernel {
         }
         Ok(rows)
     }
+}
+
+impl Kernel {
+    /// The definitions refused by the static provide check, for `--dump` / `/plugins` (A5):
+    /// `{ { id, origin, path, refused }, ... }`. Same-name refusals (C9 `override`) are not
+    /// definitions in the merged set; they stay in [`Kernel::problems`].
+    pub(crate) fn refused_definitions(&self) -> mlua::Result<Table> {
+        let lua = self.lua();
+        let defs = self.st().defs.clone();
+        let out = lua.create_table()?;
+        for c in provide_check::check(&defs) {
+            let Some(d) = defs.iter().find(|d| d.name == c.refused) else { continue };
+            let item = lua.create_table()?;
+            item.set("id", d.name.as_str())?;
+            item.set("origin", d.source.origin.as_str())?;
+            if let Some(p) = &d.source.path {
+                item.set("path", p.display().to_string())?;
+            }
+            item.set("refused", c.reason())?;
+            out.push(item)?;
+        }
+        Ok(out)
+    }
+}
+
+/// `prims.refused()` for boot.lua: [`Kernel::refused_definitions`].
+pub(crate) fn refused_prim(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> mlua::Result<Function> {
+    lua.create_function(move |_, ()| {
+        Kernel::from_weak(&kernel).ok_or_else(|| mlua::Error::runtime("kernel is gone"))?.refused_definitions()
+    })
 }
 
 /// `prims.rows()` for boot.lua (CK-2 interface §7): the current rows of this kernel.

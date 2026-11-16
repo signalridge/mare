@@ -1,0 +1,204 @@
+-- The `loader` host plugin (batch-10 §2.8; CK-2 interface §4): the plugin tree is cordis-lua's
+-- loader. boot.lua uses it with `{ prims, rows, component }` as config (interface §6):
+--   rows()            the ordered row list from Rust (plugins/rows.rs)
+--   component(name)   the cordis component for a definition (registers its lua/ dir first)
+-- It provides the service `loader` (a cordis Loader) with three methods for the kernel:
+--   loader:apply_rows(rows) -> Future   the whole tree follows the rows (create, remove, disable,
+--                                        reconfigure); start and `/reload config`
+--   loader:replace(name, component) -> Future   `/reload plugin`: registry:replace; if the new
+--                                        definition fails to apply, the old one is put back
+--   loader:dump() -> rows               state per row for `/plugins`, `mare doctor`, --dump
+local cordis = require("cordis")
+local L = require("cordis.loader")
+
+local proto = cordis.proto
+local FiberState = cordis.FiberState
+
+local stateNames = {}
+for name, value in pairs(FiberState) do
+	stateNames[value] = name
+end
+
+local MareLoader = cordis.class("MareLoader", L.Loader)
+
+function MareLoader:constructor(ctx, config)
+	L.Loader.constructor(self, ctx)
+	local component = assert(config and config.component, "loader: config.component is required")
+	-- the definitions refused before the tree (static provide check), for dump (review A5)
+	self._refused = config.prims and config.prims.refused
+	-- the only way the tree gets a component (cordis-lua LD-3); an unknown name raises
+	-- "module '<name>' not found:", which the loader reports for that row only
+	self.internal = {
+		import = function(_, name)
+			return component(name)
+		end,
+	}
+end
+
+-- an `async` method in the library's sense: runs on the host, returns a Future
+local function async(self, fn)
+	return cordis.future.AsyncFunction.spawn(cordis.async(fn), self.ctx.host)
+end
+
+-- every fiber the tree runs now: { entry, fiber } for the outer and inner fiber of each entry
+local function fibers(self)
+	local out = {}
+	for _, entry in ipairs(self:entries()) do
+		-- not ipairs: outerFiber is nil for an entry without inject
+		for _, key in ipairs({ "outerFiber", "innerFiber" }) do
+			local f = entry[key]
+			if f then
+				out[#out + 1] = { entry = entry, fiber = f }
+			end
+		end
+	end
+	return out
+end
+
+-- whether the tree let go of `fiber` (its entry was removed or disabled, or now runs another)
+local function released(self, entry, fiber)
+	return self.store[entry.options.id] ~= entry
+		or entry.options.disabled
+		or (entry.innerFiber ~= fiber and entry.outerFiber ~= fiber)
+end
+
+-- until `fiber` is disposed: its disposal may start in a task of its own, so `inertia` can still be
+-- nil right after the tree let go of it; `inertia` never rejects
+local function disposed(host, fiber)
+	while fiber.state ~= FiberState.DISPOSED do
+		if fiber.inertia then
+			cordis.await(fiber.inertia)
+		else
+			cordis.tick(host)
+		end
+	end
+end
+
+-- Review A6 (dsh V25): the tree's own `await` only sees entries still in the store, so the
+-- cleanup of a removed entry may still run when it returns; a FAILED fiber is not retried by an
+-- update whose config did not change (upstream: a failed fiber recovers only through update(),
+-- not restart()). apply_rows waits for the cleanups and updates failed fibers with their config.
+function MareLoader:apply_rows(rows)
+	return async(self, function()
+		local before = fibers(self)
+		-- failures from an earlier start or reload; one that fails now is not retried at once
+		local failedBefore = {}
+		for _, item in ipairs(before) do
+			if item.fiber.state == FiberState.FAILED then
+				failedBefore[item.fiber] = true
+			end
+		end
+		self.root:update(rows):await()
+		self:await():await()
+		for _, item in ipairs(before) do
+			if released(self, item.entry, item.fiber) then
+				disposed(self.ctx.host, item.fiber)
+			end
+		end
+		local retried = false
+		for _, entry in ipairs(self:entries()) do
+			local f = entry.innerFiber
+			if f and failedBefore[f] and f.uid and f.state == FiberState.FAILED and not entry.options.disabled then
+				retried = true
+				pcall(function()
+					cordis.await(f:update(entry.options.config, true))
+				end)
+			end
+		end
+		if retried then
+			self:await():await()
+		end
+	end)
+end
+
+-- the fiber the row `name` runs as (the entry's inner fiber), if any
+local function fiberOf(self, name)
+	local entry = self.store[name]
+	return entry and entry.innerFiber
+end
+
+function MareLoader:replace(name, component)
+	return async(self, function()
+		local fiber = fiberOf(self, name)
+		if not fiber or not fiber.runtime then
+			error(cordis.Error.new("loader: plugin " .. tostring(name) .. " is not running"), 0)
+		end
+		local old = fiber.runtime.callback
+		local registry = self.ctx.registry
+		local fibers = registry:replace(old, component)
+		local failure
+		for _, f in ipairs(fibers) do
+			local ok, err = pcall(function()
+				cordis.await(f:await())
+			end)
+			if not ok then
+				failure = failure or err
+			end
+		end
+		if failure ~= nil then
+			-- the new definition did not apply: the old one runs again
+			for _, f in ipairs(registry:replace(component, old)) do
+				pcall(function()
+					cordis.await(f:await())
+				end)
+			end
+			error(failure, 0)
+		end
+	end)
+end
+
+-- the names of `fiber.inject` without an admitted impl (api-core "Diagnostics")
+local function missing(fiber)
+	local out = {}
+	for _, name in ipairs(proto.ownKeys(fiber.inject or proto.create(nil))) do
+		if fiber._store == nil or fiber._store[name] == nil then
+			out[#out + 1] = name
+		end
+	end
+	return out
+end
+
+function MareLoader:dump()
+	local out = {}
+	for _, row in ipairs(self.root.data) do
+		local item = {
+			id = row.id,
+			origin = row.origin,
+			path = row.path,
+			overrides = row.overrides,
+			refused = row.refused,
+			disabled = row.disabled == true,
+		}
+		local fiber = fiberOf(self, row.id)
+		if fiber then
+			item.state = stateNames[fiber.state]
+			if fiber.state == FiberState.PENDING then
+				item.missing = missing(fiber)
+			end
+			local provides = {}
+			for _, impl in ipairs(fiber.provisions:values()) do
+				provides[#provides + 1] = impl.name
+			end
+			item.provides = provides
+			item.effects = #fiber:getEffects()
+		elseif not item.disabled then
+			-- not started: waiting for its definition (import) or failed to import
+			item.state = "NONE"
+		end
+		out[#out + 1] = item
+	end
+	-- refused definitions are not rows (review A5): listed after them, never run
+	for _, r in ipairs(self._refused and self._refused() or {}) do
+		out[#out + 1] = { id = r.id, origin = r.origin, path = r.path, refused = r.refused, disabled = true }
+	end
+	return out
+end
+
+return {
+	name = "loader",
+	apply = function(ctx, config)
+		ctx:use(MareLoader, config)
+	end,
+	-- exposed for the host plugin's own spec
+	MareLoader = MareLoader,
+}

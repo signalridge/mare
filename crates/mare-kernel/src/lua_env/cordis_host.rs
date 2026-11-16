@@ -129,6 +129,7 @@ pub(crate) fn prims(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> mlua::Re
     // CK-2 interface §7: the row list (cordis-ext) and the owner / events / definition / reload
     // primitives (mare-fix)
     t.set("rows", crate::plugins::rows::rows_prim(lua, kernel.clone())?)?;
+    t.set("refused", crate::plugins::rows::refused_prim(lua, kernel.clone())?)?;
     crate::plugins::prims::add_prims(lua, &t, kernel.clone())?;
     // interim (until cordis-ext's plugin state replaces it): the kernel's active set follows the
     // cordis fibers of the transition layer, so the host's startup and /plugins checks see them
