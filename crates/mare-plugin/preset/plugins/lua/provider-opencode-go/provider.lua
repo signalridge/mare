@@ -65,8 +65,11 @@ return function(D)
 			session_header = session_header,
 			drop_fields = rc.drop_fields or {},
 			custom_tools = custom_tools,
-			cache_retention = rc.cache_retention or cfg.cache_retention,
-			supports_long_cache_retention = rc.supports_long_cache_retention,
+			route_cache_retention = rc.cache_retention,
+			route_supports_long_cache_retention = rc.supports_long_cache_retention,
+			route_supports_explicit_prompt_cache_mode = rc.supports_explicit_prompt_cache_mode,
+			plugin_cache_retention = cfg.cache_retention,
+			plugin_supports_long_cache_retention = cfg.supports_long_cache_retention,
 		}
 		if session_header and req.session_id then
 			e.headers[session_header] = req.session_id

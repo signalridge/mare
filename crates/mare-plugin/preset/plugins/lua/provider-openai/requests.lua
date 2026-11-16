@@ -223,6 +223,58 @@ return function(D)
 		return req.session_id
 	end
 
+	local function apply_prompt_cache(body, prov, req, model, codex)
+		local lib = require("mare_lib")
+		local prov_cfg = prov.name and (mare.config.providers or {})[prov.name] or nil
+		local route_cfg = prov.route_cfg
+		local plugin_cfg = prov.name == "openai" and cfg or prov.plugin_cfg
+		local retention, read_only, supports_long =
+			lib.resolve_cache_retention(req, model, prov_cfg, plugin_cfg, route_cfg)
+		local explicit_mode =
+			lib.resolve_cache_cap("supports_explicit_prompt_cache_mode", nil, model, prov_cfg, route_cfg, plugin_cfg)
+		if explicit_mode == nil then
+			-- pi catalog/providers/openai.ts:137: models with cache_write > 0 use prompt_cache_options
+			explicit_mode = prov.name == "openai" and type(model.cost) == "table" and (model.cost.cache_write or 0) > 0
+		end
+		if explicit_mode and not codex then
+			if retention == "none" then
+				body.prompt_cache_options = { mode = "explicit" }
+			elseif retention == "long" and not read_only and supports_long then
+				if req.session_id then
+					body.prompt_cache_key = req.session_id
+				end
+				body.prompt_cache_options = { ttl = "30m" }
+			else
+				if req.session_id then
+					body.prompt_cache_key = req.session_id
+				end
+			end
+			return
+		end
+		if retention == "none" then
+			ctx:log(
+				"warn",
+				("provider-openai: %s/%s does not support explicit prompt-cache opt-out; omitting prompt_cache_key only"):format(
+					tostring(prov.name or "openai"),
+					tostring(model.id or "?")
+				)
+			)
+			return
+		end
+		if req.session_id then
+			body.prompt_cache_key = req.session_id
+		end
+		-- ChatGPT OAuth (Codex) rejects prompt_cache_retention (pi openai-responses.ts:364,370).
+		if codex or not supports_long or read_only then
+			return
+		end
+		if retention == "long" then
+			body.prompt_cache_retention = "24h"
+		elseif retention == "short" and prov.name == "openai" then
+			body.prompt_cache_retention = "in_memory"
+		end
+	end
+
 	local function stream_for(prov, req, sink, retried_auth)
 		local url, headers, codex = endpoint(prov)
 		local auth = take_auth(headers)
@@ -242,30 +294,7 @@ return function(D)
 			parallel_tool_calls = true,
 			include = { "reasoning.encrypted_content" },
 		}
-		local lib = require("mare_lib")
-		local prov_cfg = prov.name and (mare.config.providers or {})[prov.name] or nil
-		if prov.cache_retention ~= nil or prov.supports_long_cache_retention ~= nil then
-			local merged = {}
-			for k, v in pairs(prov_cfg or {}) do
-				merged[k] = v
-			end
-			if prov.cache_retention ~= nil then
-				merged.cache_retention = prov.cache_retention
-			end
-			if prov.supports_long_cache_retention ~= nil then
-				merged.supports_long_cache_retention = prov.supports_long_cache_retention
-			end
-			prov_cfg = merged
-		end
-		local retention, read_only, supports_long =
-			lib.resolve_cache_retention(req, model, prov_cfg, prov.name == "openai" and cfg or nil)
-		if req.session_id and retention ~= "none" then
-			body.prompt_cache_key = req.session_id
-		end
-		-- ChatGPT OAuth (Codex) rejects prompt_cache_retention (pi openai-responses.ts:364,370).
-		if retention == "long" and not read_only and not codex and supports_long then
-			body.prompt_cache_retention = "24h"
-		end
+		apply_prompt_cache(body, prov, req, model, codex)
 		-- Codex build_session_headers + responses.rs: session-id / thread-id, the request id,
 		-- the sticky-routing token of this turn and the sub-agent kind
 		if prov.codex_headers then
@@ -528,12 +557,31 @@ return function(D)
 	--- label, url (…/responses), key? (sent as Bearer), headers, session_header, drop_fields,
 	--- custom_tools}; Codex-only headers and the WebSocket stay with OpenAI
 	function M.stream(e, req, sink)
+		local route_cfg = (
+			e.route_cache_retention ~= nil
+			or e.route_supports_long_cache_retention ~= nil
+			or e.route_supports_explicit_prompt_cache_mode ~= nil
+		)
+				and {
+					cache_retention = e.route_cache_retention,
+					supports_long_cache_retention = e.route_supports_long_cache_retention,
+					supports_explicit_prompt_cache_mode = e.route_supports_explicit_prompt_cache_mode,
+				}
+			or nil
+		local plugin_cfg = (e.plugin_cache_retention ~= nil or e.plugin_supports_long_cache_retention ~= nil)
+				and {
+					cache_retention = e.plugin_cache_retention,
+					supports_long_cache_retention = e.plugin_supports_long_cache_retention,
+				}
+			or nil
 		return stream_for({
 			name = e.provider,
 			label = e.label or e.provider,
 			session_header = e.session_header,
 			drop_fields = e.drop_fields,
 			custom_tools = e.custom_tools,
+			route_cfg = route_cfg,
+			plugin_cfg = plugin_cfg,
 			endpoint = function()
 				local h = { ["accept"] = "text/event-stream" }
 				if e.key then
@@ -583,16 +631,8 @@ return function(D)
 			headers[name] = value
 		end
 		put_auth(headers, auth)
-		local lib = require("mare_lib")
-		local retention, read_only, supports_long =
-			lib.resolve_cache_retention(req, model, (mare.config.providers or {}).openai, cfg)
+		apply_prompt_cache(body, OPENAI, req, model, codex)
 		if req.session_id then
-			if retention ~= "none" then
-				body.prompt_cache_key = req.session_id
-			end
-			if retention == "long" and not read_only and not codex and supports_long then
-				body.prompt_cache_retention = "24h"
-			end
 			headers["session-id"] = req.session_id
 			headers["thread-id"] = req.session_id
 			if cfg.session_header then
@@ -813,8 +853,6 @@ return function(D)
 				supports_web_search = pc.supports_web_search,
 				web_search = pc.web_search,
 				web_search_config = pc.web_search_config,
-				cache_retention = pc.cache_retention,
-				supports_long_cache_retention = pc.supports_long_cache_retention,
 				endpoint = function()
 					local key = llm:api_key(name, envs)
 					local h = { ["accept"] = "text/event-stream" }

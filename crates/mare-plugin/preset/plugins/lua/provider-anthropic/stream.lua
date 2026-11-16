@@ -31,21 +31,23 @@ return function(D)
 		end
 		local lib = require("mare_lib")
 		local prov_cfg = endpoint.provider and (mare.config.providers or {})[endpoint.provider] or nil
-		if endpoint.cache_retention ~= nil or endpoint.supports_long_cache_retention ~= nil then
-			local merged = {}
-			for k, v in pairs(prov_cfg or {}) do
-				merged[k] = v
-			end
-			if endpoint.cache_retention ~= nil then
-				merged.cache_retention = endpoint.cache_retention
-			end
-			if endpoint.supports_long_cache_retention ~= nil then
-				merged.supports_long_cache_retention = endpoint.supports_long_cache_retention
-			end
-			prov_cfg = merged
-		end
-		local plugin_cfg = endpoint.provider == "anthropic" and cfg or nil
-		local retention, read_only, supports_long = lib.resolve_cache_retention(req, model, prov_cfg, plugin_cfg)
+		local route_cfg = (endpoint.route_cache_retention ~= nil or endpoint.route_supports_long_cache_retention ~= nil)
+				and {
+					cache_retention = endpoint.route_cache_retention,
+					supports_long_cache_retention = endpoint.route_supports_long_cache_retention,
+				}
+			or nil
+		local plugin_cfg = endpoint.provider == "anthropic" and cfg
+			or (
+				(endpoint.plugin_cache_retention ~= nil or endpoint.plugin_supports_long_cache_retention ~= nil)
+					and {
+						cache_retention = endpoint.plugin_cache_retention,
+						supports_long_cache_retention = endpoint.plugin_supports_long_cache_retention,
+					}
+				or nil
+			)
+		local retention, read_only, supports_long =
+			lib.resolve_cache_retention(req, model, prov_cfg, plugin_cfg, route_cfg)
 		local cache_control = lib.anthropic_cache_control(retention, supports_long, read_only)
 		local body = {
 			model = model.id,

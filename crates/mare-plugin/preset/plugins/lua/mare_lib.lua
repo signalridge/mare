@@ -919,29 +919,49 @@ function M.validate_cache_retention(val, source)
 	}, 0)
 end
 
+local function first_non_nil(...)
+	for i = 1, select("#", ...) do
+		local v = select(i, ...)
+		if v ~= nil then
+			return v
+		end
+	end
+	return nil
+end
+
+--- Resolve a boolean/string capability flag across model -> provider -> route -> plugin -> default.
+--- Explicit `false` is preserved and never skipped.
+function M.resolve_cache_cap(key, default_val, model, prov_cfg, route_cfg, plugin_cfg)
+	local layers = { model, prov_cfg, route_cfg, plugin_cfg }
+	for i = 1, 4 do
+		local t = layers[i]
+		if type(t) == "table" and t[key] ~= nil then
+			return t[key]
+		end
+	end
+	return default_val
+end
+
 --- Resolve effective prompt cache retention ("none" | "short" | "long"), read_only flag, and
---- supports_long flag across request, model, provider, plugin, and global config layers.
+--- supports_long flag across request, model, provider, route/endpoint, plugin, and global layers.
 --- Ref: dsh config.ts:369, pi-mono types.ts:252 / anthropic-messages.ts:82-106.
-function M.resolve_cache_retention(req, model, prov_cfg, plugin_cfg)
+function M.resolve_cache_retention(req, model, prov_cfg, plugin_cfg, route_cfg)
 	local read_only = type(req) == "table" and req.cache == "read"
 	if type(req) == "table" and req.cache == false then
 		return "none", false, false
 	end
-	local tier = (type(req) == "table" and M.validate_cache_retention(req.cache_retention, "request"))
-		or (type(model) == "table" and M.validate_cache_retention(model.cache_retention, "model"))
-		or (type(prov_cfg) == "table" and M.validate_cache_retention(prov_cfg.cache_retention, "provider"))
-		or (type(plugin_cfg) == "table" and M.validate_cache_retention(plugin_cfg.cache_retention, "plugin"))
-		or M.validate_cache_retention(mare and mare.config and mare.config.cache_retention, "config")
-		or "short"
-	local supports_long = true
-	if type(model) == "table" and model.supports_long_cache_retention ~= nil then
-		supports_long = model.supports_long_cache_retention == true
-	elseif type(prov_cfg) == "table" and prov_cfg.supports_long_cache_retention ~= nil then
-		supports_long = prov_cfg.supports_long_cache_retention == true
-	elseif type(plugin_cfg) == "table" and plugin_cfg.supports_long_cache_retention ~= nil then
-		supports_long = plugin_cfg.supports_long_cache_retention == true
-	end
-	return tier, read_only, supports_long
+	local tier = first_non_nil(
+		type(req) == "table" and M.validate_cache_retention(req.cache_retention, "request") or nil,
+		type(model) == "table" and M.validate_cache_retention(model.cache_retention, "model") or nil,
+		type(prov_cfg) == "table" and M.validate_cache_retention(prov_cfg.cache_retention, "provider") or nil,
+		type(route_cfg) == "table" and M.validate_cache_retention(route_cfg.cache_retention, "route") or nil,
+		type(plugin_cfg) == "table" and M.validate_cache_retention(plugin_cfg.cache_retention, "plugin") or nil,
+		M.validate_cache_retention(mare and mare.config and mare.config.cache_retention, "config"),
+		"short"
+	)
+	local supports_long =
+		M.resolve_cache_cap("supports_long_cache_retention", true, model, prov_cfg, route_cfg, plugin_cfg)
+	return tier, read_only, supports_long == true
 end
 
 --- Build an Anthropic cache_control marker table (or nil when caching is disabled / read-only).

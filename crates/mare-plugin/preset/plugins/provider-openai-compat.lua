@@ -677,6 +677,7 @@ return {
 					cache_retention = pc.cache_retention,
 					supports_long_cache_retention = pc.supports_long_cache_retention,
 					supports_prompt_cache_key = pc.supports_prompt_cache_key,
+					cache_control_format = pc.cache_control_format,
 					models = pc.models or {},
 				}
 			end
@@ -709,8 +710,8 @@ return {
 				local url = wire_url
 				local has_tools = type(req.tools) == "table" and #req.tools > 0
 				local lib = require("mare_lib")
-				local prov_cfg = (mare.config.providers or {})[name] or ep
-				local retention, read_only, supports_long = lib.resolve_cache_retention(req, model, prov_cfg, cfg)
+				local prov_cfg = (mare.config.providers or {})[name]
+				local retention, read_only, supports_long = lib.resolve_cache_retention(req, model, prov_cfg, cfg, ep)
 				local body = {
 					model = model.id,
 					messages = M.convert_messages(
@@ -724,25 +725,31 @@ return {
 				}
 				local base_url = llm:base_url(name, ep.base_url)
 				local is_openai_url = type(base_url) == "string" and base_url:find("api.openai.com", 1, true) ~= nil
-				local explicit_long = model.supports_long_cache_retention == true
-					or (type(prov_cfg) == "table" and prov_cfg.supports_long_cache_retention == true)
-					or ep.supports_long_cache_retention == true
-				local allow_long = supports_long and (is_openai_url or explicit_long)
-				local allow_key = model.supports_prompt_cache_key == true
-					or (type(prov_cfg) == "table" and prov_cfg.supports_prompt_cache_key == true)
-					or ep.supports_prompt_cache_key == true
-					or is_openai_url
-					or (retention == "long" and allow_long)
+				local explicit_long =
+					lib.resolve_cache_cap("supports_long_cache_retention", nil, model, prov_cfg, ep, cfg)
+				local allow_long = supports_long and (is_openai_url or explicit_long == true)
+				local explicit_key = lib.resolve_cache_cap("supports_prompt_cache_key", nil, model, prov_cfg, ep, cfg)
+				local allow_key
+				if explicit_key ~= nil then
+					allow_key = explicit_key == true
+				else
+					allow_key = is_openai_url or (retention == "long" and allow_long)
+				end
 				if req.session_id and retention ~= "none" and allow_key then
 					body.prompt_cache_key = req.session_id
 				end
 				if retention == "long" and not read_only and allow_long then
 					body.prompt_cache_retention = "24h"
 				end
-				local is_openrouter_anthropic = name == "openrouter"
-					and type(model.id) == "string"
-					and model.id:match("^anthropic/") ~= nil
-				if is_openrouter_anthropic then
+				local cc_format = lib.resolve_cache_cap("cache_control_format", nil, model, prov_cfg, ep, cfg)
+				local host = type(base_url) == "string" and base_url:match("^https?://([^/:]+)") or nil
+				local is_openrouter = name == "openrouter"
+					or ep.effort_param == "openrouter"
+					or (type(prov_cfg) == "table" and prov_cfg.effort_param == "openrouter")
+					or (type(host) == "string" and (host == "openrouter.ai" or host:sub(-14) == ".openrouter.ai"))
+				local use_anthropic_cc = cc_format == "anthropic"
+					or (is_openrouter and type(model.id) == "string" and model.id:match("^anthropic/") ~= nil)
+				if use_anthropic_cc then
 					local cc = lib.anthropic_cache_control(retention, supports_long, read_only)
 					if cc ~= nil then
 						local function attach_cc(msg)

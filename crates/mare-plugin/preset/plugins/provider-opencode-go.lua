@@ -68,8 +68,20 @@ return {
 			default = false,
 			desc = "Send `custom` (freeform) tools; the gateway rejects them with a 400.",
 		},
+		cache_retention = {
+			type = "enum",
+			choices = { "none", "short", "long" },
+			desc = 'Prompt cache retention tier: "none" | "short" | "long" (nil = global/short).',
+		},
 	},
 	apply = function(ctx, cfg)
+		local lib = require("mare_lib")
+		lib.validate_cache_retention(cfg.cache_retention, "provider-opencode-go")
+		for rname, rc in pairs(type(cfg.routes) == "table" and cfg.routes or {}) do
+			if type(rc) == "table" then
+				lib.validate_cache_retention(rc.cache_retention, "provider-opencode-go.routes." .. tostring(rname))
+			end
+		end
 		require("provider-opencode-go.provider")({ ctx = ctx, cfg = cfg, llm = ctx.llm })
 	end,
 }

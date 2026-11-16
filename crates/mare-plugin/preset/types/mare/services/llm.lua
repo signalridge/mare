@@ -67,7 +67,8 @@
 ---@field output_schema? table
 ---@field params? table<string, any>
 ---@field cancel? mare.Token
----@field cache? boolean
+---@field cache? boolean|"read"
+---@field cache_retention? "none"|"short"|"long" prompt cache retention tier (default "short")
 ---@field session_id? string
 ---@field request_id? string
 ---@field no_fallback? boolean
