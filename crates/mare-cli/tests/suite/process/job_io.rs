@@ -313,3 +313,80 @@ async fn job_write_enforces_ownership_and_supports_cancellation() {
     })
     .await
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn job_write_does_not_lose_output_when_background_watcher_finishes_first() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        expose(&h);
+        global(&h, "J", h.service_table("jobs").unwrap());
+
+        let res: mlua::Value = eval(
+            &h,
+            r#"local watcher_tx, watcher_rx = mare.task.channel()
+               local tool_tx, tool_rx = mare.task.channel()
+               local buf = ""
+               local exited = false
+               local hdl = {
+                   write = function(_, data)
+                       buf = buf .. data
+                   end,
+                   close_stdin = function()
+                       exited = true
+                       watcher_tx:send(true)
+                   end,
+                   status = function()
+                       return { state = exited and "exited" or "running", code = exited and 0 or nil, unread = #buf }
+                   end,
+                   tail = function(_, n)
+                       return buf:sub(-n)
+                   end,
+                   read = function(_, opts)
+                       local max = (opts and opts.max_bytes) or #buf
+                       local out = buf:sub(1, max)
+                       buf = buf:sub(#out + 1)
+                       return { text = out, dropped = 0, done = exited and #buf == 0 }
+                   end,
+                   wait = function(self, opts)
+                       if opts and opts.timeout_ms ~= nil then
+                           tool_rx:recv()
+                       else
+                           watcher_rx:recv()
+                       end
+                       return self:status()
+                   end,
+                   kill = function() end,
+               }
+               local job = J:track(nil, {
+                   kind = "bash",
+                   description = "barrier-repro",
+                   handle = hdl,
+                   background = true,
+               })
+               local off = C:on("jobs/changed", function(ev)
+                   if ev and ev.job and ev.job.id == job.id and ev.job.status == "completed" then
+                       tool_tx:send(true)
+                   end
+               end)
+               local out = T:execute(nil, {
+                   id = "t-repro",
+                   name = "job_write",
+                   arguments = { job_id = job.id, input = "bye\n", eof = true, timeout_ms = 2000 },
+               }, {})
+               off()
+               return out"#,
+        )
+        .await;
+        let out_json = mare_shared::lua::lua_to_json(h.lua(), res).unwrap();
+        let text = content(&out_json);
+        assert!(
+            out_json["is_error"] != true && text.contains("bye") && text.contains("[status: completed (exit 0)]"),
+            "expected 'bye' and completed status, got: {out_json}"
+        );
+
+        h.shutdown().await;
+    })
+    .await
+}

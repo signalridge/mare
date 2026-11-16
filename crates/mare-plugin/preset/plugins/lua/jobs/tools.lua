@@ -3,6 +3,7 @@ return function(D)
 	local ctx, cfg = D.ctx, D.cfg
 	local owner_of, status_text = D.format.owner_of, D.format.status_text
 	local service = D.registry.service
+	local with_reader = D.registry.with_reader
 
 	-- ---- tools ---------------------------------------------------------------------------
 
@@ -93,50 +94,52 @@ return function(D)
 					return { content = "Invalid until regex: " .. tostring(rerr), is_error = true }
 				end
 			end
-			local matched = false
-			local function match_unread()
-				local un = j.handle:status().unread or 0
-				return un > 0 and re:is_match(j.handle:tail(math.min(un, cfg.buffer_bytes)) or "")
-			end
-			if (a.wait or re) and j.status == "running" then
-				local ms = math.max(0, math.min(a.timeout_ms or cfg.wait_timeout_ms, cfg.max_wait_ms))
-				-- the user interjecting ends the wait early (the job keeps running)
-				local tok = t.cancel and t.cancel:child() or mare.task.token()
-				local off = ctx:on("agent/steer", function()
-					tok:cancel()
-				end)
-				if re then
-					-- Cursor's Await / Claude Code's Monitor: poll the unread output (a
-					-- non-consuming peek) until it matches
-					local deadline = mare.task.clock() + ms
-					while not tok:is_cancelled() do
-						if match_unread() then
-							matched = true
-							break
-						end
-						local left = deadline - mare.task.clock()
-						if left <= 0 then
-							break
-						end
-						local ok, st =
-							pcall(j.handle.wait, j.handle, { timeout_ms = math.min(200, left), cancel = tok })
-						if ok and st and st.state == "exited" then
-							break
-						end
-					end
-				else
-					pcall(j.handle.wait, j.handle, { timeout_ms = ms, cancel = tok })
+			return with_reader(j, function()
+				local matched = false
+				local function match_unread()
+					local un = j.handle:status().unread or 0
+					return un > 0 and re:is_match(j.handle:tail(math.min(un, cfg.buffer_bytes)) or "")
 				end
-				off()
-			end
-			if re and not matched then
-				matched = match_unread()
-			end
-			local text = service.read(service, ctx, j.id, { max_bytes = max })
-			if re then
-				text = (matched and "[until: matched]\n" or "[until: no match yet]\n") .. text
-			end
-			return { content = text }
+				if (a.wait or re) and j.status == "running" then
+					local ms = math.max(0, math.min(a.timeout_ms or cfg.wait_timeout_ms, cfg.max_wait_ms))
+					-- the user interjecting ends the wait early (the job keeps running)
+					local tok = t.cancel and t.cancel:child() or mare.task.token()
+					local off = ctx:on("agent/steer", function()
+						tok:cancel()
+					end)
+					if re then
+						-- Cursor's Await / Claude Code's Monitor: poll the unread output (a
+						-- non-consuming peek) until it matches
+						local deadline = mare.task.clock() + ms
+						while not tok:is_cancelled() do
+							if match_unread() then
+								matched = true
+								break
+							end
+							local left = deadline - mare.task.clock()
+							if left <= 0 then
+								break
+							end
+							local ok, st =
+								pcall(j.handle.wait, j.handle, { timeout_ms = math.min(200, left), cancel = tok })
+							if ok and st and st.state == "exited" then
+								break
+							end
+						end
+					else
+						pcall(j.handle.wait, j.handle, { timeout_ms = ms, cancel = tok })
+					end
+					off()
+				end
+				if re and not matched then
+					matched = match_unread()
+				end
+				local text = service.read(service, ctx, j.id, { max_bytes = max })
+				if re then
+					text = (matched and "[until: matched]\n" or "[until: no match yet]\n") .. text
+				end
+				return { content = text }
+			end)
 		end,
 	})
 
@@ -212,31 +215,33 @@ return function(D)
 				end
 				return { content = service.read(service, ctx, j.id, { max_bytes = max }) }
 			end
-			if data ~= "" or want_eof then
-				local ok, werr = service.write(service, t, j.id, data, { eof = want_eof })
-				if not ok then
-					return {
-						content = ("Failed to write to job %s: %s"):format(j.id, tostring(werr)),
-						is_error = true,
-					}
+			return with_reader(j, function()
+				if data ~= "" or want_eof then
+					local ok, werr = service.write(service, t, j.id, data, { eof = want_eof })
+					if not ok then
+						return {
+							content = ("Failed to write to job %s: %s"):format(j.id, tostring(werr)),
+							is_error = true,
+						}
+					end
 				end
-			end
-			local default_wait = (data ~= "" or want_eof) and 250 or 1000
-			local wait_n = tonumber(a.timeout_ms)
-			local ms = math.max(0, math.min(wait_n or default_wait, 30000))
-			if ms > 0 and j.status == "running" then
-				local tok = t.cancel and t.cancel:child() or mare.task.token()
-				local off = ctx:on("agent/steer", function()
-					tok:cancel()
-				end)
-				pcall(j.handle.wait, j.handle, { timeout_ms = ms, cancel = tok })
-				off()
-				if t.cancel and t.cancel:is_cancelled() then
-					local text = service.read(service, ctx, j.id, { max_bytes = max })
-					return { content = "[cancelled]\n" .. text, is_error = true }
+				local default_wait = (data ~= "" or want_eof) and 250 or 1000
+				local wait_n = tonumber(a.timeout_ms)
+				local ms = math.max(0, math.min(wait_n or default_wait, 30000))
+				if ms > 0 and j.status == "running" then
+					local tok = t.cancel and t.cancel:child() or mare.task.token()
+					local off = ctx:on("agent/steer", function()
+						tok:cancel()
+					end)
+					pcall(j.handle.wait, j.handle, { timeout_ms = ms, cancel = tok })
+					off()
+					if t.cancel and t.cancel:is_cancelled() then
+						local text = service.read(service, ctx, j.id, { max_bytes = max })
+						return { content = "[cancelled]\n" .. text, is_error = true }
+					end
 				end
-			end
-			return { content = service.read(service, ctx, j.id, { max_bytes = max }) }
+				return { content = service.read(service, ctx, j.id, { max_bytes = max }) }
+			end)
 		end,
 	})
 

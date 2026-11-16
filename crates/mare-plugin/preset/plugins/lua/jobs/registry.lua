@@ -443,5 +443,20 @@ return function(D)
 		end
 	end)
 
-	return { service = service }
+	--- Hold a reader guard on `j` across a wait+read sequence so background completion
+	--- notifications (`notify`) do not drain unread output out from under the caller.
+	local function with_reader(j, fn)
+		j.reading = (j.reading or 0) + 1
+		local ok, res = pcall(fn)
+		j.reading = math.max(0, j.reading - 1)
+		if j.reading == 0 and j.status ~= "running" then
+			notify(j)
+		end
+		if not ok then
+			error(res, 0)
+		end
+		return res
+	end
+
+	return { service = service, with_reader = with_reader }
 end

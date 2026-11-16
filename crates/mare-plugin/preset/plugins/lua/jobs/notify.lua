@@ -51,7 +51,7 @@ return function(D)
 	end
 
 	local function notify(job)
-		if job.notified or job.suppress or not job.background then
+		if job.notified or job.suppress or not job.background or (job.reading or 0) > 0 then
 			return
 		end
 		job.notified = true
