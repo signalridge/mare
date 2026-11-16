@@ -274,6 +274,7 @@ version = 2
 "crates/mare-cli/src/attachments.rs" = 87.61
 "crates/mare-cli/src/bin/mare.rs" = 100.00
 "crates/mare-cli/src/cli.rs" = 93.12
+"crates/mare-cli/src/cli_prescan.rs" = 0.0
 "crates/mare-cli/src/commands.rs" = 62.60
 "crates/mare-cli/src/diagnostics.rs" = 32.72
 "crates/mare-cli/src/doctor.rs" = 88.20
