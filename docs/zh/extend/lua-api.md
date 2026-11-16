@@ -601,15 +601,6 @@
 | `mare.approvals.register_snapshot(binding, action)` |  |
 | `mare.approvals.public_result(result)` | Project a full local result into the closed public audit DTO. No free-form reason, arguments, schema, permissions, amendment, snapshot, or receipt is exposed. |
 
-## mare.builtins
-
-定义于 `types/mare/config.lua`.
-
-| | |
-|---|---|
-| `mare.builtins.disable(names)` | Don't load these built-in plugins (a user plugin of the same name may replace them). |
-| `mare.builtins.enable(names)` |  |
-
 ## mare.clipboard
 
 定义于 `types/mare/ui.lua`.
@@ -840,7 +831,7 @@
 | `mare.plugins.status(name)` | The state of plugin `name`; an unknown name gives `defined = false`. |
 | `mare.plugins.list()` | Every defined plugin, in definition order. |
 | `mare.plugins.failures()` | What failed at startup or in the latest full /reload: plugins (also those whose definition could not be read) and config files. |
-| `mare.plugins.declaring(field, value)` | The plugins whose definition declares `value` in `field` ("tags" or "wires"): the defined ones in definition order, then the ones turned off by the config (`enabled = false`, `mare.builtins`). Read from the definitions, so a plugin that is off or failed still counts. |
+| `mare.plugins.declaring(field, value)` | The plugins whose definition declares `value` in `field` ("tags" or "wires"): the defined ones in definition order, then the ones turned off by the config (`enabled = false`, `plugins.preset`). Read from the definitions, so a plugin that is off or failed still counts. |
 
 ## mare.proc
 
