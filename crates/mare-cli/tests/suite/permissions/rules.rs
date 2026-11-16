@@ -1117,17 +1117,58 @@ async fn powershell_and_bash_workdir_enter_permission_rules_and_approval_cache()
         std::fs::create_dir_all(&dir_a).unwrap();
         std::fs::create_dir_all(&dir_b).unwrap();
         let rules = json!([
-            { "argv": ["mytool", "run"], "cwd": dir_a.to_string_lossy(), "decision": "allow", "scope": "all" }
+            { "argv": ["mytool", "run"], "cwd": dir_a.to_string_lossy(), "decision": "allow", "scope": "all" },
+            { "argv": ["mytool", "check"], "decision": "prompt" }
         ]);
+        #[cfg(not(windows))]
+        let h = {
+            let fake_pwsh = env.cwd.join("fake_pwsh.sh");
+            std::fs::write(
+                &fake_pwsh,
+                "#!/bin/sh\nfor arg do cmd=\"$arg\"; done\ncase \"$cmd\" in\n  *pwd*) pwd -P ;;\n  *) printf 'ok\\n' ;;\nesac\n",
+            )
+            .unwrap();
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&fake_pwsh, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let cfg_dir = env.config_dir();
+            std::fs::create_dir_all(&cfg_dir).unwrap();
+            std::fs::write(
+                cfg_dir.join("init.lua"),
+                format!(
+                    "mare.proc.powershell = function() return {{ path = {:?}, args = {{ \"-NoProfile\", \"-NonInteractive\", \"-Command\" }}, kind = \"powershell\", transport = \"argv\" }} end\n",
+                    fake_pwsh.to_string_lossy()
+                ),
+            )
+            .unwrap();
+            let mut b = env
+                .host()
+                .user_config(true)
+                .config(json!({
+                    "plugins": {
+                        "tools": { "powershell": true },
+                        "permissions": { "enabled": true, "rules": rules }
+                    }
+                }))
+                .args(json!({ "no_session": true }));
+            b.opts.project_trusted = true;
+            let h = b.build().await;
+            expose(&h);
+            global(&h, "P", h.service_table("permissions").unwrap());
+            h
+        };
+        #[cfg(windows)]
         let h = host(&env, true, json!({ "rules": rules }), json!({ "no_session": true })).await;
         global(&h, "DIR_A", dir_a.to_string_lossy().to_string());
         global(&h, "DIR_B", dir_b.to_string_lossy().to_string());
-        let (bash_a_asked, bash_b_asked, bash_b_cwd, ps_a_first, ps_b_after_a, ps_b_cwd, _reason_a2): (
+        let (bash_a_asked, bash_b_asked, bash_b_cwd, ps_a_first, ps_c1_asked, ps_c1_out, ps_c1_err, ps_c1_again_asked, ps_b_after_a, ps_b_cwd): (
             bool,
             bool,
             String,
             String,
+            bool,
             String,
+            bool,
+            bool,
             String,
             String,
         ) = eval(
@@ -1135,13 +1176,11 @@ async fn powershell_and_bash_workdir_enter_permission_rules_and_approval_cache()
             r#"
             -- Test `bash` with `workdir` through T:execute (which runs tools/pipeline.lua).
             local asked_a2 = false
-            local reason_a2 = ""
             T:execute(nil, { id = "b-a2", name = "bash", arguments = {
                 command = "mytool run", workdir = DIR_A, sandbox_permissions = "all", justification = "test"
             } }, {
-                approve = function(ev)
+                approve = function()
                     asked_a2 = true
-                    reason_a2 = tostring(ev.reason or ev.cwd or "")
                     return { decision = "deny", source = "user" }
                 end,
             })
@@ -1158,42 +1197,57 @@ async fn powershell_and_bash_workdir_enter_permission_rules_and_approval_cache()
                 end,
             })
 
-            local ps_a_first = "skip"
-            local ps_b_after_a = "skip"
-            local ps_b_cwd = "skip"
-            if T:get(nil, "powershell") then
-                local ps_asked_a = false
-                T:execute(nil, { id = "ps-a", name = "powershell", arguments = { command = "mytool run", workdir = DIR_A } }, {
-                    approve = function() ps_asked_a = true; return { decision = "deny", source = "user" } end,
-                })
-                ps_a_first = ps_asked_a and "ask" or "allow"
+            assert(T:get(nil, "powershell") ~= nil, "powershell tool must be enabled in test")
+            local ps_asked_a = false
+            T:execute(nil, { id = "ps-a", name = "powershell", arguments = { command = "mytool run", workdir = DIR_A } }, {
+                approve = function() ps_asked_a = true; return { decision = "deny", source = "user" } end,
+            })
+            local ps_a_first = ps_asked_a and "ask" or "allow"
 
-                -- Approve a non-rule command in DIR_A for session, then verify DIR_B still asks.
-                T:execute(nil, { id = "ps-c1", name = "powershell", arguments = { command = "echo hi", workdir = DIR_A } }, {
-                    approve = function() return { decision = "allow_session", source = "user" } end,
-                })
-                local ps_asked_b = false
-                T:execute(nil, { id = "ps-c2", name = "powershell", arguments = { command = "echo hi", workdir = DIR_B } }, {
-                    approve = function(ev)
-                        ps_asked_b = true
-                        ps_b_cwd = tostring(ev.cwd)
-                        return { decision = "deny", source = "user" }
-                    end,
-                })
-                ps_b_after_a = ps_asked_b and "ask" or "allow"
-            end
-            return asked_a2, asked_b, tostring(seen_cwd_b), ps_a_first, ps_b_after_a, ps_b_cwd, reason_a2
+            -- Approve `mytool check; pwd` in DIR_A for session, assert it actually ran in DIR_A and cached the approval.
+            local ps_c1_asked = false
+            local ps_c1_res = T:execute(nil, { id = "ps-c1", name = "powershell", arguments = { command = "mytool check; pwd", workdir = DIR_A } }, {
+                approve = function()
+                    ps_c1_asked = true
+                    return { decision = "allow_session", source = "user" }
+                end,
+            })
+            local ps_c1_again_asked = false
+            T:execute(nil, { id = "ps-c1-again", name = "powershell", arguments = { command = "mytool check; pwd", workdir = DIR_A } }, {
+                approve = function()
+                    ps_c1_again_asked = true
+                    return { decision = "deny", source = "user" }
+                end,
+            })
+
+            -- Verify DIR_B still asks and sees DIR_B as ev.cwd.
+            local ps_asked_b = false
+            local ps_b_cwd = ""
+            T:execute(nil, { id = "ps-c2", name = "powershell", arguments = { command = "mytool check; pwd", workdir = DIR_B } }, {
+                approve = function(ev)
+                    ps_asked_b = true
+                    ps_b_cwd = tostring(ev.cwd)
+                    return { decision = "deny", source = "user" }
+                end,
+            })
+            local ps_b_after_a = ps_asked_b and "ask" or "allow"
+            return asked_a2, asked_b, tostring(seen_cwd_b), ps_a_first, ps_c1_asked, tostring(ps_c1_res and ps_c1_res.content or ""), ps_c1_res and ps_c1_res.is_error == true, ps_c1_again_asked, ps_b_after_a, ps_b_cwd
             "#,
         )
         .await;
         assert!(!bash_a_asked, "bash with workdir=DIR_A must match DIR_A cwd rule");
         assert!(bash_b_asked, "bash with workdir=DIR_B must NOT match DIR_A cwd rule");
         assert_eq!(bash_b_cwd, dir_b.to_string_lossy());
-        if ps_a_first != "skip" {
-            assert_eq!(ps_a_first, "allow");
-            assert_eq!(ps_b_after_a, "ask", "session approval in DIR_A must not apply to DIR_B");
-            assert_eq!(ps_b_cwd, dir_b.to_string_lossy());
-        }
+        assert_eq!(ps_a_first, "allow");
+        assert!(ps_c1_asked, "first powershell call in DIR_A must prompt for session approval");
+        assert!(!ps_c1_err, "approved powershell pwd in DIR_A must succeed: {ps_c1_out}");
+        let expected_a = dunce::canonicalize(&dir_a).unwrap();
+        let actual_a = dunce::canonicalize(ps_c1_out.lines().next().unwrap_or("").trim())
+            .unwrap_or_else(|_| std::path::PathBuf::from(ps_c1_out.trim()));
+        assert_eq!(actual_a, expected_a, "powershell with workdir=DIR_A must run in DIR_A, got: {ps_c1_out}");
+        assert!(!ps_c1_again_asked, "second powershell call in DIR_A must use cached session approval");
+        assert_eq!(ps_b_after_a, "ask", "session approval in DIR_A must not apply to DIR_B");
+        assert_eq!(ps_b_cwd, dir_b.to_string_lossy());
         h.shutdown().await;
     })
     .await
@@ -1251,6 +1305,87 @@ async fn bash_workdir_launches_shell_in_frozen_cwd_not_mare_cwd() {
         );
         assert!(asked_b, "pwd in DIR_B must not match DIR_A cwd rule");
         assert_eq!(seen_cwd_b, dir_b.to_string_lossy());
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn persistent_bash_refuses_when_shell_cwd_changes_while_waiting_for_lock() {
+    local(async {
+        let env = TestEnv::new().await;
+        let dir_b = env.cwd.join("dir_b");
+        std::fs::create_dir_all(&dir_b).unwrap();
+        let ready = env.cwd.join("ready.flag");
+        let go = env.cwd.join("go.flag");
+        let h = host(&env, true, json!({}), json!({ "no_session": true })).await;
+        global(&h, "DIR_B", dir_b.to_string_lossy().to_string());
+        global(&h, "READY_FILE", ready.to_string_lossy().to_string());
+        global(&h, "GO_FILE", go.to_string_lossy().to_string());
+        let (res2_err, res2_content, res2_ran_in_b): (bool, String, bool) = eval(
+            &h,
+            r#"
+            local res1
+            local done1, done2 = false, false
+            mare.task.spawn(function()
+                res1 = T:execute(nil, {
+                    id = "c1",
+                    name = "bash",
+                    arguments = {
+                        command = string.format('touch %q; while [ ! -f %q ]; do sleep 0.02; done; cd %q', READY_FILE, GO_FILE, DIR_B),
+                    },
+                }, {
+                    approve = function() return { decision = "allow_once", source = "user" } end,
+                })
+                done1 = true
+            end)
+
+            local dl = mare.task.clock() + 5000
+            while not mare.fs.exists(READY_FILE) and mare.task.clock() < dl do
+                mare.task.sleep(10)
+            end
+            assert(mare.fs.exists(READY_FILE), "first bash call must hold persistent shell lock")
+
+            local prepared2 = false
+            local res2
+            mare.task.spawn(function()
+                res2 = T:execute(nil, {
+                    id = "c2",
+                    name = "bash",
+                    arguments = { command = "printf 'RAN_IN:%s' \"$(pwd -P)\"" },
+                }, {
+                    approve = function() return { decision = "allow_once", source = "user" } end,
+                    on_prepared = function() prepared2 = true end,
+                })
+                done2 = true
+            end)
+
+            dl = mare.task.clock() + 5000
+            while not prepared2 and mare.task.clock() < dl do
+                mare.task.sleep(10)
+            end
+            assert(prepared2, "second bash call must pass approval in original cwd")
+            -- Let call 2 reach shell_rx:recv(), then release call 1 to `cd DIR_B` and drop the lock.
+            mare.task.sleep(50)
+            mare.fs.write(GO_FILE, "go")
+
+            dl = mare.task.clock() + 5000
+            while not (done1 and done2) and mare.task.clock() < dl do
+                mare.task.sleep(10)
+            end
+            assert(done1 and done2, "both bash calls must finish")
+            assert(res1 and not res1.is_error, "first call must succeed: " .. tostring(res1 and res1.content))
+            local content = tostring(res2 and res2.content or "")
+            return res2 and res2.is_error == true, content, content:find("RAN_IN:", 1, true) ~= nil
+            "#,
+        )
+        .await;
+        assert!(res2_err, "second call must be marked is_error: {res2_content}");
+        assert!(
+            res2_content.contains("working directory changed"),
+            "second call must be refused when shell cwd changed while waiting for lock: {res2_content}"
+        );
+        assert!(!res2_ran_in_b, "second call must not execute pwd in DIR_B: {res2_content}");
         h.shutdown().await;
     })
     .await

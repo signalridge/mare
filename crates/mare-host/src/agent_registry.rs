@@ -118,25 +118,29 @@ const MAX_ENTRIES: usize = 64;
 
 impl AgentRegistry {
     fn prune_locked(inner: &mut RegistryInner) {
-        let mut finished: Vec<(String, bool, i64, usize)> = inner
+        let finished_count = inner.entries.values().filter(|e| e.info.status != AgentStatus::Running).count();
+        if finished_count <= MAX_ENTRIES {
+            return;
+        }
+        let mut collected: Vec<(String, i64, usize)> = inner
             .order
             .iter()
             .enumerate()
             .filter_map(|(idx, id)| {
                 let e = inner.entries.get(id)?;
-                if e.info.status == AgentStatus::Running {
+                if e.info.status == AgentStatus::Running || !e.collected {
                     return None;
                 }
-                Some((id.clone(), e.collected, e.info.ended_at_ms.unwrap_or(e.info.started_at_ms), idx))
+                Some((id.clone(), e.info.ended_at_ms.unwrap_or(e.info.started_at_ms), idx))
             })
             .collect();
-        if finished.len() <= MAX_ENTRIES {
+        if collected.is_empty() {
             return;
         }
-        let excess = finished.len() - MAX_ENTRIES;
-        finished.sort_by_key(|(_, collected, ts, idx)| (!*collected, *ts, *idx));
+        let excess = (finished_count - MAX_ENTRIES).min(collected.len());
+        collected.sort_by_key(|(_, ts, idx)| (*ts, *idx));
         let mut dropped = HashSet::new();
-        for (id, _, _, _) in finished.into_iter().take(excess) {
+        for (id, _, _) in collected.into_iter().take(excess) {
             inner.entries.remove(&id);
             dropped.insert(id);
         }
@@ -286,12 +290,14 @@ impl AgentRegistry {
 
         let info_status = {
             let mut inner = self.inner.lock().unwrap();
-            if let Some(entry) = inner.entries.get_mut(&id) {
+            let status = if let Some(entry) = inner.entries.get_mut(&id) {
                 entry.collected = true;
                 Some(entry.info.status.clone())
             } else {
                 None
-            }
+            };
+            Self::prune_locked(&mut inner);
+            status
         };
         Ok(match outcome {
             Ok(value) => {
@@ -438,8 +444,8 @@ mod tests {
         assert_eq!(done.text.as_deref(), Some("done!"));
     }
 
-    #[test]
-    fn finished_entries_are_pruned_beyond_cap_while_running_stay() {
+    #[tokio::test]
+    async fn finished_entries_are_pruned_beyond_cap_while_running_stay() {
         let reg = AgentRegistry::default();
         // Insert one running agent that must never be pruned.
         let r0 = reg.reserve_name(Some("keeper")).unwrap();
@@ -449,20 +455,24 @@ mod tests {
         for i in 1..=(MAX_ENTRIES + 5) {
             let name = format!("w-{i}");
             let res = reg.reserve_name(Some(&name)).unwrap();
-            let (entry, _, _) = dummy_entry(i as u64, Some(&name));
+            let (entry, tx, _) = dummy_entry(i as u64, Some(&name));
             reg.insert(res, entry);
+            let _ = tx.send(Some(Ok(serde_json::json!({ "text": format!("done-{i}") }))));
             reg.mark_finished(&format!("agent-{i}"), AgentStatus::Completed, None);
+            if i <= 5 {
+                reg.wait(&format!("agent-{i}"), Some(100), None).await.unwrap();
+            }
         }
 
         let listed = reg.list();
         assert_eq!(listed.len(), MAX_ENTRIES + 1);
         assert!(reg.get("keeper").is_some(), "running entry must not be pruned");
-        assert!(reg.get("w-1").is_none(), "oldest finished entry should be pruned");
+        assert!(reg.get("w-1").is_none(), "oldest collected finished entry should be pruned");
         assert!(reg.reserve_name(Some("w-1")).is_ok(), "pruned name can be reused");
     }
 
-    /// Item 5 (self-written): with >64 concurrent agents running, the first finisher must
-    /// remain available for `agent.wait` instead of being immediately pruned in `mark_finished`.
+    /// Item 5 (self-written): with >64 concurrent agents running, all 65 finishing before any
+    /// `agent.wait` must still preserve the first (and last) uncollected result for `agent.wait`.
     #[tokio::test]
     async fn concurrent_agents_above_cap_preserve_first_finisher_for_wait() {
         let reg = AgentRegistry::default();
@@ -477,14 +487,23 @@ mod tests {
         }
         assert_eq!(reg.list().len(), total);
 
-        // First agent finishes while the other 64 are still running.
-        reg.mark_finished("agent-1", AgentStatus::Completed, None);
-        senders[0].send(Some(Ok(serde_json::json!({ "text": "first-done" })))).unwrap();
+        // All 65 agents finish before any `agent.wait` is called.
+        for (idx, tx) in senders.into_iter().enumerate() {
+            let i = idx + 1;
+            let id = format!("agent-{i}");
+            reg.mark_finished(&id, AgentStatus::Completed, None);
+            tx.send(Some(Ok(serde_json::json!({ "text": format!("done-{i}") })))).unwrap();
+        }
 
-        assert!(reg.get("agent-1").is_some(), "first finisher must not be pruned while 64 others run");
+        assert!(reg.get("agent-1").is_some(), "first uncollected finisher must not be pruned");
         let waited = reg.wait("agent-1", Some(1000), None).await.unwrap();
         assert!(!waited.timed_out);
         assert_eq!(waited.status, AgentStatus::Completed);
-        assert_eq!(waited.text.as_deref(), Some("first-done"));
+        assert_eq!(waited.text.as_deref(), Some("done-1"));
+
+        let waited_last = reg.wait(&format!("agent-{total}"), Some(1000), None).await.unwrap();
+        assert!(!waited_last.timed_out);
+        assert_eq!(waited_last.status, AgentStatus::Completed);
+        assert_eq!(waited_last.text.as_deref(), Some("done-65"));
     }
 }

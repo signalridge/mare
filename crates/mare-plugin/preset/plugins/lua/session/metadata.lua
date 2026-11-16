@@ -78,9 +78,18 @@ return function(D)
 			return failures
 		end
 		if not reconciled then
-			local rok, rerr = pcall(mare.store.index_reconcile)
+			local rok, rres = pcall(mare.store.index_reconcile)
 			if not rok then
-				ctx:log("warn", "session index reconcile before child archive: " .. tostring(rerr))
+				local msg = "session index reconcile failed: " .. tostring(rres)
+				failures[#failures + 1] = { id = parent_id, error = msg }
+				ctx:log("warn", msg)
+			elseif type(rres) == "table" and ((rres.failed or 0) > 0 or (rres.pending or 0) > 0) then
+				local msg = ("session index reconcile incomplete (failed=%d, pending=%d)"):format(
+					rres.failed or 0,
+					rres.pending or 0
+				)
+				failures[#failures + 1] = { id = parent_id, error = msg }
+				ctx:log("warn", msg)
 			end
 		end
 		local ok, rows = pcall(mare.store.index_read, {

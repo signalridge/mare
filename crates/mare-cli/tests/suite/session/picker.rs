@@ -474,3 +474,115 @@ async fn picker_archive_and_unarchive_cascade_to_child_sessions() {
     })
     .await
 }
+
+#[tokio::test]
+async fn picker_archive_and_unarchive_display_child_failure_details() {
+    local(async {
+        let env = TestEnv::new().await;
+        let dir = env.home.path().join("state/sessions").join(mare_store::cwd_slug(&env.cwd));
+        write_lines(
+            &dir.join("2026-01-01T00-00-00_p.jsonl"),
+            &[
+                json!({ "type": "session", "version": 2, "id": "p-det", "cwd": env.cwd }),
+                msg("m1", None, "user", "parent task"),
+                json!({ "type": "name", "name": "DetailParent" }),
+            ],
+        );
+        write_lines(
+            &dir.join("2026-01-02T00-00-00_o.jsonl"),
+            &[
+                json!({ "type": "session", "version": 2, "id": "p-det-other", "cwd": env.cwd }),
+                msg("m2", None, "user", "other task"),
+                json!({ "type": "name", "name": "OtherSession" }),
+            ],
+        );
+        let child_dir = dir.join("agents/run-det");
+        std::fs::create_dir_all(&child_dir).unwrap();
+        let child_path = child_dir.join("001-c-det.jsonl");
+        write_lines(
+            &child_path,
+            &[
+                json!({ "type": "session", "version": 2, "id": "c-det", "parent_session": "p-det", "run_id": "run-det", "label": "worker", "cwd": env.cwd }),
+                msg("cm1", None, "user", "child work"),
+            ],
+        );
+
+        let h = env.host().build().await;
+        expose(&h);
+        fake_ui(&h).await;
+        exec(&h, "mare.store.index_reconcile()").await;
+        global(&h, "CHILD_PATH", child_path.to_string_lossy().to_string());
+
+        let (arch_notify, unarch_notify): (String, String) = eval(
+            &h,
+            r#"
+            -- Hold a lock on the child session so archiving/unarchiving the child fails with a specific error.
+            local locked_child = mare.store.open(CHILD_PATH, { existing = true })
+
+            local notifications = {}
+            mare.ui.confirm = function() return true end
+            mare.ui.notify = function(msg) notifications[#notifications + 1] = tostring(msg) end
+
+            local step = 0
+            local done = false
+            mare.ui.select = function(o)
+                step = step + 1
+                local items = o.tabs and o.tabs[o.tab or 1].items or o.items or {}
+                if step == 1 then
+                    for idx, item in ipairs(items) do
+                        if tostring(item.label):find("DetailParent", 1, true) then
+                            return idx, 1, "ctrl+x", ""
+                        end
+                    end
+                    error("DetailParent not found in picker")
+                end
+                done = true
+                return nil
+            end
+            C:service("commands"):run(nil, "/resume")
+            local dl = mare.task.clock() + 5000
+            while not done and mare.task.clock() < dl do mare.task.sleep(10) end
+            local arch_notify = table.concat(notifications, " | ")
+
+            notifications = {}
+            step = 0
+            done = false
+            mare.ui.select = function(o)
+                step = step + 1
+                local items = o.tabs and o.tabs[o.tab or 1].items or o.items or {}
+                if step == 1 then
+                    return 2, 1, "ctrl+a", ""
+                elseif step == 2 then
+                    for idx, item in ipairs(items) do
+                        if tostring(item.label):find("DetailParent", 1, true) then
+                            return idx
+                        end
+                    end
+                    error("DetailParent not found in archived picker")
+                end
+                done = true
+                return nil
+            end
+            C:service("commands"):run(nil, "/resume")
+            dl = mare.task.clock() + 5000
+            while not done and mare.task.clock() < dl do mare.task.sleep(10) end
+            local unarch_notify = table.concat(notifications, " | ")
+
+            pcall(locked_child.close, locked_child)
+            return arch_notify, unarch_notify
+            "#,
+        )
+        .await;
+
+        assert!(
+            arch_notify.contains("c-det") && !arch_notify.contains("(nil)"),
+            "picker archive notification must include child failure details, got: {arch_notify}"
+        );
+        assert!(
+            unarch_notify.contains("c-det") && !unarch_notify.contains("(nil)"),
+            "picker unarchive notification must include child failure details, got: {unarch_notify}"
+        );
+        h.shutdown().await;
+    })
+    .await
+}

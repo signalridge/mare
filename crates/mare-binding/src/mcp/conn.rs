@@ -64,6 +64,8 @@ pub(crate) struct Inner {
     closed: CancellationToken,
     /// the host whose shutdown ends a stdio server's tree
     owner: Option<crate::trees::Owner>,
+    #[cfg(test)]
+    pub(crate) response_received: StdMutex<Option<mpsc::UnboundedSender<()>>>,
 }
 
 impl Inner {
@@ -91,6 +93,8 @@ impl Inner {
             stderr: Default::default(),
             closed: CancellationToken::new(),
             owner,
+            #[cfg(test)]
+            response_received: StdMutex::new(None),
         })
     }
 
@@ -407,16 +411,59 @@ async fn call_tool_with_before_submit<F: std::future::Future<Output = ()>>(
             }
         }
     };
+    #[cfg(test)]
+    if let Some(tx) = inner.response_received.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        let _ = tx.send(());
+    }
     if let Some(tx) = &on_progress {
         // Wait until every `on_progress` task spawned by rmcp before the response has
-        // pushed its update into `inner.progress` (or the client is closed).
+        // pushed its update into `inner.progress`, bounded by total timeout and shutdown.
+        let barrier = inner.progress_tracker.barrier(&token);
         tokio::select! {
-            _ = inner.progress_tracker.wait_idle(&token) => {}
-            _ = inner.closed.cancelled() => {}
+            biased;
+            _ = inner.progress_tracker.wait_before(&token, barrier) => {}
+            _ = clock.until(total_deadline) => {
+                guard.reason = "tool request exceeded its total timeout";
+                return Err(format!(
+                    "tools/call {name} exceeded its total timeout after {}ms",
+                    timeout.saturating_mul(10).as_millis()
+                ));
+            }
+            _ = inner.closed.cancelled() => {
+                guard.reason = "MCP client closed";
+                return Err("MCP client closed".into());
+            }
         }
-        while let Ok(update) = progress.try_recv() {
-            if update.token == token {
-                let _ = tx.send(update).await;
+        loop {
+            match progress.try_recv() {
+                Ok(update) => {
+                    if update.token == token {
+                        tokio::select! {
+                            biased;
+                            sent = tx.send(update) => {
+                                if sent.is_err() {
+                                    break;
+                                }
+                            }
+                            _ = clock.until(total_deadline) => {
+                                guard.reason = "tool request exceeded its total timeout";
+                                return Err(format!(
+                                    "tools/call {name} exceeded its total timeout after {}ms",
+                                    timeout.saturating_mul(10).as_millis()
+                                ));
+                            }
+                            _ = inner.closed.cancelled() => {
+                                guard.reason = "MCP client closed";
+                                return Err("MCP client closed".into());
+                            }
+                        }
+                    }
+                }
+                Err(broadcast::error::TryRecvError::Empty) | Err(broadcast::error::TryRecvError::Closed) => break,
+                Err(broadcast::error::TryRecvError::Lagged(_)) => {
+                    guard.reason = "tool progress notifications overrun";
+                    return Err("MCP tool progress notifications overrun; call cancelled".into());
+                }
             }
         }
     }

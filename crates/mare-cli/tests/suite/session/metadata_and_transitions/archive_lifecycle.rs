@@ -436,3 +436,73 @@ async fn archive_and_unarchive_cascade_to_real_unindexed_subagent_session() {
     })
     .await
 }
+
+#[tokio::test]
+async fn archive_reports_partial_failure_when_index_reconcile_fails_or_is_incomplete() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().build().await;
+        expose(&h);
+        let dir = env.home.path().join("state/sessions").join(mare_store::cwd_slug(&env.cwd));
+        write_lines(
+            &dir.join("2026-01-01T00-00-00_p1.jsonl"),
+            &[
+                json!({ "type": "session", "version": 2, "id": "p-throw", "cwd": env.cwd }),
+                msg("m1", None, "user", "p1"),
+            ],
+        );
+        write_lines(
+            &dir.join("2026-01-01T00-00-01_p2.jsonl"),
+            &[
+                json!({ "type": "session", "version": 2, "id": "p-failed", "cwd": env.cwd }),
+                msg("m1", None, "user", "p2"),
+            ],
+        );
+        write_lines(
+            &dir.join("2026-01-01T00-00-02_p3.jsonl"),
+            &[
+                json!({ "type": "session", "version": 2, "id": "p-pending", "cwd": env.cwd }),
+                msg("m1", None, "user", "p3"),
+            ],
+        );
+        exec(&h, "mare.store.index_reconcile()").await;
+
+        let (t_partial, t_err, f_partial, f_err, p_partial, p_err): (bool, String, bool, String, bool, String) = eval(
+            &h,
+            r#"
+            local orig_reconcile = mare.store.index_reconcile
+            local mode = "throw"
+            mare.store.index_reconcile = function()
+                if mode == "throw" then
+                    error("disk full during reconcile")
+                elseif mode == "failed" then
+                    return { files = 1, updated = 0, removed = 0, failed = 1, pending = 0 }
+                elseif mode == "pending" then
+                    return { files = 1, updated = 0, removed = 0, failed = 0, pending = 2 }
+                end
+                return orig_reconcile()
+            end
+
+            local r1, e1 = C.session:archive({ session = "p-throw" })
+            mode = "failed"
+            local r2, e2 = C.session:archive({ session = "p-failed" })
+            mode = "pending"
+            local r3, e3 = C.session:archive({ session = "p-pending" })
+            mare.store.index_reconcile = orig_reconcile
+
+            return r1 and r1.partial == true, tostring(e1),
+                r2 and r2.partial == true, tostring(e2),
+                r3 and r3.partial == true, tostring(e3)
+            "#,
+        )
+        .await;
+        assert!(t_partial, "archive must mark partial=true when index_reconcile throws: {t_err}");
+        assert!(t_err.contains("disk full during reconcile"), "error must mention reconcile failure: {t_err}");
+        assert!(f_partial, "archive must mark partial=true when index_reconcile reports failed > 0: {f_err}");
+        assert!(f_err.contains("failed=1"), "error must mention failed=1: {f_err}");
+        assert!(p_partial, "archive must mark partial=true when index_reconcile reports pending > 0: {p_err}");
+        assert!(p_err.contains("pending=2"), "error must mention pending=2: {p_err}");
+        h.shutdown().await;
+    })
+    .await
+}

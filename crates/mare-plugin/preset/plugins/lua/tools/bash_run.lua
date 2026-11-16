@@ -360,8 +360,14 @@ return function(D)
 	local run_persistent = persistent.run_persistent
 	local shell_tx, shell_rx = mare.task.channel()
 	shell_tx:send(true)
+	local function peek_shell_cwd()
+		if mare.fs.stat(shell_cwd) then
+			return shell_cwd
+		end
+		return start_cwd
+	end
 	local function resolve_workdir(a)
-		local base = cfg.shell_session == "persistent" and ensure_shell_cwd() or start_cwd
+		local base = cfg.shell_session == "persistent" and peek_shell_cwd() or start_cwd
 		if a and a.workdir and a.workdir ~= "" then
 			local w = a.workdir
 			if not string.match(w, "^/") and not string.match(w, "^%a:[/\\]") then
@@ -396,6 +402,19 @@ return function(D)
 			return runner(with_workdir(a, t and t.cwd), t)
 		end
 		shell_rx:recv()
+		local expected_cwd = t and t.cwd
+		local actual_cwd = peek_shell_cwd()
+		if type(expected_cwd) == "string" and expected_cwd ~= "" and actual_cwd ~= expected_cwd then
+			shell_tx:send(true)
+			return {
+				content = ("Tool call blocked: shell working directory changed from %s to %s while waiting for the shell lock"):format(
+					expected_cwd,
+					actual_cwd
+				),
+				is_error = true,
+				refused = true,
+			}
+		end
 		fg_commands = fg_commands + 1
 		local ok, r = pcall(run_persistent, a, t)
 		fg_commands = fg_commands - 1

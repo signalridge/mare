@@ -75,40 +75,49 @@ pub(crate) fn mcp_log(server: &str, level: &str, msg: &str) {
 
 // ---- the client handler -------------------------------------------------------------------
 
+#[derive(Default)]
+struct TokenProgressState {
+    begun: u64,
+    ended: u64,
+}
+
 /// Tracks in-flight `notifications/progress` tasks from transport receive through `on_progress`
 /// completion so `call_tool` does not drain and return before a spawned handler finishes.
 #[derive(Default)]
 pub(crate) struct ProgressTracker {
-    in_flight: StdMutex<HashMap<rmcp::model::ProgressToken, usize>>,
+    tokens: StdMutex<HashMap<rmcp::model::ProgressToken, TokenProgressState>>,
     notify: tokio::sync::Notify,
 }
 
 impl ProgressTracker {
     pub(crate) fn begin(&self, token: &rmcp::model::ProgressToken) {
-        let mut map = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
-        *map.entry(token.clone()).or_insert(0) += 1;
+        let mut map = self.tokens.lock().unwrap_or_else(|e| e.into_inner());
+        map.entry(token.clone()).or_default().begun += 1;
     }
 
     pub(crate) fn end(&self, token: &rmcp::model::ProgressToken) {
-        let mut map = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(count) = map.get_mut(token) {
-            if *count <= 1 {
-                map.remove(token);
-            } else {
-                *count -= 1;
-            }
+        let mut map = self.tokens.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(st) = map.get_mut(token) {
+            st.ended += 1;
         }
         drop(map);
         self.notify.notify_waiters();
     }
 
-    pub(crate) async fn wait_idle(&self, token: &rmcp::model::ProgressToken) {
+    pub(crate) fn barrier(&self, token: &rmcp::model::ProgressToken) -> u64 {
+        self.tokens.lock().unwrap_or_else(|e| e.into_inner()).get(token).map_or(0, |st| st.begun)
+    }
+
+    pub(crate) async fn wait_before(&self, token: &rmcp::model::ProgressToken, target: u64) {
+        if target == 0 {
+            return;
+        }
         loop {
             let notified = self.notify.notified();
             tokio::pin!(notified);
-            // Register before checking `in_flight` so a concurrent `end()` cannot be missed.
+            // Register before checking `ended` so a concurrent `end()` cannot be missed.
             notified.as_mut().enable();
-            if self.in_flight.lock().unwrap_or_else(|e| e.into_inner()).get(token).copied().unwrap_or(0) == 0 {
+            if self.tokens.lock().unwrap_or_else(|e| e.into_inner()).get(token).is_none_or(|st| st.ended >= target) {
                 return;
             }
             notified.await;

@@ -389,7 +389,11 @@ return function(deps)
 			return false
 		end
 		local sess = deps.session or ctx:service("session")
-		local res, err = sess and sess.archive(sess, ctx, { session = s.id or s.path })
+		if not sess then
+			ui.notify("Not archived: session service unavailable", "warning")
+			return false
+		end
+		local res, err = sess.archive(sess, ctx, { session = s.id or s.path })
 		if not res then
 			ui.notify("Not archived: " .. tostring(err), "warning")
 			return false
@@ -419,7 +423,11 @@ return function(deps)
 	--- unarchive: an archive entry {archived = false} in the session, then its row
 	local function unarchive(s)
 		local sess = deps.session or ctx:service("session")
-		local res, err = sess and sess.unarchive(sess, ctx, s.id or s.path)
+		if not sess then
+			ui.notify("Not unarchived: session service unavailable", "warning")
+			return
+		end
+		local res, err = sess.unarchive(sess, ctx, s.id or s.path)
 		if not res then
 			ui.notify("Not unarchived: " .. tostring(err), "warning")
 			return
