@@ -883,6 +883,8 @@ class AcceptanceCounterProofTests(unittest.TestCase):
                 (scripts / "check_ui_ratchet.py").write_text("import sys; sys.exit(0)\n")
                 (scripts / "gen_options.py").write_text("import sys; sys.exit(0)\n")
                 (scripts / "check_coverage_floors.py").write_text("import sys; sys.exit(0)\n")
+                for name in ("check_seams.py", "check_file_size.py", "check_spec_rules.py"):
+                    (scripts / name).write_text("import sys; sys.exit(0)\n")
                 pty_test = root / "crates" / "mare-cli" / "tests" / "test_pty_cleanup.py"
                 pty_test.parent.mkdir(parents=True)
                 pty_test.write_text("import sys; sys.exit(0)\n")
@@ -975,6 +977,9 @@ class AcceptanceCounterProofTests(unittest.TestCase):
             ):
                 shutil.copyfile(Path(__file__).with_name(name), scripts / name)
             (scripts / "check_test_flags.sh").write_text("exit 0\n")
+            # the new-sleeps diff gate (M11-R9) needs a repository; it is not under test here
+            (scripts / "check_new_sleeps.py").write_text("import sys; sys.exit(0)\n")
+            subprocess.run(["git", "init", "-q", str(root)], check=True)
 
             (root / ".config").mkdir()
             (root / ".config" / "seams.toml").write_text(
