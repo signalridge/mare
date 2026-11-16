@@ -611,6 +611,71 @@ mod tests {
         #[cfg(windows)]
         mare_shared::private::testing::open_to_everyone(dir.path());
 
+        struct EnvGuard(Vec<(&'static str, Option<std::ffi::OsString>)>);
+        impl EnvGuard {
+            fn set(vars: &[(&'static str, Option<&str>)]) -> Self {
+                let saved = vars.iter().map(|(k, _)| (*k, std::env::var_os(k))).collect();
+                for (k, v) in vars {
+                    // SAFETY: nextest runs each test in its own process; guard restores all vars on drop.
+                    unsafe {
+                        match v {
+                            Some(val) => std::env::set_var(k, val),
+                            None => std::env::remove_var(k),
+                        }
+                    }
+                }
+                Self(saved)
+            }
+        }
+        impl Drop for EnvGuard {
+            fn drop(&mut self) {
+                for (k, v) in &self.0 {
+                    // SAFETY: restoring prior process environment on test exit/unwind.
+                    unsafe {
+                        match v {
+                            Some(val) => std::env::set_var(k, val),
+                            None => std::env::remove_var(k),
+                        }
+                    }
+                }
+            }
+        }
+
+        #[derive(Clone, Default)]
+        struct WarnCapture(Arc<std::sync::Mutex<Vec<String>>>);
+        struct MsgVisitor(String);
+        impl tracing::field::Visit for MsgVisitor {
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                if field.name() == "message" {
+                    self.0 = format!("{value:?}");
+                }
+            }
+            fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+                if field.name() == "message" {
+                    self.0 = value.to_string();
+                }
+            }
+        }
+        impl tracing::Subscriber for WarnCapture {
+            fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+                *metadata.level() <= tracing::Level::WARN
+            }
+            fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+                tracing::span::Id::from_u64(1)
+            }
+            fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
+            fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
+            fn event(&self, event: &tracing::Event<'_>) {
+                let mut v = MsgVisitor(String::new());
+                event.record(&mut v);
+                if !v.0.is_empty() {
+                    self.0.lock().unwrap().push(v.0);
+                }
+            }
+            fn enter(&self, _span: &tracing::span::Id) {}
+            fn exit(&self, _span: &tracing::span::Id) {}
+        }
+
         let (store_nonpub, tok_nonpub) = seed_store(&dir, "nonpub.json");
         store_nonpub.save(StoredCredentials::new("test-client".into(), Some(tok_nonpub), vec![], None)).await.unwrap();
         let mut nonpub_mgr = auth_manager_with_mode(
@@ -653,14 +718,26 @@ mod tests {
             nonpub_reg_msg.contains("address not allowed for this resource"),
             "expected rmcp DisallowedAddress rejection for loopback registration_endpoint, got: {nonpub_reg_msg}"
         );
-        let nonpub_err = nonpub_mgr
-            .refresh_token()
-            .await
-            .expect_err("MetadataAddressResolver must reject loopback token_endpoint for public base_url");
+        let nonpub_warn_capture = WarnCapture::default();
+        let nonpub_warn_dispatch = tracing::Dispatch::new(nonpub_warn_capture.clone());
+        let nonpub_err = {
+            use tracing::instrument::WithSubscriber;
+            nonpub_mgr
+                .refresh_token()
+                .with_subscriber(nonpub_warn_dispatch)
+                .await
+                .expect_err("MetadataAddressResolver must reject loopback token_endpoint for public base_url")
+        };
         let nonpub_msg = error_chain(&nonpub_err);
         assert!(
             nonpub_msg.contains("oauth token refresh failed"),
             "expected rmcp token refresh rejection, got: {nonpub_msg}"
+        );
+        let nonpub_warns = nonpub_warn_capture.0.lock().unwrap().join("\n").to_ascii_lowercase();
+        assert!(
+            nonpub_warns.contains("address not allowed for this resource")
+                && nonpub_warns.contains(&format!("127.0.0.1:{local_port}/token")),
+            "expected rmcp DisallowedAddress policy warning for loopback token_endpoint, got: {nonpub_warns}"
         );
         assert_eq!(local_hits.load(Ordering::SeqCst), 0, "local listener must never be dialed when resolver rejects");
 
@@ -695,10 +772,27 @@ mod tests {
 
         // 1b. Even with a loopback base_url (new_allowing_private_addresses), link-local 169.254.169.254
         //     must be rejected immediately by MetadataAddressResolver before dialing:
-        //     - register_client() surfaces the specific DisallowedAddress policy error ("address not allowed for this resource");
-        //     - refresh_token() rejects http://169.254.169.254/token immediately;
+        //     - Route ll_mgr itself through the local proxy fixture via HTTP_PROXY so that even if
+        //       MetadataAddressResolver were absent, ll_mgr routes 169.254.169.254 to local_srv
+        //       without ever dialing real 169.254.169.254;
+        //     - register_client() surfaces the specific DisallowedAddress policy error
+        //       ("address not allowed for this resource");
+        //     - refresh_token() rejects http://169.254.169.254/token immediately and emits rmcp's
+        //       DisallowedAddress tracing warning ("address not allowed for this resource");
         //     - removing MetadataAddressResolver via with_client(unfiltered_http) routes 169.254.169.254
         //       through the local proxy fixture (without dialing real 169.254.169.254) and succeeds.
+        let proxy_url = format!("http://127.0.0.1:{local_port}");
+        let _proxy_env = EnvGuard::set(&[
+            ("HTTP_PROXY", Some(proxy_url.as_str())),
+            ("http_proxy", None),
+            ("HTTPS_PROXY", None),
+            ("https_proxy", None),
+            ("ALL_PROXY", None),
+            ("all_proxy", None),
+            ("NO_PROXY", None),
+            ("no_proxy", None),
+        ]);
+
         let (store_ll, tok_ll) = seed_store(&dir, "linklocal.json");
         store_ll.save(StoredCredentials::new("test-client".into(), Some(tok_ll), vec![], None)).await.unwrap();
         let mut ll_mgr = auth_manager_with_mode(
@@ -734,14 +828,26 @@ mod tests {
             "expected rmcp DisallowedAddress rejection for 169.254.169.254, got: {ll_reg_msg}"
         );
 
-        let ll_err = tokio::time::timeout(Duration::from_millis(500), ll_mgr.refresh_token())
-            .await
-            .expect("rmcp MetadataAddressResolver must reject 169.254.169.254 immediately")
-            .expect_err("link-local 169.254.169.254 must be rejected by rmcp");
+        let warn_capture = WarnCapture::default();
+        let warn_dispatch = tracing::Dispatch::new(warn_capture.clone());
+        let ll_err = {
+            use tracing::instrument::WithSubscriber;
+            tokio::time::timeout(Duration::from_millis(500), ll_mgr.refresh_token())
+                .with_subscriber(warn_dispatch)
+                .await
+                .expect("rmcp MetadataAddressResolver must reject 169.254.169.254 immediately")
+                .expect_err("link-local 169.254.169.254 must be rejected by rmcp")
+        };
         let ll_msg = error_chain(&ll_err);
         assert!(
             ll_msg.contains("oauth token refresh failed"),
             "expected rmcp token refresh rejection for 169.254.169.254, got: {ll_msg}"
+        );
+        let captured_warns = warn_capture.0.lock().unwrap().join("\n").to_ascii_lowercase();
+        assert!(
+            captured_warns.contains("address not allowed for this resource")
+                && captured_warns.contains("169.254.169.254/token"),
+            "expected rmcp DisallowedAddress policy warning for 169.254.169.254/token, got: {captured_warns}"
         );
         assert_eq!(local_hits.load(Ordering::SeqCst), 1, "filtered 169.254.169.254 must not hit local fixture");
 
@@ -779,6 +885,34 @@ mod tests {
             "removing MetadataAddressResolver filter must allow 169.254.169.254 token through local proxy fixture",
         );
         assert_eq!(local_hits.load(Ordering::SeqCst), 3, "unfiltered 169.254.169.254 must hit local proxy fixture");
+
+        // IPv4-mapped IPv6 link-local ([::ffff:169.254.169.254], cf. Codex ema_auth_tests.rs:378)
+        // must also be rejected by ll_mgr's MetadataAddressResolver without hitting local_srv.
+        let v6_ll_meta: AuthorizationMetadata = serde_json::from_value(serde_json::json!({
+            "issuer": format!("http://127.0.0.1:{local_port}/mcp"),
+            "authorization_endpoint": format!("http://127.0.0.1:{local_port}/authorize"),
+            "token_endpoint": "http://[::ffff:169.254.169.254]/token",
+            "registration_endpoint": "http://[::ffff:169.254.169.254]/register",
+            "response_types_supported": ["code"]
+        }))
+        .unwrap();
+        ll_mgr.set_metadata(v6_ll_meta);
+        let v6_reg_err = ll_mgr
+            .register_client("mare", "http://127.0.0.1/cb", &[])
+            .await
+            .expect_err("IPv4-mapped IPv6 link-local [::ffff:169.254.169.254] registration must be rejected");
+        let v6_reg_msg = error_chain(&v6_reg_err);
+        assert!(
+            v6_reg_msg.contains("address not allowed for this resource"),
+            "expected rmcp DisallowedAddress rejection for [::ffff:169.254.169.254], got: {v6_reg_msg}"
+        );
+        assert_eq!(
+            local_hits.load(Ordering::SeqCst),
+            3,
+            "filtered [::ffff:169.254.169.254] must not hit local fixture"
+        );
+
+        drop(_proxy_env);
         local_srv.abort();
 
         // 2. Token endpoint 307 and 308 redirects must BOTH be refused individually in production
