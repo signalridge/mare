@@ -520,6 +520,17 @@ async fn deferred_notify_runs_in_host_context_and_wakes_idle_agent() {
                    handle = hdl,
                    background = true,
                })
+               local notify_checked_tx, notify_checked_rx = mare.task.channel()
+               local notify_checked = false
+               setmetatable(job, {
+                   __index = function(t, k)
+                       if not notify_checked and k == "notified" and rawget(t, "status") ~= "running" then
+                           notify_checked = true
+                           notify_checked_tx:send(true)
+                       end
+                       return nil
+                   end,
+               })
                local off_chg = C:on("jobs/changed", function(ev)
                    if ev and ev.job and ev.job.id == job.id and ev.job.status == "completed" then
                        changed_tx:send(true)
@@ -542,7 +553,7 @@ async fn deferred_notify_runs_in_host_context_and_wakes_idle_agent() {
                exited = true
                watcher_tx:send(true)
                changed_rx:recv()
-               mare.task.sleep(30)
+               notify_checked_rx:recv()
                assert(not job.notified, "notify fired while job_output was still inside with_reader")
                assert(wake_ctx_tool == "not-called", "agent/start fired while still inside with_reader: " .. wake_ctx_tool)
                tool_tx:send(true)
@@ -556,6 +567,12 @@ async fn deferred_notify_runs_in_host_context_and_wakes_idle_agent() {
         .await;
         let out_json = mare_shared::lua::lua_to_json(h.lua(), out).unwrap();
         assert_eq!(out_json["is_error"], serde_json::Value::Null, "{out_json}");
+        let out_text = content(&out_json);
+        assert_eq!(
+            out_text,
+            "12345\n[more output: call job_output again]\n[status: completed (exit 0)]",
+            "{out_json}"
+        );
         assert_eq!(wake_ctx_tool, "host", "deferred notify/wake inherited tool exec_ctx: {wake_ctx_tool}");
 
         h.shutdown().await;
