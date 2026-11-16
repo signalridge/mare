@@ -143,7 +143,7 @@ function ToolsService:touch() end
 local AgentService = {}
 ---@async
 ---@param text string
----@param opts? {images?: table[], videos?: table[], attachments?: mare.Attachment[], content?: mare.ContentPart[], system?: string, tools?: string[], messages?: mare.Message[], history_model?: string, source?: string, output_schema?: table, wait?: boolean}
+---@param opts? {images?: table[], videos?: table[], attachments?: mare.Attachment[], content?: mare.ContentPart[], system?: string, tools?: string[], messages?: mare.Message[], history_model?: string, source?: string, output_schema?: table, wait?: boolean, expected_session?: {session_id: string, generation: string}}
 ---@return {text?: string, structured?: any, messages?: mare.Message[], usage?: table, error?: string, error_kind?: string, termination_reason?: mare.AgentTerminationReason, not_sent?: boolean, queued?: boolean, started?: boolean, rejected?: boolean, turn_id?: string}
 function AgentService:prompt(text, opts) end
 --- Atomically reserve a distinct whole run only for this exact session incarnation.

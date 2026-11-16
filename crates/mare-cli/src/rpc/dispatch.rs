@@ -971,6 +971,10 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             };
             // idempotency (SPEC §5.8): the same `requestId` in the same session returns the first
             // answer's turn instead of starting another turn
+            // the session (id + generation) the idempotency record is keyed to; the agent admits
+            // the prompt only into that same session (`expected_session`), so a `session.new`
+            // racing ahead of admission can't run it in one session and record it in another
+            let mut expected_session: Option<J> = None;
             let pending_key = match pp.request_id.as_deref() {
                 Some(rid) => {
                     let info_res = tokio::select! {
@@ -978,10 +982,16 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
                         _ = cancel.cancelled() => return Err(rpc_err(codes::INTERNAL_ERROR, "connection closed")),
                         info = call_service(host, "session", "info", vec![]) => info,
                     };
-                    let sid = info_res
-                        .ok()
+                    let info = info_res.ok();
+                    let sid = info
+                        .as_ref()
                         .and_then(|i| i.get("id").and_then(J::as_str).map(str::to_string))
                         .unwrap_or_default();
+                    if let Some(generation) = info.as_ref().and_then(|i| i.get("generation")).and_then(J::as_str)
+                        && !sid.is_empty()
+                    {
+                        expected_session = Some(json!({ "session_id": sid, "generation": generation }));
+                    }
                     check_open()?;
                     let content = serde_json::to_string(&json!({
                         "text": pp.text,
@@ -1005,8 +1015,8 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
                         PENDING_PROMPTS.with(|m| m.borrow().get(&(sid.clone(), rid.to_string())).cloned());
                     if let Some(pending) = existing_pending {
                         if pending.fingerprint != fingerprint {
-                            return Err(rpc_err(
-                                codes::REQUEST_ID_CONFLICT,
+                            return Err(proto::RpcError::coded(
+                                "request_id_conflict",
                                 format!("requestId {rid:?} was already used for a different prompt"),
                             ));
                         }
@@ -1110,6 +1120,9 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             if let Some(schema) = validated_schema {
                 opts["output_schema"] = schema;
             }
+            if let Some(expected) = expected_session {
+                opts["expected_session"] = expected;
+            }
             if !pp.wait {
                 opts["wait"] = J::Bool(false);
             } else if conn.output_lost.get() || conn.closed.get() || cancel.is_cancelled() {
@@ -1170,6 +1183,9 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
                 .on(conn.ctx_id, "agent/commit", c_fn, 1_000_000)
                 .map_err(|e| rpc_err(codes::INTERNAL_ERROR, e.to_string()))?;
             host.kernel.set_listener_local(c_id);
+            // owned from registration on: a cancel that aborts the task before its first poll
+            // drops the unpolled future, and with it this guard
+            let c_guard = ListenerGuard(host.kernel.clone(), Some(c_id));
 
             let h = host.clone();
             let t = text;
@@ -1178,7 +1194,7 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             let task_committed = committed.clone();
             let (tx, mut rx) = tokio::sync::oneshot::channel();
             let task = tokio::task::spawn_local(async move {
-                let _c_guard = ListenerGuard(h.kernel.clone(), Some(c_id));
+                let _c_guard = c_guard;
                 let _pending_guard = pending_guard;
                 let res = tokio::select! {
                     biased;
@@ -1229,6 +1245,8 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
                 };
                 let _ = tx.send(out);
             });
+            #[cfg(test)]
+            run_test_prompt_spawned_hook(&cancel);
             tokio::select! {
                 biased;
                 res = &mut rx => res.unwrap_or_else(|_| Err(rpc_err(codes::INTERNAL_ERROR, "prompt task dropped"))),
@@ -1741,6 +1759,21 @@ static TEST_INDEX_HOOK: std::sync::Mutex<Option<Box<dyn Fn() + Send + Sync>>> = 
 
 #[cfg(test)]
 static TEST_SESSIONS_ROOT: std::sync::Mutex<Option<std::path::PathBuf>> = std::sync::Mutex::new(None);
+
+#[cfg(test)]
+type PromptSpawnedHook = Box<dyn Fn(&tokio_util::sync::CancellationToken) + Send + Sync>;
+
+/// Runs right after the `prompt` task is spawned and before it is first polled.
+#[cfg(test)]
+static TEST_PROMPT_SPAWNED_HOOK: std::sync::Mutex<Option<PromptSpawnedHook>> = std::sync::Mutex::new(None);
+
+#[cfg(test)]
+fn run_test_prompt_spawned_hook(cancel: &tokio_util::sync::CancellationToken) {
+    let hook = TEST_PROMPT_SPAWNED_HOOK.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(f) = hook.as_ref() {
+        f(cancel);
+    }
+}
 
 #[cfg(test)]
 fn run_test_index_hook() {
@@ -2445,6 +2478,101 @@ mod tests {
 
         *TEST_INDEX_HOOK.lock().unwrap() = None;
         *TEST_SESSIONS_ROOT.lock().unwrap() = None;
+    }
+
+    /// b1-1520 ADMIT #1: a cancel that reaches the `prompt` handler after it registered its
+    /// `agent/commit` listener but before the prompt task was first polled aborts the unpolled
+    /// task; the listener must go with it instead of staying until the connection closes.
+    /// Reference tests: Codex core/tests/suite/wake_reservation.rs:147 (an interrupt during turn
+    /// construction starts no turn); dsh packages/workflow/workflow-ptc/tests/workflow-ptc.spec.ts:632
+    /// and :651 (cancel right after start cancels before the body runs; the abort callback is
+    /// removed on settlement or teardown).
+    #[test]
+    fn rpc_prompt_cancelled_before_its_task_runs_releases_the_commit_listener() {
+        if std::env::var_os("MARE_ISOLATED_TEST").is_none() {
+            let home = tempfile::tempdir().unwrap();
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "rpc::dispatch::tests::rpc_prompt_cancelled_before_its_task_runs_releases_the_commit_listener",
+                ])
+                .env("MARE_HOME", home.path())
+                .env("MARE_ISOLATED_TEST", "1")
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "isolated child test failed:\nstdout:\n{}\nstderr:\n{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr),
+            );
+            return;
+        }
+
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+
+        let mare_home = std::path::PathBuf::from(std::env::var_os("MARE_HOME").expect("MARE_HOME must be set"));
+        let ws = mare_home.join("ws");
+        std::fs::create_dir_all(&ws).unwrap();
+        // the cancel lands exactly between spawn and first poll
+        *TEST_PROMPT_SPAWNED_HOOK.lock().unwrap() = Some(Box::new(|cancel| cancel.cancel()));
+
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let local = tokio::task::LocalSet::new();
+        local.block_on(&rt, async move {
+            let host = Host::new(mare_host::HostOptions {
+                cwd: ws.clone(),
+                mode: mare_plugin::Mode::Print,
+                config: json!({"model": "faux/echo", "plugins": {"permissions": {"enabled": false}}}),
+                load_init: false,
+                project_trusted: false,
+                args: json!({}),
+                no_user_plugins: true,
+            })
+            .await
+            .unwrap();
+            let before = host.kernel.local_listener_count("agent/commit");
+
+            let (client, server) = tokio::io::duplex(65536);
+            let (sr, sw) = tokio::io::split(server);
+            let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+            let server_task =
+                tokio::task::spawn_local(super::super::serve::serve(host.clone(), sr, sw, true, async move {
+                    let _ = shutdown_rx.await;
+                }));
+            let (cr, mut cw) = tokio::io::split(client);
+            let mut cr = tokio::io::BufReader::new(cr);
+            let mut call = async |id: u64, line: &[u8]| -> J {
+                cw.write_all(line).await.unwrap();
+                cw.write_all(b"\n").await.unwrap();
+                cw.flush().await.unwrap();
+                loop {
+                    let mut buf = String::new();
+                    tokio::time::timeout(std::time::Duration::from_secs(10), cr.read_line(&mut buf))
+                        .await
+                        .expect("rpc response timeout")
+                        .unwrap();
+                    let v: J = serde_json::from_str(&buf).unwrap();
+                    if v["id"] == id {
+                        break v;
+                    }
+                }
+            };
+            call(1, br#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{}}}"#).await;
+            let resp = call(2, br#"{"jsonrpc":"2.0","id":2,"method":"prompt","params":{"text":"never runs"}}"#).await;
+            assert_eq!(resp["error"]["message"], "connection closed", "{resp}");
+            assert_eq!(
+                host.kernel.local_listener_count("agent/commit"),
+                before,
+                "the aborted prompt left its agent/commit listener behind"
+            );
+            assert!(!host.is_busy().await, "the aborted prompt must not have started a turn");
+            drop(call);
+            let _ = shutdown_tx.send(());
+            server_task.await.unwrap();
+            host.shutdown().await;
+        });
+        *TEST_PROMPT_SPAWNED_HOOK.lock().unwrap() = None;
     }
 
     #[test]

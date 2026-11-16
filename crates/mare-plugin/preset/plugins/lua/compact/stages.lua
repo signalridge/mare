@@ -123,6 +123,7 @@ return function(D)
 			local cancelled = S.token:is_cancelled()
 			S.token = nil
 			S.busy = false
+			S.released()
 			if cancelled then
 				return nil, "compaction cancelled", "cancelled"
 			end
@@ -148,6 +149,7 @@ return function(D)
 			if S.token == my_token then
 				S.token = nil
 				S.busy = false
+				S.released()
 			end
 		end
 		S.busy = true

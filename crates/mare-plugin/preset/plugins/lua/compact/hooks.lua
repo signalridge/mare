@@ -46,6 +46,7 @@ local function setup_model_admission(ctx, S, metrics, compact)
 					S.token:cancel()
 				end
 				S.target_model, S.target_limit, S.transaction, S.token, S.busy = nil, nil, nil, nil, false
+				S.released()
 			end,
 		})
 		S.target_model, S.target_limit = ev.model, b.limit

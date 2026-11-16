@@ -3,6 +3,7 @@
 
 mod agent;
 mod agent_admission;
+mod agent_admission_races;
 mod api_parity;
 mod c11_model_auth;
 mod c5_record_termination;

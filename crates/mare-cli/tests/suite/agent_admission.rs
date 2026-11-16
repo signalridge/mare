@@ -593,13 +593,18 @@ fn rpc_compact_and_prompt_are_mutually_exclusive_and_abort_cancels_compact() {
         compact_while_busy.get("error").is_some() || compact_while_busy["result"]["ok"] == false,
         "RPC compact must be rejected while agent turn is busy: {compact_while_busy}"
     );
-    rpc.call("abort", json!({}), |_| json!(null));
-    loop {
+    // `agent/end` may be written before the abort reply: watch for both instead of letting a
+    // reply wait swallow the event (hung 1 in ~5 runs under load).
+    let abort_id = rpc.request("abort", json!({}));
+    let (mut aborted, mut ended) = (false, false);
+    while !(aborted && ended) {
         let ev = rpc.read();
-        if ev.get("method").and_then(|m| m.as_str()) == Some("event")
+        if ev.get("method").is_none() && ev["id"] == abort_id {
+            aborted = true;
+        } else if ev.get("method").and_then(|m| m.as_str()) == Some("event")
             && ev["params"]["type"].as_str() == Some("agent/end")
         {
-            break;
+            ended = true;
         }
     }
 
@@ -997,8 +1002,17 @@ fn rpc_concurrent_retry_during_commit_ready_waits_for_admission_and_reflects_pol
     // Concurrent retry B (wait=false, same requestId and content) arrives while A is still blocked.
     let req_b = rpc.request("prompt", json!({ "text": "follow", "wait": false, "requestId": "req-policy" }));
 
-    // Give the RPC loop a moment; B must NOT reply yet (especially not with started: true).
-    std::thread::sleep(std::time::Duration::from_millis(150));
+    // Ordering barrier instead of a sleep: the server dispatches requests in order on one thread
+    // and B reaches A's pending entry without I/O, so once a later request has answered, a wrong
+    // early reply for B (especially `started: true`) would already have been written.
+    let ping = rpc.request("options.get", json!({}));
+    loop {
+        let m = rpc.read();
+        assert_ne!(m.get("id").and_then(|v| v.as_u64()), Some(req_b), "B replied before A was decided: {m}");
+        if m.get("id").and_then(|v| v.as_u64()) == Some(ping) {
+            break;
+        }
+    }
     // Deny A at the policy gate.
     let mut buf = [0u8; 256];
     let _ = stream.read(&mut buf);
@@ -1105,14 +1119,14 @@ fn rpc_wait_false_cancel_during_agent_queue_preserves_idempotent_receipt() {
 
     // Cancel A while it is in agent/queue (after inbox commit), then release the barrier.
     rpc.notify("$/cancelRequest", json!({ "id": req_a }));
-    std::thread::sleep(std::time::Duration::from_millis(100));
+    // The cancel is handled while A is still parked: its own reply arrives before the release.
+    let resp_a = rpc.wait(req_a, |_| json!(null));
+    assert_eq!(resp_a["error"]["message"], "connection closed", "{resp_a}");
     let mut buf = [0u8; 256];
     let _ = stream.read(&mut buf);
     let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
     let _ = stream.flush();
     drop(stream);
-
-    let _resp_a = rpc.wait(req_a, |_| json!(null));
 
     // Retrying with the same requestId must return queued=true, duplicate=true (and not enqueue again).
     let retry =
@@ -1186,6 +1200,7 @@ fn rpc_cancel_wait_true_before_agent_start_does_not_leak_busy() {
         .unwrap();
     let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     rpc.call("initialize", json!({}), |_| json!(null));
+    rpc.call("events.subscribe", json!({ "include": ["agent/end"] }), |_| json!(null));
     rpc.call("session.new", json!({}), |_| json!(null));
 
     // Send wait=true prompt; claim_prompt sets A.busy = true, then hook/start pauses before agent/start listener.
@@ -1198,7 +1213,9 @@ fn rpc_cancel_wait_true_before_agent_start_does_not_leak_busy() {
 
     // Cancel while paused in hook/start (before agent/start listener).
     rpc.notify("$/cancelRequest", json!({ "id": req_a }));
-    std::thread::sleep(std::time::Duration::from_millis(100));
+    // The cancel is handled while the turn is still parked: A's reply arrives before the release.
+    let resp_a = rpc.wait(req_a, |_| json!(null));
+    assert_eq!(resp_a["error"]["message"], "connection closed", "{resp_a}");
 
     // Release the hook/start barrier.
     let mut buf = [0u8; 256];
@@ -1207,10 +1224,15 @@ fn rpc_cancel_wait_true_before_agent_start_does_not_leak_busy() {
     let _ = stream.flush();
     drop(stream);
 
-    let _resp_a = rpc.wait(req_a, |_| json!(null));
-
-    // Wait briefly for the spawned/running turn to finish, then a new prompt must start (not stay stuck busy).
-    std::thread::sleep(std::time::Duration::from_millis(200));
+    // The committed turn runs to its end; then a new prompt must start (not stay stuck busy).
+    loop {
+        let ev = rpc.read();
+        if ev.get("method").and_then(|m| m.as_str()) == Some("event")
+            && ev["params"]["type"].as_str() == Some("agent/end")
+        {
+            break;
+        }
+    }
 
     let next = rpc.call("prompt", json!({ "text": "second", "wait": true }), |_| json!(null));
     assert_eq!(next["result"]["started"], true, "subsequent prompt must start cleanly: {next}");
@@ -1305,14 +1327,14 @@ fn rpc_wait_false_cancel_in_hook_start_before_agent_queue_preserves_receipt() {
 
     // Cancel A while it is in hook/start (after inbox commit, before agent/queue listener), then release the barrier.
     rpc.notify("$/cancelRequest", json!({ "id": req_a }));
-    std::thread::sleep(std::time::Duration::from_millis(100));
+    // The cancel is handled while A is still parked: its own reply arrives before the release.
+    let resp_a = rpc.wait(req_a, |_| json!(null));
+    assert_eq!(resp_a["error"]["message"], "connection closed", "{resp_a}");
     let mut buf = [0u8; 256];
     let _ = stream.read(&mut buf);
     let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
     let _ = stream.flush();
     drop(stream);
-
-    let _resp_a = rpc.wait(req_a, |_| json!(null));
 
     // Retrying with the same requestId must return queued=true, duplicate=true (and not enqueue again).
     let retry = rpc.call(

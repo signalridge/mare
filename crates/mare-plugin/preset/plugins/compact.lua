@@ -84,6 +84,16 @@ return {
 			last_compacted = nil, -- suppress another auto run until the context grows
 			stalled = false, -- circuit open until the context has room or is reset
 		}
+		-- Every path that clears `busy` calls this: work deferred while compacting (the agent's
+		-- woken notifications) waits on `compact/idle`, not on a result event some paths skip.
+		-- Spawned: callers include `<close>` handlers, which must not yield.
+		function S.released()
+			ctx:spawn(function()
+				if not S.busy then
+					ctx:emit_local("compact/idle", {})
+				end
+			end)
+		end
 		local metrics = require("compact.measure").create(ctx, cfg, S)
 
 		ctx:on("agent/message", function(ev)

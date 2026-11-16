@@ -162,8 +162,33 @@ wake_if_noted = function(s)
 	end
 end
 
+-- `expected_session` = the session a caller keyed its idempotency record to (RPC `requestId`).
+-- Checked with no yield before the queue or turn is claimed, so a prompt can't be admitted into
+-- a session other than the one its receipt belongs to.
+local function session_moved(s, expected)
+	if expected == nil then
+		return false
+	end
+	local session = s.ctx:inject("session")
+	local info = session and session:info()
+	return type(expected) ~= "table"
+		or not info
+		or info.id ~= expected.session_id
+		or info.generation ~= expected.generation
+end
+local SESSION_MOVED = "the session changed before this prompt was admitted; retry"
+
 local function agent_prompt(s, _, _, text, opts)
 	opts = opts or {}
+	local expected = opts.expected_session
+	if expected ~= nil then
+		local own = {}
+		for k, v in pairs(opts) do
+			own[k] = v
+		end
+		own.expected_session = nil
+		opts = own
+	end
 	local failure = poison_reason()
 	if failure then
 		return { error = failure, rejected = true }
@@ -193,6 +218,9 @@ local function agent_prompt(s, _, _, text, opts)
 				rejected = true,
 			}
 		end
+		if session_moved(s, expected) then
+			return { error = SESSION_MOVED, rejected = true }
+		end
 		local accepted, err = enqueue(s, s.A.follow, text, opts)
 		if not accepted then
 			return { error = err, rejected = true }
@@ -216,6 +244,9 @@ local function agent_prompt(s, _, _, text, opts)
 				return outcome.failure(err, s.A.messages)
 			end
 		end
+	end
+	if session_moved(s, expected) then
+		return { error = SESSION_MOVED, rejected = true }
 	end
 	local turn_id = claim_prompt(s, opts)
 	s.ctx:emit_local("agent/commit", { turn_id = turn_id, kind = "started" })
@@ -558,7 +589,7 @@ return function(D)
 	s.ctx:on("session/switch-complete", function()
 		wake_if_noted(s)
 	end)
-	s.ctx:on("compact/after", function()
+	s.ctx:on_local("compact/idle", function()
 		wake_if_noted(s)
 	end)
 	-- A disposed session can no longer publish switch-complete. Retry once a replacement
