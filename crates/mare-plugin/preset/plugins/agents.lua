@@ -11,6 +11,8 @@
 -- view this plugin didn't open. `keys = { open = false }` leaves one unbound.
 return {
 	name = "agents",
+	-- started after the first frame (SPEC 3.2.1 deferred startup): neither it nor the first request needs it
+	startup = "deferred",
 	inject = { "ui" },
 	optional = { "session", "jobs", "commands" },
 	desc = "/agents: sub-agents, workflow members, jobs and other sessions (← on an empty input)",

@@ -7,6 +7,8 @@
 
 return {
 	name = "onboarding",
+	-- started after the first frame (SPEC 3.2.1 deferred startup): neither it nor the first request needs it
+	startup = "deferred",
 	inject = { "llm" },
 	config_schema = {
 		enabled = {

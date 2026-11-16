@@ -19,6 +19,8 @@
 
 return {
 	name = "review",
+	-- started after the first frame (SPEC 3.2.1 deferred startup): neither it nor the first request needs it
+	startup = "deferred",
 	provide = { "review" },
 	inject = { "ui" },
 	optional = { "session", "commands", "changes", "llm" },
