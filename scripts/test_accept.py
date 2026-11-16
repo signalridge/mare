@@ -960,6 +960,7 @@ class AcceptanceCounterProofTests(unittest.TestCase):
                 self.assertEqual(allowed.returncode, 0, out_allowed)
                 self.assertIn(": PARTIAL", out_allowed)
                 self.assertNotIn(": PASS", out_allowed)
+
     def test_release_mode_runs_three_steps_and_labels_report(self):
         repo_root = Path(__file__).resolve().parent.parent
         with tempfile.TemporaryDirectory() as root:
@@ -1008,7 +1009,7 @@ class AcceptanceCounterProofTests(unittest.TestCase):
 
             commands = root / "bin"
             commands.mkdir()
-            for name in ("cargo-nextest", "cargo-deny", "stylua"):
+            for name in ("cargo-nextest", "cargo-deny", "stylua", "lua-language-server", "ast-grep", "lua"):
                 command = commands / name
                 command.write_text(
                     "#!/bin/sh\n"
@@ -1023,13 +1024,14 @@ class AcceptanceCounterProofTests(unittest.TestCase):
                 f"#!/bin/sh\n"
                 'printf "%s\\n" "$*" >> "$COMMAND_LOG"\n'
                 'case "$1" in\n'
-                '  scripts/test_accept.py|crates/mare-cli/tests/test_pty_cleanup.py|scripts/check_lua_public_api.py) exit 0 ;;\n'
+                '  scripts/test_accept.py|scripts/test_gen_docs.py|scripts/check_commit_evidence.py|scripts/check_ui_ratchet.py|scripts/gen_options.py|scripts/gen_docs.py|scripts/check_coverage_floors.py|crates/mare-cli/tests/test_pty_cleanup.py|scripts/check_lua_public_api.py) exit 0 ;;\n'
                 f'  *) exec "{sys.executable}" "$@" ;;\n'
                 "esac\n"
             )
             py_cmd.chmod(0o755)
 
             mock_bin_template = f"""#!{sys.executable}
+# __FAUX_ARTIFACT_MARKER__
 import base64, json, os, pathlib, sys
 faux_enabled = __FAUX_ENABLED__
 debug_enabled = __DEBUG_ENABLED__
@@ -1075,7 +1077,7 @@ if "--rpc" in sys.argv:
             cargo_cmd = commands / "cargo"
             cargo_cmd.write_text(
                 f"#!{sys.executable}\n"
-                "import os, pathlib, sys\n"
+                "import json, os, pathlib, sys\n"
                 'log = pathlib.Path(os.environ["COMMAND_LOG"])\n'
                 'with log.open("a", encoding="utf-8") as fh:\n'
                 '    fh.write(" ".join(sys.argv[1:]) + "\\n")\n'
@@ -1086,9 +1088,12 @@ if "--rpc" in sys.argv:
                 "    out.parent.mkdir(parents=True, exist_ok=True)\n"
                 '    faux = "--features" in sys.argv and "faux" in sys.argv\n'
                 f"    tmpl = {mock_bin_template!r}\n"
-                '    rendered = tmpl.replace("__FAUX_ENABLED__", "True" if faux else "False").replace("__DEBUG_ENABLED__", "False" if is_release else "True")\n'
+                '    marker = "MARE_FAUX_SCRIPT / Faux Echo" if faux else ""\n'
+                '    rendered = tmpl.replace("__FAUX_ENABLED__", "True" if faux else "False").replace("__DEBUG_ENABLED__", "False" if is_release else "True").replace("__FAUX_ARTIFACT_MARKER__", marker)\n'
                 '    out.write_text(rendered, encoding="utf-8")\n'
                 "    out.chmod(0o755)\n"
+                '    if "--message-format=json" in sys.argv:\n'
+                '        print(json.dumps({"reason": "compiler-artifact", "target": {"kind": ["bin"], "crate_types": ["bin"], "name": "mare"}, "executable": str(out)}, separators=(",", ":")))\n'
             )
             cargo_cmd.chmod(0o755)
 
@@ -1130,6 +1135,26 @@ if "--rpc" in sys.argv:
                 invocations,
             )
             self.assertIn("build --locked -p mare-cli --bin mare", invocations)
+            release_bin = root / "target" / "release" / ("mare.exe" if WINDOWS else "mare")
+            self.assertTrue(release_bin.is_file())
+            faux_check = subprocess.run(
+                [
+                    sys.executable,
+                    str(scripts / "check_seams.py"),
+                    "--verify-faux-absent",
+                    str(release_bin),
+                ],
+                cwd=root,
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            self.assertEqual(
+                faux_check.returncode,
+                0,
+                f"final release binary must not be faux: {faux_check.stdout}{faux_check.stderr}",
+            )
 
 
 if __name__ == "__main__":

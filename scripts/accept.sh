@@ -51,8 +51,7 @@ while [ "$#" -gt 0 ]; do
 			shift
 			;;
 		-h|--help)
-			echo "usage: $0 [--steps STEP1,STEP2,...] [--sleep-base REV] [--no-git] [--allow-no-git]"
-			echo "usage: $0 [--release] [--steps STEP1,STEP2,...]"
+			echo "usage: $0 [--release] [--steps STEP1,STEP2,...] [--sleep-base REV] [--no-git] [--allow-no-git]"
 			exit 0
 			;;
 		*)
@@ -101,7 +100,8 @@ case "$work" in */mare-accept.*) ;; *)
 	exit 2
 	;;
 esac
-trap 'rm -rf "$work" "${run_tmp:-}"' EXIT
+faux_target=""
+trap 'rm -rf "$work" "${run_tmp:-}" "${faux_target:-}"' EXIT
 # Own a short namespace: siblings may belong to concurrent acceptance or dev work.
 # Keep report bookkeeping outside it so every leftover child resource is a failure.
 run_tmp=$(mktemp -d "$temp_root/XXXXXX") || exit 2
@@ -468,8 +468,25 @@ run_release_seams_inert() {
 # shellcheck disable=SC2329
 run_release_faux_absent() {
 	python3 scripts/check_seams.py --verify-faux-absent "$target_dir/release/$mare_bin_name" || return 1
-	cargo build --release --locked -p mare-cli --bin mare --features faux || return 1
-	python3 scripts/check_seams.py --verify-faux-present "$target_dir/release/$mare_bin_name"
+	faux_target=$(mktemp -d "$target_dir/faux-target.XXXXXX") || return 1
+	CARGO_TARGET_DIR="$faux_target" cargo build --release --locked -p mare-cli --bin mare --features faux || {
+		rm -rf "$faux_target"
+		faux_target=""
+		return 1
+	}
+	python3 scripts/check_seams.py --verify-faux-present "$faux_target/release/$mare_bin_name" || {
+		rm -rf "$faux_target"
+		faux_target=""
+		return 1
+	}
+	if python3 scripts/check_seams.py --verify-faux-absent "$faux_target/release/$mare_bin_name" >/dev/null 2>&1; then
+		echo "accept: --verify-faux-absent unexpectedly passed on faux-enabled binary" >&2
+		rm -rf "$faux_target"
+		faux_target=""
+		return 1
+	fi
+	rm -rf "$faux_target"
+	faux_target=""
 }
 
 # Invoked through step below.

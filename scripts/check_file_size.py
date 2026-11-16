@@ -4,6 +4,7 @@
 import argparse
 import fnmatch
 import pathlib
+import re
 import sys
 import tempfile
 import tomllib
@@ -56,9 +57,78 @@ def is_excluded(path: pathlib.Path, rel_posix: str, exclude_globs: list[str]) ->
     return False
 
 
+_CFG_TEST_RE = re.compile(r"^#\[cfg\((test|all\([^)]*\btest\b[^)]*\))\)\]")
+
+
+def _brace_delta(line: str) -> int:
+    """Count net '{' - '}' outside // line comments and string literals."""
+    delta = 0
+    in_str = False
+    escape = False
+    i = 0
+    n = len(line)
+    while i < n:
+        ch = line[i]
+        if escape:
+            escape = False
+            i += 1
+            continue
+        if in_str:
+            if ch == "\\":
+                escape = True
+            elif ch == '"':
+                in_str = False
+            i += 1
+            continue
+        if ch == "/" and i + 1 < n and line[i + 1] == "/":
+            break
+        if ch == '"':
+            in_str = True
+        elif ch == "{":
+            delta += 1
+        elif ch == "}":
+            delta -= 1
+        i += 1
+    return delta
+
+
 def count_lines(path: pathlib.Path) -> int:
-    with path.open("rb") as fh:
-        return sum(1 for _ in fh)
+    """Count lines in a file, excluding inline #[cfg(test)] blocks in Rust files."""
+    with path.open("r", encoding="utf-8", errors="replace") as fh:
+        lines = fh.readlines()
+    if path.suffix != ".rs":
+        return len(lines)
+
+    count = 0
+    skip_attr = False
+    brace_depth = 0
+    in_test_block = False
+    for line in lines:
+        stripped = line.strip()
+        if not in_test_block:
+            if _CFG_TEST_RE.match(stripped):
+                skip_attr = True
+                continue
+            if skip_attr:
+                if stripped.startswith("#[") or stripped == "":
+                    continue
+                delta = _brace_delta(line)
+                if "{" in line and delta > 0:
+                    brace_depth = delta
+                    in_test_block = True
+                    skip_attr = False
+                    continue
+                if "{" in line or stripped.endswith(";"):
+                    skip_attr = False
+                    continue
+                continue
+            count += 1
+        else:
+            brace_depth += _brace_delta(line)
+            if brace_depth <= 0:
+                in_test_block = False
+                brace_depth = 0
+    return count
 
 
 def check_repo(root: pathlib.Path, config_rel: str = DEFAULT_CONFIG) -> list[str]:
@@ -224,6 +294,46 @@ class FileSizeSelfTests(unittest.TestCase):
             warns = check_repo(root)
             self.assertEqual(warns, [])
 
+    def test_excludes_inline_cfg_test_modules_from_rs_count(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            prod = "fn prod() {}\n" * 200
+            inline_tests = (
+                "#[cfg(test)]\n"
+                "#[path = \"ext_tests.rs\"]\n"
+                "mod ext_tests;\n\n"
+                "#[cfg(test)]\n"
+                "mod tests {\n"
+                + ("    #[test] fn t() { let _ = \"{\"; }\n" * 600)
+                + "}\n\n"
+                "#[cfg(all(test, unix))]\n"
+                "mod unix_tests {\n"
+                + ("    #[test] fn u() {}\n" * 300)
+                + "}\n"
+            )
+            over_prod = (
+                "fn prod() {}\n" * 1001
+                + "#[cfg(test)]\nmod tests {\n"
+                + ("    #[test] fn t() {}\n" * 200)
+                + "}\n"
+            )
+            root = self._make_repo(
+                tmp,
+                "[limits]\nrs_max = 1000\nlua_max = 800\n",
+                {
+                    "crates/a/src/with_inline_tests.rs": prod + inline_tests,
+                    "crates/a/src/over_prod.rs": over_prod,
+                },
+            )
+            warns = check_repo(root)
+            self.assertFalse(
+                any("with_inline_tests.rs" in w for w in warns),
+                f"inline #[cfg(test)] should not count toward product lines: {warns}",
+            )
+            self.assertTrue(
+                any("over_prod.rs: 1001 lines exceeds 1000" in w for w in warns),
+                f"expected 1001 product lines (excluding 200+ inline test lines): {warns}",
+            )
+
     def test_excludes_test_generated_and_data_table_files(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = self._make_repo(
@@ -242,6 +352,46 @@ class FileSizeSelfTests(unittest.TestCase):
             )
             warns = check_repo(root)
             self.assertEqual(warns, [])
+
+    def test_excludes_inline_cfg_test_modules_from_rs_count(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            prod = "fn prod() {}\n" * 200
+            inline_tests = (
+                "#[cfg(test)]\n"
+                "#[path = \"ext_tests.rs\"]\n"
+                "mod ext_tests;\n\n"
+                "#[cfg(test)]\n"
+                "mod tests {\n"
+                + ("    #[test] fn t() { let _ = \"{\"; }\n" * 600)
+                + "}\n\n"
+                "#[cfg(all(test, unix))]\n"
+                "mod unix_tests {\n"
+                + ("    #[test] fn u() {}\n" * 300)
+                + "}\n"
+            )
+            over_prod = (
+                "fn prod() {}\n" * 1001
+                + "#[cfg(test)]\nmod tests {\n"
+                + ("    #[test] fn t() {}\n" * 200)
+                + "}\n"
+            )
+            root = self._make_repo(
+                tmp,
+                "[limits]\nrs_max = 1000\nlua_max = 800\n",
+                {
+                    "crates/a/src/with_inline_tests.rs": prod + inline_tests,
+                    "crates/a/src/over_prod.rs": over_prod,
+                },
+            )
+            warns = check_repo(root)
+            self.assertFalse(
+                any("with_inline_tests.rs" in w for w in warns),
+                f"inline #[cfg(test)] should not count toward product lines: {warns}",
+            )
+            self.assertTrue(
+                any("over_prod.rs: 1001 lines exceeds 1000" in w for w in warns),
+                f"expected 1001 product lines (excluding 200+ inline test lines): {warns}",
+            )
 
 
 def main(argv: list[str] | None = None) -> int:

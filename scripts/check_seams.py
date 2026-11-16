@@ -907,9 +907,22 @@ def verify_debug_seams_active(binary: pathlib.Path) -> None:
     _run_seams_probe(binary, expect_active=True)
 
 
+FAUX_ARTIFACT_MARKERS = (
+    b"MARE_FAUX_SCRIPT",
+    b"Faux Echo",
+    b"provider-faux: script table configuration is not supported",
+)
+
+
 def verify_faux_absent(binary: pathlib.Path) -> None:
     if not binary.is_file():
         raise RuntimeError(f"release binary not found: {binary}")
+    raw = binary.read_bytes()
+    found_markers = [m.decode("ascii") for m in FAUX_ARTIFACT_MARKERS if m in raw]
+    if found_markers:
+        raise RuntimeError(
+            f"release binary unexpectedly contains packaged faux artifact markers: {found_markers}"
+        )
     with tempfile.TemporaryDirectory(prefix="mare-faux-absent-") as tmp:
         env = dict(os.environ, MARE_HOME=tmp)
         resps = rpc_exchange(
@@ -1273,6 +1286,25 @@ if "--rpc" in sys.argv:
             )
             with self.assertRaisesRegex(RuntimeError, "expected echo output"):
                 verify_faux_present(bad_present)
+
+    def test_verify_faux_absent_rejects_packaged_but_unregistered_faux(self):
+        if os.name == "nt":
+            self.skipTest("executable python shebang mock is POSIX-only")
+        with tempfile.TemporaryDirectory() as tmp:
+            # Simulates faux bytecode packaged in the binary even when models.list hides it.
+            packaged_hidden = self._write_mock_bin(
+                pathlib.Path(tmp) / "mare-packaged-hidden",
+                'import json, sys\n'
+                '# Embedded faux artifact marker: MARE_FAUX_SCRIPT / Faux Echo\n'
+                'for line in sys.stdin:\n'
+                '    req = json.loads(line)\n'
+                '    if req.get("method") == "models.list":\n'
+                '        print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": {"models": [{"provider": "openai", "ref": "openai/gpt-6.1-terra"}]}}), flush=True)\n'
+                '    else:\n'
+                '        print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": {}}), flush=True)\n',
+            )
+            with self.assertRaisesRegex(RuntimeError, "faux"):
+                verify_faux_absent(packaged_hidden)
 
     def test_verify_release_and_debug_positive_and_windows_pipe_mock(self):
         if os.name == "nt":
