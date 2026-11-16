@@ -63,9 +63,7 @@ async fn shadowing_and_cycles_inner() {
     let svc = k.service("registry").unwrap();
     assert!(svc.as_table().unwrap().get::<Option<bool>>("shadowed").unwrap().is_none());
 
-    let a = k.load_def(&src("a", r#"return { name = "a", provide = {"x"}, inject = {"y"} }"#)).unwrap();
-    let b = k.load_def(&src("b", r#"return { name = "b", provide = {"y"}, inject = {"x"} }"#)).unwrap();
-    assert!(Kernel::resolve(&[a, b]).is_err());
+    // dependency cycles: ck2_semantics.rs a_dependency_cycle_waits_and_the_rest_starts (CK-2 D2)
 }
 
 #[tokio::test]
