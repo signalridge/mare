@@ -73,10 +73,14 @@ impl Scope {
 
     async fn run(self, lua: Lua, f: Function, args: MultiValue) -> mlua::Result<MultiValue> {
         let th = self.thread(&lua, f)?;
-        let _guard = exec_ctx::ThreadGuard::new(&lua, th.clone())?;
-        let fut = th.into_async::<MultiValue>(args)?;
-        // the captured grant exactly: a host scope sheds a restricted caller's grant here
-        let (r, busy) = timed(authority::act_for(self.grant.clone(), fut)).await;
+        // the captured grant exactly: a host scope sheds a restricted caller's grant here. The
+        // thread guard lives inside it, so that closing the thread on an error or a cancellation
+        // (its `<close>` cleanup) still runs under that grant, not the caller's (b60 #1)
+        let (r, busy) = timed(authority::act_for(self.grant.clone(), async move {
+            let _guard = exec_ctx::ThreadGuard::new(&lua, th.clone())?;
+            th.into_async::<MultiValue>(args)?.await
+        }))
+        .await;
         self.account("cordis.run", busy);
         r
     }
@@ -218,6 +222,29 @@ mod tests {
                 let grant: authority::Grant = Rc::new(|_, _, _| false);
                 authority::scope(grant, async { call.call_async::<()>(()).await.unwrap() }).await;
                 assert_eq!(*seen.borrow(), vec![(false, false)]);
+            })
+            .await;
+    }
+
+    /// b60 #1: when a run is cancelled, closing its thread (`<close>` cleanup) still happens
+    /// under the scope's grant, not after it was restored to the caller's.
+    #[tokio::test]
+    async fn cancelled_run_closes_under_the_captured_grant() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let seen = Rc::new(std::cell::RefCell::new(Vec::new()));
+                let lua = lua_with_probe(seen.clone());
+                let pend = lua.create_async_function(|_, ()| async { std::future::pending::<()>().await; Ok(()) }).unwrap();
+                lua.globals().set("pend", pend).unwrap();
+                let grant: authority::Grant = Rc::new(|_, _, _| false);
+                let scope = authority::scope(grant, async { Scope::capture(&lua, std::sync::Weak::new()) }).await;
+                let f: Function = lua
+                    .load("return function() local g <close> = setmetatable({}, { __close = function() probe() end }); pend() end")
+                    .eval()
+                    .unwrap();
+                let run = scope.run(lua.clone(), f, MultiValue::new());
+                assert!(tokio::time::timeout(std::time::Duration::from_millis(10), run).await.is_err());
+                assert_eq!(*seen.borrow(), vec![(true, false)]);
             })
             .await;
     }
