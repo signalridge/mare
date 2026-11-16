@@ -477,11 +477,7 @@ async fn an_unreadable_running_plugin_and_its_new_same_source_twin_leave_the_slo
             .unwrap();
         std::fs::write(&init, "mare.setup { model = 'faux/echo', plugins = { preset = 'minimal' } }\n").unwrap();
         let _ = h.reload_all().await;
-        assert!(
-            !active(&h, "review"),
-            "no twin runs and the built-in is off by the preset: {:?}",
-            slot(&h, "review")
-        );
+        assert!(!active(&h, "review"), "no twin runs and the built-in is off by the preset: {:?}", slot(&h, "review"));
         h.shutdown().await;
     })
     .await
