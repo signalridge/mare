@@ -154,6 +154,10 @@ function M.patchIsolate(entry, next)
     -- The entry's isolate map is swapped in place, so `oldMap` is still the
     -- boundary; a context is affected if it lies on the other side of it.
     local keys = diff:keys()
+    -- LD-P2: no name moved, nothing to notify (a notify walks every fiber)
+    if #keys == 0 then
+      return
+    end
     for side = 1, 2 do
       local notifier = entry.ctx
       for _, name in ipairs(keys) do

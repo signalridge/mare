@@ -8,6 +8,7 @@ local errors = require("cordis.error")
 local future = require("cordis.future")
 local Future = future.Future
 local Set = require("cordis.ordered").Set
+local injectIndex = require("cordis.inject_index")
 
 local get, set, has = proto.get, proto.set, proto.has
 local getTraceable = trace.getTraceable
@@ -315,21 +316,31 @@ function ReflectService:provide(name, value, check)
 end
 
 function ReflectService:notify(names, filter)
+  -- P2: no names, nothing to notify
+  if #names == 0 then
+    return
+  end
   local this = self
   filter = filter or function(ctx, name)
     return ctx[S.isolate][name] == this.ctx[S.isolate][name]
   end
-  for _, runtime in ipairs(self.ctx.registry:values()) do
-    for _, fiber in ipairs(runtime.fibers:values()) do
-      local hasUpdate = false
-      for _, name in ipairs(names) do
-        if has(fiber.inject, name) and filter(fiber.ctx, name) then
-          hasUpdate = true
-          fiber:_checkImpl(name)
+  -- P2: the walk (in upstream order) only when some fiber injects one of the
+  -- names, and only those fibers are checked (cordis/inject_index.lua)
+  if injectIndex.any(names) then
+    for _, runtime in ipairs(self.ctx.registry:values()) do
+      for _, fiber in ipairs(runtime.fibers:values()) do
+        if injectIndex.injects(fiber, names) then
+          local hasUpdate = false
+          for _, name in ipairs(names) do
+            if has(fiber.inject, name) and filter(fiber.ctx, name) then
+              hasUpdate = true
+              fiber:_checkImpl(name)
+            end
+          end
+          if hasUpdate then
+            fiber:_refresh()
+          end
         end
-      end
-      if hasUpdate then
-        fiber:_refresh()
       end
     end
   end

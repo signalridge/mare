@@ -150,7 +150,30 @@ end
 -- `ctx` may be a shadow, i.e. a pair of:
 -- - def site: where the accessing code was defined, governs service resolution
 -- - use site: where the service is consumed, governs intercept, isolate and effects
+-- P3: one traceable per (value, ctx, tracker). Upstream builds a new proxy on
+-- every read; the proxy holds no state of its own beyond these three, so a
+-- cached one behaves the same. Weak keys on both levels (ephemerons): the cache
+-- keeps neither the value nor the context alive.
+local traceables = setmetatable({}, { __mode = "k" })
+
+local buildTraceable
+
 function M.createTraceable(ctx, value, tracker)
+  local byCtx = traceables[value]
+  local hit = byCtx and byCtx[ctx]
+  if hit and hit[1] == tracker then
+    return hit[2]
+  end
+  local proxy = buildTraceable(ctx, value, tracker)
+  if not byCtx then
+    byCtx = setmetatable({}, { __mode = "k" })
+    traceables[value] = byCtx
+  end
+  byCtx[ctx] = { tracker, proxy }
+  return proxy
+end
+
+function buildTraceable(ctx, value, tracker)
   local defSite = get(ctx, S.shadow, ctx) or ctx
   local useSite = get(ctx, S.shadow, ctx) and proto.getPrototypeOf(ctx) or ctx
   local proxy

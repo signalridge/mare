@@ -13,6 +13,7 @@ local Future = future.Future
 local trace = require("cordis.trace")
 local Set = require("cordis.ordered").Set
 local DisposableList = require("cordis.list")
+local injectIndex = require("cordis.inject_index")
 
 local M = {}
 
@@ -108,6 +109,7 @@ function Fiber:constructor(parent, config, inject, runtime, getOuterStack)
   self.parent = parent
   self.config = config
   self.inject = inject
+  injectIndex.set(self, inject)
   self.runtime = runtime
   self.state = PENDING
   self.provisions = Set.new()
@@ -157,6 +159,7 @@ function Fiber:constructor(parent, config, inject, runtime, getOuterStack)
         end
         local rt = this.runtime
         this._remove()
+        injectIndex.remove(this)
         if rt.fibers:length() == 0 then
           this.ctx.registry:_unregister(rt)
         end
@@ -579,6 +582,7 @@ function Fiber:_replace(runtime, inject)
     self.runtime = runtime
   end
   self.inject = inject
+  injectIndex.set(self, inject)
   self.context:emit("internal/replace", self)
   self._store = proto.create(nil)
   for _, name in ipairs(proto.ownKeys(self.inject)) do
