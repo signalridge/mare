@@ -505,6 +505,11 @@ return function(D)
 			return false
 		end
 		local k = res.error_kind
+		-- a retryable error whose Retry-After exceeded the limit keeps its own kind for this
+		-- decision: an overloaded model asking for a long wait is still overloaded
+		if k == "retry_delay_too_long" and res.original_error_kind then
+			k = res.original_error_kind
+		end
 		if k == "overloaded" or k == "quota" or k == "usage_limit" or k == "model_not_found" then
 			return true
 		end

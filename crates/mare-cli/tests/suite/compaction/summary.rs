@@ -522,7 +522,7 @@ async fn summary_model_overload_or_missing_model_tries_current_then_global_fallb
                    MODELS[#MODELS + 1] = ref
                    local e = FAIL[ref]
                    if e then
-                       error({ message = e.message, kind = e.kind, retryable = false })
+                       error({ message = e.message, kind = e.kind, retryable = e.retryable or false, retry_after_ms = e.retry_after_ms })
                    end
                    sink({ type = "text_delta", id = "t1", delta = "## Summary\nBY " .. ref })
                    return { role = "assistant", stop_reason = "stop", usage = { input = 10, output = 2 },
@@ -572,6 +572,68 @@ async fn summary_model_overload_or_missing_model_tries_current_then_global_fallb
         let (ok, err, models, _) = run(r#"{ ["faux/echo2"] = { message = "overloaded", kind = "overloaded" } }"#).await;
         assert!(ok, "{err}");
         assert_eq!(models, ["faux/echo2", "faux/echo"]);
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// b11 CMP1b #1: an overloaded summary model that asks to wait longer than
+/// `retry_after_max_ms` fails as `retry_delay_too_long` (original kind `overloaded`); that is
+/// still an overload, so it hands over: summary model → current model → fallback_models.
+/// Reference test: Codex core/tests/suite/compact.rs:3765 (advised errors fall back, then retry
+/// on the selected model); retry_after.rs:862 (server advice decides the wait).
+#[tokio::test]
+async fn summary_model_overloaded_with_a_too_long_retry_after_still_hands_over() {
+    local(async {
+        let env = TestEnv::new().await;
+        let cfg = json!({
+            "fallback_models": ["summary-fallback/m"],
+            "plugins": {
+                "llm": { "retries": 2, "overloaded_retries": 2, "retry_after_max_ms": 1000 },
+                "compact": {
+                    "auto": false,
+                    "keep_recent_tokens": 1,
+                    "recent_user_tokens": 0,
+                    "summary_model": "faux/echo2",
+                    "stages": ["local"]
+                }
+            }
+        });
+        let h = env.host().faux(json!([])).config(cfg).no_session().build().await;
+        expose(&h);
+        global(&h, "L", h.service_table("llm").unwrap());
+        global(&h, "K", h.service_table("compact").unwrap());
+        exec(
+            &h,
+            r###"MODELS = {}
+               local function answer(ref, sink)
+                   MODELS[#MODELS + 1] = ref
+                   if ref ~= "summary-fallback/m" then
+                       error({ message = "overloaded", kind = "overloaded", retryable = true, retry_after_ms = 3600000 })
+                   end
+                   sink({ type = "text_delta", id = "t1", delta = "## Summary\nBY " .. ref })
+                   return { role = "assistant", stop_reason = "stop", usage = { input = 10, output = 2 },
+                       content = { { type = "text", text = "## Summary\nBY " .. ref } } }
+               end
+               L:provider(nil, "faux").stream = function(req, sink) return answer(req.model.ref, sink) end
+               L:register_provider(C, { name = "summary-fallback", is_configured = function() return true end,
+                   models = { { id = "m", name = "Fallback", context_window = 100000, max_output = 4096 } },
+                   stream = function(req, sink) return answer(req.model.ref, sink) end })"###,
+        )
+        .await;
+        exec(&h, &long_history(3)).await;
+        let (ok, err, models, text): (bool, String, Vec<String>, String) = eval(
+            &h,
+            r#"local m = A:messages(nil)
+               m[#m + 1] = { role = "user", content = { { type = "text", text = "TAIL" } } }
+               A:set_messages(nil, m)
+               local ok, err = K:run(nil)
+               return ok == true, tostring(err), MODELS, mare.json.encode(A:messages(nil))"#,
+        )
+        .await;
+        assert!(ok, "a long Retry-After on an overloaded model must still fall back: {err}");
+        assert_eq!(models, ["faux/echo2", "faux/echo", "summary-fallback/m"], "no waiting retries, one call each");
+        assert!(text.contains("BY summary-fallback/m"), "{text}");
         h.shutdown().await;
     })
     .await
