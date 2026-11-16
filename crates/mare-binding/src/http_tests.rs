@@ -48,6 +48,22 @@ fn strip_userinfo_and_apply_route_redact_credentials() {
     assert!(!err.contains("s3cr3t"), "proxy password leaked: {err}");
 }
 
+#[test]
+fn explicit_proxy_normalization_trims_and_fails_closed_on_invalid() {
+    let norm = normalize_explicit_proxy(" http://127.0.0.1:8888 ").unwrap();
+    assert_eq!(norm, "http://127.0.0.1:8888/");
+
+    let url = url::Url::parse("http://example.com/hello").unwrap();
+    let resolved = resolve_proxy_for_url(&url, Some(" http://127.0.0.1:8888 ")).unwrap().unwrap();
+    assert_eq!(resolved.host, "127.0.0.1");
+    assert_eq!(resolved.port, 8888);
+    assert_eq!(resolved.scheme, "http");
+
+    assert!(normalize_explicit_proxy("not a proxy").is_err());
+    assert!(resolve_proxy_for_url(&url, Some("not a proxy")).is_err());
+    assert!(resolve_proxy_for_url(&url, Some("ftp://127.0.0.1:21")).is_err());
+}
+
 #[tokio::test]
 async fn cross_origin_redirect_never_forwards_custom_auth_headers() {
     use std::sync::Arc;

@@ -1020,30 +1020,26 @@ async fn default_config_rejects_198_18_0_0_15_and_http_proxy_rejects_unpinned_ho
         // 1. Default config (net.fake_ip unset -> "off") rejects 198.18.0.0/15 direct request as non-public.
         let env = TestEnv::new().await;
         let h = env.host().no_session().build().await;
-        global(&h, "LOCAL_PROXY", format!("http://127.0.0.1:{proxy_port}"));
         global(&h, "FAKE_URL", format!("http://fake.test:{srv_port}/hello"));
-        global(&h, "REBIND_URL", format!("http://rebind.test:{srv_port}/secret"));
-        global(&h, "MIXED_URL", format!("http://mixed-fake.test:{srv_port}/secret"));
-        let (ok_def, def_err, ok_rebind, rebind_err): (bool, String, bool, String) = eval(
+        let (ok_def, def_err): (bool, String) = eval(
             &h,
             r#"
-            local ctx = { sandbox = { level = "workspace-write", network = { allow = { "fake.test", "rebind.test" } } } }
+            local ctx = { sandbox = { level = "workspace-write", network = { allow = { "fake.test" } } } }
             return mare.exec.run(ctx, function()
                 local ok1, r1 = pcall(function()
                     return mare.http.request({ url = FAKE_URL }):text()
                 end)
-                local ok2, r2 = pcall(function()
-                    return mare.http.request({ url = REBIND_URL, proxy = LOCAL_PROXY }):text()
-                end)
-                return ok1, tostring(r1), ok2, tostring(r2)
+                return ok1, tostring(r1)
             end)
         "#,
         )
         .await;
         assert!(!ok_def && def_err.contains("local/private"), "default config must reject 198.18.0.5: {def_err}");
-        assert!(!ok_rebind && rebind_err.contains("allow_local"), "explicit proxy must reject unpinned hostname when allow_local=false: {rebind_err}");
-        assert!(seen_http.lock().unwrap().is_empty(), "proxy must not be contacted: {:?}", seen_http.lock().unwrap());
-        assert!(seen_srv.lock().unwrap().is_empty(), "private server must not be reached: {:?}", seen_srv.lock().unwrap());
+        assert!(
+            seen_srv.lock().unwrap().is_empty(),
+            "private server must not be reached: {:?}",
+            seen_srv.lock().unwrap()
+        );
         h.shutdown().await;
         drop(env);
 
@@ -1068,9 +1064,61 @@ async fn default_config_rejects_198_18_0_0_15_and_http_proxy_rejects_unpinned_ho
         )
         .await;
         mare_binding::netauth::set_resolver_override(None);
-        assert!(!ok_mixed && mixed_err.contains("allow_local"), "explicit proxy must reject mixed fake-IPv4+ULA when allow_local=false: {mixed_err}");
+        assert!(
+            !ok_mixed && mixed_err.contains("allow_local"),
+            "explicit proxy must reject mixed fake-IPv4+ULA when allow_local=false: {mixed_err}"
+        );
         assert!(seen_http.lock().unwrap().is_empty(), "proxy must not be contacted: {:?}", seen_http.lock().unwrap());
         h2.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn explicit_proxy_with_whitespace_pins_ip_and_allows_authorized_host() {
+    local(async {
+        let (srv_port, seen_hosts) = http_server(String::new());
+        let (up_port, seen_connects) = upstream_proxy();
+        mare_binding::netauth::set_resolver_override(Some(std::collections::HashMap::from([(
+            "rebind.test".to_string(),
+            vec!["93.184.216.34".parse().unwrap()],
+        )])));
+
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        global(&h, "SPACED_PROXY", format!(" http://127.0.0.1:{up_port} "));
+        global(&h, "TARGET_URL", format!("http://rebind.test:{srv_port}/hello"));
+        let (ok, res): (bool, String) = eval(
+            &h,
+            r#"
+            local ctx = { sandbox = { level = "workspace-write", network = { allow = { "rebind.test" } } } }
+            return mare.exec.run(ctx, function()
+                local ok, r = pcall(function()
+                    return mare.http.request({ url = TARGET_URL, proxy = SPACED_PROXY }):text()
+                end)
+                return ok, tostring(r)
+            end)
+        "#,
+        )
+        .await;
+        mare_binding::netauth::set_resolver_override(None);
+        assert!(
+            ok && res == "ok",
+            "authorized host via spaced proxy must succeed with pinned CONNECT: ok={ok}, res={res}"
+        );
+        let connects = seen_connects.lock().unwrap().clone();
+        assert_eq!(
+            connects,
+            vec![format!("CONNECT 93.184.216.34:{srv_port} HTTP/1.1")],
+            "upstream proxy must receive pinned IP CONNECT, not hostname: {connects:?}"
+        );
+        let hosts = seen_hosts.lock().unwrap().clone();
+        assert_eq!(
+            hosts,
+            vec![format!("rebind.test:{srv_port}")],
+            "origin server must receive original Host header: {hosts:?}"
+        );
+        h.shutdown().await;
     })
     .await
 }

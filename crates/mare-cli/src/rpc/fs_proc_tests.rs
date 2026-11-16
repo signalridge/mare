@@ -1851,7 +1851,7 @@ async fn rpc_process_spawn_pipe_and_pty_apply_net_fake_ip_off() {
                 config: json!({
                     "model": "faux/echo",
                     "plugins": {"permissions": {"enabled": false}},
-                    "net": {"fake_ip": "off"}
+                    "net": {"fake_ip": "auto"}
                 }),
                 load_init: false,
                 project_trusted: false,
@@ -1864,6 +1864,12 @@ async fn rpc_process_spawn_pipe_and_pty_apply_net_fake_ip_off() {
                 &host,
                 r#"{ level = "workspace-write", network = { allow = { "fake.test" } }, accept_partial = { "net_proxy" }, exclude_slash_tmp = true, exclude_tmpdir_env_var = true }"#,
             );
+            host.lua()
+                .load(
+                    "if mare.o and mare.o.net then mare.o.net.fake_ip = 'off' end if mare.config and mare.config.net then mare.config.net.fake_ip = 'off' end",
+                )
+                .exec()
+                .unwrap();
 
             let (client, server) = tokio::io::duplex(65536);
             let (sr, sw) = tokio::io::split(server);
@@ -1873,7 +1879,7 @@ async fn rpc_process_spawn_pipe_and_pty_apply_net_fake_ip_off() {
 
             let _ = call_rpc(&mut cw, &mut cr, 1, "initialize", json!({"capabilities": {}})).await;
 
-            let py = "import os, socket, urllib.parse; u = urllib.parse.urlparse(os.environ['HTTP_PROXY']); s = socket.create_connection((u.hostname, u.port), 5); s.sendall(b'CONNECT fake.test:80 HTTP/1.1\\r\\nHost: fake.test:80\\r\\n\\r\\n'); print(s.recv(4096).decode(errors='replace').splitlines()[0])";
+            let py = "import os, socket, urllib.parse; u = urllib.parse.urlparse(os.environ['HTTP_PROXY']); s = socket.create_connection((u.hostname, u.port), 5); s.sendall(b'CONNECT fake.test:80 HTTP/1.1\\r\\nHost: fake.test:80\\r\\n\\r\\n'); print(s.recv(4096).decode(errors='replace'))";
 
             for (idx, tty) in [(2u64, false), (3u64, true)] {
                 let handle = if tty { "p-pty-off" } else { "p-pipe-off" };
@@ -1909,8 +1915,8 @@ async fn rpc_process_spawn_pipe_and_pty_apply_net_fake_ip_off() {
                     }
                 }
                 assert!(
-                    out.contains("403 Forbidden"),
-                    "RPC process.spawn (tty={tty}) must enforce net.fake_ip=\"off\" and reject fake-IP with 403, got: {out:?}"
+                    out.contains("403 Forbidden") && out.contains("local/private address"),
+                    "RPC process.spawn (tty={tty}) must enforce net.fake_ip=\"off\" over existing auto policy and reject fake-IP as local/private, got: {out:?}"
                 );
             }
 

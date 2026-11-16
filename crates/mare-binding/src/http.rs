@@ -763,8 +763,12 @@ fn parts(lua: &Lua, opts: &Table) -> mlua::Result<Parts> {
     let timeout = opts.get::<Option<f64>>("timeout_ms")?.map(|ms| Duration::from_millis(ms as u64));
     let header_timeout = opts.get::<Option<f64>>("header_timeout_ms")?.map(|ms| Duration::from_millis(ms as u64));
     let fresh = opts.get::<Option<bool>>("fresh")?.unwrap_or(false);
+    let proxy = match opts.get::<Option<String>>("proxy")? {
+        Some(p) if !p.trim().is_empty() => Some(normalize_explicit_proxy(&p)?),
+        _ => None,
+    };
     let route = Route {
-        proxy: opts.get::<Option<String>>("proxy")?.filter(|p| !p.trim().is_empty()),
+        proxy,
         connect_timeout_ms: opts.get::<Option<f64>>("connect_timeout_ms")?.filter(|ms| *ms > 0.0).map(|ms| ms as u64),
     };
     let redirect = match opts.get::<Option<String>>("redirect")?.as_deref().unwrap_or("follow") {
@@ -805,34 +809,311 @@ fn builder(
 
 const MAX_REDIRECTS: usize = 10;
 
-/// Determine whether `url` will connect directly or via a local/remote proxy.
-fn proxy_route_for_url(url: &url::Url, explicit_proxy: Option<&str>) -> crate::netauth::ProxyRoute {
-    let Ok(uri) = url.as_str().parse::<http::Uri>() else {
-        return crate::netauth::ProxyRoute::Direct;
-    };
-    let matcher = if let Some(p) = explicit_proxy {
-        let no_proxy = std::env::var("NO_PROXY").or_else(|_| std::env::var("no_proxy")).unwrap_or_default();
-        hyper_util::client::proxy::matcher::Matcher::builder()
-            .http(p.to_string())
-            .https(p.to_string())
-            .no(no_proxy)
-            .build()
-    } else {
-        hyper_util::client::proxy::matcher::Matcher::from_env()
-    };
-    match matcher.intercept(&uri) {
-        None => crate::netauth::ProxyRoute::Direct,
-        Some(intercept) => match intercept.uri().host() {
-            Some(h) if crate::netauth::is_local_proxy_host(h) => crate::netauth::ProxyRoute::LocalProxy,
-            _ => crate::netauth::ProxyRoute::RemoteProxy,
-        },
+fn normalize_explicit_proxy(raw: &str) -> mlua::Result<String> {
+    let trimmed = raw.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("socks") {
+        let safe = mare_shared::redact::redact_str(trimmed);
+        return Err(rt_err(format!("proxy {safe}: SOCKS proxies are not supported — use an HTTP or HTTPS proxy")));
     }
+    let parsed = url::Url::parse(trimmed).map_err(|e| {
+        let safe_p = mare_shared::redact::redact_str(trimmed);
+        let safe_e = mare_shared::redact::redact_str(&e.to_string());
+        rt_err(format!("invalid proxy {safe_p}: {safe_e}"))
+    })?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+        let safe_p = mare_shared::redact::redact_str(trimmed);
+        return Err(rt_err(format!("invalid proxy {safe_p}: must be an http:// or https:// URL with a host")));
+    }
+    let canonical = parsed.as_str().to_string();
+    if canonical.parse::<http::Uri>().is_err() {
+        let safe_p = mare_shared::redact::redact_str(trimmed);
+        return Err(rt_err(format!("invalid proxy {safe_p}: cannot parse as proxy URI")));
+    }
+    Ok(canonical)
+}
+
+#[derive(Clone)]
+struct ResolvedProxy {
+    url: String,
+    scheme: String,
+    host: String,
+    port: u16,
+    basic_auth: Option<String>,
+}
+
+impl ResolvedProxy {
+    fn from_intercept(intercept: hyper_util::client::proxy::matcher::Intercept) -> Result<Self, String> {
+        let uri = intercept.uri();
+        let scheme = uri.scheme_str().ok_or_else(|| "proxy URI missing scheme".to_string())?.to_ascii_lowercase();
+        if !matches!(scheme.as_str(), "http" | "https") {
+            return Err(format!("unsupported proxy scheme `{scheme}`"));
+        }
+        let host = uri.host().ok_or_else(|| "proxy URI missing host".to_string())?.to_string();
+        let port = uri.port_u16().unwrap_or(if scheme == "https" { 443 } else { 80 });
+        let basic_auth = intercept.basic_auth().and_then(|v| v.to_str().ok()).map(str::to_string);
+        Ok(Self { url: uri.to_string(), scheme, host, port, basic_auth })
+    }
+}
+
+/// Resolve the proxy for `url` once so authorization and the actual connection share the exact same
+/// normalized routing decision. Fails closed if routing cannot be determined.
+fn resolve_proxy_for_url(url: &url::Url, explicit_proxy: Option<&str>) -> Result<Option<ResolvedProxy>, String> {
+    let uri = url.as_str().parse::<http::Uri>().map_err(|e| format!("invalid request URI for proxy routing: {e}"))?;
+    let intercept = if let Some(p) = explicit_proxy {
+        let canonical = normalize_explicit_proxy(p).map_err(|e| e.to_string())?;
+        let no_proxy = std::env::var("NO_PROXY").or_else(|_| std::env::var("no_proxy")).unwrap_or_default();
+        let matcher_no_bypass =
+            hyper_util::client::proxy::matcher::Matcher::builder().http(&canonical).https(&canonical).build();
+        if matcher_no_bypass.intercept(&uri).is_none() {
+            return Err(format!(
+                "unable to determine proxy route for explicit proxy {}",
+                mare_shared::redact::redact_str(&canonical)
+            ));
+        }
+        let matcher = hyper_util::client::proxy::matcher::Matcher::builder()
+            .http(&canonical)
+            .https(&canonical)
+            .no(no_proxy)
+            .build();
+        matcher.intercept(&uri)
+    } else {
+        hyper_util::client::proxy::matcher::Matcher::from_env().intercept(&uri)
+    };
+    intercept.map(ResolvedProxy::from_intercept).transpose()
+}
+
+struct ShimGuard(CancellationToken);
+
+impl Drop for ShimGuard {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
+
+async fn start_pinned_proxy_shim(
+    upstream: ResolvedProxy,
+    target_host: String,
+    target_port: u16,
+    addrs: Vec<std::net::SocketAddr>,
+) -> std::io::Result<(u16, ShimGuard)> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    let stop = CancellationToken::new();
+    let stop_child = stop.clone();
+    tokio::spawn(async move {
+        loop {
+            let sock = tokio::select! {
+                res = listener.accept() => match res {
+                    Ok((s, _)) => s,
+                    Err(_) => break,
+                },
+                _ = stop_child.cancelled() => break,
+            };
+            let upstream = upstream.clone();
+            let target_host = target_host.clone();
+            let addrs = addrs.clone();
+            tokio::spawn(async move {
+                let _ = handle_pinned_proxy_conn(sock, &upstream, &target_host, target_port, &addrs).await;
+            });
+        }
+    });
+    Ok((port, ShimGuard(stop)))
+}
+
+async fn read_http_head(stream: &mut tokio::net::TcpStream) -> std::io::Result<(Vec<u8>, Vec<u8>)> {
+    let mut buf = Vec::with_capacity(1024);
+    let mut tmp = [0u8; 1024];
+    loop {
+        let n = stream.read(&mut tmp).await?;
+        if n == 0 {
+            return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "unexpected EOF reading HTTP head"));
+        }
+        buf.extend_from_slice(&tmp[..n]);
+        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            let end = pos + 4;
+            let leftover = buf.split_off(end);
+            return Ok((buf, leftover));
+        }
+        if buf.len() > 16 * 1024 {
+            return Err(std::io::Error::other("HTTP head too large"));
+        }
+    }
+}
+
+async fn connect_upstream_pinned(
+    upstream: &ResolvedProxy,
+    addrs: &[std::net::SocketAddr],
+) -> std::io::Result<tokio::net::TcpStream> {
+    if addrs.is_empty() {
+        return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "no pinned addresses available"));
+    }
+    let proxy_host = upstream.host.trim_start_matches('[').trim_end_matches(']');
+    let mut last_err = None;
+    for addr in addrs {
+        let mut up = match tokio::net::TcpStream::connect((proxy_host, upstream.port)).await {
+            Ok(s) => s,
+            Err(e) => {
+                last_err = Some(e);
+                continue;
+            }
+        };
+        let authority = if addr.ip().is_ipv6() {
+            format!("[{}]:{}", addr.ip(), addr.port())
+        } else {
+            format!("{}:{}", addr.ip(), addr.port())
+        };
+        let auth_hdr =
+            upstream.basic_auth.as_deref().map(|a| format!("Proxy-Authorization: {a}\r\n")).unwrap_or_default();
+        let req = format!("CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n{auth_hdr}\r\n");
+        if let Err(e) = up.write_all(req.as_bytes()).await {
+            last_err = Some(e);
+            continue;
+        }
+        let mut head = Vec::new();
+        let mut b = [0u8; 1];
+        let mut ok = true;
+        while !head.ends_with(b"\r\n\r\n") {
+            match up.read(&mut b).await {
+                Ok(0) | Err(_) => {
+                    ok = false;
+                    break;
+                }
+                Ok(_) => {
+                    head.push(b[0]);
+                    if head.len() > 16 * 1024 {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+        }
+        if !ok {
+            last_err = Some(std::io::Error::other("upstream proxy closed CONNECT"));
+            continue;
+        }
+        let status = String::from_utf8_lossy(&head);
+        let code = status.split_whitespace().nth(1).unwrap_or("");
+        if code == "200" {
+            return Ok(up);
+        }
+        last_err = Some(std::io::Error::other(format!(
+            "upstream proxy refused CONNECT {authority}: {}",
+            status.lines().next().unwrap_or("")
+        )));
+    }
+    Err(last_err.unwrap_or_else(|| std::io::Error::other("upstream CONNECT failed")))
+}
+
+async fn handle_pinned_proxy_conn(
+    mut client: tokio::net::TcpStream,
+    upstream: &ResolvedProxy,
+    target_host: &str,
+    target_port: u16,
+    addrs: &[std::net::SocketAddr],
+) -> std::io::Result<()> {
+    let (head_bytes, leftover) = read_http_head(&mut client).await?;
+    let mut headers = [httparse::EMPTY_HEADER; 64];
+    let mut req = httparse::Request::new(&mut headers);
+    match req.parse(&head_bytes) {
+        Ok(httparse::Status::Complete(_)) => {}
+        _ => {
+            let _ =
+                client.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
+            return Ok(());
+        }
+    }
+    let method = req.method.unwrap_or("");
+    let path = req.path.unwrap_or("");
+    let expected_host = crate::netauth::normalize_host(target_host);
+
+    if method.eq_ignore_ascii_case("CONNECT") {
+        let (req_host, req_port) = if let Some(rest) = path.strip_prefix('[') {
+            match rest.split_once("]:") {
+                Some((h, p)) => (h, p.parse::<u16>().ok()),
+                None => (path, None),
+            }
+        } else if let Some((h, p)) = path.rsplit_once(':') {
+            (h, p.parse::<u16>().ok())
+        } else {
+            (path, None)
+        };
+        if crate::netauth::normalize_host(req_host) != expected_host || req_port != Some(target_port) {
+            let _ = client.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
+            return Ok(());
+        }
+        let mut up = match connect_upstream_pinned(upstream, addrs).await {
+            Ok(s) => s,
+            Err(_) => {
+                let _ = client
+                    .write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    .await;
+                return Ok(());
+            }
+        };
+        client.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n").await?;
+        if !leftover.is_empty() {
+            up.write_all(&leftover).await?;
+        }
+        let _ = tokio::io::copy_bidirectional(&mut client, &mut up).await;
+        return Ok(());
+    }
+
+    let Ok(u) = url::Url::parse(path) else {
+        let _ = client.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
+        return Ok(());
+    };
+    let req_host = u.host_str().unwrap_or_default();
+    if crate::netauth::normalize_host(req_host) != expected_host || u.port_or_known_default() != Some(target_port) {
+        let _ = client.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
+        return Ok(());
+    }
+    let origin_path = match u.query() {
+        Some(q) => format!("{}?{}", u.path(), q),
+        None => u.path().to_string(),
+    };
+    let mut up = match connect_upstream_pinned(upstream, addrs).await {
+        Ok(s) => s,
+        Err(_) => {
+            let _ =
+                client.write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
+            return Ok(());
+        }
+    };
+    let mut out = format!("{method} {origin_path} HTTP/1.1\r\n");
+    let mut has_conn = false;
+    for h in req.headers.iter() {
+        if h.name.eq_ignore_ascii_case("proxy-connection") || h.name.eq_ignore_ascii_case("proxy-authorization") {
+            continue;
+        }
+        if h.name.eq_ignore_ascii_case("connection") {
+            has_conn = true;
+            out.push_str("Connection: close\r\n");
+            continue;
+        }
+        let val = String::from_utf8_lossy(h.value);
+        out.push_str(h.name);
+        out.push_str(": ");
+        out.push_str(&val);
+        out.push_str("\r\n");
+    }
+    if !has_conn {
+        out.push_str("Connection: close\r\n");
+    }
+    out.push_str("\r\n");
+    up.write_all(out.as_bytes()).await?;
+    if !leftover.is_empty() {
+        up.write_all(&leftover).await?;
+    }
+    let _ = tokio::io::copy_bidirectional(&mut client, &mut up).await;
+    Ok(())
 }
 
 /// A tool call with a restricted network (SPEC §3.6 part 2.5): every hop — the first request and
 /// each redirect — goes through the shared authorization layer ([`crate::netauth`]): host rules
 /// and approval, DNS, private/loopback check on every resolved address; the connection is then
-/// pinned to exactly the addresses that passed (`resolve_to_addrs`, no second lookup).
+/// pinned to exactly the addresses that passed (`resolve_to_addrs` for direct connections, or
+/// pinned-IP `CONNECT` through an HTTP proxy when `allow_local = false`).
 async fn send_authorized(
     lua: &Lua,
     a: &crate::exec_ctx::Active,
@@ -858,7 +1139,12 @@ async fn send_authorized(
         }
         let host = url.host_str().unwrap_or_default().trim_start_matches('[').trim_end_matches(']').to_string();
         let port = url.port_or_known_default().unwrap_or(80);
-        let route = proxy_route_for_url(&url, p.route.proxy.as_deref());
+        let resolved_proxy = resolve_proxy_for_url(&url, p.route.proxy.as_deref()).map_err(rt_err)?;
+        let route = match &resolved_proxy {
+            None => crate::netauth::ProxyRoute::Direct,
+            Some(rp) if crate::netauth::is_local_proxy_host(&rp.host) => crate::netauth::ProxyRoute::LocalProxy,
+            Some(_) => crate::netauth::ProxyRoute::RemoteProxy,
+        };
         let fake_ip_mode = match crate::netauth::fake_ip_mode_from_lua(lua) {
             crate::netauth::FakeIpMode::Off => crate::netauth::FakeIpMode::Off,
             crate::netauth::FakeIpMode::Auto => np.fake_ip,
@@ -875,23 +1161,53 @@ async fn send_authorized(
                 "offline test guard: {host} resolved to a non-loopback address; tests stay off the network"
             )));
         }
-        if route != crate::netauth::ProxyRoute::Direct
-            && !np.allows_local()
-            && host.parse::<std::net::IpAddr>().is_err()
-        {
-            return Err(crate::exec_ctx::deny_network(
-                lua,
-                a,
-                &host,
-                &format!(
-                    "{host} is routed through an HTTP proxy that resolves hostnames itself (set allow_local = true)"
-                ),
-            ));
+        let mut cb = base_builder().map_err(rt_err)?.no_proxy().redirect(reqwest::redirect::Policy::none());
+        if let Some(ms) = p.route.connect_timeout_ms {
+            cb = cb.connect_timeout(Duration::from_millis(ms));
         }
-        let mut cb = apply_route(base_builder().map_err(rt_err)?, &p.route, p.fresh)?
-            .redirect(reqwest::redirect::Policy::none());
-        if let crate::netauth::AuthTarget::Pinned(addrs) = &target {
-            cb = cb.resolve_to_addrs(&host, addrs);
+        if p.fresh {
+            cb = cb.pool_max_idle_per_host(0);
+        }
+        let mut _shim_guard = None;
+        match (&resolved_proxy, &target) {
+            (None, crate::netauth::AuthTarget::Pinned(addrs)) => {
+                cb = cb.resolve_to_addrs(&host, addrs);
+            }
+            (None, crate::netauth::AuthTarget::ViaLocalProxyByName) => {
+                return Err(crate::exec_ctx::deny_network(lua, a, &host, "invalid direct proxy route"));
+            }
+            (Some(rp), crate::netauth::AuthTarget::ViaLocalProxyByName) => {
+                let proxy = reqwest::Proxy::all(rp.url.as_str())
+                    .map_err(|e| rt_err(format!("invalid proxy: {}", mare_shared::redact::redact_str(&e.to_string()))))?
+                    .no_proxy(None);
+                cb = cb.proxy(proxy);
+            }
+            (Some(rp), crate::netauth::AuthTarget::Pinned(addrs)) if !np.allows_local() => {
+                if rp.scheme != "http" {
+                    return Err(crate::exec_ctx::deny_network(
+                        lua,
+                        a,
+                        &host,
+                        &format!(
+                            "proxy scheme `{}` cannot be pinned when allow_local = false (use an http:// proxy)",
+                            rp.scheme
+                        ),
+                    ));
+                }
+                let (shim_port, guard) =
+                    start_pinned_proxy_shim(rp.clone(), host.clone(), port, addrs.clone()).await.map_err(rt_err)?;
+                _shim_guard = Some(guard);
+                let proxy = reqwest::Proxy::all(format!("http://127.0.0.1:{shim_port}"))
+                    .map_err(|e| rt_err(e.to_string()))?
+                    .no_proxy(None);
+                cb = cb.proxy(proxy).pool_max_idle_per_host(0);
+            }
+            (Some(rp), crate::netauth::AuthTarget::Pinned(_)) => {
+                let proxy = reqwest::Proxy::all(rp.url.as_str())
+                    .map_err(|e| rt_err(format!("invalid proxy: {}", mare_shared::redact::redact_str(&e.to_string()))))?
+                    .no_proxy(None);
+                cb = cb.proxy(proxy);
+            }
         }
         let client = build_client(cb).map_err(rt_err)?;
         // credentials never follow a cross-host redirect
