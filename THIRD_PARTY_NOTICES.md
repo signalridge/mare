@@ -1000,3 +1000,13 @@ fixtures from Vercel AI SDK (`vercel/ai@8ba3940`):
     Copyright 2023 Vercel, Inc.
     Licensed under the Apache License, Version 2.0
     ([`licenses/vercel-ai-Apache-2.0.txt`](licenses/vercel-ai-Apache-2.0.txt)).
+## DeepSeek Harness (dsh) — bounded recurrence arithmetic (MIT License)
+
+`crates/mare-binding/src/time/recurrence.rs` translates the bounded UTC-shaped wall-period
+algorithm, DTSTART defaults, actual-instant COUNT, DST gap/fold rules and validation profile
+from dsh `packages/util/time/src/rrule.ts` (commit fcc0ad4621, lines 270-410 and 500-634).
+`time/cron.rs` follows the five-field Vixie matching/validation contract in
+`packages/util/time/src/cron.ts` (lines 18-110, 145-244). Adapted to Rust, jiff and the public pure
+`mare.time.query` API; the Rust `rrule` dependency only enumerates bounded UTC periods.
+Copyright (c) 2026 DeepSeek. Full MIT license: `crates/mare-binding/src/time/LICENSE.dsh`
+(and the dsh MIT section above).

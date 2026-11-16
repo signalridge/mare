@@ -73,6 +73,7 @@ encoding_rs.workspace = true
 chardetng.workspace = true # Codex exec_output detect_encoding; 1.0 API (guess with Utf8Detection)
 yaml-rust2.workspace = true
 vt100.workspace = true
+rrule = "0.14.0"
 
 [target.'cfg(windows)'.dependencies]
 codepage.workspace = true

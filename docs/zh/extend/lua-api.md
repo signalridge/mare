@@ -1099,6 +1099,14 @@
 | `mare.text.dangerous(cmd, opts)` | Built-in dangerous-command rules (Codex command_safety; SPEC §5.9 part 5.5): the rule a command hits ("forced_rm": rm -f/--force or find -delete anywhere, through sudo/env/trap/ bash -c/heredocs/command/exec/nohup/timeout/xargs/find -exec; a script too long to parse or with a syntax error falls back to a plain word scan, so it fails closed; "windows_force_delete": Remove-Item -Force, del /f, rd /s /q — on Windows or for PowerShell), or nil; plus every literal command in the script (argv lists) so plugins can add their own. |
 | `mare.text.retain(s, opts)` | UTF-8 safe head/tail preview; suffix is kept intact inside both budgets. Errors if it cannot fit. |
 
+## mare.time
+
+定义于 `types/mare/time.lua`.
+
+| | |
+|---|---|
+| `mare.time.query(query)` | Synchronous, deterministic, bounded queries. Instants are integer epoch milliseconds in years 0001..9999; explicit local instants reject gaps/folds. Calendar/Cron/RRULE recurrence skips gaps and chooses earlier folds. Exhausted next_ms is mare.json.null (JSON null), never false or zero. RRULE is the bounded two-line DTSTART/RRULE profile: six frequencies, COUNT &lt;=1000, one BYSECOND, &lt;=10080 candidates per period, &lt;=31 effective BYSETPOS selectors; unsupported/duplicate fields, invalid combinations and unsafe integers reject. normalize applies the stricter new-rule authoring profile; next/resolve retain supported historical ineffective BYSETPOS rules. Cron normalization preserves the Vixie star flag. Errors return nil, diagnostic; no work is scheduled. No resource handles to dispose. Synchronous bounded calculation does not accept a cancellation token or yield mid-query. |
+
 ## mare.tool
 
 定义于 `types/mare/config.lua`.

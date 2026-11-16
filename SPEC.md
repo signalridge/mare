@@ -2908,3 +2908,39 @@ read on the originating connection through the existing authorized output method
 隐藏参数恢复采用显式纯数据契约：`ToolDef.sensitive_inputs` 是可接收引用的顶层字段列表（含其嵌套值）；作者保证不把该字段解释为shell/脚本/程序源码，也不转发到未保护模型入口。未声明字段默认拒绝；builtin bash/powershell 的 command/source 不支持隐藏片段恢复，不能靠批准一次绕开实际危险命令分析。write.content 和 edit.old_string/new_string 作为文件数据明确开放，生成diff/preview前先投影原始文本；用户command工具可显式声明其固定argv模板中的数据参数，声明是可信插件作者契约而非隔离恶意插件。白名单和registry revision一起绑定审批快照，修改即失效。`ToolSchema:validate_projected(value,revision)` 在Rust私有JSON副本校验原schema（含原始enum），不把原值返回Lua/事件；执行仍在原沙箱复核并恢复、重验。schema fingerprint先结构投影再编码，避免JSON转义后的原值参与公开裸哈希。安全shell字面值注入/全域凭据传播仍为公开核心能力缺口，不声称实现。
 
 注册表统一变更源：`mare.projection.subscribe()` 返回 `ProjectionChanges:recv(cancel?) -> revision|nil`、`close()`，native watch合并变更、只发送revision；register/revoke/GC都走该路径，GC期间不执行Lua回调。默认tools组件在同一订阅上发`projection/changed {revision}`，dispose关闭；替换服务可直接订阅，Lua/RPC/headless使用相同公开策略，子代理跨VM传播保持A2+C1/C11依赖。通知不能替代执行前revision核验。
+### 通用纯时间查询（mare.time.query）
+
+`mare.time.query(request)` 使用 `TimeQuery/TimePattern/TimeQueryResult` 判别式类型（`mare-protocol` 的 time 类型）。RPC 暴露按服务契约随 API6 登记，本节不定义 RPC 方法。
+操作为 instant（RFC3339 offset 或显式 date/time/IANA）、format、normalize、next、resolve；pattern
+为 instant、固定anchor/interval、daily/weekly日历、五字段Vixie Cron、bounded DTSTART/RRULE。
+这是纯计算机制，没有task/插件/provider/工具/命令名分支，没有timer、存储、agent执行或审批副作用。
+Lua 根运行时、child 与 headless 安装同一实现；无需创建或回收资源句柄。同步计算不接受取消token、运行中不能抢占，但受候选/周期/年份边界限制且无副作用。Lua输入严格JSON，非法类型/未知字段拒绝；
+耗尽的next_ms保持JSON null（Lua mare.json.null），不静默变成false/0。错误为 Lua nil 与诊断文本。
+
+时间范围为0001–9999正四位年、整数毫秒，绝对当地输入拒绝gap/fold；日历与recurrence跳过gap、fold取早瞬间。
+RRULE DTSTART/UNTIL使用0100–9999；支持MINUTELY/HOURLY/DAILY/WEEKLY/MONTHLY/YEARLY，COUNT≤1000，
+COUNT/UNTIL互斥、INTERVAL正safe integer，单BYSECOND、每FREQ周期候选≤10080、最多31个有效BYSETPOS。
+BY组合严格校验；UTC-shaped period枚举后映射实际IANA瞬间，COUNT对去重后的真实occurrence计数，gap不耗COUNT。
+normalize采用新规则authoring校验；next/resolve保留已存支持规则中的无效果BYSETPOS，避免把只读评估隐式升级为新规则校验。
+Cron规范化保留Vixie leading-star标志和matched set，并折叠Sunday7别名，不能靠丢星号改变DOM/DOW的AND/OR语义。
+next严格晚于reference；resolve取committed occurrence之后且不晚于accepted的最新发生点，保留固定锚点并给出后继。
+核心不指定任何插件的投递floor、目标、持久receipt、jitter或取消策略，这些由调用方通过公开服务组合。
+
+参考：dsh `packages/util/time/src/cron.ts:18-110`、`rrule.ts:270-410,500-634`（MIT，翻译说明及许可见
+THIRD_PARTY_NOTICES）；Neovim `runtime/doc/api.txt:2157,2266-2273`、Yazi `utils/sync.rs:19-41`、
+WezTerm `lua-api-crates/time-funcs/src/lib.rs:151-177` 的显式注册/类型/上下文边界作为API工程参考，
+不宣称这些宿主有同名Mare查询。Rust rrule只在bounded单周期内生成UTC候选，非无限事件枚举器。
+
+### Host environment clock sampling
+
+`mare.time.query { action = "sample", instant_ms? }` observes one
+instant in the current host local zone. Optional safe integer epoch milliseconds permits
+formatting past/future instants with the same host rules. Result preserves host local date,
+offset timestamp, numeric offset and optional IANA name separately. A fixed-offset host
+zone has no invented IANA name. Discovery failure is an explicit error. No mutable clock,
+resource registry, background task or plugin-specific behavior is introduced. Client-reported
+zone facts belong to input provenance and must never overwrite this host source.
+
+The shape follows the existing bounded time query service; host-date semantics follow
+Codex `core/src/session/world_state.rs:138-155` and dsh
+`packages/context/time-context/src/timestamp.ts:10-36`. Changes are original implementation.

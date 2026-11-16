@@ -36,6 +36,9 @@ pub use agent::*;
 pub mod headless;
 mod output;
 pub use output::*;
+/// Pure time query types shared by `mare.time.query` (RPC exposure is a contract for API6).
+mod time;
+pub use time::{TimePattern, TimeQuery, TimeQueryResult};
 /// MCP management RPC types and elicitation callbacks.
 pub mod mcp;
 pub use mcp::*;

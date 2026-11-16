@@ -88,6 +88,7 @@ pub fn types_texts() -> Vec<(&'static str, std::borrow::Cow<'static, str>)> {
         ("mare/state.lua", mare_macro::preset_text!("types/mare/state.lua")),
         ("mare/task.lua", mare_macro::preset_text!("types/mare/task.lua")),
         ("mare/test.lua", mare_macro::preset_text!("types/mare/test.lua")),
+        ("mare/time.lua", mare_macro::preset_text!("types/mare/time.lua")),
         ("mare/text.lua", mare_macro::preset_text!("types/mare/text.lua")),
         ("mare/ui.lua", mare_macro::preset_text!("types/mare/ui.lua")),
         ("mare/workspace.lua", mare_macro::preset_text!("types/mare/workspace.lua")),
@@ -170,6 +171,7 @@ pub fn install(lua: &Lua, env: &Env) -> mlua::Result<Table> {
     let mare = lua.create_table()?;
     use mare_binding::*;
     task::install(lua, &mare)?;
+    mare_binding::time::install(lua, &mare)?;
     proc::install(lua, &mare, env.cwd.to_string_lossy().into_owned())?;
     job::install(lua, &mare, env.cwd.to_string_lossy().into_owned())?;
     fs::install(lua, &mare, env.cwd.clone())?;

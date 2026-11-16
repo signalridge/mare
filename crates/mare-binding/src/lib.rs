@@ -56,6 +56,7 @@ pub mod streaming;
 pub mod subenv;
 pub mod task;
 pub mod text;
+pub mod time;
 pub mod trees;
 pub mod ui;
 mod ui_node;
