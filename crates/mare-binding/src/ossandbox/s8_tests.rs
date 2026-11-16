@@ -281,27 +281,30 @@ fn bwrap_masks_files_and_directories_after_all_binds() {
     assert!(p.missing(Backend::Bwrap).contains(&Cap::FsDenyRead));
 }
 
-fn run_with_mare_home_subprocess(env_key: &str, test_name: &str) {
+fn run_with_mare_home_subprocess(env_key: &str, test_name: &str, marker: &str) {
     let ws = tempfile::tempdir().unwrap();
     let mare_home = ws.path().join("mare-home");
     std::fs::create_dir_all(&mare_home).unwrap();
     let out = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", &format!("ossandbox::s8_tests::{test_name}")])
+        .args(["--exact", &format!("ossandbox::s8_tests::{test_name}"), "--nocapture"])
         .env(env_key, ws.path())
         .env("MARE_HOME", &mare_home)
         .output()
         .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
         out.status.success(),
-        "{test_name} child failed: status={:?}\nstdout:\n{}\nstderr:\n{}",
+        "{test_name} child failed: status={:?}\nstdout:\n{stdout}\nstderr:\n{stderr}",
         out.status,
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
     );
-    let stderr = String::from_utf8_lossy(&out.stderr);
     for line in stderr.lines().filter(|l| l.contains("SKIPPED")) {
         eprintln!("{line}");
     }
+    assert!(
+        stdout.contains(marker),
+        "{test_name} child did not complete assertions (missing {marker}):\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
 }
 
 #[cfg(target_os = "linux")]
@@ -310,14 +313,19 @@ fn bwrap_masks_host_token_dir_even_when_token_created_after_start() {
     use std::io::{BufRead, BufReader, Write};
     use std::process::{Command, Stdio};
 
-    if !require_bwrap_or_skip("bwrap_masks_host_token_dir_even_when_token_created_after_start") {
-        return;
-    }
     const CHILD: &str = "MARE_TEST_BWRAP_CREATED_AFTER_START";
     let Ok(ws_str) = std::env::var(CHILD) else {
-        run_with_mare_home_subprocess(CHILD, "bwrap_masks_host_token_dir_even_when_token_created_after_start");
+        if !require_bwrap_or_skip("bwrap_masks_host_token_dir_even_when_token_created_after_start") {
+            return;
+        }
+        run_with_mare_home_subprocess(
+            CHILD,
+            "bwrap_masks_host_token_dir_even_when_token_created_after_start",
+            "CREATED_AFTER_START_VERIFIED",
+        );
         return;
     };
+    assert_eq!(backend(), Backend::Bwrap, "child must run under bwrap backend");
     let ws = std::path::Path::new(&ws_str);
     assert!(Backend::Bwrap.caps().contains(&Cap::FsHostProtect), "bwrap must declare fs_host_protect after probe");
 
@@ -378,6 +386,7 @@ fn bwrap_masks_host_token_dir_even_when_token_created_after_start() {
         !rest.contains("host-temp-secret-created-after-sandbox-start"),
         "sandboxed process leaked rotation temp token created after start: {rest:?}"
     );
+    println!("CREATED_AFTER_START_VERIFIED");
 }
 
 #[test]
@@ -387,6 +396,7 @@ fn host_token_ancestors_are_readable_while_token_dir_and_files_are_unreadable() 
         run_with_mare_home_subprocess(
             CHILD,
             "host_token_ancestors_are_readable_while_token_dir_and_files_are_unreadable",
+            "HOST_TOKEN_ANCESTORS_VERIFIED",
         );
         return;
     };
@@ -408,6 +418,7 @@ fn host_token_ancestors_are_readable_while_token_dir_and_files_are_unreadable() 
     assert!(!p.can_read(&token_file), "token file must be unreadable");
     assert!(!p.can_read(&host_dir.join(".token.999.tmp")), "rotation temp file must be unreadable");
     assert!(!p.can_write(ws), "ancestor write/rename must remain blocked");
+    println!("HOST_TOKEN_ANCESTORS_VERIFIED");
 }
 
 #[cfg(target_os = "linux")]
@@ -433,14 +444,19 @@ fn spawn_landlock_wrapped(wrapped: super::prepared::Wrapped, cwd: &std::path::Pa
 #[cfg(target_os = "linux")]
 #[test]
 fn bwrap_masks_preexisting_host_token_and_temp_while_control_readable() {
-    if !require_bwrap_or_skip("bwrap_masks_preexisting_host_token_and_temp_while_control_readable") {
-        return;
-    }
     const CHILD: &str = "MARE_TEST_BWRAP_PREEXISTING";
     let Ok(ws_str) = std::env::var(CHILD) else {
-        run_with_mare_home_subprocess(CHILD, "bwrap_masks_preexisting_host_token_and_temp_while_control_readable");
+        if !require_bwrap_or_skip("bwrap_masks_preexisting_host_token_and_temp_while_control_readable") {
+            return;
+        }
+        run_with_mare_home_subprocess(
+            CHILD,
+            "bwrap_masks_preexisting_host_token_and_temp_while_control_readable",
+            "PREEXISTING_TOKEN_VERIFIED",
+        );
         return;
     };
+    assert_eq!(backend(), Backend::Bwrap, "child must run under bwrap backend");
     let ws = std::path::Path::new(&ws_str);
 
     let token_file = mare_shared::paths::host_token_file();
@@ -481,20 +497,26 @@ fn bwrap_masks_preexisting_host_token_and_temp_while_control_readable() {
     assert!(stdout.contains("RENAME_DENIED"), "renaming host dir must be denied: {stdout:?}");
     assert!(!stdout.contains("preexisting-secret"), "leaked token: {stdout:?}");
     assert!(!stdout.contains("preexisting-temp-secret"), "leaked temp token: {stdout:?}");
+    println!("PREEXISTING_TOKEN_VERIFIED");
 }
 
 #[cfg(target_os = "linux")]
 #[test]
 fn bwrap_refuses_when_protected_host_dir_creation_fails() {
     use std::os::unix::fs::PermissionsExt;
-    if !require_bwrap_or_skip("bwrap_refuses_when_protected_host_dir_creation_fails") {
-        return;
-    }
     const CHILD: &str = "MARE_TEST_BWRAP_DIR_CREATION_FAILS";
     let Ok(ws_str) = std::env::var(CHILD) else {
-        run_with_mare_home_subprocess(CHILD, "bwrap_refuses_when_protected_host_dir_creation_fails");
+        if !require_bwrap_or_skip("bwrap_refuses_when_protected_host_dir_creation_fails") {
+            return;
+        }
+        run_with_mare_home_subprocess(
+            CHILD,
+            "bwrap_refuses_when_protected_host_dir_creation_fails",
+            "DIR_CREATION_FAILS_VERIFIED",
+        );
         return;
     };
+    assert_eq!(backend(), Backend::Bwrap, "child must run under bwrap backend");
     let ws = std::path::Path::new(&ws_str);
     let state_dir = ws.join("mare-home/state");
     std::fs::create_dir_all(&state_dir).unwrap();
@@ -512,6 +534,7 @@ fn bwrap_refuses_when_protected_host_dir_creation_fails() {
     let err = Prepared::from_policy(p, ws).err().unwrap().to_string();
     assert!(err.contains(super::SANDBOX_INSUFFICIENT), "expected SANDBOX_INSUFFICIENT, got: {err}");
     assert!(err.contains("fs_host_protect"), "expected fs_host_protect in error, got: {err}");
+    println!("DIR_CREATION_FAILS_VERIFIED");
 }
 
 #[cfg(target_os = "linux")]
@@ -615,6 +638,7 @@ fn fs_host_protect_gates_landlock_and_winacl_when_token_exists() {
         );
         assert!(out_read.status.success(), "landlock readmask run failed: {out_read:?}");
         assert!(String::from_utf8_lossy(&out_read.stdout).contains("READMASK_OK"));
+        println!("LANDLOCK_HOST_PROTECT_VERIFIED");
         std::process::exit(0);
     }
 
@@ -622,7 +646,11 @@ fn fs_host_protect_gates_landlock_and_winacl_when_token_exists() {
     let mare_home = ws.path().join("mare-home");
     std::fs::create_dir_all(&mare_home).unwrap();
     let out = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "ossandbox::s8_tests::fs_host_protect_gates_landlock_and_winacl_when_token_exists"])
+        .args([
+            "--exact",
+            "ossandbox::s8_tests::fs_host_protect_gates_landlock_and_winacl_when_token_exists",
+            "--nocapture",
+        ])
         .env(CHILD, ws.path())
         .env("MARE_SANDBOX_BACKEND", "landlock")
         .env("MARE_HOME", &mare_home)
@@ -639,13 +667,22 @@ fn fs_host_protect_gates_landlock_and_winacl_when_token_exists() {
         return;
     }
     assert!(out.status.success(), "landlock child failed: {out:?}\nstderr:\n{stderr}");
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("LANDLOCK_HOST_PROTECT_VERIFIED"),
+        "landlock child did not complete assertions:\nstdout:\n{}\nstderr:\n{stderr}",
+        String::from_utf8_lossy(&out.stdout)
+    );
 }
 
 #[test]
 fn raw_seatbelt_profile_never_satisfies_fs_host_protect() {
     const CHILD: &str = "MARE_TEST_RAW_SEATBELT_HOST_PROTECT";
     let Ok(ws_str) = std::env::var(CHILD) else {
-        run_with_mare_home_subprocess(CHILD, "raw_seatbelt_profile_never_satisfies_fs_host_protect");
+        run_with_mare_home_subprocess(
+            CHILD,
+            "raw_seatbelt_profile_never_satisfies_fs_host_protect",
+            "RAW_SEATBELT_VERIFIED",
+        );
         return;
     };
     let ws = std::path::Path::new(&ws_str);
@@ -674,23 +711,29 @@ fn raw_seatbelt_profile_never_satisfies_fs_host_protect() {
             );
         }
     }
+    println!("RAW_SEATBELT_VERIFIED");
 }
 
 #[cfg(windows)]
 #[test]
 fn winacl_default_tier_gates_fs_host_protect_and_spawns_restricted_command() {
-    if backend() != Backend::WinAcl {
-        eprintln!(
-            "SKIPPED: winacl_default_tier_gates_fs_host_protect_and_spawns_restricted_command (backend is {})",
-            backend().name()
-        );
-        return;
-    }
     const CHILD: &str = "MARE_TEST_WINACL_HOST_PROTECT";
     let Ok(ws_str) = std::env::var(CHILD) else {
-        run_with_mare_home_subprocess(CHILD, "winacl_default_tier_gates_fs_host_protect_and_spawns_restricted_command");
+        if backend() != Backend::WinAcl {
+            eprintln!(
+                "SKIPPED: winacl_default_tier_gates_fs_host_protect_and_spawns_restricted_command (backend is {})",
+                backend().name()
+            );
+            return;
+        }
+        run_with_mare_home_subprocess(
+            CHILD,
+            "winacl_default_tier_gates_fs_host_protect_and_spawns_restricted_command",
+            "WINACL_HOST_PROTECT_VERIFIED",
+        );
         return;
     };
+    assert_eq!(backend(), Backend::WinAcl, "child must run under winacl backend");
     let ws = std::path::Path::new(&ws_str);
 
     let p = make(&Lua::new(), ws, &[]).unwrap().with_level(Level::ReadOnly).unwrap();
@@ -721,13 +764,18 @@ fn winacl_default_tier_gates_fs_host_protect_and_spawns_restricted_command() {
     let out_partial = std::process::Command::new(&w_partial.prog).args(&w_partial.args).output().unwrap();
     assert!(out_partial.status.success(), "{out_partial:?}");
     assert!(String::from_utf8_lossy(&out_partial.stdout).contains("WINACL_PARTIAL"), "{out_partial:?}");
+    println!("WINACL_HOST_PROTECT_VERIFIED");
 }
 
 #[tokio::test]
 async fn fs_walk_and_index_prune_host_token_dir_under_exec_ctx() {
     const CHILD: &str = "MARE_TEST_FS_WALK_PRUNE_HOST_TOKEN";
     let Ok(ws_str) = std::env::var(CHILD) else {
-        run_with_mare_home_subprocess(CHILD, "fs_walk_and_index_prune_host_token_dir_under_exec_ctx");
+        run_with_mare_home_subprocess(
+            CHILD,
+            "fs_walk_and_index_prune_host_token_dir_under_exec_ctx",
+            "FS_WALK_INDEX_PRUNE_VERIFIED",
+        );
         return;
     };
     let ws = std::path::Path::new(&ws_str);
@@ -777,6 +825,7 @@ async fn fs_walk_and_index_prune_host_token_dir_under_exec_ctx() {
     assert!(!direct_ok, "walking host_dir directly must be refused");
     assert!(indexed.iter().any(|p| p == "visible.txt"), "index must include visible.txt: {indexed:?}");
     assert!(!indexed.iter().any(|p| p.contains("host") || p.contains("token")), "index leaked host dir: {indexed:?}");
+    println!("FS_WALK_INDEX_PRUNE_VERIFIED");
 }
 
 #[cfg(target_os = "linux")]
@@ -785,14 +834,19 @@ fn bwrap_blocks_parent_dir_rename_and_symlink_escape() {
     use std::io::{BufRead, BufReader, Write};
     use std::process::{Command, Stdio};
 
-    if !require_bwrap_or_skip("bwrap_blocks_parent_dir_rename_and_symlink_escape") {
-        return;
-    }
     const CHILD: &str = "MARE_TEST_BWRAP_PARENT_ESCAPE";
     let Ok(ws_str) = std::env::var(CHILD) else {
-        run_with_mare_home_subprocess(CHILD, "bwrap_blocks_parent_dir_rename_and_symlink_escape");
+        if !require_bwrap_or_skip("bwrap_blocks_parent_dir_rename_and_symlink_escape") {
+            return;
+        }
+        run_with_mare_home_subprocess(
+            CHILD,
+            "bwrap_blocks_parent_dir_rename_and_symlink_escape",
+            "PARENT_ESCAPE_VERIFIED",
+        );
         return;
     };
+    assert_eq!(backend(), Backend::Bwrap, "child must run under bwrap backend");
     let ws = std::path::Path::new(&ws_str);
     let mare_home = std::path::PathBuf::from(std::env::var("MARE_HOME").unwrap());
     let state_dir = mare_home.join("state");
@@ -852,6 +906,7 @@ fn bwrap_blocks_parent_dir_rename_and_symlink_escape() {
     let err = Prepared::from_policy(p.clone(), ws).err().unwrap().to_string();
     assert!(err.contains("fs_host_protect"), "symlinked MARE_HOME ancestor must be refused: {err}");
     unsafe { std::env::set_var("MARE_HOME", orig_home) };
+    println!("PARENT_ESCAPE_VERIFIED");
 }
 
 #[cfg(target_os = "linux")]
@@ -860,15 +915,9 @@ fn bwrap_treats_dev_shm_unmaskable_path_as_gap_even_before_token_created() {
     use std::io::{BufRead, BufReader, Write};
     use std::process::{Command, Stdio};
 
-    if !require_bwrap_or_skip("bwrap_treats_dev_shm_unmaskable_path_as_gap_even_before_token_created") {
-        return;
-    }
-    let Ok(shm_ws) = tempfile::tempdir_in("/dev/shm") else {
-        eprintln!("SKIPPED: /dev/shm not writable");
-        return;
-    };
     const CHILD: &str = "MARE_TEST_BWRAP_DEV_SHM_GAP";
     if let Ok(ws_str) = std::env::var(CHILD) {
+        assert_eq!(backend(), Backend::Bwrap, "child must run under bwrap backend");
         let ws = std::path::Path::new(&ws_str);
         let token_file = mare_shared::paths::host_token_file();
         let p = make(&Lua::new(), ws, &[]).unwrap();
@@ -902,31 +951,54 @@ fn bwrap_treats_dev_shm_unmaskable_path_as_gap_even_before_token_created() {
         let status = child.wait().unwrap();
         assert!(status.success());
         assert_eq!(read_tok.trim(), tok);
+        println!("DEV_SHM_GAP_VERIFIED");
         return;
     }
 
+    if !require_bwrap_or_skip("bwrap_treats_dev_shm_unmaskable_path_as_gap_even_before_token_created") {
+        return;
+    }
+    let Ok(shm_ws) = tempfile::tempdir_in("/dev/shm") else {
+        eprintln!("SKIPPED: /dev/shm not writable");
+        return;
+    };
     let mare_home = shm_ws.path().join("mare-home");
     std::fs::create_dir_all(&mare_home).unwrap();
     let out = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "ossandbox::s8_tests::bwrap_treats_dev_shm_unmaskable_path_as_gap_even_before_token_created"])
+        .args([
+            "--exact",
+            "ossandbox::s8_tests::bwrap_treats_dev_shm_unmaskable_path_as_gap_even_before_token_created",
+            "--nocapture",
+        ])
         .env(CHILD, shm_ws.path())
         .env("MARE_HOME", &mare_home)
         .output()
         .unwrap();
     assert!(out.status.success(), "dev/shm child failed: {out:?}\nstderr:\n{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("DEV_SHM_GAP_VERIFIED"),
+        "dev/shm child did not complete assertions:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
 }
 
 #[cfg(target_os = "linux")]
 #[test]
 fn bwrap_recognizes_ancestor_deny_read_mask_without_relaxing_protection() {
-    if !require_bwrap_or_skip("bwrap_recognizes_ancestor_deny_read_mask_without_relaxing_protection") {
-        return;
-    }
     const CHILD: &str = "MARE_TEST_BWRAP_ANCESTOR_DENY_READ";
     let Ok(ws_str) = std::env::var(CHILD) else {
-        run_with_mare_home_subprocess(CHILD, "bwrap_recognizes_ancestor_deny_read_mask_without_relaxing_protection");
+        if !require_bwrap_or_skip("bwrap_recognizes_ancestor_deny_read_mask_without_relaxing_protection") {
+            return;
+        }
+        run_with_mare_home_subprocess(
+            CHILD,
+            "bwrap_recognizes_ancestor_deny_read_mask_without_relaxing_protection",
+            "ANCESTOR_DENY_READ_VERIFIED",
+        );
         return;
     };
+    assert_eq!(backend(), Backend::Bwrap, "child must run under bwrap backend");
     let ws = std::path::Path::new(&ws_str);
     let token_file = mare_shared::paths::host_token_file();
     let state_dir = token_file.parent().unwrap().parent().unwrap().to_path_buf();
@@ -964,13 +1036,18 @@ fn bwrap_recognizes_ancestor_deny_read_mask_without_relaxing_protection() {
     let out = std::process::Command::new(&w.prog).args(&w.args).output().unwrap();
     assert!(out.status.success(), "bwrap ancestor deny_read check failed: {out:?}");
     assert_eq!(std::fs::read_to_string(&token_file).unwrap(), tok);
+    println!("ANCESTOR_DENY_READ_VERIFIED");
 }
 
 #[test]
 fn strict_list_on_ancestor_of_host_token_dir_trims_protected_subtree() {
     const CHILD: &str = "MARE_TEST_STRICT_LIST_ANCESTOR";
     let Ok(ws_str) = std::env::var(CHILD) else {
-        run_with_mare_home_subprocess(CHILD, "strict_list_on_ancestor_of_host_token_dir_trims_protected_subtree");
+        run_with_mare_home_subprocess(
+            CHILD,
+            "strict_list_on_ancestor_of_host_token_dir_trims_protected_subtree",
+            "STRICT_LIST_ANCESTOR_VERIFIED",
+        );
         return;
     };
     let ws = std::path::Path::new(&ws_str);
@@ -988,6 +1065,7 @@ fn strict_list_on_ancestor_of_host_token_dir_trims_protected_subtree() {
 
     let direct_err = crate::fs::list_dir_entries(&host_dir, Some(&p), true).unwrap_err();
     assert_eq!(direct_err.kind(), std::io::ErrorKind::PermissionDenied);
+    println!("STRICT_LIST_ANCESTOR_VERIFIED");
 }
 
 #[test]
@@ -1435,4 +1513,25 @@ fn bwrap_capability_skip_is_explicit_and_enforced_when_required() {
             "expected explicit SKIPPED[capability=unshare] marker, got stderr:\n{stderr_skip_unshare}"
         );
     }
+
+    // 4. Child-branch of subprocess security tests must fail (not silently skip) when backend is unavailable.
+    let child_ws = tempfile::tempdir().unwrap();
+    let child_home = child_ws.path().join("mare-home");
+    std::fs::create_dir_all(&child_home).unwrap();
+    let out_child_no_bwrap = Command::new(&exe)
+        .args([
+            "--exact",
+            "ossandbox::s8_tests::bwrap_masks_host_token_dir_even_when_token_created_after_start",
+            "--nocapture",
+        ])
+        .env("MARE_TEST_BWRAP_CREATED_AFTER_START", child_ws.path())
+        .env("MARE_HOME", &child_home)
+        .env("MARE_SANDBOX_BACKEND", "none")
+        .env_remove("MARE_TEST_REQUIRE_BWRAP")
+        .output()
+        .unwrap();
+    assert!(
+        !out_child_no_bwrap.status.success(),
+        "subprocess child branch must fail instead of silently skipping when backend is unavailable"
+    );
 }

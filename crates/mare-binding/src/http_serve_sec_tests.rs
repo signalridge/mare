@@ -675,6 +675,51 @@ async fn per_listener_cookie_names_do_not_collide_across_ports() {
         .await;
 }
 
+fn is_loopback_bind_unavailable_io_err(err: &std::io::Error) -> bool {
+    if matches!(
+        err.kind(),
+        std::io::ErrorKind::AddrNotAvailable | std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::Unsupported
+    ) {
+        return true;
+    }
+    matches!(err.raw_os_error(), Some(97 | 99 | 101 | 47 | 49 | 51 | 10047 | 10049 | 10051))
+}
+
+fn is_addr_in_use_serve_err(err: &str) -> bool {
+    err.starts_with("cannot listen on ")
+        && (err.contains("Address already in use")
+            || err.contains("in use")
+            || err.contains("os error 98")
+            || err.contains("os error 48")
+            || err.contains("os error 10048"))
+}
+
+fn extract_serve_result(mv: mlua::MultiValue) -> Result<mlua::AnyUserData, String> {
+    let mut it = mv.into_iter();
+    match it.next() {
+        Some(mlua::Value::UserData(ud)) => Ok(ud),
+        Some(mlua::Value::Nil) => {
+            let err = match it.next() {
+                Some(mlua::Value::String(s)) => s.to_string_lossy(),
+                other => format!("unknown serve error: {other:?}"),
+            };
+            Err(err)
+        }
+        other => Err(format!("unexpected serve return value: {other:?}")),
+    }
+}
+
+#[test]
+fn second_loopback_error_distinguishes_unavailable_from_startup_failure() {
+    assert!(is_loopback_bind_unavailable_io_err(&std::io::Error::from(std::io::ErrorKind::AddrNotAvailable)));
+    assert!(is_loopback_bind_unavailable_io_err(&std::io::Error::from(std::io::ErrorKind::PermissionDenied)));
+    assert!(!is_loopback_bind_unavailable_io_err(&std::io::Error::from(std::io::ErrorKind::AddrInUse)));
+    assert!(!is_loopback_bind_unavailable_io_err(&std::io::Error::from(std::io::ErrorKind::InvalidInput)));
+    assert!(is_addr_in_use_serve_err("cannot listen on 127.0.0.1:8080: Address already in use (os error 98)"));
+    assert!(!is_addr_in_use_serve_err("invalid token"));
+    assert!(!is_addr_in_use_serve_err("cannot listen on 127.0.0.2:0: invalid argument"));
+}
+
 #[tokio::test]
 async fn listener_cookie_names_are_unique_for_same_port() {
     let mut seen = std::collections::HashSet::new();
@@ -689,29 +734,48 @@ async fn listener_cookie_names_are_unique_for_same_port() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let lua = Lua::new();
-            let s1 = start_server(
-                &lua,
-                r#"{ host = "127.0.0.1", port = 0, token = "tok-one", handler = function() return { status = 200, body = "one" } end }"#,
-            )
-            .await;
-            let a1: String = s1.call_method("addr", ()).unwrap();
-            let port: u16 = a1.rsplit(':').next().unwrap().parse().unwrap();
             let no_redirect = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap();
+            let mut last_addr_in_use = None;
+            for _attempt in 0..3 {
+                let s1 = start_server(
+                    &lua,
+                    r#"{ host = "127.0.0.1", port = 0, token = "tok-one", handler = function() return { status = 200, body = "one" } end }"#,
+                )
+                .await;
+                let a1: String = s1.call_method("addr", ()).unwrap();
+                let port: u16 = a1.rsplit(':').next().unwrap().parse().unwrap();
 
-            let r1 = no_redirect.get(format!("http://{a1}/?token=tok-one")).send().await.unwrap();
-            assert_eq!(r1.status(), 303);
-            let c1 = r1.headers().get("set-cookie").unwrap().to_str().unwrap().split(';').next().unwrap().to_string();
-            s1.call_async_method::<()>("close", ()).await.unwrap();
+                let r1 = no_redirect
+                    .get(format!("http://{a1}/?token=tok-one"))
+                    .header("connection", "close")
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(r1.status(), 303);
+                let c1 = r1.headers().get("set-cookie").unwrap().to_str().unwrap().split(';').next().unwrap().to_string();
+                s1.call_async_method::<()>("close", ()).await.unwrap();
 
-            let opts2: mlua::Table = lua
-                .load(format!(
-                    r#"{{ host = "127.0.0.1", port = {port}, token = "tok-two", handler = function() return {{ status = 200, body = "two" }} end }}"#
-                ))
-                .eval()
-                .unwrap();
-            if let mlua::Value::UserData(s2) = super::serve(lua.clone(), opts2).await.unwrap().into_iter().next().unwrap() {
+                let opts2: mlua::Table = lua
+                    .load(format!(
+                        r#"{{ host = "127.0.0.1", port = {port}, token = "tok-two", handler = function() return {{ status = 200, body = "two" }} end }}"#
+                    ))
+                    .eval()
+                    .unwrap();
+                let s2 = match extract_serve_result(super::serve(lua.clone(), opts2).await.unwrap()) {
+                    Ok(ud) => ud,
+                    Err(err) if is_addr_in_use_serve_err(&err) => {
+                        last_addr_in_use = Some(err);
+                        continue;
+                    }
+                    Err(err) => panic!("sequential same-port serve failed unexpectedly on port {port}: {err}"),
+                };
                 let a2: String = s2.call_method("addr", ()).unwrap();
-                let r2 = no_redirect.get(format!("http://{a2}/?token=tok-two")).send().await.unwrap();
+                let r2 = no_redirect
+                    .get(format!("http://{a2}/?token=tok-two"))
+                    .header("connection", "close")
+                    .send()
+                    .await
+                    .unwrap();
                 assert_eq!(r2.status(), 303);
                 let c2 = r2.headers().get("set-cookie").unwrap().to_str().unwrap().split(';').next().unwrap().to_string();
                 assert_ne!(
@@ -719,10 +783,21 @@ async fn listener_cookie_names_are_unique_for_same_port() {
                     c2.split('=').next().unwrap(),
                     "sequential same-port listeners must have distinct cookie names"
                 );
-                let cross = no_redirect.get(format!("http://{a2}/")).header("cookie", &c1).send().await.unwrap();
+                let cross = no_redirect
+                    .get(format!("http://{a2}/"))
+                    .header("cookie", &c1)
+                    .header("connection", "close")
+                    .send()
+                    .await
+                    .unwrap();
                 assert_eq!(cross.status(), 401);
                 s2.call_async_method::<()>("close", ()).await.unwrap();
+                return;
             }
+            panic!(
+                "sequential same-port rebind exhausted retries due to AddrInUse: {:?}",
+                last_addr_in_use
+            );
         })
         .await;
 }
@@ -731,45 +806,60 @@ async fn listener_cookie_names_are_unique_for_same_port() {
 async fn per_listener_cookie_names_do_not_collide_on_same_port() {
     tokio::task::LocalSet::new()
         .run_until(async {
-            let lua = Lua::new();
-            let s1 = start_server(
-                &lua,
-                r#"{ host = "127.0.0.1", port = 0, token = "tok-one", handler = function() return { status = 200, body = "one" } end }"#,
-            )
-            .await;
-            let a1: String = s1.call_method("addr", ()).unwrap();
-            let port: u16 = a1.rsplit(':').next().unwrap().parse().unwrap();
+            // Probe which second loopback address genuinely has listen capability before starting servers.
+            let mut candidate_host = None;
+            for host in ["::1", "127.0.0.2"] {
+                match tokio::net::TcpListener::bind((host, 0)).await {
+                    Ok(probe) => {
+                        drop(probe);
+                        candidate_host = Some(host);
+                        break;
+                    }
+                    Err(err) if is_loopback_bind_unavailable_io_err(&err) => continue,
+                    Err(err) => panic!("unexpected error probing second loopback {host}: {err}"),
+                }
+            }
+            let Some(host2) = candidate_host else {
+                eprintln!(
+                    "SKIPPED[capability=second_loopback]: per_listener_cookie_names_do_not_collide_on_same_port \
+                     (neither ::1 nor 127.0.0.2 is available to bind)"
+                );
+                return;
+            };
 
-            // Bind a second listener on the EXACT same port on another loopback address (`::1` or `127.0.0.2`).
-            let opts2_v6: mlua::Table = lua
-                .load(format!(
-                    r#"{{ host = "::1", port = {port}, token = "tok-two", handler = function() return {{ status = 200, body = "two" }} end }}"#
-                ))
-                .eval()
-                .unwrap();
-            let s2 = match super::serve(lua.clone(), opts2_v6).await.unwrap().into_iter().next().unwrap() {
-                mlua::Value::UserData(ud) => ud,
-                _ => {
-                    let opts2_v4: mlua::Table = lua
-                        .load(format!(
-                            r#"{{ host = "127.0.0.2", port = {port}, token = "tok-two", handler = function() return {{ status = 200, body = "two" }} end }}"#
-                        ))
-                        .eval()
-                        .unwrap();
-                    match super::serve(lua.clone(), opts2_v4).await.unwrap().into_iter().next().unwrap() {
-                        mlua::Value::UserData(ud) => ud,
-                        _ => {
-                            eprintln!(
-                                "SKIPPED: per_listener_cookie_names_do_not_collide_on_same_port \
-                                 (no second loopback address ::1 or 127.0.0.2 available on port {port}; \
-                                 deterministic uniqueness verified by listener_cookie_names_are_unique_for_same_port)"
-                            );
-                            s1.call_async_method::<()>("close", ()).await.unwrap();
-                            return;
+            let lua = Lua::new();
+            let mut last_addr_in_use = None;
+            let (s1, s2) = loop {
+                let s1 = start_server(
+                    &lua,
+                    r#"{ host = "127.0.0.1", port = 0, token = "tok-one", handler = function() return { status = 200, body = "one" } end }"#,
+                )
+                .await;
+                let a1: String = s1.call_method("addr", ()).unwrap();
+                let port: u16 = a1.rsplit(':').next().unwrap().parse().unwrap();
+
+                let opts2: mlua::Table = lua
+                    .load(format!(
+                        r#"{{ host = "{host2}", port = {port}, token = "tok-two", handler = function() return {{ status = 200, body = "two" }} end }}"#
+                    ))
+                    .eval()
+                    .unwrap();
+                match extract_serve_result(super::serve(lua.clone(), opts2).await.unwrap()) {
+                    Ok(s2) => break (s1, s2),
+                    Err(err) if is_addr_in_use_serve_err(&err) => {
+                        s1.call_async_method::<()>("close", ()).await.unwrap();
+                        if last_addr_in_use.is_some() {
+                            panic!("second loopback {host2}:{port} repeatedly hit AddrInUse: {err}");
                         }
+                        last_addr_in_use = Some(err);
+                    }
+                    Err(err) => {
+                        s1.call_async_method::<()>("close", ()).await.unwrap();
+                        panic!("second loopback serve failed unexpectedly on {host2}:{port}: {err}");
                     }
                 }
             };
+            let a1: String = s1.call_method("addr", ()).unwrap();
             let a2: String = s2.call_method("addr", ()).unwrap();
             let no_redirect = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap();
 

@@ -5,6 +5,10 @@
 [profile.default]
 slow-timeout = { period = "30s", terminate-after = 4 }
 
+[[profile.default.overrides]]
+filter = "package(mare-binding) and (test(/ossandbox::s8_tests::/) or test(/http_serve_sec_tests::/))"
+success-output = "immediate-final"
+
 [profile.gate]
 # retry once so one transient failure (a loaded runner) doesn't fail the gate outright,
 # but any test that passes only on retry still fails the run (flaky-result = "fail").
@@ -18,6 +22,10 @@ fail-fast = false
 # the final summary lists every test that passed only after a retry ("FLAKY n/m"), and
 # flaky-result = "fail" ensures a retried test fails the gate run.
 final-status-level = "flaky"
+
+[[profile.gate.overrides]]
+filter = "package(mare-binding) and (test(/ossandbox::s8_tests::/) or test(/http_serve_sec_tests::/))"
+success-output = "immediate-final"
 
 [profile.gate.junit]
 path = "junit.xml"
