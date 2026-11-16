@@ -727,7 +727,7 @@ async fn replay_corpus_multibyte_prompt_crossing_2000_bytes() {
             env.home.path().to_path_buf(),
             env.cwd.clone(),
             "opencode-go/glm-5.3-flash".to_string(),
-            prompt,
+            prompt.clone(),
             None,
             "replay-dummy-key".to_string(),
         )
@@ -743,7 +743,33 @@ async fn replay_corpus_multibyte_prompt_crossing_2000_bytes() {
             .expect("session event");
         let sess_path = find_session_file(env.home.path(), sid).expect("saved session .jsonl file");
         let sess_text = std::fs::read_to_string(&sess_path).unwrap();
-        assert!(sess_text.contains("changes/turn"), "saved session must contain changes/turn: {sess_text}");
+        let entries: Vec<Value> = sess_text
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("invalid session JSONL line: {e}: {l}")))
+            .collect();
+
+        let changes_turn = entries
+            .iter()
+            .find(|e| e["type"] == "custom" && e["kind"] == "changes/turn")
+            .expect("saved session must contain changes/turn entry");
+        let turn_text = changes_turn["data"]["text"].as_str().expect("changes/turn data.text string");
+        assert!(!turn_text.contains('\u{FFFD}'), "UTF-8 replacement char found in changes/turn text: {turn_text}");
+        assert_eq!(
+            turn_text,
+            "a".repeat(1999),
+            "changes/turn text must truncate cleanly at byte 1999 before '中' (changes.lua:80 -> mare.text.cut(..., 2000))"
+        );
+
+        let user_text = entries
+            .iter()
+            .find(|e| e["type"] == "message" && e["message"]["role"] == "user")
+            .and_then(|e| e["message"]["content"].as_array())
+            .and_then(|blocks| blocks.iter().find(|b| b["type"] == "text"))
+            .and_then(|b| b["text"].as_str())
+            .expect("saved session must contain user message text");
+        assert!(!user_text.contains('\u{FFFD}'), "UTF-8 replacement char found in user message text: {user_text}");
+        assert_eq!(user_text, prompt, "user message text must preserve full multibyte prompt");
     })
     .await;
 }
