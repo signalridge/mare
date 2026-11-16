@@ -51,3 +51,15 @@ name = "TEST_SESSIONS_ROOT"
 location = "crates/mare-cli/src/rpc/dispatch.rs"
 condition = "cfg(test)"
 purpose = "Explicitly binds resolve_session to the isolated temporary sessions root in unit/RPC concurrency tests."
+
+[[seam]]
+name = "before_controlled_write"
+location = "crates/mare-binding/src/fs/lua_api.rs"
+condition = "cfg(test)"
+purpose = "Per-VM hook in mare.fs.write running after exec_ctx::check and before spawn_blocking writes to stage symlink-swap TOCTOU races."
+
+[[seam]]
+name = "WRITE_SEAM"
+location = "crates/mare-binding/src/fs/write.rs"
+condition = "cfg(test)"
+purpose = "Thread-local deterministic barrier (BeforeAnchor, AfterOpenDirBeforeResolve, AfterPostOpenCheckBeforeWrite) in write_file_inner/open_parent_dir_from_root to verify pre-mkdirat policy checks, post-open handle policy re-checks, and same-fd no-follow writes."

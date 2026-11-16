@@ -6,6 +6,37 @@ use std::path::{Path, PathBuf};
 /// re-anchored to the root it was checked against when it actually happens.
 pub type Beneath = Option<Vec<PathBuf>>;
 
+#[cfg(test)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum WriteSeamPoint {
+    BeforeAnchor,
+    AfterOpenDirBeforeResolve,
+    AfterPostOpenCheckBeforeWrite,
+}
+
+#[cfg(test)]
+thread_local! {
+    static WRITE_SEAM: std::cell::RefCell<Option<(WriteSeamPoint, Box<dyn FnMut() -> std::io::Result<()>>)>> =
+        std::cell::RefCell::new(None);
+}
+
+/// Test seam (unit tests only): register a one-shot deterministic barrier at `point`.
+#[cfg(test)]
+pub(super) fn set_write_seam(point: WriteSeamPoint, f: impl FnMut() -> std::io::Result<()> + 'static) {
+    WRITE_SEAM.with(|cell| {
+        *cell.borrow_mut() = Some((point, Box::new(f)));
+    });
+}
+
+#[cfg(test)]
+fn fire_write_seam(point: WriteSeamPoint) -> std::io::Result<()> {
+    let hook = WRITE_SEAM.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        if guard.as_ref().is_some_and(|(p, _)| *p == point) { guard.take().map(|(_, f)| f) } else { None }
+    });
+    if let Some(mut f) = hook { f() } else { Ok(()) }
+}
+
 fn normalize_lexical(path: &Path) -> PathBuf {
     use std::path::Component;
     let mut out = PathBuf::new();
@@ -25,14 +56,14 @@ fn normalize_lexical(path: &Path) -> PathBuf {
     out
 }
 
-/// The canonical writable root containing `path` and the path relative to it.
-fn anchor(roots: &[PathBuf], path: &Path) -> Option<(PathBuf, PathBuf)> {
-    let real = crate::ossandbox::resolve(path);
+/// The canonical writable root containing the already-resolved `physical` path and the path
+/// relative to it. Never re-resolves symlinks after the policy check.
+fn anchor(roots: &[PathBuf], physical: &Path) -> Option<(PathBuf, PathBuf)> {
     roots
         .iter()
-        .filter(|r| real.starts_with(r))
+        .filter(|r| physical.starts_with(r))
         .max_by_key(|r| r.components().count())
-        .map(|r| (r.clone(), real.strip_prefix(r).unwrap_or(Path::new("")).to_path_buf()))
+        .map(|r| (r.clone(), physical.strip_prefix(r).unwrap_or(Path::new("")).to_path_buf()))
 }
 
 #[cfg(target_os = "linux")]
@@ -233,6 +264,7 @@ fn open_parent_dir_from_root(
     root: &Path,
     rel: &Path,
     mode: Option<u32>,
+    policy: Option<&crate::ossandbox::Policy>,
 ) -> std::io::Result<(std::os::fd::OwnedFd, PathBuf, std::ffi::OsString)> {
     use std::ffi::CString;
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
@@ -258,11 +290,13 @@ fn open_parent_dir_from_root(
         .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
         .open(root)?;
     let mut cur: OwnedFd = root_file.into();
+    let mut cur_path = root.to_path_buf();
     #[cfg(target_os = "linux")]
     let mut use_openat2 = true;
 
     for comp in parent.components() {
         let c = Path::new(comp.as_os_str());
+        cur_path.push(c);
         #[cfg(target_os = "linux")]
         if use_openat2 {
             match open_beneath_fd(cur.as_raw_fd(), c, libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC, 0) {
@@ -274,6 +308,11 @@ fn open_parent_dir_from_root(
                     use_openat2 = false;
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    if let Some(pol) = policy
+                        && !pol.can_write(&cur_path)
+                    {
+                        return Err(deny_write(&cur_path, pol));
+                    }
                     let cc = cs(c)?;
                     if unsafe { libc::mkdirat(cur.as_raw_fd(), cc.as_ptr(), dir_mode) } != 0 {
                         let err = std::io::Error::last_os_error();
@@ -290,6 +329,11 @@ fn open_parent_dir_from_root(
         cur = match openat_dir_nofollow(cur.as_raw_fd(), c) {
             Ok(fd) => fd,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if let Some(pol) = policy
+                    && !pol.can_write(&cur_path)
+                {
+                    return Err(deny_write(&cur_path, pol));
+                }
                 let cc = cs(c)?;
                 if unsafe { libc::mkdirat(cur.as_raw_fd(), cc.as_ptr(), dir_mode) } != 0 {
                     let err = std::io::Error::last_os_error();
@@ -314,6 +358,9 @@ fn open_parent_dir_from_root(
             Err(e) => return Err(e),
         }
     }
+
+    #[cfg(test)]
+    fire_write_seam(WriteSeamPoint::AfterOpenDirBeforeResolve)?;
 
     let expected_parent = if parent.as_os_str().is_empty() { root.to_path_buf() } else { root.join(parent) };
     #[cfg(target_os = "linux")]
@@ -986,6 +1033,8 @@ fn write_file_inner(
     if let Some(roots) = roots
         && !crate::ossandbox::is_write_device(&physical)
     {
+        #[cfg(test)]
+        fire_write_seam(WriteSeamPoint::BeforeAnchor)?;
         let Some((root, rel)) = anchor(roots, &physical) else {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::PermissionDenied,
@@ -998,13 +1047,15 @@ fn write_file_inner(
         #[cfg(unix)]
         {
             use std::os::fd::AsFd;
-            let (dir_fd, final_parent, name) = open_parent_dir_from_root(&root, &rel, mode)?;
+            let (dir_fd, final_parent, name) = open_parent_dir_from_root(&root, &rel, mode, policy)?;
             let final_target = final_parent.join(&name);
             if let Some(pol) = policy
                 && !pol.can_write(&final_target)
             {
                 return Err(deny_write(&final_target, pol));
             }
+            #[cfg(test)]
+            fire_write_seam(WriteSeamPoint::AfterPostOpenCheckBeforeWrite)?;
             write_dir_fd(dir_fd.as_fd(), &name, data, append, atomic, create_new, mode)?;
             return Ok(final_target);
         }

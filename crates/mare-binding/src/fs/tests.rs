@@ -305,3 +305,107 @@ async fn controlled_write_symlink_swap_to_missing_mare_does_not_create_dir() {
     assert!(err.is_some(), "expected denial error message");
     assert!(!ws_mare.exists(), ".mare directory must not be created");
 }
+
+fn workspace_write_policy(ws: &std::path::Path) -> crate::ossandbox::Policy {
+    let lua = mlua::Lua::new();
+    let spec = lua.create_table().unwrap();
+    spec.set("level", "workspace-write").unwrap();
+    crate::ossandbox::Policy::from_lua(&lua, &mlua::Value::Table(spec), ws).unwrap().unwrap()
+}
+
+#[test]
+fn symlink_swap_between_resolve_and_anchor_does_not_mkdir_mare() {
+    use super::write::{WriteSeamPoint, set_write_seam};
+
+    let dir = tempfile::tempdir().unwrap();
+    let ws = dir.path().join("ws");
+    let sub = ws.join("sub");
+    let ws_mare = ws.join(".mare");
+    std::fs::create_dir_all(&sub).unwrap();
+    let policy = workspace_write_policy(&ws);
+
+    let swap_sub = sub.clone();
+    let swap_mare = ws_mare.clone();
+    set_write_seam(WriteSeamPoint::BeforeAnchor, move || {
+        std::fs::remove_dir(&swap_sub)?;
+        std::os::unix::fs::symlink(&swap_mare, &swap_sub)?;
+        Ok(())
+    });
+
+    let err = write_file(
+        &sub.join("deep/init.lua"),
+        b"pwned",
+        WriteOptions { policy: Some(&policy), ..Default::default() },
+        &None,
+    )
+    .unwrap_err();
+    assert!(!ws_mare.exists(), ".mare directory must not be created on mid-write swap (err: {err:?})");
+}
+
+#[test]
+fn post_open_policy_recheck_blocks_directory_renamed_to_git() {
+    use super::write::{WriteSeamPoint, set_write_seam};
+
+    let dir = tempfile::tempdir().unwrap();
+    let ws = dir.path().join("ws");
+    let sub = ws.join("sub");
+    let ws_git = ws.join(".git");
+    std::fs::create_dir_all(&sub).unwrap();
+    std::fs::write(sub.join("config"), b"original").unwrap();
+    let policy = workspace_write_policy(&ws);
+
+    let from = sub.clone();
+    let to = ws_git.clone();
+    set_write_seam(WriteSeamPoint::AfterOpenDirBeforeResolve, move || std::fs::rename(&from, &to));
+
+    let err =
+        write_file(&sub.join("config"), b"pwned", WriteOptions { policy: Some(&policy), ..Default::default() }, &None)
+            .unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied, "expected PermissionDenied, got: {err:?}");
+    assert_eq!(std::fs::read(ws_git.join("config")).unwrap(), b"original");
+}
+
+#[test]
+fn post_check_write_uses_opened_dir_fd_without_following_swapped_symlink() {
+    use super::write::{WriteSeamPoint, set_write_seam};
+
+    let dir = tempfile::tempdir().unwrap();
+    let ws = dir.path().join("ws");
+    let sub = ws.join("sub");
+    let sub_old = ws.join("sub_old");
+    let ws_git = ws.join(".git");
+    std::fs::create_dir_all(&sub).unwrap();
+    std::fs::create_dir_all(&ws_git).unwrap();
+    std::fs::write(ws_git.join("config"), b"original-git").unwrap();
+    let policy = workspace_write_policy(&ws);
+
+    // 1. Swap parent dir `sub` to a symlink pointing to `.git` after the post-open policy check:
+    //    the write must still go to the already-opened directory fd (`sub_old`), never `.git`.
+    let swap_sub = sub.clone();
+    let move_to = sub_old.clone();
+    let target_git = ws_git.clone();
+    set_write_seam(WriteSeamPoint::AfterPostOpenCheckBeforeWrite, move || {
+        std::fs::rename(&swap_sub, &move_to)?;
+        std::os::unix::fs::symlink(&target_git, &swap_sub)?;
+        Ok(())
+    });
+    write_file(&sub.join("config"), b"safe-write", WriteOptions { policy: Some(&policy), ..Default::default() }, &None)
+        .unwrap();
+    assert_eq!(std::fs::read(ws_git.join("config")).unwrap(), b"original-git");
+    assert_eq!(std::fs::read(sub_old.join("config")).unwrap(), b"safe-write");
+
+    // 2. Swap the leaf file itself to a symlink pointing to `.git/config` after the post-open
+    //    policy check: O_NOFOLLOW / RESOLVE_NO_SYMLINKS must refuse with ELOOP.
+    let sub2 = ws.join("sub2");
+    std::fs::create_dir_all(&sub2).unwrap();
+    let leaf = sub2.join("config");
+    let leaf_clone = leaf.clone();
+    let git_cfg = ws_git.join("config");
+    set_write_seam(WriteSeamPoint::AfterPostOpenCheckBeforeWrite, move || {
+        std::os::unix::fs::symlink(&git_cfg, &leaf_clone)
+    });
+    let err =
+        write_file(&leaf, b"pwned", WriteOptions { policy: Some(&policy), ..Default::default() }, &None).unwrap_err();
+    assert_eq!(err.raw_os_error(), Some(libc::ELOOP), "expected ELOOP on leaf symlink swap, got: {err:?}");
+    assert_eq!(std::fs::read(ws_git.join("config")).unwrap(), b"original-git");
+}
