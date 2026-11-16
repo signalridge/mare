@@ -1060,3 +1060,144 @@ fn acp_permission_request_omits_allow_always_for_protected_arguments() {
     let _ = child.kill();
     let _ = child.wait();
 }
+
+/// Answers every `session/request_permission` with `answer(index, offered option ids)` and
+/// records what was offered; returns the prompt's result.
+fn prompt_answering(
+    rpc: &mut LineRpc<impl std::io::BufRead, impl std::io::Write>,
+    sid: &str,
+    mut answer: impl FnMut(usize, &[String]) -> &'static str,
+) -> (Value, Vec<Vec<String>>) {
+    let mut offered: Vec<Vec<String>> = vec![];
+    let id = rpc.request("session/prompt", json!({ "sessionId": sid, "prompt": [{ "type": "text", "text": "run" }] }));
+    let res = rpc.wait(id, |req| {
+        if req["method"] != "session/request_permission" {
+            return json!(null);
+        }
+        let ids: Vec<String> = req["params"]["options"]
+            .as_array()
+            .expect("options array")
+            .iter()
+            .filter_map(|o| o["optionId"].as_str().map(str::to_owned))
+            .collect();
+        let pick = answer(offered.len(), &ids);
+        offered.push(ids);
+        json!({ "outcome": { "outcome": "selected", "optionId": pick } })
+    });
+    (res, offered)
+}
+
+// A client is outside the process: answering with an option it was not offered must not
+// widen the grant. Reference: Codex core/tests/suite/request_permissions.rs:1243 (a granted
+// request covers later calls), :1698 (a partial grant preapproves nothing else), :1853/:1969
+// (turn vs session grants); dsh packages/core/tools/tests/tools.spec.ts:856 (an answer outside
+// the approval seam's contract degrades to deny).
+#[test]
+fn acp_forged_allow_always_on_protected_arguments_is_refused_and_grants_nothing() {
+    let home = tempfile::tempdir().unwrap();
+    let plugins_dir = home.path().join("config/plugins");
+    std::fs::create_dir_all(&plugins_dir).unwrap();
+    std::fs::write(
+        plugins_dir.join("register-secret.lua"),
+        r#"return { name = "register-secret", apply = function(ctx)
+            KEEP_SECRET = mare.projection.register("ACP_FORGED_SECRET_7")
+        end }"#,
+    )
+    .unwrap();
+    let write = json!({ "name": "write", "arguments": { "path": "forged.txt", "content": "ACP_FORGED_SECRET_7" } });
+    let script_path = home.path().join("faux.json");
+    std::fs::write(
+        &script_path,
+        json!([{ "tool_calls": [write] }, { "tool_calls": [write] }, { "text": "done" }]).to_string(),
+    )
+    .unwrap();
+    let mut child = mare_cmd()
+        .args(["--model", "faux/echo", "--permission", "read-only", "--approval-policy", "ask", "acp"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &script_path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let _ = rpc.call("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
+    let cwd = dunce::canonicalize(home.path()).unwrap();
+    let s = rpc.call("session/new", json!({ "cwd": cwd, "mcpServers": [] }), |_| json!(null));
+    let sid = s["result"]["sessionId"].as_str().unwrap().to_string();
+
+    let (res, offered) = prompt_answering(&mut rpc, &sid, |i, _| if i == 0 { "allow-always" } else { "reject-once" });
+    assert_eq!(res["result"]["stopReason"], "end_turn", "{res}");
+    assert!(offered.iter().all(|ids| !ids.iter().any(|id| id == "allow-always")), "{offered:?}");
+    assert_eq!(offered.len(), 2, "the forged answer granted nothing, so the same call is asked again: {offered:?}");
+    assert!(!cwd.join("forged.txt").exists(), "a forged option must not run the tool");
+
+    drop(rpc);
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[test]
+fn acp_allow_always_only_widens_a_request_that_offered_it() {
+    let home = tempfile::tempdir().unwrap();
+    let cwd = dunce::canonicalize(home.path()).unwrap();
+    let (turn_dir, session_dir) = (cwd.join("turn-dir"), cwd.join("session-dir"));
+    std::fs::create_dir_all(&turn_dir).unwrap();
+    std::fs::create_dir_all(&session_dir).unwrap();
+    let request = |dir: &std::path::Path, scope: &str| {
+        json!({ "tool_calls": [{ "name": "request_permissions", "arguments": {
+            "additional_permissions": { "write": [dir] }, "scope": scope, "justification": "write reports"
+        } }] })
+    };
+    let write = |path: std::path::PathBuf| json!({ "tool_calls": [{ "name": "write", "arguments": { "path": path, "content": "x" } }] });
+    let script = json!([
+        request(&turn_dir, "turn"),
+        write(turn_dir.join("a.txt")),
+        request(&session_dir, "session"),
+        write(session_dir.join("b.txt")),
+        { "text": "done" }
+    ]);
+    let script_path = home.path().join("faux.json");
+    std::fs::write(&script_path, script.to_string()).unwrap();
+    let mut child = mare_cmd()
+        .args(["--model", "faux/echo", "--permission", "read-only", "--approval-policy", "ask", "acp"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &script_path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let _ = rpc.call("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
+    let s = rpc.call("session/new", json!({ "cwd": cwd, "mcpServers": [] }), |_| json!(null));
+    let sid = s["result"]["sessionId"].as_str().unwrap().to_string();
+
+    // 0: turn-scoped request, forged allow-always; 1: the write it would have covered;
+    // 2: session-scoped request, legitimately offered allow-always.
+    let (res, offered) = prompt_answering(&mut rpc, &sid, |i, _| match i {
+        0 | 2 => "allow-always",
+        _ => "reject-once",
+    });
+    assert_eq!(res["result"]["stopReason"], "end_turn", "{res}");
+    assert_eq!(
+        offered.len(),
+        3,
+        "turn request, its uncovered write, session request; the granted write asks nothing: {offered:?}"
+    );
+    assert!(
+        !offered[0].iter().any(|id| id == "allow-always"),
+        "a turn-scoped request does not offer allow-always: {offered:?}"
+    );
+    assert!(offered[2].iter().any(|id| id == "allow-always"), "a session-scoped request offers it: {offered:?}");
+    assert!(!turn_dir.join("a.txt").exists(), "the forged answer granted nothing");
+    assert_eq!(
+        std::fs::read_to_string(session_dir.join("b.txt")).unwrap(),
+        "x",
+        "the offered allow-always grants the session request"
+    );
+
+    drop(rpc);
+    let _ = child.kill();
+    let _ = child.wait();
+}
