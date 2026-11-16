@@ -9,24 +9,26 @@ use mlua::{Function, Lua, MultiValue, Table, Value};
 use crate::{CtxState, Kernel};
 
 tokio::task_local! {
-    /// The plugin owner the running work is attributed to (`prims.owner.enter`).
-    static OWNER: u64;
+    /// The plugin owner the running work is attributed to (`prims.owner.enter`, a captured cordis
+    /// scope). `None` inside [`in_owner`]`(None, ..)`: explicitly the host's work again, even
+    /// inside a plugin's task (same shape as `mare_shared::authority::act_for`).
+    static OWNER: Option<u64>;
 }
 
 /// The owner the running task acts for (`prims.owner.enter`, or a captured cordis scope), if
 /// any; `None` is the host itself (Rust, root).
 pub(crate) fn current_owner() -> Option<u64> {
-    OWNER.try_with(|id| *id).ok()
+    OWNER.try_with(|id| *id).ok().flatten()
 }
 
-/// Run `fut` as `owner`'s work (or as the host's when `None`). A cordis host scope captures
-/// `current_owner()` with the grant and runs its callbacks through this, so the emitter identity
-/// of an event is the scope's owner and cannot be passed in as an argument (fidelity review A2).
+/// Run `fut` as exactly `owner`'s work: a plugin's (`Some`) or the host's (`None`). `None` sheds
+/// a surrounding owner, so a callback the host registered that runs synchronously
+/// (`scope.run`) inside a plugin's task is not attributed to that plugin. A cordis host scope
+/// captures `current_owner()` with the grant and runs its callbacks through this, so the emitter
+/// identity of an event is the scope's owner and cannot be passed in as an argument (fidelity
+/// review A2).
 pub(crate) async fn in_owner<F: std::future::Future>(owner: Option<u64>, fut: F) -> F::Output {
-    match owner {
-        Some(id) => OWNER.scope(id, fut).await,
-        None => fut.await,
-    }
+    OWNER.scope(owner, fut).await
 }
 
 pub(crate) fn parse_policy_options(opts: Option<&Table>) -> mlua::Result<crate::PolicyOptions> {
@@ -487,6 +489,53 @@ mod tests {
         assert_eq!(host, "host");
         assert!(inside);
         assert!(err.contains("is closed"), "{err}");
+    }
+
+    /// `in_owner(None, ..)` is the host's work even inside a plugin's: a host callback that a
+    /// plugin's task runs synchronously is not attributed to the plugin (cordis-core's finding).
+    #[tokio::test]
+    async fn in_owner_none_sheds_the_surrounding_owner() {
+        let (outer, inner, back) = in_owner(Some(7), async {
+            let outer = current_owner();
+            let inner = in_owner(None, async { current_owner() }).await;
+            (outer, inner, current_owner())
+        })
+        .await;
+        assert_eq!((outer, inner, back), (Some(7), None, Some(7)));
+        assert_eq!(current_owner(), None);
+    }
+
+    /// The same through the Lua primitives: a host function entered from a plugin's work runs as
+    /// the host, so it emits as "host".
+    #[tokio::test]
+    async fn a_host_callback_inside_a_plugins_work_emits_as_the_host() {
+        let k = kernel_with_prims();
+        let host_fn: Function = k
+            .lua()
+            .create_async_function(|lua, ()| async move {
+                in_owner(None, async move {
+                    let emitter: Function = lua.load("return prims.events.emitter").eval()?;
+                    emitter.call_async::<Value>(()).await
+                })
+                .await
+            })
+            .unwrap();
+        k.lua().globals().set("host_fn", host_fn).unwrap();
+        let (inside, host): (bool, String) = k
+            .lua()
+            .load(
+                r#"
+                local id = prims.owner.open("probe", "user")
+                return prims.owner.enter(id, function()
+                    return prims.events.emitter() == id, host_fn()
+                end)
+                "#,
+            )
+            .eval_async()
+            .await
+            .unwrap();
+        assert!(inside);
+        assert_eq!(host, "host");
     }
 
     /// `enter` attributes the running work to an owner; outside it there is none.
