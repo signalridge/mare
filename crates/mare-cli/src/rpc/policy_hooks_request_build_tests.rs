@@ -494,3 +494,61 @@ async fn rpc_policy_vote_allows_a_request_whose_model_rules_hold_functions() {
         })
         .await;
 }
+
+/// api1c-r2: a bail result is its own value, not a replacement of the argument. A plugin's
+/// `ctx:bail("probe/check", { model = <rules with functions> })` with an RPC hook answering `true`
+/// gets `true` back; the model-restoration check applies only to what the producer dispatched as a
+/// waterfall (a client subscribing in bail mode to a waterfall does not escape it).
+#[tokio::test]
+async fn rpc_bail_result_is_not_measured_against_the_argument() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let Rig { host, server, mut cr, mut cw, _dir } = rig(None).await;
+            for (id, event) in [(9, "probe/check"), (10, "probe/model")] {
+                rpc_send(
+                    &mut cw,
+                    json!({"jsonrpc":"2.0","id":id,"method":"hooks.subscribe",
+                           "params":{"hooks":[{"event":event,"mode":"bail"}]}}),
+                )
+                .await;
+                while rpc_read(&mut cr).await["id"] != id {}
+            }
+            let client = tokio::task::spawn_local(async move {
+                while let Some(msg) = read_until_eof(&mut cr).await {
+                    if msg["method"] == methods::HOOK_CALL {
+                        let answer = match msg["params"]["event"].as_str() {
+                            Some("probe/check") => json!(true),
+                            // a changed model answered to a waterfall, under a bail subscription
+                            _ => {
+                                let mut m = msg["params"]["args"][0].clone();
+                                m["name"] = json!("renamed");
+                                m
+                            }
+                        };
+                        rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":msg["id"],"result":{"value":answer}})).await;
+                    }
+                }
+            });
+            let out: String = host
+                .lua()
+                .load(
+                    r#"
+                    local M = { id = "m", provider = "p", name = "M",
+                        params = { custom = { default = true, wire = { responses = function(r) r.x = true end } } } }
+                    local r = rb_ctx:bail("probe/check", { model = M })
+                    local ok, e = pcall(rb_ctx.waterfall_checked, rb_ctx, "probe/model", M)
+                    return tostring(r) .. "|" .. (ok and "accepted" or ("refused: " .. tostring(e)))
+                    "#,
+                )
+                .eval_async()
+                .await
+                .unwrap();
+            let (bail, waterfall) = out.split_once('|').unwrap();
+            assert_eq!(bail, "true", "the bail result itself");
+            assert!(waterfall.starts_with("refused") && waterfall.contains("functions"), "{waterfall}");
+            client.abort();
+            finish(host, server).await;
+        })
+        .await;
+}

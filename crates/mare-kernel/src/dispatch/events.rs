@@ -372,7 +372,7 @@ impl Kernel {
             }
             self.consume(event, id);
             let span = if local_only { None } else { self.begin_hook(event, &plugin, "bail").await };
-            let (r, busy) = timed(mare_shared::lua::call_async::<Value>(self.lua(), &f, args.clone())).await;
+            let (r, busy) = timed(REPLACING.scope(false, mare_shared::lua::call_async::<Value>(self.lua(), &f, args.clone()))).await;
             self.record_slow_callback(event, &plugin, busy);
             match r {
                 Ok(Value::Nil) => self.finish_hook(span, "completed", None).await,
@@ -452,7 +452,7 @@ impl Kernel {
                     let guard = mare_shared::exec_ctx::ThreadGuard::new(self.lua(), thread.clone());
                     match guard {
                         Ok(_guard) => match thread.into_async::<Value>(args) {
-                            Ok(future) => timed(future).await,
+                            Ok(future) => timed(REPLACING.scope(true, future)).await,
                             Err(error) => (Err(error), std::time::Duration::ZERO),
                         },
                         Err(error) => (Err(error), std::time::Duration::ZERO),
@@ -581,6 +581,21 @@ static HOOK_SEQ: AtomicU64 = AtomicU64::new(1);
 
 tokio::task_local! {
     static IN_HOOK_LIFECYCLE: bool;
+    /// set while a listener runs for a waterfall: its answer replaces the argument
+    static REPLACING: bool;
+}
+
+/// Whether the listener now running was called by a waterfall, whose answer replaces the
+/// dispatched value (a bail result, a vote or a rewrite is its own value): what the producer
+/// dispatched, not what a subscriber declared.
+pub fn dispatch_replaces() -> bool {
+    REPLACING.try_with(|v| *v).unwrap_or(false)
+}
+
+/// Run a listener whose answer is its own value (a vote, a rewrite), never a replacement, even
+/// when dispatched from inside a waterfall listener.
+pub(crate) fn scoped_answer<F: std::future::Future>(f: F) -> impl std::future::Future<Output = F::Output> {
+    REPLACING.scope(false, f)
 }
 
 pub(crate) struct HookSpan {

@@ -28,6 +28,7 @@ mod source;
 
 pub use bytecode::{compile_cached, loader_prune, loader_prune_if_due, loader_prune_if_due_at, loader_reset};
 pub use dispatch::contracts;
+pub use dispatch::events::dispatch_replaces;
 pub use dispatch::events::recent_events;
 pub use dispatch::policy::PolicyOptions;
 pub use dispatch::runtime_fields::{ProjectedEventArgs, answer_to_lua, project_event_args, restore_event_result};

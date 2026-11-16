@@ -369,6 +369,8 @@ fn hook_callback(conn: &Rc<Conn>, h: &proto::HookSpec, category: DispatchCategor
     lua.create_async_function(move |lua, args: MultiValue| {
         let weak = weak.clone();
         let event = event.clone();
+        // read before the first await: what the producer is dispatching (waterfall or not)
+        let replaces = mare_kernel::dispatch_replaces();
         async move {
             let deny = |lua: &mlua::Lua, why: &str| -> mlua::Result<Value> {
                 let t = lua.create_table()?;
@@ -451,7 +453,10 @@ fn hook_callback(conn: &Rc<Conn>, h: &proto::HookSpec, category: DispatchCategor
                     Ok(value) => Ok(value),
                     Err(e) => deny(&lua, &format!("invalid answer: {e}")),
                 },
-                (_, Some(v)) => mare_kernel::restore_event_result(&lua, &projected, &v),
+                // only a waterfall's answer replaces the argument and must restore it; a bail
+                // result is its own value (by what the producer dispatched, not the subscription)
+                (_, Some(v)) if replaces => mare_kernel::restore_event_result(&lua, &projected, &v),
+                (_, Some(v)) => mare_kernel::answer_to_lua(&lua, &v),
             }
         }
     })
