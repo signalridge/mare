@@ -102,7 +102,6 @@ async fn vercel_ai_google_429_and_no_args_tool_call_fixtures() {
 
 /// Ref: `vercel/ai` `packages/google/src/__fixtures__/google-stream-no-args-tool-call.chunks.txt`.
 #[tokio::test]
-#[ignore = "BUG: Gemini no-arg functionCall currently yields arguments=null instead of {}"]
 async fn vercel_ai_google_no_args_tool_call_empty_object_bug() {
     local(async {
         let mut env = TestEnv::new().await;
@@ -222,7 +221,6 @@ async fn magpie_severed_and_pi_mono_anthropic_edge_fixtures() {
 
 /// Ref: `earendil-works/pi-mono` `packages/ai/test/anthropic-sse-parsing.test.ts:638-670`.
 #[tokio::test]
-#[ignore = "BUG: Anthropic stop_reason=sensitive is currently mapped to retryable server error instead of non-retryable refusal"]
 async fn pi_mono_anthropic_sensitive_stop_bug() {
     local(async {
         let mut env = TestEnv::new().await;
@@ -340,7 +338,6 @@ async fn pi_mono_and_codex_openai_responses_error_fixtures() {
 
 /// Ref: `openai/codex` `codex-rs/codex-api/src/sse/responses_error_tests.rs:62-99`.
 #[tokio::test]
-#[ignore = "BUG: Codex responses failed model_not_found currently loses code and maps to generic response failed"]
 async fn codex_responses_failed_model_not_found_bug() {
     local(async {
         let mut env = TestEnv::new().await;
