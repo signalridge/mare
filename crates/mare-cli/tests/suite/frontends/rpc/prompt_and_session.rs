@@ -983,6 +983,7 @@ fn wait_end_kills_descendant_holding_stderr_and_returns_diagnostics_within_deadl
                 break parsed;
             }
             assert!(std::time::Instant::now() < deadline, "timed out waiting for descendant pid file");
+            // sleep-ok: poll interval on an external process state (pid file / /proc); bounded by the deadline above
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
     };
@@ -1014,6 +1015,7 @@ fn wait_end_kills_descendant_holding_stderr_and_returns_diagnostics_within_deadl
                     std::time::Instant::now() < reap_deadline,
                     "descendant {desc_pid} was still running after wait_end timeout (before PgGuard cleanup)"
                 );
+                // sleep-ok: poll interval on an external process state (pid file / /proc); bounded by the deadline above
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
             drop(guard);
@@ -1121,6 +1123,7 @@ fn pid_stopped_treats_unreaped_zombie_as_stopped() {
             let _ = zombie_child.wait();
             panic!("unreaped zombie {zombie_pid} was not treated as stopped");
         }
+        // sleep-ok: poll interval on an external process state (pid file / /proc); bounded by the deadline above
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     assert_eq!(unsafe { libc::kill(zombie_pid, 0) }, 0, "unreaped zombie {zombie_pid} still has a PID entry");

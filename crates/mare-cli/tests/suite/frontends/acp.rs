@@ -966,6 +966,7 @@ fn acp_prompt_resets_jobs_max_wakeups() {
                 std::time::Instant::now() < deadline,
                 "timed out waiting for `{needle}` in ACP session jsonl: {contents}"
             );
+            // sleep-ok: poll interval while the session file is written; bounded by `deadline`
             std::thread::sleep(std::time::Duration::from_millis(25));
         }
     };
