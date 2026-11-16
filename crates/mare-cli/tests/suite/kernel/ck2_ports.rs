@@ -400,3 +400,158 @@ async fn a_plugin_turned_off_after_running_is_reported_inactive() {
     })
     .await
 }
+
+// T3b: provider churn, inject-shaped (the old ctx:with_service cases of kernel/services.rs:
+// with_service_serializes_rapid_replacements, with_service_disposal_joins_in_flight_cleanup,
+// with_service_failed_callback_cleans_before_next_provider, removed with watch.rs in D3).
+// The dependent logs its lifetime in mare._ev; its cleanup is asynchronous, can be held open with
+// mare._release = false, and calls the provider it was started on.
+
+macro_rules! ev_provider {
+    ($who:literal) => {
+        concat!(
+            r#"return { name = "echo", provide = { "echo" }, apply = function(ctx)
+  mare._ev = mare._ev or {}
+  ctx:provide("echo", { who = function() return ""#,
+            $who,
+            r#"" end }, { contract = { methods = { who = { doc = "who", expose = "lua",
+    params = { type = "object", properties = {}, additionalProperties = false }, order = {} } } } })
+  ctx:on_dispose(function() table.insert(mare._ev, "provider gone "#,
+            $who,
+            r#"") end)
+end }"#
+        )
+    };
+}
+
+const CHURN_DEPENDENT: &str = r#"return { name = "dependent", inject = { "echo" }, apply = function(ctx)
+  mare._ev = mare._ev or {}
+  local who = ctx.echo:who()
+  table.insert(mare._ev, "start " .. who)
+  ctx:on_dispose(function()
+    table.insert(mare._ev, "cleanup begin " .. who)
+    while mare._release == false do mare.task.sleep(5) end
+    mare.task.sleep(20)
+    local ok, now = pcall(function() return ctx.echo:who() end)
+    table.insert(mare._ev, "cleanup end " .. who .. " sees " .. (ok and tostring(now) or "error"))
+  end)
+  if who == mare._fail_on then error("dependent refuses " .. who) end
+end }"#;
+
+async fn events(h: &mare_host::Host) -> Vec<String> {
+    eval(h, "return mare._ev or {}").await
+}
+
+/// One dependent instance at a time: no `start` before the previous instance's cleanup ended.
+fn assert_no_overlap(ev: &[String]) {
+    let mut alive: Option<&str> = None;
+    for e in ev {
+        if let Some(who) = e.strip_prefix("start ") {
+            assert!(alive.is_none(), "started on {who} while the instance on {alive:?} was not cleaned up: {ev:?}");
+            alive = Some(who);
+        } else if e.starts_with("cleanup end ") {
+            alive = None;
+        }
+    }
+}
+
+const SWAPPING_PROVIDER: &str = r#"return { name = "echo", provide = { "echo" }, apply = function(ctx)
+  mare._ev = mare._ev or {}
+  local contract = { contract = { methods = { who = { doc = "who", expose = "lua",
+    params = { type = "object", properties = {}, additionalProperties = false }, order = {} } } } }
+  local function serve(who) return ctx:provide("echo", { who = function() return who end }, contract) end
+  local drop = serve("one")
+  ctx:on("probe/swap", function(who) drop(); drop = serve(who) end)
+end }"#;
+
+/// The provider replaces its service again while the dependent's cleanup for the previous
+/// replacement is still running: the restarts are serialized — never two dependent instances
+/// alive — and it ends on the latest service. Cordis service.spec.ts:190 (cordis-lua
+/// service_spec.lua:186); old mare kernel/services.rs with_service_serializes_rapid_replacements.
+#[tokio::test]
+#[ignore = "CK-2: runtime service replacement — on the cordis tree ctx:provide from a listener fails (prims.contracts.admit: no owner is running; the old path allows it) and the provide disposer does not dispose the injected dependent"]
+async fn rapid_service_replacements_never_overlap_two_dependent_instances() {
+    local(async {
+        let env = TestEnv::new().await;
+        write_plugin(&env, "echo", SWAPPING_PROVIDER);
+        write_plugin(&env, "dependent", CHURN_DEPENDENT);
+        let h = host(&env).await;
+        exec(&h, "mare._release = false").await;
+        exec(&h, r#"C:emit("probe/swap", "two")"#).await;
+        wait_until(10, "the dependent's cleanup to begin", || {
+            let h = h.clone();
+            async move { events(&h).await.iter().any(|e| e == "cleanup begin one") }
+        })
+        .await;
+        exec(&h, r#"C:emit("probe/swap", "three")"#).await;
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let held = events(&h).await;
+        exec(&h, "mare._release = true").await;
+        let mut ev = vec![];
+        for _ in 0..200 {
+            ev = events(&h).await;
+            if ev.iter().rev().find(|e| e.starts_with("start ")).is_some_and(|e| e == "start three") {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        h.shutdown().await;
+        assert_eq!(held, ["start one", "cleanup begin one"], "nothing started while the cleanup was held: {ev:?}");
+        assert_no_overlap(&ev);
+        let last = ev.iter().rev().find(|e| e.starts_with("start ")).cloned();
+        assert_eq!(last.as_deref(), Some("start three"), "the dependent ends on the latest service: {ev:?}");
+    })
+    .await
+}
+
+/// The provider goes while the dependent's cleanup is in flight: the provider's own disposal
+/// waits for that cleanup, which can still call the provider it was started on. dsh vendor/README.md
+/// V25 (disposal awaits in-flight cleanup); old mare kernel/services.rs
+/// with_service_disposal_joins_in_flight_cleanup (mode 0: "cleanup end A" before "provider disposed").
+#[tokio::test]
+async fn a_provider_outlives_its_dependents_in_flight_cleanup() {
+    local(async {
+        let env = TestEnv::new().await;
+        let provider = write_plugin(&env, "echo", ev_provider!("one"));
+        write_plugin(&env, "dependent", CHURN_DEPENDENT);
+        let h = host(&env).await;
+        std::fs::remove_file(&provider).unwrap();
+        h.reload_all().await.unwrap();
+        let ev = events(&h).await;
+        h.shutdown().await;
+        let at = |s: &str| ev.iter().position(|e| e == s).unwrap_or_else(|| panic!("no {s:?} in {ev:?}"));
+        assert!(
+            at("cleanup end one sees one") < at("provider gone one"),
+            "the provider went before its dependent's cleanup finished (or the cleanup lost it): {ev:?}"
+        );
+    })
+    .await
+}
+
+/// The dependent fails to start on a replacement provider after registering a cleanup: that
+/// cleanup runs to the end before anything else, and the next provider starts the dependent
+/// again — a failed restart does not leave it off for good. Old mare kernel/services.rs
+/// with_service_failed_callback_cleans_before_next_provider; batch 10 B10 (rollback before report).
+#[tokio::test]
+async fn a_failed_restart_is_cleaned_up_and_the_next_provider_starts_the_dependent() {
+    local(async {
+        let env = TestEnv::new().await;
+        let provider = write_plugin(&env, "echo", ev_provider!("one"));
+        write_plugin(&env, "dependent", CHURN_DEPENDENT);
+        let h = host(&env).await;
+        exec(&h, "mare._fail_on = 'two'").await;
+        std::fs::write(&provider, ev_provider!("two")).unwrap();
+        let _ = h.reload_all().await;
+        std::fs::write(&provider, ev_provider!("three")).unwrap();
+        let _ = h.reload_all().await;
+        let ev = events(&h).await;
+        let running: bool = eval(&h, "return mare._ev[#mare._ev] == 'start three'").await;
+        h.shutdown().await;
+        assert_no_overlap(&ev);
+        let at = |s: &str| ev.iter().position(|e| e == s).unwrap_or_else(|| panic!("no {s:?} in {ev:?}"));
+        assert!(at("start two") < at("cleanup begin two"), "the failed start's cleanup ran: {ev:?}");
+        assert!(at("cleanup end two sees two") < at("start three"), "{ev:?}");
+        assert!(running, "the dependent runs on the next provider: {ev:?}");
+    })
+    .await
+}
