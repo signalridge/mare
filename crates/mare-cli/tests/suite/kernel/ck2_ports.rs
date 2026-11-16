@@ -321,11 +321,8 @@ async fn a_broken_config_edit_keeps_the_last_good_one_and_the_next_valid_edit_ap
         assert_eq!(eval::<String>(&h, "return mare._greeting").await, "one", "{}", problems(&h));
         set_init(&env, r#"mare.plugin("cfg", { greeting = "two" "#);
         let broken = h.reload_config().await;
-        let (still, active): (String, bool) = eval(
-            &h,
-            "local a = false for _, p in ipairs(C:plugins()) do if p.name == 'cfg' then a = p.active end end return mare._greeting, a",
-        )
-        .await;
+        let (still, active): (String, bool) =
+            eval(&h, "return mare._greeting, mare.plugins.status('cfg').active").await;
         set_init(&env, r#"mare.plugin("cfg", { greeting = "three" })"#);
         h.reload_config().await.unwrap();
         let next: String = eval(&h, "return mare._greeting").await;

@@ -990,6 +990,29 @@ pub fn approval_privacy_fixture(home: &std::path::Path) {
     .unwrap();
 }
 
+/// Real plugin ctxs for tests (CK-2 D5: the root ctx `C` is not a plugin ctx — no `spawn`,
+/// `with_service`, `service`, `plugins`). One user plugin per name hands its ctx to the test as
+/// `mare._pctx[name]`. Build the host with `.user_plugins()`; unload one by removing its file
+/// (the returned path) and `reload_all` (a full reload restarts only changed rows).
+pub fn ctx_probes(env: &TestEnv, names: &[&str]) -> Vec<PathBuf> {
+    let dir = env.home.path().join("config/plugins");
+    std::fs::create_dir_all(&dir).unwrap();
+    names
+        .iter()
+        .map(|n| {
+            let path = dir.join(format!("ctx-{n}.lua"));
+            std::fs::write(
+                &path,
+                format!(
+                    "return {{ name = \"ctx-{n}\", apply = function(ctx) mare._pctx = mare._pctx or {{}}; mare._pctx[\"{n}\"] = ctx end }}"
+                ),
+            )
+            .unwrap();
+            path
+        })
+        .collect()
+}
+
 /// Whether a plugin is running, through the status the host reports (`plugin_status`, which reads
 /// the plugin tree once CK-2 D4 lands) — not the kernel's internal active set.
 pub fn plugin_active(k: &mare_kernel::Kernel, name: &str) -> bool {

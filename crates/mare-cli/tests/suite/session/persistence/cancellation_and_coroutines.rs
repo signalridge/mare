@@ -118,14 +118,17 @@ async fn nested_coroutines_cancel_tool_writer_requests_and_handoff() {
 async fn cancelled_host_record_during_attachment_write_stops_before_record_commit() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().build().await;
+        // the store is built for a plugin ctx (it spawns its writer there): a real one (CK-2 D5)
+        ctx_probes(&env, &["store"]);
+        let h = env.host().user_plugins().build().await;
         expose(&h);
+        exec(&h, "PC = mare._pctx.store").await;
         global(&h, "STORE_SOURCE", include_str!("../../../../../mare-plugin/preset/plugins/lua/session/store.lua"));
         global(&h, "TEST_PATH", env.cwd.join("cancel-image.jsonl").to_string_lossy().to_string());
         let (records, no_file, attachment_exists): (i64, bool, bool) = eval(&h, r#"
             local image = { type='message', message={ role='user', content={{type='image', mime='image/png', data='SU1BR0U='}} } }
             local state = {id='image-test', generation='image-gen', planned=TEST_PATH, list={image}, entries={}}
-            local store = assert(load(STORE_SOURCE, '@session/store.lua'))()({ctx=C, S=state, dir='.'})
+            local store = assert(load(STORE_SOURCE, '@session/store.lua'))()({ctx=PC, S=state, dir='.'})
             local write = mare.fs.write
             local ready_tx, ready_rx = mare.task.channel()
             local release_tx, release_rx = mare.task.channel()
@@ -201,8 +204,11 @@ async fn cancelling_a_tool_spawn_closes_its_scope_under_the_tool_policy() {
 async fn cancelled_or_replaced_host_request_never_starts_the_next_attachment() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().build().await;
+        // the store is built for a plugin ctx (it spawns its writer there): a real one (CK-2 D5)
+        ctx_probes(&env, &["store"]);
+        let h = env.host().user_plugins().build().await;
         expose(&h);
+        exec(&h, "PC = mare._pctx.store").await;
         global(&h, "STORE_SOURCE", include_str!("../../../../../mare-plugin/preset/plugins/lua/session/store.lua"));
         global(&h, "TEST_DIR", env.cwd.to_string_lossy().to_string());
         let (cancel_count, owner_count, first_written, released): (i64, i64, bool, bool) = eval(&h, r#"
@@ -212,7 +218,7 @@ async fn cancelled_or_replaced_host_request_never_starts_the_next_attachment() {
                 {type='image', mime='image/png', data='U0VDT05E'},
               }}}
               local state = {id='image-test', generation='image-gen', planned=TEST_DIR .. '/' .. mode .. '.jsonl', list={image}, entries={}}
-              local store = assert(load(STORE_SOURCE, '@session/store.lua'))()({ctx=C, S=state, dir='.'})
+              local store = assert(load(STORE_SOURCE, '@session/store.lua'))()({ctx=PC, S=state, dir='.'})
               local ready_tx, ready_rx = mare.task.channel()
               local release_tx, release_rx = mare.task.channel()
               local done_tx, done_rx = mare.task.channel()

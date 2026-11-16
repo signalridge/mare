@@ -1173,13 +1173,17 @@ async fn child_cancellation_during_rule_recheck_never_persists_amendment() {
         let env = TestEnv::new().await;
         let h = env.host().no_session().config(json!({"plugins":{"permissions":{"enabled":true,"preset":"read-only"}}})).build().await;
         expose(&h);
+        // the parent's re-check calls rule_verdict on the published permissions table
+        // (mare-host approvals/shared_rule.rs evaluate): the pause goes on that table, where the
+        // host's call reads it — a proxy reached through a ctx is a different object on the tree
+        global(&h, "PERMS", h.service_table("permissions").unwrap());
         exec(&h, r#"
             local recheck_entered_tx, recheck_entered_rx = mare.task.channel()
             local recheck_release_tx, recheck_release_rx = mare.task.channel()
             local public_tx, public_rx = mare.task.channel()
             local answered, paused = false, false
             RESULTS = {}
-            local perms = C:inject("permissions")
+            local perms = PERMS
             local orig_verdict = perms.rule_verdict
             perms.rule_verdict = function(self, caller, call, info)
                 -- the first rule check after the answer is the post-answer re-check

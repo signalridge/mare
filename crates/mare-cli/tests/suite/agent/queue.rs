@@ -193,7 +193,7 @@ async fn abort_cancels_active_token_even_when_queue_clear_is_refused() {
         let result: (bool, bool, i64) = eval(&h, r#"
             local state={steer={},follow={{id='pending',text='keep'}},token=mare.task.token()}
             local service
-            local ctx={on=function() end,on_local=function() end,on_dispose=function() end,provide=function(_,_,s) service=s end}
+            local ctx={on=function() end,on_local=function() end,on_dispose=function() end,with_service=function() end,provide=function(_,_,s) service=s end}
             require('agent.service')({ctx=ctx,cfg={},A=state,persist={},inputs={mutate=function() error('disk failure') end},loop={}})
             local ok=pcall(service.abort,service,nil)
             return ok,state.token:is_cancelled(),#state.follow

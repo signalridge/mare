@@ -70,8 +70,7 @@ async fn a_user_plugin_with_override_replaces_the_builtin_and_is_listed() {
         assert!(eval::<bool>(&h, "return mare.g.user_review == true").await);
         assert!(h.startup_notices().is_empty(), "{:?}", h.startup_notices());
         global(&h, "RC", mare_kernel::root_ctx(&h.kernel).unwrap());
-        let overrides: Option<String> =
-            eval(&h, "for _, p in ipairs(RC:plugins()) do if p.name == 'review' then return p.overrides end end").await;
+        let overrides: Option<String> = eval(&h, "return mare.plugins.status('review').overrides").await;
         assert_eq!(overrides.as_deref(), Some("builtin"));
         // the /plugins command renders the "overrides built-in review" note without error
         global(&h, "CMD", h.service_table("commands").unwrap());

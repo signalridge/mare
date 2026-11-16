@@ -271,7 +271,7 @@ async fn oversized_modals_stay_within_terminal_height() {
         exec(
             &t.vt.host,
             r#"
-            C:spawn(function()
+            mare.task.spawn(function()
                 mare.ui.select({
                     title = "Pick",
                     items = {
@@ -315,7 +315,7 @@ async fn oversized_modals_scroll_internally_to_tail() {
         exec(
             &t.vt.host,
             r#"
-            C:spawn(function()
+            mare.task.spawn(function()
                 mare.ui.select({
                     title = "NotesPick",
                     body = {
