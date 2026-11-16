@@ -3,9 +3,6 @@
 //! primitives used until CK-E, definitions and their module dirs, the reload gate. They are
 //! fields of `prims`, which boot.lua gets as its argument and passes to host plugins as config;
 //! never a global or a requirable module.
-// Until `lua_env/cordis_host.rs::prims` (cordis-core) calls `add_prims`, only the tests reach
-// these; drop this allow in the commit that wires it.
-#![allow(dead_code)]
 
 use mlua::{Function, Lua, MultiValue, Table, Value};
 
