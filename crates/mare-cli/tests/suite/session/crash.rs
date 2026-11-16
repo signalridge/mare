@@ -91,14 +91,59 @@ fn read_stderr_bounded(stderr: Option<std::process::ChildStderr>, timeout: std::
     String::from_utf8_lossy(&out).into_owned()
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn read_stderr_bounded(stderr: Option<std::process::ChildStderr>, timeout: std::time::Duration) -> String {
+    use std::io::Read;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::{ERROR_BROKEN_PIPE, GetLastError, HANDLE};
+    use windows_sys::Win32::System::Pipes::PeekNamedPipe;
+
+    let Some(mut stderr) = stderr else {
+        return String::new();
+    };
+    let handle = stderr.as_raw_handle() as HANDLE;
+    let deadline = std::time::Instant::now() + timeout;
+    let mut out = Vec::new();
+    let mut buf = [0u8; 4096];
+    loop {
+        let mut avail = 0u32;
+        let ok = unsafe {
+            PeekNamedPipe(handle, std::ptr::null_mut(), 0, std::ptr::null_mut(), &mut avail, std::ptr::null_mut())
+        };
+        if ok == 0 {
+            if unsafe { GetLastError() } == ERROR_BROKEN_PIPE {
+                break;
+            }
+            match stderr.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => out.extend_from_slice(&buf[..n]),
+            }
+            continue;
+        }
+        if avail > 0 {
+            let to_read = (avail as usize).min(buf.len());
+            match stderr.read(&mut buf[..to_read]) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => out.extend_from_slice(&buf[..n]),
+            }
+            continue;
+        }
+        let Some(rem) = deadline.checked_duration_since(std::time::Instant::now()) else {
+            break;
+        };
+        std::thread::park_timeout(rem.min(std::time::Duration::from_millis(5)));
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+#[cfg(not(any(unix, windows)))]
 fn read_stderr_bounded(stderr: Option<std::process::ChildStderr>, timeout: std::time::Duration) -> String {
     use std::io::Read;
     let Some(mut stderr) = stderr else {
         return String::new();
     };
     let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
-    std::thread::spawn(move || {
+    let handle = std::thread::spawn(move || {
         let mut buf = [0u8; 4096];
         loop {
             match stderr.read(&mut buf) {
@@ -119,6 +164,8 @@ fn read_stderr_bounded(stderr: Option<std::process::ChildStderr>, timeout: std::
             Err(_) => break,
         }
     }
+    drop(rx);
+    let _ = handle.join();
     String::from_utf8_lossy(&out).into_owned()
 }
 
@@ -133,8 +180,8 @@ fn await_park(
         Ok(Err(error)) => Err(format!("barrier listener failed at {window}: {error}")),
         Err(_) => {
             let exited = child.try_wait().unwrap();
+            mare_binding::platform::signal_tree(Some(child.id()), mare_binding::platform::Signal::Kill);
             if exited.is_none() {
-                let _ = child.kill();
                 let _ = child.wait();
             }
             let err = read_stderr_bounded(child.stderr.take(), std::time::Duration::from_millis(250));
@@ -189,12 +236,12 @@ fn crash_and_resume(window: &str) -> (std::collections::HashMap<String, Vec<Stri
         c
     };
     let barrier = AcceptBarrier::spawn(listener);
-    let mut child = run(&["-p", "go"], &first, Some(window)).spawn().unwrap();
-    let _parked = await_park(&mut child, &barrier, std::time::Duration::from_secs(10), window)
+    let mut child = ChildGroup::spawn(&mut run(&["-p", "go"], &first, Some(window))).unwrap();
+    let _parked = await_park(&mut child.0, &barrier, std::time::Duration::from_secs(10), window)
         .unwrap_or_else(|msg| panic!("{msg}"));
     drop(barrier);
-    child.kill().unwrap(); // SIGKILL: no cleanup, no flush
-    child.wait().unwrap();
+    mare_binding::platform::signal_tree(Some(child.0.id()), mare_binding::platform::Signal::Kill);
+    child.0.wait().unwrap();
     let out = run(&["-c", "-p", "what happened?"], &second, None).output().unwrap();
     assert!(out.status.success(), "resume failed: {}", String::from_utf8_lossy(&out.stderr));
 
@@ -450,22 +497,27 @@ async fn a_clean_close_mid_request_counts_no_crash() {
     .await
 }
 
-#[cfg(unix)]
 #[test]
 fn await_park_kills_stuck_child_and_returns_within_deadline() {
-    use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
 
-    let mut cmd = Command::new("sh");
-    cmd.args(["-c", "sleep 60 & echo stuck-diag >&2; sleep 60"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .process_group(0);
-    let child = ChildGroup(cmd.spawn().unwrap());
+    #[cfg(unix)]
+    let mut cmd = {
+        let mut c = Command::new("sh");
+        c.args(["-c", "sleep 60 & echo stuck-diag >&2; sleep 60"]);
+        c
+    };
+    #[cfg(windows)]
+    let mut cmd = {
+        let mut c = Command::new("cmd");
+        c.args(["/c", "start /b ping -n 30 127.0.0.1 >NUL & echo stuck-diag 1>&2 & ping -n 30 127.0.0.1 >NUL"]);
+        c
+    };
+    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
+    let child = ChildGroup::spawn(&mut cmd).unwrap();
     let pid = child.0.id();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let finished = Arc::new(AtomicBool::new(false));
@@ -475,22 +527,22 @@ fn await_park_kills_stuck_child_and_returns_within_deadline() {
         let mut child = child;
         let res = await_park(&mut child.0, &barrier, Duration::from_millis(50), "stuck");
         let exited = child.0.try_wait().unwrap().is_some();
+        let tree_alive = mare_binding::platform::tree_alive(Some(pid));
         drop(barrier);
-        let _ = done_tx.send((res.map(|_| ()), exited));
+        let _ = done_tx.send((res.map(|_| ()), exited, tree_alive));
     });
 
     let result = done_rx.recv_timeout(Duration::from_secs(2));
     if result.is_err() {
-        // Kill the stuck process group so the worker thread can unblock and exit cleanly.
-        unsafe {
-            libc::kill(-(pid as i32), libc::SIGKILL);
-        }
+        // Kill the stuck process tree so the worker thread can unblock and exit cleanly.
+        mare_binding::platform::signal_tree(Some(pid), mare_binding::platform::Signal::Kill);
     }
-    let (res, exited) = result.expect("await_park hung waiting for stuck child stderr EOF");
+    let (res, exited, tree_alive) = result.expect("await_park hung waiting for stuck child stderr EOF");
     worker.join().unwrap();
     let err = res.expect_err("stuck child must time out");
     assert!(err.contains("never parked at stuck"), "{err}");
     assert!(err.contains("stuck-diag"), "{err}");
     assert!(exited, "stuck child must be killed before returning");
+    assert!(!tree_alive, "stuck descendant process tree must be killed before await_park returns");
     assert!(finished.load(Ordering::Acquire), "listener accept thread leaked after await_park timeout");
 }

@@ -7,33 +7,47 @@ use super::win;
 use super::{Host, Process, ProcessBackend, Signal};
 
 #[cfg(unix)]
+/// Isolate a `std::process::Command` in its own session / process group.
+pub fn isolate_std(cmd: &mut std::process::Command) {
+    use std::os::unix::process::CommandExt;
+
+    // own session (falls back to a process group when already a session leader), and on Linux
+    // the parent-death signal — Codex utils/pty/src/process_group.rs (Apache-2.0)
+    #[cfg(target_os = "linux")]
+    let parent = unsafe { libc::getpid() };
+    unsafe {
+        cmd.pre_exec(move || {
+            if libc::setsid() == -1 {
+                let err = io::Error::last_os_error();
+                if err.raw_os_error() != Some(libc::EPERM) || libc::setpgid(0, 0) == -1 {
+                    return Err(io::Error::last_os_error());
+                }
+            }
+            #[cfg(target_os = "linux")]
+            {
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) == -1 {
+                    return Err(io::Error::last_os_error());
+                }
+                // the parent died between fork and here: the signal would never come
+                if libc::getppid() != parent {
+                    libc::raise(libc::SIGTERM);
+                }
+            }
+            Ok(())
+        });
+    }
+}
+
+#[cfg(unix)]
+/// Adopt a `std::process::Child` spawned with [`isolate_std`] into its process tree.
+pub fn adopt_std(_child: &std::process::Child) -> io::Result<()> {
+    Ok(())
+}
+
+#[cfg(unix)]
 impl ProcessBackend for Host {
     fn isolate(cmd: &mut tokio::process::Command) {
-        // own session (falls back to a process group when already a session leader), and on Linux
-        // the parent-death signal — Codex utils/pty/src/process_group.rs (Apache-2.0)
-        #[cfg(target_os = "linux")]
-        let parent = unsafe { libc::getpid() };
-        unsafe {
-            cmd.pre_exec(move || {
-                if libc::setsid() == -1 {
-                    let err = io::Error::last_os_error();
-                    if err.raw_os_error() != Some(libc::EPERM) || libc::setpgid(0, 0) == -1 {
-                        return Err(io::Error::last_os_error());
-                    }
-                }
-                #[cfg(target_os = "linux")]
-                {
-                    if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) == -1 {
-                        return Err(io::Error::last_os_error());
-                    }
-                    // the parent died between fork and here: the signal would never come
-                    if libc::getppid() != parent {
-                        libc::raise(libc::SIGTERM);
-                    }
-                }
-                Ok(())
-            });
-        }
+        isolate_std(cmd.as_std_mut());
     }
     fn adopt(_child: &tokio::process::Child) -> io::Result<()> {
         Ok(())
@@ -106,11 +120,25 @@ fn signal_all_but_leader(pid: u32, sig: libc::c_int) -> io::Result<()> {
 }
 
 #[cfg(windows)]
+/// Isolate a `std::process::Command` in its own suspended Job-ready process group.
+pub fn isolate_std(cmd: &mut std::process::Command) {
+    use std::os::windows::process::CommandExt;
+    use windows_sys::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, CREATE_SUSPENDED};
+    // no console window per child (pi's windowsHide); suspended until it is inside its job
+    cmd.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | CREATE_SUSPENDED);
+}
+
+#[cfg(windows)]
+/// Adopt a `std::process::Child` spawned with [`isolate_std`] into its Job Object and resume it.
+pub fn adopt_std(child: &std::process::Child) -> io::Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    win::adopt(child.id(), child.as_raw_handle() as windows_sys::Win32::Foundation::HANDLE, None)
+}
+
+#[cfg(windows)]
 impl ProcessBackend for Host {
     fn isolate(cmd: &mut tokio::process::Command) {
-        use windows_sys::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, CREATE_SUSPENDED};
-        // no console window per child (pi's windowsHide); suspended until it is inside its job
-        cmd.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | CREATE_SUSPENDED);
+        isolate_std(cmd.as_std_mut());
     }
     fn adopt(child: &tokio::process::Child) -> io::Result<()> {
         let (Some(pid), Some(h)) = (child.id(), child.raw_handle()) else { return Ok(()) };

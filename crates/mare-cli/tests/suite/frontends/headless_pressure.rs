@@ -188,3 +188,46 @@ fn flood_barrier_thread_is_reclaimed_on_drop() {
     drop(barrier);
     assert!(finished.load(Ordering::Acquire), "listener thread was not joined/reclaimed on drop");
 }
+
+#[cfg(unix)]
+#[test]
+fn flood_barrier_drop_does_not_hang_when_wakeup_connect_fails() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let finished = Arc::new(AtomicBool::new(false));
+    let barrier = AcceptBarrier::spawn_with_done(listener, Some(Arc::clone(&finished)));
+
+    let mut rlim = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    assert_eq!(unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut rlim) }, 0);
+    let saved_cur = rlim.rlim_cur;
+    rlim.rlim_cur = 64.min(rlim.rlim_max);
+    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &rlim) }, 0);
+
+    let mut held_fds = Vec::new();
+    while let Ok(file) = std::fs::File::open("/dev/null") {
+        held_fds.push(file);
+    }
+    assert!(std::net::TcpStream::connect(addr).is_err(), "connect must fail under FD exhaustion");
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    let dropper = std::thread::spawn(move || {
+        drop(barrier);
+        let _ = tx.send(());
+    });
+    let drop_res = rx.recv_timeout(Duration::from_secs(1));
+
+    drop(held_fds);
+    rlim.rlim_cur = saved_cur;
+    unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &rlim) };
+
+    if drop_res.is_err() {
+        let _ = std::net::TcpStream::connect(addr);
+        let _ = dropper.join();
+        panic!("AcceptBarrier::drop hung when wakeup TcpStream::connect failed");
+    }
+    dropper.join().unwrap();
+    assert!(finished.load(Ordering::Acquire), "listener thread was not joined/reclaimed on drop");
+}

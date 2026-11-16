@@ -18,20 +18,34 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
-/// Own a Unix child started in its own process group (`process_group(0)` or `setsid`).
+/// Own a child started in its own process group (Unix) or Job Object (Windows).
 /// Descendants remain owned even when the direct child has already exited or been reaped.
-#[cfg(unix)]
 pub struct ChildGroup(pub std::process::Child);
 
-#[cfg(unix)]
+impl ChildGroup {
+    pub fn spawn(cmd: &mut std::process::Command) -> std::io::Result<Self> {
+        mare_binding::platform::isolate_std(cmd);
+        let child = cmd.spawn()?;
+        if let Err(error) = mare_binding::platform::adopt_std(&child) {
+            mare_binding::platform::signal_tree(Some(child.id()), mare_binding::platform::Signal::Kill);
+            return Err(error);
+        }
+        Ok(Self(child))
+    }
+}
+
 impl Drop for ChildGroup {
     fn drop(&mut self) {
         use mare_binding::platform::{Process, ProcessBackend, Signal};
 
-        if let Err(error) = <Process as ProcessBackend>::signal_tree(self.0.id(), Signal::Kill)
-            && error.raw_os_error() != Some(libc::ESRCH)
-        {
-            eprintln!("test child group termination: {error}");
+        if let Err(error) = <Process as ProcessBackend>::signal_tree(self.0.id(), Signal::Kill) {
+            #[cfg(unix)]
+            let ignorable = error.raw_os_error() == Some(libc::ESRCH);
+            #[cfg(not(unix))]
+            let ignorable = false;
+            if !ignorable {
+                eprintln!("test child group termination: {error}");
+            }
         }
         if let Err(error) = self.0.wait() {
             eprintln!("test child reap: {error}");
@@ -41,7 +55,6 @@ impl Drop for ChildGroup {
 
 /// Single-connection TCP listener barrier whose background `accept()` thread is woken and joined on drop.
 pub struct AcceptBarrier {
-    addr: std::net::SocketAddr,
     cancelled: Arc<std::sync::atomic::AtomicBool>,
     rx: std::sync::mpsc::Receiver<std::io::Result<(std::net::TcpStream, std::net::SocketAddr)>>,
     thread: Option<std::thread::JoinHandle<()>>,
@@ -53,20 +66,39 @@ impl AcceptBarrier {
     }
 
     pub fn spawn_with_done(listener: std::net::TcpListener, done: Option<Arc<std::sync::atomic::AtomicBool>>) -> Self {
-        let addr = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).expect("set_nonblocking");
         let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let cancelled_thread = Arc::clone(&cancelled);
         let (tx, rx) = std::sync::mpsc::channel();
         let thread = std::thread::spawn(move || {
-            let res = listener.accept();
-            if !cancelled_thread.load(std::sync::atomic::Ordering::Acquire) {
-                let _ = tx.send(res);
+            loop {
+                if cancelled_thread.load(std::sync::atomic::Ordering::Acquire) {
+                    break;
+                }
+                match listener.accept() {
+                    Ok((stream, addr)) => {
+                        let _ = stream.set_nonblocking(false);
+                        if !cancelled_thread.load(std::sync::atomic::Ordering::Acquire) {
+                            let _ = tx.send(Ok((stream, addr)));
+                        }
+                        break;
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::park_timeout(Duration::from_millis(10));
+                    }
+                    Err(e) => {
+                        if !cancelled_thread.load(std::sync::atomic::Ordering::Acquire) {
+                            let _ = tx.send(Err(e));
+                        }
+                        break;
+                    }
+                }
             }
             if let Some(done) = done {
                 done.store(true, std::sync::atomic::Ordering::Release);
             }
         });
-        Self { addr, cancelled, rx, thread: Some(thread) }
+        Self { cancelled, rx, thread: Some(thread) }
     }
 
     pub fn recv_timeout(
@@ -81,9 +113,7 @@ impl Drop for AcceptBarrier {
     fn drop(&mut self) {
         self.cancelled.store(true, std::sync::atomic::Ordering::Release);
         if let Some(thread) = self.thread.take() {
-            if !thread.is_finished() {
-                let _ = std::net::TcpStream::connect(self.addr);
-            }
+            thread.thread().unpark();
             let _ = thread.join();
         }
     }
