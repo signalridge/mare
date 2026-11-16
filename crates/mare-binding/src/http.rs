@@ -16,6 +16,19 @@ use crate::sse::{self, Caps as SseCaps};
 use mare_shared::lua::{json_to_lua, lua_to_json, rt_err};
 
 type ByteStream = Pin<Box<dyn Stream<Item = reqwest::Result<Bytes>> + Send>>;
+struct GuardedStream {
+    inner: ByteStream,
+    _guard: Option<ShimGuard>,
+}
+
+impl Stream for GuardedStream {
+    type Item = reqwest::Result<Bytes>;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<Option<Self::Item>> {
+        self.inner.as_mut().poll_next(cx)
+    }
+}
+
 /// The decoder plus the SSE last event ID buffer.
 struct SseStream {
     blocks: sse::Blocks<ByteStream>,
@@ -168,10 +181,20 @@ impl UserData for Response {
         m.add_async_method("read", |lua, this, ()| async move {
             let mut g = this.body.lock().await;
             let Some(s) = g.as_mut() else { return Ok(Value::Nil) };
-            match next_watched(&this, s).await? {
-                Some(Ok(b)) => Ok(Value::String(lua.create_string(&b)?)),
-                Some(Err(e)) => Err(rt_err(format!("{TRANSPORT}{e}"))),
-                None => Ok(Value::Nil),
+            match next_watched(&this, s).await {
+                Ok(Some(Ok(b))) => Ok(Value::String(lua.create_string(&b)?)),
+                Ok(Some(Err(e))) => {
+                    g.take();
+                    Err(rt_err(format!("{TRANSPORT}{e}")))
+                }
+                Ok(None) => {
+                    g.take();
+                    Ok(Value::Nil)
+                }
+                Err(e) => {
+                    g.take();
+                    Err(e)
+                }
             }
         });
         // text() -> whole remaining body. Same idle watchdog and `transport:` prefix as read(), so
@@ -199,16 +222,32 @@ impl UserData for Response {
             }
             let s = sg.as_mut().unwrap();
             loop {
-                let next = next_watched(&this, &mut s.blocks).await?;
+                let next = match next_watched(&this, &mut s.blocks).await {
+                    Ok(v) => v,
+                    Err(e) => {
+                        sg.take();
+                        return Err(e);
+                    }
+                };
                 if this.bad_utf8.load(std::sync::atomic::Ordering::SeqCst) {
+                    sg.take();
                     return Err(rt_err(format!("{MALFORMED}stream is not valid UTF-8")));
                 }
                 let block = match next {
                     Some(Ok(block)) => block,
-                    Some(Err(sse::Error::Body(e))) => return Err(rt_err(format!("{TRANSPORT}stream error: {e}"))),
+                    Some(Err(sse::Error::Body(e))) => {
+                        sg.take();
+                        return Err(rt_err(format!("{TRANSPORT}stream error: {e}")));
+                    }
                     // over a cap, or a field that isn't UTF-8: not retried
-                    Some(Err(e)) => return Err(rt_err(format!("{MALFORMED}{e}"))),
-                    None => return Ok(Value::Nil),
+                    Some(Err(e)) => {
+                        sg.take();
+                        return Err(rt_err(format!("{MALFORMED}{e}")));
+                    }
+                    None => {
+                        sg.take();
+                        return Ok(Value::Nil);
+                    }
                 };
                 // a block without data (only id / retry / event) dispatches nothing
                 let Some(ev) = sse::dispatch(&mut s.last_id, block) else { continue };
@@ -883,6 +922,18 @@ fn resolve_proxy_for_url(url: &url::Url, explicit_proxy: Option<&str>) -> Result
     intercept.map(ResolvedProxy::from_intercept).transpose()
 }
 
+fn build_reqwest_proxy(rp: &ResolvedProxy) -> mlua::Result<reqwest::Proxy> {
+    let mut proxy = reqwest::Proxy::all(rp.url.as_str())
+        .map_err(|e| rt_err(format!("invalid proxy: {}", mare_shared::redact::redact_str(&e.to_string()))))?
+        .no_proxy(None);
+    if let Some(auth) = &rp.basic_auth {
+        let val =
+            reqwest::header::HeaderValue::from_str(auth).map_err(|_| rt_err("invalid proxy authorization header"))?;
+        proxy = proxy.custom_http_auth(val);
+    }
+    Ok(proxy)
+}
+
 struct ShimGuard(CancellationToken);
 
 impl Drop for ShimGuard {
@@ -896,6 +947,7 @@ async fn start_pinned_proxy_shim(
     target_host: String,
     target_port: u16,
     addrs: Vec<std::net::SocketAddr>,
+    cancel: Option<CancellationToken>,
 ) -> std::io::Result<(u16, ShimGuard)> {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let port = listener.local_addr()?.port();
@@ -909,12 +961,25 @@ async fn start_pinned_proxy_shim(
                     Err(_) => break,
                 },
                 _ = stop_child.cancelled() => break,
+                _ = async {
+                    match &cancel {
+                        Some(t) => t.cancelled().await,
+                        None => std::future::pending::<()>().await,
+                    }
+                } => {
+                    stop_child.cancel();
+                    break;
+                }
             };
             let upstream = upstream.clone();
             let target_host = target_host.clone();
             let addrs = addrs.clone();
+            let stop_conn = stop_child.clone();
             tokio::spawn(async move {
-                let _ = handle_pinned_proxy_conn(sock, &upstream, &target_host, target_port, &addrs).await;
+                tokio::select! {
+                    _ = stop_conn.cancelled() => {}
+                    _ = handle_pinned_proxy_conn(sock, &upstream, &target_host, target_port, &addrs) => {}
+                }
             });
         }
     });
@@ -1121,7 +1186,7 @@ async fn send_authorized(
     p: &Parts,
     url: &str,
     tok: &Option<CancellationToken>,
-) -> mlua::Result<reqwest::Response> {
+) -> mlua::Result<(reqwest::Response, Option<ShimGuard>)> {
     let mut url = url::Url::parse(url)
         .map_err(|e| rt_err(format!("invalid url {}: {e}", mare_shared::redact::redact_str(url))))?;
     let mut method = p.method.clone();
@@ -1168,7 +1233,7 @@ async fn send_authorized(
         if p.fresh {
             cb = cb.pool_max_idle_per_host(0);
         }
-        let mut _shim_guard = None;
+        let mut shim_guard = None;
         match (&resolved_proxy, &target) {
             (None, crate::netauth::AuthTarget::Pinned(addrs)) => {
                 cb = cb.resolve_to_addrs(&host, addrs);
@@ -1177,12 +1242,12 @@ async fn send_authorized(
                 return Err(crate::exec_ctx::deny_network(lua, a, &host, "invalid direct proxy route"));
             }
             (Some(rp), crate::netauth::AuthTarget::ViaLocalProxyByName) => {
-                let proxy = reqwest::Proxy::all(rp.url.as_str())
-                    .map_err(|e| rt_err(format!("invalid proxy: {}", mare_shared::redact::redact_str(&e.to_string()))))?
-                    .no_proxy(None);
-                cb = cb.proxy(proxy);
+                cb = cb.proxy(build_reqwest_proxy(rp)?);
             }
             (Some(rp), crate::netauth::AuthTarget::Pinned(addrs)) if !np.allows_local() => {
+                // Explicit fail-closed limitation: pinned-IP CONNECT shim only speaks plain HTTP to
+                // the upstream proxy (`https://` upstream proxies cannot be pinned when
+                // `allow_local = false`).
                 if rp.scheme != "http" {
                     return Err(crate::exec_ctx::deny_network(
                         lua,
@@ -1195,18 +1260,17 @@ async fn send_authorized(
                     ));
                 }
                 let (shim_port, guard) =
-                    start_pinned_proxy_shim(rp.clone(), host.clone(), port, addrs.clone()).await.map_err(rt_err)?;
-                _shim_guard = Some(guard);
+                    start_pinned_proxy_shim(rp.clone(), host.clone(), port, addrs.clone(), tok.clone())
+                        .await
+                        .map_err(rt_err)?;
+                shim_guard = Some(guard);
                 let proxy = reqwest::Proxy::all(format!("http://127.0.0.1:{shim_port}"))
                     .map_err(|e| rt_err(e.to_string()))?
                     .no_proxy(None);
                 cb = cb.proxy(proxy).pool_max_idle_per_host(0);
             }
             (Some(rp), crate::netauth::AuthTarget::Pinned(_)) => {
-                let proxy = reqwest::Proxy::all(rp.url.as_str())
-                    .map_err(|e| rt_err(format!("invalid proxy: {}", mare_shared::redact::redact_str(&e.to_string()))))?
-                    .no_proxy(None);
-                cb = cb.proxy(proxy);
+                cb = cb.proxy(build_reqwest_proxy(rp)?);
             }
         }
         let client = build_client(cb).map_err(rt_err)?;
@@ -1222,10 +1286,10 @@ async fn send_authorized(
         let resp = send(rb, p, tok).await?;
         let status = resp.status();
         if p.redirect == Redirect::Manual || !matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308) {
-            return Ok(resp);
+            return Ok((resp, shim_guard));
         }
         let Some(loc) = resp.headers().get(reqwest::header::LOCATION).and_then(|v| v.to_str().ok()) else {
-            return Ok(resp);
+            return Ok((resp, shim_guard));
         };
         let next = url
             .join(loc)
@@ -1262,7 +1326,7 @@ async fn request(lua: Lua, opts: Table, authz: Option<crate::exec_ctx::Active>) 
     let url: String = opts.get("url")?;
     let p = parts(&lua, &opts)?;
     let tok = opt_token(&Some(opts.clone()));
-    let resp = match &authz {
+    let (resp, shim_guard) = match &authz {
         Some(a) => {
             let crate::ossandbox::Network::Proxy(np) = &a.policy.network else { unreachable!() };
             send_authorized(&lua, a, np, &p, &url, &tok).await?
@@ -1284,7 +1348,7 @@ async fn request(lua: Lua, opts: Table, authz: Option<crate::exec_ctx::Active>) 
             };
             let rb = builder(c, &p, &url, p.method.clone(), true, false);
             crate::exec_gate::check_unpoisoned(&lua)?;
-            send(rb, &p, &tok).await?
+            (send(rb, &p, &tok).await?, None)
         }
     };
     let mut final_url = resp.url().clone();
@@ -1306,11 +1370,12 @@ async fn request(lua: Lua, opts: Table, authz: Option<crate::exec_ctx::Active>) 
         event: cap("sse_max_event_bytes", sse::DEFAULT_CAP)?,
     };
     let last_activity = std::sync::Arc::new(std::sync::Mutex::new(std::time::Instant::now()));
+    let raw_stream: ByteStream = Box::pin(GuardedStream { inner: Box::pin(resp.bytes_stream()), _guard: shim_guard });
     Ok(Response {
         status,
         url,
         headers,
-        body: AsyncMutex::new(Some(stamped(Box::pin(resp.bytes_stream()), last_activity.clone()))),
+        body: AsyncMutex::new(Some(stamped(raw_stream, last_activity.clone()))),
         sse: AsyncMutex::new(None),
         cancel: tok,
         bad_utf8: Default::default(),

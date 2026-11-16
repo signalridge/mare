@@ -1122,3 +1122,259 @@ async fn explicit_proxy_with_whitespace_pins_ip_and_allows_authorized_host() {
     })
     .await
 }
+
+#[tokio::test]
+async fn pinned_proxy_shim_cleans_up_tasks_and_sockets_on_cancel_and_close() {
+    use std::io::{Read, Write};
+    use std::sync::{Arc, Mutex};
+
+    local(async {
+        // (a) Upstream stalls in CONNECT phase; timeout/cancel must close the upstream socket promptly.
+        let stalled_eof = Arc::new(Mutex::new(None::<bool>));
+        let stalled_eof_srv = stalled_eof.clone();
+        let (tx_stalled, rx_stalled) = tokio::sync::oneshot::channel::<()>();
+        let stall_srv = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let stall_port = stall_srv.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let Ok((mut c, _)) = stall_srv.accept() else { return };
+            let mut head = Vec::new();
+            let mut b = [0u8; 1];
+            while !head.ends_with(b"\r\n\r\n") {
+                if c.read(&mut b).unwrap_or(0) == 0 {
+                    break;
+                }
+                head.push(b[0]);
+            }
+            c.set_read_timeout(Some(std::time::Duration::from_millis(800))).unwrap();
+            let eof = matches!(c.read(&mut b), Ok(0));
+            *stalled_eof_srv.lock().unwrap() = Some(eof);
+            let _ = tx_stalled.send(());
+        });
+
+        // (b) Upstream completes CONNECT and keeps connection open after sending partial chunked body;
+        // resp:close() must close the upstream socket promptly while allowing streaming before close().
+        let keepopen_res = Arc::new(Mutex::new(None::<String>));
+        let keepopen_res_srv = keepopen_res.clone();
+        let (tx_keepopen, rx_keepopen) = tokio::sync::oneshot::channel::<()>();
+        let keepopen_srv = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let keepopen_port = keepopen_srv.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let Ok((mut c, _)) = keepopen_srv.accept() else { return };
+            let mut head = Vec::new();
+            let mut b = [0u8; 1];
+            while !head.ends_with(b"\r\n\r\n") {
+                if c.read(&mut b).unwrap_or(0) == 0 {
+                    return;
+                }
+                head.push(b[0]);
+            }
+            c.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n").unwrap();
+            // Read the inner HTTP request head
+            let mut inner = Vec::new();
+            while !inner.ends_with(b"\r\n\r\n") {
+                if c.read(&mut b).unwrap_or(0) == 0 {
+                    return;
+                }
+                inner.push(b[0]);
+            }
+            // Send headers + first chunk, then hold the connection open without closing
+            c.write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n").unwrap();
+            c.flush().unwrap();
+            c.set_read_timeout(Some(std::time::Duration::from_millis(800))).unwrap();
+            let res = format!("{:?}", c.read(&mut b));
+            *keepopen_res_srv.lock().unwrap() = Some(res);
+            let _ = tx_keepopen.send(());
+        });
+
+        mare_binding::netauth::set_resolver_override(Some(std::collections::HashMap::from([(
+            "rebind.test".to_string(),
+            vec!["93.184.216.34".parse().unwrap()],
+        )])));
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        global(&h, "STALL_PROXY", format!("http://127.0.0.1:{stall_port}"));
+        global(&h, "KEEPOPEN_PROXY", format!("http://127.0.0.1:{keepopen_port}"));
+
+        let (ok_stall, stall_err, chunk): (bool, String, String) = eval(
+            &h,
+            r#"
+            local ctx = { sandbox = { level = "workspace-write", network = { allow = { "rebind.test" } } } }
+            return mare.exec.run(ctx, function()
+                local ok1, r1 = pcall(function()
+                    return mare.http.request({
+                        url = "http://rebind.test:8080/stall",
+                        proxy = STALL_PROXY,
+                        timeout_ms = 120,
+                    }):text()
+                end)
+                local resp = mare.http.request({
+                    url = "http://rebind.test:8080/stream",
+                    proxy = KEEPOPEN_PROXY,
+                })
+                local chunk = resp:read()
+                resp:close()
+                return ok1, tostring(r1), tostring(chunk)
+            end)
+        "#,
+        )
+        .await;
+        mare_binding::netauth::set_resolver_override(None);
+        assert!(!ok_stall, "stalled CONNECT must time out: {stall_err}");
+        assert_eq!(chunk, "hello", "streaming chunk must be readable before close()");
+        tokio::time::timeout(std::time::Duration::from_secs(2), rx_stalled).await.unwrap().unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(2), rx_keepopen).await.unwrap().unwrap();
+        assert_eq!(
+            *stalled_eof.lock().unwrap(),
+            Some(true),
+            "upstream socket stalled in CONNECT must close when request times out/cancels"
+        );
+        assert_eq!(
+            *keepopen_res.lock().unwrap(),
+            Some("Ok(0)".to_string()),
+            "upstream socket held open after response must close when resp:close() runs"
+        );
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn allow_local_true_preserves_proxy_basic_auth_for_regular_and_fake_ip_targets() {
+    use std::io::{Read, Write};
+    local(async {
+        let srv = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let srv_port = srv.local_addr().unwrap().port();
+        let proxy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let proxy_port = proxy.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for c in proxy.incoming() {
+                let Ok(mut c) = c else { break };
+                std::thread::spawn(move || {
+                    let mut head = Vec::new();
+                    let mut b = [0u8; 1];
+                    while !head.ends_with(b"\r\n\r\n") {
+                        if c.read(&mut b).unwrap_or(0) == 0 {
+                            return;
+                        }
+                        head.push(b[0]);
+                    }
+                    let text = String::from_utf8_lossy(&head);
+                    // Base64("user:pass") == "dXNlcjpwYXNz"
+                    let has_auth = text
+                        .lines()
+                        .any(|l| l.to_ascii_lowercase().starts_with("proxy-authorization: basic dxnlcjpwyxnz"));
+                    if !has_auth {
+                        let _ = c.write_all(
+                            b"HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"test\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        );
+                        return;
+                    }
+                    let _ = c.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+                });
+            }
+        });
+        drop(srv);
+
+        mare_binding::netauth::set_resolver_override(Some(std::collections::HashMap::from([(
+            "fake.test".to_string(),
+            vec!["198.18.0.5".parse().unwrap()],
+        )])));
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.config_dir()).unwrap();
+        std::fs::write(env.config_dir().join("init.lua"), r#"mare.setup({ net = { fake_ip = "auto" } })"#).unwrap();
+        let h = env.host().no_session().user_config(false).build().await;
+        global(&h, "AUTH_PROXY", format!("http://user:pass@127.0.0.1:{proxy_port}"));
+        global(&h, "REG_URL", format!("http://127.0.0.1:{srv_port}/regular"));
+        global(&h, "FAKE_URL", format!("http://fake.test:{srv_port}/fake"));
+
+        let (ok_reg, reg_status, reg_body, ok_fake, fake_status, fake_body): (
+            bool,
+            i64,
+            String,
+            bool,
+            i64,
+            String,
+        ) = eval(
+            &h,
+            r#"
+            local ctx = { sandbox = { level = "workspace-write", network = { allow = { "127.0.0.1", "fake.test" }, allow_local = true } } }
+            return mare.exec.run(ctx, function()
+                local r1 = mare.http.request({ url = REG_URL, proxy = AUTH_PROXY })
+                local b1 = r1:text()
+                local r2 = mare.http.request({ url = FAKE_URL, proxy = AUTH_PROXY })
+                local b2 = r2:text()
+                return r1.ok, r1.status, b1, r2.ok, r2.status, b2
+            end)
+        "#,
+        )
+        .await;
+        mare_binding::netauth::set_resolver_override(None);
+        assert!(ok_reg && reg_status == 200 && reg_body == "ok", "regular target failed: status={reg_status}, body={reg_body}");
+        assert!(ok_fake && fake_status == 200 && fake_body == "ok", "fake-ip target failed: status={fake_status}, body={fake_body}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn allow_local_true_rejects_fake_ip_via_remote_proxy_and_https_proxy_when_strict() {
+    local(async {
+        mare_binding::netauth::set_resolver_override(Some(std::collections::HashMap::from([
+            ("fake.test".to_string(), vec!["198.18.0.5".parse().unwrap()]),
+            ("rebind.test".to_string(), vec!["93.184.216.34".parse().unwrap()]),
+        ])));
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.config_dir()).unwrap();
+        std::fs::write(env.config_dir().join("init.lua"), r#"mare.setup({ net = { fake_ip = "auto" } })"#).unwrap();
+        let h = env.host().no_session().user_config(false).build().await;
+
+        let (ok_http, http_err, ok_https, https_err): (bool, String, bool, String) = eval(
+            &h,
+            r#"
+            local ctx_local = { sandbox = { level = "workspace-write", network = { allow = { "fake.test" }, allow_local = true } } }
+            local ok1, r1 = mare.exec.run(ctx_local, function()
+                return pcall(function()
+                    return mare.http.request({ url = "http://fake.test:8080/hello", proxy = "http://203.0.113.10:8080" }):text()
+                end)
+            end)
+            local ctx_strict = { sandbox = { level = "workspace-write", network = { allow = { "rebind.test" } } } }
+            local ok2, r2 = mare.exec.run(ctx_strict, function()
+                return pcall(function()
+                    return mare.http.request({ url = "http://rebind.test:8080/hello", proxy = "https://127.0.0.1:8443" }):text()
+                end)
+            end)
+            return ok1, tostring(r1), ok2, tostring(r2)
+        "#,
+        )
+        .await;
+        assert!(!ok_http && http_err.contains("non-local proxy"), "allow_local=true must reject remote proxy for fake-ip: {http_err}");
+        assert!(
+            !ok_https && https_err.contains("cannot be pinned when allow_local = false"),
+            "https:// proxy must fail closed when allow_local=false: {https_err}"
+        );
+
+        let mut remote_policy = {
+            let lua = mlua::Lua::new();
+            let t: mlua::Table = lua.load(r#"return { allow = { "fake.test" }, allow_local = true }"#).eval().unwrap();
+            mare_binding::netauth::NetPolicy::from_lua(&t).unwrap()
+        };
+        remote_policy.fake_ip = mare_binding::netauth::FakeIpMode::Auto;
+        let remote_up = mare_binding::netproxy::ProxyHandle::start_with(
+            remote_policy,
+            None,
+            Some(mare_binding::netproxy::Upstream::fixed("http://203.0.113.10:8080", "")),
+        )
+        .unwrap();
+        let rp = remote_up.port();
+        let (status, _) = tokio::task::spawn_blocking(move || {
+            connect_through(rp, "fake.test:8080", "GET / HTTP/1.1\r\nHost: fake.test\r\nConnection: close\r\n\r\n")
+        })
+        .await
+        .unwrap();
+        mare_binding::netauth::set_resolver_override(None);
+        assert!(status.contains(" 403 "), "sandbox proxy with allow_local=true must refuse fake-ip via remote upstream: {status}");
+        drop(remote_up);
+        h.shutdown().await;
+    })
+    .await
+}

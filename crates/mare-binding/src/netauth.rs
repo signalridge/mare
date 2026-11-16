@@ -460,7 +460,6 @@ impl NetPolicy {
                     ProxyRoute::LocalProxy => Err(format!(
                         "{h} resolves to a fake-ip address; by-name local proxy routing requires allow_local = true"
                     )),
-                    ProxyRoute::RemoteProxy if self.allow_local => Ok(AuthTarget::Pinned(non_paired)),
                     ProxyRoute::RemoteProxy => Err(format!(
                         "{h} resolves to a fake-ip address, which cannot be routed through a non-local proxy"
                     )),
@@ -612,8 +611,13 @@ mod v6_tests {
             p_local.authorize_target("fake.test", 443, None, ProxyRoute::LocalProxy, FakeIpMode::Auto).await.unwrap(),
             AuthTarget::ViaLocalProxyByName
         );
-        // 6. via non-local proxy, rejected
+        // 6. via non-local proxy, rejected (both allow_local = false and allow_local = true)
         assert!(p.authorize_target("fake.test", 443, None, ProxyRoute::RemoteProxy, FakeIpMode::Auto).await.is_err());
+        let remote_err = p_local
+            .authorize_target("fake.test", 443, None, ProxyRoute::RemoteProxy, FakeIpMode::Auto)
+            .await
+            .unwrap_err();
+        assert!(remote_err.contains("non-local proxy"), "unexpected error: {remote_err}");
         // 7. net.fake_ip = "off" rejects fake-ip hostname
         assert!(p.authorize_target("fake.test", 443, None, ProxyRoute::Direct, FakeIpMode::Off).await.is_err());
         set_resolver_override(None);
