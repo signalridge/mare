@@ -1601,6 +1601,7 @@ message.
 |---|---|---|---|
 | `processHandle` | `string` | はい |  |
 | `exitCode` | `integer \| null` |  |  |
+| `outputDrainTimedOut` | `boolean \| null` |  |  |
 
 ### `process/outputDelta`
 
