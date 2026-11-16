@@ -240,8 +240,10 @@ return {
 		local function readiness()
 			ready_state = ready_state
 				or require("context.readiness").new({
+					-- whether this plugin is the selected context provider (a service read gives
+					-- a view, never this table, on the cordis tree)
 					active = function()
-						return ctx:service("context") == context
+						return ctx:provides("context")
 					end,
 					stamp = freshness_stamp,
 					invalidate = function()
