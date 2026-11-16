@@ -14,35 +14,58 @@ return {
 	tags = { "minimal" },
 	inject = { "ui", "llm" },
 	optional = { "usage", "session", "status", "permissions", "commands", "mcp", "compact" },
-	config_types = {
-		command = { "string", "table" },
-		layout = { "string", "table" },
-		layout_opts = "table",
-		looks = "table",
-	},
-	config = {
-		command = nil, -- string (run via the shell) or argv table
-		command_timeout_ms = 1000,
-		-- replace the built-in segments instead of adding the command's output to them
-		command_replaces = false,
-		gauge_width = 6, -- context usage bar cells
-		cwd_width = 24, -- working directory cells (longer paths keep their last components)
-		cwd_min_terminal_width = 100, -- the directory segment shows from this terminal width on
-		changed_files = true, -- `± N`: files `git status` reports changed (refreshed once per turn)
-		pr = true, -- the current branch's pull request via `gh pr view` (when gh is installed)
-		git_timeout_ms = 3000,
-		pr_timeout_ms = 5000,
+	config_schema = {
+		command = {
+			type = { "string", "table" },
+			desc = "Command (string, run via the shell, or argv table) whose output joins the bar.",
+		},
+		command_timeout_ms = { type = "integer", default = 1000, desc = "Timeout of `command`." },
+		command_replaces = {
+			type = "boolean",
+			default = false,
+			desc = "Replace the built-in segments instead of adding the command's output to them.",
+		},
+		gauge_width = { type = "integer", default = 6, desc = "Cells of the context usage bar." },
+		cwd_width = {
+			type = "integer",
+			default = 24,
+			desc = "Cells of the working directory (longer paths keep their last components).",
+		},
+		cwd_min_terminal_width = {
+			type = "integer",
+			default = 100,
+			desc = "The directory segment shows from this terminal width on.",
+		},
+		changed_files = {
+			type = "boolean",
+			default = true,
+			desc = "Show `± N`: files `git status` reports changed (refreshed once per turn).",
+		},
+		pr = {
+			type = "boolean",
+			default = true,
+			desc = "Show the current branch's pull request via `gh pr view` (when gh is installed).",
+		},
+		git_timeout_ms = { type = "integer", default = 3000, desc = "Timeout of git queries." },
+		pr_timeout_ms = { type = "integer", default = 5000, desc = "Timeout of the pull request query." },
 		-- segments not shown (`/statusline` toggles them and saves the choice in state.json):
 		-- mode, model, effort, context, cwd, branch, pr, changes, cost, quota
-		hidden = {},
+		hidden = { type = "list", items = { type = "string" }, default = {}, desc = "Segments not shown." },
 		-- the bar's layout (statusline.looks; a candidate set, the classic bar stays the default):
 		-- nil/"classic" | "codex" | "kimi" | "combined" | a name in `looks` | a look table.
 		-- `layout_opts` overrides single elements of it (`{ sep = "space", flash = 0 }`) and
 		-- `looks` adds or replaces named looks (segments, order and drop priority are data).
-		layout = nil,
-		layout_opts = nil,
-		looks = nil,
-		layout_margin = 2, -- cells kept free at the right edge when fitting a layout
+		layout = {
+			type = { "string", "table" },
+			desc = "The bar's layout: a built-in look, a name in `looks`, or a look table.",
+		},
+		layout_opts = { type = "map", desc = "Overrides single elements of the layout." },
+		looks = { type = "map", desc = "Adds or replaces named looks." },
+		layout_margin = {
+			type = "integer",
+			default = 2,
+			desc = "Cells kept free at the right edge when fitting a layout.",
+		},
 	},
 	apply = function(ctx, cfg)
 		local git = require("statusline.git")

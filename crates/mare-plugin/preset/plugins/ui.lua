@@ -12,22 +12,33 @@ return {
 	tags = { "minimal" },
 	provide = { "ui" },
 	optional = { "agent", "tools", "llm", "session", "output", "message" },
-	config_types = { diff_fold_lines = "number" },
-	config = {
-		-- compact view (Ctrl+O toggles): lines of command / output shown per tool call
-		preview_lines = 2,
+	config_schema = {
+		preview_lines = {
+			type = "integer",
+			default = 2,
+			desc = "Compact view (Ctrl+O toggles): lines of command / output shown per tool call.",
+		},
 		-- a compact edit / write / apply_patch diff keeps this many rows, then "… N more lines"
 		-- (Kimi 10, jcode 12; nil = always in full, today and Codex). Ctrl+O / Ctrl+T show all.
-		diff_fold_lines = nil,
-		-- an exploration group keeps this many merged lines; older ones become "N earlier"
-		group_lines = 4,
-		working_interval_ms = 250, -- status "Thinking/Responding" refresh while streaming
-		tool_update_interval_ms = 100, -- live tool output refresh
-		double_esc_ms = 600, -- Esc Esc window (the /undo picker when idle)
-		-- rows the widget area may use (render's max_height): this share of the terminal height,
-		-- minus the input box and status bar
-		widget_area_ratio = 0.5,
-		widget_reserved_rows = 4,
+		diff_fold_lines = { type = "number", desc = "Rows a compact diff keeps before folding the rest." },
+		group_lines = {
+			type = "integer",
+			default = 4,
+			desc = 'Merged lines an exploration group keeps; older ones become "N earlier".',
+		},
+		working_interval_ms = {
+			type = "integer",
+			default = 250,
+			desc = 'Refresh of the status "Thinking/Responding" while streaming.',
+		},
+		tool_update_interval_ms = { type = "integer", default = 100, desc = "Refresh of live tool output." },
+		double_esc_ms = { type = "integer", default = 600, desc = "Esc Esc window (the /undo picker when idle)." },
+		widget_area_ratio = {
+			type = "number",
+			default = 0.5,
+			desc = "Share of the terminal height the widget area may use, minus the input box and status bar.",
+		},
+		widget_reserved_rows = { type = "integer", default = 4, desc = "Rows kept free of widgets." },
 	},
 	apply = function(ctx, cfg)
 		local U = mare.ui

@@ -57,13 +57,25 @@ return {
 			table.insert(C.status_hooks, entry)
 		end,
 	},
-	config = {
-		throttle_ms = 200, -- default per-hook coalescing window
-		timeout_ms = 2000, -- default per-hook command timeout (the process is killed after it)
-		exit_timeout_ms = 3000, -- how long shutdown waits for `exit` hooks in total
-		message_max = 120, -- message length cap
-		title = true, -- set the terminal title (OSC 2) from the state
-		title_format = "%s — mare", -- %s = "working: …" / "waiting: …" / project name
+	config_schema = {
+		throttle_ms = { type = "integer", default = 200, desc = "Default per-hook coalescing window." },
+		timeout_ms = {
+			type = "integer",
+			default = 2000,
+			desc = "Default per-hook command timeout (the process is killed after it).",
+		},
+		exit_timeout_ms = {
+			type = "integer",
+			default = 3000,
+			desc = "How long shutdown waits for `exit` hooks in total.",
+		},
+		message_max = { type = "integer", default = 120, desc = "Message length cap." },
+		title = { type = "boolean", default = true, desc = "Set the terminal title (OSC 2) from the state." },
+		title_format = {
+			type = "string",
+			default = "%s — mare",
+			desc = 'Terminal title; %s = "working: …" / "waiting: …" / project name.',
+		},
 	},
 	apply = function(ctx, cfg)
 		local turn = false

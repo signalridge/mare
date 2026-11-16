@@ -14,20 +14,29 @@
 return {
 	name = "notify",
 	optional = { "status", "session" },
-	config_types = { cmd = { "string", "table" } },
-	config = {
-		on_done = true,
-		on_input = true,
-		only_unfocused = true,
-		min_turn_ms = 5000,
-		-- "auto" | "osc9" | "osc777" | "osc99" | "bel" (just the bell) | "native" (desktop
-		-- notification; "auto" picks it on Windows outside Windows Terminal, where OSC
-		-- notifications don't show)
-		protocol = "auto",
-		bell = false, -- also ring the bell after the OSC notification
-		dedupe_ms = 10000,
-		cmd = nil, -- program (string) or argv list run with the event as JSON on stdin
-		cmd_timeout_ms = 10000,
+	config_schema = {
+		on_done = { type = "boolean", default = true, desc = "Notify when a turn is done." },
+		on_input = { type = "boolean", default = true, desc = "Notify when input is needed." },
+		only_unfocused = { type = "boolean", default = true, desc = "Notify only while the terminal is unfocused." },
+		min_turn_ms = { type = "integer", default = 5000, desc = "Shortest turn that notifies." },
+		-- "auto" picks "native" on Windows outside Windows Terminal, where OSC notifications don't show
+		protocol = {
+			type = "enum",
+			choices = { "auto", "osc9", "osc777", "osc99", "bel", "native" },
+			default = "auto",
+			desc = 'Notification protocol; "bel" is just the bell, "native" a desktop notification.',
+		},
+		bell = { type = "boolean", default = false, desc = "Also ring the bell after the OSC notification." },
+		dedupe_ms = {
+			type = "integer",
+			default = 10000,
+			desc = "Window in which an identical notification is dropped.",
+		},
+		cmd = {
+			type = { "string", "table" },
+			desc = "Program (string) or argv list run with the event as JSON on stdin.",
+		},
+		cmd_timeout_ms = { type = "integer", default = 10000, desc = "Timeout of `cmd` in milliseconds." },
 	},
 	apply = function(ctx, cfg)
 		local tui = mare.mode == "tui" and mare.ui.notify_os ~= nil
