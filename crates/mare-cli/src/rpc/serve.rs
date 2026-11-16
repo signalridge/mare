@@ -504,6 +504,10 @@ async fn serve_inner<R, W>(
         // Let cancelled pre-start request tasks observe closure before checking host state.
         tokio::task::yield_now().await;
     }
+    #[cfg(test)]
+    if input_closed {
+        tests::notify_test_input_eof();
+    }
     services::withdraw_all(&conn).await;
     commands::withdraw_all(&conn).await;
     providers::withdraw_all(&conn).await;
@@ -1008,6 +1012,14 @@ pub(super) mod tests {
             .await;
     }
 
+    static TEST_INPUT_EOF_NOTIFY: std::sync::Mutex<Option<Arc<tokio::sync::Notify>>> = std::sync::Mutex::new(None);
+
+    pub(super) fn notify_test_input_eof() {
+        if let Some(n) = TEST_INPUT_EOF_NOTIFY.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            n.notify_waiters();
+        }
+    }
+
     #[tokio::test]
     async fn rpc_stdin_eof_cancels_pre_start_request_before_prompt_runs() {
         use std::sync::atomic::{AtomicBool, Ordering};
@@ -1024,33 +1036,19 @@ pub(super) mod tests {
                     }),
                     load_init: false,
                     project_trusted: false,
-                    args: json!({ "no_session": true }),
+                    args: json!({}),
                     no_user_plugins: true,
                 })
                 .await
                 .unwrap();
 
-                let entered_busy = Arc::new(tokio::sync::Notify::new());
-                let release_busy = Arc::new(tokio::sync::Notify::new());
+                let entered_pre_start = Arc::new(tokio::sync::Notify::new());
+                let release_pre_start = Arc::new(tokio::sync::Notify::new());
                 let prompt_started = Arc::new(AtomicBool::new(false));
                 {
                     let lua = host.lua();
                     let ctx = mare_kernel::root_ctx(&host.kernel).unwrap();
                     let ctx_id = ctx.borrow::<mare_kernel::Ctx>().unwrap().id;
-                    let entered = entered_busy.clone();
-                    let release = release_busy.clone();
-                    let busy_fn = lua
-                        .create_async_function(move |_, _: mlua::MultiValue| {
-                            let entered = entered.clone();
-                            let release = release.clone();
-                            async move {
-                                entered.notify_one();
-                                release.notified().await;
-                                Ok(false)
-                            }
-                        })
-                        .unwrap();
-                    host.kernel.on(ctx_id, "frontend/busy", busy_fn, 0).unwrap();
 
                     let abort_turn_fn = lua.create_function(|_, _: mlua::MultiValue| Ok(true)).unwrap();
                     host.kernel.on(ctx_id, "frontend/abort-turn", abort_turn_fn, 0).unwrap();
@@ -1079,22 +1077,71 @@ pub(super) mod tests {
                     }
                 }
 
-                // Send prompt (wait=false) and wait until it is paused inside host.is_busy()
-                // before any turn ID exists.
+                // Pause inside `resume_error(host)` (`session.info`), a pre-start async
+                // boundary in `methods::PROMPT` before `frontend/prompt` or any turn ID exists.
+                {
+                    let lua = host.lua();
+                    let ctx = mare_kernel::root_ctx(&host.kernel).unwrap();
+                    let entered = entered_pre_start.clone();
+                    let release = release_pre_start.clone();
+                    let info_fn = lua
+                        .create_async_function(move |lua, _: mlua::MultiValue| {
+                            let entered = entered.clone();
+                            let release = release.clone();
+                            async move {
+                                entered.notify_one();
+                                release.notified().await;
+                                lua.create_table()
+                            }
+                        })
+                        .unwrap();
+                    if let Some(session_tbl) = host.service_table("session") {
+                        session_tbl.set("info", info_fn).unwrap();
+                    } else {
+                        let provide: mlua::Function = lua
+                            .load(
+                                r#"return function(c, info_fn)
+                                    local stub = setmetatable({ info = info_fn }, {
+                                        __index = function() return function() end end
+                                    })
+                                    c:provide('session', stub)
+                                end"#,
+                            )
+                            .eval()
+                            .unwrap();
+                        provide.call::<()>((ctx, info_fn)).unwrap();
+                    }
+                }
+
                 rpc_send(
                     &mut cw,
                     json!({"jsonrpc":"2.0","id":2,"method":"prompt","params":{"text":"hello","wait":false}}),
                 )
                 .await;
                 tokio::select! {
-                    _ = entered_busy.notified() => {}
+                    _ = entered_pre_start.notified() => {}
                     msg = rpc_read(&mut cr) => panic!("prompt returned early instead of entering pre-start: {msg}"),
                 }
 
-                // Close stdin (EOF) while the prompt request is still in its pre-start phase.
+                // Close stdin (EOF) while the prompt request is still in its pre-start phase, and
+                // wait for the server to observe stdin EOF before releasing the paused future.
+                struct ClearEofHook;
+                impl Drop for ClearEofHook {
+                    fn drop(&mut self) {
+                        *TEST_INPUT_EOF_NOTIFY.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                    }
+                }
+                let eof_observed = Arc::new(tokio::sync::Notify::new());
+                *TEST_INPUT_EOF_NOTIFY.lock().unwrap_or_else(|e| e.into_inner()) = Some(eof_observed.clone());
+                let _clear_eof_hook = ClearEofHook;
+                let mut eof_notified = std::pin::pin!(eof_observed.notified());
+                eof_notified.as_mut().enable();
                 cw.shutdown().await.unwrap();
                 drop(cw);
-                release_busy.notify_one();
+                tokio::time::timeout(Duration::from_secs(5), eof_notified)
+                    .await
+                    .expect("server must observe stdin EOF before releasing pre-start barrier");
+                release_pre_start.notify_one();
 
                 tokio::time::timeout(Duration::from_secs(5), server_task).await.unwrap().unwrap();
                 assert!(!prompt_started.load(Ordering::SeqCst), "pre-start prompt ran after stdin EOF");

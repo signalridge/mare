@@ -266,9 +266,36 @@ async fn ws_tcp_close_behind_full_receive_window_reclaimed_by_stall_limit() {
         .run_until(async {
             let lua = setup_lua();
             let mut cancelled_rx = watch_cancel_global(&lua);
-            let (srv, hooks) = start_serve_with_hooks(&lua, NON_CONSUMING_SLOW_STALL_HANDLER).await;
+            let hooks = Arc::new(super::super::ws::ServeTestHooks::default());
+            let opts: mlua::Table = lua.load(NON_CONSUMING_SLOW_STALL_HANDLER).eval().unwrap();
+            opts.set("token", false).unwrap();
+            let mv = super::super::serve_with_binder_and_hooks(
+                lua.clone(),
+                opts,
+                |host, port| async move {
+                    let addr: std::net::SocketAddr = format!("{host}:{port}").parse().unwrap();
+                    let sock = tokio::net::TcpSocket::new_v4().unwrap();
+                    // Pin a small server receive buffer so the client's send buffer holds unsent
+                    // data (and queues FIN behind it) once the receive window fills.
+                    sock.set_recv_buffer_size(16 * 1024).unwrap();
+                    sock.bind(addr).unwrap();
+                    let listener = sock.listen(128).unwrap();
+                    let local_addr = listener.local_addr().unwrap();
+                    Ok((listener, local_addr))
+                },
+                mare_shared::paths::host_token_file(),
+                Some(hooks.clone()),
+            )
+            .await
+            .unwrap();
+            let srv = match mv.into_iter().next().unwrap() {
+                mlua::Value::UserData(ud) => ud,
+                other => panic!("expected HttpServer userdata, got {other:?}"),
+            };
             let addr: String = srv.call_method("addr", ()).unwrap();
-            let tcp = TcpStream::connect(&addr).await.unwrap();
+            let client_sock = tokio::net::TcpSocket::new_v4().unwrap();
+            client_sock.set_send_buffer_size(256 * 1024).unwrap();
+            let tcp = client_sock.connect(addr.parse().unwrap()).await.unwrap();
             let (ws, resp) = tokio_tungstenite::client_async(format!("ws://{addr}/ws"), tcp).await.unwrap();
             assert_eq!(resp.status(), 101);
 
@@ -277,8 +304,11 @@ async fn ws_tcp_close_behind_full_receive_window_reclaimed_by_stall_limit() {
             let mut frame = vec![0x82u8, 0xFE, 0x40, 0x00, 0, 0, 0, 0];
             frame.extend(std::iter::repeat_n(b'x', 16 * 1024));
             let sock = ws.get_ref();
+            let mut inbound_full = std::pin::pin!(hooks.on_inbound_full.notified());
+            inbound_full.as_mut().enable();
             let mut stalled = std::pin::pin!(hooks.on_duplex_stalled.notified());
             stalled.as_mut().enable();
+            let mut inbound_full_seen = false;
             let mut stalled_seen = false;
             let mut off = 0;
             tokio::time::timeout(Duration::from_secs(10), async {
@@ -286,13 +316,15 @@ async fn ws_tcp_close_behind_full_receive_window_reclaimed_by_stall_limit() {
                     match sock.try_write(&frame[off..]) {
                         Ok(n) => off = (off + n) % frame.len(),
                         Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                            // Once the server pump is stalled nothing drains the socket, so the
-                            // next WouldBlock means the server receive window is full.
-                            if stalled_seen {
+                            // Wait until the WS inbound queue is full and the duplex pump has
+                            // stalled; the next WouldBlock means both receive window and send
+                            // buffer are full.
+                            if inbound_full_seen && stalled_seen {
                                 break;
                             }
                             tokio::select! {
-                                _ = &mut stalled => stalled_seen = true,
+                                _ = &mut inbound_full, if !inbound_full_seen => inbound_full_seen = true,
+                                _ = &mut stalled, if !stalled_seen => stalled_seen = true,
                                 r = sock.writable() => r.unwrap(),
                             }
                         }
