@@ -52,7 +52,7 @@ return function(D)
 			local path = ("%s/agents/%s/%03d-%s.jsonl"):format(dir, run_id, seq, label)
 			local file = mare.store.open(path, { auxiliary = true })
 			local id = mare.crypto.uuid()
-			local _, header_lossy = file:append({
+			file:append({
 				type = "session",
 				version = 2,
 				id = id,
@@ -63,7 +63,6 @@ return function(D)
 				label = original_label,
 				meta = meta,
 			}, { sync = true })
-			D.store.warn_lossy_utf8(header_lossy)
 			file:append({ type = "state", state = "running", timestamp = mare.task.now() }, { sync = true })
 			local last
 			local h = { path = path, id = id }
@@ -74,8 +73,7 @@ return function(D)
 					entry.id = entry.id or mare.crypto.random_hex(8)
 					entry.parent = entry.parent == nil and last or entry.parent
 					entry.timestamp = entry.timestamp or mare.task.now()
-					local _, lossy = file:append(entry, { sync = sync })
-					D.store.warn_lossy_utf8(lossy)
+					file:append(entry, { sync = sync })
 					last = entry.id
 				end)
 			end

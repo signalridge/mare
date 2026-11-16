@@ -438,82 +438,133 @@ async fn multibyte_prompt_crossing_changes_turn_cap_persists_cleanly() {
 }
 
 #[tokio::test]
-async fn non_utf8_lua_string_in_session_record_persists_lossily() {
+async fn non_utf8_and_unrepresentable_session_writes_return_error_without_persisting() {
     local(async {
         let env = TestEnv::new().await;
         let h = env.host().build().await;
         expose(&h);
-        let (ok, err, path): (bool, Option<String>, String) = eval(
+        let (bad_val_ok, bad_val_err, bad_key_ok, bad_key_err, nan_ok, nan_err, path): (
+            bool,
+            Option<String>,
+            bool,
+            Option<String>,
+            bool,
+            Option<String>,
+            String,
+        ) = eval(
             &h,
             r#"local sess = C:inject("session")
-               local ok, err = sess:record("test/bytes", { raw = "ab\228\184" }, { sync = true })
-               return ok == true, err, S:info(nil).path"#,
+               local ok1, err1 = sess:record("test/bytes", { raw = "ab\228\184" }, { sync = true })
+               local ok2, err2 = sess:record("test/bad_key", { ["k\228\184"] = "v" }, { sync = true })
+               local ok3, err3 = sess:record("test/nan", { n = 0/0 }, { sync = true })
+               return ok1 == true, err1 and tostring(err1) or nil, ok2 == true, err2 and tostring(err2) or nil, ok3 == true, err3 and tostring(err3) or nil, S:info(nil).path"#,
         )
         .await;
-        assert!(ok, "record failed: {err:?}");
+        assert!(!bad_val_ok, "non-UTF-8 value must fail instead of writing lossily");
+        assert!(bad_val_err.as_deref().is_some_and(|e| e.contains("UTF-8")), "unexpected err: {bad_val_err:?}");
+        assert!(!bad_key_ok, "non-UTF-8 key must fail");
+        assert!(bad_key_err.as_deref().is_some_and(|e| e.contains("UTF-8")), "unexpected err: {bad_key_err:?}");
+        assert!(!nan_ok, "non-finite number must fail");
+        assert!(nan_err.as_deref().is_some_and(|e| !e.is_empty()), "unexpected err: {nan_err:?}");
         h.shutdown().await;
-        let entries: Vec<serde_json::Value> =
-            std::fs::read_to_string(&path).unwrap().lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
-        let rec = entries
-            .iter()
-            .find(|e| e["type"] == "custom" && e["kind"] == "test/bytes")
-            .expect("missing test/bytes entry");
-        assert_eq!(rec["data"]["raw"], "ab\u{FFFD}");
+        if std::path::Path::new(&path).exists() {
+            let entries = mare_store::read_entries(std::path::Path::new(&path)).unwrap();
+            assert!(
+                !entries.iter().any(|e| {
+                    e["type"] == "custom"
+                        && matches!(e["kind"].as_str(), Some("test/bytes" | "test/bad_key" | "test/nan"))
+                }),
+                "rejected records must not be persisted: {entries:?}"
+            );
+        }
     })
     .await
 }
 
 #[tokio::test]
-async fn non_utf8_lua_string_in_session_record_emits_visible_warning() {
+async fn valid_complete_session_records_roundtrip_entry_by_entry() {
     local(async {
         let env = TestEnv::new().await;
-        let mut opts = env.host().opts;
-        opts.mode = mare_plugin::Mode::Tui;
-        let ui = mare_shared::ui::UiShared::new();
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        *ui.tx.write().unwrap() = Some(tx);
-        let h = mare_host::Host::with_ui(opts, ui).await.unwrap();
+        let h = env.host().build().await;
         expose(&h);
-        // Drain any startup notices first, then write a valid UTF-8 record (no warning)
-        // followed by a non-UTF-8 record (must emit a visible warning notice).
-        while rx.try_recv().is_ok() {}
-        let ok_clean: bool = eval(
+        let (ok1, err1, ok2, err2, path): (bool, Option<String>, bool, Option<String>, String) = eval(
             &h,
             r#"local sess = C:inject("session")
-               local ok = sess:record("test/clean", { raw = "valid-utf8" }, { sync = true })
-               return ok == true"#,
+               local payload1 = {
+                   text = "hello 世界 🚀",
+                   [""] = "empty-key",
+                   ["__proto__"] = { safe = true, count = 42 },
+                   ["键🔑"] = mare.json.array({ 1, 2, 3 }),
+                   empty_arr = mare.json.array({}),
+                   nullable = mare.json.null,
+                   flag = false,
+               }
+               local payload2 = {
+                   i64_max = math.maxinteger,
+                   i64_min = math.mininteger,
+                   tiny = 1e-308,
+                   nested = { arr = mare.json.array({ "a", 1, true, { k = "v" } }) },
+               }
+               local ok1, err1 = sess:record("test/full-1", payload1, { sync = true })
+               local ok2, err2 = sess:record("test/full-2", payload2, { sync = true })
+               return ok1 == true, err1, ok2 == true, err2, S:info(nil).path"#,
         )
         .await;
-        assert!(ok_clean);
-        let mut clean_notices = vec![];
-        while let Ok(cmd) = rx.try_recv() {
-            if let mare_shared::ui::UiCmd::Notify { text, level } = cmd
-                && text.contains("non-UTF-8")
-            {
-                clean_notices.push((text, level));
-            }
-        }
-        assert!(clean_notices.is_empty(), "unexpected non-UTF-8 warning on valid UTF-8 write: {clean_notices:?}");
-
-        let ok_lossy: bool = eval(
-            &h,
-            r#"local sess = C:inject("session")
-               local ok = sess:record("test/bytes", { raw = "ab\228\184" }, { sync = true })
-               return ok == true"#,
-        )
-        .await;
-        assert!(ok_lossy);
-        let mut lossy_notices = vec![];
-        while let Ok(cmd) = rx.try_recv() {
-            if let mare_shared::ui::UiCmd::Notify { text, level } = cmd
-                && text.contains("non-UTF-8")
-            {
-                lossy_notices.push((text, level));
-            }
-        }
-        assert_eq!(lossy_notices.len(), 1, "expected visible warning notice on lossy session write: {lossy_notices:?}");
-        assert_eq!(lossy_notices[0].1, "warning");
+        assert!(ok1, "record 1 failed: {err1:?}");
+        assert!(ok2, "record 2 failed: {err2:?}");
         h.shutdown().await;
+
+        let disk_entries = mare_store::read_entries(std::path::Path::new(&path)).unwrap();
+        let rec1 = disk_entries
+            .iter()
+            .find(|e| e["type"] == "custom" && e["kind"] == "test/full-1")
+            .expect("missing test/full-1");
+        let rec2 = disk_entries
+            .iter()
+            .find(|e| e["type"] == "custom" && e["kind"] == "test/full-2")
+            .expect("missing test/full-2");
+
+        let expected1 = json!({
+            "text": "hello 世界 🚀",
+            "": "empty-key",
+            "__proto__": { "safe": true, "count": 42 },
+            "键🔑": [1, 2, 3],
+            "empty_arr": [],
+            "nullable": null,
+            "flag": false,
+        });
+        let expected2 = json!({
+            "i64_max": i64::MAX,
+            "i64_min": i64::MIN,
+            "tiny": 1e-308_f64,
+            "nested": { "arr": ["a", 1, true, { "k": "v" }] },
+        });
+        assert_eq!(rec1["data"], expected1);
+        assert_eq!(rec2["data"], expected2);
+
+        // Read back via mare.store.read_tail and compare every entry against disk_entries.
+        let h2 = env.host().build().await;
+        expose(&h2);
+        let reloaded_json: String = eval(
+            &h2,
+            &format!(
+                r#"local tail = assert(mare.store.read_tail({:?}, 100))
+                   return mare.json.encode(tail)"#,
+                path
+            ),
+        )
+        .await;
+        h2.shutdown().await;
+        let reloaded_entries: Vec<serde_json::Value> = serde_json::from_str(&reloaded_json).unwrap();
+        assert_eq!(reloaded_entries.len(), disk_entries.len());
+        for (idx, (read_back, on_disk)) in reloaded_entries.iter().zip(disk_entries.iter()).enumerate() {
+            // json_to_lua omits null-valued object keys (e.g. `nullable = nil`).
+            let mut expected = on_disk.clone();
+            if let Some(data) = expected.get_mut("data").and_then(|d| d.as_object_mut()) {
+                data.retain(|_, v| !v.is_null());
+            }
+            assert_eq!(read_back, &expected, "entry {idx} mismatch between disk and read_tail");
+        }
     })
     .await
 }
