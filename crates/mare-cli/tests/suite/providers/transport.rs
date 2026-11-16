@@ -78,15 +78,20 @@ async fn proxy_and_ca_misconfiguration_are_clear_errors() {
     .await
 }
 
+/// What [`ws_server`] saw: connections, every `response.create` frame, each handshake's
+/// `openai-beta` header, and per connection its handshake `authorization` and frame count.
+type WsSeen = (usize, Vec<Value>, Vec<String>, Vec<(String, usize)>);
+
 /// A local Responses WebSocket server: counts connections, records each `response.create`
-/// frame and the handshake's `openai-beta` header, and answers every frame with the events of
-/// the SSE fixture as text frames (the connection stays open, like the real endpoint).
-async fn ws_server() -> (u16, Arc<std::sync::Mutex<(usize, Vec<Value>, Vec<String>)>>) {
+/// frame, the handshake's `openai-beta` and `authorization` headers and the frames per
+/// connection, and answers every frame with the events of the SSE fixture as text frames (the
+/// connection stays open, like the real endpoint).
+async fn ws_server() -> (u16, Arc<std::sync::Mutex<WsSeen>>) {
     use futures_util::{SinkExt, StreamExt};
     use tokio_tungstenite::tungstenite::Message;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
-    let seen = Arc::new(std::sync::Mutex::new((0usize, vec![], vec![])));
+    let seen = Arc::new(std::sync::Mutex::new((0usize, vec![], vec![], vec![])));
     let events: Vec<String> =
         fixture("openai-responses.sse").lines().filter_map(|l| l.strip_prefix("data: ").map(str::to_string)).collect();
     let s2 = seen.clone();
@@ -96,24 +101,34 @@ async fn ws_server() -> (u16, Arc<std::sync::Mutex<(usize, Vec<Value>, Vec<Strin
             let events = events.clone();
             tokio::spawn(async move {
                 let beta = Arc::new(std::sync::Mutex::new(String::new()));
-                let b2 = beta.clone();
+                let auth = Arc::new(std::sync::Mutex::new(String::new()));
+                let (b2, a2) = (beta.clone(), auth.clone());
                 #[allow(clippy::result_large_err)] // the signature tungstenite's callback requires
                 let cb =
                     move |req: &tokio_tungstenite::tungstenite::handshake::server::Request,
                           resp: tokio_tungstenite::tungstenite::handshake::server::Response| {
-                        *b2.lock().unwrap() =
-                            req.headers().get("openai-beta").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+                        let header = |name: &str| {
+                            req.headers().get(name).and_then(|v| v.to_str().ok()).unwrap_or("").to_string()
+                        };
+                        *b2.lock().unwrap() = header("openai-beta");
+                        *a2.lock().unwrap() = header("authorization");
                         Ok(resp)
                     };
                 let Ok(mut ws) = tokio_tungstenite::accept_hdr_async(sock, cb).await else { return };
-                {
+                let conn = {
                     let mut g = seen.lock().unwrap();
                     g.0 += 1;
                     g.2.push(beta.lock().unwrap().clone());
-                }
+                    g.3.push((auth.lock().unwrap().clone(), 0));
+                    g.3.len() - 1
+                };
                 while let Some(Ok(msg)) = ws.next().await {
                     let Message::Text(t) = msg else { continue };
-                    seen.lock().unwrap().1.push(serde_json::from_str(t.as_str()).unwrap());
+                    {
+                        let mut g = seen.lock().unwrap();
+                        g.1.push(serde_json::from_str(t.as_str()).unwrap());
+                        g.3[conn].1 += 1;
+                    }
                     for e in &events {
                         if ws.send(Message::Text(e.clone().into())).await.is_err() {
                             return;
@@ -155,6 +170,43 @@ async fn openai_websocket_transport_reuses_one_connection_across_turns() {
         assert_eq!(g.2[0], "responses_websockets=2026-02-06");
         assert!(server.requests().is_empty(), "nothing went over HTTP");
         h.shutdown().await;
+    })
+    .await
+}
+
+/// A WebSocket belongs to the credential it was opened with (provider corpus P0 #6; Codex
+/// core/tests/suite/client_websockets.rs:1103, pi openai-codex-stream.test.ts:1520): after the
+/// API key changes, the next turn opens a new handshake carrying the new authorization, and the
+/// connection opened with the old key gets no further `response.create` frame — a turn must
+/// never run under another account's connection.
+#[tokio::test]
+async fn openai_websocket_opens_a_new_connection_when_the_credential_changes() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let (port, seen) = ws_server().await;
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({ "plugins": { "provider-openai": {
+                "base_url": format!("http://127.0.0.1:{port}/openai"), "transport": "websocket" } } }),
+        )
+        .await;
+        env.set_var("OPENAI_API_KEY", "KEY-ONE");
+        openai_call(&h).await.unwrap();
+        env.set_var("OPENAI_API_KEY", "KEY-TWO");
+        openai_call(&h).await.unwrap();
+        h.shutdown().await;
+        let g = seen.lock().unwrap().clone();
+        let conns: Vec<(String, usize)> = g.3.clone();
+        assert_eq!(conns.len(), 2, "a new handshake after the credential changed: {conns:?}");
+        assert!(conns[0].0.contains("KEY-ONE") && conns[1].0.contains("KEY-TWO"), "{conns:?}");
+        assert_eq!(
+            conns.iter().map(|c| c.1).collect::<Vec<_>>(),
+            [1, 1],
+            "a frame went over the old account's connection"
+        );
+        assert!(server.requests().is_empty(), "nothing went over HTTP");
     })
     .await
 }
