@@ -94,13 +94,15 @@ local function finish(g, fn, cur, caller, ...)
   return value
 end
 -- Under a full contract a key it does not declare is refused before the provider is read, for
--- every caller. A declared method is handed out without reading the provider for work done for
--- a peer; trusted callers read it (an optional method a provider lacks reads as nil).
+-- every caller. A declared method is handed out bound, without reading the provider, for every
+-- caller; an optional method the registration did not implement reads as nil.
 local function contract_key(name, k, pinned)
   local g = guard(name, k, pinned)
   if g == false then deny(name, k, 3) end
   if g == "absent" then return "absent" end
-  return g ~= nil and restricted()
+  -- a declared method present at registration is handed out bound for every caller: whether it
+  -- exists goes by the registration snapshot (as for JSON callers), never by re-reading the table
+  return g ~= nil
 end
 -- `ctx:service(name)` outside the provider's own unrestricted code: the selected provider,
 -- pinned (identity is stable per provider), called like the implementation itself

@@ -920,6 +920,20 @@ async fn optional_methods_exist_for_lua_and_json_alike() {
         )
         .await;
         assert_eq!(seen, "false|nil");
+        // the other direction: a method present at registration and removed afterwards is still
+        // there for every caller, as in the JSON catalog (terra b43 #3)
+        let removed: String = eval(
+            &host,
+            r#"local impl = { base = function() return "b" end, extra = function() return "e" end }
+               local spec = { doc = 'x', expose = 'both', result = { type = 'string' } }
+               C:provide('opt-svc2', impl, { contract = { methods = { base = spec,
+                   extra = { doc = 'x', expose = 'both', result = { type = 'string' }, optional = true } } } })
+               impl.extra = nil
+               local p = OTHER:inject('opt-svc2')
+               return type(p.extra)"#,
+        )
+        .await;
+        assert_eq!(removed, "function");
         host.shutdown().await;
     })
     .await
