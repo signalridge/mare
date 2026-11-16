@@ -684,3 +684,191 @@ async fn retry_initial_model_does_not_overwrite_earlier_quarantine_path() {
     })
     .await
 }
+
+#[cfg(unix)]
+#[test]
+fn quarantine_rejects_symlinks_when_mare_home_is_symlink_alias() {
+    let base = tempfile::tempdir().unwrap();
+    let real_home = base.path().join("real_home");
+    let alias_home = base.path().join("alias_home");
+    std::fs::create_dir_all(real_home.join("state/inside_target")).unwrap();
+    std::fs::write(real_home.join("state/sessions"), "").unwrap();
+    std::os::unix::fs::symlink(&real_home, &alias_home).unwrap();
+
+    let script = base.path().join("faux.json");
+    std::fs::write(&script, json!([{ "text": "still answered" }]).to_string()).unwrap();
+
+    // 1) state/quarantine points to another dir inside state: must be rejected even via symlinked MARE_HOME.
+    let q_link = real_home.join("state/quarantine");
+    std::os::unix::fs::symlink(real_home.join("state/inside_target"), &q_link).unwrap();
+    let out1 = Command::new(mare_bin())
+        .args(["-p", "--model", "faux/echo", "hello"])
+        .env("MARE_HOME", &alias_home)
+        .env("MARE_FAUX_SCRIPT", &script)
+        .current_dir(base.path())
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let stderr1 = String::from_utf8_lossy(&out1.stderr);
+    assert_eq!(out1.status.code(), Some(5), "stderr:\n{stderr1}");
+    assert!(stderr1.contains("quarantine failed:"), "expected quarantine failure in stderr:\n{stderr1}");
+    assert_eq!(
+        std::fs::read_dir(real_home.join("state/inside_target")).unwrap().count(),
+        0,
+        "nothing may be written through symlink inside state dir"
+    );
+
+    // 2) state/quarantine points to /dev/shm: must be rejected (no /dev exception for explicit roots).
+    if let Ok(shm_dir) = tempfile::tempdir_in("/dev/shm") {
+        std::fs::remove_file(&q_link).unwrap();
+        std::os::unix::fs::symlink(shm_dir.path(), &q_link).unwrap();
+        let out2 = Command::new(mare_bin())
+            .args(["-p", "--model", "faux/echo", "hello"])
+            .env("MARE_HOME", &alias_home)
+            .env("MARE_FAUX_SCRIPT", &script)
+            .current_dir(base.path())
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let stderr2 = String::from_utf8_lossy(&out2.stderr);
+        assert_eq!(out2.status.code(), Some(5), "stderr:\n{stderr2}");
+        assert!(stderr2.contains("quarantine failed:"), "expected quarantine failure for /dev/shm:\n{stderr2}");
+        assert_eq!(
+            std::fs::read_dir(shm_dir.path()).unwrap().count(),
+            0,
+            "nothing may be written through symlink to /dev/shm"
+        );
+    }
+
+    // 3) Normal state/quarantine under symlinked MARE_HOME must succeed.
+    std::fs::remove_file(&q_link).unwrap();
+    let out3 = Command::new(mare_bin())
+        .args(["-p", "--model", "faux/echo", "hello"])
+        .env("MARE_HOME", &alias_home)
+        .env("MARE_FAUX_SCRIPT", &script)
+        .current_dir(base.path())
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let stderr3 = String::from_utf8_lossy(&out3.stderr);
+    assert_eq!(out3.status.code(), Some(5), "stderr:\n{stderr3}");
+    assert!(stderr3.contains("quarantined at "), "expected quarantine success:\n{stderr3}");
+    assert_eq!(std::fs::read_dir(&q_link).unwrap().count(), 1);
+}
+
+#[tokio::test]
+async fn quarantine_reversible_bad_byte_escaping_distinguishes_literal_escapes() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().build().await;
+        let qpath: String = eval(
+            &h,
+            r#"local lib = require("mare_lib")
+               local qpath = lib.quarantine_path(mare.paths.state, "reversible-bytes")
+               local entries = {
+                 { type = "custom", kind = "bad_then_lit", data = { v = string.char(0xff) .. "\\xff" } },
+                 { type = "custom", kind = "lit_then_bad", data = { v = "\\xff" .. string.char(0xff) } },
+                 { type = "custom", kind = "lit_only",     data = { v = "\\xff\\xff" } },
+                 { type = "custom", kind = "marker_lit",   data = { v = "[mare:escaped-utf8-v1]\\xff" } },
+               }
+               local p, err = lib.quarantine_records(qpath, entries, "disk full", mare.paths.state)
+               assert(p, tostring(err))
+               return p"#,
+        )
+        .await;
+        let qtext = std::fs::read_to_string(&qpath).unwrap();
+        let lines: Vec<Value> = qtext.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        assert_eq!(lines.len(), 4, "{lines:?}");
+        let v_bad_then_lit = lines[0]["data"]["v"].as_str().unwrap();
+        let v_lit_then_bad = lines[1]["data"]["v"].as_str().unwrap();
+        let v_lit_only = lines[2]["data"]["v"].as_str().unwrap();
+        let v_marker_lit = lines[3]["data"]["v"].as_str().unwrap();
+
+        assert_ne!(v_bad_then_lit, v_lit_then_bad, "bad+lit must differ from lit+bad");
+        assert_ne!(v_bad_then_lit, v_lit_only, "bad+lit must differ from lit_only");
+        assert_ne!(v_lit_then_bad, v_lit_only, "lit+bad must differ from lit_only");
+        assert!(v_bad_then_lit.starts_with("[mare:escaped-utf8-v1]"), "expected marker prefix: {v_bad_then_lit:?}");
+        assert!(v_lit_then_bad.starts_with("[mare:escaped-utf8-v1]"), "expected marker prefix: {v_lit_then_bad:?}");
+        assert!(!v_lit_only.starts_with("[mare:escaped-utf8-v1]"), "literal text must not be marked: {v_lit_only:?}");
+        assert_ne!(v_marker_lit, v_bad_then_lit, "literal marker prefix must not collide");
+
+        let roundtrip_ok: bool = eval(
+            &h,
+            &format!(
+                r#"local lib = require("mare_lib")
+                   local ok1 = lib.unescape_quarantine_utf8({s0}) == (string.char(0xff) .. "\\xff")
+                   local ok2 = lib.unescape_quarantine_utf8({s1}) == ("\\xff" .. string.char(0xff))
+                   local ok3 = lib.unescape_quarantine_utf8({s2}) == "\\xff\\xff"
+                   local ok4 = lib.unescape_quarantine_utf8({s3}) == "[mare:escaped-utf8-v1]\\xff"
+                   return ok1 and ok2 and ok3 and ok4"#,
+                s0 = serde_json::to_string(v_bad_then_lit).unwrap(),
+                s1 = serde_json::to_string(v_lit_then_bad).unwrap(),
+                s2 = serde_json::to_string(v_lit_only).unwrap(),
+                s3 = serde_json::to_string(v_marker_lit).unwrap(),
+            ),
+        )
+        .await;
+        assert!(roundtrip_ok, "reversible bad-byte roundtrip failed");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn quarantine_reversible_escaping_preserves_deep_markers_null_arrays_and_nonfinite() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().build().await;
+        let qpath: String = eval(
+            &h,
+            r#"local lib = require("mare_lib")
+               local qpath = lib.quarantine_path(mare.paths.state, "deep-and-mixed")
+               local deep = { marker = "[mare:escaped-utf8-v1]\\xff" }
+               for _ = 1, 40 do
+                 deep = { nested = deep }
+               end
+               local entries = {
+                 { type = "custom", kind = "deep_marker", data = deep },
+                 {
+                   type = "custom",
+                   kind = "mixed_values",
+                   data = {
+                     bad = string.char(0xff) .. "ok",
+                     null_val = mare.json.null,
+                     empty_arr = mare.json.array({}),
+                     nan_val = 0 / 0,
+                   },
+                 },
+               }
+               local p, err = lib.quarantine_records(qpath, entries, "disk full", mare.paths.state)
+               assert(p, tostring(err))
+               return p"#,
+        )
+        .await;
+        let qtext = std::fs::read_to_string(&qpath).unwrap();
+        let lines: Vec<Value> = qtext.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        assert_eq!(lines.len(), 2, "{lines:?}");
+
+        let mut cur = &lines[0]["data"];
+        for _ in 0..40 {
+            cur = &cur["nested"];
+        }
+        let deep_marker = cur["marker"].as_str().expect("deep marker must remain a string");
+        let roundtrip_deep: String = eval(
+            &h,
+            &format!(
+                r#"return require("mare_lib").unescape_quarantine_utf8({})"#,
+                serde_json::to_string(deep_marker).unwrap()
+            ),
+        )
+        .await;
+        assert_eq!(roundtrip_deep, "[mare:escaped-utf8-v1]\\xff", "deep literal marker must roundtrip");
+
+        let mixed = &lines[1]["data"];
+        assert!(mixed["null_val"].is_null(), "mare.json.null must stay JSON null: {mixed}");
+        assert_eq!(mixed["empty_arr"], json!([]), "empty array must stay JSON []: {mixed}");
+        assert!(mixed["nan_val"].is_null(), "non-finite number must serialize as JSON null: {mixed}");
+        h.shutdown().await;
+    })
+    .await
+}

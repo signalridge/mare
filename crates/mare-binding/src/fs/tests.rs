@@ -129,3 +129,84 @@ fn list_dir_entries_strict_surfaces_missing_and_unreadable_dirs() {
     assert!(non_strict.unwrap().is_empty());
     assert_eq!(strict.unwrap_err().kind(), std::io::ErrorKind::PermissionDenied);
 }
+
+#[test]
+fn anchored_root_rejects_symlinks_under_symlinked_ancestor_and_allows_normal_beneath_symlinks() {
+    let dir = tempfile::tempdir().unwrap();
+    let real_home = dir.path().join("real_home");
+    let alias_home = dir.path().join("alias_home");
+    let state_dir = real_home.join("state");
+    let inside_target = state_dir.join("inside_target");
+    std::fs::create_dir_all(&inside_target).unwrap();
+    std::os::unix::fs::symlink(&real_home, &alias_home).unwrap();
+
+    let alias_state = alias_home.join("state");
+    let q_link = state_dir.join("quarantine");
+    std::os::unix::fs::symlink(&inside_target, &q_link).unwrap();
+
+    let err = write_file(
+        &alias_state.join("quarantine/entry.jsonl"),
+        b"data\n",
+        WriteOptions { append: true, mode: Some(0o600), anchored_root: Some(&alias_state), ..Default::default() },
+        &None,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err.raw_os_error(), Some(libc::ELOOP) | Some(libc::ENOTDIR) | Some(libc::EXDEV))
+            || err.kind() == std::io::ErrorKind::PermissionDenied,
+        "unexpected error for symlinked quarantine under symlinked MARE_HOME: {err:?}"
+    );
+    assert_eq!(std::fs::read_dir(&inside_target).unwrap().count(), 0);
+
+    // Outside root via `..` must also be rejected.
+    let escape_err = write_file(
+        &alias_state.join("../escaped.jsonl"),
+        b"data\n",
+        WriteOptions { append: true, mode: Some(0o600), anchored_root: Some(&alias_state), ..Default::default() },
+        &None,
+    )
+    .unwrap_err();
+    assert_eq!(escape_err.kind(), std::io::ErrorKind::PermissionDenied);
+
+    // Explicit root itself being a symlink (e.g. MARE_HOME/state -> outside) must be rejected (O_NOFOLLOW).
+    let symlink_root = dir.path().join("symlink_state_home/state");
+    let outside_root = dir.path().join("outside_root");
+    std::fs::create_dir_all(symlink_root.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(&outside_root).unwrap();
+    std::os::unix::fs::symlink(&outside_root, &symlink_root).unwrap();
+    let root_link_err = write_file(
+        &symlink_root.join("quarantine/entry.jsonl"),
+        b"data\n",
+        WriteOptions { append: true, mode: Some(0o600), anchored_root: Some(&symlink_root), ..Default::default() },
+        &None,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(root_link_err.raw_os_error(), Some(libc::ELOOP) | Some(libc::ENOTDIR))
+            || root_link_err.kind() == std::io::ErrorKind::PermissionDenied,
+        "expected symlinked explicit root to be rejected, got: {root_link_err:?}"
+    );
+    assert_eq!(std::fs::read_dir(&outside_root).unwrap().count(), 0);
+
+    // Normal workspace write through a workspace-internal directory symlink (like file_guard new-file
+    // create with atomic + create_new) and through a file symlink must still succeed (0908 #11).
+    let ws = dir.path().join("ws");
+    let ws_real = ws.join("real_sub");
+    std::fs::create_dir_all(&ws_real).unwrap();
+    std::os::unix::fs::symlink(&ws_real, ws.join("link_sub")).unwrap();
+    let ws_canonical = dunce::canonicalize(&ws).unwrap();
+    write_file(
+        &ws.join("link_sub/new.txt"),
+        b"hello",
+        WriteOptions { atomic: true, create_new: true, ..Default::default() },
+        &Some(vec![ws_canonical.clone()]),
+    )
+    .unwrap();
+    assert_eq!(std::fs::read(ws_real.join("new.txt")).unwrap(), b"hello");
+
+    let file_link = ws.join("link_file.txt");
+    std::os::unix::fs::symlink(ws_real.join("new.txt"), &file_link).unwrap();
+    write_file(&file_link, b"updated", WriteOptions { atomic: true, ..Default::default() }, &Some(vec![ws_canonical]))
+        .unwrap();
+    assert_eq!(std::fs::read(ws_real.join("new.txt")).unwrap(), b"updated");
+}

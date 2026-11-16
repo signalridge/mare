@@ -125,6 +125,11 @@ function M.attachments_dir(path) end
 ---@return string
 function M.quarantine_path(state_dir, session_id) end
 
+--- Decode a string previously escaped by quarantine UTF-8 sanitization.
+---@param s string
+---@return string
+function M.unescape_quarantine_utf8(s) end
+
 --- Append failed session `entries` as JSONL to `path`, anchored to `root_dir` (refusing symlinks).
 ---@param path string
 ---@param entries table[]

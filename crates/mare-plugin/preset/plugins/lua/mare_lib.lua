@@ -378,16 +378,26 @@ function M.attachments_dir(path)
 	return (path:gsub("%.jsonl$", "")) .. ".attachments"
 end
 
+local ESCAPED_UTF8_MARKER = "[mare:escaped-utf8-v1]"
+
+local function has_escaped_marker_prefix(s)
+	return type(s) == "string" and s:sub(1, #ESCAPED_UTF8_MARKER) == ESCAPED_UTF8_MARKER
+end
+
 local function sanitize_utf8(s)
-	if utf8 and utf8.len(s) then
+	if utf8 and utf8.len(s) and not has_escaped_marker_prefix(s) then
 		return s
 	end
-	local out = {}
+	local out = { ESCAPED_UTF8_MARKER }
 	local i, n = 1, #s
 	while i <= n do
 		local c = s:byte(i)
 		if c < 0x80 then
-			out[#out + 1] = string.char(c)
+			if c == 0x5C then
+				out[#out + 1] = "\\\\"
+			else
+				out[#out + 1] = string.char(c)
+			end
 			i = i + 1
 		elseif c >= 0xC2 and c <= 0xDF and i + 1 <= n then
 			local c2 = s:byte(i + 1)
@@ -449,8 +459,10 @@ local function is_dense_array(t)
 	return true
 end
 
+local QUARANTINE_MAX_DEPTH = 256
+
 local function validate_json_keys(v, seen, depth)
-	if type(v) ~= "table" or seen[v] or depth >= 32 then
+	if type(v) ~= "table" or seen[v] or depth >= QUARANTINE_MAX_DEPTH then
 		return true
 	end
 	seen[v] = true
@@ -491,12 +503,15 @@ local function validate_json_keys(v, seen, depth)
 end
 
 local function sanitize_json_value(v, seen, depth)
+	if mare.json and v == mare.json.null then
+		return v
+	end
 	local t = type(v)
 	if t == "string" then
 		return sanitize_utf8(v)
 	elseif t == "number" then
 		if v ~= v or v == math.huge or v == -math.huge then
-			return tostring(v)
+			return (mare.json and mare.json.null) or nil
 		end
 		return v
 	elseif t == "boolean" then
@@ -505,20 +520,12 @@ local function sanitize_json_value(v, seen, depth)
 		if seen[v] then
 			return "<cycle>"
 		end
-		if depth >= 32 then
+		if depth >= QUARANTINE_MAX_DEPTH then
 			return "<max_depth>"
 		end
 		seen[v] = true
 		local n = #v
-		local is_arr = n > 0
-		if is_arr then
-			for k in pairs(v) do
-				if type(k) ~= "number" or k < 1 or k > n or k ~= math.floor(k) then
-					is_arr = false
-					break
-				end
-			end
-		end
+		local is_arr = (mare.json and mare.json.is_array and mare.json.is_array(v)) or is_dense_array(v)
 		local out = {}
 		if is_arr then
 			for i = 1, n do
@@ -540,14 +547,72 @@ local function sanitize_json_value(v, seen, depth)
 	end
 end
 
+--- Decode a string previously escaped by quarantine UTF-8 sanitization.
+function M.unescape_quarantine_utf8(s)
+	if not has_escaped_marker_prefix(s) then
+		return s
+	end
+	local out = {}
+	local i, n = #ESCAPED_UTF8_MARKER + 1, #s
+	while i <= n do
+		local c = s:byte(i)
+		if c == 0x5C and i + 1 <= n then
+			local next_c = s:byte(i + 1)
+			if next_c == 0x5C then
+				out[#out + 1] = "\\"
+				i = i + 2
+			elseif next_c == 0x78 and i + 3 <= n then
+				local hex = s:sub(i + 2, i + 3)
+				if hex:match("^[0-9a-fA-F][0-9a-fA-F]$") then
+					out[#out + 1] = string.char(tonumber(hex, 16))
+					i = i + 4
+				else
+					out[#out + 1] = "\\"
+					i = i + 1
+				end
+			else
+				out[#out + 1] = "\\"
+				i = i + 1
+			end
+		else
+			out[#out + 1] = s:sub(i, i)
+			i = i + 1
+		end
+	end
+	return table.concat(out)
+end
+
+local function needs_quarantine_sanitization(v, seen, depth)
+	local t = type(v)
+	if t == "string" then
+		return not (utf8 and utf8.len(v)) or has_escaped_marker_prefix(v)
+	elseif t ~= "table" or seen[v] or depth >= QUARANTINE_MAX_DEPTH then
+		return false
+	end
+	seen[v] = true
+	for _, val in pairs(v) do
+		if needs_quarantine_sanitization(val, seen, depth + 1) then
+			seen[v] = nil
+			return true
+		end
+	end
+	seen[v] = nil
+	return false
+end
+
 local function encode_quarantine_entry(entry)
 	local keys_ok, key_err = validate_json_keys(entry, {}, 0)
 	if not keys_ok then
 		return nil, key_err
 	end
-	local ok, line = pcall(mare.json.encode, entry)
-	if ok and type(line) == "string" then
-		return line, nil
+	local line
+	if not needs_quarantine_sanitization(entry, {}, 0) then
+		local encode_fn = (mare.json and mare.json.encode_strict) or mare.json.encode
+		local ok
+		ok, line = pcall(encode_fn, entry)
+		if ok and type(line) == "string" then
+			return line, nil
+		end
 	end
 	local ok_sanitized, sline = pcall(function()
 		return mare.json.encode(sanitize_json_value(entry, {}, 0))

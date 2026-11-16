@@ -241,23 +241,10 @@ fn install_write_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
                 let sync_boundary = sync_boundary?;
                 boundary_denied?;
                 let explicit_root = explicit_root?;
-                let beneath: Beneath = match (active_beneath, explicit_root) {
-                    (Some(roots), _) => Some(roots),
-                    (None, Some(root)) => {
-                        if !root.exists() {
-                            let private = mode.is_some_and(|m| m & 0o077 == 0);
-                            let res = if private {
-                                mare_shared::private::create_dir_all(&root)
-                            } else {
-                                std::fs::create_dir_all(&root)
-                            };
-                            if let Err(e) = res {
-                                return nil_err(&lua, e);
-                            }
-                        }
-                        Some(vec![crate::ossandbox::resolve(&root)])
-                    }
-                    (None, None) => None,
+                let (beneath, anchored_root): (Beneath, Option<PathBuf>) = match (active_beneath, explicit_root) {
+                    (Some(roots), _) => (Some(roots), None),
+                    (None, Some(root)) => (None, Some(root)),
+                    (None, None) => (None, None),
                 };
                 let r = tokio::task::spawn_blocking(move || {
                     if let Some(s) = &snap {
@@ -266,7 +253,14 @@ fn install_write_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
                     let r = write_file(
                         &path,
                         &data,
-                        WriteOptions { append, atomic, create_new, mode, sync_boundary: sync_boundary.as_deref() },
+                        WriteOptions {
+                            append,
+                            atomic,
+                            create_new,
+                            mode,
+                            sync_boundary: sync_boundary.as_deref(),
+                            anchored_root: anchored_root.as_deref(),
+                        },
                         &beneath,
                     );
                     if r.is_ok()
