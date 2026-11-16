@@ -286,3 +286,117 @@ async fn bail_returns_the_first_answer_in_registration_order_and_stops_there() {
     })
     .await
 }
+
+const CFG: &str = r#"return { name = "cfg", config_schema = { greeting = { type = "string", default = "default", desc = "a greeting" } },
+  apply = function(ctx, cfg)
+    mare._cfg_applied = (mare._cfg_applied or 0) + 1
+    mare._greeting = cfg.greeting
+  end }"#;
+const OTHER: &str =
+    r#"return { name = "other", apply = function() mare._other_applied = (mare._other_applied or 0) + 1 end }"#;
+
+/// A host reading init.lua (and the user plugins), with `init` written first.
+async fn configured(env: &TestEnv, init: &str) -> Arc<mare_host::Host> {
+    std::fs::create_dir_all(env.config_dir()).unwrap();
+    std::fs::write(env.config_dir().join("init.lua"), init).unwrap();
+    let b = env.host().user_config(false).no_session();
+    let h = mare_host::Host::new(b.opts).await.unwrap();
+    expose(&h);
+    h
+}
+
+fn set_init(env: &TestEnv, init: &str) {
+    std::fs::write(env.config_dir().join("init.lua"), init).unwrap();
+}
+
+/// An edit that does not evaluate keeps the running configuration (and its plugins); the next
+/// valid edit applies. dsh packages/boot/app-boot/tests/config-reload.spec.ts:63 ("keeps the last
+/// good tree instead of throwing, then applies the next valid edit").
+#[tokio::test]
+async fn a_broken_config_edit_keeps_the_last_good_one_and_the_next_valid_edit_applies() {
+    local(async {
+        let env = TestEnv::new().await;
+        write_plugin(&env, "cfg", CFG);
+        let h = configured(&env, r#"mare.plugin("cfg", { greeting = "one" })"#).await;
+        assert_eq!(eval::<String>(&h, "return mare._greeting").await, "one", "{}", problems(&h));
+        set_init(&env, r#"mare.plugin("cfg", { greeting = "two" "#);
+        let broken = h.reload_config().await;
+        let (still, active): (String, bool) = eval(
+            &h,
+            "local a = false for _, p in ipairs(C:plugins()) do if p.name == 'cfg' then a = p.active end end return mare._greeting, a",
+        )
+        .await;
+        set_init(&env, r#"mare.plugin("cfg", { greeting = "three" })"#);
+        h.reload_config().await.unwrap();
+        let next: String = eval(&h, "return mare._greeting").await;
+        h.shutdown().await;
+        assert!(broken.is_err(), "a broken init.lua must be reported");
+        assert_eq!((still.as_str(), active), ("one", true), "the running plugin keeps the last good config");
+        assert_eq!(next, "three", "the next valid edit applies");
+    })
+    .await
+}
+
+/// A value of the wrong type for a plugin's config is refused and the plugin keeps its previous
+/// config; a corrected edit applies. dsh config-reload.spec.ts:232 ("keeps the previous fiber
+/// config after schema rejection and retries a valid edit").
+#[tokio::test]
+#[ignore = "config_schema: a plugin's config is not validated (SPEC 9.x; no implementation yet) — a wrong-typed value is accepted at startup and on reload"]
+async fn a_rejected_plugin_config_keeps_the_previous_one_and_a_corrected_edit_applies() {
+    local(async {
+        let env = TestEnv::new().await;
+        write_plugin(&env, "cfg", CFG);
+        let h = configured(&env, r#"mare.plugin("cfg", { greeting = "one" })"#).await;
+        set_init(&env, r#"mare.plugin("cfg", { greeting = 42 })"#);
+        let _ = h.reload_config().await;
+        let kept: Option<String> = eval(&h, "return type(mare._greeting) == 'string' and mare._greeting or nil").await;
+        set_init(&env, r#"mare.plugin("cfg", { greeting = "fixed" })"#);
+        h.reload_config().await.unwrap();
+        let fixed: String = eval(&h, "return mare._greeting").await;
+        let p = problems(&h);
+        h.shutdown().await;
+        assert_eq!(kept.as_deref(), Some("one"), "a rejected config replaced the running one: {p}");
+        assert_eq!(fixed, "fixed");
+    })
+    .await
+}
+
+/// Changing one plugin's config restarts that plugin only. Batch 10 §2.6 ("对该插件的 entry 做
+/// update({ config })"); cordis-lua test/core/update_spec.lua (Cordis update.spec.ts).
+#[tokio::test]
+async fn a_config_change_restarts_only_the_plugin_it_belongs_to() {
+    local(async {
+        let env = TestEnv::new().await;
+        write_plugin(&env, "cfg", CFG);
+        write_plugin(&env, "other", OTHER);
+        let h = configured(&env, r#"mare.plugin("cfg", { greeting = "one" })"#).await;
+        set_init(&env, r#"mare.plugin("cfg", { greeting = "two" })"#);
+        h.reload_config().await.unwrap();
+        let (greeting, cfg_n, other_n): (String, i64, i64) =
+            eval(&h, "return mare._greeting, mare._cfg_applied, mare._other_applied").await;
+        h.shutdown().await;
+        assert_eq!((greeting.as_str(), cfg_n), ("two", 2), "the changed plugin restarts with its new config");
+        assert_eq!(other_n, 1, "an unrelated plugin was restarted by another plugin's config change");
+    })
+    .await
+}
+
+/// A plugin turned off after it ran is reported inactive by the status query (and its effects are
+/// gone). dsh packages/extensions/tool-cordis/tests/config.spec.ts:98.
+#[tokio::test]
+#[ignore = "CK-2: disabled rows via loader apply_rows — today reload_config leaves a running plugin active after `enabled = false` (at startup the same config keeps it off)"]
+async fn a_plugin_turned_off_after_running_is_reported_inactive() {
+    local(async {
+        let env = TestEnv::new().await;
+        write_plugin(&env, "cfg", CFG);
+        let h = configured(&env, r#"mare.plugin("cfg", { greeting = "one" })"#).await;
+        set_init(&env, r#"mare.plugin("cfg", { enabled = false })"#);
+        h.reload_config().await.unwrap();
+        let active: Option<bool> =
+            eval(&h, "for _, p in ipairs(C:plugins()) do if p.name == 'cfg' then return p.active end end return nil")
+                .await;
+        h.shutdown().await;
+        assert_eq!(active, Some(false), "the status query must list it, inactive");
+    })
+    .await
+}
