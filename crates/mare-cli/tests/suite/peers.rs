@@ -881,7 +881,11 @@ fn inbound_message_approved_during_compaction_is_rejected_not_delivered() {
     );
     let _wd = watchdog(s.child.id(), 45);
     let mut c = s.peer();
-    s.primary.call("events.subscribe", json!({ "include": ["compact/start", "compact/end"] }), |_| json!(null));
+    s.primary.call(
+        "events.subscribe",
+        json!({ "include": ["compact/start", "compact/end", "peer/released", "peer/rejected"] }),
+        |_| json!(null),
+    );
     for msg in ["msg 1", "msg 2", "msg 3"] {
         s.primary.call("prompt", json!({ "text": msg, "wait": true }), |_| json!(null));
     }
@@ -926,6 +930,21 @@ fn inbound_message_approved_during_compaction_is_rejected_not_delivered() {
     );
     let reason = status["params"]["reason"].as_str().unwrap_or("");
     assert!(reason.contains("compaction in progress"), "expected compaction rejection reason, got: {status}");
+
+    // Public events must match the final status: peer/rejected emitted, peer/released NOT emitted.
+    let mut saw_rejected = false;
+    let t0 = Instant::now();
+    while !saw_rejected {
+        assert!(t0.elapsed() < Duration::from_secs(10), "expected peer/rejected event");
+        let m = s.primary.read();
+        if m["method"] == "event" {
+            let ty = m["params"]["type"].as_str().unwrap_or("");
+            assert_ne!(ty, "peer/released", "rejected peer message must not emit peer/released: {m}");
+            if ty == "peer/rejected" {
+                saw_rejected = true;
+            }
+        }
+    }
 
     // Clean up compaction.
     s.primary.call("abort", json!({}), |_| json!(null));

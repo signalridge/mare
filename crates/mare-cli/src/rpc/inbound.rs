@@ -114,10 +114,15 @@ pub(super) async fn inbound_message(
         };
         let delivered = matches!(ask.await, Ok(Some(1)));
         let (status, reason) = if delivered {
-            host.emit_json("peer/released", payload.clone()).await;
             match deliver_inbound(&host, &text, &payload, queue_only).await {
-                Ok(()) => ("delivered", None),
-                Err(err) => ("rejected", Some(err)),
+                Ok(()) => {
+                    host.emit_json("peer/released", payload.clone()).await;
+                    ("delivered", None)
+                }
+                Err(err) => {
+                    host.emit_json("peer/rejected", payload.clone()).await;
+                    ("rejected", Some(err))
+                }
             }
         } else {
             host.emit_json("peer/rejected", payload.clone()).await;
