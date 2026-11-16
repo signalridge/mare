@@ -24,33 +24,38 @@ impl Host {
     /// effective config, reload only plugins whose opts changed and notify changed core options.
     /// Returns `{changed = {...}, reloaded = {...}, warnings = {...}}`.
     pub async fn reload_config(self: &Arc<Self>) -> Result<serde_json::Value> {
-        let _reload_guard = self.reload_gate.try_lock().map_err(|_| {
+        // owned and shared: a slot sync below outlives this call if its caller is cancelled
+        let gate = std::rc::Rc::new(self.reload_gate.clone().try_lock_owned().map_err(|_| {
             anyhow::anyhow!("reload already in progress or a model request is active; retry afterwards")
-        })?;
+        })?);
         self.reload_active.set(true);
         let _activity = ReloadActivity(&self.reload_active);
         self.reload_epoch.set(self.reload_epoch.get().wrapping_add(1));
         let (old, new, mut changed) = self.reevaluate().await?;
         let mut reloaded = vec![];
         let mut failures = vec![];
-        // `plugins.preset` or a slot's `enabled` changed: the plugin set is resolved again as at
-        // startup (SPEC 5.8.2 第 3 条), loading and unloading through the ordinary path
+        // `plugins.preset` or a slot's `enabled` changed (or an earlier sync did not finish): the
+        // plugin set is resolved again as at startup (SPEC 5.8.2 第 3 条). The sync runs in a task
+        // of its own holding the reload gate, marked pending before its first suspension point:
+        // closing the slot of the plugin that runs this reload (`commands`) disposes the caller,
+        // not the sync, and a sync cut short is retried by the next `/reload config`.
         let mut started = vec![];
-        if slot_state(&old) != slot_state(&new) {
-            let sync = self.sync_definitions(&new).await;
+        if slot_state(&old) != slot_state(&new) || self.slot_sync_pending.get() {
+            self.slot_sync_pending.set(true);
+            let this = self.clone();
+            let held = gate.clone();
+            let config = new.clone();
+            let sync = tokio::task::spawn_local(async move {
+                let _held = held;
+                let out = this.run_slot_sync(&config).await;
+                this.slot_sync_pending.set(false);
+                out
+            });
+            let (added, notices) = sync.await.map_err(|e| anyhow::anyhow!("slot sync: {e}"))?;
             changed.push("plugins (slots)".into());
-            for n in &sync.replaced {
-                if let Err(e) = self.kernel.reload(Some(n)).await {
-                    failures.push(format!("plugin {n} reload failed: {e}"));
-                }
-            }
-            if let Err(e) = self.kernel.start().await {
-                failures.push(format!("starting plugins: {e}"));
-            }
-            failures.extend(sync.notices);
-            self.plugin_failures.borrow_mut().extend(sync.failures);
-            reloaded.extend(sync.added.iter().cloned());
-            started = sync.added;
+            failures.extend(notices);
+            reloaded.extend(added.iter().cloned());
+            started = added;
         }
         // plugins whose opts changed → reload just those (and their dependents)
         let empty = serde_json::json!({});
@@ -248,7 +253,8 @@ impl Host {
         );
         // a kept definition is still subject to its slot (closed, or left out by the preset)
         defs.extend(kept.into_iter().filter(|d| {
-            !refusals.iter().any(|r| r.name == d.name)
+            // a refusal stops only a kept definition from the refused source
+            !refusals.iter().any(|r| r.name == d.name && r.source.origin == d.source.origin)
                 && mare_plugin::loader::slot_enabled(
                     &d.name,
                     d.source.origin == mare_kernel::Origin::Builtin,
@@ -278,4 +284,33 @@ fn slot_state(config: &serde_json::Value) -> (Option<String>, std::collections::
         .filter_map(|(name, v)| v.get("enabled").and_then(|e| e.as_bool()).map(|e| (name.clone(), e)))
         .collect();
     (preset, enabled)
+}
+
+impl Host {
+    /// The slot sync of a `/reload config` (called with the reload gate held): resolve the set,
+    /// reload replaced definitions inside the held lock, start the added ones. Returns the added
+    /// names and the notices.
+    async fn run_slot_sync(self: &Arc<Self>, config: &serde_json::Value) -> (Vec<String>, Vec<String>) {
+        let sync = self.sync_definitions(config).await;
+        let mut notices = sync.notices;
+        for n in &sync.replaced {
+            match self.kernel.reload_report_in_host_transaction(Some(n)).await {
+                Ok(report) => {
+                    if !report.failures.is_empty() {
+                        self.reload_retry.borrow_mut().insert(n.clone());
+                    }
+                    notices.extend(report.failures);
+                }
+                Err(e) => {
+                    self.reload_retry.borrow_mut().insert(n.clone());
+                    notices.push(format!("plugin {n} reload failed: {e}"));
+                }
+            }
+        }
+        if let Err(e) = self.kernel.start().await {
+            notices.push(format!("starting plugins: {e}"));
+        }
+        self.plugin_failures.borrow_mut().extend(sync.failures);
+        (sync.added, notices)
+    }
 }

@@ -509,3 +509,69 @@ async fn preset_minimal_keeps_every_builtin_provider_by_name() {
     })
     .await
 }
+
+// ---- cfg-r2 ----
+
+/// cfg-r2 must-fix 1: trusting a project whose config turns on `minimal` and whose plugin
+/// replaces `review` (`override = true`) really runs the project's plugin — the replacement is
+/// reloaded inside the config reload that already holds the reload lock.
+#[tokio::test]
+async fn trusting_a_project_that_changes_the_preset_runs_its_replacement() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.config_dir()).unwrap();
+        std::fs::write(env.config_dir().join("init.lua"), "mare.setup { model = 'faux/echo' }\n").unwrap();
+        let dir = env.cwd.join(".mare/plugins");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(env.cwd.join(".mare/init.lua"), "mare.setup { plugins = { preset = 'minimal' } }\n").unwrap();
+        std::fs::write(
+            dir.join("review.lua"),
+            "return { name = 'review', override = true, apply = function() mare.g.proj_review = true end }",
+        )
+        .unwrap();
+        let mut b = env.host().user_config(false).args(json!({ "no_session": true, "trust": "undecided" }));
+        b.opts.project_trusted = false;
+        let h = b.build().await;
+        assert_eq!(slot(&h, "review"), Some(("builtin".to_string(), true)));
+        h.answer_trust(mare_host::TrustChoice::Trust).await.unwrap();
+        assert!(eval::<bool>(&h, "return mare.g.proj_review == true").await, "the project's replacement ran");
+        assert_eq!(slot(&h, "review"), Some(("project".to_string(), true)));
+        assert!(!active(&h, "jobs"), "the project's preset applies");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// cfg-r2 must-fix 2: a real `/reload config` (run by the `commands` plugin) that closes the
+/// `commands` slot still finishes the slot sync — the other slot change in the same config takes
+/// effect although the reload's caller is disposed on the way — and nothing is left half done.
+#[tokio::test]
+async fn reload_config_that_closes_the_commands_slot_finishes_the_slot_sync() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.config_dir()).unwrap();
+        let init = env.config_dir().join("init.lua");
+        std::fs::write(&init, "mare.setup { model = 'faux/echo' }\n").unwrap();
+        let h = env.host().user_config(false).no_session().build().await;
+        expose(&h);
+        global(&h, "CM", h.service_table("commands").unwrap());
+        std::fs::write(
+            &init,
+            "mare.setup { model = 'faux/echo', plugins = { commands = { enabled = false }, query = { enabled = false } } }\n",
+        )
+        .unwrap();
+        exec(&h, "CM:run(nil, '/reload config')").await;
+        wait_until(WAIT_SECS, "the slot sync", || {
+            let h = h.clone();
+            async move { !active(&h, "commands") && !active(&h, "query") }
+        })
+        .await;
+        // (`query` starts before `commands`, so it is disposed after it)
+        // the same config again: nothing pending, nothing changes
+        let again = h.reload_config().await.unwrap();
+        assert!(!again["changed"].to_string().contains("slots"), "{again}");
+        assert!(!active(&h, "query") && !active(&h, "commands"));
+        h.shutdown().await;
+    })
+    .await
+}

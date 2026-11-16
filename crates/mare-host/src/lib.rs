@@ -72,6 +72,9 @@ pub struct Host {
     reload_epoch: std::cell::Cell<u64>,
     /// A full reload can also fail before/after plugin activation (packages and hooks).
     reload_full_incomplete: std::cell::Cell<bool>,
+    /// A slot sync (`plugins.preset` / `enabled` changed) started and has not finished: the next
+    /// `/reload config` runs it again even with an unchanged config.
+    slot_sync_pending: std::cell::Cell<bool>,
     /// What startup couldn't provide besides plugins (unavailable packages, package hooks,
     /// SPEC §3.3): requests are refused until a full /reload completes (whose own package
     /// failures then block as `reload_full_incomplete`).

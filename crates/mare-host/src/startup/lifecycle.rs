@@ -268,6 +268,7 @@ impl Host {
             reload_retry: std::cell::RefCell::new(std::collections::BTreeSet::new()),
             reload_epoch: std::cell::Cell::new(0),
             reload_full_incomplete: std::cell::Cell::new(false),
+            slot_sync_pending: std::cell::Cell::new(false),
             startup_blocked: std::cell::RefCell::new(blocked),
             plugin_failures: std::cell::RefCell::new(failures),
             reloaded: std::cell::Cell::new(false),
