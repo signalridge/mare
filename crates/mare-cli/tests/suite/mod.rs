@@ -32,6 +32,7 @@ mod net_proxy_linux;
 mod operability;
 mod output_schema;
 mod packages;
+mod peer_source;
 mod peers;
 mod permissions;
 mod plugins;

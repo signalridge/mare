@@ -1287,3 +1287,46 @@ fn primary_and_readonly_peer_audits_never_expose_rewrite_only_execution_data() {
     drop(peer);
     session.shutdown();
 }
+
+/// Sends `text` as an inbound peer message, confirms it on the primary's dialog and returns the
+/// sender's `peer.message_status`.
+fn deliver_confirmed(s: &mut Session, text: &str, queue_only: bool) -> Value {
+    let mut c = s.peer();
+    let r =
+        c.call("peer.message", json!({ "from": { "name": "alice" }, "text": text, "queueOnly": queue_only }), |_| {
+            json!(null)
+        });
+    assert_eq!(r["result"]["status"], "held", "{r}");
+    let t0 = Instant::now();
+    let ask = loop {
+        assert!(t0.elapsed() < Duration::from_secs(30), "the receiving user was never asked");
+        let m = s.primary.read();
+        if m["method"] == "ui.select" {
+            break m;
+        }
+    };
+    s.primary.send(json!({ "jsonrpc": "2.0", "id": ask["id"], "result": { "index": 0 } }));
+    let t0 = Instant::now();
+    loop {
+        assert!(t0.elapsed() < Duration::from_secs(60), "sender got no status");
+        let m = c.read();
+        if m["method"] == "peer.message_status" {
+            return m["params"].clone();
+        }
+    }
+}
+
+/// b44 A1-rebased #2: when the agent does not take an accepted message, the sender is told it
+/// was rejected (with the reason), never "delivered".
+#[test]
+fn an_inbound_message_the_agent_refuses_is_not_reported_delivered() {
+    let refuse = r#"return { name = "refuse-follow-up", apply = function(ctx)
+        ctx:on("frontend/follow-up", function() return { error = "refused by test" } end, { priority = 1000 })
+    end }"#;
+    let mut s = session_env(json!([]), "", true, &[], &[("refuse-follow-up.lua", refuse)]);
+    let _wd = watchdog(s.child.id(), 60);
+    let status = deliver_confirmed(&mut s, "queue this", true);
+    assert_eq!(status["status"], "rejected", "{status}");
+    assert!(status["reason"].as_str().is_some_and(|r| r.contains("delivery failed")), "{status}");
+    s.shutdown();
+}

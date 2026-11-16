@@ -169,13 +169,15 @@ return function(D)
 				table.insert(msg.content, img)
 			end
 		end
+		-- the host's control fields are attached after the content is projected: they are its
+		-- classification, not user data a registered value may rewrite
+		msg = mare.projection.project(msg)
 		if type(source) == "string" and source ~= "" then
 			msg.source = source
 		end
 		if peer_message == true then
 			msg.peer_message = true
 		end
-		msg = mare.projection.project(msg)
 		return ctx:waterfall("input/transform", msg) or msg
 	end
 

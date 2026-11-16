@@ -112,17 +112,20 @@ pub(super) async fn inbound_message(
             t.set("wait_kind", "peer")?;
             f.call_async::<Option<i64>>(t).await
         };
-        let delivered = matches!(ask.await, Ok(Some(1)));
-        let status = if delivered {
+        let accepted = matches!(ask.await, Ok(Some(1)));
+        let (status, reason) = if accepted {
             host.emit_json("peer/released", payload.clone()).await;
-            deliver_inbound(&host, &text, &payload, queue_only).await;
-            "delivered"
+            // the sender hears "delivered" only when the agent really took the message
+            match deliver_inbound(&host, &text, &payload, queue_only).await {
+                Ok(()) => ("delivered", None),
+                Err(e) => ("rejected", Some(format!("delivery failed: {e}"))),
+            }
         } else {
             host.emit_json("peer/rejected", payload.clone()).await;
-            "rejected"
+            ("rejected", None)
         };
         if let Some(c) = weak.upgrade() {
-            let notification = proto::PeerMessageStatus { id: mid, status: status.into(), reason: None };
+            let notification = proto::PeerMessageStatus { id: mid, status: status.into(), reason };
             c.notify(methods::PEER_MESSAGE_STATUS, serde_json::to_value(notification).unwrap());
         }
     });
@@ -164,11 +167,11 @@ fn escape_peer_data(text: &str) -> String {
 }
 
 /// Hand an accepted inbound message to the agent: a new turn when idle (unless `queue_only`),
-/// queued while busy or queue-only.
-async fn deliver_inbound(host: &Arc<Host>, text: &str, payload: &J, queue_only: bool) {
+/// queued while busy or queue-only. Err = the agent refused the queued message.
+async fn deliver_inbound(host: &Arc<Host>, text: &str, payload: &J, queue_only: bool) -> Result<(), String> {
     host.emit_json("peer/message", payload.clone()).await;
     if queue_only || host.is_busy().await {
-        let _ = host.follow_up_with(text, json!({ "source": "peer", "peer_message": true })).await;
+        host.follow_up_with(text, json!({ "source": "peer", "peer_message": true })).await.map_err(|e| e.to_string())
     } else {
         // a plain prompt (not `submit`: a leading `/` in the text must never run a command)
         let h = host.clone();
@@ -178,6 +181,7 @@ async fn deliver_inbound(host: &Arc<Host>, text: &str, payload: &J, queue_only: 
         tokio::task::spawn_local(async move {
             let _ = h.prompt(&t, opts).await;
         });
+        Ok(())
     }
 }
 
