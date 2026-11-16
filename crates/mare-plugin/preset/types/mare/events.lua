@@ -33,6 +33,8 @@
 --   content = table[], ...}, result_status = "success"|"error"|"denied"|"cancelled"|"persist-failed",
 --   execution_status = "unknown"} (`call.id` is non-empty and equals `message.tool_call_id`),
 -- agent/end {text, messages, usage, error?, error_kind?, termination_reason, not_sent?, turn_id?}, agent/error {error},
+-- agent/settled {turn_id, busy} (after every agent/end listener of that run returned; busy = another
+--   run or an outer agent/end dispatch is still in progress),
 -- agent/request-error {error?, kind?}, agent/notice {level, text}, agent/steer {text},
 -- agent/persist (bail {message, durable}: the session stores the message),
 -- agent/request / agent/request-end / agent/request-aborted (bail {request_id, attempt, durable}:

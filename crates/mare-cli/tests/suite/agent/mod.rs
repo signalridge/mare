@@ -4,4 +4,5 @@
 mod events;
 mod models;
 mod queue;
+mod settled;
 mod turns;

@@ -56,12 +56,24 @@ end
 local function publish_end(s, res, turn_id)
 	local ended_token = s.A.token
 	res.turn_id = turn_id
-	s.ctx:emit("agent/end", res)
+	-- `agent/end` dispatches still running (an end listener may run a whole nested prompt).
+	s.settling = s.settling + 1
+	do
+		local _guard <close> = setmetatable({}, {
+			__close = function()
+				s.settling = s.settling - 1
+			end,
+		})
+		s.ctx:emit("agent/end", res)
+	end
 	-- Cancelled end listeners cannot immediately restart an automatic chain. Once
 	-- that boundary settles, a later explicit resume may use idle admission again.
 	if s.A.token == ended_token and ended_token and ended_token:is_cancelled() and not s.A.busy then
 		s.A.token = nil
 	end
+	-- After every end listener returned: busy when another run, or an outer end dispatch, is
+	-- still in progress (listeners wanting "idle" wait for busy == false).
+	s.ctx:emit("agent/settled", { turn_id = turn_id, busy = s.A.busy or s.settling > 0 })
 end
 
 local function claim_prompt(s, opts)
@@ -490,6 +502,7 @@ return function(D)
 		ctx = D.ctx,
 		cfg = D.cfg,
 		A = D.A,
+		settling = 0,
 		append = D.persist.append,
 		persist = D.persist.persist,
 		orphans = D.persist.orphans,

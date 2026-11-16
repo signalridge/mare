@@ -186,6 +186,7 @@ end)
 | `agent/tool-end` | notify | `{ call, result }` |
 | `agent/turn-end` | notify | `{ message, results, usage }` |
 | `agent/end` | notify | `{ messages, error }` |
+| `agent/settled` | notify | `{ turn_id, busy }`。その実行の `agent/end` リスナーがすべて戻った後に発行。別の実行や外側の `agent/end` 配信が続いている間は `busy` が true。 |
 | `agent/error` | notify | `{ error }` |
 | `agent/turn-stopping` | bail | メッセージを返すと、ループが続行されます。 |
 | `request/prepare` | checked notify | `{ model, cancel }`。プロンプトの最初のリクエストの前。エラーはリクエストを止めます。 |

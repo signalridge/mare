@@ -186,6 +186,7 @@ Payloads are Lua tables. This is not the full list; the comments in the runtime 
 | `agent/tool-end` | notify | `{ call, result }` |
 | `agent/turn-end` | notify | `{ message, results, usage }` |
 | `agent/end` | notify | `{ messages, error }` |
+| `agent/settled` | notify | `{ turn_id, busy }`, after every `agent/end` listener of that run returned; `busy` is true while another run or an outer `agent/end` dispatch is still in progress. |
 | `agent/error` | notify | `{ error }` |
 | `agent/turn-stopping` | bail | Return a message to keep the loop going. |
 | `request/prepare` | checked notify | `{ model, cancel }`, before the first request of a prompt. An error stops the request. |

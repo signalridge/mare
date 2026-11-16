@@ -186,6 +186,7 @@ end)
 | `agent/tool-end` | 通知 | `{ call, result }` |
 | `agent/turn-end` | 通知 | `{ message, results, usage }` |
 | `agent/end` | 通知 | `{ messages, error }` |
+| `agent/settled` | 通知 | `{ turn_id, busy }`，在该次运行的 `agent/end` 监听器全部返回之后发出；另一次运行或外层 `agent/end` 派发仍在进行时 `busy` 为 true。 |
 | `agent/error` | 通知 | `{ error }` |
 | `agent/turn-stopping` | bail | 返回一条消息可使循环继续。 |
 | `request/prepare` | 受检通知 | `{ model, cancel }`，在一个提示词的第一个请求之前。错误会停止请求。 |

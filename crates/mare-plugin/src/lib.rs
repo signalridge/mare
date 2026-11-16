@@ -764,6 +764,7 @@ mod tests {
         assert!(events_lua.contains(
             "agent/end {text, messages, usage, error?, error_kind?, termination_reason, not_sent?, turn_id?}"
         ));
+        assert!(events_lua.contains("agent/settled {turn_id, busy}"));
         assert!(events_lua.contains("permission/changed {preset?, label?, partial?}"));
         assert!(events_lua.contains("\"start\"|\"resume\"|\"new\"|\"fork\""));
         assert!(events_lua.contains("agent/message-start {message}"));
