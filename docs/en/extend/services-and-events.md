@@ -202,8 +202,8 @@ Payloads are Lua tables. This is not the full list; the comments in the runtime 
 | `tool/after` | waterfall | Change a result after the tool ran. `result.sandbox_denials` lists refusals. |
 | `provider/request` | waterfall | `{ provider, url, headers, body, model }` before it is sent. |
 | `model/changed` | notify | `{ ref, provider, id }` |
-| `usage/changed` | notify | Token or cost totals changed. |
-| `llm/usage` | notify | Usage after every provider request. |
+| `usage/changed` | notify | Token or cost totals changed (`input`, `output`, `cache_read`, `cache_write`, `cache_write_1h?` subset of `cache_write`, `cost`, `cost_unknown?`, …). |
+| `llm/usage` | notify | Usage after every provider request (`usage.cache_write_1h?` subset of `cache_write`, `usage.cost?`). |
 | `compact/before` | bail | `false` cancels a compaction. |
 | `compact/end` | notify | `{ summary, tokens_before, tokens_after, error, ... }` |
 | `option/changed` | notify | `{ name, value }` after `mare.o.<name> = value` or a reload. |

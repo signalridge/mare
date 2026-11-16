@@ -19,6 +19,7 @@ return {
 			cache_write = 0,
 			cache_write_1h = 0,
 			cost = 0,
+			cost_unknown = false,
 			requests = 0,
 			-- requests billed to a subscription (ChatGPT plan): no per-token cost
 			subscription_requests = 0,
@@ -29,7 +30,6 @@ return {
 		}
 		local limits = {} -- provider -> latest rate-limit snapshot {primary, secondary, …, at}
 		local unassigned = {} -- late usage is kept in memory, never attributed to a different session
-		local cost_unknown = false
 		local usage_cost = require("mare_lib").usage_cost
 
 		local function warn_unsaved(detail)
@@ -42,9 +42,8 @@ return {
 
 		local function zero()
 			for k in pairs(U) do
-				U[k] = 0
+				U[k] = k == "cost_unknown" and false or 0
 			end
-			cost_unknown = false
 		end
 
 		--- add one request's usage; `ctx_too` = it occupies the conversation's window
@@ -62,7 +61,7 @@ return {
 				if req_cost ~= nil then
 					U.cost = U.cost + req_cost
 				else
-					cost_unknown = true
+					U.cost_unknown = true
 				end
 			end
 			if side then
@@ -117,8 +116,8 @@ return {
 			if U.subscription_requests > 0 and billed == 0 then
 				return "subscription, not billed"
 			end
-			local s = (cost_unknown and U.cost == 0) and "unknown" or fmt:format(U.cost)
-			if cost_unknown and U.cost > 0 then
+			local s = (U.cost_unknown and U.cost == 0) and "unknown" or fmt:format(U.cost)
+			if U.cost_unknown and U.cost > 0 then
 				s = s .. " (incomplete)"
 			end
 			if U.subscription_requests > 0 then

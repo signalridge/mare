@@ -307,10 +307,29 @@ function M.new_parser(sink, on_error, opts)
 	local P = {
 		blocks = {},
 		usage = { input = 0, output = 0, cache_read = 0, cache_write = 0 },
+		cache_write_reported = false,
 		stop = nil,
 		error = nil,
 		done = false,
 	}
+
+	local function apply_cache_write(u)
+		local reported = type(u.cache_creation_input_tokens) == "number" and u.cache_creation_input_tokens or nil
+		if reported ~= nil then
+			P.cache_write_reported = true
+			P.usage.cache_write = reported
+		end
+		local cc = type(u.cache_creation) == "table" and u.cache_creation or nil
+		if cc and type(cc.ephemeral_1h_input_tokens) == "number" then
+			P.usage.cache_write_1h = cc.ephemeral_1h_input_tokens
+			if not P.cache_write_reported then
+				local m5 = type(cc.ephemeral_5m_input_tokens) == "number" and cc.ephemeral_5m_input_tokens or 0
+				P.usage.cache_write = m5 + cc.ephemeral_1h_input_tokens
+			end
+		elseif cc and type(cc.ephemeral_5m_input_tokens) == "number" and not P.cache_write_reported then
+			P.usage.cache_write = cc.ephemeral_5m_input_tokens + (P.usage.cache_write_1h or 0)
+		end
+	end
 
 	function P.feed(ev)
 		local d = mare.json.decode(ev.data)
@@ -322,11 +341,9 @@ function M.new_parser(sink, on_error, opts)
 			local u = d.message and d.message.usage or {}
 			P.usage.input = u.input_tokens or 0
 			P.usage.cache_read = u.cache_read_input_tokens or 0
-			P.usage.cache_write = u.cache_creation_input_tokens or 0
-			local cc = type(u.cache_creation) == "table" and u.cache_creation or nil
-			if cc and type(cc.ephemeral_1h_input_tokens) == "number" then
-				P.usage.cache_write_1h = cc.ephemeral_1h_input_tokens
-			end
+			P.usage.cache_write = 0
+			P.cache_write_reported = false
+			apply_cache_write(u)
 			P.usage.output = u.output_tokens or 0
 		elseif t == "content_block_start" then
 			local cb = d.content_block or {}
@@ -412,11 +429,7 @@ function M.new_parser(sink, on_error, opts)
 			P.usage.input = num(u.input_tokens) or P.usage.input
 			P.usage.output = num(u.output_tokens) or P.usage.output
 			P.usage.cache_read = num(u.cache_read_input_tokens) or P.usage.cache_read
-			P.usage.cache_write = num(u.cache_creation_input_tokens) or P.usage.cache_write
-			local cc = type(u.cache_creation) == "table" and u.cache_creation or nil
-			if cc and type(cc.ephemeral_1h_input_tokens) == "number" then
-				P.usage.cache_write_1h = cc.ephemeral_1h_input_tokens
-			end
+			apply_cache_write(u)
 			local details = type(u.output_tokens_details) == "table" and u.output_tokens_details or {}
 			P.usage.reasoning = num(details.thinking_tokens) or P.usage.reasoning
 			if opts and opts.is_openrouter then

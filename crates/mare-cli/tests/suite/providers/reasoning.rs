@@ -613,3 +613,260 @@ async fn opencode_go_replays_the_reasoning_item_of_a_tool_call_turn() {
     })
     .await
 }
+
+fn anthropic_sse(events: &[Value]) -> String {
+    events
+        .iter()
+        .map(|ev| format!("event: {}\ndata: {ev}\n\n", ev["type"].as_str().unwrap_or("message")))
+        .collect::<Vec<_>>()
+        .join("")
+}
+
+/// usage-r2 #1: Anthropic `message_delta` with `cache_creation.ephemeral_1h_input_tokens` and
+/// omitted `cache_creation_input_tokens` must reconstruct `cache_write` rather than pricing 1h
+/// writes at $0, and inconsistent `cache_write_1h > cache_write` must return `nil` (unknown).
+#[tokio::test]
+async fn anthropic_partial_message_delta_1h_only_and_inconsistent_totals() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let partial_delta = anthropic_sse(&[
+            json!({
+                "type": "message_start",
+                "message": {
+                    "id": "msg_partial",
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [],
+                    "model": "claude-sonnet-5-5",
+                    "stop_reason": null,
+                    "usage": { "input_tokens": 0, "output_tokens": 0 }
+                }
+            }),
+            json!({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}),
+            json!({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "ok"}}),
+            json!({"type": "content_block_stop", "index": 0}),
+            json!({
+                "type": "message_delta",
+                "delta": {"stop_reason": "end_turn"},
+                "usage": {
+                    "output_tokens": 0,
+                    "cache_creation": { "ephemeral_1h_input_tokens": 1_000_000 }
+                }
+            }),
+            json!({"type": "message_stop"}),
+        ]);
+        server.route("/anthropic", vec![Resp::sse(partial_delta)]);
+        let h = provider_host(&mut env, &server, json!({})).await;
+        expose(&h);
+        global(&h, "USAGE", h.service_table("usage").unwrap());
+        let msg = ask(&h, "anthropic/claude-sonnet-5-5").await;
+        assert_eq!(msg["usage"]["cache_write_1h"].as_i64(), Some(1_000_000), "{msg}");
+        assert_eq!(msg["usage"]["cache_write"].as_i64(), Some(1_000_000), "{msg}");
+
+        let (totals_cost, inconsistent_cost): (f64, Option<f64>) = eval(
+            &h,
+            r#"
+            local lib = require("mare_lib")
+            local m = assert(LLM:resolve(nil, "anthropic/claude-sonnet-5-5"))
+            local inc = lib.usage_cost(m, { input = 0, output = 0, cache_read = 0, cache_write = 0, cache_write_1h = 1000000 }, false)
+            return USAGE:totals(nil).cost, inc
+            "#,
+        )
+        .await;
+        assert!((totals_cost - 6.0).abs() < 1e-6, "expected $6.00 for 1M 1h cache write, got {totals_cost}");
+        assert!(inconsistent_cost.is_none(), "expected nil for cache_write_1h > cache_write, got {inconsistent_cost:?}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// usage-r2 #2: `agent/end` must price against the actual responding fallback model (not the
+/// initial `req.model`), treat empty `{}` usage as unknown instead of `$0`, and expose
+/// `cost_source` (`"actual"` | `"estimated"` | `"mixed"` | `"unknown"`).
+#[tokio::test]
+async fn agent_end_fallback_model_missing_usage_and_cost_source() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        env.set_var("OPENROUTER_API_KEY", "test-openrouter");
+        let server = MockServer::start().await;
+        // Case 1: fallback from cheap ($1/M) model to anthropic/claude-sonnet-5-5 ($3/M input)
+        let fb_sse = anthropic_sse(&[
+            json!({
+                "type": "message_start",
+                "message": {
+                    "id": "msg_fb",
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [],
+                    "model": "claude-sonnet-5-5",
+                    "stop_reason": null,
+                    "usage": { "input_tokens": 1_000_000, "output_tokens": 0 }
+                }
+            }),
+            json!({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}),
+            json!({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "ok"}}),
+            json!({"type": "content_block_stop", "index": 0}),
+            json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 0}}),
+            json!({"type": "message_stop"}),
+        ]);
+        server.route("/cheap", vec![Resp::status(404, "model_not_found")]);
+        server.route("/anthropic", vec![Resp::sse(fb_sse)]);
+
+        // Case 2: compat endpoint returns empty usage `{}` -> unknown instead of $0
+        let empty_usage = compat_events(&[compat_text("ok"), compat_stop(), json!({"choices": [], "usage": {}})]);
+        // Case 3: mixed actual ($0.10) + estimated ($3.00)
+        let tool_call = json!({
+            "choices": [{
+                "index": 0,
+                "delta": {
+                    "tool_calls": [{
+                        "index": 0,
+                        "id": "call_1",
+                        "type": "function",
+                        "function": { "name": "nonexistent_tool", "arguments": "{}" }
+                    }]
+                },
+                "finish_reason": "tool_calls"
+            }]
+        });
+        let mix_t1 = compat_events(&[
+            tool_call,
+            json!({"choices": [], "usage": { "prompt_tokens": 100, "completion_tokens": 10, "cost": 0.10, "is_byok": false }}),
+        ]);
+        let mix_t2 = compat_events(&[
+            compat_text("done"),
+            compat_stop(),
+            json!({"choices": [], "usage": { "prompt_tokens": 1_000_000, "completion_tokens": 0, "cost": null, "is_byok": false }}),
+        ]);
+        server.route("/openrouter", vec![Resp::sse(empty_usage), Resp::sse(mix_t1), Resp::sse(mix_t2)]);
+
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({
+                "fallback_models": ["anthropic/claude-sonnet-5-5"],
+                "plugins": {
+                    "provider-openai-compat": {
+                        "endpoints": {
+                            "openrouter": { "base_url": format!("{}/openrouter", server.base) },
+                            "cheap": {
+                                "base_url": format!("{}/cheap", server.base),
+                                "api_key": "k",
+                                "models": {
+                                    "cheap-1": {
+                                        "cost": { "input": 1, "output": 1 }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }),
+        )
+        .await;
+        expose(&h);
+        global(&h, "AGENT", h.service_table("agent").unwrap());
+
+        let (fb_cost, fb_src): (Option<f64>, Option<String>) = eval(
+            &h,
+            r#"
+            LLM:set_model(nil, "cheap/cheap-1")
+            local captured
+            C:on("agent/end", function(ev) captured = ev end)
+            AGENT:prompt(nil, "hi", {})
+            return captured and captured.usage and captured.usage.cost or nil,
+                captured and captured.usage and captured.usage.cost_source or nil
+            "#,
+        )
+        .await;
+        assert!(fb_cost.is_some_and(|c| (c - 3.0).abs() < 1e-6), "expected fallback cost 3.0, got {fb_cost:?}");
+        assert_eq!(fb_src.as_deref(), Some("estimated"));
+
+        let (unk_cost, unk_src): (Option<f64>, Option<String>) = eval(
+            &h,
+            r#"
+            LLM:set_model(nil, "openrouter/anthropic/claude-sonnet-5-5")
+            local captured
+            C:on("agent/end", function(ev) captured = ev end)
+            AGENT:prompt(nil, "hi", {})
+            return captured and captured.usage and captured.usage.cost or nil,
+                captured and captured.usage and captured.usage.cost_source or nil
+            "#,
+        )
+        .await;
+        assert!(unk_cost.is_none(), "expected nil cost for empty usage {{}}, got {unk_cost:?}");
+        assert_eq!(unk_src.as_deref(), Some("unknown"));
+
+        let (mix_cost, mix_src): (Option<f64>, Option<String>) = eval(
+            &h,
+            r#"
+            local captured
+            C:on("agent/end", function(ev) captured = ev end)
+            AGENT:prompt(nil, "hi", {})
+            return captured and captured.usage and captured.usage.cost or nil,
+                captured and captured.usage and captured.usage.cost_source or nil
+            "#,
+        )
+        .await;
+        assert!(mix_cost.is_some_and(|c| (c - 3.10).abs() < 1e-6), "expected mixed cost 3.10, got {mix_cost:?}");
+        assert_eq!(mix_src.as_deref(), Some("mixed"));
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// usage-r2 #3: OpenRouter host matching must reject backslash authority delimiter bypasses.
+#[tokio::test]
+async fn openrouter_host_matching_rejects_backslash_bypass() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let h = provider_host(&mut env, &server, json!({})).await;
+        let (bad_bs, bad_bs_host): (bool, bool) = eval(
+            &h,
+            r#"
+            local lib = require("mare_lib")
+            return lib.is_openrouter("custom", "https://evil.example\\@openrouter.ai/v1"),
+                lib.is_openrouter("custom", "https://evil.example\\openrouter.ai/v1")
+            "#,
+        )
+        .await;
+        assert!(!bad_bs, "backslash before @openrouter.ai must not match");
+        assert!(!bad_bs_host, "backslash before openrouter.ai must not match");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// usage-r2 #4: `usage:get()`, `usage:totals()`, and `usage/changed` must expose `cost_unknown`.
+#[tokio::test]
+async fn usage_service_exposes_cost_unknown_in_structured_totals_and_events() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let h = provider_host(&mut env, &server, json!({})).await;
+        expose(&h);
+        global(&h, "USAGE", h.service_table("usage").unwrap());
+        let (totals_unk, get_unk, ev_unk): (Option<bool>, Option<bool>, Option<bool>) = eval(
+            &h,
+            r#"
+            local ev_flag
+            C:on("usage/changed", function(ev) ev_flag = ev.cost_unknown end)
+            C:emit("llm/usage", {
+                usage = {},
+                model = "anthropic/claude-sonnet-5-5",
+                provider = "anthropic",
+                purpose = "chat",
+            })
+            return USAGE:totals(nil).cost_unknown, USAGE:get(nil).totals.cost_unknown, ev_flag
+            "#,
+        )
+        .await;
+        assert_eq!(totals_unk, Some(true));
+        assert_eq!(get_unk, Some(true));
+        assert_eq!(ev_unk, Some(true));
+        h.shutdown().await;
+    })
+    .await
+}

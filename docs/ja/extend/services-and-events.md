@@ -202,8 +202,8 @@ end)
 | `tool/after` | waterfall | ツールの実行後に、結果を変更します。`result.sandbox_denials` は拒否の一覧です。 |
 | `provider/request` | waterfall | 送信前の `{ provider, url, headers, body, model }`。 |
 | `model/changed` | notify | `{ ref, provider, id }` |
-| `usage/changed` | notify | トークンまたはコストの合計が変わりました。 |
-| `llm/usage` | notify | プロバイダーへのリクエストごとの使用量。 |
+| `usage/changed` | notify | トークンまたはコストの合計が変わりました（`input`、`output`、`cache_read`、`cache_write`、`cache_write` の内数としての `cache_write_1h?`、`cost`、`cost_unknown?` 等）。 |
+| `llm/usage` | notify | プロバイダーへのリクエストごとの使用量（`usage.cache_write_1h?` は `cache_write` の内数、`usage.cost?`）。 |
 | `compact/before` | bail | `false` でコンパクションを取り消します。 |
 | `compact/end` | notify | `{ summary, tokens_before, tokens_after, error, ... }` |
 | `option/changed` | notify | `mare.o.<name> = value` または再読み込みの後の `{ name, value }`。 |

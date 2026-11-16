@@ -12920,6 +12920,12 @@
               "type": "number",
               "format": "double"
             },
+            "cost_unknown": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
             "requests": {
               "type": "number",
               "format": "double"
@@ -17398,6 +17404,12 @@
               "type": "number",
               "format": "double"
             },
+            "cost_unknown": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
             "requests": {
               "type": "number",
               "format": "double"
@@ -19534,6 +19546,12 @@
             "cost": {
               "type": "number",
               "format": "double"
+            },
+            "cost_unknown": {
+              "type": [
+                "boolean",
+                "null"
+              ]
             },
             "requests": {
               "type": "number",

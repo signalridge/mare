@@ -164,6 +164,9 @@ end
 --- prompt_tokens_details.cache_write_tokens (OpenRouter), never subtracted from the reads; input
 --- clamped at 0; completion_tokens already includes the reasoning tokens.
 function M.parse_usage(u, opts)
+	if type(u) ~= "table" or next(u) == nil then
+		return nil
+	end
 	local details = type(u.prompt_tokens_details) == "table" and u.prompt_tokens_details or {}
 	local cached = tonumber(details.cached_tokens)
 		or tonumber(u.prompt_cache_hit_tokens)

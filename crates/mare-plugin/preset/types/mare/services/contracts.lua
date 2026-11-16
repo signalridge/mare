@@ -30,6 +30,7 @@ local usage_totals = object({
 	cache_write = integer,
 	cache_write_1h = integer,
 	cost = number,
+	cost_unknown = boolean,
 	requests = integer,
 	subscription_requests = integer,
 	side_requests = integer,

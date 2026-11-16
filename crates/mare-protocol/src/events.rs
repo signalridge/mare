@@ -255,6 +255,7 @@ payload!(UsageChanged {
     cache_write: f64,
     cache_write_1h: Option<f64>,
     cost: f64,
+    cost_unknown: Option<bool>,
     requests: f64,
     subscription_requests: f64,
     side_requests: f64,
@@ -841,6 +842,7 @@ mod tests {
             cache_write: 10.0,
             cache_write_1h: Some(4.0),
             cost: 0.5,
+            cost_unknown: Some(true),
             requests: 1.0,
             subscription_requests: 0.0,
             side_requests: 0.0,
@@ -850,5 +852,6 @@ mod tests {
         });
         let val = serde_json::to_value(&ev).unwrap();
         assert_eq!(val["data"]["cache_write_1h"], 4.0);
+        assert_eq!(val["data"]["cost_unknown"], true);
     }
 }

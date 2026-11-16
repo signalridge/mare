@@ -728,8 +728,8 @@ function M.is_openrouter(provider, url)
 	if type(url) ~= "string" or url == "" then
 		return false
 	end
-	local authority = url:match("^[Hh][Tt][Tt][Pp][Ss]?://([^/?#]+)")
-	if not authority then
+	local authority = url:match("^[Hh][Tt][Tt][Pp][Ss]?://([^/?#\\]+)")
+	if not authority or authority:find("[%s%c]") then
 		return false
 	end
 	authority = authority:match("([^@]+)$") or authority
@@ -744,41 +744,47 @@ function M.is_openrouter(provider, url)
 	return host == "openrouter.ai" or host:sub(-14) == ".openrouter.ai"
 end
 
---- Compute one request's USD cost from provider-reported `u.cost` or `model.cost` catalog rates.
---- Returns `0` for subscription requests, or `nil` when pricing is missing for non-zero tokens.
+--- Compute one request's USD cost and source (`"actual"` | `"estimated"` | `"subscription"` | `"unknown"`).
+--- Returns `0, "subscription"` for subscription requests, or `nil, "unknown"` when usage is empty,
+--- inconsistent, or pricing is missing for non-zero tokens.
 function M.usage_cost(model, u, subscription)
 	if subscription then
-		return 0
+		return 0, "subscription"
 	end
-	if type(u) ~= "table" then
-		return nil
+	if type(u) ~= "table" or next(u) == nil then
+		return nil, "unknown"
 	end
 	if valid_cost(u.cost) then
-		return u.cost
+		return u.cost, "actual"
 	end
 	local c = type(model) == "table" and model.cost or nil
 	if type(c) ~= "table" then
-		return nil
+		return nil, "unknown"
 	end
-	local long_tokens = math.min(u.cache_write or 0, math.max(0, u.cache_write_1h or 0))
-	local short_tokens = (u.cache_write or 0) - long_tokens
+	local total_cw = u.cache_write or 0
+	local raw_1h = u.cache_write_1h or 0
+	if raw_1h < 0 or raw_1h > total_cw then
+		return nil, "unknown"
+	end
+	local long_tokens = raw_1h
+	local short_tokens = total_cw - long_tokens
 	local short_rate = c.cache_write or (c.input and c.input * 1.25)
 	-- Fall back to 5m cache_write rate when input rate is omitted so 1h writes are never priced at $0.
 	local long_rate = c.cache_write_1h or (c.input and c.input * 2) or short_rate
 	if (u.input or 0) > 0 and c.input == nil then
-		return nil
+		return nil, "unknown"
 	end
 	if (u.output or 0) > 0 and c.output == nil then
-		return nil
+		return nil, "unknown"
 	end
 	if (u.cache_read or 0) > 0 and c.cache_read == nil and c.input == nil then
-		return nil
+		return nil, "unknown"
 	end
 	if short_tokens > 0 and short_rate == nil then
-		return nil
+		return nil, "unknown"
 	end
 	if long_tokens > 0 and long_rate == nil then
-		return nil
+		return nil, "unknown"
 	end
 	return (
 		(u.input or 0) * (c.input or 0)
@@ -786,7 +792,8 @@ function M.usage_cost(model, u, subscription)
 		+ (u.cache_read or 0) * (c.cache_read or (c.input or 0) * 0.1)
 		+ short_tokens * (short_rate or 0)
 		+ long_tokens * (long_rate or 0)
-	) / 1e6
+	) / 1e6,
+		"estimated"
 end
 
 --- Provider-reported billed cost from OpenRouter `usage` accounting (`pi/utils/openrouter-cost.ts:29-55`).

@@ -5,8 +5,14 @@ return function(D)
 	local outcome = require("agent.outcome")
 	local orphans, append, persist = D.persist.orphans, D.persist.append, D.persist.persist
 
-	local function add_usage(S, u, model, subscription)
-		if not u then
+	local function add_usage(S, msg, fallback_model)
+		local u = type(msg) == "table" and msg.usage or nil
+		if type(u) ~= "table" then
+			if type(msg) == "table" and not msg.subscription and msg.stop_reason ~= "error" then
+				S.usage_cost_incomplete = true
+				S.usage.cost = nil
+				S.usage.cost_source = "unknown"
+			end
 			return
 		end
 		for k, v in pairs(u) do
@@ -14,12 +20,24 @@ return function(D)
 				S.usage[k] = (S.usage[k] or 0) + v
 			end
 		end
-		local req_cost = require("mare_lib").usage_cost(model, u, subscription)
+		local used_model = (
+			type(msg.provider) == "string"
+			and type(msg.model) == "string"
+			and ctx.llm:resolve(msg.provider .. "/" .. msg.model)
+		) or fallback_model
+		local req_cost, req_source = require("mare_lib").usage_cost(used_model, u, msg.subscription)
 		if req_cost == nil or S.usage_cost_incomplete then
 			S.usage_cost_incomplete = true
 			S.usage.cost = nil
+			S.usage.cost_source = "unknown"
 		else
 			S.usage.cost = (S.usage.cost or 0) + req_cost
+			local prev = S.usage.cost_source
+			if not prev then
+				S.usage.cost_source = req_source
+			elseif prev ~= req_source and prev ~= "unknown" then
+				S.usage.cost_source = "mixed"
+			end
 		end
 	end
 
@@ -189,7 +207,7 @@ return function(D)
 		request_lease:release()
 		flush()
 		msg.timestamp = mare.task.now()
-		add_usage(S, msg.usage, req.model, msg.subscription)
+		add_usage(S, msg, req.model)
 		if msg.stop_reason == "error" then
 			ctx:emit("agent/request-error", { error = msg.error, kind = msg.error_kind })
 		end
