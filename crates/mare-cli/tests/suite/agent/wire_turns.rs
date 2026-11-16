@@ -84,6 +84,72 @@ async fn abort_during_the_first_of_three_calls_answers_each_call_once(wire: &str
     .await
 }
 
+/// Agent-loop corpus P0 #4 (Codex core/tests/suite/pending_input.rs:1927; dsh
+/// packages/core/agent-loop/tests/loop.spec.ts:1146; pi packages/agent/test/agent-loop.test.ts:815):
+/// two steers arrive while a tool runs. In the next request the tool's output is there exactly
+/// once and comes before both steers (a steer between a call and its result splits the pair —
+/// Anthropic refuses that with a 400), and the steers keep their order. The tool waits on a
+/// barrier the test releases after both steers were accepted.
+async fn two_steers_during_a_tool_follow_its_result_in_order(wire: &str) {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let mock = Aimock::start();
+        mock.fixtures(json!([
+            fx::tool_call(json!({ "userMessage": "start" }), "call_g", "gate_probe", json!({})),
+            fx::text(json!({ "userMessage": "SECOND-STEER" }), "steered"),
+        ]))
+        .await;
+        let (h, spy) = aimock::agent_host(&mut env, &mock, wire, false).await;
+        exec(
+            &h,
+            r#"STARTED, RELEASE = false, false
+               T:register(C, "gate_probe", { description = "gate", parameters = { type = "object" },
+                 execute = function()
+                   STARTED = true
+                   while not RELEASE do mare.task.sleep(5) end
+                   return "GATE-RESULT"
+                 end })"#,
+        )
+        .await;
+        let run = {
+            let h = h.clone();
+            tokio::task::spawn_local(async move { h.prompt("start", json!({})).await.unwrap() })
+        };
+        wait_until(60, "the tool to start", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return STARTED").await }
+        })
+        .await;
+        h.steer("FIRST-STEER").await.unwrap();
+        h.steer("SECOND-STEER").await.unwrap();
+        exec(&h, "RELEASE = true").await;
+        let res = tokio::time::timeout(std::time::Duration::from_secs(30), run).await.unwrap().unwrap();
+        assert_eq!(res["text"], "steered", "{wire}: {res}");
+        h.shutdown().await;
+
+        let sent = spy.requests();
+        assert_eq!(sent.len(), 2, "{wire}: {sent:?}");
+        for req in &sent {
+            aimock::assert_wire(wire, req);
+        }
+        let body = &sent[1]["json"];
+        aimock::assert_tool_pairs(wire, body, &[]);
+        let text = body.to_string();
+        let at = |needle: &str| {
+            let hits: Vec<usize> = text.match_indices(needle).map(|(i, _)| i).collect();
+            assert_eq!(hits.len(), 1, "{wire}: {needle} must be in the request exactly once: {text}");
+            hits[0]
+        };
+        let (result, first, second) = (at("GATE-RESULT"), at("FIRST-STEER"), at("SECOND-STEER"));
+        assert!(
+            result < first && first < second,
+            "{wire}: want tool result < first steer < second steer, got {result} / {first} / {second}: {text}"
+        );
+        mock.finish(wire, sent.len(), &[1, 1]).await;
+    })
+    .await
+}
+
 macro_rules! per_wire {
     ($scenario:ident: $($wire:ident),+) => {
         mod $scenario {
@@ -98,3 +164,4 @@ macro_rules! per_wire {
 }
 
 per_wire!(abort_during_the_first_of_three_calls_answers_each_call_once: responses, anthropic);
+per_wire!(two_steers_during_a_tool_follow_its_result_in_order: responses, anthropic);
