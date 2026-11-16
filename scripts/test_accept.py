@@ -1616,6 +1616,151 @@ if "--rpc" in sys.argv:
             self.assertIn("(release): PARTIAL", output)
             self.assertNotEqual(result.returncode, 0, output)
 
+    @staticmethod
+    def _extract_accept_job_lines(ci_text: str) -> list[str]:
+        lines = ci_text.splitlines()
+        accept_idx = None
+        for idx, line in enumerate(lines):
+            if line.strip() == "accept:" and line.startswith("  accept:"):
+                accept_idx = idx
+                break
+        if accept_idx is None:
+            raise AssertionError("accept job not found in .github/workflows/ci.yml")
+        job_lines = []
+        for line in lines[accept_idx + 1 :]:
+            if line and not line.startswith(" ") and not line.startswith("#"):
+                break
+            if line.startswith("  ") and not line.startswith("    ") and line.strip() and not line.strip().startswith("#"):
+                break
+            job_lines.append(line)
+        return job_lines
+
+    def test_ci_accept_checkout_uses_full_history_and_workflow_dispatch_passes(self):
+        ci_path = Path(__file__).resolve().parent.parent / ".github" / "workflows" / "ci.yml"
+        job_lines = self._extract_accept_job_lines(ci_path.read_text(encoding="utf-8"))
+
+        # Locate the actions/checkout step in accept job and verify fetch-depth: 0.
+        checkout_block: list[str] = []
+        in_checkout = False
+        for line in job_lines:
+            stripped = line.strip()
+            if line.startswith("      - "):
+                if in_checkout:
+                    break
+                if stripped.startswith("- uses: actions/checkout@"):
+                    in_checkout = True
+                    checkout_block.append(line)
+            elif in_checkout:
+                checkout_block.append(line)
+
+        self.assertTrue(checkout_block, "accept job must have an actions/checkout step")
+        has_fetch_depth_zero = any(
+            line.split("#", 1)[0].strip() == "fetch-depth: 0" for line in checkout_block
+        )
+        self.assertTrue(
+            has_fetch_depth_zero,
+            f"accept job actions/checkout must set fetch-depth: 0, got:\n" + "\n".join(checkout_block),
+        )
+
+        if WINDOWS:
+            return
+
+        # Extract the `Run release acceptance` shell script and exercise workflow_dispatch on main.
+        run_lines: list[str] = []
+        in_accept_step = False
+        in_run_block = False
+        run_indent = None
+        for line in job_lines:
+            if line.startswith("      - "):
+                if in_accept_step:
+                    break
+                if line.strip() == "- name: Run release acceptance":
+                    in_accept_step = True
+                continue
+            if not in_accept_step:
+                continue
+            if not in_run_block:
+                if line.strip() == "run: |":
+                    in_run_block = True
+                continue
+            if not line.strip():
+                run_lines.append("")
+                continue
+            indent = len(line) - len(line.lstrip(" "))
+            if run_indent is None:
+                run_indent = indent
+            if indent < run_indent:
+                break
+            run_lines.append(line[run_indent:])
+
+        self.assertTrue(run_lines, "accept job must have a `Run release acceptance` run: | block")
+        run_script = "\n".join(run_lines) + "\n"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            origin = tmp_path / "origin"
+            origin.mkdir()
+            self._setup_sleep_gate_repo(origin)
+            hist = origin / "crates" / "mare-cli" / "tests" / "suite" / "historical.rs"
+            hist.parent.mkdir(parents=True)
+            hist.write_text("fn old() {\n    std::thread::sleep(Duration::from_millis(5));\n}\n")
+
+            subprocess.run(["git", "init", "-q", "-b", "main", str(origin)], check=True)
+            subprocess.run(["git", "-C", str(origin), "config", "user.email", "test@example.com"], check=True)
+            subprocess.run(["git", "-C", str(origin), "config", "user.name", "Test"], check=True)
+            subprocess.run(["git", "-C", str(origin), "add", "."], check=True)
+            subprocess.run(["git", "-C", str(origin), "commit", "-q", "-m", "historical sleep"], check=True)
+
+            clean = origin / "crates" / "mare-cli" / "tests" / "suite" / "clean.rs"
+            clean.write_text("fn clean() {}\n")
+            subprocess.run(["git", "-C", str(origin), "add", "."], check=True)
+            subprocess.run(["git", "-C", str(origin), "commit", "-q", "-m", "clean second commit"], check=True)
+
+            cloned = tmp_path / "cloned"
+            subprocess.run(
+                ["git", "clone", f"file://{origin}", str(cloned)],
+                check=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+            (cloned / "scripts" / "check_seams.py").write_text(
+                "import sys\n"
+                'if "--verify-faux-absent" in sys.argv and any("faux-target" in a for a in sys.argv):\n'
+                "    sys.exit(1)\n"
+                "sys.exit(0)\n"
+            )
+            target_dir = tmp_path / "target"
+            (target_dir / "release").mkdir(parents=True)
+            rel_mare = target_dir / "release" / "mare"
+            rel_mare.write_text("#!/bin/sh\nexit 0\n")
+            rel_mare.chmod(0o755)
+
+            env = dict(
+                os.environ,
+                HOME=shell_path(tmp_path / "home"),
+                PATH=os.pathsep.join((str(cloned / "bin"), os.environ["PATH"])),
+                CARGO_TARGET_DIR=shell_path(target_dir),
+                MARE_ACCEPT_MIN_FREE_GB="0",
+                PR_BASE_SHA="",
+                PUSH_BEFORE_SHA="",
+            )
+            env.pop("MARE_SLEEP_BASE", None)
+            result = subprocess.run(
+                ["bash", "-c", run_script],
+                cwd=cloned,
+                check=False,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            output = result.stdout + result.stderr
+            self.assertEqual(result.returncode, 0, output)
+            self.assertIn("| new sleeps | pass", output)
+            self.assertIn("(release): PASS", output)
+            self.assertNotIn("PARTIAL", output)
+            self.assertNotIn("historical.rs", output)
+
 
 if __name__ == "__main__":
     unittest.main()
