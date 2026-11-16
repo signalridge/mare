@@ -113,11 +113,23 @@ return function(D)
 				break
 			end
 			local request_lease <close> = lease
+			-- Admit the model step (agent/step-ready) and stage state participants before any
+			-- yielding context hook; the reservation is released when this iteration ends.
+			local reservation, reservation_error = D.steps.begin(S.turns, S.token, A.turn_id)
+			if not reservation then
+				request.fail_step(S, reservation_error)
+				break
+			end
+			local step_reservation <close> = setmetatable({}, {
+				__close = function()
+					D.steps.release(reservation)
+				end,
+			})
 			-- Establish the turn boundary before context and request hooks can yield. Subscribers
 			-- such as MCP must not replace tools while this request is being assembled.
 			S.requested = true
-			ctx:emit("agent/turn-start", { turn = S.turns })
-			local req, decl_holder = request.build_request(S, opts, tool_cache)
+			ctx:emit("agent/turn-start", { turn = S.turns, step_id = reservation.id, turn_id = A.turn_id })
+			local req, decl_holder = request.build_request(S, opts, tool_cache, reservation)
 			if not req then
 				break
 			end

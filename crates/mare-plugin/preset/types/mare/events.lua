@@ -25,7 +25,9 @@
 -- session/new {id, path}, session/loaded, session/changed {id, path?, reason =
 --   "start"|"resume"|"new"|"fork"} (path = the session JSONL file, fixed before its first write),
 -- agent/start {text?, images?, image_markers?, source?, continue?, notification?, turn_id},
--- agent/turn-start {turn} (before context/transform and request/build),
+-- agent/turn-start {turn, step_id, turn_id} (before context/transform and request/build),
+-- agent/step-ready (policy {id, step, cancel, turn_id}: a deny stops the run before the request),
+-- agent/step-committed {id, step, turn_id} (after a step's participant state was committed),
 -- agent/turn-end {message, results, usage?}, agent/stream (chunked),
 -- agent/message-start {message}, agent/message-update {message?, event},
 -- agent/message {message}, agent/message-end {message},

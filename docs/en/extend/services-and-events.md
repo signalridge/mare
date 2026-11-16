@@ -179,7 +179,9 @@ Payloads are Lua tables. This is not the full list; the comments in the runtime 
 | `session/start` | notify | `{ id, path, resumed }` |
 | `session/changed` | notify | `{ id, path, reason }`, reason is `resume`, `new` or `fork`. |
 | `agent/start` | notify | A turn begins: `{ text, continue?, turn_id }`. |
-| `agent/turn-start` | notify | `{ turn }`, before context and request assembly. |
+| `agent/turn-start` | notify | `{ turn, step_id, turn_id }`, before context and request assembly. |
+| `agent/step-ready` | policy | `{ id, step, cancel, turn_id }` before each model request; a deny stops the run. |
+| `agent/step-committed` | notify | `{ id, step, turn_id }` after a step's participant state was committed. |
 | `agent/stream` | notify | Streamed model output. |
 | `agent/message` | notify | `{ message }` was added. |
 | `agent/tool-start` | notify | `{ call = { id, name, arguments } }` |

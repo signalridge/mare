@@ -522,6 +522,17 @@ return function(D)
 	function agent.activity(_, _)
 		return D.activity.snapshot()
 	end
+	--- step_participant(name, prepare, opts?) -> remove: stage per-step state (and, with
+	--- output = "transaction", disclosures) committed atomically before each model request.
+	function agent.step_participant(_, caller, name, prepare, opts)
+		return D.steps.register(caller, name, prepare, opts)
+	end
+	function agent.step_state(_, _, name)
+		return D.steps.state(name)
+	end
+	function agent.step_preview(_, _, name, step_id)
+		return D.steps.preview(name, step_id)
+	end
 	--- prompt(text, opts) -> {text, messages, usage, structured?, error?, error_kind?, termination_reason?}
 	--- opts: {images=, system=, tools={names}, messages={history to start from}, history_model=, source=, output_schema=}
 	function agent.prompt(self, caller, text, opts)

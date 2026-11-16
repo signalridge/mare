@@ -16,6 +16,14 @@ function SessionService:record(kind, data, opts) end
 ---@param opts? {current?: boolean, session_id?: string, generation?: string} Filter to events anchored on the current branch (including root events).
 ---@return table[]|nil, string? err
 function SessionService:records(kind, opts) end
+--- Commit one model step's `agent/step-state` record and its validated context disclosure
+--- messages atomically (used by the agent's step participants).
+---@async
+---@param record {version: integer, id: string, turn_id: string, step: integer, states: table}
+---@param messages mare.Message[]
+---@param opts {persist: boolean, cancel: mare.Token, session_id: string, generation: string}
+---@return boolean|nil, string? err
+function SessionService:commit_step(record, messages, opts) end
 --- Switch this session's sandbox policy: logged in the session, effective from the next call,
 --- restored on resume (emits `sandbox/changed {policy}`).
 ---@param spec mare.SandboxSpec|nil

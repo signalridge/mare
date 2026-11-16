@@ -64,7 +64,17 @@ return function(D)
 		return tool_cache.defs
 	end
 
-	local function build_request(S, opts, tool_cache)
+	-- A step that could not be admitted or committed ends the run without a request.
+	local function fail_step(S, err)
+		if err == "aborted" then
+			S.interrupt()
+		else
+			S.run_error = err
+			ctx:emit("agent/error", { error = S.run_error })
+		end
+	end
+
+	local function build_request(S, opts, tool_cache, reservation)
 		-- Hooks and schema callbacks receive an isolated model value; no request may
 		-- silently change the model after its declarations have been constructed.
 		local model = model_snapshot.copy(ctx.llm:current())
@@ -81,6 +91,21 @@ return function(D)
 			ctx:emit("agent/error", { error = S.run_error })
 			return nil, nil
 		end
+		-- Commit the step's participant state and disclosures once, then show the disclosures
+		-- to this request and keep them in the conversation.
+		local accepted, step_error, step_id, disclosures =
+			D.steps.accept(S.turns, S.token, A.turn_id, history, reservation)
+		if not accepted then
+			fail_step(S, step_error)
+			return nil, nil
+		end
+		for _, message in ipairs(disclosures or {}) do
+			A.messages[#A.messages + 1] = message
+			if A.run_msgs then
+				A.run_msgs[#A.run_msgs + 1] = message
+			end
+			history[#history + 1] = message
+		end
 		local req = {
 			model = model,
 			system = system,
@@ -88,6 +113,7 @@ return function(D)
 			tools = resolve_tool_defs(tool_cache, model, frozen_model, opts.tools),
 			cancel = S.token,
 			session_id = A.session_id,
+			step_id = step_id,
 			output_schema = S.compiled_output_schema and S.compiled_output_schema:value() or nil,
 		}
 		req = ctx:waterfall_checked("request/build", req) or req
@@ -359,6 +385,7 @@ return function(D)
 
 	return {
 		build_request = build_request,
+		fail_step = fail_step,
 		create_stream_sink = create_stream_sink,
 		execute_request = execute_request,
 		try_recover_response = try_recover_response,

@@ -179,7 +179,9 @@ end)
 | `session/start` | 通知 | `{ id, path, resumed }` |
 | `session/changed` | 通知 | `{ id, path, reason }`，reason 为 `resume`、`new` 或 `fork`。 |
 | `agent/start` | 通知 | 一轮开始：`{ text, continue?, turn_id }`。 |
-| `agent/turn-start` | 通知 | `{ turn }`，在上下文和请求组装之前。 |
+| `agent/turn-start` | 通知 | `{ turn, step_id, turn_id }`，在上下文和请求组装之前。 |
+| `agent/step-ready` | 策略 | `{ id, step, cancel, turn_id }`，每次模型请求之前；deny 会停止本次运行。 |
+| `agent/step-committed` | 通知 | `{ id, step, turn_id }`，某一步的参与者状态提交之后。 |
 | `agent/stream` | 通知 | 流式的模型输出。 |
 | `agent/message` | 通知 | 已添加 `{ message }`。 |
 | `agent/tool-start` | 通知 | `{ call = { id, name, arguments } }` |

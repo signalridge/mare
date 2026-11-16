@@ -179,7 +179,9 @@ end)
 | `session/start` | notify | `{ id, path, resumed }` |
 | `session/changed` | notify | `{ id, path, reason }`。reason は `resume`、`new`、`fork` のいずれか。 |
 | `agent/start` | notify | ターンの開始: `{ text, continue?, turn_id }`。 |
-| `agent/turn-start` | notify | `{ turn }`。コンテキストとリクエストの組み立ての前。 |
+| `agent/turn-start` | notify | `{ turn, step_id, turn_id }`。コンテキストとリクエストの組み立ての前。 |
+| `agent/step-ready` | policy | `{ id, step, cancel, turn_id }`。各モデルリクエストの前。deny で実行を止める。 |
+| `agent/step-committed` | notify | `{ id, step, turn_id }`。ステップの参加者状態のコミット後。 |
 | `agent/stream` | notify | ストリームされるモデルの出力。 |
 | `agent/message` | notify | `{ message }` が追加されました。 |
 | `agent/tool-start` | notify | `{ call = { id, name, arguments } }` |

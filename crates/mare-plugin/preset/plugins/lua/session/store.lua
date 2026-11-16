@@ -489,8 +489,9 @@ return function(D)
 		}, current, publication)
 	end
 
-	local function add_batch(entries, validate, publication)
-		return write_batch(entries, { persist = true, sync = true }, validate, publication)
+	-- options (default persist + sync): an ephemeral caller passes { persist = false, sync = false }.
+	local function add_batch(entries, validate, publication, options)
+		return write_batch(entries, options or { persist = true, sync = true }, validate, publication)
 	end
 
 	-- Session-owned file operations sometimes originate in a sandboxed tool (for example a

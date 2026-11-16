@@ -34,7 +34,7 @@ return {
 			"persist_error",
 			"notify",
 		},
-		optional = { "queue_custom", "continue" },
+		optional = { "queue_custom", "continue", "step_participant", "step_state", "step_preview" },
 	},
 	["approvals"] = {
 		required = {
@@ -153,6 +153,7 @@ return {
 			"claim_operation",
 			"release_operation",
 			"hold",
+			"commit_step",
 		},
 	},
 	["sandbox"] = {

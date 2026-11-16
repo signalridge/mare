@@ -255,6 +255,28 @@ function AgentService:notify(text, opts) end
 --- registered snapshots; callbacks are synchronous JSON-only, detached, and may return nil.
 ---@return mare.AgentActivity
 function AgentService:activity() end
+--- Register a namespaced model-step participant. Before each model request, `prepare` stages
+--- JSON data only; one cancel-aware journal record commits all participants of the step. With
+--- `output = "transaction"`, `prepare` returns `{state, disclosures}`: 1..16 `{source, text}` or
+--- `{source, content}` (text blocks) items committed with the state as model-visible notification
+--- messages carrying `context_disclosure = {namespace, source, metadata?, state, step_id}`.
+--- `failure_policy` "required" (default) fails the step on an error; "defer" logs and continues.
+--- Removed with the returned function or when the caller is disposed.
+---@param name string
+---@param prepare fun(previous: any, step: {id: string, turn_id: string, step: integer, cancel: mare.Token, messages: mare.Message[]}): any
+---@param opts? {failure_policy?: "required"|"defer", output?: "state"|"transaction"}
+---@return fun() remove
+function AgentService:step_participant(name, prepare, opts) end
+--- A detached JSON snapshot of the last committed participant state, restored per session.
+---@param name string
+---@return any
+function AgentService:step_state(name) end
+--- The frozen candidate of the active step (`step_id` from agent/turn-start), or the committed
+--- state when `step_id` is absent; an unknown or inactive step_id returns nil, error.
+---@param name string
+---@param step_id? string
+---@return any, string? error
+function AgentService:step_preview(name, step_id) end
 --- Register a namespaced synchronous JSON snapshot provider, owned by the caller ctx.
 --- Duplicate names fail. Returning nil omits that provider. Unload automatically unregisters.
 --- Providers must not yield; failures (including cycles/non-JSON data) go to extra_errors.

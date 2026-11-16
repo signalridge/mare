@@ -77,6 +77,132 @@ return function(D)
 		end
 		return ok, err
 	end
+	--- Commit model-step state and already validated disclosure messages atomically.
+	function session.commit_step(_, _, record, messages, opts)
+		if type(opts) ~= "table" or not mare.task.is_token(opts.cancel) then
+			return nil, "step commit requires cancellation and session ownership"
+		end
+		for key in pairs(opts) do
+			if key ~= "cancel" and key ~= "session_id" and key ~= "generation" and key ~= "persist" then
+				return nil, "unknown step commit option"
+			end
+		end
+		if opts.session_id ~= S.id or opts.generation ~= S.generation then
+			return nil, "stale step commit owner"
+		end
+		if type(opts.persist) ~= "boolean" then
+			return nil, "step persist must be boolean"
+		end
+		if D.disabled and opts.persist then
+			return nil, "durable session disabled"
+		end
+		if S.readonly then
+			return nil, "session is read-only"
+		end
+		local original_messages = messages
+		local valid, captured = pcall(mare.activity.capture, function()
+			assert(
+				type(record) == "table"
+					and record.version == 1
+					and type(record.id) == "string"
+					and type(record.turn_id) == "string"
+					and type(record.step) == "number"
+					and record.step >= 1
+					and record.step % 1 == 0
+					and type(record.states) == "table",
+				"invalid step record"
+			)
+			for key in pairs(record) do
+				assert(
+					key == "version" or key == "id" or key == "turn_id" or key == "step" or key == "states",
+					"unknown step record field"
+				)
+			end
+			assert(type(messages) == "table" and #messages <= 128, "invalid disclosure batch")
+			for key, message in pairs(messages) do
+				assert(
+					type(key) == "number" and key >= 1 and key <= #messages and key % 1 == 0,
+					"disclosures must be an array"
+				)
+				assert(
+					type(message) == "table" and message.role == "user" and message.notification == true,
+					"invalid disclosure message"
+				)
+				local source = message.context_disclosure
+				assert(
+					type(source) == "table"
+						and type(source.namespace) == "string"
+						and #source.namespace <= 128
+						and type(source.source) == "string"
+						and #source.source <= 128
+						and source.step_id == record.id
+						and source.state ~= nil
+						and message.input_source == source.source,
+					"invalid disclosure source"
+				)
+				assert(type(message.content) == "table" and #message.content >= 1, "invalid disclosure content")
+				for _, block in ipairs(message.content) do
+					assert(
+						type(block) == "table" and block.type == "text" and type(block.text) == "string",
+						"disclosure content must be text blocks"
+					)
+				end
+			end
+			return { record = record, messages = messages }
+		end)
+		if not valid then
+			return nil, tostring(captured)
+		end
+		record, messages = captured.record, captured.messages
+		local owner, generation, leaf = S.id, S.generation, S.leaf
+		return D.store.run_host(function(active)
+			local entries, ids, next_leaf = {}, {}, leaf
+			for i, message in ipairs(messages) do
+				local id = new_id()
+				ids[i] = id
+				entries[#entries + 1] = {
+					type = "message",
+					id = id,
+					parent = next_leaf,
+					message = message,
+					timestamp = mare.task.now(),
+				}
+				next_leaf = id
+			end
+			entries[#entries + 1] = {
+				type = "custom",
+				kind = "agent/step-state",
+				data = record,
+				timestamp = mare.task.now(),
+			}
+			local function check()
+				return (not active or active())
+					and S.id == owner
+					and S.generation == generation
+					and (#messages == 0 or S.leaf == leaf)
+					and not opts.cancel:is_cancelled()
+			end
+			local ok, err = D.store.add_batch(entries, check, function()
+				if #messages > 0 then
+					S.leaf = next_leaf
+				end
+				for i, message in ipairs(messages) do
+					S.ids[message] = ids[i]
+					if original_messages[i] then
+						S.ids[original_messages[i]] = ids[i]
+					end
+				end
+				S.msg_count = S.msg_count + #messages
+			end, { persist = opts.persist, sync = opts.persist })
+			if not ok then
+				return nil, "step commit failed: " .. tostring(err)
+			end
+			for i, message in ipairs(messages) do
+				original_messages[i] = message
+			end
+			return true
+		end, { id = owner, generation = generation })
+	end
 	--- records(kind, opts?) -> data list of this kind among the loaded entries (file order)
 	function session.records(_, _, kind, opts)
 		local current = false
