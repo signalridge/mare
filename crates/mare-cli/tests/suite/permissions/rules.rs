@@ -1010,3 +1010,40 @@ async fn a_path_named_program_does_not_borrow_a_command_name_allow_rule() {
     })
     .await
 }
+
+/// PowerShell / Windows backslash paths: `\git.exe` and `C:\tools\git.exe` are path-qualified
+/// and must not borrow a bare-name `allow` rule, while `forbidden` and `prompt` rules still
+/// match the basename across both `/` and `\` (and strip `.exe`).
+#[tokio::test]
+async fn powershell_backslash_path_does_not_borrow_allow_and_still_matches_deny_prompt() {
+    local(async {
+        let env = TestEnv::new().await;
+        let rules = json!([
+            { "argv": ["git", "status"], "decision": "allow", "scope": "all" },
+            { "argv": ["git", "push"], "decision": "forbidden" },
+            { "argv": ["sudo"], "decision": "prompt" },
+        ]);
+        let h = host(&env, true, json!({ "preset": "auto", "rules": rules }), json!({ "no_session": true })).await;
+        exec(&h, VOTE).await;
+        let votes: Vec<String> = eval(
+            &h,
+            r#"local function PWSH(cmd)
+                   return { id = "c" .. math.random(1e9), name = "powershell", arguments = { command = cmd } }
+               end
+               local out = {}
+               for _, s in ipairs({ "git.exe status", "\\git.exe status", "C:\\tools\\git.exe status", "C:\\tools\\git.exe push", ".\\sudo.exe id" }) do
+                   local v = VOTE(PWSH(s))
+                   out[#out + 1] = s .. " => " .. tostring(v.decision) .. "/" .. (v.sandbox == "danger-full-access" and "unsandboxed" or "sandboxed")
+               end
+               return out"#,
+        )
+        .await;
+        h.shutdown().await;
+        assert!(votes[0].ends_with("=> allow/unsandboxed"), "control: bare git.exe status uses the rule (scope all): {votes:?}");
+        let borrowed: Vec<_> = votes[1..3].iter().filter(|v| v.ends_with("allow/unsandboxed")).collect();
+        assert!(borrowed.is_empty(), "a backslash-path program used the git allow rule: {borrowed:?} (all: {votes:?})");
+        assert!(votes[3].contains("=> deny"), "forbidden rules still match the basename across backslashes: {votes:?}");
+        assert!(votes[4].contains("=> ask"), "prompt rules still match the basename across backslashes: {votes:?}");
+    })
+    .await
+}

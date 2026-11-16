@@ -196,7 +196,8 @@ return function(D)
 			end
 		end
 
-		local prefix = prefix_of(argv)
+		local shell = call.name == "powershell" and "powershell" or "bash"
+		local prefix = prefix_of(argv, shell)
 		-- "this session" approvals key on the full command (every segment's whole argv), the
 		-- directory and the requested scope (Codex runtimes/shell.rs:94-137): approving
 		-- `git push` doesn't approve `git push --force`, nor the same command elsewhere. Other
@@ -206,7 +207,7 @@ return function(D)
 		if sv and sv.parsed.analyzable and not sv.parsed.script then
 			local ps = {}
 			for _, sg in ipairs(sv.segs) do
-				ps[#ps + 1] = tostring(sg.op or "") .. "\0" .. table.concat(norm_argv(sg.argv), "\0")
+				ps[#ps + 1] = tostring(sg.op or "") .. "\0" .. table.concat(norm_argv(sg.argv, false, shell), "\0")
 			end
 			key_cmd = table.concat(ps, " ; ")
 		elseif sv then

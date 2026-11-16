@@ -19,15 +19,16 @@ return function(D)
 		return best
 	end
 	local tighten_parse
-	local function rule_for(seg, nested_shell, cwd)
+	local function rule_for(seg, nested_shell, cwd, shell)
 		return strictest(function(r)
 			if not r.argv or (nested_shell and r.decision == "allow") then
 				return false
 			end
 			if r.decision == "allow" then
-				return argv_match(r, seg.argv, seg.argv, cwd)
+				return argv_match(r, seg.argv, seg.argv, cwd, shell)
 			end
-			return argv_match(r, seg.argv, seg.argv, cwd) or argv_match(r, seg.argv, seg.unwrapped or seg.argv, cwd)
+			return argv_match(r, seg.argv, seg.argv, cwd, shell)
+				or argv_match(r, seg.argv, seg.unwrapped or seg.argv, cwd, shell)
 		end)
 	end
 	--- tool-level rule (unconfined tools allow-listed by name; session rules bind to tool_version)
@@ -134,20 +135,20 @@ return function(D)
 			local seen = {}
 			for _, argv in ipairs(commands or {}) do
 				if argv[1] then
-					seen[exe_key(argv[1])] = true
+					seen[exe_key(argv[1], shell)] = true
 				end
 			end
 			-- A syntax error or unsupported shell may have no literal parse. Over-reporting
 			-- command-like words is safe for deny/prompt rules; it must never grant an allow.
 			for word in command:gmatch("[^%s;&|()<>\"'`]+") do
-				seen[exe_key(word)] = true
+				seen[exe_key(word, shell)] = true
 			end
 			for _, r in ipairs(all_rules()) do
 				-- the same directory scope as argv_match: a rule for /repos/prod never asks in /repos/dev
 				if
 					r.argv
 					and r.argv[1]
-					and seen[exe_key(r.argv[1])]
+					and seen[exe_key(r.argv[1], shell)]
 					and r.decision ~= "allow"
 					and cwd_ok(r.cwd, call.cwd)
 				then
@@ -164,7 +165,7 @@ return function(D)
 		local all_allow, scope_ok, scope = true, true, nil
 		for i, seg in ipairs(parsed.segments) do
 			-- a segment a plugin marked not analyzable never matches an allow rule
-			local r = rule_for(seg, parsed.script ~= nil, call.cwd)
+			local r = rule_for(seg, parsed.script ~= nil, call.cwd, shell)
 			if seg.unanalyzable and r and r.decision == "allow" then
 				r = nil
 			end
@@ -274,15 +275,15 @@ return function(D)
 	for _, w in ipairs({ "git", "npm", "pnpm", "yarn", "cargo", "go", "make", "uv", "pip", "pip3", "gh", "brew" }) do
 		NEEDS_SUBCOMMAND[w] = true
 	end
-	local function prefix_of(argv)
+	local function prefix_of(argv, shell)
 		if not argv or #argv == 0 then
 			return nil
 		end
-		local key = exe_key(argv[1])
+		local key = exe_key(argv[1], shell)
 		if not key or NEVER_RULE[key] then
 			return nil
 		end
-		argv = norm_argv(argv)
+		argv = norm_argv(argv, false, shell)
 		if not argv[1] then
 			return nil
 		end

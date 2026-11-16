@@ -18,38 +18,47 @@ return function(D)
 	-- approvals keep path separators so a path-named program (`./git`) never borrows a bare-name
 	-- allow rule (`git`).
 	local FOLD = mare.os == "macos" or mare.os == "windows"
-	local function exe_norm(w, strip_dir)
-		w = tostring(w or ""):gsub("\\", "")
+	local function is_win_path(w)
+		return w:match("^[/\\]") or w:match("^%.%.?[/\\]") or w:match("^%a:[/\\]")
+	end
+	local function exe_norm(w, strip_dir, shell)
+		w = tostring(w or "")
+		local win = mare.os == "windows" or shell == "powershell"
+		if shell == "powershell" or (win and is_win_path(w)) then
+			w = w:gsub("\\", "/")
+		else
+			w = w:gsub("\\", "")
+		end
 		if strip_dir then
 			w = w:match("([^/]+)$") or w
 		end
-		if mare.os == "windows" then
+		if win then
 			w = w:gsub("%.[eE][xX][eE]$", "")
 		end
-		return FOLD and w:lower() or w
+		return (FOLD or win) and w:lower() or w
 	end
-	local function exe_key(w)
-		return exe_norm(w, true)
+	local function exe_key(w, shell)
+		return exe_norm(w, true, shell)
 	end
 	-- Allow rules and session approvals keep the original execution argv.
-	local function norm_argv(argv, strip_dir)
+	local function norm_argv(argv, strip_dir, shell)
 		local out = {}
 		for i, word in ipairs(argv) do
-			out[i] = i == 1 and exe_norm(word, strip_dir) or word
+			out[i] = i == 1 and exe_norm(word, strip_dir, shell) or word
 		end
 		return out
 	end
-	local function argv_match(rule, argv, unwrapped, cwd)
+	local function argv_match(rule, argv, unwrapped, cwd, shell)
 		if type(rule.argv) ~= "table" or #rule.argv == 0 then
 			return false
 		end
 		local strip_dir = rule.decision ~= "allow"
-		argv = norm_argv(strip_dir and unwrapped or argv, strip_dir)
+		argv = norm_argv(strip_dir and unwrapped or argv, strip_dir, shell)
 		if #argv < #rule.argv then
 			return false
 		end
 		for i, w in ipairs(rule.argv) do
-			if argv[i] ~= (i == 1 and exe_norm(w, strip_dir) or w) then
+			if argv[i] ~= (i == 1 and exe_norm(w, strip_dir, shell) or w) then
 				return false
 			end
 		end
