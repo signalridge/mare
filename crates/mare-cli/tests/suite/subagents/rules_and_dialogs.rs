@@ -509,9 +509,9 @@ async fn child_approval_completes_after_questions_and_editor_timeouts() {
                mare.ui.questions = function() mare.task.sleep(500) end
                mare.ui.editor = function() mare.task.sleep(500) end
                local approvals = 0
-               mare.ui.select = function()
+               mare.ui.approve = function()
                    approvals = approvals + 1
-                   return nil, nil, "y"
+                   return "allow"
                end
 
                local q_ok = mare.task.timeout(30, function()

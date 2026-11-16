@@ -176,11 +176,18 @@ impl Host {
                 Ok(vote)
             }
         })?;
-        let (kernel, action) = (self.kernel.clone(), req.clone());
-        let answer = lua.create_async_function(move |_, binding: Option<mlua::Table>| {
-            let (kernel, action) = (kernel.clone(), action.clone());
+        let (kernel, host_owned) = (self.kernel.clone(), host.to_string());
+        let answer = lua.create_async_function(move |lua, binding: Option<mlua::Table>| {
+            let kernel = kernel.clone();
             let policy = policy.borrow().clone();
+            // The answerer gets its own request table: the binding must not leak into the
+            // action the policy vote re-checks after the answer.
+            let action = lua.create_table();
+            let host_owned = host_owned.clone();
             async move {
+                let action = action?;
+                action.set("host", host_owned)?;
+                action.set("port", port)?;
                 if let Some(binding) = binding {
                     action.set("approval_binding", binding)?;
                 }

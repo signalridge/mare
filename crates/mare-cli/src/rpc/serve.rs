@@ -671,15 +671,20 @@ pub(super) mod tests {
                 let vote = tokio::task::spawn_local(async move {
                     mare_binding::netauth::NetPolicy::deny_all().authorize("8.8.8.8", port, ap.as_ref()).await
                 });
-                loop {
-                    let msg = rpc_read(&mut cr).await;
-                    if msg["method"] == "hook.call" {
-                        assert_eq!(msg["params"]["mode"], "policy");
-                        assert_eq!(msg["params"]["args"][0], json!({"host":"8.8.8.8","port":port}));
-                        if let Some(reply) = reply {
-                            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":msg["id"],"result":reply})).await;
+                // SPEC 5.9.0 layer order: an allowing answer is followed by the post-answer policy
+                // re-check, so the same policy hook is consulted twice; any other vote ends at once.
+                let calls = if expected == "allow" { 2 } else { 1 };
+                for _ in 0..calls {
+                    loop {
+                        let msg = rpc_read(&mut cr).await;
+                        if msg["method"] == "hook.call" {
+                            assert_eq!(msg["params"]["mode"], "policy");
+                            assert_eq!(msg["params"]["args"][0], json!({"host":"8.8.8.8","port":port}));
+                            if let Some(reply) = reply.clone() {
+                                rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":msg["id"],"result":reply})).await;
+                            }
+                            break;
                         }
-                        break;
                     }
                 }
                 assert_eq!(vote.await.unwrap().is_ok(), expected == "allow", "case {case}: {expected}");

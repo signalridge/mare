@@ -251,7 +251,7 @@ async fn approval_esc_denies_the_call_and_ctrl_c_also_stops_the_turn() {
         let mut t = Term::with(script, cfg, 80, 24).await;
         let cwd = t._env.cwd.clone();
         t.submit("write a").await;
-        t.until("the approval dialog", |s| s.contains("Allow once") && s.contains("deny and stop")).await;
+        t.until("the approval dialog", |s| s.contains("Allow once") && s.contains("Deny and stop")).await;
         t.key(KeyCode::Escape, Modifiers::NONE);
         t.idle().await;
         assert!(!cwd.join("a.txt").exists());

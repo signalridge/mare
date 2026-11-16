@@ -9,7 +9,11 @@ local function elicit(e, client, ev, ctx)
 	end
 	local approvals = ctx and ctx:inject("approvals")
 	if approvals then
+		-- no mandatory policy of its own ("ask"): the approval policy's gates and reviewer
+		-- decide; answering lets the request through to the form below
 		local result = approvals:request("mcp_elicitation", { server = e.name, request = p }, function()
+			return { decision = "ask" }
+		end, function()
 			return { decision = "allow" }
 		end)
 		if result.decision ~= "allow" then

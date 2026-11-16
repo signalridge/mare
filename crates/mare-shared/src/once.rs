@@ -46,10 +46,12 @@ mod tests {
         assert_eq!(registry.take(&1, &"other request"), None);
         assert_eq!(registry.take(&1, &"owner/turn/request/snapshot"), Some("approved"));
         assert_eq!(registry.take(&1, &"owner/turn/request/snapshot"), None);
+        // bounded: the 33rd record evicts the oldest
+        let mut bounded = OneTimeRegistry::default();
         for key in 0..33 {
-            registry.insert(key, "owner", key);
+            bounded.insert(key, "owner", key);
         }
-        assert_eq!(registry.take(&0, &"owner"), None);
-        assert_eq!(registry.take(&32, &"owner"), Some(32));
+        assert_eq!(bounded.take(&0, &"owner"), None);
+        assert_eq!(bounded.take(&32, &"owner"), Some(32));
     }
 }
