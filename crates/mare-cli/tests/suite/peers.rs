@@ -1070,3 +1070,52 @@ fn a_withdrawn_grant_stops_an_already_registered_peer_hook() {
     s.shutdown();
     answering.join().unwrap();
 }
+
+/// Seed two sessions whose ids share the prefix `abcd` and whose names are recognisable.
+fn seed_ambiguous_sessions(s: &Session) {
+    let dir = s._home.path().join("state/sessions/seeded");
+    std::fs::create_dir_all(&dir).unwrap();
+    for (n, id, name) in [
+        (1, "abcd1111-0000-0000-0000-000000000001", "Secret Alpha"),
+        (2, "abcd2222-0000-0000-0000-000000000002", "Secret Beta"),
+    ] {
+        std::fs::write(
+            dir.join(format!("2026-01-0{n}T00-00-00_{n}.jsonl")),
+            format!(
+                "{}\n{}\n",
+                json!({ "type": "session", "version": 2, "id": id, "cwd": "/tmp" }),
+                json!({ "type": "name", "name": name }),
+            ),
+        )
+        .unwrap();
+    }
+}
+
+/// b13a MERGE-FIX: a selector error from `session.resume` is an argument error for everyone, but
+/// only a caller that may list sessions hears which sessions matched; a peer granted only
+/// `session.resume` learns nothing about other sessions from it.
+/// Reference test: Kimi packages/acp-server/test/e2e-turn.test.ts:659 (internal details never
+/// cross the wire to the client).
+#[test]
+fn session_resume_selector_errors_name_other_sessions_only_to_callers_who_may_list() {
+    for (grant, may_list) in
+        [(r#"allow = { "session.resume" }"#, false), (r#"allow = { "session.resume", "session.list" }"#, true)]
+    {
+        let s = session(json!([]), grant);
+        seed_ambiguous_sessions(&s);
+        let mut c = s.peer();
+        let ambiguous = c.call("session.resume", json!({ "session": "abcd" }), |_| json!(null));
+        assert_eq!(ambiguous["error"]["data"]["code"], "invalid_arguments", "{ambiguous}");
+        let msg = ambiguous["error"]["message"].as_str().unwrap();
+        assert!(msg.contains("give more of the id"), "{ambiguous}");
+        for leak in ["Secret", "abcd1111", "abcd2222", "2 sessions"] {
+            assert_eq!(msg.contains(leak), may_list, "grant {grant}: `{leak}` in {msg}");
+        }
+        let none = c.call("session.resume", json!({ "session": "zzzz-none" }), |_| json!(null));
+        assert_eq!(none["error"]["data"]["code"], "invalid_arguments", "{none}");
+        assert!(none["error"]["message"].as_str().unwrap().contains("zzzz-none"), "{none}");
+        let empty = c.call("session.resume", json!({ "session": "" }), |_| json!(null));
+        assert_eq!(empty["error"]["data"]["code"], "invalid_arguments", "{empty}");
+        s.shutdown();
+    }
+}

@@ -732,9 +732,12 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             let sp: proto::SessionResumeParams = params_req(p).map_err(invalid)?;
             // a selector that names no session, several, or an archived one is the caller's
             // argument error and keeps its message; anything else stays masked as internal
+            // the matches it lists (titles, short ids) are what `session.list` shows: a caller
+            // without that grant hears only that the selector needs fixing
             let path =
                 resolve_session(host, &sp.session).await.map_err(|e| match e.downcast_ref::<SelectorError>() {
-                    Some(SelectorError(message)) => invalid(message.clone()),
+                    Some(err) if conn.allowed(methods::SESSION_LIST) => invalid(err.detail.clone()),
+                    Some(err) => invalid(err.plain.clone()),
                     None => internal(e),
                 })?;
             call_service(host, "session", "load", vec![J::String(path)]).await.map_err(internal)?;
@@ -1604,13 +1607,23 @@ struct SessionCandidate {
     archived: bool,
 }
 
-/// A session selector the caller must fix (no match, ambiguous, archived, empty).
+/// A session selector the caller must fix (no match, ambiguous, archived, empty). `detail` may
+/// name other sessions (titles, short ids); `plain` names nothing but the caller's own input.
 #[derive(Debug)]
-struct SelectorError(String);
+struct SelectorError {
+    detail: String,
+    plain: String,
+}
+
+impl SelectorError {
+    fn same(message: String) -> Self {
+        Self { plain: message.clone(), detail: message }
+    }
+}
 
 impl std::fmt::Display for SelectorError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(&self.detail)
     }
 }
 
@@ -1626,7 +1639,11 @@ struct SessionHit {
 fn refuse_if_archived(id: &str, archived: bool) -> Result<()> {
     if archived {
         let short: String = id.chars().take(8).collect();
-        return Err(SelectorError(format!("session `{short}` is archived — unarchive it first")).into());
+        return Err(SelectorError {
+            detail: format!("session `{short}` is archived — unarchive it first"),
+            plain: "that session is archived — unarchive it first".to_string(),
+        }
+        .into());
     }
     Ok(())
 }
@@ -1639,7 +1656,7 @@ where
     I: IntoIterator<Item = SessionCandidate>,
 {
     if s.is_empty() {
-        return Err(SelectorError("no session given".into()).into());
+        return Err(SelectorError::same("no session given".into()).into());
     }
     let norm_query = mare_store::index::normalize_title(s).to_lowercase();
     let mut hits: Vec<SessionHit> = Vec::new();
@@ -1661,7 +1678,7 @@ where
     }
 
     match hits.len() {
-        0 => Err(SelectorError(format!("no session matches `{s}`")).into()),
+        0 => Err(SelectorError::same(format!("no session matches `{s}`")).into()),
         1 => {
             let hit = hits.into_iter().next().expect("len == 1");
             refuse_if_archived(&hit.id, hit.archived)?;
@@ -1681,8 +1698,11 @@ where
                 })
                 .collect();
             let suffix = if n > 5 { ", …" } else { "" };
-            Err(SelectorError(format!("`{s}` matches {n} sessions: {}{suffix} — give more of the id", desc.join(", ")))
-                .into())
+            Err(SelectorError {
+                detail: format!("`{s}` matches {n} sessions: {}{suffix} — give more of the id", desc.join(", ")),
+                plain: format!("`{s}` matches more than one session — give more of the id"),
+            }
+            .into())
         }
     }
 }
@@ -1722,7 +1742,7 @@ fn resolve_session_from_service_entries(entries: &[J], s: &str) -> Result<String
 /// the `session` service).
 async fn resolve_session(host: &Host, s: &str) -> Result<String> {
     if s.is_empty() {
-        return Err(SelectorError("no session given".into()).into());
+        return Err(SelectorError::same("no session given".into()).into());
     }
     if s.contains('/') || s.contains('\\') || s.ends_with(".jsonl") {
         let p = s.to_string();
