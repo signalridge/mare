@@ -75,6 +75,87 @@ pub(crate) fn mcp_log(server: &str, level: &str, msg: &str) {
 
 // ---- the client handler -------------------------------------------------------------------
 
+/// Tracks in-flight `notifications/progress` tasks from transport receive through `on_progress`
+/// completion so `call_tool` does not drain and return before a spawned handler finishes.
+#[derive(Default)]
+pub(crate) struct ProgressTracker {
+    in_flight: StdMutex<HashMap<rmcp::model::ProgressToken, usize>>,
+    notify: tokio::sync::Notify,
+}
+
+impl ProgressTracker {
+    pub(crate) fn begin(&self, token: &rmcp::model::ProgressToken) {
+        let mut map = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
+        *map.entry(token.clone()).or_insert(0) += 1;
+    }
+
+    pub(crate) fn end(&self, token: &rmcp::model::ProgressToken) {
+        let mut map = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(count) = map.get_mut(token) {
+            if *count <= 1 {
+                map.remove(token);
+            } else {
+                *count -= 1;
+            }
+        }
+        drop(map);
+        self.notify.notify_waiters();
+    }
+
+    pub(crate) async fn wait_idle(&self, token: &rmcp::model::ProgressToken) {
+        loop {
+            let notified = self.notify.notified();
+            tokio::pin!(notified);
+            // Register before checking `in_flight` so a concurrent `end()` cannot be missed.
+            notified.as_mut().enable();
+            if self.in_flight.lock().unwrap_or_else(|e| e.into_inner()).get(token).copied().unwrap_or(0) == 0 {
+                return;
+            }
+            notified.await;
+        }
+    }
+}
+
+/// Transport wrapper that records each `notifications/progress` before `rmcp` spawns its
+/// notification handler, allowing `call_tool` to await handler completion deterministically.
+pub(crate) struct ProgressTrackingTransport<T> {
+    inner: T,
+    tracker: Arc<ProgressTracker>,
+}
+
+impl<T> ProgressTrackingTransport<T> {
+    pub(crate) fn new(inner: T, tracker: Arc<ProgressTracker>) -> Self {
+        Self { inner, tracker }
+    }
+}
+
+impl<T: rmcp::transport::Transport<RoleClient>> rmcp::transport::Transport<RoleClient>
+    for ProgressTrackingTransport<T>
+{
+    type Error = T::Error;
+
+    fn send(
+        &mut self,
+        item: rmcp::service::TxJsonRpcMessage<RoleClient>,
+    ) -> impl std::future::Future<Output = Result<(), Self::Error>> + Send + 'static {
+        self.inner.send(item)
+    }
+
+    async fn receive(&mut self) -> Option<rmcp::service::RxJsonRpcMessage<RoleClient>> {
+        let msg = self.inner.receive().await;
+        if let Some(rmcp::model::JsonRpcMessage::Notification(ref n)) = msg
+            && let rmcp::model::ServerNotification::ProgressNotification(ref p) = n.notification
+        {
+            self.tracker.begin(&p.params.progress_token);
+        }
+        msg
+    }
+
+    fn close(&mut self) -> impl std::future::Future<Output = Result<(), Self::Error>> + Send {
+        self.inner.close()
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct Handler {
     pub(super) server: Arc<str>,
@@ -87,11 +168,14 @@ pub(crate) struct Handler {
     pub(super) gens: Arc<[AtomicU64; 3]>,
     pub(super) dispatch_gate: Arc<Mutex<()>>,
     pub(super) progress: broadcast::Sender<super::conn::ProgressUpdate>,
+    pub(super) progress_tracker: Arc<ProgressTracker>,
     pub(super) human_waits: crate::human_wait::HumanWaits,
     #[cfg(test)]
     pub(super) notification_seen: Option<mpsc::UnboundedSender<()>>,
     #[cfg(test)]
     pub(super) progress_seen: Option<mpsc::UnboundedSender<rmcp::model::ProgressToken>>,
+    #[cfg(test)]
+    pub(super) progress_hold: Option<(mpsc::UnboundedSender<()>, tokio::sync::watch::Receiver<bool>)>,
 }
 
 fn client_config() -> ClientConfig {
@@ -180,6 +264,19 @@ impl ClientHandler for Handler {
     }
     async fn on_progress(&self, params: ProgressNotificationParam, _context: NotificationContext<RoleClient>) {
         let token = params.progress_token;
+        struct Finish<'a>(&'a ProgressTracker, &'a rmcp::model::ProgressToken);
+        impl Drop for Finish<'_> {
+            fn drop(&mut self) {
+                self.0.end(self.1);
+            }
+        }
+        let _finish = Finish(&self.progress_tracker, &token);
+        #[cfg(test)]
+        if let Some((entered, hold)) = &self.progress_hold {
+            let _ = entered.send(());
+            let mut hold = hold.clone();
+            let _ = hold.wait_for(|ready| *ready).await;
+        }
         let _ = self.progress.send(super::conn::ProgressUpdate {
             token: token.clone(),
             progress: params.progress,
@@ -188,7 +285,7 @@ impl ClientHandler for Handler {
         });
         #[cfg(test)]
         if let Some(seen) = &self.progress_seen {
-            let _ = seen.send(token);
+            let _ = seen.send(token.clone());
         }
     }
     async fn on_prompt_list_changed(&self, _context: NotificationContext<RoleClient>) {

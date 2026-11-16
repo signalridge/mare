@@ -42,12 +42,11 @@ fn progress_test_client() -> (
     let (seen_tx, seen_rx) = mpsc::unbounded_channel();
     let mut handler = inner.handler();
     handler.progress_seen = Some(seen_tx);
-    let service = serve_directly_with_ct::<RoleClient, _, _, _, _>(
-        handler,
-        (client_read, client_write),
-        None,
-        CancellationToken::new(),
+    let tracked = crate::mcp::conn_handler::ProgressTrackingTransport::new(
+        rmcp::transport::IntoTransport::into_transport((client_read, client_write)),
+        handler.progress_tracker.clone(),
     );
+    let service = serve_directly_with_ct::<RoleClient, _, _, _, _>(handler, tracked, None, CancellationToken::new());
     (inner, service, remote_write, tokio::io::BufReader::new(remote_read), seen_rx)
 }
 
@@ -565,4 +564,77 @@ async fn back_to_back_progress_before_response_is_not_dropped() {
     }
     assert_eq!(received.len(), 1, "back-to-back progress notification must not be dropped");
     assert_eq!(received[0].message.as_deref(), Some("instant"));
+}
+
+#[tokio::test]
+async fn delayed_progress_task_after_response_is_still_delivered_before_return() {
+    use rmcp::service::serve_directly_with_ct;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+
+    let spec = Spec::parse(serde_json::json!({ "command": "unused" })).unwrap();
+    let inner = Inner::new(spec, None);
+    let (mut writer, client_read) = tokio::io::duplex(65536);
+    let (client_write, remote_read) = tokio::io::duplex(65536);
+    let mut reader = tokio::io::BufReader::new(remote_read);
+    let (entered_tx, mut entered_rx) = mpsc::unbounded_channel();
+    let (hold_tx, hold_rx) = tokio::sync::watch::channel(false);
+    let mut handler = inner.handler();
+    handler.progress_hold = Some((entered_tx, hold_rx));
+    let tracked = crate::mcp::conn_handler::ProgressTrackingTransport::new(
+        rmcp::transport::IntoTransport::into_transport((client_read, client_write)),
+        handler.progress_tracker.clone(),
+    );
+    let service = serve_directly_with_ct::<RoleClient, _, _, _, _>(handler, tracked, None, CancellationToken::new());
+
+    let peer = service.peer().clone();
+    let (ptx, mut prx) = tokio::sync::mpsc::channel(PROGRESS_CAPACITY);
+    let sender = inner.clone();
+    let call_task = tokio::spawn(async move {
+        call_tool_with_progress(
+            peer,
+            "echo".into(),
+            serde_json::Map::new(),
+            Duration::from_secs(3),
+            &sender,
+            Some(0),
+            Some(ptx),
+        )
+        .await
+    });
+
+    let mut line = String::new();
+    reader.read_line(&mut line).await.unwrap();
+    let req: serde_json::Value = serde_json::from_str(&line).unwrap();
+    let id = req["id"].clone();
+    let token = req["params"]["_meta"]["progressToken"].clone();
+
+    let notif = serde_json::json!({
+        "jsonrpc": "2.0",
+        "method": "notifications/progress",
+        "params": { "progressToken": token, "progress": 1, "total": 1, "message": "delayed" }
+    });
+    let resp = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "result": { "content": [{ "type": "text", "text": "done" }] }
+    });
+    writer.write_all(format!("{notif}\n{resp}\n").as_bytes()).await.unwrap();
+    writer.flush().await.unwrap();
+
+    // Wait until the spawned on_progress task has started and is blocked on hold_rx.
+    entered_rx.recv().await.unwrap();
+    for _ in 0..5 {
+        tokio::task::yield_now().await;
+    }
+    assert!(!call_task.is_finished(), "call_tool must wait for in-flight progress task before returning");
+
+    hold_tx.send(true).unwrap();
+    let res = call_task.await.unwrap().unwrap();
+    assert_eq!(res["content"][0]["text"], "done");
+    let mut received = Vec::new();
+    while let Ok(p) = prx.try_recv() {
+        received.push(p);
+    }
+    assert_eq!(received.len(), 1, "delayed progress notification must be delivered before return");
+    assert_eq!(received[0].message.as_deref(), Some("delayed"));
 }

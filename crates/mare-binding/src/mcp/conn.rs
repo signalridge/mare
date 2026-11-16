@@ -18,7 +18,7 @@ use rmcp::service::{ClientCacheConfig, Peer, PeerRequestOptions, RoleClient};
 use tokio::sync::{Mutex, broadcast, mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
-use super::conn_handler::{Handler, Service};
+use super::conn_handler::{Handler, ProgressTracker, Service};
 use super::conn_transport::{ChildProc, Listings, connect_http, prefetch, roots_of, spawn_stdio};
 #[cfg(test)]
 use super::conn_transport::{DEFAULT_STARTUP, MAX_STARTUP, env_value, is_retryable_http};
@@ -58,6 +58,7 @@ pub(crate) struct Inner {
     gens: Arc<[AtomicU64; 3]>,
     dispatch_gate: Arc<Mutex<()>>,
     progress: broadcast::Sender<ProgressUpdate>,
+    progress_tracker: Arc<ProgressTracker>,
     human_waits: crate::human_wait::HumanWaits,
     pub stderr: Arc<StdMutex<VecDeque<String>>>,
     closed: CancellationToken,
@@ -85,6 +86,7 @@ impl Inner {
             gens: Arc::new([AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)]),
             dispatch_gate: Arc::new(Mutex::new(())),
             progress,
+            progress_tracker: Arc::new(ProgressTracker::default()),
             human_waits: Default::default(),
             stderr: Default::default(),
             closed: CancellationToken::new(),
@@ -102,11 +104,14 @@ impl Inner {
             gens: self.gens.clone(),
             dispatch_gate: self.dispatch_gate.clone(),
             progress: self.progress.clone(),
+            progress_tracker: self.progress_tracker.clone(),
             human_waits: self.human_waits.clone(),
             #[cfg(test)]
             notification_seen: None,
             #[cfg(test)]
             progress_seen: None,
+            #[cfg(test)]
+            progress_hold: None,
         }
     }
 
@@ -403,9 +408,12 @@ async fn call_tool_with_before_submit<F: std::future::Future<Output = ()>>(
         }
     };
     if let Some(tx) = &on_progress {
-        // Yield once so rmcp's spawned `on_progress` tasks for notifications that arrived
-        // before the response can push into `inner.progress` before we drain.
-        tokio::task::yield_now().await;
+        // Wait until every `on_progress` task spawned by rmcp before the response has
+        // pushed its update into `inner.progress` (or the client is closed).
+        tokio::select! {
+            _ = inner.progress_tracker.wait_idle(&token) => {}
+            _ = inner.closed.cancelled() => {}
+        }
         while let Ok(update) = progress.try_recv() {
             if update.token == token {
                 let _ = tx.send(update).await;

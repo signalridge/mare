@@ -1198,3 +1198,60 @@ async fn powershell_and_bash_workdir_enter_permission_rules_and_approval_cache()
     })
     .await
 }
+
+#[tokio::test]
+async fn bash_workdir_launches_shell_in_frozen_cwd_not_mare_cwd() {
+    local(async {
+        let env = TestEnv::new().await;
+        let dir_a = env.cwd.join("dir_a");
+        let dir_b = env.cwd.join("dir_b");
+        std::fs::create_dir_all(&dir_a).unwrap();
+        std::fs::create_dir_all(&dir_b).unwrap();
+        let rules = json!([
+            { "argv": ["pwd"], "cwd": dir_a.to_string_lossy(), "decision": "allow", "scope": "all" }
+        ]);
+        let h = host(&env, true, json!({ "rules": rules }), json!({ "no_session": true })).await;
+        global(&h, "DIR_A", dir_a.to_string_lossy().to_string());
+        global(&h, "DIR_B", dir_b.to_string_lossy().to_string());
+        let (asked_a, out_a, asked_b, seen_cwd_b): (bool, String, bool, String) = eval(
+            &h,
+            r#"
+            local asked_a = false
+            local res_a = T:execute(nil, { id = "pwd-a", name = "bash", arguments = {
+                command = "pwd", workdir = DIR_A, sandbox_permissions = "all", justification = "test"
+            } }, {
+                approve = function()
+                    asked_a = true
+                    return { decision = "deny", source = "user" }
+                end,
+            })
+
+            local asked_b = false
+            local seen_cwd_b = ""
+            T:execute(nil, { id = "pwd-b", name = "bash", arguments = {
+                command = "pwd", workdir = DIR_B, sandbox_permissions = "all", justification = "test"
+            } }, {
+                approve = function(ev)
+                    asked_b = true
+                    seen_cwd_b = tostring(ev.cwd)
+                    return { decision = "deny", source = "user" }
+                end,
+            })
+            return asked_a, tostring(res_a and res_a.content or ""), asked_b, seen_cwd_b
+            "#,
+        )
+        .await;
+        assert!(!asked_a, "pwd in DIR_A must match DIR_A cwd rule");
+        let expected_a = dunce::canonicalize(&dir_a).unwrap();
+        let actual_a = dunce::canonicalize(out_a.trim()).unwrap_or_else(|_| std::path::PathBuf::from(out_a.trim()));
+        assert_eq!(
+            actual_a, expected_a,
+            "bash with workdir=DIR_A must launch in frozen.cwd ({expected_a:?}), not mare.cwd ({:?})",
+            env.cwd
+        );
+        assert!(asked_b, "pwd in DIR_B must not match DIR_A cwd rule");
+        assert_eq!(seen_cwd_b, dir_b.to_string_lossy());
+        h.shutdown().await;
+    })
+    .await
+}

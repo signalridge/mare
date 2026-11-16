@@ -208,7 +208,12 @@ pub(super) async fn spawn_stdio(
         return Err(format!("starting {cmd}: no stdio pipes"));
     };
     let proc = ChildProc { child, tree };
-    let svc = handler.serve((stdout, stdin)).await.map_err(|e| {
+    let tracker = handler.progress_tracker.clone();
+    let transport = super::conn_handler::ProgressTrackingTransport::new(
+        rmcp::transport::IntoTransport::into_transport((stdout, stdin)),
+        tracker,
+    );
+    let svc = handler.serve(transport).await.map_err(|e| {
         let tail = tail.lock().unwrap_or_else(|e| e.into_inner());
         let last: Vec<&str> = tail.iter().rev().take(3).rev().map(String::as_str).collect();
         if last.is_empty() { e.to_string() } else { format!("{e} (stderr: {})", last.join(" | ")) }
@@ -264,10 +269,18 @@ pub(super) async fn connect_http(spec: &Spec, handler: Handler, deadline: Instan
                 return Err(format!("not logged in to this MCP server — run `/mcp login {}`", spec.name));
             }
             let transport = StreamableHttpClientTransport::with_client(AuthClient::new(http, m), cfg);
-            handler.clone().serve(transport).await.map_err(|e| e.to_string())
+            let tracked = super::conn_handler::ProgressTrackingTransport::new(
+                rmcp::transport::IntoTransport::into_transport(transport),
+                handler.progress_tracker.clone(),
+            );
+            handler.clone().serve(tracked).await.map_err(|e| e.to_string())
         } else {
             let transport = StreamableHttpClientTransport::with_client(http, cfg);
-            handler.clone().serve(transport).await.map_err(|e| e.to_string())
+            let tracked = super::conn_handler::ProgressTrackingTransport::new(
+                rmcp::transport::IntoTransport::into_transport(transport),
+                handler.progress_tracker.clone(),
+            );
+            handler.clone().serve(tracked).await.map_err(|e| e.to_string())
         };
         match res {
             Ok(svc) => return Ok(svc),
