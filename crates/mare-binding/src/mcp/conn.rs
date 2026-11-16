@@ -116,6 +116,8 @@ impl Inner {
             progress_seen: None,
             #[cfg(test)]
             progress_hold: None,
+            #[cfg(test)]
+            progress_hold_per_notif: None,
         }
     }
 
@@ -421,7 +423,7 @@ async fn call_tool_with_before_submit<F: std::future::Future<Output = ()>>(
         let barrier = inner.progress_tracker.barrier(&token);
         tokio::select! {
             biased;
-            _ = inner.progress_tracker.wait_before(&token, barrier) => {}
+            _ = inner.progress_tracker.wait_before(&token, &barrier) => {}
             _ = clock.until(total_deadline) => {
                 guard.reason = "tool request exceeded its total timeout";
                 return Err(format!(

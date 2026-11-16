@@ -4,7 +4,7 @@
 // roots and logging are SEP-2577-deprecated in rmcp but still what servers speak today
 #![allow(deprecated)]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
@@ -75,53 +75,73 @@ pub(crate) fn mcp_log(server: &str, level: &str, msg: &str) {
 
 // ---- the client handler -------------------------------------------------------------------
 
-#[derive(Default)]
-struct TokenProgressState {
-    begun: u64,
-    ended: u64,
-}
+#[derive(Clone, Copy)]
+struct ProgressSeq(u64);
 
 /// Tracks in-flight `notifications/progress` tasks from transport receive through `on_progress`
 /// completion so `call_tool` does not drain and return before a spawned handler finishes.
+///
+/// This tracker is per-connection (held by `Inner` / `Handler` / `ProgressTrackingTransport`)
+/// and drops all state when the connection closes; completed token entries are removed
+/// immediately when their in-flight set becomes empty.
 #[derive(Default)]
 pub(crate) struct ProgressTracker {
-    tokens: StdMutex<HashMap<rmcp::model::ProgressToken, TokenProgressState>>,
+    next_seq: AtomicU64,
+    tokens: StdMutex<HashMap<rmcp::model::ProgressToken, HashSet<u64>>>,
     notify: tokio::sync::Notify,
 }
 
 impl ProgressTracker {
-    pub(crate) fn begin(&self, token: &rmcp::model::ProgressToken) {
+    pub(crate) fn begin(&self, token: &rmcp::model::ProgressToken) -> u64 {
+        let seq = self.next_seq.fetch_add(1, Ordering::Relaxed) + 1;
         let mut map = self.tokens.lock().unwrap_or_else(|e| e.into_inner());
-        map.entry(token.clone()).or_default().begun += 1;
+        map.entry(token.clone()).or_default().insert(seq);
+        seq
     }
 
-    pub(crate) fn end(&self, token: &rmcp::model::ProgressToken) {
+    pub(crate) fn end(&self, token: &rmcp::model::ProgressToken, seq: u64) {
         let mut map = self.tokens.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(st) = map.get_mut(token) {
-            st.ended += 1;
+        if let Some(in_flight) = map.get_mut(token) {
+            in_flight.remove(&seq);
+            if in_flight.is_empty() {
+                map.remove(token);
+            }
         }
         drop(map);
         self.notify.notify_waiters();
     }
 
-    pub(crate) fn barrier(&self, token: &rmcp::model::ProgressToken) -> u64 {
-        self.tokens.lock().unwrap_or_else(|e| e.into_inner()).get(token).map_or(0, |st| st.begun)
+    pub(crate) fn barrier(&self, token: &rmcp::model::ProgressToken) -> Vec<u64> {
+        self.tokens
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(token)
+            .map_or_else(Vec::new, |in_flight| in_flight.iter().copied().collect())
     }
 
-    pub(crate) async fn wait_before(&self, token: &rmcp::model::ProgressToken, target: u64) {
-        if target == 0 {
+    pub(crate) async fn wait_before(&self, token: &rmcp::model::ProgressToken, target: &[u64]) {
+        if target.is_empty() {
             return;
         }
         loop {
             let notified = self.notify.notified();
             tokio::pin!(notified);
-            // Register before checking `ended` so a concurrent `end()` cannot be missed.
+            // Register before checking `in_flight` so a concurrent `end()` cannot be missed.
             notified.as_mut().enable();
-            if self.tokens.lock().unwrap_or_else(|e| e.into_inner()).get(token).is_none_or(|st| st.ended >= target) {
+            let done = {
+                let map = self.tokens.lock().unwrap_or_else(|e| e.into_inner());
+                map.get(token).is_none_or(|in_flight| target.iter().all(|seq| !in_flight.contains(seq)))
+            };
+            if done {
                 return;
             }
             notified.await;
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn token_count(&self) -> usize {
+        self.tokens.lock().unwrap_or_else(|e| e.into_inner()).len()
     }
 }
 
@@ -151,11 +171,12 @@ impl<T: rmcp::transport::Transport<RoleClient>> rmcp::transport::Transport<RoleC
     }
 
     async fn receive(&mut self) -> Option<rmcp::service::RxJsonRpcMessage<RoleClient>> {
-        let msg = self.inner.receive().await;
-        if let Some(rmcp::model::JsonRpcMessage::Notification(ref n)) = msg
-            && let rmcp::model::ServerNotification::ProgressNotification(ref p) = n.notification
+        let mut msg = self.inner.receive().await;
+        if let Some(rmcp::model::JsonRpcMessage::Notification(ref mut n)) = msg
+            && let rmcp::model::ServerNotification::ProgressNotification(ref mut p) = n.notification
         {
-            self.tracker.begin(&p.params.progress_token);
+            let seq = self.tracker.begin(&p.params.progress_token);
+            p.extensions.insert(ProgressSeq(seq));
         }
         msg
     }
@@ -185,6 +206,8 @@ pub(crate) struct Handler {
     pub(super) progress_seen: Option<mpsc::UnboundedSender<rmcp::model::ProgressToken>>,
     #[cfg(test)]
     pub(super) progress_hold: Option<(mpsc::UnboundedSender<()>, tokio::sync::watch::Receiver<bool>)>,
+    #[cfg(test)]
+    pub(super) progress_hold_per_notif: Option<mpsc::UnboundedSender<(Option<String>, oneshot::Sender<()>)>>,
 }
 
 fn client_config() -> ClientConfig {
@@ -271,20 +294,29 @@ impl ClientHandler for Handler {
         let _gate = self.dispatch_gate.lock().await;
         self.debounced(0);
     }
-    async fn on_progress(&self, params: ProgressNotificationParam, _context: NotificationContext<RoleClient>) {
+    async fn on_progress(&self, params: ProgressNotificationParam, context: NotificationContext<RoleClient>) {
+        let seq = context.extensions.get::<ProgressSeq>().map(|s| s.0);
         let token = params.progress_token;
-        struct Finish<'a>(&'a ProgressTracker, &'a rmcp::model::ProgressToken);
+        struct Finish<'a>(&'a ProgressTracker, &'a rmcp::model::ProgressToken, Option<u64>);
         impl Drop for Finish<'_> {
             fn drop(&mut self) {
-                self.0.end(self.1);
+                if let Some(seq) = self.2 {
+                    self.0.end(self.1, seq);
+                }
             }
         }
-        let _finish = Finish(&self.progress_tracker, &token);
+        let _finish = Finish(&self.progress_tracker, &token, seq);
         #[cfg(test)]
         if let Some((entered, hold)) = &self.progress_hold {
             let _ = entered.send(());
             let mut hold = hold.clone();
             let _ = hold.wait_for(|ready| *ready).await;
+        }
+        #[cfg(test)]
+        if let Some(gate_tx) = &self.progress_hold_per_notif {
+            let (release_tx, release_rx) = oneshot::channel();
+            let _ = gate_tx.send((params.message.clone(), release_tx));
+            let _ = release_rx.await;
         }
         let _ = self.progress.send(super::conn::ProgressUpdate {
             token: token.clone(),
