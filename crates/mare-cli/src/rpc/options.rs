@@ -176,6 +176,13 @@ pub(super) async fn options_set(
         if matches!(k.as_str(), "model" | "effort") {
             continue;
         }
+        // the root `plugins` table would replace every plugin's committed options and skip their
+        // owners' apply: a plugin option is written as `plugins.<plugin>.<option>` (b52 CFG)
+        if k == "plugins" {
+            return Err(invalid(
+                "set a plugin option as plugins.<plugin>.<option>, not the whole plugins table".into(),
+            ));
+        }
         let Some(rest) = k.strip_prefix("plugins.") else {
             generic.insert(k.clone(), v.clone());
             continue;

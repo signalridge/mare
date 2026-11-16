@@ -318,3 +318,17 @@ fn a_dotted_map_key_keeps_its_sensitive_field_redacted_over_rpc() {
     assert!(got.to_string().contains("[REDACTED]"), "{got}");
     finish(child, rpc);
 }
+
+/// b52 CFG: `options.set` with the root key `plugins` is refused — it replaced the whole committed
+/// plugins table and skipped every owner's `option/apply`; plugin options go through
+/// `plugins.<plugin>.<option>` (the write queue). The existing value stays.
+#[test]
+fn a_root_plugins_write_is_refused() {
+    let home = tempfile::tempdir().unwrap();
+    let (child, mut rpc) =
+        spawn(home.path(), "mare.setup { model = 'faux/echo' }\nmare.plugin('alpha', { extra = 'kept' })\n", false);
+    let r = set(&mut rpc, json!({ "plugins": { "alpha": { "extra": "replaced" } } }));
+    assert!(r["error"]["message"].as_str().unwrap_or_default().contains("plugins.<plugin>.<option>"), "{r}");
+    assert_eq!(get(&mut rpc, "plugins.alpha.extra"), "kept");
+    finish(child, rpc);
+}
