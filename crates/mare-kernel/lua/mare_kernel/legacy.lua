@@ -223,6 +223,13 @@ return function(prims, hooks)
 			views[value] = view
 			return view
 		end
+		-- the JSON-shaped service call by name (contracts, mare-api): same access, arguments and
+		-- structured errors as the Ctx userdata's `ctx:call_service`
+		function c:call_service(name, method, args, opts)
+			hit("call_service")
+			local caller = prims.contracts.caller(owner)
+			return caller.call_service(caller, name, method, args, opts)
+		end
 		function c:provides(name)
 			return ctx.kernel:provides(name)
 		end

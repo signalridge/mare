@@ -17,6 +17,8 @@
 //!                                                         (contract guards; refused once withdrawn)
 //!   prims.contracts.withdraw(owner, seq) -> bool            remove that registration (idempotent,
 //!                                                         synchronous: it runs in effect cleanups)
+//!   prims.contracts.caller(owner) -> ctx                    the caller `owner` as a Ctx: its
+//!                                                         `call_service` is `ctx:call_service`
 //!   prims.contracts.permitted(service, method) -> bool
 //!   prims.contracts.validate(service, method, value) -> true, or raises `invalid_result: ...`
 
@@ -118,6 +120,13 @@ pub(crate) fn contracts_prim(lua: &Lua, kernel: std::sync::Weak<KernelInner>) ->
             Some(kernel) => Ok(kernel.withdraw_now(owner, seq)),
             None => Ok(false),
         })?,
+    )?;
+    // ctx:call_service for the transition layer: the caller `owner` as a Ctx, whose `call_service`
+    // is the JSON-shaped call by name (same arguments, access and structured errors)
+    let k = kernel.clone();
+    t.set(
+        "caller",
+        lua.create_function(move |lua, owner: u64| lua.create_userdata(crate::Ctx { id: owner, kernel: k.clone() }))?,
     )?;
     let k = kernel.clone();
     t.set(
