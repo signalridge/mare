@@ -229,18 +229,26 @@ impl UserData for Response {
     }
 }
 
+#[cfg(any(debug_assertions, test))]
 static TEST_OFFLINE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(cfg!(test));
 
 /// Enable the test-only offline guard (blocks non-loopback HTTP/WS targets in test builds).
 pub fn enable_test_offline() {
+    #[cfg(any(debug_assertions, test))]
     TEST_OFFLINE.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
+#[cfg(any(debug_assertions, test))]
 pub(crate) fn offline_guard_active() -> bool {
     if std::env::var("MARE_TEST_ALLOW_LIVE").as_deref() == Ok("1") {
         return false;
     }
     TEST_OFFLINE.load(std::sync::atomic::Ordering::Relaxed) || std::env::var("MARE_TEST_OFFLINE").as_deref() == Ok("1")
+}
+
+#[cfg(not(any(debug_assertions, test)))]
+pub(crate) fn offline_guard_active() -> bool {
+    false
 }
 
 /// Whether `host` is a loopback name (`localhost`, `*.localhost`) or loopback IP (`127.0.0.0/8`, `::1`).
