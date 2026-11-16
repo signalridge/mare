@@ -368,6 +368,7 @@ mod tests {
                 break pid;
             }
             assert!(std::time::Instant::now() < deadline, "timed out waiting for child pid");
+            // sleep-ok: poll interval while the child writes its pid file; bounded by `deadline`
             std::thread::sleep(Duration::from_millis(10));
         };
 

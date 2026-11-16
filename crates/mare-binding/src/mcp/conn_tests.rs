@@ -1223,7 +1223,7 @@ async fn event_queue_full_reconnect_and_close_finish_without_deadlock() {
     server.abort();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn event_queue_full_preserves_coalesced_list_changed_notifications() {
     use super::super::conn_handler::DEBOUNCE;
 
@@ -1246,6 +1246,7 @@ async fn event_queue_full_preserves_coalesced_list_changed_notifications() {
     handler.debounced(2);
 
     // Wait for debounce timers to fire while the queue is still full.
+    // sleep-ok: virtual time (start_paused) — steps past the debounce deadline deterministically
     tokio::time::sleep(DEBOUNCE + Duration::from_millis(100)).await;
 
     // Drain all queued elicitations plus the 3 coalesced change notifications.
@@ -1358,7 +1359,7 @@ async fn elicitation_timeout_covers_full_queue_wait() {
     inner.close().await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn debounce_reuses_single_task_per_kind_under_burst() {
     use super::super::conn_handler::DEBOUNCE;
 
@@ -1384,6 +1385,7 @@ async fn debounce_reuses_single_task_per_kind_under_burst() {
         "at most 1 debounce task per notification kind"
     );
 
+    // sleep-ok: virtual time (start_paused) — steps past the debounce deadline deterministically
     tokio::time::sleep(DEBOUNCE + Duration::from_millis(100)).await;
     assert_eq!(
         inner.active_debounce_tasks.load(std::sync::atomic::Ordering::SeqCst),
