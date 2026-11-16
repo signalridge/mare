@@ -231,12 +231,37 @@ impl UserData for Response {
 
 static TEST_OFFLINE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(cfg!(test));
 
+#[cfg(test)]
+static TEST_OFFLINE_DISABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(test)]
+pub(crate) struct OfflineGuardDisabledGuard;
+
+#[cfg(test)]
+impl OfflineGuardDisabledGuard {
+    pub(crate) fn new() -> Self {
+        TEST_OFFLINE_DISABLED.store(true, std::sync::atomic::Ordering::SeqCst);
+        Self
+    }
+}
+
+#[cfg(test)]
+impl Drop for OfflineGuardDisabledGuard {
+    fn drop(&mut self) {
+        TEST_OFFLINE_DISABLED.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 /// Enable the test-only offline guard (blocks non-loopback HTTP/WS targets in test builds).
 pub fn enable_test_offline() {
     TEST_OFFLINE.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
 pub(crate) fn offline_guard_active() -> bool {
+    #[cfg(test)]
+    if TEST_OFFLINE_DISABLED.load(std::sync::atomic::Ordering::SeqCst) {
+        return false;
+    }
     if std::env::var("MARE_TEST_ALLOW_LIVE").as_deref() == Ok("1") {
         return false;
     }
