@@ -112,4 +112,20 @@ jobs:
           echo "$dest/bin" >> "$GITHUB_PATH"
       - name: Run release acceptance
         shell: bash
-        run: sh scripts/accept.sh --release
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          if [ -z "${MARE_SLEEP_BASE:-}" ]; then
+            if [ -n "$PR_BASE_SHA" ]; then
+              export MARE_SLEEP_BASE="$PR_BASE_SHA"
+            elif [ -n "$PUSH_BEFORE_SHA" ] && [ "$PUSH_BEFORE_SHA" != "0000000000000000000000000000000000000000" ]; then
+              export MARE_SLEEP_BASE="$PUSH_BEFORE_SHA"
+            elif head_sha=$(git rev-parse --verify HEAD 2>/dev/null) \
+              && main_mb=$(git merge-base origin/main HEAD 2>/dev/null || true) \
+              && [ "$main_mb" = "$head_sha" ] \
+              && prev_sha=$(git rev-parse --verify HEAD~1 2>/dev/null); then
+              export MARE_SLEEP_BASE="$prev_sha"
+            fi
+          fi
+          sh scripts/accept.sh --release

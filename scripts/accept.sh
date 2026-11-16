@@ -424,6 +424,12 @@ resolve_sleep_base() {
 			fi
 		fi
 	done
+	if [ "$(git rev-parse --is-shallow-repository 2>/dev/null || true)" = "true" ]; then
+		return 1
+	fi
+	if git cat-file -p HEAD 2>/dev/null | grep -q '^parent '; then
+		return 1
+	fi
 	if ! git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
 		git hash-object -t tree /dev/null
 		return 0
@@ -564,4 +570,11 @@ cat "$work/section" >>"$report"
 echo
 cat "$work/section"
 echo "appended to $report"
-exit "$failed"
+if [ "$failed" -ne 0 ]; then
+	exit "$failed"
+fi
+if [ "$accept_mode" = "release" ] && [ "$verdict" = "PARTIAL" ]; then
+	echo "accept: release mode requires PASS (refusing PARTIAL verdict)" >&2
+	exit 1
+fi
+exit 0

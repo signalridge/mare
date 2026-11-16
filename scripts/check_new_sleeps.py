@@ -579,9 +579,20 @@ def resolve_base(repo: Path, explicit_base: str | None) -> str:
                 mb_sha = mb.stdout.strip()
                 if mb_sha != head_sha:
                     return mb_sha
-    # Only when HEAD is a root commit (no parent) is empty-tree a complete baseline.
+    # Only when HEAD is a true root commit (not a shallow clone and no parent)
+    # is empty-tree a complete baseline.
+    is_shallow = _git(repo, "rev-parse", "--is-shallow-repository")
+    if is_shallow.returncode == 0 and is_shallow.stdout.strip() == "true":
+        raise RuntimeError(
+            "unable to infer diff base in shallow clone (main/origin/main are at HEAD or absent); "
+            "pass --base <ref> or fetch full history"
+        )
+    commit_obj = _git(repo, "cat-file", "-p", "HEAD")
+    has_parent_header = commit_obj.returncode == 0 and any(
+        line.startswith("parent ") for line in commit_obj.stdout.splitlines()
+    )
     parent = _git(repo, "rev-parse", "--verify", "HEAD~1")
-    if parent.returncode != 0:
+    if parent.returncode != 0 and not has_parent_header:
         empty_tree = _git(repo, "hash-object", "-t", "tree", "/dev/null")
         if empty_tree.returncode == 0 and empty_tree.stdout.strip():
             return empty_tree.stdout.strip()
@@ -930,6 +941,43 @@ diff --git a/crates/mare-cli/tests/bar.py b/crates/mare-cli/tests/bar.py
             self.assertTrue(checked)
             self.assertEqual(len(violations), 1, violations)
             self.assertIn("crates/mare-cli/tests/suite/new_test.rs:4:", violations[0])
+
+    def test_shallow_clone_does_not_fall_back_to_empty_tree(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            origin = tmp_path / "origin"
+            subprocess.run(["git", "init", "-b", "main", str(origin)], check=True, stdout=subprocess.PIPE)
+            subprocess.run(["git", "-C", str(origin), "config", "user.email", "test@example.com"], check=True)
+            subprocess.run(["git", "-C", str(origin), "config", "user.name", "Test"], check=True)
+
+            hist = origin / "crates/mare-cli/tests/suite/historical.rs"
+            hist.parent.mkdir(parents=True)
+            hist.write_text("fn old() {\n    std::thread::sleep(Duration::from_millis(5));\n}\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(origin), "add", "."], check=True)
+            subprocess.run(["git", "-C", str(origin), "commit", "-m", "historical sleep"], check=True, stdout=subprocess.PIPE)
+
+            # A true root commit (non-shallow) still uses empty-tree as baseline.
+            checked, violations = check_repo(origin, explicit_base=None)
+            self.assertTrue(checked)
+            self.assertEqual(len(violations), 1, violations)
+            self.assertIn("crates/mare-cli/tests/suite/historical.rs:2:", violations[0])
+
+            clean = origin / "crates/mare-cli/tests/suite/clean.rs"
+            clean.write_text("fn clean() {}\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(origin), "add", "."], check=True)
+            subprocess.run(["git", "-C", str(origin), "commit", "-m", "clean second commit"], check=True, stdout=subprocess.PIPE)
+
+            shallow = tmp_path / "shallow"
+            subprocess.run(
+                ["git", "clone", "--depth", "1", f"file://{origin}", str(shallow)],
+                check=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+            # Shallow clone has no HEAD~1, but it is NOT a root commit; it must refuse
+            # to fall back to empty-tree and scan historical sleeps.
+            with self.assertRaises(RuntimeError):
+                check_repo(shallow, explicit_base=None)
 
 
 def main() -> int:
