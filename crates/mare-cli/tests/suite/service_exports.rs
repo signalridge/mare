@@ -502,6 +502,9 @@ async fn a_replacement_provider_constrains_the_public_setter_and_restoration_ali
             assert(#REFUSED == refused_before + 1 and REFUSED[#REFUSED] == 'faux/echo2',
                 'tree navigation did not go through select_model: ' .. tostring(ok) .. ' ' .. tostring(err))
             assert(P:current().ref == 'faux/echo', 'tree navigation went around the provider constraint')
+            -- the navigation itself went through: the leaf is on the target branch (terra b43 #10)
+            assert(ok and err ~= nil, 'set_leaf failed: ' .. tostring(err))
+            assert(S:leaf(nil) == 'm2', 'the leaf did not reach the target branch: ' .. tostring(S:leaf(nil)))
             assert(REMOVE())
         "#,
         )
