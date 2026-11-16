@@ -551,15 +551,37 @@ impl PromptRequestCache {
         self.touch_session(&sid);
     }
 
+    #[cfg(test)]
     fn remove(&mut self, sid: &str, rid: &str) {
         if let Some(session) = self.sessions.get_mut(sid)
             && let Some(removed) = session.entries.remove(rid)
         {
+            if let Some(pos) = session.order.iter().position(|id| id == rid) {
+                session.order.remove(pos);
+            }
             session.bytes = session.bytes.saturating_sub(removed.bytes);
             self.total_entries = self.total_entries.saturating_sub(1);
             self.total_bytes = self.total_bytes.saturating_sub(removed.bytes);
+            if session.entries.is_empty() {
+                self.sessions.remove(sid);
+                if let Some(pos) = self.session_order.iter().position(|s| s == sid) {
+                    self.session_order.remove(pos);
+                }
+            }
         }
     }
+}
+
+type PendingOutcome = Result<J, (i64, String, Option<J>)>;
+
+struct PendingPrompt {
+    fingerprint: [u8; 32],
+    notify: Rc<tokio::sync::Notify>,
+    result: RefCell<Option<PendingOutcome>>,
+}
+
+thread_local! {
+    static PENDING_PROMPTS: RefCell<HashMap<(String, String), Rc<PendingPrompt>>> = RefCell::new(HashMap::new());
 }
 
 thread_local! {
@@ -949,7 +971,7 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             };
             // idempotency (SPEC §5.8): the same `requestId` in the same session returns the first
             // answer's turn instead of starting another turn
-            let dedupe_key = match pp.request_id.as_deref() {
+            let pending_key = match pp.request_id.as_deref() {
                 Some(rid) => {
                     let info_res = tokio::select! {
                         biased;
@@ -979,28 +1001,96 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
                         }
                         return Ok(prev);
                     }
-                    Some(((sid, rid.to_string()), fingerprint))
+                    let existing_pending =
+                        PENDING_PROMPTS.with(|m| m.borrow().get(&(sid.clone(), rid.to_string())).cloned());
+                    if let Some(pending) = existing_pending {
+                        if pending.fingerprint != fingerprint {
+                            return Err(rpc_err(
+                                codes::REQUEST_ID_CONFLICT,
+                                format!("requestId {rid:?} was already used for a different prompt"),
+                            ));
+                        }
+                        loop {
+                            if let Some(res) = pending.result.borrow().as_ref() {
+                                return res.clone().map_err(|(code, message, data)| proto::RpcError {
+                                    code,
+                                    message,
+                                    data,
+                                });
+                            }
+                            tokio::select! {
+                                biased;
+                                _ = cancel.cancelled() => {
+                                    return Err(rpc_err(codes::INTERNAL_ERROR, "connection closed"));
+                                }
+                                _ = pending.notify.notified() => {}
+                            }
+                        }
+                    }
+                    let pending = Rc::new(PendingPrompt {
+                        fingerprint,
+                        notify: Rc::new(tokio::sync::Notify::new()),
+                        result: RefCell::new(None),
+                    });
+                    PENDING_PROMPTS.with(|m| {
+                        m.borrow_mut().insert((sid.clone(), rid.to_string()), pending.clone());
+                    });
+                    Some((sid, rid.to_string(), fingerprint, pending))
                 }
                 None => None,
             };
-            let remember = |v: &J| {
-                if let Some(((sid, rid), fingerprint)) = &dedupe_key {
-                    let mut first = v.clone();
-                    // a repeat reports the original turn, not its (already delivered) result
-                    if let Some(o) = first.as_object_mut() {
-                        o.remove("result");
-                        o.insert("duplicate".into(), J::Bool(true));
+            struct PendingGuard {
+                key: Option<(String, String, [u8; 32], Rc<PendingPrompt>)>,
+            }
+            impl Drop for PendingGuard {
+                fn drop(&mut self) {
+                    if let Some((sid, rid, _, pending)) = self.key.take() {
+                        PENDING_PROMPTS.with(|m| {
+                            m.borrow_mut().remove(&(sid, rid));
+                        });
+                        if pending.result.borrow().is_none() {
+                            *pending.result.borrow_mut() =
+                                Some(Err((codes::INTERNAL_ERROR, "connection closed".to_string(), None)));
+                        }
+                        pending.notify.notify_waiters();
                     }
+                }
+            }
+            let pending_guard = PendingGuard { key: pending_key.clone() };
+            let make_dup = |v: &J| {
+                let mut first = v.clone();
+                if let Some(o) = first.as_object_mut() {
+                    o.remove("result");
+                    o.insert("duplicate".into(), J::Bool(true));
+                }
+                first
+            };
+            let remember_key = pending_key.as_ref().map(|(sid, rid, fp, _)| (sid.clone(), rid.clone(), *fp));
+            let remember = move |v: &J| {
+                if let Some((sid, rid, fingerprint)) = &remember_key {
+                    let first = make_dup(v);
                     PROMPT_REQUESTS.with(|m| {
                         m.borrow_mut().insert(sid.clone(), rid.clone(), *fingerprint, first);
                     });
                 }
             };
-            let forget = || {
-                if let Some(((sid, rid), _)) = &dedupe_key {
-                    PROMPT_REQUESTS.with(|m| {
-                        m.borrow_mut().remove(sid, rid);
-                    });
+            let resolve_pending_ok = {
+                let pending = pending_key.as_ref().map(|(_, _, _, p)| p.clone());
+                move |v: &J| {
+                    if let Some(p) = &pending {
+                        let dup = make_dup(v);
+                        *p.result.borrow_mut() = Some(Ok(dup));
+                        p.notify.notify_waiters();
+                    }
+                }
+            };
+            let resolve_pending_err = {
+                let pending = pending_key.as_ref().map(|(_, _, _, p)| p.clone());
+                move |e: &proto::RpcError| {
+                    if let Some(p) = &pending {
+                        *p.result.borrow_mut() = Some(Err((e.code, e.message.clone(), e.data.clone())));
+                        p.notify.notify_waiters();
+                    }
                 }
             };
             let video_supported = supports_video(host);
@@ -1020,56 +1110,135 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             if let Some(schema) = validated_schema {
                 opts["output_schema"] = schema;
             }
+            if !pp.wait {
+                opts["wait"] = J::Bool(false);
+            } else if conn.output_lost.get() || conn.closed.get() || cancel.is_cancelled() {
+                return Err(rpc_err(codes::INTERNAL_ERROR, "RPC output disconnected"));
+            }
             let prompt_err = |r: &J| {
                 let msg = r.get("error").and_then(J::as_str).unwrap_or("prompt rejected");
                 let is_invalid =
                     r.get("error_kind").and_then(J::as_str) == Some("invalid") || msg.contains("output_schema");
                 if is_invalid {
-                    invalid(msg.replace("output_schema", "outputSchema"))
+                    rpc_err(codes::INVALID_PARAMS, msg.replace("output_schema", "outputSchema"))
                 } else {
                     rpc_err(codes::INTERNAL_ERROR, msg)
                 }
             };
-            if pp.wait {
-                if conn.output_lost.get() || conn.closed.get() || cancel.is_cancelled() {
-                    return Err(rpc_err(codes::INTERNAL_ERROR, "RPC output disconnected"));
+
+            struct ListenerGuard(mare_kernel::Kernel, Option<u64>);
+            impl Drop for ListenerGuard {
+                fn drop(&mut self) {
+                    if let Some(id) = self.1.take() {
+                        self.0.off(id);
+                    }
                 }
-                // record before running: a retry while this turn is still going is a duplicate too
-                remember(&json!({ "started": true, "queued": false, "turnId": turn_id }));
-                let r = host.prompt(&text, opts).await.map_err(internal)?;
-                if r.get("rejected").and_then(J::as_bool) == Some(true) {
-                    forget();
-                    return Err(prompt_err(&r));
-                }
-                if r.get("queued").and_then(J::as_bool) == Some(true) {
-                    let v = serde_json::to_value(proto::PromptResult { queued: true, ..Default::default() })
-                        .unwrap_or(J::Null);
-                    remember(&v);
-                    return Ok(v);
-                }
-                return Ok(json!({ "started": true, "queued": false, "result": r, "turnId": turn_id }));
             }
-            opts["wait"] = J::Bool(false);
-            let r = tokio::select! {
+            let committed = Rc::new(Cell::new(false));
+            let q_committed = committed.clone();
+            let q_fn = host
+                .lua()
+                .create_function(move |_, _: mlua::MultiValue| {
+                    q_committed.set(true);
+                    Ok(mlua::Value::Nil)
+                })
+                .map_err(|e| rpc_err(codes::INTERNAL_ERROR, e.to_string()))?;
+            let q_id = host
+                .kernel
+                .on(conn.ctx_id, "agent/queue", q_fn, 1_000_000)
+                .map_err(|e| rpc_err(codes::INTERNAL_ERROR, e.to_string()))?;
+
+            let s_committed = committed.clone();
+            let s_remember = remember.clone();
+            let s_resolve = resolve_pending_ok.clone();
+            let s_turn_id = turn_id.clone();
+            let s_wait = pp.wait;
+            let s_fn = host
+                .lua()
+                .create_function(move |_, _: mlua::MultiValue| {
+                    s_committed.set(true);
+                    if s_wait {
+                        let v = json!({ "started": true, "queued": false, "turnId": s_turn_id });
+                        s_remember(&v);
+                        s_resolve(&v);
+                    }
+                    Ok(mlua::Value::Nil)
+                })
+                .map_err(|e| rpc_err(codes::INTERNAL_ERROR, e.to_string()))?;
+            let s_id = host
+                .kernel
+                .on(conn.ctx_id, "agent/start", s_fn, 1_000_000)
+                .map_err(|e| rpc_err(codes::INTERNAL_ERROR, e.to_string()))?;
+
+            let h = host.clone();
+            let t = text;
+            let wait = pp.wait;
+            let task_cancel = cancel.clone();
+            let task_committed = committed.clone();
+            let (tx, mut rx) = tokio::sync::oneshot::channel();
+            let task = tokio::task::spawn_local(async move {
+                let _q_guard = ListenerGuard(h.kernel.clone(), Some(q_id));
+                let _s_guard = ListenerGuard(h.kernel.clone(), Some(s_id));
+                let _pending_guard = pending_guard;
+                let res = tokio::select! {
+                    biased;
+                    _ = async {
+                        task_cancel.cancelled().await;
+                        if task_committed.get() {
+                            std::future::pending::<()>().await;
+                        }
+                    } => {
+                        let err = rpc_err(codes::INTERNAL_ERROR, "connection closed");
+                        resolve_pending_err(&err);
+                        let _ = tx.send(Err(err));
+                        return;
+                    }
+                    res = h.prompt(&t, opts) => res,
+                };
+                let out = match res {
+                    Ok(ref val) if val.get("rejected").and_then(J::as_bool) == Some(true) => {
+                        let err = prompt_err(val);
+                        resolve_pending_err(&err);
+                        Err(err)
+                    }
+                    Ok(val) => {
+                        if val.get("queued").and_then(J::as_bool) == Some(true) {
+                            let v = serde_json::to_value(proto::PromptResult { queued: true, ..Default::default() })
+                                .unwrap_or(J::Null);
+                            remember(&v);
+                            resolve_pending_ok(&v);
+                            Ok(v)
+                        } else if !wait {
+                            let actual_turn_id = val.get("turn_id").and_then(J::as_str).unwrap_or(&turn_id).to_string();
+                            let v = json!({ "started": true, "queued": false, "turnId": actual_turn_id });
+                            remember(&v);
+                            resolve_pending_ok(&v);
+                            Ok(v)
+                        } else {
+                            let v = json!({ "started": true, "queued": false, "result": val, "turnId": turn_id });
+                            remember(&v);
+                            resolve_pending_ok(&v);
+                            Ok(v)
+                        }
+                    }
+                    Err(e) => {
+                        let err = internal(e);
+                        resolve_pending_err(&err);
+                        Err(err)
+                    }
+                };
+                let _ = tx.send(out);
+            });
+            tokio::select! {
                 biased;
-                _ = cancel.cancelled() => return Err(rpc_err(codes::INTERNAL_ERROR, "connection closed")),
-                r = host.prompt(&text, opts) => r,
+                res = &mut rx => res.unwrap_or_else(|_| Err(rpc_err(codes::INTERNAL_ERROR, "prompt task dropped"))),
+                _ = cancel.cancelled() => {
+                    if !committed.get() {
+                        task.abort();
+                    }
+                    Err(rpc_err(codes::INTERNAL_ERROR, "connection closed"))
+                }
             }
-            .map_err(internal)?;
-            check_open()?;
-            if r.get("rejected").and_then(J::as_bool) == Some(true) {
-                return Err(prompt_err(&r));
-            }
-            if r.get("queued").and_then(J::as_bool) == Some(true) {
-                let v =
-                    serde_json::to_value(proto::PromptResult { queued: true, ..Default::default() }).unwrap_or(J::Null);
-                remember(&v);
-                return Ok(v);
-            }
-            let actual_turn_id = r.get("turn_id").and_then(J::as_str).unwrap_or(&turn_id).to_string();
-            let v = json!({ "started": true, "queued": false, "turnId": actual_turn_id });
-            remember(&v);
-            Ok(v)
         }
         methods::STEER => {
             let tp: proto::TextParams = params_req(p).map_err(invalid)?;
@@ -2276,5 +2445,29 @@ mod tests {
 
         *TEST_INDEX_HOOK.lock().unwrap() = None;
         *TEST_SESSIONS_ROOT.lock().unwrap() = None;
+    }
+
+    #[test]
+    fn prompt_request_cache_remove_cleans_order_and_bounds_capacity() {
+        let mut cache = PromptRequestCache::new(4, 4, 16, PROMPT_REQUESTS_TOTAL_BYTES_MAX);
+        let answer = json!({"started": true, "turnId": "t1"});
+        for i in 0..100 {
+            let rid = format!("r-{i}");
+            cache.insert("s1".into(), rid.clone(), fp(&rid), answer.clone());
+            cache.remove("s1", &rid);
+        }
+        assert!(cache.sessions.is_empty(), "empty session must be removed after all entries removed");
+        assert!(cache.session_order.is_empty(), "session_order must be cleaned when session becomes empty");
+        assert_eq!(cache.total_entries, 0);
+        assert_eq!(cache.total_bytes, 0);
+
+        // Removing and re-inserting the same rid must not leave a stale order entry that evicts it early.
+        cache.insert("s1".into(), "reused".into(), fp("reused"), answer.clone());
+        cache.remove("s1", "reused");
+        cache.insert("s1".into(), "a".into(), fp("a"), answer.clone());
+        cache.insert("s1".into(), "b".into(), fp("b"), answer.clone());
+        cache.insert("s1".into(), "c".into(), fp("c"), answer.clone());
+        cache.insert("s1".into(), "reused".into(), fp("reused"), answer.clone());
+        assert!(cache.get("s1", "reused").is_some(), "reused rid must not be prematurely evicted");
     }
 }
