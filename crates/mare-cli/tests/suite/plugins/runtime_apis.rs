@@ -320,17 +320,28 @@ async fn require_never_loads_modules_from_the_working_directory() {
     .await
 }
 
-/// Batch-10 CK-0 T4: the vendored cordis-lua (`crates/mare-kernel/lua/cordis/`) is served by
-/// `require` only where a test enabled the kernel libraries; a normal run cannot reach it.
+/// The vendored cordis-lua (`crates/mare-kernel/lua/cordis/`) through `require`.
+///
+/// On the cordis tree it is the plugin interface itself (`types/cordis` is a public type set), so
+/// any plugin reaches it (coordinator ruling 2026-11-17). On the old path the batch-10 CK-0 T4
+/// isolation still holds: only where a test enabled the kernel libraries. The old-path branch goes
+/// with D1 (the tree becomes the only path). The path is read the way the kernel reads it
+/// (`MARE_CORDIS_TREE` set and not `0`), never set here.
 #[tokio::test]
-async fn kernel_libraries_are_reachable_only_when_enabled() {
+async fn kernel_libraries_are_reachable_on_the_tree_and_only_when_enabled_on_the_old_path() {
     local(async {
         let env = TestEnv::new().await;
         let h = env.host().no_session().build().await;
-        let err: String =
+        let tree = std::env::var_os("MARE_CORDIS_TREE").is_some_and(|v| v != "0");
+        let first: String =
             eval(&h, r#"local ok, e = pcall(require, "cordis"); return ok and "loaded" or tostring(e)"#).await;
-        assert!(err.contains("not found"), "{err}");
-        h.kernel.enable_kernel_libs();
+        if tree {
+            assert_eq!(first, "loaded", "on the cordis tree, cordis is the plugin interface: {first}");
+        } else {
+            // old path (until D1): CK-0 T4 isolation
+            assert!(first.contains("not found"), "{first}");
+            h.kernel.enable_kernel_libs();
+        }
         let (active, loader, source): (bool, bool, String) = eval(
             &h,
             r#"local cordis = require("cordis")
