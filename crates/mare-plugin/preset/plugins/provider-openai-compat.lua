@@ -81,8 +81,21 @@ function M.convert_messages(system, messages, endpoint)
 	if system and system ~= "" then
 		out[#out + 1] = { role = "system", content = system }
 	end
+	local pending_tool_images = {}
+	local function flush_tool_images()
+		if #pending_tool_images == 0 then
+			return
+		end
+		local parts = { { type = "text", text = "Attached image(s) from tool result:" } }
+		for _, img in ipairs(pending_tool_images) do
+			parts[#parts + 1] = img
+		end
+		out[#out + 1] = { role = "user", content = mare.json.array(parts) }
+		pending_tool_images = {}
+	end
 	for _, m in ipairs(messages) do
 		if m.role == "user" then
+			flush_tool_images()
 			local parts, has_image = {}, false
 			for _, b in ipairs(m.content) do
 				if b.type == "text" then
@@ -108,6 +121,7 @@ function M.convert_messages(system, messages, endpoint)
 				out[#out + 1] = { role = "user", content = table.concat(texts, "\n") }
 			end
 		elseif m.role == "assistant" then
+			flush_tool_images()
 			local texts, calls, reasoning = {}, {}, {}
 			for _, b in ipairs(m.content) do
 				if b.type == "text" then
@@ -135,15 +149,25 @@ function M.convert_messages(system, messages, endpoint)
 			end
 			out[#out + 1] = msg
 		elseif m.role == "tool_result" then
-			local parts = {}
+			local parts, has_images = {}, false
 			for _, b in ipairs(m.content) do
 				if b.type == "text" then
 					parts[#parts + 1] = b.text
+				elseif b.type == "image" then
+					has_images = true
+					pending_tool_images[#pending_tool_images + 1] = {
+						type = "image_url",
+						image_url = { url = ("data:%s;base64,%s"):format(b.mime or "image/png", b.data) },
+					}
 				end
 			end
-			out[#out + 1] = { role = "tool", tool_call_id = m.tool_call_id, content = table.concat(parts, "\n") }
+			local text_result = table.concat(parts, "\n")
+			local has_text = text_result:match("%S") ~= nil
+			local content = has_text and text_result or (has_images and "(see attached image)" or "")
+			out[#out + 1] = { role = "tool", tool_call_id = m.tool_call_id, content = content }
 		end
 	end
+	flush_tool_images()
 	return out
 end
 

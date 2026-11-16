@@ -22,6 +22,7 @@ mod request_shape;
 mod retry;
 mod routes;
 mod streaming;
+mod tool_result_images;
 mod transport;
 mod wires;
 

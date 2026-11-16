@@ -226,11 +226,33 @@ function M.convert_messages(messages, no_cache, opts)
 					pending_displaced[#pending_displaced + 1] = { type = "text", text = text }
 				end
 			else
+				local content_val = text
+				if not split then
+					local content_blocks, has_image, has_text = {}, false, false
+					for _, b in ipairs(m.content) do
+						if b.type == "text" and b.text ~= "" then
+							has_text = true
+							content_blocks[#content_blocks + 1] = { type = "text", text = b.text }
+						elseif b.type == "image" then
+							has_image = true
+							content_blocks[#content_blocks + 1] = {
+								type = "image",
+								source = { type = "base64", media_type = b.mime or "image/png", data = b.data },
+							}
+						end
+					end
+					if has_image then
+						if not has_text then
+							table.insert(content_blocks, 1, { type = "text", text = "(see attached image)" })
+						end
+						content_val = mare.json.array(content_blocks)
+					end
+				end
 				push("user", {
 					{
 						type = "tool_result",
 						tool_use_id = tool_use_id,
-						content = text,
+						content = content_val,
 						is_error = m.is_error or false,
 					},
 				})

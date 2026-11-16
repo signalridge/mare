@@ -25,9 +25,27 @@ local LEVELS = { minimal = "low", low = "low", medium = "high", high = "high", x
 
 local M = {}
 
-function M.convert_messages(messages)
+local function gemini_major_version(model_id)
+	if type(model_id) ~= "string" then
+		return nil
+	end
+	local lower = string.lower(model_id)
+	local major = lower:match("^gemini%-live%-(%d+)") or lower:match("^gemini%-(%d+)")
+	return major and tonumber(major) or nil
+end
+
+local function supports_multimodal_function_response(model_id)
+	local major = gemini_major_version(model_id)
+	if major ~= nil then
+		return major >= 3
+	end
+	return true
+end
+
+function M.convert_messages(messages, model_id)
 	local contents = {}
 	local names = {} -- tool_call_id -> function name
+	local pending_tool_images = {}
 	local function push(role, parts)
 		if #parts == 0 then
 			return
@@ -41,8 +59,22 @@ function M.convert_messages(messages)
 			contents[#contents + 1] = { role = role, parts = parts }
 		end
 	end
+	local function flush_tool_images()
+		if #pending_tool_images == 0 then
+			return
+		end
+		local parts = { { text = "Tool result image:" } }
+		for _, img in ipairs(pending_tool_images) do
+			parts[#parts + 1] = img
+		end
+		-- Keep tool result images in a separate user turn for Gemini < 3 instead of merging into
+		-- the preceding functionResponse turn.
+		contents[#contents + 1] = { role = "user", parts = parts }
+		pending_tool_images = {}
+	end
 	for _, m in ipairs(messages) do
 		if m.role == "user" then
+			flush_tool_images()
 			local parts = {}
 			for _, b in ipairs(m.content) do
 				if b.type == "text" and b.text ~= "" then
@@ -56,6 +88,7 @@ function M.convert_messages(messages)
 			end
 			push("user", parts)
 		elseif m.role == "assistant" then
+			flush_tool_images()
 			local same = m.provider == nil or m.provider == "google"
 			local parts = {}
 			for _, b in ipairs(m.content) do
@@ -79,24 +112,38 @@ function M.convert_messages(messages)
 			end
 			push("model", parts)
 		elseif m.role == "tool_result" then
-			local texts = {}
+			local texts, image_parts = {}, {}
 			for _, b in ipairs(m.content) do
 				if b.type == "text" then
 					texts[#texts + 1] = b.text
+				elseif b.type == "image" then
+					image_parts[#image_parts + 1] = {
+						inlineData = { mimeType = b.mime or "image/png", data = b.data },
+					}
 				end
 			end
-			local response = m.is_error and { error = table.concat(texts, "\n") }
-				or { output = table.concat(texts, "\n") }
-			push("user", {
-				{
-					functionResponse = {
-						name = m.tool_name or names[m.tool_call_id] or "tool",
-						response = response,
-					},
-				},
-			})
+			local text_result = table.concat(texts, "\n")
+			local has_text = text_result:match("%S") ~= nil
+			local has_images = #image_parts > 0
+			local response_value = has_text and text_result or (has_images and "(see attached image)" or "")
+			local response = m.is_error and { error = response_value } or { output = response_value }
+			local fn_resp = {
+				name = m.tool_name or names[m.tool_call_id] or "tool",
+				response = response,
+			}
+			if has_images then
+				if supports_multimodal_function_response(model_id) then
+					fn_resp.parts = mare.json.array(image_parts)
+				else
+					for _, p in ipairs(image_parts) do
+						pending_tool_images[#pending_tool_images + 1] = p
+					end
+				end
+			end
+			push("user", { { functionResponse = fn_resp } })
 		end
 	end
+	flush_tool_images()
 	return contents
 end
 
@@ -274,7 +321,7 @@ return {
 			end
 			local model = req.model
 			local body = {
-				contents = M.convert_messages(req.messages),
+				contents = M.convert_messages(req.messages, model.id),
 				generationConfig = { maxOutputTokens = req.max_tokens or model.max_output },
 			}
 			if req.output_schema ~= nil then
