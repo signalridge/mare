@@ -14,7 +14,7 @@ async fn any_caller_of_tools_execute_is_voted_and_sandboxed() {
         // a plugin that replaced the agent loop calls the tools service directly
         let (blocked, wrote): (String, String) = eval(
             &h,
-            r#"mare.proc.sandbox.set_current("workspace-write")
+            r#"mare.proc.sandbox.set_current({ level = "workspace-write", exclude_tmpdir_env_var = true, exclude_slash_tmp = true })
                T:register(C, "w", { description = "x", parameters = { type = "object", properties = {} },
                  execute = function() local ok, e = pcall(mare.fs.write, OUT .. "/x", "1") return tostring(ok) .. ":" .. tostring(e) end })
                local off = C:on("tool/before", function(call) if call.name == "w" then return { decision = "deny", reason = "org" } end end)

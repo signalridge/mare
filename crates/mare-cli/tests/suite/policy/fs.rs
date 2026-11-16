@@ -109,7 +109,12 @@ async fn image_load_obeys_tool_read_policy() {
         exec(
             &h,
             r#"
-            mare.proc.sandbox.set_current({ level = "workspace-write", restrict_read = true })
+            mare.proc.sandbox.set_current({
+                level = "workspace-write",
+                restrict_read = true,
+                exclude_tmpdir_env_var = true,
+                exclude_slash_tmp = true,
+            })
             T:register(C, "image_policy", {
                 description = "x", parameters = { type = "object", properties = {} },
                 execute = function()
@@ -145,7 +150,12 @@ async fn file_metadata_obeys_tool_read_policy() {
         exec(
             &h,
             r#"
-            mare.proc.sandbox.set_current({ level = "workspace-write", restrict_read = true })
+            mare.proc.sandbox.set_current({
+                level = "workspace-write",
+                restrict_read = true,
+                exclude_tmpdir_env_var = true,
+                exclude_slash_tmp = true,
+            })
             T:register(C, "metadata_policy", {
                 description = "x", parameters = { type = "object", properties = {} },
                 execute = function()
@@ -251,7 +261,12 @@ async fn native_lua_file_apis_check_the_process_cwd() {
         exec(
             &h,
             r#"
-            mare.proc.sandbox.set_current({ level = "workspace-write", restrict_read = true })
+            mare.proc.sandbox.set_current({
+                level = "workspace-write",
+                restrict_read = true,
+                exclude_tmpdir_env_var = true,
+                exclude_slash_tmp = true,
+            })
             T:register(C, "native_policy", {
                 description = "x", parameters = { type = "object", properties = {} },
                 execute = function()

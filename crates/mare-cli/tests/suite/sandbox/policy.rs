@@ -176,7 +176,7 @@ async fn dangling_symlinks_count_as_outside_the_sandbox() {
         global(&h, "CWD", env.cwd.to_string_lossy().to_string());
         let (checked, wrote): (bool, String) = eval(
             &h,
-            r#"local pol = { level = "workspace-write" }
+            r#"local pol = { level = "workspace-write", exclude_tmpdir_env_var = true, exclude_slash_tmp = true }
                local c = mare.proc.sandbox.check("write", CWD .. "/link", pol)
                local _, err = mare.exec.run({ cwd = CWD, sandbox = pol }, function()
                    return pcall(mare.fs.write, CWD .. "/link", "x")
@@ -209,7 +209,7 @@ async fn paths_resolve_like_the_kernel_and_protected_names_hold() {
         global(&h, "OUT", out.to_string_lossy().to_string());
         let r: String = eval(
             &h,
-            r#"local pol = { level = "workspace-write" }
+            r#"local pol = { level = "workspace-write", exclude_tmpdir_env_var = true, exclude_slash_tmp = true }
                local function w(p)
                    local ok, err = mare.exec.run({ cwd = CWD, sandbox = pol }, function()
                        return pcall(mare.fs.write, p, "x")
@@ -240,7 +240,7 @@ async fn paths_resolve_like_the_kernel_and_protected_names_hold() {
         std::fs::write(env.cwd.join(".git"), "gitdir: /elsewhere\n").unwrap();
         let (ptr, upper): (bool, bool) = eval(
             &h,
-            r#"local pol = { level = "workspace-write" }
+            r#"local pol = { level = "workspace-write", exclude_tmpdir_env_var = true, exclude_slash_tmp = true }
                return mare.proc.sandbox.check("write", CWD .. "/.git", pol),
                    mare.proc.sandbox.check("write", CWD .. "/.GIT/hooks/pre-commit", pol)"#,
         )
