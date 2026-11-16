@@ -98,13 +98,17 @@ return function(prims)
 
 	-- a row's component: its lua/ dir first (now at row time, batch-10 §2.8), then the definition
 	-- wrapped by the transition layer (ck2-interface.md §2)
+	-- the component each plugin was last built from: what a failed reload puts back
+	local components = {}
 	local function component(row)
 		prims.module_dir(row.name)
 		local def = prims.definition(row.name)
 		if not def then
 			error("module '" .. row.name .. "' not found:", 0)
 		end
-		return legacy.component(def, row.origin)
+		local c = legacy.component(def, row.origin)
+		components[row.name] = c
+		return c
 	end
 	booted.component = component
 
@@ -129,6 +133,13 @@ return function(prims)
 		return root.reflect:get("loader")
 	end
 	booted.loader = loader
+	local function stateOf(id)
+		for _, item in ipairs(loader():dump()) do
+			if item.id == id then
+				return item.state
+			end
+		end
+	end
 	local function failed()
 		local out = {}
 		for _, item in ipairs(loader():dump()) do
@@ -166,6 +177,7 @@ return function(prims)
 		local failures = {}
 		local running = false
 		local restarted = {}
+		local restored = {}
 		if name then
 			for _, item in ipairs(loader():dump()) do
 				if item.id == name and item.state ~= nil and item.state ~= "NONE" then
@@ -174,11 +186,17 @@ return function(prims)
 			end
 		end
 		if name and running then
+			local prev = components[name]
 			local ok, err = pcall(function()
 				loader():replace(name, component({ name = name, origin = origins[name] })):await()
 			end)
 			if not ok then
 				failures[#failures + 1] = "plugin " .. name .. " failed: " .. tostring(err)
+				-- loader:replace has put the old definition back; Rust restores it too
+				components[name] = prev
+				if stateOf(name) == "ACTIVE" then
+					restored[#restored + 1] = name
+				end
 			end
 		else
 			-- which rows restart. With definition fingerprints on the rows (`row.fingerprint`:
@@ -226,6 +244,10 @@ return function(prims)
 					end
 				end
 			end
+			local prev = {}
+			for id in pairs(restart) do
+				prev[id] = components[id]
+			end
 			leave(function(id)
 				return not present[id]
 			end)
@@ -233,6 +255,22 @@ return function(prims)
 				return restart[id]
 			end)
 			loader():apply_rows(list):await()
+			-- a restarted plugin whose new definition fails runs on its previous one again
+			-- (SPEC §3.6: the last good definition keeps running)
+			for _, row in ipairs(list) do
+				local id = row.id
+				if restart[id] and prev[id] and stateOf(id) == "FAILED" then
+					local err = legacy.errors[id]
+					failures[#failures + 1] = "plugin " .. id .. " failed" .. (err and (": " .. err) or "")
+					pcall(function()
+						loader():replace(id, prev[id]):await()
+					end)
+					if stateOf(id) == "ACTIVE" then
+						components[id] = prev[id]
+						restored[#restored + 1] = id
+					end
+				end
+			end
 		end
 		for _, f in ipairs(failed()) do
 			failures[#failures + 1] = f
@@ -247,7 +285,7 @@ return function(prims)
 				end
 			end
 		end
-		return { applied = applied, failures = failures }
+		return { applied = applied, failures = failures, restored = restored }
 	end
 	-- CK-1 M3: start and reload run in the host's own context (prims.run_root), so the fibers they
 	-- build capture the root scope, never the grant of whoever triggered the reload

@@ -239,6 +239,15 @@ impl Kernel {
             let targets: Vec<String> = targets.clone();
             let report: mlua::Table = mare_shared::lua::call_async(self.lua(), &reload, (name, targets)).await?;
             let applied = report.get::<Option<Vec<String>>>("applied")?.unwrap_or_default();
+            // plugins whose new definition failed and that run on their previous one again
+            for n in report.get::<Option<Vec<String>>>("restored")?.unwrap_or_default() {
+                if let Some(old) = old_defs.get(&n)
+                    && let Some(slot) = self.st().defs.iter_mut().find(|x| x.name == n)
+                {
+                    *slot = old.clone();
+                }
+                self.st().problems.push(format!("plugin {n} re-enabled on its previous definition"));
+            }
             for msg in report.get::<Option<Vec<String>>>("failures")?.unwrap_or_default() {
                 self.st().problems.push(msg.clone());
                 failures.push(msg);
