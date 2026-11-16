@@ -6,7 +6,6 @@
 
 use super::*;
 use crate::common::aimock::{self, Aimock, Spy, fx};
-use std::time::Duration;
 
 const ANSWER: &str = "The note says: hello from the note.";
 
@@ -128,7 +127,11 @@ async fn an_injected_empty_response_is_retried(wire: &str) {
         let res = h.prompt("hi", json!({})).await.unwrap();
         assert_eq!(res["text"], "hello", "{wire}: {res}");
         h.shutdown().await;
-        mock.finish(wire, spy.requests().len(), &[1, 1]).await;
+        let sent = spy.requests();
+        for req in &sent {
+            aimock::assert_wire(wire, req);
+        }
+        mock.finish(wire, sent.len(), &[1, 1]).await;
     })
     .await
 }
@@ -177,11 +180,18 @@ fn assert_tool_pairs_checks_order_counts_and_exceptions() {
     assert!(fails("responses", json!({ "input": [out("c1")] }), &["c1"]), "pending ≠ orphan");
     assert!(fails("responses", json!({ "input": [call("c1"), asst, out("c1")] }), &[]), "turn over an open call");
     assert!(fails("responses", json!({ "input": [call(""), out("")] }), &[]), "empty id");
+    assert!(fails("responses", json!({ "input": [call("c1"), call("c1"), out("c1"), out("c1")] }), &[]), "id twice");
+    assert!(fails("responses", json!({ "input": [call("c1"), out("c1"), call("c1"), out("c1")] }), &[]), "id reused");
+    assert!(fails("responses", json!({ "input": [call("c1"), call("c1")] }), &["c1"]), "pending id twice");
     let use_ = |id: &str| json!({ "role": "assistant", "content": [{ "type": "tool_use", "id": id, "name": "read", "input": {} }] });
     let res =
         |id: &str| json!({ "role": "user", "content": [{ "type": "tool_result", "tool_use_id": id, "content": "x" }] });
     assert!(!fails("anthropic", json!({ "messages": [use_("t1"), res("t1")] }), &[]));
     assert!(fails("anthropic", json!({ "messages": [res("t1"), use_("t1")] }), &[]), "anthropic: early result");
+    assert!(
+        fails("anthropic", json!({ "messages": [use_("t1"), res("t1"), use_("t1"), res("t1")] }), &[]),
+        "anthropic: id reused"
+    );
     let fc = |name: &str| json!({ "role": "model", "parts": [{ "functionCall": { "name": name, "args": {} } }] });
     let fr =
         |name: &str| json!({ "role": "user", "parts": [{ "functionResponse": { "name": name, "response": {} } }] });
@@ -191,6 +201,21 @@ fn assert_tool_pairs_checks_order_counts_and_exceptions() {
     );
     assert!(fails("gemini", json!({ "contents": [fc("read"), fr("read"), fr("read")] }), &[]), "gemini duplicate");
     assert!(fails("gemini", json!({ "contents": [fc(""), fr("")] }), &[]), "gemini empty name");
+    // an id that is there is an id: empty fails, a real one pairs and must be unique
+    let fc_id =
+        |id: Value| json!({ "role": "model", "parts": [{ "functionCall": { "id": id, "name": "read", "args": {} } }] });
+    let fr_id = |id: Value| json!({ "role": "user", "parts": [{ "functionResponse": { "id": id, "name": "read", "response": {} } }] });
+    assert!(!fails("gemini", json!({ "contents": [fc_id(json!("g1")), fr_id(json!("g1"))] }), &[]), "gemini id");
+    assert!(fails("gemini", json!({ "contents": [fc_id(json!("")), fr_id(json!(""))] }), &[]), "gemini empty id");
+    assert!(fails("gemini", json!({ "contents": [fc_id(json!(7)), fr_id(json!(7))] }), &[]), "gemini non-string id");
+    assert!(
+        fails(
+            "gemini",
+            json!({ "contents": [fc_id(json!("g1")), fr_id(json!("g1")), fc_id(json!("g1")), fr_id(json!("g1"))] }),
+            &[]
+        ),
+        "gemini id reused"
+    );
 }
 
 /// `tool_round` sees a round only when its call is there: dropping the call and its result
@@ -208,22 +233,72 @@ fn tool_round_needs_the_call_and_its_result() {
     assert!(aimock::tool_round("responses", &dropped).is_empty());
 }
 
-/// A request aimock did not journal (the client hung up during an injected delay) makes
-/// `finish` fail: mare's own count and the journal disagree.
+/// A request aimock did not journal makes `finish` fail, through the real spy and host
+/// shutdown: the turn's request reaches aimock and sits in an injected delay (server barrier),
+/// the turn is aborted and the host shut down, aimock drops the request unjournaled (server
+/// barrier), the spy read after shutdown still counts it, and `finish` fails on exactly that
+/// count.
 #[tokio::test]
 async fn finish_fails_on_a_request_the_journal_missed() {
-    let mock = Aimock::start();
-    mock.fixtures(json!([{ "match": { "userMessage": "slow" }, "response": { "content": "late" },
-                           "chaos": { "latencyMs": 3000 } }]))
+    local(async {
+        let mut env = TestEnv::new().await;
+        let mock = Aimock::start();
+        mock.fixtures(json!([{ "match": { "userMessage": "slow" }, "response": { "content": "late" },
+                               "chaos": { "latencyMs": 30000 } }]))
+            .await;
+        let (h, spy) = host(&mut env, &mock, "compat", false).await;
+        let turn = {
+            let h = h.clone();
+            tokio::task::spawn_local(async move { h.prompt("slow", json!({})).await })
+        };
+        mock.wait_log("Fixture matched", 1).await;
+        h.abort().await.unwrap();
+        let _ = turn.await.unwrap();
+        h.shutdown().await;
+        mock.wait_log("not journalled", 1).await;
+        let sent = spy.requests();
+        assert_eq!(sent.len(), 1, "the spy lost the aborted request: {sent:?}");
+        aimock::assert_wire("compat", &sent[0]);
+        let check = tokio::spawn(async move { mock.finish("compat", sent.len(), &[0]).await });
+        let panic = check.await.unwrap_err().into_panic();
+        let msg = panic.downcast_ref::<String>().cloned().unwrap_or_default();
+        assert!(
+            msg.contains("mare sent 1 model requests, aimock journaled 0"),
+            "finish failed for another reason: {msg}"
+        );
+    })
+    .await
+}
+
+/// The spy keeps every POST, whatever carries its body: a serialized JSON `body` is parsed like
+/// a `json` table; a body that is not JSON is kept (`raw`) and refused by `assert_wire`.
+#[tokio::test]
+async fn the_spy_records_posts_with_a_serialized_body() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let mock = Aimock::start();
+        mock.fixtures(json!([fx::text(json!({ "userMessage": "raw" }), "ok")])).await;
+        let (h, spy) = host(&mut env, &mock, "compat", false).await;
+        let url = format!("{}/v1/chat/completions", mock.url);
+        exec(
+            &h,
+            &format!(
+                r#"local body = mare.json.encode({{ model = "x", messages = {{ {{ role = "user", content = "raw" }} }} }})
+                   assert(mare.http.request({{ method = "post", url = {url:?}, body = body }}))
+                   -- recorded before sending; a closed loopback port keeps it out of the journal
+                   pcall(mare.http.request, {{ method = "POST", url = "http://127.0.0.1:1/x", body = "not json" }})"#
+            ),
+        )
         .await;
-    let body = json!({ "model": "x", "messages": [{ "role": "user", "content": "slow" }] });
-    let req =
-        mock.http().post(format!("{}/v1/chat/completions", mock.url)).json(&body).timeout(Duration::from_millis(200));
-    assert!(req.send().await.is_err(), "the request should time out during the injected delay");
-    // the delay has to end before aimock decides not to journal it
-    tokio::time::sleep(Duration::from_millis(3200)).await; // sleep-ok: outlives the fixture's own 3 s delay
-    let check = tokio::spawn(async move { mock.finish("compat", 1, &[0]).await });
-    assert!(check.await.unwrap_err().is_panic(), "finish passed although one request was never journaled");
+        h.shutdown().await;
+        let sent = spy.requests();
+        assert_eq!(sent.len(), 2, "{sent:?}");
+        aimock::assert_wire("compat", &sent[0]);
+        assert_eq!(sent[0]["json"]["messages"][0]["content"], "raw", "{}", sent[0]);
+        assert!(panics(|| aimock::assert_wire("compat", &sent[1])), "a non-JSON body passed assert_wire: {}", sent[1]);
+        mock.finish("compat", 1, &[1]).await;
+    })
+    .await
 }
 
 /// A fixture answering more requests than expected (or another fewer) makes `finish` fail even

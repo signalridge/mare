@@ -62,6 +62,13 @@ fn cli() -> PathBuf {
     pkg.join("dist/cli.js")
 }
 
+/// aimock's stdout lines, for server-side barriers ([`Aimock::wait_log`]).
+#[derive(Default)]
+struct Log {
+    lines: Mutex<Vec<String>>,
+    grew: tokio::sync::Notify,
+}
+
 /// A running aimock process on a free port. End every test with [`Aimock::finish`] after the
 /// host shut down; `Drop` only kills and reaps the process.
 pub struct Aimock {
@@ -69,6 +76,7 @@ pub struct Aimock {
     child: Child,
     http: reqwest::Client,
     posted: Mutex<Vec<Value>>,
+    log: Arc<Log>,
     finished: bool,
     _fixtures: tempfile::TempDir,
 }
@@ -88,8 +96,9 @@ impl Aimock {
         let mut child = Command::new(&node)
             .arg(cli())
             // the journal must hold every request of the test (default: the last 1000);
-            // `misbehavior` fixtures are ignored unless enabled
-            .args(["--port", "0", "--host", "127.0.0.1", "--log-level", "info", "--journal-max", "0", "--misbehavior"])
+            // `misbehavior` fixtures are ignored unless enabled; debug logs the server-side
+            // milestones `wait_log` waits for (server.js "Fixture matched", "[chaos] … not journalled")
+            .args(["--port", "0", "--host", "127.0.0.1", "--log-level", "debug", "--journal-max", "0", "--misbehavior"])
             .arg("--fixtures")
             .arg(fixtures.path())
             .stdin(Stdio::null())
@@ -99,12 +108,16 @@ impl Aimock {
             .unwrap_or_else(|e| panic!("cannot start {}: {e}\n{FIX}", PathBuf::from(&node).display()));
         let (tx, rx) = mpsc::channel();
         let stdout = child.stdout.take().unwrap();
+        let log = Arc::new(Log::default());
+        let sink = log.clone();
         // keep draining: aimock logs every request, and a full pipe would stall it
         std::thread::spawn(move || {
             for line in BufReader::new(stdout).lines().map_while(Result::ok) {
                 if let Some(url) = line.split("listening on ").nth(1) {
                     let _ = tx.send(url.trim().to_string());
                 }
+                sink.lines.lock().unwrap().push(line);
+                sink.grew.notify_waiters();
             }
         });
         let url = match rx.recv_timeout(Duration::from_secs(30)) {
@@ -121,7 +134,7 @@ impl Aimock {
         std::thread::spawn(move || std::io::copy(&mut BufReader::new(stderr), &mut std::io::sink()));
         // the control API is on loopback: never through a proxy from the environment
         let http = reqwest::Client::builder().no_proxy().build().unwrap();
-        Self { url, child, http, posted: Mutex::default(), finished: false, _fixtures: fixtures }
+        Self { url, child, http, posted: Mutex::default(), log, finished: false, _fixtures: fixtures }
     }
 
     /// mare configuration for `wire`: every built-in provider (and opencode Go) points at this
@@ -167,6 +180,24 @@ impl Aimock {
     /// The plain HTTP client of this helper (no proxy), for tests that talk to aimock directly.
     pub fn http(&self) -> &reqwest::Client {
         &self.http
+    }
+
+    /// Wait until aimock has logged `count` lines containing `needle` (a server-side barrier:
+    /// the request reached the server and passed that point); fails after 30 s.
+    pub async fn wait_log(&self, needle: &str, count: usize) {
+        let seen = || self.log.lines.lock().unwrap().iter().filter(|l| l.contains(needle)).count();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            let grew = self.log.grew.notified();
+            tokio::pin!(grew);
+            grew.as_mut().enable();
+            if seen() >= count {
+                return;
+            }
+            if tokio::time::timeout_at(deadline, grew).await.is_err() {
+                panic!("aimock never logged {needle:?} {count}x: {:#?}", self.log.lines.lock().unwrap());
+            }
+        }
     }
 
     /// Every request so far, oldest first (aimock's normalized view, see the module docs).
@@ -268,15 +299,25 @@ impl Spy {
     }
 }
 
-/// Record a deep copy (JSON) of the body of every POST mare makes through `mare.http.request`
-/// (wraps and calls through).
+/// Record every POST mare makes through `mare.http.request` (wraps and calls through), whatever
+/// carries its body: a `json` table is deep-copied, a serialized `body` is parsed as JSON. A body
+/// that is not JSON (or a `form`) is kept as `raw` with `json: null`, so [`assert_wire`] refuses
+/// it instead of the spy dropping the request.
 pub async fn spy_requests(h: &Host) -> Spy {
     let spy = Spy::default();
     let store = spy.0.clone();
     let record = h
         .lua()
-        .create_function(move |_, s: String| {
-            store.lock().unwrap().push(serde_json::from_str(&s).map_err(mlua::Error::external)?);
+        .create_function(move |_, (s, body): (String, Option<mlua::LuaString>)| {
+            let mut req: Value = serde_json::from_str(&s).map_err(mlua::Error::external)?;
+            if let Some(body) = body {
+                let raw = String::from_utf8_lossy(&body.as_bytes()).into_owned();
+                match serde_json::from_str::<Value>(&raw) {
+                    Ok(v) if req["json"].is_null() => req["json"] = v,
+                    _ => req["raw"] = Value::String(raw),
+                }
+            }
+            store.lock().unwrap().push(req);
             Ok(())
         })
         .unwrap();
@@ -285,8 +326,10 @@ pub async fn spy_requests(h: &Host) -> Spy {
         h,
         r#"local orig = mare.http.request
            mare.http.request = function(o)
-             if type(o) == "table" and o.method == "POST" and o.json ~= nil then
-               MARE_SPY_RECORD(mare.json.encode({ url = o.url, json = o.json }))
+             if type(o) == "table" and string.upper(o.method or "GET") == "POST" then
+               local body = o.body
+               if o.form ~= nil then body = "form: " .. mare.json.encode(o.form) end
+               MARE_SPY_RECORD(mare.json.encode({ url = o.url, json = o.json }), body)
              end
              return orig(o)
            end"#,
@@ -306,6 +349,7 @@ pub fn assert_wire(wire: &str, req: &Value) {
         "gemini" => "contents",
         other => panic!("no body shape for wire {other}"),
     };
+    assert!(req["json"].is_object(), "{wire}: a POST without a JSON body: {req}");
     assert!(req["json"][key].is_array(), "{wire}: the body has no `{key}` array: {}", req["json"]);
     if wire == "anthropic" {
         assert!(req["json"]["max_tokens"].is_number(), "anthropic: no max_tokens: {}", req["json"]);
@@ -321,6 +365,9 @@ enum Step {
         key: String,
         name: String,
         args: Value,
+        /// Gemini's id-less call, keyed by `name:<name>`: the same key may recur (pairing is by
+        /// name and occurrence); an id must be unique.
+        by_name: bool,
     },
     Result {
         key: String,
@@ -336,7 +383,8 @@ fn text_of(v: &Value) -> String {
 }
 
 /// The tool-call history of a serialized request, per wire. Ids pair calls and results; Gemini
-/// carries none in mare's requests, so there the function name pairs them in order.
+/// carries none in mare's requests, so there the function name pairs them in order. A present
+/// but empty or non-string Gemini id is kept as an empty key (an error), not read as "no id".
 fn steps(wire: &str, body: &Value) -> Vec<Step> {
     let s = |v: &Value| v.as_str().unwrap_or("").to_string();
     let args = |v: &Value| match v {
@@ -359,7 +407,12 @@ fn steps(wire: &str, body: &Value) -> Vec<Step> {
                         } else {
                             item["input"].clone()
                         };
-                        out.push(Step::Call { key: s(&item["call_id"]), name: s(&item["name"]), args: a });
+                        out.push(Step::Call {
+                            key: s(&item["call_id"]),
+                            name: s(&item["name"]),
+                            args: a,
+                            by_name: false,
+                        });
                     }
                     Some("function_call_output" | "custom_tool_call_output") => {
                         after_result = true;
@@ -380,9 +433,12 @@ fn steps(wire: &str, body: &Value) -> Vec<Step> {
                 }
                 for b in m["content"].as_array().into_iter().flatten() {
                     match b["type"].as_str() {
-                        Some("tool_use") => {
-                            out.push(Step::Call { key: s(&b["id"]), name: s(&b["name"]), args: b["input"].clone() })
-                        }
+                        Some("tool_use") => out.push(Step::Call {
+                            key: s(&b["id"]),
+                            name: s(&b["name"]),
+                            args: b["input"].clone(),
+                            by_name: false,
+                        }),
                         Some("tool_result") => {
                             out.push(Step::Result { key: s(&b["tool_use_id"]), text: text_of(&b["content"]) })
                         }
@@ -401,6 +457,7 @@ fn steps(wire: &str, body: &Value) -> Vec<Step> {
                         key: s(&c["id"]),
                         name: s(&c["function"]["name"]),
                         args: args(&c["function"]["arguments"]),
+                        by_name: false,
                     });
                 }
                 if m["role"] == "tool" {
@@ -414,15 +471,17 @@ fn steps(wire: &str, body: &Value) -> Vec<Step> {
                     out.push(Step::Turn);
                 }
                 for p in c["parts"].as_array().into_iter().flatten() {
-                    let key = |f: &Value| match f["id"].as_str() {
-                        Some(id) if !id.is_empty() => id.to_string(),
-                        _ => format!("name:{}", s(&f["name"])),
+                    // (key, by_name): absent id → by name; present → the id, "" unless a non-empty string
+                    let key = |f: &Value| match f.get("id") {
+                        None => (format!("name:{}", s(&f["name"])), true),
+                        Some(id) => (s(id), false),
                     };
                     if let Some(f) = p.get("functionCall") {
-                        out.push(Step::Call { key: key(f), name: s(&f["name"]), args: f["args"].clone() });
+                        let (key, by_name) = key(f);
+                        out.push(Step::Call { key, name: s(&f["name"]), args: f["args"].clone(), by_name });
                     }
                     if let Some(f) = p.get("functionResponse") {
-                        out.push(Step::Result { key: key(f), text: text_of(&f["response"]) });
+                        out.push(Step::Result { key: key(f).0, text: text_of(&f["response"]) });
                     }
                 }
             }
@@ -435,10 +494,12 @@ fn steps(wire: &str, body: &Value) -> Vec<Step> {
 /// Calls and results pair up in order (Codex `validate_request_body_invariants`,
 /// core/tests/common/responses.rs:1645, compares id sets; this also checks order and counts):
 /// every result answers an earlier, still-open call (no orphan, no duplicate, never before its
-/// call), and a model turn starts only after all calls of the previous one were answered.
-/// `pending` names calls the test leaves open on purpose — only at the end of the history.
+/// call), a model turn starts only after all calls of the previous one were answered, and a
+/// call id is never reused (only Gemini's id-less calls share a key). `pending` names calls the
+/// test leaves open on purpose — only at the end of the history.
 pub fn assert_tool_pairs(wire: &str, body: &Value, pending: &[&str]) {
     let mut open: Vec<(String, String)> = Vec::new(); // (key, name)
+    let mut ids = std::collections::HashSet::new();
     let mut problems = Vec::new();
     for step in steps(wire, body) {
         match step {
@@ -447,12 +508,16 @@ pub fn assert_tool_pairs(wire: &str, body: &Value, pending: &[&str]) {
                     problems.push(format!("a model turn starts with calls unanswered: {open:?}"));
                 }
             }
-            Step::Call { key, name, .. } => {
+            Step::Call { key, name, by_name, .. } => {
                 if key.is_empty() || key == "name:" || name.is_empty() {
                     problems.push(format!("a call without id or name: {key:?} {name:?}"));
                 }
+                if !by_name && !ids.insert(key.clone()) {
+                    problems.push(format!("{key}: a call id used twice"));
+                }
                 open.push((key, name));
             }
+            Step::Result { key, .. } if key.is_empty() => problems.push("a result with an empty id".into()),
             Step::Result { key, .. } => match open.iter().position(|(k, _)| *k == key) {
                 Some(i) => {
                     open.remove(i);
@@ -475,7 +540,7 @@ pub fn tool_round(wire: &str, body: &Value) -> Vec<(String, Value, String)> {
     for step in steps(wire, body) {
         match step {
             Step::Turn => {}
-            Step::Call { key, name, args } => rounds.push((key, name, args, None)),
+            Step::Call { key, name, args, .. } => rounds.push((key, name, args, None)),
             Step::Result { key, text } => {
                 if let Some(r) = rounds.iter_mut().find(|r| r.0 == key && r.3.is_none()) {
                     r.3 = Some(text);
