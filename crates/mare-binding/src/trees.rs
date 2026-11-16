@@ -281,6 +281,19 @@ impl Tree {
     }
 }
 
+impl Tree {
+    /// After a stop: a confirmed stop releases the tree; an unconfirmed one keeps it registered
+    /// (with its owner and mare's exit registry) while any member lives, so the host's shutdown
+    /// still sees it, stops it and reports `stop_unconfirmed` if it cannot.
+    pub fn settle(self, confirmed: bool) {
+        if confirmed {
+            drop(self);
+        } else {
+            self.linger();
+        }
+    }
+}
+
 impl Drop for Tree {
     fn drop(&mut self) {
         let Some(p) = self.pid else { return };
@@ -304,6 +317,26 @@ impl Drop for Tree {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    /// b7b M8-CG #7: an unconfirmed stop must not drop the tree's registration, or the host's
+    /// shutdown would no longer see a process group that is still alive.
+    #[tokio::test]
+    async fn an_unconfirmed_stop_keeps_the_tree_registered_for_shutdown() {
+        use std::os::unix::process::CommandExt;
+        let lua = Lua::new();
+        let owner = Owner::of(&lua);
+        let mut cmd = std::process::Command::new("sleep");
+        cmd.arg("30").process_group(0);
+        let mut child = cmd.spawn().unwrap();
+        let pid = child.id();
+        let tree = Tree::new(Some(pid), Some(owner.clone()));
+        tree.settle(false);
+        assert!(owner.0.lock().unwrap().contains(&pid), "a live tree whose stop was not confirmed stays registered");
+        let unconfirmed = end_all_graceful(&lua).await;
+        assert!(unconfirmed.is_empty(), "shutdown stopped it: {unconfirmed:?}");
+        let _ = child.wait();
+        assert!(!platform::tree_alive(Some(pid)), "the lingering tree was ended by shutdown");
+    }
 
     #[test]
     fn admission_registers_on_success_and_rejects_after_stopping() {
