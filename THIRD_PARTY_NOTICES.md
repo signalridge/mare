@@ -678,6 +678,13 @@ SOFTWARE.
   copied. `ctx:once`, `ctx:after` and `ctx:every` follow Cordis `events.ts` / `timer` (MIT) by
   design.
 
+## cordis-lua (vendored, MIT) — Lua port of Cordis (MIT)
+
+- `crates/mare-kernel/lua/cordis/` is a byte-for-byte copy of cordis-lua (github.com/signalridge/cordis-lua,
+  MIT, the revision in `crates/mare-kernel/lua/cordis/VENDOR`), itself a port of Cordis
+  (github.com/cordiverse/cordis, MIT, Copyright (c) 2021-present Shigma). Its `LICENSE` and `NOTICE`
+  are kept next to it; `scripts/vendor-cordis.sh` refreshes and checks the copy.
+
 ## Input editor and TUI performance (Codex Apache-2.0, pi MIT)
 
 - `crates/mare-tui/src/editor.rs`: word motion ports Codex `codex-rs/tui/src/bottom_pane/textarea.rs`

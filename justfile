@@ -36,6 +36,15 @@ release:
     cargo build --release
 
 # unused dependencies (cargo install cargo-shear)
+# provenance of the vendored cordis-lua (crates/mare-kernel/lua/cordis/VENDOR); needs a cordis-lua
+# checkout ($CORDIS_LUA_REPO or ../cordis-lua), so it is not part of `test`
+vendor-check:
+    scripts/vendor-cordis.sh --check
+# cordis-lua's own test suite on the mlua executor against the vendored copy; needs a cordis-lua
+# checkout, so it is not part of `test`
+cordis-suite *args:
+    scripts/cordis-suite.sh {{args}}
+
 shear:
     cargo shear
 

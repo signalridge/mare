@@ -1,0 +1,484 @@
+-- Future: the Lua counterpart of a JS Promise (deviation D1).
+--
+-- A Future is bound to a `cordis.Host`. Reactions (`next` / `catch` / `finally`)
+-- never run synchronously inside `resolve` / `reject`: they are queued on a
+-- per-host job queue that is drained by a host task, like JS microtasks.
+-- `await` blocks the current host task; it must be called inside a task.
+local M = {}
+
+local PENDING, FULFILLED, REJECTED = 0, 1, 2
+
+---@class cordis.Future
+local Future = {}
+Future.__index = Future
+Future.__name = "cordis.Future"
+M.Future = Future
+
+local function isFuture(x)
+  return getmetatable(x) == Future
+end
+Future.is = isFuture
+M.isFuture = isFuture
+
+-- per-host job queue ---------------------------------------------------------
+
+local queues = setmetatable({}, { __mode = "k" })
+
+-- Tasks spawned by the library remember their host (see `M.spawn`).
+local taskHosts = setmetatable({}, { __mode = "k" })
+
+-- Run `fn` after the current synchronous segment, even on a host whose `spawn`
+-- starts tasks eagerly: the task first waits on a latch that is opened only
+-- after `spawn` returns, and opening a latch never resumes waiters inline.
+local function defer(host, fn)
+  local latch = host.latch()
+  host.spawn(function()
+    taskHosts[coroutine.running()] = host
+    latch:wait()
+    fn()
+  end)
+  latch:open()
+end
+M.defer = defer
+
+-- the queue each running drainer task is draining
+local drainers = setmetatable({}, { __mode = "k" })
+
+local function startDrainer(host, q)
+  q.scheduled = true
+  defer(host, function()
+    local me = coroutine.running()
+    q.drainer = me
+    drainers[me] = q
+    while q.head <= q.tail do
+      local j = q[q.head]
+      q[q.head] = nil
+      q.head = q.head + 1
+      local ok, err = pcall(j)
+      if not ok then
+        -- report like an uncaught error of its own task; the queue goes on
+        host.spawn(function()
+          error(err, 0)
+        end)
+      end
+      -- the job blocked and handed the queue over to a new drainer
+      if q.drainer ~= me then
+        return
+      end
+    end
+    drainers[me] = nil
+    q.drainer = nil
+    q.scheduled = false
+  end)
+end
+
+local function enqueueJob(host, job)
+  local q = queues[host]
+  if not q then
+    q = { head = 1, tail = 0, scheduled = false, host = host }
+    queues[host] = q
+  end
+  q.tail = q.tail + 1
+  q[q.tail] = job
+  if not q.scheduled then
+    startDrainer(host, q)
+  end
+end
+
+-- Called before the current task blocks: if it is draining a job queue (of
+-- whichever host), hand that queue over to a fresh drainer so that its pending
+-- jobs are not starved.
+local function release()
+  local me = coroutine.running()
+  local q = drainers[me]
+  if q and q.drainer == me then
+    drainers[me] = nil
+    q.drainer = nil
+    startDrainer(q.host, q)
+  end
+end
+M.release = release
+M.queueMicrotask = enqueueJob
+
+-- construction ----------------------------------------------------------------
+
+local function settle(self, state, value)
+  if self._state ~= PENDING then
+    return
+  end
+  self._state = state
+  self._value = value
+  local reactions = self._reactions
+  self._reactions = nil
+  for _, r in ipairs(reactions) do
+    enqueueJob(self._host, function()
+      r(state, value)
+    end)
+  end
+end
+
+local function subscribe(self, reaction)
+  if self._state == PENDING then
+    table.insert(self._reactions, reaction)
+  else
+    local state, value = self._state, self._value
+    enqueueJob(self._host, function()
+      reaction(state, value)
+    end)
+  end
+end
+
+local function resolveWith(self, value)
+  if self._state ~= PENDING or self._locked then
+    return
+  end
+  if value == self then
+    return settle(self, REJECTED, "cannot resolve a future with itself")
+  end
+  if isFuture(value) then
+    self._locked = true
+    self._handled = true
+    value._handled = true
+    subscribe(value, function(state, v)
+      settle(self, state, v)
+    end)
+    return
+  end
+  -- thenables (fibers, effect disposers): `__future(x)` gives the Future to
+  -- adopt; its value is taken as is, so a fiber resolving to itself is fine
+  local toFuture = type(value) == "table" and getmetatable(value)
+  toFuture = type(toFuture) == "table" and toFuture.__future
+  if toFuture then
+    self._locked = true
+    local ok, fut = pcall(toFuture, value)
+    if not ok then
+      return settle(self, REJECTED, fut)
+    end
+    fut._handled = true
+    subscribe(fut, function(state, v)
+      settle(self, state, v)
+    end)
+    return
+  end
+  settle(self, FULFILLED, value)
+end
+
+---Is `x` a Future or a thenable (`__future` metamethod)?
+local function isThenable(x)
+  if isFuture(x) then
+    return true
+  end
+  local mt = type(x) == "table" and getmetatable(x)
+  return type(mt) == "table" and mt.__future ~= nil
+end
+M.isThenable = isThenable
+
+local function rejectWith(self, reason)
+  if self._state ~= PENDING or self._locked then
+    return
+  end
+  settle(self, REJECTED, reason)
+end
+
+local function create(host)
+  assert(type(host) == "table" and host.spawn and host.latch, "Future requires a cordis.Host")
+  return setmetatable({ _host = host, _state = PENDING, _reactions = {} }, Future)
+end
+
+---Create a pending future and its resolvers (`Promise.withResolvers`).
+function Future.withResolvers(host)
+  local f = create(host)
+  return f, function(v)
+    resolveWith(f, v)
+  end, function(r)
+    rejectWith(f, r)
+  end
+end
+
+---`new Promise(executor)`: the executor runs synchronously; an error rejects.
+function Future.new(host, executor)
+  local f, resolve, reject = Future.withResolvers(host)
+  local ok, err = pcall(executor, resolve, reject)
+  if not ok then
+    reject(err)
+  end
+  return f
+end
+
+function Future.resolve(host, value)
+  if isFuture(value) then
+    return value
+  end
+  local f = create(host)
+  resolveWith(f, value)
+  return f
+end
+
+---Fulfill `f` with `value` as is (no adoption of thenables); for thenables
+---whose own Future resolves to themselves.
+function M.fulfill(f, value)
+  settle(f, FULFILLED, value)
+end
+
+function Future.reject(host, reason)
+  local f = create(host)
+  settle(f, REJECTED, reason)
+  return f
+end
+
+-- chaining --------------------------------------------------------------------
+
+---`then` is a Lua keyword, so it is spelled `next`.
+function Future:next(onFulfilled, onRejected)
+  local f = create(self._host)
+  self._handled = true
+  subscribe(self, function(state, value)
+    local handler
+    if state == FULFILLED then
+      handler = onFulfilled
+    else
+      handler = onRejected
+    end
+    if handler == nil then
+      if state == FULFILLED then
+        resolveWith(f, value)
+      else
+        rejectWith(f, value)
+      end
+      return
+    end
+    local ok, result = pcall(handler, value)
+    if ok then
+      resolveWith(f, result)
+    else
+      rejectWith(f, result)
+    end
+  end)
+  return f
+end
+
+function Future:catch(onRejected)
+  return self:next(nil, onRejected)
+end
+
+function Future:finally(onFinally)
+  local host = self._host
+  return self:next(function(value)
+    return Future.resolve(host, onFinally()):next(function()
+      return value
+    end)
+  end, function(reason)
+    return Future.resolve(host, onFinally()):next(function()
+      error(reason, 0)
+    end)
+  end)
+end
+
+-- inspection ------------------------------------------------------------------
+
+function Future:state()
+  return self._state == PENDING and "pending" or self._state == FULFILLED and "fulfilled" or "rejected"
+end
+
+function Future:host()
+  return self._host
+end
+
+-- awaiting --------------------------------------------------------------------
+
+---Block the current host task until the future settles. Returns the value, or
+---raises the rejection reason. A settled future returns immediately.
+function Future:await()
+  self._handled = true
+  if self._state == PENDING then
+    -- a latch the waiting task can wait on: its own host's, when known
+    local latch = (taskHosts[coroutine.running()] or self._host).latch()
+    subscribe(self, function()
+      latch:open()
+    end)
+    release()
+    latch:wait()
+  end
+  if self._state == REJECTED then
+    error(self._value, 0)
+  end
+  return self._value
+end
+
+---Yield the current task until the job queue has run once (the counterpart of
+---`await Promise.resolve()`). Works on eager and deferred hosts alike.
+function M.tick(host)
+  local latch = host.latch()
+  enqueueJob(host, function()
+    latch:open()
+  end)
+  release()
+  latch:wait()
+end
+
+-- combinators -----------------------------------------------------------------
+
+local function toFuture(host, x)
+  if isFuture(x) then
+    return x
+  end
+  return Future.resolve(host, x)
+end
+
+function Future.all(host, list)
+  local n = #list
+  local f, resolve, reject = Future.withResolvers(host)
+  local results, remaining = {}, n
+  if n == 0 then
+    resolve(results)
+    return f
+  end
+  for i = 1, n do
+    toFuture(host, list[i]):next(function(v)
+      results[i] = v
+      remaining = remaining - 1
+      if remaining == 0 then
+        resolve(results)
+      end
+    end, reject)
+  end
+  return f
+end
+
+function Future.allSettled(host, list)
+  local n = #list
+  local f, resolve = Future.withResolvers(host)
+  local results, remaining = {}, n
+  if n == 0 then
+    resolve(results)
+    return f
+  end
+  local function done(i, r)
+    results[i] = r
+    remaining = remaining - 1
+    if remaining == 0 then
+      resolve(results)
+    end
+  end
+  for i = 1, n do
+    toFuture(host, list[i]):next(function(v)
+      done(i, { status = "fulfilled", value = v })
+    end, function(e)
+      done(i, { status = "rejected", reason = e })
+    end)
+  end
+  return f
+end
+
+-- ambient host ----------------------------------------------------------------
+
+---Spawn `fn` as a host task that knows its host.
+function M.spawn(host, fn)
+  host.spawn(function()
+    taskHosts[coroutine.running()] = host
+    fn()
+  end)
+end
+
+---Associate the running task with `host` (for tasks not spawned by the library).
+function M.enter(host)
+  taskHosts[coroutine.running()] = host
+end
+
+function M.currentHost()
+  return taskHosts[coroutine.running()]
+end
+
+---@class cordis.AsyncFunction
+local AsyncFunction = {}
+AsyncFunction.__name = "cordis.AsyncFunction"
+M.AsyncFunction = AsyncFunction
+
+function AsyncFunction.is(x)
+  return getmetatable(x) == AsyncFunction
+end
+
+local function findHost(args)
+  for i = 1, args.n do
+    local a = args[i]
+    if type(a) == "table" then
+      local mt = getmetatable(a)
+      if mt == Future then
+        return a._host
+      end
+      local finder = type(mt) == "table" and rawget(mt, "__cordis_host")
+      if finder then
+        return finder(a)
+      end
+      -- a Context (root, derived, isolated or traced) carries its host
+      local Context = package.loaded["cordis.context"]
+      if Context and Context.is(a) then
+        local host = a.host
+        if host then
+          return host
+        end
+      end
+    end
+  end
+end
+
+---Run the async function on `host`; returns a Future of its result.
+function AsyncFunction:spawn(host, ...)
+  local args = table.pack(...)
+  local fn = self.fn
+  local f, resolve, reject = Future.withResolvers(host)
+  M.spawn(host, function()
+    local ok, result = pcall(fn, table.unpack(args, 1, args.n))
+    if ok then
+      resolve(result)
+    else
+      reject(result)
+    end
+  end)
+  return f
+end
+
+function AsyncFunction:__call(...)
+  local args = table.pack(...)
+  local host = M.currentHost() or findHost(args)
+  if not host then
+    error("cordis.async: no host available; call it from a cordis task or pass a Context / Future argument", 2)
+  end
+  return AsyncFunction.spawn(self, host, ...)
+end
+
+---`async function`: returns a callable that, on every call, runs `fn` in a new
+---host task and immediately returns a Future of its result. The host is the
+---one of the calling task, or found from a Context / Future argument.
+function M.async(fn)
+  return setmetatable({ fn = fn }, AsyncFunction)
+end
+
+---Call `fn` (a plain function, callable table or AsyncFunction) on behalf of
+---the library: an AsyncFunction is spawned on `host` directly.
+function M.call(host, fn, ...)
+  if getmetatable(fn) == AsyncFunction then
+    return AsyncFunction.spawn(fn, host, ...)
+  end
+  return fn(...)
+end
+
+---`await x` where `x` may or may not be a Future.
+function M.await(x)
+  if isFuture(x) then
+    return x:await()
+  end
+  if type(x) == "table" then
+    local mt = getmetatable(x)
+    local aw = type(mt) == "table" and mt.__await
+    if not aw and type(mt) == "table" and mt.__future then
+      return mt.__future(x):await()
+    end
+    if aw then
+      return aw(x)
+    end
+  end
+  return x
+end
+
+return M

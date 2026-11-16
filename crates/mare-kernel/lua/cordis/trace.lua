@@ -1,0 +1,271 @@
+-- Ported from cordis packages/core/src/utils.ts (`:86-298`) (MIT, (c) Shigma)
+--
+-- Traceable services: a service value carrying a tracker is wrapped in a proxy
+-- that remembers the context it was reached from (deviation D3).
+local proto = require("cordis.proto")
+local class = require("cordis.class")
+local symbols = require("cordis.symbols")
+local S = symbols.symbols
+local errors = require("cordis.error")
+
+local M = {}
+
+local get, set, has = proto.get, proto.set, proto.has
+
+local function isObject(value)
+  local t = type(value)
+  return (t == "table" and not symbols.isSymbol(value) and value ~= symbols.null) or t == "function"
+end
+M.isObject = isObject
+
+-- (deviation D4) a component is a constructor when it is a cordis.class
+function M.isConstructor(fn)
+  return class.isClass(fn)
+end
+
+function M.getTraceable(ctx, value)
+  if not isObject(value) or type(value) == "function" then
+    return value
+  end
+  if proto.hasOwn(value, S.shadow) then
+    return proto.getPrototypeOf(value)
+  end
+  local tracker = get(value, S.tracker, value)
+  if not tracker then
+    return value
+  end
+  return M.createTraceable(ctx, value, tracker)
+end
+
+local function withProps(target, props)
+  if not props then
+    return target
+  end
+  return proto.proxy(target, {
+    get = function(t, prop, receiver)
+      if has(props, prop) and prop ~= "constructor" then
+        return get(props, prop, receiver)
+      end
+      return get(t, prop, receiver)
+    end,
+    set = function(t, prop, value, receiver)
+      if has(props, prop) and prop ~= "constructor" then
+        return set(props, prop, value, receiver)
+      end
+      return set(t, prop, value, receiver)
+    end,
+  })
+end
+M.withProps = withProps
+
+local function withProp(target, prop, value)
+  local props = proto.create(nil)
+  proto.defineOwn(props, prop, value)
+  return withProps(target, props)
+end
+M.withProp = withProp
+
+-- own or inherited plain (non-getter) value of `prop` on `target`
+local function getDataValue(target, prop)
+  local cur = target
+  while cur ~= nil do
+    if proto.is(cur) then
+      if proto.isProxy(cur) then
+        -- a proxy without descriptor traps exposes its target's descriptors
+        cur = proto.proxyTarget(cur)
+      elseif proto.hasOwn(cur, prop) then
+        return proto.getOwn(cur, prop), true
+      else
+        cur = proto.getPrototypeOf(cur)
+      end
+    elseif type(cur) == "table" then
+      local v = rawget(cur, prop)
+      if v ~= nil then
+        return v, true
+      end
+      local cls = class.classOf(cur)
+      if not cls then
+        return nil, false
+      end
+      local c = cls
+      while c do
+        local getters = rawget(c, "__get")
+        if getters and rawget(getters, prop) then
+          return nil, false
+        end
+        local cv = rawget(c, prop)
+        if cv ~= nil then
+          return cv, true
+        end
+        c = rawget(c, "super")
+      end
+      return nil, false
+    else
+      return nil, false
+    end
+  end
+  return nil, false
+end
+
+local function createShadow(useSite, target, property, receiver)
+  if not property then
+    return receiver
+  end
+  local value = getDataValue(target, property)
+  if not value then
+    return receiver
+  end
+  local defSite = get(value, S.shadow, value) or value
+  return withProp(receiver, property, useSite:extend({ [S.shadow] = defSite }))
+end
+
+-- a traced method: calling it with the outer proxy as receiver substitutes
+-- the shadow (deviation D2: the receiver is the first argument)
+local function createShadowMethod(ctx, value, outer, shadow)
+  return proto.proxy(value, {
+    apply = function(target, _, thisArg, ...)
+      if rawequal(thisArg, outer) then
+        thisArg = shadow
+      end
+      return M.getTraceable(ctx, proto.apply(target, thisArg, thisArg, ...))
+    end,
+  })
+end
+
+local function applyTraceable(receiver, value, ...)
+  local invoke = get(value, S.invoke, value)
+  if not invoke then
+    return proto.apply(value, value, ...)
+  end
+  return invoke(receiver, ...)
+end
+
+-- `ctx` may be a shadow, i.e. a pair of:
+-- - def site: where the accessing code was defined, governs service resolution
+-- - use site: where the service is consumed, governs intercept, isolate and effects
+function M.createTraceable(ctx, value, tracker)
+  local defSite = get(ctx, S.shadow, ctx) or ctx
+  local useSite = get(ctx, S.shadow, ctx) and proto.getPrototypeOf(ctx) or ctx
+  local proxy
+  proxy = proto.proxy(value, {
+    get = function(target, prop, receiver)
+      if prop == S.original then
+        return target
+      end
+      if prop == S.caller then
+        return defSite
+      end
+      if prop == tracker.property then
+        return useSite
+      end
+      if symbols.isSymbol(prop) or type(prop) ~= "string" then
+        return get(target, prop, receiver)
+      end
+      -- `ctx` rather than `useSite`, so that `ctx.foo.bar` and `ctx['foo.bar']`
+      -- are governed by the same def site
+      if tracker.associate and useSite.reflect.props[tracker.associate .. "." .. prop] then
+        return get(ctx, tracker.associate .. "." .. prop, withProp(ctx, S.receiver, receiver))
+      end
+      local shadow, innerValue
+      local v, isData = getDataValue(target, prop)
+      if isData then
+        innerValue = v
+      else
+        shadow = createShadow(useSite, target, tracker.property, receiver)
+        innerValue = get(target, prop, shadow)
+      end
+      local innerTracker = isObject(innerValue)
+        and type(innerValue) ~= "function"
+        and get(innerValue, S.tracker, innerValue)
+      if innerTracker then
+        return M.createTraceable(useSite, innerValue, innerTracker)
+      elseif not tracker.noShadow and proto.callable(innerValue) and not symbols.isSymbol(innerValue) then
+        shadow = shadow or createShadow(useSite, target, tracker.property, receiver)
+        return createShadowMethod(useSite, innerValue, receiver, shadow)
+      else
+        return innerValue
+      end
+    end,
+    set = function(target, prop, v, receiver)
+      if prop == S.original then
+        return false
+      end
+      if prop == S.caller then
+        return false
+      end
+      if prop == tracker.property then
+        return false
+      end
+      if symbols.isSymbol(prop) or type(prop) ~= "string" then
+        return set(target, prop, v, receiver)
+      end
+      if tracker.associate and useSite.reflect.props[tracker.associate .. "." .. prop] then
+        return set(ctx, tracker.associate .. "." .. prop, v, withProp(ctx, S.receiver, receiver))
+      end
+      local shadow = createShadow(useSite, target, tracker.property, receiver)
+      return set(target, prop, v, shadow)
+    end,
+    apply = function(target, _, ...)
+      local receiver = tracker.noShadow and proxy or createShadow(useSite, target, tracker.property, proxy)
+      return applyTraceable(receiver, target, ...)
+    end,
+  })
+  return proxy
+end
+
+-- composeError / buildOuterStack (`:236-298`): best-effort long tracebacks (D9)
+
+function M.buildOuterStack(offset)
+  local tb = errors.traceback("", 3 + (offset or 0))
+  return function()
+    local lines = {}
+    for line in tb:gmatch("[^\n]+") do
+      if not line:match("^stack traceback:") and line ~= "" then
+        lines[#lines + 1] = line
+      end
+    end
+    return lines
+  end
+end
+
+local function annotate(reason, getOuterStack)
+  if type(reason) == "table" and not symbols.isSymbol(reason) then
+    local cls = class.classOf(reason)
+    local message = cls and rawget(reason, "message") or (not getmetatable(reason) and reason.message)
+    if message ~= nil and rawget(reason, "outerStack") == nil then
+      rawset(reason, "outerStack", getOuterStack())
+    end
+  end
+  return reason
+end
+
+-- `composeError(callback, getOuterStack)`: run `callback(info)`; errors (and
+-- rejections of a returned Future) carry the registration stack in
+-- `outerStack`. String errors stay strings: wrapping them would change what
+-- callers match on, so only error tables are annotated.
+function M.composeError(callback, getOuterStack)
+  getOuterStack = getOuterStack or M.buildOuterStack()
+  local info = { offset = 1 }
+  local ok, result = pcall(callback, info)
+  if not ok then
+    if type(result) == "table" then
+      annotate(result, getOuterStack)
+    end
+    error(result, 0)
+  end
+  local future = require("cordis.future")
+  if future.isThenable(result) then
+    if not future.isFuture(result) then
+      result = getmetatable(result).__future(result)
+    end
+    return result:catch(function(reason)
+      if type(reason) == "table" then
+        annotate(reason, getOuterStack)
+      end
+      error(reason, 0)
+    end)
+  end
+  return result
+end
+
+return M

@@ -1,0 +1,274 @@
+-- Ported from cordis packages/timer/src/index.ts (MIT, (c) Shigma)
+--
+-- Deviations (docs/deviations.md, timer section): TD-1 timers are built on
+-- `host.spawn` + `host.sleep`, throttling reads `host.now`; TD-2 `timeout(delay)`
+-- returns a Future; TD-3 `interval(delay)` returns a table with `next` /
+-- `return` / `throw`; TD-4 a first argument that is not a number is the
+-- callback; TD-5 scheduled wrappers are callable tables with `dispose`.
+local cordis = require("cordis")
+local Future = cordis.Future
+
+local unpack = table.unpack
+local spawn = require("cordis.future").spawn
+
+-- A timer callback that raises is an uncaught exception upstream; here it is
+-- reported through the logger of the context that scheduled it (TD-1).
+local function invoke(ctx, fn, ...)
+  local ok, err = pcall(fn, ...)
+  if not ok then
+    ctx.logger("timer"):error(err)
+  end
+end
+
+local TimerService = cordis.class("TimerService", cordis.Service)
+
+-- Sleep until `deadline` (host.now() time). The deadline is taken when the
+-- timer is registered, as with `setTimeout`, since a host may start the task
+-- that waits for it later.
+local function sleepUntil(host, deadline)
+  local rest = deadline - host.now()
+  if rest > 0 then
+    host.sleep(rest)
+  end
+end
+
+-- `setTimeout(fn, ms, ...args)` on the host; returns the handle for `clear`
+local function setTimeout(ctx, fn, ms, ...)
+  local host = ctx.host
+  local args = table.pack(...)
+  local handle = { cancelled = false }
+  local deadline = host.now() + ms
+  spawn(host, function()
+    sleepUntil(host, deadline)
+    if handle.cancelled then
+      return
+    end
+    handle.cancelled = true
+    invoke(ctx, fn, unpack(args, 1, args.n))
+  end)
+  return handle
+end
+
+-- `setInterval(fn, ms)` on the host
+local function setInterval(ctx, fn, ms)
+  local host = ctx.host
+  local handle = { cancelled = false }
+  local deadline = host.now()
+  spawn(host, function()
+    while true do
+      -- ticks missed while the task was not running are skipped, not replayed
+      deadline = math.max(deadline + ms, host.now())
+      sleepUntil(host, deadline)
+      if handle.cancelled then
+        return
+      end
+      invoke(ctx, fn)
+    end
+  end)
+  return handle
+end
+
+-- `clearTimeout` / `clearInterval`
+local function clear(handle)
+  if handle then
+    handle.cancelled = true
+  end
+end
+
+local function disposedError()
+  return cordis.Error.new("Context has been disposed")
+end
+
+function TimerService:constructor(ctx)
+  TimerService.super.constructor(self, ctx, "timer")
+  local host = ctx.host
+  if type(host.sleep) ~= "function" or type(host.now) ~= "function" then
+    error(cordis.Error.new("timer requires host.sleep and host.now"), 2)
+  end
+  ctx:mixin("timer", { "timeout", "interval", "throttle", "debounce", "setTimeout", "setInterval" })
+end
+
+--- @deprecated use `ctx:timeout()` instead
+function TimerService:setTimeout(callback, delay)
+  return self:timeout(callback, delay)
+end
+
+--- @deprecated use `ctx:interval()` instead
+function TimerService:setInterval(callback, delay)
+  return self:interval(callback, delay)
+end
+
+-- timeout(callback, delay) -> dispose
+-- timeout(delay) -> Future
+function TimerService:timeout(...)
+  local callback, delay = ...
+  if type(callback) == "number" then
+    callback, delay = nil, callback
+  end
+  local host = self.ctx.host
+  if callback then
+    local dispose
+    dispose = self.ctx:effect(function()
+      local timer = setTimeout(self.ctx, function()
+        dispose()
+        callback()
+      end, delay)
+      return function()
+        clear(timer)
+      end
+    end, "ctx.timeout()")
+    return dispose
+  else
+    local promise, resolve, reject = Future.withResolvers(host)
+    local dispose = self.ctx:effect(function()
+      local timer = setTimeout(self.ctx, resolve, delay)
+      return function()
+        clear(timer)
+        reject(disposedError())
+      end
+    end, "ctx.timeout()")
+    return promise:finally(function()
+      return dispose()
+    end)
+  end
+end
+
+-- interval(callback, delay) -> dispose
+-- interval(delay) -> async iterator { next, return, throw }
+function TimerService:interval(...)
+  local callback, delay = ...
+  if type(callback) == "number" then
+    callback, delay = nil, callback
+  end
+  local host = self.ctx.host
+  if callback then
+    return self.ctx:effect(function()
+      local timer = setInterval(self.ctx, function()
+        callback()
+      end, delay)
+      return function()
+        clear(timer)
+      end
+    end, "ctx.interval()")
+  end
+
+  local done -- { kind = "return", value } | { kind = "throw", reason }
+  local nextTasks = {} -- { resolve, reject }
+  local function drain()
+    local tasks = nextTasks
+    nextTasks = {}
+    return tasks
+  end
+  local dispose = self.ctx:effect(function()
+    local timer = setInterval(self.ctx, function()
+      local task = table.remove(nextTasks, 1)
+      if task then
+        task.resolve({ done = false, value = nil })
+      end
+    end, delay)
+    return function()
+      clear(timer)
+      if done then
+        return
+      end
+      done = { kind = "throw", reason = disposedError() }
+      for _, task in ipairs(drain()) do
+        task.reject(done.reason)
+      end
+    end
+  end, "ctx.interval()")
+
+  local iterator = {}
+  function iterator.next(_)
+    if not done then
+      local promise, resolve, reject = Future.withResolvers(host)
+      nextTasks[#nextTasks + 1] = { resolve = resolve, reject = reject }
+      return promise
+    end
+    if done.kind == "return" then
+      return Future.resolve(host, { done = true, value = done.value })
+    end
+    return Future.reject(host, done.reason)
+  end
+  iterator["return"] = function(_, value)
+    if not done then
+      done = { kind = "return", value = value }
+    end
+    for _, task in ipairs(drain()) do
+      task.resolve({ done = true, value = value })
+    end
+    dispose()
+    return Future.resolve(host, { done = true, value = value })
+  end
+  function iterator.throw(_, reason)
+    if not done then
+      done = { kind = "throw", reason = reason }
+    end
+    for _, task in ipairs(drain()) do
+      task.reject(reason)
+    end
+    dispose()
+    return Future.resolve(host, { done = true, value = nil })
+  end
+  return iterator
+end
+
+local Scheduled = { __name = "Scheduled" }
+Scheduled.__index = Scheduled
+function Scheduled:__call(...)
+  return self.call(...)
+end
+
+function TimerService:_schedule(label, trigger)
+  local timer
+  local isDisposed = false
+  local dispose = self.ctx:effect(function()
+    return function()
+      isDisposed = true
+      clear(timer)
+      timer = nil
+    end
+  end, label)
+  return setmetatable({
+    dispose = dispose,
+    call = function(...)
+      if isDisposed then
+        return
+      end
+      clear(timer)
+      timer = nil
+      local nextTimer = trigger(table.pack(...))
+      -- A re-entering callback may schedule a trailing call before `trigger` returns; keep its handle.
+      if nextTimer ~= nil then
+        timer = nextTimer
+      end
+    end,
+  }, Scheduled)
+end
+
+function TimerService:throttle(callback, delay, noTrailing)
+  local host = self.ctx.host
+  local lastCall = -math.huge
+  local function execute(...)
+    lastCall = host.now()
+    callback(...)
+  end
+  return self:_schedule("ctx.throttle()", function(args)
+    local now = host.now()
+    local remaining = delay - now + lastCall
+    if remaining <= 0 then
+      execute(unpack(args, 1, args.n))
+    elseif not noTrailing then
+      return setTimeout(self.ctx, execute, remaining, unpack(args, 1, args.n))
+    end
+  end)
+end
+
+function TimerService:debounce(callback, delay)
+  local host = self.ctx.host
+  return self:_schedule("ctx.debounce()", function(args)
+    return setTimeout(self.ctx, callback, delay, unpack(args, 1, args.n))
+  end)
+end
+
+return TimerService

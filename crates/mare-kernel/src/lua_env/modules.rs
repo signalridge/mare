@@ -14,6 +14,9 @@ pub(crate) struct Modules {
     /// (plugin, `lua/` dir, the plugin's environment) — modules load into their owner's env
     dirs: Vec<(String, ModuleDir, mlua::RegistryKey)>,
     owner: HashMap<String, String>,
+    /// whether `require` serves the kernel libraries ([`KERNEL_LIBS`]); off unless a test
+    /// enables it ([`Kernel::enable_kernel_libs`])
+    kernel_libs: bool,
 }
 
 /// Where a plugin's implementation modules (SPEC §3.2.1, two layers) come from.
@@ -51,14 +54,38 @@ fn owned_by(name: &str, plugin: &str) -> bool {
 /// it is reachable by `require`, but it only wraps what every plugin already has through
 /// `mare`. Served from the built-ins' module dirs only, in a fresh isolated env (not its first
 /// caller's), recorded as owned by that caller so its /reload drops it.
-const BUILTIN_SHARED: &str = "mare_lib";
+const BUILTIN_SHARED: &[&str] = &["mare_lib"];
 
-/// Whether the built-in plugin `plugin` may load module `name`: its own, or the shared one.
+/// Whether `name` is (a module of) one of the [`BUILTIN_SHARED`] modules.
+fn builtin_shared(name: &str) -> bool {
+    BUILTIN_SHARED.iter().any(|shared| owned_by(name, shared))
+}
+
+/// Whether the built-in plugin `plugin` may load module `name`: its own, or a shared one.
 fn builtin_may_require(name: &str, plugin: &str) -> bool {
-    owned_by(name, plugin) || owned_by(name, BUILTIN_SHARED)
+    owned_by(name, plugin) || builtin_shared(name)
+}
+
+/// Libraries the kernel embeds from `crates/mare-kernel/lua/` (build.rs): the vendored
+/// cordis-lua (`lua/cordis/VENDOR`, `scripts/vendor-cordis.sh`). Batch-10 CK-0: reachable only
+/// where a test enabled them ([`Kernel::enable_kernel_libs`], e.g. `mare test`); plugins in a
+/// normal run cannot `require` them until the kernel itself is built on them (CK-2).
+const KERNEL_LIBS: &[&str] = &["cordis"];
+
+/// `(module name, source)` of every embedded kernel library module.
+static KERNEL_LUA: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/kernel_lua.rs"));
+
+fn kernel_lib(name: &str) -> bool {
+    KERNEL_LIBS.iter().any(|lib| owned_by(name, lib))
 }
 
 impl Kernel {
+    /// Let `require` serve the kernel libraries ([`KERNEL_LIBS`]) in this kernel. Test-only
+    /// during batch-10 CK-0 (`mare test`, kernel tests).
+    pub fn enable_kernel_libs(&self) {
+        self.0.modules.lock().unwrap().kernel_libs = true;
+    }
+
     /// `require("review.run")` looks in every registered `<plugin>/lua/` dir (Neovim `lua/`
     /// layout), loading through the bytecode cache; the module is recorded as owned by that
     /// plugin so dispose / `/reload` can drop it from `package.loaded`.
@@ -68,13 +95,31 @@ impl Kernel {
         let searcher = lua.create_function(move |lua, name: String| {
             let Some(k) = Self::from_weak(&w) else { return Ok(mlua::MultiValue::new()) };
             let rel = name.replace('.', "/");
+            // a kernel library: one copy per VM (package.loaded), owned by no plugin, in a
+            // fresh isolated env like the shared built-in module
+            if kernel_lib(&name) && k.0.modules.lock().unwrap().kernel_libs {
+                let Some((_, src)) = KERNEL_LUA.iter().find(|(n, _)| *n == name) else {
+                    let msg = format!("\n\tno kernel library module '{name}'");
+                    return Ok(mlua::MultiValue::from_vec(vec![Value::String(lua.create_string(&msg)?)]));
+                };
+                let chunk_name = format!("@kernel/lua/{rel}.lua");
+                let f = lua
+                    .load(*src)
+                    .set_name(chunk_name.clone())
+                    .set_environment(mare_shared::lua::isolated_env(lua)?)
+                    .into_function()?;
+                return Ok(mlua::MultiValue::from_vec(vec![
+                    Value::Function(f),
+                    Value::String(lua.create_string(&chunk_name[1..])?),
+                ]));
+            }
             let dirs: Vec<(String, ModuleDir, Option<Table>)> = {
                 let m = k.0.modules.lock().unwrap();
                 m.dirs.iter().map(|(p, d, env)| (p.clone(), d.clone(), lua.registry_value::<Table>(env).ok())).collect()
             };
             let mut tried = String::new();
             for (plugin, dir, mut env) in dirs {
-                if owned_by(&name, BUILTIN_SHARED) && !matches!(dir, ModuleDir::Own(_)) {
+                if builtin_shared(&name) && !matches!(dir, ModuleDir::Own(_)) {
                     env = Some(mare_shared::lua::isolated_env(lua)?);
                 }
                 let is_shared = matches!(dir, ModuleDir::Shared(_));

@@ -319,3 +319,30 @@ async fn require_never_loads_modules_from_the_working_directory() {
     })
     .await
 }
+
+/// Batch-10 CK-0 T4: the vendored cordis-lua (`crates/mare-kernel/lua/cordis/`) is served by
+/// `require` only where a test enabled the kernel libraries; a normal run cannot reach it.
+#[tokio::test]
+async fn kernel_libraries_are_reachable_only_when_enabled() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        let err: String =
+            eval(&h, r#"local ok, e = pcall(require, "cordis"); return ok and "loaded" or tostring(e)"#).await;
+        assert!(err.contains("not found"), "{err}");
+        h.kernel.enable_kernel_libs();
+        let (active, loader, source): (bool, bool, String) = eval(
+            &h,
+            r#"local cordis = require("cordis")
+               local L = require("cordis.loader")
+               local info = package.loaded["cordis.fiber"] and "fiber loaded" or "fiber missing"
+               return cordis.FiberState.ACTIVE == 2, type(L.Loader) == "table", info"#,
+        )
+        .await;
+        assert!(active, "cordis exports its fiber states");
+        assert!(loader, "cordis.loader is vendored too");
+        assert_eq!(source, "fiber loaded");
+        h.shutdown().await;
+    })
+    .await
+}
