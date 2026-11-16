@@ -194,27 +194,6 @@ pub(super) async fn options_set(
         let own = plugin_writes.entry(plugin.to_string()).or_default();
         merge_leaves(own, first, value);
     }
-    // b12 #4: a dotted write changes leaves of the option's current value (a union is replaced as a
-    // whole, so `policy.categories.tool` alone must keep `mode` and the sibling categories); a
-    // write of the whole option replaces it.
-    if !dotted.is_empty() {
-        let current = read_options(host, Some(dotted.iter().cloned().collect()), false).await.map_err(internal)?;
-        for path in &dotted {
-            let mut parts = path.splitn(3, '.').skip(1);
-            let (Some(plugin), Some(first)) = (parts.next(), parts.next()) else { continue };
-            let whole_written = values.contains_key(path.as_str());
-            let Some(own) = plugin_writes.get_mut(plugin) else { continue };
-            if let (false, Some(J::Object(base)), Some(J::Object(patch))) =
-                (whole_written, current.get(path.as_str()), own.get(first))
-            {
-                let mut merged = base.clone();
-                for (k, v) in patch.clone() {
-                    merge_leaves(&mut merged, &k, v);
-                }
-                own.insert(first.to_string(), J::Object(merged));
-            }
-        }
-    }
     let lua = host.lua();
     let problems: Vec<String> = {
         let f: Function = lua
@@ -242,8 +221,7 @@ pub(super) async fn options_set(
                 if mare._option_changed then mare._option_changed(k, v) end
                 return
             end
-            if op == "snapshot" then return mare._plugin_snapshot(k, v) end
-            if op == "plugin" then return mare.plugin(k, v) end
+            if op == "plugins" then return mare._config_write(k, v) end
             local o = rawget(mare, "o")
             if o then o[k] = v else mare.config[k] = v end"#,
         )
@@ -254,8 +232,6 @@ pub(super) async fn options_set(
     enum Undo {
         Service(&'static str, &'static str, J),
         Option(String, Value),
-        /// plugin, what the write touched, the values in effect before it
-        Plugin(String, Value, Value),
     }
     let mut done: Vec<Undo> = vec![];
     let result: std::result::Result<(), proto::RpcError> = async {
@@ -275,43 +251,34 @@ pub(super) async fn options_set(
                 .map_err(|e| internal(e.into()))?;
             done.push(Undo::Option(k.clone(), old));
         }
-        for (plugin, patch) in &plugin_writes {
-            let patch = json_to_lua(lua, &J::Object(patch.clone())).map_err(|e| internal(e.into()))?;
-            // b12 #3: what to put back if a later write is refused — the touched keys as they were
-            // in the config (absent ones removed) and the values in effect, from a service's live
-            // state where it has one (a policy set with `/approval` returns, not the config default)
-            let snap: Value =
-                raw.call_async(("snapshot", plugin.as_str(), patch.clone())).await.map_err(|e| internal(e.into()))?;
-            let keys: Vec<String> = patch_keys(&patch).into_iter().map(|k| format!("plugins.{plugin}.{k}")).collect();
-            let effective_now = read_options(host, Some(keys), false).await.map_err(internal)?;
-            let mut effective = serde_json::Map::new();
-            for (k, v) in effective_now.as_object().into_iter().flatten() {
-                if let Some(key) = k.rsplit('.').next() {
-                    effective.insert(key.to_string(), v.clone());
+        // every `plugins.*` key of the batch is one transaction (config_txn.lua): validated,
+        // committed, applied by each owner and announced — or refused with every plugin's
+        // config, running cfg and live state restored (b35a CFG). It goes last, so nothing after
+        // it needs undoing.
+        if !plugin_writes.is_empty() {
+            let batch = json_to_lua(lua, &serde_json::to_value(&plugin_writes).map_err(|e| internal(e.into()))?)
+                .map_err(|e| internal(e.into()))?;
+            let mut marks = serde_json::Map::new();
+            for path in &dotted {
+                let mut parts = path.splitn(3, '.').skip(1);
+                if let (Some(p), Some(k)) = (parts.next(), parts.next()) {
+                    let own = marks.entry(p.to_string()).or_insert_with(|| json!({}));
+                    own[k] = json!(true);
                 }
             }
-            let effective = json_to_lua(lua, &J::Object(effective)).map_err(|e| internal(e.into()))?;
-            raw.call_async::<()>(("plugin", plugin.as_str(), patch)).await.map_err(|e| invalid(e.to_string()))?;
-            done.push(Undo::Plugin(plugin.clone(), snap, effective));
+            let marks = json_to_lua(lua, &J::Object(marks)).map_err(|e| internal(e.into()))?;
+            raw.call_async::<()>(("plugins", batch, marks)).await.map_err(|e| invalid(e.to_string()))?;
         }
         Ok(())
     }
     .await;
     if let Err(e) = result {
-        let undo_plugin: Function = lua
-            .load("return mare._plugin_undo(...)")
-            .set_name("=rpc/options.set undo")
-            .into_function()
-            .map_err(|e| internal(e.into()))?;
         for undo in done.into_iter().rev() {
             let restored = match undo {
                 Undo::Service(service, method, old) => {
                     service_set(conn, host, service, method, old).await.map_err(|e| anyhow::anyhow!(e.message))
                 }
                 Undo::Option(k, old) => raw.call_async::<()>(("restore", k, old)).await.map_err(Into::into),
-                Undo::Plugin(p, snap, effective) => {
-                    undo_plugin.call_async::<()>((p, snap, effective)).await.map_err(Into::into)
-                }
             };
             if let Err(why) = restored {
                 tracing::warn!("options.set rollback failed: {why}");
@@ -334,12 +301,5 @@ fn merge_leaves(into: &mut serde_json::Map<String, J>, key: &str, value: J) {
         (_, value) => {
             into.insert(key.to_string(), value);
         }
-    }
-}
-
-fn patch_keys(patch: &Value) -> Vec<String> {
-    match patch {
-        Value::Table(t) => t.pairs::<String, Value>().flatten().map(|(k, _)| k).collect(),
-        _ => vec![],
     }
 }

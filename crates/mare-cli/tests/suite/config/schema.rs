@@ -401,34 +401,46 @@ async fn a_union_matches_one_form_and_a_refused_apply_fails_the_write() {
         assert_eq!(eval::<String>(&h, "return G:read()").await, r#""ask""#);
         assert_eq!(eval::<i64>(&h, "return mare.g.guard_torn or 0").await, 0, "an observer read a config the event did not describe");
 
-        // b12 #5: write A waits in its owner's apply, write B of another key succeeds meanwhile,
-        // then A is refused: A's rollback must not take B back (config, kernel copy, running cfg,
-        // sources)
-        exec(&h, "mare.g.release = false; mare.task.spawn(function() mare.g.a_done = tostring(select(2, pcall(mare.plugin, 'guard', { note = 'slow' }))) end)").await;
+        // b12 #5 / b35a #2: write A waits in its owner's apply; B (the same option) and C (another
+        // option) are issued meanwhile; then A is refused. Writes are one at a time, so B and C
+        // land after A, and A's rollback never takes them back (config, kernel copy, running
+        // cfg, sources). Reference: dsh configuration.spec.ts:48 (two writes on one revision:
+        // one wins, the stale one is refused, never overwriting).
+        exec(
+            &h,
+            "mare.g.release = false; RESULTS = {}
+             local function go(tag, t) mare.task.spawn(function()
+               local ok, e = pcall(mare.plugin, 'guard', t) RESULTS[tag] = ok and 'ok' or tostring(e) end) end
+             go('a', { note = 'slow' }); go('b', { note = 'b' })
+             go('c', { policy = { mode = 'granular', categories = { network = true } } })",
+        )
+        .await;
         for _ in 0..50 {
             tokio::task::yield_now().await;
         }
-        assert_eq!(write("{ mode = 'granular', categories = { network = true } }").await, "ok", "B lands while A waits");
+        assert_eq!(eval::<Option<String>>(&h, "return RESULTS.b").await, None, "B waits for A");
         exec(&h, "mare.g.release = true").await;
-        let mut a = String::new();
+        let mut done = (String::new(), String::new(), String::new());
         for _ in 0..2000 {
-            a = eval::<Option<String>>(&h, "return mare.g.a_done").await.unwrap_or_default();
-            if !a.is_empty() {
+            done = eval(&h, "return tostring(RESULTS.a), tostring(RESULTS.b), tostring(RESULTS.c)").await;
+            if done.0 != "nil" && done.1 != "nil" && done.2 != "nil" {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(1)).await;
         }
-        assert!(a.contains("slow note refused"), "A is refused: {a}");
+        assert!(done.0.contains("slow note refused"), "A is refused: {done:?}");
+        assert_eq!((done.1.as_str(), done.2.as_str()), ("ok", "ok"), "{done:?}");
         let b = r#"{"categories":{"network":true},"mode":"granular"}"#;
         assert_eq!(eval::<String>(&h, "return mare.json.encode(mare.config.plugins.guard.policy)").await, b);
-        assert_eq!(eval::<String>(&h, "return G:read()").await, b, "running cfg keeps B");
+        assert_eq!(eval::<String>(&h, "return G:read()").await, b, "running cfg keeps C");
         assert_eq!(
             h.kernel.config()["plugins"]["guard"]["policy"],
             json!({ "mode": "granular", "categories": { "network": true } }),
-            "the kernel copy keeps B"
+            "the kernel copy keeps C"
         );
         assert_eq!(eval::<String>(&h, "return mare.config_sources()['plugins.guard.policy'].layer").await, "runtime");
-        assert_eq!(eval::<String>(&h, "return G:note()").await, "nil", "A left nothing");
+        assert_eq!(eval::<String>(&h, "return G:note()").await, "b", "B on the same option survives A's rollback");
+        assert_eq!(h.kernel.config()["plugins"]["guard"]["note"], "b");
         h.shutdown().await;
     })
     .await
@@ -557,6 +569,118 @@ async fn config_lists_every_declared_option_with_its_default() {
         for leaf in ["plugins.probe.count", "plugins.probe.nested.flag", "plugins.probe.nested.label"] {
             assert!(view.contains(leaf), "/config lists the unset {leaf}: {view}");
         }
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// `txa` records what it applies (its live state) and can refuse; `txb` refuses `mode = "no"`.
+const TXA: &str = r#"
+return { name = "txa",
+  config_schema = {
+    extra = { type = "string", apply = "live", desc = "live" },
+    fresh = { type = "string", apply = "live", desc = "live, never set" },
+    opts = { type = "object", apply = "live", desc = "nested", fields = {
+      old = { type = "integer", desc = "kept" }, new = { type = "string", desc = "refused when bad" } } },
+    style = { type = "string", desc = "not live: reloads" },
+  },
+  provide = { "txa" },
+  contracts = { txa = { methods = { read = { doc = "a running value", expose = "lua",
+    params = { type = "object", properties = { key = { type = "string" } }, required = { "key" },
+      additionalProperties = false }, order = { "key" } } } } },
+  apply = function(ctx, cfg)
+    ctx:provide("txa", { read = function(_, _, key) return mare.json.encode(cfg[key]) end })
+    ctx:on("option/apply", function(ev)
+      if ev.name:sub(1, 12) ~= "plugins.txa." then return end
+      if ev.name == "plugins.txa.opts.new" and ev.value == "bad" then error("txa refuses bad") end
+      if mare.g.txa_fail_restore and ev.value == nil then error("txa cannot restore") end
+      local live = mare.g.txa_live or {} -- mare.g hands out copies: store the whole table back
+      live[ev.name] = ev.value == nil and "nil" or ev.value
+      mare.g.txa_live = live
+    end)
+  end,
+}
+"#;
+const TXB: &str = r#"
+return { name = "txb",
+  config_schema = { mode = { type = "string", apply = "live", desc = "refused when no" } },
+  apply = function(ctx)
+    ctx:on("option/apply", function(ev)
+      if ev.name == "plugins.txb.mode" and ev.value == "no" then error("txb refuses no") end
+    end)
+  end,
+}
+"#;
+
+/// b35a CFG #3–#7: one runtime write is one transaction over config, running cfg and the owners'
+/// live state. A refused nested update leaves no new leaf in the running cfg (#4); within one
+/// plugin an option applied before a later refusal is put back in its owner (#5); across plugins
+/// an option that did not exist is put back too — the owner is told (#6); a compensation the owner
+/// refuses is reported and that option stays new everywhere, consistently (#7); a write mixing a
+/// live and a non-live option updates the live one in the running cfg at once (#3).
+///
+/// Reference tests: Kimi `packages/agent-core-v2/test/app/config/config.test.ts:3048` (a
+/// multi-domain write is all or nothing) and `:2993` (changes are announced once everything took
+/// effect); dsh `packages/settings/settings/tests/configuration.spec.ts:151` (a plugin refusing
+/// activation after validation restores the patch); Codex
+/// `codex-rs/app-server/tests/suite/v2/config_rpc.rs:2090` (an invalid edit in a batch writes
+/// nothing). None of them compensates owner state or reports a failed compensation; those cases
+/// are built here with controllable owners.
+#[tokio::test]
+async fn a_runtime_write_is_one_transaction_over_config_running_cfg_and_owners() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.config_dir().join("plugins")).unwrap();
+        std::fs::write(env.config_dir().join("plugins/txa.lua"), TXA).unwrap();
+        std::fs::write(env.config_dir().join("plugins/txb.lua"), TXB).unwrap();
+        std::fs::write(env.config_dir().join("init.lua"), "mare.setup { model = 'faux/echo' }\n").unwrap();
+        let h = env.host().user_config(false).no_session().build().await;
+        expose(&h);
+        exec(&h, "A = C:inject('txa')").await;
+        let try_write = |lua: &'static str| {
+            let h = h.clone();
+            async move {
+                eval::<String>(&h, &format!("local ok, e = pcall(function() {lua} end) return ok and 'ok' or tostring(e)"))
+                    .await
+            }
+        };
+        // #4
+        assert_eq!(try_write("mare.plugin('txa', { opts = { old = 1 } })").await, "ok");
+        assert!(try_write("mare.plugin('txa', { opts = { new = 'bad' } })").await.contains("txa refuses bad"));
+        assert_eq!(eval::<String>(&h, "return A:read('opts')").await, r#"{"old":1}"#, "no new leaf in the running cfg");
+        assert_eq!(eval::<String>(&h, "return mare.json.encode(mare.config.plugins.txa.opts)").await, r#"{"old":1}"#);
+        // #5
+        assert_eq!(try_write("mare.plugin('txa', { extra = 'e1' })").await, "ok");
+        assert!(try_write("mare.plugin('txa', { extra = 'e2', opts = { new = 'bad' } })").await.contains("txa refuses bad"));
+        assert_eq!(eval::<String>(&h, "return mare.g.txa_live['plugins.txa.extra']").await, "e1", "the owner is put back");
+        assert_eq!(eval::<String>(&h, "return A:read('extra')").await, r#""e1""#);
+        // #6
+        let r = try_write("mare._config_write({ txa = { fresh = 'x' }, txb = { mode = 'no' } })").await;
+        assert!(r.contains("txb refuses no"), "{r}");
+        assert_eq!(
+            eval::<String>(&h, "return mare.g.txa_live['plugins.txa.fresh']").await,
+            "nil",
+            "the owner hears it is gone"
+        );
+        assert_eq!(eval::<String>(&h, "return tostring(mare.config.plugins.txa.fresh)").await, "nil");
+        // #7
+        exec(&h, "mare.g.txa_fail_restore = true").await;
+        let r = try_write("mare._config_write({ txa = { fresh = 'x' }, txb = { mode = 'no' } })").await;
+        assert!(r.contains("txb refuses no") && r.contains("could not restore plugins.txa.fresh"), "{r}");
+        let kept: (String, String, String) = eval(
+            &h,
+            "return tostring(mare.config.plugins.txa.fresh), A:read('fresh'), tostring(mare.g.txa_live['plugins.txa.fresh'])",
+        )
+        .await;
+        assert_eq!(
+            kept,
+            ("x".into(), r#""x""#.into(), "x".into()),
+            "config, running cfg and owner agree on the new value"
+        );
+        exec(&h, "mare.g.txa_fail_restore = false").await;
+        // #3
+        let extra: String = eval(&h, "mare.plugin('txa', { extra = 'e3', style = 's' }) return A:read('extra')").await;
+        assert_eq!(extra, r#""e3""#, "the live option is in the running cfg before any reload");
         h.shutdown().await;
     })
     .await

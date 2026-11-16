@@ -112,6 +112,13 @@ return {
 			policy = default()
 			changed()
 		end)
+		-- the live policy (a `/approval` or session choice can differ from the config): what a
+		-- refused runtime write restores and a dotted write builds on
+		ctx:on("option/current", function(ev)
+			if ev.name == "plugins.approvals.policy" then
+				return copy(policy)
+			end
+		end)
 		ctx:on("option/apply", function(ev)
 			-- a runtime write of `plugins.approvals.policy` is applied here and waited for: a failed
 			-- save fails the write (SPEC 5.8.2 第 6 条)

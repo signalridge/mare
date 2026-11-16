@@ -47,6 +47,10 @@ pub const CONFIG_PACKAGES: &str = include_str!("../preset/config_packages.lua");
 /// and metadata description (`mare.config_describe`), shared by `/config` and RPC `options.get`.
 pub const CONFIG_INTROSPECT: &str = include_str!("../preset/config_introspect.lua");
 
+/// The runtime config write transaction (`mare._config_write`, `mare._config_clear_runtime`):
+/// loaded with the runtime surface, after startup (SPEC 5.8.2 第 6 条).
+pub const CONFIG_TXN: &str = include_str!("../preset/config_txn.lua");
+
 /// Environment layer: `MARE_<OPTION>` for every core option (value parsed as JSON, else string:
 /// `MARE_REDUCE_MOTION=true`, `MARE_PERF='{"highlight_cache":64}'`, `MARE_BORDER=single`).
 /// `MARE_EFFORT` is an invocation-only model parameter override. A

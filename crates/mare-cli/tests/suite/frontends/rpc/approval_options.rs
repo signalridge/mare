@@ -54,11 +54,24 @@ return { name = "zeta",
 }
 "#;
 
-/// A plugin with an optional key and no refusal: written before `zeta` in a batch.
+/// A plugin with an optional key and no refusal: written before `zeta` in a batch. Its
+/// `servers.<name>.env` holds a credential the owner needs as it is: an applied leaf that is not
+/// the real token (a redaction placeholder written back) is refused.
 const ALPHA: &str = r#"
 return { name = "alpha",
-  config_schema = { extra = { type = "string", apply = "live", desc = "optional, no default" } },
-  apply = function() end,
+  config_schema = {
+    extra = { type = "string", apply = "live", desc = "optional, no default" },
+    servers = { type = "map", apply = "live", desc = "servers", values = { type = "object", fields = {
+      tier = { type = "string", desc = "tier" },
+      env = { type = "map", values = { type = "string" }, desc = "credentials" } } } },
+  },
+  apply = function(ctx)
+    ctx:on("option/apply", function(ev)
+      if ev.name == "plugins.alpha.servers.gh.env.TOKEN" and ev.value ~= "s3cret" then
+        error("alpha lost its credential: " .. tostring(ev.value))
+      end
+    end)
+  end,
 }
 "#;
 
@@ -120,10 +133,17 @@ fn a_failed_policy_save_or_a_later_refusal_leaves_everything_as_it_was() {
     assert!(ok.get("error").is_none(), "positive control: {ok}");
     assert_eq!(get(&mut rpc, "plugins.approvals.policy"), "untrusted");
 
+    // b35a should-fix: the saved policy records are the same before and after the failed call
+    let records = |home: &std::path::Path| -> Vec<String> {
+        walk(&home.join("state")).lines().filter(|l| l.contains("approval/policy")).map(str::to_string).collect()
+    };
+    let before = records(home.path());
+    assert!(!before.is_empty(), "the positive control saved a record");
     let refused = set(&mut rpc, json!({ "plugins.approvals.policy": "never" }));
     let msg = refused["error"]["message"].as_str().unwrap_or_default();
     assert!(msg.contains("injected policy save failure"), "the failed save is the call's failure: {refused}");
     assert_eq!(get(&mut rpc, "plugins.approvals.policy"), "untrusted", "the policy stays");
+    assert_eq!(records(home.path()), before, "no policy record changed");
 
     // the live policy now differs from the config: `/approval` changes the session's only
     rpc.call("command.run", json!({ "text": "/approval ask" }), |_| json!(null));
@@ -187,5 +207,25 @@ fn a_new_session_starts_from_the_policy_written_at_runtime() {
     let new = rpc.call("session.new", json!({}), |_| json!(null));
     assert!(new.get("error").is_none(), "{new}");
     assert_eq!(get(&mut rpc, "plugins.approvals.policy"), "never");
+    finish(child, rpc);
+}
+
+/// b35a CFG #1: a dotted write merges into the owner's real value, never the redacted one
+/// `options.get` shows: changing `servers.gh.tier` keeps the sibling credential `env.TOKEN` for the
+/// plugin (the old code wrote "[REDACTED]" back). Reference: dsh
+/// `packages/settings/settings/tests/configuration.spec.ts:250` (an inherited secret is restored as
+/// itself) and `packages/api/settings-controller/tests/settings-controller.host.spec.ts:24` (layers
+/// are redacted only when described); Codex `codex-rs/app-server/tests/suite/v2/config_rpc.rs:791`
+/// (redaction applies to what is read out).
+#[test]
+fn a_dotted_write_keeps_a_sibling_credential_as_it_is() {
+    let home = tempfile::tempdir().unwrap();
+    let init = "mare.setup { model = 'faux/echo' }\nmare.plugin('alpha', { servers = { gh = { tier = 'a', env = { TOKEN = 's3cret' } } } })\n";
+    let (child, mut rpc) = spawn(home.path(), init, false);
+    let r = set(&mut rpc, json!({ "plugins.alpha.servers.gh.tier": "b" }));
+    assert!(r.get("error").is_none(), "{r}");
+    assert_eq!(get(&mut rpc, "plugins.alpha.servers.gh.tier"), "b");
+    let shown = get(&mut rpc, "plugins.alpha.servers.gh.env.TOKEN");
+    assert_ne!(shown, "s3cret", "options.get still redacts what it shows");
     finish(child, rpc);
 }

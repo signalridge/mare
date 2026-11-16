@@ -830,52 +830,7 @@ local function clear_sources(key)
 	end
 end
 
---- What a runtime write of `t` to plugin `name` touches, to put back on a refusal: per top-level
---- key whether it existed (a nil is no entry: a key the write introduces is removed), its value
---- and the sources at and below it. Only these keys: a concurrent write to another key or plugin
---- is never rolled back with this one.
-local function plugin_snapshot(name, t)
-	local own = (C.plugins or {})[name] or {}
-	local snap = { keys = {}, existed = {}, old = {}, sources = {} }
-	for k in pairs(t) do
-		snap.keys[#snap.keys + 1] = k
-		snap.existed[k] = own[k] ~= nil
-		snap.old[k] = mare._deepcopy(own[k])
-		local key = "plugins." .. name .. "." .. k
-		for sk, src in pairs(mare._sources) do
-			if sk == key or sk:sub(1, #key + 1) == key .. "." then
-				snap.sources[sk] = src
-			end
-		end
-	end
-	return snap
-end
-
--- the committed values of `keys` to the kernel copy (absent keys removed) and the running cfg
--- (an absent key there is its declared default, as at startup)
-local function plugin_sync(name, keys)
-	local own = (C.plugins or {})[name] or {}
-	local defaults = (mare._plugin_defaults or {})[name] or {}
-	local values, running = {}, {}
-	for _, k in ipairs(keys) do
-		values[k] = mare._deepcopy(own[k])
-		if own[k] ~= nil then
-			running[k] = mare._deepcopy(own[k])
-		else
-			running[k] = mare._deepcopy(defaults[k])
-		end
-	end
-	mare._plugin_sync(name, keys, values, running)
-end
-
--- path -> what the first runtime write of that option replaced (whether it existed, its value,
--- the sources at and below it): `mare.config_clear` at runtime puts it back
-mare._runtime_base = mare._runtime_base or {}
-local function remember_base(path, existed, value, sources)
-	if mare._runtime_base[path] == nil then
-		mare._runtime_base[path] = { existed = existed, value = mare._deepcopy(value), sources = sources }
-	end
-end
+-- the sources at `path` and below it
 local function sources_at(path)
 	local out = {}
 	for sk, src in pairs(mare._sources) do
@@ -884,39 +839,6 @@ local function sources_at(path)
 		end
 	end
 	return out
-end
-
-local function plugin_restore(name, snap)
-	C.plugins = C.plugins or {}
-	C.plugins[name] = C.plugins[name] or {}
-	local own = C.plugins[name]
-	for _, k in ipairs(snap.keys) do
-		if snap.existed[k] then
-			own[k] = snap.old[k] -- may be false: never `existed and old or nil`
-		else
-			own[k] = nil
-		end
-		clear_sources("plugins." .. name .. "." .. k)
-	end
-	for sk, src in pairs(snap.sources) do
-		mare._sources[sk] = src
-	end
-	plugin_sync(name, snap.keys)
-end
-
---- RPC `options.set` across several plugins: a later refusal puts an earlier, applied write back.
---- `effective` holds the values in effect before it (a service's live state where it has one, so
---- a policy set with `/approval` is what returns); the owner re-applies them and observers hear.
-function mare._plugin_snapshot(name, t)
-	return plugin_snapshot(name, t)
-end
-function mare._plugin_undo(name, snap, effective)
-	plugin_restore(name, snap)
-	local ok, err = pcall(mare._plugin_apply, name, effective)
-	if not ok then
-		warn(("plugin `%s`: restoring options after a refused batch failed: %s"):format(name, tostring(err)))
-	end
-	mare._plugin_notify(name, effective)
 end
 
 --- mare.config_clear(path): clear one layer's override (SPEC 5.8.2 第 4 条; `nil` cannot say
@@ -942,56 +864,31 @@ function mare.config_clear(path)
 		clear_sources(path)
 		return
 	end
-	local plugin, key = path:match("^plugins%.([^.]+)%.([^.]+)$")
-	if not plugin and path:find(".", 1, true) then
+	if path:find("^plugins%.") then
+		if not mare._config_clear_runtime(path) then
+			error("config_clear at runtime takes a whole option: `name` or `plugins.<plugin>.<option>`", 2)
+		end
+		return
+	end
+	if path:find(".", 1, true) then
 		error("config_clear at runtime takes a whole option: `name` or `plugins.<plugin>.<option>`", 2)
 	end
-	local base = mare._runtime_base[path]
+	local base = mare._runtime_base and mare._runtime_base[path]
 	if base == nil then
 		return -- nothing was written at runtime
 	end
 	mare._runtime_base[path] = nil
-	local function restore_sources()
-		clear_sources(path)
-		for sk, src in pairs(base.sources or {}) do
-			mare._sources[sk] = src
-		end
-	end
-	if not plugin then
-		if base.existed then
-			C[path] = mare._deepcopy(base.value)
-		else
-			C[path] = nil
-		end
-		restore_sources()
-		if mare._option_changed then
-			mare._option_changed(path, mare.o[path])
-		end
-		return
-	end
-	C.plugins = C.plugins or {}
-	C.plugins[plugin] = C.plugins[plugin] or {}
-	local own = C.plugins[plugin]
-	local snap = plugin_snapshot(plugin, { [key] = true })
 	if base.existed then
-		own[key] = mare._deepcopy(base.value)
+		C[path] = mare._deepcopy(base.value)
 	else
-		own[key] = nil
+		C[path] = nil
 	end
-	restore_sources()
-	if mare._plugin_apply then
-		plugin_sync(plugin, { key })
-		local value = own[key]
-		if value == nil then
-			value = mare._deepcopy(((mare._plugin_defaults or {})[plugin] or {})[key])
-		end
-		local ok, err = pcall(mare._plugin_apply, plugin, { [key] = value })
-		if not ok then
-			plugin_restore(plugin, snap)
-			mare._runtime_base[path] = base
-			error(err, 2)
-		end
-		mare._plugin_notify(plugin, { [key] = value })
+	clear_sources(path)
+	for sk, src in pairs(base.sources or {}) do
+		mare._sources[sk] = src
+	end
+	if mare._option_changed then
+		mare._option_changed(path, mare.o[path])
 	end
 end
 
@@ -999,55 +896,25 @@ end
 function mare.plugin(name, t)
 	guard_option_write()
 	local at = where()
-	local runtime = runtime_write()
-	if runtime then
-		-- a runtime write commits only a valid candidate (SPEC 5.8.2 第 6 条); the old values stay
-		local problems = mare._validate_options({ plugins = { [name] = mare._deepcopy(t or {}) } })
-		if #problems > 0 then
-			error(table.concat(problems, "; "), 2)
-		end
-	else
-		check_plugin(name, t)
+	if runtime_write() then
+		-- a runtime write is one transaction (config_txn.lua): validated, committed, applied by
+		-- the owner and announced, or refused with nothing changed
+		return mare._config_write({ [name] = t or {} }, nil, at)
 	end
+	check_plugin(name, t)
 	C.plugins = C.plugins or {}
 	C.plugins[name] = C.plugins[name] or {}
-	local snap = runtime and plugin_snapshot(name, t or {}) or nil
-	if snap then
-		for _, k in ipairs(snap.keys) do
-			local path = "plugins." .. name .. "." .. k
-			local srcs = {}
-			for sk, src in pairs(snap.sources) do
-				if sk == path or sk:sub(1, #path + 1) == path .. "." then
-					srcs[sk] = src
-				end
-			end
-			remember_base(path, snap.existed[k], snap.old[k], srcs)
-		end
-	end
 	local own = C.plugins[name]
 	merge(own, t or {})
 	local schema = mare._plugin_schemas[name] or {}
 	for k, v in pairs(t or {}) do
 		local entry = schema[k]
 		if entry and (entry.type == "union" or entry.type == "list") then
-			-- a union or a list is one value: replaced, never merged into the old one (nor its
-			-- leaves' sources)
+			-- a union or a list is one value: replaced, never merged into the old one
 			own[k] = mare._deepcopy(v)
 			clear_sources("plugins." .. name .. "." .. k)
 		end
-		record_leaves("plugins." .. name .. "." .. k, v, runtime and mare._layer_runtime or nil, at)
-	end
-	if runtime and mare._plugin_apply then
-		-- applying is part of the write (SPEC 5.8.2 第 6 条): the kernel copy and the running cfg
-		-- follow the committed values, the owner applies on `option/apply` and may refuse; only a
-		-- write that took effect is announced on `option/changed`
-		plugin_sync(name, snap.keys)
-		local ok, err = pcall(mare._plugin_apply, name, t or {})
-		if not ok then
-			plugin_restore(name, snap)
-			error(err, 2)
-		end
-		mare._plugin_notify(name, t or {})
+		record_leaves("plugins." .. name .. "." .. k, v, nil, at)
 	end
 end
 
@@ -1194,7 +1061,9 @@ mare.o = setmetatable({}, {
 			if #problems > 0 then
 				error(table.concat(problems, "; "), 2)
 			end
-			remember_base(name, C[name] ~= nil, C[name], sources_at(name))
+			if mare._remember_base then
+				mare._remember_base(name, C[name] ~= nil, C[name], sources_at(name))
+			end
 		end
 		C[name] = value
 		record(name, mare._layer_runtime or nil, where())
@@ -1226,3 +1095,11 @@ end
 -- Feature-specific config functions (mare.tool.command, mare.model, …) are not defined
 -- here: plugins declare them in their `config_api` field and the core installs them
 -- (see install_plugin_config_api), so the kernel stays free of feature knowledge.
+
+-- what the runtime write transaction (config_txn.lua) uses of this evaluation's config layer
+mare._cfg_internal = {
+	C = C,
+	record_leaves = record_leaves,
+	clear_sources = clear_sources,
+	sources_at = sources_at,
+}
