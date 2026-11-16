@@ -230,3 +230,57 @@ end)
     let combined = format!("{stdout}\n{stderr}");
     assert_eq!(code, Some(0), "expected exit 0 verifying all 4 distinct snapshots:\n{combined}");
 }
+
+#[cfg(unix)]
+#[test]
+fn mare_test_handles_symlink_cycle_and_shared_dir_symlink() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let proj = tmp.path().join("proj");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(proj.join("tests/sub")).unwrap();
+
+    std::fs::write(
+        proj.join("tests/sub/sample_spec.lua"),
+        r#"local describe, it, expect = mare.test.describe, mare.test.it, mare.test.expect
+describe("symlink", function()
+    it("runs once", function()
+        expect.eq(1, 1)
+    end)
+end)
+"#,
+    )
+    .unwrap();
+
+    // Shared directory symlink: alias -> sub
+    std::os::unix::fs::symlink("sub", proj.join("tests/alias")).unwrap();
+
+    // 1. Shared directory symlink must not duplicate spec execution.
+    let (code, stdout, stderr) = run_mare_test(&proj, &home, &["--no-plugins"], &[]);
+    let combined = format!("{stdout}\n{stderr}");
+    assert_eq!(code, Some(0), "expected exit 0 with shared dir symlink:\n{combined}");
+    assert!(
+        combined.contains("Tests: 1 passed, 0 failed, 1 total"),
+        "expected exactly 1 test run (no duplicate via alias):\n{combined}"
+    );
+
+    // 2. Explicit CLI path argument that is a symlink should still work.
+    let (code, stdout, stderr) = run_mare_test(&proj, &home, &["--no-plugins", "tests/alias"], &[]);
+    let combined = format!("{stdout}\n{stderr}");
+    assert_eq!(code, Some(0), "expected exit 0 when passing symlink path explicitly:\n{combined}");
+    assert!(
+        combined.contains("Tests: 1 passed, 0 failed, 1 total"),
+        "expected 1 test run via explicit symlink path:\n{combined}"
+    );
+
+    // 3. Self-referential symlink cycle: loop -> .
+    std::os::unix::fs::symlink(".", proj.join("tests/loop")).unwrap();
+
+    let (code, stdout, stderr) = run_mare_test(&proj, &home, &["--no-plugins"], &[]);
+    let combined = format!("{stdout}\n{stderr}");
+    assert_eq!(code, Some(0), "expected exit 0 with symlink cycle:\n{combined}");
+    assert!(
+        combined.contains("Tests: 1 passed, 0 failed, 1 total"),
+        "expected exactly 1 test run with symlink cycle present:\n{combined}"
+    );
+}

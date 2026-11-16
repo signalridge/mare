@@ -19,8 +19,11 @@ fn should_skip_dir(path: &Path) -> bool {
 fn collect_specs_in_dir(dir: &Path, out: &mut BTreeSet<PathBuf>) -> Result<(), String> {
     let entries = std::fs::read_dir(dir).map_err(|e| format!("reading directory {}: {e}", dir.display()))?;
     for entry in entries.filter_map(Result::ok) {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
         let path = entry.path();
-        if path.is_dir() {
+        if ft.is_dir() {
             if !should_skip_dir(&path) {
                 collect_specs_in_dir(&path, out)?;
             }
