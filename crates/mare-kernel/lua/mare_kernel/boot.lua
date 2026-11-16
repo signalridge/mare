@@ -208,9 +208,16 @@ return function(prims)
 	local function reload(name, targets)
 		local list = rows()
 		local failures = {}
+		local restored, kept = {}, {}
+		local before = {}
+		for id, n in pairs(legacy.applies) do
+			before[id] = n
+		end
+		local targeted = {}
+		for _, t in ipairs(targets or {}) do
+			targeted[t] = true
+		end
 		local running = false
-		local restarted = {}
-		local restored = {}
 		if name then
 			for _, item in ipairs(loader():dump()) do
 				if item.id == name and item.state ~= nil and item.state ~= "NONE" then
@@ -234,9 +241,10 @@ return function(prims)
 		else
 			-- which rows restart. With definition fingerprints on the rows (`row.fingerprint`:
 			-- the definition source and its lua/ modules, rows.rs), a full reload restarts only
-			-- the rows whose fingerprint changed, as Cordis' HMR does; their dependents follow
-			-- through cordis' dependency tracking, and every other fiber stays as it is. Rows
-			-- without fingerprints (older rows.rs) fall back to Rust's target list.
+			-- the rows whose fingerprint changed, as Cordis' HMR does, and only among Rust's
+			-- targets (a definition that failed to prepare is kept, not restarted); their
+			-- dependents follow through cordis' dependency tracking. Rows without fingerprints
+			-- fall back to Rust's target list.
 			local restart = {}
 			local old = {}
 			for _, row in ipairs(loader().root.data) do
@@ -246,18 +254,22 @@ return function(prims)
 			for _, row in ipairs(list) do
 				if row.fingerprint ~= nil then
 					fingerprinted = true
-					local before = old[row.id]
-					if before and before.fingerprint ~= nil and before.fingerprint ~= row.fingerprint then
+					local prior = old[row.id]
+					if
+						prior
+						and prior.fingerprint ~= nil
+						and prior.fingerprint ~= row.fingerprint
+						and (targets == nil or targeted[row.id])
+					then
 						restart[row.id] = true
 					end
 				end
 			end
 			if not fingerprinted then
-				for _, t in ipairs(targets or {}) do
+				for t in pairs(targeted) do
 					restart[t] = true
 				end
 			end
-			restarted = restart
 			-- one at a time, last row first: first the rows that are gone (the old path unloaded
 			-- them before reloading), then the targets
 			local current = {}
@@ -288,25 +300,36 @@ return function(prims)
 				return restart[id]
 			end)
 			loader():apply_rows(list):await()
-			-- a restarted plugin whose new definition does not start (FAILED, or PENDING: e.g. the
-			-- new definitions form a dependency cycle) runs on its previous one again (SPEC §3.6:
-			-- the last good definition keeps running; the old path did this through resolve_partial).
-			-- Rows are taken in order: putting one back can let a later one start on its own.
+			-- a restarted plugin whose new definition does not start runs on its previous one
+			-- again (SPEC §3.6: the last good definition keeps running). FAILED: reported as a
+			-- failure, then re-enabled (`restored`). PENDING (e.g. the new definitions form a
+			-- dependency cycle): the new definition can't start, the running one is kept
+			-- (`kept`, the old path's resolve_partial wording). Rows are taken in order: putting
+			-- one back can let a later one start on its own.
 			for _, row in ipairs(list) do
 				local id = row.id
 				local state = restart[id] and prev[id] and stateOf(id)
 				if state and state ~= "ACTIVE" and not row.disabled then
 					local err = legacy.errors[id]
-					failures[#failures + 1] = "plugin "
-						.. id
-						.. (state == "FAILED" and " failed" or " cannot start (" .. state .. ")")
-						.. (err and (": " .. err) or "")
+					if state == "FAILED" then
+						failures[#failures + 1] = "plugin " .. id .. " failed" .. (err and (": " .. err) or "")
+					else
+						failures[#failures + 1] = "plugin "
+							.. id
+							.. ": new definition can't start ("
+							.. string.lower(state)
+							.. "); keeping the running one"
+					end
 					pcall(function()
 						loader():replace(id, prev[id]):await()
 					end)
 					if stateOf(id) == "ACTIVE" then
 						components[id] = prev[id]
-						restored[#restored + 1] = id
+						if state == "FAILED" then
+							restored[#restored + 1] = id
+						else
+							kept[#kept + 1] = id
+						end
 					end
 				end
 			end
@@ -314,17 +337,25 @@ return function(prims)
 		for _, f in ipairs(failed()) do
 			failures[#failures + 1] = f
 		end
+		-- applied: every plugin that applied again during this reload and runs now (a restarted
+		-- dependent included), in row order; a plugin put back on a definition it already ran
+		-- counts only when it was re-enabled (`restored`)
+		local keptSet = {}
+		for _, id in ipairs(kept) do
+			keptSet[id] = true
+		end
 		local applied = {}
-		if name then
-			applied[1] = name
-		else
-			for _, row in ipairs(list) do
-				if restarted[row.id] then
-					applied[#applied + 1] = row.id
-				end
+		for _, row in ipairs(list) do
+			local id = row.id
+			if
+				not keptSet[id]
+				and (legacy.applies[id] or 0) > (before[id] or 0)
+				and stateOf(id) == "ACTIVE"
+			then
+				applied[#applied + 1] = id
 			end
 		end
-		return { applied = applied, failures = failures, restored = restored }
+		return { applied = applied, failures = failures, restored = restored, kept = kept }
 	end
 	-- CK-1 M3: start and reload run in the host's own context (prims.run_root), so the fibers they
 	-- build capture the root scope, never the grant of whoever triggered the reload

@@ -248,6 +248,14 @@ impl Kernel {
                 }
                 self.st().problems.push(format!("plugin {n} re-enabled on its previous definition"));
             }
+            // plugins whose new definition cannot start and that keep running on the previous one
+            for n in report.get::<Option<Vec<String>>>("kept")?.unwrap_or_default() {
+                if let Some(old) = old_defs.get(&n)
+                    && let Some(slot) = self.st().defs.iter_mut().find(|x| x.name == n)
+                {
+                    *slot = old.clone();
+                }
+            }
             for msg in report.get::<Option<Vec<String>>>("failures")?.unwrap_or_default() {
                 self.st().problems.push(msg.clone());
                 failures.push(msg);

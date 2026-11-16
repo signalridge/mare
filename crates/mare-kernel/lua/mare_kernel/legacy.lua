@@ -14,6 +14,9 @@ return function(prims, hooks)
 	end
 	-- the last apply error per plugin, for the failure report (cleared on a successful apply)
 	local errors = {}
+	-- successful applies per plugin, for the reload report (`applied`): a fiber keeps its uid
+	-- across reloads, so this is how a restarted dependent shows up
+	local applies = {}
 
 	-- a service value that is not a cordis.Service keeps the old calling convention
 	-- `impl.method(impl, caller, ...)`; the caller is the consumer's compat ctx
@@ -352,6 +355,7 @@ return function(prims, hooks)
 					if prims.mark_active then
 						prims.mark_active(def.name, owner)
 					end
+					applies[def.name] = (applies[def.name] or 0) + 1
 					return
 				end
 				local c = compat(ctx, def, owner, config)
@@ -361,6 +365,7 @@ return function(prims, hooks)
 					errors[def.name] = tostring(type(result) == "table" and result.message or result)
 					error(result, 0)
 				end
+				applies[def.name] = (applies[def.name] or 0) + 1
 				-- interim: the kernel's active set follows the fiber (prims.mark_active)
 				if prims.mark_active then
 					prims.mark_active(def.name, owner)
@@ -375,5 +380,5 @@ return function(prims, hooks)
 		}
 	end
 
-	return { component = component, hits = hits, errors = errors }
+	return { component = component, hits = hits, errors = errors, applies = applies }
 end
