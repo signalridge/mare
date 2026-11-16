@@ -222,3 +222,67 @@ async fn cordis_contexts_peer_trigger_neither_restricts_nor_inherits_the_registr
     })
     .await
 }
+
+/// b60 #1: the same as above with a real peer grant (`authority::scope`, as `rpc/serve.rs` enters a
+/// peer's request) instead of a tool sandbox. The service's primary-only method stands for what a
+/// peer may not do: a host listener the peer triggers may call it (it runs as the host), but back
+/// in the peer, in a reaction the peer registers and in a listener the peer registers it stays
+/// refused — triggering a host listener lends the peer nothing.
+#[tokio::test]
+async fn cordis_contexts_peer_grant_is_kept_across_a_host_listener() {
+    local(async {
+        let env = TestEnv::new().await;
+        let host = env.host().faux(serde_json::json!([])).build().await;
+        host.kernel.enable_kernel_libs();
+        expose(&host);
+        exec(
+            &host,
+            r#"
+            CALLS = 0
+            C:provide('peer-probe', { op = function() CALLS = CALLS + 1 end }, { contract = { methods = {
+                op = { doc = 'o', expose = 'both', access = 'primary', result = { type = 'object' } } } } })
+            PROBE = C:inject('peer-probe')
+            local booted = require("mare_kernel.test").boot()
+            CORDIS = booted.cordis
+            R = CORDIS.Context.new({ host = booted.host })
+            OUT = {}
+            R:on("ck0/ping", function()
+                local ok = pcall(PROBE.op, PROBE)
+                table.insert(OUT, "host-listener:" .. tostring(ok))
+            end)
+        "#,
+        )
+        .await;
+        let peer: mare_shared::authority::Grant = std::rc::Rc::new(|_, _, access| access == "peer");
+        let run = host
+            .lua()
+            .load(
+                r#"
+            R:emit("ck0/ping")
+            local after = pcall(PROBE.op, PROBE)
+            local f, resolve = CORDIS.Future.withResolvers(R.host)
+            local reacted
+            f:next(function() reacted = pcall(PROBE.op, PROBE) end)
+            resolve(1)
+            f:next(function() end):await()
+            R:on("ck0/pong", function()
+                local ok = pcall(PROBE.op, PROBE)
+                table.insert(OUT, "peer-listener:" .. tostring(ok))
+            end)
+            return after, reacted
+        "#,
+            )
+            .into_function()
+            .unwrap();
+        let (after, reacted): (bool, bool) = mare_shared::authority::scope(peer, run.call_async(())).await.unwrap();
+        // the host emits to the listener the peer registered: it still runs for the peer
+        exec(&host, r#"R:emit("ck0/pong"); mare.task.sleep(20)"#).await;
+        let (out, calls): (String, i64) = eval(&host, "return table.concat(OUT, ','), CALLS").await;
+        assert!(!after, "after triggering a host listener the peer still may not call a primary method");
+        assert!(!reacted, "a reaction the peer registered runs for the peer");
+        assert_eq!(out, "host-listener:true,peer-listener:false", "listeners run for their registrant");
+        assert_eq!(calls, 1, "only the host listener's call went through");
+        host.shutdown().await;
+    })
+    .await
+}
