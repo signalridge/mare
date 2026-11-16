@@ -362,3 +362,44 @@ async fn read_only_without_network_control_is_not_bypassed_by_rules_session_cach
     })
     .await
 }
+
+#[tokio::test]
+async fn bash_erofs_populates_details_sandbox_denials() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(&env, true, json!({}), json!({ "no_session": true })).await;
+        let mech: String = eval(&h, "return mare.proc.sandbox.capabilities().mechanism").await;
+        if mech == "none" || cfg!(windows) {
+            return h.shutdown().await;
+        }
+        let outside = std::path::PathBuf::from(std::env::var("HOME").unwrap())
+            .join(format!(".mare-sbx-erofs-{}", std::process::id()));
+        global(&h, "OUTSIDE", outside.to_string_lossy().to_string());
+        let (pr_denied, r1_json, r2_json, r3_json): (String, String, String, String) = eval(
+            &h,
+            r#"assert(P:set(nil, "auto"))
+               local pr = mare.proc.run({ cmd = "sh", args = { "-c", "echo x > '" .. OUTSIDE .. "'" }, sandbox = "workspace-write" })
+               local approve = function() return { decision = "allow", source = "user" } end
+               local r1 = T:execute(nil, { id = "1", name = "bash", arguments = { command = "echo x > '" .. OUTSIDE .. "'" } }, { approve = approve })
+               local r2 = T:execute(nil, { id = "2", name = "bash", arguments = { command = "echo x > '" .. OUTSIDE .. "'", workdir = mare.cwd } }, { approve = approve })
+               assert(P:set(nil, "read-only"))
+               local r3 = T:execute(nil, { id = "3", name = "bash", arguments = { command = "echo x > rel.txt" } }, { approve = approve })
+               return tostring(pr.sandbox_denied), mare.json.encode(r1.details), mare.json.encode(r2.details), mare.json.encode(r3.details)"#,
+        )
+        .await;
+        let _ = std::fs::remove_file(&outside);
+        assert_eq!(pr_denied, "write");
+        let d1: serde_json::Value = serde_json::from_str(&r1_json).unwrap();
+        let d2: serde_json::Value = serde_json::from_str(&r2_json).unwrap();
+        let d3: serde_json::Value = serde_json::from_str(&r3_json).unwrap();
+        assert_eq!(d1["sandbox_denials"][0]["sandbox_denied"], "write", "r1={r1_json}");
+        assert_eq!(d2["sandbox_denials"][0]["sandbox_denied"], "write", "r2={r2_json}");
+        assert_eq!(d3["sandbox_denials"][0]["sandbox_denied"], "write", "r3={r3_json}");
+        assert!(
+            d3["sandbox_denials"][0]["path"].as_str().is_some_and(|p| p.ends_with("rel.txt")),
+            "r3={r3_json}"
+        );
+        h.shutdown().await;
+    })
+    .await
+}

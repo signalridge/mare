@@ -273,6 +273,17 @@ local function new_command_handle(s, h, sc)
 	return hd
 end
 
+local function classify_denial(h, out)
+	if not h.sandbox_denied then
+		return nil
+	end
+	local ok, d = pcall(h.sandbox_denied, h, out)
+	if ok and d and (not d.host or string.find(out, d.host, 1, true)) then
+		return d
+	end
+	return nil
+end
+
 local function finish_trailer(s, code, dir, h, sc, notes, fresh)
 	local res = sc.so_far()
 	res.out = string.gsub(res.out, "\r?\n$", "")
@@ -289,11 +300,8 @@ local function finish_trailer(s, code, dir, h, sc, notes, fresh)
 	-- a failure the sandbox caused, with the path or host it refused (the
 	-- permissions plugin's hint names it), like the one-shot runs. The shell's
 	-- proxy outlives commands: a refused host counts only when this output names it
-	if res.code ~= 0 and h.sandbox_denied then
-		local ok, d = pcall(h.sandbox_denied, h, res.out)
-		if ok and d and (not d.host or string.find(res.out, d.host, 1, true)) then
-			res.denial = d
-		end
+	if res.code ~= 0 then
+		res.denial = classify_denial(h, res.out)
 	end
 	return res
 end
@@ -316,6 +324,9 @@ local function finish_shell_exit(s, st, h, sh_state, sc, notes)
 		or ("[shell exited: code %s]"):format(tostring(st.code))
 	notes[#notes + 1] = SHELL_RESET
 	res.code, res.notes, res.failed = st.code, notes, true
+	if st.code ~= 0 then
+		res.denial = classify_denial(h, res.out)
+	end
 	return res
 end
 

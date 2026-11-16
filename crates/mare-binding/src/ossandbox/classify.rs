@@ -48,6 +48,9 @@ pub fn classify(
                     return Some(Denial { kind: "read", path: Some(p.to_string_lossy().into_owned()), host: None });
                 }
             }
+            if l.contains("read-only file system") {
+                return Some(Denial { kind: "write", path: None, host: None });
+            }
         }
         const NET: &[&str] = &[
             "failed to connect",
@@ -85,15 +88,20 @@ pub(crate) fn path_candidates(line: &str) -> Vec<String> {
     for q in ['\'', '"', '`'] {
         let parts: Vec<&str> = line.split(q).collect();
         for (i, p) in parts.iter().enumerate() {
-            if i % 2 == 1 && looks_like_path(p) {
+            if i % 2 == 1 && (looks_like_path(p) || looks_like_quoted_path(p)) {
                 out.push((*p).to_string());
             }
         }
     }
-    for seg in line.split(": ") {
-        let seg = seg.trim().trim_start_matches("cannot create ").trim_start_matches("cannot touch ");
-        let seg = seg.trim_matches(|c| c == '\'' || c == '"' || c == '`');
-        if looks_like_path(seg) {
+    let segs: Vec<&str> = line.split(": ").collect();
+    for (i, raw_seg) in segs.iter().enumerate() {
+        let seg = strip_action_prefix(raw_seg.trim()).trim_matches(|c| c == '\'' || c == '"' || c == '`');
+        if looks_like_path(seg)
+            || (i > 0
+                && is_relative_name(seg)
+                && (segs.get(i.wrapping_sub(1)).is_some_and(|prev| is_fs_error_phrase(prev))
+                    || segs.get(i + 1).is_some_and(|next| is_fs_error_phrase(next))))
+        {
             out.push(seg.to_string());
         }
     }
@@ -104,6 +112,38 @@ pub(crate) fn path_candidates(line: &str) -> Vec<String> {
         }
     }
     out
+}
+
+fn strip_action_prefix(s: &str) -> &str {
+    for prefix in ["cannot create directory ", "cannot create ", "cannot touch ", "cannot remove ", "cannot open "] {
+        if let Some(rest) = s.strip_prefix(prefix) {
+            return rest;
+        }
+    }
+    s
+}
+
+fn is_fs_error_phrase(s: &str) -> bool {
+    let l = s.to_ascii_lowercase();
+    l.contains("read-only file system")
+        || l.contains("operation not permitted")
+        || l.contains("permission denied")
+        || l.contains("access is denied")
+}
+
+fn looks_like_quoted_path(s: &str) -> bool {
+    !s.is_empty()
+        && !s.contains('\n')
+        && (s.starts_with('/')
+            || s.starts_with("~/")
+            || s.starts_with("./")
+            || s.contains('/')
+            || is_drive_path(s)
+            || is_relative_name(s))
+}
+
+fn is_relative_name(s: &str) -> bool {
+    !s.is_empty() && !s.contains(' ') && !s.contains(':') && !is_fs_error_phrase(s)
 }
 
 fn looks_like_path(s: &str) -> bool {

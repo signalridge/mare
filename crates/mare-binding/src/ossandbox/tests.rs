@@ -216,6 +216,19 @@ fn write_check_and_classify() {
     // bwrap reports EROFS
     let d = classify(&p, &cwd, "touch: cannot touch '/usr/x': Read-only file system", None, Backend::Bwrap);
     assert_eq!(d.unwrap().path.as_deref(), Some("/usr/x"));
+    let d = classify(&p, &cwd, "touch: cannot touch '/usr/with space/x': Read-only file system", None, Backend::Bwrap);
+    assert_eq!(d.as_ref().map(|d| (d.kind, d.path.as_deref())), Some(("write", Some("/usr/with space/x"))));
+    let d = classify(&p, &cwd, "Read-only file system", None, Backend::Bwrap);
+    assert_eq!(d.as_ref().map(|d| (d.kind, d.path.as_deref())), Some(("write", None)));
+    for line in [
+        "zsh: read-only file system: rel.txt",
+        "bash: rel.txt: Read-only file system",
+        "touch: cannot touch 'rel.txt': Read-only file system",
+    ] {
+        let d = classify(&ro, &cwd, line, None, Backend::Bwrap).unwrap();
+        assert_eq!(d.kind, "write", "{line}");
+        assert_eq!(d.path.as_deref(), Some(cwd.join("rel.txt").to_str().unwrap()), "{line}");
+    }
     // an EPERM inside the workspace is the program's problem, not the sandbox's
     assert!(classify(&p, &cwd, &format!("chmod: {}/f: Operation not permitted", cwd.display()), None, b).is_none());
     assert!(classify(&p, &cwd, "error: no such file", None, b).is_none());
