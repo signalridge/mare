@@ -345,6 +345,30 @@ async fn offline_guard_allows_loopback_and_blocks_public_hosts_and_ips() {
     }
     let ok_env = |name: &str| (name == "HTTP_PROXY").then(|| "http://127.0.0.1:8080".to_string());
     check_offline_proxy_env_with(&ok_env).unwrap();
+
+    // Unused non-loopback HTTP_PROXY with NO_PROXY=127.0.0.1 must not block loopback requests or client building.
+    let noproxy_env = |name: &str| match name {
+        "HTTP_PROXY" => Some("http://proxy.example:8080".to_string()),
+        "NO_PROXY" => Some("127.0.0.1".to_string()),
+        _ => None,
+    };
+    let _ =
+        base_builder_with(&noproxy_env).expect("base_builder_with must succeed with HTTP_PROXY + NO_PROXY=127.0.0.1");
+    check_offline_proxy_for_url_with("http://127.0.0.1:8080/ok", None, &noproxy_env).unwrap();
+    let non_loopback_err = check_offline_proxy_for_url_with("http://example.com/ok", None, &noproxy_env).unwrap_err();
+    assert!(
+        non_loopback_err.contains("offline test guard"),
+        "expected offline guard for non-loopback: {non_loopback_err}"
+    );
+    let no_noproxy_env = |name: &str| (name == "HTTP_PROXY").then(|| "http://proxy.example:8080".to_string());
+    let missing_noproxy_err =
+        check_offline_proxy_for_url_with("http://127.0.0.1:8080/ok", None, &no_noproxy_env).unwrap_err();
+    assert!(
+        missing_noproxy_err.contains("offline test guard"),
+        "expected offline guard when NO_PROXY is unset: {missing_noproxy_err}"
+    );
+    check_offline_proxy_for_url_with("https://127.0.0.1:8080/ok", None, &no_noproxy_env)
+        .expect("HTTP_PROXY alone must not block https:// loopback");
 }
 
 fn contains_word_token(line: &str, token: &str) -> bool {
@@ -359,6 +383,111 @@ fn contains_word_token(line: &str, token: &str) -> bool {
         start = abs + token.len();
     }
     false
+}
+
+fn strip_rust_comments(src: &str) -> String {
+    let bytes = src.as_bytes();
+    let mut out = String::with_capacity(src.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        // Line comment: skip to '\n' (keep '\n' to preserve line numbers).
+        if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'/') {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        // Block comment: preserve newlines inside so line numbers match.
+        if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            let mut depth = 1usize;
+            i += 2;
+            while i < bytes.len() && depth > 0 {
+                if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
+                    depth += 1;
+                    i += 2;
+                } else if bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/') {
+                    depth -= 1;
+                    i += 2;
+                } else {
+                    out.push(if bytes[i] == b'\n' { '\n' } else { ' ' });
+                    i += 1;
+                }
+            }
+            continue;
+        }
+        // Raw string literal: r"...", r#"..."#, br#"..."#.
+        let raw_prefix = if bytes[i] == b'r' {
+            Some(1)
+        } else if bytes[i] == b'b' && bytes.get(i + 1) == Some(&b'r') {
+            Some(2)
+        } else {
+            None
+        };
+        if let Some(p) = raw_prefix
+            && (i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_'))
+        {
+            let mut j = i + p;
+            let mut hashes = 0usize;
+            while bytes.get(j) == Some(&b'#') {
+                hashes += 1;
+                j += 1;
+            }
+            if bytes.get(j) == Some(&b'"') {
+                out.push_str(&src[i..=j]);
+                i = j + 1;
+                while i < bytes.len() {
+                    let ch = src[i..].chars().next().unwrap();
+                    out.push(ch);
+                    i += ch.len_utf8();
+                    if ch == '"' && bytes.get(i..i + hashes).is_some_and(|s| s.iter().all(|&b| b == b'#')) {
+                        for _ in 0..hashes {
+                            out.push('#');
+                        }
+                        i += hashes;
+                        break;
+                    }
+                }
+                continue;
+            }
+        }
+        // Normal / byte string literal: "..." or b"...".
+        if bytes[i] == b'"' {
+            out.push('"');
+            i += 1;
+            while i < bytes.len() {
+                let ch = src[i..].chars().next().unwrap();
+                out.push(ch);
+                i += ch.len_utf8();
+                if ch == '\\' && i < bytes.len() {
+                    let esc = src[i..].chars().next().unwrap();
+                    out.push(esc);
+                    i += esc.len_utf8();
+                } else if ch == '"' {
+                    break;
+                }
+            }
+            continue;
+        }
+        let ch = src[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn check_use_stmt(path: &str, start_line: usize, stmt: &str, violations: &mut Vec<String>) {
+    if (stmt.contains(&format!("use {}::", "reqwest")) || stmt.contains(&format!("use {} as ", "reqwest")))
+        && ["Client", "ClientBuilder", "blocking", "get", " as "].iter().any(|k| stmt.contains(k))
+    {
+        violations.push(format!(
+            "{path}:{start_line}: direct reqwest client import bypasses mare_binding::http: {}",
+            stmt.trim()
+        ));
+    }
+    if contains_word_token(stmt, &format!("use {}", "ureq")) {
+        violations
+            .push(format!("{path}:{start_line}: direct ureq import bypasses mare_binding::http: {}", stmt.trim()));
+    }
 }
 
 fn scan_http_bypasses(path: &str, src: &str) -> Vec<String> {
@@ -379,16 +508,17 @@ fn scan_http_bypasses(path: &str, src: &str) -> Vec<String> {
         ("ClientBuilder", "::new("),
         ("ClientBuilder", "::default("),
     ];
+    let stripped = strip_rust_comments(src);
     let mut violations = Vec::new();
-    for (idx, line) in src.lines().enumerate() {
-        let code = line.split("//").next().unwrap_or("");
+    let mut in_use: Option<(usize, String)> = None;
+    for (idx, code) in stripped.lines().enumerate() {
         for (a, b) in direct {
             let pat = format!("{a}{b}");
             if code.contains(&pat) {
                 violations.push(format!(
                     "{path}:{}: direct `{pat}` bypasses mare_binding::http: {}",
                     idx + 1,
-                    line.trim()
+                    code.trim()
                 ));
             }
         }
@@ -398,26 +528,30 @@ fn scan_http_bypasses(path: &str, src: &str) -> Vec<String> {
                 violations.push(format!(
                     "{path}:{}: bare `{pat}` bypasses mare_binding::http: {}",
                     idx + 1,
-                    line.trim()
+                    code.trim()
                 ));
             }
         }
-        if (code.contains(&format!("use {}::", "reqwest")) || code.contains(&format!("use {} as ", "reqwest")))
-            && ["Client", "ClientBuilder", "blocking", "get", " as "].iter().any(|k| code.contains(k))
-        {
-            violations.push(format!(
-                "{path}:{}: direct reqwest client import bypasses mare_binding::http: {}",
-                idx + 1,
-                line.trim()
-            ));
+        let trimmed = code.trim();
+        if let Some((start_line, ref mut buf)) = in_use {
+            if !trimmed.is_empty() {
+                buf.push(' ');
+                buf.push_str(trimmed);
+            }
+            if trimmed.contains(';') {
+                let (_, stmt) = in_use.take().unwrap();
+                check_use_stmt(path, start_line, &stmt, &mut violations);
+            }
+        } else if contains_word_token(trimmed, "use ") {
+            if trimmed.contains(';') {
+                check_use_stmt(path, idx + 1, trimmed, &mut violations);
+            } else {
+                in_use = Some((idx + 1, trimmed.to_string()));
+            }
         }
-        if contains_word_token(code, &format!("use {}", "ureq")) {
-            violations.push(format!(
-                "{path}:{}: direct ureq import bypasses mare_binding::http: {}",
-                idx + 1,
-                line.trim()
-            ));
-        }
+    }
+    if let Some((start_line, stmt)) = in_use {
+        check_use_stmt(path, start_line, &stmt, &mut violations);
     }
     violations
 }
@@ -451,6 +585,15 @@ fn no_test_bypasses_http_entry() {
     assert!(
         !scan_http_bypasses("mem.rs", &bare_builder_default).is_empty(),
         "bare ClientBuilder::default must be caught"
+    );
+    let multiline_alias =
+        format!("use {r}::{{\n    {c} as HttpClient,\n}};\nlet x = HttpClient::new();", r = "reqwest", c = "Client");
+    assert!(!scan_http_bypasses("mem.rs", &multiline_alias).is_empty(), "multi-line use alias must be caught");
+    let after_url_literal =
+        format!("let _ = \"http://127.0.0.1\"; let c = {r}::{c}::new();", r = "reqwest", c = "Client");
+    assert!(
+        !scan_http_bypasses("mem.rs", &after_url_literal).is_empty(),
+        "constructor after http:// string literal must be caught"
     );
     assert!(
         scan_http_bypasses("mem.rs", "let t = AuthClient::new(http, m);\nlet c = crate::http::test_client();")

@@ -129,11 +129,15 @@ fn is_loopback(url: &str) -> bool {
 
 /// The metadata document at a configured `auth_server_metadata_url` (pi `authServerMetadataUrl`:
 /// used instead of discovery; HTTPS unless loopback).
-async fn fetch_metadata(url: &str) -> Result<AuthorizationMetadata, String> {
+async fn fetch_metadata(url: &str, enforce_offline: bool) -> Result<AuthorizationMetadata, String> {
     if !url.starts_with("https://") && !is_loopback(url) {
         return Err(format!("auth_server_metadata_url must use https: {}", mare_shared::redact::redact_str(url)));
     }
-    crate::http::check_offline_url(url)?;
+    if enforce_offline {
+        crate::http::check_offline_url(url)?;
+        let env = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
+        crate::http::check_offline_proxy_for_url_with(url, None, &env)?;
+    }
     let http = crate::http::build_client(crate::http::base_builder()?)?;
     let resp = http.get(url).send().await.map_err(|e| format!("authorization server metadata: {e}"))?;
     if !resp.status().is_success() {
@@ -142,8 +146,29 @@ async fn fetch_metadata(url: &str) -> Result<AuthorizationMetadata, String> {
     resp.json::<AuthorizationMetadata>().await.map_err(|e| format!("authorization server metadata: {e}"))
 }
 
-pub(crate) async fn auth_manager(url: &str, key: &str, opts: &OAuthOpts) -> Result<AuthorizationManager, String> {
-    crate::http::check_offline_url(url)?;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AuthManagerMode {
+    Default,
+    #[cfg(test)]
+    ProductionPathNoOfflineGuard,
+}
+
+pub(crate) async fn auth_manager_with_mode(
+    url: &str,
+    key: &str,
+    opts: &OAuthOpts,
+    mode: AuthManagerMode,
+) -> Result<AuthorizationManager, String> {
+    let enforce_offline = match mode {
+        AuthManagerMode::Default => crate::http::offline_guard_active(),
+        #[cfg(test)]
+        AuthManagerMode::ProductionPathNoOfflineGuard => false,
+    };
+    if enforce_offline {
+        crate::http::check_offline_url(url)?;
+        let env = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
+        crate::http::check_offline_proxy_for_url_with(url, None, &env)?;
+    }
     // a local development server is on a private address by definition; otherwise rmcp's default
     // refuses metadata/token endpoints that resolve to private ranges
     let mut m = if is_loopback(url) {
@@ -154,15 +179,19 @@ pub(crate) async fn auth_manager(url: &str, key: &str, opts: &OAuthOpts) -> Resu
     .map_err(|e| e.to_string())?;
     // Only swap in mare's offline-guarded reqwest client when the test offline guard is active;
     // in production, preserve rmcp's built-in MetadataAddressResolver and OAuthHttpRedirectPolicy::Stop.
-    if crate::http::offline_guard_active() {
+    if enforce_offline {
         let http = crate::http::build_client(crate::http::base_builder()?)?;
         m.with_client(http).map_err(|e| e.to_string())?;
     }
     m.set_credential_store(FileCredentialStore(oauth_file(key, url)));
     if let Some(meta) = &opts.auth_server_metadata_url {
-        m.set_metadata(fetch_metadata(meta).await?);
+        m.set_metadata(fetch_metadata(meta, enforce_offline).await?);
     }
     Ok(m)
+}
+
+pub(crate) async fn auth_manager(url: &str, key: &str, opts: &OAuthOpts) -> Result<AuthorizationManager, String> {
+    auth_manager_with_mode(url, key, opts, AuthManagerMode::Default).await
 }
 
 // ---- the loopback callback --------------------------------------------------------------
@@ -534,68 +563,40 @@ mod tests {
         use std::sync::atomic::{AtomicUsize, Ordering};
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-        let _guard = crate::http::OfflineGuardDisabledGuard::new();
-        assert!(!crate::http::offline_guard_active(), "expected offline guard to be inactive for production-path test");
-
-        // 1. MetadataAddressResolver must reject redirects to link-local/blocked SSRF targets
-        //    immediately without relying on the test offline guard (proves with_client() did not
-        //    strip address_policy).
-        let ssrf_listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-        let ssrf_port = ssrf_listener.local_addr().unwrap().port();
-        let ssrf_srv = tokio::spawn(async move {
-            loop {
-                let Ok((mut s, _)) = ssrf_listener.accept().await else { break };
-                let mut buf = [0u8; 2048];
-                let _ = s.read(&mut buf).await;
-                let resp = "HTTP/1.1 302 Found\r\nLocation: http://169.254.169.254/.well-known/oauth-authorization-server\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-                let _ = s.write_all(resp.as_bytes()).await;
-            }
-        });
-        let ssrf_mgr = auth_manager(&format!("http://127.0.0.1:{ssrf_port}/mcp"), "srv-ssrf", &OAuthOpts::default())
-            .await
-            .unwrap();
-        let ssrf_err = tokio::time::timeout(Duration::from_millis(500), ssrf_mgr.resolve_metadata())
-            .await
-            .expect("rmcp MetadataAddressResolver must reject redirect to 169.254.169.254 immediately")
-            .expect_err("redirect to 169.254.169.254 must be rejected by rmcp");
-        ssrf_srv.abort();
-        let ssrf_msg = ssrf_err.to_string().to_ascii_lowercase();
+        // Per-call ProductionPathNoOfflineGuard must NOT disable the process-wide offline guard
+        // for concurrent tests.
+        assert!(crate::http::offline_guard_active(), "process-wide offline guard must remain active");
         assert!(
-            ssrf_msg.contains("disallowed") || ssrf_msg.contains("oauth metadata discovery failed"),
-            "expected rmcp DisallowedAddress / discovery failure, got: {ssrf_err}"
+            crate::http::check_offline_url("https://example.com").is_err(),
+            "concurrent offline guard must continue blocking public URLs"
         );
 
-        // 2. Token endpoint 307/308 redirects must NOT be followed in production
-        //    (proves with_client() did not override OAuthHttpRedirectPolicy::Stop).
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let token_hits = Arc::new(AtomicUsize::new(0));
-        let redirected_hits = Arc::new(AtomicUsize::new(0));
-        let token_hits_srv = token_hits.clone();
-        let redirected_hits_srv = redirected_hits.clone();
-        let srv = tokio::spawn(async move {
+        let seed_store = |dir: &tempfile::TempDir, name: &str| {
+            let store = FileCredentialStore(dir.path().join("mcp-oauth").join(name));
+            let token_resp: rmcp::transport::auth::OAuthTokenResponse =
+                serde_json::from_str(r#"{"access_token":"old","token_type":"Bearer","refresh_token":"rt-1"}"#).unwrap();
+            (store, token_resp)
+        };
+
+        // 1a. Prove MetadataAddressResolver actually takes effect: for a non-loopback base URL,
+        //     rmcp must reject a real local loopback token_endpoint BEFORE dialing it. If
+        //     with_client() were called, MetadataAddressResolver would be replaced and this
+        //     listener would be hit and return 200 OK.
+        let local_listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let local_port = local_listener.local_addr().unwrap().port();
+        let local_hits = Arc::new(AtomicUsize::new(0));
+        let local_hits_srv = local_hits.clone();
+        let local_srv = tokio::spawn(async move {
             loop {
-                let Ok((mut s, _)) = listener.accept().await else { break };
-                let mut buf = [0u8; 4096];
-                let n = s.read(&mut buf).await.unwrap_or(0);
-                let req = String::from_utf8_lossy(&buf[..n]);
-                let first_line = req.lines().next().unwrap_or("");
-                let resp = if first_line.starts_with("POST /token ") {
-                    let hit = token_hits_srv.fetch_add(1, Ordering::SeqCst);
-                    let status = if hit == 0 { "307 Temporary Redirect" } else { "308 Permanent Redirect" };
-                    format!(
-                        "HTTP/1.1 {status}\r\nLocation: http://127.0.0.1:{port}/redirected-token\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                    )
-                } else if first_line.contains("/redirected-token") {
-                    redirected_hits_srv.fetch_add(1, Ordering::SeqCst);
-                    let body = r#"{"access_token":"leaked","token_type":"Bearer"}"#;
-                    format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                        body.len()
-                    )
-                } else {
-                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
-                };
+                let Ok((mut s, _)) = local_listener.accept().await else { break };
+                local_hits_srv.fetch_add(1, Ordering::SeqCst);
+                let mut buf = [0u8; 2048];
+                let _ = s.read(&mut buf).await;
+                let body = r#"{"access_token":"bypassed","token_type":"Bearer"}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
                 let _ = s.write_all(resp.as_bytes()).await;
             }
         });
@@ -603,30 +604,157 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         #[cfg(windows)]
         mare_shared::private::testing::open_to_everyone(dir.path());
-        let store = FileCredentialStore(dir.path().join("mcp-oauth").join("srv.json"));
-        let token_resp: rmcp::transport::auth::OAuthTokenResponse =
-            serde_json::from_str(r#"{"access_token":"old","token_type":"Bearer","refresh_token":"rt-1"}"#).unwrap();
-        store.save(StoredCredentials::new("test-client".into(), Some(token_resp), vec![], None)).await.unwrap();
 
-        let mut mgr =
-            auth_manager(&format!("http://127.0.0.1:{port}/mcp"), "srv-redir", &OAuthOpts::default()).await.unwrap();
-        let meta: AuthorizationMetadata = serde_json::from_value(serde_json::json!({
-            "issuer": format!("http://127.0.0.1:{port}/mcp"),
-            "authorization_endpoint": format!("http://127.0.0.1:{port}/authorize"),
-            "token_endpoint": format!("http://127.0.0.1:{port}/token"),
+        let (store_nonpub, tok_nonpub) = seed_store(&dir, "nonpub.json");
+        store_nonpub.save(StoredCredentials::new("test-client".into(), Some(tok_nonpub), vec![], None)).await.unwrap();
+        let mut nonpub_mgr = auth_manager_with_mode(
+            "https://example.com/mcp",
+            "srv-nonpub",
+            &OAuthOpts::default(),
+            AuthManagerMode::ProductionPathNoOfflineGuard,
+        )
+        .await
+        .unwrap();
+        let nonpub_meta: AuthorizationMetadata = serde_json::from_value(serde_json::json!({
+            "issuer": "https://example.com/mcp",
+            "authorization_endpoint": "https://example.com/authorize",
+            "token_endpoint": format!("http://127.0.0.1:{local_port}/token"),
             "response_types_supported": ["code"]
         }))
         .unwrap();
-        mgr.set_metadata(meta);
-        mgr.configure_client_id("test-client").unwrap();
-        mgr.set_credential_store(store);
+        nonpub_mgr.set_metadata(nonpub_meta);
+        nonpub_mgr.configure_client_id("test-client").unwrap();
+        nonpub_mgr.set_credential_store(store_nonpub);
 
-        let err = mgr
+        let error_chain = |err: &dyn std::error::Error| {
+            let mut out = err.to_string();
+            let mut cur = err.source();
+            while let Some(s) = cur {
+                out.push_str(": ");
+                out.push_str(&s.to_string());
+                cur = s.source();
+            }
+            out.to_ascii_lowercase()
+        };
+
+        let nonpub_err = nonpub_mgr
             .refresh_token()
             .await
-            .expect_err("production AuthorizationManager must not follow 307/308 redirects on token refresh");
-        srv.abort();
-        assert!(token_hits.load(Ordering::SeqCst) >= 1, "expected /token to be called once: {err}");
-        assert_eq!(redirected_hits.load(Ordering::SeqCst), 0, "redirected token endpoint must never be hit: {err}");
+            .expect_err("MetadataAddressResolver must reject loopback token_endpoint for public base_url");
+        local_srv.abort();
+        let nonpub_msg = error_chain(&nonpub_err);
+        assert!(
+            nonpub_msg.contains("oauth token refresh failed"),
+            "expected rmcp token refresh rejection, got: {nonpub_msg}"
+        );
+        assert_eq!(local_hits.load(Ordering::SeqCst), 0, "local listener must never be dialed when resolver rejects");
+
+        // 1b. Even with a loopback base_url (new_allowing_private_addresses), link-local 169.254.169.254
+        //     must be rejected immediately by MetadataAddressResolver before dialing.
+        let (store_ll, tok_ll) = seed_store(&dir, "linklocal.json");
+        store_ll.save(StoredCredentials::new("test-client".into(), Some(tok_ll), vec![], None)).await.unwrap();
+        let mut ll_mgr = auth_manager_with_mode(
+            &format!("http://127.0.0.1:{local_port}/mcp"),
+            "srv-ll",
+            &OAuthOpts::default(),
+            AuthManagerMode::ProductionPathNoOfflineGuard,
+        )
+        .await
+        .unwrap();
+        let ll_meta: AuthorizationMetadata = serde_json::from_value(serde_json::json!({
+            "issuer": format!("http://127.0.0.1:{local_port}/mcp"),
+            "authorization_endpoint": format!("http://127.0.0.1:{local_port}/authorize"),
+            "token_endpoint": "http://169.254.169.254/token",
+            "response_types_supported": ["code"]
+        }))
+        .unwrap();
+        ll_mgr.set_metadata(ll_meta);
+        ll_mgr.configure_client_id("test-client").unwrap();
+        ll_mgr.set_credential_store(store_ll);
+
+        let ll_err = tokio::time::timeout(Duration::from_millis(500), ll_mgr.refresh_token())
+            .await
+            .expect("rmcp MetadataAddressResolver must reject 169.254.169.254 immediately")
+            .expect_err("link-local 169.254.169.254 must be rejected by rmcp");
+        let ll_msg = error_chain(&ll_err);
+        assert!(
+            ll_msg.contains("oauth token refresh failed"),
+            "expected rmcp token refresh rejection for 169.254.169.254, got: {ll_msg}"
+        );
+
+        // 2. Token endpoint 307 and 308 redirects must BOTH be refused individually in production
+        //    (proves with_client() did not override OAuthHttpRedirectPolicy::Stop).
+        for status_line in ["307 Temporary Redirect", "308 Permanent Redirect"] {
+            let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let token_hits = Arc::new(AtomicUsize::new(0));
+            let redirected_hits = Arc::new(AtomicUsize::new(0));
+            let token_hits_srv = token_hits.clone();
+            let redirected_hits_srv = redirected_hits.clone();
+            let status_owned = status_line.to_string();
+            let srv = tokio::spawn(async move {
+                loop {
+                    let Ok((mut s, _)) = listener.accept().await else { break };
+                    let mut buf = [0u8; 4096];
+                    let n = s.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let first_line = req.lines().next().unwrap_or("");
+                    let resp = if first_line.starts_with("POST /token ") {
+                        token_hits_srv.fetch_add(1, Ordering::SeqCst);
+                        format!(
+                            "HTTP/1.1 {status_owned}\r\nLocation: http://127.0.0.1:{port}/redirected-token\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        )
+                    } else if first_line.contains("/redirected-token") {
+                        redirected_hits_srv.fetch_add(1, Ordering::SeqCst);
+                        let body = r#"{"access_token":"leaked","token_type":"Bearer"}"#;
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        )
+                    } else {
+                        "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
+                    };
+                    let _ = s.write_all(resp.as_bytes()).await;
+                }
+            });
+
+            let (store, token_resp) = seed_store(&dir, &format!("redir-{}.json", &status_line[..3]));
+            store.save(StoredCredentials::new("test-client".into(), Some(token_resp), vec![], None)).await.unwrap();
+
+            let mut mgr = auth_manager_with_mode(
+                &format!("http://127.0.0.1:{port}/mcp"),
+                "srv-redir",
+                &OAuthOpts::default(),
+                AuthManagerMode::ProductionPathNoOfflineGuard,
+            )
+            .await
+            .unwrap();
+            let meta: AuthorizationMetadata = serde_json::from_value(serde_json::json!({
+                "issuer": format!("http://127.0.0.1:{port}/mcp"),
+                "authorization_endpoint": format!("http://127.0.0.1:{port}/authorize"),
+                "token_endpoint": format!("http://127.0.0.1:{port}/token"),
+                "response_types_supported": ["code"]
+            }))
+            .unwrap();
+            mgr.set_metadata(meta);
+            mgr.configure_client_id("test-client").unwrap();
+            mgr.set_credential_store(store);
+
+            let err = mgr.refresh_token().await.unwrap_err();
+            srv.abort();
+            assert_eq!(
+                token_hits.load(Ordering::SeqCst),
+                1,
+                "expected /token to be called once for {status_line}: {err}"
+            );
+            assert_eq!(
+                redirected_hits.load(Ordering::SeqCst),
+                0,
+                "redirected token endpoint must never be hit for {status_line}: {err}"
+            );
+        }
+
+        // Offline guard must still be active after production-path checks complete.
+        assert!(crate::http::offline_guard_active(), "process-wide offline guard must still be active");
     }
 }

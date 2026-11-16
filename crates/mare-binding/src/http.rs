@@ -231,37 +231,12 @@ impl UserData for Response {
 
 static TEST_OFFLINE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(cfg!(test));
 
-#[cfg(test)]
-static TEST_OFFLINE_DISABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-#[cfg(test)]
-pub(crate) struct OfflineGuardDisabledGuard;
-
-#[cfg(test)]
-impl OfflineGuardDisabledGuard {
-    pub(crate) fn new() -> Self {
-        TEST_OFFLINE_DISABLED.store(true, std::sync::atomic::Ordering::SeqCst);
-        Self
-    }
-}
-
-#[cfg(test)]
-impl Drop for OfflineGuardDisabledGuard {
-    fn drop(&mut self) {
-        TEST_OFFLINE_DISABLED.store(false, std::sync::atomic::Ordering::SeqCst);
-    }
-}
-
 /// Enable the test-only offline guard (blocks non-loopback HTTP/WS targets in test builds).
 pub fn enable_test_offline() {
     TEST_OFFLINE.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
 pub(crate) fn offline_guard_active() -> bool {
-    #[cfg(test)]
-    if TEST_OFFLINE_DISABLED.load(std::sync::atomic::Ordering::SeqCst) {
-        return false;
-    }
     if std::env::var("MARE_TEST_ALLOW_LIVE").as_deref() == Ok("1") {
         return false;
     }
@@ -312,6 +287,99 @@ pub(crate) fn check_offline_proxy(raw: &str) -> Result<(), String> {
     check_offline_url(&normalized)
 }
 
+fn cidr_matches(ip: std::net::IpAddr, pattern: &str) -> bool {
+    let Some((net_str, prefix_str)) = pattern.split_once('/') else { return false };
+    let (Ok(net), Ok(prefix)) = (net_str.parse::<std::net::IpAddr>(), prefix_str.parse::<u32>()) else {
+        return false;
+    };
+    match (ip, net) {
+        (std::net::IpAddr::V4(a), std::net::IpAddr::V4(b)) if prefix <= 32 => {
+            let mask = if prefix == 0 { 0 } else { u32::MAX << (32 - prefix) };
+            (u32::from(a) & mask) == (u32::from(b) & mask)
+        }
+        (std::net::IpAddr::V6(a), std::net::IpAddr::V6(b)) if prefix <= 128 => {
+            let mask = if prefix == 0 { 0 } else { u128::MAX << (128 - prefix) };
+            (u128::from(a) & mask) == (u128::from(b) & mask)
+        }
+        _ => false,
+    }
+}
+
+fn no_proxy_matches(url: &url::Url, env: &dyn Fn(&str) -> Option<String>) -> bool {
+    let Some(raw) = env("NO_PROXY").or_else(|| env("no_proxy")) else { return false };
+    let Some(host) = url.host_str() else { return false };
+    let host = host.trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase();
+    let host_ip = host.parse::<std::net::IpAddr>().ok();
+    let port = url.port_or_known_default();
+    for entry in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        if entry == "*" {
+            return true;
+        }
+        let (pat_host, pat_port) = if let Some(rest) = entry.strip_prefix('[') {
+            let Some((h, after)) = rest.split_once(']') else { continue };
+            let p = after.strip_prefix(':').and_then(|s| s.parse::<u16>().ok());
+            if !after.is_empty() && p.is_none() {
+                continue;
+            }
+            (h, p)
+        } else if entry.matches(':').count() == 1 {
+            let Some((h, p_str)) = entry.split_once(':') else { continue };
+            let Ok(p) = p_str.parse::<u16>() else { continue };
+            (h, Some(p))
+        } else {
+            (entry, None)
+        };
+        if let Some(pp) = pat_port
+            && Some(pp) != port
+        {
+            continue;
+        }
+        let pat = pat_host.to_ascii_lowercase();
+        if let Some(ip) = host_ip
+            && cidr_matches(ip, &pat)
+        {
+            return true;
+        }
+        if let Some(suffix) = pat.strip_prefix('.') {
+            if host == suffix || host.ends_with(&pat) {
+                return true;
+            }
+        } else if host == pat || host.ends_with(&format!(".{pat}")) {
+            return true;
+        }
+    }
+    false
+}
+
+pub(crate) fn check_offline_proxy_for_url_with(
+    raw_url: &str,
+    explicit_proxy: Option<&str>,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<(), String> {
+    if !offline_guard_active() {
+        return Ok(());
+    }
+    let parsed = url::Url::parse(raw_url).ok();
+    if parsed.as_ref().is_some_and(|u| no_proxy_matches(u, env)) {
+        return Ok(());
+    }
+    if let Some(proxy) = explicit_proxy {
+        check_offline_proxy(proxy)?;
+    }
+    let vars: &[&str] = match parsed.as_ref().map(|u| u.scheme()) {
+        Some("http") => &["HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"],
+        Some("https") => &["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"],
+        _ => crate::proxyenv::PROXY_VARS,
+    };
+    for k in vars {
+        if let Some(v) = env(k) {
+            check_offline_proxy(&v)?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
 pub(crate) fn check_offline_proxy_env_with(env: &dyn Fn(&str) -> Option<String>) -> Result<(), String> {
     if !offline_guard_active() {
         return Ok(());
@@ -322,11 +390,6 @@ pub(crate) fn check_offline_proxy_env_with(env: &dyn Fn(&str) -> Option<String>)
         }
     }
     Ok(())
-}
-
-fn check_offline_proxy_env() -> Result<(), String> {
-    let env = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
-    check_offline_proxy_env_with(&env)
 }
 
 struct OfflineDnsResolver;
@@ -361,10 +424,8 @@ impl reqwest::dns::Resolve for OfflineDnsResolver {
 /// Every `mare.http` client starts here: user agent, connect timeout, the proxy variables
 /// reqwest reads itself (`HTTP(S)_PROXY`, `ALL_PROXY`, `NO_PROXY` via reqwest's NoProxy, as Codex
 /// `outbound_proxy.rs:409-429` does) and a custom CA bundle.
-pub(crate) fn base_builder() -> Result<reqwest::ClientBuilder, String> {
-    let env = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
-    crate::proxyenv::check_supported(&env)?;
-    check_offline_proxy_env_with(&env)?;
+pub(crate) fn base_builder_with(env: &dyn Fn(&str) -> Option<String>) -> Result<reqwest::ClientBuilder, String> {
+    crate::proxyenv::check_supported(env)?;
     let mut b = reqwest::Client::builder()
         .user_agent(concat!("mare/", env!("CARGO_PKG_VERSION")))
         .connect_timeout(Duration::from_secs(30))
@@ -374,6 +435,11 @@ pub(crate) fn base_builder() -> Result<reqwest::ClientBuilder, String> {
         b = b.add_root_certificate(cert);
     }
     Ok(b)
+}
+
+pub(crate) fn base_builder() -> Result<reqwest::ClientBuilder, String> {
+    let env = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
+    base_builder_with(&env)
 }
 
 /// The custom CA certificates (`crate::cacerts`: `MARE_CA_CERTIFICATE`, else `SSL_CERT_FILE` +
@@ -422,7 +488,8 @@ pub(crate) struct TestRequestBuilder {
 impl TestClient {
     pub(crate) fn request(&self, method: reqwest::Method, url: impl AsRef<str>) -> TestRequestBuilder {
         let raw = url.as_ref();
-        let offline_err = check_offline_url(raw).and_then(|()| check_offline_proxy_env()).err();
+        let env = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
+        let offline_err = check_offline_url(raw).and_then(|()| check_offline_proxy_for_url_with(raw, None, &env)).err();
         TestRequestBuilder { inner: self.0.request(method, raw), offline_err }
     }
 
@@ -822,11 +889,9 @@ async fn request(lua: Lua, opts: Table, authz: Option<crate::exec_ctx::Active>) 
             send_authorized(&lua, a, np, &p, &url, &tok).await?
         }
         None => {
+            let env = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
             check_offline_url(&url).map_err(rt_err)?;
-            check_offline_proxy_env().map_err(rt_err)?;
-            if let Some(proxy) = &p.route.proxy {
-                check_offline_proxy(proxy).map_err(rt_err)?;
-            }
+            check_offline_proxy_for_url_with(&url, p.route.proxy.as_deref(), &env).map_err(rt_err)?;
             let fresh;
             let c = if p.route != Route::default() || p.redirect != Redirect::Follow || p.max_redirects != MAX_REDIRECTS
             {
