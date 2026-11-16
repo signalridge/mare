@@ -136,9 +136,11 @@ return {
 				access = "peer",
 			},
 			select_model = {
-				doc = "set_model with history restoration flags (provider plumbing). Every model selection "
-					.. "goes through it (set_model, restoration, tree navigation): a replacement provider puts "
-					.. "its constraints here; overriding set_model without select_model is refused.",
+				doc = "set_model with history restoration flags (provider plumbing). Selections the user or a "
+					.. "session starts go through it (set_model, restoration, tree navigation): a replacement "
+					.. "provider puts its constraints here; overriding set_model without select_model is "
+					.. "refused. The constraint covers those selections; the default fallback "
+					.. "(reset_session_model) is the provider's own responsibility.",
 				expose = "spi",
 				authorizes = "set_model",
 				errors = { "unknown_model", "model_unavailable" },
