@@ -75,6 +75,10 @@ pub(crate) fn render(dump: &Value) -> String {
             text(r, "state").to_lowercase()
         };
         let mut details = vec![];
+        let startup = text(r, "startup");
+        if !startup.is_empty() && startup != "eager" && startup != "deferred" {
+            details.push(startup.to_string());
+        }
         let missing = names(r, "missing");
         if !missing.is_empty() {
             details.push(format!("waits for {}", missing.join(", ")));
@@ -111,6 +115,8 @@ mod tests {
             { "id": "theme", "origin": "user", "state": "ACTIVE", "disabled": false, "overrides": "builtin",
               "path": "/u/plugins/theme/init.lua" },
             { "id": "web", "disabled": true },
+            { "id": "review", "origin": "builtin", "state": "DEFERRED", "disabled": false, "startup": "deferred" },
+            { "id": "query", "origin": "builtin", "state": "ACTIVE", "disabled": false, "startup": "eager (needed by mine)" },
             { "id": "dup", "origin": "user", "disabled": true, "refused": "provides llm already provided by llm (<builtin>)" }
         ]);
         assert_eq!(
@@ -120,6 +126,8 @@ mod tests {
                 "usage   builtin   pending   waits for llm\n",
                 "theme   user      active    overrides builtin; /u/plugins/theme/init.lua\n",
                 "web               disabled\n",
+                "review  builtin   deferred\n",
+                "query   builtin   active    eager (needed by mine)\n",
                 "dup     user      refused   provides llm already provided by llm (<builtin>)\n",
             )
         );

@@ -42,6 +42,8 @@ refused definitions after the rows, with the reason, and they never run.
 |---|---|---|
 | `loader:apply_rows(rows)` | startup, `/reload config` | The tree follows `rows`. New rows start. Removed and disabled rows are disposed, and their cleanups are awaited. A row whose config changed updates its fiber with the new config. Other fibers are left alone. A fiber that had failed before the call is updated once with its config. |
 | `loader:replace(name, component)` | `/reload plugin <name>` | Replaces the running definition, and its fibers restart on the new one. If the new definition fails to apply, the old one is put back and the future raises the error. |
+| `loader:start_deferred()` | the host, once ready | Starts the rows held back at startup (`startup = "deferred"`): after the TUI's `ui/ready`, after `app/ready` in `-p`, at once under RPC and ACP. The rows already running are left alone. Later calls do nothing. |
+| `loader:deferred()` | service lookups | A future that settles once the deferred rows have started, or at once when nothing was deferred. |
 | `loader:dump()` | `mare plugins`, `/plugins` | One item per row: origin, path, overrides, disabled, the fiber state, the services a pending plugin still waits for (`missing`), the services it provides and its effect count. Then the refused definitions. |
 
 `apply_rows` and `replace` return a cordis Future; `:await()` it.
@@ -53,3 +55,12 @@ refused definitions after the rows, with the reason, and they never run.
 
 `mare plugins` prints `loader:dump()` as one line per plugin: id, origin, status (the fiber state,
 `disabled` or `refused`) and details. `mare plugins --json` prints the dump itself.
+
+## Deferred startup
+
+A definition with `startup = "deferred"` (or `plugins.<name>.startup = "deferred"` in the config)
+starts after the host is ready instead of before the first frame. A row stays eager when it is
+`required`, comes from a package, or provides a service that an eager plugin requires in its
+`inject` (promotion, transitively; optional injects do not promote). `dump()` gives each row a
+`startup` label (`eager`, `deferred`, `eager (needed by <plugin>)`, `eager (required)`,
+`eager (package)`) and the state `DEFERRED` while a deferred row has not started.

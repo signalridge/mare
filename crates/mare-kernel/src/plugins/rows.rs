@@ -41,8 +41,40 @@ impl Kernel {
             config.get("plugins").and_then(|p| p.get(name)).and_then(|p| p.get("enabled")).and_then(|e| e.as_bool())
                 == Some(false)
         };
+        // CK-2 §13: the startup phase of each definition (`startup = "deferred"`, overridable by
+        // `plugins.<name>.startup`; promotion keeps the eager part self-sufficient)
+        let kept: Vec<&crate::PluginDef> =
+            defs.iter().filter(|d| !conflicts.iter().any(|c| c.refused == d.name)).collect();
+        let asked = |d: &crate::PluginDef| -> bool {
+            let configured = config
+                .get("plugins")
+                .and_then(|p| p.get(&d.name))
+                .and_then(|p| p.get("startup"))
+                .and_then(|s| s.as_str())
+                .map(str::to_owned);
+            let declared = d.table.get::<Option<String>>("startup").ok().flatten();
+            configured.or(declared).as_deref() == Some("deferred")
+        };
+        let candidates: Vec<super::startup::Candidate<'_>> = kept
+            .iter()
+            .map(|d| super::startup::Candidate {
+                name: d.name.as_str(),
+                deferred: asked(d),
+                forced: if d.table.get::<Option<bool>>("required").ok().flatten() == Some(true) {
+                    Some("required")
+                } else if d.source.origin == crate::Origin::Package {
+                    Some("package")
+                } else {
+                    None
+                },
+                inject: &d.inject,
+                provide: d.provide.iter().chain(d.replaced_provide.iter()).map(String::as_str).collect(),
+                disabled: off(&d.name),
+            })
+            .collect();
+        let phases = super::startup::phases(&candidates);
         let rows = lua.create_table()?;
-        for d in defs.iter().filter(|d| !conflicts.iter().any(|c| c.refused == d.name)) {
+        for d in kept {
             let row = lua.create_table()?;
             row.set("id", d.name.as_str())?;
             row.set("name", d.name.as_str())?;
@@ -59,6 +91,18 @@ impl Kernel {
                 row.set("disabled", true)?;
             }
             row.set("fingerprint", print)?;
+            match phases.get(&d.name) {
+                Some(super::startup::Startup::Deferred) => row.set("startup", "deferred")?,
+                Some(super::startup::Startup::Promoted { needed_by }) => {
+                    row.set("startup", "eager")?;
+                    row.set("needed_by", needed_by.as_str())?;
+                }
+                Some(super::startup::Startup::Forced { reason }) => {
+                    row.set("startup", "eager")?;
+                    row.set("startup_forced", *reason)?;
+                }
+                _ => row.set("startup", "eager")?,
+            }
             rows.push(row)?;
         }
         // turned off by the config (`plugins.<name>.enabled = false`, a builtins profile): the
@@ -269,4 +313,40 @@ pub(crate) fn profile_prim(lua: &Lua) -> mlua::Result<Function> {
         mare_shared::profile::record(&label, std::time::Duration::from_secs_f64(ms.max(0.0) / 1000.0));
         Ok(())
     })
+}
+
+impl Kernel {
+    /// CK-2 §13: start the rows held back at startup (`startup = "deferred"`), through the
+    /// `loader` host plugin (`loader:start_deferred()`), and wait until they have started. The
+    /// host calls it once it is ready (after the TUI's `ui/ready`, after `app/ready` in `-p`, at
+    /// once under RPC/ACP); later calls do nothing. Off the cordis tree it does nothing.
+    pub async fn start_deferred(&self) -> anyhow::Result<()> {
+        self.loader_call("start_deferred").await
+    }
+
+    /// Wait until the deferred rows have started (`loader:deferred()`, the barrier a lookup of a
+    /// deferred plugin's service waits on). Settled at once when nothing was deferred, and off the
+    /// cordis tree. Tests that read a deferred built-in's service right after the host was created
+    /// call it (or [`Self::start_deferred`]) first.
+    pub async fn wait_deferred(&self) -> anyhow::Result<()> {
+        self.loader_call("deferred").await
+    }
+
+    async fn loader_call(&self, method: &str) -> anyhow::Result<()> {
+        if !Self::cordis_tree() {
+            return Ok(());
+        }
+        let booted = self.cordis_boot().map_err(|e| anyhow::anyhow!("cordis boot failed: {e}"))?;
+        let call: Function = self
+            .lua()
+            .load(
+                r#"local booted, method = ...
+                local loader = booted.loader()
+                loader[method](loader):await()"#,
+            )
+            .set_name("=loader deferred")
+            .into_function()?;
+        mare_shared::lua::call_async::<()>(self.lua(), &call, (booted, method.to_string())).await?;
+        Ok(())
+    }
 }

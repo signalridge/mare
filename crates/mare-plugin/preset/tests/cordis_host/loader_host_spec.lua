@@ -266,4 +266,59 @@ describe("loader host plugin", function()
 		expect.eq(table.concat(recorded, ","), "plugin a (user),plugin b (builtin)")
 		expect.eq(byId(loader:dump()).a.state, "ACTIVE")
 	end)
+	-- CK-2 §13: rows with startup = "deferred" are held until start_deferred()
+	it("holds deferred rows until start_deferred and settles the barrier then", function()
+		local applied = {}
+		local function def(name)
+			return {
+				name = name,
+				apply = function(_, config)
+					applied[name] = (applied[name] or 0) + 1
+					applied[name .. ".n"] = config.n
+				end,
+			}
+		end
+		local _, loader = setup({ a = def("a"), b = def("b"), c = def("c") })
+		local function rows(n)
+			return {
+				{ id = "a", name = "a", config = { n = n }, startup = "eager" },
+				{ id = "b", name = "b", config = { n = 1 }, startup = "deferred" },
+				{ id = "c", name = "c", config = { n = 1 }, startup = "eager", needed_by = "a" },
+			}
+		end
+		loader:apply_rows(rows(1)):await()
+		local settled = false
+		loader:deferred():next(function()
+			settled = true
+		end)
+		cordis.tick(host)
+		local d = byId(loader:dump())
+		expect.eq(d.a.state, "ACTIVE")
+		expect.eq(d.b.state, "DEFERRED")
+		expect.eq(d.b.startup, "deferred")
+		expect.eq(d.c.startup, "eager (needed by a)")
+		expect.eq(applied.b, nil)
+		expect.eq(settled, false)
+		-- a reload before the deferred phase: the eager row follows, b stays held
+		loader:apply_rows(rows(2)):await()
+		expect.eq(applied["a.n"], 2)
+		expect.eq(byId(loader:dump()).b.state, "DEFERRED")
+		loader:start_deferred():await()
+		loader:deferred():await()
+		expect.eq(settled, true)
+		expect.eq(applied.b, 1)
+		expect.eq(applied.a, 2)
+		expect.eq(byId(loader:dump()).b.state, "ACTIVE")
+		-- once started, a later call does nothing and rows apply normally
+		loader:start_deferred():await()
+		expect.eq(applied.b, 1)
+	end)
+
+	it("settles the barrier at once when nothing is deferred", function()
+		local _, loader = setup({ a = { name = "a", apply = function() end } })
+		loader:apply_rows({ { id = "a", name = "a", config = {}, startup = "eager" } }):await()
+		loader:deferred():await()
+		loader:start_deferred():await()
+		expect.eq(byId(loader:dump()).a.state, "ACTIVE")
+	end)
 end)
