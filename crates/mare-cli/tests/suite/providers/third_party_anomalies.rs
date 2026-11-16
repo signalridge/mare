@@ -93,15 +93,36 @@ async fn vercel_ai_google_429_and_no_args_tool_call_fixtures() {
         let calls: Vec<&Value> = content.iter().filter(|b| b["type"] == "tool_call").collect();
         assert_eq!(calls.len(), 4, "expected read_theme + 3x read_screen: {calls:?}");
         assert_eq!(calls[0]["name"], "read_theme");
-        // Note: Google `functionCall` without `args` currently leaves `arguments` as null/nil
-        // in mare (unlike Anthropic `tool_use` which defaults to `{}`).
-        assert!(calls[0]["arguments"].is_null(), "got {:?}", calls[0]["arguments"]);
         assert_eq!(calls[1]["name"], "read_screen");
         assert_eq!(calls[1]["arguments"]["id"], "A");
         assert_eq!(calls[2]["arguments"]["id"], "B");
         assert_eq!(calls[3]["arguments"]["id"], "C");
         assert_eq!(msg["usage"]["input"], 249, "{msg}");
         assert_eq!(msg["usage"]["reasoning"], 183, "{msg}");
+
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Ref: `vercel/ai` `packages/google/src/__fixtures__/google-stream-no-args-tool-call.chunks.txt`.
+#[tokio::test]
+#[ignore = "BUG: Gemini no-arg functionCall currently yields arguments=null instead of {}"]
+async fn vercel_ai_google_no_args_tool_call_empty_object_bug() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let stream_no_args =
+            chunks_to_sse(&third_party_fixture("vercel-ai/google-stream-no-args-tool-call.chunks.txt"), false);
+        server.route("/google", vec![Resp::sse(stream_no_args)]);
+        let h = provider_host(&mut env, &server, json!({ "plugins": { "llm": { "retries": 0 } } })).await;
+
+        let msg = ask(&h, "google/gemini-2.5-pro").await;
+        assert_eq!(msg["stop_reason"], "tool_use", "{msg}");
+        let calls: Vec<&Value> =
+            msg["content"].as_array().unwrap().iter().filter(|b| b["type"] == "tool_call").collect();
+        assert_eq!(calls[0]["name"], "read_theme");
+        assert_eq!(calls[0]["arguments"], json!({}), "got {:?}", calls[0]["arguments"]);
 
         h.shutdown().await;
     })
@@ -179,7 +200,6 @@ async fn magpie_severed_and_pi_mono_anthropic_edge_fixtures() {
             "/anthropic",
             vec![
                 Resp::sse(third_party_fixture("magpie/anthropic_severed_upstream.sse")),
-                Resp::sse(third_party_fixture("pi-mono/anthropic-sensitive-stop.sse")),
                 Resp::sse(third_party_fixture("pi-mono/anthropic-message-delta-no-usage.sse")),
                 Resp::sse(third_party_fixture("pi-mono/anthropic-unknown-post-stop.sse")),
             ],
@@ -190,13 +210,6 @@ async fn magpie_severed_and_pi_mono_anthropic_edge_fixtures() {
         assert_eq!(severed["stop_reason"], "error", "severed stream without message_delta must error: {severed}");
         assert_eq!(text_of(&severed), "hel", "partial text before disconnect preserved: {severed}");
 
-        let sensitive = ask(&h, "anthropic/claude-sonnet-5-5").await;
-        assert_eq!(sensitive["stop_reason"], "error", "{sensitive}");
-        // Note: when `stop_reason: "sensitive"` arrives with empty content, mare's
-        // empty-response check surfaces `error_kind: "server"` / `"empty response from model"`
-        // rather than preserving `raw_stop_reason: "sensitive"`.
-        assert_eq!(sensitive["error_kind"], "server", "{sensitive}");
-
         let no_usage = ask(&h, "anthropic/claude-sonnet-5-5").await;
         assert_eq!(no_usage["stop_reason"], "stop", "{no_usage}");
         assert_eq!(text_of(&no_usage), "Hello");
@@ -206,6 +219,32 @@ async fn magpie_severed_and_pi_mono_anthropic_edge_fixtures() {
         assert_eq!(post_stop["stop_reason"], "stop", "{post_stop}");
         assert_eq!(text_of(&post_stop), "Hello");
         assert_eq!(post_stop["usage"]["output"], 5, "{post_stop}");
+
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Ref: `earendil-works/pi-mono` `packages/ai/test/anthropic-sse-parsing.test.ts:638-670`.
+#[tokio::test]
+#[ignore = "BUG: Anthropic stop_reason=sensitive is currently mapped to retryable server error instead of non-retryable refusal"]
+async fn pi_mono_anthropic_sensitive_stop_bug() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        server.route("/anthropic", vec![Resp::sse(third_party_fixture("pi-mono/anthropic-sensitive-stop.sse"))]);
+        let h = provider_host(&mut env, &server, json!({ "plugins": { "llm": { "retries": 0 } } })).await;
+
+        let sensitive = ask(&h, "anthropic/claude-sonnet-5-5").await;
+        assert_ne!(sensitive["error_kind"], "server", "must not map sensitive stop to retryable server: {sensitive}");
+        assert!(
+            sensitive["stop_reason"] == "filtered" || sensitive["error_kind"] == "refusal",
+            "expected non-retryable refusal/filtered for stop_reason=sensitive: {sensitive}"
+        );
+        assert!(
+            sensitive["error"].as_str().is_some_and(|e| e.contains("sensitive") || e.contains("refusal")),
+            "expected sensitive/refusal in error: {sensitive}"
+        );
 
         h.shutdown().await;
     })
@@ -269,7 +308,6 @@ async fn pi_mono_and_codex_openai_responses_error_fixtures() {
                 Resp::status(429, third_party_fixture("pi-mono/openai-responses-usage-limit-429.json")),
                 Resp::sse(third_party_fixture("pi-mono/openai-responses-usage-limit-failed.sse")),
                 Resp::sse(third_party_fixture("codex/responses-failed-retry-after.sse")),
-                Resp::sse(third_party_fixture("codex/responses-failed-model-not-found.sse")),
                 Resp::sse(third_party_fixture("codex/responses-failed-server-overloaded.sse")),
                 Resp::sse(third_party_fixture("codex/responses-incomplete-partial-output.sse")),
             ],
@@ -289,13 +327,6 @@ async fn pi_mono_and_codex_openai_responses_error_fixtures() {
         assert_eq!(retry_msg["stop_reason"], "error", "{retry_msg}");
         assert_eq!(retry_msg["error_kind"], "rate_limit", "{retry_msg}");
 
-        let not_found = ask(&h, "openai/gpt-6.1-terra").await;
-        assert_eq!(not_found["stop_reason"], "error", "{not_found}");
-        // Note: when `response.failed` has `error.code = "model_not_found"` with no `message`,
-        // mare falls back to `"response failed"` (`error_kind: "fatal"`).
-        assert_eq!(not_found["error_kind"], "fatal", "{not_found}");
-        assert_eq!(not_found["error"], "response failed", "{not_found}");
-
         let overloaded = ask(&h, "openai/gpt-6.1-terra").await;
         assert_eq!(overloaded["stop_reason"], "error", "{overloaded}");
         assert!(overloaded["error"].as_str().is_some_and(|e| e.contains("Server is overloaded.")), "{overloaded}");
@@ -306,6 +337,29 @@ async fn pi_mono_and_codex_openai_responses_error_fixtures() {
         assert_eq!(incomplete["stop_reason"], "error", "{incomplete}");
         assert_eq!(incomplete["error_kind"], "fatal", "{incomplete}");
         assert!(incomplete["error"].as_str().is_some_and(|e| e.contains("invalid_recipient")), "{incomplete}");
+
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Ref: `openai/codex` `codex-rs/codex-api/src/sse/responses_error_tests.rs:62-99`.
+#[tokio::test]
+#[ignore = "BUG: Codex responses failed model_not_found currently loses code and maps to generic response failed"]
+async fn codex_responses_failed_model_not_found_bug() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        server.route("/openai", vec![Resp::sse(third_party_fixture("codex/responses-failed-model-not-found.sse"))]);
+        let h = provider_host(&mut env, &server, json!({ "plugins": { "llm": { "retries": 0 } } })).await;
+
+        let not_found = ask(&h, "openai/gpt-6.1-terra").await;
+        assert_eq!(not_found["stop_reason"], "error", "{not_found}");
+        assert_eq!(not_found["error_kind"], "model_not_found", "{not_found}");
+        assert!(
+            not_found["error"].as_str().is_some_and(|e| e.contains("model_not_found")),
+            "expected preserved model_not_found code in error: {not_found}"
+        );
 
         h.shutdown().await;
     })

@@ -18,6 +18,11 @@ parser and the `seek_sequence` fuzzy line matcher), adapted to mare's API (dry-r
 The OAuth client id and endpoints in `crates/mare-plugin/preset/plugins/provider-openai.lua` follow the public Codex /
 pi-ai login flow.
 
+Test fixtures under `crates/mare-cli/tests/fixtures/third_party/codex/` come from
+`https://github.com/openai/codex` at commit `5cb38e7` (Apache License 2.0,
+[`licenses/Codex-Apache-2.0.txt`](licenses/Codex-Apache-2.0.txt),
+[`licenses/Codex-NOTICE.txt`](licenses/Codex-NOTICE.txt)).
+
 ## Vercel AI SDK — Apache License 2.0
 
 Test fixtures under `crates/mare-cli/tests/fixtures/third_party/vercel-ai/` come from
@@ -1046,10 +1051,10 @@ Copyright (c) 2026 DeepSeek. Full MIT license: `crates/mare-binding/src/time/LIC
 
 Additional provider replay fixtures under `crates/mare-cli/tests/fixtures/third_party/`:
 
-- **`pi-mono/`** (`earendil-works/pi-mono@7ce13c0`, MIT License, `Copyright (c) 2025 Mario Zechner` — see the pi MIT notice above).
-- **`oh-my-pi/`** (`can1357/oh-my-pi@4193d01`, MIT License, `Copyright (c) 2025 Mario Zechner`, `Copyright (c) 2025-2026 Can Bölük`, `Copyright (c) 2026 Stencil Labs, Inc.` — see MIT terms above).
-- **`opencode/`** (`anomalyco/opencode@367d24b`, MIT License, `Copyright (c) 2025 opencode` — see MIT terms above).
-- **`docker-agent/`** (`docker/docker-agent@e4d121b`, Apache License 2.0 — http://www.apache.org/licenses/LICENSE-2.0).
-- **`codex/`** (`openai/codex@5cb38e7`, Apache License 2.0, `Copyright 2025 OpenAI` — see the Codex Apache-2.0 notice above).
+- `crates/mare-cli/tests/fixtures/third_party/pi-mono/` (`earendil-works/pi-mono@7ce13c0`, MIT License, `Copyright (c) 2025 Mario Zechner`, [`licenses/pi-mono-MIT.txt`](licenses/pi-mono-MIT.txt)).
+- `crates/mare-cli/tests/fixtures/third_party/oh-my-pi/` (`can1357/oh-my-pi@4193d01`, MIT License, `Copyright (c) 2025 Mario Zechner`, `Copyright (c) 2025-2026 Can Bölük`, `Copyright (c) 2026 Stencil Labs, Inc.`, [`licenses/oh-my-pi-MIT.txt`](licenses/oh-my-pi-MIT.txt)).
+- `crates/mare-cli/tests/fixtures/third_party/opencode/` (`anomalyco/opencode@367d24b`, MIT License, `Copyright (c) 2025 opencode`, [`licenses/opencode-MIT.txt`](licenses/opencode-MIT.txt)).
+- `crates/mare-cli/tests/fixtures/third_party/docker-agent/` (`docker/docker-agent@e4d121b`, Apache License 2.0, [`licenses/docker-agent-Apache-2.0.txt`](licenses/docker-agent-Apache-2.0.txt); upstream repository has no `NOTICE` file).
+- `crates/mare-cli/tests/fixtures/third_party/codex/` (`openai/codex@5cb38e7`, Apache License 2.0, `Copyright 2025 OpenAI`, [`licenses/Codex-Apache-2.0.txt`](licenses/Codex-Apache-2.0.txt), [`licenses/Codex-NOTICE.txt`](licenses/Codex-NOTICE.txt)).
 
 See each directory's `SOURCES.md` for per-file upstream paths, commits, and any extraction/modification notes.
