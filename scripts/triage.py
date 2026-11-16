@@ -87,7 +87,15 @@ def read_junit(path: Path) -> dict[str, dict]:
         # the gate profile retries once and fails flaky tests (flaky-result = "fail"): a test that
         # passed only on retry carries <flakyFailure>/<flakyError> and is a failure of this run
         attempts = []
+        # flaky-result = "fail": nextest writes one summary <failure type="flaky failure"> (its
+        # message says the test passed on retry; the testcase-level output is the passing
+        # attempt's) beside the real failed attempts, each a <flakyFailure>/<flakyError>
+        # (nextest-runner reporter/aggregator/junit.rs). Only those attempts are judged.
+        flaky = any(el.tag in ("flakyFailure", "flakyError") for el in case)
         for el in case:
+            if flaky and el.tag in FINAL_FAILURE and "flaky" in (el.get("type") or ""):
+                attempts.append(None)  # failed this run, but no attempt of its own
+                continue
             if el.tag in FAILED_ATTEMPT:
                 text = element_text(el)
                 if el.tag in FINAL_FAILURE:
@@ -98,7 +106,7 @@ def read_junit(path: Path) -> dict[str, dict]:
                 attempts.append(text)
         entry = cases.setdefault(test_id, {"failed": False, "attempts": []})
         entry["failed"] |= bool(attempts)
-        entry["attempts"] += attempts
+        entry["attempts"] += [a for a in attempts if a is not None]
     return cases
 
 
@@ -195,6 +203,13 @@ def self_test() -> int:
     <rerunFailure><system-err>error: no model configured</system-err></rerunFailure></testcase>
   <testcase classname="mare-cli::all" name="suite::a::split"><rerunFailure>no model configured</rerunFailure></testcase>
   <testcase classname="mare-cli::all" name="suite::a::split"><failure>no model configured</failure></testcase>
+  <testcase classname="mare-cli::all" name="suite::a::flaky_known"><failure type="flaky failure"
+    message="test passed on attempt 2/2 but flaky-result is fail"/>
+    <flakyFailure type="test failure">error: no model configured</flakyFailure>
+    <system-out>passing attempt output</system-out></testcase>
+  <testcase classname="mare-cli::all" name="suite::a::flaky_changed"><failure type="flaky failure"
+    message="test passed on attempt 2/2 but flaky-result is fail"/>
+    <flakyFailure type="test failure">a different panic</flakyFailure></testcase>
 </testsuite></testsuites>"""
     today = dt.date(2026, 11, 16)
     soon = "2026-11-20"
@@ -225,6 +240,9 @@ def self_test() -> int:
             entry("retry_same_symptom", "no model configured"),
             # several records of one test are one test (lazy audit #16), not several matches
             entry("split", "no model configured"),
+            # nextest's flaky-as-fail shape: only the real failed attempt is judged (lazy#48 #3)
+            entry("flaky_known", "no model configured"),
+            entry("flaky_changed", "no model configured"),
         ]
     )
     with tempfile.TemporaryDirectory() as tmp:
@@ -238,14 +256,14 @@ def self_test() -> int:
     want = {
         # a test that passed only on retry is a failure; one failing both tries is one test
         "new": ["failed_twice", "flaky", "new_one"],
-        "known": ["known_same", "retry_same_symptom", "split"],
-        "changed": ["known_changed", "retry_new_symptom"],
+        "known": ["flaky_known", "known_same", "retry_same_symptom", "split"],
+        "changed": ["flaky_changed", "known_changed", "retry_new_symptom"],
         "expired": ["expired"],
         "zero": ["missing_test", "now_passes"],
         "multiple": ["twice"],
     }
     # the expired entry still matches its failure: it is listed as expired *and* known
-    want["known"] = ["expired", "known_same", "retry_same_symptom", "split"]
+    want["known"] = ["expired", "flaky_known", "known_same", "retry_same_symptom", "split"]
     if names != want:
         print(f"triage self-test FAILED:\n got  {names}\n want {want}", file=sys.stderr)
         return 1
