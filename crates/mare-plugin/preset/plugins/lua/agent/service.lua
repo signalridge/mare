@@ -28,12 +28,12 @@ end
 
 local function switching(s)
 	local session = s.ctx:inject("session")
-	return session and type(session.switching) == "function" and session:switching()
+	return session and require("mare_lib").callable(session.switching) and session:switching()
 end
 
 local function compacting(s)
 	local compact = s.ctx:inject("compact")
-	return compact and type(compact.busy) == "function" and compact:busy()
+	return compact and require("mare_lib").callable(compact.busy) and compact:busy()
 end
 
 -- Keep the run busy until its completed boundary is persisted, so a switch
@@ -441,7 +441,12 @@ local function agent_abort(s, _, _, opts)
 		s.A.token:cancel()
 	end
 	local compact = s.ctx:inject("compact")
-	if compact and type(compact.busy) == "function" and compact:busy() and type(compact.abort) == "function" then
+	if
+		compact
+		and require("mare_lib").callable(compact.busy)
+		and compact:busy()
+		and require("mare_lib").callable(compact.abort)
+	then
 		pcall(compact.abort, compact)
 	end
 	if opts and opts.keep_inbox then

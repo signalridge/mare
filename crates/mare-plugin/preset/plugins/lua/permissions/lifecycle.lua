@@ -129,7 +129,7 @@ return function(D)
 		end
 		local spec = spec_for(default_name)
 		local watching, watch_err = pcall(ctx.with_service, ctx, "session", function(session)
-			if type(session.set_default_sandbox_mode) == "function" then
+			if require("mare_lib").callable(session.set_default_sandbox_mode) then
 				local captured, capture_err = pcall(function()
 					return session:set_default_sandbox_mode(spec)
 				end)

@@ -170,7 +170,11 @@ return function(D)
 		local after_entry_id = spec.after_entry_id
 		if spec.persist then
 			local sess = ctx.session or (ctx.inject and ctx:inject("session"))
-			if not sess or type(sess.record) ~= "function" or type(sess.info) ~= "function" then
+			if
+				not sess
+				or not require("mare_lib").callable(sess.record)
+				or not require("mare_lib").callable(sess.info)
+			then
 				return nil, "ui.card: session service unavailable for persistent card"
 			end
 			local owner = sess:info()

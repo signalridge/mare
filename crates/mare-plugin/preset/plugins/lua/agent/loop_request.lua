@@ -307,7 +307,7 @@ return function(D)
 			and (msg.error_kind == "image_limit" or msg.error_kind == "payload_too_large")
 			and S.image_rounds < 2
 			and ctx:inject("compact")
-		if KI and KI.offload_images ~= nil and type(KI.offload_images) ~= "function" then
+		if KI and KI.offload_images ~= nil and not require("mare_lib").callable(KI.offload_images) then
 			ctx:emit(
 				"agent/notice",
 				{ level = "warning", text = "compact.offload_images must be a function when provided" }

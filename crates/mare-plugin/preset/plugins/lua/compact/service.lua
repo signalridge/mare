@@ -39,26 +39,29 @@ local function make_register_stage(stages, SUMMARY_STAGES)
 		}
 		stack[#stack + 1] = entry
 		sync_stage(name)
-		if caller and caller.on_dispose then
-			caller:on_dispose(function()
-				if entry.disposed then
-					return
-				end
-				entry.disposed = true
-				local current = stage_stacks[name]
-				if current then
-					for i = #current, 1, -1 do
-						if current[i] == entry then
-							table.remove(current, i)
-							break
+		-- the stage goes with whoever registered it (the caller's fiber)
+		if caller and caller.effect then
+			caller:effect(function()
+				return function()
+					if entry.disposed then
+						return
+					end
+					entry.disposed = true
+					local current = stage_stacks[name]
+					if current then
+						for i = #current, 1, -1 do
+							if current[i] == entry then
+								table.remove(current, i)
+								break
+							end
+						end
+						if #current == 0 then
+							stage_stacks[name] = nil
 						end
 					end
-					if #current == 0 then
-						stage_stacks[name] = nil
-					end
+					sync_stage(name)
 				end
-				sync_stage(name)
-			end)
+			end, "compact stage " .. name)
 		end
 	end
 end
@@ -181,7 +184,8 @@ function M.create(ctx, cfg, S, metrics)
 		return I().run(instructions, opts)
 	end
 
-	ctx:provide("compact", compact)
+	-- a mare.Service (SPEC 3.2, CK-3)
+	require("mare_lib").service(ctx, "compact", compact)
 	return compact
 end
 

@@ -5,7 +5,7 @@ return function(service, model)
 	if not service or service.threshold == nil then
 		return nil
 	end
-	if type(service.threshold) ~= "function" then
+	if not require("mare_lib").callable(service.threshold) then
 		if not warned[service] then
 			warned[service] = true
 			local message = "compact.threshold must be a function when provided"

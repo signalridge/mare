@@ -106,8 +106,8 @@ end
 local function requests_pending(st, owner)
 	local llm = st.ctx.llm
 	local compact = st.ctx:inject("compact")
-	return (llm and type(llm.side_requests_pending) == "function" and llm:side_requests_pending(owner))
-		or (compact and type(compact.busy) == "function" and compact:busy())
+	return (llm and require("mare_lib").callable(llm.side_requests_pending) and llm:side_requests_pending(owner))
+		or (compact and require("mare_lib").callable(compact.busy) and compact:busy())
 end
 
 local function drain_side(st, wait_turn, expected_owner)
@@ -118,16 +118,16 @@ local function drain_side(st, wait_turn, expected_owner)
 		return nil, "Could not start a new session: the active session changed"
 	end
 	local function side_pending()
-		return llm and type(llm.side_requests_pending) == "function" and llm:side_requests_pending(owner)
+		return llm and require("mare_lib").callable(llm.side_requests_pending) and llm:side_requests_pending(owner)
 	end
 	if side_pending() then
-		if type(llm.cancel_side_requests) ~= "function" then
+		if not require("mare_lib").callable(llm.cancel_side_requests) then
 			return nil, "Cannot switch sessions: side requests cannot be cancelled"
 		end
 		llm:cancel_side_requests(owner)
 	end
-	if compact and type(compact.busy) == "function" and compact:busy() then
-		if type(compact.abort) ~= "function" then
+	if compact and require("mare_lib").callable(compact.busy) and compact:busy() then
+		if not require("mare_lib").callable(compact.abort) then
 			return nil, "Cannot switch sessions: compaction cannot be cancelled"
 		end
 		compact:abort()

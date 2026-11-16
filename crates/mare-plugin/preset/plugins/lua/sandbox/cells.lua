@@ -152,7 +152,7 @@ return function(ctx, run)
 		options.id = id
 		options.cancel = token
 		local channel, channel_error
-		if type(ctx.tools.output_channel) == "function" then
+		if require("mare_lib").callable(ctx.tools.output_channel) then
 			channel, channel_error = ctx.tools:output_channel()
 		else
 			channel_error = "active_output_unavailable"
