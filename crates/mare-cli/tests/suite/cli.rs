@@ -890,4 +890,33 @@ fn non_utf8_cwd_args_do_not_panic_in_startup_or_parse_error() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(!stderr.contains("panicked"), "panic on --json parse error: {stderr}");
     assert_eq!(out.status.code(), Some(2), "expected usage error exit 2, got {:?}: {stderr}", out.status.code());
+
+/// `mare plugins` lists the tree a run with the same flags would start: a user plugin is listed,
+/// and with `--no-plugins` it is not (lazy#51 #4: it used to ignore the global flags).
+#[test]
+fn mare_plugins_follows_the_global_flags() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join("config/plugins/listed-probe");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("init.lua"), r#"return { name = "listed-probe", apply = function() end }"#).unwrap();
+    let ids = |extra: &[&str]| -> Vec<String> {
+        let out = mare_cmd()
+            .args(extra)
+            .args(["plugins", "--json"])
+            .env("MARE_HOME", home.path())
+            .env("MARE_CORDIS_TREE", "1")
+            .current_dir(home.path())
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let dump: Value = serde_json::from_slice(&out.stdout).unwrap();
+        dump.as_array().unwrap().iter().filter_map(|r| r["id"].as_str().map(str::to_owned)).collect()
+    };
+    let all = ids(&[]);
+    assert!(all.iter().any(|i| i == "listed-probe"), "{all:?}");
+    assert!(all.iter().any(|i| i == "llm"), "{all:?}");
+    let none = ids(&["--no-plugins"]);
+    assert!(!none.iter().any(|i| i == "listed-probe"), "{none:?}");
+    assert!(none.iter().any(|i| i == "llm"), "built-ins still run: {none:?}");
 }

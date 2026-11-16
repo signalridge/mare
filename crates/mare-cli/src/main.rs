@@ -167,7 +167,7 @@ fn resolve_mode(cli: &Cli) -> Mode {
     }
 }
 
-fn build_cli_config_and_trust(cli: &Cli, cwd: &Path, mode: Mode) -> (Config, mare_config::trust::Trust, bool, bool) {
+pub(crate) fn build_cli_config_and_trust(cli: &Cli, cwd: &Path, mode: Mode) -> (Config, mare_config::trust::Trust, bool, bool) {
     // Project trust (asks once, interactive modes only), then init.lua (+ trusted .mare/init.lua).
     let no_plugins = cli.no_plugins || cli.clean;
     let cli_trust = if cli.approve {
@@ -263,7 +263,7 @@ fn resolve_prompt(cli: &Cli, cwd: &Path, mode: Mode) -> std::result::Result<Stri
 }
 
 #[allow(clippy::too_many_arguments)]
-fn build_host_options(
+pub(crate) fn build_host_options(
     cli: &Cli,
     cwd: &Path,
     mode: Mode,

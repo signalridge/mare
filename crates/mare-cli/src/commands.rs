@@ -34,8 +34,14 @@ pub(crate) async fn dispatch(cmd: &Cmd, cli: &Cli, cwd: &Path) -> Result<Option<
             Ok(Some(0))
         }
         Cmd::Plugins { dump: _, json } => {
-            let trusted = mare_config::trust::decision(cwd).unwrap_or(false);
-            Ok(Some(crate::plugins_cmd::run(cwd, trusted, *json).await?))
+            // the tree a headless run would start: the same flags (--clean/--no-plugins,
+            // --approve/--no-approve, --set, --model …), config and trust resolution
+            let mode = Mode::Print;
+            let (cfg, trust, trusted, no_plugins) = crate::build_cli_config_and_trust(cli, cwd, mode);
+            let mut opts =
+                crate::build_host_options(cli, cwd, mode, &cfg, &trust, trusted, no_plugins, "", Default::default());
+            opts.args["no_session"] = serde_json::Value::Bool(true);
+            Ok(Some(crate::plugins_cmd::run(opts, *json).await?))
         }
         Cmd::Doctor { fix, json } => {
             let trusted = mare_config::trust::decision(cwd).unwrap_or(false);

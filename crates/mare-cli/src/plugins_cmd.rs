@@ -3,24 +3,13 @@
 //! fiber state, and the services a PENDING plugin still waits for. Read from the `loader` host
 //! plugin's `dump()` (CK-2 interface §4).
 
-use std::path::Path;
-
 use anyhow::{Result, anyhow};
 use mare_host::{Host, HostOptions};
-use mare_shared::ui::Mode;
 use serde_json::Value;
 
-/// Start a host for `cwd` and return the loader's dump as JSON.
-async fn load(cwd: &Path, trusted: bool) -> Result<Value> {
-    let opts = HostOptions {
-        cwd: cwd.to_path_buf(),
-        mode: Mode::Print,
-        config: serde_json::json!({}),
-        load_init: true,
-        project_trusted: trusted,
-        args: serde_json::json!({ "no_session": true }),
-        no_user_plugins: false,
-    };
+/// Start a host with `opts` (built from the command line like a headless run's) and return the
+/// loader's dump as JSON.
+async fn load(opts: HostOptions) -> Result<Value> {
     let host = Host::new(opts).await?;
     // CK-2: the tree runs on the loader only with MARE_CORDIS_TREE=1 until the transition layer
     // carries every built-in (lifecycle.rs); otherwise there is no booted tree to ask
@@ -47,8 +36,8 @@ async fn load(cwd: &Path, trusted: bool) -> Result<Value> {
     Ok(serde_json::from_str(&dump)?)
 }
 
-pub(crate) async fn run(cwd: &Path, trusted: bool, json: bool) -> Result<i32> {
-    let dump = load(cwd, trusted).await?;
+pub(crate) async fn run(opts: HostOptions, json: bool) -> Result<i32> {
+    let dump = load(opts).await?;
     if json {
         println!("{}", serde_json::to_string_pretty(&dump)?);
     } else {
