@@ -1,0 +1,35 @@
+# The boot fragment and the `task` host plugin
+
+`crates/mare-kernel/lua/mare_kernel/boot.lua` builds the cordis host on `mare.task` and the root
+context, uses the host plugins (`task`, `loader`), and wraps old-style plugin definitions in the
+transition layer (`legacy.lua`). Types: `types/mare/host/kernel.lua`.
+
+## Primitives
+
+The boot fragment receives `prims` from Rust (`lua_env/cordis_host.rs`). Host plugins get the
+typed part as their config. Not listed (the boot fragment's own): `capture`, `spawn_root`, and
+`run_root`.
+
+| entry | |
+|---|---|
+| `handler_failed(plugin, what, err)` | report a plugin callback's error: problem line, log, `kernel/error` |
+| `mark_active(name, owner \| nil)` | transitional: the kernel's active set follows the fibers |
+
+The owner, event, definition and reload tables are in [the prims types](../../../crates/mare-plugin/preset/types/mare/host/prims.lua). The rows are in [the loader host plugin](host-loader.md).
+
+## Start and reload
+
+`booted.start()` and `booted.reload(name, targets)` run in the host's own context
+(`prims.run_root`). A reload triggered by a restricted peer or from inside a tool does not pass
+that caller's grant to the fibers it rebuilds (CK-1 M3).
+
+- `reload(name)` of a running plugin: `loader:replace`. If the new definition fails, the old
+  one is put back.
+- Otherwise, the rows leave the tree one at a time, last row first: first the rows that are
+  gone, then `targets`. Then the full row list builds each target again from its new definition
+  and config.
+
+## `task`
+
+`ctx:after(ms, fn)`, `ctx:every(ms, fn)` and `ctx:spawn(fn, ...)` start tasks owned by the
+caller's fiber; they are aborted when it unloads. Every plugin component injects `task`.

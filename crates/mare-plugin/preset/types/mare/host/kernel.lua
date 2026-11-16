@@ -1,0 +1,46 @@
+---@meta _
+-- The boot fragment's own capability entries in `config.prims` (SPEC 3.0, CK-1 M11), and the
+-- `task` host plugin's service. Public primitives for host plugins only: never a global, never
+-- requirable. `prims.spawn_root`, `prims.run_root` and `prims.capture` stay the boot fragment's
+-- and are not listed. The owner, event, definition and reload tables: types/mare/host/prims.lua;
+-- rows: types/mare/host/loader.lua. Doc: docs/en/extend/host-kernel.md.
+
+--- `config.prims`, the boot fragment's entries.
+---@class mare.host.KernelPrims
+local KernelPrims = {}
+
+--- Report a plugin callback's error as the kernel does for its own callbacks: a problem line,
+--- the log, and a `kernel/error` event (`what` names the callback, e.g. `"cleanup"`).
+---@param plugin string
+---@param what string
+---@param err string
+function KernelPrims.handler_failed(plugin, what, err) end
+
+--- Transitional (CK-2, removed when the plugin-state work lands): mark plugin `name` active with
+--- its owner id in the kernel's active set, or inactive with `nil`.
+---@param name string
+---@param owner integer|nil
+function KernelPrims.mark_active(name, owner) end
+
+--- The `task` service (`mare_kernel.plugins.task`): tasks owned by the caller's fiber, aborted
+--- when it unloads. Mixed into contexts as `ctx:after`, `ctx:every`, `ctx:spawn`; a component
+--- reads them through its inject (the transition layer injects `task` into every plugin).
+---@class mare.host.Task
+local Task = {}
+
+--- Run `fn` once after `ms` milliseconds.
+---@param ms number
+---@param fn fun()
+---@return mare.Task
+function Task:after(ms, fn) end
+
+--- Run `fn` every `ms` milliseconds until it returns false or the fiber unloads.
+---@param ms number
+---@param fn fun(): boolean|nil
+---@return mare.Task
+function Task:every(ms, fn) end
+
+--- Start `fn(...)` as a task owned by the caller's fiber.
+---@param fn fun(...)
+---@return mare.Task
+function Task:spawn(fn, ...) end

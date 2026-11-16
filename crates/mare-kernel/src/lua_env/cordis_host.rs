@@ -171,6 +171,15 @@ pub(crate) fn prims(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> mlua::Re
         })?,
     )?;
     let root = Scope::root(kernel);
+    // CK-1 M3: the tree's own work (start, reload) runs in the host's context and waits for it, so
+    // a reload triggered by a restricted peer or a tool does not fix its grant into the new fibers
+    let in_root = root.clone();
+    t.set(
+        "run_root",
+        lua.create_async_function(move |lua, (f, args): (Function, MultiValue)| {
+            in_root.clone().run(lua, f, args)
+        })?,
+    )?;
     t.set("spawn_root", lua.create_function(move |lua, f: Function| root.spawn(lua, f, "cordis.task"))?)?;
     Ok(t)
 }
@@ -249,6 +258,39 @@ mod tests {
                     tokio::task::yield_now().await;
                 }
                 assert_eq!(*seen.borrow(), vec![(true, true), (true, true), (false, false)]);
+            })
+            .await;
+    }
+
+    /// CK-1 M3: work run through `prims.run_root` (boot.lua's start and reload) runs, and
+    /// captures, the host's own context even when a restricted peer inside a tool triggered it:
+    /// fibers built there do not inherit the trigger's grant.
+    #[tokio::test]
+    async fn run_root_sheds_the_triggers_grant_and_tool_context() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let seen = Rc::new(std::cell::RefCell::new(Vec::new()));
+                let lua = lua_with_probe(seen.clone());
+                let trigger: Function = lua
+                    .load(
+                        r#"return function()
+                            probe()
+                            prims.run_root(function()
+                                probe()
+                                local scope = prims.capture()
+                                scope:run(probe)
+                            end)
+                        end"#,
+                    )
+                    .eval()
+                    .unwrap();
+                let tool_ctx = lua.create_table().unwrap();
+                let grant: authority::Grant = Rc::new(|_, _, _| false);
+                authority::scope(grant, async {
+                    exec_ctx::run_in(&lua, tool_ctx, trigger, MultiValue::new()).await.unwrap()
+                })
+                .await;
+                assert_eq!(*seen.borrow(), vec![(true, true), (false, false), (false, false)]);
             })
             .await;
     }

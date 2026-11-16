@@ -139,7 +139,7 @@ return function(prims)
 		return root.reflect:get(name, false)
 	end
 
-	function booted.start()
+	local function start()
 		loader():apply_rows(rows()):await()
 		return { failures = failed() }
 	end
@@ -154,7 +154,7 @@ return function(prims)
 	-- definition fails, the old one is put back). Otherwise: the rows without the targets first
 	-- (the loader disposes them and waits; cordis unloads dependents before their providers), then
 	-- the whole row list, which builds each target again from its new definition and config.
-	function booted.reload(name, targets)
+	local function reload(name, targets)
 		local list = rows()
 		local failures = {}
 		local running = false
@@ -213,6 +213,18 @@ return function(prims)
 		end
 		return { applied = applied, failures = failures }
 	end
+	-- CK-1 M3: start and reload run in the host's own context (prims.run_root), so the fibers they
+	-- build capture the root scope, never the grant of whoever triggered the reload
+	local function inRoot(fn)
+		return function(...)
+			if prims.run_root then
+				return prims.run_root(fn, ...)
+			end
+			return fn(...)
+		end
+	end
+	booted.start = inRoot(start)
+	booted.reload = inRoot(reload)
 	hooks.reload = booted.reload
 
 	return booted
