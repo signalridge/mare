@@ -74,7 +74,7 @@ async fn a_terminal_under_a_policy_is_confined() {
         let (ok, msg): (bool, String) = eval(
             &h,
             r#"local ok, p = pcall(mare.pty.spawn, { cmd = "sh", args = { "-c", "echo ok > in-pty.txt; echo x > " .. OUTSIDE .. "; " .. SOCK .. "; echo done" },
-                   sandbox = "workspace-write" })
+                   sandbox = { level = "workspace-write", exclude_tmpdir_env_var = true, exclude_slash_tmp = true } })
                if not ok then return false, tostring(p) end
                local seen = ""
                while true do

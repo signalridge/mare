@@ -171,19 +171,23 @@ async fn dangling_symlinks_count_as_outside_the_sandbox() {
         let env = TestEnv::new().await;
         let h = host(&env).await;
         let outside = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
-        let target = dunce::canonicalize(outside.path()).unwrap().join("created-through-link");
+        let out_dir = dunce::canonicalize(outside.path()).unwrap();
+        let target = out_dir.join("created-through-link");
         std::os::unix::fs::symlink(&target, env.cwd.join("link")).unwrap();
         global(&h, "CWD", env.cwd.to_string_lossy().to_string());
-        let (checked, wrote): (bool, String) = eval(
+        global(&h, "OUT", out_dir.to_string_lossy().to_string());
+        let (direct, checked, wrote): (bool, bool, String) = eval(
             &h,
-            r#"local pol = { level = "workspace-write", exclude_tmpdir_env_var = true, exclude_slash_tmp = true }
+            r#"local pol = { level = "workspace-write", writable = { OUT }, exclude_tmpdir_env_var = true, exclude_slash_tmp = true }
+               local d = mare.proc.sandbox.check("write", OUT .. "/direct", pol)
                local c = mare.proc.sandbox.check("write", CWD .. "/link", pol)
                local _, err = mare.exec.run({ cwd = CWD, sandbox = pol }, function()
                    return pcall(mare.fs.write, CWD .. "/link", "x")
                end)
-               return c, tostring(err)"#,
+               return d, c, tostring(err)"#,
         )
         .await;
+        assert!(direct, "the explicit target parent directory is writable");
         assert!(!checked, "a dangling link inside the workspace is not writable");
         assert!(wrote.contains("denied"), "{wrote}");
         assert!(!target.exists());
