@@ -179,7 +179,14 @@ async fn read_all(this: &Response) -> mlua::Result<Vec<u8>> {
     let mut out = Vec::new();
     if let Some(mut s) = g.take() {
         while let Some(c) = next_watched(this, &mut s).await? {
-            out.extend_from_slice(&c.map_err(|e| rt_err(format!("{TRANSPORT}{e}")))?);
+            let b = c.map_err(|e| {
+                if e.is_timeout() {
+                    rt_err(format!("{TRANSPORT}request timed out: {e}"))
+                } else {
+                    rt_err(format!("{TRANSPORT}{e}"))
+                }
+            })?;
+            out.extend_from_slice(&b);
         }
     }
     Ok(out)

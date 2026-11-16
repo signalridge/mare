@@ -12,17 +12,57 @@ local LIMITS = {
 return {
 	name = "web-fetch-http",
 	inject = { "web" },
-	config = {
-		max_response_bytes = 5000000,
-		max_output_bytes = 100000,
-		timeout_ms = 30000,
-		max_redirects = 5,
-		redirect = "same-origin",
-		user_agent = "mare-web-fetch/1",
-		max_url_length = 8192,
-		max_html_tags = 100000,
-		max_html_nodes = 50000,
-		max_html_depth = 128,
+	config_schema = {
+		max_response_bytes = {
+			type = "integer",
+			default = 5000000,
+			desc = "Maximum raw HTTP response body size in bytes.",
+		},
+		max_output_bytes = {
+			type = "integer",
+			default = 100000,
+			desc = "Maximum extracted text/markdown output size in bytes.",
+		},
+		timeout_ms = {
+			type = "integer",
+			default = 30000,
+			desc = "Overall fetch request timeout in milliseconds.",
+		},
+		max_redirects = {
+			type = "integer",
+			default = 5,
+			desc = "Maximum number of HTTP redirects to follow.",
+		},
+		redirect = {
+			type = "string",
+			default = "same-origin",
+			desc = "Redirect policy: same-origin, follow, or manual.",
+		},
+		user_agent = {
+			type = "string",
+			default = "mare-web-fetch/1",
+			desc = "User-Agent header sent on fetch requests.",
+		},
+		max_url_length = {
+			type = "integer",
+			default = 8192,
+			desc = "Maximum allowed URL length in bytes.",
+		},
+		max_html_tags = {
+			type = "integer",
+			default = 100000,
+			desc = "Maximum HTML tag count parsed during conversion.",
+		},
+		max_html_nodes = {
+			type = "integer",
+			default = 50000,
+			desc = "Maximum DOM node count traversed during conversion.",
+		},
+		max_html_depth = {
+			type = "integer",
+			default = 128,
+			desc = "Maximum DOM nesting depth during conversion.",
+		},
 	},
 	apply = function(ctx, cfg)
 		for key, bounds in pairs(LIMITS) do

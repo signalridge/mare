@@ -11,7 +11,7 @@ fn kind_name(kind: &proto::WebKind) -> &'static str {
 pub(super) async fn inspect(conn: &Rc<Conn>, method: &str, kind: proto::WebKind) -> Result<J> {
     let lua = conn.host.lua();
     let args = MultiValue::from_vec(vec![Value::String(lua.create_string(kind_name(&kind))?)]);
-    let result = conn.host.call_service("web", method, args).await?;
+    let result = conn.host.call_service("web", method, args).await.map_err(|e| map_web_error(lua, e))?;
     Ok(lua_to_json(lua, result.into_iter().next().unwrap_or(Value::Nil))?)
 }
 
@@ -31,7 +31,11 @@ pub(super) async fn invoke(conn: &Rc<Conn>, kind: proto::WebKind, request: J, ti
     let call = conn.host.call_service_confined("web", kind_name(&kind), args);
     tokio::pin!(call);
     let interrupted = tokio::select! {
-        value = &mut call => return checked_result(&kind, lua_to_json(lua, value?.into_iter().next().unwrap_or(Value::Nil))?),
+        value = &mut call => {
+            let value = value.map_err(|e| map_web_error(lua, e))?;
+            return checked_result(&kind, lua_to_json(lua, value.into_iter().next().unwrap_or(Value::Nil))?)
+                .map_err(|e| map_web_error(lua, e));
+        }
         _ = parent.cancelled() => ("cancelled", "WEB_CANCELLED"),
         _ = tokio::time::sleep(Duration::from_millis(timeout)) => ("timed_out", "WEB_TIMEOUT"),
     };
@@ -130,4 +134,43 @@ pub(super) async fn unregister(conn: &Rc<Conn>, params: proto::WebBackendParams)
 /// A web call cancelled by its parent: `cancelled` for every caller.
 fn web_cancelled() -> mare_shared::errors::Coded {
     mare_shared::errors::Coded { code: "cancelled", message: "WEB_CANCELLED".into() }
+}
+
+/// Map `WEB_*` domain errors from the `web` service to SPEC 5.8.1 core codes so their structured
+/// `WEB_*` message is preserved across RPC instead of being masked as `internal`.
+fn map_web_error(lua: &mlua::Lua, err: anyhow::Error) -> anyhow::Error {
+    if err.chain().any(|c| {
+        c.is::<mare_kernel::ServiceCallError>()
+            || c.is::<mare_shared::errors::Coded>()
+            || c.downcast_ref::<mlua::Error>().is_some_and(|l| l.downcast_ref::<mare_shared::errors::Coded>().is_some())
+    }) {
+        return err;
+    }
+    let err = super::coded(lua, err);
+    if err.chain().any(|c| c.is::<mare_kernel::ServiceCallError>()) {
+        return err;
+    }
+    let msg = mare_shared::errors::internal_message(&err.to_string());
+    let code = if msg.starts_with("WEB_BLOCKED_URL") || msg.starts_with("WEB_DENIED") {
+        "denied"
+    } else if msg.starts_with("WEB_CANCELLED") || msg.starts_with("WEB_ABORTED") {
+        "cancelled"
+    } else if msg.starts_with("WEB_TIMEOUT") || msg.starts_with("WEB_CALLBACK_TIMEOUT") {
+        "timed_out"
+    } else if msg.starts_with("WEB_INVALID_") || msg.starts_with("WEB_DUPLICATE_PROVIDER") {
+        "invalid_arguments"
+    } else if msg.starts_with("WEB_UNSUPPORTED_") {
+        "unsupported"
+    } else if msg.starts_with("WEB_DECODE_ERROR")
+        || msg.starts_with("WEB_HTML_ERROR")
+        || msg.starts_with("WEB_RESPONSE_TOO_LARGE")
+        || msg.starts_with("WEB_RESULT_TOO_LARGE")
+    {
+        "invalid_result"
+    } else if msg.starts_with("WEB_") {
+        "unavailable"
+    } else {
+        return err;
+    };
+    anyhow::Error::new(mare_shared::errors::Coded { code, message: msg })
 }

@@ -642,3 +642,80 @@ fn no_test_bypasses_http_entry() {
     }
     assert!(violations.is_empty(), "HTTP entry bypasses found:\n{}", violations.join("\n"));
 }
+
+#[tokio::test]
+async fn stream_cancel_token_and_overall_deadline_both_enforce_termination() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let srv = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = srv.local_addr().unwrap().port();
+            tokio::spawn(async move {
+                while let Ok((mut s, _)) = srv.accept().await {
+                    tokio::spawn(async move {
+                        let mut buf = [0u8; 1024];
+                        let _ = s.read(&mut buf).await;
+                        if s.write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n").await.is_err() {
+                            return;
+                        }
+                        for _ in 0..50 {
+                            if s.write_all(b"1\r\na\r\n").await.is_err() {
+                                break;
+                            }
+                            tokio::time::sleep(Duration::from_millis(30)).await;
+                        }
+                        let _ = s.write_all(b"0\r\n\r\n").await;
+                    });
+                }
+            });
+
+            let lua = Lua::new();
+            let mare = lua.create_table().unwrap();
+            crate::task::install(&lua, &mare).unwrap();
+            install(&lua, &mare).unwrap();
+            lua.globals().set("mare", mare).unwrap();
+            lua.globals().set("URL", format!("http://127.0.0.1:{port}/slow")).unwrap();
+
+            // 1. Cancel token terminates an active stream immediately even with a long overall deadline.
+            let t0 = std::time::Instant::now();
+            let (first_chunk, cancel_ok, cancel_err): (String, bool, String) = lua
+                .load(
+                    r#"
+                    local tok = mare.task.token()
+                    local r = mare.http.request({ url = URL, cancel = tok, timeout_ms = 5000, idle_timeout_ms = 5000 })
+                    local first = r:read()
+                    mare.task.spawn(function()
+                        mare.task.sleep(40)
+                        tok:cancel()
+                    end)
+                    local ok, err = pcall(function() return r:text() end)
+                    return first, ok, tostring(err)
+                    "#,
+                )
+                .eval_async()
+                .await
+                .unwrap();
+            assert_eq!(first_chunk, "a");
+            assert!(!cancel_ok && cancel_err.contains("aborted"), "expected aborted error, got: {cancel_err}");
+            assert!(t0.elapsed() < Duration::from_secs(2), "cancel must abort promptly, took {:?}", t0.elapsed());
+
+            // 2. Overall deadline terminates a slowly-streaming response even when chunks keep arriving under idle_timeout_ms.
+            let t1 = std::time::Instant::now();
+            let (dl_ok, dl_err): (bool, String) = lua
+                .load(
+                    r#"
+                    local tok = mare.task.token()
+                    local r = mare.http.request({ url = URL, cancel = tok, timeout_ms = 120, idle_timeout_ms = 500 })
+                    local ok, err = pcall(function() return r:text() end)
+                    return ok, tostring(err)
+                    "#,
+                )
+                .eval_async()
+                .await
+                .unwrap();
+            assert!(!dl_ok && dl_err.contains("request timed out"), "expected request timed out, got: {dl_err}");
+            assert!(t1.elapsed() < Duration::from_secs(2), "deadline must fire promptly, took {:?}", t1.elapsed());
+        })
+        .await;
+}

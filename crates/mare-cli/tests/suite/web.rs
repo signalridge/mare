@@ -11,7 +11,8 @@ async fn web_service_contract_runs_in_child_headless_and_rpc_hosts() {
     local(async {
         for mode in [mare_shared::ui::Mode::Child, mare_shared::ui::Mode::Print, mare_shared::ui::Mode::Rpc] {
             let env = TestEnv::new().await;
-            let mut builder = env.host().no_session().config(json!({"builtins": {"disabled": ["web-fetch-http"]}}));
+            let mut builder =
+                env.host().no_session().config(json!({"plugins": {"web-fetch-http": {"enabled": false}}}));
             builder.opts.mode = mode;
             let h = builder.build().await;
             expose(&h);
@@ -136,7 +137,7 @@ async fn web_registry_selects_at_execution_and_revokes_inflight_calls() {
             .host()
             .user_plugins()
             .no_session()
-            .config(json!({"builtins": {"disabled": ["web-fetch-http"]}}))
+            .config(json!({"plugins": {"web-fetch-http": {"enabled": false}}}))
             .build()
             .await;
         expose(&h);
@@ -232,11 +233,8 @@ async fn web_remote_backend_refused_inside_sandbox_execution() {
 fn web_rpc_providers_selection_register_call_unregister_and_cancel() {
     let home = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(home.path().join("config")).unwrap();
-    std::fs::write(
-        home.path().join("config/init.lua"),
-        r#"mare.setup({ builtins = { disabled = { "web-fetch-http" } } })"#,
-    )
-    .unwrap();
+    std::fs::write(home.path().join("config/init.lua"), r#"mare.plugin("web-fetch-http", { enabled = false })"#)
+        .unwrap();
     let mut child = mare_cmd()
         .args(["--model", "faux/echo", "--no-session", "--yolo", "--rpc"])
         .env("MARE_HOME", home.path())
@@ -459,7 +457,7 @@ async fn web_rpc_builtin_http_text_works_by_default() {
     server.route("/page", vec![resp_with(200, "text/html; charset=utf-8", "<h1>Hello</h1><p>World</p>")]);
 
     let home = tempfile::tempdir().unwrap();
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(["--model", "faux/echo", "--no-session", "--yolo", "--rpc"])
         .env("MARE_HOME", home.path())
         .stdin(Stdio::piped())
@@ -826,7 +824,7 @@ async fn web_fetch_rpc_enforces_readonly_approvals_ssrf_and_redirects() {
         )
         .unwrap();
 
-        let mut child = Command::new(mare_bin())
+        let mut child = mare_cmd()
             .args([
                 "--rpc",
                 "--permission",
@@ -912,7 +910,7 @@ async fn web_fetch_rpc_enforces_readonly_approvals_ssrf_and_redirects() {
         )
         .unwrap();
 
-        let mut child = Command::new(mare_bin())
+        let mut child = mare_cmd()
             .args([
                 "--rpc",
                 "--permission",
