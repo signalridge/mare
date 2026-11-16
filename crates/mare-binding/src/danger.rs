@@ -206,8 +206,9 @@ fn exec_match(argv: &[String], depth: usize, windows: bool) -> Option<Match> {
         // wrappers that run their operand: skip their own options (and option values), then
         // check the wrapped command
         _ if is_wrapper(&cmd) => {
-            let i = wrapped_start(&cmd, rest);
-            return exec_match(&rest[i.min(rest.len())..], depth + 1, windows);
+            if let Some(i) = wrapped_start(&cmd, rest) {
+                return exec_match(&rest[i.min(rest.len())..], depth + 1, windows);
+            }
         }
         // find … -delete, find … -exec[dir] <cmd> … ;|+
         "find" => {
@@ -297,15 +298,39 @@ pub fn unwrap_argv(argv: &[String]) -> Vec<String> {
         if !is_wrapper(&name) || rest.len() < 2 {
             break;
         }
-        let offset = wrapped_start(&name, &rest[1..]);
+        let Some(offset) = wrapped_start(&name, &rest[1..]) else {
+            break;
+        };
         rest = &rest[(1 + offset).min(rest.len())..];
     }
     rest.to_vec()
 }
 
+/// `command -v` / `command -V` (including combined flags like `-pv`) is a lookup/query, not
+/// command execution.
+fn is_command_query(rest: &[String]) -> bool {
+    for a in rest {
+        if a == "--" {
+            return false;
+        }
+        if a.starts_with('-') && a.len() > 1 {
+            if !a.starts_with("--") && a[1..].contains(['v', 'V']) {
+                return true;
+            }
+        } else {
+            return false;
+        }
+    }
+    false
+}
+
 /// Index of the wrapped command in a wrapper's arguments: its options, the values of options
-/// that take one, `NAME=value` (env) and the duration (timeout) are skipped.
-fn wrapped_start(wrapper: &str, rest: &[String]) -> usize {
+/// that take one, `NAME=value` (env) and the duration (timeout) are skipped. Returns `None` when
+/// the invocation is not a command-execution wrapper (e.g. `command -v` / `command -V`).
+fn wrapped_start(wrapper: &str, rest: &[String]) -> Option<usize> {
+    if wrapper == "command" && is_command_query(rest) {
+        return None;
+    }
     let takes_value: &[&str] = match wrapper {
         "sudo" => &["-u", "-g", "-U", "-C", "-D", "-h", "-p", "-r", "-t", "-T", "--user", "--group"],
         "doas" => &["-u", "-C"],
@@ -320,7 +345,7 @@ fn wrapped_start(wrapper: &str, rest: &[String]) -> usize {
     let mut i = 0;
     while let Some(a) = rest.get(i) {
         if a == "--" {
-            return i + 1;
+            return Some(i + 1);
         }
         if takes_value.contains(&a.as_str()) {
             i += 2;
@@ -329,12 +354,12 @@ fn wrapped_start(wrapper: &str, rest: &[String]) -> usize {
         } else if wrapper == "env" && a.split_once('=').is_some_and(|(n, _)| !n.is_empty()) {
             i += 1;
         } else if wrapper == "timeout" && a.trim_end_matches(['s', 'm', 'h', 'd']).parse::<f64>().is_ok() {
-            return i + 1;
+            return Some(i + 1);
         } else {
             break;
         }
     }
-    i
+    Some(i)
 }
 
 /// `-f` / `--force` before `--`, or any operand that is an unexpanded variable / substitution.
@@ -509,9 +534,20 @@ mod tests {
             "find . -name x",
             "busybox --list",
             "busybox echo ok",
+            "command -v rm -rf /",
+            "command -V rm -rf /",
         ] {
             assert_eq!(bash(s), None, "{s}");
         }
+        assert_eq!(bash("command rm -rf /tmp/x"), Some(Match::ForcedRm));
+        assert_eq!(
+            unwrap_argv(&["command", "-v", "sh", "git"].map(str::to_string)),
+            vec!["command", "-v", "sh", "git"]
+        );
+        assert_eq!(
+            unwrap_argv(&["command", "sh", "-c", "rm -rf dist"].map(str::to_string)),
+            vec!["sh", "-c", "rm -rf dist"]
+        );
     }
 
     #[test]

@@ -1421,3 +1421,32 @@ async fn forbidden_segment_after_mid_word_hash_or_non_analyzable_stays_deny() {
     })
     .await
 }
+
+#[tokio::test]
+async fn command_v_lookup_is_allowed_while_command_sh_c_triggers_fallback() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(
+            &env,
+            true,
+            json!({ "preset": "full-access", "rules": [{ "argv": ["git", "push"], "decision": "forbidden" }] }),
+            json!({ "no_session": true }),
+        )
+        .await;
+        exec(&h, VOTE).await;
+        let (cmd_v, cmd_cap_v, cmd_sh_c): (String, String, String) = eval(
+            &h,
+            r#"
+            return VOTE(BASH("command -v sh git")).decision,
+                   VOTE(BASH("command -V sh git")).decision,
+                   VOTE(BASH("command sh -c \"rm -rf dist\"")).decision
+            "#,
+        )
+        .await;
+        h.shutdown().await;
+        assert_eq!(cmd_v, "allow", "command -v sh git is a benign lookup, not a wrapped shell");
+        assert_eq!(cmd_cap_v, "allow", "command -V sh git is a benign lookup, not a wrapped shell");
+        assert_eq!(cmd_sh_c, "ask", "command sh -c \"rm -rf dist\" must still trigger wrapped-shell fallback");
+    })
+    .await
+}

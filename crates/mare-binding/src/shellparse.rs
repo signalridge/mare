@@ -585,6 +585,15 @@ mod tests {
         }
         assert!(bash("env FOO=1 ls -l").analyzable, "a wrapper around a plain command stays analyzable");
         assert!(bash("busybox ls -l").analyzable, "busybox around a plain command stays analyzable");
+        for cmd in ["command -v sh git", "command -V sh git", "command -pv sh git"] {
+            let p = bash(cmd);
+            assert!(p.analyzable, "{cmd} is a lookup query, not a wrapped shell: {p:?}");
+        }
+        let wrapped_cmd = bash("command sh -c 'rm -rf dist'");
+        assert!(
+            !wrapped_cmd.analyzable && wrapped_cmd.reason.as_deref() == Some("shell behind a command wrapper"),
+            "{wrapped_cmd:?}"
+        );
     }
 
     #[test]
