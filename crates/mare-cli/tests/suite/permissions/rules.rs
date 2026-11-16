@@ -595,3 +595,47 @@ async fn early_denials_are_recorded() {
     })
     .await
 }
+
+/// A forbidden rule holds for every spelling the shell turns into the same argv: an escaped or
+/// quoted later word, quotes glued inside a word, a brace expansion (test-corpus/permissions.md
+/// #1/#2; Codex shell-command/src/bash.rs:421/:474 parse-to-literal checks). Under full-access,
+/// where `git push` itself is allowed (the control below), the rule is the only thing in the way:
+/// each spelling must be denied (recognized) or asked (not analyzable), never allowed.
+#[tokio::test]
+#[ignore = "known: PERM-ESCAPE"]
+async fn forbidden_rules_hold_against_escaped_quoted_and_expanded_words() {
+    local(async {
+        let env = TestEnv::new().await;
+        let spellings = r#"{ "git push", "git pu\\sh", "git 'push'", "git \"push\"", "git p'us'h", "git pu\"\"sh",
+                             "git p{ush,}", "gi\\t pu\\sh", "\\git push" }"#;
+        let votes = |rules: Value| {
+            let env = &env;
+            async move {
+                let h =
+                    host(env, true, json!({ "preset": "full-access", "rules": rules }), json!({ "no_session": true }))
+                        .await;
+                exec(&h, VOTE).await;
+                let votes: Vec<String> = eval(
+                    &h,
+                    &format!(
+                        r#"local out = {{}}
+                       for _, s in ipairs({spellings}) do
+                           out[#out + 1] = s .. " => " .. tostring(VOTE(BASH(s)).decision)
+                       end
+                       return out"#
+                    ),
+                )
+                .await;
+                h.shutdown().await;
+                votes
+            }
+        };
+        // control: without the rule, full-access runs `git push` (so the rule is what stops it)
+        let free = votes(json!([])).await;
+        assert!(free[0].ends_with("=> allow"), "full-access must allow plain git push: {free:?}");
+        let ruled = votes(json!([{ "argv": ["git", "push"], "decision": "forbidden" }])).await;
+        let allowed: Vec<_> = ruled.iter().filter(|v| v.ends_with("=> allow")).collect();
+        assert!(allowed.is_empty(), "a forbidden command ran under another spelling: {allowed:?} (all: {ruled:?})");
+    })
+    .await
+}
