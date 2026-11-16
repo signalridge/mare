@@ -1015,10 +1015,17 @@ async fn overflow_reports_a_stage_exception_even_after_persisted_progress() {
         let h = env.host().faux(script).config(cfg).build().await;
         expose(&h);
         global(&h, "K", h.service_table("compact").unwrap());
+        global(&h, "L", h.service_table("llm").unwrap());
         h.prompt("read big.txt", json!({})).await.unwrap();
         exec(
             &h,
             r#"AFTER = {}
+               AGENT_REQUESTS = 0
+               local stream = L.stream
+               L.stream = function(self, caller, req, sink)
+                   if req.purpose == "agent" then AGENT_REQUESTS = AGENT_REQUESTS + 1 end
+                   return stream(self, caller, req, sink)
+               end
                C:on("compact/after", function(e) AFTER[#AFTER + 1] = e end)
                K:register_stage(nil, "boom", function() error("mkdir: permission denied", 0) end)"#,
         )
@@ -1030,6 +1037,8 @@ async fn overflow_reports_a_stage_exception_even_after_persisted_progress() {
         assert!(!compact_ok, "the overflow compaction must report failure");
         assert!(compact_err.contains("mkdir: permission denied"), "the stage error is reported: {compact_err}");
         assert_ne!(res["text"], "MUST NOT BE SENT AGAIN", "the request must not be retried: {res}");
+        // b25: counted at the LLM service — the overflowed request is the turn's only one
+        assert_eq!(eval::<i64>(&h, "return AGENT_REQUESTS").await, 1, "no model request after the failed compaction");
         let (pruned, path): (bool, String) = eval(
             &h,
             "return mare.json.encode(A:messages(nil)):find('tool result middle pruned', 1, true) ~= nil, S:info(nil).path",
