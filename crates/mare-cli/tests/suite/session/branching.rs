@@ -537,19 +537,19 @@ async fn undo_across_compactions_restores_branch_settings_for_requests_forks_and
         global(&h, "CM", h.service_table("commands").unwrap());
         global(&h, "P", path.to_string_lossy().to_string());
         exec(&h, "S:load(nil, P)").await;
-        assert_eq!(eval::<String>(&h, "return L:current(nil).ref").await, "faux/echo2");
+        assert_eq!(eval::<String>(&h, "return L:current().ref").await, "faux/echo2");
         exec(&h, "CM:run(nil, '/undo 2')").await;
         wait_until(WAIT_SECS, "undo across both compactions", || {
             let h = h.clone();
             async move { eval::<Option<String>>(&h, "return ED").await.as_deref() == Some("second") }
         }).await;
         let state: (String, String, String, String, i64) = eval(&h,
-            "return L:current(nil).ref, L:raw_effort(nil), mare.proc.sandbox.current().level, T:cwd(), #A:messages(nil)").await;
+            "return L:current().ref, L:raw_effort(), mare.proc.sandbox.current().level, T:cwd(), #A:messages(nil)").await;
         assert_eq!(state, ("faux/echo".into(), "high".into(), "read-only".into(), branch_dir.to_string_lossy().into_owned(), 2));
         // Fork the completed selected point, then prove its older root settings survived.
         let fork: String = eval(&h, "S:fork(nil, nil, true); return S:info(nil).path").await;
         let root: (String, String, String, i64) = eval(&h,
-            "S:set_leaf(nil, nil); return L:current(nil).ref, L:raw_effort(nil), mare.proc.sandbox.current().level, #A:messages(nil)").await;
+            "S:set_leaf(nil, nil); return L:current().ref, L:raw_effort(), mare.proc.sandbox.current().level, #A:messages(nil)").await;
         assert_eq!(root, ("faux/echo".into(), "low".into(), "workspace-write".into(), 0));
         exec(&h, "S:set_leaf(nil, 'a1')").await;
         h.shutdown().await;
@@ -561,7 +561,7 @@ async fn undo_across_compactions_restores_branch_settings_for_requests_forks_and
         global(&h, "T", h.service_table("tools").unwrap());
         global(&h, "P", fork);
         exec(&h, r#"S:load(nil, P)
-            local p = L:provider(nil, 'faux')
+            local p = L:provider('faux')
             p.stream = function(req)
                 OBSERVED = { req.model.ref, req.effort, mare.proc.sandbox.current().level, T:cwd(), #req.messages }
                 return {role='assistant', content={{type='text', text='verified'}}, stop_reason='stop', usage={input=1, output=1}}
@@ -628,9 +628,9 @@ async fn cancelled_leaf_navigation_finishes_settings_before_admitting_another_re
         expose(&h);
         global(&h, "L", h.service_table("llm").unwrap());
         h.prompt("first", json!({})).await.unwrap();
-        exec(&h, "L:set_effort(nil, 'high', {save=false}); TARGET = S:info(nil).leaf").await;
+        exec(&h, "L:set_effort('high', {save=false}); TARGET = S:info(nil).leaf").await;
         h.prompt("second", json!({})).await.unwrap();
-        exec(&h, "L:set_effort(nil, 'low', {save=false})").await;
+        exec(&h, "L:set_effort('low', {save=false})").await;
         let finished: bool = eval(
             &h,
             r#"
@@ -649,7 +649,7 @@ async fn cancelled_leaf_navigation_finishes_settings_before_admitting_another_re
             async move { !eval::<bool>(&h, "return S:switching(nil)").await }
         })
         .await;
-        assert_eq!(eval::<String>(&h, "return L:raw_effort(nil)").await, "high");
+        assert_eq!(eval::<String>(&h, "return L:raw_effort()").await, "high");
         let after = h.prompt("after restoration", json!({})).await.unwrap();
         assert_eq!(after["text"], "after", "{after}");
         h.shutdown().await;
@@ -667,9 +667,9 @@ async fn leaf_navigation_failure_after_model_mutation_blocks_future_requests() {
         expose(&h);
         global(&h, "L", h.service_table("llm").unwrap());
         h.prompt("first", json!({})).await.unwrap();
-        exec(&h, "L:set_effort(nil, 'high', {save=false}); TARGET = S:info(nil).leaf").await;
+        exec(&h, "L:set_effort('high', {save=false}); TARGET = S:info(nil).leaf").await;
         h.prompt("second", json!({})).await.unwrap();
-        exec(&h, "L:set_effort(nil, 'low', {save=false})").await;
+        exec(&h, "L:set_effort('low', {save=false})").await;
         let (ok, error, blocked): (bool, String, bool) = eval(
             &h,
             r#"
@@ -724,7 +724,7 @@ async fn navigation_retains_cli_model_precedence_and_filters_metadata_to_the_sel
             S:load(nil, P)
             S:set_leaf(nil, 'a1')
             local selected = S:records(nil, 'permission/preset', {current=true})
-            return L:current(nil).ref, selected[#selected].preset, #S:records(nil, 'permission/preset')
+            return L:current().ref, selected[#selected].preset, #S:records(nil, 'permission/preset')
         "#,
         )
         .await;
@@ -787,7 +787,7 @@ async fn first_input_persists_initial_model_and_effort_on_root_for_undo_and_bran
             "expected root model entry on disk: {disk_lines:?}"
         );
 
-        exec(&h, "L:set_effort(nil, 'high'); L:set_model(nil, 'faux/echo2')").await;
+        exec(&h, "L:set_effort('high'); L:set_model('faux/echo2')").await;
         assert_eq!(h.prompt("second", json!({})).await.unwrap()["text"], "second answer");
         let second_leaf: String = eval(&h, "return S:info(nil).leaf").await;
 
@@ -799,17 +799,17 @@ async fn first_input_persists_initial_model_and_effort_on_root_for_undo_and_bran
         .await;
         let root_state: (Option<String>, String, String, i64) = eval(
             &h,
-            "return S:info(nil).leaf, L:current(nil).ref, L:raw_effort(nil), #A:messages(nil)",
+            "return S:info(nil).leaf, L:current().ref, L:raw_effort(), #A:messages(nil)",
         )
         .await;
         assert_eq!(root_state, (None, "faux/echo".into(), "medium".into(), 0));
 
         exec(&h, &format!("S:set_leaf(nil, '{second_leaf}')")).await;
-        let branch_model: String = eval(&h, "return L:current(nil).ref").await;
+        let branch_model: String = eval(&h, "return L:current().ref").await;
         assert_eq!(branch_model, "faux/echo2");
 
         exec(&h, "S:set_leaf(nil, nil)").await;
-        let replay_root: (String, String) = eval(&h, "return L:current(nil).ref, L:raw_effort(nil)").await;
+        let replay_root: (String, String) = eval(&h, "return L:current().ref, L:raw_effort()").await;
         assert_eq!(replay_root, ("faux/echo".into(), "medium".into()));
         h.shutdown().await;
 
@@ -826,7 +826,7 @@ async fn first_input_persists_initial_model_and_effort_on_root_for_undo_and_bran
         global(&h2, "L", h2.service_table("llm").unwrap());
         global(&h2, "P", session_path);
         exec(&h2, "S:load(nil, P); S:set_leaf(nil, nil)").await;
-        let restarted_root: (String, String) = eval(&h2, "return L:current(nil).ref, L:raw_effort(nil)").await;
+        let restarted_root: (String, String) = eval(&h2, "return L:current().ref, L:raw_effort()").await;
         assert_eq!(restarted_root, ("faux/echo".into(), "medium".into()));
         h2.shutdown().await;
     })

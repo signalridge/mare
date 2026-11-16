@@ -385,7 +385,7 @@ async fn agent_end_usage_cost_handles_mixed_reported_and_estimated_requests() {
         expose(&h);
         global(&h, "AGENT", h.service_table("agent").unwrap());
         global(&h, "USAGE", h.service_table("usage").unwrap());
-        exec(&h, r#"LLM:set_model(nil, "openrouter/anthropic/claude-sonnet-5-5")"#).await;
+        exec(&h, r#"LLM:set_model("openrouter/anthropic/claude-sonnet-5-5")"#).await;
 
         let (end_cost, usage_cost): (Option<f64>, f64) = eval(
             &h,
@@ -436,8 +436,8 @@ async fn anthropic_wire_recognizes_openrouter_via_endpoint_provider() {
             &h,
             &format!(
                 r#"
-                local wire = LLM:wire(nil, "anthropic-messages")
-                local m = assert(LLM:resolve(nil, "anthropic/claude-sonnet-5-5"))
+                local wire = LLM:wire("anthropic-messages")
+                local m = assert(LLM:resolve("anthropic/claude-sonnet-5-5"))
                 local msg = wire(
                     {{ provider = "openrouter", label = "Custom Proxy", url = "{url}", key = "k" }},
                     {{ model = m, messages = {{ {{ role = "user", content = {{ {{ type = "text", text = "hi" }} }} }} }} }},
@@ -460,8 +460,8 @@ async fn stream_effort(h: &Host, model: &str, effort: &str) -> Value {
         .lua()
         .load(
             r#"local ref, effort = ...
-local m = assert(LLM:resolve(nil, ref))
-return LLM:stream(nil, { model = m, effort = effort,
+local m = assert(LLM:resolve(ref))
+return LLM:stream({ model = m, effort = effort,
   messages = { { role = "user", content = { { type = "text", text = "hi" } } } } }, function() end)"#,
         )
         .into_function()
@@ -520,11 +520,11 @@ async fn opencode_go_deepseek_sends_high_and_max_as_they_are() {
         .await;
         exec(
             &h,
-            r#"local m = assert(LLM:resolve(nil, "opencode-go/deepseek-v4.1-flash"))
-               LLM:set_model(nil, m.ref, { save = false })
+            r#"local m = assert(LLM:resolve("opencode-go/deepseek-v4.1-flash"))
+               LLM:set_model(m.ref, { save = false })
                for _, e in ipairs({ "high", "max", "xhigh", "off" }) do
-                 LLM:set_effort(nil, e, { save = false })
-                 LLM:stream(nil, { model = m, system = "S",
+                 LLM:set_effort(e, { save = false })
+                 LLM:stream({ model = m, system = "S",
                    messages = { { role = "user", content = { { type = "text", text = "hi" } } } } }, function() end)
                end"#,
         )
@@ -541,17 +541,17 @@ async fn opencode_go_deepseek_sends_high_and_max_as_they_are() {
 /// History with a tool call, then a second request built from what the first one returned.
 pub(super) const ROUND_TRIP: &str = r#"
 local ref = ...
-local m = assert(LLM:resolve(nil, ref))
+local m = assert(LLM:resolve(ref))
 local history = { { role = "user", content = { { type = "text", text = "read main" } } } }
 local tools = { { name = "read", description = "Read a file", parameters = { type = "object", properties = { path = { type = "string" } } } } }
-local first = LLM:stream(nil, { model = m, system = "S", messages = history, tools = tools, effort = "high" }, function() end)
+local first = LLM:stream({ model = m, system = "S", messages = history, tools = tools, effort = "high" }, function() end)
 history[#history + 1] = first
 for _, b in ipairs(first.content) do
   if b.type == "tool_call" then
     history[#history + 1] = { role = "tool_result", tool_call_id = b.id, tool_name = b.name, content = { { type = "text", text = "fn main() {}" } } }
   end
 end
-LLM:stream(nil, { model = m, system = "S", messages = history, tools = tools, effort = "high" }, function() end)
+LLM:stream({ model = m, system = "S", messages = history, tools = tools, effort = "high" }, function() end)
 "#;
 
 /// DeepSeek interleaved thinking (models.dev `interleaved: reasoning_content`): an assistant turn
@@ -668,7 +668,7 @@ async fn anthropic_partial_message_delta_1h_only_and_inconsistent_totals() {
             &h,
             r#"
             local lib = require("mare_lib")
-            local m = assert(LLM:resolve(nil, "anthropic/claude-sonnet-5-5"))
+            local m = assert(LLM:resolve("anthropic/claude-sonnet-5-5"))
             local inc = lib.usage_cost(m, { input = 0, output = 0, cache_read = 0, cache_write = 0, cache_write_1h = 1000000 }, false)
             return USAGE:totals().cost, inc
             "#,
@@ -771,7 +771,7 @@ async fn agent_end_fallback_model_missing_usage_and_cost_source() {
         let (fb_cost, fb_src): (Option<f64>, Option<String>) = eval(
             &h,
             r#"
-            LLM:set_model(nil, "cheap/cheap-1")
+            LLM:set_model("cheap/cheap-1")
             local captured
             C:on("agent/end", function(ev) captured = ev end)
             AGENT:prompt(nil, "hi", {})
@@ -786,7 +786,7 @@ async fn agent_end_fallback_model_missing_usage_and_cost_source() {
         let (unk_cost, unk_src, unk_ev): (Option<f64>, Option<String>, String) = eval(
             &h,
             r#"
-            LLM:set_model(nil, "openrouter/anthropic/claude-sonnet-5-5")
+            LLM:set_model("openrouter/anthropic/claude-sonnet-5-5")
             local captured
             C:on("agent/end", function(ev) captured = ev end)
             local res = AGENT:prompt(nil, "hi", {})

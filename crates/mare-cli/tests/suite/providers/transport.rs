@@ -349,8 +349,8 @@ async fn anthropic_google_and_compat_share_the_request_and_event_hooks_and_heade
                C:on_local("provider/event", function(ev, info) seen[info.provider] = (seen[info.provider] or 0) + 1 end)
                local msgs = { { role = "user", content = { { type = "text", text = "hi" } } } }
                for _, ref in ipairs({ "anthropic/claude-sonnet-5-5", "google/gemini-2.5-pro", "deepseek/deepseek-reasoner" }) do
-                 local m = assert(LLM:resolve(nil, ref))
-                 LLM:stream(nil, { model = m, system = "S", messages = msgs }, function() end)
+                 local m = assert(LLM:resolve(ref))
+                 LLM:stream({ model = m, system = "S", messages = msgs }, function() end)
                end
                return { seen.anthropic or 0, seen.google or 0, seen.deepseek or 0 }"#,
         )
@@ -565,7 +565,7 @@ async fn provider_requests_and_model_discovery_block_cross_origin_redirects() {
         let (ok_models, err_models): (bool, String) = eval(
             &h,
             r#"
-            local ok, res = pcall(function() return LLM:refresh_models(nil, "deepseek", { force = true }) end)
+            local ok, res = pcall(function() return LLM:refresh_models("deepseek", { force = true }) end)
             return ok, tostring(res)
             "#,
         )
@@ -581,7 +581,7 @@ async fn provider_requests_and_model_discovery_block_cross_origin_redirects() {
             mare.fs.write(mare.paths.auth, mare.json.encode({
               ["openai-codex"] = { type = "oauth", access = "sub-tok", refresh = "sub-ref", expires = 9999999999999, account_id = "acct-sub" }
             }), { mode = 384 })
-            local ok, res = pcall(function() return LLM:refresh_models(nil, "openai", { force = true }) end)
+            local ok, res = pcall(function() return LLM:refresh_models("openai", { force = true }) end)
             return ok, tostring(res)
             "#,
         )
@@ -662,7 +662,7 @@ async fn oauth_token_and_revoke_block_cross_origin_307_308_redirects() {
         let logout_out: String = eval(
             &h,
             r#"
-            local r = LLM:logout(nil, "openai")
+            local r = LLM:logout("openai")
             return mare.json.encode(r)
             "#,
         )
@@ -733,7 +733,7 @@ async fn oauth_code_exchange_and_device_polling_block_cross_origin_redirects() {
             &h,
             r#"
             local logs = {}
-            pcall(LLM.login, LLM, nil, "openai", {
+            pcall(LLM.login, LLM, "openai", {
               method = "device",
               say = function(s) logs[#logs + 1] = tostring(s) end,
               ask = function() return "" end,
@@ -748,7 +748,7 @@ async fn oauth_code_exchange_and_device_polling_block_cross_origin_redirects() {
             &h,
             r#"
             local logs = {}
-            pcall(LLM.login, LLM, nil, "openai", {
+            pcall(LLM.login, LLM, "openai", {
               method = "device",
               say = function(s) logs[#logs + 1] = tostring(s) end,
               ask = function() return "" end,

@@ -340,7 +340,7 @@ async fn a_failed_provider_plugin_blocks_only_its_selected_models() {
         assert!(h.plugin_warnings().iter().any(|w| w.contains("provider-other")), "{:?}", h.plugin_warnings());
         assert!(h.prompt("hello", json!({})).await.unwrap()["error"].is_null());
         global(&h, "L", h.service_table("llm").unwrap());
-        let selected: String = eval(&h, "return L:set_model(nil, 'other/big', { save = false }).ref").await;
+        let selected: String = eval(&h, "return L:set_model('other/big', { save = false }).ref").await;
         assert_eq!(selected, "other/big", "the model stays selectable, never a silent fallback");
         let reason = blocked_reason(&h).await.expect("its provider failed");
         assert!(
@@ -349,7 +349,7 @@ async fn a_failed_provider_plugin_blocks_only_its_selected_models() {
         );
         let prompt = h.prompt("hello", json!({})).await.unwrap();
         assert!(prompt.to_string().contains("provider other is unavailable"), "{prompt}");
-        exec(&h, "L:set_model(nil, 'faux/echo', { save = false })").await;
+        exec(&h, "L:set_model('faux/echo', { save = false })").await;
         assert_eq!(blocked_reason(&h).await, None, "back on a working provider");
         h.shutdown().await;
     })
@@ -387,17 +387,17 @@ async fn a_failed_multi_provider_plugin_is_blamed_only_for_the_providers_it_decl
         let h = mare_host::Host::new(opts).await.expect("startup must not refuse a failed plugin");
         global(&h, "L", h.service_table("llm").unwrap());
         for declared in ["deepseek/x", "myserver/x", "acct2/x"] {
-            exec(&h, &format!("L:set_model(nil, '{declared}', {{ save = false }})")).await;
+            exec(&h, &format!("L:set_model('{declared}', {{ save = false }})")).await;
             let reason = blocked_reason(&h).await.unwrap_or_else(|| panic!("{declared} must be unavailable"));
             assert!(reason.contains("compat sentinel"), "{declared}: {reason}");
             assert!(!reason.contains("other sentinel"), "{declared}: provider-other is not blamed: {reason}");
         }
         // its own plugin is still exact
-        exec(&h, "L:set_model(nil, 'other/x', { save = false })").await;
+        exec(&h, "L:set_model('other/x', { save = false })").await;
         let reason = blocked_reason(&h).await.expect("provider-other failed");
         assert!(reason.contains("other sentinel") && !reason.contains("compat sentinel"), "{reason}");
         // a misspelled provider is unknown, whoever failed
-        let err: String = eval(&h, "local ok, e = pcall(L.set_model, L, nil, 'deepseeek/x', { save = false }); return tostring(e)").await;
+        let err: String = eval(&h, "local ok, e = pcall(L.set_model, L, 'deepseeek/x', { save = false }); return tostring(e)").await;
         assert!(err.contains("unknown model: deepseeek/x"), "{err}");
         h.shutdown().await;
     })
@@ -441,7 +441,7 @@ async fn readiness_refuses_in_one_order_and_before_anything_is_sent() {
         let h = env.host().faux(json!([{ "text": "answered" }])).no_session().build().await;
         expose(&h);
         exec(&h, "C:on('request/ready', function() if mare.g.veto then return { decision = 'deny', reason = 'user veto' } end end)").await;
-        let pick = "L:set_model(nil, 'anthropic/claude-sonnet-5-5', { save = false }); mare.g.veto = true";
+        let pick = "L:set_model('anthropic/claude-sonnet-5-5', { save = false }); mare.g.veto = true";
         let missing = "model anthropic/claude-sonnet-5-5: Anthropic is not configured: run `mare login anthropic`";
         global(&h, "L", h.service_table("llm").unwrap());
         exec(&h, pick).await;
@@ -455,7 +455,7 @@ async fn readiness_refuses_in_one_order_and_before_anything_is_sent() {
         exec(&h, pick).await;
         let reason = blocked_reason(&h).await.unwrap();
         assert!(reason.starts_with(missing), "the same order after a reload: {reason}");
-        exec(&h, "L:set_model(nil, 'faux/echo', { save = false })").await;
+        exec(&h, "L:set_model('faux/echo', { save = false })").await;
         assert_eq!(blocked_reason(&h).await.as_deref(), Some("user veto"));
         exec(&h, "mare.g.veto = nil").await;
         let prompt = h.prompt("hello", json!({})).await.unwrap();

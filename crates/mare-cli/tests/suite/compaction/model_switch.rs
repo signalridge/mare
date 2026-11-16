@@ -18,10 +18,10 @@ async fn setup(h: &Host, base: i64) {
     exec(
         h,
         r#"
-        local target = L:resolve(nil, "faux/echo2")
+        local target = L:resolve("faux/echo2")
         target.context_window, target.max_output = BASE + 12000, 1024
         REQUEST_MODELS, REQUEST_TOKENS, CHANGES = {}, {}, 0
-        local provider = L:provider(nil, "faux")
+        local provider = L:provider("faux")
         local stream = provider.stream
         provider.stream = function(req, sink)
             REQUEST_MODELS[#REQUEST_MODELS + 1] = req.model.ref
@@ -50,11 +50,11 @@ async fn smaller_model_switch_summarizes_with_old_model_before_a_real_target_req
         let h = env.host().faux(script.clone()).config(cfg.clone()).build().await;
         setup(&h, base).await;
         h.prompt(&"ORIGINAL-DETAIL ".repeat(2000), json!({})).await.unwrap();
-        let selected: String = eval(&h, r#"return L:set_model(nil, "faux/echo2").ref"#).await;
+        let selected: String = eval(&h, r#"return L:set_model("faux/echo2").ref"#).await;
         assert_eq!(selected, "faux/echo2");
         assert_eq!(eval::<i64>(&h, "return CHANGES").await, 1);
         let (models, messages, used): (String, String, i64) =
-            eval(&h, "return table.concat(REQUEST_MODELS, ','), mare.json.encode(A:messages(nil)), K:measure(nil)")
+            eval(&h, "return table.concat(REQUEST_MODELS, ','), mare.json.encode(A:messages(nil)), K:measure()")
                 .await;
         assert_eq!(models, "faux/echo,faux/echo", "the old model must do the summary");
         assert!(messages.contains("SWITCH-SUMMARY"), "{messages}");
@@ -72,7 +72,7 @@ async fn smaller_model_switch_summarizes_with_old_model_before_a_real_target_req
         let h = env.host().faux(script).config(cfg).config(json!({ "model": "faux/echo2" })).resume().build().await;
         expose(&h);
         global(&h, "L", h.service_table("llm").unwrap());
-        assert_eq!(eval::<String>(&h, "return L:current(nil).ref").await, "faux/echo2");
+        assert_eq!(eval::<String>(&h, "return L:current().ref").await, "faux/echo2");
         let messages: String = eval(&h, "return mare.json.encode(A:messages(nil))").await;
         assert!(messages.contains("SWITCH-SUMMARY") && messages.contains("target reply"), "{messages}");
         assert!(!messages.contains("ORIGINAL-DETAIL"), "{messages}");
@@ -109,26 +109,26 @@ async fn failed_model_switch_discards_projected_prunes_and_preserves_model_conte
         let (path, before, effort, recent): (String, String, String, String) = eval(
             &h,
             r#"
-            L:set_effort(nil, "high")
-            return S:info(nil).path, mare.json.encode(A:messages(nil)), L:effort(nil), mare.json.encode(L:recent(nil))
+            L:set_effort("high")
+            return S:info(nil).path, mare.json.encode(A:messages(nil)), L:effort(), mare.json.encode(L:recent())
         "#,
         )
         .await;
-        let default_before: String = eval(&h, "return L:restore_snapshot(nil).default_model").await;
+        let default_before: String = eval(&h, "return L:restore_snapshot().default_model").await;
         let log_before = std::fs::read(&path).unwrap();
         let (ok, err): (bool, String) = eval(
             &h,
             r#"
-            local ok, err = pcall(L.set_model, L, nil, "faux/echo2")
+            local ok, err = pcall(L.set_model, L, "faux/echo2")
             return ok, tostring(err)
         "#,
         )
         .await;
         assert!(!ok && err.contains("summary unavailable"), "{ok}: {err}");
-        assert_eq!(eval::<String>(&h, "return L:current(nil).ref").await, "faux/echo");
-        assert_eq!(eval::<String>(&h, "return L:effort(nil)").await, effort);
-        assert_eq!(eval::<String>(&h, "return L:restore_snapshot(nil).default_model").await, default_before);
-        assert_eq!(eval::<String>(&h, "return mare.json.encode(L:recent(nil))").await, recent);
+        assert_eq!(eval::<String>(&h, "return L:current().ref").await, "faux/echo");
+        assert_eq!(eval::<String>(&h, "return L:effort()").await, effort);
+        assert_eq!(eval::<String>(&h, "return L:restore_snapshot().default_model").await, default_before);
+        assert_eq!(eval::<String>(&h, "return mare.json.encode(L:recent())").await, recent);
         assert_eq!(eval::<String>(&h, "return mare.json.encode(A:messages(nil))").await, before);
         assert_eq!(std::fs::read(&path).unwrap(), log_before, "failed admission must not persist prunes or a summary");
         assert_eq!(eval::<i64>(&h, "return CHANGES").await, 0);
@@ -172,14 +172,14 @@ async fn model_switch_prunes_then_remeasures_without_a_summary_request() {
         assert!(serde_json::to_string(&large).unwrap().contains(&original_run));
         setup(&h, base).await;
         h.prompt("read large.txt", json!({})).await.unwrap();
-        exec(&h, r#"L:set_model(nil, "faux/echo2")"#).await;
+        exec(&h, r#"L:set_model("faux/echo2")"#).await;
         assert_eq!(
             eval::<String>(&h, "return table.concat(REQUEST_MODELS, ',')").await,
             "faux/echo,faux/echo",
             "model-free recovery must avoid a summary request"
         );
         let (used, before_resume): (i64, String) =
-            eval(&h, "return K:measure(nil), mare.json.encode(A:messages(nil))").await;
+            eval(&h, "return K:measure(), mare.json.encode(A:messages(nil))").await;
         assert!(used < base + 1800, "{used}");
         assert!(before_resume.contains("tool result middle pruned"), "{before_resume}");
         let result = h.prompt("continue", json!({})).await.unwrap();
@@ -205,14 +205,14 @@ async fn impossible_target_budget_rejects_before_any_summary_or_target_request()
         let (ok, err): (bool, String) = eval(
             &h,
             r#"
-            L:resolve(nil, "faux/echo2").context_window = 100
-            local ok, err = pcall(L.set_model, L, nil, "faux/echo2")
+            L:resolve("faux/echo2").context_window = 100
+            local ok, err = pcall(L.set_model, L, "faux/echo2")
             return ok, tostring(err)
         "#,
         )
         .await;
         assert!(!ok && err.contains("leaving no message budget"), "{ok}: {err}");
-        assert_eq!(eval::<String>(&h, "return L:current(nil).ref").await, "faux/echo");
+        assert_eq!(eval::<String>(&h, "return L:current().ref").await, "faux/echo");
         assert_eq!(eval::<i64>(&h, "return #REQUEST_MODELS").await, 0);
         assert_eq!(eval::<i64>(&h, "return CHANGES").await, 0);
         assert_eq!(h.prompt("hello", json!({})).await.unwrap()["text"], "old reply");
@@ -235,7 +235,7 @@ async fn summary_and_image_projections_commit_together_and_survive_resume() {
         let image = json!({ "type": "image", "mime": "image/png", "data": "UE5HLVNXSVRDSA==" });
         h.prompt(&"IMAGE-ORIGINAL ".repeat(2000), json!({ "images": [image] })).await.unwrap();
         let path: String = eval(&h, "return S:info(nil).path").await;
-        exec(&h, r#"L:set_model(nil, "faux/echo2")"#).await;
+        exec(&h, r#"L:set_model("faux/echo2")"#).await;
         let messages: String = eval(&h, "return mare.json.encode(A:messages(nil))").await;
         assert!(messages.contains("IMAGE-SWITCH-SUMMARY"), "{messages}");
         assert!(!messages.contains("UE5HLVNXSVRDSA=="), "inline image survived offload: {messages}");
@@ -495,7 +495,7 @@ async fn child_fork_to_a_smaller_model_passes_admission_before_its_first_request
                 assert!(text.contains("child summary failed"), "{text}");
             }
             assert_eq!(
-                eval::<String>(&h, "return L:current(nil).ref").await,
+                eval::<String>(&h, "return L:current().ref").await,
                 "faux/echo",
                 "child admission must not change its parent"
             );
@@ -532,7 +532,7 @@ async fn resume_explicit_model_record_wins_over_conflicting_assistant_metadata()
         setup(&h, base).await;
         global(&h, "TARGET", path.to_string_lossy().to_string());
         exec(&h, "S:load(nil, TARGET)").await;
-        assert_eq!(eval::<String>(&h, "return L:current(nil).ref").await, "faux/echo2");
+        assert_eq!(eval::<String>(&h, "return L:current().ref").await, "faux/echo2");
         assert_eq!(
             eval::<String>(&h, "return table.concat(REQUEST_MODELS, ',')").await,
             "faux/echo",
@@ -611,20 +611,20 @@ async fn cancellation_after_summary_persistence_finishes_the_admitted_model_swit
             local append = S.append_compaction
             S.append_compaction = function(...)
                 local result = table.pack(append(...))
-                if result[1] then K:abort(nil) end
+                if result[1] then K:abort() end
                 return table.unpack(result, 1, result.n)
             end
-            L:set_model(nil, "faux/echo2")
+            L:set_model("faux/echo2")
             S.append_compaction = append
         "#,
         )
         .await;
-        assert_eq!(eval::<String>(&h, "return L:current(nil).ref").await, "faux/echo2");
+        assert_eq!(eval::<String>(&h, "return L:current().ref").await, "faux/echo2");
         let context: String = eval(&h, "return mare.json.encode(A:messages(nil))").await;
         assert!(context.contains("DURABLY-COMMITTED-SUMMARY"), "{context}");
         assert!(!context.contains("ORIGINAL-DETAIL"), "{context}");
         assert_eq!(eval::<String>(&h, "return table.concat(REQUEST_MODELS, ',')").await, "faux/echo,faux/echo");
-        assert!(eval::<i64>(&h, "return K:measure(nil)").await < base + 1800);
+        assert!(eval::<i64>(&h, "return K:measure()").await < base + 1800);
         assert_eq!(h.prompt("continue", json!({})).await.unwrap()["text"], "target reply");
         let sent_tokens: i64 = eval(&h, "return REQUEST_TOKENS[#REQUEST_TOKENS]").await;
         assert!(sent_tokens < base + 1800, "the actual target request exceeded its admitted budget: {sent_tokens}");
@@ -654,7 +654,7 @@ async fn failed_summary_persistence_preserves_the_model_defaults_and_live_contex
         h.prompt(&"ORIGINAL-DETAIL ".repeat(2000), json!({})).await.unwrap();
         let (state, context, path): (String, String, String) = eval(
             &h,
-            "return mare.json.encode(L:restore_snapshot(nil)), mare.json.encode(A:messages(nil)), S:info(nil).path",
+            "return mare.json.encode(L:restore_snapshot()), mare.json.encode(A:messages(nil)), S:info(nil).path",
         )
         .await;
         let (accepted, error): (bool, String) = eval(
@@ -662,14 +662,14 @@ async fn failed_summary_persistence_preserves_the_model_defaults_and_live_contex
             r#"
             local append = S.append_compaction
             S.append_compaction = function() return nil, "injected durable write failure" end
-            local accepted, error = pcall(L.set_model, L, nil, "faux/echo2")
+            local accepted, error = pcall(L.set_model, L, "faux/echo2")
             S.append_compaction = append
             return accepted, tostring(error)
         "#,
         )
         .await;
         assert!(!accepted && error.contains("injected durable write failure"), "{accepted}: {error}");
-        assert_eq!(eval::<String>(&h, "return mare.json.encode(L:restore_snapshot(nil))").await, state);
+        assert_eq!(eval::<String>(&h, "return mare.json.encode(L:restore_snapshot())").await, state);
         assert_eq!(eval::<String>(&h, "return mare.json.encode(A:messages(nil))").await, context);
         let records: Vec<serde_json::Value> =
             std::fs::read_to_string(path).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
@@ -710,7 +710,7 @@ async fn later_model_admission_failure_discards_prepared_summary_and_resumes_ori
                         error("late admission veto")
                     end
                 end, { priority = -1000, timeout_ms = 1 })
-                ACCEPTED, FAILURE = pcall(L.set_model, L, nil, "faux/echo2")
+                ACCEPTED, FAILURE = pcall(L.set_model, L, "faux/echo2")
                 listener()
             "#,
             )
@@ -718,7 +718,7 @@ async fn later_model_admission_failure_discards_prepared_summary_and_resumes_ori
             let (accepted, error, model, same): (bool, String, String, bool) = eval(
                 &h,
                 r#"
-                return ACCEPTED, tostring(FAILURE), L:current(nil).ref,
+                return ACCEPTED, tostring(FAILURE), L:current().ref,
                     ORIGINAL == mare.json.encode(A:messages(nil))
             "#,
             )
@@ -734,7 +734,7 @@ async fn later_model_admission_failure_discards_prepared_summary_and_resumes_ori
             let h = env.host().faux(script).config(cfg).resume().build().await;
             expose(&h);
             global(&h, "L", h.service_table("llm").unwrap());
-            assert_eq!(eval::<String>(&h, "return L:current(nil).ref").await, "faux/echo");
+            assert_eq!(eval::<String>(&h, "return L:current().ref").await, "faux/echo");
             let messages: String = eval(&h, "return mare.json.encode(A:messages(nil))").await;
             assert!(messages.contains("ORIGINAL-DETAIL"), "{messages}");
             assert!(!messages.contains("REJECTED-SUMMARY"), "{messages}");
@@ -782,7 +782,7 @@ async fn committed_context_publication_failure_blocks_work_until_resume() {
                         error("injected agent publication failure")
                     end
                 end
-                local accepted, error = pcall(L.set_model, L, nil, "faux/echo2")
+                local accepted, error = pcall(L.set_model, L, "faux/echo2")
                 return accepted, tostring(error)
             "#,
             )
@@ -806,8 +806,8 @@ async fn committed_context_publication_failure_blocks_work_until_resume() {
             assert!(records.iter().any(|r| r["type"] == "model" && r["model"] == "faux/echo2"), "{fault}: {records:?}");
             assert!(h.prompt("MUST-NOT-SEND", json!({})).await.is_err(), "{fault}: prompt crossed the barrier");
             let (model_call, model_change): (bool, bool) = eval(&h, r#"
-                local complete = pcall(L.complete, L, nil, {messages={{role="user",content={{type="text",text="MUST-NOT-SEND"}}}}})
-                local change = pcall(L.set_model, L, nil, "faux/echo")
+                local complete = pcall(L.complete, L, {messages={{role="user",content={{type="text",text="MUST-NOT-SEND"}}}}})
+                local change = pcall(L.set_model, L, "faux/echo")
                 return complete, change
             "#).await;
             assert!(!model_call && !model_change, "{fault}: direct model operation crossed the publication barrier");
@@ -826,7 +826,7 @@ async fn committed_context_publication_failure_blocks_work_until_resume() {
             expose(&h);
             global(&h, "L", h.service_table("llm").unwrap());
             assert!(mare_shared::session_barrier::barrier(h.lua()).reason().is_none());
-            assert_eq!(eval::<String>(&h, "return L:current(nil).ref").await, "faux/echo2");
+            assert_eq!(eval::<String>(&h, "return L:current().ref").await, "faux/echo2");
             let messages: String = eval(&h, "return mare.json.encode(A:messages(nil))").await;
             assert!(
                 messages.contains("COMMITTED-PUBLICATION-SUMMARY") && !messages.contains("ORIGINAL-DETAIL"),
@@ -859,21 +859,21 @@ async fn compaction_observers_can_yield_after_context_and_model_are_published() 
             r#"
             OBSERVED_MESSAGES, OBSERVED_USAGE = false, false
             C:on("agent/messages-replaced", function(event)
-                assert(L:current(nil).ref == "faux/echo2", "observer ran before model publication")
+                assert(L:current().ref == "faux/echo2", "observer ran before model publication")
                 assert(mare.json.encode(event.messages):find("OBSERVED%-PUBLISHED%-SUMMARY"))
                 OBSERVED_MESSAGES = true
                 mare.task.sleep(1)
                 error("message observer failure must not veto the durable commit")
             end)
             C:on("usage/changed", function()
-                if L:current(nil).ref == "faux/echo2" then
+                if L:current().ref == "faux/echo2" then
                     assert(mare.json.encode(A:messages(nil)):find("OBSERVED%-PUBLISHED%-SUMMARY"))
                     OBSERVED_USAGE = true
                     mare.task.sleep(1)
                     error("usage observer failure must not veto the durable commit")
                 end
             end)
-            L:set_model(nil, "faux/echo2")
+            L:set_model("faux/echo2")
         "#,
         )
         .await;

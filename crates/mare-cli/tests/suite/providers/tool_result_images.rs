@@ -12,9 +12,9 @@ async fn stream_history(h: &Host, model: &str, history_lua: &str) {
     let code = format!(
         r#"
 local ref = ...
-local m = assert(LLM:resolve(nil, ref), "unknown model " .. ref)
+local m = assert(LLM:resolve(ref), "unknown model " .. ref)
 local history = {history_lua}
-return LLM:stream(nil, {{
+return LLM:stream({{
   model = m,
   system = "SYSTEM-PROMPT",
   messages = history,

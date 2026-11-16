@@ -13,20 +13,20 @@ const DRIVER: &str = r#"
 local cases = mare.json.decode(...)
 local msgs = { { role = "user", content = { { type = "text", text = "hi" } } } }
 for _, c in ipairs(cases) do
-  local m = assert(LLM:resolve(nil, c.ref), "unknown model " .. c.ref)
+  local m = assert(LLM:resolve(c.ref), "unknown model " .. c.ref)
   local req = { model = m, system = "S", session_id = "sess-golden", messages = msgs,
     max_tokens = c.max_tokens, no_fallback = true }
   if c.mode == "session" then
-    LLM:set_model(nil, c.ref, { save = false })
-    LLM:set_effort(nil, c.effort, { save = false })
+    LLM:set_model(c.ref, { save = false })
+    LLM:set_effort(c.effort, { save = false })
   elseif c.mode == "request" then
     req.effort = c.effort
   end
   if c.mode == "compact" then
     req.effort = c.effort
-    LLM:compact_remote(nil, req)
+    LLM:compact_remote(req)
   else
-    LLM:stream(nil, req, function() end)
+    LLM:stream(req, function() end)
   end
 end
 "#;

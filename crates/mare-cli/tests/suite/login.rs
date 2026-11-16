@@ -57,7 +57,7 @@ async fn logout_removes_every_credential_of_the_provider_and_revokes_the_token()
         exec(&h, BOTH_LOGINS).await;
         let (removed, left): (String, String) = eval(
             &h,
-            r#"local r = LLM:logout(nil, "openai")
+            r#"local r = LLM:logout("openai")
                table.sort(r.removed)
                local t = mare.json.decode(mare.fs.read(mare.paths.auth))
                local keys = {}
@@ -88,8 +88,8 @@ async fn a_failed_revoke_still_logs_out() {
         exec(&h, BOTH_LOGINS).await;
         let (warnings, gone): (i64, bool) = eval(
             &h,
-            r#"local r = LLM:logout(nil, "openai")
-               return #r.warnings, LLM:auth_get(nil, "openai-codex") == nil"#,
+            r#"local r = LLM:logout("openai")
+               return #r.warnings, LLM:auth_get("openai-codex") == nil"#,
         )
         .await;
         assert_eq!((warnings, gone), (1, true));
@@ -123,11 +123,11 @@ async fn logout_without_a_provider_opens_a_picker_of_the_logged_in_ones() {
         .await;
         wait_until(WAIT_SECS, "the anthropic logout", || {
             let h = h.clone();
-            async move { eval::<bool>(&h, r#"return LLM:auth_get(nil, "anthropic") == nil"#).await }
+            async move { eval::<bool>(&h, r#"return LLM:auth_get("anthropic") == nil"#).await }
         })
         .await;
         let (picked, codex): (String, bool) =
-            eval(&h, r#"return PICKED, LLM:auth_get(nil, "openai-codex") ~= nil"#).await;
+            eval(&h, r#"return PICKED, LLM:auth_get("openai-codex") ~= nil"#).await;
         assert_eq!(picked, "anthropic,openai");
         assert!(codex, "only the picked provider is logged out");
         h.shutdown().await;
@@ -164,7 +164,7 @@ async fn device_code_login_polls_until_approved_and_stores_the_login() {
         let said: String = eval(
             &h,
             r#"local said = {}
-               LLM:login(nil, "openai", { method = "device", say = function(t) said[#said + 1] = t end, ask = function() end })
+               LLM:login("openai", { method = "device", say = function(t) said[#said + 1] = t end, ask = function() end })
                return table.concat(said, "\n")"#,
         )
         .await;
@@ -175,9 +175,9 @@ async fn device_code_login_polls_until_approved_and_stores_the_login() {
         assert!(tok.body.contains("deviceauth%2Fcallback"), "the device redirect URI: {}", tok.body);
         let (acct, status): (String, String) = eval(
             &h,
-            r#"local a = LLM:auth_get(nil, "openai-codex")
+            r#"local a = LLM:auth_get("openai-codex")
                local lines = {}
-               for _, l in ipairs(LLM:status_lines(nil)) do lines[#lines + 1] = l.text end
+               for _, l in ipairs(LLM:status_lines()) do lines[#lines + 1] = l.text end
                return a.account_id, table.concat(lines, "\n")"#,
         )
         .await;
@@ -200,7 +200,7 @@ async fn status_lists_overridden_sources_with_a_warning() {
         let lines: String = eval(
             &h,
             r#"local out = {}
-               for _, l in ipairs(LLM:status_lines(nil)) do out[#out + 1] = (l.warning and "W " or "") .. l.text end
+               for _, l in ipairs(LLM:status_lines()) do out[#out + 1] = (l.warning and "W " or "") .. l.text end
                return table.concat(out, "\n")"#,
         )
         .await;
@@ -234,8 +234,8 @@ async fn provider_settings_apply_per_provider() {
         .await;
         let err: String = eval(
             &h,
-            r#"local m = LLM:resolve(nil, "deepseek/deepseek-chat")
-               local r = LLM:stream(nil, { model = m, messages = { { role = "user", content = { { type = "text", text = "hi" } } } } })
+            r#"local m = LLM:resolve("deepseek/deepseek-chat")
+               local r = LLM:stream({ model = m, messages = { { role = "user", content = { { type = "text", text = "hi" } } } } })
                return r.error"#,
         )
         .await;
@@ -260,7 +260,7 @@ async fn missing_credentials_say_how_to_log_in_headless() {
         let (g, a): (String, String) = eval(
             &h,
             r#"local function err(ref)
-                 return LLM:stream(nil, { model = LLM:resolve(nil, ref), messages = { { role = "user", content = { { type = "text", text = "hi" } } } } }).error
+                 return LLM:stream({ model = LLM:resolve(ref), messages = { { role = "user", content = { { type = "text", text = "hi" } } } } }).error
                end
                return err("google/gemini-2.5-pro"), err("anthropic/claude-sonnet-5-5")"#,
         )
@@ -318,7 +318,7 @@ async fn model_aliases_resolve() {
         let env = TestEnv::new().await;
         let server = MockServer::start().await;
         let h = host(&env, &server, json!({ "model_aliases": { "fast": "deepseek/deepseek-chat" } })).await;
-        let fast: String = eval(&h, r#"return LLM:resolve(nil, "fast").ref"#).await;
+        let fast: String = eval(&h, r#"return LLM:resolve("fast").ref"#).await;
         assert_eq!(fast, "deepseek/deepseek-chat");
         // a family alias is the newest catalogue entry of that family (computed from the
         // catalogue here, so a new model never needs this test touched)
@@ -337,7 +337,7 @@ async fn model_aliases_resolve() {
                  return false
                end
                for _, fam in ipairs({ "opus", "sonnet", "haiku" }) do
-                 local got = LLM:resolve(nil, fam).ref
+                 local got = LLM:resolve(fam).ref
                  local found = false
                  for _, m in ipairs(LLM:models()) do
                    if m.provider == "anthropic" and m.id:find(fam, 1, true) then
@@ -372,7 +372,7 @@ async fn fallback_models_answer_when_the_model_does_not_exist() {
         let h = host(&env, &server, json!({ "fallback_models": ["fast", "deepseek/deepseek-chat"], "model_aliases": { "fast": "deepseek/deepseek-chat" } })).await;
         let (provider, from, events): (String, String, i64) = eval(
             &h,
-            r#"local r = LLM:stream(nil, { model = LLM:resolve(nil, "anthropic/claude-sonnet-5-5"), messages = { { role = "user", content = { { type = "text", text = "hi" } } } } })
+            r#"local r = LLM:stream({ model = LLM:resolve("anthropic/claude-sonnet-5-5"), messages = { { role = "user", content = { { type = "text", text = "hi" } } } } })
                return r.provider, tostring(r.fallback_from), #(r.content or {})"#,
         )
         .await;
@@ -394,12 +394,12 @@ async fn onboarding_triggers_on_missing_credentials_not_on_a_missing_init_lua() 
         std::fs::write(env.config_dir().join("init.lua"), "-- exists\n").unwrap();
         let server = MockServer::start().await;
         let h = host(&env, &server, json!({ "model": "openai/gpt-6.1-terra" })).await;
-        let none: bool = eval(&h, "return LLM:has_credentials(nil)").await;
+        let none: bool = eval(&h, "return LLM:has_credentials()").await;
         assert!(!none, "no key anywhere (ollama needs none but isn't the current model): guide");
         h.shutdown().await;
         env.set_var("GEMINI_API_KEY", "g");
         let h = host(&env, &server, json!({})).await;
-        assert!(eval::<bool>(&h, "return LLM:has_credentials(nil)").await);
+        assert!(eval::<bool>(&h, "return LLM:has_credentials()").await);
         h.shutdown().await;
     })
     .await
@@ -424,7 +424,7 @@ async fn refresh_failures_are_classified() {
         let ok: String = eval(
             &h,
             r#"mare.fs.write(mare.paths.auth, mare.json.encode({ ["openai-codex"] = { type = "oauth", access = "old", refresh = "r1", expires = 0, account_id = "acct-1" } }), { mode = 384 })
-               local r = LLM:stream(nil, { model = LLM:resolve(nil, "openai/gpt-6.1-terra"), messages = { { role = "user", content = { { type = "text", text = "hi" } } } } })
+               local r = LLM:stream({ model = LLM:resolve("openai/gpt-6.1-terra"), messages = { { role = "user", content = { { type = "text", text = "hi" } } } } })
                return r.stop_reason"#,
         )
         .await;
@@ -438,7 +438,7 @@ async fn refresh_failures_are_classified() {
         let (kind, err): (String, String) = eval(
             &h,
             r#"mare.fs.write(mare.paths.auth, mare.json.encode({ ["openai-codex"] = { type = "oauth", access = "old", refresh = "r1", expires = 0, account_id = "acct-1" } }), { mode = 384 })
-               local r = LLM:stream(nil, { model = LLM:resolve(nil, "openai/gpt-6.1-terra"), messages = { { role = "user", content = { { type = "text", text = "hi" } } } } })
+               local r = LLM:stream({ model = LLM:resolve("openai/gpt-6.1-terra"), messages = { { role = "user", content = { { type = "text", text = "hi" } } } } })
                return r.error_kind, r.error"#,
         )
         .await;
@@ -513,7 +513,7 @@ async fn a_corrupt_state_file_is_kept_and_backed_up() {
         assert_eq!(std::fs::read_to_string(state.join("state.json")).unwrap(), "{\"model\": \"faux/echo\",");
         assert!(state.join("state.json.bak").exists());
         // a choice made meanwhile is not saved, and nothing breaks
-        exec(&h, r#"LLM:set_effort(nil, "high")"#).await;
+        exec(&h, r#"LLM:set_effort("high")"#).await;
         assert_eq!(std::fs::read_to_string(state.join("state.json")).unwrap(), "{\"model\": \"faux/echo\",");
         h.shutdown().await;
         std::fs::write(state.join("state.json"), "{\"a\": 1}").unwrap();

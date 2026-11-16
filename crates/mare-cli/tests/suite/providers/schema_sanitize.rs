@@ -388,7 +388,7 @@ async fn wire_sanitizes_tool_and_output_schemas_per_provider() {
 
         let lua_probe = r#"
 local model_ref, tool_schema, out_schema = ...
-local m = assert(LLM:resolve(nil, model_ref), "unknown model " .. model_ref)
+local m = assert(LLM:resolve(model_ref), "unknown model " .. model_ref)
 local req = {
     model = m,
     system = "sys",
@@ -396,7 +396,7 @@ local req = {
     tools = { { name = "probe_tool", description = "probe", parameters = tool_schema } },
     output_schema = out_schema,
 }
-local msg, err = LLM:stream(nil, req, function() end)
+local msg, err = LLM:stream(req, function() end)
 assert(not err, tostring(err))
 assert(msg and not msg.error, "stream error for " .. model_ref .. ": " .. tostring(msg and msg.error))
 return {

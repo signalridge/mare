@@ -18,7 +18,7 @@ async fn stream_coalescing_keeps_event_order_and_event_driven_timing() {
             C:on("agent/stream", function(e)
                 EVENTS[#EVENTS + 1] = {type=e.type, id=e.id, delta=e.delta}
             end)
-            L:register_provider(C, { name = "p1-order", is_configured = function() return true end,
+            C:inject('llm'):register_provider({ name = "p1-order", is_configured = function() return true end,
                 models = { { id = "m", context_window = 100000, max_output = 4096 } },
                 stream = function(req, sink)
                     CLOCK=100; sink({type="text_delta", delta="a"})
@@ -31,7 +31,7 @@ async fn stream_coalescing_keeps_event_order_and_event_driven_timing() {
                     CLOCK=107; sink({type="text_delta", delta="z"})
                     return { role="assistant", stop_reason="stop", content={{type="text", text="done"}} }
                 end })
-            L:set_model(nil, "p1-order/m", {save=false})
+            L:set_model("p1-order/m", {save=false})
         "#,
         )
         .await;
@@ -74,7 +74,7 @@ async fn stream_coalescing_preserves_reentrant_listener_and_string_ids() {
                     P1_SINK({type="thinking_delta", id="nested", delta="N"})
                 end
             end)
-            L:register_provider(C, { name = "p1-reenter", is_configured = function() return true end,
+            C:inject('llm'):register_provider({ name = "p1-reenter", is_configured = function() return true end,
                 models = { { id = "m", context_window = 100000, max_output = 4096 } },
                 stream = function(req, sink)
                     P1_SINK = sink
@@ -84,7 +84,7 @@ async fn stream_coalescing_preserves_reentrant_listener_and_string_ids() {
                     CLOCK=103; sink({type="other"})
                     return { role="assistant", stop_reason="stop", content={{type="text", text="done"}} }
                 end })
-            L:set_model(nil, "p1-reenter/m", {save=false})
+            L:set_model("p1-reenter/m", {save=false})
         "#,
         )
         .await;
@@ -132,7 +132,7 @@ async fn stream_listener_mutation_is_read_after_key_change_flush() {
                 if active.nested then feed({type="thinking_delta", id="nested", delta="N"}) end
               end
             end)
-            L:register_provider(C, { name="p1-mutate", is_configured=function() return true end,
+            C:inject('llm'):register_provider({ name="p1-mutate", is_configured=function() return true end,
               models={{id="m", context_window=100000, max_output=4096}},
               stream=function(req, sink)
                 feed = sink
@@ -146,7 +146,7 @@ async fn stream_listener_mutation_is_read_after_key_change_flush() {
                 end
                 return {role="assistant", stop_reason="stop", content={{type="text", text="done"}}}
               end })
-            L:set_model(nil, "p1-mutate/m", {save=false})
+            L:set_model("p1-mutate/m", {save=false})
         "#,
         )
         .await;

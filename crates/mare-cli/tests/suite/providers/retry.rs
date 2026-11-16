@@ -139,14 +139,14 @@ async fn cancelling_a_stalled_stream_is_never_retried() {
         let v: mlua::Value = h
             .lua()
             .load(r#"
-local m = assert(LLM:resolve(nil, "anthropic/claude-sonnet-5-5"))
+local m = assert(LLM:resolve("anthropic/claude-sonnet-5-5"))
 local tok = mare.task.token()
 mare.task.spawn(function()
   while SEEN() < 1 do mare.task.sleep(10) end
   mare.task.sleep(100)
   tok:cancel()
 end)
-return LLM:stream(nil, { model = m, cancel = tok, messages = { { role = "user", content = { { type = "text", text = "hi" } } } } }, function() end)
+return LLM:stream({ model = m, cancel = tok, messages = { { role = "user", content = { { type = "text", text = "hi" } } } } }, function() end)
 "#)
             .eval_async()
             .await
@@ -311,7 +311,7 @@ for _, m in ipairs({
   "upstream answered 408 Request Timeout", "HTTP 409: conflict, try again", "(409)",
   "request id req_4089abc failed", "wrote 14080 bytes", "error 5290 in module", "code=4091",
 }) do
-  local _, retry = LLM:classify(nil, { message = m })
+  local _, retry = LLM:classify({ message = m })
   out[#out + 1] = { m, retry }
 end
 return out"#,
@@ -413,8 +413,8 @@ async fn text_streamed_before_an_idle_failure_reaches_the_sink_and_is_reset_on_r
                 &format!(
                     r#"local seen = {{}}
                        C:on("llm/retry", function(ev) seen[#seen + 1] = "retry reset=" .. tostring(ev.reset) end)
-                       local m = assert(LLM:resolve(nil, "{model}"))
-                       local msg = LLM:stream(nil, {{ model = m, system = "S",
+                       local m = assert(LLM:resolve("{model}"))
+                       local msg = LLM:stream({{ model = m, system = "S",
                            messages = {{ {{ role = "user", content = {{ {{ type = "text", text = "hi" }} }} }} }} }},
                            function(ev) if ev.type == "text_delta" then seen[#seen + 1] = "text " .. ev.delta end end)
                        local text = {{}}

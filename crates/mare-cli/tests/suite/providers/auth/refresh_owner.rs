@@ -25,7 +25,7 @@ async fn dispatched_oauth_refresh_persists_rotation_after_prepare_waiter_cancels
             LOGIN('expired','initial-refresh',0,'fixture-account')
             CANCEL=mare.task.token()
             PREPARE=mare.task.spawn(function()
-                OK,WHY=LLM:prepare(nil,LLM:resolve(nil,'openai/gpt-6.1-terra'),{cancel=CANCEL})
+                OK,WHY=LLM:prepare(LLM:resolve('openai/gpt-6.1-terra'),{cancel=CANCEL})
             end)
         "#,
         )
@@ -36,7 +36,7 @@ async fn dispatched_oauth_refresh_persists_rotation_after_prepare_waiter_cancels
         wait_until(5, "rotation saved after waiter cancellation", || {
             let h = h.clone();
             async move {
-                eval::<bool>(&h, "local a=LLM:auth_get(nil,'openai-codex'); return a and a.refresh=='rotated-refresh'")
+                eval::<bool>(&h, "local a=LLM:auth_get('openai-codex'); return a and a.refresh=='rotated-refresh'")
                     .await
             }
         })
@@ -73,7 +73,7 @@ async fn old_oauth_response_cannot_overwrite_logout_or_a_new_credential_generati
                 LOGIN('expired','initial-refresh',0,'fixture-account')
                 CANCEL=mare.task.token()
                 PREPARE=mare.task.spawn(function()
-                    OK,WHY=LLM:prepare(nil,LLM:resolve(nil,'openai/gpt-6.1-terra'),{cancel=CANCEL})
+                    OK,WHY=LLM:prepare(LLM:resolve('openai/gpt-6.1-terra'),{cancel=CANCEL})
                 end)
             "#,
             )
@@ -100,7 +100,7 @@ async fn old_oauth_response_cannot_overwrite_logout_or_a_new_credential_generati
                 &h,
                 r#"
                 local g=mare.lock.file(mare.paths.auth..'.lock',{timeout_ms=5000}); g:release()
-                local a=LLM:auth_get(nil,'openai-codex')
+                local a=LLM:auth_get('openai-codex')
                 if REPLACEMENT=='logout' then assert(a==nil)
                 else assert(a.access=='replacement-access' and a.refresh=='replacement-refresh') end
             "#,
@@ -129,15 +129,15 @@ async fn oauth_owner_preserves_permanent_and_temporary_refresh_classification() 
             exec(&h,WRITE_LOGIN).await;
             exec(&h,"LOGIN('expired','initial-refresh',0,'fixture-account')").await;
             let (ready,reason):(bool,Option<String>)=eval(&h,
-                "return LLM:prepare(nil,LLM:resolve(nil,'openai/gpt-6.1-terra'))").await;
+                "return LLM:prepare(LLM:resolve('openai/gpt-6.1-terra'))").await;
             if permanent {
                 assert!(!ready && reason.as_deref().is_some_and(|r|r.contains("refresh token was already used")),"{reason:?}");
                 assert_eq!(server.count("/auth/oauth/token"),1);
-                assert_eq!(eval::<String>(&h,"return LLM:auth_get(nil,'openai-codex').refresh").await,"initial-refresh");
+                assert_eq!(eval::<String>(&h,"return LLM:auth_get('openai-codex').refresh").await,"initial-refresh");
             } else {
                 assert!(ready,"{reason:?}");
                 assert_eq!(server.count("/auth/oauth/token"),2);
-                assert_eq!(eval::<String>(&h,"return LLM:auth_get(nil,'openai-codex').refresh").await,"recovered-refresh");
+                assert_eq!(eval::<String>(&h,"return LLM:auth_get('openai-codex').refresh").await,"recovered-refresh");
             }
             h.shutdown().await;
         }
@@ -161,7 +161,7 @@ async fn ordinary_auth_writers_serialize_after_an_inflight_refresh_owner() {
                 LOGIN('expired','initial-refresh',0,'fixture-account')
                 CANCEL=mare.task.token()
                 PREPARE=mare.task.spawn(function()
-                    OK=LLM:prepare(nil,LLM:resolve(nil,'openai/gpt-6.1-terra'),{cancel=CANCEL})
+                    OK=LLM:prepare(LLM:resolve('openai/gpt-6.1-terra'),{cancel=CANCEL})
                 end)
             "#).await;
             wait_until(5,"inflight owner holding auth lock",||async {server.count("/auth/oauth/token")==1}).await;
@@ -169,8 +169,8 @@ async fn ordinary_auth_writers_serialize_after_an_inflight_refresh_owner() {
             global(&h,"LOGOUT",logout);
             exec(&h,r#"
                 WRITER=mare.task.spawn(function()
-                    if LOGOUT then LLM:logout(nil,'openai')
-                    else LLM:auth_set(nil,'openai-codex',{
+                    if LOGOUT then LLM:logout('openai')
+                    else LLM:auth_set('openai-codex',{
                         type='oauth',access='new-login',refresh='new-login-refresh',
                         expires=mare.task.now()+3600000,account_id='new-account'}) end
                 end)
@@ -178,7 +178,7 @@ async fn ordinary_auth_writers_serialize_after_an_inflight_refresh_owner() {
             release.notify_one();
             exec(&h,r#"
                 WRITER:wait()
-                local a=LLM:auth_get(nil,'openai-codex')
+                local a=LLM:auth_get('openai-codex')
                 if LOGOUT then assert(a==nil)
                 else assert(a.access=='new-login' and a.refresh=='new-login-refresh' and a.account_id=='new-account') end
             "#).await;
@@ -221,7 +221,7 @@ async fn cancelled_oauth_lock_waiter_never_dispatches_a_refresh() {
             end
             CANCEL=mare.task.token()
             PREPARE=mare.task.spawn(function()
-                READY,REASON=LLM:prepare(nil,LLM:resolve(nil,'openai/gpt-6.1-terra'),{cancel=CANCEL})
+                READY,REASON=LLM:prepare(LLM:resolve('openai/gpt-6.1-terra'),{cancel=CANCEL})
             end)
         "#,
         )
@@ -243,7 +243,7 @@ async fn cancelled_oauth_lock_waiter_never_dispatches_a_refresh() {
         )
         .await;
         assert_eq!(server.count("/auth/oauth/token"), 0);
-        assert_eq!(eval::<String>(&h, "return LLM:auth_get(nil,'openai-codex').refresh").await, "initial-refresh");
+        assert_eq!(eval::<String>(&h, "return LLM:auth_get('openai-codex').refresh").await, "initial-refresh");
         h.shutdown().await;
     })
     .await

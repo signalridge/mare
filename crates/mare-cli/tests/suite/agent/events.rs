@@ -311,7 +311,7 @@ async fn model_changed_is_json_and_model_routes_stay_process_local() {
                 SAW_MAPPING = type(e.model.params.custom.wire.responses) == "function"
               end
             end)
-            L:register_provider(C, { name = "map-probe", is_configured = function() return true end,
+            C:inject('llm'):register_provider({ name = "map-probe", is_configured = function() return true end,
               models = { { id = "m", context_window = 100000, max_output = 4096,
                 extra = "kept", params = { custom = { default = true,
                   wire = { responses = function() end, chat = { ["custom"] = "$value" } },
@@ -326,7 +326,7 @@ async fn model_changed_is_json_and_model_routes_stay_process_local() {
             65536,
             std::sync::Arc::new(|name| matches!(name, "model/changed" | "llm/model-changed").then_some(true)),
         );
-        exec(&h, r#"L:set_model(nil, "map-probe/m", {save = false})"#).await;
+        exec(&h, r#"L:set_model("map-probe/m", {save = false})"#).await;
         assert!(failure.borrow().is_none(), "{:?}", *failure.borrow());
         let event = rx.recv().await.unwrap().event;
         mare_protocol::events::validate_builtin(&event.name, &event.payload).unwrap();

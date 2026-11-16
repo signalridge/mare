@@ -23,12 +23,12 @@ async fn opencode_go_sends_the_session_header_on_main_and_auxiliary_requests() {
         expose(&h);
         let sid: String = eval(
             &h,
-            r#"local m = assert(LLM:resolve(nil, "opencode-go/crouton-alpha-free"))
+            r#"local m = assert(LLM:resolve("opencode-go/crouton-alpha-free"))
                local msgs = { { role = "user", content = { { type = "text", text = "hi" } } } }
                local sid = S:info().id
                -- main request (the agent passes the session id) and an auxiliary one that doesn't
-               LLM:stream(nil, { model = m, system = "S", session_id = sid, messages = msgs }, function() end)
-               LLM:complete(nil, { model = m, system = "summarize", messages = msgs })
+               LLM:stream({ model = m, system = "S", session_id = sid, messages = msgs }, function() end)
+               LLM:complete({ model = m, system = "summarize", messages = msgs })
                return sid"#,
         )
         .await;
@@ -64,10 +64,10 @@ async fn opencode_go_declares_freeform_tools_as_function_tools() {
         expose(&h);
         exec(
             &h,
-            r#"local m = assert(LLM:resolve(nil, "opencode-go/crouton-alpha-free"))
+            r#"local m = assert(LLM:resolve("opencode-go/crouton-alpha-free"))
                local def = assert(T:get(nil, "apply_patch"), "apply_patch is registered")
                local msgs = { { role = "user", content = { { type = "text", text = "hi" } } } }
-               LLM:stream(nil, { model = m, system = "S", messages = msgs,
+               LLM:stream({ model = m, system = "S", messages = msgs,
                  tools = { { name = "apply_patch", description = def.description, parameters = def.parameters } } }, function() end)"#,
         )
         .await;

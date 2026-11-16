@@ -57,7 +57,7 @@ async fn model_setter_failures_warn_and_keep_the_session_usable() {
             assert!(ok && !switching, "{mode}: {err}");
             assert_eq!(events, "messages,changed,loaded");
             assert!(notices(&h).await.contains("injected model failure"));
-            assert_eq!(eval::<String>(&h, "return L:current(nil).ref").await, "faux/echo");
+            assert_eq!(eval::<String>(&h, "return L:current().ref").await, "faux/echo");
             assert_eq!(h.prompt("NEXT", json!({})).await.unwrap()["text"], "OK");
             h.shutdown().await;
         }
@@ -82,8 +82,8 @@ async fn effort_setter_failures_warn_and_restore_the_model_default() {
             global(&h, "L", h.service_table("llm").unwrap());
             global(&h, "TARGET", path.to_string_lossy().to_string());
             global(&h, "FAIL_MODE", mode);
-            let default_effort: Option<String> = eval(&h, "return L:raw_effort(nil)").await;
-            exec(&h, r#"L:set_effort(nil, "low", {save=false})"#).await;
+            let default_effort: Option<String> = eval(&h, "return L:raw_effort()").await;
+            exec(&h, r#"L:set_effort("low", {save=false})"#).await;
             let (ok, err, switching, model): (bool, String, bool, String) = eval(
                 &h,
                 r#"
@@ -95,14 +95,14 @@ async fn effort_setter_failures_warn_and_restore_the_model_default() {
                 end
                 local ok, err = pcall(S.load, S, nil, TARGET)
                 L.select_effort = setter
-                return ok, tostring(err), S:switching(nil), L:current(nil).ref
+                return ok, tostring(err), S:switching(nil), L:current().ref
             "#,
             )
             .await;
             assert!(ok && !switching, "{mode}: {err}");
             assert_eq!(model, "faux/echo");
             assert!(notices(&h).await.contains("injected effort failure"));
-            assert_eq!(eval::<Option<String>>(&h, "return L:raw_effort(nil)").await, default_effort);
+            assert_eq!(eval::<Option<String>>(&h, "return L:raw_effort()").await, default_effort);
             assert_eq!(h.prompt("NEXT", json!({})).await.unwrap()["text"], "OK");
             h.shutdown().await;
         }
@@ -132,7 +132,7 @@ async fn unavailable_model_without_a_default_keeps_session_open_and_refuses_the_
             &h,
             r#"
             local ok, err = pcall(S.load, S, nil, TARGET)
-            return ok, tostring(err), S:switching(nil), L:current(nil) ~= nil
+            return ok, tostring(err), S:switching(nil), L:current() ~= nil
         "#,
         )
         .await;
@@ -420,8 +420,8 @@ async fn unavailable_record_restores_default_alias_pinned_effort() {
         expose(&h);
         global(&h, "L", h.service_table("llm").unwrap());
         global(&h, "TARGET", path.to_string_lossy().to_string());
-        exec(&h, r#"L:set_model(nil, "faux/echo", {save=false}); L:set_effort(nil, "high", {save=false}); S:load(nil, TARGET)"#).await;
-        assert_eq!(eval::<String>(&h, "return L:effort(nil)").await, "low");
+        exec(&h, r#"L:set_model("faux/echo", {save=false}); L:set_effort("high", {save=false}); S:load(nil, TARGET)"#).await;
+        assert_eq!(eval::<String>(&h, "return L:effort()").await, "low");
         h.shutdown().await;
     }).await
 }
@@ -441,15 +441,15 @@ async fn fallback_must_not_select_unavailable_provider_model() {
         let (has_default, configured, selected): (bool, bool, bool) = eval(
             &h,
             r#"
-            local p = L:provider(nil, 'faux')
-            local current = L:current(nil)
+            local p = L:provider('faux')
+            local current = L:current()
             local resolve = L.resolve
             L.resolve = function(self, caller, ref)
                 if current and ref == current.ref then return nil end
                 return resolve(self, caller, ref)
             end
             p.unavailable_for = function() return 'route disabled' end
-            return p.default_model ~= nil, not p.is_configured or p.is_configured(), L:current(nil) ~= nil
+            return p.default_model ~= nil, not p.is_configured or p.is_configured(), L:current() ~= nil
         "#,
         )
         .await;

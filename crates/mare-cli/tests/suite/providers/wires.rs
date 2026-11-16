@@ -65,11 +65,11 @@ async fn a_third_party_wire_gets_params_mappings_and_shows_in_doctor() {
         let h = wire_host(&mut env, &server, json!({})).await;
         exec(&h, r#"mare.config.param_rules = { { route = "echo", define = { effort = { wire = { echo = { level = "$value" } } } } } }"#)
             .await;
-        let probs: String = eval(&h, r#"return table.concat(LLM:explain_params(nil, "opencode-go/crouton-alpha-free").problems, ";")"#).await;
+        let probs: String = eval(&h, r#"return table.concat(LLM:explain_params("opencode-go/crouton-alpha-free").problems, ";")"#).await;
         assert!(!probs.contains("unknown route"), "the wire's describe makes route echo known: {probs}");
         let text: String = eval(
             &h,
-            r#"local r = LLM:stream(nil, { model = LLM:resolve(nil, "opencode-go/crouton-alpha-free"), system = "S",
+            r#"local r = LLM:stream({ model = LLM:resolve("opencode-go/crouton-alpha-free"), system = "S",
                  no_fallback = true, messages = { { role = "user", content = { { type = "text", text = "hi" } } } } }, function() end)
                return r.content[1].text"#,
         )
@@ -79,7 +79,7 @@ async fn a_third_party_wire_gets_params_mappings_and_shows_in_doctor() {
         assert!(detail.contains(&format!("echo → {}/gw/x/echo/send (echo-chat)", server.base)), "{detail}");
         // a route nothing provides is still named (and listed against the known ones)
         exec(&h, r#"mare.config.param_rules = { { route = "telnet", define = {} } }"#).await;
-        let probs: String = eval(&h, r#"return table.concat(LLM:explain_params(nil, "openai/gpt-6.1-terra").problems, ";")"#).await;
+        let probs: String = eval(&h, r#"return table.concat(LLM:explain_params("openai/gpt-6.1-terra").problems, ";")"#).await;
         assert!(probs.contains("unknown route \"telnet\"") && probs.contains("echo"), "{probs}");
         h.shutdown().await;
     })
@@ -94,18 +94,18 @@ async fn a_turned_off_wire_plugin_is_blamed_by_its_declaration() {
         let h = wire_host(&mut env, &server, json!({ "plugins": { "echo-wire": { "enabled": false } } })).await;
         let (owner, wires): (String, String) = eval(
             &h,
-            r#"return LLM:wire_owner(nil, "echo-chat"), table.concat(mare.plugins.status("echo-wire").wires, ",")"#,
+            r#"return LLM:wire_owner("echo-chat"), table.concat(mare.plugins.status("echo-wire").wires, ",")"#,
         )
         .await;
         assert_eq!((owner.as_str(), wires.as_str()), ("echo-wire", "echo-chat"));
         let why: String = eval(
             &h,
-            r#"return LLM:provider(nil, "opencode-go").unavailable_for(LLM:resolve(nil, "opencode-go/crouton-alpha-free"))"#,
+            r#"return LLM:provider("opencode-go").unavailable_for(LLM:resolve("opencode-go/crouton-alpha-free"))"#,
         )
         .await;
         assert_eq!(why, "provider opencode-go route echo unavailable (plugin echo-wire is disabled)");
-        let err: String = eval(&h, r#"local m = LLM:resolve(nil, "opencode-go/crouton-alpha-free")
-          local msg = LLM:stream(nil, { model = m, messages = {}, no_fallback = true }, function() end)
+        let err: String = eval(&h, r#"local m = LLM:resolve("opencode-go/crouton-alpha-free")
+          local msg = LLM:stream({ model = m, messages = {}, no_fallback = true }, function() end)
           return msg.error"#).await;
         assert!(err.contains("echo-chat") && err.contains("wire"), "missing wire must refuse the request: {err}");
         let detail = doctor_routes(&h).await;
@@ -139,20 +139,20 @@ async fn gateway_alias_uses_the_wires_route_for_selection_and_mapping() {
         let (route, wire_route, value): (String, String, String) = eval(
             &h,
             r#"
-          local m = LLM:resolve(nil, "opencode-go/crouton-alpha-free")
-          local gateway, _, wire = LLM:route_of(nil, m)
-          return gateway, wire, LLM:resolve_params(nil, m).params.effort
+          local m = LLM:resolve("opencode-go/crouton-alpha-free")
+          local gateway, _, wire = LLM:route_of(m)
+          return gateway, wire, LLM:resolve_params(m).params.effort
         "#,
         )
         .await;
         assert_eq!((route.as_str(), wire_route.as_str(), value.as_str()), ("alias", "echo", "high"));
         let lines: String =
-            eval(&h, r#"return table.concat(LLM:explain_lines(nil, "opencode-go/crouton-alpha-free"), "\n")"#).await;
+            eval(&h, r#"return table.concat(LLM:explain_lines("opencode-go/crouton-alpha-free"), "\n")"#).await;
         assert!(lines.contains("route alias → echo"), "preview shows both routes: {lines}");
         let text: String = eval(
             &h,
-            r#"local m = LLM:resolve(nil, "opencode-go/crouton-alpha-free")
-          local msg = LLM:stream(nil, { model = m, messages = {}, no_fallback = true }, function() end)
+            r#"local m = LLM:resolve("opencode-go/crouton-alpha-free")
+          local msg = LLM:stream({ model = m, messages = {}, no_fallback = true }, function() end)
           return msg.content[1].text"#,
         )
         .await;
@@ -178,9 +178,9 @@ async fn gateway_auth_is_checked_against_the_selected_wire() {
         let (why, stop, err): (String, String, String) = eval(
             &h,
             r#"
-          local m = LLM:resolve(nil, "opencode-go/crouton-alpha-free")
-          local why = LLM:provider(nil, "opencode-go").unavailable_for(m)
-          local msg = LLM:stream(nil, { model = m, messages = {}, no_fallback = true }, function() end)
+          local m = LLM:resolve("opencode-go/crouton-alpha-free")
+          local why = LLM:provider("opencode-go").unavailable_for(m)
+          local msg = LLM:stream({ model = m, messages = {}, no_fallback = true }, function() end)
           return tostring(why), msg.stop_reason, tostring(msg.error)
         "#,
         )
@@ -202,12 +202,12 @@ async fn gateway_defaults_to_the_selected_wires_first_auth_style() {
         let text: String = eval(
             &h,
             r#"
-          local stream = LLM:wire(nil, "echo-chat")
-          LLM:register_wire(nil, "echo-alt", stream,
+          local stream = LLM:wire("echo-chat")
+          LLM:register_wire("echo-alt", stream,
             { route = "echo", path = "/echo/send", auth = { "x-api-key", "bearer" } })
-          LLM:provider(nil, "opencode-go").routes.echo.wire = "echo-alt"
-          local m = LLM:resolve(nil, "opencode-go/crouton-alpha-free")
-          local msg = LLM:stream(nil, { model = m, messages = {}, no_fallback = true }, function() end)
+          LLM:provider("opencode-go").routes.echo.wire = "echo-alt"
+          local m = LLM:resolve("opencode-go/crouton-alpha-free")
+          local msg = LLM:stream({ model = m, messages = {}, no_fallback = true }, function() end)
           return msg.content[1].text
         "#,
         )
@@ -226,17 +226,17 @@ async fn an_inflight_request_uses_the_wire_that_selected_its_parameters() {
         let h = wire_host(&mut env, &server, json!({})).await;
         let text: String = eval(&h, r#"
           mare.config.param_rules = { { route = "echo", define = { effort = { wire = { echo = { level = "$value" } } } } } }
-          LLM:register_wire(nil, "echo-alt", function()
+          LLM:register_wire("echo-alt", function()
             return { role = "assistant", stop_reason = "stop", content = { { type = "text", text = "wrong wire" } } }
           end, { route = "other", path = "/other", auth = { "bearer" } })
-          local p = LLM:provider(nil, "opencode-go")
+          local p = LLM:provider("opencode-go")
           local original = p.stream
           p.stream = function(req, sink)
             p.routes.echo.wire = "echo-alt" -- change the registry after llm resolved the request
             return original(req, sink)
           end
-          local m = LLM:resolve(nil, "opencode-go/crouton-alpha-free")
-          local msg = LLM:stream(nil, { model = m, messages = {}, no_fallback = true }, function() end)
+          local m = LLM:resolve("opencode-go/crouton-alpha-free")
+          local msg = LLM:stream({ model = m, messages = {}, no_fallback = true }, function() end)
           return msg.content[1].text
         "#).await;
         assert_eq!(text, format!("{}/gw/x/echo/send bearer medium", server.base));

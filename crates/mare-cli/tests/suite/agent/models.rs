@@ -11,16 +11,16 @@ async fn fallback_rebuilds_dynamic_tool_declarations_for_the_actual_model() {
         expose(&h);
         global(&h, "L", h.service_table("llm").unwrap());
         exec(&h, r#"RAN, FALLBACKS, MIDDLE_TYPE, SEEN_TYPE, SEEN_FALLBACK_ONLY, SEEN_PRIMARY_ONLY = 0, 0, '', '', false, false
-            L:register_provider(C, { name = "r7-primary", is_configured = function() return true end,
+            C:inject('llm'):register_provider({ name = "r7-primary", is_configured = function() return true end,
                 models = { { id = "m", context_window = 100000, max_output = 4096 } },
                 stream = function() error({ message = "quota exhausted", kind = "quota", retryable = false }) end })
-            L:register_provider(C, { name = "r7-middle", is_configured = function() return true end,
+            C:inject('llm'):register_provider({ name = "r7-middle", is_configured = function() return true end,
                 models = { { id = "m", context_window = 100000, max_output = 4096 } },
                 stream = function(req)
                     for _, tool in ipairs(req.tools) do if tool.name == "dynamic_fallback" then MIDDLE_TYPE = tool.parameters.properties.v.type end end
                     error({ message = "quota exhausted", kind = "quota", retryable = false })
                 end })
-            L:register_provider(C, { name = "r7-fallback", is_configured = function() return true end,
+            C:inject('llm'):register_provider({ name = "r7-fallback", is_configured = function() return true end,
                 models = { { id = "m", context_window = 100000, max_output = 4096,
                     params = { custom = { default = true, wire = { responses = function(req) req.test = true end } } } } },
                 stream = function(req)
@@ -43,7 +43,7 @@ async fn fallback_rebuilds_dynamic_tool_declarations_for_the_actual_model() {
                 parameters = { type = "object" }, execute = function() return "ok" end })
             T:register(C, "primary_only", { description = "probe", enabled = function(m) return m.provider == "r7-primary" end,
                 parameters = { type = "object" }, execute = function() return "ok" end })
-            L:set_model(nil, "r7-primary/m", { save = false })"#).await;
+            L:set_model("r7-primary/m", { save = false })"#).await;
         let result = h.prompt("go", json!({})).await.unwrap();
         let (middle, kind, fallback, primary, ran): (String, String, bool, bool, i64) = eval(&h, "return MIDDLE_TYPE, SEEN_TYPE, SEEN_FALLBACK_ONLY, SEEN_PRIMARY_ONLY, RAN").await;
         assert_eq!((middle.as_str(), kind.as_str(), fallback, primary, ran), ("boolean", "string", true, false, 1), "{result}");
@@ -60,7 +60,7 @@ async fn dynamic_declarations_follow_same_ref_model_changes_between_turns() {
         global(&h, "L", h.service_table("llm").unwrap());
         exec(&h, r#"TURNS, RAN = 0, 0
             SEEN, REQUEST_DEFS = {}, {}
-            L:register_provider(C, { name = "same-ref", is_configured = function() return true end,
+            C:inject('llm'):register_provider({ name = "same-ref", is_configured = function() return true end,
                 models = { { id = "m", context_window = 100000, max_output = 4096, choice = { kind = "integer" },
                     params = { custom = { default = true, wire = { responses = function() end } } } } },
                 stream = function(req)
@@ -77,14 +77,14 @@ async fn dynamic_declarations_follow_same_ref_model_changes_between_turns() {
                     return { role = "assistant", stop_reason = "stop", content = { { type = "text", text = "done" } } }
                 end })
             T:register(C, "change_model", { parameters = { type = "object" }, execute = function()
-                L:current(nil).choice.kind = "string"
+                L:current().choice.kind = "string"
                 return "changed"
             end })
             T:register(C, "same_ref_probe", { parameters = function(model)
                 return { type = "object", properties = { v = { type = model.choice.kind } }, required = { "v" } }
             end, execute = function(a) RAN = RAN + 1 return a.v end })
             C:on("request/build", function(req) REQUEST_DEFS[#REQUEST_DEFS + 1] = req.tools return req end)
-            L:set_model(nil, "same-ref/m", { save = false })"#).await;
+            L:set_model("same-ref/m", { save = false })"#).await;
         let result = h.prompt("go", json!({})).await.unwrap();
         let (first, second, third, rebuilt, reused, ran): (String, String, String, bool, bool, i64) =
             eval(&h, "return SEEN[1], SEEN[2], SEEN[3], REQUEST_DEFS[1] ~= REQUEST_DEFS[2], REQUEST_DEFS[2] == REQUEST_DEFS[3], RAN").await;
@@ -101,17 +101,17 @@ async fn fallback_request_hook_cannot_change_model_after_declarations() {
         expose(&h);
         global(&h, "L", h.service_table("llm").unwrap());
         exec(&h, r#"SENT = 0
-            L:register_provider(C, { name = "guard-primary", is_configured = function() return true end,
+            C:inject('llm'):register_provider({ name = "guard-primary", is_configured = function() return true end,
                 models = { { id = "m", context_window = 100000, max_output = 4096 } },
                 stream = function() error({ message = "quota exhausted", kind = "quota", retryable = false }) end })
-            L:register_provider(C, { name = "guard-fallback", is_configured = function() return true end,
+            C:inject('llm'):register_provider({ name = "guard-fallback", is_configured = function() return true end,
                 models = { { id = "m", context_window = 100000, max_output = 4096 } },
                 stream = function() SENT = SENT + 1 return { role = "assistant", stop_reason = "stop", content = {} } end })
             C:on("request/build", function(req) if req.model.provider == "guard-fallback" then req.model.id = "changed" end return req end)
-            L:set_model(nil, "guard-primary/m", { save = false })"#).await;
+            L:set_model("guard-primary/m", { save = false })"#).await;
         let result = h.prompt("go", json!({})).await.unwrap();
         assert_eq!(eval::<i64>(&h, "return SENT").await, 0, "{result}");
-        assert_eq!(eval::<String>(&h, "return L:resolve(nil, 'guard-fallback/m').id").await, "m", "fallback hook mutated the shared model");
+        assert_eq!(eval::<String>(&h, "return L:resolve('guard-fallback/m').id").await, "m", "fallback hook mutated the shared model");
         assert!(result.to_string().contains("changed the fallback model"), "{result}");
         h.shutdown().await;
     }).await
@@ -152,7 +152,7 @@ async fn primary_request_hook_cannot_change_or_mutate_shared_model() {
             global(&h, "L", h.service_table("llm").unwrap());
             global(&h, "REPLACE", replace);
             exec(&h, r#"SENT = 0
-                L:register_provider(C, { name = "guard-main", is_configured = function() return true end,
+                C:inject('llm'):register_provider({ name = "guard-main", is_configured = function() return true end,
                     models = { { id = "m", context_window = 100000, max_output = 4096 } },
                     stream = function() SENT = SENT + 1 return { role = "assistant", stop_reason = "stop", content = { { type = "text", text = "done" } } } end })
                 C:on("request/build", function(req)
@@ -160,10 +160,10 @@ async fn primary_request_hook_cannot_change_or_mutate_shared_model() {
                     else req.model.id = "changed" end
                     return req
                 end)
-                L:set_model(nil, "guard-main/m", { save = false })"#).await;
+                L:set_model("guard-main/m", { save = false })"#).await;
             let result = h.prompt("go", json!({})).await.unwrap();
             assert_eq!(eval::<i64>(&h, "return SENT").await, 0, "replace={replace}: {result}");
-            assert_eq!(eval::<String>(&h, "return L:resolve(nil, 'guard-main/m').id").await, "m", "replace={replace}");
+            assert_eq!(eval::<String>(&h, "return L:resolve('guard-main/m').id").await, "m", "replace={replace}");
             assert!(result.to_string().contains("changed the request model"), "{result}");
             h.shutdown().await;
         }
@@ -178,7 +178,7 @@ async fn primary_model_snapshot_preserves_function_valued_parameter_rules() {
         expose(&h);
         global(&h, "L", h.service_table("llm").unwrap());
         exec(&h, r#"SENT = 0
-            L:register_provider(C, { name = "model-functions", is_configured = function() return true end,
+            C:inject('llm'):register_provider({ name = "model-functions", is_configured = function() return true end,
                 models = { { id = "m", context_window = 100000, max_output = 4096, extra_array = mare.json.array(),
                     params = { custom = { default = true, wire = { responses = function(req) req.test = true end } } } } },
                 stream = function(req)
@@ -186,7 +186,7 @@ async fn primary_model_snapshot_preserves_function_valued_parameter_rules() {
                     assert(mare.json.encode(req.model.extra_array) == "[]")
                     SENT = SENT + 1 return { role = "assistant", stop_reason = "stop", content = { { type = "text", text = "done" } } }
                 end })
-            L:set_model(nil, "model-functions/m", { save = false })"#).await;
+            L:set_model("model-functions/m", { save = false })"#).await;
         let result = h.prompt("go", json!({})).await.unwrap();
         assert_eq!(eval::<i64>(&h, "return SENT").await, 1, "{result}");
         assert_eq!(result["text"], "done", "{result}");

@@ -16,10 +16,10 @@ use super::*;
 async fn stream_with_history(h: &Host, model: &str, messages: Value, tools: Option<Value>) -> Value {
     let code = r#"
 local ref, msgs_json, tools_json = ...
-local m = assert(LLM:resolve(nil, ref), "unknown model " .. ref)
+local m = assert(LLM:resolve(ref), "unknown model " .. ref)
 local msgs = mare.json.decode(msgs_json)
 local tools = tools_json and mare.json.decode(tools_json) or nil
-return LLM:stream(nil, {
+return LLM:stream({
   model = m,
   system = "SYSTEM-PROMPT",
   messages = msgs,

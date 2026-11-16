@@ -46,7 +46,7 @@ async fn c11_capabilities_detach_param_functions_and_report_unavailable_models()
         exec(
             &host,
             r#"
-            LLM:register_provider(C, {
+            C:inject('llm'):register_provider({
                 name = "probe",
                 label = "Probe",
                 no_key = true,
@@ -71,7 +71,7 @@ async fn c11_capabilities_detach_param_functions_and_report_unavailable_models()
                 },
                 stream = function() return { role = "assistant", content = {}, stop_reason = "stop" } end,
             })
-            LLM:define_params(C, {
+            C:inject('llm'):define_params({
                 provider = "probe",
                 define = {
                     effort = {
@@ -119,7 +119,7 @@ async fn c11_capabilities_detach_param_functions_and_report_unavailable_models()
         assert_eq!(param("verbosity")["cycleable"], false, "{cap}");
         let lua_cycleable: (bool, bool) = eval(
             &host,
-            r#"local d = LLM:capabilities(nil, "probe/ready-model")
+            r#"local d = LLM:capabilities("probe/ready-model")
                local by = {}
                for _, p in ipairs(d.parameters) do by[p.id] = p end
                -- strict: a missing value (nil) must not pass as false
@@ -173,7 +173,7 @@ async fn c11_scoped_model_and_effort_selection_validate_and_preserve_global_defa
         exec(
             &host,
             r#"
-            LLM:register_provider(C, {
+            C:inject('llm'):register_provider({
                 name = "probe",
                 no_key = true,
                 models = {
@@ -199,7 +199,7 @@ async fn c11_scoped_model_and_effort_selection_validate_and_preserve_global_defa
             local m_res = C:call_service("llm", "set_model", { ref = "probe/m2", scope = "session" })
             assert(m_res.ref == "probe/m2" and m_res.provider == "probe")
             assert(next(C:call_service("llm", "set_effort", { effort = "low", persistence = "session" })) == nil)
-            assert(LLM:effort(nil) == "low")
+            assert(LLM:effort() == "low")
             assert(C:call_service("llm", "get_model", {}).ref == "probe/m2")
             "#,
         )
@@ -210,7 +210,7 @@ async fn c11_scoped_model_and_effort_selection_validate_and_preserve_global_defa
             r#"
             local st = mare.state.read()
             local m2_eff = st.model_params and st.model_params["probe/m2"] and st.model_params["probe/m2"].effort
-            return st.model, m2_eff, LLM:current(nil).ref
+            return st.model, m2_eff, LLM:current().ref
             "#,
         )
         .await;
@@ -225,7 +225,7 @@ async fn c11_scoped_model_and_effort_selection_validate_and_preserve_global_defa
             local m_res = C:call_service("llm", "set_model", { ref = "probe/m2", scope = "global" })
             assert(m_res.ref == "probe/m2")
             C:call_service("llm", "set_effort", { effort = "low", persistence = "global" })
-            assert(LLM:effort(nil) == "low")
+            assert(LLM:effort() == "low")
             "#,
         )
         .await;
@@ -258,15 +258,15 @@ async fn c11_providers_login_logout_and_usage_through_contracts() {
             &host,
             r#"
             local fake_secret = "sk-fake-secret-9876543210"
-            LLM:register_provider(C, {
+            C:inject('llm'):register_provider({
                 name = "fakeauth",
                 label = "Fake Auth",
                 models = { { id = "m1" } },
                 is_configured = function()
-                    return LLM:auth_get(nil, "fakeauth") ~= nil
+                    return LLM:auth_get("fakeauth") ~= nil
                 end,
                 login = function(io)
-                    LLM:login_api_key(nil, "fakeauth", "Fake API key", io)
+                    LLM:login_api_key("fakeauth", "Fake API key", io)
                 end,
                 stream = function() return { role = "assistant", content = {}, stop_reason = "stop" } end,
             })

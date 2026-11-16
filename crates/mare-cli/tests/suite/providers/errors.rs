@@ -100,11 +100,11 @@ async fn a_request_that_keeps_crashing_mare_is_not_sent_again() {
         let msg: mlua::Value = h
             .lua()
             .load(r#"
-local m = assert(LLM:resolve(nil, "anthropic/claude-sonnet-5-5"))
+local m = assert(LLM:resolve("anthropic/claude-sonnet-5-5"))
 local req = { model = m, session_id = "s1", messages = { { role = "user", content = { { type = "text", text = "boom" } } } } }
-local fp = LLM:fingerprint(nil, req)
+local fp = LLM:fingerprint(req)
 for _ = 1, 3 do mare.crash.begin(fp) end
-return LLM:stream(nil, req, function() end)
+return LLM:stream(req, function() end)
 "#)
             .eval_async()
             .await
@@ -117,8 +117,8 @@ return LLM:stream(nil, req, function() end)
         let again: mlua::Value = h
             .lua()
             .load(r#"
-local m = assert(LLM:resolve(nil, "anthropic/claude-sonnet-5-5"))
-return LLM:stream(nil, { model = m, session_id = "s1", messages = { { role = "user", content = { { type = "text", text = "boom" } } } } }, function() end)
+local m = assert(LLM:resolve("anthropic/claude-sonnet-5-5"))
+return LLM:stream({ model = m, session_id = "s1", messages = { { role = "user", content = { { type = "text", text = "boom" } } } } }, function() end)
 "#)
             .eval_async()
             .await
@@ -132,8 +132,8 @@ return LLM:stream(nil, { model = m, session_id = "s1", messages = { { role = "us
             .lua()
             .load(r#"
 mare.crash.begin = function() error("read-only state dir") end
-local m = assert(LLM:resolve(nil, "anthropic/claude-sonnet-5-5"))
-return LLM:stream(nil, { model = m, messages = { { role = "user", content = { { type = "text", text = "other" } } } } }, function() end)
+local m = assert(LLM:resolve("anthropic/claude-sonnet-5-5"))
+return LLM:stream({ model = m, messages = { { role = "user", content = { { type = "text", text = "other" } } } } }, function() end)
 "#)
             .eval_async()
             .await
@@ -769,7 +769,7 @@ async fn http_errors_preserve_server_request_id() {
 
         let rid: Option<String> = eval(
             &h,
-            r#"local e = LLM:http_error(nil, "Anthropic", { status = 400, headers = { ["request-id"] = "req-anth-42" }, text = function() return '{"error":{"message":"bad"}}' end })
+            r#"local e = LLM:http_error("Anthropic", { status = 400, headers = { ["request-id"] = "req-anth-42" }, text = function() return '{"error":{"message":"bad"}}' end })
                return e.request_id"#,
         ).await;
         assert_eq!(rid.as_deref(), Some("req-anth-42"));
@@ -898,9 +898,9 @@ async fn budget_adjusted_retry_runs_on_attempt_and_emits_retry_reset() {
             h.lua(),
             h.lua()
                 .load(
-                    r#"local m = LLM:resolve(nil, "deepseek/deepseek-reasoner")
+                    r#"local m = LLM:resolve("deepseek/deepseek-reasoner")
                     ON_ATTEMPT_CALLS = 0
-                    return LLM:stream(nil, {
+                    return LLM:stream({
                         model = m,
                         messages = {{ role = "user", content = {{ { type = "text", text = "hi" } }} }},
                         on_attempt = function() ON_ATTEMPT_CALLS = ON_ATTEMPT_CALLS + 1 return false end,
@@ -920,11 +920,11 @@ async fn budget_adjusted_retry_runs_on_attempt_and_emits_retry_reset() {
             h.lua(),
             h.lua()
                 .load(
-                    r#"local m = LLM:resolve(nil, "deepseek/deepseek-reasoner")
+                    r#"local m = LLM:resolve("deepseek/deepseek-reasoner")
                     RETRY_EVENTS = {}
                     ON_ATTEMPT_CALLS = 0
                     C:on("llm/retry", function(ev) table.insert(RETRY_EVENTS, ev) end)
-                    return LLM:stream(nil, {
+                    return LLM:stream({
                         model = m,
                         messages = {{ role = "user", content = {{ { type = "text", text = "hi" } }} }},
                         on_attempt = function() ON_ATTEMPT_CALLS = ON_ATTEMPT_CALLS + 1 return true end,

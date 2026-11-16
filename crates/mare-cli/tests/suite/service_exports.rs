@@ -376,7 +376,7 @@ async fn session_restoration_needs_the_model_operations_and_changes_nothing_when
         expose(&host);
         global(&host, "L", host.service_table("llm").unwrap());
         global(&host, "TARGET", target.to_string_lossy().to_string());
-        exec(&host, "BEFORE_ID, BEFORE_MODEL = S:info(nil).id, L:current(nil).ref").await;
+        exec(&host, "BEFORE_ID, BEFORE_MODEL = S:info(nil).id, L:current().ref").await;
         // a peer granted reads, but neither llm.set_model nor llm.set_effort
         let deny: mare_shared::authority::Grant =
             std::rc::Rc::new(|_, method, access| access == "peer" && !method.starts_with("set_"));
@@ -397,7 +397,7 @@ async fn session_restoration_needs_the_model_operations_and_changes_nothing_when
         let (moved, why): (bool, String) = mare_shared::authority::scope(deny, navigate.call_async(())).await.unwrap();
         assert!(!moved && why == "denied", "{why}");
         exec(&host, "assert(S:info(nil).leaf == BEFORE_LEAF, 'the leaf moved')").await;
-        exec(&host, "assert(S:info(nil).id == BEFORE_ID, 'the session was published'); assert(L:current(nil).ref == BEFORE_MODEL)").await;
+        exec(&host, "assert(S:info(nil).id == BEFORE_ID, 'the session was published'); assert(L:current().ref == BEFORE_MODEL)").await;
         host.shutdown().await;
     })
     .await

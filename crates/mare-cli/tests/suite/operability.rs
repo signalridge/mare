@@ -32,7 +32,7 @@ async fn auth_json_beats_the_environment_variable() {
         global(&h, "L", h.service_table("llm").unwrap());
         let (key, src): (String, String) = eval(
             &h,
-            r#"return L:api_key(nil, "openai", { "OPENAI_API_KEY" }), L:api_key_source(nil, "openai", { "OPENAI_API_KEY" })"#,
+            r#"return L:api_key("openai", { "OPENAI_API_KEY" }), L:api_key_source("openai", { "OPENAI_API_KEY" })"#,
         )
         .await;
         assert_eq!(key, "FILE-KEY-1111");
@@ -439,7 +439,7 @@ async fn corrupt_auth_json_is_kept_backed_up_and_reported() {
         let h = env.host().no_session().build().await;
         global(&h, "L", h.service_table("llm").unwrap());
         let (ok, err): (bool, String) =
-            eval(&h, r#"local ok, e = pcall(L.auth_set, L, nil, "openai", { key = "new" }) return ok, tostring(e)"#)
+            eval(&h, r#"local ok, e = pcall(L.auth_set, L, "openai", { key = "new" }) return ok, tostring(e)"#)
                 .await;
         h.shutdown().await;
         assert!(!ok && err.contains("corrupt"), "{err}");

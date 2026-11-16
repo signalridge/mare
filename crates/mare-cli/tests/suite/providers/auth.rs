@@ -47,12 +47,12 @@ async fn concurrent_oauth_refreshes_spend_the_refresh_token_once() {
             &h,
             r#"
 mare.fs.write(mare.paths.auth, mare.json.encode({ ["openai-codex"] = { type = "oauth", access = "old", refresh = "r1", expires = 0, account_id = "acct" } }), { mode = 384 })
-local m = assert(LLM:resolve(nil, "openai/gpt-6.1-terra"))
+local m = assert(LLM:resolve("openai/gpt-6.1-terra"))
 local done = 0
 local tx, rx = mare.task.channel()
 for _ = 1, 2 do
   mare.task.spawn(function()
-    local ok, msg = pcall(LLM.stream, LLM, nil, { model = m, messages = { { role = "user", content = { { type = "text", text = "hi" } } } } }, function() end)
+    local ok, msg = pcall(LLM.stream, LLM, { model = m, messages = { { role = "user", content = { { type = "text", text = "hi" } } } } }, function() end)
     tx:send(ok and msg.stop_reason ~= "error" or tostring(ok and msg.error or msg))
   end)
 end
@@ -90,8 +90,8 @@ function LOGIN(access, refresh, expires, account)
     type = "oauth", access = access, refresh = refresh, expires = expires, account_id = account } }), { mode = 384 })
 end
 function ASK()
-  local m = assert(LLM:resolve(nil, "openai/gpt-6.1-terra"))
-  local ok, msg = pcall(LLM.stream, LLM, nil, { model = m,
+  local m = assert(LLM:resolve("openai/gpt-6.1-terra"))
+  local ok, msg = pcall(LLM.stream, LLM, { model = m,
     messages = { { role = "user", content = { { type = "text", text = "hi" } } } } }, function() end)
   if not ok then return type(msg) == "table" and (msg.message or mare.json.encode(msg)) or tostring(msg) end
   return msg.stop_reason == "error" and tostring(msg.error) or "ok"

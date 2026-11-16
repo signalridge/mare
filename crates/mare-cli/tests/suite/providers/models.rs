@@ -12,7 +12,7 @@ async fn switching_models_converts_the_history_without_touching_it() {
         let (unchanged, n): (bool, i64) = eval(
             &h,
             r#"
-local m = assert(LLM:resolve(nil, "anthropic/claude-sonnet-5-5"))
+local m = assert(LLM:resolve("anthropic/claude-sonnet-5-5"))
 local long_id = "fc_" .. string.rep("x", 70) .. "|rs_1"
 local history = {
   { role = "user", content = { { type = "text", text = "look" }, { type = "image", data = "AAAA", mime = "image/png", path = "/tmp/shot.png" } } },
@@ -25,7 +25,7 @@ local history = {
   { role = "user", content = { { type = "text", text = "go on" } } },
 }
 local before = mare.json.encode(history)
-LLM:stream(nil, { model = m, messages = history,
+LLM:stream({ model = m, messages = history,
   tools = { { name = "read", description = "r", parameters = { type = "object", properties = {} } } } }, function() end)
 return mare.json.encode(history) == before, #history
 "#,
@@ -72,18 +72,18 @@ async fn model_catalogue_reads_the_disk_cache_and_refreshes_in_the_background() 
         );
         let h = provider_host(&mut env, &server, json!({ "plugins": { "llm": { "catalog_refresh_ms": 0 } } })).await;
         global(&h, "C", mare_kernel::root_ctx(&h.kernel).unwrap());
-        let cached: bool = eval(&h, "local m = LLM:resolve(nil, 'deepseek/cached-1'); return m.listed == true").await;
+        let cached: bool = eval(&h, "local m = LLM:resolve('deepseek/cached-1'); return m.listed == true").await;
         assert!(cached, "the cached list is read at registration");
         assert_eq!(server.count("/compat/models"), 0, "no listing request on the startup path");
         exec(&h, "C:emit('ui/ready')").await;
         wait_until(10, "the refreshed model", || {
             let h = h.clone();
-            async move { eval::<bool>(&h, "local m = LLM:resolve(nil, 'deepseek/listed-2'); return m.listed == true").await }
+            async move { eval::<bool>(&h, "local m = LLM:resolve('deepseek/listed-2'); return m.listed == true").await }
         })
         .await;
         let (ctx_listed, ctx_static, name_static): (i64, i64, String) = eval(
             &h,
-            r#"local l, s = LLM:resolve(nil, 'deepseek/listed-2'), LLM:resolve(nil, 'deepseek/deepseek-chat')
+            r#"local l, s = LLM:resolve('deepseek/listed-2'), LLM:resolve('deepseek/deepseek-chat')
                return l.context_window, s.context_window, s.name"#,
         )
         .await;
@@ -165,7 +165,7 @@ async fn chatgpt_subscription_discovers_and_merges_codex_models_with_cache() {
 mare.fs.write(mare.paths.auth, mare.json.encode({
   ["openai-codex"] = { type = "oauth", access = "sub-tok", refresh = "sub-ref", expires = 9999999999999, account_id = "acct-sub" }
 }), { mode = 384 })
-local out = LLM:refresh_catalog(nil, { name = "openai", force = true })
+local out = LLM:refresh_catalog({ name = "openai", force = true })
 assert(type(out.openai) == "number" and out.openai >= 2, "expected added models, got: " .. tostring(out.openai))
 "#,
         )
@@ -173,7 +173,7 @@ assert(type(out.openai) == "number" and out.openai >= 2, "expected added models,
 
         let (static_ctx, static_name, static_listed): (i64, String, Option<bool>) = eval(
             &h,
-            r#"local s = assert(LLM:resolve(nil, "openai/gpt-6.1-terra"))
+            r#"local s = assert(LLM:resolve("openai/gpt-6.1-terra"))
                return s.context_window, s.name, s.listed"#,
         )
         .await;
@@ -190,7 +190,7 @@ assert(type(out.openai) == "number" and out.openai >= 2, "expected added models,
             String,
         ) = eval(
             &h,
-            r#"local a = assert(LLM:resolve(nil, "openai/gpt-6-astra"))
+            r#"local a = assert(LLM:resolve("openai/gpt-6-astra"))
                return a.context_window, a.name, a.listed == true, table.concat(a.efforts or {}, ","), a.verbosity, a.edit_tool, a.truncation.limit, table.concat(a.input or {}, ",")"#,
         )
         .await;
@@ -205,13 +205,13 @@ assert(type(out.openai) == "number" and out.openai >= 2, "expected added models,
 
         let (hidden_ok, hidden_flag, hidden_in_picker, none_in_picker, none_unlisted): (bool, bool, bool, bool, bool) = eval(
             &h,
-            r#"local h = LLM:resolve(nil, "openai/gpt-6-hidden")
+            r#"local h = LLM:resolve("openai/gpt-6-hidden")
                local hidden_picker, none_picker = false, false
-               for _, m in ipairs(LLM:models(nil)) do
+               for _, m in ipairs(LLM:models()) do
                    if m.id == "gpt-6-hidden" then hidden_picker = true end
                    if m.id == "gpt-6-none" then none_picker = true end
                end
-               local n = LLM:resolve(nil, "openai/gpt-6-none")
+               local n = LLM:resolve("openai/gpt-6-none")
                return h ~= nil, h and h.hidden == true, hidden_picker, none_picker, n ~= nil and n.listed == nil"#,
         )
         .await;
@@ -274,8 +274,8 @@ async fn chatgpt_model_discovery_refreshes_oauth_degrades_gracefully_and_guards_
 mare.fs.write(mare.paths.auth, mare.json.encode({
   ["openai-codex"] = { type = "oauth", access = "stale-secret-tok", refresh = "old-secret-ref", expires = 0, account_id = "acct-secret-1" }
 }), { mode = 384 })
-local out = LLM:refresh_catalog(nil, { name = "openai", force = true })
-return tostring(out.openai), LLM:resolve(nil, "openai/cached-codex") ~= nil, LLM:resolve(nil, "openai/gpt-6.1-terra") ~= nil
+local out = LLM:refresh_catalog({ name = "openai", force = true })
+return tostring(out.openai), LLM:resolve("openai/cached-codex") ~= nil, LLM:resolve("openai/gpt-6.1-terra") ~= nil
 "#,
             )
             .await;
@@ -326,7 +326,7 @@ return tostring(out.openai), LLM:resolve(nil, "openai/cached-codex") ~= nil, LLM
 mare.fs.write(mare.paths.auth, mare.json.encode({
   ["openai-codex"] = { type = "oauth", access = "tok-never-sent", refresh = "ref-never-sent", expires = 9999999999999, account_id = "acct-never" }
 }), { mode = 384 })
-local out = LLM:refresh_catalog(nil, { name = "openai", force = true })
+local out = LLM:refresh_catalog({ name = "openai", force = true })
 return tostring(out.openai)
 "#,
         )
@@ -432,16 +432,16 @@ async fn codex_models_discovery_proxy_headers_refresh_and_effort() {
 mare.fs.write(mare.paths.auth, mare.json.encode({
   ["openai-codex"] = { type = "oauth", access = "proxy-tok", refresh = "proxy-ref", expires = 9999999999999, account_id = "acct-proxy" }
 }), { mode = 384 })
-local out = LLM:refresh_catalog(nil, { name = "openai", force = true })
+local out = LLM:refresh_catalog({ name = "openai", force = true })
 assert(type(out.openai) == "number" and out.openai >= 2, tostring(out.openai))
-assert(LLM:resolve(nil, "openai/gpt-6-stale") ~= nil, "stale model initially listed")
-LLM:set_model(nil, "openai/gpt-6-ultra", { save = false })
-local def_eff = LLM:effort(nil)
-local opts = LLM:effort_options(nil) or {}
+assert(LLM:resolve("openai/gpt-6-stale") ~= nil, "stale model initially listed")
+LLM:set_model("openai/gpt-6-ultra", { save = false })
+local def_eff = LLM:effort()
+local opts = LLM:effort_options() or {}
 local found_ultra = false
 for _, o in ipairs(opts) do if o == "ultra" then found_ultra = true end end
-LLM:set_effort(nil, "ultra")
-return def_eff, LLM:effort(nil), found_ultra
+LLM:set_effort("ultra")
+return def_eff, LLM:effort(), found_ultra
 "#,
         )
         .await;
@@ -452,8 +452,8 @@ return def_eff, LLM:effort(nil), found_ultra
         let stop_reason: String = eval(
             &h,
             r#"
-local m = assert(LLM:resolve(nil, "openai/gpt-6-ultra"))
-local msg = LLM:stream(nil, {
+local m = assert(LLM:resolve("openai/gpt-6-ultra"))
+local msg = LLM:stream({
   model = m, system = "S",
   messages = { { role = "user", content = { { type = "text", text = "hi" } } } },
 }, function() end)
@@ -466,15 +466,15 @@ return tostring(msg.stop_reason)
         let (stale_after_refresh, ultra_after_fail, err_msg): (bool, bool, String) = eval(
             &h,
             r#"
-LLM:refresh_catalog(nil, { name = "openai", force = true })
+LLM:refresh_catalog({ name = "openai", force = true })
 local stale_in_picker = false
-for _, m in ipairs(LLM:models(nil)) do
+for _, m in ipairs(LLM:models()) do
   if m.id == "gpt-6-stale" then stale_in_picker = true end
 end
-local r_stale = LLM:resolve(nil, "openai/gpt-6-stale")
+local r_stale = LLM:resolve("openai/gpt-6-stale")
 local stale_present = stale_in_picker or (r_stale ~= nil and r_stale.listed == true)
-local out2 = LLM:refresh_catalog(nil, { name = "openai", force = true })
-local r_ultra = LLM:resolve(nil, "openai/gpt-6-ultra")
+local out2 = LLM:refresh_catalog({ name = "openai", force = true })
+local r_ultra = LLM:resolve("openai/gpt-6-ultra")
 local ultra_present = r_ultra ~= nil and r_ultra.listed == true
 return stale_present, ultra_present, tostring(out2.openai)
 "#,
@@ -549,8 +549,8 @@ async fn fresh_oauth_during_discovery_uses_provider_proxy_without_leaking_header
 mare.fs.write(mare.paths.auth, mare.json.encode({
   ["openai-codex"] = { type = "oauth", access = "expired-tok", refresh = "old-ref", expires = 0, account_id = "acct-proxy" }
 }), { mode = 384 })
-local out = LLM:refresh_catalog(nil, { name = "openai", force = true })
-return assert(tonumber(out.openai), tostring(out.openai)), LLM:resolve(nil, "openai/gpt-6-proxied") ~= nil
+local out = LLM:refresh_catalog({ name = "openai", force = true })
+return assert(tonumber(out.openai), tostring(out.openai)), LLM:resolve("openai/gpt-6-proxied") ~= nil
 "#,
         )
         .await;
@@ -595,7 +595,7 @@ C:on_local("provider/request", function(w)
   w.url = {:?} .. "/codex/models"
   return w
 end)
-local out = LLM:refresh_catalog(nil, {{ name = "openai", force = true }})
+local out = LLM:refresh_catalog({{ name = "openai", force = true }})
 return tostring(out.openai)
 "#,
                 target.base
@@ -656,13 +656,13 @@ async fn codex_models_discovery_rejects_non_array_models_payload_and_preserves_c
 mare.fs.write(mare.paths.auth, mare.json.encode({
   ["openai-codex"] = { type = "oauth", access = "tok-1", refresh = "ref-1", expires = 9999999999999, account_id = "acct-1" }
 }), { mode = 384 })
-local out1 = LLM:refresh_catalog(nil, { name = "openai", force = true })
-local ok1 = type(out1.openai) == "number" and out1.openai >= 1 and LLM:resolve(nil, "openai/gpt-6-cached") ~= nil
-local out2 = LLM:refresh_catalog(nil, { name = "openai", force = true })
-local out3 = LLM:refresh_catalog(nil, { name = "openai", force = true })
-local out4 = LLM:refresh_catalog(nil, { name = "openai", force = true })
-local out5 = LLM:refresh_catalog(nil, { name = "openai", force = true })
-local r = LLM:resolve(nil, "openai/gpt-6-cached")
+local out1 = LLM:refresh_catalog({ name = "openai", force = true })
+local ok1 = type(out1.openai) == "number" and out1.openai >= 1 and LLM:resolve("openai/gpt-6-cached") ~= nil
+local out2 = LLM:refresh_catalog({ name = "openai", force = true })
+local out3 = LLM:refresh_catalog({ name = "openai", force = true })
+local out4 = LLM:refresh_catalog({ name = "openai", force = true })
+local out5 = LLM:refresh_catalog({ name = "openai", force = true })
+local r = LLM:resolve("openai/gpt-6-cached")
 return ok1, tostring(out2.openai), tostring(out3.openai), tostring(out4.openai), tostring(out5.openai), r ~= nil and r.listed == true
 "#,
         )
@@ -726,13 +726,13 @@ async fn codex_models_discovery_rejects_error_fields_and_preserves_cache() {
 mare.fs.write(mare.paths.auth, mare.json.encode({
   ["openai-codex"] = { type = "oauth", access = "tok-1", refresh = "ref-1", expires = 9999999999999, account_id = "acct-1" }
 }), { mode = 384 })
-local out1 = LLM:refresh_catalog(nil, { name = "openai", force = true })
-local ok1 = type(out1.openai) == "number" and out1.openai >= 1 and LLM:resolve(nil, "openai/gpt-6-cached") ~= nil
-local out2 = LLM:refresh_catalog(nil, { name = "openai", force = true })
-local out3 = LLM:refresh_catalog(nil, { name = "openai", force = true })
-local r = LLM:resolve(nil, "openai/gpt-6-cached")
-local r_top = LLM:resolve(nil, "openai/gpt-6-top-err")
-local r_elem_ok = LLM:resolve(nil, "openai/gpt-6-elem-ok")
+local out1 = LLM:refresh_catalog({ name = "openai", force = true })
+local ok1 = type(out1.openai) == "number" and out1.openai >= 1 and LLM:resolve("openai/gpt-6-cached") ~= nil
+local out2 = LLM:refresh_catalog({ name = "openai", force = true })
+local out3 = LLM:refresh_catalog({ name = "openai", force = true })
+local r = LLM:resolve("openai/gpt-6-cached")
+local r_top = LLM:resolve("openai/gpt-6-top-err")
+local r_elem_ok = LLM:resolve("openai/gpt-6-elem-ok")
 return ok1,
   tostring(out2.openai),
   tostring(out3.openai),
@@ -786,17 +786,17 @@ async fn openai_api_key_models_discovery_rejects_error_and_non_array_data_and_pr
         ): (bool, String, String, String, String, String, bool, bool) = eval(
             &h,
             r#"
-local out1 = LLM:refresh_catalog(nil, { name = "openai", force = true })
-local ok1 = type(out1.openai) == "number" and out1.openai >= 1 and LLM:resolve(nil, "openai/gpt-cached-api") ~= nil
-local out2 = LLM:refresh_catalog(nil, { name = "openai", force = true })
-local out3 = LLM:refresh_catalog(nil, { name = "openai", force = true })
-local out4 = LLM:refresh_catalog(nil, { name = "openai", force = true })
-local out5 = LLM:refresh_catalog(nil, { name = "openai", force = true })
-local out6 = LLM:refresh_catalog(nil, { name = "openai", force = true })
-local r = LLM:resolve(nil, "openai/gpt-cached-api")
-local r_top = LLM:resolve(nil, "openai/gpt-top-err")
-local r_elem = LLM:resolve(nil, "openai/gpt-elem-ok")
-local r_null = LLM:resolve(nil, "openai/gpt-after-null")
+local out1 = LLM:refresh_catalog({ name = "openai", force = true })
+local ok1 = type(out1.openai) == "number" and out1.openai >= 1 and LLM:resolve("openai/gpt-cached-api") ~= nil
+local out2 = LLM:refresh_catalog({ name = "openai", force = true })
+local out3 = LLM:refresh_catalog({ name = "openai", force = true })
+local out4 = LLM:refresh_catalog({ name = "openai", force = true })
+local out5 = LLM:refresh_catalog({ name = "openai", force = true })
+local out6 = LLM:refresh_catalog({ name = "openai", force = true })
+local r = LLM:resolve("openai/gpt-cached-api")
+local r_top = LLM:resolve("openai/gpt-top-err")
+local r_elem = LLM:resolve("openai/gpt-elem-ok")
+local r_null = LLM:resolve("openai/gpt-after-null")
 return ok1,
   tostring(out2.openai),
   tostring(out3.openai),

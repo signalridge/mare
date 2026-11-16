@@ -590,8 +590,8 @@ async fn unavailable_resume_settings_leave_a_usable_session() {
             fake_ui(&h).await;
             global(&h, "L", h.service_table("llm").unwrap());
             global(&h, "TARGET", path.to_string_lossy().to_string());
-            let default_effort: Option<String> = eval(&h, "return L:raw_effort(nil)").await;
-            exec(&h, r#"L:set_effort(nil, "high", {save=false}); L:set_model(nil, "faux/echo2", {save=false})"#).await;
+            let default_effort: Option<String> = eval(&h, "return L:raw_effort()").await;
+            exec(&h, r#"L:set_effort("high", {save=false}); L:set_model("faux/echo2", {save=false})"#).await;
             let (ok, err, switching): (bool, String, bool) = eval(
                 &h,
                 r#"
@@ -601,9 +601,9 @@ async fn unavailable_resume_settings_leave_a_usable_session() {
             )
             .await;
             assert!(ok && !switching, "{err}");
-            assert_eq!(eval::<String>(&h, "return L:current(nil).ref").await, "faux/echo");
+            assert_eq!(eval::<String>(&h, "return L:current().ref").await, "faux/echo");
             assert!(notices(&h).await.contains("not restored"));
-            assert_eq!(eval::<Option<String>>(&h, "return L:raw_effort(nil)").await, default_effort);
+            assert_eq!(eval::<Option<String>>(&h, "return L:raw_effort()").await, default_effort);
             let entries = std::fs::read_to_string(&path).unwrap();
             assert_eq!(entries.lines().filter(|l| l.contains("\"type\":\"model\"")).count(), 1);
             assert_eq!(h.prompt("NEXT", json!({})).await.unwrap()["text"], "OK");

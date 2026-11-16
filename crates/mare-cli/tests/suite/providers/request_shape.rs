@@ -142,7 +142,7 @@ async fn anthropic_defer_loading_tools_and_tool_reference_replay() {
         server.route("/anthropic", vec![Resp::sse(fixture("anthropic-text.sse"))]);
         let h = provider_host(&mut env, &server, json!({})).await;
         let script = r#"
-            local m = assert(LLM:resolve(nil, "anthropic/claude-sonnet-5-5"))
+            local m = assert(LLM:resolve("anthropic/claude-sonnet-5-5"))
             local history = {
                 { role = "user", content = { { type = "text", text = "find echo" } } },
                 { role = "assistant", content = {
@@ -165,7 +165,7 @@ async fn anthropic_defer_loading_tools_and_tool_reference_replay() {
                   content = { { type = "text", text = "search failed" } },
                   details = { loaded_tools = { "mcp__fake__other" } } },
             }
-            return LLM:stream(nil, {
+            return LLM:stream({
                 model = m,
                 system = "SYS",
                 messages = history,
@@ -272,7 +272,7 @@ async fn anthropic_deferred_mcp_tool_search_preserves_tools_array_and_cache() {
         // Non-Anthropic models keep deferred MCP tools hidden until tool_search loads them.
         let openai_has_echo: bool = eval(
             &h,
-            r#"local m = LLM:resolve(nil, "openai/gpt-6.1-terra")
+            r#"local m = LLM:resolve("openai/gpt-6.1-terra")
                for _, d in ipairs(T:definitions(m)) do
                  if d.name == "mcp__fake__echo" then return true end
                end
@@ -336,7 +336,7 @@ async fn anthropic_error_tool_result_splits_images_into_subsequent_user_message(
         server.route("/anthropic", vec![Resp::sse(fixture("anthropic-text.sse"))]);
         let h = provider_host(&mut env, &server, json!({})).await;
         let script = r#"
-            local m = assert(LLM:resolve(nil, "anthropic/claude-sonnet-5-5"))
+            local m = assert(LLM:resolve("anthropic/claude-sonnet-5-5"))
             local history = {
                 { role = "user", content = { { type = "text", text = "Show the screenshots" } } },
                 { role = "assistant", content = {
@@ -353,7 +353,7 @@ async fn anthropic_error_tool_result_splits_images_into_subsequent_user_message(
                 { role = "tool_result", tool_call_id = "call-2", tool_name = "read", is_error = false,
                   content = { { type = "text", text = "ok" } } },
             }
-            return LLM:stream(nil, {
+            return LLM:stream({
                 model = m,
                 system = "SYS",
                 messages = history,
@@ -401,8 +401,8 @@ async fn anthropic_error_tool_result_without_images_and_non_vision_unchanged() {
         )
         .await;
         let script = r#"
-            local vision = assert(LLM:resolve(nil, "anthropic/claude-sonnet-5-5"))
-            local no_img = assert(LLM:resolve(nil, "anthropic/claude-haiku-5-5"))
+            local vision = assert(LLM:resolve("anthropic/claude-sonnet-5-5"))
+            local no_img = assert(LLM:resolve("anthropic/claude-haiku-5-5"))
             local history = {
                 { role = "user", content = { { type = "text", text = "run" } } },
                 { role = "assistant", content = {
@@ -411,7 +411,7 @@ async fn anthropic_error_tool_result_without_images_and_non_vision_unchanged() {
                 { role = "tool_result", tool_call_id = "call_err_txt", tool_name = "bash", is_error = true,
                   content = { { type = "text", text = "exit 1" } } },
             }
-            LLM:stream(nil, { model = vision, system = "SYS", messages = history }, function() end)
+            LLM:stream({ model = vision, system = "SYS", messages = history }, function() end)
             local img_history = {
                 { role = "user", content = { { type = "text", text = "run" } } },
                 { role = "assistant", content = {
@@ -420,7 +420,7 @@ async fn anthropic_error_tool_result_without_images_and_non_vision_unchanged() {
                 { role = "tool_result", tool_call_id = "call_err_img", tool_name = "codemode", is_error = true,
                   content = { { type = "image", data = "IMG1", mime = "image/png" } } },
             }
-            LLM:stream(nil, { model = no_img, system = "SYS", messages = img_history }, function() end)
+            LLM:stream({ model = no_img, system = "SYS", messages = img_history }, function() end)
         "#;
         let f = h.lua().load(script).into_function().unwrap();
         let _: mlua::Value = f.call_async(()).await.unwrap();
@@ -453,7 +453,7 @@ async fn openai_responses_error_tool_result_keeps_paired_image_and_drops_orphane
         );
         let h = provider_host(&mut env, &server, json!({})).await;
         let script = r#"
-            local m = assert(LLM:resolve(nil, "openai/gpt-6.1-terra"))
+            local m = assert(LLM:resolve("openai/gpt-6.1-terra"))
             local paired_history = {
                 { role = "user", content = { { type = "text", text = "check" } } },
                 { role = "assistant", content = {
@@ -465,7 +465,7 @@ async fn openai_responses_error_tool_result_keeps_paired_image_and_drops_orphane
                       { type = "image", data = "AAAA", mime = "image/png" },
                   } },
             }
-            LLM:stream(nil, { model = m, system = "SYS", messages = paired_history }, function() end)
+            LLM:stream({ model = m, system = "SYS", messages = paired_history }, function() end)
 
             local orphaned_history = {
                 { role = "user", content = { { type = "text", text = "check" } } },
@@ -475,7 +475,7 @@ async fn openai_responses_error_tool_result_keeps_paired_image_and_drops_orphane
                       { type = "image", data = "ORPHAN", mime = "image/png" },
                   } },
             }
-            LLM:stream(nil, { model = m, system = "SYS", messages = orphaned_history }, function() end)
+            LLM:stream({ model = m, system = "SYS", messages = orphaned_history }, function() end)
         "#;
         let f = h.lua().load(script).into_function().unwrap();
         let _: mlua::Value = f.call_async(()).await.unwrap();
@@ -529,7 +529,7 @@ async fn opencode_go_anthropic_error_tool_result_image_preserves_unsigned_thinki
         )
         .await;
         let script = r#"
-            local m = assert(LLM:resolve(nil, "opencode-go/claude-haiku-5-5"))
+            local m = assert(LLM:resolve("opencode-go/claude-haiku-5-5"))
             local history = {
                 { role = "user", content = { { type = "text", text = "check" } } },
                 { role = "assistant", provider = "opencode-go", route = "anthropic", content = {
@@ -542,7 +542,7 @@ async fn opencode_go_anthropic_error_tool_result_image_preserves_unsigned_thinki
                       { type = "image", data = "AAAA", mime = "image/png" },
                   } },
             }
-            return LLM:stream(nil, { model = m, system = "SYS", messages = history }, function() end)
+            return LLM:stream({ model = m, system = "SYS", messages = history }, function() end)
         "#;
         let f = h.lua().load(script).into_function().unwrap();
         let _: mlua::Value = f.call_async(()).await.unwrap();
@@ -574,7 +574,7 @@ async fn anthropic_mixed_textified_and_error_image_tool_results_flush_images_aft
         server.route("/anthropic", vec![Resp::sse(fixture("anthropic-text.sse"))]);
         let h = provider_host(&mut env, &server, json!({})).await;
         let script = r#"
-            local m = assert(LLM:resolve(nil, "anthropic/claude-sonnet-5-5"))
+            local m = assert(LLM:resolve("anthropic/claude-sonnet-5-5"))
             local history = {
                 { role = "user", content = { { type = "text", text = "run tools" } } },
                 { role = "assistant", content = {
@@ -598,7 +598,7 @@ async fn anthropic_mixed_textified_and_error_image_tool_results_flush_images_aft
                       { type = "image", data = "IMG_C", mime = "image/png" },
                   } },
             }
-            return LLM:stream(nil, {
+            return LLM:stream({
                 model = m,
                 system = "SYS",
                 messages = history,

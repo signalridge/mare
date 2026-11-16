@@ -317,10 +317,10 @@ async fn credential_files_readable_by_others_are_refused() {
         std::fs::write(&auth, r#"{"openai": {"key": "sk-test"}}"#).unwrap();
         std::fs::set_permissions(&auth, std::fs::Permissions::from_mode(0o644)).unwrap();
         let (ok, err): (bool, String) =
-            eval(&h, r#"local ok, e = pcall(L.auth_get, L, nil, "openai") return ok, tostring(e)"#).await;
+            eval(&h, r#"local ok, e = pcall(L.auth_get, L, "openai") return ok, tostring(e)"#).await;
         assert!(!ok && err.contains("readable by other users") && err.contains("mare doctor --fix"), "{err}");
         std::fs::set_permissions(&auth, std::fs::Permissions::from_mode(0o600)).unwrap();
-        let ok: bool = eval(&h, r#"return L:auth_get(nil, "openai") ~= nil"#).await;
+        let ok: bool = eval(&h, r#"return L:auth_get("openai") ~= nil"#).await;
         assert!(ok, "0600 is fine");
         h.shutdown().await;
     })

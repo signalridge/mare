@@ -140,7 +140,7 @@ async fn invalid_remote_compaction_still_counts_reported_usage() {
         let (ok, kind, side, input, output, cached): (bool, String, i64, i64, i64, i64) = eval(
             &h,
             r#"
-            local result, _, kind = L:compact_remote(nil, { model = L:current(nil), system = "",
+            local result, _, kind = L:compact_remote({ model = L:current(), system = "",
                 messages = A:messages(nil), tools = {} })
             local u = U:totals()
             return result ~= nil, tostring(kind), u.side_requests, u.input, u.output, u.cache_read"#,

@@ -24,7 +24,7 @@ async fn stub_prepare(h: &mare_host::Host, err: &str, fail_on: &str) {
         h,
         &format!(
             "PREPARES = 0
-             L:provider(nil, 'faux').prepare = function()
+             L:provider('faux').prepare = function()
                PREPARES = PREPARES + 1
                local fail = {fail_on}
                if fail == true or fail[PREPARES] then error({err}, 0) end
@@ -151,7 +151,7 @@ async fn a_resumed_session_with_a_disabled_provider_keeps_its_model_and_refuses(
         expose(&h);
         global(&h, "L", h.service_table("llm").unwrap());
         global(&h, "CM", h.service_table("commands").unwrap());
-        let model: String = eval(&h, "return L:current(nil).ref").await;
+        let model: String = eval(&h, "return L:current().ref").await;
         assert_eq!(model, "anthropic/claude-sonnet-5-5", "the session's model stays");
         let prompt = h.prompt("go on", json!({})).await.unwrap();
         assert_eq!(prompt["not_sent"], true, "{prompt}");
@@ -255,7 +255,7 @@ async fn the_minimal_profile_keeps_every_builtin_provider() {
         );
         let h = env.host().user_config(false).resume().build().await;
         global(&h, "L", h.service_table("llm").unwrap());
-        assert_eq!(eval::<String>(&h, "return L:current(nil).ref").await, "faux/echo", "the session's model");
+        assert_eq!(eval::<String>(&h, "return L:current().ref").await, "faux/echo", "the session's model");
         let prompt = h.prompt("go on", json!({})).await.unwrap();
         assert!(prompt["error"].is_null(), "{prompt}");
         assert_eq!(prompt["text"], "echo: go on");
@@ -266,7 +266,7 @@ async fn the_minimal_profile_keeps_every_builtin_provider() {
             .unwrap();
         let h = env.host().user_config(false).resume().build().await;
         global(&h, "L", h.service_table("llm").unwrap());
-        assert_eq!(eval::<String>(&h, "return L:current(nil).ref").await, "faux/echo");
+        assert_eq!(eval::<String>(&h, "return L:current().ref").await, "faux/echo");
         let prompt = h.prompt("go on", json!({})).await.unwrap();
         assert_eq!(prompt["not_sent"], true, "{prompt}");
         assert!(prompt["error"].as_str().unwrap().contains("provider faux is disabled"), "{prompt}");

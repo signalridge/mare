@@ -16,7 +16,7 @@ async fn fixture(env: &TestEnv) -> std::sync::Arc<mare_host::Host> {
     exec(&h, r#"
         MODE='normal'; PREPARES=0; MAIN_SENT=0; REVIEW_SENT=0; BUILDS=0; CLOSED=0
         ENTER_TX,ENTER_RX=mare.task.channel(); HOLD_TX,HOLD_RX=mare.task.channel()
-        L:register_provider(C, {name='prepare-primary', login={}, is_configured=function() return true end,
+        C:inject('llm'):register_provider({name='prepare-primary', login={}, is_configured=function() return true end,
             models={{id='main',context_window=100000,max_output=1024}},
             prepare=function() PRIMARY_PREPARED=true end,
             stream=function()
@@ -24,7 +24,7 @@ async fn fixture(env: &TestEnv) -> std::sync::Arc<mare_host::Host> {
                 MAIN_SENT=MAIN_SENT+1
                 return {role='assistant',stop_reason='stop',content={{type='text',text='primary response'}}}
             end})
-        L:register_provider(C, {name='prepare-review', login={}, is_configured=function() return true end,
+        C:inject('llm'):register_provider({name='prepare-review', login={}, is_configured=function() return true end,
             models={{id='review',context_window=100000,max_output=1024}},
             prepare=function(model)
                 assert(model.ref == 'prepare-review/review')
@@ -41,14 +41,14 @@ async fn fixture(env: &TestEnv) -> std::sync::Arc<mare_host::Host> {
                 end
             end,
             stream=function() REVIEW_SENT=REVIEW_SENT+1; error('admission must not send reviewer requests') end})
-        L:set_model(nil,'prepare-primary/main',{save=false})
+        L:set_model('prepare-primary/main',{save=false})
         C:on('request/build',function(req) BUILDS=BUILDS+1; return req end)
         C:inject('approvals'):register_reviewer('prepare-fixture',function() return {decision='deny'} end,{
             admit=function(cancel)
-                return L:prepare(nil,L:resolve(nil,'prepare-review/review'),{cancel=cancel})
+                return L:prepare(L:resolve('prepare-review/review'),{cancel=cancel})
             end,
         })
-        assert(L:ready(nil,L:resolve(nil,'prepare-review/review')))
+        assert(L:ready(L:resolve('prepare-review/review')))
     "#).await;
     h
 }
@@ -68,7 +68,7 @@ async fn selected_prepare_rejects_permanent_auth_before_primary_and_rechecks_nex
         let normal = h.prompt("retry after fixing credentials", json!({})).await.unwrap();
         assert_eq!(normal["text"], "primary response", "{normal}");
         assert_eq!(eval::<i64>(&h, "return PREPARES").await, 2);
-        assert_eq!(eval::<String>(&h, "return L:current(nil).ref").await, "prepare-primary/main");
+        assert_eq!(eval::<String>(&h, "return L:current().ref").await, "prepare-primary/main");
         h.shutdown().await;
     })
     .await
@@ -88,7 +88,7 @@ async fn selected_prepare_uses_existing_transient_backoff_and_cached_token_budge
         }
         assert_eq!(eval::<i64>(&h, "return MAIN_SENT").await, 2);
         assert_eq!(eval::<i64>(&h, "return REVIEW_SENT").await, 0);
-        assert_eq!(eval::<String>(&h, "return L:current(nil).ref").await, "prepare-primary/main");
+        assert_eq!(eval::<String>(&h, "return L:current().ref").await, "prepare-primary/main");
         h.shutdown().await;
     })
     .await
@@ -127,7 +127,7 @@ async fn selected_prepare_cancel_and_deadline_close_uncooperative_provider_scope
         exec(
             &h,
             r#"
-            local ok,reason=L:prepare(nil,L:resolve(nil,'prepare-review/review'),{timeout_ms=20})
+            local ok,reason=L:prepare(L:resolve('prepare-review/review'),{timeout_ms=20})
             assert(not ok and reason:find('timed out',1,true),tostring(reason))
             ENTER_RX:recv()
             assert(CLOSED==3 and not RESUMED)
@@ -158,7 +158,7 @@ async fn builtin_reviewer_fixture(env: &TestEnv, timeout_ms: u64) -> std::sync::
         r#"
         MODE='normal'; PREPARES=0; MAIN_SENT=0; REVIEW_SENT=0; BUILDS=0; CLOSED=0
         ENTER_TX,ENTER_RX=mare.task.channel(); HOLD_TX,HOLD_RX=mare.task.channel()
-        L:register_provider(C, {name='prepare-primary', login={}, is_configured=function() return true end,
+        C:inject('llm'):register_provider({name='prepare-primary', login={}, is_configured=function() return true end,
             models={{id='main',context_window=100000,max_output=1024}},
             prepare=function() PRIMARY_PREPARED=true end,
             stream=function()
@@ -166,7 +166,7 @@ async fn builtin_reviewer_fixture(env: &TestEnv, timeout_ms: u64) -> std::sync::
                 MAIN_SENT=MAIN_SENT+1
                 return {role='assistant',stop_reason='stop',content={{type='text',text='primary response'}}}
             end})
-        L:register_provider(C, {name='prepare-review', login={}, is_configured=function() return true end,
+        C:inject('llm'):register_provider({name='prepare-review', login={}, is_configured=function() return true end,
             models={{id='review',context_window=100000,max_output=1024}},
             prepare=function(model)
                 assert(model.ref == 'prepare-review/review')
@@ -180,7 +180,7 @@ async fn builtin_reviewer_fixture(env: &TestEnv, timeout_ms: u64) -> std::sync::
                 end
             end,
             stream=function() REVIEW_SENT=REVIEW_SENT+1; error('admission must not send reviewer requests') end})
-        L:set_model(nil,'prepare-primary/main',{save=false})
+        L:set_model('prepare-primary/main',{save=false})
         C:on('request/build',function(req) BUILDS=BUILDS+1; return req end)
     "#,
     )
@@ -247,7 +247,7 @@ async fn side_model_prepare_success_does_not_clear_primary_model_prepare_failure
             &h,
             r#"
             PRIMARY_FAIL = true; SIDE_PREPARED = 0; MAIN_SENT = 0; BUILDS = 0
-            L:register_provider(C, {name='primary-auth', login={}, is_configured=function() return true end,
+            C:inject('llm'):register_provider({name='primary-auth', login={}, is_configured=function() return true end,
                 models={{id='main',context_window=100000,max_output=1024}},
                 prepare=function()
                     if PRIMARY_FAIL then error({kind='auth', message='primary credential revoked'}, 0) end
@@ -256,14 +256,14 @@ async fn side_model_prepare_success_does_not_clear_primary_model_prepare_failure
                     MAIN_SENT = MAIN_SENT + 1
                     return {role='assistant',stop_reason='stop',content={{type='text',text='primary response'}}}
                 end})
-            L:register_provider(C, {name='side-auth', login={}, is_configured=function() return true end,
+            C:inject('llm'):register_provider({name='side-auth', login={}, is_configured=function() return true end,
                 models={{id='side',context_window=100000,max_output=1024}},
                 prepare=function() SIDE_PREPARED = SIDE_PREPARED + 1 end,
                 stream=function() error('side model must not stream') end})
-            L:set_model(nil, 'primary-auth/main', {save=false})
+            L:set_model('primary-auth/main', {save=false})
             C:on('request/build', function(req) BUILDS = BUILDS + 1; return req end)
             C:on('request/prepare', function()
-                local ok, reason = L:prepare(nil, L:resolve(nil, 'side-auth/side'))
+                local ok, reason = L:prepare(L:resolve('side-auth/side'))
                 assert(ok, tostring(reason))
             end)
         "#,

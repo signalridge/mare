@@ -138,7 +138,7 @@ async fn the_persistent_shell_sees_this_sessions_current_mare_variables() {
         assert!(first.starts_with("model=faux/") && !first.contains("outer"), "{r}");
         // the shell outlives a model switch; the next command sees the new value
         global(&h, "L", h.service_table("llm").unwrap());
-        exec(&h, r#"L:set_model(nil, "faux/echo2", { save = false })"#).await;
+        exec(&h, r#"L:set_model("faux/echo2", { save = false })"#).await;
         let r = call(&h, "bash", json!({ "command": "echo \"model=$MARE_SESSION_MODEL\"" })).await;
         assert_eq!(text(&r).lines().next().unwrap_or(""), "model=faux/echo2", "{r}");
         unsafe { std::env::remove_var("MARE_SESSION_MODEL") };

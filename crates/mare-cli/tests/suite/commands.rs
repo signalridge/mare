@@ -171,7 +171,7 @@ async fn thinking_adjusts_unsupported_levels_out_loud_and_remembers_one_per_mode
         global(&h, "L", h.service_table("llm").unwrap());
         // faux/echo supports low|medium|high: xhigh becomes high, and says so
         exec(&h, r#"CM:run(nil, "/effort  XHIGH ")"#).await;
-        let eff: String = eval(&h, "return L:raw_effort(nil)").await;
+        let eff: String = eval(&h, "return L:raw_effort()").await;
         assert_eq!(eff, "high");
         let n = notices(&h).await;
         assert!(n.contains("doesn't support effort xhigh") && n.contains("using high"), "{n}");
@@ -181,17 +181,17 @@ async fn thinking_adjusts_unsupported_levels_out_loud_and_remembers_one_per_mode
         exec(&h, r#"CM:run(nil, "/thinking low")"#).await;
         let saved: String = eval(&h, r#"return mare.state.read().model_params["faux/echo"].effort"#).await;
         assert_eq!(saved, "low");
-        exec(&h, r#"L:set_effort(nil, "medium", { save = false }) L:set_model(nil, "faux/echo2") L:set_model(nil, "faux/echo")"#)
+        exec(&h, r#"L:set_effort("medium", { save = false }) L:set_model("faux/echo2") L:set_model("faux/echo")"#)
             .await;
-        let eff: String = eval(&h, "return L:raw_effort(nil)").await;
+        let eff: String = eval(&h, "return L:raw_effort()").await;
         assert_eq!(eff, "medium", "the session selection stays with faux/echo");
         // a model without reasoning effort: /thinking says so instead of setting anything
-        exec(&h, r#"L:set_model(nil, "faux/echo2") CM:run(nil, "/thinking high")"#).await;
+        exec(&h, r#"L:set_model("faux/echo2") CM:run(nil, "/thinking high")"#).await;
         assert!(notices(&h).await.contains("has no reasoning effort"));
         // --session doesn't touch state.json
-        exec(&h, r#"L:set_model(nil, "faux/echo") CM:run(nil, "/thinking --session high")"#).await;
+        exec(&h, r#"L:set_model("faux/echo") CM:run(nil, "/thinking --session high")"#).await;
         let (eff, saved): (String, String) =
-            eval(&h, r#"return L:raw_effort(nil), mare.state.read().model_params["faux/echo"].effort"#).await;
+            eval(&h, r#"return L:raw_effort(), mare.state.read().model_params["faux/echo"].effort"#).await;
         assert_eq!((eff.as_str(), saved.as_str()), ("high", "low"));
         h.shutdown().await;
     })
@@ -229,14 +229,14 @@ async fn model_preview_effort_and_profile_show_the_parameters() {
         exec(&h, r#"CM:run(nil, "/effort high")"#).await;
         let saved: String = eval(&h, r#"return mare.state.read().model_params["faux/echo"].effort"#).await;
         assert_eq!(saved, "high");
-        exec(&h, r#"L:set_model(nil, "faux/echo2") CM:run(nil, "/effort high") CM:run(nil, "/thinking")"#).await;
+        exec(&h, r#"L:set_model("faux/echo2") CM:run(nil, "/effort high") CM:run(nil, "/thinking")"#).await;
         let n = notices(&h).await;
         assert_eq!(n.matches("faux/echo2 has no effort parameter; its parameters: thinking").count(), 2, "{n}");
         // a session effort the model doesn't offer: clamped per request, and /profile says so
         exec(
             &h,
-            r#"L:set_model(nil, "faux/echo") L:set_effort(nil, "xhigh", { save = false })
-               L:complete(nil, { messages = { { role = "user", content = { { type = "text", text = "hi" } } } } })
+            r#"L:set_model("faux/echo") L:set_effort("xhigh", { save = false })
+               L:complete({ messages = { { role = "user", content = { { type = "text", text = "hi" } } } } })
                CM:run(nil, "/profile")"#,
         )
         .await;

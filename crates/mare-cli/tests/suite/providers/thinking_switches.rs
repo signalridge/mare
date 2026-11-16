@@ -64,8 +64,8 @@ async fn openai_compat_thinking_formats_and_budget_fields() {
 
         let probe = r#"
 local model_ref, effort = ...
-local m = assert(LLM:resolve(nil, model_ref), "unknown model " .. model_ref)
-local msg = LLM:stream(nil, {
+local m = assert(LLM:resolve(model_ref), "unknown model " .. model_ref)
+local msg = LLM:stream({
     model = m,
     system = "sys",
     effort = effort,
@@ -137,10 +137,10 @@ assert(msg and not msg.error, tostring(msg and msg.error))
         //    - zai/glm-5 declares "off", so session effort="off" sends thinking.type="disabled".
         let session_probe = r#"
 local model_ref, effort = ...
-LLM:set_model(nil, model_ref, { save = false })
-LLM:set_effort(nil, effort, { save = false })
-local m = assert(LLM:resolve(nil, model_ref))
-local msg = LLM:stream(nil, {
+LLM:set_model(model_ref, { save = false })
+LLM:set_effort(effort, { save = false })
+local m = assert(LLM:resolve(model_ref))
+local msg = LLM:stream({
     model = m,
     system = "sys",
     messages = { { role = "user", content = { { type = "text", text = "hi" } } } },
@@ -187,11 +187,11 @@ async fn anthropic_display_betas_and_disabled_retry() {
 
         let probe = r#"
 local model_ref, effort, with_tools = ...
-local m = assert(LLM:resolve(nil, model_ref))
+local m = assert(LLM:resolve(model_ref))
 local tools = with_tools and {
     { name = "echo", description = "echo", parameters = { type = "object", properties = { s = { type = "string" } } } }
 } or nil
-local msg = LLM:stream(nil, {
+local msg = LLM:stream({
     model = m,
     system = "sys",
     effort = effort,

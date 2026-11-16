@@ -39,7 +39,7 @@ async fn route(h: &Host, model: &str) -> String {
     eval(
         h,
         &format!(
-            r#"local r, src = LLM:route_of(nil, assert(LLM:resolve(nil, "{model}")))
+            r#"local r, src = LLM:route_of(assert(LLM:resolve("{model}")))
                return r .. " ← " .. src"#
         ),
     )
@@ -72,19 +72,19 @@ async fn a_models_route_comes_from_the_first_layer_that_names_one() {
         // a catalogue entry's route, then models.dev's protocol (off by default)
         exec(
             &h,
-            r#"local p = LLM:provider(nil, "opencode-go")
+            r#"local p = LLM:provider("opencode-go")
                p.model_routes = {}
-               local c = LLM:resolve(nil, "opencode-go/crouton-alpha-free")
+               local c = LLM:resolve("opencode-go/crouton-alpha-free")
                c.protocol = "messages"
-               local g = LLM:resolve(nil, "opencode-go/glm-5.3-flash")
+               local g = LLM:resolve("opencode-go/glm-5.3-flash")
                g.protocol = "chat-completions"
                g.route = nil -- copied from the cleared mare.model override
-               LLM:resolve(nil, "opencode-go/deepseek-v4.1-flash").route = "anthropic""#,
+               LLM:resolve("opencode-go/deepseek-v4.1-flash").route = "anthropic""#,
         )
         .await;
         assert_eq!(route(&h, "opencode-go/deepseek-v4.1-flash").await, "anthropic ← built-in catalogue");
         assert_eq!(route(&h, "opencode-go/crouton-alpha-free").await, "responses ← provider default");
-        exec(&h, r#"LLM:provider(nil, "opencode-go").models_dev_routes = true"#).await;
+        exec(&h, r#"LLM:provider("opencode-go").models_dev_routes = true"#).await;
         assert_eq!(route(&h, "opencode-go/crouton-alpha-free").await, "anthropic ← models.dev (messages)");
         assert_eq!(
             route(&h, "opencode-go/glm-5.3-flash").await,
@@ -96,9 +96,9 @@ async fn a_models_route_comes_from_the_first_layer_that_names_one() {
         assert_eq!(route(&h, "openai/gpt-6.1-terra").await, "responses ← provider");
         // /model, /doctor: the route and the layer that chose it
         let lines: String =
-            eval(&h, r#"return table.concat(LLM:explain_lines(nil, "opencode-go/crouton-alpha-free"), "\n")"#).await;
+            eval(&h, r#"return table.concat(LLM:explain_lines("opencode-go/crouton-alpha-free"), "\n")"#).await;
         assert!(lines.starts_with("route anthropic ← models.dev (messages)\n"), "{lines}");
-        let lines: String = eval(&h, r#"return table.concat(LLM:explain_lines(nil, "openai/gpt-6.1-terra"), "\n")"#).await;
+        let lines: String = eval(&h, r#"return table.concat(LLM:explain_lines("openai/gpt-6.1-terra"), "\n")"#).await;
         assert!(!lines.contains("route "), "one-route providers show no route line: {lines}");
         h.shutdown().await;
     })
@@ -125,17 +125,17 @@ fn unsigned_thinking_sse(thought: &str) -> String {
 /// becomes history; returns the assistant `thinking` blocks the follow-up request carried.
 const REPLAY: &str = r#"
 local new_turn = ...
-local m = assert(LLM:resolve(nil, "opencode-go/glm-5.3-flash"))
+local m = assert(LLM:resolve("opencode-go/glm-5.3-flash"))
 local tools = { { name = "read", description = "Read", parameters = { type = "object", properties = { path = { type = "string" } } } } }
 local msgs = { { role = "user", content = { { type = "text", text = "hi" } } } }
-local first = LLM:stream(nil, { model = m, system = "S", session_id = "s1", messages = msgs, tools = tools, no_fallback = true }, function() end)
+local first = LLM:stream({ model = m, system = "S", session_id = "s1", messages = msgs, tools = tools, no_fallback = true }, function() end)
 assert(first.route == "anthropic", "the answer records its route")
 msgs[#msgs + 1] = first
 msgs[#msgs + 1] = { role = "tool_result", tool_call_id = "call_1", tool_name = "read", content = { { type = "text", text = "A" } } }
 if new_turn then
   msgs[#msgs + 1] = { role = "user", content = { { type = "text", text = "next" } } }
 end
-LLM:stream(nil, { model = m, system = "S", session_id = "s1", messages = msgs, tools = tools, no_fallback = true }, function() end)
+LLM:stream({ model = m, system = "S", session_id = "s1", messages = msgs, tools = tools, no_fallback = true }, function() end)
 "#;
 
 fn thinking_blocks(body: &Value) -> Vec<Value> {
@@ -187,16 +187,16 @@ async fn unsigned_thinking_is_replayed_only_within_the_current_tool_loop() {
             json!({ "plugins": { "provider-opencode-go": { "model_routes": { "glm-*": "anthropic" } } } }),
         )
         .await;
-        exec(&h, r#"LLM:provider(nil, "opencode-go").model_routes = { ["glm-*"] = "anthropic" }"#).await;
+        exec(&h, r#"LLM:provider("opencode-go").model_routes = { ["glm-*"] = "anthropic" }"#).await;
         exec(
             &h,
-            r#"local m = assert(LLM:resolve(nil, "opencode-go/glm-5.3-flash"))
+            r#"local m = assert(LLM:resolve("opencode-go/glm-5.3-flash"))
                local msgs = { { role = "user", content = { { type = "text", text = "hi" } } } }
-               local first = LLM:stream(nil, { model = m, system = "S", messages = msgs, no_fallback = true }, function() end)
+               local first = LLM:stream({ model = m, system = "S", messages = msgs, no_fallback = true }, function() end)
                msgs[#msgs + 1] = first
                msgs[#msgs + 1] = { role = "tool_result", tool_call_id = "call_1", tool_name = "read", content = { { type = "text", text = "A" } } }
-               LLM:provider(nil, "opencode-go").model_routes = {}
-               LLM:stream(nil, { model = m, system = "S", messages = msgs, no_fallback = true }, function() end)"#,
+               LLM:provider("opencode-go").model_routes = {}
+               LLM:stream({ model = m, system = "S", messages = msgs, no_fallback = true }, function() end)"#,
         )
         .await;
         let reqs = server.requests();
@@ -229,14 +229,14 @@ async fn a_disabled_wire_plugin_refuses_only_the_models_on_its_route() {
         .await;
         let why: String = eval(
             &h,
-            r#"local p = LLM:provider(nil, "opencode-go")
-               return p.unavailable_for(LLM:resolve(nil, "opencode-go/glm-5.3-flash"))"#,
+            r#"local p = LLM:provider("opencode-go")
+               return p.unavailable_for(LLM:resolve("opencode-go/glm-5.3-flash"))"#,
         )
         .await;
         assert_eq!(why, "provider opencode-go route anthropic unavailable (plugin provider-anthropic is disabled)");
         let (decision, reason): (String, String) = eval(
             &h,
-            r#"LLM:set_model(nil, "opencode-go/glm-5.3-flash", { save = false })
+            r#"LLM:set_model("opencode-go/glm-5.3-flash", { save = false })
                local v = C:policy("request/ready", {})
                return v.decision, tostring(v.reason)"#,
         )
@@ -245,10 +245,10 @@ async fn a_disabled_wire_plugin_refuses_only_the_models_on_its_route() {
         assert!(reason.contains("route anthropic unavailable (plugin provider-anthropic is disabled)"), "{reason}");
         let ok: bool = eval(
             &h,
-            r#"local p = LLM:provider(nil, "opencode-go")
-               local c = LLM:resolve(nil, "opencode-go/crouton-alpha-free")
+            r#"local p = LLM:provider("opencode-go")
+               local c = LLM:resolve("opencode-go/crouton-alpha-free")
                assert(p.unavailable_for(c) == nil)
-               local r = LLM:stream(nil, { model = c, system = "S", no_fallback = true,
+               local r = LLM:stream({ model = c, system = "S", no_fallback = true,
                  messages = { { role = "user", content = { { type = "text", text = "hi" } } } } }, function() end)
                return r.stop_reason ~= "error""#,
         )
@@ -274,7 +274,7 @@ async fn configured_opencode_go_route_sets_the_address() {
         .await;
         exec(
             &h,
-            r#"LLM:stream(nil, { model = LLM:resolve(nil, "opencode-go/crouton-alpha-free"), system = "S", no_fallback = true,
+            r#"LLM:stream({ model = LLM:resolve("opencode-go/crouton-alpha-free"), system = "S", no_fallback = true,
                  messages = { { role = "user", content = { { type = "text", text = "hi" } } } } }, function() end)"#,
         )
         .await;
@@ -312,7 +312,7 @@ async fn missing_session_id_is_one_config_error_on_both_routes() {
             let r: mlua::Value = eval(
                 &h,
                 &format!(
-                    r#"return LLM:stream(nil, {{ model = LLM:resolve(nil, "{model}"), system = "S", no_fallback = true,
+                    r#"return LLM:stream({{ model = LLM:resolve("{model}"), system = "S", no_fallback = true,
                          messages = {{ {{ role = "user", content = {{ {{ type = "text", text = "hi" }} }} }} }} }}, function() end)"#
                 ),
             )

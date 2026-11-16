@@ -49,7 +49,7 @@ mod wires;
 /// Replays one request through `llm:stream` with a tool-call history (exercises tool results).
 const STREAM: &str = r#"
 local ref = ...
-local m = assert(LLM:resolve(nil, ref), "unknown model " .. ref)
+local m = assert(LLM:resolve(ref), "unknown model " .. ref)
 local history = {
   { role = "user", content = { { type = "text", text = "hi" } } },
   { role = "assistant", provider = "other", content = {
@@ -59,7 +59,7 @@ local history = {
   { role = "user", content = { { type = "text", text = "now read main" } } },
 }
 local events = {}
-local msg = LLM:stream(nil, {
+local msg = LLM:stream({
   model = m, system = "SYSTEM-PROMPT", messages = history, effort = "high",
   tools = { { name = "read", description = "Read a file", parameters = { type = "object", properties = { path = { type = "string" } }, required = { "path" } } } },
 }, function(ev) events[#events + 1] = ev.type end)
@@ -126,9 +126,9 @@ fn assert_fixture_message(model: &str, msg: &Value, cache_write: i64) {
 /// the error text.
 async fn openai_call(h: &Host) -> Result<Value, String> {
     let code = r#"
-local m = assert(LLM:resolve(nil, "openai/gpt-6.1-terra"))
+local m = assert(LLM:resolve("openai/gpt-6.1-terra"))
 local ok, res = pcall(function()
-  return LLM:stream(nil, { model = m, system = "S", session_id = "sess-1",
+  return LLM:stream({ model = m, system = "S", session_id = "sess-1",
     messages = { { role = "user", content = { { type = "text", text = "hi" } } } } }, function() end)
 end)
 if ok and res.stop_reason ~= "error" then return res end
@@ -166,8 +166,8 @@ async fn ask(h: &Host, model: &str) -> Value {
         .lua()
         .load(
             r#"local ref = ...
-local m = assert(LLM:resolve(nil, ref))
-return LLM:stream(nil, { model = m, messages = { { role = "user", content = { { type = "text", text = "hi" } } } } }, function() end)"#,
+local m = assert(LLM:resolve(ref))
+return LLM:stream({ model = m, messages = { { role = "user", content = { { type = "text", text = "hi" } } } } }, function() end)"#,
         )
         .into_function()
         .unwrap()

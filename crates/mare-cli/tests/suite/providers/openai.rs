@@ -107,8 +107,8 @@ async fn openai_hosted_web_search_is_opt_in_and_passes_policy_without_affecting_
         exec(
             &h_default,
             r#"
-            local m = assert(LLM:resolve(nil, "openai/gpt-6.1-terra"))
-            LLM:stream(nil, {
+            local m = assert(LLM:resolve("openai/gpt-6.1-terra"))
+            LLM:stream({
                 model = m, system = "S",
                 messages = { { role = "user", content = { { type = "text", text = "hi" } } } },
                 tools = { { name = "read", description = "Read", parameters = { type = "object", properties = {} } } },
@@ -151,26 +151,26 @@ async fn openai_hosted_web_search_is_opt_in_and_passes_policy_without_affecting_
         exec(
             &h_enabled,
             r#"
-            local oa = assert(LLM:resolve(nil, "openai/gpt-6.1-terra"))
-            local other = assert(LLM:resolve(nil, "myresp/some-model"))
-            local other_ws = assert(LLM:resolve(nil, "myresp-ws/some-model"))
-            local other_no_ws = assert(LLM:resolve(nil, "myresp-no-ws/some-model"))
+            local oa = assert(LLM:resolve("openai/gpt-6.1-terra"))
+            local other = assert(LLM:resolve("myresp/some-model"))
+            local other_ws = assert(LLM:resolve("myresp-ws/some-model"))
+            local other_no_ws = assert(LLM:resolve("myresp-no-ws/some-model"))
             local msgs = { { role = "user", content = { { type = "text", text = "hi" } } } }
             local fn_tools = { { name = "read", description = "Read", parameters = { type = "object", properties = {} } } }
             -- (a) OpenAI with configured live + policy
-            LLM:stream(nil, { model = oa, system = "S", messages = msgs, tools = fn_tools }, function() end)
+            LLM:stream({ model = oa, system = "S", messages = msgs, tools = fn_tools }, function() end)
             -- (b) OpenAI with per-request cached override
-            LLM:stream(nil, { model = oa, system = "S", messages = msgs, web_search = "cached" }, function() end)
+            LLM:stream({ model = oa, system = "S", messages = msgs, web_search = "cached" }, function() end)
             -- (c) OpenAI with per-request disabled override
-            LLM:stream(nil, { model = oa, system = "S", messages = msgs, tools = fn_tools, web_search = "disabled" }, function() end)
+            LLM:stream({ model = oa, system = "S", messages = msgs, tools = fn_tools, web_search = "disabled" }, function() end)
             -- (d) Non-OpenAI Responses provider must not receive provider-openai's web_search
-            LLM:stream(nil, { model = other, system = "S", messages = msgs, tools = fn_tools }, function() end)
+            LLM:stream({ model = other, system = "S", messages = msgs, tools = fn_tools }, function() end)
             -- (e) Non-OpenAI Responses provider without supports_web_search must ignore per-request web_search
-            LLM:stream(nil, { model = other, system = "S", messages = msgs, tools = fn_tools, web_search = "live" }, function() end)
+            LLM:stream({ model = other, system = "S", messages = msgs, tools = fn_tools, web_search = "live" }, function() end)
             -- (f) Custom Responses provider with supports_web_search = true accepts per-request web_search
-            LLM:stream(nil, { model = other_ws, system = "S", messages = msgs, tools = fn_tools, web_search = "live" }, function() end)
+            LLM:stream({ model = other_ws, system = "S", messages = msgs, tools = fn_tools, web_search = "live" }, function() end)
             -- (g) Custom Responses provider with explicit supports_web_search = false rejects both provider.web_search and per-request web_search
-            LLM:stream(nil, { model = other_no_ws, system = "S", messages = msgs, tools = fn_tools, web_search = "live" }, function() end)
+            LLM:stream({ model = other_no_ws, system = "S", messages = msgs, tools = fn_tools, web_search = "live" }, function() end)
             "#,
         )
         .await;
@@ -318,10 +318,10 @@ async fn openai_hosted_web_search_streams_events_preserves_citations_and_replays
         let out_json: String = eval(
             &h,
             r#"
-            local oa = assert(LLM:resolve(nil, "openai/gpt-6.1-terra"))
-            local ant = assert(LLM:resolve(nil, "anthropic/claude-sonnet-5-5"))
+            local oa = assert(LLM:resolve("openai/gpt-6.1-terra"))
+            local ant = assert(LLM:resolve("anthropic/claude-sonnet-5-5"))
             local events = {}
-            local m1 = LLM:stream(nil, {
+            local m1 = LLM:stream({
                 model = oa, system = "S",
                 messages = { { role = "user", content = { { type = "text", text = "search docs" } } } },
             }, function(e) events[#events + 1] = e end)
@@ -330,8 +330,8 @@ async fn openai_hosted_web_search_streams_events_preserves_citations_and_replays
                 m1,
                 { role = "user", content = { { type = "text", text = "summarize" } } },
             }
-            LLM:stream(nil, { model = oa, system = "S", messages = history }, function() end)
-            LLM:stream(nil, { model = ant, system = "S", messages = history }, function() end)
+            LLM:stream({ model = oa, system = "S", messages = history }, function() end)
+            LLM:stream({ model = ant, system = "S", messages = history }, function() end)
             return mare.json.encode({ msg = m1, events = events })
             "#,
         )
@@ -412,7 +412,7 @@ async fn openai_hosted_web_search_coexists_with_web_search_function_tool() {
         exec(
             &h,
             r#"
-            local oa = assert(LLM:resolve(nil, "openai/gpt-6.1-terra"))
+            local oa = assert(LLM:resolve("openai/gpt-6.1-terra"))
             local msgs = { { role = "user", content = { { type = "text", text = "hi" } } } }
             local fn_ws = {
                 name = "web_search",
@@ -420,9 +420,9 @@ async fn openai_hosted_web_search_coexists_with_web_search_function_tool() {
                 parameters = { type = "object", properties = { query = { type = "string" } } },
             }
             -- (a) Function tool named `web_search` + hosted `web_search` both present
-            LLM:stream(nil, { model = oa, system = "S", messages = msgs, tools = { fn_ws } }, function() end)
+            LLM:stream({ model = oa, system = "S", messages = msgs, tools = { fn_ws } }, function() end)
             -- (b) Existing hosted `{ type = "web_search" }` is not duplicated
-            LLM:stream(nil, {
+            LLM:stream({
                 model = oa,
                 system = "S",
                 messages = msgs,
@@ -526,9 +526,9 @@ async fn openai_responses_sse_preserves_newlines_and_content_parts() {
         let out_json: String = eval(
             &h,
             r#"
-            local oa = assert(LLM:resolve(nil, "openai/gpt-6.1-terra"))
+            local oa = assert(LLM:resolve("openai/gpt-6.1-terra"))
             local chunks = {}
-            local msg = LLM:stream(nil, {
+            local msg = LLM:stream({
                 model = oa, system = "S",
                 messages = { { role = "user", content = { { type = "text", text = "hi" } } } },
             }, function(e)
@@ -536,7 +536,7 @@ async fn openai_responses_sse_preserves_newlines_and_content_parts() {
                     chunks[#chunks + 1] = e.delta
                 end
             end)
-            return mare.json.encode({ streamed = table.concat(chunks), final = LLM:text_of(nil, msg) })
+            return mare.json.encode({ streamed = table.concat(chunks), final = LLM:text_of(msg) })
             "#,
         )
         .await;
@@ -605,9 +605,9 @@ async fn openai_responses_sse_single_part_preserves_explicit_newlines() {
         let out_json: String = eval(
             &h,
             r#"
-            local oa = assert(LLM:resolve(nil, "openai/gpt-6.1-terra"))
+            local oa = assert(LLM:resolve("openai/gpt-6.1-terra"))
             local chunks = {}
-            local msg = LLM:stream(nil, {
+            local msg = LLM:stream({
                 model = oa, system = "S",
                 messages = { { role = "user", content = { { type = "text", text = "hi" } } } },
             }, function(e)
@@ -615,7 +615,7 @@ async fn openai_responses_sse_single_part_preserves_explicit_newlines() {
                     chunks[#chunks + 1] = e.delta
                 end
             end)
-            return mare.json.encode({ streamed = table.concat(chunks), final = LLM:text_of(nil, msg) })
+            return mare.json.encode({ streamed = table.concat(chunks), final = LLM:text_of(msg) })
             "#,
         )
         .await;
@@ -727,10 +727,10 @@ async fn openai_responses_sse_ignores_empty_content_parts() {
         let out_json: String = eval(
             &h,
             r#"
-            local oa = assert(LLM:resolve(nil, "openai/gpt-6.1-terra"))
+            local oa = assert(LLM:resolve("openai/gpt-6.1-terra"))
             local function run_one()
                 local chunks = {}
-                local msg = LLM:stream(nil, {
+                local msg = LLM:stream({
                     model = oa, system = "S",
                     messages = { { role = "user", content = { { type = "text", text = "hi" } } } },
                 }, function(e)
@@ -740,7 +740,7 @@ async fn openai_responses_sse_ignores_empty_content_parts() {
                 end)
                 return {
                     streamed = table.concat(chunks),
-                    final = LLM:text_of(nil, msg),
+                    final = LLM:text_of(msg),
                     annotations = msg.content[1] and msg.content[1].annotations or nil,
                 }
             end
@@ -926,11 +926,11 @@ async fn openai_responses_sse_respects_existing_boundary_newlines() {
 
         let lua_script = format!(
             r#"
-            local oa = assert(LLM:resolve(nil, "openai/gpt-6.1-terra"))
+            local oa = assert(LLM:resolve("openai/gpt-6.1-terra"))
             local results = {{}}
             for i = 1, {n_cases} do
                 local chunks = {{}}
-                local msg = LLM:stream(nil, {{
+                local msg = LLM:stream({{
                     model = oa, system = "S",
                     messages = {{ {{ role = "user", content = {{ {{ type = "text", text = "hi" }} }} }} }},
                 }}, function(e)
@@ -940,7 +940,7 @@ async fn openai_responses_sse_respects_existing_boundary_newlines() {
                 end)
                 results[i] = {{
                     streamed = table.concat(chunks),
-                    final = LLM:text_of(nil, msg),
+                    final = LLM:text_of(msg),
                     annotations = msg.content[1] and msg.content[1].annotations or nil,
                 }}
             end
