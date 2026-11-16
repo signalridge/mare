@@ -57,7 +57,10 @@ impl Host {
         let k = self.kernel.clone();
         mare.set(
             "_plugin_changed",
-            lua.create_function(move |lua, (name, t): (String, Table)| plugin_changed(&k, lua, &name, &t))?,
+            lua.create_async_function(move |lua, (name, t): (String, Table)| {
+                let k = k.clone();
+                async move { plugin_changed(&k, &lua, &name, &t).await }
+            })?,
         )?;
         let weak = Arc::downgrade(self);
         // public config introspection used by /config and /reload config (SPEC §3.5.1: builtins
@@ -104,38 +107,64 @@ impl Host {
     }
 }
 
-/// A runtime `mare.plugin(name, t)` write, already validated and committed to the config table
-/// (SPEC 5.8.2 第 6 条): keep the kernel's config copy current, emit `option/changed` per leaf, and
-/// apply it as the declaration says — every changed option `apply = "live"`/`"next_op"` updates
-/// the running plugin's `cfg` in place; otherwise the plugin reloads with the new values (the
-/// generic plugin reload; the core never branches on a plugin's name).
-fn plugin_changed(k: &mare_kernel::Kernel, lua: &mlua::Lua, name: &str, t: &Table) -> mlua::Result<()> {
+/// A runtime `mare.plugin(name, t)` write, already validated and committed by the Lua side: update
+/// the kernel's copy and the running plugin (or reload it), then emit `option/changed` per leaf and
+/// wait for it. The owner applies the change there and may refuse it (a failed save): the write
+/// then fails and the kernel copy and the running cfg go back to what they were (SPEC 5.8.2 第 6 条).
+/// `apply = "live"`/`"next_op"` on every changed option updates the running `cfg` in place;
+/// otherwise the plugin reloads (the generic reload; the core never branches on a plugin's name).
+async fn plugin_changed(k: &mare_kernel::Kernel, lua: &mlua::Lua, name: &str, t: &Table) -> mlua::Result<()> {
+    let schema = k.def(name).and_then(|d| d.table.get::<Option<Table>>("config_schema").ok().flatten());
+    let entry_of = |key: &Value| schema.as_ref().and_then(|s| s.get::<Option<Table>>(key.clone()).ok().flatten());
+    // a union or a list is one value: replaced, never merged into the old one
+    let whole = |key: &Value| {
+        entry_of(key)
+            .and_then(|e| e.get::<Option<String>>("type").ok().flatten())
+            .is_some_and(|ty| ty == "union" || ty == "list")
+    };
     let patch = mare_shared::lua::config_to_json(lua, Value::Table(t.clone()))?;
-    let mut cfg = k.config();
+    let before = k.config();
+    let mut cfg = before.clone();
     if let Some(root) = cfg.as_object_mut() {
         let plugins = root.entry("plugins").or_insert_with(|| serde_json::json!({}));
         if let Some(plugins) = plugins.as_object_mut() {
             let own = plugins.entry(name.to_string()).or_insert_with(|| serde_json::json!({}));
             mare_config::merge_json(own, patch.clone());
+            if let (Some(own), Some(p)) = (own.as_object_mut(), patch.as_object()) {
+                for (key, v) in p {
+                    if whole(&Value::String(lua.create_string(key)?)) {
+                        own.insert(key.clone(), v.clone());
+                    }
+                }
+            }
         }
         k.set_config(cfg);
     }
-    let live =
-        k.def(name).and_then(|d| d.table.get::<Option<Table>>("config_schema").ok().flatten()).is_some_and(|schema| {
-            t.pairs::<Value, Value>().flatten().all(|(key, _)| {
-                schema
-                    .get::<Option<Table>>(key)
-                    .ok()
-                    .flatten()
-                    .and_then(|entry| entry.get::<Option<String>>("apply").ok().flatten())
-                    .is_some_and(|apply| apply == "live" || apply == "next_op")
-            })
+    let live = schema.is_some()
+        && t.pairs::<Value, Value>().flatten().all(|(key, _)| {
+            entry_of(&key)
+                .and_then(|entry| entry.get::<Option<String>>("apply").ok().flatten())
+                .is_some_and(|apply| apply == "live" || apply == "next_op")
         });
-    if live {
-        if let Some(running) = k.plugin_cfg(name) {
-            merge_into(lua, &running, t)?;
+    // (key, old running value) to put back when the owner refuses the change
+    let mut undo: Vec<(Value, Value)> = vec![];
+    let running = if live { k.plugin_cfg(name) } else { None };
+    if let Some(running) = &running {
+        for pair in t.pairs::<Value, Value>() {
+            let (key, v) = pair?;
+            let old: Value = running.raw_get(key.clone())?;
+            let json = mare_shared::lua::config_to_json(lua, old)?;
+            undo.push((key.clone(), mare_shared::lua::config_to_lua(lua, &json)?));
+            if whole(&key) {
+                let json = mare_shared::lua::config_to_json(lua, v)?;
+                running.raw_set(key, mare_shared::lua::config_to_lua(lua, &json)?)?;
+            } else {
+                let one = lua.create_table()?;
+                one.raw_set(key, v)?;
+                merge_into(lua, running, &one)?;
+            }
         }
-    } else if k.is_active(name) {
+    } else if !live && k.is_active(name) {
         let k = k.clone();
         let name = name.to_string();
         tokio::task::spawn_local(async move {
@@ -144,32 +173,38 @@ fn plugin_changed(k: &mare_kernel::Kernel, lua: &mlua::Lua, name: &str, t: &Tabl
             }
         });
     }
-    // one option/changed per leaf (a list is one value)
-    fn leaves(prefix: String, v: &serde_json::Value, out: &mut Vec<(String, serde_json::Value)>) {
+    // one option/changed per leaf (a list or a union is one value)
+    fn leaves(prefix: String, v: &serde_json::Value, whole: bool, out: &mut Vec<(String, serde_json::Value)>) {
         match v.as_object() {
-            Some(obj) if !obj.is_empty() => {
+            Some(obj) if !obj.is_empty() && !whole => {
                 for (key, x) in obj {
-                    leaves(format!("{prefix}.{key}"), x, out);
+                    leaves(format!("{prefix}.{key}"), x, false, out);
                 }
             }
             _ => out.push((prefix, v.clone())),
         }
     }
     let mut changed = vec![];
-    leaves(format!("plugins.{name}"), &patch, &mut changed);
-    let mut payloads = vec![];
+    if let Some(p) = patch.as_object() {
+        for (key, v) in p {
+            let w = whole(&Value::String(lua.create_string(key)?));
+            leaves(format!("plugins.{name}.{key}"), v, w, &mut changed);
+        }
+    }
     for (path, value) in changed {
         let payload = lua.create_table()?;
         payload.set("name", path)?;
         payload.set("value", mare_shared::lua::config_to_lua(lua, &value)?)?;
-        payloads.push(payload);
-    }
-    let k = k.clone();
-    tokio::task::spawn_local(async move {
-        for payload in payloads {
-            k.emit("option/changed", MultiValue::from_vec(vec![Value::Table(payload)])).await;
+        if let Err(e) = k.emit_checked("option/changed", MultiValue::from_vec(vec![Value::Table(payload)])).await {
+            k.set_config(before);
+            if let Some(running) = &running {
+                for (key, old) in undo {
+                    running.raw_set(key, old)?;
+                }
+            }
+            return Err(e);
         }
-    });
+    }
     Ok(())
 }
 

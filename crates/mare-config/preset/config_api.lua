@@ -616,7 +616,7 @@ local function check_plugin_preset(v)
 end
 
 -- One check for every entry point (init.lua, --set, MARE_*, runtime writes): a value against its
--- declaration `{ type, choices?, min?, max?, fields?, items?, values?, on_invalid? }`. Returns false
+-- declaration `{ type, choices?, min?, max?, fields?, items?, values?, variants?, on_invalid? }`. Returns false
 -- when the value as a whole is invalid (the caller drops it, so the declared default stays); an
 -- object or map keeps its valid keys and drops the rest. `on_invalid = "error"` reports an error.
 local check_entry
@@ -650,6 +650,23 @@ check_entry = function(plugin, entry, v, path)
 	end
 	local label = ("plugin `%s` option `%s`"):format(plugin, path)
 	local want = entry.type
+	if want == "union" then
+		-- `{ type = "union", variants = { entry, … } }`: the value matches one form exactly (an
+		-- unknown field or a wrong leaf fails that form rather than being dropped from it)
+		local reasons = {}
+		for _, variant in ipairs(entry.variants or {}) do
+			local previous = collecting
+			collecting = {}
+			check_entry(plugin, variant, type(v) == "table" and mare._deepcopy(v) or v, path)
+			local problems = collecting
+			collecting = previous
+			if #problems == 0 then
+				return true
+			end
+			reasons[#reasons + 1] = problems[1]
+		end
+		return say(("%s matches none of its forms: %s"):format(label, table.concat(reasons, "; or ")))
+	end
 	if type(want) == "table" then
 		-- plain alternatives (`{ "string", "table" }`): the value is one of these Lua types
 		local actual = luatype(v)
@@ -821,12 +838,47 @@ function mare.plugin(name, t)
 	end
 	C.plugins = C.plugins or {}
 	C.plugins[name] = C.plugins[name] or {}
-	merge(C.plugins[name], t or {})
+	local own = C.plugins[name]
+	-- what a refused apply puts back: the old values and their sources
+	local old, old_sources = {}, {}
+	if runtime then
+		for k in pairs(t or {}) do
+			old[k] = mare._deepcopy(own[k])
+		end
+		local prefix = "plugins." .. name .. "."
+		for key, src in pairs(mare._sources) do
+			if key:sub(1, #prefix) == prefix then
+				old_sources[key] = src
+			end
+		end
+	end
+	merge(own, t or {})
+	-- a union or a list is one value: replaced, never merged into the old one
+	local schema = mare._plugin_schemas[name] or {}
+	for k, v in pairs(t or {}) do
+		local entry = schema[k]
+		if entry and (entry.type == "union" or entry.type == "list") then
+			own[k] = mare._deepcopy(v)
+		end
+	end
 	for k, v in pairs(t or {}) do
 		record_leaves("plugins." .. name .. "." .. k, v, runtime and mare._layer_runtime or nil, at)
 	end
 	if runtime and mare._plugin_changed then
-		mare._plugin_changed(name, t or {})
+		-- applying is part of the write: when the owner refuses it, nothing changes
+		local ok, err = pcall(mare._plugin_changed, name, t or {})
+		if not ok then
+			for k, v in pairs(old) do
+				own[k] = v
+			end
+			local prefix = "plugins." .. name .. "."
+			for key in pairs(mare._sources) do
+				if key:sub(1, #prefix) == prefix then
+					mare._sources[key] = old_sources[key]
+				end
+			end
+			error(err, 2)
+		end
 	end
 end
 

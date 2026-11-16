@@ -288,3 +288,68 @@ async fn a_definition_with_the_old_config_fields_is_refused() {
     })
     .await
 }
+
+const GUARD: &str = r#"
+return { name = "guard",
+  config_schema = {
+    policy = { type = "union", default = "ask", apply = "live", desc = "a word or a granular table",
+      variants = {
+        { type = "enum", choices = { "ask", "never" } },
+        { type = "object", fields = {
+          mode = { type = "enum", choices = { "granular" } },
+          categories = { type = "map", values = { type = "boolean" } },
+        } },
+      } },
+  },
+  provide = { "guard" },
+  contracts = { guard = { methods = { read = { doc = "the running policy", expose = "lua",
+    params = { type = "object", properties = {}, additionalProperties = false }, order = {} } } } },
+  apply = function(ctx, cfg)
+    ctx:provide("guard", { read = function() return mare.json.encode(cfg.policy) end })
+    -- the owner applies the change and can refuse it (a failed save): the write must fail too
+    ctx:on("option/changed", function(ev)
+      if ev.name == "plugins.guard.policy" and ev.value == "never" then error("policy could not be saved") end
+    end)
+  end,
+}
+"#;
+
+/// SPEC 5.8.2 第 6 条 (协调 2026-11-16): a `union` value must match one declared form exactly (an
+/// unknown field or a wrong leaf refuses it), and a runtime write's apply is part of the write: when
+/// the owner refuses it (its save failed) the caller gets the failure and nothing changes — not an
+/// async `option/changed` the writer never hears about.
+#[tokio::test]
+async fn a_union_matches_one_form_and_a_refused_apply_fails_the_write() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.config_dir().join("plugins")).unwrap();
+        std::fs::write(env.config_dir().join("plugins/guard.lua"), GUARD).unwrap();
+        std::fs::write(env.config_dir().join("init.lua"), "mare.setup { model = 'faux/echo' }\n").unwrap();
+        let h = env.host().user_config(false).no_session().build().await;
+        expose(&h);
+        exec(&h, "G = C:inject('guard')").await;
+        let write = |lua: &'static str| {
+            let h = h.clone();
+            async move { eval::<String>(&h, &format!("local ok, e = pcall(mare.plugin, 'guard', {{ policy = {lua} }}) return ok and 'ok' or tostring(e)")).await }
+        };
+        assert_eq!(write("{ mode = 'granular', categories = { tool = true } }").await, "ok");
+        assert_eq!(eval::<String>(&h, "return G:read()").await, r#"{"categories":{"tool":true},"mode":"granular"}"#);
+        for bad in ["{ mode = 'granular', categories = { tool = 'yes' } }", "{ mode = 'granular', extra = 1 }", "'sometimes'", "42"] {
+            let e = write(bad).await;
+            assert!(e.contains("option `policy`"), "{bad}: {e}");
+        }
+        let refused = write("'never'").await;
+        assert!(refused.contains("policy could not be saved"), "{refused}");
+        assert_eq!(
+            eval::<String>(&h, "return G:read()").await,
+            r#"{"categories":{"tool":true},"mode":"granular"}"#,
+            "a refused apply leaves the running value"
+        );
+        assert_eq!(eval::<String>(&h, "return mare.json.encode(mare.config.plugins.guard.policy)").await,
+            r#"{"categories":{"tool":true},"mode":"granular"}"#, "and the committed value");
+        assert_eq!(write("'ask'").await, "ok");
+        assert_eq!(eval::<String>(&h, "return G:read()").await, r#""ask""#);
+        h.shutdown().await;
+    })
+    .await
+}
