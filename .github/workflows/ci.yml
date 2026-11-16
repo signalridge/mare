@@ -61,14 +61,26 @@ jobs:
           token: ${{ secrets.GITHUB_TOKEN }}
           version: 2.6.0 # pinned to the local stylua: no "latest" lookup on every run, same formatter as local
           args: --check crates/mare-plugin/preset
-      - name: Run Lua public API lint (when tools are available)
+      - name: Install lua-language-server and ast-grep
+        shell: bash
         run: |
-          if command -v lua-language-server >/dev/null 2>&1 && command -v ast-grep >/dev/null 2>&1; then
-            python3 scripts/check_lua_public_api.py --self-test
-            python3 scripts/check_lua_public_api.py
-          else
-            echo "lua-language-server or ast-grep not installed on runner; skipping"
-          fi
+          set -euo pipefail
+          luals_version=3.19.2
+          ast_grep_version=0.51.2
+          tools_dir="${RUNNER_TEMP}/lua-lint-tools"
+          mkdir -p "${tools_dir}/luals" "${tools_dir}/bin"
+          curl -fsSL "https://github.com/LuaLS/lua-language-server/releases/download/${luals_version}/lua-language-server-${luals_version}-linux-x64.tar.gz" \
+            | tar -xz -C "${tools_dir}/luals"
+          curl -fsSL -o "${tools_dir}/ast-grep.zip" \
+            "https://github.com/ast-grep/ast-grep/releases/download/${ast_grep_version}/app-x86_64-unknown-linux-gnu.zip"
+          unzip -q "${tools_dir}/ast-grep.zip" -d "${tools_dir}/bin"
+          rm -f "${tools_dir}/ast-grep.zip"
+          echo "${tools_dir}/luals/bin" >> "$GITHUB_PATH"
+          echo "${tools_dir}/bin" >> "$GITHUB_PATH"
+      - name: Run Lua public API lint
+        run: |
+          python3 scripts/check_lua_public_api.py --self-test
+          python3 scripts/check_lua_public_api.py
 
   accept:
     name: accept (${{ matrix.os }})
