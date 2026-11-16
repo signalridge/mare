@@ -1456,7 +1456,7 @@ fn deliver_confirmed(s: &mut Session, text: &str, queue_only: bool) -> Value {
 }
 
 /// b44 A1-rebased #2: when the agent does not take an accepted message, the sender is told it
-/// was rejected (with the reason), never "delivered".
+/// was rejected (with a reason), never "delivered".
 #[test]
 fn an_inbound_message_the_agent_refuses_is_not_reported_delivered() {
     let refuse = r#"return { name = "refuse-follow-up", apply = function(ctx)
@@ -1466,6 +1466,8 @@ fn an_inbound_message_the_agent_refuses_is_not_reported_delivered() {
     let _wd = watchdog(s.child.id(), 60);
     let status = deliver_confirmed(&mut s, "queue this", true);
     assert_eq!(status["status"], "rejected", "{status}");
-    assert!(status["reason"].as_str().is_some_and(|r| r.contains("delivery failed")), "{status}");
+    // the refusal's own text stays in the log: an internal delivery failure reaches the sender
+    // masked (ADMIT b25 #2), so the reason is the fixed one
+    assert_eq!(status["reason"], "internal error (details are in the log)", "{status}");
     s.shutdown();
 }
