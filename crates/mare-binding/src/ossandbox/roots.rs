@@ -175,7 +175,7 @@ pub(crate) const SYSTEM_READ_ROOTS: &[&str] = &[
 pub(super) const WRITE_DEVICES: &[&str] =
     &["/dev/null", "/dev/zero", "/dev/stdout", "/dev/stderr", "/dev/dtracehelper", "/dev/tty"];
 
-pub(super) fn is_write_device(p: &Path) -> bool {
+pub(crate) fn is_write_device(p: &Path) -> bool {
     let s = p.to_string_lossy();
     WRITE_DEVICES.contains(&s.as_ref()) || s.starts_with("/dev/fd/") || s.starts_with("/dev/tty")
 }

@@ -183,14 +183,19 @@ pub(super) async fn handle_write(conn: &Rc<Conn>, p: &Option<J>) -> Result<J, (&
     let path = resolve_path(&conn.host.cwd, &req.path);
     let policy = active_policy(&conn.host);
     check_policy(policy.as_ref(), "write", &path, &conn.host.cwd)?;
-    let beneath = policy.map(|pol| pol.writable);
+    let beneath = policy.as_ref().map(|pol| pol.writable.clone());
     let atomic = req.atomic;
     let create_new = req.create_new;
     let written_path = path.clone();
     let snap = snapshot::handle(conn.host.lua());
     tokio::task::spawn_blocking(move || {
         snap.capture(&written_path, Some("rpc.fs.write"));
-        write_file(&written_path, &bytes, WriteOptions { atomic, create_new, ..Default::default() }, &beneath)?;
+        write_file(
+            &written_path,
+            &bytes,
+            WriteOptions { atomic, create_new, policy: policy.as_ref(), ..Default::default() },
+            &beneath,
+        )?;
         snap.after(&written_path);
         Ok::<(), std::io::Error>(())
     })

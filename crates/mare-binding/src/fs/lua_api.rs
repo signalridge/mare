@@ -202,6 +202,15 @@ fn install_read_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
+struct BeforeControlledWrite(Box<dyn Fn(&Path) -> std::io::Result<()>>);
+
+/// Test seam (unit tests only): runs after `exec_ctx::check` and before `spawn_blocking` writes.
+#[cfg(test)]
+pub(super) fn before_controlled_write(lua: &Lua, callback: impl Fn(&Path) -> std::io::Result<()> + 'static) {
+    lua.set_app_data(BeforeControlledWrite(Box::new(callback)));
+}
+
 fn install_write_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
     // write(path, data, {mode=0o600, append=false, atomic=false, create_new=false}) -> true | nil, err
     // (creates parent dirs; atomic = write a temp file, fsync, rename — for credentials etc.)
@@ -226,14 +235,15 @@ fn install_write_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
                 .and_then(|boundary| boundary.as_ref())
                 .map(|boundary| crate::exec_ctx::check(&lua, "write", &boundary.to_string_lossy()))
                 .transpose();
-            // the roots the check was made against: the write is re-anchored to them
+            // the policy the check was made against: preserved in full into the blocking write so
+            // protected subpaths (`.git`, `.mare`, `deny_read`) are re-checked after opening the
+            // parent directory handle
             let explicit_root = opts
                 .as_ref()
                 .map(|o| o.get::<Option<String>>("root"))
                 .transpose()
                 .map(|r| r.flatten().map(|p| resolve(&c, &p)));
-            let active_beneath: Beneath =
-                crate::exec_ctx::active(&lua).ok().flatten().map(|a| a.policy.writable.clone());
+            let active_policy = crate::exec_ctx::active(&lua).ok().flatten().map(|a| a.policy);
             // inside a tool call: back up the original first (SPEC §5.4.1 snapshot journal)
             let snap = crate::snapshot::in_tool(&lua);
             async move {
@@ -241,8 +251,12 @@ fn install_write_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
                 let sync_boundary = sync_boundary?;
                 boundary_denied?;
                 let explicit_root = explicit_root?;
-                let (beneath, anchored_root): (Beneath, Option<PathBuf>) = match (active_beneath, explicit_root) {
-                    (Some(roots), _) => (Some(roots), None),
+                #[cfg(test)]
+                if let Some(hook) = lua.app_data_ref::<BeforeControlledWrite>() {
+                    (hook.0)(&path).map_err(rt_err)?;
+                }
+                let (beneath, anchored_root): (Beneath, Option<PathBuf>) = match (&active_policy, explicit_root) {
+                    (Some(pol), _) => (Some(pol.writable.clone()), None),
                     (None, Some(root)) => (None, Some(root)),
                     (None, None) => (None, None),
                 };
@@ -260,6 +274,7 @@ fn install_write_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
                             mode,
                             sync_boundary: sync_boundary.as_deref(),
                             anchored_root: anchored_root.as_deref(),
+                            policy: active_policy.as_ref(),
                         },
                         &beneath,
                     );

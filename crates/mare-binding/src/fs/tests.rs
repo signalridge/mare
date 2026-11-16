@@ -210,3 +210,98 @@ fn anchored_root_rejects_symlinks_under_symlinked_ancestor_and_allows_normal_ben
         .unwrap();
     assert_eq!(std::fs::read(ws_real.join("new.txt")).unwrap(), b"updated");
 }
+
+#[tokio::test]
+async fn controlled_write_symlink_swap_to_git_after_policy_check_is_denied() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = dir.path().join("ws");
+    let ws_real = ws.join("real_sub");
+    let ws_git = ws.join(".git");
+    std::fs::create_dir_all(&ws_real).unwrap();
+    std::fs::create_dir_all(&ws_git).unwrap();
+    let git_config = ws_git.join("config");
+    std::fs::write(&git_config, b"original-git-config").unwrap();
+
+    let sub_link = ws.join("sub");
+    std::os::unix::fs::symlink(&ws_real, &sub_link).unwrap();
+
+    let lua = mlua::Lua::new();
+    let mare = lua.create_table().unwrap();
+    crate::exec_ctx::install(&lua, &mare).unwrap();
+    crate::proc::install(&lua, &mare, ws.to_string_lossy().into_owned()).unwrap();
+    super::install(&lua, &mare, ws.clone()).unwrap();
+    lua.globals().set("mare", mare).unwrap();
+
+    let swapped_link = sub_link.clone();
+    let swapped_git = ws_git.clone();
+    super::lua_api::before_controlled_write(&lua, move |_| {
+        std::fs::remove_file(&swapped_link)?;
+        std::os::unix::fs::symlink(&swapped_git, &swapped_link)?;
+        Ok(())
+    });
+
+    let (ok, err): (mlua::Value, Option<String>) = lua
+        .load(
+            r#"
+            mare.proc.sandbox.set_current({ level = 'workspace-write' })
+            return mare.exec.run({ tool = 'write' }, function()
+                return mare.fs.write('sub/config', 'pwned')
+            end)
+        "#,
+        )
+        .eval_async()
+        .await
+        .unwrap();
+
+    assert!(matches!(ok, mlua::Value::Nil), "expected write to be denied, got: {ok:?}");
+    let err = err.expect("expected denial error message");
+    assert!(
+        err.contains("denied") || err.contains("Permission denied") || err.contains("sandbox"),
+        "expected policy denial error, got: {err}"
+    );
+    assert_eq!(std::fs::read(&git_config).unwrap(), b"original-git-config");
+}
+
+#[tokio::test]
+async fn controlled_write_symlink_swap_to_missing_mare_does_not_create_dir() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = dir.path().join("ws");
+    let ws_real = ws.join("real_sub");
+    let ws_mare = ws.join(".mare");
+    std::fs::create_dir_all(&ws_real).unwrap();
+
+    let sub_link = ws.join("sub");
+    std::os::unix::fs::symlink(&ws_real, &sub_link).unwrap();
+
+    let lua = mlua::Lua::new();
+    let mare = lua.create_table().unwrap();
+    crate::exec_ctx::install(&lua, &mare).unwrap();
+    crate::proc::install(&lua, &mare, ws.to_string_lossy().into_owned()).unwrap();
+    super::install(&lua, &mare, ws.clone()).unwrap();
+    lua.globals().set("mare", mare).unwrap();
+
+    let swapped_link = sub_link.clone();
+    let swapped_mare = ws_mare.clone();
+    super::lua_api::before_controlled_write(&lua, move |_| {
+        std::fs::remove_file(&swapped_link)?;
+        std::os::unix::fs::symlink(&swapped_mare, &swapped_link)?;
+        Ok(())
+    });
+
+    let (ok, err): (mlua::Value, Option<String>) = lua
+        .load(
+            r#"
+            mare.proc.sandbox.set_current({ level = 'workspace-write' })
+            return mare.exec.run({ tool = 'write' }, function()
+                return mare.fs.write('sub/init.lua', 'pwned')
+            end)
+        "#,
+        )
+        .eval_async()
+        .await
+        .unwrap();
+
+    assert!(matches!(ok, mlua::Value::Nil), "expected write to be denied, got: {ok:?}");
+    assert!(err.is_some(), "expected denial error message");
+    assert!(!ws_mare.exists(), ".mare directory must not be created");
+}

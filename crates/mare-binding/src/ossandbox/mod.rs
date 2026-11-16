@@ -103,7 +103,7 @@ pub use prexec::SocketBlock;
 pub use prexec::{child_restrict, landlock_restrict, seccomp_filter};
 pub use report::{capability_summary, net_proxy_line, temp_isolation_note};
 pub use roots::validate_root;
-pub(crate) use roots::{SYSTEM_READ_ROOTS, passthrough_dirs};
+pub(crate) use roots::{SYSTEM_READ_ROOTS, is_write_device, passthrough_dirs};
 pub use session::{
     ceiling, check_current, current, enforce_ceiling, generation, lift_ceiling, lift_permission_ceiling, lifted,
     revoke_permission_lifts, set_current, set_inherited_ceiling, set_permission_reads, stage_permission_reads,
