@@ -764,3 +764,39 @@ async fn a_session_amendment_rule_is_not_inherited_by_a_replacement_tool_of_the_
     })
     .await
 }
+
+/// A shell behind a command wrapper still runs the forbidden command (PERM-ESCAPE-b, b54 review):
+/// `env sh -c 'git push'` and the like must ask or deny, never fall back to the preset's allow
+/// (control: without the rule they are allowed under full-access).
+#[tokio::test]
+async fn a_forbidden_command_in_a_shell_behind_a_wrapper_is_not_allowed() {
+    local(async {
+        let env = TestEnv::new().await;
+        let cmds = r#"{ "env sh -c 'git push'", "nohup bash -c 'git push'", "env FOO=1 bash -lc 'git push'",
+                       "timeout 5 sh -c 'git push origin'", "command sh -c 'git push'" }"#;
+        let votes = |rules: Value| {
+            let env = &env;
+            async move {
+                let h = host(env, true, json!({ "preset": "full-access", "rules": rules }), json!({ "no_session": true })).await;
+                exec(&h, VOTE).await;
+                let v: Vec<String> = eval(
+                    &h,
+                    &format!(
+                        r#"local out = {{}}
+                           for _, s in ipairs({cmds}) do out[#out + 1] = s .. " => " .. tostring(VOTE(BASH(s)).decision) end
+                           return out"#
+                    ),
+                )
+                .await;
+                h.shutdown().await;
+                v
+            }
+        };
+        let free = votes(json!([])).await;
+        assert!(free.iter().all(|v| v.ends_with("=> allow")), "control: full-access allows them without a rule: {free:?}");
+        let ruled = votes(json!([{ "argv": ["git", "push"], "decision": "forbidden" }])).await;
+        let allowed: Vec<_> = ruled.iter().filter(|v| v.ends_with("=> allow")).collect();
+        assert!(allowed.is_empty(), "a forbidden command ran through a wrapped shell: {allowed:?} (all: {ruled:?})");
+    })
+    .await
+}

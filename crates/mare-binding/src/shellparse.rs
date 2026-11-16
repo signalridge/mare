@@ -210,6 +210,15 @@ fn parse_bash(src: &str, budget: Budget, depth: u8, sinks: &[String]) -> Parsed 
         // a shell with arguments we don't understand (scripts, other flags)
         return Parsed::no("nested shell");
     }
+    // a shell behind a command wrapper (`env sh -c '…'`, `nohup bash -c '…'`, `timeout 5 sh -c`):
+    // its script runs too, but no rule sees inside it — not analyzable, so a forbidden or prompt
+    // rule naming a word of the script still asks (PERM-ESCAPE-b)
+    if segments.iter().any(|s| {
+        let inner = crate::danger::unwrap_argv(&s.argv);
+        inner.len() > 1 && inner.len() < s.argv.len() && BASH_NAMES.contains(&shell_name(&inner[0]).as_str())
+    }) {
+        return Parsed::no("shell behind a command wrapper");
+    }
     Parsed::yes(segments)
 }
 
@@ -541,6 +550,15 @@ mod tests {
         assert_eq!(argvs(&p), vec![vec!["git", "status"], vec!["git", "diff"]]);
         assert!(!bash("sh -c \"sh -c 'ls'\"").analyzable, "only one level");
         assert!(!bash("ls && bash -c 'ls'").analyzable, "wrapper must be the whole command");
+    }
+
+    #[test]
+    fn a_shell_behind_a_wrapper_is_not_analyzable() {
+        for cmd in ["env sh -c 'git push'", "nohup bash -c 'ls'", "env FOO=1 bash -lc 'ls'", "timeout 5 sh -c 'ls'"] {
+            let p = bash(cmd);
+            assert!(!p.analyzable && p.reason.as_deref() == Some("shell behind a command wrapper"), "{cmd}: {p:?}");
+        }
+        assert!(bash("env FOO=1 ls -l").analyzable, "a wrapper around a plain command stays analyzable");
     }
 
     #[test]
