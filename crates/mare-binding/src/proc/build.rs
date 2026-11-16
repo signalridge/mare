@@ -169,17 +169,24 @@ impl RawProcess {
         self.finish_monitor_with_linger(false).await;
     }
 
-    /// Wait briefly for protection-monitor cleanup after the child exits, optionally
-    /// keeping surviving background descendants registered until host shutdown.
-    pub async fn finish_monitor_with_linger(self, linger: bool) {
+    /// Wait briefly for protection-monitor cleanup after the child exits, returning
+    /// the process-tree handle so the caller can manage lingering descendants.
+    pub async fn finish_monitor_into_tree(self) -> super::super::trees::Tree {
         let Self { monitor, tree, sandbox, .. } = self;
         if let Some(monitor) = monitor {
             let _ = tokio::time::timeout(PROTECTION_CLEANUP_GRACE, monitor.finished()).await;
         }
+        drop(sandbox);
+        tree
+    }
+
+    /// Wait briefly for protection-monitor cleanup after the child exits, optionally
+    /// keeping surviving background descendants registered until host shutdown.
+    pub async fn finish_monitor_with_linger(self, linger: bool) {
+        let tree = self.finish_monitor_into_tree().await;
         if linger {
             tree.linger();
         }
-        drop(sandbox);
     }
 }
 

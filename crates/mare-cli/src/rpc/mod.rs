@@ -210,6 +210,9 @@ struct Conn {
     watch_wake: tokio::sync::Notify,
     /// active spawned processes owned by this connection
     procs: RefCell<HashMap<String, proc_rpc::ProcEntry>>,
+    /// process trees whose root exited normally while background descendants still run;
+    /// dropped on connection teardown so peer disconnect ends its lingering trees
+    lingering_trees: RefCell<HashMap<u64, mare_binding::trees::Tree>>,
 }
 
 #[derive(Default)]

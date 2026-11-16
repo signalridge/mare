@@ -264,6 +264,10 @@ impl Tree {
         self.pid
     }
 
+    pub fn is_alive(&self) -> bool {
+        platform::tree_alive(self.pid)
+    }
+
     /// Keep the tree registered until it is empty, then let it go: what a command left running
     /// in the background (its root already exited) still ends with the host, the runtime or
     /// mare.

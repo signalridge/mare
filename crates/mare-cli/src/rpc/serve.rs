@@ -196,6 +196,7 @@ async fn serve_inner<R, W>(
         fs_watches_reserved: Cell::new(0),
         watch_wake: tokio::sync::Notify::new(),
         procs: RefCell::new(HashMap::new()),
+        lingering_trees: RefCell::new(HashMap::new()),
     });
 
     // event stream → `event` notifications (same shape as `mare -p --json`)

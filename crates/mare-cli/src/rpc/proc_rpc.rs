@@ -256,7 +256,27 @@ pub(super) async fn handle_spawn(conn: &Rc<Conn>, p: &Option<J>) -> Result<J, (&
                 }
             };
             let drain_timed_out = drain_pipe_tasks(out_task, err_task, IO_DRAIN_TIMEOUT).await;
-            raw.finish_monitor_with_linger(!killed).await;
+            let tree = raw.finish_monitor_into_tree().await;
+            if !killed && tree.is_alive() {
+                let tree_id = p_conn.next_id.get();
+                p_conn.next_id.set(tree_id + 1);
+                p_conn.lingering_trees.borrow_mut().insert(tree_id, tree);
+                let weak_conn = Rc::downgrade(&p_conn);
+                tokio::task::spawn_local(async move {
+                    while let Some(conn) = weak_conn.upgrade() {
+                        let still_alive =
+                            conn.lingering_trees.borrow().get(&tree_id).is_some_and(trees::Tree::is_alive);
+                        if !still_alive {
+                            conn.lingering_trees.borrow_mut().remove(&tree_id);
+                            break;
+                        }
+                        drop(conn);
+                        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                    }
+                });
+            } else {
+                drop(tree);
+            }
             p_conn.procs.borrow_mut().remove(&p_handle);
             emit_exited(&p_conn, &p_handle, exit_code, drain_timed_out);
         });
@@ -349,4 +369,6 @@ pub(super) async fn cleanup_procs(conn: &Conn) {
         };
         let _ = tokio::time::timeout(std::time::Duration::from_secs(2), task).await;
     }
+    let lingering: Vec<_> = conn.lingering_trees.borrow_mut().drain().collect();
+    drop(lingering);
 }
