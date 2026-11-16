@@ -392,3 +392,48 @@ async fn readonly_session_commits_required_disclosure_in_memory() {
     })
     .await
 }
+
+#[tokio::test]
+async fn step_ready_denial_on_second_step_preserves_follow_up_in_queue() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{ "text": "first-ok" }])).build().await;
+        expose(&h);
+        let result_json: String = eval(
+            &h,
+            r#"
+            local queued_once = false
+            C:on("request/build", function(req)
+                if not queued_once then
+                    queued_once = true
+                    A:follow_up(nil, "queued-follow-up")
+                end
+                return req
+            end)
+            C:on("agent/step-ready", function(ev)
+                if ev.step >= 2 then
+                    return { decision = "deny", reason = "step 2 denied" }
+                end
+                return { decision = "allow" }
+            end)
+            local res = A:prompt(C, "first-step")
+            local q = A:queued(nil).follow
+            local msgs = A:messages(C)
+            return mare.json.encode({
+                err = res.error,
+                follow_len = #q,
+                follow_text = q[1] and q[1].text or nil,
+                msgs = msgs,
+            })
+        "#,
+        )
+        .await;
+        let r: Value = serde_json::from_str(&result_json).unwrap();
+        assert!(r["err"].as_str().unwrap_or("").contains("step 2 denied"), "{r}");
+        assert_eq!(r["follow_len"], 1, "denied step 2 must leave follow-up in queue: {r}");
+        assert_eq!(r["follow_text"], "queued-follow-up", "{r}");
+        assert!(!r["msgs"].to_string().contains("queued-follow-up"), "follow-up must not enter history: {r}");
+        h.shutdown().await;
+    })
+    .await
+}

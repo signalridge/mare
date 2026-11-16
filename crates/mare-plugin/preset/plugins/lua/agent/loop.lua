@@ -59,39 +59,24 @@ return function(D)
 			S.interrupt()
 			return false
 		end
-		local steered = consume_or_fail(S, "steer")
-		if not steered then
-			return false
-		end
-		-- notifications that arrived meanwhile join this step as one message
-		local noted = #A.notes > 0
-		if noted then
-			append(note_message(drain(A.notes)))
-		end
-		-- no tool calls, or a batch whose results all terminate: the run is ready to stop
-		if (#calls == 0 or terminate) and #steered == 0 and not noted then
-			local follow = consume_or_fail(S, "follow")
-			if not follow then
+		local cont_msg
+		if (#calls == 0 or terminate) and #A.steer == 0 and #A.notes == 0 and #A.follow == 0 then
+			-- agent/turn-stopping (bail): a listener may keep the loop going (goal / Ralph loop)
+			-- by returning a message (string or {message=}) that is appended after step-ready admits
+			local cont = ctx:bail("agent/turn-stopping", { message = msg, turn = S.turns })
+			if S.token:is_cancelled() then
+				S.run_error = "aborted"
 				return false
 			end
-			if #follow == 0 then
-				-- agent/turn-stopping (bail): a listener may keep the loop going (goal / Ralph loop)
-				-- by returning a message (string or {message=}) that is appended as a user message
-				local cont = ctx:bail("agent/turn-stopping", { message = msg, turn = S.turns })
-				if S.token:is_cancelled() then
-					S.run_error = "aborted"
-					return false
-				end
-				if type(cont) == "table" then
-					cont = cont.message
-				end
-				if type(cont) ~= "string" or cont == "" then
-					return false
-				end
-				append(build_user(cont))
+			if type(cont) == "table" then
+				cont = cont.message
 			end
+			if type(cont) ~= "string" or cont == "" then
+				return false
+			end
+			cont_msg = cont
 		end
-		return true
+		return true, { calls = calls, cont = cont_msg }
 	end
 
 	--- Run the loop until the model stops and the follow-up queue is empty.
@@ -107,6 +92,7 @@ return function(D)
 
 		local tool_cache = { defs = nil, model = nil, gen = nil }
 		local lease_state = { used_first = false, enqueued_initial = false }
+		local pending_turn_end = nil
 		while not S.run_error do
 			-- A request owns the reload gate from assembly through streaming. Closing the Lua
 			-- scope (including cancellation/error) releases it; tool execution happens later.
@@ -115,8 +101,8 @@ return function(D)
 				break
 			end
 			local request_lease <close> = lease
-			-- Admit the model step (agent/step-ready) before consuming initial inputs, then
-			-- stage state participants so they see the admitted input while denials leave
+			-- Admit the model step (agent/step-ready) before consuming initial or queued inputs,
+			-- then stage state participants so they see the admitted input while denials leave
 			-- conversation history and queued inputs untouched.
 			local function on_admit()
 				if not lease_state.enqueued_initial then
@@ -124,6 +110,26 @@ return function(D)
 					preflight.enqueue_initial_inputs(S, first_user, opts)
 					if S.run_error then
 						return false, S.run_error
+					end
+				elseif pending_turn_end then
+					local pending = pending_turn_end
+					pending_turn_end = nil
+					local steered = consume_or_fail(S, "steer")
+					if not steered then
+						return false, S.run_error
+					end
+					local noted = #A.notes > 0
+					if noted then
+						append(note_message(drain(A.notes)))
+					end
+					if #pending.calls == 0 and #steered == 0 and not noted then
+						local follow = consume_or_fail(S, "follow")
+						if not follow then
+							return false, S.run_error
+						end
+						if #follow == 0 and pending.cont then
+							append(build_user(pending.cont))
+						end
 					end
 				end
 				return true
@@ -161,9 +167,11 @@ return function(D)
 			end
 			local calls, results, terminate = tools_dispatch.dispatch_calls(msg, truncated, S.token, decl_holder)
 			ctx:emit("agent/turn-end", { message = msg, results = results, usage = msg.usage })
-			if not handle_turn_end(S, msg, calls, terminate) then
+			local cont, pending = handle_turn_end(S, msg, calls, terminate)
+			if not cont then
 				break
 			end
+			pending_turn_end = pending
 			::continue::
 		end
 
