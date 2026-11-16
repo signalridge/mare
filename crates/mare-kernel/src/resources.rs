@@ -1,7 +1,7 @@
-//! What a ctx holds: disposers, tasks, liveness and the per-plugin resource count.
+//! What the kernel keeps per owner / kernel-held ctx: liveness, attribution, config, and the
+//! per-plugin resource count (tests).
 
 use mlua::{Function, Table};
-use tokio::task::AbortHandle;
 
 use crate::Kernel;
 
@@ -13,6 +13,7 @@ impl Kernel {
         }
     }
 
+    /// A cleanup the kernel-held ctx `ctx` runs when it is disposed (RPC connections, root).
     pub fn add_disposer(&self, ctx: u64, f: Function) -> mlua::Result<()> {
         match self.st().ctxs.get_mut(&ctx) {
             Some(c) if !c.disposed => {
@@ -23,27 +24,8 @@ impl Kernel {
         }
     }
 
-    pub fn add_task(&self, ctx: u64, h: AbortHandle) -> mlua::Result<()> {
-        let mut st = self.st();
-        match st.ctxs.get_mut(&ctx) {
-            Some(c) if !c.disposed => {
-                c.tasks.retain(|t| !t.is_finished());
-                c.tasks.push(h);
-                Ok(())
-            }
-            _ => {
-                h.abort();
-                Err(mlua::Error::runtime("ctx is disposed"))
-            }
-        }
-    }
-
     pub fn ctx_plugin(&self, ctx: u64) -> Option<String> {
         self.st().ctxs.get(&ctx).map(|c| c.plugin.clone())
-    }
-
-    pub fn ctx_is_builtin(&self, ctx: u64) -> bool {
-        self.st().ctxs.get(&ctx).is_some_and(|c| c.rank.0 == 0)
     }
 
     pub(crate) fn ctx_config(&self, ctx: u64) -> Option<Table> {
