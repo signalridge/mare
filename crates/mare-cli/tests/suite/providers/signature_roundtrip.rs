@@ -51,8 +51,10 @@ fn position(items: &[Value], what: &str, pred: impl Fn(&Value) -> bool) -> Resul
     items.iter().position(pred).ok_or_else(|| format!("no {what} in {}", Value::Array(items.to_vec())))
 }
 
-/// The second request of a tool round per wire; each check names what is missing or misplaced.
-/// All wires run before the verdict.
+/// The second request of a tool round per wire, checked exactly: the sealed parts with their
+/// text, the call with its name and arguments (once), and the one tool result that answers it
+/// after the call. Each check names what is missing or misplaced. All wires run before the
+/// verdict.
 #[tokio::test]
 async fn sealed_reasoning_from_the_stream_is_replayed_before_its_call() {
     let mut problems = Vec::new();
@@ -88,32 +90,57 @@ async fn sealed_reasoning_from_the_stream_is_replayed_before_its_call() {
             }
             let req = reqs[1].json();
             let check = || -> Result<(), String> {
+                let args = json!({ "path": "src/main.rs" });
+                let parse = |v: &Value| match v {
+                    Value::String(raw) => serde_json::from_str(raw).unwrap_or(Value::Null),
+                    other => other.clone(),
+                };
+                let only = |items: &[Value], what: &str, pred: &dyn Fn(&Value) -> bool| -> Result<usize, String> {
+                    let hits: Vec<usize> = (0..items.len()).filter(|&i| pred(&items[i])).collect();
+                    match hits[..] {
+                        [i] => Ok(i),
+                        _ => Err(format!("{} {what} (want exactly 1) in {}", hits.len(), Value::Array(items.to_vec()))),
+                    }
+                };
                 match wire {
                     "anthropic" => {
                         let msgs = req["messages"].as_array().cloned().unwrap_or_default();
-                        let asst = msgs.iter().find(|m| m["role"] == "assistant").ok_or("no assistant message")?;
-                        let content = asst["content"].as_array().cloned().unwrap_or_default();
-                        let thinking = position(&content, "thinking with the assembled signature", |b| {
-                            b["type"] == "thinking" && b["signature"] == "SIG-PART-ASIG-PART-B"
+                        let a = only(&msgs, "assistant message", &|m| m["role"] == "assistant")?;
+                        let content = msgs[a]["content"].as_array().cloned().unwrap_or_default();
+                        let thinking = position(&content, "the thinking block, its text and assembled signature", |b| {
+                            b["type"] == "thinking"
+                                && b["thinking"] == "Need the file."
+                                && b["signature"] == "SIG-PART-ASIG-PART-B"
                         })?;
                         let redacted = position(&content, "redacted_thinking", |b| {
                             b["type"] == "redacted_thinking" && b["data"] == "REDACTED-DATA"
                         })?;
-                        let call = position(&content, "tool_use", |b| b["type"] == "tool_use" && b["id"] == "toolu_s")?;
+                        let call = only(&content, "tool_use toolu_s read(src/main.rs)", &|b| {
+                            b["type"] == "tool_use" && b["id"] == "toolu_s" && b["name"] == "read" && b["input"] == args
+                        })?;
                         if !(thinking < redacted && redacted < call) {
                             return Err(format!("order thinking {thinking} / redacted {redacted} / call {call}"));
                         }
+                        // the tool result answers that call, in the message right after it
+                        let next = msgs.get(a + 1).and_then(|m| m["content"].as_array().cloned()).unwrap_or_default();
+                        let blocks: Vec<Value> = msgs.iter().flat_map(|m| m["content"].as_array().cloned().unwrap_or_default()).collect();
+                        only(&blocks, "tool_result", &|b| b["type"] == "tool_result")?;
+                        only(&next, "tool_result for toolu_s with the file", &|b| {
+                            b["type"] == "tool_result" && b["tool_use_id"] == "toolu_s" && b["content"].to_string().contains("fn main() {}")
+                        })?;
                     }
                     "google" => {
                         let contents = req["contents"].as_array().cloned().unwrap_or_default();
-                        let parts: Vec<Value> = contents
-                            .iter()
-                            .filter(|c| c["role"] == "model")
-                            .flat_map(|c| c["parts"].as_array().cloned().unwrap_or_default())
-                            .collect();
-                        let call = position(&parts, "functionCall", |p| p.get("functionCall").is_some())?;
-                        if parts[call]["thoughtSignature"] != "sig123" {
-                            return Err(format!("the functionCall lost its thoughtSignature: {}", parts[call]));
+                        let parts: Vec<Value> = contents.iter().flat_map(|c| c["parts"].as_array().cloned().unwrap_or_default()).collect();
+                        let call = only(&parts, "functionCall", &|p| p.get("functionCall").is_some())?;
+                        let fc = &parts[call];
+                        if fc["functionCall"]["name"] != "read" || fc["functionCall"]["args"] != args || fc["thoughtSignature"] != "sig123" {
+                            return Err(format!("the functionCall is not read(src/main.rs) with its thoughtSignature: {fc}"));
+                        }
+                        let result = only(&parts, "functionResponse", &|p| p.get("functionResponse").is_some())?;
+                        let fr = &parts[result]["functionResponse"];
+                        if result < call || fr["name"] != "read" || !fr["response"].to_string().contains("fn main() {}") {
+                            return Err(format!("no matching functionResponse after the call: {}", parts[result]));
                         }
                     }
                     _ => {
@@ -121,9 +148,15 @@ async fn sealed_reasoning_from_the_stream_is_replayed_before_its_call() {
                         let reasoning = position(&input, "reasoning item with its encrypted_content", |i| {
                             i["type"] == "reasoning" && i["encrypted_content"] == "enc123"
                         })?;
-                        let call = position(&input, "function_call", |i| i["type"] == "function_call" && i["call_id"] == "call_abc")?;
+                        let call = only(&input, "function_call call_abc read(src/main.rs)", &|i| {
+                            i["type"] == "function_call" && i["call_id"] == "call_abc" && i["name"] == "read" && parse(&i["arguments"]) == args
+                        })?;
                         if reasoning > call {
                             return Err(format!("reasoning {reasoning} after its call {call}"));
+                        }
+                        let output = only(&input, "function_call_output", &|i| i["type"] == "function_call_output")?;
+                        if output < call || input[output]["call_id"] != "call_abc" || !input[output]["output"].to_string().contains("fn main() {}") {
+                            return Err(format!("no matching function_call_output after the call: {}", input[output]));
                         }
                     }
                 }

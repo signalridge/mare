@@ -200,7 +200,8 @@ async fn openai_websocket_opens_a_new_connection_when_the_credential_changes() {
         let g = seen.lock().unwrap().clone();
         let conns: Vec<(String, usize)> = g.3.clone();
         assert_eq!(conns.len(), 2, "a new handshake after the credential changed: {conns:?}");
-        assert!(conns[0].0.contains("KEY-ONE") && conns[1].0.contains("KEY-TWO"), "{conns:?}");
+        assert_eq!(conns[0].0, "Bearer KEY-ONE", "{conns:?}");
+        assert_eq!(conns[1].0, "Bearer KEY-TWO", "{conns:?}");
         assert_eq!(
             conns.iter().map(|c| c.1).collect::<Vec<_>>(),
             [1, 1],
