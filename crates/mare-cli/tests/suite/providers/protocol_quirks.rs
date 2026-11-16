@@ -1357,3 +1357,40 @@ async fn kimi_google_genai_fixtures_decode_and_encode() {
     })
     .await
 }
+
+/// Gemini `functionCall` without `args` must parse `arguments` as `{}` (matching Anthropic
+/// `tool_use`), not `null`, so zero-arg tool calls do not fail object validation or replay as null.
+#[tokio::test]
+async fn gemini_zero_arg_function_call_defaults_arguments_to_empty_object() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let sse = format!(
+            "data: {}\n\n",
+            json!({
+                "candidates": [{
+                    "content": {
+                        "role": "model",
+                        "parts": [{ "functionCall": { "name": "read_theme" } }]
+                    },
+                    "finishReason": "STOP"
+                }],
+                "usageMetadata": { "promptTokenCount": 10, "candidatesTokenCount": 5 }
+            })
+        );
+        server.route("/google", vec![Resp::sse(sse)]);
+        let h = provider_host(&mut env, &server, json!({ "plugins": { "llm": { "retries": 0 } } })).await;
+
+        let msg = ask(&h, "google/gemini-2.5-pro").await;
+        assert_eq!(msg["stop_reason"], "tool_use", "{msg}");
+        let calls: Vec<&Value> =
+            msg["content"].as_array().unwrap().iter().filter(|b| b["type"] == "tool_call").collect();
+        assert_eq!(calls.len(), 1, "{msg}");
+        assert_eq!(calls[0]["name"], "read_theme");
+        assert_eq!(calls[0]["arguments"], json!({}), "got {:?}", calls[0]["arguments"]);
+        assert!(calls[0].get("parse_error").is_none() || calls[0]["parse_error"].is_null(), "{msg}");
+
+        h.shutdown().await;
+    })
+    .await
+}

@@ -463,6 +463,9 @@ function M.new_parser(sink, on_error)
 						local id = next_call_id(fc)
 						sink({ type = "tool_call_start", id = id, name = fc.name })
 						local arguments = lfc.args
+						if arguments == nil then
+							arguments = {}
+						end
 						P.content[#P.content + 1] = {
 							type = "tool_call",
 							id = id,
