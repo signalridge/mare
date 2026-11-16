@@ -535,6 +535,12 @@ return function(ctx, cfg, defaults)
 		apply()
 	end)
 	ctx:on("option/changed", function(ev)
+		-- a runtime config write announces `option/changed` from its own task, after `select`
+		-- already applied this value (SPEC 5.8.2): applying it again would announce the same theme
+		-- twice and make every renderer redo its work
+		if valid_options[ev.name] ~= nil and valid_options[ev.name] == ev.value then
+			return
+		end
 		if ev.name == "flavor" or ev.name == "flavor_dark" or ev.name == "flavor_light" then
 			if not (ev.name == "flavor" and ev.value == "auto") and not lookup(ev.value) then
 				ctx:log("warn", "unknown theme: " .. tostring(ev.value))
