@@ -945,7 +945,8 @@ fn wait_end_times_out_and_kills_hung_child_before_collecting_diagnostics() {
 
 /// Regression test (TDD): when a hung child has a descendant holding `stderr` open
 /// (`sleep 60 &`), `kill_and_collect_diagnostics` must kill the process group and bound stderr
-/// reads so `wait_end` still returns by the deadline with `hung-diag` diagnostics.
+/// reads so `wait_end` still returns by the deadline with `hung-diag` diagnostics, and the
+/// descendant itself is dead/reaped without hitting the stderr read timeout fallback.
 #[cfg(unix)]
 #[test]
 fn wait_end_kills_descendant_holding_stderr_and_returns_diagnostics_within_deadline() {
@@ -957,15 +958,34 @@ fn wait_end_kills_descendant_holding_stderr_and_returns_diagnostics_within_deadl
         }
     }
 
+    let dir = tempfile::tempdir().unwrap();
+    let pid_file = dir.path().join("descendant.pid");
     let mut cmd = Command::new("sh");
-    cmd.args(["-c", "echo hung-diag >&2; sleep 60 & exec sleep 60"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .process_group(0);
+    cmd.args([
+        "-c",
+        "echo hung-diag >&2; sleep 60 & echo $! > \"$1.tmp\" && mv \"$1.tmp\" \"$1\"; exec sleep 60",
+        "sh",
+        pid_file.to_str().unwrap(),
+    ])
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .process_group(0);
     let mut child = cmd.spawn().unwrap();
     let pid = child.id();
-    let _guard = PgGuard(pid);
+    let guard = PgGuard(pid);
+    let desc_pid: libc::pid_t = {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        loop {
+            if let Ok(contents) = std::fs::read_to_string(&pid_file)
+                && let Ok(parsed) = contents.trim().parse::<libc::pid_t>()
+            {
+                break parsed;
+            }
+            assert!(std::time::Instant::now() < deadline, "timed out waiting for descendant pid file");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    };
     let mut c = TimedLineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -980,6 +1000,24 @@ fn wait_end_kills_descendant_holding_stderr_and_returns_diagnostics_within_deadl
             let err = res.expect_err("expected timeout failure, got Ok");
             assert!(exited, "child {pid} should already be killed and reaped on timeout: {err}");
             assert!(err.contains("hung-diag"), "expected stderr diagnostics in error: {err}");
+            assert!(
+                !err.contains("[stderr read timed out]"),
+                "stderr diagnostics should reach EOF without hitting the read timeout fallback: {err}"
+            );
+            // Verify before PgGuard drops that the descendant itself is dead and reaped.
+            let reap_deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+            loop {
+                let rc = unsafe { libc::kill(desc_pid, 0) };
+                if rc == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
+                    break;
+                }
+                assert!(
+                    std::time::Instant::now() < reap_deadline,
+                    "descendant {desc_pid} was still running after wait_end timeout (before PgGuard cleanup)"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            drop(guard);
         }
         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
             panic!("wait_end hung past 2s watchdog for pid {pid} with descendant holding stderr");
@@ -988,4 +1026,39 @@ fn wait_end_kills_descendant_holding_stderr_and_returns_diagnostics_within_deadl
             panic!("watchdog recv error: {e}");
         }
     }
+}
+
+/// Separate regression test verifying `read_stderr_bounded` enforces both its timeout fallback
+/// (`[stderr read timed out]`) when the write end remains open and its 64 KiB byte cap.
+#[cfg(unix)]
+#[test]
+fn read_stderr_bounded_enforces_timeout_and_byte_cap() {
+    let mut sleeping = Command::new("sh")
+        .args(["-c", "echo partial-diag >&2; exec sleep 60"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let err = sleeping.stderr.take().unwrap();
+    let start = std::time::Instant::now();
+    let bounded = read_stderr_bounded(err, std::time::Duration::from_millis(100));
+    let elapsed = start.elapsed();
+    let _ = sleeping.kill();
+    let _ = sleeping.wait();
+    assert!(bounded.contains("partial-diag"), "expected partial stderr output: {bounded:?}");
+    assert!(bounded.contains("[stderr read timed out]"), "expected timeout marker in bounded stderr: {bounded:?}");
+    assert!(elapsed < std::time::Duration::from_secs(1), "bounded read took too long: {elapsed:?}");
+
+    let mut noisy = Command::new("sh")
+        .args(["-c", "head -c 80000 /dev/zero | tr '\\0' 'a' >&2"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let capped = read_stderr_bounded(noisy.stderr.take().unwrap(), std::time::Duration::from_secs(2));
+    let _ = noisy.wait();
+    assert_eq!(capped.len(), 64 * 1024, "expected 64 KiB cap, got {} bytes", capped.len());
+    assert!(!capped.contains("[stderr read timed out]"), "byte-capped read should stop without timeout marker");
 }
