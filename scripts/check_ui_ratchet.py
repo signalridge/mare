@@ -584,6 +584,28 @@ def resolve_base_baseline(
 
     resolved_ref, merge_base = _pick_newer_merge_base(root, resolved)
 
+    # When running on main (or any branch whose merge-base with main is HEAD itself),
+    # comparing HEAD against itself would miss direct-to-main growth; fall back to
+    # the first parent commit (pre-commit baseline) when one exists.
+    if base_ref is None:
+        head_res = subprocess.run(
+            ["git", "-C", str(root), "rev-parse", "--verify", "HEAD"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        head_sha = head_res.stdout.strip() if head_res.returncode == 0 else None
+        if head_sha is not None and merge_base == head_sha:
+            parent_res = subprocess.run(
+                ["git", "-C", str(root), "rev-parse", "--verify", "HEAD^1"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if parent_res.returncode == 0 and parent_res.stdout.strip():
+                merge_base = parent_res.stdout.strip()
+                resolved_ref = "HEAD~1"
+
     exists_res = subprocess.run(
         ["git", "-C", str(root), "cat-file", "-e", f"{merge_base}:{rel_path}"],
         capture_output=True,
@@ -1328,6 +1350,64 @@ class UiRatchetSelfTests(unittest.TestCase):
             )
             self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
             self.assertIn("merge-base", res.stderr.lower())
+
+    def test_direct_commit_on_main_inflation_rejected(self):
+        with tempfile.TemporaryDirectory() as d:
+            repo = self._make_mini_repo(Path(d))
+            baseline_path = repo / ".config/ui_ratchet.json"
+            baseline_path.parent.mkdir(parents=True, exist_ok=True)
+            base = self._mini_baseline()
+            baseline_path.write_text(json.dumps(base, indent=2), encoding="utf-8")
+
+            def git(*args: str) -> None:
+                subprocess.run(
+                    ["git", "-C", str(repo), *args],
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                )
+
+            def run_cli(*extra: str) -> subprocess.CompletedProcess[str]:
+                return subprocess.run(
+                    [sys.executable, str(Path(__file__).resolve()), "--root", str(repo), *extra],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+
+            git("init")
+            git("checkout", "-B", "main")
+            git("config", "user.email", "test@example.com")
+            git("config", "user.name", "Test")
+            git("add", ".")
+            git("commit", "-m", "initial baseline on main")
+
+            # Initial commit on main (no parent) should still pass cleanly.
+            init_res = run_cli()
+            self.assertEqual(init_res.returncode, 0, init_res.stdout + init_res.stderr)
+
+            # Direct commit on main that adds KeyCode:: and inflates baseline together must fail.
+            keys_rs = repo / "crates/mare-cli/src/app/input/keys.rs"
+            keys_rs.write_text(
+                keys_rs.read_text(encoding="utf-8")
+                + "\nfn extra_on_main(k: KeyEvent) { let _ = k.code == KeyCode::F(12); }\n",
+                encoding="utf-8",
+            )
+            inflated = json.loads(json.dumps(base))
+            inflated["hardcoded_keys"]["max_keycode_by_file"][
+                "crates/mare-cli/src/app/input/keys.rs"
+            ] = 2
+            baseline_path.write_text(json.dumps(inflated, indent=2), encoding="utf-8")
+            git("add", ".")
+            git("commit", "-m", "direct commit on main inflating baseline and counts")
+
+            main_res = run_cli()
+            self.assertEqual(main_res.returncode, 1, main_res.stdout + main_res.stderr)
+            self.assertIn("baseline-growth", main_res.stderr)
+
+            explicit_res = run_cli("--base", "HEAD~1")
+            self.assertEqual(explicit_res.returncode, 1, explicit_res.stdout + explicit_res.stderr)
+            self.assertIn("baseline-growth", explicit_res.stderr)
 
 
 def main() -> int:
