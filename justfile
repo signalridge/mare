@@ -45,6 +45,10 @@ vendor-check:
 cordis-suite *args:
     scripts/cordis-suite.sh {{args}}
 
+# CK-2 kernel tests on the cordis tree, ignored ones included (run after each merged block until D1 lands)
+ck2-tests *args:
+    MARE_CORDIS_TREE=1 cargo nextest run -p mare-cli --test all --run-ignored all --no-fail-fast -E 'test(/kernel::ck2_semantics::|kernel::ck2_ports::/)' {{args}}
+
 shear:
     cargo shear
 
