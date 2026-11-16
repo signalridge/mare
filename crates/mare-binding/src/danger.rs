@@ -284,6 +284,7 @@ fn is_wrapper(cmd: &str) -> bool {
             | "time"
             | "stdbuf"
             | "chronic"
+            | "busybox"
     )
 }
 
@@ -443,6 +444,9 @@ mod tests {
             "xargs rm -f < list",
             "find . -name '*.o' -delete",
             "find . -exec rm -rf {} \\;",
+            "busybox rm -rf dist",
+            "/bin/busybox rm -rf dist",
+            "busybox.exe rm -rf dist",
             "bash <<'EOF'\nrm -rf /tmp/x\nEOF",
             // unparsable / oversize: fail closed
             "rm -rf x; )",
@@ -503,6 +507,8 @@ mod tests {
             "git status",
             "sudo -u rm ls",
             "find . -name x",
+            "busybox --list",
+            "busybox echo ok",
         ] {
             assert_eq!(bash(s), None, "{s}");
         }

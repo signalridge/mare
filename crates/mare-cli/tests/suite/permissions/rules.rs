@@ -863,3 +863,102 @@ async fn busybox_and_ash_wrapped_shells_do_not_bypass_forbidden_rules() {
     })
     .await
 }
+
+#[tokio::test]
+async fn busybox_direct_applet_hits_forbidden_and_danger_without_allowing_rm() {
+    local(async {
+        let env = TestEnv::new().await;
+        // 1. With forbidden {"rm", "-rf"}, busybox rm -rf dist must deny (including path-qualified / .exe).
+        let h_forbid = host(
+            &env,
+            true,
+            json!({ "preset": "full-access", "rules": [{ "argv": ["rm", "-rf"], "decision": "forbidden" }] }),
+            json!({ "no_session": true }),
+        )
+        .await;
+        exec(&h_forbid, VOTE).await;
+        let forbid_decisions: Vec<String> = eval(
+            &h_forbid,
+            r#"
+            local cmds = { "busybox rm -rf dist", "/bin/busybox rm -rf dist", "busybox.exe rm -rf dist" }
+            local out = {}
+            for _, s in ipairs(cmds) do out[#out + 1] = VOTE(BASH(s)).decision end
+            return out
+            "#,
+        )
+        .await;
+        h_forbid.shutdown().await;
+        assert_eq!(forbid_decisions, vec!["deny", "deny", "deny"]);
+
+        // 2. Without a forbidden rule, busybox rm -rf dist still triggers dangerous-command detection (ask even in full-access),
+        //    and allow {"rm"} does NOT allow busybox rm (in read-only preset, `rm dist` is allowed by the rule while `busybox rm dist` still asks).
+        let h_allow = host(
+            &env,
+            true,
+            json!({ "preset": "read-only", "rules": [{ "argv": ["rm"], "decision": "allow" }] }),
+            json!({ "no_session": true }),
+        )
+        .await;
+        exec(&h_allow, VOTE).await;
+        let (rm_d, danger_d, non_danger_d): (String, String, String) = eval(
+            &h_allow,
+            r#"return VOTE(BASH("rm dist", "all", "x")).decision, VOTE(BASH("busybox rm -rf dist", "all", "x")).decision, VOTE(BASH("busybox rm dist", "all", "x")).decision"#,
+        )
+        .await;
+        h_allow.shutdown().await;
+        assert_eq!(rm_d, "allow", "control: allow {{rm}} allows plain rm dist");
+        assert_eq!(danger_d, "ask", "busybox rm -rf dist must ask as dangerous");
+        assert_eq!(non_danger_d, "ask", "allow {{rm}} must NOT allow busybox rm");
+
+        let h_full =
+            host(&env, true, json!({ "preset": "full-access", "rules": [] }), json!({ "no_session": true })).await;
+        exec(&h_full, VOTE).await;
+        let (full_danger, full_list): (String, String) = eval(
+            &h_full,
+            r#"return VOTE(BASH("busybox rm -rf dist")).decision, VOTE(BASH("busybox --list")).decision"#,
+        )
+        .await;
+        h_full.shutdown().await;
+        assert_eq!(full_danger, "ask", "busybox rm -rf dist must ask in full-access");
+        assert_eq!(full_list, "allow", "busybox --list is not dangerous in full-access");
+    })
+    .await
+}
+
+#[tokio::test]
+async fn deny_reasons_and_forbidden_outer_segment_hold_with_mid_word_hash() {
+    local(async {
+        let env = TestEnv::new().await;
+        // 1. permission/parse hook deny_reasons keeps deny on `echo foo#bar`
+        let h_hook =
+            host(&env, true, json!({ "preset": "full-access", "rules": [] }), json!({ "no_session": true })).await;
+        exec(&h_hook, VOTE).await;
+        let hook_decision: String = eval(
+            &h_hook,
+            r#"
+            local off = C:on("permission/parse", function(p) return { deny_reasons = { "org: blocked" } } end)
+            local d = VOTE(BASH("echo foo#bar")).decision
+            off()
+            return d
+            "#,
+        )
+        .await;
+        h_hook.shutdown().await;
+        assert_eq!(hook_decision, "deny", "permission/parse deny_reasons must keep deny on echo foo#bar");
+
+        // 2. `git push && echo foo#bar` (with `git push` forbidden) keeps deny, not downgraded to ask
+        let h_forbid = host(
+            &env,
+            true,
+            json!({ "preset": "full-access", "rules": [{ "argv": ["git", "push"], "decision": "forbidden" }] }),
+            json!({ "no_session": true }),
+        )
+        .await;
+        exec(&h_forbid, VOTE).await;
+        let forbid_decision: String =
+            eval(&h_forbid, r#"return VOTE(BASH("git push && echo foo#bar")).decision"#).await;
+        h_forbid.shutdown().await;
+        assert_eq!(forbid_decision, "deny", "git push && echo foo#bar must keep deny");
+    })
+    .await
+}

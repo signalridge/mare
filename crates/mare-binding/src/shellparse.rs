@@ -183,7 +183,7 @@ fn parse_bash(src: &str, budget: Budget, depth: u8, sinks: &[String]) -> Parsed 
     let mut prev_end = 0usize;
     for (i, cmd) in commands.iter().enumerate() {
         let Some(argv) = plain_words(*cmd, src) else {
-            return Parsed::no("non-literal word");
+            return Parsed::no_with("non-literal word", segments);
         };
         // the operator between the previous command and this one (a newline acts like `;`)
         let op = if i == 0 {
