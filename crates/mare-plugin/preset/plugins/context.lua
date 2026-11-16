@@ -284,13 +284,13 @@ return {
 		-- are registered here, during `provide`. Not an optional dependency the other way:
 		-- `/reload context` must not reload them.
 		require("context.slash")(D)
-		ctx:provide("context", context)
+		require("context.report")(D)
+		-- a mare.Service (SPEC 3.2, CK-3): every method is on `context` by now
+		require("mare_lib").service(ctx, "context", context)
 
 		-- subdirectory instruction files (SPEC §3.3; context.instructions), registered here so
 		-- each listener keeps its place among this plugin's session/changed listeners
 		ctx:on("session/changed", D.instructions.reset_included)
 		ctx:on("tool/after", D.instructions.subdir_instructions)
-
-		require("context.report")(D)
 	end,
 }

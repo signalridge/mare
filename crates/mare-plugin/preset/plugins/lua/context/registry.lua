@@ -24,10 +24,7 @@ return function(D)
 	local variables = {} -- name -> {fn, owner}
 
 	local function owner_of(caller)
-		local ok, n = pcall(function()
-			return caller.name
-		end)
-		return ok and n or "init.lua"
+		return require("mare_lib").caller_name(caller) or "init.lua"
 	end
 
 	local function layer_of(def)
@@ -79,12 +76,14 @@ return function(D)
 		list[key] = entry
 		slots[name] = list
 		invalidate()
-		caller:on_dispose(function()
-			if list[key] == entry then
-				list[key] = nil
+		caller:effect(function()
+			return function()
+				if list[key] == entry then
+					list[key] = nil
+				end
+				invalidate()
 			end
-			invalidate()
-		end)
+		end, "context registration")
 	end
 
 	--- remove(caller, name): hide a section in every layer until `caller` is disposed — sections
@@ -93,13 +92,15 @@ return function(D)
 		name = LEGACY[name] or name
 		removed[name] = (removed[name] or 0) + 1
 		invalidate()
-		caller:on_dispose(function()
-			removed[name] = (removed[name] or 1) - 1
-			if removed[name] <= 0 then
-				removed[name] = nil
+		caller:effect(function()
+			return function()
+				removed[name] = (removed[name] or 1) - 1
+				if removed[name] <= 0 then
+					removed[name] = nil
+				end
+				invalidate()
 			end
-			invalidate()
-		end)
+		end, "context registration")
 	end
 
 	--- variable(caller, name, fn(info) -> value?): a `{{name}}` for interpolated sections
@@ -117,12 +118,14 @@ return function(D)
 		local var = { fn = fn, owner = owner_of(caller) }
 		variables[name] = var
 		invalidate()
-		caller:on_dispose(function()
-			if variables[name] == var then
-				variables[name] = nil
+		caller:effect(function()
+			return function()
+				if variables[name] == var then
+					variables[name] = nil
+				end
+				invalidate()
 			end
-			invalidate()
-		end)
+		end, "context registration")
 	end
 
 	local function interpolate(text, section, info)
