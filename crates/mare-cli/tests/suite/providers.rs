@@ -23,6 +23,7 @@ mod retry;
 mod routes;
 mod signature_roundtrip;
 mod streaming;
+mod terminal_event;
 mod tool_result_images;
 mod transport;
 mod wires;
