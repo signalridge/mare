@@ -81,8 +81,9 @@ return function(D)
 		notify(job)
 	end
 
-	-- Watch job handles from a host-owned task spawned at plugin apply time so background
-	-- completion, notifications, and wake-up turns never inherit a tool call's exec_ctx.
+	-- Watch job handles and dispatch deferred notifications from host-owned tasks spawned at
+	-- plugin apply time so completion, notifications, and wake-up turns never inherit a tool
+	-- call's exec_ctx.
 	local watch_tx, watch_rx = mare.task.channel()
 	ctx:spawn(function()
 		while true do
@@ -94,6 +95,17 @@ return function(D)
 				local ok, st = pcall(job.handle.wait, job.handle, {})
 				finish(job, ok and st or { code = nil })
 			end)
+		end
+	end)
+
+	local notify_tx, notify_rx = mare.task.channel()
+	ctx:spawn(function()
+		while true do
+			local job = notify_rx:recv()
+			if not job then
+				break
+			end
+			notify(job)
 		end
 	end)
 
@@ -224,8 +236,8 @@ return function(D)
 		if j then
 			j.background = true
 			changed(j)
-			if j.status ~= "running" then
-				notify(j)
+			if j.status ~= "running" and not j.notified then
+				notify_tx:send(j)
 			end
 		end
 	end
@@ -447,15 +459,15 @@ return function(D)
 	--- notifications (`notify`) do not drain unread output out from under the caller.
 	local function with_reader(j, fn)
 		j.reading = (j.reading or 0) + 1
-		local ok, res = pcall(fn)
-		j.reading = math.max(0, j.reading - 1)
-		if j.reading == 0 and j.status ~= "running" then
-			notify(j)
-		end
-		if not ok then
-			error(res, 0)
-		end
-		return res
+		local _guard <close> = setmetatable({}, {
+			__close = function()
+				j.reading = math.max(0, (j.reading or 1) - 1)
+				if j.reading == 0 and j.status ~= "running" and not j.notified then
+					notify_tx:send(j)
+				end
+			end,
+		})
+		return fn()
 	end
 
 	return { service = service, with_reader = with_reader }

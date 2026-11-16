@@ -390,3 +390,162 @@ async fn job_write_does_not_lose_output_when_background_watcher_finishes_first()
     })
     .await
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn force_cancelled_blocking_job_write_releases_reader_guard_and_delivers_completion_notification() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        expose(&h);
+        global(&h, "J", h.service_table("jobs").unwrap());
+
+        let dir = env.cwd.to_string_lossy().to_string();
+        global(&h, "DIR", dir.clone());
+        let r = call_tool(
+            &h,
+            "bash",
+            json!({
+                "description": "wait for release then exit",
+                "command": "while [ ! -f release ]; do sleep 0.02; done; echo done-after-cancel",
+                "stdin": true,
+                "run_in_background": true
+            }),
+        )
+        .await;
+        let id = job_id(&content(&r));
+        global(&h, "ID", id.clone());
+
+        let (winner, reading_after): (i64, i64) = eval(
+            &h,
+            r#"local payload = string.rep("x", 2 * 1024 * 1024)
+               local winner = mare.task.select(
+                   function()
+                       T:execute(nil, {
+                           id = "t-block-write",
+                           name = "job_write",
+                           arguments = { job_id = ID, input = payload },
+                       }, {})
+                       return "write"
+                   end,
+                   function()
+                       local j = J:get(C, ID)
+                       while (j.reading or 0) == 0 do
+                           mare.task.sleep(5)
+                       end
+                       mare.task.sleep(30)
+                       return "cancelled"
+                   end
+               )
+               return winner, J:get(C, ID).reading or 0"#,
+        )
+        .await;
+        assert_eq!(winner, 2, "expected cancellation branch to win");
+        assert_eq!(reading_after, 0, "force cancellation leaked j.reading={reading_after}");
+
+        std::fs::write(env.cwd.join("release"), "go").unwrap();
+
+        wait_until(WAIT_SECS, "completion notification after force-cancelled job_write", || {
+            let h = h.clone();
+            async move { notifications(&h).await.contains("done-after-cancel") }
+        })
+        .await;
+
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn deferred_notify_runs_in_host_context_and_wakes_idle_agent() {
+    local(async {
+        let env = TestEnv::new().await;
+        let script = json!([
+            { "text": "idle" },
+            { "text": "woken-ok" }
+        ]);
+        let h = env.host().no_session().faux(script).build().await;
+        expose(&h);
+        global(&h, "J", h.service_table("jobs").unwrap());
+
+        h.prompt("go", json!({})).await.unwrap();
+
+        let (out, wake_ctx_tool): (mlua::Value, String) = eval(
+            &h,
+            r#"local watcher_tx, watcher_rx = mare.task.channel()
+               local tool_tx, tool_rx = mare.task.channel()
+               local wake_ctx_tool = "not-called"
+               local woken_tx, woken_rx = mare.task.channel()
+               local off_start = C:on("agent/start", function()
+                   local cur = mare.exec.current()
+                   wake_ctx_tool = cur and (cur.tool or "non-nil") or "host"
+               end)
+               local off_end = C:on("agent/end", function(ev)
+                   if ev and ev.text == "woken-ok" then
+                       woken_tx:send(true)
+                   end
+               end)
+               local buf = "1234567890"
+               local exited = false
+               local hdl = {
+                   status = function()
+                       return { state = exited and "exited" or "running", code = exited and 0 or nil, unread = #buf }
+                   end,
+                   tail = function(_, n)
+                       return buf:sub(-n)
+                   end,
+                   read = function(_, opts)
+                       local max = (opts and opts.max_bytes) or #buf
+                       local out = buf:sub(1, max)
+                       buf = buf:sub(#out + 1)
+                       return { text = out, dropped = 0, done = exited and #buf == 0 }
+                   end,
+                   wait = function(self, opts)
+                       if opts and opts.timeout_ms ~= nil then
+                           tool_rx:recv()
+                       else
+                           watcher_rx:recv()
+                       end
+                       return self:status()
+                   end,
+                   kill = function() end,
+               }
+               local job = J:track(nil, {
+                   kind = "bash",
+                   description = "deferred-notify-host-ctx",
+                   handle = hdl,
+                   background = true,
+               })
+               local off_chg = C:on("jobs/changed", function(ev)
+                   if ev and ev.job and ev.job.id == job.id and ev.job.status == "completed" then
+                       tool_tx:send(true)
+                   end
+               end)
+               exited = true
+               watcher_tx:send(true)
+               local out = mare.exec.run({
+                   tool = "job_output",
+                   sandbox = { level = "read-only", network = false },
+               }, function()
+                   return T:execute(nil, {
+                       id = "t-partial",
+                       name = "job_output",
+                       arguments = { job_id = job.id, wait = true, timeout_ms = 2000, max_bytes = 5 },
+                   }, {})
+               end)
+               woken_rx:recv()
+               off_chg()
+               off_start()
+               off_end()
+               return out, wake_ctx_tool"#,
+        )
+        .await;
+        let out_json = mare_shared::lua::lua_to_json(h.lua(), out).unwrap();
+        assert_eq!(out_json["is_error"], serde_json::Value::Null, "{out_json}");
+        assert_eq!(wake_ctx_tool, "host", "deferred notify/wake inherited tool exec_ctx: {wake_ctx_tool}");
+
+        h.shutdown().await;
+    })
+    .await
+}
