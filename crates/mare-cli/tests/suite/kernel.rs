@@ -23,10 +23,10 @@ mod taps;
 const REGISTRY: &str = r#"
 return {
   name = "registry",
-  provide = { "registry" },
+  provide = { "test-registry" },
   apply = function(ctx)
     local items = {}
-    ctx:provide("registry", {
+    ctx:provide("test-registry", {
       items = items,
       add = function(self, caller, name)
         items[name] = true
@@ -37,7 +37,12 @@ return {
         for _ in pairs(items) do n = n + 1 end
         return n
       end,
-    })
+    }, { contract = { methods = {
+      -- a plugin's service declares what other plugins may call (CK-2 contracts); `registry`
+      -- itself is a built-in contract name
+      add = { doc = "add", expose = "lua", params = { type = "object", properties = { name = { type = "string" } }, additionalProperties = false }, order = { "name" } },
+      count = { doc = "count", expose = "lua", params = { type = "object", properties = {}, additionalProperties = false }, order = {} },
+    } } })
   end,
 }
 "#;
@@ -45,10 +50,10 @@ return {
 const CONSUMER: &str = r#"
 return {
   name = "consumer",
-  inject = { "registry" },
+  inject = { "test-registry" },
   apply = function(ctx)
-    ctx.registry:add("a")
-    ctx.registry:add("b")
+    ctx["test-registry"]:add("a")
+    ctx["test-registry"]:add("b")
     ctx:on("ping", function(n) mare._pings = (mare._pings or 0) + n end)
     _G.leak = true -- stays in this plugin's env
     mare._std_patch = pcall(function() string.evil = 1 end)

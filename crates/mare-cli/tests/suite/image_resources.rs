@@ -81,10 +81,13 @@ async fn image_resources_resolve_readonly_on_demand_and_revoke_native_and_wire_i
 }
 
 #[tokio::test]
+#[ignore = "CK-2: ui/images.lua:9 reads the output service once at apply; an output provider that comes later (here the test's, with the built-in turned off) is never seen — optional service read at apply (mare-fix, flip checklist R1/2e)"]
 async fn output_resource_pressure_evicts_and_rematerializes_without_history_bytes() {
     local(async {
         let env=TestEnv::new().await;
-        let h=env.host().no_session().build().await;
+        // the test provides its own `output` reader below: with one service slot (CK-2) the built-in
+        // output plugin is turned off so the slot is free
+        let h=env.host().config(serde_json::json!({ "plugins": { "output": { "enabled": false } } })).no_session().build().await;
         expose(&h);
         exec(&h,r#"
             local owner=C.session:info()

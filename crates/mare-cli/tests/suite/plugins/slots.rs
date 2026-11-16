@@ -598,8 +598,21 @@ async fn reload_config_that_closes_the_commands_slot_finishes_the_slot_sync() {
         })
         .await;
         // (`query` starts before `commands`, so it is disposed after it)
+        // the reload the command started finishes even though it turned off the plugin that ran it:
+        // on the cordis tree the slots read closed before that reload has returned, so the next one
+        // is refused ("reload already in progress") until it has — a reload that never finished
+        // fails here
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(WAIT_SECS);
+        let again = loop {
+            match h.reload_config().await {
+                Ok(v) => break v,
+                Err(e) if e.to_string().contains("reload already in progress") && std::time::Instant::now() < deadline => {
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await
+                }
+                Err(e) => panic!("the command's reload did not finish: {e}"),
+            }
+        };
         // the same config again: nothing pending, nothing changes
-        let again = h.reload_config().await.unwrap();
         assert!(!again["changed"].to_string().contains("slots"), "{again}");
         assert!(!active(&h, "query") && !active(&h, "commands"));
         h.shutdown().await;

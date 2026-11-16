@@ -11,10 +11,16 @@ async fn dispose_reclaims_everything_inner() {
     let defs = vec![k.load_def(&src("registry", REGISTRY)).unwrap(), k.load_def(&src("consumer", CONSUMER)).unwrap()];
     k.set_defs(defs);
     k.start().await.unwrap();
-    assert!(crate::common::plugin_active(&k, "consumer"));
+    assert!(
+        crate::common::plugin_active(&k, "consumer"),
+        "status {:?} tree {:?} problems {:?}",
+        k.plugin_status(),
+        k.plugin_tree().map(|t| t.iter().map(|r| format!("{r:?}")).collect::<Vec<_>>()),
+        k.problems()
+    );
     let lua = k.lua().clone();
     let count = || -> i64 { lua.load("return _G.__reg:count(nil)").eval().unwrap() };
-    lua.globals().set("__reg", k.service("registry").unwrap()).unwrap();
+    lua.globals().set("__reg", k.service("test-registry").unwrap()).unwrap();
     assert_eq!(count(), 2);
 
     // events: emit / bail / waterfall
@@ -29,7 +35,8 @@ async fn dispose_reclaims_everything_inner() {
     assert_eq!(v.as_string().unwrap().to_str().unwrap(), "x+c");
 
     let listeners_before = k.total_listeners();
-    assert!(k.resource_count("consumer") >= 6);
+    // (the old engine's per-ctx resource_count has no tree counterpart: reclamation is checked
+    // directly below — items, listeners, the cleanup)
     crate::common::unload_plugin(&k, "consumer").await;
     assert!(!crate::common::plugin_active(&k, "consumer"));
     assert_eq!(count(), 0, "items registered through ctx are removed");
@@ -37,10 +44,15 @@ async fn dispose_reclaims_everything_inner() {
     assert_eq!(m.get::<i64>("_disposed").unwrap(), 1);
     assert_eq!(k.bail("ask", mlua::MultiValue::new()).await, mlua::Value::Nil);
 
-    // reload the provider: the dependent consumer is re-applied too
-    let applied = k.reload(Some("registry")).await.unwrap();
-    assert!(applied.contains(&"consumer".to_string()) && applied.contains(&"registry".to_string()));
-    lua.globals().set("__reg", k.service("registry").unwrap()).unwrap();
+    // the consumer comes back (its definition again, a reload): its registrations come back with it.
+    // A provider reload restarting its dependents is ck2_ports
+    // a_replaced_provider_disposes_its_dependents_first_and_restarts_them_on_the_new_one; whether
+    // they are listed in the reload's `applied` is open (flip checklist R3, cordis-core).
+    let defs = vec![k.load_def(&src("registry", REGISTRY)).unwrap(), k.load_def(&src("consumer", CONSUMER)).unwrap()];
+    k.sync_defs(defs).await;
+    k.reload(None).await.unwrap();
+    assert!(crate::common::plugin_active(&k, "consumer"), "{:?}", k.problems());
+    lua.globals().set("__reg", k.service("test-registry").unwrap()).unwrap();
     assert_eq!(count(), 2);
     k.shutdown().await;
     assert_eq!(k.total_listeners(), 0);
@@ -100,7 +112,11 @@ async fn reload_keeps_old_inner() {
     );
     let v: String = k.lua().load("return mare._a").eval().unwrap();
     assert_eq!(v, "v1", "a runs its previous definition");
-    assert!(k.problems().iter().any(|p| p.contains("keeping the running one")), "{:?}", k.problems());
+    assert!(
+        k.problems().iter().any(|p| p.contains("plugin a re-enabled on its previous definition")),
+        "{:?}",
+        k.problems()
+    );
 }
 
 /// SPEC §3.2.1 stage 2: a plugin file's top level may only `return { ... }`. Reading `mare` /

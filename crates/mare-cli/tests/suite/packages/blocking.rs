@@ -156,16 +156,19 @@ async fn a_plugin_failing_on_reload_blocks_only_when_essential() {
         let env = TestEnv::new().await;
         std::fs::create_dir_all(env.config_dir()).unwrap();
         std::fs::write(env.config_dir().join("init.lua"), "mare.setup { model = 'faux/echo' }").unwrap();
-        // fails once `mare.g.break_<name>` is set — the new and the previous definition alike
-        let flaky = |name: &str, required: bool| {
-            format!("return {{ name = '{name}', required = {required}, apply = function() if mare.g.break_{name} then error('reload sentinel') end end }}")
+        // fails once `mare.g.break_<name>` is set — the new and the previous definition alike. A full
+        // reload restarts only plugins whose definition changed (the cordis tree's row
+        // fingerprint), so each reload below rewrites the file with a new revision comment.
+        let flaky = |name: &str, required: bool, rev: u32| {
+            format!("-- rev {rev}\nreturn {{ name = '{name}', required = {required}, apply = function() if mare.g.break_{name} then error('reload sentinel') end end }}")
         };
-        user_plugin(&env, "optional_one", &flaky("optional_one", false));
-        user_plugin(&env, "must_have", &flaky("must_have", true));
+        let optional = user_plugin(&env, "optional_one", &flaky("optional_one", false, 0));
+        let must = user_plugin(&env, "must_have", &flaky("must_have", true, 0));
         let opts = env.host().user_config(false).no_session().opts;
         let h = mare_host::Host::new(opts).await.unwrap();
         assert_eq!(blocked_reason(&h).await, None);
         exec(&h, "mare.g.break_optional_one = true").await;
+        std::fs::write(&optional, flaky("optional_one", false, 1)).unwrap();
         let out = h.reload_all().await.unwrap();
         assert!(!crate::common::plugin_active(&h.kernel, "optional_one"));
         assert!(out["notices"].to_string().contains("plugin `optional_one` setup failed"), "{out}");
@@ -173,11 +176,14 @@ async fn a_plugin_failing_on_reload_blocks_only_when_essential() {
         assert!(h.prompt("hello", json!({})).await.unwrap()["error"].is_null());
         assert!(h.plugin_warnings().iter().any(|w| w.contains("optional_one")), "{:?}", h.plugin_warnings());
         exec(&h, "mare.g.break_must_have = true").await;
+        std::fs::write(&must, flaky("must_have", true, 1)).unwrap();
         h.reload_all().await.unwrap();
         let reason = blocked_reason(&h).await.expect("a required plugin blocks");
         assert!(reason.starts_with("plugins are not ready:") && reason.contains("must_have"), "{reason}");
         assert!(!reason.contains("optional_one"), "{reason}");
         exec(&h, "mare.g.break_must_have = nil; mare.g.break_optional_one = nil").await;
+        std::fs::write(&optional, flaky("optional_one", false, 2)).unwrap();
+        std::fs::write(&must, flaky("must_have", true, 2)).unwrap();
         h.reload_all().await.unwrap();
         assert_eq!(blocked_reason(&h).await, None);
         assert!(h.plugin_warnings().is_empty(), "{:?}", h.plugin_warnings());
