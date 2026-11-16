@@ -13,13 +13,11 @@ async fn a_child_always_allow_saves_exactly_the_rule_the_dialog_showed() {
         let (item, token): (String, i64) = eval(
             &h,
             r#"local item, token
-               C:on("tool/approval-result", function(ev) token = ev.rule_token end)
+               C:on_local("tool/approval-result", function(ev) token = ev.rule_token end)
                mare.ui.connected = function() return true end
-               mare.ui.select = function(o)
-                   for _, it in ipairs(o.items) do
-                       if it:find("(A)", 1, true) then item = it end
-                   end
-                   return nil, nil, "A" -- remember
+               mare.ui.approve = function(o)
+                   item = tostring(o.amendment_description or "")
+                   return "allow_amend" -- remember
                end
                SPAWN({ prompt = "touch", label = "one", permission = "read-only" })
                return item, token"#,
@@ -34,7 +32,7 @@ async fn a_child_always_allow_saves_exactly_the_rule_the_dialog_showed() {
         assert_eq!(
             item,
             format!(
-                "Allow and remember (A): don't ask again for commands that start with `touch made.txt`, \
+                "don't ask again for commands that start with `touch made.txt`, \
                  with `all` access, in {cwd} (not with {})",
                 deny.join(" ")
             )
@@ -52,7 +50,7 @@ async fn a_child_always_allow_saves_exactly_the_rule_the_dialog_showed() {
         exec(
             &h,
             r#"for _, t in ipairs({ TOKEN, TOKEN + 1, false }) do
-                   C:emit("tool/approval-result", {
+                   C:emit_local("tool/approval-result", {
                        call = { name = "bash", origin = { label = "one" }, arguments = { command = "rm -rf x" } },
                        decision = "allow_amend", rule_token = t or nil,
                        amendment = { argv = { "rm" }, decision = "allow", scope = "all" } })
@@ -78,7 +76,7 @@ async fn a_shared_allow_escalates_a_second_child() {
             &h,
             r#"N = 0
                mare.ui.connected = function() return true end
-               mare.ui.select = function() N = N + 1 return nil, nil, "A" end -- remember
+               mare.ui.approve = function() N = N + 1 return "allow_amend" end -- remember
                SPAWN({ prompt = "touch", label = "one" })
                return N"#,
         )
@@ -191,11 +189,11 @@ async fn a_queued_child_request_is_resolved_like_a_fresh_call() {
                 &h,
                 r#"local n, pending, results = 0, 0, {}
                    C:on("agent/approval-queue", function(ev) pending = #ev.pending end)
-                   C:on("tool/approval-result", function(ev)
+                   C:on_local("tool/approval-result", function(ev)
                        results[#results + 1] = ev.source .. ":" .. ev.decision
                    end)
                    mare.ui.connected = function() return true end
-                   mare.ui.select = function()
+                   mare.ui.approve = function()
                        n = n + 1
                        for _ = 1, 200 do -- the other child's request queues up behind this one
                            if pending > 0 then break end
@@ -205,7 +203,7 @@ async fn a_queued_child_request_is_resolved_like_a_fresh_call() {
                            mare.fs.write(mare.paths.state .. "/permissions.json", mare.json.encode({ version = 1,
                                rules = { { argv = { "touch", "q.txt" }, decision = "forbidden" } } }))
                        end
-                       return nil, nil, "A" -- remember
+                       return "allow_amend" -- remember
                    end
                    local a = mare.agent.spawn({ prompt = "one", label = "a", cwd = CWD, no_session = true })
                    local b = mare.agent.spawn({ prompt = "two", label = "b", cwd = CWD, no_session = true })
@@ -214,7 +212,7 @@ async fn a_queued_child_request_is_resolved_like_a_fresh_call() {
             )
             .await;
             assert_eq!(dialogs, 1, "{results}");
-            let results_expected = if deny { "user:deny rule:deny" } else { "user:allow_amend rule:allow" };
+            let results_expected = if deny { "rule:deny rule:deny" } else { "policy:allow_amend rule:allow" };
             assert_eq!(results, results_expected);
             h.shutdown().await;
         })
@@ -233,7 +231,7 @@ async fn a_child_session_grant_and_a_forged_rule_stay_out_of_the_shared_table() 
         let parent_vote: String = eval(
             &h,
             r#"mare.ui.connected = function() return true end
-               mare.ui.select = function() return nil, nil, "A" end -- "allow all write calls this session"
+               mare.ui.approve = function() return "allow_amend" end -- "allow all write calls this session"
                SPAWN({ prompt = "write l", label = "one" })
                return P:check(nil, { name = "write", arguments = { path = "l.txt", content = "x" } },
                    { side_effect = "write" }).decision"#,
@@ -244,7 +242,7 @@ async fn a_child_session_grant_and_a_forged_rule_stay_out_of_the_shared_table() 
         // a forged amendment arriving with a child's call: `rm` for a `touch` call
         exec(
             &h,
-            r#"C:emit("tool/approval-result", {
+            r#"C:emit_local("tool/approval-result", {
                    call = { name = "bash", origin = { label = "x" }, arguments = { command = "touch a" } },
                    decision = "allow_amend",
                    amendment = { argv = { "rm" }, decision = "allow", scope = "all" } })"#,
@@ -272,14 +270,14 @@ async fn waiting_child_approvals_are_announced_while_one_dialog_is_open() {
                    for _, o in ipairs(ev.pending) do pending[#pending + 1] = o.label end
                end)
                mare.ui.connected = function() return true end
-               mare.ui.select = function(o)
+               mare.ui.approve = function(o)
                    -- the first dialog waits until the other child's request has queued up
                    for _ = 1, 200 do
                        if #seen > 0 or #pending > 0 then break end
                        mare.task.sleep(10)
                    end
-                   seen[#seen + 1] = o.title:match("^%[(%a)") .. ":" .. table.concat(pending, ",")
-                   return 1
+                   seen[#seen + 1] = o.wait_title:match("^%[(%a)") .. ":" .. table.concat(pending, ",")
+                   return "allow"
                end
                local a = mare.agent.spawn({ prompt = "one", label = "a", cwd = CWD, no_session = true,
                  permission = "read-only" })
@@ -308,8 +306,8 @@ async fn headless_child_approval_is_denied_without_a_dialog() {
             &h,
             r#"local n, result = 0, nil
                mare.ui.connected = function() return false end
-               mare.ui.select = function() n = n + 1 return 1 end
-               C:on("tool/approval-result", function(ev) result = ev end)
+               mare.ui.approve = function() n = n + 1 return "allow" end
+               C:on_local("tool/approval-result", function(ev) result = ev end)
                local a = mare.agent.spawn({ prompt = "write n", cwd = CWD, no_session = true })
                local res = a:wait()
                return n, result.decision, mare.json.encode(res.messages)"#,
@@ -333,15 +331,15 @@ async fn without_a_working_approval_dialog_a_child_request_is_unavailable() {
     // (built-ins off, Lua run before the child asks)
     let cases = [
         (json!(["agent-approvals"]), "", "no approval dialog answered"),
-        (json!([]), r#"mare.ui.select = function() error("boom") end"#, "no approval dialog answered"),
+        (json!([]), r#"mare.ui.approve = function() error("boom") end"#, "no approval dialog answered"),
         (
             json!([]),
-            r#"C:on("agent/approval-dialog", function() return "allow" end, { priority = 100 })"#,
+            r#"C:on_local("agent/approval-dialog", function() return "allow" end, { priority = 100 })"#,
             "returned an invalid answer",
         ),
         (
             json!([]),
-            r#"C:on("agent/approval-dialog", function() return { choice = "yes" } end, { priority = 100 })"#,
+            r#"C:on_local("agent/approval-dialog", function() return { choice = "yes" } end, { priority = 100 })"#,
             "returned an invalid answer",
         ),
     ];
@@ -353,7 +351,7 @@ async fn without_a_working_approval_dialog_a_child_request_is_unavailable() {
             let (decision, messages): (String, String) = eval(
                 &h,
                 r#"local result
-                   C:on("tool/approval-result", function(ev) result = ev end)
+                   C:on_local("tool/approval-result", function(ev) result = ev end)
                    local a = mare.agent.spawn({ prompt = "write u", cwd = CWD, no_session = true })
                    local res = a:wait()
                    return result.decision, mare.json.encode(res.messages)"#,
@@ -380,7 +378,7 @@ async fn a_replacing_dialog_shows_the_rule_that_is_stored_and_cannot_swap_it() {
             &h,
             r#"local shown
                mare.ui.connected = function() return true end
-               C:on("agent/approval-dialog", function(ev)
+               C:on_local("agent/approval-dialog", function(ev)
                    shown = mare.json.encode(ev.rule)
                    return { choice = "allow_amend",
                             amendment = { argv = { "rm" }, decision = "allow", scope = "all" } }

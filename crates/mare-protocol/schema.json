@@ -12448,37 +12448,111 @@
           "type": "object",
           "properties": {
             "call": {
-              "type": "object",
-              "additionalProperties": true
-            },
-            "info": {
-              "type": "object",
-              "additionalProperties": true
+              "$ref": "#/notifications/event/$defs/ApprovalAuditCall"
             },
             "decision": {
-              "type": "string"
+              "$ref": "#/notifications/event/$defs/ApprovalAuditDecision"
             },
-            "amendment": true,
             "source": {
-              "type": [
-                "string",
-                "null"
+              "anyOf": [
+                {
+                  "$ref": "#/notifications/event/$defs/ApprovalAuditSource"
+                },
+                {
+                  "type": "null"
+                }
               ]
             },
-            "reason": {
-              "type": [
-                "string",
-                "null"
+            "outcome": {
+              "anyOf": [
+                {
+                  "$ref": "#/notifications/event/$defs/ApprovalAuditOutcome"
+                },
+                {
+                  "type": "null"
+                }
               ]
             },
-            "snapshot": true
+            "child_approval_id": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint64",
+              "minimum": 0
+            },
+            "scope": {
+              "anyOf": [
+                {
+                  "$ref": "#/notifications/event/$defs/PermissionGrantScope"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
           },
+          "additionalProperties": false,
           "required": [
             "call",
-            "info",
             "decision"
-          ],
-          "additionalProperties": true
+          ]
+        },
+        "ApprovalAuditCall": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "name"
+          ]
+        },
+        "ApprovalAuditDecision": {
+          "type": "string",
+          "enum": [
+            "allow",
+            "allow_session",
+            "allow_amend",
+            "deny",
+            "abort",
+            "unavailable"
+          ]
+        },
+        "ApprovalAuditSource": {
+          "type": "string",
+          "enum": [
+            "user",
+            "policy",
+            "reviewer",
+            "rule",
+            "approval-policy",
+            "cancelled",
+            "error",
+            "none",
+            "hook",
+            "host"
+          ]
+        },
+        "ApprovalAuditOutcome": {
+          "type": "string",
+          "enum": [
+            "timeout",
+            "cancelled"
+          ]
+        },
+        "PermissionGrantScope": {
+          "type": "string",
+          "enum": [
+            "turn",
+            "session"
+          ]
         },
         "Retry": {
           "type": "object",
@@ -12820,17 +12894,15 @@
             "category": {
               "type": "string"
             },
-            "snapshot": true,
             "result": {
-              "type": "object",
-              "additionalProperties": true
+              "$ref": "#/notifications/event/$defs/ApprovalResult"
             }
           },
+          "additionalProperties": false,
           "required": [
             "category",
             "result"
-          ],
-          "additionalProperties": true
+          ]
         },
         "PermissionChanged": {
           "type": "object",
@@ -16932,37 +17004,111 @@
           "type": "object",
           "properties": {
             "call": {
-              "type": "object",
-              "additionalProperties": true
-            },
-            "info": {
-              "type": "object",
-              "additionalProperties": true
+              "$ref": "#/headless/line/$defs/ApprovalAuditCall"
             },
             "decision": {
-              "type": "string"
+              "$ref": "#/headless/line/$defs/ApprovalAuditDecision"
             },
-            "amendment": true,
             "source": {
-              "type": [
-                "string",
-                "null"
+              "anyOf": [
+                {
+                  "$ref": "#/headless/line/$defs/ApprovalAuditSource"
+                },
+                {
+                  "type": "null"
+                }
               ]
             },
-            "reason": {
-              "type": [
-                "string",
-                "null"
+            "outcome": {
+              "anyOf": [
+                {
+                  "$ref": "#/headless/line/$defs/ApprovalAuditOutcome"
+                },
+                {
+                  "type": "null"
+                }
               ]
             },
-            "snapshot": true
+            "child_approval_id": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint64",
+              "minimum": 0
+            },
+            "scope": {
+              "anyOf": [
+                {
+                  "$ref": "#/headless/line/$defs/PermissionGrantScope"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
           },
+          "additionalProperties": false,
           "required": [
             "call",
-            "info",
             "decision"
-          ],
-          "additionalProperties": true
+          ]
+        },
+        "ApprovalAuditCall": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "name"
+          ]
+        },
+        "ApprovalAuditDecision": {
+          "type": "string",
+          "enum": [
+            "allow",
+            "allow_session",
+            "allow_amend",
+            "deny",
+            "abort",
+            "unavailable"
+          ]
+        },
+        "ApprovalAuditSource": {
+          "type": "string",
+          "enum": [
+            "user",
+            "policy",
+            "reviewer",
+            "rule",
+            "approval-policy",
+            "cancelled",
+            "error",
+            "none",
+            "hook",
+            "host"
+          ]
+        },
+        "ApprovalAuditOutcome": {
+          "type": "string",
+          "enum": [
+            "timeout",
+            "cancelled"
+          ]
+        },
+        "PermissionGrantScope": {
+          "type": "string",
+          "enum": [
+            "turn",
+            "session"
+          ]
         },
         "Retry": {
           "type": "object",
@@ -17304,17 +17450,15 @@
             "category": {
               "type": "string"
             },
-            "snapshot": true,
             "result": {
-              "type": "object",
-              "additionalProperties": true
+              "$ref": "#/headless/line/$defs/ApprovalResult"
             }
           },
+          "additionalProperties": false,
           "required": [
             "category",
             "result"
-          ],
-          "additionalProperties": true
+          ]
         },
         "PermissionChanged": {
           "type": "object",
@@ -19075,37 +19219,111 @@
           "type": "object",
           "properties": {
             "call": {
-              "type": "object",
-              "additionalProperties": true
-            },
-            "info": {
-              "type": "object",
-              "additionalProperties": true
+              "$ref": "#/headless/builtinEvent/$defs/ApprovalAuditCall"
             },
             "decision": {
-              "type": "string"
+              "$ref": "#/headless/builtinEvent/$defs/ApprovalAuditDecision"
             },
-            "amendment": true,
             "source": {
-              "type": [
-                "string",
-                "null"
+              "anyOf": [
+                {
+                  "$ref": "#/headless/builtinEvent/$defs/ApprovalAuditSource"
+                },
+                {
+                  "type": "null"
+                }
               ]
             },
-            "reason": {
-              "type": [
-                "string",
-                "null"
+            "outcome": {
+              "anyOf": [
+                {
+                  "$ref": "#/headless/builtinEvent/$defs/ApprovalAuditOutcome"
+                },
+                {
+                  "type": "null"
+                }
               ]
             },
-            "snapshot": true
+            "child_approval_id": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint64",
+              "minimum": 0
+            },
+            "scope": {
+              "anyOf": [
+                {
+                  "$ref": "#/headless/builtinEvent/$defs/PermissionGrantScope"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
           },
+          "additionalProperties": false,
           "required": [
             "call",
-            "info",
             "decision"
-          ],
-          "additionalProperties": true
+          ]
+        },
+        "ApprovalAuditCall": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "name"
+          ]
+        },
+        "ApprovalAuditDecision": {
+          "type": "string",
+          "enum": [
+            "allow",
+            "allow_session",
+            "allow_amend",
+            "deny",
+            "abort",
+            "unavailable"
+          ]
+        },
+        "ApprovalAuditSource": {
+          "type": "string",
+          "enum": [
+            "user",
+            "policy",
+            "reviewer",
+            "rule",
+            "approval-policy",
+            "cancelled",
+            "error",
+            "none",
+            "hook",
+            "host"
+          ]
+        },
+        "ApprovalAuditOutcome": {
+          "type": "string",
+          "enum": [
+            "timeout",
+            "cancelled"
+          ]
+        },
+        "PermissionGrantScope": {
+          "type": "string",
+          "enum": [
+            "turn",
+            "session"
+          ]
         },
         "Retry": {
           "type": "object",
@@ -19447,17 +19665,15 @@
             "category": {
               "type": "string"
             },
-            "snapshot": true,
             "result": {
-              "type": "object",
-              "additionalProperties": true
+              "$ref": "#/headless/builtinEvent/$defs/ApprovalResult"
             }
           },
+          "additionalProperties": false,
           "required": [
             "category",
             "result"
-          ],
-          "additionalProperties": true
+          ]
         },
         "PermissionChanged": {
           "type": "object",

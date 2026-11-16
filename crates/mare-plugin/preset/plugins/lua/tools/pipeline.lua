@@ -3,6 +3,8 @@
 return function(D)
 	local ctx, cfg = D.ctx, D.cfg
 	local protected_call = pcall
+	local projection = require("tools.projection")
+	projection.observe(ctx)
 	local policy_binding = require("mare_lib").policy_binding
 	local clone, coded_failure = D.results.clone, D.results.coded_failure
 	local tools, registry = D.registry.tools, D.registry.registry
@@ -78,7 +80,7 @@ return function(D)
 				refused = true,
 			}
 		end
-		local schema_fingerprint = schema:fingerprint()
+		local schema_fingerprint = mare.json.encode_strict(mare.projection.project(schema:value()))
 		-- freeze by value: nobody holding the caller's table (or the voted copy) can change what runs
 		local args = call.arguments
 		local pristine = clone(args)
@@ -93,7 +95,14 @@ return function(D)
 				if rerr then
 					return { content = "Tool call blocked: " .. tostring(rerr), is_error = true, refused = true }
 				end
-				local valid, verr = pcall(schema.validate, schema, rewritten)
+				rewritten = mare.projection.project(rewritten)
+				local protected = mare.projection.contains(rewritten)
+				local permitted, reason = projection.check(rewritten, def.sensitive_inputs)
+				if not permitted then
+					return { content = reason, is_error = true, refused = true }
+				end
+
+				local valid, verr = pcall(schema.validate_projected, schema, rewritten, mare.projection.revision())
 				if not valid then
 					return { content = "Invalid arguments: " .. tostring(verr), is_error = true, refused = true }
 				end
@@ -106,6 +115,8 @@ return function(D)
 					policy_version = policy_version(),
 					tool_version = def._version,
 					schema = schema_fingerprint,
+					projection_version = mare.projection.revision(),
+					input_policy = clone(def.sensitive_inputs or {}),
 				}
 				snap.hash = snapshot_hash(snap)
 				-- the same call independent of policy changes: a sub-agent's approved escalation
@@ -118,6 +129,8 @@ return function(D)
 					policy_version = "",
 					tool_version = snap.tool_version,
 					schema = schema_fingerprint,
+					projection_version = snap.projection_version,
+					input_policy = snap.input_policy,
 				})
 				-- the frozen call: one table for the vote, the approval and its result event
 				local frozen = {
@@ -129,6 +142,8 @@ return function(D)
 					attempt = attempt,
 					approval_key = approval_key,
 					schema = schema:value(),
+					projection_version = snap.projection_version,
+					protected_arguments = protected,
 					cwd = snap.cwd, -- permission rules with a `cwd` limit check this directory
 				}
 				if registry[call.name] ~= def or not definition_current(def) then
@@ -142,6 +157,7 @@ return function(D)
 						and frozen.cwd == snap.cwd
 						and frozen.snapshot == snap.hash
 						and frozen.approval_key == approval_key
+						and frozen.protected_arguments == protected
 				end
 				---@type table<string, any>
 				local snap_args = snap.arguments
@@ -182,7 +198,14 @@ return function(D)
 					},
 						frozen
 				end
-				if not definition_current(def) then
+				-- Literal rule matches cannot authorize an unseen substitution. A deny still wins.
+				if protected and verdict.decision ~= "deny" then
+					verdict.decision = "ask"
+					verdict.reason = (verdict.reason and (verdict.reason .. "; ") or "")
+						.. "Registered hidden values will be restored; explicit approval is required for this call"
+					verdict.amendment = nil
+				end
+				if registry[call.name] ~= def or not definition_current(def) then
 					return { content = "Tool call blocked: tool definition changed", is_error = true, refused = true },
 						frozen
 				end
@@ -196,14 +219,14 @@ return function(D)
 					-- policy); "off" never wins an intersection
 					sandbox = mare.proc.sandbox.intersect(sandbox, requested) or sandbox
 				end
-				local permission_constraints, permission_scope, effective_permissions, approval_constraints, approval_sandbox
+				local permission_constraints, permission_scope, effective_permissions, approval_constraints, approval_sandbox, projection_authorization
 				if verdict.decision == "ask" then
 					local service = ctx:inject("permissions")
 					if service and service.describe_request then
 						verdict.requested_permissions, verdict.permission_scope =
 							service:describe_request(frozen, expected_binding)
 					end
-					local a =
+					local a, human_receipt =
 						approve(frozen, info, verdict, opts.approve, opts.cancel, snap.policy_version, schema:value())
 					if registry[call.name] ~= def or not definition_current(def) then
 						return {
@@ -213,26 +236,72 @@ return function(D)
 						},
 							frozen
 					end
+					if a.decision ~= "retry" and policy_version() ~= snap.policy_version and granted(a.decision) then
+						local recheck =
+							ctx:policy("tool/approval", clone(frozen), clone(info), clone(verdict), opts.cancel)
+						if recheck.decision == "deny" then
+							a = {
+								decision = recheck.abort and "abort" or "deny",
+								reason = recheck.reason or "denied by policy",
+								source = recheck.source or "policy",
+							}
+						else
+							a = { decision = "retry" }
+						end
+					end
+					-- Every answer, including opts.approve and child replies, meets here. Source
+					-- labels are display data; only native evidence can authorize hidden inputs.
+					local human, authorization
+					if human_receipt and human_receipt.binding.snapshot == snap.hash then
+						human, authorization = mare.approvals.consume_human(
+							human_receipt.token,
+							human_receipt.binding,
+							snap.arguments,
+							protected and snap.projection_version or nil,
+							human_receipt.decision
+						)
+					end
+					if granted(a.decision) and protected then
+						if not human or not authorization then
+							a = {
+								decision = "deny",
+								reason = "hidden values require human approval for this exact action",
+								source = "approval-policy",
+							}
+						else
+							projection_authorization = authorization
+							a.decision = "allow"
+							a.amendment = nil
+							if a.scope == "session" then
+								a.scope = "turn"
+							end
+						end
+					end
+					if a.source == "user" and not human then
+						a.source = "policy"
+					end
 					if a.decision == "retry" then
 						goto retry
 					end
+					if a.unavailable ~= nil then
+						assert(type(a.unavailable) == "boolean", "invalid approval unavailable flag")
+						if a.unavailable then
+							assert(not granted(a.decision), "contradictory approval unavailable flag")
+							a.decision = "unavailable"
+						end
+					end
+					if a.abort ~= nil then
+						assert(type(a.abort) == "boolean", "invalid approval abort flag")
+						if a.abort then
+							assert(not granted(a.decision), "contradictory approval abort flag")
+							a.decision = "abort"
+						end
+					end
+					if a.grant ~= nil then
+						assert(a.decision == "allow" and granted(a.grant), "invalid approval grant")
+						a.decision = a.grant
+					end
 					if snap_args.additional_permissions ~= nil or snap_args.sandbox_permissions ~= nil then
-						if a.unavailable ~= nil then
-							assert(type(a.unavailable) == "boolean", "invalid approval unavailable flag")
-							if a.unavailable then
-								a.decision = "unavailable"
-							end
-						end
-						if a.abort ~= nil then
-							assert(type(a.abort) == "boolean", "invalid approval abort flag")
-							if a.abort then
-								a.decision = "abort"
-							end
-						end
-						if a.grant ~= nil then
-							assert(a.decision == "allow" and granted(a.grant), "invalid approval grant")
-							a.decision = a.grant
-						end
 						local fields = {
 							decision = true,
 							grant = true,
@@ -299,11 +368,12 @@ return function(D)
 						end
 					end
 					if
-						permission_scope == "turn" and (a.decision == "allow_session" or a.decision == "allow_amend")
+						(permission_scope == "turn" and (a.decision == "allow_session" or a.decision == "allow_amend"))
+						or (protected and granted(a.decision))
 					then
 						a.decision, a.amendment = "allow", nil
 					end
-					ctx:emit("tool/approval-result", {
+					local approval_event = {
 						call = frozen,
 						info = info,
 						decision = a.decision,
@@ -317,7 +387,9 @@ return function(D)
 						) or nil,
 						permission_constraints = permission_constraints and clone(permission_constraints) or nil,
 						scope = permission_scope,
-					})
+					}
+					ctx:emit_local("tool/approval-result", approval_event)
+					ctx:emit("tool/approval-result", mare.approvals.public_result(approval_event))
 					if a.decision == "unavailable" then
 						local session = ctx:inject("session")
 						if session then
@@ -395,6 +467,8 @@ return function(D)
 				-- re-check right before running: an approval binds this exact snapshot
 				local cur = {
 					name = call.name,
+					projection_version = mare.projection.revision(),
+					input_policy = def.sensitive_inputs or {},
 					arguments = frozen.arguments, -- a listener that mutated the table changes the hash
 					cwd = def.uses_shell_cwd and tools.cwd() or mare.cwd,
 					sandbox = requested,
@@ -422,7 +496,8 @@ return function(D)
 						effective_permissions,
 						permission_scope,
 						admit_model,
-						admit_opts
+						admit_opts,
+						projection_authorization
 				end
 				if registry[call.name] ~= def or not definition_current(def) then
 					return {
@@ -433,7 +508,11 @@ return function(D)
 						frozen
 				end
 				-- something changed while voting / waiting for approval: start over from the rewrite
-				ctx:emit("tool/snapshot-void", { call = frozen, reason = "the call changed before it ran" })
+				ctx:emit_local("tool/snapshot-void", { call = frozen, reason = "the call changed before it ran" })
+				ctx:emit(
+					"tool/snapshot-void",
+					{ call = { id = frozen.id, name = frozen.name }, reason = "the call changed before it ran" }
+				)
 			end
 			::retry::
 		end
@@ -526,7 +605,7 @@ return function(D)
 		if not pok then
 			return perr, call
 		end
-		local ok, refused, frozen, sandbox, args, approved_hash, approval_key, schema_fingerprint, effective_permissions, permission_scope, admit_model, admit_opts =
+		local ok, refused, frozen, sandbox, args, approved_hash, approval_key, schema_fingerprint, effective_permissions, permission_scope, admit_model, admit_opts, projection_authorization =
 			pcall(guarded, call, opts, def, info, run_cancel, execution_id, session, route_desc, route_snapshot)
 		if not ok then
 			return { content = "Invalid arguments: " .. tostring(refused), is_error = true, refused = true }, call
@@ -574,6 +653,8 @@ return function(D)
 						policy_version = policy_version(),
 						tool_version = registry[call.name] and registry[call.name]._version,
 						schema = schema_fingerprint,
+						projection_version = mare.projection.revision(),
+						input_policy = def.sensitive_inputs or {},
 					})
 					== approved_hash
 		end
@@ -627,6 +708,8 @@ return function(D)
 			call_id = call.id,
 			approval_key = approval_key,
 			approval_snapshot = approved_hash,
+			projection_version = frozen.projection_version,
+			projection_authorization = projection_authorization,
 			cwd = mare.cwd,
 			sandbox = sandbox,
 			read_grants = effective_permissions and effective_permissions.read or scope_grants.read,
@@ -659,7 +742,7 @@ return function(D)
 					if mare.agent and mare.agent.permission_commit then
 						mare.agent.permission_commit(frozen, effective_permissions, permission_scope)
 					end
-					ctx:emit(
+					ctx:emit_local(
 						"tool/authorized",
 						{ call = frozen, permissions = effective_permissions, scope = permission_scope }
 					)
@@ -667,16 +750,25 @@ return function(D)
 				local effective = mare.exec.current()
 				local policy = effective and effective.sandbox
 				deny_read_partial = type(policy) == "table" and #(policy.deny_read or {}) > 0
+				if tok:is_cancelled() then
+					return true, { content = "Tool call cancelled", is_error = true, cancelled = true }
+				end
+				local restored = args
+				if projection_authorization then
+					restored = mare.projection.restore(args, frozen.projection_version)
+				elseif mare.projection.contains(args) then
+					error("PROJECTION_CONTEXT: hidden arguments lack native human authorization")
+				end
 				local binding = opts.declarations and D.registry.resolve_binding(opts.declarations[call.name])
 				local schema = binding and binding.schema or def._schema
-				schema:validate(args)
-				local success, result = protected_call(execute, args, tctx)
+				schema:validate(restored)
+				local success, result = protected_call(execute, restored, tctx)
 				if not success then
 					result = coded_failure(result) or { content = tostring(result), is_error = true }
 				elseif type(result) == "string" then
 					result = { content = result }
 				end
-				result = result or { content = "" }
+				result = mare.projection.project(result or { content = "" })
 				if type(result) == "table" and ectx.denials then
 					result.sandbox_denials = mare.json.decode_lossless(mare.json.encode_strict(ectx.denials))
 				end
@@ -778,7 +870,46 @@ return function(D)
 			res.sandbox_denials = ectx.denials
 		end
 		local program_out = opts.audience == "program" and program_value ~= nil and clone(program_value) or nil
-		return D.results.report_partial(res, deny_read_partial), frozen, program_out
+		local function project_result(value)
+			if not mare.projection.active() then
+				return value
+			end
+			local out, lossy = mare.projection.project(value, { lossy = true })
+			if lossy and mare.ui and mare.ui.notify then
+				mare.ui.notify("tool result contained non-UTF-8 bytes; replaced lossily with U+FFFD", "warning")
+			end
+			return out
+		end
+		return D.results.report_partial(project_result(res), deny_read_partial), frozen, program_out
+	end
+
+	-- One public service boundary covers refusals, errors and results alike. Partial chunks
+	-- are withheld while values are registered: replacements on independent chunks leak splits.
+	local execute_guarded = tools.execute
+	function tools.execute(self, caller, call, opts)
+		local safe = mare.projection.project(call)
+		local options = table.copy(opts or {})
+		local update = options.on_update
+		options.on_update = function(partial)
+			if update and not mare.projection.active() then
+				update(partial)
+			end
+		end
+		local ok, result, frozen, program_out = pcall(execute_guarded, self, caller, safe, options)
+		if not ok then
+			error(mare.projection.project(tostring(result)), 0)
+		end
+		local final_result = result
+		if mare.projection.active() then
+			local out, lossy = mare.projection.project(result, { lossy = true })
+			if lossy and mare.ui and mare.ui.notify then
+				mare.ui.notify("tool result contained non-UTF-8 bytes; replaced lossily with U+FFFD", "warning")
+			end
+			final_result = out
+		end
+		return final_result,
+			mare.projection.project(frozen or safe),
+			program_out ~= nil and mare.projection.project(program_out) or nil
 	end
 
 	return { coded_failure = coded_failure }

@@ -254,6 +254,13 @@ return function(D)
 	end
 
 	local function append_with_status(msg, opts)
+		if mare.projection.active() then
+			local out, lossy = mare.projection.project(msg, { lossy = true })
+			if lossy and mare.ui and mare.ui.notify then
+				mare.ui.notify("session entry contained non-UTF-8 bytes; replaced lossily with U+FFFD", "warning")
+			end
+			msg = out
+		end
 		local held <close> = hold_write()
 		local record_owner = owner()
 		-- a failed write doesn't stop pure conversation, but no tool runs until the missing

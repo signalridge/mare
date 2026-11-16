@@ -84,40 +84,18 @@ function M.ask(ev)
 	if o.task then
 		who = who .. " · " .. tostring(o.task)
 	end
-	local a = call.arguments or {}
-	local what = a.command or a.path
-	what = what and (": " .. tostring(what)) or ""
-	if #what > 120 then
-		what = mare.text.cut(what, 119) .. "…"
-	end
 	local scoped = (info and info.permission_request) or (verdict and verdict.permission_scope ~= nil)
-	local session_allowed = not scoped or (verdict and verdict.permission_scope == "session")
-	local items = { scoped and "Allow requested access for this turn (y)" or "Allow once (y)" }
+	local session_allowed = not call.protected_arguments
+		and (not scoped or (verdict and verdict.permission_scope == "session"))
 	local choices = { "allow" }
 	if session_allowed then
-		items[#items + 1] = scoped and "Allow requested access for this session (a)" or "Allow for this session (a)"
 		choices[#choices + 1] = "allow_session"
 	end
-	local keys = {
-		{ key = "ctrl+c", label = "deny and stop" },
-		{ key = "y", label = scoped and "this turn" or "allow once" },
-	}
-	local by_key = { y = "allow", n = "deny" }
-	if session_allowed then
-		keys[#keys + 1] = { key = "a", label = "this session" }
-		by_key.a = "allow_session"
-	end
 	-- the proposed rule as its own fields say (never the child's description)
-	if rule then
-		items[#items + 1] = "Allow and remember (A): " .. rule
+	if rule and not call.protected_arguments then
 		choices[#choices + 1] = "allow_amend"
-		keys[#keys + 1] = { key = "A", label = "remember" }
-		by_key.A = "allow_amend"
 	end
-	keys[#keys + 1] = { key = "n", label = "deny" }
-	items[#items + 1] = "Deny, and tell the sub-agent why (n)"
 	choices[#choices + 1] = "deny"
-	items[#items + 1] = "Deny and stop the sub-agent's turn (ctrl+c)"
 	choices[#choices + 1] = "abort"
 	-- an explicit Deny (not Esc, not Ctrl+C) asks why, as the main approval box does: the child's
 	-- model reads it in the tool result; Enter on an empty line or Esc skips it
@@ -129,32 +107,24 @@ function M.ask(ev)
 		w = type(w) == "string" and mare.text.sanitize(w):match("^%s*(.-)%s*$") or ""
 		return w ~= "" and w or nil
 	end
-	local i, _, key = mare.ui.select({
-		wait_kind = "approval",
+	local choice, human_approval = mare.ui.approve({
+		approval_binding = call.approval_binding,
+		approval_arguments = call.arguments,
+		tool = tostring(call.name),
+		choices = choices,
+		amendment_description = rule,
 		origin = o,
-		title = ("[%s] Allow %s%s%s?%s"):format(
-			who,
-			tostring(call.name),
-			what,
-			(info and info.unconfined) and " (runs outside the local sandbox)" or "",
-			(verdict and verdict.reason) and ("  " .. tostring(verdict.reason)) or ""
-		),
-		items = items,
-		keys = keys,
+		reason = verdict and verdict.reason,
+		unconfined = info and info.unconfined,
+		protected_arguments = call.protected_arguments,
+		scoped = scoped,
+		wait_kind = "approval",
+		wait_title = ("[%s] Allow %s?"):format(who, tostring(call.name)),
 	})
-	if key == "ctrl+c" then
-		return { choice = "abort" }
-	end
-	local choice
-	if key and by_key[key] then
-		choice = by_key[key]
-	else
-		choice = i and choices[i] or nil
-	end
 	if choice == "deny" then
 		return { choice = "deny", reason = why() }
 	end
-	return { choice = choice }
+	return { choice = choice, human_approval = human_approval }
 end
 
 return M

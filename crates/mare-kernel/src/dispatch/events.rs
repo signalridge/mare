@@ -52,11 +52,15 @@ impl Kernel {
 
     /// Declare an in-process channel before lazy producers first emit it.
     pub fn declare_local_event(&self, ctx: u64, event: &str) {
-        self.st().local_events.entry(event.to_owned()).or_default().insert(ctx);
+        self.st().event_metadata.entry(event.to_owned()).or_default().local_owners.insert(ctx);
     }
 
     pub fn is_local_event(&self, event: &str) -> bool {
-        self.st().local_events.contains_key(event)
+        self.st().event_metadata.get(event).is_some_and(|metadata| !metadata.local_owners.is_empty())
+    }
+
+    pub fn policy_metadata(&self, event: &str) -> crate::PolicyMetadata {
+        self.st().event_metadata.get(event).map(|metadata| metadata.policy).unwrap_or_default()
     }
 
     pub fn set_listener_local(&self, id: u64) {
@@ -118,6 +122,8 @@ impl Kernel {
         });
         // higher priority first; stable for equal priorities (registration order)
         v.sort_by_key(|l| std::cmp::Reverse(l.priority));
+        drop(st);
+        self.bump_policy_epoch();
         Ok(id)
     }
 
@@ -183,19 +189,44 @@ impl Kernel {
     /// Before calling a listener: a `once` listener is removed, so it never runs twice even
     /// when its call re-enters the same event.
     pub(crate) fn consume(&self, event: &str, id: u64) {
-        let mut st = self.st();
-        if let Some(v) = st.listeners.get_mut(event)
-            && v.iter().any(|l| l.id == id && l.once)
+        let mut removed = false;
         {
-            v.retain(|l| l.id != id);
+            let mut st = self.st();
+            if let Some(v) = st.listeners.get_mut(event)
+                && v.iter().any(|l| l.id == id && l.once)
+            {
+                v.retain(|l| l.id != id);
+                removed = true;
+            }
+        }
+        if removed {
+            self.bump_policy_epoch();
         }
     }
 
     pub fn off(&self, id: u64) {
-        let mut st = self.st();
-        for v in st.listeners.values_mut() {
-            v.retain(|l| l.id != id);
+        let mut removed = false;
+        {
+            let mut st = self.st();
+            for v in st.listeners.values_mut() {
+                let before = v.len();
+                v.retain(|l| l.id != id);
+                if v.len() != before {
+                    removed = true;
+                }
+            }
         }
+        if removed {
+            self.bump_policy_epoch();
+        }
+    }
+
+    pub fn policy_epoch(&self) -> u64 {
+        self.0.policy_epoch.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    pub(crate) fn bump_policy_epoch(&self) {
+        self.0.policy_epoch.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// Snapshot of listeners (id, fn, plugin). Dispatch re-checks `alive(id)` before each call
@@ -576,6 +607,14 @@ impl Kernel {
             }
         });
         REPLACING.scope(false, lifecycle).await;
+    }
+
+    pub async fn bail_local_json(&self, event: &str, payload: serde_json::Value) -> Option<serde_json::Value> {
+        let v = json_to_lua(self.lua(), &payload).ok()?;
+        match self.bail_local(event, MultiValue::from_vec(vec![v])).await {
+            Value::Nil => None,
+            v => lua_to_json(self.lua(), v).ok(),
+        }
     }
 }
 

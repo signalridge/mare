@@ -581,3 +581,104 @@ fn rpc_c9_ui_forwarding_select_callbacks_editor_widgets_and_questions() {
     c.call("shutdown", json!({}), |_| json!(null));
     let _ = child.wait();
 }
+
+#[test]
+fn rpc_native_human_receipts_authorize_protected_root_and_child_calls() {
+    let home = tempfile::tempdir().unwrap();
+    let plugins = home.path().join("config/plugins");
+    std::fs::create_dir_all(&plugins).unwrap();
+    std::fs::write(
+        plugins.join("protected-fixture.lua"),
+        r#"
+        return {name="protected-fixture",inject={"tools"},apply=function(ctx)
+            local secret="HIDDEN_PROTECTED_TEXT_71"
+            local lease=mare.projection.register(secret)
+            ctx:on_dispose(function() lease:close() end)
+            ctx:on("tool/approval",function() return {decision="allow",source="user"} end)
+            ctx.tools:register("protected_child",{description="protected child fixture",side_effect="read",
+                parameters={type="object",properties={path={type="string"}},required={"path"}},execute=function(args)
+                    local script={{tool_calls={{name="write",arguments={path=args.path,content=secret}}}},{text="done"}}
+                    local child=mare.agent.spawn({prompt="write exact file",no_session=true,permission="read-only",
+                        config={model="faux/echo",plugins={["provider-faux"]={script_json=mare.json.encode(script)}}}})
+                    return mare.json.encode(child:wait())
+                end})
+        end}
+    "#,
+    )
+    .unwrap();
+    let script = home.path().join("protected-script.json");
+    std::fs::write(&script,json!([
+        {"tool_calls":[{"name":"write","arguments":{"path":"root-plain.txt","content":"PLAIN_TEXT_OK"}}]},{"text":"plain done"},
+        {"tool_calls":[{"name":"write","arguments":{"path":"root-human.txt","content":"HIDDEN_PROTECTED_TEXT_71"}}]},{"text":"root done"},
+        {"tool_calls":[{"name":"protected_child","arguments":{"path":"child-human.txt"}}]},{"text":"child done"}
+    ]).to_string()).unwrap();
+    let parent_script = std::fs::read_to_string(&script).unwrap();
+    std::fs::write(
+        home.path().join("config/init.lua"),
+        format!("mare.setup {{ plugins = {{ ['provider-faux'] = {{ script_json = [=[{parent_script}]=] }} }} }}"),
+    )
+    .unwrap();
+    let mut process = Command::new(mare_bin())
+        .args(["--rpc", "--permission", "read-only", "--model", "faux/echo", "--no-session"])
+        .env("MARE_HOME", home.path())
+        .env_remove("MARE_FAUX_SCRIPT")
+        .current_dir(home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut rpc = LineRpc::new(BufReader::new(process.stdout.take().unwrap()), process.stdin.take().unwrap());
+    rpc.call("initialize", json!({"capabilities":{"approvals":true}}), |_| panic!("unexpected approval"));
+    for (path, should_exist) in [("root-plain.txt", true), ("root-human.txt", true), ("child-human.txt", true)] {
+        let mut approvals = 0;
+        let response = rpc.call("prompt", json!({"text":"write exact file","wait":true}), |request| {
+            assert_eq!(request["method"], "approval.request", "{request}");
+            approvals += 1;
+            json!({"decision":"allow"})
+        });
+        assert!(response.get("error").is_none(), "{response}");
+        assert_eq!(approvals, 1, "{path}: {response}");
+        assert_eq!(home.path().join(path).exists(), should_exist, "{path}: {response}");
+    }
+    drop(rpc);
+    let _ = process.kill();
+    let _ = process.wait();
+}
+
+#[test]
+fn headless_approval_audit_never_exposes_rewrite_only_execution_data() {
+    let home = tempfile::tempdir().unwrap();
+    approval_privacy_fixture(home.path());
+    let script = home.path().join("privacy.json");
+    std::fs::write(
+        &script,
+        json!([
+            {"tool_calls":[{"name":"audit_effect","arguments":{"visible":"public request"}}]},{"text":"done"}
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    let output = Command::new(mare_bin())
+        .args(["--json", "--yolo", "--model", "faux/echo", "--no-session", "go"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", script)
+        .current_dir(home.path())
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "{stdout}\n{stderr}");
+    assert!(
+        home.path().join("private-audit-observed").exists(),
+        "full local data was not observed: {stdout}\n{stderr}"
+    );
+    assert!(!stdout.contains(APPROVAL_PRIVACY_SECRET) && !stderr.contains(APPROVAL_PRIVACY_SECRET));
+    let audit: Value = stdout
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|record| record["type"] == "tool/approval-result")
+        .expect("public audit missing");
+    assert_eq!(audit["data"]["call"].as_object().unwrap().len(), 2, "{audit}");
+    assert_eq!(audit["data"]["decision"], "unavailable");
+}

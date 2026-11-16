@@ -45,6 +45,37 @@ pub use plugins::overrides::OverrideRefusal;
 pub use plugins::reload::ReloadReport;
 pub use source::{Declared, Origin, PluginDef, PluginSource, ServiceContract};
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum PolicyFold {
+    #[default]
+    Restrictive,
+    Approval,
+    Affirmative,
+}
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub struct PolicyMetadata {
+    pub fold: PolicyFold,
+    pub permissions: bool,
+}
+#[derive(Default)]
+struct EventMetadata {
+    local_owners: std::collections::HashSet<u64>,
+    policy: PolicyMetadata,
+}
+fn builtin_event_metadata() -> HashMap<String, EventMetadata> {
+    [
+        ("tool/approval", PolicyFold::Approval, true),
+        ("tool/approval-host", PolicyFold::Approval, true),
+        ("net/approval", PolicyFold::Affirmative, false),
+        ("net/approval-host", PolicyFold::Affirmative, false),
+    ]
+    .into_iter()
+    .map(|(name, fold, permissions)| {
+        (name.to_owned(), EventMetadata { policy: PolicyMetadata { fold, permissions }, ..Default::default() })
+    })
+    .collect()
+}
+
 struct Listener {
     local_only: bool,
     id: u64,
@@ -139,7 +170,7 @@ struct State {
     taps: Vec<Tap>,
     reliable_taps: Vec<ReliableTap>,
     headless_taps: Vec<HeadlessTap>,
-    local_events: HashMap<String, std::collections::HashSet<u64>>,
+    event_metadata: HashMap<String, EventMetadata>,
     /// failures / skips for diagnostics
     problems: Vec<String>,
     /// (plugin, what failed) with a problem line: every handler error is notified (SPEC §3.6
@@ -164,6 +195,7 @@ pub struct KernelInner {
     reloading: tokio::sync::watch::Sender<u32>,
     reload_gate: Arc<tokio::sync::Mutex<()>>,
     reload_generation: AtomicU64,
+    policy_epoch: AtomicU64,
     reload_incomplete: Mutex<std::collections::BTreeSet<String>>,
     disposals: Mutex<HashMap<u64, tokio::sync::watch::Receiver<bool>>>,
 }
@@ -219,7 +251,7 @@ impl Kernel {
         let k = Self(Arc::new(KernelInner {
             lua,
             modules: Mutex::new(Modules::default()),
-            state: Mutex::new(State { next_id: 1, ..Default::default() }),
+            state: Mutex::new(State { next_id: 1, event_metadata: builtin_event_metadata(), ..Default::default() }),
             config: Mutex::new(config),
             make_proxy,
             agent_view,
@@ -227,6 +259,7 @@ impl Kernel {
             reloading: tokio::sync::watch::channel(0).0,
             reload_gate: Arc::new(tokio::sync::Mutex::new(())),
             reload_generation: AtomicU64::new(0),
+            policy_epoch: AtomicU64::new(0),
             reload_incomplete: Mutex::new(std::collections::BTreeSet::new()),
             disposals: Mutex::new(HashMap::new()),
         }));

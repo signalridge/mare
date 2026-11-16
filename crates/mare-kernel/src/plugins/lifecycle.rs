@@ -166,19 +166,27 @@ impl Kernel {
             t.abort();
         }
         let mut st = self.st();
+        let mut removed_listener = false;
         for v in st.listeners.values_mut() {
+            let before = v.len();
             v.retain(|l| l.ctx != id);
+            if v.len() != before {
+                removed_listener = true;
+            }
         }
         for v in st.services.values_mut() {
             v.retain(|s| s.ctx != id);
         }
-        st.local_events.retain(|_, owners| {
-            owners.remove(&id);
-            !owners.is_empty()
+        st.event_metadata.retain(|_, metadata| {
+            metadata.local_owners.remove(&id);
+            !metadata.local_owners.is_empty() || metadata.policy != crate::PolicyMetadata::default()
         });
         st.ctxs.remove(&id);
         let unload = st.active.get(&plugin) == Some(&id);
         drop(st);
+        if removed_listener {
+            self.bump_policy_epoch();
+        }
         if unload {
             self.unload_modules(&plugin);
         }

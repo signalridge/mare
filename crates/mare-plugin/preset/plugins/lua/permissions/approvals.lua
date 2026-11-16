@@ -10,6 +10,12 @@ return function(D)
 
 	-- the agent stores the last vote per call so the result handler knows the cache key
 	local pending = setmetatable({}, { __mode = "k" })
+	local function pending_key(call)
+		if type(call) == "table" and type(call.execution_id) == "string" and call.execution_id ~= "" then
+			return call.execution_id .. "\0" .. tostring(call.attempt or 0) .. "\0" .. tostring(call.snapshot or "")
+		end
+		return (type(call) == "table" and call.id) or call
+	end
 	ctx:on("tool/before", function(call, info)
 		if not P.sandbox_ready then
 			return {
@@ -40,7 +46,7 @@ return function(D)
 			v.key = v.key or (call.name .. "|=" .. tostring(call.arguments and call.arguments.command or ""))
 		end
 		if v.key or v.request or v.permissions then
-			pending[call] = v
+			pending[pending_key(call)] = v
 		end
 		local categories = copy(v.categories or {})
 		for _, category in ipairs(extra.categories or {}) do
@@ -69,7 +75,7 @@ return function(D)
 	end)
 	-- Only the pipeline can commit a structured grant, after snapshot/cancellation checks.
 	D.describe_permissions = function(call, expected)
-		local v = pending[call]
+		local v = pending[pending_key(call)]
 		if not v or not v.permissions then
 			return nil
 		end
@@ -77,7 +83,7 @@ return function(D)
 		return D.request.clean(copy(v.request or v.increment or v.permissions)), v.scope
 	end
 	D.resolve_permissions = function(call, constraints, scope, expected)
-		local v = pending[call]
+		local v = pending[pending_key(call)]
 		if not v or not (v.request or v.permissions) then
 			return nil
 		end
@@ -90,7 +96,7 @@ return function(D)
 		return granted, sandbox, lifetime
 	end
 	D.commit_permissions = function(call)
-		local v = pending[call]
+		local v = pending[pending_key(call)]
 		if not v or not v.permissions or not v.resolved_permissions then
 			return
 		end
@@ -118,8 +124,12 @@ return function(D)
 		end
 	end
 	-- Audit after both Lua and host scope stores committed without yielding.
-	ctx:on("tool/authorized", function(ev)
-		local v = pending[ev.call]
+	ctx:on_local("tool/authorized", function(ev)
+		local key = pending_key(ev.call)
+		local v = pending[key]
+		if type(key) == "string" then
+			pending[key] = nil
+		end
 		if not v or not v.committed_permissions then
 			return
 		end
@@ -133,12 +143,28 @@ return function(D)
 	ctx:on("agent/end", function()
 		D.bump_policy_revision()
 		P.approved.turn = {}
+		for k in pairs(pending) do
+			if type(k) == "string" then
+				pending[k] = nil
+			end
+		end
 		invalidate_context()
 	end)
 
-	ctx:on("tool/approval-result", function(ev)
+	ctx:on_local("tool/approval-result", function(ev)
 		local call, d = ev.call, ev.decision
-		local v = call and pending[call]
+		local key = call and pending_key(call)
+		local v = key and pending[key]
+		if
+			type(key) == "string"
+			and not (
+				v
+				and (v.permissions or v.request)
+				and (d == "allow" or d == "allow_session" or d == "allow_amend")
+			)
+		then
+			pending[key] = nil
+		end
 		local approved_permissions = v and v.resolved_permissions or ev.permissions
 		record("result", {
 			tool = call and call.name,
@@ -233,6 +259,10 @@ return function(D)
 	-- hints after a denial: targeted only with reliable evidence
 	---------------------------------------------------------------------------
 	ctx:on("tool/after", function(res, call)
+		local key = call and pending_key(call)
+		if type(key) == "string" then
+			pending[key] = nil
+		end
 		if type(res) ~= "table" or LIKE[P.preset] == "full-access" then
 			return res
 		end

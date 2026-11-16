@@ -137,7 +137,11 @@ return function(D)
 				on_state = function(c, state, info)
 					local sok, serr = tool_state(c, state, info)
 					if sok and state == "started" then
-						ctx:emit("agent/tool-start", { call = c, info = info })
+						ctx:emit_local("agent/tool-start", { call = c, info = info })
+						ctx:emit(
+							"agent/tool-start",
+							{ call = require("mare_lib").copy_deep(call), info = require("mare_lib").copy_deep(info) }
+						)
 					end
 					return sok, serr
 				end,
@@ -164,6 +168,13 @@ return function(D)
 			return res
 		end
 		local cancelled = res.cancelled == true
+		if mare.projection.active() then
+			local out, lossy = mare.projection.project(res, { lossy = true })
+			if lossy and mare.ui and mare.ui.notify then
+				mare.ui.notify("tool result contained non-UTF-8 bytes; replaced lossily with U+FFFD", "warning")
+			end
+			res = out
+		end
 		res = apply_truncation_policy(res)
 		if type(res.content) == "table" then
 			res.content = array_content(res.content)

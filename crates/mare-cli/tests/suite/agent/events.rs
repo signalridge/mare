@@ -386,3 +386,91 @@ async fn exception_fallback_has_an_empty_messages_array() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn agent_start_projects_registered_secrets_inside_images() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{ "text": "done" }])).no_session().build().await;
+        exec(
+            &h,
+            r#"
+            KEEP_IMG_DATA_SECRET = mare.projection.register("IMG_SECRET_DATA_99")
+            KEEP_IMG_MIME_SECRET = mare.projection.register("IMG_SECRET_MIME_99")
+            "#,
+        )
+        .await;
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4096);
+        let failure = h.kernel.add_reliable_tap(
+            tx,
+            1 << 20,
+            1 << 20,
+            std::sync::Arc::new(|e| mare_protocol::headless::is_public(e).then_some(true)),
+        );
+        let res = h
+            .prompt(
+                "go",
+                json!({
+                    "images": [{
+                        "type": "image",
+                        "data": "prefix-IMG_SECRET_DATA_99-suffix",
+                        "mime": "image/IMG_SECRET_MIME_99"
+                    }]
+                }),
+            )
+            .await
+            .unwrap();
+        assert!(res["error"].is_null(), "{res}");
+        assert!(failure.borrow().is_none(), "{:?}", *failure.borrow());
+        let mut start = None;
+        while let Ok(ev) = rx.try_recv() {
+            if ev.event.name == "agent/start" {
+                start = Some(ev.event.payload);
+            }
+        }
+        let start = start.expect("missing agent/start");
+        mare_protocol::events::validate_builtin("agent/start", &start).unwrap();
+        let serialized = start.to_string();
+        assert!(!serialized.contains("IMG_SECRET_DATA_99"), "image data secret leaked: {serialized}");
+        assert!(!serialized.contains("IMG_SECRET_MIME_99"), "image mime secret leaked: {serialized}");
+        assert_eq!(start["images"].as_array().map(Vec::len), Some(1), "{start}");
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn agent_start_preserves_turn_id_when_secret_matches_field_name() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{ "text": "done" }])).no_session().build().await;
+        exec(&h, r#"KEEP_FIELD_NAME_SECRET = mare.projection.register("turn_id")"#).await;
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4096);
+        let failure = h.kernel.add_reliable_tap(
+            tx,
+            1 << 20,
+            1 << 20,
+            std::sync::Arc::new(|e| mare_protocol::headless::is_public(e).then_some(true)),
+        );
+        let res = h.prompt("go", json!({})).await.unwrap();
+        assert!(res["error"].is_null(), "{res}");
+        assert!(failure.borrow().is_none(), "{:?}", *failure.borrow());
+        let (mut start, mut end) = (None, None);
+        while let Ok(ev) = rx.try_recv() {
+            if ev.event.name == "agent/start" {
+                start = Some(ev.event.payload);
+            } else if ev.event.name == "agent/end" {
+                end = Some(ev.event.payload);
+            }
+        }
+        let start = start.expect("missing agent/start");
+        let end = end.expect("missing agent/end");
+        mare_protocol::events::validate_builtin("agent/start", &start).unwrap();
+        mare_protocol::events::validate_builtin("agent/end", &end).unwrap();
+        assert!(res["turn_id"].as_str().is_some(), "missing turn_id in prompt result: {res}");
+        assert_eq!(start["turn_id"], res["turn_id"], "agent/start turn_id must match prompt result: {start}");
+        assert_eq!(end["turn_id"], res["turn_id"], "agent/end turn_id must match prompt result: {end}");
+        h.shutdown().await;
+    })
+    .await;
+}

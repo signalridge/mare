@@ -208,7 +208,7 @@ async fn dangerous_commands_ask_in_every_preset() {
             r#"
             local c = BASH("cd /tmp && rm -rf dist")
             local rm = VOTE(c)
-            C:emit("tool/approval-result", { call = c, decision = "allow_session" })
+            C:emit_local("tool/approval-result", { call = c, decision = "allow_session" })
             local cached = VOTE(BASH("cd /tmp && rm -rf dist")).decision
             local exact = VOTE(BASH("rm -rf build")).decision
             local git = VOTE(BASH("git push --force origin main")).decision

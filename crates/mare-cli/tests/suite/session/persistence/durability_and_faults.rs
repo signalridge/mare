@@ -691,7 +691,7 @@ async fn oversized_session_record_exceeding_node_budget_is_rejected_without_pers
         let env = TestEnv::new().await;
         let h = env.host().build().await;
         expose(&h);
-        let (ok, err, path): (bool, Option<String>, String) = eval(
+        let (ok, err, path): (bool, Option<String>, Option<String>) = eval(
             &h,
             r#"local sess = C:inject("session")
                local big = mare.json.array()
@@ -708,13 +708,43 @@ async fn oversized_session_record_exceeding_node_budget_is_rejected_without_pers
             "expected resource limit error, got: {err:?}"
         );
         h.shutdown().await;
-        if std::path::Path::new(&path).exists() {
+        if let Some(path) = path
+            && std::path::Path::new(&path).exists()
+        {
             let entries = mare_store::read_entries(std::path::Path::new(&path)).unwrap();
             assert!(
                 !entries.iter().any(|e| e["type"] == "custom" && e["kind"] == "test/oversized"),
                 "oversized record must not be persisted: {entries:?}"
             );
         }
+    })
+    .await
+}
+
+#[tokio::test]
+async fn oversized_session_record_stops_copying_before_tail_non_utf8_key() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().build().await;
+        expose(&h);
+        let (ok, err): (bool, Option<String>) = eval(
+            &h,
+            r#"local sess = C:inject("session")
+               local big = mare.json.array()
+               for i = 1, 1000005 do
+                   big[i] = 1
+               end
+               big[1000005] = { ["bad\xffkey"] = 1 }
+               local ok, err = sess:record("test/oversized-early-stop", { items = big }, { sync = true })
+               return ok == true, err and tostring(err) or nil"#,
+        )
+        .await;
+        assert!(!ok, "oversized session write must fail");
+        assert!(
+            err.as_deref().is_some_and(|e| e.contains("exceeds resource limit")),
+            "expected early resource limit stop before tail non-UTF-8 key, got: {err:?}"
+        );
+        h.shutdown().await;
     })
     .await
 }

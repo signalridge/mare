@@ -235,6 +235,7 @@ async fn failed_same_named_child_status_survives_session_reload() {
             local ctx = {session={info=function() return S:info(C) end,
                                   children=function() return S:children(C) end}}
             function ctx:on(n, f) C:on(n, f) end
+            function ctx:on_local(n, f) C:on_local(n, f) end
             local members = require("agents.store")(ctx).snapshot().members
             local states = {}
             for _, m in ipairs(members) do states[#states+1] = m.task .. ":" .. m.state end
@@ -328,6 +329,7 @@ async fn duplicate_child_session_identity_never_selects_a_transcript() {
             local ctx = {session={info=function() return S:info(C) end,
                                   children=function() return S:children(C) end}}
             function ctx:on(n, f) C:on(n, f) end
+            function ctx:on_local(n, f) C:on_local(n, f) end
             local store = require("agents.store")(ctx)
             local copied = false
             C:on("agent/child-start", function(ev)

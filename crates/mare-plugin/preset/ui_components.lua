@@ -726,7 +726,7 @@ end
 -- ({kind, title, id}); nested calls (confirm → select) in one coroutine report only the
 -- outermost one.
 do
-	local WAIT = { select = true, input = true, confirm = true, editor = true, questions = true }
+	local WAIT = { select = true, input = true, confirm = true, editor = true, questions = true, approve = true }
 	local impl, cache = {}, {}
 	local wrapped = setmetatable({}, { __mode = "k" }) -- wrapper -> implementation
 	-- nesting is per coroutine: two plugins asking at once are two waits, each ending its own
@@ -742,7 +742,7 @@ do
 	local function wrap(kind, f)
 		local w = function(...)
 			local a = ...
-			local title = type(a) == "table" and (a.title or a.prompt) or a
+			local title = type(a) == "table" and (a.wait_title or a.title or a.prompt) or a
 			-- callers can name what they wait for (`wait_kind = "approval"`, "sudo", …)
 			local k = type(a) == "table" and a.wait_kind or kind
 			local co = coroutine.running()

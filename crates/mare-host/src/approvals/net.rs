@@ -6,6 +6,39 @@ use mlua::{MultiValue, Value};
 
 use crate::Host;
 
+async fn recheck_net_policy(h: &Host, host: &str, port: u16, reply: &mut tokio::sync::oneshot::Sender<bool>) -> bool {
+    for _ in 0..4 {
+        let check_epoch = h.kernel.policy_epoch();
+        if h.kernel.listener_count("net/approval") > 0 {
+            let lua = h.lua();
+            let Ok(t) = lua.create_table() else {
+                return true;
+            };
+            let _ = t.set("host", host);
+            let _ = t.set("port", port);
+            let check = h.kernel.policy("net/approval", MultiValue::from_vec(vec![Value::Table(t)]));
+            let denied = tokio::select! {
+                biased;
+                _ = reply.closed() => true,
+                res = check => match res {
+                    Ok(vote) => {
+                        let d = vote.get::<String>("decision").map(|d| d == "deny").unwrap_or(true);
+                        d || net_vote_violates_sandbox(lua, &vote, host, port, &h.cwd).unwrap_or(true)
+                    }
+                    Err(_) => true,
+                },
+            };
+            if denied {
+                return true;
+            }
+        }
+        if h.kernel.policy_epoch() == check_epoch {
+            return false;
+        }
+    }
+    true
+}
+
 impl Host {
     /// Network approval (SPEC §5.9): a sandboxed process asking for a host outside the allow
     /// list becomes a `net/approval` policy vote (fail-closed; nobody listening = refused).
@@ -48,8 +81,22 @@ impl Host {
                     },
                     None => "disabled".into(),
                 };
-                let key = (format!("{sid}:{revision}"), ask.host.clone(), ask.port);
+                let mut epoch = h.kernel.policy_epoch();
+                let mut key = (format!("{sid}:{revision}:{epoch}"), ask.host.clone(), ask.port);
                 if cache.contains(&key) {
+                    // Re-evaluate mandatory net/approval vetoes even on a cached session grant
+                    // so dynamic listener state or deny precedence still blocks (Codex cache lock).
+                    let vetoed = recheck_net_policy(&h, &ask.host, ask.port, &mut ask.reply).await;
+                    if vetoed {
+                        let _ = ask.reply.send(false);
+                        h.kernel
+                            .emit_json(
+                                "net/approval-result",
+                                serde_json::json!({ "host": ask.host, "port": ask.port, "decision": "deny" }),
+                            )
+                            .await;
+                        continue;
+                    }
                     let _ = ask.reply.send(true);
                     continue;
                 }
@@ -60,13 +107,22 @@ impl Host {
                     _ = ask.reply.closed() => None,
                     answer = h.ask_net(&ask.host, ask.port) => Some(answer),
                 };
-                let (allowed, mut decision) = match answer {
+                let (mut allowed, mut decision) = match answer {
                     Some(Ok((d, grant))) => {
-                        let ok = d == "allow";
+                        let ok = matches!(d.as_str(), "allow" | "allow_session" | "allow_amend");
                         (ok, if ok { grant } else { d })
                     }
                     Some(Err(_)) | None => (false, "deny".to_string()),
                 };
+                if allowed && h.kernel.policy_epoch() != epoch {
+                    if recheck_net_policy(&h, &ask.host, ask.port, &mut ask.reply).await {
+                        allowed = false;
+                        decision = "deny".into();
+                    } else {
+                        epoch = h.kernel.policy_epoch();
+                        key.0 = format!("{sid}:{revision}:{epoch}");
+                    }
+                }
                 // A vanished proxy request must never leave a session-wide grant behind.
                 if ask.reply.send(allowed).is_ok() {
                     if allowed && (decision == "allow_session" || decision == "allow_amend") {
@@ -92,15 +148,52 @@ impl Host {
         let req = lua.create_table()?;
         req.set("host", host)?;
         req.set("port", port)?;
-        let kernel = self.kernel.clone();
-        let action = req.clone();
-        let answer = lua.create_async_function(move |_, ()| {
-            let kernel = kernel.clone();
-            let action = action.clone();
+        let policy = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let (policy_kernel, policy_action, captured_policy) = (self.kernel.clone(), req.clone(), policy.clone());
+        let check_policy = lua.create_async_function(move |lua, ()| {
+            let (kernel, action, captured) = (policy_kernel.clone(), policy_action.clone(), captured_policy.clone());
             async move {
+                let vote = if kernel.listener_count("net/approval") > 0 {
+                    let vote = kernel
+                        .policy_with(
+                            "net/approval",
+                            MultiValue::from_vec(vec![Value::Table(action)]),
+                            mare_kernel::PolicyOptions { require_explicit_approval: true },
+                        )
+                        .await?;
+                    if vote.get::<Option<mlua::Table>>("sandboxes")?.is_none()
+                        && let Some(constraints) = vote.get::<Option<mlua::Table>>("sandbox_constraints")?
+                    {
+                        vote.set("sandboxes", constraints)?;
+                    }
+                    vote
+                } else {
+                    let vote = lua.create_table()?;
+                    vote.set("decision", "ask")?;
+                    vote
+                };
+                *captured.borrow_mut() = Some(vote.clone());
+                Ok(vote)
+            }
+        })?;
+        let (kernel, action) = (self.kernel.clone(), req.clone());
+        let answer = lua.create_async_function(move |_, binding: Option<mlua::Table>| {
+            let (kernel, action) = (kernel.clone(), action.clone());
+            let policy = policy.borrow().clone();
+            async move {
+                if let Some(binding) = binding {
+                    action.set("approval_binding", binding)?;
+                }
+                let has_host = kernel.listener_count("net/approval-host") > 0;
+                if !has_host
+                    && let Some(policy) = policy
+                    && policy.get::<String>("decision")? == "allow"
+                {
+                    return Ok(policy);
+                }
                 kernel
                     .policy_with(
-                        "net/approval",
+                        "net/approval-host",
                         MultiValue::from_vec(vec![Value::Table(action)]),
                         mare_kernel::PolicyOptions { require_explicit_approval: true },
                     )
@@ -119,16 +212,65 @@ impl Host {
         review_action.set("history", history)?;
         let v = if let Some(service) = self.service_table("approvals") {
             let request: mlua::Function = service.get("request")?;
-            request.call_async::<mlua::Table>((service, self.root.clone(), "network", review_action, answer)).await?
+            let (result, receipt): (mlua::Table, Value) = request
+                .call_async((service, self.root.clone(), "network", review_action, check_policy, answer))
+                .await?;
+            if !receipt.is_nil() {
+                let receipt = mare_shared::lua::lua_to_json(lua, receipt)?;
+                if !mare_binding::approval::consume_receipt(lua, &receipt, None, None) {
+                    result.set("decision", "deny")?;
+                }
+            }
+            result
         } else {
-            answer.call_async::<mlua::Table>(()).await?
+            let vote = lua.create_table()?;
+            vote.set("decision", "deny")?;
+            vote.set("unavailable", true)?;
+            vote
         };
         let mut d: String = v.get("decision")?;
         if v.get::<Option<bool>>("unavailable")?.unwrap_or(false) {
             d = "unavailable".into();
         }
-        Ok((d, v.get::<Option<String>>("grant")?.unwrap_or_else(|| "allow".into())))
+        if matches!(d.as_str(), "allow" | "allow_session" | "allow_amend")
+            && net_vote_violates_sandbox(lua, &v, host, port, &self.cwd)?
+        {
+            // A network answer only grants this host/port. Every policy profile must still
+            // permit that network operation; a reviewer cannot erase its network ceiling.
+            d = "deny".into();
+        }
+        let grant =
+            v.get::<Option<String>>("grant")?.unwrap_or_else(|| if d == "allow" { "allow".into() } else { d.clone() });
+        Ok((d, grant))
     }
+}
+
+fn net_vote_violates_sandbox(
+    lua: &mlua::Lua,
+    vote: &mlua::Table,
+    host: &str,
+    port: u16,
+    cwd: &std::path::Path,
+) -> mlua::Result<bool> {
+    let target = format!("{host}:{port}");
+    for field in ["sandbox_constraints", "sandboxes"] {
+        if let Some(constraints) = vote.get::<Option<mlua::Table>>(field)? {
+            for constraint in constraints.sequence_values::<Value>() {
+                if let Some(policy) = mare_binding::ossandbox::Policy::from_lua(lua, &constraint?, cwd)?
+                    && policy.check("network", &target, cwd).is_err()
+                {
+                    return Ok(true);
+                }
+            }
+        }
+    }
+    if let Some(sandbox) = vote.get::<Option<Value>>("sandbox")?
+        && let Some(policy) = mare_binding::ossandbox::Policy::from_lua(lua, &sandbox, cwd)?
+        && policy.check("network", &target, cwd).is_err()
+    {
+        return Ok(true);
+    }
+    Ok(false)
 }
 
 #[cfg(test)]
@@ -235,7 +377,7 @@ mod tests {
                 let res = NetPolicy::deny_all().authorize("delegated.test", 443, child_approver.as_ref()).await;
                 mare_binding::netauth::set_resolver_override(None);
                 assert!(res.is_ok(), "{res:?}");
-                assert_eq!(*asked1.lock().unwrap(), vec!["delegated.test"]);
+                assert_eq!(*asked1.lock().unwrap(), vec!["delegated.test", "delegated.test"]);
                 assert!(asked2.lock().unwrap().is_empty());
 
                 // A child created without an explicit parent approver fails closed.
@@ -261,6 +403,84 @@ mod tests {
                 child.shutdown().await;
                 p2.shutdown().await;
                 p1.shutdown().await;
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn net_cache_hit_rechecks_when_policy_epoch_changes_during_yield() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let tmp = TempDir::new();
+                let h = Host::new(opts(tmp.path().to_path_buf(), Mode::Print)).await.unwrap();
+
+                let (entered_tx, entered_rx) = tokio::sync::oneshot::channel::<()>();
+                let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+                let entered_tx = std::sync::Arc::new(std::sync::Mutex::new(Some(entered_tx)));
+                let release_rx = std::sync::Arc::new(tokio::sync::Mutex::new(Some(release_rx)));
+                let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+
+                let lua = h.lua();
+                let on: mlua::Function = h.root.get("on").unwrap();
+                let c_calls = calls.clone();
+                let f = lua
+                    .create_async_function(move |lua, ()| {
+                        let c_calls = c_calls.clone();
+                        let entered_tx = entered_tx.clone();
+                        let release_rx = release_rx.clone();
+                        async move {
+                            let n = c_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                            // 1st + 2nd calls populate cache (pre-check + post-check); 3rd call is cache-hit recheck.
+                            if n == 2 {
+                                if let Some(tx) = entered_tx.lock().unwrap().take() {
+                                    let _ = tx.send(());
+                                }
+                                if let Some(rx) = release_rx.lock().await.take() {
+                                    let _ = rx.await;
+                                }
+                            }
+                            let t = lua.create_table()?;
+                            t.set("decision", "allow")?;
+                            t.set("grant", "allow_session")?;
+                            Ok(t)
+                        }
+                    })
+                    .unwrap();
+                on.call::<mlua::Value>((h.root.clone(), "net/approval", f)).unwrap();
+
+                mare_binding::netauth::set_resolver_override(Some(std::collections::HashMap::from([(
+                    "epoch-race.test".to_string(),
+                    vec!["93.184.216.34".parse().unwrap()],
+                )])));
+                let ap = mare_binding::netproxy::approver(lua).unwrap();
+                let first =
+                    mare_binding::netauth::NetPolicy::deny_all().authorize("epoch-race.test", 443, Some(&ap)).await;
+                assert!(first.is_ok(), "first request should be cached as allow_session: {first:?}");
+
+                let second = tokio::task::spawn_local({
+                    let ap = ap.clone();
+                    async move {
+                        mare_binding::netauth::NetPolicy::deny_all().authorize("epoch-race.test", 443, Some(&ap)).await
+                    }
+                });
+                entered_rx.await.unwrap();
+
+                // Register a new net/approval deny listener while the cache-hit recheck is yielding.
+                let deny_fn = lua
+                    .create_function(|lua, ()| {
+                        let t = lua.create_table()?;
+                        t.set("decision", "deny")?;
+                        t.set("reason", "late deny listener")?;
+                        Ok(t)
+                    })
+                    .unwrap();
+                on.call::<mlua::Value>((h.root.clone(), "net/approval", deny_fn)).unwrap();
+                let _ = release_tx.send(());
+
+                let res = second.await.unwrap();
+                mare_binding::netauth::set_resolver_override(None);
+                assert!(res.is_err(), "cache-hit recheck must catch newly registered deny listener: {res:?}");
+                h.shutdown().await;
             })
             .await;
     }

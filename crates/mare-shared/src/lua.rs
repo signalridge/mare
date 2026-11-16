@@ -510,6 +510,51 @@ fn sort_json(v: &mut serde_json::Value) -> bool {
     }
 }
 
+/// Preserve schema identity metadata when a public value transform clones a Lua table.
+/// Ordering annotations must remain schema-only; re-marking arbitrary tables changes user data.
+pub fn copy_tool_schema_marker(lua: &Lua, source: &Table, target: &Table) -> mlua::Result<()> {
+    let markers = schema_markers(lua)?;
+    if markers.raw_get::<Option<bool>>(source.clone())? == Some(true) {
+        markers.raw_set(target.clone(), true)?;
+    }
+    Ok(())
+}
+
+/// Deep-clone a Lua value so policy listeners cannot mutate shared tables across listeners.
+pub fn deep_clone_value(lua: &Lua, value: Value) -> mlua::Result<Value> {
+    fn walk(
+        lua: &Lua,
+        value: Value,
+        seen: &mut std::collections::HashMap<usize, Table>,
+        depth: usize,
+    ) -> mlua::Result<Value> {
+        if depth > 128 {
+            return Err(mlua::Error::runtime("value nesting limit exceeded"));
+        }
+        match value {
+            Value::Table(t) => {
+                let ptr = t.to_pointer() as usize;
+                if let Some(existing) = seen.get(&ptr) {
+                    return Ok(Value::Table(existing.clone()));
+                }
+                let copy = lua.create_table()?;
+                seen.insert(ptr, copy.clone());
+                for pair in t.pairs::<Value, Value>() {
+                    let (k, v) = pair?;
+                    let ck = walk(lua, k, seen, depth + 1)?;
+                    let cv = walk(lua, v, seen, depth + 1)?;
+                    copy.raw_set(ck, cv)?;
+                }
+                copy.set_metatable(t.metatable())?;
+                copy_tool_schema_marker(lua, &t, &copy)?;
+                Ok(Value::Table(copy))
+            }
+            other => Ok(other),
+        }
+    }
+    walk(lua, value, &mut std::collections::HashMap::new(), 0)
+}
+
 fn apply_marked_schemas(
     lua: &Lua,
     source: Value,

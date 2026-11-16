@@ -40,10 +40,10 @@
 -- agent/turn-stopping (bail: return a message to keep the loop going),
 -- tool/before (policy: (call, {side_effect, idempotent, unconfined}) — vote deny/ask/allow;
 --   an allow/ask vote may carry `sandbox` = the per-call policy), tool/approval (policy, same
---   args + the tool/before verdict: answers an "ask" with allow | allow_session | allow_amend
---   (+ amendment) | deny | abort; without listeners the TUI asks, headless denies; an RPC host
---   with capabilities.approvals answers via approval.request),
--- tool/approval-result {call, info, decision, outcome?, amendment?, reason?, snapshot?, permissions?, permission_constraints?, scope?, source = "policy"|"user"|"none"|"rule",
+---   args + verdict: tri-state allow / deny / ask (abstain); all policy constraints survive review.
+---   tool/approval-host is the separate human RPC answerer. Protected arguments require a
+---   human answer from the host or TUI. Automatic policy votes cannot satisfy that boundary.
+--- tool/approval-result {call, info, decision, outcome?, amendment?, permissions?, permission_constraints?, scope?, source?,
 --   rule_token? (a sub-agent's remembered rule: see mare.agent.take_rule)}
 --   (what was decided — the permissions plugin caches allow_session / persists amendments;
 --   source "error" = a sub-agent's dialog answered outside the choices below),
@@ -209,3 +209,14 @@ function mare.status.hook(def) end
 -- tools/executors-changed {id:string,kind:"registered"|"removed",api_version:1}
 -- tool/program-result (waterfall canonical ToolResult envelope, frozen_call): authoritative post-execute value/error policy before canonical output schema validation.
 -- tool/result (waterfall model_result, frozen_call, {audience:"model"|"program", max_bytes, max_lines}): shared retention stage after canonical settlement.
+-- projection/changed {revision: integer}: coalesced value-registry changes. The default tools
+-- service forwards the public mare.projection subscription; no names, values or references.
+-- Custom hosts/replacement services can subscribe directly. Always compare revision at use;
+-- notification delivery is not an execution authorization or a persistence barrier.
+
+-- tool/approval-result public: mare.ApprovalAudit (closed call{id,name}, decision/source,
+-- outcome?, scope?, child_approval_id?). It never carries execution arguments or free-form text.
+-- The same-name on_local channel is the full in-process bookkeeping result; use on_local for
+-- permissions, amendments and child origin. It is never delivered to frontend taps or RPC hooks.
+-- agent/tool-start public uses the original model call; its full rewritten started call is local.
+-- Policy dispatch taps carry only {dispatch="policy"}; authorized policy hooks retain full inputs.

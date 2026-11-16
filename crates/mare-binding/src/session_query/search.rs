@@ -227,13 +227,14 @@ fn search_title_only(
     identity: String,
     offset: usize,
     cancel: &CancellationToken,
+    projector: &crate::projection::JsonProjector,
 ) -> mlua::Result<Value> {
     let mut sessions_out = Vec::new();
     for src in eligible {
         if cancel.is_cancelled() {
             return Err(super::query_err("QUERY_CANCELLED: query cancelled"));
         }
-        let entries = match read_source_entries(&src.kind, cancel) {
+        let mut entries = match read_source_entries(&src.kind, cancel) {
             Ok((v, _)) => v,
             Err(ReadErr::Budget) => {
                 return Err(super::query_err(
@@ -246,6 +247,10 @@ fn search_title_only(
                 continue;
             }
         };
+        let session_digest = digest(&entries);
+        for entry in &mut entries {
+            projector.project_json(entry);
+        }
         if !validated.filters.accepts_with_availability(&entries, headers, src.is_live)? {
             continue;
         }
@@ -266,7 +271,6 @@ fn search_title_only(
                     .unwrap_or(false)
             })
             .unwrap_or_else(|| entries.len().saturating_sub(1));
-        let session_digest = digest(&entries);
         let p = Position { generation: session_digest, session_id: src.id.clone(), seq: chosen_seq };
         let chosen_surface = proj.surfaces.get(chosen_seq).copied().unwrap_or(crate::session_surface::Surface::LogOnly);
         let chosen_entry = entries.get(chosen_seq);
@@ -325,6 +329,7 @@ fn collect_search_batch(
     validated: &ValidatedSearch,
     batch_start: usize,
     cancel: &CancellationToken,
+    projector: &crate::projection::JsonProjector,
 ) -> mlua::Result<CollectedBatch> {
     let mut batch_bytes = 0u64;
     let mut next_batch = eligible.len();
@@ -349,7 +354,7 @@ fn collect_search_batch(
             next_batch = idx;
             break;
         }
-        let (entries, bytes_read) = match read_source_entries(&src.kind, cancel) {
+        let (mut entries, bytes_read) = match read_source_entries(&src.kind, cancel) {
             Ok(v) => v,
             Err(ReadErr::Budget) => {
                 return Err(super::query_err(
@@ -367,6 +372,9 @@ fn collect_search_batch(
         let session_digest = digest(&entries);
         if !record_logical_generation(&mut seen_logical, src.id.clone(), session_digest.clone())? {
             continue;
+        }
+        for entry in &mut entries {
+            projector.project_json(entry);
         }
         if !validated.filters.accepts_with_availability(&entries, headers, src.is_live)? {
             continue;
@@ -448,6 +456,7 @@ fn format_ranked_hits(
     hits
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn search_sources(
     mut eligible: Vec<EligibleSource>,
     headers: &[Value],
@@ -456,6 +465,7 @@ pub(super) fn search_sources(
     args: Search,
     events: bool,
     cancel: &CancellationToken,
+    projector: &crate::projection::JsonProjector,
 ) -> mlua::Result<Value> {
     let validated = validate_search_args(&args)?;
 
@@ -493,11 +503,12 @@ pub(super) fn search_sources(
             identity,
             offset,
             cancel,
+            projector,
         );
     }
 
     // Stream eligible sessions in <= TOTAL_BYTES batches, dropping raw JSON ASTs after extraction.
-    let batch = collect_search_batch(&eligible, headers, incomplete, &validated, batch_start, cancel)?;
+    let batch = collect_search_batch(&eligible, headers, incomplete, &validated, batch_start, cancel, projector)?;
     ensure_stamps_unchanged(disk_sources)?;
 
     let token = cancel.clone();
@@ -558,7 +569,16 @@ pub(super) fn search(c: super::Corpus, args: Search, events: bool, cancel: &Canc
                     .unwrap_or(false)
         })
         .collect();
-    search_sources(filtered, &headers, &[], c.incomplete, args, events, cancel)
+    search_sources(
+        filtered,
+        &headers,
+        &[],
+        c.incomplete,
+        args,
+        events,
+        cancel,
+        &crate::projection::JsonProjector::default(),
+    )
 }
 
 pub(super) fn install(lua: &Lua, store: &Table) -> mlua::Result<()> {
@@ -600,18 +620,30 @@ pub(super) fn install(lua: &Lua, store: &Table) -> mlua::Result<()> {
                     if let Some(filters) = &args.event_filters {
                         filters.validate()?;
                     }
-                    Ok((args, source, live))
+                    let projector = crate::projection::JsonProjector::from_lua(&lua)?;
+                    Ok((args, source, live, projector))
                 })();
                 async move {
                     let _guard = guard;
-                    let (args, source, live) = prepared?;
+                    let (args, source, live, projector) = prepared?;
                     let result = tokio::task::spawn_blocking(move || {
                         let mut predicate = args.filters.clone().unwrap_or_default();
                         predicate.archived = None;
                         predicate.validate()?;
                         let (eligible, headers, disk_sources, incomplete) =
                             build_eligible_sources(&source, &cancel, &args, events, &live, &predicate)?;
-                        search_sources(eligible, &headers, &disk_sources, incomplete, args, events, &cancel)
+                        let mut result = search_sources(
+                            eligible,
+                            &headers,
+                            &disk_sources,
+                            incomplete,
+                            args,
+                            events,
+                            &cancel,
+                            &projector,
+                        )?;
+                        projector.project_json(&mut result);
+                        Ok::<_, mlua::Error>(result)
                     })
                     .await
                     .map_err(rt_err)??;

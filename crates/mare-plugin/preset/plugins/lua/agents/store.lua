@@ -60,11 +60,11 @@ return function(ctx)
 	ctx:on("agent/approval-queue", function(e)
 		queue = type(e) == "table" and type(e.pending) == "table" and e.pending or {}
 	end)
-	ctx:on("agent/child-approval", function(e)
+	ctx:on_local("agent/child-approval", function(e)
 		asking = type(e) == "table" and e.origin or nil
 		asking_request_id = type(e) == "table" and e.request_id or nil
 	end)
-	ctx:on("tool/approval-result", function(e)
+	ctx:on_local("tool/approval-result", function(e)
 		local o = type(e) == "table" and type(e.call) == "table" and e.call.origin
 		local request_id = type(e) == "table" and e.child_approval_id
 		if o and asking and asking_request_id ~= nil and request_id == asking_request_id then

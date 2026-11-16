@@ -358,9 +358,15 @@ function ui.notify(text, level) end
 --- keeping the search text, the searching state and the highlighted item — found again by the
 --- item's `id`, else by its label. The index the select returns refers to the latest items.
 --- `cancel`: cancelling closes the dialog and returns `nil, "cancelled"`.
----@param t {title?: string, title_right?: string|mare.Line, split?: {ratio?: number, min?: integer}, items?: mare.SelectItem[], selected?: integer, filter?: string, tabs?: {name: string, items: mare.SelectItem[], selected?: integer}[], tab?: integer, kind?: "list"|"confirm", keys?: (string|{key: string, label?: string})[], body?: string|string[], vim?: boolean, cancel?: mare.Token, on_highlight?: (fun(index: integer, tab: integer): mare.Node|nil), on_open?: fun(sel: mare.SelectHandle)}
+---@param t {title?: string, title_right?: string|mare.Line, split?: {ratio?: number, min?: integer}, items?: mare.SelectItem[], selected?: integer, filter?: string, tabs?: {name: string, items: mare.SelectItem[], selected?: integer}[], tab?: integer, kind?: "list"|"confirm", keys?: (string|{key: string, label?: string})[], body?: string|string[], vim?: boolean, cancel?: mare.Token, on_highlight?: (fun(index: integer, tab: integer): mare.Node|nil), on_open?: fun(sel: mare.SelectHandle), wait_kind?: string, wait_title?: string}
 ---@return integer|nil index, (integer|string)|nil tab_or_error, string|nil key, string|nil filter
 function ui.select(t) end
+
+--- Dedicated trusted human approval prompt: native code renders the title, bound arguments,
+--- and fixed choice/key mapping, returning the chosen decision and a one-time native receipt.
+---@param t {approval_binding: mare.ApprovalBinding, approval_arguments: table, tool: string, choices: ("allow"|"allow_session"|"allow_amend"|"deny"|"abort")[], amendment_description?: string, origin?: table, reason?: string, unconfined?: boolean, protected_arguments?: boolean, scoped?: boolean, preview?: mare.Node, wait_kind?: string, wait_title?: string}
+---@return ("allow"|"allow_session"|"allow_amend"|"deny"|"abort")|nil decision, string? human_approval
+function ui.approve(t) end
 
 --- `header` rows are hidden while filtering; `disabled` rows remain searchable but cannot be selected.
 --- `lines` (rows: `ui.Line`, spans or strings) are drawn instead of `label  detail`, so one item

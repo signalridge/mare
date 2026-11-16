@@ -224,6 +224,8 @@ OAuth token 照 pi 存进 `~/.config/mare/auth.json`（权限 0600），不接�
 
 重活（解析、diff、渲染、网络）都在原语里做，Lua 只负责调度和决策。不提供逐 token 的插件 hook，流式输出按块回调。
 
+敏感值原语使用唯一 native `mare.projection` 来源：显式登记的 VM-local lease 产生 opaque marker；公开副本只投影，恢复必须持有真实 native human receipt 消费后派生的 opaque single-use capability，并在相同 approval snapshot/revision 的执行上下文内传入完全相同的已批准 projected 参数；仅有非空 snapshot 或已知 reference 不能恢复。capability 不提供 Lua 签发 API，不跨调用复用，工具执行体拿到原值后不能再次恢复另一值。`ToolSchema:validate_projected` 在 Rust 私有 JSON 副本中恢复后校验不可变原声明（含 enum），不返回 plaintext。schema fingerprint、投影副本和登记 revision 是快照绑定材料，不是批准缓存；登记、撤销或 GC 使 revision 改变，旧快照不得恢复。撤销条目保留 tombstone 继续隐藏迟到输出，但不得恢复；不持久化 registry，不自动扫描环境，也不继承到另一 VM。`mare.schema.redact` 独立按 schema 的 `x-mare-secret` 位置删除值，不能代替上述可逆引用。
+
 ### 3.2 插件内核（Cordis 式）
 
 ```lua
@@ -2891,3 +2893,18 @@ resource-based presenters. Older consumers receive complete source and a diagnos
 without executing such a presenter. Wire descriptions use the typed resource/key
 schemas and never native resolver identities or arbitrary paths; output bytes are
 read on the originating connection through the existing authorized output method.
+
+### 显式敏感文本投影（公开 `mare.projection`）
+
+`register(value)` 返回 `ProjectionLease {reference, close()}`；同步、VM 本地，不发现环境/磁盘密钥、不持久化、不走全域凭据/RPC。值为非空 UTF-8（照 Codex secrets/local.rs:96-101），重复活动值/保留引用重叠拒绝；不设无上游依据的默认长度/条目限额。引用使用独立随机 UUID，不含值摘要；`project(value)` 对字符串值递归生成副本，长值优先且不在引用内部再替换。循环/深度超过 64、包含敏感值或保留引用的字符串键拒绝；保留元表，函数/userdata 不检查。`contains(value)` 检查引用语法，`revision()` 为登记/撤销版本；`restore(value, revision)` 只在带 approval_snapshot 和匹配 projection_version 的执行上下文可用，严格匹配版本，仅一次恢复，未知/撤销/畸形引用报错。lease GC 或 close 撤销恢复；插件必须在 dispose/会话切换 close。仅投影 tombstone 持值至 VM 结束，保护取消/卸载后的迟到输出；无内存清零保证。
+
+默认 llm 服务在每次 provider stream/compact 调用前投影 system/messages/tools/params 副本，覆盖其 side request/retry/fallback，绝不改认证/模型路由。text/thinking流按逻辑类型/id独立走 `mare.projection.stream():push/finish/close` 有界投影（保留最长已知值字节数减一及UTF8边界余量），不盲逐块替换；错误/取消丢弃不完整尾部。JSON工具参数片段不作字面匹配，等待完整结构化调用投影，完整返回/异常仍统一投影。默认 tools 服务先投影调用，含引用时 deny 仍优先、allow 必须提升为 ask 且每次只允许一次；UI 明示隐藏值将恢复。快照和审批键绑定投影版本，started 落盘之后再核对版本/取消，在原执行沙箱中恢复并重验 schema；原值不放进审批/状态事件或记录。工具 partial 同样暂停发布，完整结果先投影再截断。session 新写入和默认 agent 消息投影；不会回溯改写登记前历史/旧索引。
+
+这是已登记值的文本边界，不是 DLP：直接 provider/raw HTTP、工具或恶意插件自行发事件/写文件/日志、编码/二进制/图片、独立VM/子进程（不自动继承登记）、登记前旧记录不在保证内。工具可在正常权限和沙箱内使用/外传获准值。密钥登记与调用审批是不同授权；引用本身不授予权限。Codex sanitizer 是不可逆 best-effort 正则，不是本机制的可逆 vault；设计参考 dsh 引用与值分离、Kimi/jcode 递归脱敏和可替换 secret input，独立实现无复制代码。
+
+`mare.schema.redact(schema,value)` 与启发式 `mare.text.redact` **不同**：按 JSON Schema 结构位置的 `x-mare-secret=true` 删除字段，返回 `{value?, secrets={{path={...},set=bool},...}}`；对象缺失的 secret 槽仍列出，record/array 只列现有项，路径的数组索引为零起始字符串。Lua nil 未设置，JSON null 已设置；数组删除留 null 保持索引。支持 properties、additionalProperties schema、items、allOf/anyOf/oneOf（所有分支保守遍历、重复路径 set 取或）；不执行schema代码，$ref/条件等未支持结构明确错误；深度64/节点10000上限。副本保留公开JSON数组/null及工具schema顺序标记。该通用原语补齐 dsh settings/redact 的结构脱敏/sidecar语义，但配置字段注解、按调用凭据 resolve/describe 与持久 set/unset 的服务接入仍由 C1/C11 owner 完成，不能拿session lease宣称已完成其全域凭据体系。
+
+
+隐藏参数恢复采用显式纯数据契约：`ToolDef.sensitive_inputs` 是可接收引用的顶层字段列表（含其嵌套值）；作者保证不把该字段解释为shell/脚本/程序源码，也不转发到未保护模型入口。未声明字段默认拒绝；builtin bash/powershell 的 command/source 不支持隐藏片段恢复，不能靠批准一次绕开实际危险命令分析。write.content 和 edit.old_string/new_string 作为文件数据明确开放，生成diff/preview前先投影原始文本；用户command工具可显式声明其固定argv模板中的数据参数，声明是可信插件作者契约而非隔离恶意插件。白名单和registry revision一起绑定审批快照，修改即失效。`ToolSchema:validate_projected(value,revision)` 在Rust私有JSON副本校验原schema（含原始enum），不把原值返回Lua/事件；执行仍在原沙箱复核并恢复、重验。schema fingerprint先结构投影再编码，避免JSON转义后的原值参与公开裸哈希。安全shell字面值注入/全域凭据传播仍为公开核心能力缺口，不声称实现。
+
+注册表统一变更源：`mare.projection.subscribe()` 返回 `ProjectionChanges:recv(cancel?) -> revision|nil`、`close()`，native watch合并变更、只发送revision；register/revoke/GC都走该路径，GC期间不执行Lua回调。默认tools组件在同一订阅上发`projection/changed {revision}`，dispose关闭；替换服务可直接订阅，Lua/RPC/headless使用相同公开策略，子代理跨VM传播保持A2+C1/C11依赖。通知不能替代执行前revision核验。

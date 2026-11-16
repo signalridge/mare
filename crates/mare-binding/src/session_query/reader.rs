@@ -9,17 +9,32 @@ use super::{
     CancelOnDrop, Corpus, INLINE_EVENT_LIMIT, Position, Read, clip, decode, digest, encode, parse_live, scope, text,
 };
 
-pub(super) fn read(c: Corpus, args: Read) -> mlua::Result<Value> {
+#[cfg(test)]
+pub(super) fn read(mut c: Corpus, args: Read) -> mlua::Result<Value> {
+    read_projected(&mut c, args, &crate::projection::JsonProjector::default())
+}
+
+pub(super) fn read_projected(
+    c: &mut Corpus,
+    args: Read,
+    projector: &crate::projection::JsonProjector,
+) -> mlua::Result<Value> {
     let p: Position = decode(&args.event_id)?;
     let entries = c
         .sessions
-        .iter()
+        .iter_mut()
         .find(|e| e[0]["id"] == p.session_id)
         .ok_or_else(|| rt_err("event unavailable in this workspace"))?;
     if p.generation != digest(entries) {
         return Err(rt_err("stale history event; repeat search"));
     }
-    let e = entries.get(p.seq).filter(|_| p.seq > 0).ok_or_else(|| rt_err("event unavailable in this workspace"))?;
+    if p.seq == 0 || p.seq >= entries.len() {
+        return Err(rt_err("event unavailable in this workspace"));
+    }
+    for entry in entries.iter_mut() {
+        projector.project_json(entry);
+    }
+    let e = &entries[p.seq];
     let (before, after) = (args.before.unwrap_or(0), args.after.unwrap_or(0));
     if before > 10 || after > 10 {
         return Err(rt_err("event neighborhood must be 0..10"));
@@ -92,14 +107,16 @@ pub(super) fn install(lua: &Lua, store: &Table) -> mlua::Result<()> {
                 let args: Read =
                     serde_json::from_value(lua_to_json(&lua, mlua::Value::Table(args))?).map_err(rt_err)?;
                 let source = scope(&lua)?;
-                Ok((args, source, live))
+                let projector = crate::projection::JsonProjector::from_lua(&lua)?;
+                Ok((args, source, live, projector))
             })();
             async move {
                 let _guard = guard;
-                let (args, source, live) = prepared?;
+                let (args, source, live, projector) = prepared?;
                 let result = tokio::task::spawn_blocking(move || {
                     let position: Position = decode(&args.event_id)?;
-                    read(corpus_with_live(&source, &cancel, Some(&position.session_id), None, &live)?, args)
+                    let mut corpus = corpus_with_live(&source, &cancel, Some(&position.session_id), None, &live)?;
+                    read_projected(&mut corpus, args, &projector)
                 })
                 .await
                 .map_err(rt_err)??;

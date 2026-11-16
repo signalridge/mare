@@ -163,6 +163,11 @@ function mare.text.split_lines(s, from, to) end
 ---@param s string
 ---@return boolean
 function mare.text.is_utf8(s) end
+--- Redact credential patterns and sensitive keys in strings or tables.
+---@generic T
+---@param value T
+---@return T
+function mare.text.redact(value) end
 
 --- POSIX-shell word splitting (nil when quoting is malformed) and whether the command uses
 --- compound syntax outside quotes (`;` `&` `|` `<` `>` newline, `$(…)`, backticks). Command rules
@@ -198,3 +203,115 @@ function mare.text.dangerous(cmd, opts) end
 ---@param opts {max_bytes?: integer, max_lines?: integer, suffix?: string}
 ---@return string, boolean truncated
 function mare.text.retain(s, opts) end
+
+--- Explicit VM-local sensitive text projection. No environment, disk, or credential discovery.
+--- Only registered exact UTF-8 values are covered; binary/encoded data and opaque userdata are not.
+--- Registrations are trusted local capabilities, not an authorization or exfiltration filter.
+mare.projection = {}
+---@class mare.ProjectionLease
+local ProjectionLease = {}
+---@type string Random reference, independent of the value; not an authorization token.
+ProjectionLease.reference = ""
+--- Revoke restoration (idempotent). Projection-only tombstones survive until the VM exits,
+--- protecting late output after cancellation/disposal. No memory zeroization guarantee.
+function ProjectionLease:close() end
+--- Register nonempty UTF-8 text; reject active duplicates and overlap with reserved references.
+--- Keep the lease alive; GC closes it. Close explicitly in ctx:on_dispose and on session switches.
+---@param value string
+---@return mare.ProjectionLease
+function mare.projection.register(value) end
+--- Copy nested string VALUES, preserving table metatables. Cycles/depth>64 and sensitive/reserved
+--- string keys fail closed. Functions/userdata are preserved opaque. Does not rewrite originals.
+---@generic T
+---@param value T
+---@return T
+---@param value any
+---@param opts? {lossy?: boolean}
+---@return any projected
+---@return boolean? lossy
+function mare.projection.project(value, opts) end
+---@class mare.ProjectionAuthorization opaque, single-use capability derived only from native human receipt consumption
+
+--- Restore only inside an execution context carrying a native projection_authorization,
+--- the approved approval_snapshot and matching projection_version. The capability permits
+--- only the exact projected arguments accepted by that human response, once.
+--- This is not a plaintext getter outside approved execution. Unknown/revoked/malformed references
+--- error. The tools service calls this only inside its approved execution context, after persistence
+--- and cancellation checks, then validates the restored arguments again. Custom execution services
+--- must implement equivalent approval/sandbox boundaries; this primitive alone grants no permission.
+---@generic T
+---@param value T
+---@param revision integer
+---@return T
+function mare.projection.restore(value, revision) end
+---@return integer Monotonic revision, incremented on register/revoke; binds tool approval snapshots.
+function mare.projection.revision() end
+---@return boolean Has registered or retired values (decoded streams need bounded projection; opaque fragments need withholding).
+function mare.projection.active() end
+---@param value any
+---@return boolean Includes unknown reserved references; does not authorize restoring them.
+function mare.projection.contains(value) end
+
+mare.schema = {}
+
+--- Schema-directed removal, independent from key/pattern-based mare.text.redact.
+--- Structural JSON Schema subset: properties, additionalProperties schema, items,
+--- allOf/anyOf/oneOf. Annotate a secret node with ["x-mare-secret"]=true. Every union branch
+--- is visited conservatively; duplicate paths merge set=true. Object slots include missing ones;
+--- record/array slots include only existing entries. JSON null is set=true; Lua nil is unset.
+--- Array removals leave JSON null preserving zero-based string indexes in sidecar paths.
+--- Does not mutate input. Schema depth 64/nodes 10000; unsupported constructs (including
+--- $ref/conditionals) and malformed annotations error rather than silently exposing values.
+---@param schema table
+---@param value any
+---@return {value?: any, secrets: {path: string[], set: boolean}[]}
+function mare.schema.redact(schema, value) end
+
+---@class mare.ToolSchema
+local ToolSchema = {}
+--- Validate references against the original schema using a private native JSON copy. No raw
+--- values are returned to Lua/callbacks, and no tool executes. Unknown/revoked references or a
+--- stale revision fail closed. Execution validates again inside the approved sandbox.
+---@param value any
+---@param revision integer
+function ToolSchema:validate_projected(value, revision) end
+
+--- Compile an immutable supported tool-schema snapshot (root must have type object).
+---@param schema table
+---@return mare.ToolSchema
+function mare.schema.compile(schema) end
+---@return table Detached schema with ordering metadata.
+function ToolSchema:value() end
+---@param value any
+function ToolSchema:validate(value) end
+---@return string Canonical schema JSON; callers must project registered values before public hashing.
+function ToolSchema:fingerprint() end
+
+---@class mare.ProjectionChanges
+local ProjectionChanges = {}
+--- Wait for a later registry revision (register, revoke, GC). Coalesces changes; carries only
+--- a revision, never names/values. nil on close/cancellation. Concurrent receivers serialize.
+---@async
+---@param cancel? mare.Token
+---@return integer|nil
+function ProjectionChanges:recv(cancel) end
+--- Idempotent; wakes pending receivers. Use ctx:on_dispose; GC closes unused subscriptions.
+function ProjectionChanges:close() end
+---@return mare.ProjectionChanges
+function mare.projection.subscribe() end
+
+---@class mare.ProjectionStream
+local ProjectionStream = {}
+--- Decoded UTF-8 text only; never encoded JSON/tool-argument fragments. Buffers at most
+--- longest known value byte length minus one, plus UTF-8 boundary slack. Separate streams
+--- must be used for separate logical ids/types. Revision changes close the stream with error.
+---@param chunk string
+---@return string safe_prefix May be empty; incomplete potential matches remain private.
+function ProjectionStream:push(chunk) end
+--- Clean EOF only. Idempotent; returns the projected remaining tail.
+---@return string safe_tail
+function ProjectionStream:finish() end
+--- Cancel/error: discard the incomplete tail instead of publishing it.
+function ProjectionStream:close() end
+---@return mare.ProjectionStream
+function mare.projection.stream() end

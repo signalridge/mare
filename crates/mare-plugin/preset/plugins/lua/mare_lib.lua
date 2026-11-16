@@ -181,7 +181,7 @@ function M.copy_deep(t)
 	if type(t) ~= "table" then
 		return t
 	end
-	local o = {}
+	local o = mare and mare.json and mare.json.is_array and mare.json.is_array(t) and mare.json.array() or {}
 	for k, v in pairs(t) do
 		o[k] = M.copy_deep(v)
 	end

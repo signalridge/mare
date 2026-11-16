@@ -9,6 +9,7 @@ return function(D)
 	--- set_name(name) -> true | nil, err. Written before it takes effect; a session without a
 	--- file yet keeps it for the first write (naming alone never creates a session).
 	function session.set_name(_, _, name)
+		name = mare.projection.project(name)
 		local ok, err = add({ type = "name", name = name }, S.file ~= nil)
 		if not ok then
 			return nil, "session write failed: " .. tostring(err)

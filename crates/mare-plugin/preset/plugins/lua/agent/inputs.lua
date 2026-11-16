@@ -116,7 +116,7 @@ return function(D)
 		})
 		while #pub_queue > 0 do
 			local item = table.remove(pub_queue, 1)
-			ctx:emit("agent/queue", item.queue)
+			ctx:emit("agent/queue", mare.projection.project(item.queue))
 			if item.messages then
 				for _, message in ipairs(item.messages) do
 					ctx:emit("agent/message-start", { message = message })
@@ -175,13 +175,14 @@ return function(D)
 		if peer_message == true then
 			msg.peer_message = true
 		end
+		msg = mare.projection.project(msg)
 		return ctx:waterfall("input/transform", msg) or msg
 	end
 
 	-- All queued inputs carry their stable durable identity.
 	local function build_queued(e)
 		if type(e.custom_message) == "table" then
-			local msg = copy(e.custom_message)
+			local msg = mare.projection.project(copy(e.custom_message))
 			msg.timestamp = mare.task.now()
 			msg._queue_id = e.id
 			return msg
@@ -202,13 +203,13 @@ return function(D)
 	local function entry(text, opts)
 		return {
 			id = mare.crypto.random_hex(16),
-			text = text,
+			text = mare.projection.project(text),
 			images = array_copy(opts and opts.images),
-			content = array_copy(opts and opts.content),
-			image_markers = array_copy(opts and opts.image_markers),
+			content = array_copy(opts and opts.content and mare.projection.project(opts.content)),
+			image_markers = array_copy(opts and opts.image_markers and mare.projection.project(opts.image_markers)),
 			source = opts and opts.source or nil,
 			peer_message = opts and opts.peer_message == true or nil,
-			custom_message = opts and opts.custom_message and copy(opts.custom_message) or nil,
+			custom_message = opts and opts.custom_message and mare.projection.project(copy(opts.custom_message)) or nil,
 		}
 	end
 

@@ -260,7 +260,7 @@ end)
     );
     assert_eq!(s["error"], "an approval was needed and nobody could answer (denied)", "{s}");
     assert!(err.contains("mare: 1 approval was needed and nobody could answer (denied)"), "{err}");
-    assert!(err.contains("mare:   denied bash: touch one (nobody here)"), "{err}");
+    assert!(err.contains("mare:   denied bash: touch one (policy)"), "{err}");
     assert!(err.contains("mare: an approval was needed and nobody could answer (denied)"), "{err}");
 }
 

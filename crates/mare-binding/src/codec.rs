@@ -152,6 +152,11 @@ impl UserData for ToolSchema {
             let value = strict_lua_to_json(lua, value)?;
             this.schema.validate(&value).map_err(rt_err)
         });
+        m.add_method("validate_projected", |lua, this, (value, revision): (Value, u64)| {
+            let value = strict_lua_to_json(lua, value)?;
+            let value = crate::projection::restore_json(lua, value, revision)?;
+            this.schema.validate(&value).map_err(rt_err)
+        });
         m.add_method("fingerprint", |_, this, ()| {
             fn sort(v: &mut serde_json::Value) {
                 match v {
@@ -264,6 +269,15 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
             let wire = strict_lua_to_json(lua, value)?;
             let schema = mare_shared::schema::Schema::compile_value(wire.clone()).map_err(rt_err)?;
             lua.create_userdata(ToolSchema { schema, wire })
+        })?,
+    )?;
+    schemas.set(
+        "redact",
+        lua.create_function(|lua, (schema, value): (Value, Value)| {
+            let schema = strict_lua_to_json(lua, schema)?;
+            let value = if value.is_nil() { None } else { Some(strict_lua_to_json(lua, value)?) };
+            let result = mare_shared::schema_redaction::redact(&schema, value).map_err(rt_err)?;
+            json_to_lua_lossless(lua, &result.into_json())
         })?,
     )?;
     mare.set("schema", schemas)?;

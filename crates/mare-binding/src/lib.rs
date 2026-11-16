@@ -2,6 +2,7 @@
 //! itself into the `mare` table; `mare-plugin` assembles the runtime.
 
 pub mod activity;
+pub mod approval;
 pub mod blocking;
 pub mod cacerts;
 pub mod clipboard;
@@ -31,6 +32,7 @@ pub mod peers;
 pub mod pgroups;
 pub mod platform;
 pub mod proc;
+pub mod projection;
 pub mod proxyenv;
 pub mod pty;
 pub mod ptybridge;

@@ -145,6 +145,9 @@ function Ctx:rewrite(event, call) end
 ---@param event string
 ---@return boolean
 function Ctx:has_listeners(event) end
+--- Monotonic counter bumped whenever any listener is added, removed, or disposed.
+---@return integer
+function Ctx:policy_epoch() end
 ---@param event string
 ---@return boolean
 function Ctx:has_local_listeners(event) end
@@ -308,6 +311,10 @@ function Ctx:is_builtin() end
 ---@field side_effect? "read"|"write"|"external" SPEC §3.6 (default: "read" when readonly, else "external"); write = local files only, external = anything beyond them (shell, network, git push)
 ---@field permission_request? boolean generic structured permission-request tool; arguments.additional_permissions + justification + scope use the ordinary policy pipeline
 ---@field idempotent? boolean safe to run twice (default: true only for read); a side-effecting non-idempotent call that crashed mid-way resumes as outcome_unknown, never replayed
+--- Hidden-value restoration is opt-in. These top-level fields (including nested values) must
+--- be consumed strictly as data, never shell/program text or unprotected model context. Unknown
+--- fields fail closed. Each call still requires approval; changes invalidate the snapshot.
+---@field sensitive_inputs? string[]
 ---@field unconfined? boolean runs outside this process (MCP, RPC host): the local sandbox can't confine it; the permissions layer requires approval under safe/auto
 ---@field snippet? string one line for the system prompt's tool list
 ---@field guidelines? string[] rules added to the system prompt

@@ -77,12 +77,16 @@ impl Kernel {
                 if owned_by(&name, BUILTIN_SHARED) && !matches!(dir, ModuleDir::Own(_)) {
                     env = Some(mare_shared::lua::isolated_env(lua)?);
                 }
+                let is_shared = matches!(dir, ModuleDir::Shared(_));
                 let dir = match dir {
                     ModuleDir::Own(d) => d,
                     ModuleDir::Shared(d) if builtin_may_require(&name, &plugin) => d,
                     ModuleDir::Embedded if builtin_may_require(&name, &plugin) => {
                         let Some((_, code)) = builtin_modules().iter().find(|(n, _)| *n == name) else { continue };
                         let chunk_name = format!("@builtin/lua/{rel}.lua");
+                        if plugin == "tools" && name == "tools.pipeline" {
+                            mare_shared::trusted_callers::allow_consume_caller(lua, &chunk_name);
+                        }
                         let mut chunk =
                             lua.load(*code).set_mode(mlua::chunk::ChunkMode::Binary).set_name(chunk_name.clone());
                         if let Some(env) = env {
@@ -102,14 +106,16 @@ impl Kernel {
                     // path. A tool must not use the module loader to read around its policy.
                     mare_shared::exec_ctx::check_process_path(lua, "read", &cand.to_string_lossy())?;
                     if cand.is_file() {
-                        let code = compile_cached(lua, &cand, &format!("@{}", cand.display()))
+                        let chunk_name = format!("@{}", cand.display());
+                        if is_shared && plugin == "tools" && name == "tools.pipeline" {
+                            mare_shared::trusted_callers::allow_consume_caller(lua, &chunk_name);
+                        }
+                        let code = compile_cached(lua, &cand, &chunk_name)
                             .map_err(|e| mlua::Error::runtime(format!("loading module {name}: {e}")))?;
                         // the module runs in its plugin's isolated env (globals it sets stay
                         // with the plugin, reads fall back to _G) — like the plugin's init.lua
-                        let mut chunk = lua
-                            .load(&code[..])
-                            .set_mode(mlua::chunk::ChunkMode::Binary)
-                            .set_name(format!("@{}", cand.display()));
+                        let mut chunk =
+                            lua.load(&code[..]).set_mode(mlua::chunk::ChunkMode::Binary).set_name(chunk_name);
                         if let Some(env) = env {
                             chunk = chunk.set_environment(env);
                         }

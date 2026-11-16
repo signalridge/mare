@@ -66,8 +66,8 @@ fn build_tool_call_update(kind: &str, a: &[J]) -> ToolCallUpdate {
     }
 }
 
-/// Install `tool/approval` and `net/approval` policy listeners on `host.kernel` that forward
-/// approval requests to the ACP client via `session/request_permission`.
+/// Install `tool/approval-host` and `net/approval-host` host-answer listeners on `host.kernel` that
+/// forward approval requests to the ACP client via `session/request_permission`.
 /// Fail-closed: disconnect, error, or cancellation denies the request.
 pub(super) fn install(
     host: &Arc<Host>,
@@ -78,7 +78,7 @@ pub(super) fn install(
     let lua = host.lua();
     let ctx = mare_kernel::root_ctx(&host.kernel)?;
     let ctx_id = ctx.borrow::<mare_kernel::Ctx>()?.id;
-    for (event, kind) in [("tool/approval", "tool"), ("net/approval", "network")] {
+    for (event, kind) in [("tool/approval-host", "tool"), ("net/approval-host", "network")] {
         let conn = conn.clone();
         let sid = session_id.to_string();
         let session_cancel = session_cancel.clone();

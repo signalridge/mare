@@ -18,7 +18,7 @@ return {
 		local dialog = require("agent-approvals.dialog")
 		local line = require("agent-approvals.line")
 
-		ctx:on("agent/approval-dialog", function(ev)
+		ctx:on_local("agent/approval-dialog", function(ev)
 			return dialog.ask(ev)
 		end)
 

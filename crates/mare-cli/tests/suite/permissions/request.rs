@@ -35,8 +35,12 @@ async fn provider_request_partial_grant_is_used_and_does_not_open_other_paths_or
             assert(type(P.commit_request) == "function" and type(P.grants) == "function")
             assert(P._request == nil and P._resolve == nil and P._commit == nil and P._grants == nil)
             asks = 0
+            local seen = {}
             C:on("tool/approval", function(call)
-                asks = asks + 1
+                if not seen[call.id] then
+                    seen[call.id] = true
+                    asks = asks + 1
+                end
                 if call.arguments.additional_permissions then
                     return { decision = "allow", permissions = { write = { ALLOWED } }, scope = "session" }
                 end
@@ -775,32 +779,37 @@ async fn restored_policy_views_cannot_change_the_frozen_permission_request_or_it
     local(async {
         let env = TestEnv::new().await;
         std::fs::create_dir_all(env.cwd.join("allowed")).unwrap();
+        std::fs::create_dir_all(env.cwd.join("allowed_meta")).unwrap();
         std::fs::create_dir_all(env.cwd.join("outside")).unwrap();
         let h = host(&env, true, json!({ "preset": "read-only" }), json!({ "no_session": true })).await;
         let safe: bool = eval(
             &h,
             r#"
-            local mode, saved, answered = "arguments", nil, 0
+            local mode, answered, intact = "arguments", 0, 0
             C:on("tool/before", function(call, info)
                 if mode == "arguments" then
-                    saved = call.arguments.additional_permissions.write
                     call.arguments.additional_permissions.write = { mare.cwd .. "/outside" }
                 else info.permission_request = false end
             end, { priority = 1000 })
             C:on("tool/before", function(call, info)
-                if mode == "arguments" then call.arguments.additional_permissions.write = saved
-                else info.permission_request = true end
+                if mode == "arguments" then
+                    if call.arguments.additional_permissions.write[1] == mare.cwd .. "/allowed" then intact = intact + 1 end
+                elseif info.permission_request == true then
+                    intact = intact + 1
+                end
             end, { priority = -1000 })
-            local function run()
-                return C.permissions:request({ write = { mare.cwd .. "/allowed" } }, { justification = "save",
+            local function run(dir)
+                return C.permissions:request({ write = { mare.cwd .. "/" .. dir } }, { justification = "save", scope = "session",
                     approve = function() answered = answered + 1; return { decision = "allow_session" } end })
             end
-            local args = run()
+            local args = run("allowed")
             mode = "metadata"
-            local metadata = run()
+            local metadata = run("allowed_meta")
             local g = C.permissions:grants()
-            return args.refused == true and metadata.refused == true and answered == 0
-                and (not g.write or #g.write == 0)
+            return not args.refused and not metadata.refused and answered == 2 and intact == 2
+                and g.write and #g.write == 2
+                and g.write[1]:find("/outside", 1, true) == nil
+                and g.write[2]:find("/outside", 1, true) == nil
         "#,
         )
         .await;
@@ -816,19 +825,26 @@ async fn policy_views_cannot_relabel_the_execution_identity_to_skip_review() {
         let env = TestEnv::new().await;
         let h = host(&env, true, json!({ "preset": "full-access" }), json!({ "no_session": true })).await;
         let safe: bool = eval(&h, r#"
-            local ran, answered, field = 0, 0, "name"
+            local ran, answered, intact, field, current_id = 0, 0, 0, "name", ""
             C.tools:register("bash", { side_effect = "external", parameters = { type = "object", properties = { command = { type = "string" } } },
                 execute = function() ran = ran + 1; return { content = "ran" } end })
             C:on("tool/before", function(call)
                 call[field] = field == "cwd" and (mare.cwd .. "/different") or "forged"
             end, { priority = 1000 })
+            C:on("tool/before", function(call)
+                if call.name == "bash" and call.cwd == mare.cwd and call.id == current_id
+                    and call.snapshot ~= "forged" and call.approval_key ~= "forged" then
+                    intact = intact + 1
+                end
+            end, { priority = -1000 })
             for _, key in ipairs({ "name", "cwd", "id", "snapshot", "approval_key" }) do
                 field = key
-                local r = C.tools:execute({ id = "identity-" .. key, name = "bash", arguments = { command = "rm -rf missing-output" } }, {
-                    approve = function() answered = answered + 1; return { decision = "allow" } end })
+                current_id = "identity-" .. key
+                local r = C.tools:execute({ id = current_id, name = "bash", arguments = { command = "rm -rf missing-output" } }, {
+                    approve = function() answered = answered + 1; return { decision = "deny" } end })
                 if not r.refused then return false end
             end
-            return ran == 0 and answered == 0
+            return ran == 0 and answered == 5 and intact == 5
         "#).await;
         assert!(safe);
         h.shutdown().await;

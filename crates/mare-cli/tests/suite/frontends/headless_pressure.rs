@@ -126,7 +126,13 @@ fn resumed_stdout_preserves_required_records_and_exact_lagged_order() {
     for line in pressure.output.lines() {
         records.push(serde_json::from_str::<Value>(&line.unwrap()).unwrap());
     }
-    assert!(pressure.child.0.wait().unwrap().success());
+    let status = pressure.child.0.wait().unwrap();
+    assert!(
+        status.success(),
+        "status={status:?}, last={:?}, stderr={}",
+        records.last(),
+        std::fs::read_to_string(pressure._home.path().join("stderr.log")).unwrap_or_default()
+    );
     let mut notices = 0;
     let mut skipped = 0;
     let mut last_notice = 0;

@@ -381,6 +381,7 @@ pub fn install(lua: &Lua, mare: &Table, ui: Table, shared: Arc<UiShared>) -> mlu
         lua.create_async_function(move |lua, t: Table| {
             let s = s.clone();
             async move {
+                let _ = &lua;
                 let title: String = t.get::<Option<String>>("title")?.unwrap_or_default();
                 let theme = s.theme.read().unwrap().clone();
                 // title_right = "Sort: Updated" (muted) | a ui.Line the plugin styled itself
@@ -527,6 +528,200 @@ pub fn install(lua: &Lua, mare: &Table, ui: Table, shared: Arc<UiShared>) -> mlu
                     }
                     Ok(None) => (None, None, None, None),
                 })
+            }
+        })?,
+    )?;
+    // Dedicated human-approval prompt (Codex `request_user_approval`): native code owns the
+    // title, action summary, and choice/key mapping so no caller can disguise "Allow" as "Deny".
+    let s = sh!();
+    ui.set(
+        "approve",
+        lua.create_async_function(move |lua, t: Table| {
+            let s = s.clone();
+            async move {
+                let binding_tbl = t
+                    .get::<Option<Table>>("approval_binding")?
+                    .ok_or_else(|| mlua::Error::runtime("approval_binding is required"))?;
+                let binding = crate::approval::Binding::from_lua(&lua, binding_tbl)?;
+                let snapshot = crate::approval::get_snapshot(&lua, &binding)
+                    .ok_or_else(|| mlua::Error::runtime("unknown or expired approval binding"))?;
+                if let Some(caller_args) = match t.get::<Value>("approval_arguments")? {
+                    Value::Nil => None,
+                    value => Some(mare_shared::lua::strict_lua_to_json(&lua, value)?),
+                } && caller_args != snapshot.arguments
+                {
+                    return Err(mlua::Error::runtime("approval_arguments do not match immutable approval snapshot"));
+                }
+                if let Some(caller_tool) = t.get::<Option<String>>("tool")?
+                    && caller_tool != snapshot.tool
+                {
+                    return Err(mlua::Error::runtime("approval tool does not match immutable approval snapshot"));
+                }
+                if let Some(caller_unconfined) = t.get::<Option<bool>>("unconfined")?
+                    && caller_unconfined != snapshot.unconfined
+                {
+                    return Err(mlua::Error::runtime(
+                        "approval unconfined flag does not match immutable approval snapshot",
+                    ));
+                }
+                if let Some(caller_protected) = t.get::<Option<bool>>("protected_arguments")?
+                    && caller_protected != snapshot.protected_arguments
+                {
+                    return Err(mlua::Error::runtime(
+                        "approval protected_arguments flag does not match immutable approval snapshot",
+                    ));
+                }
+                let caller_origin = match t.get::<Value>("origin")? {
+                    Value::Nil => None,
+                    value => Some(mare_shared::lua::strict_lua_to_json(&lua, value)?),
+                };
+                if let Some(caller_origin) = caller_origin
+                    && snapshot.origin.as_ref() != Some(&caller_origin)
+                {
+                    return Err(mlua::Error::runtime("approval origin does not match immutable approval snapshot"));
+                }
+                let arguments = snapshot.arguments;
+                let tool = snapshot.tool;
+                let raw_choices =
+                    t.get::<Table>("choices")?.sequence_values::<String>().collect::<mlua::Result<Vec<_>>>()?;
+                if raw_choices.is_empty() {
+                    return Err(mlua::Error::runtime("approval choices must not be empty"));
+                }
+                if snapshot.protected_arguments
+                    && raw_choices.iter().any(|c| matches!(c.as_str(), "allow_session" | "allow_amend"))
+                {
+                    return Err(mlua::Error::runtime(
+                        "protected_arguments cannot be approved for session or rule amendment",
+                    ));
+                }
+                let scoped = snapshot.scoped;
+                let unconfined = snapshot.unconfined;
+                let protected_arguments = snapshot.protected_arguments;
+                let amendment_desc = snapshot.amendment_description;
+                let reason = snapshot.reason;
+                let who = if let Some(origin) = snapshot.origin {
+                    let mut parts = vec![
+                        origin
+                            .get("label")
+                            .and_then(|v| v.as_str())
+                            .or_else(|| origin.get("agent_id").and_then(|v| v.as_str()))
+                            .unwrap_or("sub-agent")
+                            .to_string(),
+                    ];
+                    if let Some(run_id) = origin.get("run_id").and_then(|v| v.as_str()) {
+                        parts.push(format!("run {run_id}"));
+                    }
+                    if let Some(phase) = origin.get("phase").and_then(|v| v.as_str()) {
+                        parts.push(phase.to_string());
+                    }
+                    if let Some(task) = origin.get("task").and_then(|v| v.as_str()) {
+                        parts.push(task.to_string());
+                    }
+                    format!("[{}] ", parts.join(" · "))
+                } else {
+                    String::new()
+                };
+                let arg_preview = arguments
+                    .get("command")
+                    .or_else(|| arguments.get("path"))
+                    .and_then(|v| v.as_str())
+                    .map(|raw| {
+                        let mut s = format!(": {raw}");
+                        if s.chars().count() > 120 {
+                            s = format!("{}…", s.chars().take(119).collect::<String>());
+                        }
+                        s
+                    })
+                    .unwrap_or_default();
+                let mut what = arg_preview;
+                if unconfined {
+                    what.push_str(" (runs outside the local sandbox)");
+                }
+                if protected_arguments {
+                    what.push_str(" (hidden registered values restored at execution; approve once)");
+                }
+                let reason_suffix = reason.as_deref().map(|r| format!("  {r}")).unwrap_or_default();
+                let title = format!("{who}Allow {tool}{what}?{reason_suffix}");
+                let theme = s.theme.read().unwrap().clone();
+                let preview = match t.get::<Value>("preview")? {
+                    Value::Nil => None,
+                    v => node_from(&theme, v).ok(),
+                };
+                let mut choices = Vec::new();
+                let mut items = Vec::new();
+                let mut keys: Vec<(char, String)> = Vec::new();
+                let mut by_key: HashMap<char, String> = HashMap::new();
+                for choice in raw_choices {
+                    let (label, key_char, key_label) = match choice.as_str() {
+                        "allow" => (
+                            if scoped { "Allow requested access for this turn (y)" } else { "Allow once (y)" }
+                                .to_string(),
+                            'y',
+                            if scoped { "this turn" } else { "allow once" }.to_string(),
+                        ),
+                        "allow_session" => (
+                            if scoped {
+                                "Allow requested access for this session (a)"
+                            } else {
+                                "Allow for this session (a)"
+                            }
+                            .to_string(),
+                            'a',
+                            "this session".to_string(),
+                        ),
+                        "allow_amend" => (
+                            format!("Allow and remember (A): {}", amendment_desc.as_deref().unwrap_or("this rule")),
+                            'A',
+                            "remember".to_string(),
+                        ),
+                        "deny" => ("Deny, and tell the model why (n)".to_string(), 'n', "deny".to_string()),
+                        "abort" => {
+                            ("Deny and stop this turn (ctrl+c)".to_string(), '\x03', "deny and stop".to_string())
+                        }
+                        other => return Err(mlua::Error::runtime(format!("invalid approval choice: {other}"))),
+                    };
+                    choices.push(choice.clone());
+                    items.push(SelectItem { label, preview: preview.clone(), ..Default::default() });
+                    keys.push((key_char, key_label));
+                    by_key.insert(key_char, choice);
+                }
+                let (tx, rx) = oneshot::channel();
+                let cmd = UiCmd::Select {
+                    title,
+                    title_right: vec![],
+                    split: Default::default(),
+                    items,
+                    selected: 0,
+                    filter: String::new(),
+                    tabs: vec![],
+                    tab: 0,
+                    kind: "list".into(),
+                    keys,
+                    body: vec![],
+                    vim: false,
+                    highlight: None,
+                    reply: tx,
+                    token: 0,
+                    modal_id: 0,
+                };
+                if !s.send(cmd) {
+                    return Ok((None::<String>, None::<String>));
+                }
+                let reply = rx.await.ok().flatten();
+                let Some(reply) = reply else {
+                    return Ok((None, None));
+                };
+                let decision = if let Some(k) = reply.key {
+                    by_key.get(&k).cloned().unwrap_or_else(|| "deny".into())
+                } else {
+                    choices.get(reply.index).cloned().unwrap_or_else(|| "deny".into())
+                };
+                let human_approval = if matches!(decision.as_str(), "allow" | "allow_session" | "allow_amend") {
+                    Some(crate::approval::issue(&lua, binding, arguments, &decision))
+                } else {
+                    None
+                };
+                Ok((Some(decision), human_approval))
             }
         })?,
     )?;

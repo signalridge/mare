@@ -2,12 +2,13 @@
 
 use super::*;
 
-/// The host answers approvals (`capabilities.approvals`, primary connection): a `tool/approval`
+/// The host answers approvals (`capabilities.approvals`, primary connection): a `tool/approval-host`
+/// (fallback after policy/hook `tool/approval` listeners, and required for human-only approvals)
 /// and a `net/approval` policy listener on the connection ctx forward to `approval.request`.
 /// Fail-closed: no answer / invalid answer / disconnect = deny (SPEC §3.6).
 pub(super) fn subscribe_approvals(conn: &Rc<Conn>) -> mlua::Result<()> {
     let lua = conn.host.lua();
-    for (event, kind) in [("tool/approval", "tool"), ("net/approval", "network")] {
+    for (event, kind) in [("tool/approval-host", "tool"), ("net/approval-host", "network")] {
         let weak = Rc::downgrade(conn);
         let f = lua.create_async_function(move |lua, args: MultiValue| {
             let weak = weak.clone();
@@ -30,6 +31,7 @@ pub(super) fn subscribe_approvals(conn: &Rc<Conn>) -> mlua::Result<()> {
                         }
                         _ => t.set("decision", "deny")?,
                     }
+                    t.set("source", "user")?;
                     t.set("reason", reason)?;
                     Ok(Value::Table(t))
                 };
@@ -38,6 +40,7 @@ pub(super) fn subscribe_approvals(conn: &Rc<Conn>) -> mlua::Result<()> {
                     let t = lua.create_table()?;
                     t.set("decision", "deny")?;
                     t.set("unavailable", true)?;
+                    t.set("source", "none")?;
                     t.set("reason", reason)?;
                     Ok(Value::Table(t))
                 };
@@ -141,8 +144,22 @@ pub(super) fn subscribe_approvals(conn: &Rc<Conn>) -> mlua::Result<()> {
                 };
                 match serde_json::from_value::<proto::ApprovalRequestResult>(v) {
                     Ok(r) => {
-                        let result = vote(r.decision.as_str(), r.reason, r.amendment)?;
+                        let decision = r.decision.as_str().to_string();
+                        let result = vote(&decision, r.reason, r.amendment)?;
                         if let Value::Table(ref t) = result {
+                            t.set("source", "host")?;
+                            if matches!(decision.as_str(), "allow" | "allow_session" | "allow_amend")
+                                && let Some(binding) =
+                                    a[0].get("approval_binding").and_then(mare_binding::approval::Binding::from_json)
+                            {
+                                let arguments = if kind == "tool" {
+                                    a[0].get("arguments").cloned().unwrap_or(J::Null)
+                                } else {
+                                    J::Null
+                                };
+                                let token = mare_binding::approval::issue(&lua, binding, arguments, &decision);
+                                t.set("human_approval", token)?;
+                            }
                             if let Some(permissions) = r.permissions {
                                 t.set(
                                     "permissions",

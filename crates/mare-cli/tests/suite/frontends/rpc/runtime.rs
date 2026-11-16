@@ -399,3 +399,85 @@ fn rpc_envelope_requires_jsonrpc_2_0_and_parse_errors_carry_a_null_id() {
     drop(rpc);
     assert_eq!(child.wait().unwrap().code(), Some(0));
 }
+
+#[test]
+fn rpc_primary_approval_issues_human_credential_for_protected_arguments() {
+    let home = tempfile::tempdir().unwrap();
+    let plugins = home.path().join("config/plugins");
+    std::fs::create_dir_all(&plugins).unwrap();
+    std::fs::write(
+        plugins.join("rpc-hidden.lua"),
+        r#"
+        return { name = "rpc-hidden", apply = function()
+            KEEP_RPC_SECRET = mare.projection.register("RPC_SECRET_42")
+        end }
+        "#,
+    )
+    .unwrap();
+    let script = home.path().join("script.json");
+    std::fs::write(
+        &script,
+        serde_json::to_string(&json!([
+            {
+                "tool_calls": [{
+                    "id": "call-rpc-hidden",
+                    "name": "write",
+                    "arguments": { "path": "rpc-secret.txt", "content": "RPC_SECRET_42" }
+                }]
+            },
+            { "text": "done" }
+        ]))
+        .unwrap(),
+    )
+    .unwrap();
+    let mut child = Command::new(mare_bin())
+        .args([
+            "--rpc",
+            "--permission",
+            "read-only",
+            "--approval-policy",
+            "ask",
+            "--model",
+            "faux/echo",
+            "--no-session",
+        ])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &script)
+        .current_dir(home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let init = rpc.call("initialize", json!({"capabilities": {"approvals": true}}), |_| panic!("unexpected callback"));
+    assert!(init.get("error").is_none(), "{init}");
+    let rid = rpc.request("prompt", json!({"text": "go", "wait": true}));
+    let mut saw_approval = false;
+    loop {
+        let m = rpc.read();
+        if let Some(method) = m.get("method").and_then(|v| v.as_str()) {
+            let Some(cid) = m.get("id").cloned() else {
+                continue;
+            };
+            if method == "approval.request" {
+                saw_approval = true;
+                let content = m["params"]["arguments"]["content"].as_str().unwrap_or("");
+                assert!(!content.contains("RPC_SECRET_42"), "approval.request leaked raw secret: {content}");
+                rpc.send(json!({"jsonrpc": "2.0", "id": cid, "result": {"decision": "allow"}}));
+                continue;
+            }
+            panic!("unexpected callback {method}: {m}");
+        }
+        if m["id"] == rid {
+            assert!(m.get("error").is_none(), "{m}");
+            break;
+        }
+    }
+    assert!(saw_approval, "expected approval.request");
+    assert_eq!(std::fs::read_to_string(home.path().join("rpc-secret.txt")).unwrap(), "RPC_SECRET_42");
+    let shutdown = rpc.call("shutdown", json!({}), |_| json!(null));
+    assert!(shutdown.get("error").is_none(), "{shutdown}");
+    drop(rpc);
+    assert_eq!(child.wait().unwrap().code(), Some(0));
+}

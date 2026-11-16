@@ -366,6 +366,21 @@ return function(D)
 	-- One writer boundary for ordinary entries and atomic input/compaction batches. All
 	-- yielding preparation stays private; the native append and complete publication do not yield.
 	local function write_batch(entries, options, validate, publication)
+		local projected = {}
+		local proj_lossy = false
+		local ok_proj, proj_err = pcall(function()
+			for i, entry in ipairs(entries) do
+				local item, item_lossy = mare.projection.project(entry, { lossy = true })
+				projected[i] = item
+				if item_lossy then
+					proj_lossy = true
+				end
+			end
+		end)
+		if not ok_proj then
+			return nil, proj_err
+		end
+		entries = projected
 		local failure = poison_reason()
 		if failure then
 			return nil, failure
@@ -428,7 +443,9 @@ return function(D)
 				if not ok_append then
 					return nil, append_err, true
 				end
-				warn_lossy_utf8(lossy)
+				warn_lossy_utf8(lossy or proj_lossy)
+			else
+				warn_lossy_utf8(proj_lossy)
 			end
 			-- A committed batch cannot be rolled back by a failed or yielding replacement
 			-- service. The canonical native guard poisons before exposing that failure.

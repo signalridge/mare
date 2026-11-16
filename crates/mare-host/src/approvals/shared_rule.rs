@@ -44,34 +44,45 @@ pub(crate) fn shares_parent_rules(spec: &J) -> bool {
     spec.get("config").and_then(|c| c.get("plugins")).and_then(|p| p.get("permissions")).is_none()
 }
 
-/// Parent side: the parent's `permissions` plugin judges the call by its rules. Any failure is
-/// "no rule decides" (no escalation; an approval request then asks as usual).
-pub(crate) async fn evaluate(host: &Host, call: &J, info: &J) -> Option<J> {
+/// Parent side: the parent's `permissions` plugin judges the call by its rules.
+/// Returns `Ok(None)` when no rule decides (or permissions is not loaded), and `Err` if
+/// rule evaluation fails so callers fail closed.
+pub(crate) async fn evaluate(host: &Host, call: &J, info: &J) -> Result<Option<J>, String> {
+    let Some(svc) = host.service_table("permissions") else {
+        return Ok(None);
+    };
     let lua = host.lua();
-    let svc = host.service_table("permissions")?;
-    let f: Function = svc.get("rule_verdict").ok()?;
-    let v: Value = f
-        .call_async((svc, Value::Nil, json_to_lua_lossless(lua, call).ok()?, json_to_lua_lossless(lua, info).ok()?))
-        .await
-        .ok()?;
-    let v = lua_to_json(lua, v).ok()?;
-    matches!(v.get("decision").and_then(|d| d.as_str()), Some("allow" | "deny")).then_some(v)
+    let f: Function = svc.get("rule_verdict").map_err(|e| format!("missing rule_verdict: {e}"))?;
+    let call_lua = json_to_lua_lossless(lua, call).map_err(|e| e.to_string())?;
+    let info_lua = json_to_lua_lossless(lua, info).map_err(|e| e.to_string())?;
+    let v: Value = f.call_async((svc, Value::Nil, call_lua, info_lua)).await.map_err(|e| e.to_string())?;
+    if v.is_nil() {
+        return Ok(None);
+    }
+    let v = lua_to_json(lua, v).map_err(|e| e.to_string())?;
+    match v.get("decision").and_then(|d| d.as_str()) {
+        Some("allow" | "deny") => Ok(Some(v)),
+        Some("ask") | None if v.is_null() => Ok(None),
+        _ => Err("unexpected permission rule verdict".into()),
+    }
 }
 
 /// Parent side, a child's approval request: resolved by the parent's rules like a fresh call
 /// (allow: no dialog, `rule_lift` carries the sandbox for the child's host; deny: refused), or
-/// `None` to ask as usual.
-pub(crate) async fn resolve_request(host: &Host, shares: bool, call: &J, info: &J) -> Option<J> {
+/// `Ok(None)` to ask as usual, or `Err` if the parent rule check failed.
+pub(crate) async fn resolve_request(host: &Host, shares: bool, call: &J, info: &J) -> Result<Option<J>, String> {
     if !shares {
-        return None;
+        return Ok(None);
     }
-    let v = evaluate(host, call, info).await?;
-    Some(match v["decision"].as_str() {
+    let Some(v) = evaluate(host, call, info).await? else {
+        return Ok(None);
+    };
+    Ok(Some(match v["decision"].as_str() {
         Some("allow") => serde_json::json!({ "decision": "allow", "grant": "allow",
             "reason": "allowed by a permission rule", "rule_lift": v.get("sandbox").cloned().unwrap_or(J::Null) }),
         _ => serde_json::json!({ "decision": "deny",
             "reason": v.get("reason").and_then(|r| r.as_str()).unwrap_or("forbidden by a permission rule") }),
-    })
+    }))
 }
 
 /// Child side: lift the inherited ceiling for this one call to the sandbox a parent rule grants

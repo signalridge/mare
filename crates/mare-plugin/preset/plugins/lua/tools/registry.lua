@@ -39,6 +39,24 @@ return function(D)
 			def.idempotent = def.side_effect == "read"
 		end
 		def.unconfined = def.unconfined == true
+		if def.sensitive_inputs ~= nil then
+			assert(type(def.sensitive_inputs) == "table", "sensitive_inputs must be a string list")
+			local fields, seen, count = {}, {}, 0
+			for index, field in pairs(def.sensitive_inputs) do
+				assert(
+					type(index) == "number"
+						and index % 1 == 0
+						and index > 0
+						and type(field) == "string"
+						and field ~= ""
+						and not seen[field],
+					"sensitive_inputs must be a unique dense string list"
+				)
+				fields[index], seen[field], count = field, true, count + 1
+			end
+			assert(count == #fields, "sensitive_inputs must be a dense string list")
+			def.sensitive_inputs = fields
+		end
 	end
 
 	local function compile_schema(name, params, param_order)
@@ -176,6 +194,9 @@ return function(D)
 		end
 		if type(def.param_order) == "table" then
 			copy.param_order = table.copy(def.param_order)
+		end
+		if def.sensitive_inputs then
+			copy.sensitive_inputs = table.copy(def.sensitive_inputs)
 		end
 		if type(def.freeform) == "table" then
 			copy.freeform = table.copy(def.freeform)

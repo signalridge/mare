@@ -180,8 +180,10 @@ pub fn install(lua: &Lua, env: &Env) -> mlua::Result<Table> {
     net_unix::install(lua, &mare)?;
     peers::install(lua, &mare)?;
     codec::install(lua, &mare)?;
+    approval::install(lua, &mare)?;
     streaming::install(lua, &mare)?;
     text::install(lua, &mare, env.cwd.clone())?;
+    mare_binding::projection::install(lua, &mare)?;
     store::install(lua, &mare)?;
     let ui_table: Table = lua.load(&*ui_prelude()).set_name("@preset/ui_prelude.lua").eval()?;
     ui::install(lua, &mare, ui_table, env.ui.clone())?;
@@ -368,11 +370,21 @@ fn text_only_loaders(lua: &Lua) -> mlua::Result<()> {
             name,
             lua.create_function(move |lua, args: mlua::MultiValue| {
                 let mut a = args.into_vec();
+                if name == "load"
+                    && let Some(mlua::Value::String(chunk_name)) = a.get(1)
+                    && mare_binding::approval::is_reserved_chunk_name(lua, &chunk_name.to_str()?)
+                {
+                    return Err(mlua::Error::runtime("cannot load chunk with reserved builtin name"));
+                }
                 if name == "loadfile"
                     && let Some(arg) = a.first().filter(|v| !matches!(v, mlua::Value::Nil))
                     && let Some(path) = lua.coerce_string(arg.clone())?
                 {
-                    mare_binding::exec_ctx::check_process_path(lua, "read", &path.to_str()?)?;
+                    let path_str = path.to_str()?;
+                    if mare_binding::approval::is_reserved_chunk_name(lua, &format!("@{path_str}")) {
+                        return Err(mlua::Error::runtime("cannot load reserved builtin file"));
+                    }
+                    mare_binding::exec_ctx::check_process_path(lua, "read", &path_str)?;
                 }
                 if a.len() < mode_at {
                     a.resize(mode_at, mlua::Value::Nil);

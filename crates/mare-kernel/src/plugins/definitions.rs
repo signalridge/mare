@@ -125,6 +125,9 @@ impl Kernel {
         let normal = env.metatable();
         env.set_metatable(Some(top_level_guard(lua)?))?;
         let chunk_name = src.chunk_name();
+        if src.origin == Origin::Builtin && src.name_hint == "approvals" {
+            mare_shared::trusted_callers::allow_snapshot_caller(lua, &chunk_name);
+        }
         let file = chunk_name.trim_start_matches('@');
         let value =
             lua.load(&code[..]).set_mode(mode).set_name(&chunk_name).set_environment(env.clone()).eval::<Value>();

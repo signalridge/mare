@@ -303,7 +303,17 @@ fn title_search_updated_at_sort_gz_and_over_32mib_corpus() {
         let predicate = req.filters.clone().unwrap_or_default();
         let (eligible, headers, disk_sources, incomplete) =
             build_eligible_sources(&scope, &cancel, &req, false, &[], &predicate).unwrap();
-        let page = search_sources(eligible, &headers, &disk_sources, incomplete, req, false, &cancel).unwrap();
+        let page = search_sources(
+            eligible,
+            &headers,
+            &disk_sources,
+            incomplete,
+            req,
+            false,
+            &cancel,
+            &crate::projection::JsonProjector::default(),
+        )
+        .unwrap();
         found.extend(page["hits"].as_array().unwrap().iter().cloned());
         if let Some(c) = page["cursor"].as_str() {
             cursor = Some(c.to_owned());
@@ -324,7 +334,17 @@ fn title_search_updated_at_sort_gz_and_over_32mib_corpus() {
     let predicate = Filters::default();
     let (eligible, headers, disk_sources, incomplete) =
         build_eligible_sources(&scope, &cancel, &title_req, false, &[], &predicate).unwrap();
-    let page = search_sources(eligible, &headers, &disk_sources, incomplete, title_req, false, &cancel).unwrap();
+    let page = search_sources(
+        eligible,
+        &headers,
+        &disk_sources,
+        incomplete,
+        title_req,
+        false,
+        &cancel,
+        &crate::projection::JsonProjector::default(),
+    )
+    .unwrap();
     assert_eq!(page["hits"].as_array().unwrap().len(), 1);
     assert_eq!(page["hits"][0]["title"], "Alpha Roadmap");
     assert_eq!(page["hits"][0]["updated_at"], 999);

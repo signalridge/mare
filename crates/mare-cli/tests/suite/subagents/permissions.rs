@@ -90,7 +90,7 @@ async fn a_child_approval_reaches_the_parent_with_its_origin_and_allow_runs() {
         ) = eval(
             &h,
             r#"local result
-               C:on("tool/approval-result", function(ev) result = ev end)
+               C:on_local("tool/approval-result", function(ev) result = ev end)
                LISTEN()
                SPAWN({ prompt = "write the a file\nmore detail", label = "explorer", permission = "read-only" })
                local o = ASKED[1].origin
@@ -118,8 +118,11 @@ async fn parent_approval_sandbox_constraints_are_enforced_in_the_child() {
         let asked: usize = eval(
             &h,
             r#"
-            local n = 0
-            C:on("tool/approval", function() n = n + 1; return { decision = "allow", sandbox = "read-only" } end)
+            local n, seen = 0, {}
+            C:on("tool/approval", function(call)
+                if not seen[call.id] then seen[call.id] = true; n = n + 1 end
+                return { decision = "allow", sandbox = "read-only" }
+            end)
             SPAWN({ prompt = "write constrained" })
             return n"#,
         )
@@ -215,20 +218,24 @@ async fn the_parent_dialog_shows_the_child_and_its_answer_is_honoured() {
             &h,
             r#"local title
                mare.ui.connected = function() return true end
-               mare.ui.select = function(o) title = o.title return 1 end -- "Allow once"
+               mare.ui.approve = function(o)
+                   title = (o.wait_title or "") .. " " .. (o.approval_arguments and o.approval_arguments.path or "")
+                   return "allow"
+               end -- "Allow once"
                SPAWN({ prompt = "write t", label = "explorer", run_id = "7", permission = "read-only" })
                return title"#,
         )
         .await;
-        assert!(title.starts_with("[explorer · run 7 · write t] Allow write: t.txt"), "{title}");
+        assert!(title.starts_with("[explorer · run 7 · write t] Allow write?") && title.contains("t.txt"), "{title}");
         assert!(env.cwd.join("t.txt").exists());
         h.shutdown().await;
     })
     .await
 }
 
-/// Deny in the parent's dialog asks why (as the main approval box does); the reason reaches the
-/// child's tool result. Esc on the reason prompt leaves the plain "denied by the user".
+/// Deny in the parent's `mare.ui.approve` dialog asks why via `mare.ui.input` (visible TUI
+/// option labels and keys are verified in `suite::tui::dialogs`); the reason reaches the child's
+/// tool result, and `nil` (Esc) on the reason prompt leaves the plain "denied by the user".
 #[tokio::test]
 async fn a_child_approval_denied_with_a_reason_tells_the_child_why() {
     local(async {
@@ -238,7 +245,7 @@ async fn a_child_approval_denied_with_a_reason_tells_the_child_why() {
             &h,
             r#"local items, prompt
                mare.ui.connected = function() return true end
-               mare.ui.select = function(o) items = table.concat(o.items, "|") return nil, nil, "n" end
+               mare.ui.approve = function(o) items = table.concat(o.choices, "|") return "deny" end
                mare.ui.input = function(o) prompt = o.title return "  use the scratch dir \n" end
                local o = { prompt = "write w", label = "explorer", permission = "read-only",
                            cwd = CWD, no_session = true }
@@ -247,7 +254,7 @@ async fn a_child_approval_denied_with_a_reason_tells_the_child_why() {
                return items, prompt, mare.json.encode(res.messages)"#,
         )
         .await;
-        assert!(items.contains("Deny, and tell the sub-agent why (n)"), "{items}");
+        assert_eq!(items, "allow|allow_session|allow_amend|deny|abort", "exact child approval choices");
         assert!(prompt.starts_with("Tell the sub-agent why"), "{prompt}");
         assert!(messages.contains("denied by the user: use the scratch dir. Do not retry"), "{messages}");
         assert!(!env.cwd.join("w.txt").exists());
@@ -273,7 +280,7 @@ async fn headless_with_nobody_to_answer_denies_a_child_approval() {
         let (decision, origin): (String, String) = eval(
             &h,
             r#"local result
-               C:on("tool/approval-result", function(ev) result = ev end)
+               C:on_local("tool/approval-result", function(ev) result = ev end)
                SPAWN({ prompt = "write h", label = "explorer" })
                return result.decision, result.origin.label"#,
         )
@@ -295,7 +302,7 @@ async fn concurrent_child_approvals_are_queued_not_lost() {
         let (asked, max_open, labels): (usize, usize, String) = eval(
             &h,
             r#"local open, max_open, labels = 0, 0, {}
-               C:on("tool/approval", function(call)
+               C:on("tool/approval-host", function(call)
                    open = open + 1
                    max_open = math.max(max_open, open)
                    labels[#labels + 1] = call.origin.label

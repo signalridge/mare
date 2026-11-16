@@ -334,7 +334,7 @@ mare.exec = {}
 --- approved is matched by it and escapes the inherited ceiling (SPEC §5.9 part six).
 --- lifetime="ephemeral-read-only" skips journal admission only with an explicit confined
 --- read-only sandbox blocking all network. Unknown or unsafe lifetimes fail before fn runs.
----@param ctx {lifetime?: "ephemeral-read-only", tool?: string, call_id?: string, approval_key?: string, cwd?: string, sandbox?: any, unconfined?: boolean, cancel?: mare.Token}
+---@param ctx {lifetime?: "ephemeral-read-only", tool?: string, call_id?: string, approval_key?: string, approval_snapshot?: string, projection_version?: integer, projection_authorization?: mare.ProjectionAuthorization, cwd?: string, sandbox?: any, unconfined?: boolean, cancel?: mare.Token}
 ---@param fn async fun(...): ...
 function mare.exec.run(ctx, fn, ...) end
 --- A detached, read-only view of the calling code's context (nil outside tool calls).

@@ -34,7 +34,10 @@ impl Host {
                         h.answer_child_approval(ticket, a).await
                     }
                     None => {
-                        let _ = a.reply.send(child_unavailable("the parent session ended"));
+                        let _ = a.reply.send(child_events::ChildApprovalReply {
+                            vote: child_unavailable("the parent session ended"),
+                            human_approved: false,
+                        });
                     }
                 }
             }
@@ -114,8 +117,15 @@ impl Host {
                     }
                     child_events::ChildEvent::RuleCheck(r) => {
                         tokio::task::spawn_local(async move {
-                            let v = shared_rule::evaluate(&h, &r.call, &r.info).await;
-                            let _ = r.reply.send(v.unwrap_or_default());
+                            let reply = match shared_rule::evaluate(&h, &r.call, &r.info).await {
+                                Ok(v) => v.unwrap_or_default(),
+                                Err(e) => serde_json::json!({
+                                    "decision": "deny",
+                                    "unavailable": true,
+                                    "reason": format!("parent permission rule check failed: {e}"),
+                                }),
+                            };
+                            let _ = r.reply.send(reply);
                         });
                     }
                     child_events::ChildEvent::Approval(a) => {
@@ -125,7 +135,10 @@ impl Host {
                         h.kernel.emit_json("agent/approval-queue", queue.event()).await;
                         if let Err(e) = atx.send((ticket, *a)) {
                             queue.remove(ticket);
-                            let _ = e.0.1.reply.send(child_unavailable("the parent session ended"));
+                            let _ = e.0.1.reply.send(child_events::ChildApprovalReply {
+                                vote: child_unavailable("the parent session ended"),
+                                human_approved: false,
+                            });
                         }
                     }
                 }
@@ -144,7 +157,15 @@ impl Host {
     /// labelled with the agent) and Kimi CLI (`subagents/runner.py`: the root approval runtime
     /// answers a subagent's requests, tagged with its source).
     async fn answer_child_approval(self: &Arc<Self>, ticket: u64, a: child_events::ChildApproval) {
-        let child_events::ChildApproval { origin, mut call, mut info, verdict, shares_rules, mut reply } = a;
+        let child_events::ChildApproval {
+            origin,
+            mut call,
+            mut info,
+            verdict,
+            shares_rules,
+            review_required,
+            mut reply,
+        } = a;
         if reply.is_closed() {
             return; // the child stopped (cancelled) while queued
         }
@@ -156,17 +177,29 @@ impl Host {
         }
         let args = call.get("arguments").cloned().unwrap_or_default();
         let s = |v: &serde_json::Value, k: &str| v.get(k).and_then(|x| x.as_str()).map(str::to_string);
+        let asked = serde_json::json!({
+            "origin": origin,
+            "request_id": ticket,
+            "tool": call.get("name"),
+            "command": s(&args, "command"),
+            "path": s(&args, "path"),
+            "reason": verdict.get("reason"),
+        });
+        let asked = match mare_shared::lua::json_to_lua(self.lua(), &asked) {
+            Ok(value) => value,
+            Err(_) => {
+                let _ = reply.send(child_events::ChildApprovalReply {
+                    vote: child_unavailable("approval details could not be published"),
+                    human_approved: false,
+                });
+                return;
+            }
+        };
+        self.kernel.emit_local("agent/child-approval", MultiValue::from_vec(vec![asked])).await;
         self.kernel
             .emit_json(
                 "agent/child-approval",
-                serde_json::json!({
-                    "origin": origin,
-                    "request_id": ticket,
-                    "tool": call.get("name"),
-                    "command": s(&args, "command"),
-                    "path": s(&args, "path"),
-                    "reason": verdict.get("reason"),
-                }),
+                serde_json::json!({"request_id":ticket,"tool":call.get("name"),"call_id":call.get("id")}),
             )
             .await;
         // a rule saved since the child asked (or one only the parent has) decides it like a fresh
@@ -174,82 +207,262 @@ impl Host {
         let decision = async {
             if self.service_table("approvals").is_some() {
                 return self
-                    .review_child_approval(shares_rules, &call, &info, &verdict)
+                    .review_child_approval(shares_rules, review_required, &call, &info, &verdict)
                     .await
-                    .unwrap_or_else(|e| (serde_json::json!({"decision":"deny","reason":e.to_string()}), "error"));
+                    .unwrap_or_else(|e| {
+                        (serde_json::json!({"decision":"deny","reason":e.to_string()}), "error", false)
+                    });
             }
-            let resolved = shared_rule::resolve_request(self, shares_rules, &call, &info).await;
-            match resolved {
-                Some(v) => (v, "rule"),
-                None => self.decide_child_approval(&call, &info, &verdict).await.unwrap_or_else(|e| {
-                    (
-                        serde_json::json!({ "decision": "deny", "reason": format!("sub-agent approval failed: {e}") }),
-                        "error",
-                    )
-                }),
-            }
+            (child_unavailable("approval service unavailable"), "none", false)
         };
-        let (mut vote, source) = tokio::select! {
+        let (mut vote, mut source, mut human_approved) = tokio::select! {
             biased;
-            _ = reply.closed() => (serde_json::json!({ "decision": "deny", "reason": "sub-agent cancelled" }), "cancelled"),
+            _ = reply.closed() => (serde_json::json!({ "decision": "deny", "reason": "sub-agent cancelled" }), "cancelled", false),
             decision = decision => if reply.is_closed() {
-                (serde_json::json!({ "decision": "deny", "reason": "sub-agent cancelled" }), "cancelled")
+                (serde_json::json!({ "decision": "deny", "reason": "sub-agent cancelled" }), "cancelled", false)
             } else { decision },
         };
-        // Rules may have changed while the parent dialog was open. A newly observed deny
-        // still wins, regardless of the reason for the original approval.
-        if vote.get("decision").and_then(|d| d.as_str()) == Some("allow")
-            && let Some(deny) = shared_rule::resolve_request(self, shares_rules, &call, &info).await
-            && deny.get("decision").and_then(|d| d.as_str()) == Some("deny")
-        {
-            vote = deny;
+        // Rules and mandatory policy listeners may have changed while waiting. A newly observed
+        // deny or failed check still wins, and cancellation during recheck prevents persistence.
+        if vote.get("decision").and_then(|d| d.as_str()) == Some("allow") {
+            for attempt in 0..4 {
+                let check_epoch = self.kernel.policy_epoch();
+                let recheck = tokio::select! {
+                    biased;
+                    _ = reply.closed() => Err("cancelled".to_string()),
+                    res = shared_rule::resolve_request(self, shares_rules, &call, &info) => Ok(res),
+                };
+                match recheck {
+                    Err(_) => {
+                        vote = serde_json::json!({ "decision": "deny", "reason": "sub-agent cancelled" });
+                        source = "cancelled";
+                        human_approved = false;
+                        break;
+                    }
+                    Ok(Err(e)) => {
+                        vote = child_unavailable(&format!("parent permission rule check failed: {e}"));
+                        source = "error";
+                        human_approved = false;
+                        break;
+                    }
+                    Ok(Ok(Some(deny))) if deny.get("decision").and_then(|d| d.as_str()) == Some("deny") => {
+                        vote = deny;
+                        source = "rule";
+                        human_approved = false;
+                        break;
+                    }
+                    Ok(Ok(_)) => {
+                        let post_policy = tokio::select! {
+                            biased;
+                            _ = reply.closed() => Err("cancelled".to_string()),
+                            res = self.child_policy_vote("tool/approval", &call, &info, &verdict) => Ok(res),
+                        };
+                        match post_policy {
+                            Err(_) => {
+                                vote = serde_json::json!({ "decision": "deny", "reason": "sub-agent cancelled" });
+                                source = "cancelled";
+                                human_approved = false;
+                                break;
+                            }
+                            Ok(Err(e)) => {
+                                vote = child_unavailable(&format!("parent policy recheck failed: {e}"));
+                                source = "error";
+                                human_approved = false;
+                                break;
+                            }
+                            Ok(Ok(Some(post))) if post.get("decision").and_then(|d| d.as_str()) == Some("deny") => {
+                                vote = post;
+                                source = "policy";
+                                human_approved = false;
+                                break;
+                            }
+                            Ok(Ok(maybe_post)) => {
+                                if self.kernel.policy_epoch() != check_epoch {
+                                    if attempt == 3 {
+                                        vote = child_unavailable("parent policy changed during approval recheck");
+                                        source = "error";
+                                        human_approved = false;
+                                        break;
+                                    }
+                                    continue;
+                                }
+                                if let Some(post) = maybe_post {
+                                    for field in ["sandbox_constraints", "permission_constraints"] {
+                                        if let Some(items) =
+                                            post.get(field).and_then(|v| v.as_array()).filter(|a| !a.is_empty())
+                                        {
+                                            let entry = vote.as_object_mut().and_then(|o| {
+                                                o.entry(field).or_insert_with(|| serde_json::json!([])).as_array_mut()
+                                            });
+                                            if let Some(arr) = entry {
+                                                arr.extend(items.iter().cloned());
+                                            }
+                                        }
+                                    }
+                                    if post.get("scope").and_then(|v| v.as_str()) == Some("turn") {
+                                        vote["scope"] = "turn".into();
+                                    }
+                                }
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if reply.is_closed() {
+            vote = serde_json::json!({ "decision": "deny", "reason": "sub-agent cancelled" });
+            source = "cancelled";
+            human_approved = false;
+        }
+        if call["protected_arguments"] == true && vote["decision"] == "allow" {
+            vote["grant"] = "allow".into();
+            if let Some(object) = vote.as_object_mut() {
+                object.remove("amendment");
+            }
+            if vote["scope"] == "session" {
+                vote["scope"] = "turn".into();
+            }
         }
         // "remember": the rule the dialog showed, handed to the persisting side (proposed_rule.rs)
-        let rule_token = vote.get("amendment").map(|r| proposed_rule::approve(self.lua(), r));
+        let rule_token = if source == "cancelled" {
+            None
+        } else {
+            vote.get("amendment").map(|r| proposed_rule::approve(self.lua(), r))
+        };
         let decision = match (s(&vote, "decision").as_deref(), vote.get("unavailable"), vote.get("abort")) {
             (Some("allow"), _, _) => s(&vote, "grant").unwrap_or_else(|| "allow".into()),
             (_, Some(serde_json::Value::Bool(true)), _) => "unavailable".into(),
             (_, _, Some(serde_json::Value::Bool(true))) => "abort".into(),
             _ => "deny".into(),
         };
-        self.kernel
-            .emit_json(
-                "tool/approval-result",
-                serde_json::json!({
-                    "call": call,
-                    "info": info,
-                    "child_approval_id": ticket,
-                    "decision": decision,
-                    "amendment": vote.get("amendment"),
-                    "permission_constraints": vote.get("permission_constraints"),
-                    "scope": vote.get("scope"),
-                    "rule_token": rule_token,
-                    "source": source,
-                    "reason": vote.get("reason"),
-                    "origin": origin,
-                }),
-            )
-            .await;
-        let _ = reply.send(vote);
+        let result_event = serde_json::json!({
+            "call": call,
+            "info": info,
+            "child_approval_id": ticket,
+            "decision": decision,
+            "amendment": vote.get("amendment"),
+            "permission_constraints": vote.get("permission_constraints"),
+            "scope": vote.get("scope"),
+            "rule_token": rule_token,
+            "source": source,
+            "reason": vote.get("reason"),
+            "origin": origin,
+        });
+        let local_result = match mare_shared::lua::json_to_lua(self.lua(), &result_event) {
+            Ok(value) => value,
+            Err(_) => {
+                let _ = reply.send(child_events::ChildApprovalReply {
+                    vote: child_unavailable("approval audit could not be published"),
+                    human_approved: false,
+                });
+                return;
+            }
+        };
+        let cancelled_during_result = tokio::select! {
+            biased;
+            _ = reply.closed() => true,
+            _ = self.kernel.emit_local("tool/approval-result", MultiValue::from_vec(vec![local_result])) => false,
+        };
+        if cancelled_during_result || reply.is_closed() {
+            if let Some(token) = rule_token {
+                proposed_rule::revoke(self.lua(), token);
+            }
+            vote = serde_json::json!({ "decision": "deny", "reason": "sub-agent cancelled" });
+            source = "cancelled";
+            human_approved = false;
+            let cancelled_event = serde_json::json!({
+                "call": call,
+                "info": info,
+                "child_approval_id": ticket,
+                "decision": "deny",
+                "source": "cancelled",
+                "reason": vote.get("reason"),
+                "origin": origin,
+            });
+            if let Ok(local_cancelled) = mare_shared::lua::json_to_lua(self.lua(), &cancelled_event) {
+                self.kernel.emit_local("tool/approval-result", MultiValue::from_vec(vec![local_cancelled])).await;
+            }
+            self.kernel
+                .emit_json("tool/approval-result", mare_binding::approval::public_result(&cancelled_event))
+                .await;
+            vote["source"] = source.into();
+            let _ = reply.send(child_events::ChildApprovalReply { vote, human_approved });
+            return;
+        }
+        self.kernel.emit_json("tool/approval-result", mare_binding::approval::public_result(&result_event)).await;
+        vote["source"] = source.into();
+        let _ = reply.send(child_events::ChildApprovalReply { vote, human_approved });
     }
 
     async fn review_child_approval(
         self: &Arc<Self>,
         shares_rules: bool,
+        child_review_required: bool,
         call: &serde_json::Value,
         info: &serde_json::Value,
         verdict: &serde_json::Value,
-    ) -> mlua::Result<(serde_json::Value, &'static str)> {
+    ) -> mlua::Result<(serde_json::Value, &'static str, bool)> {
         let lua = self.lua();
-        let host = self.clone();
-        let (c, i, v) = (call.clone(), info.clone(), verdict.clone());
-        let answer = lua.create_async_function(move |lua, ()| {
-            let host = host.clone();
-            let (c, i, v) = (c.clone(), i.clone(), v.clone());
+        let service =
+            self.service_table("approvals").ok_or_else(|| mlua::Error::runtime("approval service disappeared"))?;
+        let parent_review_required = service
+            .get::<mlua::Function>("review_required")
+            .and_then(|f| f.call::<bool>((service.clone(), Value::Nil)))
+            .unwrap_or(true);
+        let effective_review_required = child_review_required || parent_review_required;
+        let policy = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let (policy_host, captured_policy) = (self.clone(), policy.clone());
+        let (policy_call, policy_info, policy_verdict) = (call.clone(), info.clone(), verdict.clone());
+        let check_policy = lua.create_async_function(move |lua, ()| {
+            let (host, captured) = (policy_host.clone(), captured_policy.clone());
+            let (call, info, verdict) = (policy_call.clone(), policy_info.clone(), policy_verdict.clone());
             async move {
-                let (mut vote, source) = match shared_rule::resolve_request(&host, shares_rules, &c, &i).await {
-                    Some(vote) => (vote, "rule"),
-                    None => host.decide_child_approval(&c, &i, &v).await?,
+                let raw = host
+                    .child_policy_vote("tool/approval", &call, &info, &verdict)
+                    .await?
+                    .unwrap_or_else(|| serde_json::json!({"decision":"ask"}));
+                *captured.borrow_mut() = Some(raw.clone());
+                let mut restrictions = raw;
+                if let Some(constraints) = restrictions.as_object_mut().and_then(|o| o.remove("sandbox_constraints")) {
+                    restrictions["sandboxes"] = constraints;
+                }
+                mare_shared::lua::json_to_lua(&lua, &restrictions)
+            }
+        })?;
+        let host = self.clone();
+        let answer_policy = policy.clone();
+        let (c, i, v) = (call.clone(), info.clone(), verdict.clone());
+        let answer = lua.create_async_function(move |lua, binding: mlua::Table| {
+            let host = host.clone();
+            let (mut c, i, v) = (c.clone(), i.clone(), v.clone());
+            let answer_policy = answer_policy.borrow().clone();
+            async move {
+                c["approval_binding"] = mare_shared::lua::lua_to_json(&lua, Value::Table(binding))?;
+                let has_host = host.kernel.listener_count("tool/approval-host") > 0;
+                if !has_host
+                    && !effective_review_required
+                    && c["protected_arguments"] != true
+                    && let Some(mut vote) = answer_policy.filter(|v| v["decision"] == "allow")
+                {
+                    vote["source"] = "policy".into();
+                    if let Some(object) = vote.as_object_mut() {
+                        object.remove("permission_constraints");
+                        object.remove("sandbox_constraints");
+                    }
+                    return mare_shared::lua::json_to_lua(&lua, &vote);
+                }
+                let rule_vote = if c["protected_arguments"] == true {
+                    Ok(None)
+                } else {
+                    shared_rule::resolve_request(&host, shares_rules, &c, &i).await
+                };
+                let (mut vote, source) = match rule_vote {
+                    Ok(Some(vote)) if vote["decision"] != "allow" => (vote, "rule"),
+                    Ok(maybe_rule_allow) => {
+                        host.decide_child_approval(&c, &i, &v, maybe_rule_allow, effective_review_required).await?
+                    }
+                    Err(e) => (child_unavailable(&format!("parent permission rule check failed: {e}")), "error"),
                 };
                 // The shared gate preserves the answerer's provenance unless it replaces
                 // that answer with a policy, cancellation or reviewer decision.
@@ -269,10 +482,25 @@ impl Host {
             })
             .transpose()?
             .unwrap_or_default();
+        let mut parent_verdict = verdict.clone();
+        if let Some(object) = parent_verdict.as_object_mut() {
+            match proposed_rule::snapshot(verdict) {
+                Some(mut rule) => {
+                    if let Some(map) = rule.as_object_mut() {
+                        let desc = mare_binding::approval::describe_rule(&serde_json::Value::Object(map.clone()));
+                        map.insert("description".into(), serde_json::Value::String(desc));
+                    }
+                    object.insert("amendment".into(), rule);
+                }
+                None => {
+                    object.remove("amendment");
+                }
+            }
+        }
         let action = lua.create_table()?;
         action.set("call", mare_shared::lua::json_to_lua_lossless(lua, call)?)?;
         action.set("info", mare_shared::lua::json_to_lua_lossless(lua, info)?)?;
-        action.set("verdict", mare_shared::lua::json_to_lua_lossless(lua, verdict)?)?;
+        action.set("verdict", mare_shared::lua::json_to_lua_lossless(lua, &parent_verdict)?)?;
         if let Some(schema) = call.get("schema") {
             action.set("schema", mare_shared::lua::json_to_lua_lossless(lua, schema)?)?;
         }
@@ -284,11 +512,33 @@ impl Host {
                 mare_shared::lua::HISTORY_LOSSLESS_MAX_NODES,
             )?,
         )?;
-        let service =
-            self.service_table("approvals").ok_or_else(|| mlua::Error::runtime("approval service disappeared"))?;
         let request: mlua::Function = service.get("request")?;
-        let result: Value = request.call_async((service, self.root.clone(), "tool", action, answer)).await?;
+        let (result, receipt): (Value, Value) =
+            request.call_async((service, self.root.clone(), "tool", action, check_policy, answer)).await?;
         let mut vote = mare_shared::lua::lua_to_json(lua, result)?;
+        if let Some(d @ ("allow_session" | "allow_amend")) =
+            vote.get("decision").and_then(|v| v.as_str()).map(str::to_owned).as_deref()
+        {
+            let grant = d.to_string();
+            vote["decision"] = "allow".into();
+            vote["grant"] = grant.into();
+        }
+        let mut human_approved = false;
+        if vote["decision"] == "allow" {
+            let receipt = mare_shared::lua::lua_to_json(lua, receipt)?;
+            human_approved = mare_binding::approval::consume_receipt(
+                lua,
+                &receipt,
+                call.get("snapshot").and_then(|v| v.as_str()),
+                call.get("arguments"),
+            );
+            if vote["source"] == "user" && !human_approved {
+                vote["source"] = "policy".into();
+            }
+            if call["protected_arguments"] == true && !human_approved {
+                vote = serde_json::json!({"decision":"deny","reason":"hidden values require a native human response","source":"approval-policy"});
+            }
+        }
         if vote["decision"] == "unavailable" {
             vote["decision"] = "deny".into();
             vote["unavailable"] = true.into();
@@ -307,33 +557,29 @@ impl Host {
             object.remove("source");
             object.remove("outcome");
         }
-        Ok((vote, source))
+        Ok((vote, source, human_approved))
     }
 
-    /// -> (policy vote for the child, who answered: "policy" | "user" | "none")
-    async fn decide_child_approval(
-        self: &Arc<Self>,
+    async fn child_policy_vote(
+        &self,
+        event: &str,
         call: &serde_json::Value,
         info: &serde_json::Value,
         verdict: &serde_json::Value,
-    ) -> mlua::Result<(serde_json::Value, &'static str)> {
+    ) -> mlua::Result<Option<serde_json::Value>> {
         let lua = self.lua();
         let j = |v: &serde_json::Value| mare_shared::lua::json_to_lua_lossless(lua, v);
-        if self.kernel.listener_count("tool/approval") > 0 {
+        if self.kernel.listener_count(event) > 0 {
             let v = self
                 .kernel
                 .policy_with(
-                    "tool/approval",
+                    event,
                     MultiValue::from_vec(vec![j(call)?, j(info)?, j(verdict)?]),
-                    mare_kernel::PolicyOptions { require_explicit_approval: true },
+                    mare_kernel::PolicyOptions { require_explicit_approval: event == "tool/approval-host" },
                 )
                 .await?;
             let mut out = serde_json::json!({ "decision": v.get::<String>("decision")? });
-            if out["decision"] == "ask" {
-                // nobody decided: not an approval
-                out = serde_json::json!({ "decision": "deny", "reason": "nobody approved the request" });
-            }
-            for k in ["grant", "reason", "scope"] {
+            for k in ["grant", "reason", "scope", "source", "human_approval"] {
                 if let Some(x) = v.get::<Option<String>>(k)? {
                     out[k] = x.into();
                 }
@@ -359,7 +605,41 @@ impl Host {
             {
                 out["amendment"] = proposed;
             }
-            return Ok((out, "policy"));
+            return Ok(Some(out));
+        }
+        Ok(None)
+    }
+
+    /// -> (policy vote for the child, who answered: "policy" | "user" | "rule" | "none")
+    async fn decide_child_approval(
+        self: &Arc<Self>,
+        call: &serde_json::Value,
+        info: &serde_json::Value,
+        verdict: &serde_json::Value,
+        maybe_rule_allow: Option<serde_json::Value>,
+        review_required: bool,
+    ) -> mlua::Result<(serde_json::Value, &'static str)> {
+        let lua = self.lua();
+        let mut forwarded_verdict = verdict.clone();
+        if review_required {
+            if !forwarded_verdict.is_object() {
+                forwarded_verdict = serde_json::json!({});
+            }
+            forwarded_verdict["review_required"] = true.into();
+        }
+        if let Some(mut vote) = self.child_policy_vote("tool/approval-host", call, info, &forwarded_verdict).await?
+            && vote["decision"] != "ask"
+        {
+            if vote["decision"] == "allow"
+                && vote.get("rule_lift").is_none()
+                && let Some(lift) = maybe_rule_allow.and_then(|r| r.get("rule_lift").cloned())
+            {
+                vote["rule_lift"] = lift;
+            }
+            return Ok((vote, "user"));
+        }
+        if !review_required && let Some(rule_allow) = maybe_rule_allow {
+            return Ok((rule_allow, "rule"));
         }
         let connected: bool = lua.load("return mare.ui.connected()").set_name("=child_approval").eval()?;
         if !connected {
@@ -380,7 +660,7 @@ impl Host {
             let before = self.waits.started.get();
             // the presentation plugin (agent-approvals) answers; nobody, an error or anything
             // outside the closed set of choices is `unavailable`, never an approval
-            let Some(answer) = self.kernel.bail_json("agent/approval-dialog", ev.clone()).await else {
+            let Some(answer) = self.kernel.bail_local_json("agent/approval-dialog", ev.clone()).await else {
                 return Ok((child_unavailable(NO_DIALOG), "none"));
             };
             let Ok(choice) = dialog_choice(&answer, proposed.is_some()) else {
@@ -389,7 +669,7 @@ impl Host {
             if choice.is_none() && self.waits.started.get() > before + 1 {
                 continue; // replaced by another dialog, not answered
             }
-            let vote = match choice {
+            let mut vote = match choice {
                 Some(d @ ("allow" | "allow_session" | "allow_amend")) => {
                     let mut v = serde_json::json!({ "decision": "allow", "grant": d });
                     // "remember" keeps the host's snapshot, whatever the answer carries
@@ -413,6 +693,15 @@ impl Host {
                     serde_json::json!({ "decision": "deny", "reason": reason })
                 }
             };
+            if let Some(token) = answer.get("human_approval").and_then(|v| v.as_str()) {
+                vote["human_approval"] = token.into();
+            }
+            if vote["decision"] == "allow"
+                && vote.get("rule_lift").is_none()
+                && let Some(lift) = maybe_rule_allow.and_then(|r| r.get("rule_lift").cloned())
+            {
+                vote["rule_lift"] = lift;
+            }
             return Ok((vote, "user"));
         }
         Ok((serde_json::json!({ "decision": "deny", "reason": "the approval dialog kept being replaced" }), "user"))
@@ -477,7 +766,13 @@ mod tests {
                         if call and call.arguments and call.arguments.mode == mare.json.null then
                             return { decision = "allow" }
                         end
-                        return { decision = "deny", reason = "mode=null was dropped" }
+                        return { decision = "deny", reason = "mode=null was dropped in tool/approval" }
+                    end)
+                    child_null_ctx:on("tool/approval-host", function(call)
+                        if call and call.arguments and call.arguments.mode == mare.json.null then
+                            return { decision = "allow" }
+                        end
+                        return { decision = "deny", reason = "mode=null was dropped in tool/approval-host" }
                     end)
                     child_null_ctx:provide("permissions", {
                         preset = function() return "ask" end,
@@ -510,10 +805,14 @@ mod tests {
                 let info = serde_json::json!({});
                 let verdict = serde_json::json!({"decision":"ask"});
 
-                let (vote, _) = host.decide_child_approval(&call, &info, &verdict).await.unwrap();
+                let policy_vote =
+                    host.child_policy_vote("tool/approval", &call, &info, &verdict).await.unwrap().unwrap();
+                assert_eq!(policy_vote["decision"], "allow", "child_policy_vote dropped null: {policy_vote}");
+
+                let (vote, _) = host.decide_child_approval(&call, &info, &verdict, None, false).await.unwrap();
                 assert_eq!(vote["decision"], "allow", "decide_child_approval dropped null: {vote}");
 
-                let rule = shared_rule::evaluate(&host, &call, &info).await.unwrap();
+                let rule = shared_rule::evaluate(&host, &call, &info).await.unwrap().unwrap();
                 assert_eq!(rule["decision"], "allow", "shared_rule::evaluate dropped null: {rule}");
 
                 host.shutdown().await;
@@ -572,7 +871,7 @@ mod tests {
                 let info = serde_json::json!({});
                 let verdict = serde_json::json!({"decision":"ask"});
 
-                let (vote, source) = host.review_child_approval(false, &call, &info, &verdict).await.unwrap();
+                let (vote, source, _) = host.review_child_approval(false, false, &call, &info, &verdict).await.unwrap();
                 assert_eq!(vote["decision"], "allow", "unexpected vote: {vote}");
                 assert_eq!(source, "reviewer");
 
@@ -645,7 +944,7 @@ mod tests {
                 for kind in ["big", "function"] {
                     lua.load(format!("SET_HISTORY('{kind}')")).exec_async().await.unwrap();
                     let error =
-                        host.review_child_approval(false, &call, &info, &verdict).await.unwrap_err().to_string();
+                        host.review_child_approval(false, false, &call, &info, &verdict).await.unwrap_err().to_string();
                     let expected = if kind == "big" { "exceeds resource limit" } else { "unsupported JSON value" };
                     assert!(error.contains(expected), "{kind}: {error}");
                 }
@@ -721,7 +1020,8 @@ mod tests {
                 };
 
                 for (raw, want) in [("9007199254740993", "integer:9007199254740993"), ("0.1", "float:0.1")] {
-                    let (vote, _) = host.review_child_approval(false, &call_with(raw), &info, &verdict).await.unwrap();
+                    let (vote, _, _) =
+                        host.review_child_approval(false, false, &call_with(raw), &info, &verdict).await.unwrap();
                     assert_eq!(vote["decision"], "allow", "{raw}: {vote}");
                     let seen: std::collections::HashMap<String, String> = lua.load("return SEEN").eval().unwrap();
                     assert_eq!(seen["hist_int"], "integer:9007199254740993", "{seen:?}");
@@ -738,7 +1038,7 @@ mod tests {
 
                 for raw in ["1.00000000000000001", "18446744073709551616"] {
                     let error = host
-                        .review_child_approval(false, &call_with(raw), &info, &verdict)
+                        .review_child_approval(false, false, &call_with(raw), &info, &verdict)
                         .await
                         .unwrap_err()
                         .to_string();

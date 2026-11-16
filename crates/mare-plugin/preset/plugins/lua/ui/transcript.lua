@@ -439,7 +439,7 @@ return function(D)
 		end
 	end)
 
-	ctx:on("agent/tool-start", function(ev)
+	ctx:on_local("agent/tool-start", function(ev)
 		local call = ev.call
 		local kind, label = classify(call)
 		if kind ~= "Unknown" then

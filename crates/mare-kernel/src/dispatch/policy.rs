@@ -4,8 +4,8 @@ use std::collections::{HashMap, HashSet};
 
 use mlua::{Function, Lua, MultiValue, Table, Value};
 
-use crate::Kernel;
 use crate::dispatch::events::record_event;
+use crate::{Kernel, PolicyFold, PolicyMetadata};
 
 /// Producer-declared options for [`Kernel::policy_with`].
 #[derive(Debug, Clone, Copy, Default)]
@@ -65,22 +65,29 @@ impl Kernel {
         f: Function,
         plugin: &str,
         args: &[Value],
-        fold: &mut PolicyFold<'_>,
+        fold: &mut PolicyFoldState<'_>,
     ) -> Vote {
+        let fold_kind = fold.metadata.fold;
         let f = self.policy_function(event, id, f);
         self.consume(event, id);
         let span = self.begin_hook(event, plugin, "policy").await;
+        let cloned_args = args
+            .iter()
+            .map(|v| mare_shared::lua::deep_clone_value(self.lua(), v.clone()))
+            .collect::<mlua::Result<Vec<_>>>()
+            .unwrap_or_else(|_| args.to_vec());
         let call = super::events::scoped_answer(mare_shared::lua::call_async::<Value>(
             self.lua(),
             &f,
-            MultiValue::from_vec(args.to_vec()),
+            MultiValue::from_vec(cloned_args),
         ));
         let (r, timed_out) = self.call_with_listener_timeout(event, id, plugin, call).await;
         match r {
             Ok(v) => {
                 let vote = parse_vote(&v)
                     .unwrap_or_else(|why| Vote::deny(format!("invalid policy result from {plugin}: {why}")));
-                if !v.is_nil() && vote.decision == "allow" {
+                let abstained = v.is_nil() || (fold_kind == PolicyFold::Approval && vote.decision == "ask");
+                if !abstained && vote.decision == "allow" {
                     fold.explicitly_approved = true;
                     fold.approved_by.push(plugin.to_string());
                 }
@@ -125,11 +132,17 @@ impl Kernel {
     /// Like [`Kernel::policy`], with producer-declared [`PolicyOptions`].
     pub async fn policy_with(&self, event: &str, args: MultiValue, options: PolicyOptions) -> mlua::Result<Table> {
         record_event(event);
+        let metadata = self.policy_metadata(event);
         // a security vote is never dropped from a tap: the producer waits for room
-        self.tap_wait(event, &args).await;
+        // Policy callback inputs are a decision capability, not an observer event payload.
+        // All policy operations use the same audit envelope; authorized hooks still get args.
+        let audit = self.lua().create_table()?;
+        audit.set("dispatch", "policy")?;
+        self.tap_wait(event, &MultiValue::from_vec(vec![Value::Table(audit)])).await;
         let lua = self.lua().clone();
-        let args: Vec<Value> = args.into_vec();
-        let mut fold = PolicyFold::new(lua, event)?;
+        let args: Vec<Value> =
+            args.into_iter().map(|v| mare_shared::lua::deep_clone_value(&lua, v)).collect::<mlua::Result<_>>()?;
+        let mut fold = PolicyFoldState::new(lua, event, metadata)?;
         let losers = self.slot_losers(event);
         for (id, f, plugin) in self.listeners(event) {
             if losers.contains(&id) || !self.alive(event, id) {
@@ -213,9 +226,10 @@ fn freeze_lua_value(lua: &Lua, value: Value) -> mlua::Result<Value> {
     }
 }
 
-struct PolicyFold<'a> {
+struct PolicyFoldState<'a> {
     lua: Lua,
     event: &'a str,
+    metadata: PolicyMetadata,
     decision: &'static str,
     explicitly_approved: bool,
     approved_by: Vec<String>,
@@ -223,6 +237,8 @@ struct PolicyFold<'a> {
     grant: &'static str,
     abort: bool,
     unavailable: bool,
+    source: Option<String>,
+    human_approval: Option<String>,
     amendment: Value,
     ask_amendment: Value,
     ask_reasons: Vec<String>,
@@ -235,14 +251,15 @@ struct PolicyFold<'a> {
     reasons: Table,
 }
 
-impl<'a> PolicyFold<'a> {
-    fn new(lua: Lua, event: &'a str) -> mlua::Result<Self> {
+impl<'a> PolicyFoldState<'a> {
+    fn new(lua: Lua, event: &'a str, metadata: PolicyMetadata) -> mlua::Result<Self> {
         // Every sandbox vote is a restriction; an explicit grant is a separate baseline.
         let sandboxes = lua.create_table()?;
         let reasons = lua.create_table()?;
         Ok(Self {
             lua,
             event,
+            metadata,
             decision: "allow",
             explicitly_approved: false,
             approved_by: Vec::new(),
@@ -250,6 +267,8 @@ impl<'a> PolicyFold<'a> {
             grant: "allow",
             abort: false,
             unavailable: false,
+            source: None,
+            human_approval: None,
             amendment: Value::Nil,
             // an `ask` vote may propose an amendment (a rule the approval dialog can offer to keep)
             ask_amendment: Value::Nil,
@@ -288,25 +307,27 @@ impl<'a> PolicyFold<'a> {
             self.reason = vote.reason;
             self.abort = vote.abort;
             self.unavailable = vote.unavailable;
+            self.source = vote.source;
+            self.human_approval = vote.human_approval;
             return Ok(true);
         }
         self.permission_once |= (vote.permissions.is_some() || !vote.permission_constraints.is_empty())
             && vote.scope.is_none()
             && vote.grant == "allow";
-        if !vote.permission_constraints.is_empty() && self.event != "tool/approval" {
+        if !vote.permission_constraints.is_empty() && !self.metadata.permissions {
             return Ok(self.deny("permission_constraints is only allowed in tool/approval votes"));
         }
         for profile in vote.permission_constraints {
             self.permission_constraints.push(freeze_lua_value(&self.lua, profile)?);
         }
         if let Some(profile) = vote.permissions {
-            if self.event != "tool/approval" {
+            if !self.metadata.permissions {
                 return Ok(self.deny("permissions is only allowed in tool/approval votes"));
             }
             self.permission_constraints.push(freeze_lua_value(&self.lua, profile)?);
         }
         if let Some(scope) = vote.scope {
-            if self.event != "tool/approval" {
+            if !self.metadata.permissions {
                 return Ok(self.deny("scope is only allowed in tool/approval votes"));
             }
             if self.permission_scope != Some("turn") {
@@ -331,10 +352,20 @@ impl<'a> PolicyFold<'a> {
         if (self.event == "tool/before" || self.event == "permission/verdict") && vote.decision == "ask" {
             self.ask_reasons.push(vote.reason.clone().unwrap_or_else(|| format!("{plugin} requires approval")));
         }
-        self.fold_decision(vote.decision, vote.categories, vote.category, vote.reason, vote.amendment, vote.grant);
+        self.fold_decision(
+            vote.decision,
+            vote.categories,
+            vote.category,
+            vote.reason,
+            vote.amendment,
+            vote.grant,
+            vote.source,
+            vote.human_approval,
+        );
         Ok(false)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn fold_decision(
         &mut self,
         vote_decision: &'static str,
@@ -343,6 +374,8 @@ impl<'a> PolicyFold<'a> {
         vote_reason: Option<String>,
         vote_amendment: Option<Value>,
         vote_grant: &'static str,
+        vote_source: Option<String>,
+        vote_human_approval: Option<String>,
     ) {
         match vote_decision {
             "ask" => {
@@ -358,7 +391,13 @@ impl<'a> PolicyFold<'a> {
                         self.categories.push(category);
                     }
                 }
-                if self.decision == "allow" {
+                if self.metadata.fold == PolicyFold::Approval {
+                    // Tri-state approval: "ask" is an explicit abstain that never
+                    // overrides an allow from another listener (Codex permission_request.rs).
+                    if self.reason.is_none() {
+                        self.reason = vote_reason;
+                    }
+                } else if self.decision == "allow" {
                     self.decision = "ask";
                     self.reason = vote_reason;
                 } else if self.reason.is_none() {
@@ -371,6 +410,12 @@ impl<'a> PolicyFold<'a> {
                 }
             }
             _ => {
+                if vote_human_approval.is_some() {
+                    self.human_approval = vote_human_approval;
+                }
+                if self.metadata.fold == PolicyFold::Approval && vote_source.is_some() {
+                    self.source = vote_source;
+                }
                 if grant_rank(vote_grant) > grant_rank(self.grant) {
                     self.grant = vote_grant;
                     if let Some(a) = vote_amendment {
@@ -387,11 +432,19 @@ impl<'a> PolicyFold<'a> {
     fn finalize(mut self, require_explicit_approval: bool, permissions_provider: Option<&str>) -> mlua::Result<Table> {
         // Approval is an affirmative grant, unlike ordinary policy's lack of objection.
         // Empty dispatches and abstaining observers must never authorize when the producer
-        // requires explicit approval.
-        if require_explicit_approval && self.decision == "allow" && !self.explicitly_approved {
+        // requires explicit approval or the policy fold is affirmative.
+        if (require_explicit_approval || self.metadata.fold == PolicyFold::Affirmative)
+            && self.decision == "allow"
+            && !self.explicitly_approved
+        {
             self.decision = "deny";
             self.reason = Some("access requires explicit approval".into());
             self.unavailable = true;
+        }
+        // Tri-state tool approval: if no listener allowed or denied (all abstained),
+        // return "ask" so normal TUI/host approval continues.
+        if self.metadata.fold == PolicyFold::Approval && self.decision == "allow" && !self.explicitly_approved {
+            self.decision = "ask";
         }
         if self.decision == "ask" && self.event == "permission/verdict" {
             self.reason = Some(self.ask_reasons.join(" · "));
@@ -404,6 +457,12 @@ impl<'a> PolicyFold<'a> {
         let permissions_approved = permissions_provider.is_some_and(|p| self.approved_by.iter().any(|a| a == p));
         out.set("permissions_approved", permissions_approved)?;
         out.set("approved_by", self.lua.create_sequence_from(self.approved_by)?)?;
+        if let Some(src) = self.source {
+            out.set("source", src)?;
+        }
+        if let Some(token) = self.human_approval {
+            out.set("human_approval", token)?;
+        }
         match self.decision {
             "deny" => {
                 if self.abort {
@@ -449,6 +508,8 @@ struct Vote {
     grant: &'static str,
     abort: bool,
     unavailable: bool,
+    source: Option<String>,
+    human_approval: Option<String>,
     amendment: Option<Value>,
     sandbox: Option<Value>,
     sandbox_constraints: Vec<Value>,
@@ -468,6 +529,8 @@ impl Vote {
             grant: "allow",
             abort: false,
             unavailable: false,
+            source: None,
+            human_approval: None,
             amendment: None,
             sandbox: None,
             sandbox_constraints: vec![],
@@ -600,6 +663,14 @@ fn parse_vote_table(t: &Table) -> Result<Vote, String> {
             }
             ("abort", Value::Boolean(b)) if vote.decision == "deny" => vote.abort = b,
             ("unavailable", Value::Boolean(b)) if vote.decision == "deny" => vote.unavailable = b,
+            ("human_approval", Value::String(s)) => vote.human_approval = Some(s.to_string_lossy()),
+            ("source", Value::String(s)) => {
+                let s = s.to_string_lossy();
+                if s.is_empty() {
+                    return Err("`source` must not be empty".into());
+                }
+                vote.source = Some(s);
+            }
             ("amendment", a @ Value::Table(_)) => vote.amendment = Some(a),
             ("sandbox", sb @ (Value::Table(_) | Value::String(_))) => vote.sandbox = Some(sb),
             ("sandbox_grant", sb @ (Value::Table(_) | Value::String(_))) if vote.decision != "deny" => {

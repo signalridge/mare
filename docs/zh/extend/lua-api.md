@@ -28,6 +28,7 @@
 | `ctx:policy_with(event, opts, ...)` | Like `Ctx:policy`, with producer-declared options (`require_explicit_approval`: empty dispatches and abstaining `nil` votes produce an `unavailable` `"deny"`). |
 | `ctx:rewrite(event, call)` | Strict rewrite chain (`tool/rewrite`): each listener gets a copy of the call with the arguments so far and returns nil (keep) or new arguments. An error, timeout or non-table result fails the rewrite (the call is refused). |
 | `ctx:has_listeners(event)` |  |
+| `ctx:policy_epoch()` | Monotonic counter bumped whenever any listener is added, removed, or disposed. |
 | `ctx:has_local_listeners(event)` |  |
 | `ctx:reload_barrier()` | Wait until no plugin reload is in progress. |
 | `ctx:profile_mark(label)` | Add a point to the /profile timeline. |
@@ -101,7 +102,7 @@
 | `ctx.approvals:inheritance()` | All ancestor constraints plus this session's live policy, copied for delegation. |
 | `ctx.approvals:set(value)` | Persist a session override before changing the effective policy. |
 | `ctx.approvals:gate(category)` |  |
-| `ctx.approvals:request(category, action, answer, cancel)` | Apply the independent gate, selected reviewer, cancellation and audit lifecycle. |
+| `ctx.approvals:request(category, action, policy, answer, cancel)` | Apply the independent gate, selected reviewer, cancellation and audit lifecycle. |
 | `ctx.approvals:register_reviewer(name, review, opts)` | Register a reviewer owned by the calling ctx; automatically withdrawn on dispose. |
 
 ## ctx.changes
@@ -450,7 +451,7 @@
 | `ctx.tools:snippets(model)` | Prompt snippets for tools enabled for the given model, in registration order. |
 | `ctx.tools:definitions(model, names)` |  |
 | `ctx.tools:bind_declarations(declarations)` | Bind the declarations returned for this request. The tokens are opaque. |
-| `ctx.tools:execute(call, opts)` | The one guarded entry for running a tool (SPEC §3.6 part one): `tool/rewrite` → schema check → frozen snapshot + hash → `tool/before` vote → approval bound to the snapshot → re-check (hash, cwd, policy generation, tool definition; any change restarts from the rewrite, at most 3 times) → `on_state("started")` → controlled execution. Any caller — including a replacement agent loop using this service — goes through it. `on_state` is required for persistent sessions; `--no-session` and child mode may omit it. The caller must persist the result and completed marker; replacing this Lua service or bypassing it does not enforce this pipeline. `opts.sandbox` can only narrow the voted policy. Returns the result and frozen call. |
+| `ctx.tools:execute(call, opts)` | The one guarded entry for running a tool (SPEC §3.6 part one): `tool/rewrite` → schema check → frozen snapshot + hash → `tool/before` vote → approval bound to the snapshot → re-check (hash, cwd, policy generation, tool definition; any change restarts from the rewrite, at most 3 times) → `on_state("started")` → controlled execution. Any caller — including a replacement agent loop using this service — goes through it. `on_state` is required for persistent sessions; `--no-session` and child mode may omit it. The caller must persist the result and completed marker; replacing this Lua service or bypassing it does not enforce this pipeline. `opts.sandbox` can only narrow the voted policy. Returns the result and frozen call. Registered sensitive values are projected before voting. References require approval on every call (no remembered grants); the snapshot binds mare.projection.revision(). The frozen call carries protected_arguments and projection_version, and its parameters stay projected. Only the execute callback gets restored arguments, revalidated inside the approved sandbox after started persistence and cancellation checks. Partial output is withheld while projection is active; returned results/errors are projected. Plugins must not log/emit raw execution args. |
 | `ctx.tools:edit_mode(model)` |  |
 | `ctx.tools:observe(path, data)` | Read-before-edit records (SPEC §5.4): record that the agent has seen `path` now (`data` = its content when already read; a missing file is recorded as absent). Emits `fs/observed`. |
 | `ctx.tools:observation(path)` |  |
@@ -584,6 +585,17 @@
 | `mare.agent.rule_lift(call, info)` | In a sub-agent sharing its parent's permission configuration (the tools service calls it): lift the inherited ceiling for this allowed call when the parent's rules allow it too. |
 | `mare.agent.permission_lift(call)` | Apply host-owned scoped grants to a frozen call's ceiling. No caller-supplied grant is trusted. |
 | `mare.agent.permission_commit(call, permissions, scope)` | Commit the intersection of a pending host approval and the effective permissions. No matching pending approval means no grant; turn/session lifetime remains host-owned. |
+
+## mare.approvals
+
+定义于 `types/mare/services/approvals.lua`.
+
+| | |
+|---|---|
+| `mare.approvals.check_human(token, binding, arguments, decision)` | Check native human evidence without consuming it. Lua cannot issue evidence. |
+| `mare.approvals.consume_human(token, binding, arguments, revision, decision)` | Consume native evidence once, after matching all owner/turn/request/snapshot fields. |
+| `mare.approvals.register_snapshot(binding, action)` |  |
+| `mare.approvals.public_result(result)` | Project a full local result into the closed public audit DTO. No free-form reason, arguments, schema, permissions, amendment, snapshot, or receipt is exposed. |
 
 ## mare.builtins
 
@@ -869,6 +881,21 @@
 | `mare.proc.sandbox.msys_failure(o)` | SPEC §5.9: a sandboxed command that is an MSYS2/Cygwin program (Git Bash) and died with 0xC0000142 under a Windows mechanism: "SANDBOX_MSYS_UNSUPPORTED: …"; nil otherwise. |
 | `mare.proc.sandbox.capabilities(cwd)` |  |
 
+## mare.projection
+
+定义于 `types/mare/text.lua`.
+
+| | |
+|---|---|
+| `mare.projection.register(value)` | Register nonempty UTF-8 text; reject active duplicates and overlap with reserved references. Keep the lease alive; GC closes it. Close explicitly in ctx:on_dispose and on session switches. |
+| `mare.projection.project(value, opts)` | Copy nested string VALUES, preserving table metatables. Cycles/depth&gt;64 and sensitive/reserved string keys fail closed. Functions/userdata are preserved opaque. Does not rewrite originals. |
+| `mare.projection.restore(value, revision)` | Restore only inside an execution context carrying a native projection_authorization, the approved approval_snapshot and matching projection_version. The capability permits only the exact projected arguments accepted by that human response, once. This is not a plaintext getter outside approved execution. Unknown/revoked/malformed references error. The tools service calls this only inside its approved execution context, after persistence and cancellation checks, then validates the restored arguments again. Custom execution services must implement equivalent approval/sandbox boundaries; this primitive alone grants no permission. |
+| `mare.projection.revision()` |  |
+| `mare.projection.active()` |  |
+| `mare.projection.contains(value)` |  |
+| `mare.projection.subscribe()` |  |
+| `mare.projection.stream()` |  |
+
 ## mare.prompt
 
 定义于 `types/mare/config.lua`.
@@ -899,13 +926,14 @@
 
 ## mare.schema
 
-定义于 `types/mare/schema.lua`.
+定义于 `types/mare/schema.lua`, `types/mare/text.lua`.
 
 | | |
 |---|---|
 | `mare.schema.compile(schema)` | Compile an object-root JSON Schema into a reusable tool argument validator. |
 | `mare.schema.compile_output(schema)` | Compile a tool output JSON Schema (or clone an existing `OutputSchema`). |
 | `mare.schema.compile_value(schema)` | Canonical outputs may be any JSON type; does not relax argument-schema validation. |
+| `mare.schema.redact(schema, value)` | Schema-directed removal, independent from key/pattern-based mare.text.redact. Structural JSON Schema subset: properties, additionalProperties schema, items, allOf/anyOf/oneOf. Annotate a secret node with ["x-mare-secret"]=true. Every union branch is visited conservatively; duplicate paths merge set=true. Object slots include missing ones; record/array slots include only existing entries. JSON null is set=true; Lua nil is unset. Array removals leave JSON null preserving zero-based string indexes in sidecar paths. Does not mutate input. Schema depth 64/nodes 10000; unsupported constructs (including $ref/conditionals) and malformed annotations error rather than silently exposing values. |
 
 ## mare.snapshot
 

@@ -1,0 +1,31 @@
+-- Hidden restoration is opt-in only for inputs the tool consumes as data, never as program text.
+local M = {}
+function M.observe(ctx)
+	local changes = mare.projection.subscribe()
+	ctx:on_dispose(function()
+		changes:close()
+	end)
+	ctx:spawn(function()
+		while true do
+			local revision = changes:recv()
+			if revision == nil then
+				return
+			end
+			ctx:emit("projection/changed", { revision = revision })
+		end
+	end)
+end
+
+function M.check(arguments, fields)
+	local allowed = {}
+	for _, name in ipairs(fields or {}) do
+		allowed[name] = true
+	end
+	for name, value in pairs(arguments) do
+		if mare.projection.contains(value) and not allowed[name] then
+			return false, "Hidden values are not supported in this input; shell/program text cannot be restored safely"
+		end
+	end
+	return true
+end
+return M

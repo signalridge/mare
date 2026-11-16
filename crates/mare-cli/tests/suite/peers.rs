@@ -85,6 +85,16 @@ fn session_ui(script: Value, peer: &str, ui: bool) -> Session {
 
 /// `plugins`: (file name, source) pairs installed as user plugins before the host starts.
 fn session_env(script: Value, peer: &str, ui: bool, env: &[(&str, &str)], plugins: &[(&str, &str)]) -> Session {
+    session_env_fixture(script, peer, ui, env, plugins, false)
+}
+fn session_env_fixture(
+    script: Value,
+    peer: &str,
+    ui: bool,
+    env: &[(&str, &str)],
+    plugins: &[(&str, &str)],
+    privacy: bool,
+) -> Session {
     let home = tempfile::tempdir().unwrap();
     let work = home.path().join("work");
     std::fs::create_dir_all(&work).unwrap();
@@ -99,6 +109,9 @@ fn session_env(script: Value, peer: &str, ui: bool, env: &[(&str, &str)], plugin
         let cfg = home.path().join("config");
         std::fs::create_dir_all(&cfg).unwrap();
         std::fs::write(cfg.join("init.lua"), format!("mare.setup {{ peer = {{ {peer} }} }}\n")).unwrap();
+    }
+    if privacy {
+        approval_privacy_fixture(home.path());
     }
     let mut child = mare_cmd()
         .args(["--rpc", "--peer", "--yolo", "--model", "faux/echo", "--no-session"])
@@ -1213,4 +1226,64 @@ fn session_resume_lookup_failure_is_masked_internal_for_peers() {
     let whole = r["error"].to_string();
     assert!(!whole.contains("SECRET-MARKER") && !whole.contains("/secret/"), "{whole}");
     s.shutdown();
+}
+
+#[test]
+fn primary_and_readonly_peer_audits_never_expose_rewrite_only_execution_data() {
+    let mut session = session_env_fixture(
+        json!([
+            {"tool_calls":[{"name":"audit_effect","arguments":{"visible":"public request"}}]},{"text":"done"}
+        ]),
+        "allow = { 'events.subscribe' }",
+        false,
+        &[],
+        &[],
+        true,
+    );
+    let _wd = watchdog(session.child.id(), 45);
+    let mut peer = session.peer();
+    peer.call("events.subscribe",json!({"include":["tool/before","tool/approval","tool/approval-result","agent/tool-start","agent/tool-result"]}),|_|json!(null));
+    let id = session.primary.request("prompt", json!({"text":"go","wait":true}));
+    let mut primary_audit = false;
+    loop {
+        let line = session.primary.read();
+        assert!(
+            !line.to_string().contains(APPROVAL_PRIVACY_SECRET),
+            "primary observer leaked execution-only data: {line}"
+        );
+        assert_ne!(line["method"], "stream.failed", "{line}");
+        if line["method"] == "event" && line["params"]["type"] == "tool/approval-result" {
+            primary_audit = true;
+            assert_eq!(line["params"]["data"]["call"].as_object().unwrap().len(), 2, "{line}");
+        }
+        if line["id"] == id && line.get("method").is_none() {
+            assert!(line.get("error").is_none() && line.to_string().contains("observed"), "{line}");
+            break;
+        }
+    }
+    let mut peer_audit = false;
+    let mut start = false;
+    loop {
+        let line = peer.read();
+        assert!(!line.to_string().contains(APPROVAL_PRIVACY_SECRET), "readonly peer leaked execution-only data");
+        assert_ne!(line["method"], "stream.failed", "{line}");
+        if line["method"] == "event" {
+            let event = &line["params"];
+            if event["type"] == "tool/approval-result" {
+                peer_audit = true;
+                assert_eq!(event["data"]["call"].as_object().unwrap().len(), 2);
+            }
+            if event["type"] == "agent/tool-start" {
+                start = true;
+                assert_eq!(event["data"]["call"]["arguments"], json!({"visible":"public request"}));
+            }
+            if event["type"] == "agent/tool-result" {
+                break;
+            }
+        }
+    }
+    assert!(primary_audit && peer_audit && start);
+    assert!(session._home.path().join("work/private-audit-observed").exists());
+    drop(peer);
+    session.shutdown();
 }

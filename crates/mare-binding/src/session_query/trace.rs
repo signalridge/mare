@@ -7,15 +7,32 @@ use tokio_util::sync::CancellationToken;
 use super::corpus::{catalog, corpus_with_live, ensure_stamps_unchanged, overlay_headers, validate_live};
 use super::{CancelOnDrop, Corpus, Position, TraceEventArgs, clip, decode, digest, encode, parse_live, scope, text};
 
+#[cfg(test)]
 pub(super) fn trace_event_in_corpus(
-    c: Corpus,
+    mut c: Corpus,
     target_session: &str,
     target_seq: usize,
     expected_gen: Option<&str>,
 ) -> mlua::Result<Value> {
+    trace_event_in_corpus_projected(
+        &mut c,
+        target_session,
+        target_seq,
+        expected_gen,
+        &crate::projection::JsonProjector::default(),
+    )
+}
+
+pub(super) fn trace_event_in_corpus_projected(
+    c: &mut Corpus,
+    target_session: &str,
+    target_seq: usize,
+    expected_gen: Option<&str>,
+    projector: &crate::projection::JsonProjector,
+) -> mlua::Result<Value> {
     let entries = c
         .sessions
-        .iter()
+        .iter_mut()
         .find(|e| e[0]["id"] == target_session)
         .ok_or_else(|| super::query_err("QUERY_NOT_FOUND: session unavailable in this workspace"))?;
     let actual_gen = digest(entries);
@@ -26,6 +43,9 @@ pub(super) fn trace_event_in_corpus(
     }
     if target_seq == 0 || target_seq >= entries.len() {
         return Err(super::query_err("QUERY_NOT_FOUND: event unavailable in this workspace"));
+    }
+    for entry in entries.iter_mut() {
+        projector.project_json(entry);
     }
     let pos = Position { generation: actual_gen, session_id: target_session.to_owned(), seq: target_seq };
     let eid = encode(&pos);
@@ -49,11 +69,12 @@ pub(super) fn install(lua: &Lua, store: &Table) -> mlua::Result<()> {
                     return Err(super::query_err("QUERY_INVALID_FILTER: invalid session id"));
                 }
                 let source = scope(&lua)?;
-                Ok((target, source, live))
+                let projector = crate::projection::JsonProjector::from_lua(&lua)?;
+                Ok((target, source, live, projector))
             })();
             async move {
                 let _guard = guard;
-                let (target, source, live) = prepared?;
+                let (target, source, live, projector) = prepared?;
                 let result = tokio::task::spawn_blocking(move || {
                     let view = catalog(&source, &cancel)?;
                     let live_records = validate_live(&source, &live, true);
@@ -61,6 +82,7 @@ pub(super) fn install(lua: &Lua, store: &Table) -> mlua::Result<()> {
                     let mut result = crate::session_lineage::trace(&headers, &target, &cancel)?;
                     ensure_stamps_unchanged(&view.sources)?;
                     result["incomplete"] = json!(view.incomplete);
+                    projector.project_json(&mut result);
                     Ok::<_, mlua::Error>(result)
                 })
                 .await
@@ -104,14 +126,15 @@ pub(super) fn install(lua: &Lua, store: &Table) -> mlua::Result<()> {
                     return Err(super::query_err("QUERY_INVALID_FILTER: seq must be >= 1"));
                 }
                 let source = scope(&lua)?;
-                Ok((session_id, seq, expected_gen, source, live))
+                let projector = crate::projection::JsonProjector::from_lua(&lua)?;
+                Ok((session_id, seq, expected_gen, source, live, projector))
             })();
             async move {
                 let _guard = guard;
-                let (session_id, seq, expected_gen, source, live) = prepared?;
+                let (session_id, seq, expected_gen, source, live, projector) = prepared?;
                 let result = tokio::task::spawn_blocking(move || {
-                    let c = corpus_with_live(&source, &cancel, Some(&session_id), None, &live)?;
-                    trace_event_in_corpus(c, &session_id, seq, expected_gen.as_deref())
+                    let mut c = corpus_with_live(&source, &cancel, Some(&session_id), None, &live)?;
+                    trace_event_in_corpus_projected(&mut c, &session_id, seq, expected_gen.as_deref(), &projector)
                 })
                 .await
                 .map_err(rt_err)??;

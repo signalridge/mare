@@ -26,6 +26,7 @@ return function(D)
 			idempotent = def.idempotent,
 			command_tool = true,
 			description = def.description,
+			sensitive_inputs = def.sensitive_inputs,
 			parameters = { type = "object", properties = props, required = mare.json.array(required) },
 			timeout_ms = def.timeout_ms,
 			summary = function(a)

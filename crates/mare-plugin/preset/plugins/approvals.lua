@@ -158,11 +158,71 @@ return {
 			end
 			return ok, reason
 		end
-		local function decide(category, action, answer, cancel)
-			assert(type(category) == "string" and category ~= "", "approval category required")
-			if cancel and cancel:is_cancelled() then
-				return { decision = "deny", reason = "approval cancelled", source = "cancelled", outcome = "cancelled" }
+		local function is_allow(d)
+			return d == "allow" or d == "allow_session" or d == "allow_amend"
+		end
+		local function normalize_result(result)
+			if type(result) ~= "table" then
+				return { decision = "unavailable", reason = "invalid approval answer", source = "error" }
 			end
+			if result.abort ~= nil and type(result.abort) ~= "boolean" then
+				return { decision = "deny", reason = "invalid approval abort flag", source = "approval-policy" }
+			end
+			if result.unavailable ~= nil and type(result.unavailable) ~= "boolean" then
+				return { decision = "deny", reason = "invalid approval unavailable flag", source = "approval-policy" }
+			end
+			if result.abort and result.unavailable then
+				return { decision = "deny", reason = "contradictory approval flags", source = "approval-policy" }
+			end
+			local d = result.decision
+			if result.grant ~= nil then
+				if d ~= "allow" or not is_allow(result.grant) then
+					return { decision = "deny", reason = "invalid approval grant", source = "approval-policy" }
+				end
+				d = result.grant
+			end
+			if is_allow(d) and (result.abort or result.unavailable) then
+				return { decision = "deny", reason = "contradictory approval answer", source = "approval-policy" }
+			end
+			if result.unavailable then
+				d = "unavailable"
+			elseif result.abort then
+				d = "abort"
+			end
+			local outcomes = {
+				allow = true,
+				allow_session = true,
+				allow_amend = true,
+				deny = true,
+				abort = true,
+				unavailable = true,
+			}
+			if not outcomes[d] then
+				return { decision = "unavailable", reason = "invalid approval answer", source = "error" }
+			end
+			result.decision = d
+			result.grant = nil
+			return result
+		end
+		local function apply_constraints(result, restrictions)
+			if type(result) ~= "table" or type(restrictions) ~= "table" then
+				return result
+			end
+			for _, field in ipairs({ "sandbox_constraints", "permission_constraints" }) do
+				local constraints = restrictions[field == "sandbox_constraints" and "sandboxes" or field] or {}
+				if #constraints > 0 then
+					result[field] = result[field] or {}
+					for _, value in ipairs(constraints) do
+						result[field][#result[field] + 1] = copy(value)
+					end
+				end
+			end
+			if restrictions.scope == "turn" then
+				result.scope = "turn"
+			end
+			return result
+		end
+		local function check_gates(category, action)
 			local blocked = gate(category)
 			if action.info and action.info.permission_request then
 				blocked = blocked or gate("request_permissions")
@@ -170,11 +230,65 @@ return {
 			for _, extra in ipairs(action.verdict and action.verdict.categories or {}) do
 				blocked = blocked or gate(extra)
 			end
+			return blocked
+		end
+		local function decide(category, action, policy_check, answer, cancel, binding)
+			assert(type(category) == "string" and category ~= "", "approval category required")
+			local human_required = action.call and action.call.protected_arguments == true
+			if cancel and cancel:is_cancelled() then
+				return { decision = "deny", reason = "approval cancelled", source = "cancelled", outcome = "cancelled" }
+			end
+			local blocked = check_gates(category, action)
 			if blocked then
 				return blocked
 			end
-			if selected_reviewer == "user" then
-				return answer()
+			local restrictions = policy_check(copy(binding))
+			assert(
+				type(restrictions) == "table"
+					and (
+						restrictions.decision == "allow"
+						or restrictions.decision == "deny"
+						or restrictions.decision == "ask"
+					),
+				"invalid mandatory approval policy result"
+			)
+			if restrictions.decision == "deny" then
+				return {
+					decision = restrictions.unavailable and "unavailable" or restrictions.abort and "abort" or "deny",
+					reason = restrictions.reason,
+					source = "policy",
+				}
+			end
+			local function human_answer()
+				local answer_result = answer(copy(binding))
+				local result = normalize_result(copy(answer_result))
+				local decision = result.decision
+				local human = mare.approvals.check_human(
+					answer_result and answer_result.human_approval,
+					binding,
+					action.call and action.call.arguments,
+					decision
+				)
+				local receipt = human
+						and { token = answer_result.human_approval, binding = copy(binding), decision = decision }
+					or nil
+				result.human_approval = nil -- receipt travels separately; result is always safe to audit/emit
+				if human then
+					result.source = "user"
+				elseif result.source == "user" then
+					result.source = "policy"
+				end
+				if human_required and is_allow(result.decision) and not human then
+					return {
+						decision = "deny",
+						reason = "hidden values require human approval for this exact action",
+						source = "approval-policy",
+					}
+				end
+				return result, receipt
+			end
+			if selected_reviewer == "user" or human_required then
+				return human_answer()
 			end
 			local entry = reviewers[selected_reviewer]
 			local reviewed_at = revision
@@ -229,18 +343,34 @@ return {
 			if cancel and cancel:is_cancelled() then
 				return { decision = "deny", reason = "approval cancelled", source = "cancelled", outcome = "cancelled" }
 			end
-			ctx:emit("approval/review-result", {
+			ctx:emit_local("approval/review-result", {
 				category = category,
 				snapshot = action.call and action.call.snapshot,
 				result = mare.text.redact(copy(result)),
 			})
+			local audit = mare.approvals.public_result({
+				call = action.call or { id = binding.request, name = category },
+				decision = result.decision,
+				source = result.source,
+				outcome = result.outcome,
+			})
+			ctx:emit("approval/review-result", { category = category, result = audit })
 			-- Fallback is only for reviewer unavailability, never for a rejection or timeout.
 			if result.decision == "unavailable" and cfg.fallback then
-				return answer()
+				return human_answer()
 			end
 			return result
 		end
-		local function request(category, action, answer, cancel)
+		local function current_turn()
+			local agent = ctx:inject("agent")
+			local state = agent and agent:state()
+			return state and state.turn_id or "manual"
+		end
+		local function request(category, action, policy_check, answer, cancel)
+			assert(
+				type(policy_check) == "function" and type(answer) == "function",
+				"approval requires separate policy and answer callbacks"
+			)
 			local captured = revision
 			local function record(kind, value)
 				if ctx.session then
@@ -251,37 +381,74 @@ return {
 				end
 			end
 			local id = mare.crypto.random_hex(16)
+			local binding = {
+				owner = incarnation,
+				turn = current_turn(),
+				request = id,
+				snapshot = action.call and action.call.snapshot or mare.crypto.sha256(mare.json.encode(action)),
+			}
 			record("approval/asked", {
 				id = id,
 				category = category,
 				call_id = action.call and action.call.id,
 				snapshot = action.call and action.call.snapshot,
 			})
-			local ok, result = pcall(decide, category, action, answer, cancel)
+			local snapshot_lease <close> = mare.approvals.register_snapshot(binding, action)
+			local ok, result, receipt = pcall(decide, category, action, policy_check, answer, cancel, binding)
+			snapshot_lease:release()
 			if not ok then
 				result = { decision = "unavailable", reason = tostring(result), source = "error" }
 			end
-			local outcomes = {
-				allow = true,
-				allow_session = true,
-				allow_amend = true,
-				deny = true,
-				abort = true,
-				unavailable = true,
-			}
-			if type(result) ~= "table" or not outcomes[result.decision] then
-				result = { decision = "unavailable", reason = "invalid approval answer", source = "error" }
+			result = normalize_result(result)
+			if is_allow(result.decision) then
+				local post_blocked = check_gates(category, action)
+				if post_blocked then
+					result = post_blocked
+				else
+					local pok, post_restrictions = pcall(policy_check, copy(binding))
+					if
+						not pok
+						or type(post_restrictions) ~= "table"
+						or (
+							post_restrictions.decision ~= "allow"
+							and post_restrictions.decision ~= "deny"
+							and post_restrictions.decision ~= "ask"
+						)
+					then
+						result = {
+							decision = "deny",
+							reason = pok and "invalid mandatory approval policy result" or tostring(post_restrictions),
+							source = "policy",
+						}
+					elseif post_restrictions.decision == "deny" then
+						result = {
+							decision = post_restrictions.unavailable and "unavailable"
+								or post_restrictions.abort and "abort"
+								or "deny",
+							reason = post_restrictions.reason or "denied by policy",
+							source = "policy",
+						}
+					else
+						result = apply_constraints(result, post_restrictions)
+					end
+				end
 			end
-			if captured ~= revision then
-				result =
-					{ decision = "deny", reason = "approval policy changed while waiting", source = "approval-policy" }
+			if captured ~= revision or binding.turn ~= current_turn() then
+				result = {
+					decision = "deny",
+					reason = "approval policy or request owner changed while waiting",
+					source = "approval-policy",
+				}
 			end
 			if cancel and cancel:is_cancelled() then
 				result =
 					{ decision = "deny", reason = "approval cancelled", source = "cancelled", outcome = "cancelled" }
 			end
 			record("approval/decided", { id = id, category = category, result = result })
-			return result
+			if not is_allow(result.decision) then
+				receipt = nil
+			end
+			return result, receipt
 		end
 		ctx:provide("approvals", {
 			delegation_services = function()
@@ -310,8 +477,8 @@ return {
 			gate = function(_, _, category)
 				return gate(category)
 			end,
-			request = function(_, _, category, action, answer, cancel)
-				return request(category, action, answer, cancel)
+			request = function(_, _, category, action, policy_check, answer, cancel)
+				return request(category, action, policy_check, answer, cancel)
 			end,
 			admit = function(_, _, cancel)
 				return admit(cancel)

@@ -265,6 +265,8 @@ struct HeadlessRunState {
     approval_unavailable: bool,
     approval_abort: bool,
     denials: Vec<String>,
+    // Only public model-authored calls supply display text. Never retain execution rewrites.
+    requested_calls: std::collections::HashMap<String, serde_json::Value>,
     /// the run's cost so far (the usage plugin's running total): `settled.usage.cost`, like Claude
     /// Code's `total_cost_usd` — the agent result's usage has tokens only
     run_cost: Option<serde_json::Value>,
@@ -272,7 +274,14 @@ struct HeadlessRunState {
 
 impl HeadlessRunState {
     fn new(json: bool) -> Self {
-        Self { json, approval_unavailable: false, approval_abort: false, denials: Vec::new(), run_cost: None }
+        Self {
+            json,
+            approval_unavailable: false,
+            approval_abort: false,
+            denials: Vec::new(),
+            requested_calls: std::collections::HashMap::new(),
+            run_cost: None,
+        }
     }
 
     async fn handle_record(
@@ -295,11 +304,33 @@ impl HeadlessRunState {
         {
             self.run_cost = Some(c.clone());
         }
+        if ev.name == "agent/message"
+            && let Some(message) = ev.payload.get("message")
+        {
+            if message["role"] == "assistant" {
+                if let Some(blocks) = message["content"].as_array() {
+                    for call in blocks.iter().filter(|block| block["type"] == "tool_call") {
+                        if let Some(id) = call["id"].as_str() {
+                            self.requested_calls.insert(id.into(), call.clone());
+                        }
+                    }
+                }
+            } else if message["role"] == "tool_result"
+                && let Some(id) = message["tool_call_id"].as_str()
+            {
+                self.requested_calls.remove(id);
+            }
+        }
         if ev.name == "tool/approval-result" {
+            let requested = ev
+                .payload
+                .pointer("/call/id")
+                .and_then(|id| id.as_str())
+                .and_then(|id| self.requested_calls.remove(id));
             match ev.payload.get("decision").and_then(|d| d.as_str()) {
                 Some("unavailable") => {
                     self.approval_unavailable = true;
-                    self.denials.push(denial_line(&ev.payload));
+                    self.denials.push(denial_line(&ev.payload, requested.as_ref()));
                 }
                 Some("abort") => self.approval_abort = true,
                 _ => {}
@@ -355,7 +386,8 @@ fn setup_tap(
         Arc::new(move |name| {
             let output = json && json_event(name, &filter_extra, stream_deltas);
             let tracking = matches!(name, "tool/approval-result" | "usage/changed");
-            (output || tracking).then_some(mare_kernel::HeadlessSelection {
+            let cache = name == "agent/message";
+            (output || tracking || cache).then_some(mare_kernel::HeadlessSelection {
                 selected: output,
                 required: tracking || (output && required_event(name)),
             })
@@ -788,10 +820,11 @@ const DENIAL_SUMMARY_WIDTH: usize = 100;
 /// `mare:   denied <tool>: <one-line summary> (<reason or source>)` for a `tool/approval-result`
 /// nobody answered (Codex `event_processor_with_human_output.rs:144-148` prints one `declined`
 /// line per command the same way).
-fn denial_line(payload: &serde_json::Value) -> String {
+fn denial_line(payload: &serde_json::Value, requested: Option<&serde_json::Value>) -> String {
     let call = payload.get("call");
     let tool = call.and_then(|c| c.get("name")).and_then(|n| n.as_str()).unwrap_or("tool");
-    let args = call.and_then(|c| c.get("arguments"));
+    let safe_request = requested.map(mare_shared::redact::redact_json);
+    let args = safe_request.as_ref().and_then(|call| call.get("arguments"));
     let text = |k: &str| args.and_then(|a| a.get(k)).and_then(|v| v.as_str());
     let what = text("command")
         .or_else(|| text("path"))

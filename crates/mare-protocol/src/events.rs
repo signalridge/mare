@@ -214,7 +214,53 @@ payload!(AgentChildEnd {
     error: Option<String>,
     usage: Option<Value>
 });
-payload!(ApprovalResult { call: Object, info: Object, decision: String, amendment: Option<Value>, source: Option<String>, reason: Option<String>, snapshot: Option<Value> });
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ApprovalAuditCall {
+    pub id: String,
+    pub name: String,
+}
+pub type CallIdentity = ApprovalAuditCall;
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalAuditDecision {
+    Allow,
+    AllowSession,
+    AllowAmend,
+    Deny,
+    Abort,
+    Unavailable,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum ApprovalAuditSource {
+    User,
+    Policy,
+    Reviewer,
+    Rule,
+    ApprovalPolicy,
+    Cancelled,
+    Error,
+    None,
+    Hook,
+    Host,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalAuditOutcome {
+    Timeout,
+    Cancelled,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ApprovalResult {
+    pub call: ApprovalAuditCall,
+    pub decision: ApprovalAuditDecision,
+    pub source: Option<ApprovalAuditSource>,
+    pub outcome: Option<ApprovalAuditOutcome>,
+    pub child_approval_id: Option<u64>,
+    pub scope: Option<crate::PermissionGrantScope>,
+}
 payload!(Retry { attempt: u64, delay_ms: f64, error: String, kind: Option<String>, reset: bool });
 payload!(CompactStart { messages: u64 });
 payload!(CompactPruned { count: u64, tokens_before: f64, tokens_after: f64 });
@@ -235,7 +281,12 @@ payload!(CompactStalled {
 payload!(JobsChanged { job: Object });
 payload!(StatusChanged { state: String, message: String, session: Object, seq: u64 });
 payload!(ApprovalChanged { policy: Value, revision: u64 });
-payload!(ApprovalReviewResult { category: String, snapshot: Option<Value>, result: Object });
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ApprovalReviewResult {
+    pub category: String,
+    pub result: ApprovalResult,
+}
 payload!(PermissionChanged { preset: Option<String>, label: Option<String>, partial: Option<bool> });
 payload!(SessionChanged { id: String, path: Option<String>, reason: String });
 payload!(SessionEntry { entry: Object });
@@ -665,6 +716,22 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn approval_audit_is_closed_and_never_accepts_execution_data() {
+        let valid = json!({"call":{"id":"call-1","name":"effect"},"decision":"allow","source":"user"});
+        assert!(validate_builtin("tool/approval-result", &valid).is_ok());
+        for field in ["arguments", "schema", "cwd", "snapshot", "origin"] {
+            let mut invalid = valid.clone();
+            invalid["call"][field] = json!("private execution data");
+            assert!(validate_builtin("tool/approval-result", &invalid).is_err(), "accepted call.{field}");
+        }
+        for field in ["info", "permissions", "amendment", "reason", "human_approval"] {
+            let mut invalid = valid.clone();
+            invalid[field] = json!("private execution data");
+            assert!(validate_builtin("tool/approval-result", &invalid).is_err(), "accepted {field}");
+        }
+    }
+
+    #[test]
     fn builtins_validate_and_preserve_unknown_fields() {
         let input = json!({"type":"agent/message", "data":{"message":{"role":"assistant"}, "future":{"x":1}}});
         let parsed: BuiltinEvent = serde_json::from_value(input.clone()).unwrap();
@@ -743,7 +810,10 @@ mod tests {
                 "hook/end",
                 json!({"id": "hook-1", "event": "tool/before", "plugin": "permissions", "mode": "policy", "status": "completed", "duration_ms": 0.5}),
             ),
-            ("tool/approval-result", json!({"call": {"id": "c-1"}, "info": {}, "decision": "allow"})),
+            (
+                "tool/approval-result",
+                json!({"call": {"id": "c-1", "name": "write"}, "decision": "allow", "source": "user"}),
+            ),
             ("llm/retry", json!({"attempt": 1, "delay_ms": 100.0, "error": "rate", "reset": false})),
             ("compact/start", json!({"messages": 4})),
             ("compact/pruned", json!({"count": 2, "tokens_before": 100.0, "tokens_after": 50.0})),
@@ -768,7 +838,10 @@ mod tests {
             ("status/changed", json!({"state": "idle", "message": "ready", "session": {}, "seq": 1})),
             ("permission/changed", json!({"preset": "default", "label": "DEFAULT"})),
             ("approval/changed", json!({"policy": "ask", "revision": 1})),
-            ("approval/review-result", json!({"category": "exec", "result": {"decision": "allow"}})),
+            (
+                "approval/review-result",
+                json!({"category": "exec", "result": {"call": {"id": "c-1", "name": "exec"}, "decision": "allow", "source": "reviewer"}}),
+            ),
             ("session/changed", json!({"id": "s-1", "path": null, "reason": "start"})),
             ("session/entry", json!({"entry": {"type": "custom", "kind": "note"}})),
             ("model/changed", json!({"ref": "openai/gpt-5", "provider": "openai", "id": "gpt-5"})),
@@ -807,7 +880,9 @@ mod tests {
         assert_eq!(cases.len(), crate::headless::PUBLIC_EVENTS.len());
 
         for (name, mut payload) in cases {
-            if let Some(obj) = payload.as_object_mut() {
+            if !matches!(name, "tool/approval-result" | "approval/review-result")
+                && let Some(obj) = payload.as_object_mut()
+            {
                 obj.insert("_ext".to_string(), json!(1));
             }
             validate_builtin(name, &payload).unwrap_or_else(|e| panic!("{name} must validate: {e}"));

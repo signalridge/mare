@@ -30,6 +30,10 @@ return function(D)
 			.. tostring(mare.proc.sandbox.generation())
 			.. ":"
 			.. reload
+			.. ":"
+			.. tostring(mare.projection.revision())
+			.. ":"
+			.. tostring(ctx:policy_epoch())
 	end
 
 	--- canonical serialization for hashing: sorted keys, exact numbers. Not mare.json.encode
@@ -81,6 +85,8 @@ return function(D)
 			policy = snap.policy_version,
 			tool = snap.tool_version,
 			schema = snap.schema,
+			projection = snap.projection_version,
+			inputs = snap.input_policy,
 		}, {})))
 	end
 
@@ -90,11 +96,11 @@ return function(D)
 	--- tool/approval listeners vote (policy; an RPC host answers via `approval.request`);
 	--- without any, an interactive UI asks the user; otherwise (headless) it's `unavailable`.
 	local function approve_now(call, info, verdict, cancel)
-		if ctx:has_listeners("tool/approval") then
+		if ctx:has_listeners("tool/approval-host") then
 			local v =
-				ctx:policy_with("tool/approval", { require_explicit_approval = true }, call, info, verdict, cancel)
+				ctx:policy_with("tool/approval-host", { require_explicit_approval = true }, call, info, verdict, cancel)
 			if v.unavailable then
-				return { decision = "unavailable", reason = v.reason, source = "policy" }
+				return { decision = "unavailable", reason = v.reason, source = v.source or "user" }
 			end
 			if v.decision == "allow" then
 				return {
@@ -103,34 +109,29 @@ return function(D)
 					sandbox_constraints = v.sandboxes,
 					permission_constraints = v.permission_constraints,
 					scope = v.scope,
-					source = "policy",
+					source = v.source or "policy",
+					human_approval = v.human_approval,
 				}
 			end
 			return {
 				decision = v.abort and "abort" or "deny",
 				reason = v.reason or (v.decision == "ask" and "nobody approved the request" or nil),
-				source = "policy",
+				source = v.source or "user",
 			}
 		end
 		if mare.ui.connected() then
-			local what = info.unconfined and " (runs outside the local sandbox)" or ""
 			-- the answer keys are on the items (the hint bar keeps Ctrl+C / Esc in view)
 			local scoped = info.permission_request or verdict.permission_scope ~= nil
-			local session_allowed = not scoped or verdict.permission_scope == "session"
-			local items = { scoped and "Allow requested access for this turn (y)" or "Allow once (y)" }
+			local session_allowed = not call.protected_arguments
+				and (not scoped or verdict.permission_scope == "session")
 			local choices = { "allow" }
 			if session_allowed then
-				items[#items + 1] = scoped and "Allow requested access for this session (a)"
-					or "Allow for this session (a)"
 				choices[#choices + 1] = "allow_session"
 			end
-			if verdict.amendment then
-				items[#items + 1] = "Allow and remember (A): " .. tostring(verdict.amendment.description or "this rule")
+			if verdict.amendment and not call.protected_arguments then
 				choices[#choices + 1] = "allow_amend"
 			end
-			items[#items + 1] = "Deny, and tell the model why (n)"
 			choices[#choices + 1] = "deny"
-			items[#items + 1] = "Deny and stop this turn (ctrl+c)"
 			choices[#choices + 1] = "abort"
 			-- what the call would change (Claude Code shows the diff in the dialog): a tool's
 			-- `preview(arguments) -> node` is shown next to (or under) the choices
@@ -139,50 +140,28 @@ return function(D)
 			if def and def.preview then
 				pok, pv = pcall(def.preview, call.arguments or {})
 			end
-			---@type (string|{label: string, preview: any})[]
-			local select_items = items
-			if pok and pv then
-				select_items = {}
-				for n, label in ipairs(items) do
-					select_items[n] = { label = label, preview = pv }
-				end
-			end
-			-- one key per answer (Codex approval_overlay.rs: y / a / n): y once, a this session,
-			-- A remember the rule, n deny (then say why); SPEC §6.8.1 row 5: Esc denies this
-			-- call and the turn goes on, Ctrl+C denies and stops the turn (Claude Code; Codex)
-			local keys = {
-				{ key = "ctrl+c", label = "deny and stop" },
-				{ key = "y", label = scoped and "this turn" or "allow once" },
-			}
-			local by_key = { y = "allow", n = "deny", ["ctrl+c"] = "abort" }
-			if session_allowed then
-				keys[#keys + 1] = { key = "a", label = "this session" }
-				by_key.a = "allow_session"
-			end
-			if verdict.amendment then
-				keys[#keys + 1] = {
-					key = "A",
-					label = "remember",
-				}
-				by_key.A = "allow_amend"
-			end
-			keys[#keys + 1] = { key = "n", label = "deny" }
-			local i, _, key = mare.ui.select({
+			local d, human_approval = mare.ui.approve({
+				approval_binding = call.approval_binding,
+				approval_arguments = call.arguments,
+				tool = tostring(call.name),
+				choices = choices,
+				amendment_description = verdict.amendment and tostring(verdict.amendment.description or "this rule")
+					or nil,
+				reason = verdict.reason,
+				unconfined = info.unconfined,
+				protected_arguments = call.protected_arguments,
+				scoped = scoped,
+				preview = (pok and pv) or nil,
 				wait_kind = "approval", -- ui/wait-start {kind = "approval"} (status, notify, herdr)
-				title = ("Allow %s%s?%s"):format(
-					call.name,
-					what,
-					verdict.reason and ("  " .. tostring(verdict.reason)) or ""
-				),
-				items = select_items,
-				keys = keys,
+				wait_title = ("Allow %s?"):format(tostring(call.name)),
 			})
-			local d = (key and by_key[key]) or (i and choices[i]) or "deny"
+			local answered = d ~= nil
+			d = d or "deny"
 			local reason = (d == "deny" or d == "abort") and "declined by the user" or nil
 			-- an explicit Deny (not Esc, not Ctrl+C) asks why: the model reads the answer in the
 			-- tool result and can change course (Claude Code "No, and tell Claude what to do
 			-- differently"); Enter on an empty line or Esc skips it
-			if d == "deny" and (i or key) then
+			if d == "deny" and answered then
 				local why = mare.ui.input({
 					title = "Tell the model why (optional — Enter to skip)",
 					placeholder = "e.g. use the staging database instead",
@@ -197,6 +176,7 @@ return function(D)
 				amendment = d == "allow_amend" and verdict.amendment or nil,
 				reason = reason,
 				source = "user",
+				human_approval = human_approval,
 			}
 		end
 		-- SPEC §3.2: nobody can answer → `unavailable`, treated as deny and recorded
@@ -205,6 +185,41 @@ return function(D)
 			reason = "approval required but nobody can answer (headless)",
 			source = "none",
 		}
+	end
+	local function granted(d)
+		return d == "allow" or d == "allow_session" or d == "allow_amend"
+	end
+	local function normalize_answer(ans)
+		if type(ans) ~= "table" then
+			return { decision = "unavailable", reason = "invalid approval answer", source = "error" }
+		end
+		if ans.abort ~= nil and type(ans.abort) ~= "boolean" then
+			return { decision = "deny", reason = "invalid approval abort flag", source = "approval-policy" }
+		end
+		if ans.unavailable ~= nil and type(ans.unavailable) ~= "boolean" then
+			return { decision = "deny", reason = "invalid approval unavailable flag", source = "approval-policy" }
+		end
+		if ans.abort and ans.unavailable then
+			return { decision = "deny", reason = "contradictory approval flags", source = "approval-policy" }
+		end
+		local d = ans.decision
+		if ans.grant ~= nil then
+			if d ~= "allow" or not granted(ans.grant) then
+				return { decision = "deny", reason = "invalid approval grant", source = "approval-policy" }
+			end
+			d = ans.grant
+		end
+		if granted(d) and (ans.abort or ans.unavailable) then
+			return { decision = "deny", reason = "contradictory approval answer", source = "approval-policy" }
+		end
+		if ans.unavailable then
+			d = "unavailable"
+		elseif ans.abort then
+			d = "abort"
+		end
+		ans.decision = d
+		ans.grant = nil
+		return ans
 	end
 	-- one approval at a time: concurrent calls never stack prompts
 	local approval_tx, approval_rx = mare.task.channel()
@@ -240,28 +255,56 @@ return function(D)
 		if version and policy_version() ~= version then
 			return { decision = "retry" }
 		end
-		local ok, a = pcall(function()
+		local ok, a, human_receipt = pcall(function()
 			local copy = require("mare_lib").copy_deep
 			-- The compiled declaration is private to the execution pipeline. Policy observers
 			-- receive their own call.schema copy and cannot rewrite what the reviewer sees.
 			local review_call = copy(call)
-			review_call.schema = copy(declaration)
+			review_call.schema = mare.projection.project(copy(declaration))
 			local service = ctx:inject("approvals")
-			local answer = function()
+			local policy
+			local function check_policy()
+				policy = ctx:policy("tool/approval", copy(review_call), copy(info), copy(verdict), cancel)
+				return policy
+			end
+			local answer = function(binding)
+				call.approval_binding = copy(binding)
+				local has_host = ctx:has_listeners("tool/approval-host")
+				local review_required = service and service.review_required and service:review_required() == true
+				if
+					not has_host
+					and not review_required
+					and policy.decision == "allow"
+					and not call.protected_arguments
+					and not custom
+				then
+					return {
+						decision = policy.grant or "allow",
+						amendment = policy.amendment,
+						sandbox_constraints = policy.sandboxes,
+						permission_constraints = policy.permission_constraints,
+						scope = policy.scope,
+						source = policy.source or "policy",
+					}
+				end
 				-- Forward the authoritative schema through ordinary user/RPC/child answerers too.
-				call.schema = copy(declaration)
-				return (custom or approve_now)(call, info, verdict, cancel)
+				call.schema = mare.projection.project(copy(declaration))
+				if has_host or not custom then
+					return approve_now(copy(call), copy(info), copy(verdict), cancel)
+				end
+				local ans = normalize_answer(custom(copy(call), copy(info), copy(verdict), cancel))
+				return ans
 			end
 			if not service then
-				return answer()
+				return { decision = "unavailable", reason = "approval service unavailable", source = "none" }
 			end
 			return service:request("tool", {
 				call = review_call,
 				info = info,
 				verdict = verdict,
-				schema = copy(declaration),
+				schema = mare.projection.project(copy(declaration)),
 				history = ctx:inject("agent") and ctx:inject("agent"):messages() or {},
-			}, answer, cancel)
+			}, check_policy, answer, cancel)
 		end)
 		if cancel and cancel:is_cancelled() then
 			return { decision = "deny", reason = "approval cancelled", source = "cancelled" }
@@ -269,10 +312,7 @@ return function(D)
 		if not ok then
 			return { decision = "deny", reason = tostring(a), source = "error" }
 		end
-		return a
-	end
-	local function granted(d)
-		return d == "allow" or d == "allow_session" or d == "allow_amend"
+		return a, human_receipt
 	end
 
 	--- the tool result the model reads for a denied approval (prompt design §2.4, the texts of

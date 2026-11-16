@@ -47,6 +47,11 @@ pub enum ChildEvent {
 /// arrival order (queued, never dropped). After Claude Code (a sub-agent's permission prompt
 /// shows in the main session with the agent's name) and Kimi CLI (`subagents/runner.py` routes a
 /// subagent's approval requests to the root session's approval runtime, tagged with the agent).
+pub struct ChildApprovalReply {
+    pub vote: serde_json::Value,
+    pub human_approved: bool,
+}
+
 pub struct ChildApproval {
     /// where it comes from: `{agent_id = "agent-3", id = 3, label?, task?, run_id?, phase?}`;
     /// added to the call and info as `origin`
@@ -57,9 +62,11 @@ pub struct ChildApproval {
     /// the child runs with the parent's permission configuration (no spawn-time
     /// `config.plugins.permissions`): the parent's rules may resolve the request
     pub shares_rules: bool,
+    /// whether the child's approval policy requires per-call review (`review_all`)
+    pub review_required: bool,
     /// the policy vote the child's `tool/approval` dispatch receives:
     /// `{decision = "allow", grant, amendment?}` | `{decision = "deny", abort?, unavailable?, reason?}`
-    pub reply: oneshot::Sender<serde_json::Value>,
+    pub reply: oneshot::Sender<ChildApprovalReply>,
 }
 
 pub struct ChildEventsRx(pub std::sync::Mutex<Option<mpsc::UnboundedReceiver<ChildEvent>>>);

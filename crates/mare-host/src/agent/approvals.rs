@@ -35,6 +35,15 @@ pub(super) fn bridge_approvals(
     shares_rules: bool,
 ) -> mlua::Result<()> {
     let lua = host.lua();
+    let host_review_required = host
+        .service_table("approvals")
+        .map(|approvals| {
+            approvals
+                .get::<Function>("review_required")
+                .and_then(|f| f.call::<bool>((approvals, Value::Nil)))
+                .unwrap_or(true)
+        })
+        .unwrap_or(false);
     let permission_grants = crate::approvals::permission_grants::install(lua, &host.root)?;
     if shares_rules {
         crate::approvals::shared_rule::install(lua, tx.clone())?;
@@ -59,21 +68,27 @@ pub(super) fn bridge_approvals(
             let cancel = projected.cancel_token;
             let mut a = projected.json_args;
             a.resize(3, serde_json::Value::Null);
+            let verdict = a.pop().unwrap_or_default();
+            let info = a.pop().unwrap_or_default();
+            let call = a.pop().unwrap_or_default();
+            let forwarded_review_required = verdict.get("review_required").and_then(|v| v.as_bool()).unwrap_or(false);
             let (rtx, rrx) = oneshot::channel();
             let req = ChildApproval {
                 origin,
-                verdict: a.pop().unwrap_or_default(),
-                info: a.pop().unwrap_or_default(),
-                call: a.pop().unwrap_or_default(),
+                verdict,
+                info,
+                call,
                 shares_rules,
+                review_required: host_review_required || forwarded_review_required,
                 reply: rtx,
             };
-            let gone = || {
-                serde_json::json!({ "decision": "deny", "unavailable": true,
-                    "reason": "approval required but the parent session can't answer" })
+            let gone = || crate::approvals::child_events::ChildApprovalReply {
+                vote: serde_json::json!({ "decision": "deny", "unavailable": true,
+                    "reason": "approval required but the parent session can't answer" }),
+                human_approved: false,
             };
             let (call, info, verdict) = (req.call.clone(), req.info.clone(), req.verdict.clone());
-            let mut vote = if tx.send(ChildEvent::Approval(Box::new(req))).is_ok() {
+            let reply = if tx.send(ChildEvent::Approval(Box::new(req))).is_ok() {
                 if let Some(cancel) = cancel {
                     tokio::select! {
                         biased;
@@ -86,6 +101,8 @@ pub(super) fn bridge_approvals(
             } else {
                 gone()
             };
+            let mut vote = reply.vote;
+            let human_approved = reply.human_approved;
             crate::approvals::permission_grants::record(&lua, &permission_grants, &call, &info, &vote)?;
             // resolved by a parent rule (no dialog): lifted like a fresh call the rule allows
             let rule_lift = vote.as_object_mut().and_then(|o| o.remove("rule_lift"));
@@ -97,6 +114,22 @@ pub(super) fn bridge_approvals(
                     None => lift_approved(&lua, &call, &verdict, vote.get("grant").and_then(|g| g.as_str()))?,
                 }
             }
+            // The parent consumed its own human evidence before this native reply. Rebind a
+            // fresh one-time receipt to the child's request owner/turn/nonce/snapshot only when
+            // the parent actually consumed a native human receipt over the trusted channel.
+            if human_approved
+                && vote["source"] == "user"
+                && vote.get("decision").and_then(|v| v.as_str()) == Some("allow")
+                && let Some(binding) = call.get("approval_binding").and_then(mare_binding::approval::Binding::from_json)
+            {
+                vote["human_approval"] = mare_binding::approval::issue(
+                    &lua,
+                    binding,
+                    call.get("arguments").cloned().unwrap_or(serde_json::Value::Null),
+                    vote.get("grant").or_else(|| vote.get("decision")).and_then(|v| v.as_str()).unwrap_or("deny"),
+                )
+                .into();
+            }
             json_to_lua(&lua, &vote)
         }
     })?;
@@ -104,7 +137,7 @@ pub(super) fn bridge_approvals(
     // This listener waits for a person in the parent, not an ordinary policy callback.
     let options = lua.create_table()?;
     options.set("timeout_ms", false)?;
-    on.call::<Value>((host.root.clone(), "tool/approval", f, options))?;
+    on.call::<Value>((host.root.clone(), "tool/approval-host", f, options))?;
     Ok(())
 }
 

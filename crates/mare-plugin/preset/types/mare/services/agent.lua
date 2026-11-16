@@ -55,6 +55,12 @@ function ToolsService:bind_declarations(declarations) end
 --- for persistent sessions; `--no-session` and child mode may omit it. The caller must persist the
 --- result and completed marker; replacing this Lua service or bypassing it does not enforce this
 --- pipeline. `opts.sandbox` can only narrow the voted policy. Returns the result and frozen call.
+--- Registered sensitive values are projected before voting. References require approval on every
+--- call (no remembered grants); the snapshot binds mare.projection.revision(). The frozen call
+--- carries protected_arguments and projection_version, and its parameters stay projected. Only
+--- the execute callback gets restored arguments, revalidated inside the approved sandbox after
+--- started persistence and cancellation checks. Partial output is withheld while projection is
+--- active; returned results/errors are projected. Plugins must not log/emit raw execution args.
 ---@param opts? {cancel?: mare.Token, on_update?: fun(partial: table), sandbox?: any, on_state?: (fun(call: table, state: "prepared"|"started", info: table): boolean?, string?), approve?: fun(call: table, info: table, verdict: table): table}
 ---@return mare.ToolResult result
 ---@return table frozen

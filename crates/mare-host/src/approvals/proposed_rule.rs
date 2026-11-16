@@ -13,7 +13,6 @@
 //! side under a one-time token. A rule arriving any other way with a sub-agent's call
 //! (a later, different amendment) has no token and is not saved.
 
-use std::collections::VecDeque;
 use std::sync::Mutex;
 
 use mlua::{Lua, Table, Value};
@@ -35,9 +34,7 @@ pub(crate) fn is(proposed: &J, other: &J) -> bool {
 
 /// Rules shown in an approved dialog, waiting for the persisting side (oldest first, bounded).
 #[derive(Default)]
-struct Shown(Mutex<(u64, VecDeque<(u64, J)>)>);
-
-const MAX_SHOWN: usize = 32;
+struct Shown(Mutex<(u64, mare_shared::once::OneTimeRegistry<u64, (), J>)>);
 
 /// Hand the approved, displayed `rule` to the persisting side: returns its one-time token.
 pub(crate) fn approve(lua: &Lua, rule: &J) -> u64 {
@@ -45,11 +42,15 @@ pub(crate) fn approve(lua: &Lua, rule: &J) -> u64 {
     let mut g = shown.0.lock().unwrap_or_else(|e| e.into_inner());
     g.0 += 1;
     let token = g.0;
-    g.1.push_back((token, rule.clone()));
-    if g.1.len() > MAX_SHOWN {
-        g.1.pop_front();
-    }
+    g.1.insert(token, (), rule.clone());
     token
+}
+
+/// Revoke a previously issued one-time rule token (e.g. if the sub-agent cancelled before commit).
+pub(crate) fn revoke(lua: &Lua, token: u64) {
+    let Some(shown) = lua.app_data_ref::<Shown>() else { return };
+    let mut g = shown.0.lock().unwrap_or_else(|e| e.into_inner());
+    let _ = g.1.take(&token, &());
 }
 
 /// `mare.agent.take_rule(token) -> rule | nil`: the rule the parent's dialog showed and the user
@@ -62,12 +63,10 @@ pub(crate) fn install(lua: &Lua, agent: &Table) -> mlua::Result<()> {
             let Some(token) = token else { return Ok(Value::Nil) };
             let Some(shown) = lua.app_data_ref::<Shown>() else { return Ok(Value::Nil) };
             let mut g = shown.0.lock().unwrap_or_else(|e| e.into_inner());
-            match g.1.iter().position(|(t, _)| *t == token) {
-                Some(i) => {
-                    let (_, rule) = g.1.remove(i).unwrap_or_default();
-                    drop(g);
-                    mare_shared::lua::json_to_lua(lua, &rule)
-                }
+            let rule = g.1.take(&token, &());
+            drop(g);
+            match rule {
+                Some(rule) => mare_shared::lua::json_to_lua(lua, &rule),
                 None => Ok(Value::Nil),
             }
         })?,

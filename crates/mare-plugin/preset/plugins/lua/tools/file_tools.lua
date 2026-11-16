@@ -9,7 +9,7 @@ return function(D)
 	local guard, commit = D.file_guard.guard, D.file_guard.commit
 
 	local function edit_result_display(path, old, new)
-		return ui.Diff({ old = old or "", new = new, path = path })
+		return ui.Diff({ old = mare.projection.project(old or ""), new = mare.projection.project(new), path = path })
 	end
 
 	-- edit / write results store the change, not both texts (SPEC §6.7; one 8 MB edit wrote
@@ -18,7 +18,8 @@ return function(D)
 	-- count (the gutter width). A result without `version` (older sessions) carries `old` / `new`.
 	-- Returns the details, added and removed line counts (one diff for all three).
 	local function stored_change(path, old, new)
-		local diff, add, del, lines = mare.text.diff(old, new, { path = rel(path) })
+		local diff, add, del, lines =
+			mare.text.diff(mare.projection.project(old), mare.projection.project(new), { path = rel(path) })
 		return { version = 2, path = path, diff = diff, lines = lines }, add, del
 	end
 	--- the diff view of a stored result, either version — identical for the same change
@@ -165,6 +166,7 @@ return function(D)
 	})
 
 	tools.register(tools, ctx, "write", {
+		sensitive_inputs = { "content" },
 		side_effect = "write",
 		idempotent = true, -- writing the same content twice leaves the same file
 		snippet = "Create or overwrite files",
@@ -251,6 +253,7 @@ return function(D)
 	}
 
 	tools.register(tools, ctx, "edit", {
+		sensitive_inputs = { "old_string", "new_string" },
 		side_effect = "write",
 		idempotent = false,
 		enabled = function(_, mode)

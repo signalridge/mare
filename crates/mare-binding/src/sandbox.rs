@@ -4,7 +4,7 @@ mod bridge;
 mod completion;
 mod execution;
 mod limits;
-mod local;
+pub(crate) mod local;
 mod output;
 mod process;
 #[cfg(test)]

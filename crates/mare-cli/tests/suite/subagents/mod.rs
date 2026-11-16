@@ -43,8 +43,13 @@ async fn parent_with(env: &TestEnv, preset: &str, script: Value, disabled: Value
            ASKED = {}
            ANSWER = "allow"
            function LISTEN()
+               local seen = {}
                C:on("tool/approval", function(call, info)
-                   ASKED[#ASKED + 1] = { tool = call.name, origin = call.origin, info_origin = info.origin }
+                   local key = call.id or #ASKED + 1
+                   if not seen[key] then
+                       seen[key] = true
+                       ASKED[#ASKED + 1] = { tool = call.name, origin = call.origin, info_origin = info.origin }
+                   end
                    return { decision = ANSWER, grant = GRANT }
                end)
            end"#,

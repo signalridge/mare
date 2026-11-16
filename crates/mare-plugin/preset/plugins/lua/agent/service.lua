@@ -69,10 +69,10 @@ local function finish_prompt(s, text, opts, turn_id)
 		-- `source`: who sent a prompt that isn't the user's (e.g. "peer": another session's
 		-- message) — listeners that count user turns (jobs' wake-up limit) skip those
 		s.ctx:emit("agent/start", {
-			text = text,
-			images = opts.images,
-			content = opts.content,
-			image_markers = opts.image_markers,
+			text = text and mare.projection.project(text),
+			images = opts.images and mare.projection.project(opts.images),
+			content = opts.content and mare.projection.project(opts.content),
+			image_markers = opts.image_markers and mare.projection.project(opts.image_markers),
 			turn_id = turn_id,
 			source = opts.source,
 		})
@@ -173,7 +173,7 @@ local function agent_prompt(s, _, _, text, opts)
 		if not accepted then
 			return { error = err }
 		end
-		s.ctx:emit("agent/steer", { text = text })
+		s.ctx:emit("agent/steer", { text = mare.projection.project(text) })
 		return { queued = true }
 	end
 	if opts.messages then
@@ -244,7 +244,7 @@ local function agent_steer(s, _, _, text, opts)
 		if not ok then
 			error(err, 0)
 		end
-		s.ctx:emit("agent/steer", { text = text })
+		s.ctx:emit("agent/steer", { text = mare.projection.project(text) })
 	else
 		local ok, err = enqueue(s, s.A.follow, text, opts)
 		if not ok then
@@ -268,7 +268,7 @@ local function agent_follow_up(s, _, _, text, opts)
 		error(err, 0)
 	end
 	if s.A.busy then
-		s.ctx:emit("agent/steer", { text = text })
+		s.ctx:emit("agent/steer", { text = mare.projection.project(text) })
 	end
 	return true
 end
@@ -278,7 +278,7 @@ local function agent_notify(s, _, _, text, opts)
 	if failure then
 		error(failure, 0)
 	end
-	table.insert(s.A.notes, text)
+	table.insert(s.A.notes, mare.projection.project(text))
 	if opts and opts.wake then
 		s.A.wake = true
 	end
@@ -295,6 +295,7 @@ local function agent_append(s, _, _, msg)
 	if switching(s) then
 		return nil, "session switch in progress; retry"
 	end
+	msg = mare.projection.project(msg)
 	msg.timestamp = msg.timestamp or mare.task.now()
 	return s.append(msg)
 end
@@ -304,6 +305,7 @@ local function agent_queue_custom(s, _, _, msg, mode)
 	if failure then
 		error(failure, 0)
 	end
+	msg = mare.projection.project(msg)
 	if mode == "next_turn" then
 		table.insert(s.A.next_turn, msg)
 	elseif mode == "pending" then

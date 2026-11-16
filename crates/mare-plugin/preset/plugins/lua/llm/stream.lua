@@ -8,6 +8,7 @@ return function(D)
 	local classify = D.errors.classify
 	local transform_messages = D.history.transform_messages
 	local side_calls = {}
+	local projection = require("llm.projection")
 
 	--- Track auxiliary work until its result and usage event have both been handled.
 	--- The token is a child of the caller's token, so either owner can cancel it.
@@ -325,8 +326,8 @@ return function(D)
 				-- dsh transport-recovery.spec.ts:192-215)
 				local emitted = false
 				partial = {}
-				local function wrapped(ev)
-					emitted = true
+				local filtered = projection.sink()
+				local function publish(ev)
 					if ev.type == "text_delta" then
 						local last = partial[#partial]
 						if not last or last.id ~= ev.id then
@@ -348,7 +349,28 @@ return function(D)
 						sink(ev)
 					end
 				end
-				local ok, res = pcall(p.stream, req, wrapped)
+				local function wrapped(ev)
+					emitted = true
+					local safe = filtered:push(ev)
+					if safe then
+						publish(safe)
+					end
+				end
+				local ok, res = pcall(p.stream, projection.request(req), wrapped)
+				local flushed, flush_error = pcall(function()
+					if ok and type(res) == "table" and res.stop_reason ~= "aborted" and res.stop_reason ~= "error" then
+						for _, ev in ipairs(filtered:finish()) do
+							publish(ev)
+						end
+					else
+						filtered:close()
+					end
+				end)
+				if not flushed then
+					ok, res = false, flush_error
+				end
+
+				res = mare.projection.project(res)
 				-- Preserve usage already returned by a side attempt, even if its empty
 				-- response is subsequently retried or another provider is tried.
 				if (req.purpose or "other") ~= "agent" then
@@ -367,7 +389,7 @@ return function(D)
 					ok, res = false, { message = "empty response from model", kind = "server" }
 				end
 				if ok then
-					if res.stop_reason == "aborted" and #(res.content or {}) == 0 then
+					if res.stop_reason == "aborted" and (mare.projection.active() or #(res.content or {}) == 0) then
 						res.content = partial_content()
 						res.interrupted = #res.content > 0 or nil
 					end
@@ -547,7 +569,7 @@ return function(D)
 	end
 
 	function llm.stream(self, caller, req, sink)
-		return with_side_request(req, function(owned)
+		return projection.call(with_side_request, req, function(owned)
 			return stream_with_fallback(self, caller, owned, sink)
 		end)
 	end
@@ -579,7 +601,8 @@ return function(D)
 		end
 		request_params.effort = request_params.effort or req.effort
 		req.params = request_params
-		local ok, res, err, kind, failed_usage, failed_subscription = pcall(p.compact, req)
+		local ok, res, err, kind, failed_usage, failed_subscription = pcall(p.compact, projection.request(req))
+		res, err = mare.projection.project(res), mare.projection.project(err)
 		local function emit_compact_usage(usage, subscription)
 			if type(usage) == "table" then
 				ctx:emit("llm/usage", {
@@ -611,7 +634,7 @@ return function(D)
 	end
 
 	function llm.compact_remote(self, caller, req)
-		return with_side_request(req, function(owned)
+		return projection.call(with_side_request, req, function(owned)
 			return compact_remote(self, caller, owned)
 		end)
 	end

@@ -442,3 +442,54 @@ async fn net_approval_needs_an_affirmative_vote_instead_of_an_observer() {
     })
     .await
 }
+
+#[tokio::test]
+async fn revoked_shadow_tool_is_blocked_before_entering_approval() {
+    local(async {
+        let (pre_content, pre_refused, before_content, before_refused, asked, ran): (
+            String,
+            bool,
+            String,
+            bool,
+            i64,
+            i64,
+        ) = policy_eval(
+            r#"
+            RAN, ASKED = 0, 0
+            local base = T:register(C, "shadow_pre_revoke", { description = "base", parameters = { type = "object" }, execute = function() RAN = RAN + 1 end })
+            local copy = T:get(nil, "shadow_pre_revoke")
+            copy.description = "wrapped"
+            T:shadow(C, "shadow_pre_revoke", copy)
+            local bound = T:bind_declarations(nil, T:definitions(nil, {}, { "shadow_pre_revoke" }))
+            C:on("tool/approval", function() ASKED = ASKED + 1 return { decision = "allow" } end)
+            local approve_cb = function() ASKED = ASKED + 1 return { decision = "allow" } end
+            -- Case 1: revoked during tool/before after returning "ask"
+            local off_before = C:on("tool/before", function(call)
+                if call.name == "shadow_pre_revoke" then
+                    base()
+                    return "ask"
+                end
+            end)
+            local r_before = T:execute(nil, { id = "b", name = "shadow_pre_revoke", arguments = {} }, {
+                declarations = bound,
+                approve = approve_cb,
+            })
+            off_before()
+            -- Case 2: revoked and replaced before T:execute is even called
+            T:register(C, "shadow_pre_revoke", { description = "replacement", parameters = { type = "object" }, execute = function() RAN = RAN + 10 end })
+            local r_pre = T:execute(nil, { id = "p", name = "shadow_pre_revoke", arguments = {} }, {
+                declarations = bound,
+                approve = approve_cb,
+            })
+            return r_pre.content, r_pre.refused == true, r_before.content, r_before.refused == true, ASKED, RAN
+        "#,
+        )
+        .await;
+        assert!(pre_content.contains("blocked"), "{pre_content}");
+        assert!(before_content.contains("blocked"), "{before_content}");
+        assert!(pre_refused && before_refused);
+        assert_eq!(asked, 0, "no approval request may be emitted for a revoked shadow tool");
+        assert_eq!(ran, 0);
+    })
+    .await
+}

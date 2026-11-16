@@ -143,6 +143,7 @@ fn add_subscription_methods<M: UserDataMethods<Ctx>>(m: &mut M) {
     });
     m.add_method("has_listeners", |_, this, event: String| Ok(this.k()?.listener_count(&event) > 0));
     m.add_method("has_local_listeners", |_, this, event: String| Ok(this.k()?.local_listener_count(&event) > 0));
+    m.add_method("policy_epoch", |_, this, ()| Ok(this.k()?.policy_epoch()));
 }
 
 fn add_dispatch_methods<M: UserDataMethods<Ctx>>(m: &mut M) {
