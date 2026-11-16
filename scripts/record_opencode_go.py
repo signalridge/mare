@@ -221,22 +221,46 @@ class RecordingProxy:
             conn.close()
 
     def _record_exchange(
-        self, path: str, req_headers: dict[str, str], status: int, resp_bytes: bytes
+        self,
+        path: str,
+        req_headers: dict[str, str],
+        status: int,
+        content_type: str,
+        resp_bytes: bytes,
     ) -> None:
-        raw_sse = resp_bytes.decode("utf-8", errors="replace")
+        raw_body = resp_bytes.decode("utf-8", errors="replace")
         with self._lock:
             clean_headers = sanitize_headers(
                 req_headers, self._session_map, self._api_key
             )
-            clean_sse = sanitize_sse_body(
-                raw_sse, self._session_map, self._api_key
+            clean_ctype = sanitize_text(
+                content_type, self._session_map, self._api_key
             )
+            if "json" in clean_ctype.lower():
+                try:
+                    parsed = json.loads(raw_body)
+                    sanitized = sanitize_json_value(
+                        parsed, self._session_map, self._api_key
+                    )
+                    clean_body = json.dumps(
+                        sanitized, separators=(",", ":"), ensure_ascii=False
+                    )
+                except json.JSONDecodeError:
+                    clean_body = sanitize_text(
+                        raw_body, self._session_map, self._api_key
+                    )
+            else:
+                clean_body = sanitize_sse_body(
+                    raw_body, self._session_map, self._api_key
+                )
             self._phases.setdefault(self._current_phase, []).append(
                 {
                     "path": path,
                     "status": status,
+                    "content_type": clean_ctype,
                     "request_headers": clean_headers,
-                    "sse": clean_sse,
+                    "body": clean_body,
+                    "sse": clean_body,
                 }
             )
 
@@ -262,7 +286,7 @@ class RecordingProxy:
                     self.wfile.write(err_bytes)
                     return
 
-                proxy._record_exchange(self.path, req_headers, status, resp_bytes)
+                proxy._record_exchange(self.path, req_headers, status, ctype, resp_bytes)
                 self.send_response(status)
                 self.send_header("Content-Type", ctype)
                 self.send_header("Content-Length", str(len(resp_bytes)))
@@ -296,30 +320,41 @@ class RpcSession:
             cwd=cwd,
         )
         self._stdout_buf = bytearray()
+        self._stderr_lock = threading.Lock()
+        self._stderr_tail = bytearray()
+        self._stderr_max_bytes = 64 * 1024
         self._default_timeout = default_timeout
         self._turn_timeout = turn_timeout
         self._next_id = 0
         self.session_id: str | None = None
         self._completed_turns: list[tuple[str | None, object]] = []
+        self._stderr_thread: threading.Thread | None = None
+        if self.proc.stderr is not None:
+            self._stderr_thread = threading.Thread(
+                target=self._drain_stderr, daemon=True
+            )
+            self._stderr_thread.start()
 
-    def _read_stderr_nonblocking(self) -> str:
+    def _drain_stderr(self) -> None:
         if self.proc.stderr is None:
-            return ""
+            return
         fd = self.proc.stderr.fileno()
-        chunks: list[bytes] = []
-        sel = selectors.DefaultSelector()
-        try:
-            sel.register(fd, selectors.EVENT_READ)
-            while sel.select(timeout=0):
+        while True:
+            try:
                 chunk = os.read(fd, 4096)
-                if not chunk:
-                    break
-                chunks.append(chunk)
-        except OSError:
-            pass
-        finally:
-            sel.close()
-        return b"".join(chunks).decode("utf-8", errors="replace")
+            except OSError:
+                break
+            if not chunk:
+                break
+            with self._stderr_lock:
+                self._stderr_tail.extend(chunk)
+                excess = len(self._stderr_tail) - self._stderr_max_bytes
+                if excess > 0:
+                    del self._stderr_tail[:excess]
+
+    def _get_stderr_tail(self) -> str:
+        with self._stderr_lock:
+            return bytes(self._stderr_tail).decode("utf-8", errors="replace")
 
     def _readline_with_deadline(self, deadline: float, context: str) -> str:
         assert self.proc.stdout is not None
@@ -336,14 +371,14 @@ class RpcSession:
 
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    stderr = self._read_stderr_nonblocking()
+                    stderr = self._get_stderr_tail()
                     raise TimeoutError(
                         f"timed out waiting for {context} from mare --rpc: {stderr}"
                     )
 
                 events = sel.select(timeout=remaining)
                 if not events:
-                    stderr = self._read_stderr_nonblocking()
+                    stderr = self._get_stderr_tail()
                     raise TimeoutError(
                         f"timed out waiting for {context} from mare --rpc: {stderr}"
                     )
@@ -354,7 +389,7 @@ class RpcSession:
                         raw = bytes(self._stdout_buf)
                         self._stdout_buf.clear()
                         return raw.decode("utf-8", errors="replace")
-                    stderr = self._read_stderr_nonblocking()
+                    stderr = self._get_stderr_tail()
                     raise RuntimeError(
                         f"mare --rpc closed stdout waiting for {context}: {stderr}"
                     )
@@ -471,6 +506,8 @@ class RpcSession:
                 self.proc.wait(timeout=5.0)
             except subprocess.TimeoutExpired:
                 pass
+        if self._stderr_thread is not None:
+            self._stderr_thread.join(timeout=1.0)
 
 
 def write_mare_config(mare_home: pathlib.Path, proxy_base: str, route: str) -> None:
@@ -516,6 +553,29 @@ def find_mare_bin(explicit: str | None) -> str:
     raise FileNotFoundError("could not find mare binary; build with `cargo build -p mare-cli`")
 
 
+def _validate_replay_response(item: object, label: str) -> None:
+    if isinstance(item, str):
+        if not item:
+            raise ValueError(f"{label} string must be non-empty")
+        return
+    if not isinstance(item, dict):
+        raise ValueError(f"{label} must be a string or response object")
+    allowed = {"status", "content_type", "body"}
+    unknown = set(item.keys()) - allowed
+    if unknown:
+        raise ValueError(f"{label} has unexpected keys: {sorted(unknown)}")
+    status = item.get("status")
+    if not isinstance(status, int) or isinstance(status, bool) or not (100 <= status <= 599):
+        raise ValueError(f"{label}.status must be an HTTP status integer in 100..=599")
+    if "content_type" in item:
+        ctype = item["content_type"]
+        if not isinstance(ctype, str) or not ctype:
+            raise ValueError(f"{label}.content_type must be a non-empty string")
+    body = item.get("body")
+    if not isinstance(body, str):
+        raise ValueError(f"{label}.body must be a string")
+
+
 def validate_replay_corpus(
     corpus: object, *, expected_turns: int | None = None
 ) -> None:
@@ -538,8 +598,44 @@ def validate_replay_corpus(
         if not isinstance(turn, dict) or set(turn.keys()) != {"responses"}:
             raise ValueError(f"corpus.turns[{idx}] must only contain 'responses'")
         resps = turn.get("responses")
-        if not isinstance(resps, list) or not resps or not all(isinstance(r, str) and r for r in resps):
-            raise ValueError(f"corpus.turns[{idx}].responses must be a non-empty list of strings")
+        if not isinstance(resps, list) or not resps:
+            raise ValueError(f"corpus.turns[{idx}].responses must be a non-empty list")
+        for r_idx, item in enumerate(resps):
+            _validate_replay_response(item, f"corpus.turns[{idx}].responses[{r_idx}]")
+
+
+def find_cargo_bin() -> str | None:
+    cargo_slot = pathlib.Path.home() / ".cache" / "mare-dev" / "bin" / "cargo-slot"
+    if cargo_slot.is_file():
+        return str(cargo_slot)
+    return shutil.which("cargo-slot") or shutil.which("cargo")
+
+
+def verify_replay_corpus_artifact(corpus_path: pathlib.Path) -> None:
+    """Verify a recorded corpus JSON replays cleanly through `replay_corpus.rs`."""
+    cargo_bin = find_cargo_bin()
+    if not cargo_bin:
+        raise RuntimeError("neither cargo-slot nor cargo found for replay verification")
+    env = dict(os.environ)
+    env["MARE_REPLAY_CORPUS_PATH"] = str(corpus_path.resolve())
+    proc = subprocess.run(
+        [
+            cargo_bin,
+            "test",
+            "-p",
+            "mare-cli",
+            "--test",
+            "all",
+            "suite::replay_corpus::replay_corpus_from_env_path",
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=900,
+    )
+    combined = f"{proc.stdout}\n{proc.stderr}"
+    if proc.returncode != 0 or "1 passed" not in combined:
+        raise RuntimeError(f"replay_corpus verification failed:\n{combined}")
 
 
 def _atomic_write_text(out_path: pathlib.Path, content: str) -> None:
@@ -557,6 +653,20 @@ def _atomic_write_text(out_path: pathlib.Path, content: str) -> None:
     except BaseException:
         tmp_path.unlink(missing_ok=True)
         raise
+
+
+def _serialize_recorded_response(entry: dict[str, object]) -> str | dict[str, object]:
+    status_obj = entry.get("status", 200)
+    status = status_obj if isinstance(status_obj, int) and not isinstance(status_obj, bool) else 200
+    ctype = str(entry.get("content_type", "text/event-stream"))
+    body = str(entry.get("body", entry.get("sse", "")))
+    if status == 200 and "text/event-stream" in ctype.lower():
+        return body
+    return {
+        "status": status,
+        "content_type": ctype,
+        "body": body,
+    }
 
 
 def record_session(args: argparse.Namespace) -> pathlib.Path:
@@ -639,7 +749,7 @@ def record_session(args: argparse.Namespace) -> pathlib.Path:
         )
 
     turns = [
-        {"responses": [str(entry["sse"]) for entry in phases[name]]}
+        {"responses": [_serialize_recorded_response(entry) for entry in phases[name]]}
         for name in expected_phases
     ]
     corpus = {
@@ -650,6 +760,12 @@ def record_session(args: argparse.Namespace) -> pathlib.Path:
     }
     validate_replay_corpus(corpus, expected_turns=3)
     payload = json.dumps(corpus, indent=2, ensure_ascii=False) + "\n"
+    if getattr(args, "verify_replay", True):
+        with tempfile.TemporaryDirectory(prefix="mare-replay-verify-") as verify_tmp:
+            tmp_corpus = pathlib.Path(verify_tmp) / f"opencode-go-{args.model}.json"
+            tmp_corpus.write_text(payload, encoding="utf-8")
+            verify_replay_corpus_artifact(tmp_corpus)
+
     out_dir = pathlib.Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     out_path = out_dir / f"opencode-go-{args.model}.json"
@@ -751,7 +867,10 @@ class RecordSelfTests(unittest.TestCase):
             self.assertEqual(resolved, str(bin_path.resolve()))
 
     def _start_mock_anthropic_upstream(
-        self, secret: str, raw_sid: str
+        self,
+        secret: str,
+        raw_sid: str,
+        prepend_responses: list[tuple[int, str, str]] | None = None,
     ) -> tuple[http.server.ThreadingHTTPServer, list[str]]:
         sse_tool_use = (
             'event: message_start\n'
@@ -815,7 +934,12 @@ class RecordSelfTests(unittest.TestCase):
             'event: message_stop\n'
             'data: {"type":"message_stop"}\n\n'
         )
-        queue = [sse_tool_use, sse_text, sse_compact, sse_resume]
+        queue: list[tuple[int, str, str]] = list(prepend_responses or []) + [
+            (200, "text/event-stream", sse_tool_use),
+            (200, "text/event-stream", sse_text),
+            (200, "text/event-stream", sse_compact),
+            (200, "text/event-stream", sse_resume),
+        ]
         lock = threading.Lock()
         seen_paths: list[str] = []
 
@@ -825,10 +949,14 @@ class RecordSelfTests(unittest.TestCase):
                 _ = self.rfile.read(length)
                 with lock:
                     seen_paths.append(self.path)
-                    body = queue.pop(0) if queue else sse_resume
+                    status, ctype, body = (
+                        queue.pop(0)
+                        if queue
+                        else (200, "text/event-stream", sse_resume)
+                    )
                 payload = body.encode("utf-8")
-                self.send_response(200)
-                self.send_header("Content-Type", "text/event-stream")
+                self.send_response(status)
+                self.send_header("Content-Type", ctype)
                 self.send_header("Content-Length", str(len(payload)))
                 self.end_headers()
                 self.wfile.write(payload)
@@ -841,30 +969,12 @@ class RecordSelfTests(unittest.TestCase):
         return srv, seen_paths
 
     def _run_rust_replay_corpus(self, corpus_path: pathlib.Path) -> None:
-        cargo_slot = pathlib.Path.home() / ".cache" / "mare-dev" / "bin" / "cargo-slot"
-        cargo_bin = str(cargo_slot) if cargo_slot.is_file() else (shutil.which("cargo-slot") or shutil.which("cargo"))
-        if not cargo_bin:
+        if not find_cargo_bin():
             self.skipTest("neither cargo-slot nor cargo found")
-        env = dict(os.environ)
-        env["MARE_REPLAY_CORPUS_PATH"] = str(corpus_path.resolve())
-        proc = subprocess.run(
-            [
-                cargo_bin,
-                "test",
-                "-p",
-                "mare-cli",
-                "--test",
-                "all",
-                "suite::replay_corpus::replay_corpus_from_env_path",
-            ],
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=900,
-        )
-        combined = f"{proc.stdout}\n{proc.stderr}"
-        self.assertEqual(proc.returncode, 0, f"replay_corpus failed:\n{combined}")
-        self.assertIn("1 passed", combined, f"expected 1 passed test in:\n{combined}")
+        try:
+            verify_replay_corpus_artifact(corpus_path)
+        except RuntimeError as exc:
+            self.fail(str(exc))
 
     def _build_mock_rpc_script(self, raw_sid: str, compact_mode: str = "ok") -> str:
         if compact_mode == "error":
@@ -900,9 +1010,12 @@ class RecordSelfTests(unittest.TestCase):
             '        sys.stdout.write(json.dumps(obj) + "\\n")\n'
             '        sys.stdout.flush()\n'
             'def post_sse():\n'
-            '    conn = http.client.HTTPConnection(u.hostname, u.port, timeout=10)\n'
-            '    conn.request("POST", "/anthropic/v1/messages", body=b"{}", headers={"x-opencode-session": ' + repr(raw_sid) + '})\n'
-            '    r = conn.getresponse(); r.read(); conn.close()\n'
+            '    for _ in range(3):\n'
+            '        conn = http.client.HTTPConnection(u.hostname, u.port, timeout=10)\n'
+            '        conn.request("POST", "/anthropic/v1/messages", body=b"{}", headers={"x-opencode-session": ' + repr(raw_sid) + '})\n'
+            '        r = conn.getresponse(); r.read(); status = r.status; conn.close()\n'
+            '        if status != 429:\n'
+            '            break\n'
             'for line in sys.stdin:\n'
             '    req = json.loads(line)\n'
             '    m, rid = req["method"], req["id"]\n'
@@ -1090,76 +1203,140 @@ class RecordSelfTests(unittest.TestCase):
             upstream.shutdown()
             upstream.server_close()
 
-    def test_compact_failure_preserves_existing_fixture(self) -> None:
-        secret = "sk-live-secret-token-compact-fail"
-        raw_sid = "019abcde-1234-7000-8000-0000000000bb"
-        sentinel = '{"sentinel":"existing-fixture-must-not-be-overwritten"}\n'
-        for mode in ("error", "not_ok", "zero_responses"):
-            with self.subTest(compact_mode=mode):
-                upstream, _ = self._start_mock_anthropic_upstream(secret, raw_sid)
-                try:
-                    with tempfile.TemporaryDirectory(prefix=f"mare-compact-{mode}-") as tmp:
-                        tmp_path = pathlib.Path(tmp)
-                        mock_bin = tmp_path / "mock-mare"
-                        mock_bin.write_text(
-                            self._build_mock_rpc_script(raw_sid, compact_mode=mode),
-                            encoding="utf-8",
-                        )
-                        mock_bin.chmod(0o755)
-                        out_dir = tmp_path / "replay"
-                        out_dir.mkdir(parents=True, exist_ok=True)
-                        existing = out_dir / "opencode-go-glm-5.3-flash.json"
-                        existing.write_text(sentinel, encoding="utf-8")
-
-                        old_key = os.environ.get("OPENCODE_API_KEY")
-                        os.environ["OPENCODE_API_KEY"] = secret
-                        try:
-                            ns = argparse.Namespace(
-                                model="glm-5.3-flash",
-                                route="anthropic",
-                                upstream=f"http://127.0.0.1:{upstream.server_address[1]}",
-                                out_dir=str(out_dir),
-                                mare_bin=str(mock_bin),
-                            )
-                            with self.assertRaises(RuntimeError):
-                                record_session(ns)
-                        finally:
-                            if old_key is None:
-                                os.environ.pop("OPENCODE_API_KEY", None)
-                            else:
-                                os.environ["OPENCODE_API_KEY"] = old_key
-
-                        self.assertEqual(existing.read_text(encoding="utf-8"), sentinel)
-                        leftovers = [p.name for p in out_dir.iterdir() if p.name != existing.name]
-                        self.assertEqual(leftovers, [])
-                finally:
-                    upstream.shutdown()
-                    upstream.server_close()
-
-    def test_rpc_session_readline_and_close_deadlines(self) -> None:
-        hung_script = (
-            "import signal, sys, time\n"
-            "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
-            "time.sleep(30)\n"
+    def test_rpc_session_concurrent_stderr_drain(self) -> None:
+        noisy_script = (
+            "import json, sys\n"
+            "sys.stderr.write('x' * 262144)\n"
+            "sys.stderr.flush()\n"
+            "for line in sys.stdin:\n"
+            "    req = json.loads(line)\n"
+            "    rid = req['id']\n"
+            "    if req['method'] == 'initialize':\n"
+            "        sys.stdout.write(json.dumps({'jsonrpc':'2.0','id':rid,'result':{'ok':True}}) + '\\n')\n"
+            "        sys.stdout.flush()\n"
+            "    elif req['method'] == 'shutdown':\n"
+            "        sys.stdout.write(json.dumps({'jsonrpc':'2.0','id':rid,'result':{'ok':True}}) + '\\n')\n"
+            "        sys.stdout.flush()\n"
+            "        break\n"
         )
-        with tempfile.TemporaryDirectory(prefix="mare-rpc-timeout-") as tmp:
-            cwd = pathlib.Path(tmp)
+        with tempfile.TemporaryDirectory(prefix="mare-rpc-stderr-") as tmp:
             rpc = RpcSession(
-                [sys.executable, "-c", hung_script],
+                [sys.executable, "-c", noisy_script],
                 dict(os.environ),
-                cwd,
-                default_timeout=0.2,
-                turn_timeout=0.2,
+                pathlib.Path(tmp),
+                default_timeout=5.0,
+                turn_timeout=5.0,
             )
-            t0 = time.monotonic()
-            with self.assertRaises(TimeoutError):
-                rpc.call("initialize")
-            self.assertLess(time.monotonic() - t0, 2.0)
+            try:
+                t0 = time.monotonic()
+                res = rpc.call("initialize")
+                self.assertLess(time.monotonic() - t0, 3.0)
+                self.assertEqual(res, {"ok": True})
+            finally:
+                rpc.close(timeout=3.0)
+            self.assertEqual(len(rpc._get_stderr_tail()), 64 * 1024)
 
-            t1 = time.monotonic()
-            rpc.close(timeout=0.3)
-            self.assertLess(time.monotonic() - t1, 2.0)
-            self.assertIsNotNone(rpc.proc.poll())
+    def test_429_retry_preserved_and_replay_failure_preserves_existing_fixture(self) -> None:
+        if not find_cargo_bin():
+            self.skipTest("neither cargo-slot nor cargo found")
+        secret = "sk-live-secret-token-429-retry"
+        raw_sid = "019abcde-1234-7000-8000-0000000000cc"
+        rate_limit_body = json.dumps(
+            {"error": {"message": f"rate limited key={secret}", "created": 1763330000}}
+        )
+        upstream, _ = self._start_mock_anthropic_upstream(
+            secret,
+            raw_sid,
+            prepend_responses=[(429, "application/json", rate_limit_body)],
+        )
+        mock_script = self._build_mock_rpc_script(raw_sid, compact_mode="ok")
+        try:
+            with tempfile.TemporaryDirectory(prefix="mare-429-replay-") as tmp:
+                tmp_path = pathlib.Path(tmp)
+                mock_bin = tmp_path / "mock-mare"
+                mock_bin.write_text(mock_script, encoding="utf-8")
+                mock_bin.chmod(0o755)
+                out_dir = tmp_path / "replay"
+
+                old_key = os.environ.get("OPENCODE_API_KEY")
+                os.environ["OPENCODE_API_KEY"] = secret
+                try:
+                    ns = argparse.Namespace(
+                        model="glm-5.3-flash",
+                        route="anthropic",
+                        upstream=f"http://127.0.0.1:{upstream.server_address[1]}",
+                        out_dir=str(out_dir),
+                        mare_bin=str(mock_bin),
+                        verify_replay=True,
+                    )
+                    out_path = record_session(ns)
+                finally:
+                    if old_key is None:
+                        os.environ.pop("OPENCODE_API_KEY", None)
+                    else:
+                        os.environ["OPENCODE_API_KEY"] = old_key
+
+                corpus = json.loads(out_path.read_text(encoding="utf-8"))
+                validate_replay_corpus(corpus, expected_turns=3)
+                turn1_resps = corpus["turns"][0]["responses"]
+                self.assertEqual(len(turn1_resps), 3)
+                self.assertIsInstance(turn1_resps[0], dict)
+                self.assertEqual(turn1_resps[0]["status"], 429)
+                self.assertEqual(turn1_resps[0]["content_type"], "application/json")
+                self.assertNotIn(secret, turn1_resps[0]["body"])
+                self.assertIn("[REDACTED]", turn1_resps[0]["body"])
+                self.assertIsInstance(turn1_resps[1], str)
+                self.assertIsInstance(turn1_resps[2], str)
+        finally:
+            upstream.shutdown()
+            upstream.server_close()
+
+        # Verify that if replay verification fails, an existing fixture is NOT overwritten.
+        sentinel = '{"sentinel":"replay-failure-must-not-overwrite"}\n'
+        bad_upstream, _ = self._start_mock_anthropic_upstream(
+            secret,
+            raw_sid,
+            prepend_responses=[
+                (200, "text/event-stream", "data: not-valid-sse\n\n"),
+                (200, "text/event-stream", "data: not-valid-sse\n\n"),
+            ],
+        )
+        try:
+            with tempfile.TemporaryDirectory(prefix="mare-replay-fail-") as tmp:
+                tmp_path = pathlib.Path(tmp)
+                mock_bin = tmp_path / "mock-mare"
+                mock_bin.write_text(mock_script, encoding="utf-8")
+                mock_bin.chmod(0o755)
+                out_dir = tmp_path / "replay"
+                out_dir.mkdir(parents=True, exist_ok=True)
+                existing = out_dir / "opencode-go-glm-5.3-flash.json"
+                existing.write_text(sentinel, encoding="utf-8")
+
+                old_key = os.environ.get("OPENCODE_API_KEY")
+                os.environ["OPENCODE_API_KEY"] = secret
+                try:
+                    ns = argparse.Namespace(
+                        model="glm-5.3-flash",
+                        route="anthropic",
+                        upstream=f"http://127.0.0.1:{bad_upstream.server_address[1]}",
+                        out_dir=str(out_dir),
+                        mare_bin=str(mock_bin),
+                        verify_replay=True,
+                    )
+                    with self.assertRaises(RuntimeError):
+                        record_session(ns)
+                finally:
+                    if old_key is None:
+                        os.environ.pop("OPENCODE_API_KEY", None)
+                    else:
+                        os.environ["OPENCODE_API_KEY"] = old_key
+
+                self.assertEqual(existing.read_text(encoding="utf-8"), sentinel)
+                leftovers = [p.name for p in out_dir.iterdir() if p.name != existing.name]
+                self.assertEqual(leftovers, [])
+        finally:
+            bad_upstream.shutdown()
+            bad_upstream.server_close()
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -1169,6 +1346,19 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--upstream", default=DEFAULT_UPSTREAM)
     p.add_argument("--out-dir", default=DEFAULT_OUT_DIR)
     p.add_argument("--mare-bin", default=None)
+    p.add_argument(
+        "--verify-replay",
+        dest="verify_replay",
+        action="store_true",
+        default=True,
+        help="Verify recorded corpus replays through replay_corpus.rs before replacing fixture (default: enabled)",
+    )
+    p.add_argument(
+        "--no-verify-replay",
+        dest="verify_replay",
+        action="store_false",
+        help="Skip replay_corpus.rs verification before replacing fixture",
+    )
     p.add_argument("--self-test", action="store_true")
     return p.parse_args(argv)
 

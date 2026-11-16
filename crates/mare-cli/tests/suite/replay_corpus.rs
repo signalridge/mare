@@ -24,9 +24,63 @@ use serde_json::Value;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 
+fn default_status_ok() -> u16 {
+    200
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+enum ReplayResponse {
+    Sse(String),
+    Detailed {
+        #[serde(default = "default_status_ok")]
+        status: u16,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        content_type: Option<String>,
+        body: String,
+    },
+}
+
+impl ReplayResponse {
+    fn status(&self) -> u16 {
+        match self {
+            Self::Sse(_) => 200,
+            Self::Detailed { status, .. } => *status,
+        }
+    }
+
+    fn content_type(&self) -> &str {
+        match self {
+            Self::Sse(_) => "text/event-stream",
+            Self::Detailed { status, content_type, .. } => {
+                content_type.as_deref().unwrap_or(if *status == 200 { "text/event-stream" } else { "application/json" })
+            }
+        }
+    }
+
+    fn body(&self) -> &str {
+        match self {
+            Self::Sse(body) | Self::Detailed { body, .. } => body,
+        }
+    }
+
+    fn to_resp(&self) -> Resp {
+        let status = self.status();
+        let ct = self.content_type();
+        if status == 200 && ct.eq_ignore_ascii_case("text/event-stream") {
+            Resp::sse(self.body().to_string())
+        } else {
+            let mut r = Resp::status(status, self.body().to_string());
+            r.headers.retain(|(k, _)| !k.eq_ignore_ascii_case("content-type"));
+            r.headers.push(("content-type".into(), ct.to_string()));
+            r
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct RecordedTurn {
-    responses: Vec<String>,
+    responses: Vec<ReplayResponse>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -96,11 +150,11 @@ fn write_opencode_config(env: &TestEnv, base_url: &str, route: &str, compact_ena
 }
 
 /// Runs a local HTTP recording proxy to `https://opencode.ai/inference/go` when `MARE_RECORD=1`.
-async fn start_recording_proxy(key: String) -> (String, Arc<Mutex<Vec<String>>>) {
+async fn start_recording_proxy(key: String) -> (String, Arc<Mutex<Vec<ReplayResponse>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let base = format!("http://{addr}");
-    let recorded = Arc::new(Mutex::new(Vec::<String>::new()));
+    let recorded = Arc::new(Mutex::new(Vec::<ReplayResponse>::new()));
     let recorded_ref = recorded.clone();
     tokio::spawn(async move {
         while let Ok((mut sock, _)) = listener.accept().await {
@@ -145,11 +199,20 @@ async fn start_recording_proxy(key: String) -> (String, Arc<Mutex<Vec<String>>>)
                 let req_body = buf[head_end..].to_vec();
                 let url = format!("https://opencode.ai/inference/go{path}");
 
-                let (status, resp_body) = tokio::task::spawn_blocking(move || {
+                let (status, content_type, resp_body) = tokio::task::spawn_blocking(move || {
                     let mut cmd = Command::new("curl");
-                    cmd.args(["-sS", "-N", "--no-buffer", "-w", "\n__MARE_STATUS__:%{http_code}", "-X", "POST", &url])
-                        .args(["-H", "Content-Type: application/json", "-H", "Accept: text/event-stream"])
-                        .args(["-K", "-"]);
+                    cmd.args([
+                        "-sS",
+                        "-N",
+                        "--no-buffer",
+                        "-w",
+                        "\n__MARE_STATUS__:%{http_code}\n__MARE_CT__:%{content_type}",
+                        "-X",
+                        "POST",
+                        &url,
+                    ])
+                    .args(["-H", "Content-Type: application/json", "-H", "Accept: text/event-stream"])
+                    .args(["-K", "-"]);
                     if !session_hdr.is_empty() {
                         cmd.args(["-H", &format!("x-opencode-session: {session_hdr}")]);
                     }
@@ -164,19 +227,32 @@ async fn start_recording_proxy(key: String) -> (String, Arc<Mutex<Vec<String>>>)
                     }
                     let out = child.wait_with_output().unwrap();
                     let full = String::from_utf8_lossy(&out.stdout).to_string();
-                    if let Some((body, code_str)) = full.rsplit_once("\n__MARE_STATUS__:") {
+                    if let Some((rest, ct_str)) = full.rsplit_once("\n__MARE_CT__:")
+                        && let Some((body, code_str)) = rest.rsplit_once("\n__MARE_STATUS__:")
+                    {
                         let code: u16 = code_str.trim().parse().unwrap_or(502);
-                        (code, body.to_string())
+                        let ct = ct_str.trim();
+                        let ct = if ct.is_empty() { "text/event-stream" } else { ct };
+                        (code, ct.to_string(), body.to_string())
                     } else {
-                        (502, full)
+                        (502, "text/plain".to_string(), full)
                     }
                 })
                 .await
                 .unwrap();
 
-                rec.lock().unwrap().push(resp_body.clone());
+                let entry = if status == 200 && content_type.to_ascii_lowercase().starts_with("text/event-stream") {
+                    ReplayResponse::Sse(resp_body.clone())
+                } else {
+                    ReplayResponse::Detailed {
+                        status,
+                        content_type: Some(content_type.clone()),
+                        body: resp_body.clone(),
+                    }
+                };
+                rec.lock().unwrap().push(entry);
                 let resp = format!(
-                    "HTTP/1.1 {status} OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n{resp_body}"
+                    "HTTP/1.1 {status} OK\r\ncontent-type: {content_type}\r\nconnection: close\r\n\r\n{resp_body}"
                 );
                 let _ = sock.write_all(resp.as_bytes()).await;
                 let _ = sock.shutdown().await;
@@ -468,6 +544,32 @@ fn redact_key(s: &str, key: &str) -> String {
 
 const HEADLESS_TURN_TIMEOUT: Duration = Duration::from_secs(180);
 const RPC_COMPACT_TIMEOUT: Duration = Duration::from_secs(120);
+const STDERR_DRAIN_TAIL_BYTES: usize = 64 * 1024;
+
+fn spawn_pipe_drain<R: tokio::io::AsyncRead + Unpin + Send + 'static>(
+    mut pipe: R,
+    max_bytes: Option<usize>,
+) -> tokio::task::JoinHandle<String> {
+    tokio::spawn(async move {
+        let mut buf = Vec::new();
+        let mut tmp = [0u8; 4096];
+        loop {
+            match pipe.read(&mut tmp).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    buf.extend_from_slice(&tmp[..n]);
+                    if let Some(cap) = max_bytes
+                        && buf.len() > cap
+                    {
+                        let excess = buf.len() - cap;
+                        buf.drain(..excess);
+                    }
+                }
+            }
+        }
+        String::from_utf8_lossy(&buf).to_string()
+    })
+}
 
 async fn run_headless_turn_async(
     home: PathBuf,
@@ -494,15 +596,17 @@ async fn run_headless_turn_async(
 
     let mut cmd = tokio::process::Command::from(std_cmd);
     cmd.kill_on_drop(true);
-    let child = cmd.spawn().unwrap();
-    let out = tokio::time::timeout(HEADLESS_TURN_TIMEOUT, child.wait_with_output())
+    let mut child = cmd.spawn().unwrap();
+    let stdout_task = spawn_pipe_drain(child.stdout.take().unwrap(), None);
+    let stderr_task = spawn_pipe_drain(child.stderr.take().unwrap(), Some(STDERR_DRAIN_TAIL_BYTES));
+    let status = tokio::time::timeout(HEADLESS_TURN_TIMEOUT, child.wait())
         .await
         .unwrap_or_else(|_| panic!("mare -p timed out after {HEADLESS_TURN_TIMEOUT:?}"))
         .unwrap();
 
-    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
-    let stderr = redact_key(&String::from_utf8_lossy(&out.stderr), &api_key);
-    assert!(out.status.success(), "mare -p failed (status={}):\nstderr:\n{stderr}\nstdout:\n{stdout}", out.status);
+    let stdout = stdout_task.await.unwrap();
+    let stderr = redact_key(&stderr_task.await.unwrap(), &api_key);
+    assert!(status.success(), "mare -p failed (status={status}):\nstderr:\n{stderr}\nstdout:\n{stdout}");
     let events: Vec<Value> = stdout
         .lines()
         .filter(|l| !l.trim().is_empty())
@@ -562,9 +666,10 @@ async fn run_rpc_compact_async(home: PathBuf, cwd: PathBuf, model_ref: String, s
     let mut child = cmd.spawn().unwrap();
     let mut stdin = child.stdin.take().unwrap();
     let mut reader = BufReader::new(child.stdout.take().unwrap());
+    let stderr_task = spawn_pipe_drain(child.stderr.take().unwrap(), Some(STDERR_DRAIN_TAIL_BYTES));
     let deadline = tokio::time::Instant::now() + RPC_COMPACT_TIMEOUT;
 
-    let run_result: Result<std::process::Output, String> = async {
+    let run_result: Result<std::process::ExitStatus, String> = async {
         stdin
             .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}\n")
             .await
@@ -599,16 +704,31 @@ async fn run_rpc_compact_async(home: PathBuf, cwd: PathBuf, model_ref: String, s
         drop(stdin);
         drop(reader);
 
-        tokio::time::timeout_at(deadline, child.wait_with_output())
+        tokio::time::timeout_at(deadline, child.wait())
             .await
             .map_err(|_| format!("mare --rpc compact wait timed out after {RPC_COMPACT_TIMEOUT:?}"))?
             .map_err(|e| format!("failed waiting on mare --rpc compact: {e}"))
     }
     .await;
 
-    let out = run_result.unwrap_or_else(|err| panic!("{err}"));
-    let stderr = redact_key(&String::from_utf8_lossy(&out.stderr), &api_key);
-    assert!(out.status.success(), "mare --rpc compact failed (status={}):\nstderr:\n{stderr}", out.status);
+    let (status, raw_stderr) = match run_result {
+        Ok(status) => {
+            let stderr = stderr_task.await.unwrap_or_else(|e| panic!("failed joining stderr drain task: {e}"));
+            (status, stderr)
+        }
+        Err(err) => {
+            let _ = child.kill().await;
+            let stderr_tail = tokio::time::timeout(Duration::from_secs(1), stderr_task)
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .unwrap_or_default();
+            let stderr = redact_key(&stderr_tail, &api_key);
+            panic!("{err}\nstderr:\n{stderr}");
+        }
+    };
+    let stderr = redact_key(&raw_stderr, &api_key);
+    assert!(status.success(), "mare --rpc compact failed (status={status}):\nstderr:\n{stderr}");
 }
 
 async fn run_replay_case(
@@ -698,12 +818,12 @@ async fn run_replay_case_from_path(
     let server = MockServer::start().await;
     let mut all_resps = Vec::new();
     for (ti, turn) in corpus.turns.iter().enumerate() {
-        for (ri, body) in turn.responses.iter().enumerate() {
-            let mut r = Resp::sse(body.clone());
+        for (ri, resp) in turn.responses.iter().enumerate() {
+            let mut r = resp.to_resp();
             // Split the final text/thinking response mid-UTF-8 character to verify cross-byte
             // boundary streaming in mare's SSE parser.
-            if ti == 0 && ri + 1 == turn.responses.len() {
-                let splits = mid_utf8_split_offset(body);
+            if ti == 0 && ri + 1 == turn.responses.len() && resp.status() == 200 {
+                let splits = mid_utf8_split_offset(resp.body());
                 if !splits.is_empty() {
                     r = r.chunked(splits, 0);
                 }
@@ -903,7 +1023,7 @@ async fn replay_corpus_multibyte_prompt_crossing_2000_bytes() {
         let raw = std::fs::read_to_string(fixture_path("opencode-go-glm-5.3-flash.json")).unwrap();
         let corpus: ReplayCorpus = serde_json::from_str(&raw).unwrap();
         let server = MockServer::start().await;
-        let resps: Vec<Resp> = corpus.turns[1].responses.iter().map(|b| Resp::sse(b.clone())).collect();
+        let resps: Vec<Resp> = corpus.turns[1].responses.iter().map(ReplayResponse::to_resp).collect();
         server.route("/anthropic", resps);
 
         let env = TestEnv::new().await;
@@ -1076,6 +1196,107 @@ async fn replay_rpc_reply_deadline_bounds_hung_and_chatty_streams() {
         let err = read_rpc_reply_with_deadline(&mut reader, 42, deadline).await.unwrap_err();
         assert!(err.contains("timed out"), "expected timeout error on chatty stream, got: {err}");
         writer_task.abort();
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn replay_response_preserves_http_status_and_content_type() {
+    local(async {
+        let json = r#"{
+            "provider": "opencode-go",
+            "model": "glm-5.3-flash",
+            "route": "anthropic",
+            "turns": [
+                {
+                    "responses": [
+                        { "status": 429, "content_type": "application/json", "body": "{\"error\":{\"message\":\"rate limited\"}}" },
+                        { "status": 503, "body": "service unavailable" },
+                        "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+                    ]
+                }
+            ]
+        }"#;
+        let corpus: ReplayCorpus = serde_json::from_str(json).unwrap();
+        let resps = &corpus.turns[0].responses;
+        assert_eq!(resps[0].status(), 429);
+        assert_eq!(resps[0].content_type(), "application/json");
+        assert_eq!(resps[1].status(), 503);
+        assert_eq!(resps[1].content_type(), "application/json");
+        assert_eq!(resps[2].status(), 200);
+        assert_eq!(resps[2].content_type(), "text/event-stream");
+
+        let r0 = resps[0].to_resp();
+        assert_eq!(r0.status, 429);
+        assert!(r0.headers.iter().any(|(k, v)| k == "content-type" && v == "application/json"));
+        let r2 = resps[2].to_resp();
+        assert_eq!(r2.status, 200);
+        assert!(r2.headers.iter().any(|(k, v)| k == "content-type" && v == "text/event-stream"));
+
+        // Verify MockServer + mare retry end-to-end with a 429 before 200 SSE.
+        let raw = std::fs::read_to_string(fixture_path("opencode-go-glm-5.3-flash.json")).unwrap();
+        let fixture: ReplayCorpus = serde_json::from_str(&raw).unwrap();
+        let mut mock_resps = vec![resps[0].to_resp()];
+        mock_resps.extend(fixture.turns[1].responses.iter().map(ReplayResponse::to_resp));
+
+        let server = MockServer::start().await;
+        server.route("/anthropic", mock_resps);
+        let env = TestEnv::new().await;
+        write_opencode_config(&env, &server.base, "anthropic", false);
+
+        let (events, _) = run_headless_turn_async(
+            env.home.path().to_path_buf(),
+            env.cwd.clone(),
+            "opencode-go/glm-5.3-flash".to_string(),
+            "请简短确认。".to_string(),
+            None,
+            "replay-dummy-key".to_string(),
+        )
+        .await;
+        let settled = events.iter().rfind(|e| e["type"] == "settled").expect("settled event");
+        assert_ne!(settled["data"]["reason"], "error", "{settled}");
+        assert!(server.count("/anthropic") >= 2, "expected 429 retry + 200 SSE");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn replay_rpc_concurrent_stderr_drain_does_not_deadlock() {
+    local(async {
+        let mut std_cmd = Command::new("python3");
+        std_cmd
+            .arg("-c")
+            .arg(
+                "import sys\n\
+                 sys.stderr.write('x' * 262144)\n\
+                 sys.stderr.flush()\n\
+                 line = sys.stdin.readline()\n\
+                 sys.stdout.write('{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"ok\":true}}\\n')\n\
+                 sys.stdout.flush()\n",
+            )
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+
+        let mut cmd = tokio::process::Command::from(std_cmd);
+        cmd.kill_on_drop(true);
+        let mut child = cmd.spawn().unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        let mut reader = BufReader::new(child.stdout.take().unwrap());
+        let stderr_task = spawn_pipe_drain(child.stderr.take().unwrap(), Some(STDERR_DRAIN_TAIL_BYTES));
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+
+        stdin.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}\n").await.unwrap();
+        stdin.flush().await.unwrap();
+        let reply = read_rpc_reply_with_deadline(&mut reader, 1, deadline).await.unwrap();
+        assert_eq!(reply["result"]["ok"], true);
+        drop(stdin);
+        drop(reader);
+
+        let status = tokio::time::timeout_at(deadline, child.wait()).await.unwrap().unwrap();
+        assert!(status.success());
+        let stderr_tail = stderr_task.await.unwrap();
+        assert_eq!(stderr_tail.len(), STDERR_DRAIN_TAIL_BYTES);
     })
     .await;
 }
