@@ -191,21 +191,57 @@ async fn plugin_changed(k: &mare_kernel::Kernel, lua: &mlua::Lua, name: &str, t:
             leaves(format!("plugins.{name}.{key}"), v, w, &mut changed);
         }
     }
-    for (path, value) in changed {
-        let payload = lua.create_table()?;
-        payload.set("name", path)?;
-        payload.set("value", mare_shared::lua::config_to_lua(lua, &value)?)?;
-        if let Err(e) = k.emit_checked("option/changed", MultiValue::from_vec(vec![Value::Table(payload)])).await {
-            k.set_config(before);
-            if let Some(running) = &running {
-                for (key, old) in undo {
-                    running.raw_set(key, old)?;
-                }
+    let payload = |path: &str, value: Value| -> mlua::Result<MultiValue> {
+        let t = lua.create_table()?;
+        t.set("name", path)?;
+        t.set("value", value)?;
+        Ok(MultiValue::from_vec(vec![Value::Table(t)]))
+    };
+    for (i, (path, value)) in changed.iter().enumerate() {
+        let new = mare_shared::lua::config_to_lua(lua, value)?;
+        let Err(e) = k.emit_checked("option/changed", payload(path, new)?).await else { continue };
+        k.set_config(before.clone());
+        if let Some(running) = &running {
+            for (key, old) in undo {
+                running.raw_set(key, old)?;
             }
-            return Err(e);
         }
+        // Whoever already saw a refused value (an earlier listener, the RPC event stream) is told
+        // the one in effect again: change events end on what took effect.
+        for (path, _) in &changed[..=i] {
+            let old = restored_value(lua, running.as_ref(), &before, path)?;
+            k.emit("option/changed", payload(path, old)?).await;
+        }
+        return Err(e);
     }
     Ok(())
+}
+
+/// The value now in effect at `plugins.<p>.<path>` after a rollback: the running plugin's cfg
+/// (defaults included) when there is one, else the restored config.
+fn restored_value(
+    lua: &mlua::Lua,
+    running: Option<&Table>,
+    before: &serde_json::Value,
+    path: &str,
+) -> mlua::Result<Value> {
+    let mut parts = path.split('.').skip(2);
+    if let Some(running) = running {
+        let mut v = Value::Table(running.clone());
+        for part in parts.by_ref() {
+            v = match v {
+                Value::Table(t) => t.raw_get(part)?,
+                _ => Value::Nil,
+            };
+        }
+        let json = mare_shared::lua::config_to_json(lua, v)?;
+        return mare_shared::lua::config_to_lua(lua, &json);
+    }
+    let mut v = before;
+    for part in path.split('.') {
+        v = v.get(part).unwrap_or(&serde_json::Value::Null);
+    }
+    mare_shared::lua::config_to_lua(lua, v)
 }
 
 /// Merge `patch` into `target` in place: tables by key, a list or any other value replaced

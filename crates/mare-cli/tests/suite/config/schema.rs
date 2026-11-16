@@ -306,6 +306,11 @@ return { name = "guard",
     params = { type = "object", properties = {}, additionalProperties = false }, order = {} } } } },
   apply = function(ctx, cfg)
     ctx:provide("guard", { read = function() return mare.json.encode(cfg.policy) end })
+    -- an observer earlier in the listener order (a UI, an RPC event stream): its last view must
+    -- end on the value in effect, also after a refused write
+    ctx:on("option/changed", function(ev)
+      if ev.name == "plugins.guard.policy" then mare.g.guard_seen = mare.json.encode(ev.value) end
+    end)
     -- the owner applies the change and can refuse it (a failed save): the write must fail too
     ctx:on("option/changed", function(ev)
       if ev.name == "plugins.guard.policy" and ev.value == "never" then error("policy could not be saved") end
@@ -318,6 +323,14 @@ return { name = "guard",
 /// unknown field or a wrong leaf refuses it), and a runtime write's apply is part of the write: when
 /// the owner refuses it (its save failed) the caller gets the failure and nothing changes — not an
 /// async `option/changed` the writer never hears about.
+///
+/// Reference tests: dsh `packages/settings/settings/tests/configuration.spec.ts:151` (a plugin
+/// rejecting activation after validation restores the patch), Kimi
+/// `packages/agent-core-v2/test/app/config/config.test.ts:3244` (a failed write leaves memory and
+/// file unchanged) and `:2993` (change events only after everything took effect), Codex
+/// `codex-rs/app-server/src/config_manager_service_tests.rs:1717` (an invalid `approval_policy` is
+/// refused, the file unchanged); dsh `packages/core/tools/tests/json-schema.spec.ts:89` (one-of
+/// forms) and Codex `codex-rs/config/src/strict_config_tests.rs:73` (unknown keys refused).
 #[tokio::test]
 async fn a_union_matches_one_form_and_a_refused_apply_fails_the_write() {
     local(async {
@@ -347,6 +360,13 @@ async fn a_union_matches_one_form_and_a_refused_apply_fails_the_write() {
         );
         assert_eq!(eval::<String>(&h, "return mare.json.encode(mare.config.plugins.guard.policy)").await,
             r#"{"categories":{"tool":true},"mode":"granular"}"#, "and the committed value");
+        // Kimi config.test.ts:2993 (change events only describe what took effect): an observer
+        // that already saw the refused value is told the restored one
+        assert_eq!(
+            eval::<String>(&h, "return mare.g.guard_seen").await,
+            r#"{"categories":{"tool":true},"mode":"granular"}"#,
+            "an observer does not keep the refused value"
+        );
         assert_eq!(write("'ask'").await, "ok");
         assert_eq!(eval::<String>(&h, "return G:read()").await, r#""ask""#);
         h.shutdown().await;
