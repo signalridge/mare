@@ -82,14 +82,17 @@ CORE_LUA_COV_FILES: frozenset[str] = frozenset(
         "crates/mare-plugin/preset/plugins/lua/llm/models.lua",
         "crates/mare-plugin/preset/plugins/lua/llm/params.lua",
         "crates/mare-plugin/preset/plugins/lua/llm/params_api.lua",
+        "crates/mare-plugin/preset/plugins/lua/llm/params_wire.lua",
         "crates/mare-plugin/preset/plugins/lua/llm/routes.lua",
         "crates/mare-plugin/preset/plugins/lua/llm/stream.lua",
         "crates/mare-plugin/preset/plugins/session.lua",
         "crates/mare-plugin/preset/plugins/lua/session/children.lua",
+        "crates/mare-plugin/preset/plugins/lua/session/commands.lua",
         "crates/mare-plugin/preset/plugins/lua/session/compaction.lua",
         "crates/mare-plugin/preset/plugins/lua/session/fork.lua",
         "crates/mare-plugin/preset/plugins/lua/session/history.lua",
         "crates/mare-plugin/preset/plugins/lua/session/lifecycle.lua",
+        "crates/mare-plugin/preset/plugins/lua/session/load_helpers.lua",
         "crates/mare-plugin/preset/plugins/lua/session/metadata.lua",
         "crates/mare-plugin/preset/plugins/lua/session/operations.lua",
         "crates/mare-plugin/preset/plugins/lua/session/pickers.lua",
@@ -101,6 +104,7 @@ CORE_LUA_COV_FILES: frozenset[str] = frozenset(
         "crates/mare-plugin/preset/plugins/lua/session/store.lua",
         "crates/mare-plugin/preset/plugins/lua/session/store_switch.lua",
         "crates/mare-plugin/preset/plugins/lua/session/tool_state.lua",
+        "crates/mare-plugin/preset/plugins/lua/session/transition_initial.lua",
         "crates/mare-plugin/preset/plugins/lua/session/transitions.lua",
         "crates/mare-plugin/preset/plugins/commands.lua",
         "crates/mare-plugin/preset/plugins/lua/commands/availability.lua",
@@ -136,6 +140,8 @@ CORE_LUA_COV_FILES: frozenset[str] = frozenset(
         "crates/mare-plugin/preset/plugins/lua/ui/working.lua",
         "crates/mare-plugin/preset/plugins/lua/ui/working_draw.lua",
         "crates/mare-plugin/preset/plugins/lua/ui/working_looks.lua",
+        "crates/mare-plugin/preset/keymap.lua",
+        "crates/mare-plugin/preset/test.lua",
         "crates/mare-plugin/preset/ui_components.lua",
         "crates/mare-plugin/preset/ui_shell.lua",
         "crates/mare-plugin/preset/ui_prelude.lua",
@@ -280,7 +286,7 @@ def parse_lua_cov_dir(
 ) -> dict[str, float]:
     """Parse `.luacov` line-hit files and fail if required Lua coverage records are missing."""
     luac = require_luac(luac_bin)
-    covered_by_file: dict[str, set[int]] = {}
+    records_by_file: dict[str, list[set[int]]] = {}
     invalid_records: set[str] = set()
     cov_files = sorted(lua_cov_dir.glob("*.luacov")) if lua_cov_dir.is_dir() else []
     for cov_file in cov_files:
@@ -301,7 +307,7 @@ def parse_lua_cov_dir(
             if not nums_str.strip() or any(not (seg.isdigit() and int(seg) > 0) for seg in segments):
                 invalid_records.add(rel_path)
                 continue
-            covered_by_file.setdefault(rel_path, set()).update(int(seg) for seg in segments)
+            records_by_file.setdefault(rel_path, []).append({int(seg) for seg in segments})
         if not file_has_records:
             invalid_records.add(f"{cov_file.name}:<empty file>")
 
@@ -311,7 +317,7 @@ def parse_lua_cov_dir(
             f"{', '.join(sorted(invalid_records))}; refusing to silently establish 0% floors"
         )
 
-    if lua_files and (not cov_files or not covered_by_file):
+    if lua_files and (not cov_files or not records_by_file):
         raise RuntimeError(
             f"no Lua coverage records found in {lua_cov_dir}; refusing to silently establish 0% floors"
         )
@@ -328,16 +334,17 @@ def parse_lua_cov_dir(
         if not exec_lines:
             result[rel] = 100.0
             continue
+        file_records = records_by_file.get(rel, [])
         if rel in effective_required:
-            if rel not in covered_by_file:
+            if not file_records:
                 missing_required.append(rel)
                 continue
-            cov_lines = covered_by_file[rel] & exec_lines
-            if not cov_lines:
+            if any(not (rec_lines & exec_lines) for rec_lines in file_records):
                 unmatched_required.append(rel)
                 continue
+            cov_lines = set().union(*file_records) & exec_lines
         else:
-            cov_lines = covered_by_file.get(rel, set()) & exec_lines
+            cov_lines = (set().union(*file_records) if file_records else set()) & exec_lines
         result[rel] = 100.0 * len(cov_lines) / len(exec_lines)
     if unmatched_required:
         raise RuntimeError(
@@ -1458,6 +1465,12 @@ class CoverageFloorsSelfTests(unittest.TestCase):
                 "crates/mare-plugin/preset/plugins/lua/ui/working.lua",
                 "crates/mare-plugin/preset/plugins/lua/ui/working_draw.lua",
                 "crates/mare-plugin/preset/plugins/lua/ui/working_looks.lua",
+                "crates/mare-plugin/preset/keymap.lua",
+                "crates/mare-plugin/preset/test.lua",
+                "crates/mare-plugin/preset/plugins/lua/llm/params_wire.lua",
+                "crates/mare-plugin/preset/plugins/lua/session/commands.lua",
+                "crates/mare-plugin/preset/plugins/lua/session/load_helpers.lua",
+                "crates/mare-plugin/preset/plugins/lua/session/transition_initial.lua",
             ]
             for target in omitted_core:
                 lua_files = [*present_core, target]
@@ -1583,7 +1596,23 @@ class CoverageFloorsSelfTests(unittest.TestCase):
             self.assertIn("invalid or empty Lua coverage records", str(ctx.exception))
             self.assertIn("1-1.luacov:<empty file>", str(ctx.exception))
 
-            # 7. Positive control: multiple valid shards merge cleanly.
+            # 7. Cross-shard valid record + unmatched (0 executable hits) record must fail.
+            shard0.write_text(f"{service_rel}\t1,2\n{loop_rel}\t1\n", encoding="utf-8")
+            shard1.write_text(f"{loop_rel}\t999\n", encoding="utf-8")
+            with self.assertRaises(RuntimeError) as ctx:
+                parse_lua_cov_dir(cov_dir, root, [service_rel, loop_rel])
+            self.assertIn("no executable hit lines", str(ctx.exception))
+            self.assertIn(loop_rel, str(ctx.exception))
+
+            # 8. Same-shard duplicate valid record + unmatched record must fail.
+            shard1.unlink()
+            shard0.write_text(f"{service_rel}\t1,2\n{loop_rel}\t1\n{loop_rel}\t999\n", encoding="utf-8")
+            with self.assertRaises(RuntimeError) as ctx:
+                parse_lua_cov_dir(cov_dir, root, [service_rel, loop_rel])
+            self.assertIn("no executable hit lines", str(ctx.exception))
+            self.assertIn(loop_rel, str(ctx.exception))
+
+            # 9. Positive control: multiple valid shards merge cleanly.
             shard0.write_text(f"{service_rel}\t1,2\n{loop_rel}\t1\n", encoding="utf-8")
             shard1.write_text(f"{loop_rel}\t2\n{optional_rel}\t1,2\n", encoding="utf-8")
             parsed = parse_lua_cov_dir(cov_dir, root, [service_rel, loop_rel, optional_rel])
