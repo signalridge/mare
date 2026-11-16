@@ -27,7 +27,6 @@ return {
 			end
 			local ok, st = pcall(session.pty.exit_status, session.pty)
 			if ok and type(st) == "table" then
-				session.status = "exited"
 				session.exit_code = st.code
 				session.exit_signal = st.signal
 			end
@@ -100,7 +99,6 @@ return {
 		end
 
 		local function snapshot(session, opts)
-			refresh_exit(session)
 			local out = {
 				session_id = session.id,
 				name = session.name,
@@ -269,11 +267,11 @@ return {
 					end
 				end
 				refresh_exit(session)
-				if session.status ~= "exited" then
+				if session.exit_code == nil and session.exit_signal == nil then
 					for _ = 1, 20 do
 						mare.task.sleep(10)
 						refresh_exit(session)
-						if session.status == "exited" then
+						if session.exit_code ~= nil or session.exit_signal ~= nil then
 							break
 						end
 					end
@@ -304,7 +302,6 @@ return {
 			end
 			local max_bytes = math.max(1, math.floor(opts.max_bytes or DEFAULT_MAX_BYTES))
 			local timed_out = wait_for(session, opts.wait_ms or 0, function()
-				refresh_exit(session)
 				if session.status == "exited" then
 					return true
 				end
@@ -335,7 +332,6 @@ return {
 			if (opts.wait_ms or 0) > 0 then
 				local target_cursor = opts.cursor or session.cursor
 				wait_for(session, opts.wait_ms, function()
-					refresh_exit(session)
 					return session.status == "exited" or session.cursor > target_cursor
 				end)
 			end
