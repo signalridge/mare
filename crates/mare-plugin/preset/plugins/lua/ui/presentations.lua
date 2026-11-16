@@ -216,7 +216,11 @@ return function(D, service)
 					replay = doc.replay,
 					cancel = token,
 				}
-				registration.caller:spawn(function()
+				-- the render runs the presenter's function, so it is the registering plugin's task;
+				-- a kernel-held caller (an RPC connection) has no tasks of its own and its render
+				-- runs here, stopped by `registration.active` once the connection goes
+				local owner = type(registration.caller.spawn) == "function" and registration.caller or ctx
+				owner:spawn(function()
 					if token:is_cancelled() or not registration.active or doc.requests[block.start] ~= pending then
 						return
 					end
