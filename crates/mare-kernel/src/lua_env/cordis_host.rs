@@ -93,12 +93,12 @@ impl Scope {
         r
     }
 
-    fn spawn(&self, lua: &Lua, f: Function, event: &'static str) -> mlua::Result<()> {
+    fn spawn(&self, lua: &Lua, f: Function, event: &'static str) -> mlua::Result<TaskHandle> {
         let th = self.thread(lua, f)?;
         let scope = self.clone();
         let lua = lua.clone();
         // not `authority::spawn_local`: that inherits the spawner's grant, the scope has its own
-        tokio::task::spawn_local(authority::act_for(self.grant.clone(), async move {
+        let task = tokio::task::spawn_local(authority::act_for(self.grant.clone(), async move {
             let guard = exec_ctx::ThreadGuard::new(&lua, th.clone());
             let r = match th.into_async::<()>(()) {
                 Ok(fut) => {
@@ -114,7 +114,20 @@ impl Scope {
                 tracing::warn!("cordis host task failed: {e}");
             }
         }));
-        Ok(())
+        Ok(TaskHandle(task.abort_handle()))
+    }
+}
+
+/// cordis-lua extension X3: the handle of a scope task. `cancel` aborts it where it is suspended
+/// (a fiber disposed while its component is still applying, e.g. a cancelled reload).
+pub(crate) struct TaskHandle(tokio::task::AbortHandle);
+
+impl UserData for TaskHandle {
+    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+        m.add_method("cancel", |_, this, ()| {
+            this.0.abort();
+            Ok(())
+        });
     }
 }
 
@@ -195,7 +208,10 @@ pub(crate) fn prims(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> mlua::Re
             in_root.clone().run(lua, f, args)
         })?,
     )?;
-    t.set("spawn_root", lua.create_function(move |lua, f: Function| root.spawn(lua, f, "cordis.task"))?)?;
+    t.set(
+        "spawn_root",
+        lua.create_function(move |lua, f: Function| root.spawn(lua, f, "cordis.task").map(|_| ()))?,
+    )?;
     Ok(t)
 }
 

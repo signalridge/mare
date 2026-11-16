@@ -178,23 +178,48 @@ function M.run(host, scope, fn, ...)
   return M.start(host, scope, fn, ...)
 end
 
+-- extension X3: the rejection reason of a cancelled task's Future
+M.CANCELLED = setmetatable({}, {
+  __tostring = function()
+    return "cordis: task cancelled"
+  end,
+})
+
 ---Start a user callback as its own task in `scope` and return a Future of its
----result (with `scope` nil: call it inline, as `M.call`).
+---result (with `scope` nil: call it inline, as `M.call`). Extension X3: when the
+---scope's `spawn` returns a handle with `cancel`, a second value is returned, a
+---function that cancels the task if it has started and not finished, and then
+---rejects the Future with `M.CANCELLED`.
 function M.start(host, scope, fn, ...)
   if scope == nil then
     return M.call(host, fn, ...)
   end
   local args = table.pack(...)
   local f, resolve, reject = Future.withResolvers(host)
-  scope.spawn(function()
+  local started, done = false, false
+  local handle = scope.spawn(function()
+    started = true
     taskHosts[coroutine.running()] = host
     local ok, result = pcall(M.call, host, fn, table.unpack(args, 1, args.n))
+    done = true
     if ok then
       resolve(result)
     else
       reject(result)
     end
   end)
+  if type(handle) == "table" and type(handle.cancel) == "function" then
+    -- only a task that started and is suspended part-way is cancelled; one that has not
+    -- started yet runs as upstream would (returns whether it cancelled)
+    return f, function()
+      if not started or done then
+        return false
+      end
+      handle.cancel()
+      reject(M.CANCELLED)
+      return true
+    end
+  end
   return f
 end
 

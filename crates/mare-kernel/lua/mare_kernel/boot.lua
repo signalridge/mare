@@ -62,8 +62,14 @@ return function(prims)
 				end
 				return scope:run(fn, ...)
 			end,
+			-- cordis-lua X3: a handle that can cancel the task (a fiber disposed while applying)
 			spawn = function(fn)
-				scope:spawn(fn)
+				local task = scope:spawn(fn)
+				return {
+					cancel = function()
+						task:cancel()
+					end,
+				}
 			end,
 		}
 	end

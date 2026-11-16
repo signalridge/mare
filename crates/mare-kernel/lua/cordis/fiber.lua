@@ -148,6 +148,13 @@ function Fiber:constructor(parent, config, inject, runtime, getOuterStack)
         this.context.events:_emitIsolated(function(err)
           this.ctx.logger:error(err)
         end, "internal/plugin", this)
+        -- extension X3: a fiber disposed while its component is still applying cancels that
+        -- task, where the host can cancel it (otherwise the unload waits for it, as upstream)
+        local cancel = this._cancelApply
+        if cancel then
+          this._cancelApply = nil
+          cancel()
+        end
         local rt = this.runtime
         this._remove()
         if rt.fibers:length() == 0 then
@@ -638,12 +645,33 @@ function Fiber:_reload()
       if self._runner.epoch == oldEpoch then
         -- extension X1: the component (and the effect shapes it returns, which
         -- run user code) runs in the context of `use()`, not in the drainer
-        return future.run(host, self._scope, function()
+        local function execute()
           return self:_execute(self._runner)
-        end)
+        end
+        -- extension X3: in a drainer the component starts as its own task; keep its
+        -- canceller while it runs (dispose of a LOADING fiber cancels it)
+        if self._scope and future.inDrainer() then
+          local f, cancel = future.start(host, self._scope, execute)
+          if cancel then
+            self._cancelApply = cancel
+            return f:_next(function(v)
+              self._cancelApply = nil
+              return v
+            end, function(err)
+              self._cancelApply = nil
+              error(err, 0)
+            end)
+          end
+          return f
+        end
+        return future.run(host, self._scope, execute)
       end
     end)
     :_next(function() end, function(err)
+      -- X3: a cancelled apply is the dispose that cancelled it, not a failure
+      if err == future.CANCELLED then
+        return
+      end
       -- impl guarantees that the error is non-null (?)
       self.ctx.logger:error(err)
       -- A superseded load still needs cleanup, but cannot fail the new target.

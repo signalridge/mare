@@ -29,10 +29,11 @@ impl Kernel {
     }
 
     /// Batch-10 CK-2: run the plugin tree on cordis (boot.lua) instead of this module. Opt-in
-    /// (`MARE_CORDIS_TREE=1`) until the transition layer carries every built-in; then it is the
+    /// (`MARE_CORDIS_TREE=1`, exactly) until the transition layer carries every built-in; then it is the
     /// only path and this module shrinks to `plugin_config` and `shutdown` (mare-fix).
     pub fn cordis_tree() -> bool {
-        std::env::var_os("MARE_CORDIS_TREE").is_some_and(|v| v != "0")
+        // only "1" turns it on: unset, empty or anything else keeps the old path
+        std::env::var_os("MARE_CORDIS_TREE").is_some_and(|v| v == "1")
     }
 
     /// Start the plugin tree through boot.lua (`booted.start`): one cordis fiber per enabled row.
