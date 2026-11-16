@@ -684,3 +684,37 @@ async fn tool_result_with_non_utf8_bytes_saves_resumes_and_emits_warning() {
     })
     .await
 }
+
+#[tokio::test]
+async fn oversized_session_record_exceeding_node_budget_is_rejected_without_persisting() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().build().await;
+        expose(&h);
+        let (ok, err, path): (bool, Option<String>, String) = eval(
+            &h,
+            r#"local sess = C:inject("session")
+               local big = mare.json.array()
+               for i = 1, 1000005 do
+                   big[i] = 1
+               end
+               local ok, err = sess:record("test/oversized", { items = big }, { sync = true })
+               return ok == true, err and tostring(err) or nil, S:info(nil).path"#,
+        )
+        .await;
+        assert!(!ok, "oversized session write exceeding HISTORY_LOSSLESS_MAX_NODES must fail");
+        assert!(
+            err.as_deref().is_some_and(|e| e.contains("exceeds resource limit")),
+            "expected resource limit error, got: {err:?}"
+        );
+        h.shutdown().await;
+        if std::path::Path::new(&path).exists() {
+            let entries = mare_store::read_entries(std::path::Path::new(&path)).unwrap();
+            assert!(
+                !entries.iter().any(|e| e["type"] == "custom" && e["kind"] == "test/oversized"),
+                "oversized record must not be persisted: {entries:?}"
+            );
+        }
+    })
+    .await
+}

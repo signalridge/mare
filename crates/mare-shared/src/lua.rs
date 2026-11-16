@@ -167,6 +167,101 @@ pub fn lua_to_json_lossy(lua: &Lua, v: Value) -> mlua::Result<(serde_json::Value
     Ok((j, scope.count() > 0))
 }
 
+/// Bounded variant of [`lua_to_json_lossy`] enforcing a maximum node budget and depth limit
+/// before allocating large output structures. Non-UTF-8 object keys fail, non-UTF-8 string values
+/// are replaced lossily with `U+FFFD` (`lossy = true`), and non-finite numbers (`NaN`/`Inf`)
+/// become JSON `null`.
+pub fn lua_to_json_lossy_bounded(lua: &Lua, value: Value, max_nodes: usize) -> mlua::Result<(serde_json::Value, bool)> {
+    use serde_json::{Map, Number, Value as J};
+    fn walk(
+        lua: &Lua,
+        v: Value,
+        path: &str,
+        depth: usize,
+        budget: &mut usize,
+        stack: &mut Vec<usize>,
+        lossy: &mut bool,
+    ) -> mlua::Result<J> {
+        let err = |message: &str| rt_err(format!("{path}: {message}"));
+        if depth > 64 || *budget == 0 {
+            return Err(err("JSON value exceeds resource limit"));
+        }
+        *budget -= 1;
+        Ok(match v {
+            Value::Nil => J::Null,
+            Value::LightUserData(ud) if ud.0.is_null() => J::Null,
+            Value::Boolean(v) => J::Bool(v),
+            Value::Integer(v) => J::Number(v.into()),
+            // Non-finite Lua numbers (NaN/Inf) are converted to JSON null.
+            Value::Number(v) => Number::from_f64(v).map_or(J::Null, J::Number),
+            Value::String(s) => match s.to_str() {
+                Ok(text) => J::String(text.to_string()),
+                Err(_) => {
+                    let bytes = s.as_bytes();
+                    *lossy = true;
+                    tracing::warn!(
+                        byte_len = bytes.len(),
+                        "lua_to_json_lossy_bounded: lossily replacing non-UTF-8 bytes in string value"
+                    );
+                    J::String(String::from_utf8_lossy(&bytes).into_owned())
+                }
+            },
+            Value::Table(t) => {
+                let marked_array = t.metatable().is_some_and(|mt| mt == lua.array_metatable());
+                let pointer = t.to_pointer() as usize;
+                if stack.contains(&pointer) {
+                    return Err(err("recursive JSON table"));
+                }
+                stack.push(pointer);
+                let mut entries = Vec::new();
+                for pair in t.pairs::<Value, Value>() {
+                    if entries.len() > *budget {
+                        return Err(err("JSON value exceeds resource limit"));
+                    }
+                    entries.push(pair?);
+                }
+                let is_dense_array = !entries.is_empty()
+                    && entries
+                        .iter()
+                        .all(|(k, _)| matches!(k, Value::Integer(i) if *i > 0 && (*i as usize) <= entries.len()));
+                let result = if marked_array || is_dense_array {
+                    let mut values = vec![None; entries.len()];
+                    for (k, v) in entries {
+                        let i = match k {
+                            Value::Integer(i) if i > 0 && (i as usize) <= values.len() => i as usize - 1,
+                            _ => return Err(err("JSON array must have dense positive integer keys")),
+                        };
+                        values[i] = Some(walk(lua, v, &format!("{path}/{i}"), depth + 1, budget, stack, lossy)?);
+                    }
+                    J::Array(values.into_iter().collect::<Option<Vec<_>>>().ok_or_else(|| err("sparse JSON array"))?)
+                } else {
+                    let mut values = Map::new();
+                    for (k, v) in entries {
+                        let key = match k {
+                            Value::String(s) => {
+                                s.to_str().map_err(|_| err("object key must be valid UTF-8"))?.to_string()
+                            }
+                            _ => return Err(err("JSON object keys must be strings")),
+                        };
+                        let child_path = format!("{path}/{}", key.replace('~', "~0").replace('/', "~1"));
+                        values.insert(key, walk(lua, v, &child_path, depth + 1, budget, stack, lossy)?);
+                    }
+                    values.sort_keys();
+                    J::Object(values)
+                };
+                stack.pop();
+                result
+            }
+            // Match de_opts().deny_unsupported_types(false): functions/userdata/threads serialize as null.
+            _ => J::Null,
+        })
+    }
+    let mut budget = max_nodes;
+    let mut lossy = false;
+    let j = walk(lua, value, "$", 0, &mut budget, &mut Vec::new(), &mut lossy)?;
+    Ok((j, lossy))
+}
+
 /// Default node budget for strict Lua ↔ JSON conversions.
 pub const STRICT_JSON_MAX_NODES: usize = 10_000;
 
@@ -215,7 +310,7 @@ pub fn strict_lua_to_json_bounded(lua: &Lua, value: Value, max_nodes: usize) -> 
                 stack.push(pointer);
                 let mut entries = Vec::new();
                 for pair in t.pairs::<Value, Value>() {
-                    if entries.len() >= *budget {
+                    if entries.len() > *budget {
                         return Err(err("JSON value exceeds resource limit"));
                     }
                     entries.push(pair?);
@@ -1263,5 +1358,40 @@ mod tests {
         let (j, lossy) = super::lua_to_json_lossy(&lua, mlua::Value::String(clean)).unwrap();
         assert_eq!(j, serde_json::json!("hello"));
         assert!(!lossy);
+    }
+
+    #[test]
+    fn lua_to_json_lossy_bounded_rejects_over_budget_before_allocating() {
+        use mlua::LuaSerdeExt;
+        let lua = mlua::Lua::new();
+        let big = lua.create_table().unwrap();
+        big.set_metatable(Some(lua.array_metatable())).unwrap();
+        for i in 1..=200_000 {
+            big.raw_set(i, i).unwrap();
+        }
+        lua.gc_collect().unwrap();
+        lua.gc_stop();
+        let before = lua.used_memory();
+        let error = super::lua_to_json_lossy_bounded(&lua, mlua::Value::Table(big), 1_000).unwrap_err().to_string();
+        let grown = lua.used_memory().saturating_sub(before);
+        assert!(error.contains("exceeds resource limit"), "{error}");
+        assert!(grown < 64 * 1024, "allocated {grown} bytes before rejecting");
+
+        let fits = lua.create_table().unwrap();
+        let arr = lua.create_table().unwrap();
+        arr.set_metatable(Some(lua.array_metatable())).unwrap();
+        arr.raw_set(1, 1).unwrap();
+        arr.raw_set(2, lua.create_string(b"ab\xe4\xb8").unwrap()).unwrap();
+        arr.raw_set(3, f64::NAN).unwrap();
+        fits.set("a", arr).unwrap();
+        let (j, lossy) = super::lua_to_json_lossy_bounded(&lua, mlua::Value::Table(fits.clone()), 5).unwrap();
+        assert!(lossy);
+        assert_eq!(j, serde_json::json!({ "a": [1, "ab\u{FFFD}", null] }));
+        assert!(super::lua_to_json_lossy_bounded(&lua, mlua::Value::Table(fits), 4).is_err());
+
+        let bad_key = lua.create_table().unwrap();
+        bad_key.set(lua.create_string(b"k\xe4\xb8").unwrap(), "v").unwrap();
+        let key_err = super::lua_to_json_lossy_bounded(&lua, mlua::Value::Table(bad_key), 10).unwrap_err().to_string();
+        assert!(key_err.contains("UTF-8"), "{key_err}");
     }
 }

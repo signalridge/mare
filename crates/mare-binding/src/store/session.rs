@@ -6,7 +6,7 @@ use std::sync::{
 
 use mlua::{Lua, Table, UserData, UserDataMethods, Value};
 
-use mare_shared::lua::{json_to_lua, lua_to_json_lossy, rt_err};
+use mare_shared::lua::{HISTORY_LOSSLESS_MAX_NODES, json_to_lua, lua_to_json_lossy_bounded, rt_err};
 use mare_store::{SessionFile, list_sessions_with_unsupported};
 
 use super::attachments::{AttachmentStage, StagingDir, attachment_dir, install_staged_attachments};
@@ -140,7 +140,7 @@ impl UserData for LuaSessionFile {
             if crate::exec_gate::take_append_failure(lua) {
                 return Err(rt_err("injected journal append failure"));
             }
-            let (j, lossy) = lua_to_json_lossy(lua, v)?;
+            let (j, lossy) = lua_to_json_lossy_bounded(lua, v, HISTORY_LOSSLESS_MAX_NODES)?;
             this.write(vec![j], opts)?;
             Ok((true, lossy))
         });
@@ -156,7 +156,7 @@ impl UserData for LuaSessionFile {
             let entries = list
                 .sequence_values::<Value>()
                 .map(|v| {
-                    let (j, entry_lossy) = lua_to_json_lossy(lua, v?)?;
+                    let (j, entry_lossy) = lua_to_json_lossy_bounded(lua, v?, HISTORY_LOSSLESS_MAX_NODES)?;
                     lossy |= entry_lossy;
                     Ok(j)
                 })
