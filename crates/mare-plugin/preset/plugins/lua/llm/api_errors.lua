@@ -80,54 +80,6 @@ return function(D)
 		return nil
 	end
 
-	-- magpie maxoutput.go:131-172: when the prompt fits in the context window and only
-	-- prompt + max_tokens exceeds it, return the remaining tokens available for the reply.
-	local function parse_reply_left(msg)
-		local m = string.lower(tostring(msg or ""))
-		local window, prompt
-		local w1, p1 =
-			m:match("maximum context length is (%d+) tokens.-%((%d+) in the messages, %d+ in the completion%)")
-		if w1 and p1 then
-			window, prompt = tonumber(w1), tonumber(p1)
-		else
-			local w2, p2 =
-				m:match("maximum context length is (%d+) tokens.-your prompt contains at least (%d+) input tokens")
-			if w2 and p2 then
-				window, prompt = tonumber(w2), tonumber(p2)
-			else
-				local p3, w3 =
-					m:match("input length and .?max_tokens.? exceed context limit:%s*(%d+)%s*%+%s*%d+%s*>%s*(%d+)")
-				if p3 and w3 then
-					prompt, window = tonumber(p3), tonumber(w3)
-				else
-					local w4, inner = m:match(
-						"maximum context length is (%d+) tokens%.%s*however,? you requested about %d+ tokens %(([^%)]-%d+ in the output)%)"
-					)
-					if w4 and inner then
-						window = tonumber(w4)
-						local sum = 0
-						for n in inner:gmatch("(%d+) of [a-z ]+ input") do
-							sum = sum + tonumber(n)
-						end
-						if sum > 0 then
-							prompt = sum
-						end
-					end
-				end
-			end
-		end
-		if window and prompt and window > 0 and prompt > 0 and prompt < window then
-			return window - prompt
-		end
-		return nil
-	end
-
-	--- parse_reply_left(msg) -> remaining output tokens available in the context window when
-	--- only prompt + max_tokens exceeded it, or nil.
-	function llm.parse_reply_left(_, _, msg)
-		return parse_reply_left(msg)
-	end
-
 	-- the provider-independent part of an API error's kind: too many / too large images,
 	-- context overflow, 413, auth, the provider's own codes (`opts.map`), other 4xx → invalid
 	local function api_kind(err, msg, code, status, api, j, opts, label)
@@ -138,7 +90,7 @@ return function(D)
 			return
 		end
 		if status == 400 or status == 422 or status == nil then
-			local left = parse_reply_left(msg)
+			local left = lib.parse_reply_left(msg)
 			if left then
 				err.reply_left = left
 			end

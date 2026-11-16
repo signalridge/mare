@@ -156,6 +156,47 @@ function M.retry_after_from_text(message)
 	return nil
 end
 
+-- magpie maxoutput.go:131-172: when the prompt fits in the context window and only
+-- prompt + max_tokens exceeds it, return the remaining tokens available for the reply.
+function M.parse_reply_left(msg)
+	local m = string.lower(tostring(msg or ""))
+	local window, prompt
+	local w1, p1 = m:match("maximum context length is (%d+) tokens.-%((%d+) in the messages, %d+ in the completion%)")
+	if w1 and p1 then
+		window, prompt = tonumber(w1), tonumber(p1)
+	else
+		local w2, p2 =
+			m:match("maximum context length is (%d+) tokens.-your prompt contains at least (%d+) input tokens")
+		if w2 and p2 then
+			window, prompt = tonumber(w2), tonumber(p2)
+		else
+			local p3, w3 =
+				m:match("input length and .?max_tokens.? exceed context limit:%s*(%d+)%s*%+%s*%d+%s*>%s*(%d+)")
+			if p3 and w3 then
+				prompt, window = tonumber(p3), tonumber(w3)
+			else
+				local w4, inner = m:match(
+					"maximum context length is (%d+) tokens%.%s*however,? you requested about %d+ tokens %(([^%)]-%d+ in the output)%)"
+				)
+				if w4 and inner then
+					window = tonumber(w4)
+					local sum = 0
+					for n in inner:gmatch("(%d+) of [a-z ]+ input") do
+						sum = sum + tonumber(n)
+					end
+					if sum > 0 then
+						prompt = sum
+					end
+				end
+			end
+		end
+	end
+	if window and prompt and window > 0 and prompt > 0 and prompt < window then
+		return window - prompt
+	end
+	return nil
+end
+
 --- Canonical binding of a policy-facing call to its execution declaration. This is data,
 --- never an approval token: the caller retains its own authoritative expected binding.
 function M.policy_binding(call, info)

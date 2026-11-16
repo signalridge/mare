@@ -39,7 +39,7 @@ return function(D)
 		return (url:gsub("^https://", "wss://"):gsub("^http://", "ws://"))
 	end
 	--- a response-like object over a (reused) WebSocket, or nil + reason to fall back to HTTP
-	local function ws_response(prov, wire, req)
+	local function ws_response(prov, wire, req, can_cap_reply)
 		-- repeated mid-stream failures: give up on WebSocket for this session (Codex falls back
 		-- to HTTPS once its WebSocket retries are used up)
 		if (ws_failures[prov.name] or 0) >= 2 then
@@ -120,8 +120,8 @@ return function(D)
 					local code = err.code
 					local st = j.status or j.status_code
 					local e = M.classify(("%s %d: %s"):format(prov.label, st, err.message or msg), code, st, err)
-					if (st == 400 or st == 422 or st == nil) and e.reply_left == nil then
-						e.reply_left = llm:parse_reply_left(err.message or msg)
+					if can_cap_reply ~= false and (st == 400 or st == 422 or st == nil) and e.reply_left == nil then
+						e.reply_left = require("mare_lib").parse_reply_left(err.message or msg)
 					end
 					if code == "websocket_connection_limit_reached" or code == "previous_response_not_found" then
 						e.retryable, e.kind = true, "transport"

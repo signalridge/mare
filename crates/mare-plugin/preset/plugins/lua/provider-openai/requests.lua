@@ -333,8 +333,12 @@ return function(D)
 		if not codex and req.max_tokens then
 			body.max_output_tokens = req.max_tokens
 		end
+		local can_cap_reply = not codex
 		for _, f in ipairs(prov.drop_fields or {}) do
 			body[f] = nil
+			if f == "max_output_tokens" then
+				can_cap_reply = false
+			end
 		end
 		for k, v in pairs(cfg.headers or {}) do
 			headers[k] = v
@@ -351,7 +355,7 @@ return function(D)
 		)
 		guard_tools(wire)
 		if custom == nil and ws_wanted(prov, wire.url) then
-			local r, why = ws_response(prov, wire, req)
+			local r, why = ws_response(prov, wire, req, can_cap_reply)
 			if r then
 				custom = r
 			else
@@ -416,8 +420,8 @@ return function(D)
 				resp.status,
 				j and j.error
 			)
-			if (resp.status == 400 or resp.status == 422) and e.reply_left == nil then
-				e.reply_left = llm:parse_reply_left(msg)
+			if can_cap_reply and (resp.status == 400 or resp.status == 422) and e.reply_left == nil then
+				e.reply_left = require("mare_lib").parse_reply_left(msg)
 			end
 			-- Retry-After: seconds, HTTP date or retry-after-ms (parsed by mare.http)
 			e.retry_after_ms = mare.http.retry_after(resp.headers or {}) or e.retry_after_ms
@@ -452,8 +456,8 @@ return function(D)
 			ctx:emit("llm/rate-limits", { provider = prov.name, limits = limits })
 		end
 		local P = M.new_parser(sink, function(e, raw_msg)
-			if e.reply_left == nil then
-				e.reply_left = llm:parse_reply_left(raw_msg)
+			if can_cap_reply and e.reply_left == nil then
+				e.reply_left = require("mare_lib").parse_reply_left(raw_msg)
 			end
 			return e
 		end)

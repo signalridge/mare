@@ -183,7 +183,6 @@ return {
 			stream = {},
 			classify = { access = "peer" },
 			http_error = {},
-			parse_reply_left = { access = "peer" },
 			close_response = {},
 			stream_error = {},
 			transform_messages = {},

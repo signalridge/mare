@@ -464,6 +464,7 @@ return function(D)
 				if
 					not cancelled
 					and not reply_capped
+					and attempt < retries
 					and type(res) == "table"
 					and type(res.reply_left) == "number"
 					and res.reply_left >= min_reply

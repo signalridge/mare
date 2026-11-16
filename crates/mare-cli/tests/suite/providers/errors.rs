@@ -944,3 +944,68 @@ async fn budget_adjusted_retry_runs_on_attempt_and_emits_retry_reset() {
     })
     .await
 }
+
+/// b47 review #1: reply_left retry must respect the `retries` budget (retries = 0 sends no 2nd request).
+#[tokio::test]
+async fn reply_left_retry_respects_retries_zero() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let err_msg = "This model's maximum context length is 100000 tokens. However, you requested 120000 tokens (80000 in the messages, 40000 in the completion).";
+        server.route(
+            "/openai",
+            vec![
+                Resp::status(400, json!({"error": {"message": err_msg, "code": "invalid_request_error"}}).to_string()),
+                Resp::sse(fixture("openai-responses.sse")),
+            ],
+        );
+        let h = provider_host(&mut env, &server, json!({ "plugins": { "llm": { "retries": 0 } } })).await;
+        let m = stream(&h, "openai/gpt-6.1-terra").await;
+        assert_eq!(m["stop_reason"], "error", "retries = 0 must not retry on reply_left: {m}");
+        assert_eq!(m["error_kind"], "context_overflow", "must fall through to context_overflow: {m}");
+        assert_eq!(server.count("/openai"), 1, "retries = 0 must make exactly 1 request");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// b47 review #2: Responses route with drop_fields containing max_output_tokens skips reply_left retry.
+#[tokio::test]
+async fn responses_drop_fields_skips_reply_left_retry() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        env.set_var("OPENCODE_API_KEY", "test-opencode");
+        let server = MockServer::start().await;
+        let err_msg = "This model's maximum context length is 100000 tokens. However, you requested 120000 tokens (80000 in the messages, 40000 in the completion).";
+        server.route(
+            "/openai",
+            vec![
+                Resp::status(400, json!({"error": {"message": err_msg, "code": "invalid_request_error"}}).to_string()),
+                Resp::sse(fixture("openai-responses.sse")),
+            ],
+        );
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({
+                "plugins": {
+                    "provider-opencode-go": {
+                        "base_url": format!("{}/openai", server.base),
+                        "routes": {
+                            "responses": {
+                                "drop_fields": ["max_output_tokens"]
+                            }
+                        }
+                    }
+                }
+            }),
+        )
+        .await;
+        let m = stream(&h, "opencode-go/glm-5.3-flash").await;
+        assert_eq!(m["stop_reason"], "error", "drop_fields=max_output_tokens must not retry on reply_left: {m}");
+        assert_eq!(m["error_kind"], "context_overflow", "must fall through to context_overflow: {m}");
+        assert_eq!(server.count("/openai"), 1, "must make exactly 1 request when max_output_tokens is dropped");
+        h.shutdown().await;
+    })
+    .await
+}

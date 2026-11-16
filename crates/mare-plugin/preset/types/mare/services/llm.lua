@@ -352,11 +352,6 @@ function LlmService:classify(err, cancelled) end
 ---@param opts? {overflow?: (fun(msg: string, code?: string): boolean), image_limit?: (fun(msg: string, code?: string): boolean), map?: fun(err: table, api_err: table, body: any)}
 ---@return table
 function LlmService:http_error(label, resp, opts) end
---- Remaining output tokens available in the context window when only `prompt + max_tokens`
---- exceeded it, or nil.
----@param msg string
----@return integer?
-function LlmService:parse_reply_left(msg) end
 --- Close a provider response now (its connection is released at once, not at GC); a response
 --- without `close` (a transport plugin's) is left alone.
 ---@param resp any

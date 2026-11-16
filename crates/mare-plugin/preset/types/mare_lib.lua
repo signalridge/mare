@@ -67,6 +67,12 @@ function M.fail(code, message, data) end
 ---@return integer|nil
 function M.retry_after_from_text(message) end
 
+--- Remaining output tokens available in the context window when only `prompt + max_tokens`
+--- exceeded it, or nil.
+---@param msg any
+---@return integer|nil
+function M.parse_reply_left(msg) end
+
 --- Recursive copy of a table (other values are returned as they are).
 ---@generic T
 ---@param t T
