@@ -161,70 +161,123 @@ def _strip_rust_comments_and_strings(text: str) -> str:
 
 
 def _strip_python_comments_and_strings(text: str) -> str:
-    """Replace Python comments and string literals with spaces, preserving newlines."""
+    """Replace Python comments and string literals with spaces, preserving f-string expressions and newlines."""
     out: list[str] = []
-    i = 0
     n = len(text)
     prefix_re = re.compile(r"[rRbBfFuU]{1,2}(?=['\"])")
 
-    while i < n:
-        ch = text[i]
-        if ch == "#":
-            while i < n and text[i] != "\n":
+    def _scan_format_spec(i: int) -> int:
+        while i < n:
+            ch = text[i]
+            if ch == "{":
+                if i + 1 < n and text[i + 1] == "{":
+                    out.append("  ")
+                    i += 2
+                else:
+                    out.append(" ")
+                    i = _scan_segment(i + 1, stop_on_rbrace=True)
+            elif ch == "}":
+                out.append(" ")
+                return i + 1
+            elif ch == "\n":
+                out.append("\n")
+                i += 1
+            else:
                 out.append(" ")
                 i += 1
-            continue
+        return i
 
-        prefix_len = 0
-        if ch in "rRbBfFuU":
-            m = prefix_re.match(text, i)
-            if m:
-                prefix_len = m.end() - i
-                ch = text[i + prefix_len]
+    def _scan_segment(i: int, *, stop_on_rbrace: bool) -> int:
+        expr_depth = 0
+        while i < n:
+            ch = text[i]
+            if ch == "#":
+                while i < n and text[i] != "\n":
+                    out.append(" ")
+                    i += 1
+                continue
 
-        if ch in ("'", '"') and (prefix_len > 0 or text[i] == ch):
-            out.append(" " * prefix_len)
-            i += prefix_len
-            if text.startswith(ch * 3, i):
-                quote = ch * 3
-                out.append("   ")
-                i += 3
+            if stop_on_rbrace:
+                if ch in ("(", "[", "{"):
+                    expr_depth += 1
+                    out.append(ch)
+                    i += 1
+                    continue
+                if ch in (")", "]"):
+                    expr_depth = max(0, expr_depth - 1)
+                    out.append(ch)
+                    i += 1
+                    continue
+                if ch == "}":
+                    if expr_depth == 0:
+                        out.append(" ")
+                        return i + 1
+                    expr_depth -= 1
+                    out.append(ch)
+                    i += 1
+                    continue
+                if ch == ":" and expr_depth == 0:
+                    if i + 1 < n and text[i + 1] == "=":
+                        out.append(":=")
+                        i += 2
+                        continue
+                    out.append(" ")
+                    return _scan_format_spec(i + 1)
+
+            prefix_len = 0
+            is_fstring = False
+            if ch in "rRbBfFuU":
+                m = prefix_re.match(text, i)
+                if m:
+                    prefix_str = m.group(0)
+                    prefix_len = len(prefix_str)
+                    is_fstring = "f" in prefix_str.lower()
+                    ch = text[i + prefix_len]
+
+            if ch in ("'", '"') and (prefix_len > 0 or text[i] == ch):
+                out.append(" " * prefix_len)
+                i += prefix_len
+                quote = ch * 3 if text.startswith(ch * 3, i) else ch
+                out.append(" " * len(quote))
+                i += len(quote)
                 while i < n:
                     if text[i] == "\\" and i + 1 < n:
                         out.append(" \n" if text[i + 1] == "\n" else "  ")
                         i += 2
                     elif text.startswith(quote, i):
-                        out.append("   ")
-                        i += 3
+                        out.append(" " * len(quote))
+                        i += len(quote)
                         break
-                    else:
-                        out.append("\n" if text[i] == "\n" else " ")
-                        i += 1
-            else:
-                quote = ch
-                out.append(" ")
-                i += 1
-                while i < n:
-                    c = text[i]
-                    if c == "\\" and i + 1 < n:
-                        out.append(" \n" if text[i + 1] == "\n" else "  ")
-                        i += 2
-                    elif c == quote:
-                        out.append(" ")
-                        i += 1
-                        break
-                    elif c == "\n":
+                    elif is_fstring and text[i] == "{":
+                        if i + 1 < n and text[i + 1] == "{":
+                            out.append("  ")
+                            i += 2
+                        else:
+                            out.append(" ")
+                            i = _scan_segment(i + 1, stop_on_rbrace=True)
+                    elif is_fstring and text[i] == "}":
+                        if i + 1 < n and text[i + 1] == "}":
+                            out.append("  ")
+                            i += 2
+                        else:
+                            out.append(" ")
+                            i += 1
+                    elif text[i] == "\n":
                         out.append("\n")
                         i += 1
-                        break
+                        if len(quote) == 1:
+                            break
                     else:
                         out.append(" ")
                         i += 1
-            continue
+                continue
 
-        out.append(text[i])
-        i += 1
+            out.append(text[i])
+            i += 1
 
+        return i
+
+    _scan_segment(0, stop_on_rbrace=False)
     return "".join(out)
 
 
@@ -296,10 +349,10 @@ def _eval_cfg_expr(expr: str, test_val: str) -> str:
 
 
 def _is_test_cfg_expr(expr: str) -> bool:
-    """Return True if a cfg(...) expression positively gates on `test`."""
+    """Return True if a cfg(...) expression is only active when `test` is set."""
     val_with_test = _eval_cfg_expr(expr, "True")
     val_without_test = _eval_cfg_expr(expr, "False")
-    return val_with_test != "False" and val_with_test != val_without_test
+    return val_with_test != "False" and val_without_test == "False"
 
 
 def _match_cfg_attr(text: str, pos: int) -> tuple[int, bool] | None:
@@ -331,6 +384,8 @@ def cfg_test_line_numbers(text: str) -> set[int]:
     cleaned = _strip_rust_comments_and_strings(text)
     cfg_lines: set[int] = set()
     brace_depth = 0
+    paren_depth = 0
+    bracket_depth = 0
     cfg_depths: list[int] = []
     pending_start: int | None = None
     lineno = 1
@@ -363,7 +418,15 @@ def cfg_test_line_numbers(text: str) -> set[int]:
                 pos = end_pos
                 continue
 
-        if ch == "{":
+        if ch == "(":
+            paren_depth += 1
+        elif ch == ")":
+            paren_depth = max(0, paren_depth - 1)
+        elif ch == "[":
+            bracket_depth += 1
+        elif ch == "]":
+            bracket_depth = max(0, bracket_depth - 1)
+        elif ch == "{":
             if pending_start is not None:
                 for ln in range(pending_start, lineno + 1):
                     cfg_lines.add(ln)
@@ -374,7 +437,7 @@ def cfg_test_line_numbers(text: str) -> set[int]:
             brace_depth = max(0, brace_depth - 1)
             if cfg_depths and brace_depth == cfg_depths[-1]:
                 cfg_depths.pop()
-        elif ch == ";" and pending_start is not None:
+        elif ch == ";" and pending_start is not None and paren_depth == 0 and bracket_depth == 0:
             for ln in range(pending_start, lineno + 1):
                 cfg_lines.add(ln)
             pending_start = None
@@ -408,11 +471,13 @@ def check_diff_text(diff_text: str, repo: Path | None = None) -> list[str]:
     hunk_cfg_pending = False
     hunk_cfg_depths: list[int] = []
     hunk_brace_depth = 0
+    hunk_paren_depth = 0
+    hunk_bracket_depth = 0
     new_line_no = 0
     prev_line: str = ""
 
     def _advance_hunk_cfg(line_text: str) -> bool:
-        nonlocal hunk_cfg_pending, hunk_brace_depth
+        nonlocal hunk_cfg_pending, hunk_brace_depth, hunk_paren_depth, hunk_bracket_depth
         in_cfg = bool(hunk_cfg_depths)
         pos = 0
         while pos < len(line_text):
@@ -426,7 +491,15 @@ def check_diff_text(diff_text: str, repo: Path | None = None) -> list[str]:
                     pos = end_pos
                     continue
             ch = line_text[pos]
-            if ch == "{":
+            if ch == "(":
+                hunk_paren_depth += 1
+            elif ch == ")":
+                hunk_paren_depth = max(0, hunk_paren_depth - 1)
+            elif ch == "[":
+                hunk_bracket_depth += 1
+            elif ch == "]":
+                hunk_bracket_depth = max(0, hunk_bracket_depth - 1)
+            elif ch == "{":
                 if hunk_cfg_pending:
                     hunk_cfg_depths.append(hunk_brace_depth)
                     hunk_cfg_pending = False
@@ -436,7 +509,7 @@ def check_diff_text(diff_text: str, repo: Path | None = None) -> list[str]:
                 hunk_brace_depth = max(0, hunk_brace_depth - 1)
                 if hunk_cfg_depths and hunk_brace_depth == hunk_cfg_depths[-1]:
                     hunk_cfg_depths.pop()
-            elif ch == ";" and hunk_cfg_pending:
+            elif ch == ";" and hunk_cfg_pending and hunk_paren_depth == 0 and hunk_bracket_depth == 0:
                 hunk_cfg_pending = False
                 in_cfg = True
             pos += 1
@@ -471,6 +544,8 @@ def check_diff_text(diff_text: str, repo: Path | None = None) -> list[str]:
             hunk_cfg_pending = False
             hunk_cfg_depths = []
             hunk_brace_depth = 0
+            hunk_paren_depth = 0
+            hunk_bracket_depth = 0
             continue
         if raw.startswith("--- ") or raw.startswith("diff --git "):
             continue
@@ -484,6 +559,8 @@ def check_diff_text(diff_text: str, repo: Path | None = None) -> list[str]:
             hunk_cfg_pending = False
             hunk_cfg_depths = []
             hunk_brace_depth = 0
+            hunk_paren_depth = 0
+            hunk_bracket_depth = 0
             continue
 
         if raw.startswith("-"):
@@ -843,9 +920,13 @@ diff --git a/crates/mare-cli/src/lib.rs b/crates/mare-cli/src/lib.rs
 diff --git a/crates/mare-cli/src/lib.rs b/crates/mare-cli/src/lib.rs
 --- a/crates/mare-cli/src/lib.rs
 +++ b/crates/mare-cli/src/lib.rs
-@@ -1,0 +1,11 @@
+@@ -1,0 +1,20 @@
 +#[cfg(not(test))]
 +pub fn prod_only() {
++    std::thread::sleep(Duration::from_millis(5));
++}
++#[cfg(any(test, unix))]
++pub fn prod_unix() {
 +    std::thread::sleep(Duration::from_millis(5));
 +}
 +#[cfg(all(test, unix))]
@@ -855,10 +936,16 @@ diff --git a/crates/mare-cli/src/lib.rs b/crates/mare-cli/src/lib.rs
 +        std::thread::sleep(Duration::from_millis(5));
 +    }
 +}
++#[cfg(all(test, unix))]
++fn helper_with_array() -> [u8; 1] {
++    std::thread::sleep(Duration::from_millis(5));
++    [0]
++}
 """
         violations = check_diff_text(diff)
-        self.assertEqual(len(violations), 1, violations)
-        self.assertIn("crates/mare-cli/src/lib.rs:9:", violations[0])
+        self.assertEqual(len(violations), 2, violations)
+        self.assertIn("crates/mare-cli/src/lib.rs:13:", violations[0])
+        self.assertIn("crates/mare-cli/src/lib.rs:18:", violations[1])
 
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)
@@ -876,19 +963,26 @@ diff --git a/crates/mare-cli/src/lib.rs b/crates/mare-cli/src/lib.rs
             subprocess.run(["git", "-C", str(repo), "commit", "-m", "base"], check=True, stdout=subprocess.PIPE)
 
             src.write_text(
+                "#[cfg(any(test, unix))]\npub fn prod_unix() {\n    std::thread::sleep(d);\n}\n"
+                "#[cfg(all(test, unix))]\nfn helper() -> [u8; 1] {\n    std::thread::sleep(d);\n    [0]\n}\n"
                 "#[cfg(all(test, unix))]\nmod unix_tests {\n    fn a() {}\n    fn b() {}\n    fn c() {}\n    fn d() {}\n    fn e() {\n        tokio::time::sleep(d);\n    }\n}\n",
                 encoding="utf-8",
             )
             untracked = repo / "crates/mare-cli/src/extra.rs"
             untracked.write_text(
-                "#[cfg(not(test))]\nfn prod() { std::thread::sleep(d); }\n#[cfg(all(test, unix))]\nmod t {\n    fn bad() { std::thread::sleep(d); }\n}\n",
+                "#[cfg(not(test))]\nfn prod() { std::thread::sleep(d); }\n"
+                "#[cfg(any(test, unix))]\nfn prod_unix() { std::thread::sleep(d); }\n"
+                "#[cfg(all(test, unix))]\nfn helper() -> [u8; 1] { std::thread::sleep(d); [0] }\n"
+                "#[cfg(all(test, unix))]\nmod t {\n    fn bad() { std::thread::sleep(d); }\n}\n",
                 encoding="utf-8",
             )
             checked, violations = check_repo(repo)
             self.assertTrue(checked)
-            self.assertEqual(len(violations), 2, violations)
-            self.assertTrue(any("crates/mare-cli/src/lib.rs:8:" in v for v in violations), violations)
-            self.assertTrue(any("crates/mare-cli/src/extra.rs:5:" in v for v in violations), violations)
+            self.assertEqual(len(violations), 4, violations)
+            self.assertTrue(any("crates/mare-cli/src/lib.rs:7:" in v for v in violations), violations)
+            self.assertTrue(any("crates/mare-cli/src/lib.rs:17:" in v for v in violations), violations)
+            self.assertTrue(any("crates/mare-cli/src/extra.rs:6:" in v for v in violations), violations)
+            self.assertTrue(any("crates/mare-cli/src/extra.rs:9:" in v for v in violations), violations)
 
     def test_ignores_sleep_in_strings_and_comments(self) -> None:
         diff = """\
@@ -978,6 +1072,53 @@ diff --git a/crates/mare-cli/tests/bar.py b/crates/mare-cli/tests/bar.py
             # to fall back to empty-tree and scan historical sleeps.
             with self.assertRaises(RuntimeError):
                 check_repo(shallow, explicit_base=None)
+
+    def test_python_fstring_sleep_detection_and_literal_exclusions(self) -> None:
+        diff = """\
+diff --git a/crates/mare-cli/tests/bar.py b/crates/mare-cli/tests/bar.py
+--- a/crates/mare-cli/tests/bar.py
++++ b/crates/mare-cli/tests/bar.py
+@@ -1,0 +1,8 @@
++literal = f"time.sleep(1)"
++escaped = f"{{time.sleep(1)}}"
++inner_str = f"{label('time.sleep(1)')}"
++fmt = f"{x:>10}"
++message = f"delay: {time.sleep(1)}"
++nested = f"{f'{time.sleep(2)}'}"
++escaped_and_expr = f"{{{time.sleep(3)}}}"
++rf_str = rf"time.sleep(1)\\n{time.sleep(4)}"
+"""
+        violations = check_diff_text(diff)
+        self.assertEqual(len(violations), 4, violations)
+        self.assertIn("crates/mare-cli/tests/bar.py:5:", violations[0])
+        self.assertIn("crates/mare-cli/tests/bar.py:6:", violations[1])
+        self.assertIn("crates/mare-cli/tests/bar.py:7:", violations[2])
+        self.assertIn("crates/mare-cli/tests/bar.py:8:", violations[3])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            subprocess.run(["git", "init", "-b", "main", str(repo)], check=True, stdout=subprocess.PIPE)
+            subprocess.run(["git", "-C", str(repo), "config", "user.email", "test@example.com"], check=True)
+            subprocess.run(["git", "-C", str(repo), "config", "user.name", "Test"], check=True)
+            base_file = repo / "crates/mare-cli/tests/base_test.py"
+            base_file.parent.mkdir(parents=True)
+            base_file.write_text("x = 1\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+            subprocess.run(["git", "-C", str(repo), "commit", "-m", "base"], check=True, stdout=subprocess.PIPE)
+
+            untracked = repo / "scripts/test_fstring_sleep.py"
+            untracked.parent.mkdir(parents=True, exist_ok=True)
+            untracked.write_text(
+                'literal = f"time.sleep(1)"\n'
+                'escaped = f"{{time.sleep(1)}}"\n'
+                'inner_str = f"{label(\'time.sleep(1)\')}"\n'
+                'message = f"delay: {time.sleep(1)}"\n',
+                encoding="utf-8",
+            )
+            checked, violations = check_repo(repo)
+            self.assertTrue(checked)
+            self.assertEqual(len(violations), 1, violations)
+            self.assertIn("scripts/test_fstring_sleep.py:4:", violations[0])
 
 
 def main() -> int:
