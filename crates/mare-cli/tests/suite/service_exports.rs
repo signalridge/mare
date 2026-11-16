@@ -793,6 +793,22 @@ async fn one_table_provided_under_two_names_has_a_view_per_name() {
         )
         .await;
         assert_eq!(seen, "service view: view-b|b|b");
+        // a view belongs to its registration: once withdrawn it stays refused, even when the same
+        // table is provided again (terra api2 r4 #4)
+        let revived: String = eval(
+            &host,
+            r#"local impl = { f = function() return "f" end }
+               local base = { doc = 'x', expose = 'both', result = { type = 'string' } }
+               local remove = C:provide('view-c', impl, { contract = { methods = { f = base } } })
+               local old = OTHER:service('view-c')
+               assert(old:f(nil) == "f")
+               remove()
+               C:provide('view-c', impl, { contract = { methods = { f = base } } })
+               local ok, e = pcall(old.f, old, nil)
+               return tostring(ok) .. '|' .. tostring(OTHER:service('view-c'):f(nil))"#,
+        )
+        .await;
+        assert_eq!(revived, "false|f");
         host.shutdown().await;
     })
     .await

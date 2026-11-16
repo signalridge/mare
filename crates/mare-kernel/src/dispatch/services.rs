@@ -102,14 +102,17 @@ end
 -- (`view:method(caller, ...)`), every method under its contract guard.
 -- keyed by provider, then by service name: one table may be provided under several names, and
 -- each name's view checks that name's contract
+-- A view pins one registration (`seq`, unique per provide): withdrawn, it stays refused, and the
+-- same table provided again is a new registration with a new view.
 local pinned_views = setmetatable({}, { __mode = "k" })
-local function pinned_view(name, impl)
+local function pinned_view(name, impl, seq)
   local by_name = pinned_views[impl]
   if not by_name then
     by_name = {}
     pinned_views[impl] = by_name
   end
-  local p = by_name[name]
+  local key = name .. "\0" .. tostring(seq)
+  local p = by_name[key]
   if p then return p end
   local bound = {}
   local function bind(k)
@@ -117,7 +120,7 @@ local function pinned_view(name, impl)
     if not b then
       b = function(_, caller, ...)
         check(name, k)
-        local g = admit(name, k, impl, ...)
+        local g = admit(name, k, seq, ...)
         local fn = impl[k]
         if type(fn) ~= "function" then
           error(("service `%s` has no method `%s`"):format(name, tostring(k)), 2)
@@ -131,7 +134,7 @@ local function pinned_view(name, impl)
   p = setmetatable({}, {
     __index = function(_, k)
       if type(k) == "string" then check(name, k) end
-      if contract_key(name, k, impl) then return bind(k) end
+      if contract_key(name, k, seq) then return bind(k) end
       local v = impl[k]
       if type(v) ~= "function" then return v end
       return bind(k)
@@ -139,7 +142,7 @@ local function pinned_view(name, impl)
     __newindex = function() error(("service view `%s` is read-only"):format(name), 2) end,
     __tostring = function() return "service view: " .. name end,
   })
-  by_name[name] = p
+  by_name[key] = p
   return p
 end
 local function current(name)
@@ -456,21 +459,21 @@ impl Kernel {
     /// with a full contract gets a pinned view whose methods run under the contract guard, so
     /// `ctx:service` is no way around the contract (SPEC 5.8.1).
     pub fn service_view(&self, name: &str, caller: Option<mlua::AnyUserData>) -> mlua::Result<Value> {
-        let (value, owner, guarded) = {
+        let (value, owner, guarded, seq) = {
             let state = self.st();
             let Some(entry) =
                 state.services.get(name).and_then(|v| v.iter().rev().find(|e| !e.lifetime.is_cancelled()))
             else {
                 return Ok(Value::Nil);
             };
-            (entry.value.clone(), entry.ctx, entry.exports.is_some())
+            (entry.value.clone(), entry.ctx, entry.exports.is_some(), entry.seq)
         };
         let caller_id = caller.as_ref().and_then(|ud| ud.borrow::<crate::Ctx>().ok().map(|ctx| ctx.id));
         match value {
             Value::Table(table) if name == "agent" => self.0.agent_view.call(table),
             // the provider's own code sees its implementation, unless it runs for a peer
             Value::Table(table) if guarded && (caller_id != Some(owner) || mare_shared::authority::restricted()) => {
-                self.0.pinned_view.call((name, table))
+                self.0.pinned_view.call((name, table, seq))
             }
             value => Ok(value),
         }

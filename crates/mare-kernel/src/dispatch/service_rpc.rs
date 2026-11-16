@@ -429,7 +429,11 @@ impl Kernel {
         let state = self.st();
         let Some(entries) = state.services.get(name) else { return Value::Nil };
         let entry = match &implementation {
-            Some(pinned) => entries.iter().rev().find(|e| !e.lifetime.is_cancelled() && &e.value == pinned),
+            // a pinned view names its registration (seq), never just its table
+            Some(Value::Integer(seq)) => {
+                entries.iter().rev().find(|e| !e.lifetime.is_cancelled() && e.seq as i64 == *seq)
+            }
+            Some(_) => None,
             None => entries.iter().rev().find(|e| !e.lifetime.is_cancelled()),
         };
         // nil: no full contract (or a withdrawn pinned provider); false: a full contract that
