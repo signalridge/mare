@@ -949,3 +949,52 @@ async fn a_replacement_overriding_only_the_public_setter_is_refused() {
     })
     .await
 }
+
+/// An empty full contract and an empty name-only contract are different contracts: a runtime
+/// service declared with `{ methods = {} }` cannot be replaced under `{ required = {} }`, which
+/// would drop its proxy guard (terra b43 #4).
+#[tokio::test]
+async fn an_empty_full_contract_is_not_replaced_by_an_empty_name_only_one() {
+    local(async {
+        let env = TestEnv::new().await;
+        let host = env.host().faux(json!([])).build().await;
+        expose(&host);
+        let refused: String = eval(
+            &host,
+            r#"C:provide('empty-full', {}, { contract = { methods = {} } })
+               local ok, e = pcall(C.provide, C, 'empty-full', {}, { contract = { required = {} } })
+               return ok and 'replaced' or tostring(e)"#,
+        )
+        .await;
+        assert!(refused.contains("cannot be replaced"), "{refused}");
+        host.shutdown().await;
+    })
+    .await
+}
+
+/// Views of withdrawn registrations are not kept: a table provided again and again does not pile
+/// up one view per registration (terra b43 #6).
+#[tokio::test]
+async fn views_of_withdrawn_registrations_are_collected() {
+    local(async {
+        let env = TestEnv::new().await;
+        let host = env.host().faux(json!([])).build().await;
+        expose(&host);
+        global(&host, "OTHER", mare_kernel::root_ctx(&host.kernel).unwrap());
+        let collected: bool = eval(
+            &host,
+            r#"local impl = { f = function() return 'f' end }
+               local spec = { contract = { methods = { f = { doc = 'x', expose = 'both', result = { type = 'string' } } } } }
+               local remove = C:provide('view-gc', impl, spec)
+               local watch = setmetatable({ v = OTHER:service('view-gc') }, { __mode = 'v' })
+               remove()
+               C:provide('view-gc', impl, spec)
+               collectgarbage() collectgarbage()
+               return watch.v == nil"#,
+        )
+        .await;
+        assert!(collected, "the withdrawn registration's view was kept");
+        host.shutdown().await;
+    })
+    .await
+}

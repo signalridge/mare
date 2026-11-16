@@ -113,7 +113,10 @@ local pinned_views = setmetatable({}, { __mode = "k" })
 local function pinned_view(name, impl, seq)
   local by_name = pinned_views[impl]
   if not by_name then
-    by_name = {}
+    -- weak values: a view nobody holds is collected (one per registration would otherwise
+    -- pile up while the table is provided again and again); one still held keeps its seq and
+    -- so stays refused once its registration is withdrawn
+    by_name = setmetatable({}, { __mode = "v" })
     pinned_views[impl] = by_name
   end
   local key = name .. "\0" .. tostring(seq)
@@ -301,6 +304,8 @@ impl Kernel {
                     && one.optional.iter().collect::<BTreeSet<_>>() == two.optional.iter().collect::<BTreeSet<_>>()
                     && one.methods == two.methods
                     && one.errors == two.errors
+                    // an empty full contract is not the empty name-only form (its proxy guards)
+                    && one.full == two.full
             };
             let contract = match (declarations.as_slice(), options.contract.as_ref()) {
                 ([one], Some(proposed)) if !same(one, proposed) => {
