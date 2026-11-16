@@ -515,3 +515,54 @@ fn mcp_retryable_http_errors() {
         assert!(!is_retryable_http(e), "{e}");
     }
 }
+
+/// Item 7 (self-written): a progress notification sent immediately before the tool response
+/// (0ms gap) must not be dropped by `biased` select.
+#[tokio::test]
+async fn back_to_back_progress_before_response_is_not_dropped() {
+    use tokio::io::AsyncBufReadExt;
+    let (inner, service, mut writer, mut reader, _seen) = progress_test_client();
+    let peer = service.peer().clone();
+    let (ptx, mut prx) = tokio::sync::mpsc::channel(PROGRESS_CAPACITY);
+    let sender = inner.clone();
+    let task = tokio::spawn(async move {
+        call_tool_with_progress(
+            peer,
+            "echo".into(),
+            serde_json::Map::new(),
+            Duration::from_secs(3),
+            &sender,
+            Some(0),
+            Some(ptx),
+        )
+        .await
+    });
+    let mut line = String::new();
+    reader.read_line(&mut line).await.unwrap();
+    let req: serde_json::Value = serde_json::from_str(&line).unwrap();
+    let id = req["id"].clone();
+    let token = req["params"]["_meta"]["progressToken"].clone();
+    // Send progress notification and response back-to-back with no delay.
+    let notif = serde_json::json!({
+        "jsonrpc": "2.0",
+        "method": "notifications/progress",
+        "params": { "progressToken": token, "progress": 1, "total": 1, "message": "instant" }
+    });
+    let resp = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "result": { "content": [{ "type": "text", "text": "done" }] }
+    });
+    use tokio::io::AsyncWriteExt;
+    writer.write_all(format!("{notif}\n{resp}\n").as_bytes()).await.unwrap();
+    writer.flush().await.unwrap();
+
+    let res = task.await.unwrap().unwrap();
+    assert_eq!(res["content"][0]["text"], "done");
+    let mut received = Vec::new();
+    while let Ok(p) = prx.try_recv() {
+        received.push(p);
+    }
+    assert_eq!(received.len(), 1, "back-to-back progress notification must not be dropped");
+    assert_eq!(received[0].message.as_deref(), Some("instant"));
+}

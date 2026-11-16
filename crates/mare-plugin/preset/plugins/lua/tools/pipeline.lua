@@ -9,8 +9,8 @@ return function(D)
 	local tools, registry = D.registry.tools, D.registry.registry
 	local policy_version, snapshot_hash = D.approval.policy_version, D.approval.snapshot_hash
 	local guard = require("tools.pipeline_guard")(D, projection)
-	local definition_current, metadata_current, guarded =
-		guard.definition_current, guard.metadata_current, guard.guarded
+	local call_cwd, definition_current, metadata_current, guarded =
+		guard.call_cwd, guard.definition_current, guard.metadata_current, guard.guarded
 
 	--- execute(call, opts) -> result, frozen_call. The built-in tools service's entry (SPEC
 	--- §3.6 part one): rewrite, policy vote, approval, snapshot re-check, persistence hooks and
@@ -137,7 +137,7 @@ return function(D)
 				and snapshot_hash({
 						name = call.name,
 						arguments = frozen.arguments,
-						cwd = def.uses_shell_cwd and tools.cwd() or mare.cwd,
+						cwd = call_cwd(def, frozen.arguments),
 						sandbox = opts.sandbox,
 						policy_version = policy_version(),
 						tool_version = registry[call.name] and registry[call.name]._version,
@@ -164,7 +164,7 @@ return function(D)
 			cancel = tok,
 			run_cancel = run_cancel,
 			update = opts.on_update,
-			cwd = mare.cwd,
+			cwd = frozen.cwd,
 			call_id = call.id,
 			execution_id = execution_id,
 			idempotency_key = call.id,

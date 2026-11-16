@@ -197,6 +197,7 @@ fn spawn_with_spec(lua: &Lua, mut spec: serde_json::Value) -> mlua::Result<(Agen
             result_rx: res_rx.clone(),
             cancel: cancel.clone(),
             steer: steer_tx.clone(),
+            collected: false,
         },
     );
     // A child agent gets its own VM, owned by its own thread + single-threaded runtime (the

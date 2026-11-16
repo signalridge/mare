@@ -360,21 +360,23 @@ return function(D)
 	local run_persistent = persistent.run_persistent
 	local shell_tx, shell_rx = mare.task.channel()
 	shell_tx:send(true)
-	local function with_workdir(a)
-		local a2 = {}
-		for k, v in pairs(a) do
-			a2[k] = v
-		end
+	local function resolve_workdir(a)
 		local base = cfg.shell_session == "persistent" and ensure_shell_cwd() or start_cwd
-		if a.workdir and a.workdir ~= "" then
+		if a and a.workdir and a.workdir ~= "" then
 			local w = a.workdir
 			if not string.match(w, "^/") and not string.match(w, "^%a:[/\\]") then
 				w = base .. "/" .. w
 			end
-			a2._cwd = mare.fs.resolve(w)
-		else
-			a2._cwd = base
+			return mare.fs.resolve(w)
 		end
+		return base
+	end
+	local function with_workdir(a, forced_cwd)
+		local a2 = {}
+		for k, v in pairs(a) do
+			a2[k] = v
+		end
+		a2._cwd = (type(forced_cwd) == "string" and forced_cwd ~= "") and forced_cwd or resolve_workdir(a)
 		return a2
 	end
 	--- the bash tool: persistent shell, or a temporary one for `workdir`, background jobs,
@@ -391,7 +393,7 @@ return function(D)
 			or (a.workdir and a.workdir ~= "")
 			or a.sandbox_permissions ~= nil
 		if temp then
-			return runner(with_workdir(a), t)
+			return runner(with_workdir(a, t and t.cwd), t)
 		end
 		shell_rx:recv()
 		fg_commands = fg_commands + 1
@@ -435,5 +437,6 @@ return function(D)
 		bash_job = bash_job,
 		bash_with_cwd = bash_with_cwd,
 		with_workdir = with_workdir,
+		resolve_workdir = resolve_workdir,
 	}
 end

@@ -1105,3 +1105,96 @@ async fn bash_backslash_escaped_command_matches_bare_name_while_path_does_not() 
     })
     .await
 }
+
+/// Item 1 (self-written): PowerShell and bash `workdir` must enter permission rules, approval
+/// cache keys, and process launch cwd.
+#[tokio::test]
+async fn powershell_and_bash_workdir_enter_permission_rules_and_approval_cache() {
+    local(async {
+        let env = TestEnv::new().await;
+        let dir_a = env.cwd.join("dir_a");
+        let dir_b = env.cwd.join("dir_b");
+        std::fs::create_dir_all(&dir_a).unwrap();
+        std::fs::create_dir_all(&dir_b).unwrap();
+        let rules = json!([
+            { "argv": ["mytool", "run"], "cwd": dir_a.to_string_lossy(), "decision": "allow", "scope": "all" }
+        ]);
+        let h = host(&env, true, json!({ "rules": rules }), json!({ "no_session": true })).await;
+        global(&h, "DIR_A", dir_a.to_string_lossy().to_string());
+        global(&h, "DIR_B", dir_b.to_string_lossy().to_string());
+        let (bash_a_asked, bash_b_asked, bash_b_cwd, ps_a_first, ps_b_after_a, ps_b_cwd, _reason_a2): (
+            bool,
+            bool,
+            String,
+            String,
+            String,
+            String,
+            String,
+        ) = eval(
+            &h,
+            r#"
+            -- Test `bash` with `workdir` through T:execute (which runs tools/pipeline.lua).
+            local asked_a2 = false
+            local reason_a2 = ""
+            T:execute(nil, { id = "b-a2", name = "bash", arguments = {
+                command = "mytool run", workdir = DIR_A, sandbox_permissions = "all", justification = "test"
+            } }, {
+                approve = function(ev)
+                    asked_a2 = true
+                    reason_a2 = tostring(ev.reason or ev.cwd or "")
+                    return { decision = "deny", source = "user" }
+                end,
+            })
+
+            local asked_b = false
+            local seen_cwd_b
+            T:execute(nil, { id = "b-b", name = "bash", arguments = {
+                command = "mytool run", workdir = DIR_B, sandbox_permissions = "all", justification = "test"
+            } }, {
+                approve = function(ev)
+                    asked_b = true
+                    seen_cwd_b = ev.cwd
+                    return { decision = "deny", source = "user" }
+                end,
+            })
+
+            local ps_a_first = "skip"
+            local ps_b_after_a = "skip"
+            local ps_b_cwd = "skip"
+            if T:get(nil, "powershell") then
+                local ps_asked_a = false
+                T:execute(nil, { id = "ps-a", name = "powershell", arguments = { command = "mytool run", workdir = DIR_A } }, {
+                    approve = function() ps_asked_a = true; return { decision = "deny", source = "user" } end,
+                })
+                ps_a_first = ps_asked_a and "ask" or "allow"
+
+                -- Approve a non-rule command in DIR_A for session, then verify DIR_B still asks.
+                T:execute(nil, { id = "ps-c1", name = "powershell", arguments = { command = "echo hi", workdir = DIR_A } }, {
+                    approve = function() return { decision = "allow_session", source = "user" } end,
+                })
+                local ps_asked_b = false
+                T:execute(nil, { id = "ps-c2", name = "powershell", arguments = { command = "echo hi", workdir = DIR_B } }, {
+                    approve = function(ev)
+                        ps_asked_b = true
+                        ps_b_cwd = tostring(ev.cwd)
+                        return { decision = "deny", source = "user" }
+                    end,
+                })
+                ps_b_after_a = ps_asked_b and "ask" or "allow"
+            end
+            return asked_a2, asked_b, tostring(seen_cwd_b), ps_a_first, ps_b_after_a, ps_b_cwd, reason_a2
+            "#,
+        )
+        .await;
+        assert!(!bash_a_asked, "bash with workdir=DIR_A must match DIR_A cwd rule");
+        assert!(bash_b_asked, "bash with workdir=DIR_B must NOT match DIR_A cwd rule");
+        assert_eq!(bash_b_cwd, dir_b.to_string_lossy());
+        if ps_a_first != "skip" {
+            assert_eq!(ps_a_first, "allow");
+            assert_eq!(ps_b_after_a, "ask", "session approval in DIR_A must not apply to DIR_B");
+            assert_eq!(ps_b_cwd, dir_b.to_string_lossy());
+        }
+        h.shutdown().await;
+    })
+    .await
+}

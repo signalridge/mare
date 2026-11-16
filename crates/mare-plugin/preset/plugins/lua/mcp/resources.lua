@@ -26,14 +26,27 @@ return function(D)
 		if server and #list == 0 then
 			error("no usable MCP server named " .. tostring(server))
 		end
+		local errors = {}
+		local succeeded = 0
 		for _, e in ipairs(list) do
 			local ok, err = pcall(client_of, e.name)
 			if ok then
+				succeeded = succeeded + 1
 				fn(e)
 			elseif server then
 				error(err, 0)
+			else
+				errors[#errors + 1] = { server = e.name, error = tostring(err) }
 			end
 		end
+		if #errors > 0 and succeeded == 0 then
+			local parts = {}
+			for _, er in ipairs(errors) do
+				parts[#parts + 1] = ("%s: %s"):format(er.server, er.error)
+			end
+			error(table.concat(parts, "; "), 0)
+		end
+		return errors
 	end
 	resource_defs.list_mcp_resources = {
 		description = "List resources offered by MCP servers (JSON: server, uri, name, mimeType …). "
@@ -47,7 +60,7 @@ return function(D)
 		unconfined = true,
 		execute = function(a)
 			local out = {}
-			local ok, err = pcall(each_resource_server, a.server, function(e)
+			local ok, err_or_errors = pcall(each_resource_server, a.server, function(e)
 				for _, r in ipairs(e.resources or {}) do
 					local x = table.copy(r)
 					x.server = e.name
@@ -58,9 +71,15 @@ return function(D)
 				end
 			end)
 			if not ok then
-				return { content = tostring(err), is_error = true }
+				return { content = tostring(err_or_errors), is_error = true }
 			end
-			return { content = mare.json.encode({ server = a.server, resources = out }) }
+			return {
+				content = mare.json.encode({
+					server = a.server,
+					resources = out,
+					errors = #err_or_errors > 0 and err_or_errors or nil,
+				}),
+			}
 		end,
 	}
 	resource_defs.list_mcp_resource_templates = {
@@ -75,7 +94,7 @@ return function(D)
 		unconfined = true,
 		execute = function(a)
 			local out = {}
-			local ok, err = pcall(each_resource_server, a.server, function(e)
+			local ok, err_or_errors = pcall(each_resource_server, a.server, function(e)
 				for _, r in ipairs(e.templates or {}) do
 					local x = table.copy(r)
 					x.server = e.name
@@ -83,9 +102,15 @@ return function(D)
 				end
 			end)
 			if not ok then
-				return { content = tostring(err), is_error = true }
+				return { content = tostring(err_or_errors), is_error = true }
 			end
-			return { content = mare.json.encode({ server = a.server, resourceTemplates = out }) }
+			return {
+				content = mare.json.encode({
+					server = a.server,
+					resourceTemplates = out,
+					errors = #err_or_errors > 0 and err_or_errors or nil,
+				}),
+			}
 		end,
 	}
 	resource_defs.read_mcp_resource = {

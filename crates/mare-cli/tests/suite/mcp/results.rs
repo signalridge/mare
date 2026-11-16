@@ -199,3 +199,171 @@ async fn mcp_progress_notification_forwards_through_progress_option_and_tool_upd
     })
     .await
 }
+
+/// Item 2 (self-written): MCP prompt images must carry `type = "image"` so `agent/inputs`
+/// and provider serialization include the image block in the outgoing provider request.
+#[tokio::test]
+async fn mcp_prompt_image_preserves_type_and_reaches_provider_request() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        server.route(
+            "/openai",
+            vec![Resp::sse(
+                "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"r1\",\"status\":\"in_progress\"}}\n\n\
+                 event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"id\":\"m1\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[]}}\n\n\
+                 event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"item_id\":\"m1\",\"delta\":\"saw image\"}\n\n\
+                 event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"id\":\"m1\",\"type\":\"message\",\"status\":\"completed\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"saw image\"}]}}\n\n\
+                 event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"completed\",\"usage\":{\"input_tokens\":1,\"output_tokens\":1,\"total_tokens\":2}}}\n\n",
+            )],
+        );
+        env.set_var("OPENAI_API_KEY", "test-key");
+        let fake = Fake::new(&env, "imgp");
+        let entry = with(fake.entry(json!({ "rich": true, "tools": ["echo"] })), json!({ "tier": "direct" }));
+        let mut cfg = servers(json!({ "fake": entry }));
+        merge(
+            &mut cfg,
+            json!({
+                "model": "openai/gpt-6.1-terra",
+                "plugins": { "provider-openai": { "base_url": format!("{}/openai", server.base) } }
+            }),
+        );
+        let h = env.host().config(cfg).no_session().build().await;
+        expose(&h);
+        wait_until(15, "img_prompt command", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return T:get(nil, 'mcp__fake__echo') ~= nil").await }
+        })
+        .await;
+        let seen_block_type: String = eval(
+            &h,
+            r#"
+            local seen_type = ""
+            local agent_err = ""
+            local off_err = C:on("agent/end", function(ev)
+                if ev.error then agent_err = tostring(ev.error) end
+            end)
+            local off = C:on("input/submit", function(ev)
+                if ev.images and ev.images[1] then
+                    seen_type = tostring(ev.images[1].type)
+                end
+                ev.handled = true
+                C:service("agent"):prompt(nil, ev.text, { images = ev.images })
+            end)
+            assert(C:service("commands"):run(nil, "/mcp__fake__img_prompt"))
+            off()
+            off_err()
+            return seen_type .. "|" .. agent_err
+            "#,
+        )
+        .await;
+        wait_until(15, "openai provider request", || async { !server.requests().is_empty() }).await;
+        assert_eq!(seen_block_type, "image|", "MCP prompt image must carry type = 'image'");
+        let reqs = server.requests();
+        let req_body = &reqs[0].body;
+        assert!(req_body.contains("iVBORw0KGgo="), "provider request must contain the prompt image: {req_body}");
+        assert!(req_body.contains("input_image"), "openai request must serialize image block as input_image: {req_body}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Item 7 (self-written): high-frequency burst of 100 progress notifications over a bounded
+/// channel must deliver all notifications without dropping the final ones.
+#[tokio::test]
+async fn mcp_progress_burst_delivers_all_notifications() {
+    local(async {
+        let env = TestEnv::new().await;
+        let fake = Fake::new(&env, "burst");
+        let entry = with(fake.entry(json!({ "rich": true, "tools": ["progress_burst"] })), json!({ "tier": "direct" }));
+        let spec_json = entry.clone();
+        let h = env.host().config(servers(json!({ "fake": entry }))).no_session().build().await;
+        expose(&h);
+        wait_until(15, "progress_burst tool", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return T:get(nil, 'mcp__fake__progress_burst') ~= nil").await }
+        })
+        .await;
+        let script = format!(
+            r#"
+            local count, last_prog = 0, 0
+            local spec = mare.json.decode({spec_lit})
+            spec.name = "direct-burst"
+            local client = mare.mcp.connect(spec)
+            local res = client:call("progress_burst", {{}}, {{
+                progress = function(p)
+                    count = count + 1
+                    last_prog = p.progress
+                end,
+            }})
+            client:close()
+            assert(res and res.content and res.content[1].text == "burst-done")
+            return count, last_prog
+            "#,
+            spec_lit = serde_json::to_string(&spec_json.to_string()).unwrap()
+        );
+        let (count, last_prog): (usize, f64) = eval(&h, &script).await;
+        assert_eq!(count, 100, "all 100 burst progress notifications must arrive");
+        assert_eq!(last_prog, 100.0);
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Item 8 (self-written): `list_mcp_resources` and `list_mcp_resource_templates` without `server`
+/// must surface connection failures (is_error when all fail, `errors` field on partial success).
+#[tokio::test]
+async fn list_mcp_resources_and_templates_without_server_surface_connection_failures() {
+    local(async {
+        let offline =
+            json!({ "command": "/nonexistent/mcp-binary-that-fails", "tier": "direct", "startup_timeout_ms": 500 });
+        {
+            let env = TestEnv::new().await;
+            let h = env.host().config(servers(json!({ "dead": offline.clone() }))).no_session().build().await;
+            expose(&h);
+            let (res_err, res_msg, tpl_err, tpl_msg): (bool, String, bool, String) = eval(
+                &h,
+                r#"
+                local r = T:execute(nil, { id = "r1", name = "list_mcp_resources", arguments = {} }, {})
+                local t = T:execute(nil, { id = "t1", name = "list_mcp_resource_templates", arguments = {} }, {})
+                return r.is_error == true, tostring(r.content), t.is_error == true, tostring(t.content)
+                "#,
+            )
+            .await;
+            assert!(res_err, "all-offline list_mcp_resources must return is_error: {res_msg}");
+            assert!(res_msg.contains("dead"), "{res_msg}");
+            assert!(tpl_err, "all-offline list_mcp_resource_templates must return is_error: {tpl_msg}");
+            assert!(tpl_msg.contains("dead"), "{tpl_msg}");
+            h.shutdown().await;
+        }
+
+        // Partial success: 1 live + 1 offline server -> returns live resources + errors array.
+        let env2 = TestEnv::new().await;
+        let fake = Fake::new(&env2, "partial");
+        let live = with(fake.entry(json!({ "rich": true, "tools": ["echo"] })), json!({ "tier": "direct" }));
+        let h2 = env2.host().config(servers(json!({ "live": live, "dead": offline }))).no_session().build().await;
+        expose(&h2);
+        wait_until(15, "live mcp tool", || {
+            let h2 = h2.clone();
+            async move { eval::<bool>(&h2, "return T:get(nil, 'mcp__live__echo') ~= nil").await }
+        })
+        .await;
+        let (r_json, t_json): (String, String) = eval(
+            &h2,
+            r#"
+            local r = T:execute(nil, { id = "r2", name = "list_mcp_resources", arguments = {} }, {})
+            local t = T:execute(nil, { id = "t2", name = "list_mcp_resource_templates", arguments = {} }, {})
+            assert(not r.is_error, tostring(r.content))
+            assert(not t.is_error, tostring(t.content))
+            return tostring(r.content), tostring(t.content)
+            "#,
+        )
+        .await;
+        let r_val: serde_json::Value = serde_json::from_str(&r_json).unwrap();
+        let t_val: serde_json::Value = serde_json::from_str(&t_json).unwrap();
+        assert_eq!(r_val["errors"][0]["server"], "dead", "{r_val}");
+        assert_eq!(t_val["errors"][0]["server"], "dead", "{t_val}");
+        h2.shutdown().await;
+    })
+    .await
+}

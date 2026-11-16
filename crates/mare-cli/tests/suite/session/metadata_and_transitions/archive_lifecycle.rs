@@ -378,3 +378,61 @@ async fn archive_and_unarchive_report_partial_failure_when_child_fails() {
     })
     .await
 }
+
+/// Item 3 (self-written): archiving a parent session after spawning a real subagent (without
+/// manually calling `index_append`) must still discover and archive the child transcript.
+#[tokio::test]
+async fn archive_and_unarchive_cascade_to_real_unindexed_subagent_session() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .faux(json!([
+                { "text": "parent reply" },
+                { "text": "child reply" }
+            ]))
+            .build()
+            .await;
+        expose(&h);
+        // Ensure parent session is materialized on disk and initial startup reconcile has run.
+        let r = h.prompt("hello parent", json!({})).await.unwrap();
+        assert_eq!(r["text"], "parent reply");
+        exec(&h, "mare.store.index_reconcile()").await;
+
+        let (parent_id, child_id, archived_count, unarchived_count): (String, String, usize, usize) = eval(
+            &h,
+            r#"
+            local pinfo = C.session:info()
+            -- Spawn a real subagent via mare.agent.spawn (creates child transcript via child_transcript.rs
+            -- without manual mare.store.index_append).
+            local spawned = mare.agent.spawn({
+                prompt = "do child work",
+                name = "real-child",
+                label = "real-child",
+                parent_session = pinfo.id,
+                parent_generation = pinfo.generation,
+                children_dir = pinfo.children_dir,
+            })
+            local waited = mare.agent.wait("real-child", { timeout_ms = 10000 })
+            assert(not waited.timed_out, "child agent timed out")
+            assert(waited.status == "completed", "child status: " .. tostring(waited.status))
+
+            local ares, aerr = C.session:archive()
+            assert(ares, tostring(aerr))
+            local arch_rows = mare.store.index_read({ scope = "all", kind = "agent", parent = pinfo.id, archived = true })
+
+            local ures, uerr = C.session:unarchive(pinfo.id)
+            assert(ures, tostring(uerr))
+            local unarch_rows = mare.store.index_read({ scope = "all", kind = "agent", parent = pinfo.id, archived = false })
+            return pinfo.id, tostring(arch_rows[1] and arch_rows[1].id or ""), #arch_rows, #unarch_rows
+            "#,
+        )
+        .await;
+        assert!(!parent_id.is_empty());
+        assert!(!child_id.is_empty());
+        assert_eq!(archived_count, 1, "real unindexed subagent session must be archived with parent");
+        assert_eq!(unarchived_count, 1, "real subagent session must be unarchived with parent");
+        h.shutdown().await;
+    })
+    .await
+}

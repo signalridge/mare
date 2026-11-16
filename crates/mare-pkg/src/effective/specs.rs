@@ -35,6 +35,8 @@ fn raw_specs(cfg: &serde_json::Value) -> Vec<PackageSpec> {
         .filter_map(|t| t.get("name").and_then(|v| v.as_str()).map(str::to_string))
         .collect();
     let mut list: Vec<PackageSpec> = decl.iter().filter_map(|t| parse_spec(t, &o)).collect();
+    let mut seen = BTreeSet::new();
+    list.retain(|s| seen.insert(s.name.clone()));
     for extra in implicit_extra_specs(cfg).0 {
         if disabled.contains(&extra.name) {
             continue;

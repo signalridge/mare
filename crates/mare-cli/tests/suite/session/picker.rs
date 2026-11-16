@@ -370,3 +370,107 @@ async fn short_ids_are_the_shortest_unique_prefix_of_eight_or_more() {
     })
     .await
 }
+
+/// Item 4 (self-written): `/resume` picker archive (`ctrl+x`) and archived-list unarchive (`ctrl+a`)
+/// must reuse `session.archive`/`session.unarchive` so child agent sessions cascade too.
+#[tokio::test]
+async fn picker_archive_and_unarchive_cascade_to_child_sessions() {
+    local(async {
+        let env = TestEnv::new().await;
+        let dir = env.home.path().join("state/sessions").join(mare_store::cwd_slug(&env.cwd));
+        write_lines(
+            &dir.join("2026-01-01T00-00-00_p.jsonl"),
+            &[
+                json!({ "type": "session", "version": 2, "id": "p-pick", "cwd": env.cwd }),
+                msg("m1", None, "user", "parent task"),
+                json!({ "type": "name", "name": "PickParent" }),
+            ],
+        );
+        write_lines(
+            &dir.join("2026-01-02T00-00-00_o.jsonl"),
+            &[
+                json!({ "type": "session", "version": 2, "id": "p-other", "cwd": env.cwd }),
+                msg("m2", None, "user", "other task"),
+                json!({ "type": "name", "name": "OtherSession" }),
+            ],
+        );
+        let child_dir = dir.join("agents/run-1");
+        std::fs::create_dir_all(&child_dir).unwrap();
+        write_lines(
+            &child_dir.join("001-c-pick.jsonl"),
+            &[
+                json!({ "type": "session", "version": 2, "id": "c-pick", "parent_session": "p-pick", "run_id": "run-1", "label": "worker", "cwd": env.cwd }),
+                msg("cm1", None, "user", "child work"),
+            ],
+        );
+
+        let h = env.host().build().await;
+        expose(&h);
+        fake_ui(&h).await;
+        exec(&h, "mare.store.index_reconcile()").await;
+        let (child_arch_after_picker_arch, child_unarch_after_picker_unarch, diag): (bool, bool, String) = eval(
+            &h,
+            r#"
+            local logs = {}
+            local step = 0
+            local last_idx = "none"
+            mare.ui.confirm = function() logs[#logs + 1] = "confirm"; return true end
+            mare.ui.notify = function(msg) logs[#logs + 1] = "notify:" .. tostring(msg) end
+            local done = false
+            mare.ui.select = function(o)
+                step = step + 1
+                local items = o.tabs and o.tabs[o.tab or 1].items or o.items or {}
+                if step == 1 then
+                    -- Archive the highlighted parent session via ctrl+x
+                    for idx, item in ipairs(items) do
+                        if tostring(item.label):find("PickParent", 1, true) then
+                            last_idx = tostring(idx)
+                            return idx, 1, "ctrl+x", ""
+                        end
+                    end
+                    error("PickParent not found in picker")
+                elseif step == 2 then
+                    done = true
+                    return nil
+                end
+                done = true
+                return nil
+            end
+            local pre = mare.store.index_read({ scope = "all", kind = "agent", parent = "p-pick", archived = "any" })
+            local ok_cmd, cmd_err = pcall(function() return C:service("commands"):run(nil, "/resume") end)
+            local dl = mare.task.clock() + 5000
+            while not done and mare.task.clock() < dl do mare.task.sleep(10) end
+            local arch_rows = mare.store.index_read({ scope = "all", kind = "agent", parent = "p-pick", archived = true })
+            -- Now unarchive via ctrl+a -> Enter
+            step = 0
+            done = false
+            mare.ui.select = function(o)
+                step = step + 1
+                local items = o.tabs and o.tabs[o.tab or 1].items or o.items or {}
+                if step == 1 then
+                    return 2, 1, "ctrl+a", ""
+                elseif step == 2 then
+                    for idx, item in ipairs(items) do
+                        if tostring(item.label):find("PickParent", 1, true) then
+                            return idx
+                        end
+                    end
+                    error("PickParent not found in archived picker")
+                end
+                done = true
+                return nil
+            end
+            C:service("commands"):run(nil, "/resume")
+            dl = mare.task.clock() + 5000
+            while not done and mare.task.clock() < dl do mare.task.sleep(10) end
+            local unarch_rows = mare.store.index_read({ scope = "all", kind = "agent", parent = "p-pick", archived = false })
+            return #arch_rows == 1, #unarch_rows == 1, ("pre=%d idx=%s ok=%s err=%s logs=%s"):format(#pre, last_idx, tostring(ok_cmd), tostring(cmd_err), table.concat(logs, " | "))
+            "#,
+        )
+        .await;
+        assert!(child_arch_after_picker_arch, "picker ctrl+x archive must cascade to child session: {diag}");
+        assert!(child_unarch_after_picker_unarch, "picker ctrl+a unarchive must cascade to child session: {diag}");
+        h.shutdown().await;
+    })
+    .await
+}

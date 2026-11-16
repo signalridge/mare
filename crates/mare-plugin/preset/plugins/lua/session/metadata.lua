@@ -72,10 +72,16 @@ return function(D)
 		return true
 	end
 
-	local function archive_children(parent_id, archived, ts, failures)
+	local function archive_children(parent_id, archived, ts, failures, reconciled)
 		failures = failures or {}
 		if type(parent_id) ~= "string" or parent_id == "" then
 			return failures
+		end
+		if not reconciled then
+			local rok, rerr = pcall(mare.store.index_reconcile)
+			if not rok then
+				ctx:log("warn", "session index reconcile before child archive: " .. tostring(rerr))
+			end
 		end
 		local ok, rows = pcall(mare.store.index_read, {
 			scope = "all",
@@ -102,7 +108,7 @@ return function(D)
 					}
 					ctx:log("warn", ("child session archive (%s): %s"):format(tostring(row.id), tostring(aerr)))
 				end
-				archive_children(row.id, archived, ts, failures)
+				archive_children(row.id, archived, ts, failures, true)
 			end
 		end
 		return failures

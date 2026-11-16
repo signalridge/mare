@@ -89,6 +89,26 @@ fn missing_dependency_and_cycle_surface_in_status_and_doctor() {
     assert!(prob.contains("dependency cycle:"), "{prob}");
 }
 
+/// Item 6 (self-written): duplicate package declarations with the same name must be
+/// deduplicated (keeping the first) while preserving dependency ordering.
+#[test]
+fn duplicate_package_declarations_are_deduplicated_by_name() {
+    let dir_dep = tempfile::tempdir().unwrap();
+    let dir_a1 = tempfile::tempdir().unwrap();
+    let dir_a2 = tempfile::tempdir().unwrap();
+    let cfg = serde_json::json!({
+        "packages": [
+            { "name": "dup-pkg", "dir": dir_a1.path(), "dependencies": ["dep-pkg"] },
+            { "name": "dep-pkg", "dir": dir_dep.path() },
+            { "name": "dup-pkg", "dir": dir_a2.path() }
+        ]
+    });
+    let s = specs(&cfg);
+    let names: Vec<&str> = s.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, vec!["dep-pkg", "dup-pkg"], "duplicate declaration must be deduplicated");
+    assert_eq!(s[1].dir.as_deref(), Some(dir_a1.path()));
+}
+
 #[test]
 fn manifest_and_resource_dirs_support_custom_declarations() {
     let custom_pkg = tempfile::tempdir().unwrap();

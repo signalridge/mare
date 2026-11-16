@@ -55,6 +55,7 @@ return function(D)
 				switching = function()
 					return D.store.switching()
 				end,
+				session = session,
 			})
 		end
 		return browser

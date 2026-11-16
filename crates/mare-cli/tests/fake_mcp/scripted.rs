@@ -125,13 +125,24 @@ pub fn run(cfg_text: &str) {
                 let uri = p["uri"].as_str().unwrap_or_else(|| die("resources/read uri"));
                 Some(json!({ "contents": [{ "uri": uri, "text": format!("body of {uri}") }] }))
             }
-            "prompts/list" => Some(json!({ "prompts": [{ "name": "greet", "description": "say hi",
-                                                         "arguments": [{ "name": "who", "required": true }] }] })),
+            "prompts/list" => Some(json!({ "prompts": [
+                { "name": "greet", "description": "say hi", "arguments": [{ "name": "who", "required": true }] },
+                { "name": "img_prompt", "description": "send image", "arguments": [] }
+            ] })),
             "prompts/get" => {
-                let who = p["arguments"]["who"].as_str().unwrap_or_else(|| die("prompts/get who"));
-                Some(
-                    json!({ "messages": [{ "role": "user", "content": { "type": "text", "text": format!("Hello {who}") } }] }),
-                )
+                if p["name"].as_str() == Some("img_prompt") {
+                    Some(json!({
+                        "messages": [{
+                            "role": "user",
+                            "content": { "type": "image", "data": "iVBORw0KGgo=", "mimeType": "image/png" }
+                        }]
+                    }))
+                } else {
+                    let who = p["arguments"]["who"].as_str().unwrap_or_else(|| die("prompts/get who"));
+                    Some(
+                        json!({ "messages": [{ "role": "user", "content": { "type": "text", "text": format!("Hello {who}") } }] }),
+                    )
+                }
             }
             "tools/list" => {
                 if changed && truthy(cfg.get("fail_refresh")) {
@@ -195,9 +206,25 @@ pub fn run(cfg_text: &str) {
                                 "message": "step 1"
                             }
                         }));
-                        std::thread::sleep(Duration::from_millis(20));
                     }
                     Some(json!({ "content": [{ "type": "text", "text": "progress-done" }] }))
+                }
+                "progress_burst" => {
+                    if let Some(token) = p.get("_meta").and_then(|m| m.get("progressToken")).filter(|t| !t.is_null()) {
+                        for i in 1..=100 {
+                            print_line(&json!({
+                                "jsonrpc": "2.0",
+                                "method": "notifications/progress",
+                                "params": {
+                                    "progressToken": token,
+                                    "progress": i,
+                                    "total": 100,
+                                    "message": format!("burst {i}")
+                                }
+                            }));
+                        }
+                    }
+                    Some(json!({ "content": [{ "type": "text", "text": "burst-done" }] }))
                 }
                 "big" => Some(json!({
                     "content": [{ "type": "text", "text": format!("{}MIDDLE{}", "A".repeat(30000), "Z".repeat(30000)) },

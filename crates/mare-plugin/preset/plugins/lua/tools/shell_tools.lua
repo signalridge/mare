@@ -5,8 +5,12 @@ return function(D)
 	local MAX_LINES = cfg.max_lines
 	local tools = D.registry.tools
 	local shell_config = D.shell_env.shell_config
-	local bash_direct, bash_job, bash_with_cwd, with_workdir =
-		D.bash_run.bash_direct, D.bash_run.bash_job, D.bash_run.bash_with_cwd, D.bash_run.with_workdir
+	local bash_direct, bash_job, bash_with_cwd, with_workdir, resolve_workdir =
+		D.bash_run.bash_direct,
+		D.bash_run.bash_job,
+		D.bash_run.bash_with_cwd,
+		D.bash_run.with_workdir,
+		D.bash_run.resolve_workdir
 	local function shell_parameters(desc_hint, cmd_desc, has_jobs)
 		local props = {
 			description = { type = "string", description = desc_hint },
@@ -115,11 +119,12 @@ return function(D)
 					has_jobs
 				),
 				timeout_ms = 24 * 3600 * 1000,
+				resolve_cwd = resolve_workdir,
 				summary = function(a)
 					return ("PowerShell(%s)"):format((string.gsub(a.command or "", "\n.*", " …")))
 				end,
 				execute = function(a, t)
-					local a2 = with_workdir(a)
+					local a2 = with_workdir(a, t and t.cwd)
 					local J = ctx:service("jobs")
 					if J then
 						return bash_job(J, a2, t, ps_command)
@@ -177,6 +182,7 @@ return function(D)
 				),
 				timeout_ms = 24 * 3600 * 1000, -- bash enforces its own timeout
 				uses_shell_cwd = true, -- the snapshot / permission checks use the carried-over directory
+				resolve_cwd = resolve_workdir,
 				summary = function(a)
 					local c = string.gsub(a.command or "", "\n.*", " …")
 					return ("Bash(%s)"):format(c)

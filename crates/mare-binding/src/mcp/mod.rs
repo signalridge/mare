@@ -112,27 +112,33 @@ impl UserData for McpClient {
             let on_progress = opts.as_ref().and_then(|o| o.get::<Option<mlua::Function>>("progress").ok().flatten());
             let peer = this.0.peer(allow_reconnect(&lua)?).await.map_err(rt_err)?;
             let res = if let Some(f) = on_progress {
-                let (ptx, mut prx) = tokio::sync::mpsc::unbounded_channel::<conn::ProgressUpdate>();
+                let forward = |p: &conn::ProgressUpdate| {
+                    if let Ok(t) = lua.create_table() {
+                        let _ = t.set("progress", p.progress);
+                        if let Some(total) = p.total {
+                            let _ = t.set("total", total);
+                        }
+                        if let Some(msg) = &p.message {
+                            let _ = t.set("message", msg.as_str());
+                        }
+                        let _ = f.call::<()>(t);
+                    }
+                };
+                let (ptx, mut prx) =
+                    tokio::sync::mpsc::channel::<conn::ProgressUpdate>(conn::PROGRESS_CAPACITY.min(64));
                 let call_fut = conn::call_tool_with_progress(peer, name, args, timeout, &this.0, expected, Some(ptx));
                 tokio::pin!(call_fut);
-                loop {
+                let out = loop {
                     tokio::select! {
                         biased;
+                        Some(p) = prx.recv() => forward(&p),
                         r = &mut call_fut => break r.map_err(rt_err)?,
-                        Some(p) = prx.recv() => {
-                            if let Ok(t) = lua.create_table() {
-                                let _ = t.set("progress", p.progress);
-                                if let Some(total) = p.total {
-                                    let _ = t.set("total", total);
-                                }
-                                if let Some(msg) = &p.message {
-                                    let _ = t.set("message", msg.as_str());
-                                }
-                                let _ = f.call::<()>(t);
-                            }
-                        }
                     }
+                };
+                while let Ok(p) = prx.try_recv() {
+                    forward(&p);
                 }
+                out
             } else {
                 conn::call_tool(peer, name, args, timeout, &this.0, expected).await.map_err(rt_err)?
             };

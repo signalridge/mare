@@ -161,3 +161,31 @@ async fn read_rejects_non_positive_offset_and_limit() {
     })
     .await
 }
+
+/// Item 9 (应修, self-written): `read` must reject non-positive offset/limit even on
+/// directories and images instead of returning early before validation.
+#[tokio::test]
+async fn read_rejects_non_positive_offset_and_limit_on_dirs_and_images() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.cwd.join("sub")).unwrap();
+        // Minimal valid 1x1 PNG
+        std::fs::write(
+            env.cwd.join("dot.png"),
+            b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc\xf8\xcf\xc0\x00\x00\x03\x01\x01\x00\xc9\xfe\x92\xef\x00\x00\x00\x00IEND\xaeB`\x82",
+        )
+        .unwrap();
+        let h = host(&env).await;
+        for args in [
+            json!({ "path": "sub", "limit": 0 }),
+            json!({ "path": "sub", "offset": 0 }),
+            json!({ "path": "dot.png", "limit": 0 }),
+            json!({ "path": "dot.png", "offset": -1 }),
+        ] {
+            let r = call(&h, "read", args.clone()).await;
+            assert!(r["is_error"] == true, "expected error for {args}: {r}");
+        }
+        h.shutdown().await;
+    })
+    .await
+}

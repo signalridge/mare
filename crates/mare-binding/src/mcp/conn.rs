@@ -28,7 +28,7 @@ pub(crate) use super::conn_handler::{Event, log_path, mcp_log};
 pub(crate) use super::conn_transport::Spec;
 
 /// Bounded per-connection progress fanout; lagging calls fail rather than missing progress.
-const PROGRESS_CAPACITY: usize = 4096;
+pub(crate) const PROGRESS_CAPACITY: usize = 4096;
 /// Cancel notifications are best effort; a stalled transport must not retain a task forever.
 const CANCEL_SEND_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -317,7 +317,7 @@ pub(crate) async fn call_tool_with_progress(
     timeout: Duration,
     inner: &Inner,
     expected_generation: Option<u64>,
-    on_progress: Option<mpsc::UnboundedSender<ProgressUpdate>>,
+    on_progress: Option<mpsc::Sender<ProgressUpdate>>,
 ) -> Result<serde_json::Value, String> {
     call_tool_with_before_submit(
         peer,
@@ -340,7 +340,7 @@ async fn call_tool_with_before_submit<F: std::future::Future<Output = ()>>(
     timeout: Duration,
     inner: &Inner,
     expected_generation: Option<u64>,
-    on_progress: Option<mpsc::UnboundedSender<ProgressUpdate>>,
+    on_progress: Option<mpsc::Sender<ProgressUpdate>>,
     before_submit: F,
 ) -> Result<serde_json::Value, String> {
     let params = CallToolRequestParams::new(name.clone()).with_arguments(args);
@@ -387,7 +387,7 @@ async fn call_tool_with_before_submit<F: std::future::Future<Output = ()>>(
                 Ok(update) if update.token == token => {
                     idle_deadline = clock.active_time() + timeout;
                     if let Some(tx) = &on_progress {
-                        let _ = tx.send(update);
+                        let _ = tx.send(update).await;
                     }
                 }
                 Ok(_) => {}
@@ -402,6 +402,16 @@ async fn call_tool_with_before_submit<F: std::future::Future<Output = ()>>(
             }
         }
     };
+    if let Some(tx) = &on_progress {
+        // Yield once so rmcp's spawned `on_progress` tasks for notifications that arrived
+        // before the response can push into `inner.progress` before we drain.
+        tokio::task::yield_now().await;
+        while let Ok(update) = progress.try_recv() {
+            if update.token == token {
+                let _ = tx.send(update).await;
+            }
+        }
+    }
     guard.peer = None;
     match res {
         Ok(ServerResult::CallToolResult(r)) => serde_json::to_value(r).map_err(|e| e.to_string()),

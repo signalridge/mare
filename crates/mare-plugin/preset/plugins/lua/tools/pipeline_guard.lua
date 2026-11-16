@@ -8,6 +8,13 @@ return function(D, projection)
 	local policy_version, snapshot_hash = D.approval.policy_version, D.approval.snapshot_hash
 	local approve, granted, denied_text = D.approval.approve, D.approval.granted, D.approval.denied_text
 
+	local function call_cwd(d, arguments)
+		if type(d.resolve_cwd) == "function" then
+			return d.resolve_cwd(arguments)
+		end
+		return d.uses_shell_cwd and tools.cwd() or mare.cwd
+	end
+
 	local function definition_current(def)
 		if def._removed then
 			return false
@@ -103,7 +110,7 @@ return function(D, projection)
 					id = call.id,
 					name = call.name,
 					arguments = clone(rewritten), -- what runs: never handed to listeners
-					cwd = def.uses_shell_cwd and tools.cwd() or mare.cwd,
+					cwd = call_cwd(def, rewritten),
 					sandbox = requested,
 					policy_version = policy_version(),
 					tool_version = def._version,
@@ -477,7 +484,7 @@ return function(D, projection)
 					projection_version = mare.projection.revision(),
 					input_policy = def.sensitive_inputs or {},
 					arguments = frozen.arguments, -- a listener that mutated the table changes the hash
-					cwd = def.uses_shell_cwd and tools.cwd() or mare.cwd,
+					cwd = call_cwd(def, frozen.arguments),
 					sandbox = requested,
 					policy_version = policy_version(),
 					tool_version = registry[call.name] and registry[call.name]._version,
@@ -531,6 +538,7 @@ return function(D, projection)
 	end
 
 	return {
+		call_cwd = call_cwd,
 		definition_current = definition_current,
 		metadata_current = metadata_current,
 		guarded = guarded,

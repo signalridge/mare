@@ -96,7 +96,7 @@ return function(D)
 								if type(c) == "table" and c.type == "text" then
 									texts[#texts + 1] = role_prefix .. (c.text or "")
 								elseif type(c) == "table" and c.type == "image" and c.data then
-									images[#images + 1] = { data = c.data, mime = c.mimeType }
+									images[#images + 1] = { type = "image", data = c.data, mime = c.mimeType }
 									if role_prefix ~= "" then
 										texts[#texts + 1] = role_prefix .. "[image]"
 									end

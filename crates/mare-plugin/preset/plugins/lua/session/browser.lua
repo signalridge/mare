@@ -388,12 +388,18 @@ return function(deps)
 		then
 			return false
 		end
-		local ok, err = annotate(s.path, { type = "archive", archived = true, timestamp = mare.task.now() })
-		if not ok then
-			ui.notify("Not archived: " .. err, "warning")
+		local sess = deps.session or ctx:service("session")
+		local res, err = sess and sess.archive(sess, ctx, { session = s.id or s.path })
+		if not res then
+			ui.notify("Not archived: " .. tostring(err), "warning")
 			return false
 		end
-		ui.notify("Archived " .. (s.title or s.preview or short_id(s.id) or "?"))
+		local label = s.title or s.preview or short_id(s.id) or "?"
+		if res.partial then
+			ui.notify("Archived " .. label .. " (" .. tostring(err) .. ")", "warning")
+		else
+			ui.notify("Archived " .. label)
+		end
 		return true
 	end
 
@@ -412,12 +418,18 @@ return function(deps)
 
 	--- unarchive: an archive entry {archived = false} in the session, then its row
 	local function unarchive(s)
-		local ok, err = annotate(s.path, { type = "archive", archived = false, timestamp = mare.task.now() })
-		if not ok then
-			ui.notify("Not unarchived: " .. err, "warning")
+		local sess = deps.session or ctx:service("session")
+		local res, err = sess and sess.unarchive(sess, ctx, s.id or s.path)
+		if not res then
+			ui.notify("Not unarchived: " .. tostring(err), "warning")
 			return
 		end
-		ui.notify("Unarchived " .. (s.title or s.preview or s.path))
+		local label = s.title or s.preview or s.path
+		if res.partial then
+			ui.notify("Unarchived " .. label .. " (" .. tostring(err) .. ")", "warning")
+		else
+			ui.notify("Unarchived " .. label)
+		end
 	end
 
 	local function pick_archived(all)
