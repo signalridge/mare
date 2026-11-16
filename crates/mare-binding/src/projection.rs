@@ -155,10 +155,33 @@ impl Registry {
     }
 }
 
+/// What a walk does with a string value that is not valid UTF-8 (keys always require UTF-8).
+enum InvalidUtf8<'a> {
+    /// Fail with `PROJECTION_INVALID`.
+    Reject,
+    /// Replace with U+FFFD and set the flag (caller emits the visible warning).
+    Replace(&'a mut bool),
+    /// Keep the bytes; registered values inside its valid UTF-8 runs are still projected.
+    Preserve,
+}
+
 struct WalkState<'a> {
     seen: HashSet<usize>,
     budget: usize,
-    lossy: Option<&'a mut bool>,
+    invalid: InvalidUtf8<'a>,
+}
+
+impl Registry {
+    /// Project registered values inside each valid UTF-8 run, keeping invalid bytes verbatim.
+    /// A registered value is valid UTF-8, so every occurrence lies within one valid run.
+    fn project_bytes(&self, bytes: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(bytes.len());
+        for chunk in bytes.utf8_chunks() {
+            out.extend_from_slice(self.project(chunk.valid()).as_bytes());
+            out.extend_from_slice(chunk.invalid());
+        }
+        out
+    }
 }
 
 impl Registry {
@@ -175,11 +198,18 @@ impl Registry {
                 let text = match s.to_str() {
                     Ok(s) => s.to_owned(),
                     Err(_) => {
-                        let Some(flag) = state.lossy.as_deref_mut() else {
-                            return Err(error("PROJECTION_INVALID: expected UTF-8 text"));
+                        let flag = match &mut state.invalid {
+                            InvalidUtf8::Reject => return Err(error("PROJECTION_INVALID: expected UTF-8 text")),
+                            InvalidUtf8::Preserve => {
+                                if self.entries.is_empty() {
+                                    return Ok(Value::String(s));
+                                }
+                                return Ok(Value::String(lua.create_string(self.project_bytes(&s.as_bytes()))?));
+                            }
+                            InvalidUtf8::Replace(flag) => flag,
                         };
                         let bytes = s.as_bytes();
-                        *flag = true;
+                        **flag = true;
                         tracing::warn!(
                             byte_len = bytes.len(),
                             "projection: lossily replacing non-UTF-8 bytes in string value"
@@ -200,9 +230,9 @@ impl Registry {
                 if !state.seen.insert(id) {
                     return Err(error("PROJECTION_INVALID: cyclic table"));
                 }
-                let copy_on_write = !restore && self.entries.is_empty() && state.lossy.is_some();
-                let mut copy = if copy_on_write { None } else { Some(lua.create_table()?) };
-                let mut prior: Vec<(Value, Value)> = Vec::new();
+                // Always a detached copy: callers publish it (e.g. into session memory) and may
+                // keep mutating the original.
+                let copy = lua.create_table()?;
                 for pair in t.pairs::<Value, Value>() {
                     if state.budget == 0 {
                         return Err(error("PROJECTION_LIMIT: value exceeds resource limit"));
@@ -214,28 +244,12 @@ impl Registry {
                             return Err(error("PROJECTION_INVALID: sensitive or reserved table key"));
                         }
                     }
-                    let projected_value = self.walk(lua, value.clone(), restore, depth + 1, state)?;
-                    if let Some(ref c) = copy {
-                        c.raw_set(key, projected_value)?;
-                    } else if projected_value != value {
-                        let c = lua.create_table()?;
-                        for (pk, pv) in prior.drain(..) {
-                            c.raw_set(pk, pv)?;
-                        }
-                        c.raw_set(key, projected_value)?;
-                        copy = Some(c);
-                    } else {
-                        prior.push((key, value));
-                    }
+                    copy.raw_set(key, self.walk(lua, value, restore, depth + 1, state)?)?;
                 }
                 state.seen.remove(&id);
-                if let Some(copy) = copy {
-                    copy.set_metatable(t.metatable())?;
-                    mare_shared::lua::copy_tool_schema_marker(lua, &t, &copy)?;
-                    Ok(Value::Table(copy))
-                } else {
-                    Ok(Value::Table(t))
-                }
+                copy.set_metatable(t.metatable())?;
+                mare_shared::lua::copy_tool_schema_marker(lua, &t, &copy)?;
+                Ok(Value::Table(copy))
             }
             other => Ok(other),
         }
@@ -256,8 +270,11 @@ pub fn project(lua: &Lua, value: Value) -> mlua::Result<Value> {
         return Ok(value);
     };
     // Do not hold a Rust mutex across Lua allocation: GC may close a registration lease.
-    let mut state =
-        WalkState { seen: HashSet::new(), budget: mare_shared::lua::HISTORY_LOSSLESS_MAX_NODES, lossy: None };
+    let mut state = WalkState {
+        seen: HashSet::new(),
+        budget: mare_shared::lua::HISTORY_LOSSLESS_MAX_NODES,
+        invalid: InvalidUtf8::Reject,
+    };
     r.walk(lua, value, false, 0, &mut state)
 }
 
@@ -266,9 +283,18 @@ pub fn project(lua: &Lua, value: Value) -> mlua::Result<Value> {
 pub fn project_lossy_bounded(lua: &Lua, value: Value, max_nodes: usize) -> mlua::Result<(Value, bool)> {
     let r = registry_or_default(lua)?.unwrap_or_default();
     let mut lossy = false;
-    let mut state = WalkState { seen: HashSet::new(), budget: max_nodes, lossy: Some(&mut lossy) };
+    let mut state = WalkState { seen: HashSet::new(), budget: max_nodes, invalid: InvalidUtf8::Replace(&mut lossy) };
     let projected = r.walk(lua, value, false, 0, &mut state)?;
     Ok((projected, lossy))
+}
+
+/// Project a detached copy with an explicit node budget, keeping non-UTF-8 string values
+/// byte-for-byte (registered values in their valid runs are still projected). Keys still
+/// require UTF-8. Session memory uses this: replacement happens only when a file is written.
+pub fn project_preserving_bounded(lua: &Lua, value: Value, max_nodes: usize) -> mlua::Result<Value> {
+    let r = registry_or_default(lua)?.unwrap_or_default();
+    let mut state = WalkState { seen: HashSet::new(), budget: max_nodes, invalid: InvalidUtf8::Preserve };
+    r.walk(lua, value, false, 0, &mut state)
 }
 
 #[derive(Clone, Default)]
@@ -433,8 +459,16 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     api.set(
         "project",
         lua.create_function(|lua, (value, opts): (Value, Option<Table>)| {
-            let lossy = opts.as_ref().and_then(|t| t.get::<Option<bool>>("lossy").ok().flatten()).unwrap_or(false);
-            if lossy {
+            let flag =
+                |name: &str| opts.as_ref().and_then(|t| t.get::<Option<bool>>(name).ok().flatten()).unwrap_or(false);
+            let (lossy, preserve) = (flag("lossy"), flag("preserve_invalid"));
+            if lossy && preserve {
+                return Err(error("PROJECTION_INVALID: lossy and preserve_invalid are exclusive"));
+            }
+            if preserve {
+                let projected = project_preserving_bounded(lua, value, mare_shared::lua::HISTORY_LOSSLESS_MAX_NODES)?;
+                Ok(mlua::MultiValue::from_vec(vec![projected]))
+            } else if lossy {
                 let (projected, was_lossy) =
                     project_lossy_bounded(lua, value, mare_shared::lua::HISTORY_LOSSLESS_MAX_NODES)?;
                 Ok(mlua::MultiValue::from_vec(vec![projected, Value::Boolean(was_lossy)]))
@@ -470,8 +504,11 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
             if authorization.used.swap(true, Ordering::SeqCst) {
                 return Err(error("PROJECTION_AUTHORIZATION: restoration capability was already consumed"));
             }
-            let mut walk_state =
-                WalkState { seen: HashSet::new(), budget: mare_shared::lua::HISTORY_LOSSLESS_MAX_NODES, lossy: None };
+            let mut walk_state = WalkState {
+                seen: HashSet::new(),
+                budget: mare_shared::lua::HISTORY_LOSSLESS_MAX_NODES,
+                invalid: InvalidUtf8::Reject,
+            };
             let restored = r.walk(lua, v, true, 0, &mut walk_state)?;
             if state.0.lock().map_err(|_| error("projection registry unavailable"))?.revision != revision {
                 return Err(error("PROJECTION_CHANGED: value registrations changed during restoration"));
@@ -810,5 +847,29 @@ mod tests {
         bad_key.set(lua.create_string(b"bad\xffkey").unwrap(), "v").unwrap();
         let key_err = project_lossy_bounded(&lua, Value::Table(bad_key), 100).unwrap_err().to_string();
         assert!(key_err.contains("expected UTF-8 key"), "{key_err}");
+    }
+
+    // A registered value is still hidden when it sits inside a non-UTF-8 string whose bytes are
+    // kept (session memory), and an unchanged table still comes back as a fresh copy.
+    #[test]
+    fn preserve_invalid_keeps_bytes_but_projects_registered_values_and_always_copies() {
+        let lua = Lua::new();
+        let mare = lua.create_table().unwrap();
+        install(&lua, &mare).unwrap();
+        lua.globals().set("mare", mare).unwrap();
+        lua.load(
+            r#"
+            local plain = { nested = { v = "x\xff" } }
+            local copy = mare.projection.project(plain, { preserve_invalid = true })
+            assert(copy ~= plain and copy.nested ~= plain.nested, "must be a detached copy")
+            assert(copy.nested.v == "x\xff", "bytes kept without registrations")
+            local lease = mare.projection.register("SECRET_VAL")
+            local out = mare.projection.project({ msg = "a\xffSECRET_VAL\xe4\xb8" }, { preserve_invalid = true })
+            assert(out.msg == "a\xff" .. lease.reference .. "\xe4\xb8", "got " .. out.msg)
+            assert(not pcall(mare.projection.project, {}, { lossy = true, preserve_invalid = true }))
+            "#,
+        )
+        .exec()
+        .unwrap();
     }
 }

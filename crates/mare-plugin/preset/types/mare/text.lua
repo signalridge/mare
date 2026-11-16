@@ -225,8 +225,11 @@ function mare.projection.register(value) end
 ---@generic T
 ---@param value T
 ---@return T
+--- Always returns a fresh copy. Non-UTF-8 string values fail unless opts.lossy (replace with
+--- U+FFFD, second result true when replaced) or opts.preserve_invalid (keep the bytes, projecting
+--- registered values inside their valid UTF-8 runs); the two are exclusive. Keys must be UTF-8.
 ---@param value any
----@param opts? {lossy?: boolean}
+---@param opts? {lossy?: boolean, preserve_invalid?: boolean}
 ---@return any projected
 ---@return boolean? lossy
 function mare.projection.project(value, opts) end

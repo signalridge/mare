@@ -108,10 +108,12 @@ async fn failed_image_staging_cannot_remove_a_concurrent_committed_message() {
             preparing:wait()
             mare.fs.write=original
             local a_count,b_count=0,0
+            -- session entries hold detached copies: identify them by id and text, not identity
             for _,entry in ipairs(S:entries(nil)) do
                 if entry.type=='message' then
-                    if entry.message==a then a_count=a_count+1 end
-                    if entry.message==b then b_count=b_count+1 end
+                    local text=entry.message.content[1].text
+                    if text=='failed A' then a_count=a_count+1 end
+                    if entry.id==b_id and text=='committed B' then b_count=b_count+1 end
                 end
             end
             return mare.json.encode({a_count=a_count,b_count=b_count,a_id=S:entry_id(nil,a) or false,

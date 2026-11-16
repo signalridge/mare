@@ -768,7 +768,18 @@ return function(D)
 				elseif type(result) == "string" then
 					result = { content = result }
 				end
-				result = mare.projection.project(result or { content = "" })
+				-- Keep raw bytes from the tool (main's behavior: postprocessing and the session
+				-- writer handle them); a projection failure becomes a controlled result so the
+				-- completion is still recorded.
+				local projected_ok, projected =
+					pcall(mare.projection.project, result or { content = "" }, { preserve_invalid = true })
+				result = projected_ok and projected
+					or {
+						content = "Tool result could not be projected; completed effects were not rolled back: "
+							.. tostring(projected),
+						is_error = true,
+						error_code = "postprocessing_failed",
+					}
 				if type(result) == "table" and ectx.denials then
 					result.sandbox_denials = mare.json.decode_lossless(mare.json.encode_strict(ectx.denials))
 				end
