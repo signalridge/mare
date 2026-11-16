@@ -31,13 +31,16 @@
 ---@field rows fun(): mare.host.Row[]
 --- The definitions refused by the static provide check. Computed when called.
 ---@field refused fun(): mare.host.RefusedDefinition[]
+--- Add one entry to the startup profile (`/profile`, `--startuptime`): the loader records
+--- `plugin <name> (<origin>)` with the CPU time of each apply, as the old path does.
+---@field profile_record? fun(label: string, ms: number)
 
 --- The loader host plugin's config (`root:use(require("mare_kernel.plugins.loader"), config)`).
 ---@class mare.host.LoaderConfig
 --- The cordis component for a plugin name (its lua/ dir registered first). The only way the tree
 --- gets a component; an unknown name raises `module '<name>' not found:`, which fails that row only.
 ---@field component fun(name: string): table
----@field prims? mare.host.RowPrims only `refused` is read, for `dump()`
+---@field prims? mare.host.RowPrims `refused` (for `dump()`) and `profile_record` are read
 
 --- One item of `dump()`: a row with its fiber's state, or a refused definition.
 ---@class mare.host.DumpItem

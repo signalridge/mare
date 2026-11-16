@@ -2,6 +2,7 @@
 -- loader. boot.lua uses it with `{ component, prims }` as config (interface §6):
 --   component(name)   the cordis component for a definition (registers its lua/ dir first)
 --   prims.refused()   the definitions refused by the static provide check, for dump()
+--   prims.profile_record(label, ms)   one startup-profile entry; each apply is recorded
 -- boot.lua passes `prims.rows()` (plugins/rows.rs) to apply_rows. Types and doc (SPEC 3.0 typed,
 -- documented primitives): types/mare/host/loader.lua, docs/en/extend/host-loader.md.
 -- It provides the service `loader` (a cordis Loader) with three methods for the kernel:
@@ -23,6 +24,35 @@ end
 
 local MareLoader = cordis.class("MareLoader", L.Loader)
 
+-- the row `name` was given as, for its origin
+local function rowOf(self, name)
+	for _, row in ipairs(self.root.data or {}) do
+		if row.name == name then
+			return row
+		end
+	end
+end
+
+-- Startup profile per plugin, like the old path's `plugin <name> (<origin>)`: the CPU time of the
+-- component's `apply` (os.clock; time other tasks ran while it awaited counts too). The component
+-- is the fresh table `component(name)` returns, so its `apply` is wrapped in place (its identity,
+-- which registry:replace keys on, stays).
+local function timed(self, c, name, record)
+	if type(c) ~= "table" or cordis.class.is(c) or type(rawget(c, "apply")) ~= "function" then
+		return
+	end
+	local apply = c.apply
+	c.apply = function(...)
+		local t = os.clock()
+		local function done(...)
+			local row = rowOf(self, name)
+			record(string.format("plugin %s (%s)", name, row and row.origin or "builtin"), (os.clock() - t) * 1000)
+			return ...
+		end
+		return done(apply(...))
+	end
+end
+
 function MareLoader:constructor(ctx, config)
 	L.Loader.constructor(self, ctx)
 	local component = assert(config and config.component, "loader: config.component is required")
@@ -30,9 +60,15 @@ function MareLoader:constructor(ctx, config)
 	self._refused = config.prims and config.prims.refused
 	-- the only way the tree gets a component (cordis-lua LD-3); an unknown name raises
 	-- "module '<name>' not found:", which the loader reports for that row only
+	local record = config.prims and config.prims.profile_record
+	local loader = self
 	self.internal = {
 		import = function(_, name)
-			return component(name)
+			local c = component(name)
+			if record then
+				timed(loader, c, name, record)
+			end
+			return c
 		end,
 	}
 end

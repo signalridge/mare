@@ -261,3 +261,12 @@ impl Kernel {
         failures
     }
 }
+
+/// `prims.profile_record(label, ms)` for the loader host plugin: one entry of the startup profile
+/// (`/profile`, `--startuptime`), as the old path records `plugin <name> (<origin>)` per apply.
+pub(crate) fn profile_prim(lua: &Lua) -> mlua::Result<Function> {
+    lua.create_function(|_, (label, ms): (String, f64)| {
+        mare_shared::profile::record(&label, std::time::Duration::from_secs_f64(ms.max(0.0) / 1000.0));
+        Ok(())
+    })
+}

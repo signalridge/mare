@@ -12,7 +12,7 @@ host plugin as its config by the boot fragment; they are not globals and not `re
 ```lua
 root:use(require("mare_kernel.plugins.loader"), {
   component = component, -- fun(name): the cordis component for a plugin name
-  prims = prims,         -- row primitives; only prims.refused is read
+  prims = prims,         -- row primitives; prims.refused and prims.profile_record are read
 })
 ```
 
@@ -25,6 +25,7 @@ root:use(require("mare_kernel.plugins.loader"), {
 |---|---|
 | `prims.rows()` | The rows for the current definitions and config, in load order, then one disabled row per definition the config turned off. |
 | `prims.refused()` | The definitions refused by the static provide check. |
+| `prims.profile_record(label, ms)` | Adds one entry to the startup profile (`/profile`, `--startuptime`). The loader records `plugin <name> (<origin>)` with the CPU time of each plugin's `apply`, as the old path does. |
 
 A row is `{ id, name, config, disabled, origin, path, overrides }`. `id` and `name` are the plugin
 name. `disabled` is set when `plugins.<name>.enabled = false` or a builtins profile turns the

@@ -10,7 +10,7 @@ local cordis, host = booted.cordis, booted.host
 local LoaderPlugin = require("mare_kernel.plugins.loader")
 
 -- a fresh root with the loader plugin over `defs` (name -> component)
-local function setup(defs, refused)
+local function setup(defs, refused, record)
 	local root = cordis.Context.new({ host = host })
 	local function component(name)
 		return defs[name] or error("module '" .. name .. "' not found:\n\tno definition", 0)
@@ -19,6 +19,7 @@ local function setup(defs, refused)
 		refused = function()
 			return refused or {}
 		end,
+		profile_record = record,
 	}
 	cordis.await(root:use(LoaderPlugin, { component = component, prims = prims }))
 	return root, root:get("loader")
@@ -229,5 +230,40 @@ describe("loader host plugin", function()
 		expect.eq(loader.store.c.innerFiber, c)
 		expect.eq(b.uid, buid)
 		expect.eq(c.uid, cuid)
+	end)
+	-- the startup profile gets one `plugin <name> (<origin>)` entry per apply, like the old path
+	it("records each plugin's apply in the startup profile", function()
+		local recorded = {}
+		local function def(name, fail)
+			return {
+				name = name,
+				apply = function()
+					if fail then
+						error("no")
+					end
+				end,
+			}
+		end
+		-- fresh tables per import, as boot's component() returns
+		local _, loader = setup(setmetatable({}, {
+			__index = function(_, name)
+				if name == "a" or name == "b" then
+					return def(name)
+				end
+			end,
+		}), nil, function(label, ms)
+			recorded[#recorded + 1] = label
+			expect.eq(type(ms), "number")
+			expect.eq(ms >= 0, true)
+		end)
+		loader
+			:apply_rows({
+				{ id = "a", name = "a", config = {}, origin = "user" },
+				{ id = "b", name = "b", config = {} },
+			})
+			:await()
+		table.sort(recorded)
+		expect.eq(table.concat(recorded, ","), "plugin a (user),plugin b (builtin)")
+		expect.eq(byId(loader:dump()).a.state, "ACTIVE")
 	end)
 end)
