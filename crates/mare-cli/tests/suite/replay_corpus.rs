@@ -7,7 +7,7 @@
 //!    and session save + `--resume` recovery (including verifying prior history & thinking enter
 //!    the resumed provider request).
 //! 2. Re-record (`MARE_RECORD=1`): proxies `mare -p` to `https://opencode.ai/inference/go` using a
-//!    key read at runtime from `MARE_LIVE_OPENCODE_KEY` or `gopass show -o opencode-go/api_key`
+//!    key read at runtime from `OPENCODE_API_KEY` in the environment
 //!    (never printed, never logged, never written to disk) and updates `tests/fixtures/replay/*.json`.
 //! 3. Live check (`live_opencode_go_smoke`): skips cleanly when no key is available.
 
@@ -44,32 +44,14 @@ fn is_record_mode() -> bool {
     std::env::var("MARE_RECORD").ok().as_deref() == Some("1")
 }
 
-/// Read the opencode Go API key at runtime without ever printing or persisting it.
+/// Read `OPENCODE_API_KEY` from the environment at runtime without ever printing or persisting it.
 fn runtime_opencode_key() -> Option<String> {
-    if let Ok(k) = std::env::var("MARE_LIVE_OPENCODE_KEY")
-        && !k.trim().is_empty()
-    {
-        return Some(k.trim().to_string());
+    let k = std::env::var("OPENCODE_API_KEY").ok()?;
+    let k = k.trim();
+    if k.is_empty() || k == "replay-dummy-key" || k == "recording" {
+        return None;
     }
-    if let Ok(k) = std::env::var("OPENCODE_API_KEY")
-        && !k.trim().is_empty()
-        && k.trim() != "replay-dummy-key"
-    {
-        return Some(k.trim().to_string());
-    }
-    let out = Command::new("gopass")
-        .args(["show", "-o", "opencode-go/api_key"])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    if out.status.success() {
-        let k = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        if !k.is_empty() {
-            return Some(k);
-        }
-    }
-    None
+    Some(k.to_string())
 }
 
 /// Finds a byte offset inside `s` that lands in the middle of a multi-byte UTF-8 sequence
@@ -219,23 +201,258 @@ fn find_session_file(home: &Path, session_id: &str) -> Option<PathBuf> {
     None
 }
 
-fn collect_json_strings(v: &Value, out: &mut String) {
-    match v {
-        Value::String(s) => {
-            out.push_str(s);
-            out.push('\n');
-        }
-        Value::Array(arr) => {
-            for item in arr {
-                collect_json_strings(item, out);
+fn value_text(v: &Value) -> String {
+    fn push(v: &Value, out: &mut String) {
+        match v {
+            Value::String(s) => {
+                out.push_str(s);
+                out.push('\n');
             }
-        }
-        Value::Object(map) => {
-            for val in map.values() {
-                collect_json_strings(val, out);
+            Value::Array(arr) => {
+                for item in arr {
+                    push(item, out);
+                }
             }
+            Value::Object(map) => {
+                for val in map.values() {
+                    push(val, out);
+                }
+            }
+            _ => {}
         }
-        _ => {}
+    }
+    let mut out = String::new();
+    push(v, &mut out);
+    out
+}
+
+fn verify_resume_request_history(
+    route: &str,
+    resume_body: &Value,
+    prompt_turn1: &str,
+    prompt_turn2: &str,
+    text1: &str,
+    expect_thinking_on_resume: bool,
+) -> Result<(), String> {
+    match route {
+        "anthropic" => {
+            let msgs = resume_body["messages"]
+                .as_array()
+                .ok_or_else(|| "anthropic resume request missing messages array".to_string())?;
+            let u1_idx = msgs
+                .iter()
+                .position(|m| m["role"] == "user" && value_text(&m["content"]).contains(prompt_turn1))
+                .ok_or_else(|| "anthropic resume request missing turn 1 user prompt".to_string())?;
+            let u2_idx = msgs
+                .iter()
+                .enumerate()
+                .position(|(i, m)| {
+                    i > u1_idx && m["role"] == "user" && value_text(&m["content"]).contains(prompt_turn2)
+                })
+                .ok_or_else(|| "anthropic resume request missing turn 2 user prompt after turn 1".to_string())?;
+
+            let (tc_idx, call_id) = msgs
+                .iter()
+                .enumerate()
+                .find_map(|(i, m)| {
+                    if i <= u1_idx || i >= u2_idx || m["role"] != "assistant" {
+                        return None;
+                    }
+                    let blocks = m["content"].as_array()?;
+                    blocks.iter().find_map(|b| {
+                        let is_read = b["type"] == "tool_use"
+                            && b["name"] == "read"
+                            && b["input"].is_object()
+                            && value_text(&b["input"]).contains("corpus.txt");
+                        if !is_read {
+                            return None;
+                        }
+                        let id = b["id"].as_str().filter(|s| !s.is_empty())?;
+                        Some((i, id.to_string()))
+                    })
+                })
+                .ok_or_else(|| "anthropic resume request missing assistant read tool_use block".to_string())?;
+
+            let tr_idx = msgs
+                .iter()
+                .enumerate()
+                .position(|(i, m)| {
+                    i > tc_idx
+                        && i < u2_idx
+                        && m["role"] == "user"
+                        && m["content"].as_array().is_some_and(|blocks| {
+                            blocks.iter().any(|b| {
+                                b["type"] == "tool_result"
+                                    && b["tool_use_id"].as_str() == Some(call_id.as_str())
+                                    && b["is_error"] != Value::Bool(true)
+                                    && value_text(&b["content"]).contains("中文跨字节边界测试")
+                            })
+                        })
+                })
+                .ok_or_else(|| {
+                    format!("anthropic resume request missing matching tool_result for call_id={call_id}")
+                })?;
+
+            let has_reply = msgs.iter().enumerate().any(|(i, m)| {
+                i > tr_idx
+                    && i < u2_idx
+                    && m["role"] == "assistant"
+                    && m["content"].as_array().is_some_and(|blocks| {
+                        blocks
+                            .iter()
+                            .any(|b| b["type"] == "text" && b["text"].as_str().is_some_and(|t| t.contains(text1)))
+                    })
+            });
+            if !has_reply {
+                return Err("anthropic resume request missing turn 1 assistant text reply".to_string());
+            }
+
+            if expect_thinking_on_resume {
+                let has_thinking = msgs.iter().any(|m| {
+                    m["role"] == "assistant"
+                        && m["content"].as_array().is_some_and(|blocks| {
+                            blocks.iter().any(|b| {
+                                b["type"] == "thinking" && b["signature"].as_str().is_some_and(|s| !s.is_empty())
+                            })
+                        })
+                });
+                if !has_thinking {
+                    return Err("anthropic resume request missing signed thinking block".to_string());
+                }
+            }
+            Ok(())
+        }
+        "responses" => {
+            let items = resume_body["input"]
+                .as_array()
+                .ok_or_else(|| "responses resume request missing input array".to_string())?;
+            let u1_idx = items
+                .iter()
+                .position(|item| item["role"] == "user" && value_text(&item["content"]).contains(prompt_turn1))
+                .ok_or_else(|| "responses resume request missing turn 1 user prompt".to_string())?;
+            let u2_idx = items
+                .iter()
+                .enumerate()
+                .position(|(i, item)| {
+                    i > u1_idx && item["role"] == "user" && value_text(&item["content"]).contains(prompt_turn2)
+                })
+                .ok_or_else(|| "responses resume request missing turn 2 user prompt after turn 1".to_string())?;
+
+            let (tc_idx, call_id) = items
+                .iter()
+                .enumerate()
+                .find_map(|(i, item)| {
+                    if i <= u1_idx || i >= u2_idx {
+                        return None;
+                    }
+                    if item["type"] != "function_call" || item["name"] != "read" {
+                        return None;
+                    }
+                    let id = item["call_id"].as_str().filter(|s| !s.is_empty())?;
+                    let args_str = item["arguments"].as_str()?;
+                    let args_json: Value = serde_json::from_str(args_str).ok()?;
+                    if !args_json.is_object() || !args_str.contains("corpus.txt") {
+                        return None;
+                    }
+                    Some((i, id.to_string()))
+                })
+                .ok_or_else(|| "responses resume request missing assistant read function_call".to_string())?;
+
+            let tr_idx = items
+                .iter()
+                .enumerate()
+                .position(|(i, item)| {
+                    i > tc_idx
+                        && i < u2_idx
+                        && item["type"] == "function_call_output"
+                        && item["call_id"].as_str() == Some(call_id.as_str())
+                        && value_text(&item["output"]).contains("中文跨字节边界测试")
+                })
+                .ok_or_else(|| {
+                    format!("responses resume request missing matching function_call_output for call_id={call_id}")
+                })?;
+
+            let has_reply = items.iter().enumerate().any(|(i, item)| {
+                i > tr_idx
+                    && i < u2_idx
+                    && item["type"] == "message"
+                    && item["role"] == "assistant"
+                    && item["content"].as_array().is_some_and(|blocks| {
+                        blocks.iter().any(|b| {
+                            b["type"] == "output_text" && b["text"].as_str().is_some_and(|t| t.contains(text1))
+                        })
+                    })
+            });
+            if !has_reply {
+                return Err("responses resume request missing turn 1 assistant output_text reply".to_string());
+            }
+
+            if expect_thinking_on_resume && !items.iter().any(|item| item["type"] == "reasoning") {
+                return Err("responses resume request missing reasoning item".to_string());
+            }
+            Ok(())
+        }
+        "openai-completions" => {
+            let msgs = resume_body["messages"]
+                .as_array()
+                .ok_or_else(|| "openai-completions resume request missing messages array".to_string())?;
+            let u1_idx = msgs
+                .iter()
+                .position(|m| m["role"] == "user" && value_text(&m["content"]).contains(prompt_turn1))
+                .ok_or_else(|| "openai-completions resume request missing turn 1 user prompt".to_string())?;
+            let u2_idx = msgs
+                .iter()
+                .enumerate()
+                .position(|(i, m)| {
+                    i > u1_idx && m["role"] == "user" && value_text(&m["content"]).contains(prompt_turn2)
+                })
+                .ok_or_else(|| "openai-completions resume request missing turn 2 user prompt".to_string())?;
+
+            let (tc_idx, call_id) = msgs
+                .iter()
+                .enumerate()
+                .find_map(|(i, m)| {
+                    if i <= u1_idx || i >= u2_idx || m["role"] != "assistant" {
+                        return None;
+                    }
+                    let calls = m["tool_calls"].as_array()?;
+                    calls.iter().find_map(|tc| {
+                        if tc["function"]["name"] != "read" {
+                            return None;
+                        }
+                        let args_str = tc["function"]["arguments"].as_str()?;
+                        if !args_str.contains("corpus.txt") {
+                            return None;
+                        }
+                        let id = tc["id"].as_str().filter(|s| !s.is_empty())?;
+                        Some((i, id.to_string()))
+                    })
+                })
+                .ok_or_else(|| "openai-completions resume request missing assistant read tool_call".to_string())?;
+
+            let tr_idx = msgs
+                .iter()
+                .enumerate()
+                .position(|(i, m)| {
+                    i > tc_idx
+                        && i < u2_idx
+                        && m["role"] == "tool"
+                        && m["tool_call_id"].as_str() == Some(call_id.as_str())
+                        && value_text(&m["content"]).contains("中文跨字节边界测试")
+                })
+                .ok_or_else(|| {
+                    format!("openai-completions resume request missing matching tool result for call_id={call_id}")
+                })?;
+
+            let has_reply = msgs.iter().enumerate().any(|(i, m)| {
+                i > tr_idx && i < u2_idx && m["role"] == "assistant" && value_text(&m["content"]).contains(text1)
+            });
+            if !has_reply {
+                return Err("openai-completions resume request missing turn 1 assistant reply".to_string());
+            }
+            Ok(())
+        }
+        other => Err(format!("unexpected route {other}")),
     }
 }
 
@@ -300,8 +517,7 @@ async fn run_replay_case(
     let prompt_turn2 = "请用中文简短确认会话已恢复。";
 
     if is_record_mode() {
-        let key = runtime_opencode_key()
-            .expect("MARE_RECORD=1 requires MARE_LIVE_OPENCODE_KEY or gopass opencode-go/api_key");
+        let key = runtime_opencode_key().expect("MARE_RECORD=1 requires OPENCODE_API_KEY in the environment");
         let (proxy_base, recorded) = start_recording_proxy(key.clone()).await;
         write_opencode_config(&env, &proxy_base, route);
 
@@ -443,7 +659,8 @@ async fn run_replay_case(
     let text2 = settled2["data"]["text"].as_str().expect("resumed settled text");
     assert!(!text2.is_empty(), "expected non-empty resumed text: {settled2}");
 
-    // Verify that --resume actually sent prior conversation history and thinking into the model request.
+    // Verify that --resume actually sent prior conversation history (user prompt, read tool call
+    // + matching tool result, assistant reply, and thinking/reasoning) into the model request.
     let all_reqs = server.requests();
     let resume_reqs: Vec<_> =
         all_reqs.iter().filter(|r| r.path.starts_with(route_prefix)).skip(turn1_req_count).collect();
@@ -451,36 +668,8 @@ async fn run_replay_case(
     let resume_body_raw = &resume_reqs[0].body;
     let resume_body: Value = serde_json::from_str(resume_body_raw)
         .unwrap_or_else(|e| panic!("invalid JSON in resumed request ({e}): {resume_body_raw}"));
-    let mut resume_texts = String::new();
-    match route {
-        "anthropic" => collect_json_strings(&resume_body["messages"], &mut resume_texts),
-        "responses" => collect_json_strings(&resume_body["input"], &mut resume_texts),
-        other => panic!("unexpected route {other}"),
-    }
-    assert!(
-        resume_texts.contains("corpus.txt") && resume_texts.contains("中文跨字节边界测试"),
-        "expected prior user prompt and tool output in resumed request: {resume_body_raw}"
-    );
-    assert!(resume_texts.contains(text1), "expected prior assistant reply in resumed request: {resume_body_raw}");
-    assert!(resume_texts.contains(prompt_turn2), "expected turn 2 prompt in resumed request: {resume_body_raw}");
-    let has_thinking_in_resume_req = match route {
-        "anthropic" => resume_body["messages"].as_array().is_some_and(|msgs| {
-            msgs.iter().any(|m| {
-                m["role"] == "assistant"
-                    && m["content"].as_array().is_some_and(|blocks| blocks.iter().any(|b| b["type"] == "thinking"))
-            })
-        }),
-        "responses" => {
-            resume_body["input"].as_array().is_some_and(|items| items.iter().any(|item| item["type"] == "reasoning"))
-        }
-        other => panic!("unexpected route {other}"),
-    };
-    if expect_thinking_on_resume {
-        assert!(
-            has_thinking_in_resume_req,
-            "expected prior thinking/reasoning block in resumed request ({route}): {resume_body_raw}"
-        );
-    }
+    verify_resume_request_history(route, &resume_body, prompt_turn1, prompt_turn2, text1, expect_thinking_on_resume)
+        .unwrap_or_else(|err| panic!("resume request history check failed ({route}): {err}\n{resume_body_raw}"));
 
     let full_sess_text = std::fs::read_to_string(&sess_path).unwrap();
     let full_entries: Vec<Value> = full_sess_text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
@@ -578,4 +767,96 @@ fn replay_corpus_live_smoke_skips_without_key() {
         run_headless_turn(home.path(), work.path(), "opencode-go/glm-5.3-flash", "只回复：ok", None, key.trim());
     let settled = events.iter().rfind(|e| e["type"] == "settled").expect("settled");
     assert_ne!(settled["data"]["stop_reason"], "error", "{settled}");
+}
+
+#[test]
+fn replay_resume_history_check_rejects_omitted_tool_history() {
+    let p1 = "read corpus.txt";
+    let p2 = "confirm resumed";
+    let reply = "summarized corpus";
+
+    // Anthropic: missing tool_use or mismatched tool_use_id must fail; complete history passes.
+    let anthropic_ok = serde_json::json!({
+        "messages": [
+            { "role": "user", "content": [{ "type": "text", "text": p1 }] },
+            { "role": "assistant", "content": [
+                { "type": "thinking", "thinking": "t", "signature": "sig-1" },
+                { "type": "tool_use", "id": "call_1", "name": "read", "input": { "path": "corpus.txt" } }
+            ]},
+            { "role": "user", "content": [
+                { "type": "tool_result", "tool_use_id": "call_1", "content": "中文跨字节边界测试", "is_error": false }
+            ]},
+            { "role": "assistant", "content": [{ "type": "text", "text": reply }] },
+            { "role": "user", "content": [{ "type": "text", "text": p2 }] }
+        ]
+    });
+    assert!(verify_resume_request_history("anthropic", &anthropic_ok, p1, p2, reply, true).is_ok());
+
+    let anthropic_no_tool = serde_json::json!({
+        "messages": [
+            { "role": "user", "content": [{ "type": "text", "text": p1 }] },
+            { "role": "assistant", "content": [{ "type": "text", "text": reply }] },
+            { "role": "user", "content": [{ "type": "text", "text": p2 }] }
+        ]
+    });
+    assert!(verify_resume_request_history("anthropic", &anthropic_no_tool, p1, p2, reply, false).is_err());
+
+    let anthropic_mismatched_id = serde_json::json!({
+        "messages": [
+            { "role": "user", "content": [{ "type": "text", "text": p1 }] },
+            { "role": "assistant", "content": [
+                { "type": "tool_use", "id": "call_1", "name": "read", "input": { "path": "corpus.txt" } }
+            ]},
+            { "role": "user", "content": [
+                { "type": "tool_result", "tool_use_id": "call_other", "content": "中文跨字节边界测试" }
+            ]},
+            { "role": "assistant", "content": [{ "type": "text", "text": reply }] },
+            { "role": "user", "content": [{ "type": "text", "text": p2 }] }
+        ]
+    });
+    assert!(verify_resume_request_history("anthropic", &anthropic_mismatched_id, p1, p2, reply, false).is_err());
+
+    // Responses: missing function_call_output or reasoning must fail; complete history passes.
+    let responses_ok = serde_json::json!({
+        "input": [
+            { "type": "message", "role": "user", "content": [{ "type": "input_text", "text": p1 }] },
+            { "type": "reasoning", "id": "rs_1" },
+            { "type": "function_call", "call_id": "fc_1", "name": "read", "arguments": "{\"path\":\"corpus.txt\"}" },
+            { "type": "function_call_output", "call_id": "fc_1", "output": "中文跨字节边界测试" },
+            { "type": "message", "role": "assistant", "content": [{ "type": "output_text", "text": reply }] },
+            { "type": "message", "role": "user", "content": [{ "type": "input_text", "text": p2 }] }
+        ]
+    });
+    assert!(verify_resume_request_history("responses", &responses_ok, p1, p2, reply, true).is_ok());
+
+    let responses_no_output = serde_json::json!({
+        "input": [
+            { "type": "message", "role": "user", "content": [{ "type": "input_text", "text": p1 }] },
+            { "type": "function_call", "call_id": "fc_1", "name": "read", "arguments": "{\"path\":\"corpus.txt\"}" },
+            { "type": "message", "role": "assistant", "content": [{ "type": "output_text", "text": reply }] },
+            { "type": "message", "role": "user", "content": [{ "type": "input_text", "text": p2 }] }
+        ]
+    });
+    assert!(verify_resume_request_history("responses", &responses_no_output, p1, p2, reply, false).is_err());
+
+    // OpenAI completions: missing tool result must fail; complete history passes.
+    let completions_ok = serde_json::json!({
+        "messages": [
+            { "role": "user", "content": p1 },
+            { "role": "assistant", "tool_calls": [{ "id": "tc_1", "function": { "name": "read", "arguments": "{\"path\":\"corpus.txt\"}" } }] },
+            { "role": "tool", "tool_call_id": "tc_1", "content": "中文跨字节边界测试" },
+            { "role": "assistant", "content": reply },
+            { "role": "user", "content": p2 }
+        ]
+    });
+    assert!(verify_resume_request_history("openai-completions", &completions_ok, p1, p2, reply, false).is_ok());
+
+    let completions_no_tool = serde_json::json!({
+        "messages": [
+            { "role": "user", "content": p1 },
+            { "role": "assistant", "content": reply },
+            { "role": "user", "content": p2 }
+        ]
+    });
+    assert!(verify_resume_request_history("openai-completions", &completions_no_tool, p1, p2, reply, false).is_err());
 }
