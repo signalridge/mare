@@ -303,8 +303,10 @@ impl RpcClient {
                 && resp.get("id").and_then(Value::as_u64) == Some(rid)
             {
                 if let Some(err) = resp.get("error") {
+                    assert!(resp.get("result").is_none(), "error response must not contain result: {resp}");
                     return Err(err.clone());
                 }
+                assert!(resp.get("result").is_some(), "response must contain result or error: {resp}");
                 return Ok(resp["result"].clone());
             }
         }
