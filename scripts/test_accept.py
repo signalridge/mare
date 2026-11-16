@@ -2045,7 +2045,96 @@ if "--rpc" in sys.argv:
                 f"faux-target directory leaked after SIGTERM: {leftover}",
             )
 
-    @unittest.skipIf(WINDOWS, "chmod 0555 directory protection is Unix-only")
+    @unittest.skipIf(WINDOWS, "POSIX process-group signals are Unix-only")
+    def test_release_faux_target_cleaned_when_signaled_at_creation(self):
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root)
+            scripts = root / "scripts"
+            scripts.mkdir()
+            shutil.copyfile(Path(__file__).with_name("accept.sh"), scripts / "accept.sh")
+            (scripts / "check_seams.py").write_text("import sys; sys.exit(0)\n")
+
+            commands = root / "bin"
+            commands.mkdir()
+            for name in (
+                "cargo",
+                "cargo-nextest",
+                "cargo-deny",
+                "stylua",
+                "lua-language-server",
+                "ast-grep",
+                "lua",
+                "python3",
+            ):
+                cmd = commands / name
+                cmd.write_text("#!/bin/sh\nexit 0\n")
+                cmd.chmod(0o755)
+
+            created_flag = root / "faux-created"
+            for tool_name in ("mktemp", "mkdir"):
+                real_tool = shutil.which(tool_name)
+                self.assertIsNotNone(real_tool, f"{tool_name} must exist on PATH")
+                wrapper = commands / tool_name
+                wrapper.write_text(
+                    "#!/bin/sh\n"
+                    'faux_hit=0\n'
+                    'for arg in "$@"; do\n'
+                    '  case "$arg" in\n'
+                    '    *faux-target.*) faux_hit=1 ;;\n'
+                    '  esac\n'
+                    'done\n'
+                    'if [ "$faux_hit" -eq 1 ]; then\n'
+                    f'  "{shell_path(real_tool)}" "$@" || exit $?\n'
+                    f'  : > "{shell_path(created_flag)}"\n'
+                    "  sleep 30\n"
+                    "  exit 0\n"
+                    "fi\n"
+                    f'exec "{shell_path(real_tool)}" "$@"\n'
+                )
+                wrapper.chmod(0o755)
+
+            target_dir = root / "target"
+            (target_dir / "release").mkdir(parents=True)
+            (target_dir / "release" / "mare").write_text("#!/bin/sh\nexit 0\n")
+
+            env = dict(
+                os.environ,
+                HOME=shell_path(root / "home"),
+                PATH=os.pathsep.join((str(commands), os.environ["PATH"])),
+                CARGO_TARGET_DIR=shell_path(target_dir),
+                MBX_DISABLE="1",
+                MARE_ACCEPT_MIN_FREE_GB="0",
+            )
+            proc = subprocess.Popen(
+                ["sh", "scripts/accept.sh", "--release", "--steps", "release faux absent", "--allow-no-git"],
+                cwd=root,
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                start_new_session=True,
+            )
+            try:
+                deadline = time.monotonic() + 5.0
+                while not created_flag.exists() and time.monotonic() < deadline:
+                    time.sleep(0.05)  # sleep-ok: polling subprocess flag file with 5s deadline
+                self.assertTrue(created_flag.exists(), "faux-target directory was not created in time")
+                os.killpg(proc.pid, signal.SIGTERM)
+                stdout, stderr = proc.communicate(timeout=5)
+            except Exception:
+                proc.kill()
+                proc.communicate()
+                raise
+
+            self.assertNotEqual(proc.returncode, 0, stdout + stderr)
+            leftover = list(target_dir.glob("faux-target.*"))
+            self.assertEqual(
+                leftover,
+                [],
+                f"faux-target directory leaked when signaled at creation: {leftover}",
+            )
+
+    @unittest.skipIf(WINDOWS, "POSIX shell rm wrapper is Unix-only")
     def test_release_faux_target_rm_failure_fails_acceptance(self):
         with tempfile.TemporaryDirectory() as root:
             root = Path(root)
@@ -2076,15 +2165,27 @@ if "--rpc" in sys.argv:
             py_cmd.write_text(f'#!/bin/sh\nexec "{shell_path(sys.executable)}" "$@"\n')
             py_cmd.chmod(0o755)
 
+            real_rm = shutil.which("rm")
+            self.assertIsNotNone(real_rm, "rm must exist on PATH")
+            rm_cmd = commands / "rm"
+            rm_cmd.write_text(
+                "#!/bin/sh\n"
+                'for arg in "$@"; do\n'
+                '  case "$arg" in\n'
+                '    *faux-target.*) exit 1 ;;\n'
+                '  esac\n'
+                'done\n'
+                f'exec "{shell_path(real_rm)}" "$@"\n'
+            )
+            rm_cmd.chmod(0o755)
+
             cargo = commands / "cargo"
             cargo.write_text(
                 "#!/bin/sh\n"
                 'case "$*" in\n'
                 '  *"--features faux"*)\n'
-                '    mkdir -p "$CARGO_TARGET_DIR/release" "$CARGO_TARGET_DIR/locked"\n'
+                '    mkdir -p "$CARGO_TARGET_DIR/release"\n'
                 '    : > "$CARGO_TARGET_DIR/release/mare"\n'
-                '    : > "$CARGO_TARGET_DIR/locked/keep"\n'
-                '    chmod 0555 "$CARGO_TARGET_DIR/locked" "$CARGO_TARGET_DIR"\n'
                 "    ;;\n"
                 "esac\n"
                 "exit 0\n"
@@ -2103,22 +2204,15 @@ if "--rpc" in sys.argv:
                 MBX_DISABLE="1",
                 MARE_ACCEPT_MIN_FREE_GB="0",
             )
-            try:
-                result = subprocess.run(
-                    ["sh", "scripts/accept.sh", "--release", "--steps", "release faux absent", "--allow-no-git"],
-                    cwd=root,
-                    check=False,
-                    env=env,
-                    capture_output=True,
-                    text=True,
-                    timeout=15,
-                )
-            finally:
-                for p in target_dir.glob("faux-target.*"):
-                    p.chmod(0o755)
-                    locked = p / "locked"
-                    if locked.exists():
-                        locked.chmod(0o755)
+            result = subprocess.run(
+                ["sh", "scripts/accept.sh", "--release", "--steps", "release faux absent", "--allow-no-git"],
+                cwd=root,
+                check=False,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
 
             self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("failed to remove faux target dir", result.stdout + result.stderr)
