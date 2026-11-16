@@ -10,4 +10,11 @@
 #             from another one in the same test
 # reason    = the root cause, or plainly that it is not located yet and what is known
 
-# (no entries: every MG1 failure is fixed or does not reproduce on every run of a clean main)
+[[known]]
+test = "mare-cli::all$suite::frontends::headless_pressure::resumed_stdout_preserves_required_records_and_exact_lagged_order"
+platforms = ["linux"]
+symptom = "skipped count must exactly account for selected notices"
+reason = "MG1 674076b4 fixed the fixture's agent/end; `skipped` still counts hook/start and hook/end records (6008 vs 6001 on main 8e2d6ed0, 3/3 runs)"
+since = "8e2d6ed0"
+ledger = "M8-HJ"
+expires = 2026-11-30

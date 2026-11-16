@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import re
 import sys
 import tempfile
 import tomllib
@@ -61,7 +62,12 @@ def read_junit(path: Path) -> dict[str, dict]:
     cases: dict[str, dict] = {}
     for case in ET.parse(path).getroot().iter("testcase"):
         test_id = f"{case.get('classname', '')}${case.get('name', '')}"
-        failed = case.find("failure") is not None or case.find("error") is not None
+        # the gate profile retries once and fails flaky tests (flaky-result = "fail"): a test that
+        # passed only on retry carries <flakyFailure>/<flakyError> and is a failure of this run
+        failed = any(
+            case.find(tag) is not None
+            for tag in ("failure", "error", "flakyFailure", "flakyError", "rerunFailure", "rerunError")
+        )
         text = "\n".join(
             part
             for el in case
@@ -145,6 +151,9 @@ def self_test() -> int:
   <testcase classname="mare-cli::all" name="suite::a::now_passes"/>
   <testcase classname="mare-cli::all" name="suite::a::expired"><failure>old</failure></testcase>
   <testcase classname="mare-cli::all" name="suite::a::twice"><failure>t</failure></testcase>
+  <testcase classname="mare-cli::all" name="suite::a::flaky"><flakyFailure message="first try"/></testcase>
+  <testcase classname="mare-cli::all" name="suite::a::failed_twice"><failure>again</failure>
+    <rerunFailure>first</rerunFailure></testcase>
 </testsuite></testsuites>"""
     today = dt.date(2026, 11, 16)
     soon = "2026-11-20"
@@ -181,7 +190,8 @@ def self_test() -> int:
         key: sorted(e["test"].rsplit("::", 1)[1] for e in v) for key, v in out.items()
     }
     want = {
-        "new": ["new_one"],
+        # a test that passed only on retry is a failure; one failing both tries is one test
+        "new": ["failed_twice", "flaky", "new_one"],
         "known": ["known_same"],
         "changed": ["known_changed"],
         "expired": ["expired"],
@@ -193,11 +203,36 @@ def self_test() -> int:
     if names != want:
         print(f"triage self-test FAILED:\n got  {names}\n want {want}", file=sys.stderr)
         return 1
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "a.rs").write_text('#[test]\n#[ignore = "known: X1"]\nfn t() {}\n#[ignore = "slow"]\nfn u() {}\n')
+        (root / "target").mkdir()
+        (root / "target" / "b.rs").write_text('#[ignore = "known: X2"]\n')
+        hits = ignored_known(root)
+    if hits != [f"{root / 'a.rs'}:2"]:
+        print(f"triage self-test FAILED: ignored known {hits}", file=sys.stderr)
+        return 1
     if not entry_problems(out) or entry_problems({k: [] for k in out}):
         print("triage self-test FAILED: exit status rule", file=sys.stderr)
         return 1
     print("triage self-test: ok")
     return 0
+
+
+IGNORE_KNOWN = re.compile(r'#\[ignore\s*=\s*"known:')
+
+
+def ignored_known(root: Path) -> list[str]:
+    """`#[ignore = "known: …"]` was the stop-gap before this table (design v2.1 §7.2); a known
+    failure now runs and is listed here, so any such attribute left in the sources is an error."""
+    hits = []
+    for path in sorted(root.rglob("*.rs")):
+        if "target" in path.parts:
+            continue
+        for n, line in enumerate(path.read_text(errors="replace").splitlines(), 1):
+            if IGNORE_KNOWN.search(line):
+                hits.append(f"{path}:{n}")
+    return hits
 
 
 def main() -> int:
@@ -216,7 +251,11 @@ def main() -> int:
         return 1
     out = triage(read_junit(args.junit), load_known(args.known), args.today, platform())
     print(report(out), end="")
-    return 1 if entry_problems(out) else 0
+    residue = ignored_known(Path("crates"))
+    if residue:
+        print("\n### ignored known failures (run them and list them in .config/known-failures.toml)\n")
+        print("\n".join(f"- {h}" for h in residue))
+    return 1 if entry_problems(out) or residue else 0
 
 
 if __name__ == "__main__":
