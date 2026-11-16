@@ -19,7 +19,8 @@ local function object(properties, required, open)
 		additionalProperties = open or false,
 	}
 end
-local integer, number, string = { type = "integer" }, { type = "number" }, { type = "string" }
+local integer, number, string, boolean =
+	{ type = "integer" }, { type = "number" }, { type = "string" }, { type = "boolean" }
 local function list_of(items)
 	return object({ data = { type = "array", items = items }, next_cursor = string }, { "data" })
 end
@@ -48,7 +49,6 @@ local usage_totals = object({
 	"last_context",
 	"last_cache_read",
 })
-local boolean = { type = "boolean" }
 local function map(values)
 	return { type = "object", additionalProperties = values }
 end

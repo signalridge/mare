@@ -701,7 +701,7 @@ async fn agent_end_fallback_model_missing_usage_and_cost_source() {
                     "content": [],
                     "model": "claude-sonnet-5-5",
                     "stop_reason": null,
-                    "usage": { "input_tokens": 1_000_000, "output_tokens": 0 }
+                    "usage": { "input_tokens": 100_000, "output_tokens": 0 }
                 }
             }),
             json!({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}),
@@ -780,23 +780,24 @@ async fn agent_end_fallback_model_missing_usage_and_cost_source() {
             "#,
         )
         .await;
-        assert!(fb_cost.is_some_and(|c| (c - 3.0).abs() < 1e-6), "expected fallback cost 3.0, got {fb_cost:?}");
+        assert!(fb_cost.is_some_and(|c| (c - 0.3).abs() < 1e-6), "expected fallback cost 0.3, got {fb_cost:?}");
         assert_eq!(fb_src.as_deref(), Some("estimated"));
 
-        let (unk_cost, unk_src): (Option<f64>, Option<String>) = eval(
+        let (unk_cost, unk_src, unk_ev): (Option<f64>, Option<String>, String) = eval(
             &h,
             r#"
             LLM:set_model(nil, "openrouter/anthropic/claude-sonnet-5-5")
             local captured
             C:on("agent/end", function(ev) captured = ev end)
-            AGENT:prompt(nil, "hi", {})
+            local res = AGENT:prompt(nil, "hi", {})
             return captured and captured.usage and captured.usage.cost or nil,
-                captured and captured.usage and captured.usage.cost_source or nil
+                captured and captured.usage and captured.usage.cost_source or nil,
+                mare.json.encode({ captured = captured, res = res })
             "#,
         )
         .await;
-        assert!(unk_cost.is_none(), "expected nil cost for empty usage {{}}, got {unk_cost:?}");
-        assert_eq!(unk_src.as_deref(), Some("unknown"));
+        assert!(unk_cost.is_none(), "expected nil cost for empty usage {{}}, got {unk_cost:?} ({unk_ev})");
+        assert_eq!(unk_src.as_deref(), Some("unknown"), "{unk_ev}");
 
         let (mix_cost, mix_src): (Option<f64>, Option<String>) = eval(
             &h,
@@ -852,7 +853,7 @@ async fn usage_service_exposes_cost_unknown_in_structured_totals_and_events() {
         let h = provider_host(&mut env, &server, json!({})).await;
         expose(&h);
         global(&h, "USAGE", h.service_table("usage").unwrap());
-        let (totals_unk, get_unk, ev_unk): (Option<bool>, Option<bool>, Option<bool>) = eval(
+        let flags: Vec<Option<bool>> = eval(
             &h,
             r#"
             local ev_flag
@@ -863,13 +864,18 @@ async fn usage_service_exposes_cost_unknown_in_structured_totals_and_events() {
                 provider = "anthropic",
                 purpose = "chat",
             })
-            return USAGE:totals(nil).cost_unknown, USAGE:get(nil).totals.cost_unknown, ev_flag
+            local t_unk, g_unk, e_unk = USAGE:totals(nil).cost_unknown, USAGE:get(nil).totals.cost_unknown, ev_flag
+            C:emit("session/new", {})
+            local r_unk = USAGE:totals(nil).cost_unknown
+            return { t_unk, g_unk, e_unk, ev_flag, r_unk }
             "#,
         )
         .await;
-        assert_eq!(totals_unk, Some(true));
-        assert_eq!(get_unk, Some(true));
-        assert_eq!(ev_unk, Some(true));
+        assert_eq!(flags[0], Some(true));
+        assert_eq!(flags[1], Some(true));
+        assert_eq!(flags[2], Some(true));
+        assert_eq!(flags[3], Some(false), "session/new must reset cost_unknown to boolean false, not 0");
+        assert_eq!(flags[4], Some(false));
         h.shutdown().await;
     })
     .await

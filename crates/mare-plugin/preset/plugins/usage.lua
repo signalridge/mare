@@ -42,7 +42,11 @@ return {
 
 		local function zero()
 			for k in pairs(U) do
-				U[k] = k == "cost_unknown" and false or 0
+				if k == "cost_unknown" then
+					U[k] = false
+				else
+					U[k] = 0
+				end
 			end
 		end
 
