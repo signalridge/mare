@@ -6,6 +6,11 @@
 //! the acceptance run and CI use — with the capability taken away, and requires the marker in
 //! nextest's own report. The same run with the overrides stripped from the config must *not*
 //! show it, so removing the overrides makes this test fail.
+//!
+//! It only means something under nextest: `scripts/accept.sh` and `just test` fall back to
+//! plain `cargo test` where nextest is not installed (terra b25-1610), and there it prints
+//! `SKIPPED[capability=nextest]` and passes. Under nextest (`NEXTEST=1`, set by nextest for every
+//! test process) the inner runs are required.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -64,8 +69,19 @@ fn nextest(profile: &str, filter: &str, env: &str, config: Option<&Path>) -> Str
     report
 }
 
+/// Whether this test process was started by nextest.
+fn under_nextest() -> bool {
+    std::env::var("NEXTEST").as_deref() == Ok("1")
+}
+
 #[test]
 fn standard_nextest_profiles_report_security_test_skips() {
+    if !under_nextest() {
+        println!(
+            "SKIPPED[capability=nextest]: standard_nextest_profiles_report_security_test_skips (not run by nextest)"
+        );
+        return;
+    }
     let real = workspace().join(".config/nextest.toml");
     let text = std::fs::read_to_string(&real).unwrap();
     // the same config without its per-test overrides
