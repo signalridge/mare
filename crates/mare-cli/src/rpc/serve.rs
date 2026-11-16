@@ -147,7 +147,10 @@ async fn serve_inner<R, W>(
         out_budget,
         out_slots: Arc::new(tokio::sync::Semaphore::new(OUT_QUEUE)),
         pending: RefCell::new(HashMap::new()),
-        conn_cancel: host.cancel_token().child_token(),
+        // Per-connection lifecycle token (cancelled on this connection's close/EOF), not a child
+        // of host.cancel_token(): primary shutdown after aborting a peer-started turn must not
+        // cancel the peer's committed prompt request before it delivers the `"aborted"` result.
+        conn_cancel: tokio_util::sync::CancellationToken::new(),
         requests: RefCell::new(HashMap::new()),
         service_registrations: RefCell::new(HashMap::new()),
         command_registrations: RefCell::new(HashMap::new()),
@@ -1053,7 +1056,7 @@ pub(super) mod tests {
                     mode: mare_plugin::Mode::Print,
                     config: json!({
                         "model": "faux/echo",
-                        "plugins": { "agent": { "enabled": false }, "permissions": { "enabled": false } }
+                        "plugins": { "permissions": { "enabled": false } }
                     }),
                     load_init: false,
                     project_trusted: false,
@@ -1081,7 +1084,7 @@ pub(super) mod tests {
                             mare_shared::lua::json_to_lua(lua, &json!({ "text": "unexpected" }))
                         })
                         .unwrap();
-                    host.kernel.on(ctx_id, "frontend/prompt", prompt_fn, 0).unwrap();
+                    host.kernel.on(ctx_id, "frontend/prompt", prompt_fn, 1000).unwrap();
                 }
 
                 let (client, server) = tokio::io::duplex(65536);
@@ -1133,7 +1136,6 @@ pub(super) mod tests {
                         provide.call::<()>((ctx, info_fn)).unwrap();
                     }
                 }
-
                 rpc_send(
                     &mut cw,
                     json!({"jsonrpc":"2.0","id":2,"method":"prompt","params":{"text":"hello","wait":false}}),
@@ -1389,11 +1391,11 @@ pub(super) mod tests {
                     mode: mare_plugin::Mode::Print,
                     config: json!({
                         "model": "faux/echo",
-                        "plugins": { "agent": { "enabled": false }, "permissions": { "enabled": false } }
+                        "plugins": { "permissions": { "enabled": false } }
                     }),
                     load_init: false,
                     project_trusted: false,
-                    args: json!({ "no_session": true }),
+                    args: json!({}),
                     no_user_plugins: true,
                 })
                 .await
@@ -1406,16 +1408,11 @@ pub(super) mod tests {
                     let lua = host.lua();
                     let ctx = mare_kernel::root_ctx(&host.kernel).unwrap();
                     let ctx_id = ctx.borrow::<mare_kernel::Ctx>().unwrap().id;
-                    let busy_fn = lua.create_function(|_, _: mlua::MultiValue| Ok(false)).unwrap();
-                    host.kernel.on(ctx_id, "frontend/busy", busy_fn, 0).unwrap();
-                    let abort_turn = lua.create_function(|_, _: mlua::MultiValue| Ok(true)).unwrap();
-                    host.kernel.on(ctx_id, "frontend/abort-turn", abort_turn, 0).unwrap();
-
                     let entered_c = entered.clone();
                     let release_c = release_cleanup.clone();
                     let done_c = cleanup_done.clone();
-                    let prompt_fn = lua
-                        .create_async_function(move |lua, _: mlua::MultiValue| {
+                    let on_new = lua
+                        .create_async_function(move |_, _: mlua::MultiValue| {
                             let entered = entered_c.clone();
                             let release = release_c.clone();
                             let done = done_c.clone();
@@ -1423,11 +1420,11 @@ pub(super) mod tests {
                                 entered.notify_one();
                                 release.notified().await;
                                 done.store(true, Ordering::SeqCst);
-                                mare_shared::lua::json_to_lua(&lua, &json!({ "text": "done" }))
+                                Ok(())
                             }
                         })
                         .unwrap();
-                    host.kernel.on(ctx_id, "frontend/prompt", prompt_fn, 0).unwrap();
+                    host.kernel.on(ctx_id, "session/new", on_new, 0).unwrap();
                 }
 
                 let (client, server) = tokio::io::duplex(65536);
@@ -1440,9 +1437,8 @@ pub(super) mod tests {
                 rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).await;
                 let _ = rpc_read_reply(&mut cr, 1).await;
 
-                // Start a `prompt` with `wait: true` so the request task stays in flight until `prompt_fn` finishes.
-                rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":2,"method":"prompt","params":{"text":"hi","wait":true}}))
-                    .await;
+                // Start a committed `session.new` so the request task stays in flight until `on_new` finishes.
+                rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":2,"method":"session.new","params":{}})).await;
                 entered.notified().await;
 
                 // Close the connection while the request is in flight.
@@ -1471,11 +1467,11 @@ pub(super) mod tests {
                     mode: mare_plugin::Mode::Print,
                     config: json!({
                         "model": "faux/echo",
-                        "plugins": { "agent": { "enabled": false }, "permissions": { "enabled": false } }
+                        "plugins": { "permissions": { "enabled": false } }
                     }),
                     load_init: false,
                     project_trusted: false,
-                    args: json!({ "no_session": true }),
+                    args: json!({}),
                     no_user_plugins: true,
                 })
                 .await
@@ -1486,18 +1482,6 @@ pub(super) mod tests {
                     let lua = host.lua();
                     let ctx = mare_kernel::root_ctx(&host.kernel).unwrap();
                     let ctx_id = ctx.borrow::<mare_kernel::Ctx>().unwrap().id;
-                    let entered_c = entered.clone();
-                    let busy_fn = lua
-                        .create_async_function(move |_, _: mlua::MultiValue| {
-                            let entered = entered_c.clone();
-                            async move {
-                                entered.notify_one();
-                                std::future::pending::<()>().await;
-                                Ok(false)
-                            }
-                        })
-                        .unwrap();
-                    host.kernel.on(ctx_id, "frontend/busy", busy_fn, 0).unwrap();
                     let abort_turn = lua.create_function(|_, _: mlua::MultiValue| Ok(true)).unwrap();
                     host.kernel.on(ctx_id, "frontend/abort-turn", abort_turn, 0).unwrap();
                 }
@@ -1511,6 +1495,29 @@ pub(super) mod tests {
                 rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).await;
                 let _ = rpc_read_reply(&mut cr, 1).await;
 
+                {
+                    let lua = host.lua();
+                    let session_tbl = host.service_table("session").unwrap();
+                    let orig_info: mlua::Function = session_tbl.get("info").unwrap();
+                    let entered_c = entered.clone();
+                    let paused = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                    let info_fn = lua
+                        .create_async_function(move |_, args: mlua::MultiValue| {
+                            let orig = orig_info.clone();
+                            let entered = entered_c.clone();
+                            let paused = paused.clone();
+                            async move {
+                                if !paused.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                                    entered.notify_one();
+                                    std::future::pending::<()>().await;
+                                }
+                                orig.call_async::<mlua::MultiValue>(args).await
+                            }
+                        })
+                        .unwrap();
+                    session_tbl.set("info", info_fn).unwrap();
+                }
+
                 rpc_send(
                     &mut cw,
                     json!({"jsonrpc":"2.0","id":2,"method":"prompt","params":{"text":"hello","wait":false}}),
@@ -1522,7 +1529,8 @@ pub(super) mod tests {
                 host.rotate_session_cancel();
                 let reply = rpc_read_reply(&mut cr, 2).await;
                 assert_eq!(reply["error"]["code"], codes::CANCELLED, "{reply}");
-                assert_eq!(reply["error"]["message"], "cancelled", "{reply}");
+                assert_eq!(reply["error"]["data"]["code"], "cancelled", "{reply}");
+                assert_eq!(reply["error"]["message"], "connection closed", "{reply}");
 
                 drop(cw);
                 drop(cr);

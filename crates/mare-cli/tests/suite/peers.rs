@@ -703,7 +703,7 @@ fn disconnecting_peers_does_not_abort_primary_turn() {
 fn primary_output_loss_aborts_a_peer_started_turn() {
     let mut s = session(json!([{ "text": "x".repeat(4000), "delay_ms": 40 }]), "allow = { 'prompt' }");
     let _wd = watchdog(s.child.id(), 45);
-    s.primary.call("events.subscribe", json!({"include":["agent/start"]}), |_| json!(null));
+    s.primary.call("events.subscribe", json!({"include":["agent/start","agent/stream"]}), |_| json!(null));
     let mut peer = s.peer();
     let id = peer.request("prompt", json!({"text":"peer owns this turn", "wait":true}));
     wait_event(&mut s.primary, "agent/start", "peer owns this turn");

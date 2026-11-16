@@ -958,7 +958,7 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
                 Ok(res) => res.map_err(|e| internal(coded(lua, e)))?,
                 Err(_) => {
                     return Err(proto::RpcError {
-                        code: codes::SERVICE_CANCELLED,
+                        code: codes::CANCELLED,
                         message: "`session.rewind` cancelled".to_owned(),
                         data: Some(json!({ "code": "cancelled" })),
                     });
