@@ -274,17 +274,23 @@ def parse_lua_cov_dir(
                 continue
             parts = line.split("\t", 1)
             if len(parts) != 2:
+                invalid_records.add(f"{cov_file.name}:<missing tab>")
                 continue
             rel_path, nums_str = parts
-            parsed_lines = {
-                int(item)
-                for raw in nums_str.split(",")
-                if (item := raw.strip()).isdigit() and int(item) > 0
-            }
-            if parsed_lines:
-                covered_by_file.setdefault(rel_path, set()).update(parsed_lines)
-            else:
+            if not rel_path.strip():
+                invalid_records.add(f"{cov_file.name}:<empty path>")
+                continue
+            segments = [raw.strip() for raw in nums_str.split(",")]
+            if not nums_str.strip() or any(not (seg.isdigit() and int(seg) > 0) for seg in segments):
                 invalid_records.add(rel_path)
+                continue
+            covered_by_file.setdefault(rel_path, set()).update(int(seg) for seg in segments)
+
+    if invalid_records:
+        raise RuntimeError(
+            f"invalid or empty Lua coverage records in {lua_cov_dir}: "
+            f"{', '.join(sorted(invalid_records))}; refusing to silently establish 0% floors"
+        )
 
     if lua_files and (not cov_files or not covered_by_file):
         raise RuntimeError(
@@ -295,7 +301,6 @@ def parse_lua_cov_dir(
         set(lua_files) & CORE_LUA_COV_FILES
     )
     missing_required: list[str] = []
-    invalid_required: list[str] = []
     unmatched_required: list[str] = []
     result: dict[str, float] = {}
     for rel in lua_files:
@@ -306,10 +311,7 @@ def parse_lua_cov_dir(
             continue
         if rel in effective_required:
             if rel not in covered_by_file:
-                if rel in invalid_records:
-                    invalid_required.append(rel)
-                else:
-                    missing_required.append(rel)
+                missing_required.append(rel)
                 continue
             cov_lines = covered_by_file[rel] & exec_lines
             if not cov_lines:
@@ -318,11 +320,6 @@ def parse_lua_cov_dir(
         else:
             cov_lines = covered_by_file.get(rel, set()) & exec_lines
         result[rel] = 100.0 * len(cov_lines) / len(exec_lines)
-    if invalid_required:
-        raise RuntimeError(
-            f"invalid or empty Lua coverage records for required files in {lua_cov_dir}: "
-            f"{', '.join(invalid_required)}; refusing to silently establish 0% floors"
-        )
     if unmatched_required:
         raise RuntimeError(
             f"Lua coverage records have no executable hit lines for required files in {lua_cov_dir}: "
@@ -1486,6 +1483,63 @@ class CoverageFloorsSelfTests(unittest.TestCase):
             parsed = parse_lua_cov_dir(cov_dir, root, [service_rel, loop_rel])
             self.assertAlmostEqual(parsed[service_rel], 100.0)
             self.assertAlmostEqual(parsed[loop_rel], 50.0)
+
+    def test_parse_lua_cov_dir_rejects_mixed_valid_and_corrupted_records(self) -> None:
+        # 参考测试：dsh scripts/coverage-partitions.spec.ts:464 (mixed valid and malformed coverage records)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            service_rel = "crates/mare-plugin/preset/plugins/lua/agent/service.lua"
+            loop_rel = "crates/mare-plugin/preset/plugins/lua/agent/loop.lua"
+            optional_rel = "crates/mare-plugin/preset/demo.lua"
+            for rel in (service_rel, loop_rel, optional_rel):
+                p = root / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text("local x = 1\nreturn x\n", encoding="utf-8")
+
+            cov_dir = root / "luacov"
+            cov_dir.mkdir()
+            shard0 = cov_dir / "1-0.luacov"
+            shard1 = cov_dir / "1-1.luacov"
+
+            # 1. Mixed valid + non-numeric segment in a single record (`1,broken`).
+            shard0.write_text(f"{service_rel}\t1,2\n{loop_rel}\t1,broken\n", encoding="utf-8")
+            with self.assertRaises(RuntimeError) as ctx:
+                parse_lua_cov_dir(cov_dir, root, [service_rel, loop_rel])
+            self.assertIn("invalid or empty Lua coverage records", str(ctx.exception))
+            self.assertIn(loop_rel, str(ctx.exception))
+
+            # 2. Valid record in shard 0 + empty record in shard 1 for the same required file.
+            shard0.write_text(f"{service_rel}\t1,2\n{loop_rel}\t1\n", encoding="utf-8")
+            shard1.write_text(f"{loop_rel}\t\n", encoding="utf-8")
+            with self.assertRaises(RuntimeError) as ctx:
+                parse_lua_cov_dir(cov_dir, root, [service_rel, loop_rel])
+            self.assertIn("invalid or empty Lua coverage records", str(ctx.exception))
+            self.assertIn(loop_rel, str(ctx.exception))
+
+            # 3. Mixed valid + corrupted segment on a non-required file must also fail.
+            shard1.unlink()
+            shard0.write_text(
+                f"{service_rel}\t1,2\n{loop_rel}\t1,2\n{optional_rel}\t1,broken\n",
+                encoding="utf-8",
+            )
+            with self.assertRaises(RuntimeError) as ctx:
+                parse_lua_cov_dir(cov_dir, root, [service_rel, loop_rel, optional_rel])
+            self.assertIn("invalid or empty Lua coverage records", str(ctx.exception))
+            self.assertIn(optional_rel, str(ctx.exception))
+
+            # 4. Malformed line missing tab separator.
+            shard0.write_text(f"{service_rel}\t1,2\n{loop_rel}\n", encoding="utf-8")
+            with self.assertRaises(RuntimeError) as ctx:
+                parse_lua_cov_dir(cov_dir, root, [service_rel, loop_rel])
+            self.assertIn("invalid or empty Lua coverage records", str(ctx.exception))
+
+            # 5. Positive control: multiple valid shards merge cleanly.
+            shard0.write_text(f"{service_rel}\t1,2\n{loop_rel}\t1\n", encoding="utf-8")
+            shard1.write_text(f"{loop_rel}\t2\n{optional_rel}\t1,2\n", encoding="utf-8")
+            parsed = parse_lua_cov_dir(cov_dir, root, [service_rel, loop_rel, optional_rel])
+            self.assertAlmostEqual(parsed[service_rel], 100.0)
+            self.assertAlmostEqual(parsed[loop_rel], 100.0)
+            self.assertAlmostEqual(parsed[optional_rel], 100.0)
 
     def test_platform_exception_exempts_new_non_host_file_from_median(self) -> None:
         prev = {
