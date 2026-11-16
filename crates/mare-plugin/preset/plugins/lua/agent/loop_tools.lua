@@ -1,10 +1,9 @@
 -- agent.loop_tools: tool call batching (parallel concurrency-safe + serialized barriers) and result commits.
 return function(D)
 	local ctx, cfg, A = D.ctx, D.cfg, D.A
-	local append, append_with_status = D.persist.append, D.persist.append_with_status
+	local append_with_status = D.persist.append_with_status
 	local tool_calls, result_message = D.tool_exec.tool_calls, D.tool_exec.result_message
 	local tool_state, run_tool = D.tool_exec.tool_state, D.tool_exec.run_tool
-	local text_msg = D.inputs.text_msg
 
 	local function run_one(call, truncated, token, declared_tools)
 		if truncated then
@@ -50,19 +49,8 @@ return function(D)
 		return res.is_error and "error" or "success"
 	end
 
-	local function commit_result(call, k, res, results, images)
-		-- image blocks can't go in every provider's tool result: keep the text there and
-		-- attach the images in a user message right after this turn's results
+	local function commit_result(call, k, res, results)
 		local rm = result_message(call, res)
-		local kept = mare.json.array()
-		for _, b in ipairs(rm.content) do
-			if b.type == "image" then
-				images[#images + 1] = b
-			else
-				kept[#kept + 1] = b
-			end
-		end
-		rm.content = kept
 		local appended, append_error, message_persisted = append_with_status(rm)
 		if not appended then
 			error(append_error or "tool result could not be committed")
@@ -137,7 +125,6 @@ return function(D)
 	local function dispatch_calls(msg, truncated, token, decl_holder)
 		local calls = tool_calls(msg)
 		local results = mare.json.array()
-		local images = {}
 		local declared_tools = decl_holder.tools
 		local function exec_call(call)
 			return run_one(call, truncated, token, declared_tools)
@@ -148,7 +135,7 @@ return function(D)
 			if type(res) == "table" and res.terminate == true then
 				terminating = terminating + 1
 			end
-			commit_result(calls[k], k, res, results, images)
+			commit_result(calls[k], k, res, results)
 		end
 		local i = 1
 		while i <= #calls do
@@ -164,13 +151,6 @@ return function(D)
 				run_parallel_batch(calls, i, j, exec_call, commit_call)
 			end
 			i = j + 1
-		end
-		if #images > 0 then
-			local note = text_msg("user", "[image output from the tool calls above]")
-			for _, img in ipairs(images) do
-				table.insert(note.content, img)
-			end
-			append(note)
 		end
 		return calls, results, #calls > 0 and terminating == #calls
 	end

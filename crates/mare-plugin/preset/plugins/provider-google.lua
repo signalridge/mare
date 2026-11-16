@@ -34,6 +34,14 @@ local function gemini_major_version(model_id)
 	return major and tonumber(major) or nil
 end
 
+-- Gemini 3 multimodal functionResponse.parts only accepts PNG, JPEG, and WebP
+-- (Kimi Code google-genai/lower.ts:50 & :132); other image mimes go in the trailing user turn.
+local FUNCTION_RESPONSE_IMAGE_MIMES = {
+	["image/png"] = true,
+	["image/jpeg"] = true,
+	["image/webp"] = true,
+}
+
 local function supports_multimodal_function_response(model_id)
 	local major = gemini_major_version(model_id)
 	if major ~= nil then
@@ -154,22 +162,27 @@ function M.convert_messages(messages, model_id)
 			end
 			push("model", parts)
 		elseif m.role == "tool_result" then
-			local texts, image_parts = {}, {}
+			local texts, nested_images, saw_image = {}, {}, false
+			local can_nest = supports_multimodal_function_response(model_id)
 			for _, b in ipairs(m.content) do
 				if b.type == "text" then
 					texts[#texts + 1] = b.text
 				elseif b.type == "image" then
-					image_parts[#image_parts + 1] = {
-						inlineData = { mimeType = b.mime or "image/png", data = b.data },
-					}
+					saw_image = true
+					local mime = b.mime or "image/png"
+					local part = { inlineData = { mimeType = mime, data = b.data } }
+					if can_nest and FUNCTION_RESPONSE_IMAGE_MIMES[string.lower(mime)] then
+						nested_images[#nested_images + 1] = part
+					else
+						pending_tool_images[#pending_tool_images + 1] = part
+					end
 				end
 			end
 			local text_result = table.concat(texts, "\n")
 			local has_text = text_result:match("%S") ~= nil
-			local has_images = #image_parts > 0
 			-- an empty result still needs content the API accepts (W1); images travel as parts (I1)
 			local response_value = has_text and text_result
-				or (has_images and "(see attached image)" or "(no tool output)")
+				or (saw_image and "(see attached image)" or "(no tool output)")
 			local response = m.is_error and { error = response_value } or { output = response_value }
 			local fn_resp = {
 				name = m.tool_name or names[m.tool_call_id] or "tool",
@@ -178,14 +191,8 @@ function M.convert_messages(messages, model_id)
 			if include_id then
 				fn_resp.id = m.tool_call_id
 			end
-			if has_images then
-				if supports_multimodal_function_response(model_id) then
-					fn_resp.parts = mare.json.array(image_parts)
-				else
-					for _, p in ipairs(image_parts) do
-						pending_tool_images[#pending_tool_images + 1] = p
-					end
-				end
+			if #nested_images > 0 then
+				fn_resp.parts = mare.json.array(nested_images)
 			end
 			push("user", { { functionResponse = fn_resp } })
 		end

@@ -340,6 +340,11 @@ def empty_and_image_only_tool_results(mare, env, work):
             c.wait_status("idle")
             assert r["result"].get("text") == "done", r
 
+            expected_image_content = [{"type": "image", "data": png_b64, "mime": "image/png"}]
+
+            def expected_content(name):
+                return expected_image_content if name == "image_only_tool" else []
+
             tool_msg_events = [
                 e for e in c.events
                 if e["type"] == "agent/message" and e["data"]["message"].get("role") == "tool_result"
@@ -350,7 +355,7 @@ def empty_and_image_only_tool_results(mare, env, work):
             ], tool_msg_events
             for ev in tool_msg_events:
                 content = ev["data"]["message"]["content"]
-                assert isinstance(content, list) and content == [], ev
+                assert isinstance(content, list) and content == expected_content(ev["data"]["message"]["tool_name"]), ev
 
             tool_result_events = [e for e in c.events if e["type"] == "agent/tool-result"]
             assert [e["data"]["call"]["name"] for e in tool_result_events] == [
@@ -360,7 +365,7 @@ def empty_and_image_only_tool_results(mare, env, work):
             for ev in tool_result_events:
                 assert ev["data"]["result_status"] == "success", ev
                 content = ev["data"]["message"]["content"]
-                assert isinstance(content, list) and content == [], ev
+                assert isinstance(content, list) and content == expected_content(ev["data"]["call"]["name"]), ev
 
             empty_end = next(
                 e for e in c.events
@@ -378,13 +383,13 @@ def empty_and_image_only_tool_results(mare, env, work):
                     for b in e["data"]["message"].get("content", [])
                 )
             ]
-            assert len(image_user_msgs) == 1, c.events
+            assert len(image_user_msgs) == 0, c.events
 
             for msg_source in (r["result"]["messages"], c.call("session.messages")["messages"]):
                 tr = [m for m in msg_source if m.get("role") == "tool_result"]
                 assert [m["tool_name"] for m in tr] == ["empty_tool", "image_only_tool"], tr
                 for m in tr:
-                    assert isinstance(m["content"], list) and m["content"] == [], m
+                    assert isinstance(m["content"], list) and m["content"] == expected_content(m["tool_name"]), m
         finally:
             c.call("shutdown", {})
             c.p.wait(timeout=10)

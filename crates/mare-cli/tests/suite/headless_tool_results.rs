@@ -110,6 +110,12 @@ fn headless_json_serializes_empty_and_image_only_tool_results_as_arrays() {
 
     let expected_names = ["empty_table_tool", "nil_content_tool", "image_only_tool"];
 
+    let expected_empty = json!([]);
+    let expected_image_content = json!([{ "type": "image", "data": PNG_1X1_B64, "mime": "image/png" }]);
+    let expected_content = |name: &str| {
+        if name == "image_only_tool" { &expected_image_content } else { &expected_empty }
+    };
+
     let tool_msg_events: Vec<&Value> = events
         .iter()
         .filter(|e| e["type"] == "agent/message" && e["data"]["message"]["role"] == "tool_result")
@@ -118,17 +124,21 @@ fn headless_json_serializes_empty_and_image_only_tool_results_as_arrays() {
         tool_msg_events.iter().filter_map(|e| e["data"]["message"]["tool_name"].as_str()).collect();
     assert_eq!(msg_names, expected_names, "{tool_msg_events:?}");
     for ev in &tool_msg_events {
+        let name = ev["data"]["message"]["tool_name"].as_str().unwrap();
         let content = &ev["data"]["message"]["content"];
-        assert!(content.is_array() && content.as_array().unwrap().is_empty(), "agent/message: {ev}");
+        assert!(content.is_array(), "agent/message: {ev}");
+        assert_eq!(content, expected_content(name), "agent/message: {ev}");
     }
 
     let tool_result_events: Vec<&Value> = events.iter().filter(|e| e["type"] == "agent/tool-result").collect();
     let res_names: Vec<&str> = tool_result_events.iter().filter_map(|e| e["data"]["call"]["name"].as_str()).collect();
     assert_eq!(res_names, expected_names, "{tool_result_events:?}");
     for ev in &tool_result_events {
+        let name = ev["data"]["call"]["name"].as_str().unwrap();
         assert_eq!(ev["data"]["result_status"], "success", "{ev}");
         let content = &ev["data"]["message"]["content"];
-        assert!(content.is_array() && content.as_array().unwrap().is_empty(), "agent/tool-result: {ev}");
+        assert!(content.is_array(), "agent/tool-result: {ev}");
+        assert_eq!(content, expected_content(name), "agent/tool-result: {ev}");
     }
 
     let empty_tool_end = events
@@ -141,7 +151,8 @@ fn headless_json_serializes_empty_and_image_only_tool_results_as_arrays() {
     let turn_results = turn_end["data"]["results"].as_array().expect("results array");
     assert_eq!(turn_results.len(), 3, "{turn_end}");
     for r in turn_results {
-        assert_eq!(r["content"], json!([]), "{r}");
+        let name = r["tool_name"].as_str().unwrap();
+        assert_eq!(&r["content"], expected_content(name), "{r}");
     }
 
     let agent_end = events.iter().find(|e| e["type"] == "agent/end").expect("agent/end");
@@ -153,10 +164,11 @@ fn headless_json_serializes_empty_and_image_only_tool_results_as_arrays() {
         .collect();
     assert_eq!(end_tool_results.len(), 3, "{agent_end}");
     for m in end_tool_results {
-        assert_eq!(m["content"], json!([]), "{m}");
+        let name = m["tool_name"].as_str().unwrap();
+        assert_eq!(&m["content"], expected_content(name), "{m}");
     }
 
-    // Image-only result still attaches the extracted image block to the follow-up user message.
+    // Image-only result stays inside tool_result without a synthetic user message.
     let has_image_user_msg = events.iter().any(|e| {
         e["type"] == "agent/message"
             && e["data"]["message"]["role"] == "user"
@@ -164,15 +176,16 @@ fn headless_json_serializes_empty_and_image_only_tool_results_as_arrays() {
                 .as_array()
                 .is_some_and(|blocks| blocks.iter().any(|b| b["type"] == "image" && b["data"] == PNG_1X1_B64))
     });
-    assert!(has_image_user_msg, "missing follow-up user message with extracted image");
+    assert!(!has_image_user_msg, "unexpected synthetic user message with extracted image");
 
-    // Durable session JSONL entries must also record `message.content` as `[]`.
+    // Durable session JSONL entries must also preserve empty arrays and image blocks.
     let session_lines: Vec<Value> =
         std::fs::read_to_string(&session_path).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
     let persisted_tool_results: Vec<&Value> =
         session_lines.iter().filter(|e| e["type"] == "message" && e["message"]["role"] == "tool_result").collect();
     assert_eq!(persisted_tool_results.len(), 3, "{persisted_tool_results:?}");
     for entry in persisted_tool_results {
-        assert_eq!(entry["message"]["content"], json!([]), "{entry}");
+        let name = entry["message"]["tool_name"].as_str().unwrap();
+        assert_eq!(&entry["message"]["content"], expected_content(name), "{entry}");
     }
 }
