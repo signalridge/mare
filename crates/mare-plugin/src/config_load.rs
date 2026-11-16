@@ -64,9 +64,8 @@ pub fn install_plugin_config_apis(
             (None, Ok(mlua::Value::Table(t))) => t,
             _ => lua.create_table()?,
         };
-        if let Some(schema) = schema {
-            schemas.set(name.clone(), schema)?;
-        }
+        // a same-name plugin replaces the declarations, a stale schema of the plugin it replaces included
+        schemas.set(name.clone(), schema)?;
         let declared = match def.get::<mlua::Value>("config_types") {
             Ok(mlua::Value::Table(t)) => t,
             _ => lua.create_table()?,
