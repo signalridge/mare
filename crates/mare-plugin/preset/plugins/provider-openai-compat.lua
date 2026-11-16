@@ -549,6 +549,10 @@ return {
 					default_context = pc.default_context,
 					default_max_output = pc.default_max_output,
 					effort_param = pc.effort_param,
+					thinking_format = pc.thinking_format,
+					thinking_budget_field = pc.thinking_budget_field,
+					thinking_budgets = pc.thinking_budgets,
+					supports_reasoning_effort = pc.supports_reasoning_effort,
 					list_models = pc.list_models,
 					no_key = pc.no_key,
 					models = pc.models or {},
@@ -721,9 +725,39 @@ return {
 				end)
 			end
 
-			-- the endpoint's effort mapping (llm/params, SPEC §3.3.2 模型参数): OpenRouter's
-			-- `reasoning.effort` (xhigh → high, minimal → low) or `reasoning_effort`; off and an
-			-- endpoint without `effort_param` send nothing
+			-- endpoint thinking/effort mapping (llm/params, SPEC §3.3.2): explicit `thinking_format`
+			-- or `effort_param` wins, else auto-detect from endpoint name / host.
+			local function host_matches(url, domain)
+				if type(url) ~= "string" then
+					return false
+				end
+				local h = (url:match("^https?://([^/:?#]+)") or ""):lower()
+				return h == domain or (#h > #domain and h:sub(-(#domain + 1)) == "." .. domain)
+			end
+			local function resolve_thinking_format()
+				if ep.thinking_format then
+					return ep.thinking_format
+				end
+				if ep.effort_param == "openrouter" then
+					return "openrouter"
+				elseif ep.effort_param == "reasoning_effort" then
+					return "reasoning_effort"
+				end
+				if name == "openrouter" or host_matches(ep.base_url, "openrouter.ai") then
+					return "openrouter"
+				elseif name == "deepseek" or host_matches(ep.base_url, "deepseek.com") then
+					return "deepseek"
+				elseif
+					name == "zai"
+					or host_matches(ep.base_url, "z.ai")
+					or host_matches(ep.base_url, "bigmodel.cn")
+				then
+					return "zai"
+				elseif name == "together" or host_matches(ep.base_url, "together.xyz") then
+					return "together"
+				end
+				return nil
+			end
 			local EFFORT_WIRE = {
 				openrouter = {
 					options = {
@@ -738,11 +772,83 @@ return {
 					wire = { chat = { reasoning_effort = "$value" } },
 				},
 			}
-			if EFFORT_WIRE[ep.effort_param] then
+			local DEFAULT_THINKING_BUDGETS = {
+				minimal = 1024,
+				low = 2048,
+				medium = 8192,
+				high = 16384,
+				xhigh = 32768,
+			}
+			local tf = resolve_thinking_format()
+			local budget_field = ep.thinking_budget_field
+			local function apply_budget(req, effort_val)
+				if type(budget_field) == "string" and budget_field ~= "" and effort_val ~= "off" then
+					local budgets = ep.thinking_budgets or DEFAULT_THINKING_BUDGETS
+					req.body[budget_field] = budgets[effort_val] or DEFAULT_THINKING_BUDGETS.medium
+				end
+			end
+			if tf == "openrouter" or tf == "reasoning_effort" then
+				local spec = EFFORT_WIRE[tf]
+				if budget_field then
+					local base_wire = spec.wire.chat
+					spec = {
+						options = spec.options,
+						wire = {
+							chat = function(req, c)
+								for k, v in pairs(base_wire) do
+									local resolved = v == "$value" and c.value or v
+									if k == "reasoning.effort" then
+										req.body.reasoning = req.body.reasoning or {}
+										req.body.reasoning.effort = resolved
+									else
+										req.body[k] = resolved
+									end
+								end
+								apply_budget(req, c.value)
+							end,
+						},
+					}
+				end
 				llm:define_params({
 					provider = name,
 					route = "chat",
-					define = { effort = EFFORT_WIRE[ep.effort_param] },
+					define = { effort = spec },
+				})
+			elseif tf or budget_field then
+				llm:define_params({
+					provider = name,
+					route = "chat",
+					when = function(m)
+						return m.reasoning == true
+					end,
+					define = {
+						effort = {
+							wire = {
+								chat = function(req, c)
+									local on = c.value ~= "off"
+									if tf == "deepseek" then
+										req.body.thinking = { type = on and "enabled" or "disabled" }
+										if on and ep.supports_reasoning_effort then
+											req.body.reasoning_effort = c.value
+										end
+									elseif tf == "zai" then
+										req.body.thinking = on and { type = "enabled", clear_thinking = false }
+											or { type = "disabled" }
+									elseif tf == "qwen" then
+										req.body.enable_thinking = on
+									elseif tf == "qwen-chat-template" or tf == "chat-template" then
+										req.body.chat_template_kwargs = {
+											enable_thinking = on,
+											preserve_thinking = true,
+										}
+									elseif tf == "together" then
+										req.body.reasoning = { enabled = on }
+									end
+									apply_budget(req, c.value)
+								end,
+							},
+						},
+					},
 				})
 			end
 			llm:register_provider({

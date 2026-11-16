@@ -26,6 +26,7 @@ mod schema_sanitize;
 mod signature_roundtrip;
 mod streaming;
 mod terminal_event;
+mod thinking_switches;
 mod tool_result_images;
 mod transport;
 mod wires;

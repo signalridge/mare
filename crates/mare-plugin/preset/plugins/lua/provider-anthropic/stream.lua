@@ -96,8 +96,7 @@ return function(D)
 		for k, v in pairs(endpoint.headers or {}) do
 			headers[k] = v
 		end
-		if has_deferred then
-			local tag = "advanced-tool-use-2025-11-20"
+		local function add_beta(tag)
 			local beta_key
 			for k in pairs(headers) do
 				if type(k) == "string" and string.lower(k) == "anthropic-beta" then
@@ -115,6 +114,15 @@ return function(D)
 				headers[beta_key] = tag
 			end
 		end
+		if has_deferred then
+			add_beta("advanced-tool-use-2025-11-20")
+		end
+		if #tools > 0 and endpoint.fine_grained_tool_streaming ~= false then
+			add_beta("fine-grained-tool-streaming-2025-05-14")
+		end
+		if not model.adaptive and type(body.thinking) == "table" and body.thinking.type == "enabled" then
+			add_beta("interleaved-thinking-2025-05-14")
+		end
 		local wire = {
 			provider = endpoint.provider,
 			url = endpoint.url,
@@ -124,34 +132,35 @@ return function(D)
 		}
 		wire = ctx:waterfall_local("provider/request", wire) or wire
 		guard_tools(wire)
-		local custom = ctx:bail_local(
-			"provider/transport",
-			{ provider = endpoint.provider, transport = endpoint.transport, request = wire, cancel = req.cancel }
-		)
-		guard_tools(wire)
-		local ok, resp
-		if custom ~= nil then
-			ok, resp = true, custom
-		else
-			ok, resp = pcall(mare.http.request, {
+		local function dispatch(w)
+			local custom = ctx:bail_local(
+				"provider/transport",
+				{ provider = endpoint.provider, transport = endpoint.transport, request = w, cancel = req.cancel }
+			)
+			guard_tools(w)
+			if custom ~= nil then
+				return custom
+			end
+			local ok, r = pcall(mare.http.request, {
 				method = "POST",
-				url = wire.url,
-				headers = wire.headers,
-				json = wire.body,
+				url = w.url,
+				headers = w.headers,
+				json = w.body,
 				cancel = req.cancel,
 				fresh = req.fresh_connection,
 				-- mare.provider{ proxy, connect_timeout_ms } (set by llm on provider/request)
-				proxy = wire.proxy,
-				connect_timeout_ms = wire.connect_timeout_ms,
+				proxy = w.proxy,
+				connect_timeout_ms = w.connect_timeout_ms,
 				idle_timeout_ms = req.idle_timeout_ms,
 				header_timeout_ms = req.header_timeout_ms,
 				sse_max_line_bytes = req.sse_max_line_bytes,
 				sse_max_event_bytes = req.sse_max_event_bytes,
 				redirect = "same-origin",
 			})
-		end
-		if not ok then
-			error({ message = tostring(resp) })
+			if not ok then
+				error({ message = tostring(r) })
+			end
+			return r
 		end
 		local err_opts = {
 			overflow = M.OVERFLOW,
@@ -164,6 +173,40 @@ return function(D)
 				end
 			end,
 		}
+		local resp = dispatch(wire)
+		-- Compatible Messages endpoints (e.g. DeepSeek/GLM/MiniMax or Sonnet 5.5) can reject
+		-- `thinking: { type = "disabled" }` with 400/422; strip `thinking` (or switch to
+		-- `between_tools` when explicitly requested) and retry once.
+		if not resp.ok then
+			local err = llm:http_error(endpoint.label, resp, err_opts)
+			if
+				(resp.status == 400 or resp.status == 422)
+				and type(wire.body.thinking) == "table"
+				and wire.body.thinking.type == "disabled"
+			then
+				local msg = type(err.message) == "string" and err.message:lower() or ""
+				if
+					msg:find("thinking", 1, true)
+					and (
+						msg:find("disabled", 1, true)
+						or msg:find("not supported", 1, true)
+						or msg:find("enabled", 1, true)
+						or msg:find("between_tools", 1, true)
+					)
+				then
+					if msg:find("between_tools", 1, true) then
+						wire.body.thinking = { type = "between_tools" }
+					else
+						wire.body.thinking = nil
+					end
+					resp = dispatch(wire)
+				else
+					error(err)
+				end
+			else
+				error(err)
+			end
+		end
 		if not resp.ok then
 			error(llm:http_error(endpoint.label, resp, err_opts))
 		end

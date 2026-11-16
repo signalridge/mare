@@ -19,6 +19,7 @@ return {
 		base_url = "https://api.anthropic.com",
 		-- thinking budget per effort (non-adaptive models) and the room kept for the answer
 		thinking_budgets = BUDGETS,
+		thinking_display = "summarized",
 		answer_headroom = 8192,
 		default_max_output = 32000,
 		headers = {}, -- extra request headers (SPEC §4 "能增补")
@@ -62,12 +63,23 @@ return {
 		-- the Anthropic route's effort mappings (llm/params, SPEC §3.3.2 模型参数), today's
 		-- constants as data. Adaptive models: thinking.type adaptive + output_config.effort
 		-- (minimal → low, xhigh → max, any other level → high); off sends no thinking.
+		local display = (cfg.thinking_display == "summarized" or cfg.thinking_display == "omitted")
+				and cfg.thinking_display
+			or nil
 		local adaptive = { { value = "off", wire = { anthropic = {} } } }
 		for _, e in ipairs({ "minimal", "low", "medium", "high", "xhigh" }) do
+			local wire = { ["thinking.type"] = "adaptive", ["output_config.effort"] = ADAPTIVE[e] }
+			if display then
+				wire["thinking.display"] = display
+			end
 			adaptive[#adaptive + 1] = {
 				value = e,
-				wire = { anthropic = { ["thinking.type"] = "adaptive", ["output_config.effort"] = ADAPTIVE[e] } },
+				wire = { anthropic = wire },
 			}
+		end
+		local default_adaptive = { ["thinking.type"] = "adaptive", ["output_config.effort"] = "high" }
+		if display then
+			default_adaptive["thinking.display"] = display
 		end
 		llm:define_params({
 			route = "anthropic",
@@ -77,7 +89,7 @@ return {
 			define = {
 				effort = {
 					options = adaptive,
-					wire = { anthropic = { ["thinking.type"] = "adaptive", ["output_config.effort"] = "high" } },
+					wire = { anthropic = default_adaptive },
 				},
 			},
 		})
@@ -99,7 +111,11 @@ return {
 							if req.body.max_tokens <= budget then
 								req.body.max_tokens = budget + cfg.answer_headroom
 							end
-							req.body.thinking = { type = "enabled", budget_tokens = budget }
+							local th = { type = "enabled", budget_tokens = budget }
+							if display then
+								th.display = display
+							end
+							req.body.thinking = th
 						end,
 					},
 				},
