@@ -657,21 +657,24 @@ return function(D)
 	--- define(caller, rule, layer?) — a plugin's rule (provider layer by default), removed when
 	--- the plugin is disposed
 	function P.define(caller, rule, layer)
-		local r, err = normalize(rule, layer or "provider", rule.where or (caller and caller.name))
+		local r, err = normalize(rule, layer or "provider", rule.where or require("mare_lib").caller_name(caller))
 		if not r then
 			error("params: " .. err, 2)
 		end
 		plugin_rules[#plugin_rules + 1] = r
 		version = version + 1
-		if caller and caller.on_dispose then
-			caller:on_dispose(function()
-				for i = #plugin_rules, 1, -1 do
-					if plugin_rules[i] == r then
-						table.remove(plugin_rules, i)
+		-- the rule goes with whoever defined it (the caller's fiber)
+		if caller and caller.effect then
+			caller:effect(function()
+				return function()
+					for i = #plugin_rules, 1, -1 do
+						if plugin_rules[i] == r then
+							table.remove(plugin_rules, i)
+						end
 					end
+					version = version + 1
 				end
-				version = version + 1
-			end)
+			end, "llm params rule")
 		end
 		return r
 	end

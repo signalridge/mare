@@ -48,7 +48,9 @@ return function(D)
 			ctx:emit("llm/providers-changed")
 			return true
 		end
-		caller:on_dispose(remove)
+		caller:effect(function()
+			return remove
+		end, "llm provider " .. p.name)
 		ctx:emit("llm/providers-changed")
 		return remove
 	end

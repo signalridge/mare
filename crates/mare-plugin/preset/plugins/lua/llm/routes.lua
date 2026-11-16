@@ -149,14 +149,17 @@ return function(D)
 	--- route's address), auth = { header styles, the default first } }. Dropped when the
 	--- registering plugin is disposed
 	function llm.register_wire(_, caller, name, stream, describe)
-		local w = { stream = stream, plugin = caller and caller.name, describe = describe or {} }
+		local w = { stream = stream, plugin = require("mare_lib").caller_name(caller), describe = describe or {} }
 		wires[name] = w
-		if caller and caller.on_dispose then
-			caller:on_dispose(function()
-				if wires[name] == w then
-					wires[name] = nil
+		-- the wire goes with whoever registered it (the caller's fiber)
+		if caller and caller.effect then
+			caller:effect(function()
+				return function()
+					if wires[name] == w then
+						wires[name] = nil
+					end
 				end
-			end)
+			end, "llm wire " .. name)
 		end
 	end
 

@@ -315,6 +315,7 @@ return {
 			end
 		end)
 
-		ctx:provide("llm", llm)
+		-- a mare.Service (SPEC 3.2, CK-3)
+		require("mare_lib").service(ctx, "llm", llm)
 	end,
 }
