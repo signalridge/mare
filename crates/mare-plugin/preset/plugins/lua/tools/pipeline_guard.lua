@@ -1,0 +1,535 @@
+-- tools.pipeline_guard: admission, snapshot freezing, policy vote, approval, and re-check loop;
+-- part of the `tools` plugin (plugins/tools.lua), loaded by tools.pipeline.
+return function(D, projection)
+	local ctx = D.ctx
+	local policy_binding = require("mare_lib").policy_binding
+	local clone = D.results.clone
+	local tools, registry = D.registry.tools, D.registry.registry
+	local policy_version, snapshot_hash = D.approval.policy_version, D.approval.snapshot_hash
+	local approve, granted, denied_text = D.approval.approve, D.approval.granted, D.approval.denied_text
+
+	local function definition_current(def)
+		if def._removed then
+			return false
+		end
+		local check = def.is_current or def._is_current
+		if not check then
+			return true
+		end
+		local ok, current = pcall(check)
+		return ok and current == true
+	end
+
+	local function metadata_current(def, info)
+		return info.side_effect == def.side_effect
+			and info.idempotent == def.idempotent
+			and info.unconfined == def.unconfined
+			and info.permission_request == (def.permission_request == true)
+			and info.command_tool == (def.command_tool == true)
+	end
+
+	local function admission_context_for(call, opts)
+		local token = opts.declarations and opts.declarations[call.name] or nil
+		local record = token and D.registry.resolve_binding(token) or nil
+		local admit_model = opts.model or (record and record.model)
+		local admit_mode = record and record.edit_mode
+		local admit_opts = {
+			step_id = opts.step_id ~= nil and opts.step_id or (record and record.step_id),
+			session_id = record and record.session_id,
+			session_generation = record and record.session_generation,
+		}
+		return record, admit_model, admit_mode, admit_opts
+	end
+
+	--- The guarded pipeline every tool call takes (SPEC §3.2 / §3.6; Codex hook_runtime →
+	--- exec_policy → orchestrator, dsh pipeline.ts argument freezing).
+	---   1. `tool/rewrite` (strict chain) → schema validation;
+	---   2. freeze a snapshot {arguments, cwd, sandbox requirement, policy version, tool
+	---      definition version} + hash;
+	---   3. `tool/before` votes on the snapshot (votes can't rewrite); `ask` → approval bound to
+	---      the snapshot hash;
+	---   4. right before running, re-check hash, cwd, policy version and tool definition; any
+	---      change voids the approval and the call starts over at step 1 (at most 3 times).
+	local function guarded(call, opts, def, info, run_cancel, execution_id, session, route_desc, route_snapshot)
+		if registry[call.name] ~= def or not definition_current(def) then
+			return { content = "Tool call blocked: tool definition changed", is_error = true, refused = true }
+		end
+		local record, admit_model, admit_mode, admit_opts = admission_context_for(call, opts)
+		if opts.declarations and (not record or record.definition ~= def or record.version ~= def._version) then
+			return {
+				content = "Tool call blocked: tool was not declared in this request or its definition changed",
+				is_error = true,
+				refused = true,
+			}
+		end
+		if not D.registry.is_admitted(def, admit_model, admit_mode, admit_opts) then
+			return { content = "Tool call blocked: tool is not admitted", is_error = true, refused = true }
+		end
+		local schema = record and record.schema or def._schema
+		if not schema then
+			return {
+				content = "Tool call blocked: dynamic schema requires a request declaration",
+				is_error = true,
+				refused = true,
+			}
+		end
+		local schema_fingerprint = mare.json.encode_strict(mare.projection.project(schema:value()))
+		-- freeze by value: nobody holding the caller's table (or the voted copy) can change what runs
+		local args = call.arguments
+		local pristine = clone(args)
+		local requested = opts.sandbox
+		for attempt = 1, 3 do
+			do
+				if registry[call.name] ~= def or not definition_current(def) then
+					return { content = "Tool call blocked: tool definition changed", is_error = true, refused = true }
+				end
+				local rewritten, rerr =
+					ctx:rewrite("tool/rewrite", { id = call.id, name = call.name, arguments = clone(pristine) })
+				if rerr then
+					return { content = "Tool call blocked: " .. tostring(rerr), is_error = true, refused = true }
+				end
+				rewritten = mare.projection.project(rewritten)
+				local protected = mare.projection.contains(rewritten)
+				local permitted, reason = projection.check(rewritten, def.sensitive_inputs)
+				if not permitted then
+					return { content = reason, is_error = true, refused = true }
+				end
+
+				local valid, verr = pcall(schema.validate_projected, schema, rewritten, mare.projection.revision())
+				if not valid then
+					return { content = "Invalid arguments: " .. tostring(verr), is_error = true, refused = true }
+				end
+				local snap = {
+					id = call.id,
+					name = call.name,
+					arguments = clone(rewritten), -- what runs: never handed to listeners
+					cwd = def.uses_shell_cwd and tools.cwd() or mare.cwd,
+					sandbox = requested,
+					policy_version = policy_version(),
+					tool_version = def._version,
+					schema = schema_fingerprint,
+					projection_version = mare.projection.revision(),
+					input_policy = clone(def.sensitive_inputs or {}),
+				}
+				snap.hash = snapshot_hash(snap)
+				-- the same call independent of policy changes: a sub-agent's approved escalation
+				-- (answered by the parent) is recorded against it by the host (SPEC §5.9 part six)
+				local approval_key = snapshot_hash({
+					name = snap.name,
+					arguments = snap.arguments,
+					cwd = snap.cwd,
+					sandbox = snap.sandbox,
+					policy_version = "",
+					tool_version = snap.tool_version,
+					schema = schema_fingerprint,
+					projection_version = snap.projection_version,
+					input_policy = snap.input_policy,
+				})
+				-- the frozen call: one table for the vote, the approval and its result event
+				local frozen = {
+					id = call.id,
+					execution_id = execution_id,
+					name = call.name,
+					arguments = clone(snap.arguments),
+					snapshot = snap.hash,
+					attempt = attempt,
+					approval_key = approval_key,
+					schema = schema:value(),
+					projection_version = snap.projection_version,
+					protected_arguments = protected,
+					cwd = snap.cwd, -- permission rules with a `cwd` limit check this directory
+				}
+				if registry[call.name] ~= def or not definition_current(def) then
+					return { content = "Tool call blocked: tool definition changed", is_error = true, refused = true },
+						frozen
+				end
+				local function frame_current()
+					return frozen.id == snap.id
+						and call.id == snap.id
+						and frozen.name == snap.name
+						and frozen.cwd == snap.cwd
+						and frozen.snapshot == snap.hash
+						and frozen.approval_key == approval_key
+						and frozen.protected_arguments == protected
+				end
+				---@type table<string, any>
+				local snap_args = snap.arguments
+				local expected_binding
+				if info.permission_request or snap_args.additional_permissions ~= nil then
+					expected_binding = policy_binding({
+						id = snap.id,
+						name = snap.name,
+						cwd = snap.cwd,
+						arguments = snap.arguments,
+						snapshot = snap.hash,
+						approval_key = approval_key,
+					}, {
+						side_effect = def.side_effect,
+						idempotent = def.idempotent,
+						unconfined = def.unconfined,
+						permission_request = def.permission_request == true,
+					})
+				end
+				local before_info = table.copy(info)
+				before_info.model = admit_model
+				before_info.step_id = admit_opts.step_id
+				before_info.execution_id = execution_id
+				before_info.session_id = session.id
+				before_info.session_generation = session.generation
+				before_info.snapshot = snap.hash
+				before_info.attempt = attempt
+				before_info.call_id = call.id
+				before_info.cwd = snap.cwd
+				before_info.route = route_desc and table.copy(route_desc) or nil
+				before_info.route_snapshot = route_snapshot
+				local verdict = ctx:policy("tool/before", frozen, before_info)
+				if not metadata_current(def, info) or not frame_current() then
+					return {
+						content = "Tool call blocked: tool metadata changed during policy evaluation",
+						is_error = true,
+						refused = true,
+					},
+						frozen
+				end
+				-- Literal rule matches cannot authorize an unseen substitution. A deny still wins.
+				if protected and verdict.decision ~= "deny" then
+					verdict.decision = "ask"
+					verdict.reason = (verdict.reason and (verdict.reason .. "; ") or "")
+						.. "Registered hidden values will be restored; explicit approval is required for this call"
+					verdict.amendment = nil
+				end
+				if registry[call.name] ~= def or not definition_current(def) then
+					return { content = "Tool call blocked: tool definition changed", is_error = true, refused = true },
+						frozen
+				end
+				-- Approval callbacks see `verdict`; keep the effective grant detached from it.
+				local sandbox = verdict.sandbox_grant ~= nil and clone(verdict.sandbox_grant) or nil
+				for _, constraint in ipairs(verdict.sandboxes or {}) do
+					sandbox = mare.proc.sandbox.intersect(sandbox, constraint) or sandbox
+				end
+				if requested ~= nil then
+					-- a caller can only narrow what the vote decided (nil = the session's current
+					-- policy); "off" never wins an intersection
+					sandbox = mare.proc.sandbox.intersect(sandbox, requested) or sandbox
+				end
+				local permission_constraints, permission_scope, effective_permissions, approval_constraints, approval_sandbox, projection_authorization
+				if verdict.decision == "ask" then
+					local service = ctx:inject("permissions")
+					if service and service.describe_request then
+						verdict.requested_permissions, verdict.permission_scope =
+							service:describe_request(frozen, expected_binding)
+					end
+					local a, human_receipt =
+						approve(frozen, info, verdict, opts.approve, opts.cancel, snap.policy_version, schema:value())
+					if registry[call.name] ~= def or not definition_current(def) then
+						return {
+							content = "Tool call blocked: declared tool definition changed",
+							is_error = true,
+							refused = true,
+						},
+							frozen
+					end
+					if a.decision ~= "retry" and policy_version() ~= snap.policy_version and granted(a.decision) then
+						local recheck =
+							ctx:policy("tool/approval", clone(frozen), clone(info), clone(verdict), opts.cancel)
+						if recheck.decision == "deny" then
+							a = {
+								decision = recheck.abort and "abort" or "deny",
+								reason = recheck.reason or "denied by policy",
+								source = recheck.source or "policy",
+							}
+						else
+							a = { decision = "retry", voided = true }
+						end
+					end
+					-- Every answer, including opts.approve and child replies, meets here. Source
+					-- labels are display data; only native evidence can authorize hidden inputs.
+					local human, authorization
+					if human_receipt and human_receipt.binding.snapshot == snap.hash then
+						human, authorization = mare.approvals.consume_human(
+							human_receipt.token,
+							human_receipt.binding,
+							snap.arguments,
+							protected and snap.projection_version or nil,
+							human_receipt.decision
+						)
+					end
+					if granted(a.decision) and protected then
+						if not human or not authorization then
+							a = {
+								decision = "deny",
+								reason = "hidden values require human approval for this exact action",
+								source = "approval-policy",
+							}
+						else
+							projection_authorization = authorization
+							a.decision = "allow"
+							a.amendment = nil
+							if a.scope == "session" then
+								a.scope = "turn"
+							end
+						end
+					end
+					if a.source == "user" and not human then
+						a.source = "policy"
+					end
+					if a.decision == "retry" then
+						if a.voided then
+							-- an approval was given under the old policy: it is void, start over
+							ctx:emit_local(
+								"tool/snapshot-void",
+								{ call = frozen, reason = "the permission policy changed before it ran" }
+							)
+							ctx:emit("tool/snapshot-void", {
+								call = { id = frozen.id, name = frozen.name },
+								reason = "the permission policy changed before it ran",
+							})
+						end
+						goto retry
+					end
+					if a.unavailable ~= nil then
+						assert(type(a.unavailable) == "boolean", "invalid approval unavailable flag")
+						if a.unavailable then
+							assert(not granted(a.decision), "contradictory approval unavailable flag")
+							a.decision = "unavailable"
+						end
+					end
+					if a.abort ~= nil then
+						assert(type(a.abort) == "boolean", "invalid approval abort flag")
+						if a.abort then
+							assert(not granted(a.decision), "contradictory approval abort flag")
+							a.decision = "abort"
+						end
+					end
+					if a.grant ~= nil then
+						assert(a.decision == "allow" and granted(a.grant), "invalid approval grant")
+						a.decision = a.grant
+					end
+					if snap_args.additional_permissions ~= nil or snap_args.sandbox_permissions ~= nil then
+						local fields = {
+							decision = true,
+							grant = true,
+							abort = true,
+							unavailable = true,
+							reason = true,
+							source = true,
+							amendment = true,
+							sandbox = true,
+							sandbox_constraints = true,
+							permissions = true,
+							permission_constraints = true,
+							scope = true,
+							outcome = true,
+						}
+						for key in pairs(a) do
+							assert(fields[key], "unknown permission approval field: " .. tostring(key))
+						end
+					end
+					approval_constraints = a.sandbox_constraints and clone(a.sandbox_constraints) or nil
+					approval_sandbox = a.sandbox ~= nil and clone(a.sandbox) or nil
+					permission_constraints = a.permission_constraints and clone(a.permission_constraints) or nil
+					if a.permissions then
+						permission_constraints = permission_constraints or {}
+						table.insert(permission_constraints, clone(a.permissions))
+					end
+					permission_scope = a.scope
+						or ((a.decision == "allow_session" or a.decision == "allow_amend") and "session" or nil)
+						or (
+							snap_args.additional_permissions ~= nil
+								and (info.permission_request or snap_args.scope ~= nil)
+								and "turn"
+							or nil
+						)
+					local permission_service = ctx:inject("permissions")
+					local constrained_permissions = a.permissions ~= nil
+						or (
+							a.permission_constraints ~= nil
+							and (type(a.permission_constraints) ~= "table" or next(a.permission_constraints) ~= nil)
+						)
+					assert(
+						not (constrained_permissions and def.unconfined),
+						"partial permission constraints cannot confine an unconfined tool"
+					)
+					if constrained_permissions or info.permission_request then
+						assert(
+							permission_service and permission_service.resolve_request,
+							"permission resolver unavailable; refusing structured grant"
+						)
+					end
+					if granted(a.decision) and permission_service and permission_service.resolve_request then
+						local _sandbox, resolved_scope
+						effective_permissions, _sandbox, resolved_scope = permission_service:resolve_request(
+							frozen,
+							permission_constraints,
+							permission_scope,
+							expected_binding
+						)
+						if effective_permissions then
+							permission_scope = resolved_scope
+						end
+						if constrained_permissions or info.permission_request then
+							assert(effective_permissions, "permission approval requires a frozen permission request")
+						end
+					end
+					if
+						(permission_scope == "turn" and (a.decision == "allow_session" or a.decision == "allow_amend"))
+						or (protected and granted(a.decision))
+					then
+						a.decision, a.amendment = "allow", nil
+					end
+					local approval_event = {
+						call = frozen,
+						info = info,
+						decision = a.decision,
+						outcome = a.outcome,
+						amendment = a.amendment,
+						source = a.source,
+						reason = a.reason,
+						snapshot = snap.hash,
+						permissions = (effective_permissions or a.permissions) and clone(
+							effective_permissions or a.permissions
+						) or nil,
+						permission_constraints = permission_constraints and clone(permission_constraints) or nil,
+						scope = permission_scope,
+					}
+					ctx:emit_local("tool/approval-result", approval_event)
+					ctx:emit("tool/approval-result", mare.approvals.public_result(approval_event))
+					if a.decision == "unavailable" then
+						local session = ctx:inject("session")
+						if session then
+							pcall(session.record, session, "approval/unavailable", {
+								call_id = call.id,
+								tool = call.name,
+								arguments = snap.arguments,
+								reason = a.reason,
+							})
+						end
+					end
+					if a.decision == "abort" and (run_cancel or opts.cancel) then
+						(run_cancel or opts.cancel):cancel()
+					end
+					if not granted(a.decision) then
+						return {
+							content = denied_text(a.reason or verdict.reason),
+							is_error = true,
+							refused = true,
+						},
+							frozen
+					end
+					if approval_sandbox ~= nil then
+						sandbox = mare.proc.sandbox.intersect(sandbox, approval_sandbox) or sandbox
+					end
+					for _, constraint in ipairs(approval_constraints or {}) do
+						sandbox = mare.proc.sandbox.intersect(sandbox, constraint) or sandbox
+					end
+				elseif verdict.decision ~= "allow" then
+					if verdict.abort and (run_cancel or opts.cancel) then
+						(run_cancel or opts.cancel):cancel()
+					end
+					return {
+						content = "Tool call blocked: "
+							.. tostring(verdict.reason or verdict.block or "denied by policy"),
+						is_error = true,
+						refused = true,
+					},
+						frozen
+				elseif sandbox ~= nil and mare.agent and mare.agent.rule_lift then
+					-- a sub-agent: a call its parent's rules allow escalates past the inherited
+					-- ceiling, like the main agent's (decided host-side, SPEC §5.9 part six)
+					mare.agent.rule_lift(frozen, info)
+				end
+				local permissions = ctx:inject("permissions")
+				if info.permission_request then
+					assert(
+						permissions and permissions.resolve_request,
+						"permission resolver unavailable; refusing structured grant"
+					)
+				end
+				if permissions and permissions.resolve_request then
+					local narrowed
+					effective_permissions, narrowed, permission_scope =
+						permissions:resolve_request(frozen, permission_constraints, permission_scope, expected_binding)
+					if info.permission_request then
+						assert(effective_permissions, "permission grant requires a frozen permission request")
+					end
+					if effective_permissions then
+						sandbox = narrowed
+						for _, constraint in ipairs(verdict.sandboxes or {}) do
+							sandbox = mare.proc.sandbox.intersect(sandbox, constraint) or sandbox
+						end
+						if approval_sandbox ~= nil then
+							sandbox = mare.proc.sandbox.intersect(sandbox, approval_sandbox) or sandbox
+						end
+						for _, constraint in ipairs(approval_constraints or {}) do
+							sandbox = mare.proc.sandbox.intersect(sandbox, constraint) or sandbox
+						end
+						if requested ~= nil then
+							sandbox = mare.proc.sandbox.intersect(sandbox, requested) or sandbox
+						end
+					end
+				end
+				-- re-check right before running: an approval binds this exact snapshot
+				local cur = {
+					name = call.name,
+					projection_version = mare.projection.revision(),
+					input_policy = def.sensitive_inputs or {},
+					arguments = frozen.arguments, -- a listener that mutated the table changes the hash
+					cwd = def.uses_shell_cwd and tools.cwd() or mare.cwd,
+					sandbox = requested,
+					policy_version = policy_version(),
+					tool_version = registry[call.name] and registry[call.name]._version,
+					schema = schema_fingerprint,
+				}
+				if
+					snapshot_hash(cur) == snap.hash
+					and registry[call.name] == def
+					and definition_current(def)
+					and metadata_current(def, info)
+					and frame_current()
+				then
+					if opts.cancel and opts.cancel:is_cancelled() then
+						return { content = "Tool call cancelled", is_error = true, refused = true }, frozen
+					end
+					return nil,
+						frozen,
+						sandbox,
+						snap.arguments,
+						snap.hash,
+						approval_key,
+						schema_fingerprint,
+						effective_permissions,
+						permission_scope,
+						admit_model,
+						admit_opts,
+						projection_authorization
+				end
+				if registry[call.name] ~= def or not definition_current(def) then
+					return {
+						content = "Tool call blocked: declared tool definition changed",
+						is_error = true,
+						refused = true,
+					},
+						frozen
+				end
+				-- something changed while voting / waiting for approval: start over from the rewrite
+				ctx:emit_local("tool/snapshot-void", { call = frozen, reason = "the call changed before it ran" })
+				ctx:emit(
+					"tool/snapshot-void",
+					{ call = { id = frozen.id, name = frozen.name }, reason = "the call changed before it ran" }
+				)
+			end
+			::retry::
+		end
+		return {
+			content = "Tool call blocked: its arguments, working directory or permission policy kept changing before it could run",
+			is_error = true,
+			refused = true,
+		}
+	end
+
+	return {
+		definition_current = definition_current,
+		metadata_current = metadata_current,
+		guarded = guarded,
+	}
+end

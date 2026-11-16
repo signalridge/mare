@@ -84,7 +84,7 @@ impl Kernel {
                     ModuleDir::Embedded if builtin_may_require(&name, &plugin) => {
                         let Some((_, code)) = builtin_modules().iter().find(|(n, _)| *n == name) else { continue };
                         let chunk_name = format!("@builtin/lua/{rel}.lua");
-                        if plugin == "tools" && name == "tools.pipeline" {
+                        if plugin == "tools" && matches!(name.as_str(), "tools.pipeline" | "tools.pipeline_guard") {
                             mare_shared::trusted_callers::allow_consume_caller(lua, &chunk_name);
                         }
                         let mut chunk =
@@ -107,7 +107,10 @@ impl Kernel {
                     mare_shared::exec_ctx::check_process_path(lua, "read", &cand.to_string_lossy())?;
                     if cand.is_file() {
                         let chunk_name = format!("@{}", cand.display());
-                        if is_shared && plugin == "tools" && name == "tools.pipeline" {
+                        if is_shared
+                            && plugin == "tools"
+                            && matches!(name.as_str(), "tools.pipeline" | "tools.pipeline_guard")
+                        {
                             mare_shared::trusted_callers::allow_consume_caller(lua, &chunk_name);
                         }
                         let code = compile_cached(lua, &cand, &chunk_name)
