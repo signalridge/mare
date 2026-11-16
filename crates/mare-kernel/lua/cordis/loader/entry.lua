@@ -384,6 +384,10 @@ function Entry:_reportImport(err)
   self.ctx.logger:error(err)
 end
 
+-- LD-P1: per loader (keyed by its store, the same table whichever proxy reads
+-- it), the entries whose init settled and whose fibers are still settling
+local settling = setmetatable({}, { __mode = "k" })
+
 -- `async init(disposeTask)`
 function Entry:init(disposeTask)
   local host = self.ctx.host
@@ -401,6 +405,11 @@ function Entry:init(disposeTask)
   return task:next(function()
     release()
     -- failures are already reported by the fiber; we only need it to settle
+    -- LD-P1: upstream walks every entry (`loader.getTasks()`) after each one
+    -- settles; here only the last of the entries settling at once walks them
+    local loader = self.loader
+    local key = loader.store
+    settling[key] = (settling[key] or 0) + 1
     utils.spawn(host, function()
       pcall(function()
         cordis.tick(host)
@@ -411,7 +420,9 @@ function Entry:init(disposeTask)
           self.innerFiber:await():await()
         end
       end)
-      if #self.loader:getTasks() > 0 then
+      local left = settling[key] - 1
+      settling[key] = left > 0 and left or nil
+      if left > 0 or #loader:getTasks() > 0 then
         return
       end
       self.ctx.reflect:notify({ "loader" })

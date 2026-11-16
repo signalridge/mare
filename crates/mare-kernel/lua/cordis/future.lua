@@ -211,14 +211,15 @@ function M.start(host, scope, fn, ...)
   if type(handle) == "table" and type(handle.cancel) == "function" then
     -- only a task that started and is suspended part-way is cancelled; one that has not
     -- started yet runs as upstream would (returns whether it cancelled)
-    return f, function()
-      if not started or done then
-        return false
+    return f,
+      function()
+        if not started or done then
+          return false
+        end
+        handle.cancel()
+        reject(M.CANCELLED)
+        return true
       end
-      handle.cancel()
-      reject(M.CANCELLED)
-      return true
-    end
   end
   return f
 end

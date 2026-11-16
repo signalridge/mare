@@ -102,18 +102,24 @@ M.handler = {
 
     local err = createAccessError(string.format('cannot get property "%s" without inject', prop))
 
-    local ok, result = pcall(function()
-      local def = target.reflect.props[prop]
-      if def and def.type == "accessor" then
-        return def.get(ctx, ctx[S.receiver], err)
+    -- P1 (performance, same semantics): an accessor (mixins such as `emit`, `waterfall`) is
+    -- called without building a closure for the pcall
+    local def = target.reflect.props[prop]
+    if def and def.type == "accessor" then
+      local ok, result = pcall(def.get, ctx, ctx[S.receiver], err)
+      if not ok then
+        rethrow(result, err)
       end
+      return result
+    end
 
+    local ok, result = pcall(function()
       -- a fiber-less def site cannot declare `inject` at all, so it keeps the unchecked root access.
       local defSite = ctx[S.shadow] or ctx
       if not defSite.fiber.runtime then
         return ctx.reflect:get(prop, false)
       end
-      return ctx.events:waterfall("internal/get", ctx, prop, err, function()
+      local function fallback()
         local r = locate(defSite, prop)
         if not r then
           error(err, 0)
@@ -123,7 +129,14 @@ M.handler = {
         end
         err.message = string.format('cannot get required service "%s" in inactive context', prop)
         error(err, 0)
-      end)
+      end
+      -- P1: with no `internal/get` listener the waterfall's result is the fallback's (an
+      -- internal event is never dispatched to `internal/dispatch`), so it is called directly
+      local hooks = ctx.events._hooks["internal/get"]
+      if hooks == nil or #hooks == 0 then
+        return fallback()
+      end
+      return ctx.events:waterfall("internal/get", ctx, prop, err, fallback)
     end)
     if not ok then
       rethrow(result, err)
