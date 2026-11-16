@@ -112,7 +112,22 @@ return function(D)
 		-- turning "not analyzable" into segments is ignored.
 		parsed = tighten_parse(parsed, command, call.name, shell)
 		local v = { parsed = parsed, segs = {}, unmatched = 0 }
+		if parsed.deny_reasons and #parsed.deny_reasons > 0 then
+			v.decision = "forbidden"
+			v.rule = { decision = "forbidden", justification = table.concat(parsed.deny_reasons, "; ") }
+			return v
+		end
 		if not parsed.analyzable then
+			-- already-parsed outer segments (e.g. a definite command paired with a wrapped
+			-- shell) still enforce an exact `forbidden` rule as `deny` instead of downgrading
+			-- it to a word-scan `ask`
+			for _, seg in ipairs(parsed.segments or {}) do
+				local r = rule_for(seg, parsed.script ~= nil, call.cwd)
+				if r and r.decision == "forbidden" then
+					v.decision, v.rule = "forbidden", r
+					return v
+				end
+			end
 			-- allow rules never apply; a forbidden/prompt rule whose command word appears
 			-- anywhere in the text still asks (unanalyzable syntax must not dodge it)
 			local _, commands = mare.text.dangerous(command, { shell = shell })
@@ -144,11 +159,6 @@ return function(D)
 					break
 				end
 			end
-			return v
-		end
-		if parsed.deny_reasons and #parsed.deny_reasons > 0 then
-			v.decision = "forbidden"
-			v.rule = { decision = "forbidden", justification = table.concat(parsed.deny_reasons, "; ") }
 			return v
 		end
 		local all_allow, scope_ok, scope = true, true, nil

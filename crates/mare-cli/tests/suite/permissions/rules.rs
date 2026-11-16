@@ -800,3 +800,66 @@ async fn a_forbidden_command_in_a_shell_behind_a_wrapper_is_not_allowed() {
     })
     .await
 }
+
+#[tokio::test]
+async fn deny_reasons_from_parse_hook_refuses_wrapped_shell_in_full_access() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(&env, true, json!({ "preset": "full-access", "rules": [] }), json!({ "no_session": true })).await;
+        exec(&h, VOTE).await;
+        let decision: String = eval(
+            &h,
+            r#"
+            local off = C:on("permission/parse", function(p) return { deny_reasons = { "org: no curl" } } end)
+            local d = VOTE(BASH('env sh -c "curl https://example.com"')).decision
+            off()
+            return d
+            "#,
+        )
+        .await;
+        h.shutdown().await;
+        assert_eq!(decision, "deny", "permission/parse deny_reasons must refuse even wrapped shells");
+    })
+    .await
+}
+
+#[tokio::test]
+async fn forbidden_outer_segment_stays_deny_when_paired_with_wrapped_shell() {
+    local(async {
+        let env = TestEnv::new().await;
+        let rules = json!([{ "argv": ["git", "push"], "decision": "forbidden" }]);
+        let h =
+            host(&env, true, json!({ "preset": "full-access", "rules": rules }), json!({ "no_session": true })).await;
+        exec(&h, VOTE).await;
+        let decision: String =
+            eval(&h, r#"return VOTE(BASH('git push && timeout 60 sh -c "echo ok"')).decision"#).await;
+        h.shutdown().await;
+        assert_eq!(decision, "deny", "a definite forbidden outer segment must stay deny, not downgrade to ask");
+    })
+    .await
+}
+
+#[tokio::test]
+async fn busybox_and_ash_wrapped_shells_do_not_bypass_forbidden_rules() {
+    local(async {
+        let env = TestEnv::new().await;
+        let rules = json!([{ "argv": ["rm", "-rf"], "decision": "forbidden" }]);
+        let h =
+            host(&env, true, json!({ "preset": "full-access", "rules": rules }), json!({ "no_session": true })).await;
+        exec(&h, VOTE).await;
+        let decisions: Vec<String> = eval(
+            &h,
+            r#"
+            local cmds = { 'busybox sh -c "rm -rf dist"', 'env ash -c "rm -rf dist"', 'busybox ash -c "rm -rf dist"' }
+            local out = {}
+            for _, s in ipairs(cmds) do out[#out + 1] = s .. " => " .. tostring(VOTE(BASH(s)).decision) end
+            return out
+            "#,
+        )
+        .await;
+        h.shutdown().await;
+        let allowed: Vec<_> = decisions.iter().filter(|v| v.ends_with("=> allow")).collect();
+        assert!(allowed.is_empty(), "busybox/ash wrapped shell bypassed forbidden rule: {decisions:?}");
+    })
+    .await
+}

@@ -39,6 +39,9 @@ impl Parsed {
     fn no(reason: impl Into<String>) -> Self {
         Self { analyzable: false, reason: Some(reason.into()), segments: vec![], script: None }
     }
+    fn no_with(reason: impl Into<String>, segments: Vec<Segment>) -> Self {
+        Self { analyzable: false, reason: Some(reason.into()), segments, script: None }
+    }
     fn yes(segments: Vec<Segment>) -> Self {
         Self { analyzable: true, reason: None, segments, script: None }
     }
@@ -77,7 +80,16 @@ pub fn parse_with(command: &str, shell: Shell, budget: Budget, sinks: &[String])
 
 // ---- bash ---------------------------------------------------------------------------------------
 
-const BASH_NAMES: &[&str] = &["bash", "sh", "zsh", "dash", "ksh"];
+const BASH_NAMES: &[&str] = &["bash", "sh", "zsh", "dash", "ksh", "ash"];
+
+fn is_wrapped_shell(argv: &[String]) -> bool {
+    let unwrapped = crate::danger::unwrap_argv(argv);
+    let inner = match unwrapped.as_slice() {
+        [bb, rest @ ..] if shell_name(bb) == "busybox" && !rest.is_empty() => rest,
+        other => other,
+    };
+    inner.len() > 1 && inner.len() < argv.len() && BASH_NAMES.contains(&shell_name(&inner[0]).as_str())
+}
 
 fn shell_name(argv0: &str) -> String {
     let base = argv0.rsplit(['/', '\\']).next().unwrap_or(argv0).to_ascii_lowercase();
@@ -200,7 +212,7 @@ fn parse_bash(src: &str, budget: Budget, depth: u8, sinks: &[String]) -> Parsed 
     // `bash -lc '<script>'`: parse the inner script once (only when it's the whole command)
     if let Some(script) = nested_script(&segments) {
         if segments.len() != 1 || depth > 0 {
-            return Parsed::no("nested shell");
+            return if depth == 0 { Parsed::no_with("nested shell", segments) } else { Parsed::no("nested shell") };
         }
         let mut inner = parse_bash(&script, budget, depth + 1, sinks);
         inner.script = Some(script);
@@ -208,16 +220,13 @@ fn parse_bash(src: &str, budget: Budget, depth: u8, sinks: &[String]) -> Parsed 
     }
     if segments.iter().any(|s| BASH_NAMES.contains(&shell_name(&s.argv[0]).as_str()) && s.argv.len() > 1) {
         // a shell with arguments we don't understand (scripts, other flags)
-        return Parsed::no("nested shell");
+        return Parsed::no_with("nested shell", segments);
     }
-    // a shell behind a command wrapper (`env sh -c '…'`, `nohup bash -c '…'`, `timeout 5 sh -c`):
-    // its script runs too, but no rule sees inside it — not analyzable, so a forbidden or prompt
-    // rule naming a word of the script still asks (PERM-ESCAPE-b)
-    if segments.iter().any(|s| {
-        let inner = crate::danger::unwrap_argv(&s.argv);
-        inner.len() > 1 && inner.len() < s.argv.len() && BASH_NAMES.contains(&shell_name(&inner[0]).as_str())
-    }) {
-        return Parsed::no("shell behind a command wrapper");
+    // a shell behind a command wrapper (`env sh -c '…'`, `nohup bash -c '…'`, `timeout 5 sh -c`,
+    // `busybox sh -c`): its script runs too, but no rule sees inside it — not analyzable, while
+    // keeping outer segments so a definite `forbidden` segment still denies (PERM-ESCAPE-b)
+    if segments.iter().any(|s| is_wrapped_shell(&s.argv)) {
+        return Parsed::no_with("shell behind a command wrapper", segments);
     }
     Parsed::yes(segments)
 }
@@ -554,11 +563,28 @@ mod tests {
 
     #[test]
     fn a_shell_behind_a_wrapper_is_not_analyzable() {
-        for cmd in ["env sh -c 'git push'", "nohup bash -c 'ls'", "env FOO=1 bash -lc 'ls'", "timeout 5 sh -c 'ls'"] {
+        for cmd in [
+            "env sh -c 'git push'",
+            "nohup bash -c 'ls'",
+            "env FOO=1 bash -lc 'ls'",
+            "timeout 5 sh -c 'ls'",
+            "busybox sh -c 'rm -rf dist'",
+            "env ash -c 'rm -rf dist'",
+            "busybox ash -c 'rm -rf dist'",
+        ] {
             let p = bash(cmd);
             assert!(!p.analyzable && p.reason.as_deref() == Some("shell behind a command wrapper"), "{cmd}: {p:?}");
         }
         assert!(bash("env FOO=1 ls -l").analyzable, "a wrapper around a plain command stays analyzable");
+        assert!(bash("busybox ls -l").analyzable, "busybox around a plain command stays analyzable");
+    }
+
+    #[test]
+    fn compound_command_with_wrapped_shell_preserves_outer_segments() {
+        let p = bash("git push && timeout 60 sh -c 'echo ok'");
+        assert!(!p.analyzable);
+        assert_eq!(p.reason.as_deref(), Some("shell behind a command wrapper"));
+        assert_eq!(argvs(&p), vec![vec!["git", "push"], vec!["timeout", "60", "sh", "-c", "echo ok"]]);
     }
 
     #[test]
