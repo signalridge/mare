@@ -52,6 +52,15 @@ def is_rust_test_file(rel_posix: str) -> bool:
     return name == "tests.rs" or name.endswith("_tests.rs") or "/tests/" in rel_posix
 
 
+def is_tracked_source_path(rel_posix: str) -> bool:
+    parts = rel_posix.split("/")
+    if len(parts) >= 4 and parts[0] == "crates" and parts[2] == "src" and rel_posix.endswith(".rs"):
+        return not is_rust_test_file(rel_posix)
+    if len(parts) == 4 and parts[:3] == ["crates", "mare-plugin", "preset"] and rel_posix.endswith(".lua"):
+        return True
+    return rel_posix.startswith("crates/mare-plugin/preset/plugins/") and rel_posix.endswith(".lua")
+
+
 def discover_rust_sources(repo_root: Path) -> list[str]:
     files: list[str] = []
     crates_dir = repo_root / "crates"
@@ -323,6 +332,19 @@ def git_show_floors(repo_root: Path, git_ref: str, rel_path: str) -> dict[str, f
         return None
     data = tomllib.loads(proc.stdout)
     return {str(k): float(v) for k, v in data.get("files", {}).items()}
+
+
+def git_list_sources(repo_root: Path, git_ref: str) -> set[str]:
+    proc = subprocess.run(
+        ["git", "ls-tree", "-r", "--name-only", git_ref, "--", "crates"],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        return set()
+    return {line.strip() for line in proc.stdout.splitlines() if line.strip() and is_tracked_source_path(line.strip())}
 
 
 def resolve_prev_floors(
@@ -605,6 +627,85 @@ class CoverageFloorsSelfTests(unittest.TestCase):
             self.assertIn("ratchet", out)
             self.assertNotIn("bootstrap", out)
 
+    def test_bootstrap_rejects_new_file_registered_below_existing_median(self) -> None:
+        import contextlib
+        import io
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+
+            def git(*git_args: str) -> str:
+                proc = subprocess.run(
+                    ["git", *git_args],
+                    cwd=root,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                return proc.stdout.strip()
+
+            def write_cov_json(coverages: dict[str, tuple[int, int]]) -> Path:
+                files = []
+                for rel, (covered, count) in coverages.items():
+                    files.append(
+                        {
+                            "filename": str(root / rel),
+                            "summary": {
+                                "lines": {
+                                    "count": count,
+                                    "covered": covered,
+                                    "percent": 100.0 if count == 0 else (100.0 * covered / count),
+                                }
+                            },
+                        }
+                    )
+                cov_path = root / "cov.json"
+                cov_path.write_text(json.dumps({"data": [{"files": files}]}), encoding="utf-8")
+                return cov_path
+
+            def run_cli(cli_args: list[str]) -> tuple[int, str, str]:
+                out = io.StringIO()
+                err = io.StringIO()
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    rc = main(cli_args, repo_root=root)
+                return rc, out.getvalue(), err.getvalue()
+
+            git("init", "-b", "main")
+            git("config", "user.email", "test@example.com")
+            git("config", "user.name", "Test User")
+
+            rs_a = root / "crates" / "a" / "src" / "lib.rs"
+            rs_a.parent.mkdir(parents=True)
+            rs_a.write_text("pub fn a() {}\n", encoding="utf-8")
+            git("add", "crates/a/src/lib.rs")
+            git("commit", "-m", "initial commit without coverage floors")
+
+            # During initial bootstrap (main has no coverage-floors.toml), adding a new
+            # source file with 0% coverage and registering 0% in floors while existing
+            # file on main has 80% must be rejected at the CLI entry point.
+            git("checkout", "-b", "feat/bootstrap-with-new-zero")
+            rs_b = root / "crates" / "b" / "src" / "lib.rs"
+            rs_b.parent.mkdir(parents=True)
+            rs_b.write_text("pub fn b() {}\n", encoding="utf-8")
+            floors_path = root / ".config" / "coverage-floors.toml"
+            write_floors_toml(floors_path, {"crates/a/src/lib.rs": 80.0, "crates/b/src/lib.rs": 0.0})
+            cov_zero_new = write_cov_json({"crates/a/src/lib.rs": (8, 10), "crates/b/src/lib.rs": (0, 10)})
+
+            rc, out, err = run_cli(
+                ["--floors", str(floors_path), "--coverage-json", str(cov_zero_new), "--git-ratchet-ref", "main"]
+            )
+            self.assertEqual(rc, 1, msg=f"expected bootstrap new-file 0% to fail; stdout={out} stderr={err}")
+            self.assertIn("below", err)
+
+            # Raising the new file to meet the existing-file median (80%) passes bootstrap.
+            write_floors_toml(floors_path, {"crates/a/src/lib.rs": 80.0, "crates/b/src/lib.rs": 80.0})
+            cov_ok_new = write_cov_json({"crates/a/src/lib.rs": (8, 10), "crates/b/src/lib.rs": (8, 10)})
+            rc, out, err = run_cli(
+                ["--floors", str(floors_path), "--coverage-json", str(cov_ok_new), "--git-ratchet-ref", "main"]
+            )
+            self.assertEqual(rc, 0, msg=f"stdout={out}\nstderr={err}")
+            self.assertIn("bootstrap", out)
+
 
 def main(argv: list[str] | None = None, repo_root: Path | None = None) -> int:
     effective_root = REPO_ROOT if repo_root is None else repo_root
@@ -660,11 +761,17 @@ def main(argv: list[str] | None = None, repo_root: Path | None = None) -> int:
         print(f"coverage floors FAILED: {exc}", file=sys.stderr)
         return 1
 
-    ratchet_errors: list[str] = []
-    if prev_floors is not None:
-        ratchet_errors = check_ratchet(floors, prev_floors, set(all_sources))
+    effective_prev_floors = prev_floors
+    if effective_prev_floors is None:
+        base_sources = git_list_sources(effective_root, args.git_ratchet_ref.strip())
+        if base_sources:
+            effective_prev_floors = {path: val for path, val in floors.items() if path in base_sources}
 
-    failures, median_floor = check_coverage(measured, floors, all_sources, prev_floors=prev_floors)
+    ratchet_errors: list[str] = []
+    if effective_prev_floors is not None:
+        ratchet_errors = check_ratchet(floors, effective_prev_floors, set(all_sources))
+
+    failures, median_floor = check_coverage(measured, floors, all_sources, prev_floors=effective_prev_floors)
     all_errors = ratchet_errors + failures
     if all_errors:
         print(
