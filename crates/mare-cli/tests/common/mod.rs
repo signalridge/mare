@@ -845,7 +845,7 @@ impl<W: std::io::Write> TimedLineRpc<W> {
 /// The `mare` binary under test. Private on purpose (Fable batch 4 #3 / R10-c): every child
 /// `mare` starts through one of the named entry points below, which carry the offline guard, so
 /// a direct `Command::new(<binary>)` outside this module doesn't compile.
-fn mare_bin() -> &'static str {
+pub fn mare_bin() -> &'static str {
     ensure_test_offline();
     env!("CARGO_BIN_EXE_mare")
 }
