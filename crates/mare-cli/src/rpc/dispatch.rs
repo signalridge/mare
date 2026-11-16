@@ -576,7 +576,13 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
         }
         methods::SESSION_RESUME => {
             let sp: proto::SessionResumeParams = params_req(p).map_err(invalid)?;
-            let path = resolve_session(host, &sp.session).await.map_err(internal)?;
+            // a selector that names no session, several, or an archived one is the caller's
+            // argument error and keeps its message; anything else stays masked as internal
+            let path =
+                resolve_session(host, &sp.session).await.map_err(|e| match e.downcast_ref::<SelectorError>() {
+                    Some(SelectorError(message)) => invalid(message.clone()),
+                    None => internal(e),
+                })?;
             call_service(host, "session", "load", vec![J::String(path)]).await.map_err(internal)?;
             let info = call_service(host, "session", "info", vec![]).await.map_err(internal)?;
             track_active_session(conn, &info);
@@ -1394,6 +1400,18 @@ struct SessionCandidate {
     archived: bool,
 }
 
+/// A session selector the caller must fix (no match, ambiguous, archived, empty).
+#[derive(Debug)]
+struct SelectorError(String);
+
+impl std::fmt::Display for SelectorError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for SelectorError {}
+
 struct SessionHit {
     path: String,
     id: String,
@@ -1404,7 +1422,7 @@ struct SessionHit {
 fn refuse_if_archived(id: &str, archived: bool) -> Result<()> {
     if archived {
         let short: String = id.chars().take(8).collect();
-        anyhow::bail!("session `{short}` is archived — unarchive it first");
+        return Err(SelectorError(format!("session `{short}` is archived — unarchive it first")).into());
     }
     Ok(())
 }
@@ -1417,7 +1435,7 @@ where
     I: IntoIterator<Item = SessionCandidate>,
 {
     if s.is_empty() {
-        anyhow::bail!("no session given");
+        return Err(SelectorError("no session given".into()).into());
     }
     let norm_query = mare_store::index::normalize_title(s).to_lowercase();
     let mut hits: Vec<SessionHit> = Vec::new();
@@ -1439,7 +1457,7 @@ where
     }
 
     match hits.len() {
-        0 => anyhow::bail!("no session matches `{s}`"),
+        0 => Err(SelectorError(format!("no session matches `{s}`")).into()),
         1 => {
             let hit = hits.into_iter().next().expect("len == 1");
             refuse_if_archived(&hit.id, hit.archived)?;
@@ -1459,7 +1477,8 @@ where
                 })
                 .collect();
             let suffix = if n > 5 { ", …" } else { "" };
-            anyhow::bail!("`{s}` matches {n} sessions: {}{suffix} — give more of the id", desc.join(", "));
+            Err(SelectorError(format!("`{s}` matches {n} sessions: {}{suffix} — give more of the id", desc.join(", ")))
+                .into())
         }
     }
 }
@@ -1499,7 +1518,7 @@ fn resolve_session_from_service_entries(entries: &[J], s: &str) -> Result<String
 /// the `session` service).
 async fn resolve_session(host: &Host, s: &str) -> Result<String> {
     if s.is_empty() {
-        anyhow::bail!("no session given");
+        return Err(SelectorError("no session given".into()).into());
     }
     if s.contains('/') || s.contains('\\') || s.ends_with(".jsonl") {
         let p = s.to_string();
