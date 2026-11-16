@@ -88,16 +88,17 @@ SECTION_HEADER_RE = re.compile(
 )
 TEST_CMD_RE = re.compile(
     r"(?i)(?:"
-    r"\bcargo(?:-slot)?\s+(?:test|nextest)\b"
+    r"\bcargo(?:-slot)?\s+test\b"
+    r"|\bcargo(?:-slot)?\s+nextest\s+run\b"
     r"|\bnextest\s+run\b"
     r"|\b(?:pytest|unittest)\b"
-    r"|\bpython3?\s+(?:-m\s+(?:unittest|pytest)\b|[^\s;|&]+\.py\b)"
-    r"|\bjust\s+(?!fmt\b|lint\b|clippy\b|deny\b|shear\b|release\b|build\b)[A-Za-z_][A-Za-z0-9_-]*\b"
+    r"|\bpython3?\s+(?:-m\s+(?:unittest|pytest)\b|[^\s;|&]*(?:test_[^\s;|&]*|_test)\.py\b|[^\s;|&]+\.py\b(?=[^;&|]*\s--self-test\b))"
+    r"|\bjust\s+(?:test|check|accept|live|eval|tui-e2e)\b"
     r"|^(?:(?:ba)?sh\s+(?:\./)?|\./)?scripts/accept\.sh\b"
     r")"
 )
 UNEXECUTED_TEST_FLAG_RE = re.compile(
-    r"(?i)(?:(?:^|[\s(])(?:--no-run|--list)(?=$|[\s:,)])|\bnextest\s+list\b)"
+    r"(?i)(?:(?:^|[\s(])(?:--no-run|--list|--help|-h|--collect-only|--co|--dry-run|-n)(?=$|[\s:,)])|\bnextest\s+(?:list|archive|show-config)\b)"
 )
 NET_DIFF_RE = re.compile(r"(?im)^Net diff:\s*\+(\d+)\s*/\s*-(\d+)\b")
 
@@ -171,6 +172,7 @@ class CommitData:
     files: tuple[str, ...]
     added: int
     deleted: int
+    has_cargo_feature_change: bool = False
 
 
 def is_docs_only(files: tuple[str, ...]) -> bool:
@@ -185,7 +187,10 @@ def is_docs_only(files: tuple[str, ...]) -> bool:
     return True
 
 
-def classify_change_types(files: tuple[str, ...]) -> set[str]:
+def classify_change_types(
+    files: tuple[str, ...],
+    has_cargo_feature_change: bool = False,
+) -> set[str]:
     if is_docs_only(files):
         return {"docs"}
 
@@ -203,6 +208,8 @@ def classify_change_types(files: tuple[str, ...]) -> set[str]:
             types.add("persistence")
         if path in GLOBAL_FLAG_EXACT or path.startswith(GLOBAL_FLAG_PREFIXES):
             types.add("global_flag")
+    if has_cargo_feature_change:
+        types.add("global_flag")
     return types
 
 
@@ -283,19 +290,59 @@ def has_passing_result(line: str) -> bool:
     return False
 
 
-def is_executed_test_command(line: str) -> bool:
+def _just_recipe_runs_tests(
+    recipe_name: str,
+    recipes: dict[str, JustRecipe],
+    visited: frozenset[str] = frozenset(),
+) -> bool:
+    if recipe_name in visited:
+        return False
+    recipe = recipes.get(recipe_name)
+    if recipe is None:
+        return False
+    next_visited = visited | {recipe_name}
+    for body_line in recipe.body:
+        if body_line.startswith("#"):
+            continue
+        for segment in re.split(r";|&&|\|\|", body_line):
+            sub_cmd = JUST_SHELL_PREFIX_RE.sub("", segment.strip()).strip()
+            if sub_cmd and TEST_CMD_RE.search(sub_cmd) and not UNEXECUTED_TEST_FLAG_RE.search(sub_cmd):
+                return True
+    return any(_just_recipe_runs_tests(dep, recipes, next_visited) for dep in recipe.deps)
+
+
+def is_executed_test_command(line: str, repo_root: Path = ROOT) -> bool:
     """Return True if at least one command segment in line executes tests (not fmt/lint/--no-run)."""
     for segment in re.split(r"&&|\|\||;", line):
         seg = segment.strip().lstrip("`(")
         if not seg:
             continue
-        if TEST_CMD_RE.search(seg) and not UNEXECUTED_TEST_FLAG_RE.search(seg):
+        if UNEXECUTED_TEST_FLAG_RE.search(seg):
+            continue
+        if TEST_CMD_RE.search(seg):
             return True
+        if re.match(r"(?i)^just\s+", seg):
+            inv = _extract_just_invocation(seg)
+            if inv is not None and inv[0] not in {
+                "fmt",
+                "lint",
+                "clippy",
+                "deny",
+                "shear",
+                "release",
+                "build",
+                "bench",
+                "run",
+                "accept-remote",
+            }:
+                recipes = parse_justfile(repo_root / "justfile")
+                if _just_recipe_runs_tests(inv[0], recipes):
+                    return True
     return False
 
 
-def is_passing_command_line(line: str) -> bool:
-    return is_executed_test_command(line) and has_passing_result(line)
+def is_passing_command_line(line: str, repo_root: Path = ROOT) -> bool:
+    return is_executed_test_command(line, repo_root=repo_root) and has_passing_result(line)
 
 
 @dataclass(frozen=True)
@@ -591,7 +638,7 @@ def _is_full_suite_command_impl(
 
 
 def is_full_suite_command_line(line: str, repo_root: Path = ROOT) -> bool:
-    if not is_passing_command_line(line):
+    if not is_passing_command_line(line, repo_root=repo_root):
         return False
     return _is_full_suite_command_impl(line, repo_root=repo_root)
 
@@ -600,7 +647,10 @@ def validate_commit_evidence(commit: CommitData, repo_root: Path = ROOT) -> list
     """Return a list of violation messages; empty list means valid."""
     errors: list[str] = []
     msg = commit.message
-    change_types = classify_change_types(commit.files)
+    change_types = classify_change_types(
+        commit.files,
+        has_cargo_feature_change=commit.has_cargo_feature_change,
+    )
 
     if change_types == {"docs"}:
         if not TESTS_HEADER_RE.search(msg):
@@ -627,9 +677,9 @@ def validate_commit_evidence(commit: CommitData, repo_root: Path = ROOT) -> list
         ]
         for line, reason in bad_lines:
             errors.append(f"tests section contains non-passing result ({reason}): {line}")
-        if not any(is_executed_test_command(line) for line in tests_lines):
+        if not any(is_executed_test_command(line, repo_root=repo_root) for line in tests_lines):
             errors.append("tests section missing an executed test command")
-        if not any(is_passing_command_line(line) for line in tests_lines):
+        if not any(is_passing_command_line(line, repo_root=repo_root) for line in tests_lines):
             errors.append("tests section missing an observed passing test result (e.g. passed, exit 0)")
 
     # 3. Net diff
@@ -649,7 +699,10 @@ def validate_commit_evidence(commit: CommitData, repo_root: Path = ROOT) -> list
 
     # 4. Change-type-specific evidence (SPEC 3.7.1 row 16) — requires executed command + passing result
     def has_category_evidence(pattern: re.Pattern[str]) -> bool:
-        return any(is_passing_command_line(line) and pattern.search(line) for line in tests_lines)
+        return any(
+            is_passing_command_line(line, repo_root=repo_root) and pattern.search(line)
+            for line in tests_lines
+        )
 
     if "ui" in change_types and not has_category_evidence(SNAPSHOT_RE):
         errors.append("UI change missing passing snapshot command evidence (SPEC 3.7.1 row 13/16)")
@@ -682,23 +735,91 @@ def validate_commit_evidence(commit: CommitData, repo_root: Path = ROOT) -> list
     return errors
 
 
+CARGO_FEATURE_ATTR_RE = re.compile(
+    r"(?i)\b(?:default-)?features\s*=\s*(?:\[[^\]]*\]|true|false)"
+)
+CARGO_FEATURES_HEADER_RE = re.compile(r"^\s*\[features\]\s*(?:#.*)?$")
+
+
+def _is_cargo_manifest(path: str) -> bool:
+    return path == "Cargo.toml" or (path.startswith("crates/") and path.endswith("/Cargo.toml"))
+
+
+def _patch_has_cargo_feature_change(patch: str) -> bool:
+    in_features_section = False
+    in_multiline_features = False
+    minus_feats: list[str] = []
+    plus_feats: list[str] = []
+
+    def flush_hunk() -> bool:
+        nonlocal minus_feats, plus_feats
+        changed = sorted(minus_feats) != sorted(plus_feats)
+        minus_feats = []
+        plus_feats = []
+        return changed
+
+    for raw in patch.splitlines():
+        if raw.startswith("@@"):
+            if flush_hunk():
+                return True
+            in_features_section = "[features]" in raw
+            in_multiline_features = False
+            continue
+        if raw.startswith(("--- ", "+++ ", "diff ", "index ")):
+            continue
+        if raw.startswith(" "):
+            ctx = raw[1:]
+            stripped = ctx.strip()
+            if stripped.startswith("[") and stripped.endswith("]"):
+                in_features_section = bool(CARGO_FEATURES_HEADER_RE.match(stripped))
+                in_multiline_features = False
+            elif re.search(r"\bfeatures\s*=\s*\[[^\]]*$", stripped):
+                in_multiline_features = True
+            elif in_multiline_features and "]" in stripped:
+                in_multiline_features = False
+            continue
+        if raw.startswith(("-", "+")):
+            sign = raw[0]
+            body = raw[1:]
+            stripped = body.strip()
+            if CARGO_FEATURES_HEADER_RE.match(stripped) or in_features_section or in_multiline_features:
+                return True
+            feats = [re.sub(r"\s+", "", m.group(0)) for m in CARGO_FEATURE_ATTR_RE.finditer(body)]
+            if sign == "-":
+                minus_feats.extend(feats)
+            else:
+                plus_feats.extend(feats)
+    return flush_hunk()
+
+
+def _commit_diff_base_args(rev: str, repo_root: Path) -> list[str]:
+    out = subprocess.check_output(
+        ["git", "rev-list", "--parents", "-n", "1", rev],
+        cwd=repo_root,
+        text=True,
+    ).strip()
+    parts = out.split()
+    if len(parts) > 1:
+        # Compare explicitly against the first parent only (handles merge commits accurately).
+        return [parts[1], rev]
+    return ["--root", rev]
+
+
 def load_git_commit(rev: str, repo_root: Path = ROOT) -> CommitData:
     message = subprocess.check_output(
         ["git", "log", "-1", "--format=%B", rev],
         cwd=repo_root,
         text=True,
     )
+    diff_target = _commit_diff_base_args(rev, repo_root)
     numstat = subprocess.check_output(
         [
             "git",
             "diff-tree",
-            "-m",
             "--no-commit-id",
             "--numstat",
             "-r",
-            "--root",
-            "--first-parent",
-            rev,
+            *diff_target,
         ],
         cwd=repo_root,
         text=True,
@@ -718,11 +839,32 @@ def load_git_commit(rev: str, repo_root: Path = ROOT) -> CommitData:
             added += int(ins)
         if dels != "-":
             deleted += int(dels)
+
+    manifest_files = [p for p in files if _is_cargo_manifest(p)]
+    has_cargo_feature_change = False
+    if manifest_files:
+        patch = subprocess.check_output(
+            [
+                "git",
+                "diff-tree",
+                "--no-commit-id",
+                "-p",
+                "-U3",
+                *diff_target,
+                "--",
+                *manifest_files,
+            ],
+            cwd=repo_root,
+            text=True,
+        )
+        has_cargo_feature_change = _patch_has_cargo_feature_change(patch)
+
     return CommitData(
         message=message,
         files=tuple(files),
         added=added,
         deleted=deleted,
+        has_cargo_feature_change=has_cargo_feature_change,
     )
 
 
@@ -749,7 +891,12 @@ def check_revs(revs: list[str], repo_root: Path = ROOT) -> int:
     for rev in revs:
         commit = load_git_commit(rev, repo_root)
         errors = validate_commit_evidence(commit, repo_root=repo_root)
-        change_types = sorted(classify_change_types(commit.files))
+        change_types = sorted(
+            classify_change_types(
+                commit.files,
+                has_cargo_feature_change=commit.has_cargo_feature_change,
+            )
+        )
         if errors:
             any_failed = True
             print(
@@ -1560,6 +1707,26 @@ class CommitEvidenceSelfTests(unittest.TestCase):
                 check=True,
             )
             subprocess.run(["git", "checkout", "-q", "main"], cwd=repo, check=True)
+            (repo / "crates/mare-store/src").mkdir(parents=True)
+            (repo / "crates/mare-store/src/main_only.rs").write_text("pub fn m() {}\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=repo, check=True)
+            subprocess.run(
+                [
+                    "git",
+                    "commit",
+                    "-q",
+                    "-m",
+                    (
+                        "feat(store): main only\n\n"
+                        "Reference: crates/mare-store/src/main_only.rs:1\n\n"
+                        "Tests run:\n"
+                        "- cargo-slot test -p mare-store roundtrip (1 passed)\n\n"
+                        "Net diff: +1/-0\n"
+                    ),
+                ],
+                cwd=repo,
+                check=True,
+            )
             subprocess.run(
                 [
                     "git",
@@ -1574,7 +1741,8 @@ class CommitEvidenceSelfTests(unittest.TestCase):
                 check=True,
             )
             merged = load_git_commit("HEAD", repo_root=repo)
-            self.assertIn("crates/mare-tui/src/widget.rs", merged.files)
+            self.assertEqual(merged.files, ("crates/mare-tui/src/widget.rs",))
+            self.assertEqual((merged.added, merged.deleted), (1, 0))
             self.assertEqual(check_revs(["HEAD"], repo_root=repo), 1)
 
     def test_ui_classifies_binding_ui_node_and_picker_ui(self) -> None:
@@ -1639,6 +1807,105 @@ class CommitEvidenceSelfTests(unittest.TestCase):
                 check=True,
             )
             self.assertEqual(check_revs(["HEAD"], repo_root=repo), 0)
+
+    def test_cargo_toml_feature_change_requires_global_flag_while_version_bump_does_not(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            self._init_git_repo(repo)
+            (repo / "Cargo.toml").write_text(
+                '[workspace.dependencies]\n'
+                'serde = { version = "1.0.1", features = ["derive"] }\n'
+                'serde_json = { version = "1.0", features = ["preserve_order"] }\n',
+                encoding="utf-8",
+            )
+            subprocess.run(["git", "add", "Cargo.toml"], cwd=repo, check=True)
+            subprocess.run(
+                ["git", "commit", "-q", "-m", "chore: init\n\nReference: Cargo.toml:1\n\nTests run:\n- cargo-slot test --workspace (1 passed)\n- cargo-slot test -p mare-cli replay (1 passed)\n\nNet diff: +3/-0\n"],
+                cwd=repo,
+                check=True,
+            )
+
+            # 1. Version bump only (features unchanged) -> NOT global_flag
+            (repo / "Cargo.toml").write_text(
+                '[workspace.dependencies]\n'
+                'serde = { version = "1.0.2", features = ["derive"] }\n'
+                'serde_json = { version = "1.0", features = ["preserve_order"] }\n',
+                encoding="utf-8",
+            )
+            subprocess.run(["git", "add", "Cargo.toml"], cwd=repo, check=True)
+            subprocess.run(
+                [
+                    "git",
+                    "commit",
+                    "-q",
+                    "-m",
+                    (
+                        "chore(deps): bump serde version\n\n"
+                        "Reference: Cargo.toml:2\n\n"
+                        "Tests run:\n"
+                        "- cargo-slot test -p mare-shared (5 passed, 0 failed)\n\n"
+                        "Net diff: +1/-1\n"
+                    ),
+                ],
+                cwd=repo,
+                check=True,
+            )
+            self.assertEqual(check_revs(["HEAD"], repo_root=repo), 0)
+
+            # 2. Workspace-level feature change (arbitrary_precision) -> IS global_flag
+            (repo / "Cargo.toml").write_text(
+                '[workspace.dependencies]\n'
+                'serde = { version = "1.0.2", features = ["derive"] }\n'
+                'serde_json = { version = "1.0", features = ["preserve_order", "arbitrary_precision"] }\n',
+                encoding="utf-8",
+            )
+            subprocess.run(["git", "add", "Cargo.toml"], cwd=repo, check=True)
+            subprocess.run(
+                [
+                    "git",
+                    "commit",
+                    "-q",
+                    "-m",
+                    (
+                        "feat(deps): enable arbitrary_precision\n\n"
+                        "Reference: Cargo.toml:3\n\n"
+                        "Tests run:\n"
+                        "- cargo-slot test -p mare-shared (5 passed, 0 failed)\n\n"
+                        "Net diff: +1/-1\n"
+                    ),
+                ],
+                cwd=repo,
+                check=True,
+            )
+            self.assertEqual(check_revs(["HEAD"], repo_root=repo), 1)
+
+    def test_counter_rejects_non_test_python_just_and_nextest_subcommands(self) -> None:
+        cmds = (
+            "- python3 scripts/gen_options.py --check (exit 0)",
+            "- python3 scripts/gen_docs.py --check (exit 0)",
+            "- just bench --check (exit 0)",
+            "- just test --dry-run (exit 0)",
+            "- cargo nextest archive --archive-file out.tar.zst (exit 0)",
+            "- cargo nextest list --workspace (exit 0)",
+            "- cargo nextest run --help (exit 0)",
+            "- cargo test -- --list (exit 0)",
+            "- pytest --collect-only (exit 0)",
+        )
+        for cmd in cmds:
+            with self.subTest(cmd=cmd):
+                commit = CommitData(
+                    message=(
+                        "fix(core): sample\n\n"
+                        "Reference: crates/mare-shared/src/lib.rs:10\n\n"
+                        f"Tests run:\n{cmd}\n\n"
+                        "Net diff: +1/-1\n"
+                    ),
+                    files=("crates/mare-shared/src/lib.rs",),
+                    added=1,
+                    deleted=1,
+                )
+                errs = validate_commit_evidence(commit)
+                self.assertTrue(errs, f"expected non-test command {cmd!r} to be rejected")
 
 
 def run_self_test() -> int:
