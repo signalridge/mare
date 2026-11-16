@@ -21,8 +21,9 @@ return {
 		min_turn_ms = { type = "integer", default = 5000, desc = "Shortest turn that notifies." },
 		-- "auto" picks "native" on Windows outside Windows Terminal, where OSC notifications don't show
 		protocol = {
-			type = "enum",
-			choices = { "auto", "osc9", "osc777", "osc99", "bel", "native" },
+			-- a string, not an enum: the frontends' handling (mare-tui out.rs) is looser than the
+			-- documented values, so they are not a closed set yet
+			type = "string",
 			default = "auto",
 			desc = 'Notification protocol; "bel" is just the bell, "native" a desktop notification.',
 		},
