@@ -143,7 +143,8 @@ function LlmService:cancel_side_requests(session_id) end
 function LlmService:side_requests_pending(session_id) end
 ---@param p mare.Provider
 function LlmService:register_provider(p) end
----@return mare.Provider[]
+--- What each registered provider is, as data (never its functions).
+---@return {name: string, label?: string, login: boolean, login_label?: string, default_model?: string, no_key: boolean, configured: boolean}[]
 function LlmService:providers() end
 --- A provider's merged config (`mare.config.providers[name]`); may carry secrets.
 ---@param name string

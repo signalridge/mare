@@ -66,7 +66,8 @@ return function(D)
 	function llm.provider(_, _, name)
 		return providers[name]
 	end
-	function llm.providers(_, _)
+	-- the registered providers themselves (their functions included), for this plugin's own code
+	local function all_providers()
 		local out = {}
 		for _, p in pairs(providers) do
 			out[#out + 1] = p
@@ -74,6 +75,31 @@ return function(D)
 		table.sort(out, function(a, b)
 			return a.name < b.name
 		end)
+		return out
+	end
+	D.all_providers = all_providers
+
+	--- providers() -> a data projection of each provider (name, label, whether it can log in,
+	--- whether it is configured), never the provider's functions: callers acting for a peer may
+	--- read this, and a provider's stream/login functions must not leave the llm service
+	function llm.providers(_, _)
+		local out = {}
+		for _, p in ipairs(all_providers()) do
+			local configured = true
+			if p.is_configured then
+				local ok, result = pcall(p.is_configured)
+				configured = ok and result == true
+			end
+			out[#out + 1] = {
+				name = p.name,
+				label = p.label,
+				login = p.login ~= nil,
+				login_label = p.login_label,
+				default_model = p.default_model,
+				no_key = p.no_key == true,
+				configured = configured,
+			}
+		end
 		return out
 	end
 
@@ -195,7 +221,7 @@ return function(D)
 		local m = self:resolve(caller, state.model)
 		if not m then
 			-- fall back to the first provider that reports being configured
-			for _, p in ipairs(self:providers(caller)) do
+			for _, p in ipairs(all_providers()) do
 				if p.default_model and (not p.is_configured or p.is_configured()) then
 					m = self:resolve(caller, p.name .. "/" .. p.default_model)
 					if m and not m.unavailable and (not p.unavailable_for or not p.unavailable_for(m)) then
@@ -464,7 +490,7 @@ return function(D)
 		then
 			state.model = nil
 			m = nil
-			for _, candidate in ipairs(self:providers(caller)) do
+			for _, candidate in ipairs(all_providers()) do
 				if candidate.default_model and (not candidate.is_configured or candidate.is_configured()) then
 					local model = self:resolve(caller, candidate.name .. "/" .. candidate.default_model)
 					if

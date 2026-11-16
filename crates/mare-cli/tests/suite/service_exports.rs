@@ -741,3 +741,30 @@ async fn empty_tables_take_the_shape_the_contract_declares() {
     })
     .await
 }
+
+/// llm.providers is a peer-readable operation: it gives each provider as data, never the
+/// provider's own functions (stream, login, credentials), which work done for a peer must not
+/// reach (API2c 2).
+#[tokio::test]
+async fn llm_providers_are_data_without_the_providers_functions() {
+    local(async {
+        let env = TestEnv::new().await;
+        let host = env.host().faux(json!([])).build().await;
+        expose(&host);
+        let functions: i64 = eval(
+            &host,
+            r#"local n = 0
+               for _, p in ipairs(C:inject('llm'):providers()) do
+                 for _, v in pairs(p) do if type(v) == 'function' then n = n + 1 end end
+               end
+               return n"#,
+        )
+        .await;
+        assert_eq!(functions, 0);
+        let faux: String =
+            eval(&host, "for _, p in ipairs(C:inject('llm'):providers()) do if p.name == 'faux' then return tostring(p.configured) end end").await;
+        assert_eq!(faux, "true");
+        host.shutdown().await;
+    })
+    .await
+}

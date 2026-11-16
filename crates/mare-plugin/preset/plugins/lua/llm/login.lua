@@ -82,7 +82,7 @@ return function(D)
 					tostring(name),
 					(function()
 						local n = {}
-						for _, x in ipairs(llm.providers(llm, caller)) do
+						for _, x in ipairs(D.all_providers()) do
 							if x.login then
 								n[#n + 1] = x.name
 							end
@@ -158,7 +158,7 @@ return function(D)
 	function llm.logged_in(_, caller)
 		local t = read_auth() or {}
 		local out = {}
-		for _, p in ipairs(llm.providers(llm, caller)) do
+		for _, p in ipairs(D.all_providers()) do
 			for _, key in ipairs(auth_keys(p.name)) do
 				if t[key] ~= nil then
 					out[#out + 1] = p.name

@@ -103,7 +103,7 @@ return function(D)
 	--- expires, source, overridden = { source, ... }, hint }
 	local function login_status(caller)
 		local rows = {}
-		for _, p in ipairs(llm.providers(llm, caller)) do
+		for _, p in ipairs(D.all_providers()) do
 			-- asking the provider first registers its default variable names
 			local configured = p.is_configured and p.is_configured()
 			local srcs = llm.credential_sources(llm, caller, p.name)
@@ -185,7 +185,7 @@ return function(D)
 	--- key command), or the current model's provider is keyless or has no login of its own
 	--- (onboarding trigger)
 	function llm.has_credentials(_, caller)
-		for _, p in ipairs(llm.providers(llm, caller)) do
+		for _, p in ipairs(D.all_providers()) do
 			if not p.no_key and (not p.is_configured or p.is_configured()) then
 				return true
 			end
