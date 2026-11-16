@@ -21,7 +21,9 @@ impl Owner {
 }
 
 /// Attach to public Ctx cleanup and session replacement. One cleanup group per caller ctx.
-pub fn bind_owner(lua: &Lua, ctx: &AnyUserData, client: &PeerClient) -> mlua::Result<()> {
+/// `ctx`: the plugin's ctx, a kernel-held Ctx userdata or (CK-2 cordis tree) the transition
+/// layer's table; both answer `id` and `on_dispose`.
+pub fn bind_owner(lua: &Lua, ctx: &impl ObjectLike, client: &PeerClient) -> mlua::Result<()> {
     let id: u64 = ctx.get("id")?;
     if lua.app_data_ref::<Owners>().is_none() {
         lua.set_app_data(Owners::default());
@@ -141,7 +143,7 @@ impl UserData for PeerClient {
     }
 }
 
-fn session_identity(owner: &AnyUserData) -> mlua::Result<Option<(String, Option<String>)>> {
+fn session_identity(owner: &impl ObjectLike) -> mlua::Result<Option<(String, Option<String>)>> {
     let session: Option<Table> = owner.get("session")?;
     let Some(session) = session else {
         return Ok(None);
@@ -152,10 +154,43 @@ fn session_identity(owner: &AnyUserData) -> mlua::Result<Option<(String, Option<
     Ok(id.map(|id| (id, generation)))
 }
 
+/// The owner argument of `mare.peers.connect`, in either shape.
+enum CtxArg {
+    Table(Table),
+    UserData(AnyUserData),
+}
+
+impl CtxArg {
+    fn session_identity(&self) -> mlua::Result<Option<(String, Option<String>)>> {
+        match self {
+            Self::Table(t) => session_identity(t),
+            Self::UserData(ud) => session_identity(ud),
+        }
+    }
+
+    fn bind(&self, lua: &Lua, client: &PeerClient) -> mlua::Result<()> {
+        match self {
+            Self::Table(t) => bind_owner(lua, t, client),
+            Self::UserData(ud) => bind_owner(lua, ud, client),
+        }
+    }
+}
+
 pub fn install(lua: &Lua, peers: &Table) -> mlua::Result<()> {
     peers.set(
         "connect",
-        lua.create_async_function(|lua, (owner, target, opts): (AnyUserData, Value, Option<Table>)| async move {
+        lua.create_async_function(|lua, (owner, target, opts): (Value, Value, Option<Table>)| async move {
+            // the plugin's ctx: a Ctx userdata, or a table on the cordis tree (CK-2)
+            let owner = match owner {
+                Value::Table(t) => CtxArg::Table(t),
+                Value::UserData(ud) => CtxArg::UserData(ud),
+                other => {
+                    return Err(mlua::Error::runtime(format!(
+                        "mare.peers.connect needs the plugin's ctx, got {}",
+                        other.type_name()
+                    )));
+                }
+            };
             let target: Target = serde_json::from_value(lua_to_json(&lua, target)?).map_err(mlua::Error::external)?;
             if let Err(error) = crate::exec_ctx::refuse_deny_read(&lua, "mare.peers.connect") {
                 return output(&lua, Err(ClientError::new("permission_denied", error.to_string())));
@@ -167,16 +202,16 @@ pub fn install(lua: &Lua, peers: &Table) -> mlua::Result<()> {
             if let Err(error) = crate::exec_ctx::check(&lua, "network", &format!("unix:{path}")) {
                 return output(&lua, Err(ClientError::new("permission_denied", error.to_string())));
             }
-            let identity = session_identity(&owner)?;
+            let identity = owner.session_identity()?;
             match PeerClient::connect(target, path, options(&opts)?).await {
                 Ok(mut client) => {
-                    let current = session_identity(&owner)?;
+                    let current = owner.session_identity()?;
                     if current != identity {
                         client.close().await;
                         return output(&lua, Err(ClientError::new("stale", "Session changed while connecting")));
                     }
                     client.source_session_id = current.map(|(id, _)| id);
-                    if let Err(error) = bind_owner(&lua, &owner, &client) {
+                    if let Err(error) = owner.bind(&lua, &client) {
                         client.close().await;
                         return Err(error);
                     }
