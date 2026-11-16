@@ -579,14 +579,21 @@ run_release_faux_absent() {
 	python3 scripts/check_seams.py --verify-faux-absent "$target_dir/release/$mare_bin_name" || return 1
 	# Register the deterministic path atomically before creating the directory so
 	# cleanup_accept removes it even if SIGINT/SIGTERM lands right after mkdir.
+	# Never register or delete a path that already existed before mkdir.
 	faux_target="$target_dir/faux-target.${work##*/mare-accept.}"
+	if [ -e "$faux_target" ] || [ -L "$faux_target" ]; then
+		echo "accept: faux target path already exists: $faux_target" >&2
+		faux_target=""
+		return 1
+	fi
 	if ! { printf '%s\n' "$faux_target" >"$work/faux_target.tmp" && mv "$work/faux_target.tmp" "$work/faux_target"; }; then
 		rm -f "$work/faux_target.tmp"
 		faux_target=""
 		return 1
 	fi
 	if ! mkdir "$faux_target"; then
-		cleanup_faux_target
+		rm -f "$work/faux_target"
+		faux_target=""
 		return 1
 	fi
 	step_rc=0

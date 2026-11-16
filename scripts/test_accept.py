@@ -2217,6 +2217,85 @@ if "--rpc" in sys.argv:
             self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("failed to remove faux target dir", result.stdout + result.stderr)
 
+    @unittest.skipIf(WINDOWS, "POSIX shell mktemp wrapper is Unix-only")
+    def test_release_faux_target_collision_does_not_delete_preexisting_dir(self):
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root)
+            scripts = root / "scripts"
+            scripts.mkdir()
+            shutil.copyfile(Path(__file__).with_name("accept.sh"), scripts / "accept.sh")
+            (scripts / "check_seams.py").write_text("import sys; sys.exit(0)\n")
+
+            commands = root / "bin"
+            commands.mkdir()
+            for name in (
+                "cargo",
+                "cargo-nextest",
+                "cargo-deny",
+                "stylua",
+                "lua-language-server",
+                "ast-grep",
+                "lua",
+            ):
+                cmd = commands / name
+                cmd.write_text("#!/bin/sh\nexit 0\n")
+                cmd.chmod(0o755)
+            py_cmd = commands / "python3"
+            py_cmd.write_text(f'#!/bin/sh\nexec "{shell_path(sys.executable)}" "$@"\n')
+            py_cmd.chmod(0o755)
+
+            real_mktemp = shutil.which("mktemp")
+            self.assertIsNotNone(real_mktemp, "mktemp must exist on PATH")
+            mktemp_cmd = commands / "mktemp"
+            mktemp_cmd.write_text(
+                "#!/bin/sh\n"
+                'for arg in "$@"; do\n'
+                '  case "$arg" in\n'
+                '    *mare-accept.*)\n'
+                '      dir="${arg%/*}/mare-accept.COLLIDE"\n'
+                '      mkdir -p "$dir" || exit 1\n'
+                '      chmod 700 "$dir" || exit 1\n'
+                '      printf "%s\\n" "$dir"\n'
+                "      exit 0\n"
+                "      ;;\n"
+                "  esac\n"
+                "done\n"
+                f'exec "{shell_path(real_mktemp)}" "$@"\n'
+            )
+            mktemp_cmd.chmod(0o755)
+
+            target_dir = root / "target"
+            (target_dir / "release").mkdir(parents=True)
+            (target_dir / "release" / "mare").write_text("#!/bin/sh\nexit 0\n")
+
+            colliding_dir = target_dir / "faux-target.COLLIDE"
+            colliding_dir.mkdir(parents=True)
+            sentinel = colliding_dir / "keep-me"
+            sentinel.write_text("do-not-delete\n")
+
+            env = dict(
+                os.environ,
+                HOME=shell_path(root / "home"),
+                PATH=os.pathsep.join((str(commands), os.environ["PATH"])),
+                CARGO_TARGET_DIR=shell_path(target_dir),
+                MBX_DISABLE="1",
+                MARE_ACCEPT_MIN_FREE_GB="0",
+            )
+            result = subprocess.run(
+                ["sh", "scripts/accept.sh", "--release", "--steps", "release faux absent", "--allow-no-git"],
+                cwd=root,
+                check=False,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+
+            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertTrue(colliding_dir.exists(), "pre-existing colliding directory was deleted")
+            self.assertTrue(sentinel.exists(), "sentinel file inside pre-existing colliding directory was deleted")
+            self.assertEqual(sentinel.read_text(), "do-not-delete\n")
+
 
 if __name__ == "__main__":
     unittest.main()
