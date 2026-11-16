@@ -7,69 +7,110 @@ use sha2::{Digest, Sha256};
 
 use mare_shared::lua::{json_to_lua, json_to_lua_lossless, lua_to_json, nil_err, rt_err, strict_lua_to_json};
 
-// Unlike serde_json::Value's object visitor, retain the fact that a key occurred twice.
-// Keys are compared after JSON unescaping, including at every nested object depth.
-struct UniqueJson(serde_json::Value);
+// Parse JSON while rejecting duplicate object members (after JSON unescaping) at every depth.
+// Objects and arrays are walked directly so `{"$serde_json::private::Number":"1"}` stays an
+// object instead of triggering serde_json/arbitrary_precision's internal number-map token, while
+// genuine JSON numbers still use serde_json's arbitrary-precision scalar parser.
+// Match serde_json's default recursion limit: 127 nested containers pass, 128th fails.
+const MAX_JSON_DEPTH: usize = 127;
 
-impl<'de> serde::Deserialize<'de> for UniqueJson {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct Visitor;
-        impl<'de> serde::de::Visitor<'de> for Visitor {
-            type Value = UniqueJson;
-            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("JSON without duplicate object members")
+fn skip_json_ws(bytes: &[u8], pos: &mut usize) {
+    while *pos < bytes.len() && matches!(bytes[*pos], b' ' | b'\t' | b'\n' | b'\r') {
+        *pos += 1;
+    }
+}
+
+fn parse_scalar<T: serde::de::DeserializeOwned>(bytes: &[u8], pos: &mut usize) -> Result<T, String> {
+    let mut stream = serde_json::Deserializer::from_slice(&bytes[*pos..]).into_iter::<T>();
+    let value = match stream.next() {
+        Some(Ok(v)) => v,
+        Some(Err(e)) => return Err(e.to_string()),
+        None => return Err("EOF while parsing a value".to_string()),
+    };
+    *pos += stream.byte_offset();
+    Ok(value)
+}
+
+fn parse_unique_value(bytes: &[u8], pos: &mut usize, depth: usize) -> Result<serde_json::Value, String> {
+    skip_json_ws(bytes, pos);
+    let Some(&byte) = bytes.get(*pos) else {
+        return Err("EOF while parsing a value".to_string());
+    };
+    match byte {
+        b'{' => {
+            if depth >= MAX_JSON_DEPTH {
+                return Err("recursion limit exceeded".to_string());
             }
-            fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
-                Ok(UniqueJson(serde_json::Value::Null))
+            *pos += 1;
+            skip_json_ws(bytes, pos);
+            let mut values = serde_json::Map::new();
+            if bytes.get(*pos) == Some(&b'}') {
+                *pos += 1;
+                return Ok(serde_json::Value::Object(values));
             }
-            fn visit_bool<E: serde::de::Error>(self, value: bool) -> Result<Self::Value, E> {
-                Ok(UniqueJson(value.into()))
-            }
-            fn visit_i64<E: serde::de::Error>(self, value: i64) -> Result<Self::Value, E> {
-                Ok(UniqueJson(value.into()))
-            }
-            fn visit_u64<E: serde::de::Error>(self, value: u64) -> Result<Self::Value, E> {
-                Ok(UniqueJson(value.into()))
-            }
-            fn visit_f64<E: serde::de::Error>(self, value: f64) -> Result<Self::Value, E> {
-                serde_json::Number::from_f64(value)
-                    .map(|n| UniqueJson(n.into()))
-                    .ok_or_else(|| E::custom("non-finite JSON number"))
-            }
-            fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Self::Value, E> {
-                Ok(UniqueJson(value.into()))
-            }
-            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-                let mut values = Vec::new();
-                while let Some(UniqueJson(value)) = seq.next_element()? {
-                    values.push(value);
+            loop {
+                skip_json_ws(bytes, pos);
+                if bytes.get(*pos) != Some(&b'"') {
+                    return Err("expected JSON object key string".to_string());
                 }
-                Ok(UniqueJson(values.into()))
-            }
-            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                let mut values = serde_json::Map::new();
-                while let Some(key) = map.next_key::<String>()? {
-                    // serde_json/arbitrary_precision encodes numbers through a single-entry map.
-                    if key == "$serde_json::private::Number" && values.is_empty() {
-                        let raw = map.next_value::<String>()?;
-                        if map.next_key::<serde::de::IgnoredAny>()?.is_some() {
-                            return Err(serde::de::Error::custom("unexpected extra key in number"));
-                        }
-                        let num: serde_json::Number =
-                            raw.parse().map_err(|e| serde::de::Error::custom(format!("invalid JSON number: {e}")))?;
-                        return Ok(UniqueJson(serde_json::Value::Number(num)));
-                    }
-                    let UniqueJson(value) = map.next_value()?;
-                    if values.contains_key(&key) {
-                        return Err(serde::de::Error::custom(format!("duplicate JSON member: {key}")));
-                    }
-                    values.insert(key, value);
+                let key: String = parse_scalar(bytes, pos)?;
+                if values.contains_key(&key) {
+                    return Err(format!("duplicate JSON member: {key}"));
                 }
-                Ok(UniqueJson(values.into()))
+                skip_json_ws(bytes, pos);
+                if bytes.get(*pos) != Some(&b':') {
+                    return Err("expected ':' after JSON object key".to_string());
+                }
+                *pos += 1;
+                let value = parse_unique_value(bytes, pos, depth + 1)?;
+                values.insert(key, value);
+                skip_json_ws(bytes, pos);
+                match bytes.get(*pos) {
+                    Some(b',') => *pos += 1,
+                    Some(b'}') => {
+                        *pos += 1;
+                        return Ok(serde_json::Value::Object(values));
+                    }
+                    _ => return Err("expected ',' or '}' in JSON object".to_string()),
+                }
             }
         }
-        deserializer.deserialize_any(Visitor)
+        b'[' => {
+            if depth >= MAX_JSON_DEPTH {
+                return Err("recursion limit exceeded".to_string());
+            }
+            *pos += 1;
+            skip_json_ws(bytes, pos);
+            let mut values = Vec::new();
+            if bytes.get(*pos) == Some(&b']') {
+                *pos += 1;
+                return Ok(serde_json::Value::Array(values));
+            }
+            loop {
+                values.push(parse_unique_value(bytes, pos, depth + 1)?);
+                skip_json_ws(bytes, pos);
+                match bytes.get(*pos) {
+                    Some(b',') => *pos += 1,
+                    Some(b']') => {
+                        *pos += 1;
+                        return Ok(serde_json::Value::Array(values));
+                    }
+                    _ => return Err("expected ',' or ']' in JSON array".to_string()),
+                }
+            }
+        }
+        _ => parse_scalar(bytes, pos),
     }
+}
+
+fn parse_unique_json(bytes: &[u8]) -> Result<serde_json::Value, String> {
+    let mut pos = 0;
+    let value = parse_unique_value(bytes, &mut pos, 0)?;
+    skip_json_ws(bytes, &mut pos);
+    if pos != bytes.len() {
+        return Err("trailing characters after JSON value".to_string());
+    }
+    Ok(value)
 }
 
 struct OutputSchema {
@@ -157,8 +198,8 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     )?;
     json.set(
         "decode_unique",
-        lua.create_function(|lua, s: mlua::LuaString| match serde_json::from_slice::<UniqueJson>(&s.as_bytes()) {
-            Ok(UniqueJson(v)) => Ok(MultiValue::from_vec(vec![json_to_lua(lua, &v)?])),
+        lua.create_function(|lua, s: mlua::LuaString| match parse_unique_json(&s.as_bytes()) {
+            Ok(v) => Ok(MultiValue::from_vec(vec![json_to_lua(lua, &v)?])),
             Err(e) => nil_err(lua, e),
         })?,
     )?;
@@ -291,7 +332,7 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::UniqueJson;
+    use super::parse_unique_json;
 
     #[test]
     fn unique_json_rejects_literal_escaped_and_nested_duplicates() {
@@ -300,21 +341,27 @@ mod tests {
             r#"{"decision":"deny","\u0064ecision":"allow"}"#,
             r#"{"nested":[{"reason":"one","reason":"two"}]}"#,
             r#"{"a":1,"a":1}"#,
+            r#"{"$serde_json::private::Number":"1","\u0024serde_json::private::Number":"2"}"#,
         ] {
-            assert!(serde_json::from_str::<UniqueJson>(source).is_err(), "accepted {source}");
+            assert!(parse_unique_json(source.as_bytes()).is_err(), "accepted {source}");
         }
         let source = r#"{"decision":"deny","nested":[null,true,-1,1.5,"string",{}]}"#;
         assert_eq!(
-            serde_json::from_str::<UniqueJson>(source).unwrap().0,
+            parse_unique_json(source.as_bytes()).unwrap(),
             serde_json::from_str::<serde_json::Value>(source).unwrap()
         );
         for num in ["0.5", "-123.456", "9007199254740993", "200000000000000000000000000000000000004"] {
             assert_eq!(
-                serde_json::from_str::<UniqueJson>(num).unwrap().0,
+                parse_unique_json(num.as_bytes()).unwrap(),
                 serde_json::from_str::<serde_json::Value>(num).unwrap(),
                 "number mismatch for {num}"
             );
         }
+        let marker_obj = parse_unique_json(br#"{"$serde_json::private::Number":"1"}"#).unwrap();
+        assert_eq!(
+            marker_obj.as_object().and_then(|m| m.get("$serde_json::private::Number")).and_then(|v| v.as_str()),
+            Some("1")
+        );
     }
 
     #[test]
@@ -341,5 +388,118 @@ mod tests {
             .eval()
             .unwrap();
         assert!(ok);
+    }
+
+    #[test]
+    fn lua_decode_unique_keeps_serde_private_number_object_as_table() {
+        let lua = mlua::Lua::new();
+        let mare = lua.create_table().unwrap();
+        super::install(&lua, &mare).unwrap();
+        lua.globals().set("mare", mare).unwrap();
+
+        let ok: bool = lua
+            .load(
+                r#"
+                local obj = mare.json.decode_unique('{"$serde_json::private::Number":"1"}')
+                assert(type(obj) == "table", "expected table, got " .. type(obj))
+                assert(obj["$serde_json::private::Number"] == "1", "expected string '1'")
+
+                local multi = mare.json.decode_unique('{"$serde_json::private::Number":"1","a":2}')
+                assert(type(multi) == "table" and multi["$serde_json::private::Number"] == "1" and multi.a == 2)
+
+                local non_num = mare.json.decode_unique('{"$serde_json::private::Number":"not-a-number"}')
+                assert(type(non_num) == "table" and non_num["$serde_json::private::Number"] == "not-a-number")
+
+                local int_val = mare.json.decode_unique('{"$serde_json::private::Number":123}')
+                assert(type(int_val) == "table" and int_val["$serde_json::private::Number"] == 123)
+
+                local nested = mare.json.decode_unique('{"x":{"$serde_json::private::Number":"1.5"},"y":1.5}')
+                assert(type(nested.x) == "table" and nested.x["$serde_json::private::Number"] == "1.5")
+                assert(type(nested.y) == "number" and nested.y == 1.5)
+
+                local dup, err = mare.json.decode_unique('{"$serde_json::private::Number":"1","$serde_json::private::Number":"2"}')
+                assert(dup == nil and tostring(err):find("duplicate JSON member", 1, true))
+                return true
+            "#,
+            )
+            .eval()
+            .unwrap();
+        assert!(ok);
+    }
+
+    fn nested_json_array(depth: usize) -> String {
+        format!("{}0{}", "[".repeat(depth), "]".repeat(depth))
+    }
+
+    fn nested_json_object(depth: usize) -> String {
+        format!("{}0{}", r#"{"a":"#.repeat(depth), "}".repeat(depth))
+    }
+
+    fn nested_json_mixed(depth: usize) -> String {
+        let mut prefix = String::new();
+        let mut closers = Vec::with_capacity(depth);
+        for i in 0..depth {
+            if i % 2 == 0 {
+                prefix.push_str(r#"{"a":"#);
+                closers.push('}');
+            } else {
+                prefix.push('[');
+                closers.push(']');
+            }
+        }
+        let suffix: String = closers.into_iter().rev().collect();
+        format!("{prefix}0{suffix}")
+    }
+
+    #[test]
+    fn unique_json_matches_serde_json_depth_limit_127_ok_128_err() {
+        assert_eq!(nested_json_mixed(2), r#"{"a":[0]}"#);
+        assert_eq!(nested_json_mixed(3), r#"{"a":[{"a":0}]}"#);
+
+        for (kind, make) in [
+            ("array", nested_json_array as fn(usize) -> String),
+            ("object", nested_json_object as fn(usize) -> String),
+            ("mixed", nested_json_mixed as fn(usize) -> String),
+        ] {
+            let ok_127 = make(127);
+            assert!(
+                serde_json::from_str::<serde_json::Value>(&ok_127).is_ok(),
+                "serde_json should accept 127-deep {kind}"
+            );
+            assert!(parse_unique_json(ok_127.as_bytes()).is_ok(), "parse_unique_json should accept 127-deep {kind}");
+
+            let err_128 = make(128);
+            let serde_err = serde_json::from_str::<serde_json::Value>(&err_128)
+                .expect_err(&format!("serde_json should reject 128-deep {kind}"));
+            assert!(
+                serde_err.to_string().contains("recursion limit exceeded"),
+                "serde_json 128-deep {kind} must fail due to recursion limit, got: {serde_err}"
+            );
+            let unique_err = parse_unique_json(err_128.as_bytes())
+                .expect_err(&format!("parse_unique_json should reject 128-deep {kind}"));
+            assert!(
+                unique_err.contains("recursion limit exceeded"),
+                "parse_unique_json 128-deep {kind} must fail due to recursion limit, got: {unique_err}"
+            );
+        }
+
+        let lua = mlua::Lua::new();
+        let mare = lua.create_table().unwrap();
+        super::install(&lua, &mare).unwrap();
+        lua.globals().set("mare", mare).unwrap();
+        let decode_fn: mlua::Function = lua.load("return mare.json.decode_unique").eval().unwrap();
+        for (kind, make) in [
+            ("array", nested_json_array as fn(usize) -> String),
+            ("object", nested_json_object as fn(usize) -> String),
+            ("mixed", nested_json_mixed as fn(usize) -> String),
+        ] {
+            let (val, err): (mlua::Value, Option<String>) = decode_fn.call(make(127)).unwrap();
+            assert!(!matches!(val, mlua::Value::Nil), "Lua decode_unique should accept 127-deep {kind}: {err:?}");
+            let (val, err): (mlua::Value, Option<String>) = decode_fn.call(make(128)).unwrap();
+            assert!(
+                matches!(val, mlua::Value::Nil) && err.as_deref().is_some_and(|e| e.contains("recursion limit")),
+                "Lua decode_unique should reject 128-deep {kind}, got val={val:?}, err={err:?}"
+            );
+        }
     }
 }
