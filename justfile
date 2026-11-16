@@ -131,3 +131,12 @@ live *args:
     else
         cargo test -p mare-cli --test all -- --ignored --nocapture live:: {{args}}
     fi
+
+# record sanitized opencode-go SSE fixtures (tool call, compaction, session resume) into crates/mare-cli/tests/fixtures/recorded/
+record *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    OPENCODE_API_KEY="$(gopass show --password opencode-go/api_key)"
+    export OPENCODE_API_KEY
+    cargo build -p mare-cli --bin mare
+    python3 scripts/record_opencode_go.py {{args}}

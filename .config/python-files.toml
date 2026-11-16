@@ -77,6 +77,11 @@ path = "scripts/tui_e2e.py"
 category = "manual"
 max_lines = 291
 
+[[file]]
+path = "scripts/record_opencode_go.py"
+category = "manual"
+max_lines = 572
+
 # --- Migrating to Rust (M11-LANG) ---
 
 [[file]]
