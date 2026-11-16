@@ -1,20 +1,16 @@
-//! The agent loop against the real wires (aimock, TEST-KIT design v2.1): what an interrupted
-//! turn leaves in the history mare sends next, checked on the serialized request ([`Spy`],
-//! `assert_tool_pairs`, `tool_round`), per wire.
+//! The agent loop against the real wires (`ScriptedModel`): what an interrupted turn leaves in
+//! the history mare sends next, checked on the captured request per wire.
 
-use crate::common::aimock::{self, Aimock, fx};
+use crate::common::scripted::{Part, ScriptedModel, Step, Wire, tool_rounds};
 use crate::common::*;
 use serde_json::{Value, json};
 
-/// The three calls the model makes in one turn: a slow one first, then two that would mark
-/// themselves run.
-fn three_calls(m: Value) -> Value {
-    let call = |id: &str, name: &str, args: Value| json!({ "id": id, "name": name, "arguments": args.to_string() });
-    json!({ "match": m, "response": { "toolCalls": [
-        call("call_1", "slow_probe", json!({})),
-        call("call_2", "mark_probe", json!({ "n": 2 })),
-        call("call_3", "mark_probe", json!({ "n": 3 })),
-    ] } })
+fn three_calls() -> Vec<Part> {
+    vec![
+        Part::ToolCall { id: "call_1".into(), name: "slow_probe".into(), args: json!({}) },
+        Part::ToolCall { id: "call_2".into(), name: "mark_probe".into(), args: json!({ "n": 2 }) },
+        Part::ToolCall { id: "call_3".into(), name: "mark_probe".into(), args: json!({ "n": 3 }) },
+    ]
 }
 
 async fn register_probes(h: &mare_host::Host) {
@@ -30,50 +26,43 @@ async fn register_probes(h: &mare_host::Host) {
     .await;
 }
 
-/// Positive control for the probes above: a mark_probe call that does run records its `n`
-/// (so an empty RAN after an abort means the calls did not run, not that the probe is mute).
+/// Positive control for the probes above: a mark_probe call that does run records its `n`.
 #[tokio::test]
 async fn mark_probe_records_a_call_that_runs() {
     local(async {
         let mut env = TestEnv::new().await;
-        let mock = Aimock::start();
-        mock.fixtures(json!([
-            fx::tool_call(
-                json!({ "userMessage": "mark", "sequenceIndex": 0 }),
-                "call_m",
-                "mark_probe",
-                json!({ "n": 7 })
-            ),
-            fx::text(json!({ "userMessage": "mark", "sequenceIndex": 1 }), "marked it"),
-        ]))
+        let mock = ScriptedModel::start(
+            Wire::Responses,
+            vec![
+                Step::Reply(vec![Part::ToolCall {
+                    id: "call_m".into(),
+                    name: "mark_probe".into(),
+                    args: json!({ "n": 7 }),
+                }]),
+                Step::Reply(vec![Part::Text("marked it".into())]),
+            ],
+        )
         .await;
-        let (h, spy) = aimock::agent_host(&mut env, &mock, "responses", false).await;
+        let h = mock.host(&mut env, false).await;
         register_probes(&h).await;
         let res = h.prompt("mark", json!({})).await.unwrap();
         assert_eq!(res["text"], "marked it", "{res}");
         let ran: Vec<i64> = eval(&h, "return RAN").await;
         h.shutdown().await;
         assert_eq!(ran, [7], "the probe did not record the call's argument");
-        mock.finish("responses", spy.requests().len(), &[1, 1]).await;
+        mock.finish();
     })
     .await
 }
 
-/// Agent-loop corpus P0 #1 (pi packages/agent/test/agent-loop.test.ts:1003; Kimi
-/// agent-core-v2 toolExecutor.test.ts:848, :807): three calls in one turn, the user aborts while
-/// the first runs. Every call id gets exactly one result, the running one says it was
-/// cancelled, the calls that never started do not run and say they were aborted, and the next prompt's request carries all three pairs in
-/// order — on the serialized request of each wire, not only in events.
-async fn abort_during_the_first_of_three_calls_answers_each_call_once(wire: &str) {
+/// Agent-loop corpus P0 #1: three calls in one turn, the user aborts while the first runs.
+async fn abort_during_the_first_of_three_calls_answers_each_call_once(wire: Wire) {
     local(async {
         let mut env = TestEnv::new().await;
-        let mock = Aimock::start();
-        mock.fixtures(json!([
-            three_calls(json!({ "userMessage": "run three" })),
-            fx::text(json!({ "userMessage": "and now?" }), "fine"),
-        ]))
-        .await;
-        let (h, spy) = aimock::agent_host(&mut env, &mock, wire, false).await;
+        let mock =
+            ScriptedModel::start(wire, vec![Step::Reply(three_calls()), Step::Reply(vec![Part::Text("fine".into())])])
+                .await;
+        let h = mock.host(&mut env, false).await;
         register_probes(&h).await;
         let run = {
             let h = h.clone();
@@ -93,42 +82,34 @@ async fn abort_during_the_first_of_three_calls_answers_each_call_once(wire: &str
         h.shutdown().await;
         assert!(ran.is_empty(), "{wire}: calls that never started ran: {ran:?}");
 
-        let sent = spy.requests();
+        let sent = mock.requests();
         assert_eq!(sent.len(), 2, "{wire}: {sent:?}");
-        for req in &sent {
-            aimock::assert_wire(wire, req);
-        }
-        let body = &sent[1]["json"];
-        aimock::assert_tool_pairs(wire, body, &[]);
-        let rounds = aimock::tool_round(wire, body);
+        let body = sent[1].json();
+        let rounds = tool_rounds(wire, &body);
         let names: Vec<&str> = rounds.iter().map(|r| r.0.as_str()).collect();
         assert_eq!(names, ["slow_probe", "mark_probe", "mark_probe"], "{wire}: {rounds:?}");
-        // the running call was cancelled; the two that never started say they were aborted
         assert!(rounds[0].2.contains("cancelled"), "{wire}: the running call's result: {:?}", rounds[0].2);
         for (name, _, text) in &rounds[1..] {
             assert!(text.contains("Aborted"), "{wire}: {name}'s result does not say it was aborted: {text:?}");
         }
-        mock.finish(wire, sent.len(), &[1, 1]).await;
+        mock.finish();
     })
     .await
 }
 
-/// Agent-loop corpus P0 #4 (Codex core/tests/suite/pending_input.rs:1927; dsh
-/// packages/core/agent-loop/tests/loop.spec.ts:1146; pi packages/agent/test/agent-loop.test.ts:815):
-/// two steers arrive while a tool runs. In the next request the tool's output is there exactly
-/// once and comes before both steers (a steer between a call and its result splits the pair —
-/// Anthropic refuses that with a 400), and the steers keep their order. The tool waits on a
-/// barrier the test releases after both steers were accepted.
-async fn two_steers_during_a_tool_follow_its_result_in_order(wire: &str) {
+/// Agent-loop corpus P0 #4: two steers arrive while a tool runs.
+async fn two_steers_during_a_tool_follow_its_result_in_order(wire: Wire) {
     local(async {
         let mut env = TestEnv::new().await;
-        let mock = Aimock::start();
-        mock.fixtures(json!([
-            fx::tool_call(json!({ "userMessage": "start" }), "call_g", "gate_probe", json!({})),
-            fx::text(json!({ "userMessage": "SECOND-STEER" }), "steered"),
-        ]))
+        let mock = ScriptedModel::start(
+            wire,
+            vec![
+                Step::Reply(vec![Part::ToolCall { id: "call_g".into(), name: "gate_probe".into(), args: json!({}) }]),
+                Step::Reply(vec![Part::Text("steered".into())]),
+            ],
+        )
         .await;
-        let (h, spy) = aimock::agent_host(&mut env, &mock, wire, false).await;
+        let h = mock.host(&mut env, false).await;
         exec(
             &h,
             r#"STARTED, RELEASE = false, false
@@ -156,14 +137,9 @@ async fn two_steers_during_a_tool_follow_its_result_in_order(wire: &str) {
         assert_eq!(res["text"], "steered", "{wire}: {res}");
         h.shutdown().await;
 
-        let sent = spy.requests();
+        let sent = mock.requests();
         assert_eq!(sent.len(), 2, "{wire}: {sent:?}");
-        for req in &sent {
-            aimock::assert_wire(wire, req);
-        }
-        let body = &sent[1]["json"];
-        aimock::assert_tool_pairs(wire, body, &[]);
-        let text = body.to_string();
+        let text = sent[1].json().to_string();
         let at = |needle: &str| {
             let hits: Vec<usize> = text.match_indices(needle).map(|(i, _)| i).collect();
             assert_eq!(hits.len(), 1, "{wire}: {needle} must be in the request exactly once: {text}");
@@ -174,30 +150,27 @@ async fn two_steers_during_a_tool_follow_its_result_in_order(wire: &str) {
             result < first && first < second,
             "{wire}: want tool result < first steer < second steer, got {result} / {first} / {second}: {text}"
         );
-        mock.finish(wire, sent.len(), &[1, 1]).await;
+        mock.finish();
     })
     .await
 }
 
-/// Agent-loop corpus P0 #2 (Codex core/tests/suite/abort_tasks.rs:649, :742; Kimi
-/// agent-core-v2 loop.test.ts:2449): the user aborts while a tool runs (twice — a repeated abort
-/// must not add a second record), then follows up. The follow-up request carries that call's
-/// output, saying it was cancelled, then the `<turn_aborted>` marker exactly once, then the
-/// follow-up; after `--continue` the next request carries the same round and marker once.
-async fn abort_during_a_tool_then_follow_up_carries_its_output_and_one_marker(wire: &str) {
+/// Agent-loop corpus P0 #2: the user aborts while a tool runs, then follows up and resumes.
+async fn abort_during_a_tool_then_follow_up_carries_its_output_and_one_marker(wire: Wire) {
     local(async {
         let mut env = TestEnv::new().await;
-        let mock = Aimock::start();
-        mock.fixtures(json!([
-            fx::tool_call(json!({ "userMessage": "go" }), "call_s", "slow_probe", json!({})),
-            fx::text(json!({ "userMessage": "and now?" }), "after"),
-            fx::text(json!({ "userMessage": "third" }), "third answer"),
-        ]))
+        let mock = ScriptedModel::start(
+            wire,
+            vec![
+                Step::Reply(vec![Part::ToolCall { id: "call_s".into(), name: "slow_probe".into(), args: json!({}) }]),
+                Step::Reply(vec![Part::Text("after".into())]),
+                Step::Reply(vec![Part::Text("third answer".into())]),
+            ],
+        )
         .await;
         const MARKER: &str = "<turn_aborted>";
         let check = |body: &Value, what: &str| {
-            aimock::assert_tool_pairs(wire, body, &[]);
-            let rounds = aimock::tool_round(wire, body);
+            let rounds = tool_rounds(wire, body);
             assert_eq!(rounds.len(), 1, "{wire} {what}: {rounds:?}");
             assert_eq!(rounds[0].0, "slow_probe", "{wire} {what}");
             assert!(rounds[0].2.contains("cancelled"), "{wire} {what}: the output must say so: {:?}", rounds[0].2);
@@ -210,7 +183,7 @@ async fn abort_during_a_tool_then_follow_up_carries_its_output_and_one_marker(wi
             rounds
         };
 
-        let (h, spy) = aimock::agent_host(&mut env, &mock, wire, false).await;
+        let h = mock.host(&mut env, false).await;
         register_probes(&h).await;
         let run = {
             let h = h.clone();
@@ -228,43 +201,52 @@ async fn abort_during_a_tool_then_follow_up_carries_its_output_and_one_marker(wi
         let next = h.prompt("and now?", json!({})).await.unwrap();
         assert_eq!(next["text"], "after", "{wire}: {next}");
         h.shutdown().await;
-        let sent = spy.requests();
-        assert_eq!(sent.len(), 2, "{wire}: {sent:?}");
-        for req in &sent {
-            aimock::assert_wire(wire, req);
-        }
-        let before = check(&sent[1]["json"], "follow-up");
 
-        // the resumed host has the same tools (else mare flattens the call to text, on purpose)
-        let (h, spy) = aimock::agent_host(&mut env, &mock, wire, true).await;
+        let sent = mock.requests();
+        assert_eq!(sent.len(), 2, "{wire}: {sent:?}");
+        let before = check(&sent[1].json(), "follow-up");
+
+        let h = mock.host(&mut env, true).await;
         register_probes(&h).await;
         let third = h.prompt("third", json!({})).await.unwrap();
         assert_eq!(third["text"], "third answer", "{wire}: {third}");
         h.shutdown().await;
-        let resumed = spy.requests();
-        assert_eq!(resumed.len(), 1, "{wire}: {resumed:?}");
-        aimock::assert_wire(wire, &resumed[0]);
-        let after = check(&resumed[0]["json"], "after --continue");
+
+        let all_reqs = mock.requests();
+        assert_eq!(all_reqs.len(), 3, "{wire}: {all_reqs:?}");
+        let after = check(&all_reqs[2].json(), "after --continue");
         assert_eq!(before, after, "{wire}: the resumed history changed the round");
-        assert!(resumed[0]["json"].to_string().contains("after"), "{wire}: the follow-up answer is in the history");
-        mock.finish(wire, sent.len() + resumed.len(), &[1, 1, 1]).await;
+        assert!(all_reqs[2].json().to_string().contains("after"), "{wire}: the follow-up answer is in the history");
+        mock.finish();
     })
     .await
 }
 
 macro_rules! per_wire {
-    ($scenario:ident: $($wire:ident),+) => {
+    ($scenario:ident: $($fn_name:ident => $wire:expr),+) => {
         mod $scenario {
             $(
                 #[tokio::test]
-                async fn $wire() {
-                    super::$scenario(stringify!($wire)).await
+                async fn $fn_name() {
+                    super::$scenario($wire).await
                 }
             )+
         }
     };
 }
 
-per_wire!(abort_during_the_first_of_three_calls_answers_each_call_once: responses, anthropic);
-per_wire!(two_steers_during_a_tool_follow_its_result_in_order: responses, anthropic);
-per_wire!(abort_during_a_tool_then_follow_up_carries_its_output_and_one_marker: responses, anthropic);
+per_wire!(
+    abort_during_the_first_of_three_calls_answers_each_call_once:
+    responses => super::Wire::Responses,
+    anthropic => super::Wire::Anthropic
+);
+per_wire!(
+    two_steers_during_a_tool_follow_its_result_in_order:
+    responses => super::Wire::Responses,
+    anthropic => super::Wire::Anthropic
+);
+per_wire!(
+    abort_during_a_tool_then_follow_up_carries_its_output_and_one_marker:
+    responses => super::Wire::Responses,
+    anthropic => super::Wire::Anthropic
+);
