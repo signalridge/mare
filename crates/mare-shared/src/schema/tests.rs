@@ -562,7 +562,8 @@ fn shaping_stops_when_its_step_budget_is_spent() {
     assert_eq!(small, json!([{ "k": 3, "x": [] }]));
 }
 
-/// Ambiguity keeps the shape (terra b7c-1245 #3): two array branches; a value already valid; two
+/// Ambiguity keeps the shape (terra b7c-1245 #3; dsh json-schema.spec.ts:389-391, an overlapping
+/// oneOf matches two branches): two array branches; a value already valid; two
 /// object branches whose `x` schemas both accept the original.
 #[test]
 fn ambiguous_or_already_valid_values_keep_their_shape() {

@@ -619,9 +619,16 @@ async fn empty_tables_take_the_shape_the_contract_declares() {
                 required = { 'data', 'meta' }, additionalProperties = false }
             REMOVE = C:provide('shape', {
                 list = function() return { data = {}, meta = mare.json.array(), any = {} } end,
-                tags = function(_, _, tags, opts) return { data = tags, meta = opts.labels } end,
+                -- one empty table in two positions that need different shapes
+                shared = function() local x = {} return { data = x, meta = x } end,
+                -- the provider records what it received, before any result shaping
+                tags = function(_, _, tags, opts)
+                    RECEIVED = mare.json.encode({ tags = tags, labels = opts.labels })
+                    return { data = {}, meta = {} }
+                end,
             }, { contract = { methods = {
                 list = { doc = 'l', expose = 'both', result = list },
+                shared = { doc = 's', expose = 'both', result = list },
                 tags = { doc = 't', expose = 'both', order = { 'tags', '...' }, result = list,
                     params = { type = 'object', properties = { tags = { type = 'array', items = { type = 'string' } },
                         labels = { type = 'object', additionalProperties = { type = 'string' } } },
@@ -638,8 +645,13 @@ async fn empty_tables_take_the_shape_the_contract_declares() {
             serde_json::from_str::<serde_json::Value>(&delivered).unwrap(),
             json!({ "data": [], "meta": {}, "any": {} })
         );
-        let passed: String = eval(&host, "return mare.json.encode(P:tags({}, { labels = mare.json.array() }))").await;
-        assert_eq!(serde_json::from_str::<serde_json::Value>(&passed).unwrap(), json!({ "data": [], "meta": {} }));
+        let passed: String = eval(&host, "P:tags({}, { labels = mare.json.array() }); return RECEIVED").await;
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&passed).unwrap(), json!({ "tags": [], "labels": {} }));
+        // a shared empty table gets a correct shape in each position, results and arguments alike
+        let shared: String = eval(&host, "return mare.json.encode(P:shared())").await;
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&shared).unwrap(), json!({ "data": [], "meta": {} }));
+        let aliased: String = eval(&host, "local x = {} P:tags(x, { labels = x }); return RECEIVED").await;
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&aliased).unwrap(), json!({ "tags": [], "labels": {} }));
         // a JSON caller: arrays where the schema says array, objects where it says object; the
         // untyped field keeps the old encoding (an empty table is an object)
         let listed: String = eval(&host, "return mare.json.encode(C:call_service('shape', 'list', {}))").await;

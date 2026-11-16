@@ -1202,33 +1202,79 @@ pub fn copy_json_metadata(lua: &Lua, source: &Value, target: &Value) -> mlua::Re
 
 /// Give the Lua value the empty-container shapes of `shaped` (its JSON after
 /// schema::shape_empty): an empty table where `shaped` has `[]` gets the array mark, one where it
-/// has `{}` loses it. The tables themselves are kept (identity, callbacks), only marked.
+/// has `{}` loses it. The tables themselves are kept (identity, callbacks), only marked. One
+/// empty table in two positions that need different shapes is replaced, in the position that
+/// differs, by a new empty table of that shape; `shapes` carries what each table was given
+/// across the calls of one delivery. A top-level value has no parent to replace it in: an error.
 pub fn apply_shape(lua: &Lua, value: &Value, shaped: &serde_json::Value) -> mlua::Result<()> {
-    let Value::Table(table) = value else { return Ok(()) };
-    match shaped {
-        serde_json::Value::Array(items) if items.is_empty() => {
-            if table.is_empty() {
-                table.set_metatable(Some(lua.array_metatable()))?;
-            }
-        }
-        serde_json::Value::Object(map) if map.is_empty() => {
-            if table.is_empty() && table.metatable().is_some_and(|meta| meta == lua.array_metatable()) {
-                table.set_metatable(None)?;
-            }
-        }
-        serde_json::Value::Object(map) => {
-            for (key, child) in map {
-                apply_shape(lua, &table.raw_get::<Value>(key.as_str())?, child)?;
-            }
-        }
-        serde_json::Value::Array(items) => {
-            for (index, child) in items.iter().enumerate() {
-                apply_shape(lua, &table.raw_get::<Value>(index as i64 + 1)?, child)?;
-            }
-        }
-        _ => {}
+    apply_shape_with(lua, value, shaped, &mut ShapeMarks::default())
+}
+
+/// The shapes given to empty tables during one delivery (see [`apply_shape`]).
+#[derive(Default)]
+pub struct ShapeMarks(std::collections::HashMap<usize, bool>);
+
+pub fn apply_shape_with(
+    lua: &Lua,
+    value: &Value,
+    shaped: &serde_json::Value,
+    marks: &mut ShapeMarks,
+) -> mlua::Result<()> {
+    if let Some(conflict) = mark(lua, value, shaped, marks)? {
+        return Err(rt_err(format!(
+            "one empty table is passed where both an array and an object are expected ({conflict})"
+        )));
     }
     Ok(())
+}
+
+/// The wanted shape of an empty table position, if `shaped` says one.
+fn wanted(shaped: &serde_json::Value) -> Option<bool> {
+    match shaped {
+        serde_json::Value::Array(items) if items.is_empty() => Some(true),
+        serde_json::Value::Object(map) if map.is_empty() => Some(false),
+        _ => None,
+    }
+}
+
+/// Marks `value`; Some(description) when this very table was already given the other shape.
+fn mark(lua: &Lua, value: &Value, shaped: &serde_json::Value, marks: &mut ShapeMarks) -> mlua::Result<Option<String>> {
+    let Value::Table(table) = value else { return Ok(None) };
+    if let Some(array) = wanted(shaped) {
+        if !table.is_empty() {
+            return Ok(None);
+        }
+        let pointer = table.to_pointer() as usize;
+        match marks.0.get(&pointer) {
+            Some(given) if *given != array => return Ok(Some(if array { "array" } else { "object" }.to_owned())),
+            _ => {}
+        }
+        marks.0.insert(pointer, array);
+        table.set_metatable(if array { Some(lua.array_metatable()) } else { None })?;
+        return Ok(None);
+    }
+    let children: Vec<(Value, &serde_json::Value)> = match shaped {
+        serde_json::Value::Object(map) => map
+            .iter()
+            .map(|(key, child)| Ok((Value::String(lua.create_string(key)?), child)))
+            .collect::<mlua::Result<_>>()?,
+        serde_json::Value::Array(items) => {
+            items.iter().enumerate().map(|(i, child)| (Value::Integer(i as i64 + 1), child)).collect()
+        }
+        _ => return Ok(None),
+    };
+    for (key, child) in children {
+        let field = table.raw_get::<Value>(key.clone())?;
+        if mark(lua, &field, child, marks)?.is_some() {
+            // the shared table keeps its first shape; this position gets its own empty table
+            let fresh = lua.create_table()?;
+            if wanted(child) == Some(true) {
+                fresh.set_metatable(Some(lua.array_metatable()))?;
+            }
+            table.raw_set(key, fresh)?;
+        }
+    }
+    Ok(None)
 }
 
 #[cfg(test)]

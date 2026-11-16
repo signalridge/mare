@@ -597,11 +597,12 @@ pub fn rpc_methods(lua: &Lua, contracts: Value) -> mlua::Result<BTreeMap<String,
 /// Mark the positional Lua arguments with the shapes their shaped JSON object has
 /// (lua::apply_shape): named parameters by name, the trailing opts table field by field.
 pub(crate) fn mark_arguments(lua: &Lua, spec: &MethodSpec, args: &mlua::MultiValue, object: &Json) -> mlua::Result<()> {
+    let mut marks = mare_shared::lua::ShapeMarks::default();
     for (index, value) in args.iter().enumerate() {
         match spec.order.get(index) {
             Some(key) => {
                 if let Some(shaped) = object.get(key) {
-                    mare_shared::lua::apply_shape(lua, value, shaped)?;
+                    mare_shared::lua::apply_shape_with(lua, value, shaped, &mut marks)?;
                 }
             }
             None => {
@@ -611,7 +612,14 @@ pub(crate) fn mark_arguments(lua: &Lua, spec: &MethodSpec, args: &mlua::MultiVal
                         if let (Value::String(key), Some(object)) = (&key, object.as_object())
                             && let Some(shaped) = object.get(key.to_str()?.as_ref() as &str)
                         {
-                            mare_shared::lua::apply_shape(lua, &field, shaped)?;
+                            // a field of opts: on a conflict it gets its own table
+                            if mare_shared::lua::apply_shape_with(lua, &field, shaped, &mut marks).is_err() {
+                                let fresh = lua.create_table()?;
+                                if shaped.as_array().is_some_and(Vec::is_empty) {
+                                    fresh.set_metatable(Some(mlua::LuaSerdeExt::array_metatable(lua)))?;
+                                }
+                                options.raw_set(key.clone(), fresh)?;
+                            }
                         }
                     }
                 }
