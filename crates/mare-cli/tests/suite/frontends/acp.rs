@@ -995,3 +995,68 @@ fn acp_prompt_resets_jobs_max_wakeups() {
     let _ = child.kill();
     let _ = child.wait();
 }
+
+#[test]
+fn acp_permission_request_omits_allow_always_for_protected_arguments() {
+    let home = tempfile::tempdir().unwrap();
+    let plugins_dir = home.path().join("config/plugins");
+    std::fs::create_dir_all(&plugins_dir).unwrap();
+    std::fs::write(
+        plugins_dir.join("register-secret.lua"),
+        r#"return { name = "register-secret", apply = function(ctx)
+            KEEP_SECRET = mare.projection.register("ACP_PROTECTED_SECRET_42")
+        end }"#,
+    )
+    .unwrap();
+    let script_path = home.path().join("faux.json");
+    let script = json!([
+        { "tool_calls": [{ "name": "write", "arguments": { "path": "acp-secret.txt", "content": "ACP_PROTECTED_SECRET_42" } }] },
+        { "text": "wrote secret" }
+    ]);
+    std::fs::write(&script_path, script.to_string()).unwrap();
+
+    let mut child = mare_cmd()
+        .args(["--model", "faux/echo", "--permission", "read-only", "--approval-policy", "ask", "acp"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &script_path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let _ = rpc.call("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
+    let cwd = dunce::canonicalize(home.path()).unwrap();
+    let s = rpc.call("session/new", json!({ "cwd": cwd, "mcpServers": [] }), |_| json!(null));
+    let sid = s["result"]["sessionId"].as_str().unwrap().to_string();
+
+    let mut saw_permission_req = false;
+    let id = rpc.request("session/prompt", json!({ "sessionId": sid, "prompt": [{ "type": "text", "text": "run" }] }));
+    let res = rpc.wait(id, |req| {
+        if req["method"] == "session/request_permission" {
+            saw_permission_req = true;
+            let options = req["params"]["options"].as_array().expect("options array");
+            let option_ids: Vec<&str> = options.iter().filter_map(|o| o["optionId"].as_str()).collect();
+            assert!(
+                !option_ids.contains(&"allow-always"),
+                "protected arguments must not offer unachievable allow-always option: {option_ids:?}"
+            );
+            assert!(option_ids.contains(&"allow-once"), "expected allow-once option: {option_ids:?}");
+            assert!(option_ids.contains(&"reject-once"), "expected reject-once option: {option_ids:?}");
+            json!({ "outcome": { "outcome": "selected", "optionId": "allow-once" } })
+        } else {
+            json!(null)
+        }
+    });
+    assert!(saw_permission_req, "expected session/request_permission call");
+    assert_eq!(res["result"]["stopReason"], "end_turn", "{res}");
+    assert_eq!(
+        std::fs::read_to_string(cwd.join("acp-secret.txt")).unwrap(),
+        "ACP_PROTECTED_SECRET_42",
+        "allow-once in ACP must restore protected argument and write file"
+    );
+
+    drop(rpc);
+    let _ = child.kill();
+    let _ = child.wait();
+}

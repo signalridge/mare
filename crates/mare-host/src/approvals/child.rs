@@ -325,10 +325,10 @@ impl Host {
             }
         }
         // "remember": the rule the dialog showed, handed to the persisting side (proposed_rule.rs)
-        let rule_token = if source == "cancelled" {
-            None
+        let (rule_token, commit_state) = if source == "cancelled" {
+            (None, None)
         } else {
-            vote.get("amendment").map(|r| proposed_rule::approve(self.lua(), r))
+            vote.get("amendment").map(|r| proposed_rule::approve(self.lua(), r)).unzip()
         };
         let decision = match (s(&vote, "decision").as_deref(), vote.get("unavailable"), vote.get("abort")) {
             (Some("allow"), _, _) => s(&vote, "grant").unwrap_or_else(|| "allow".into()),
@@ -359,12 +359,38 @@ impl Host {
                 return;
             }
         };
+        let mut emit_fut =
+            std::pin::pin!(self.kernel.emit_local("tool/approval-result", MultiValue::from_vec(vec![local_result])));
         let cancelled_during_result = tokio::select! {
             biased;
-            _ = reply.closed() => true,
-            _ = self.kernel.emit_local("tool/approval-result", MultiValue::from_vec(vec![local_result])) => false,
+            _ = reply.closed() => {
+                // Only abort emit_local if no rule commit has started yet. Once take_rule()
+                // claims the token, finish the in-flight commit/listeners so we never orphan
+                // a background write or emit a contradictory cancelled result.
+                if let Some(state) = &commit_state
+                    && state
+                        .compare_exchange(
+                            proposed_rule::COMMIT_PENDING,
+                            proposed_rule::COMMIT_CANCELLED,
+                            std::sync::atomic::Ordering::AcqRel,
+                            std::sync::atomic::Ordering::Acquire,
+                        )
+                        .is_err()
+                {
+                    emit_fut.await;
+                    false
+                } else {
+                    true
+                }
+            }
+            _ = &mut emit_fut => false,
         };
-        if cancelled_during_result || reply.is_closed() {
+        if cancelled_during_result
+            || (reply.is_closed()
+                && commit_state
+                    .as_ref()
+                    .is_none_or(|s| s.load(std::sync::atomic::Ordering::Acquire) != proposed_rule::COMMIT_COMMITTED))
+        {
             if let Some(token) = rule_token {
                 proposed_rule::revoke(self.lua(), token);
             }
@@ -439,31 +465,9 @@ impl Host {
             let answer_policy = answer_policy.borrow().clone();
             async move {
                 c["approval_binding"] = mare_shared::lua::lua_to_json(&lua, Value::Table(binding))?;
-                let has_host = host.kernel.listener_count("tool/approval-host") > 0;
-                if !has_host
-                    && !effective_review_required
-                    && c["protected_arguments"] != true
-                    && let Some(mut vote) = answer_policy.filter(|v| v["decision"] == "allow")
-                {
-                    vote["source"] = "policy".into();
-                    if let Some(object) = vote.as_object_mut() {
-                        object.remove("permission_constraints");
-                        object.remove("sandbox_constraints");
-                    }
-                    return mare_shared::lua::json_to_lua(&lua, &vote);
-                }
-                let rule_vote = if c["protected_arguments"] == true {
-                    Ok(None)
-                } else {
-                    shared_rule::resolve_request(&host, shares_rules, &c, &i).await
-                };
-                let (mut vote, source) = match rule_vote {
-                    Ok(Some(vote)) if vote["decision"] != "allow" => (vote, "rule"),
-                    Ok(maybe_rule_allow) => {
-                        host.decide_child_approval(&c, &i, &v, maybe_rule_allow, effective_review_required).await?
-                    }
-                    Err(e) => (child_unavailable(&format!("parent permission rule check failed: {e}")), "error"),
-                };
+                let (mut vote, source) = host
+                    .resolve_child_answer(&c, &i, &v, answer_policy, shares_rules, effective_review_required)
+                    .await?;
                 // The shared gate preserves the answerer's provenance unless it replaces
                 // that answer with a policy, cancellation or reviewer decision.
                 vote["source"] = source.into();
@@ -608,6 +612,44 @@ impl Host {
             return Ok(Some(out));
         }
         Ok(None)
+    }
+
+    /// Shared-rule and answerer resolution after the parent's policy gate (`approvals.request`)
+    /// and reviewer have run. Shared deny rules always win before any `tool/approval` allow
+    /// short-circuit; `effective_review_required` (parent or child `review_all`) blocks
+    /// non-interactive shortcuts.
+    async fn resolve_child_answer(
+        self: &Arc<Self>,
+        call: &serde_json::Value,
+        info: &serde_json::Value,
+        verdict: &serde_json::Value,
+        answer_policy: Option<serde_json::Value>,
+        shares_rules: bool,
+        effective_review_required: bool,
+    ) -> mlua::Result<(serde_json::Value, &'static str)> {
+        let rule_vote = if call["protected_arguments"] == true {
+            Ok(None)
+        } else {
+            shared_rule::resolve_request(self, shares_rules, call, info).await
+        };
+        let maybe_rule_allow = match rule_vote {
+            Ok(Some(vote)) if vote["decision"] != "allow" => return Ok((vote, "rule")),
+            Ok(maybe_rule_allow) => maybe_rule_allow,
+            Err(e) => return Ok((child_unavailable(&format!("parent permission rule check failed: {e}")), "error")),
+        };
+        let has_host = self.kernel.listener_count("tool/approval-host") > 0;
+        if !has_host
+            && !effective_review_required
+            && call["protected_arguments"] != true
+            && let Some(mut vote) = answer_policy.filter(|v| v["decision"] == "allow")
+        {
+            if let Some(object) = vote.as_object_mut() {
+                object.remove("permission_constraints");
+                object.remove("sandbox_constraints");
+            }
+            return Ok((vote, "policy"));
+        }
+        self.decide_child_approval(call, info, verdict, maybe_rule_allow, effective_review_required).await
     }
 
     /// -> (policy vote for the child, who answered: "policy" | "user" | "rule" | "none")

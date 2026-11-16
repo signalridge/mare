@@ -13,7 +13,6 @@ use serde_json::Value as J;
 use tokio_util::sync::CancellationToken;
 
 use mare_host::Host;
-use mare_shared::lua::lua_to_json;
 
 fn acp_tool_kind(name: &str) -> ToolKind {
     match name {
@@ -24,12 +23,23 @@ fn acp_tool_kind(name: &str) -> ToolKind {
     }
 }
 
-fn permission_options() -> Vec<PermissionOption> {
-    vec![
-        PermissionOption::new("allow-once", "Allow once", PermissionOptionKind::AllowOnce),
-        PermissionOption::new("allow-always", "Always allow", PermissionOptionKind::AllowAlways),
-        PermissionOption::new("reject-once", "Reject", PermissionOptionKind::RejectOnce),
-    ]
+fn permission_options(kind: &str, a: &[J]) -> (Vec<PermissionOption>, bool) {
+    let allow_always = if kind == "tool" {
+        let (call, info, verdict) = (&a[0], &a[1], &a[2]);
+        let protected = call.get("protected_arguments").and_then(|v| v.as_bool()).unwrap_or(false);
+        let scoped = info.get("permission_request").and_then(|v| v.as_bool()).unwrap_or(false)
+            || verdict.get("permission_scope").is_some_and(|v| !v.is_null());
+        let scope_is_session = verdict.get("permission_scope").and_then(|v| v.as_str()) == Some("session");
+        !protected && (!scoped || scope_is_session)
+    } else {
+        true
+    };
+    let mut options = vec![PermissionOption::new("allow-once", "Allow once", PermissionOptionKind::AllowOnce)];
+    if allow_always {
+        options.push(PermissionOption::new("allow-always", "Always allow", PermissionOptionKind::AllowAlways));
+    }
+    options.push(PermissionOption::new("reject-once", "Reject", PermissionOptionKind::RejectOnce));
+    (options, allow_always)
 }
 
 fn build_tool_call_update(kind: &str, a: &[J]) -> ToolCallUpdate {
@@ -87,7 +97,11 @@ pub(super) fn install(
             let sid = sid.clone();
             let session_cancel = session_cancel.clone();
             async move {
-                let vote = |decision: &str, grant: Option<&str>, abort: bool, reason: Option<&str>| {
+                let vote = |decision: &str,
+                            grant: Option<&str>,
+                            abort: bool,
+                            reason: Option<&str>,
+                            human_approval: Option<String>| {
                     let t = lua.create_table()?;
                     t.set("decision", decision)?;
                     if let Some(g) = grant {
@@ -99,6 +113,9 @@ pub(super) fn install(
                     if let Some(r) = reason {
                         t.set("reason", r)?;
                     }
+                    if let Some(token) = human_approval {
+                        t.set("human_approval", token)?;
+                    }
                     Ok(Value::Table(t))
                 };
                 let unavailable = |reason: &str| -> mlua::Result<Value> {
@@ -108,14 +125,25 @@ pub(super) fn install(
                     t.set("reason", reason)?;
                     Ok(Value::Table(t))
                 };
-                let cancel = args.get(3).and_then(|v| match v {
-                    Value::UserData(ud) => ud.borrow::<mare_binding::task::Token>().ok().map(|t| t.0.clone()),
-                    _ => None,
-                });
-                let mut a: Vec<J> = args.into_iter().take(3).map(|v| lua_to_json(&lua, v).unwrap_or(J::Null)).collect();
+                let event_name = format!("{kind}/approval");
+                let projected = match mare_kernel::project_event_args(&lua, &event_name, args) {
+                    Ok(projected) => projected,
+                    Err(e) => {
+                        return vote(
+                            "deny",
+                            None,
+                            false,
+                            Some(&format!("approval argument conversion failed: {e}")),
+                            None,
+                        );
+                    }
+                };
+                let cancel = projected.cancel_token;
+                let mut a = projected.json_args;
                 a.resize(3, J::Null);
                 let tool_call = build_tool_call_update(kind, &a);
-                let req = RequestPermissionRequest::new(sid, tool_call, permission_options());
+                let (options, allow_always_offered) = permission_options(kind, &a);
+                let req = RequestPermissionRequest::new(sid, tool_call, options);
                 let fut = conn.send_request(req).block_task();
                 let res = if let Some(cancel) = cancel {
                     tokio::select! {
@@ -133,15 +161,38 @@ pub(super) fn install(
                 };
                 match res {
                     Ok(resp) => match resp.outcome {
-                        RequestPermissionOutcome::Selected(sel) => match sel.option_id.0.as_ref() {
-                            "allow-once" => vote("allow", Some("allow"), false, None),
-                            "allow-always" => vote("allow", Some("allow_session"), false, None),
-                            _ => vote("deny", None, false, Some("rejected by ACP client")),
-                        },
-                        RequestPermissionOutcome::Cancelled => {
-                            vote("deny", None, true, Some("cancelled by ACP client"))
+                        RequestPermissionOutcome::Selected(sel) => {
+                            let (decision, grant) = match sel.option_id.0.as_ref() {
+                                "allow-once" => ("allow", Some("allow")),
+                                "allow-always" if allow_always_offered => ("allow_session", Some("allow_session")),
+                                "allow-always" => {
+                                    return vote(
+                                        "deny",
+                                        None,
+                                        false,
+                                        Some("option not allowed for this request"),
+                                        None,
+                                    );
+                                }
+                                _ => return vote("deny", None, false, Some("rejected by ACP client"), None),
+                            };
+                            let human_approval = a[0]
+                                .get("approval_binding")
+                                .and_then(mare_binding::approval::Binding::from_json)
+                                .map(|binding| {
+                                    let arguments = if kind == "tool" {
+                                        a[0].get("arguments").cloned().unwrap_or(J::Null)
+                                    } else {
+                                        J::Null
+                                    };
+                                    mare_binding::approval::issue(&lua, binding, arguments, decision)
+                                });
+                            vote("allow", grant, false, None, human_approval)
                         }
-                        _ => vote("deny", None, false, Some("unknown permission outcome")),
+                        RequestPermissionOutcome::Cancelled => {
+                            vote("deny", None, true, Some("cancelled by ACP client"), None)
+                        }
+                        _ => vote("deny", None, false, Some("unknown permission outcome"), None),
                     },
                     Err(e) => unavailable(&format!("ACP client permission request failed: {e}")),
                 }
