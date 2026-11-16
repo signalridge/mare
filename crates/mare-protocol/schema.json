@@ -245,6 +245,27 @@
               "doc": {
                 "type": "string",
                 "default": ""
+              },
+              "expose": {
+                "description": "The same contract model as Lua (SPEC 5.8.1): `both` (default for a registration),\n`remote` or `lua`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "access": {
+                "description": "`primary` (default: never grantable to a peer) or `peer` (grantable by `peer.allow`).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "scope": {
+                "description": "`host` (default), `workspace` or `session`: a session method takes `session_id` and its\ncallback is bound to that session.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               }
             },
             "additionalProperties": false

@@ -321,9 +321,12 @@ Service names are lowercase letters, digits, `_` and `-`, and never a protocol r
 service, registrations, initialize, shutdown, events, event, callback, peer). For a service that
 already has a contract (built in, declared by a plugin, or registered earlier) the remote
 implements that contract, and only when every method can cross the wire (no spi methods, no
-registering methods, every method typed; so theme and llm cannot be provided remotely yet): omit parameters, result and param_order (or repeat them exactly); its
-scope and access come from the contract. For a new service each method declares parameters,
-result, param_order?, optional? and doc?; param_order names declared properties in positional
+registering methods, every method typed; so theme and llm cannot be provided remotely yet): omit parameters, result, param_order, expose, access and scope (or repeat them exactly):
+they come from the contract. For a new service each method declares parameters,
+result, param_order?, optional?, doc? and the contract model's expose? (both, the default for a
+registration; remote; lua), access? (primary, the default: never grantable to a peer, even by a
+broad `peer.allow` pattern; or peer) and scope? (host, the default; workspace; session: callers
+pass session_id and the callback carries the session it is bound to); param_order names declared properties in positional
 Lua order and properties it leaves out travel in a trailing opts table (never overriding a
 positional one). A remote backend is unconfined: that is a property of the provider, not of the
 contract. Replacement is explicit. Registration returns {id,name}; services.unregister {id}

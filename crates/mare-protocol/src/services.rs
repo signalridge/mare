@@ -25,6 +25,17 @@ pub struct MethodSpec {
     pub optional: bool,
     #[serde(default)]
     pub doc: String,
+    /// The same contract model as Lua (SPEC 5.8.1): `both` (default for a registration),
+    /// `remote` or `lua`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expose: Option<String>,
+    /// `primary` (default: never grantable to a peer) or `peer` (grantable by `peer.allow`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access: Option<String>,
+    /// `host` (default), `workspace` or `session`: a session method takes `session_id` and its
+    /// callback is bound to that session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
 }
 
 /// One contract method as callers see it (the runtime catalog, like `nvim_get_api_info`).

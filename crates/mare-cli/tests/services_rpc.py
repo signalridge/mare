@@ -47,7 +47,7 @@ with tempfile.TemporaryDirectory(prefix="ms-", dir=Path.home() / ".cache") as di
     root = Path(directory)
     home = root / "home"
     (home / "config/plugins").mkdir(parents=True)
-    (home / "config/init.lua").write_text('mare.setup { peer = { allow = {"services.*","rpc-demo.echo","service-register:peer-demo"} } }\n')
+    (home / "config/init.lua").write_text('mare.setup { peer = { allow = {"services.*","rpc-demo.echo","rpc-wide.*","service-register:peer-demo"} } }\n')
     # oneOf with two object branches told apart by a const field: the value picks its branch
     (home / "config/plugins/variant-probe.lua").write_text(r'''
 local variant={oneOf={
@@ -83,7 +83,9 @@ end}
     faux.write_text("[]")
     env = dict(os.environ, MARE_HOME=str(home), MARE_FAUX_SCRIPT=str(faux))
     client = ServicesClient([sys.argv[1], "--rpc", "--peer", "--yolo", "--model", "faux/echo", "--no-session"], env, root)
-    echo = {"parameters": schema({"text": {"type": "string"}}, ["text"]), "result": {"type": "string"}, "param_order": ["text"]}
+    owner_only = {"parameters": schema({"text": {"type": "string"}}, ["text"]), "result": {"type": "string"}, "param_order": ["text"]}
+    # a new remote service uses the contract model's defaults: access primary unless it says peer
+    echo = dict(owner_only, access="peer")
     roundtrip = {"parameters": schema({"value": {}}, ["value"]), "result": {}, "param_order": ["value"]}
     definition = {"name": "rpc-demo", "methods": {"echo": echo, "roundtrip": roundtrip}}
     def invoke(method, arguments):
@@ -121,6 +123,14 @@ end}
         assert forwarded == {}, forwarded
         client.handler = default_handler
         assert client.call("services.unregister", {"id": either_service["id"]})["removed"] is True
+        # the same contract model as Lua: unknown access, scope and expose values are refused
+        # (after Codex app-server tests/suite/v2/dynamic_tools.rs:220-340, invalid dynamic tool
+        # registrations rejected one by one)
+        for field, value in [("access", "owner"), ("scope", "global"), ("expose", "sideways")]:
+            refused(lambda: client.call("services.register", {"name": "rpc-bad", "methods": {"m": dict(echo, **{field: value})}}))
+        assert not any(row["name"] == "rpc-bad" for row in client.call("services.list"))
+        # a broad peer grant (rpc-wide.*) reaches only the method declared access = peer
+        client.call("services.register", {"name": "rpc-wide", "methods": {"open": echo, "owner": owner_only}})
         first = client.call("services.register", definition)
         assert invoke("echo", {"text": "hello"}) == first["id"] + ":hello"
         rpc_caller = client.callbacks[-1]["params"]["caller_id"]
@@ -173,7 +183,16 @@ end}
         client.handler = switch_then_answer
         assert client.call("usage.get", {"session_id": session})["context_tokens"] == 7
         assert "error" in switch_replies[0] and "retry" in switch_replies[0]["error"]["message"], switch_replies
-        assert client.call("session.new", {}), "the switch succeeds once the bound call is done"
+        switched_to = client.call("session.new", {})
+        assert switched_to, "the switch succeeds once the bound call is done"
+        # a new remote service may declare session methods: callers name the session, and the
+        # callback is bound to it (the same addressing as declared contracts)
+        session = switched_to["id"]
+        client.handler = lambda message: message["params"]["arguments"]["text"]
+        client.call("services.register", {"name": "rpc-session", "methods": {"where": dict(echo, scope="session")}})
+        refused(lambda: client.call("services.call", {"service": "rpc-session", "method": "where", "arguments": {"text": "x"}}), "session_id")
+        client.call("services.call", {"service": "rpc-session", "method": "where", "arguments": {"text": "x", "session_id": session}})
+        assert client.callbacks[-1]["params"]["session_id"] == session, client.callbacks[-1]
         client.handler = lambda message: message["params"]["registration_id"] + ":" + message["params"]["arguments"]["text"]
         assert client.call("services.unregister", {"id": remote_usage["id"]})["removed"] is True
         # only contracts that can cross the wire whole are remotely replaceable (API2)
@@ -234,7 +253,13 @@ end}
                     return reply
         peer_call("initialize", {"protocolVersion": initialized["protocolVersion"], "capabilities": {"services": True}})
         listed = peer_call("services.list", {})["result"]
-        assert [(row["name"], sorted(row["methods"])) for row in listed] == [("rpc-demo", ["echo"])]
+        assert [(row["name"], sorted(row["methods"])) for row in listed] == [("rpc-demo", ["echo"]), ("rpc-wide", ["open"])], listed
+        owner_call = peer_call("services.call", {"service": "rpc-wide", "method": "owner", "arguments": {"text": "x"}})
+        assert owner_call["error"]["data"]["code"] in ("denied", "method_not_found"), owner_call
+        # the peer method passes authorization and reaches the callback (which times out: the
+        # primary client is not reading while this peer call waits)
+        opened = peer_call("services.call", {"service": "rpc-wide", "method": "open", "arguments": {"text": "x"}})
+        assert opened["error"]["data"]["code"] == "timed_out", opened
         denied = peer_call("services.call", {"service": "rpc-demo", "method": "roundtrip", "arguments": {"value": "secret"}})
         assert "error" in denied
         assert "error" in peer_call("rpc-demo.roundtrip", {"value": "secret"}), "the direct route applies the same grant"

@@ -311,9 +311,18 @@ fn remote_spec(
             }
         };
         let order_matches = spec.param_order.is_empty() || spec.param_order == method.order;
-        if !same(&spec.parameters, &method.params)? || !same(&spec.result, &method.result)? || !order_matches {
+        // expose, access and scope belong to the declared contract: given, they must repeat it
+        let named = |given: &Option<String>, declared: &str| given.as_deref().is_none_or(|given| given == declared);
+        let model_matches = named(&spec.expose, method.expose_name())
+            && named(&spec.access, method.access_name())
+            && named(&spec.scope, method.scope_name());
+        if !same(&spec.parameters, &method.params)?
+            || !same(&spec.result, &method.result)?
+            || !order_matches
+            || !model_matches
+        {
             return Err(invalid(format!(
-                "`{service}.{name}` differs from the declared contract (omit parameters, result and param_order, or repeat them exactly)"
+                "`{service}.{name}` differs from the declared contract (omit parameters, result, param_order, expose, access and scope, or repeat them exactly)"
             )));
         }
         return Ok(RemoteSpec {
@@ -346,11 +355,18 @@ fn remote_spec(
     entry.set("params", mare_shared::lua::json_to_lua_lossless(lua, &parameters)?)?;
     entry.set("result", mare_shared::lua::json_to_lua_lossless(lua, &result)?)?;
     entry.set("order", lua.create_sequence_from(order)?)?;
-    entry.set("expose", "both")?;
-    entry.set("access", "peer")?;
+    // the contract model's own fields and defaults (parsed and checked by the kernel like any
+    // contract): access primary, scope host; a registration is exposed to both by default
+    entry.set("expose", spec.expose.as_deref().unwrap_or("both"))?;
+    if let Some(access) = &spec.access {
+        entry.set("access", access.as_str())?;
+    }
+    if let Some(scope) = &spec.scope {
+        entry.set("scope", scope.as_str())?;
+    }
     entry.set("optional", spec.optional)?;
     Ok(RemoteSpec {
-        session_scoped: false,
+        session_scoped: spec.scope.as_deref() == Some("session"),
         params: parameters,
         result,
         order: spec.param_order.clone(),
