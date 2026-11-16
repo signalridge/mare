@@ -1,15 +1,15 @@
-//! aimock (`@copilotkit/aimock`, MIT) as the model behaviour layer (TEST-KIT design v2,
+//! aimock (`@copilotkit/aimock`, MIT) as the model behaviour layer (TEST-KIT design v2.1,
 //! `review/test-corpus/design.md`; SPEC §3.7.1 conventions). One fixture set answers on every
 //! wire (Responses, Anthropic Messages, Chat Completions, Gemini); fixtures match by content.
 //!
 //! Three observation surfaces, each for its own kind of assertion:
-//! - [`spy_requests`] / [`spied_requests`]: the final request object mare serializes (a deep
-//!   copy of `opts.json` at the `mare.http.request` call). Pairing, order, duplicate ids,
-//!   signatures and exact parameters are asserted here ([`assert_tool_pairs`]).
-//! - [`Aimock::journal`]: aimock's *normalized* chat-shaped view — routing (which fixture
-//!   answered), request counts and plain text. Not evidence for pairing or ids: aimock
-//!   synthesizes a call for an orphan Responses `function_call_output` and drops Anthropic
-//!   thinking signatures while normalizing.
+//! - [`Spy`] ([`spy_requests`]): every request object mare serializes, deep-copied at the
+//!   `mare.http.request` call into Rust-owned storage, so it is complete after the host shut
+//!   down. The independent request count, wire checks ([`assert_wire`]), pairing
+//!   ([`assert_tool_pairs`]) and tool rounds ([`tool_round`]) are read here.
+//! - [`Aimock::journal`]: aimock's *normalized* chat-shaped view — which fixture answered and
+//!   how often. Not evidence for pairing or ids (aimock synthesizes calls for orphan Responses
+//!   outputs and drops Anthropic signatures while normalizing).
 //! - `suite/providers/golden_wire.rs`: the bytes actually sent.
 //!
 //! Byte/timing control and non-model endpoints stay on the in-process `MockServer`. The version
@@ -19,7 +19,7 @@
 use std::io::{BufRead, BufReader, Read};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc;
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use mare_host::Host;
@@ -28,7 +28,7 @@ use serde_json::{Value, json};
 const FIX: &str = "aimock tests need Node.js >= 20.15 on PATH (or MARE_TEST_NODE=/path/to/node) and the pinned \
                    package: `npm ci --prefix crates/mare-cli/tests/aimock`";
 
-/// The wires one scenario runs on: `(name, model, journal path suffix)`.
+/// The wires one scenario runs on: `(name, model, request path marker)`.
 pub const WIRES: &[(&str, &str, &str)] = &[
     ("responses", "openai/gpt-6.1-terra", "/v1/responses"),
     ("anthropic", "anthropic/claude-sonnet-5-5", "/v1/messages"),
@@ -68,13 +68,15 @@ pub struct Aimock {
     pub url: String,
     child: Child,
     http: reqwest::Client,
+    posted: Mutex<Vec<Value>>,
     finished: bool,
     _fixtures: tempfile::TempDir,
 }
 
 impl Aimock {
     pub fn start() -> Self {
-        // these tests stay off the network by the offline guard; refuse its live override
+        // these tests stay off the network by the offline guard; refuse its live override before
+        // any server or host exists (checked by `aimock_refuses_the_live_override`)
         assert_ne!(
             std::env::var("MARE_TEST_ALLOW_LIVE").as_deref(),
             Ok("1"),
@@ -85,7 +87,7 @@ impl Aimock {
         let fixtures = tempfile::tempdir().unwrap();
         let mut child = Command::new(&node)
             .arg(cli())
-            // the journal must hold every request of the test (default: the last 1000)
+            // the journal must hold every request of the test (default: the last 1000);
             // `misbehavior` fixtures are ignored unless enabled
             .args(["--port", "0", "--host", "127.0.0.1", "--log-level", "info", "--journal-max", "0", "--misbehavior"])
             .arg("--fixtures")
@@ -117,12 +119,14 @@ impl Aimock {
         };
         let stderr = child.stderr.take().unwrap();
         std::thread::spawn(move || std::io::copy(&mut BufReader::new(stderr), &mut std::io::sink()));
-        Self { url, child, http: reqwest::Client::new(), finished: false, _fixtures: fixtures }
+        // the control API is on loopback: never through a proxy from the environment
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        Self { url, child, http, posted: Mutex::default(), finished: false, _fixtures: fixtures }
     }
 
     /// mare configuration for `wire`: every built-in provider (and opencode Go) points at this
-    /// server, HTTP streaming, millisecond retries, dummy keys. Pointing *all* of them here means
-    /// a wrong model ref still stays local; leaving the network is the offline guard's job.
+    /// server, HTTP streaming, millisecond retries. Pointing *all* of them here means a wrong
+    /// model ref still stays local; leaving the network is the offline guard's job.
     pub fn host_config(&self, wire: &str) -> Value {
         let (_, model, _) = self::wire(wire);
         let u = &self.url;
@@ -140,15 +144,34 @@ impl Aimock {
     }
 
     /// Add fixtures (aimock's objects: `{ match, response, truncateAfterChunks, latency, … }`).
+    /// They are numbered in posting order for [`Aimock::finish`]'s consumption counts.
     pub async fn fixtures(&self, fixtures: Value) {
         let r = self.http.post(format!("{}/__aimock/fixtures", self.url)).json(&json!({ "fixtures": fixtures }));
         let r = r.send().await.unwrap();
         let status = r.status();
         let body = r.text().await.unwrap();
         assert!(status.is_success(), "aimock rejected the fixtures ({status}): {body}");
+        // `finish` tells fixtures apart by `match` (aimock journals a normalized copy of the rest,
+        // e.g. `misbehavior`), so each must be unique
+        let mut posted = self.posted.lock().unwrap();
+        for f in fixtures.as_array().cloned().unwrap_or_default() {
+            assert!(
+                !posted.iter().any(|p| p["match"] == f["match"]),
+                "two fixtures with the same match: {}",
+                f["match"]
+            );
+            posted.push(f);
+        }
     }
 
-    /// Every model request so far, oldest first (aimock's normalized view, see the module docs).
+    /// The plain HTTP client of this helper (no proxy), for tests that talk to aimock directly.
+    pub fn http(&self) -> &reqwest::Client {
+        &self.http
+    }
+
+    /// Every request so far, oldest first (aimock's normalized view, see the module docs).
+    /// Fails on aimock's 64 KiB body truncation marker (journal.js capBody), so no assertion ever
+    /// reads the marker as a request.
     pub async fn journal(&self) -> Vec<Value> {
         let r = self.http.get(format!("{}/__aimock/journal", self.url)).send().await.unwrap();
         let total: Option<usize> =
@@ -158,34 +181,39 @@ impl Aimock {
             assert_eq!(entries.len(), total, "the aimock journal dropped entries");
         }
         entries.sort_by_key(|e| e["timestamp"].as_i64());
-        // a body over 64 KiB is replaced by a marker (aimock journal.js capBody): content
-        // assertions on it would silently look at the marker
         for e in &entries {
             assert!(e["body"]["__aimock_truncated"].is_null(), "journal body truncated by aimock: {}", e["path"]);
         }
         entries
     }
 
-    /// The test's final check, after the host shut down: `requests` is the number of model
-    /// requests mare made, counted independently of aimock (e.g. from [`spied_requests`]: the
-    /// journal skips a request whose client hung up during an injected delay); the journal must
-    /// hold exactly that many, each answered by a fixture (an unmatched request gets a 404 that
-    /// mare may report or retry unseen). Business assertions stay in the test.
-    pub async fn finish(mut self, requests: usize) -> Vec<Value> {
+    /// The final check, after the host shut down and the [`Spy`] was read:
+    /// - `sent` (mare's own count, from the spy) equals the journal's count: aimock does not
+    ///   journal a request whose client hung up during an injected delay, so a missing entry is
+    ///   a request that was made but never answered;
+    /// - every request went to `wire` and was answered by a fixture (an unmatched one gets a
+    ///   404 that mare may report or retry unseen);
+    /// - fixture `i` (in posting order) answered exactly `consumed[i]` requests.
+    pub async fn finish(mut self, wire: &str, sent: usize, consumed: &[usize]) -> Vec<Value> {
         self.finished = true;
         let journal = self.journal().await;
-        let unmatched: Vec<String> = journal
+        let marker = self::wire(wire).2;
+        let paths: Vec<&str> = journal.iter().map(|e| e["path"].as_str().unwrap_or("")).collect();
+        assert!(paths.iter().all(|p| p.contains(marker)), "{wire}: requests to another wire: {paths:?}");
+        let unmatched: Vec<&str> = journal
             .iter()
             .filter(|e| e["response"]["fixture"].is_null())
-            .map(|e| format!("{} {} → {}", e["method"], e["path"], e["response"]["status"]))
+            .map(|e| e["path"].as_str().unwrap_or(""))
             .collect();
-        assert!(unmatched.is_empty(), "requests no fixture answered: {unmatched:?}");
-        assert_eq!(
-            journal.len(),
-            requests,
-            "model requests: {:#?}",
-            journal.iter().map(|e| &e["path"]).collect::<Vec<_>>()
-        );
+        assert!(unmatched.is_empty(), "{wire}: requests no fixture answered: {unmatched:?}");
+        assert_eq!(journal.len(), sent, "{wire}: mare sent {sent} model requests, aimock journaled {}", journal.len());
+        let posted = self.posted.lock().unwrap().clone();
+        assert_eq!(consumed.len(), posted.len(), "{wire}: one expected count per posted fixture");
+        let got: Vec<usize> = posted
+            .iter()
+            .map(|f| journal.iter().filter(|e| e["response"]["fixture"]["match"] == f["match"]).count())
+            .collect();
+        assert_eq!(got, consumed, "{wire}: requests answered per fixture (posting order)");
         journal
     }
 }
@@ -229,51 +257,135 @@ pub mod fx {
     }
 }
 
-/// Record a deep copy of the JSON body of every POST mare makes through `mare.http.request`
-/// (wraps and calls through). Read them with [`spied_requests`].
-pub async fn spy_requests(h: &Host) {
+/// The requests recorded by [`spy_requests`]: `{ url, json }`, oldest first. The storage is
+/// Rust-owned, so reading after `h.shutdown()` sees requests made during shutdown too.
+#[derive(Clone, Default)]
+pub struct Spy(Arc<Mutex<Vec<Value>>>);
+
+impl Spy {
+    pub fn requests(&self) -> Vec<Value> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+/// Record a deep copy (JSON) of the body of every POST mare makes through `mare.http.request`
+/// (wraps and calls through).
+pub async fn spy_requests(h: &Host) -> Spy {
+    let spy = Spy::default();
+    let store = spy.0.clone();
+    let record = h
+        .lua()
+        .create_function(move |_, s: String| {
+            store.lock().unwrap().push(serde_json::from_str(&s).map_err(mlua::Error::external)?);
+            Ok(())
+        })
+        .unwrap();
+    super::global(h, "MARE_SPY_RECORD", record);
     super::exec(
         h,
-        r#"MARE_SPY = {}
-           local orig = mare.http.request
+        r#"local orig = mare.http.request
            mare.http.request = function(o)
              if type(o) == "table" and o.method == "POST" and o.json ~= nil then
-               MARE_SPY[#MARE_SPY + 1] = mare.json.encode({ url = o.url, json = o.json })
+               MARE_SPY_RECORD(mare.json.encode({ url = o.url, json = o.json }))
              end
              return orig(o)
            end"#,
     )
     .await;
+    spy
 }
 
-/// The requests recorded by [`spy_requests`], oldest first: `{ url, json }`.
-pub async fn spied_requests(h: &Host) -> Vec<Value> {
-    let raw: Vec<String> = super::eval(h, "return MARE_SPY").await;
-    raw.iter().map(|s| serde_json::from_str(s).unwrap()).collect()
+/// The request went to `wire`'s endpoint and has that wire's body shape.
+pub fn assert_wire(wire: &str, req: &Value) {
+    let (_, _, marker) = self::wire(wire);
+    let url = req["url"].as_str().unwrap_or("");
+    assert!(url.contains(marker), "{wire}: request to {url}");
+    let key = match wire {
+        "responses" => "input",
+        "anthropic" | "compat" => "messages",
+        "gemini" => "contents",
+        other => panic!("no body shape for wire {other}"),
+    };
+    assert!(req["json"][key].is_array(), "{wire}: the body has no `{key}` array: {}", req["json"]);
+    if wire == "anthropic" {
+        assert!(req["json"]["max_tokens"].is_number(), "anthropic: no max_tokens: {}", req["json"]);
+    }
 }
 
-/// Every tool call in a serialized request has exactly one result and every result exactly one
-/// call (Codex `validate_request_body_invariants`, core/tests/common/responses.rs:1645, which
-/// compares id sets; this also counts). `allow` names call ids a test leaves unpaired on purpose.
-pub fn assert_tool_pairs(wire: &str, body: &Value, allow: &[&str]) {
-    let (mut calls, mut results) = (Vec::<String>::new(), Vec::<String>::new());
+/// One step of a request's history, in order.
+#[derive(Debug)]
+enum Step {
+    /// a model message begins (its calls follow)
+    Turn,
+    Call {
+        key: String,
+        name: String,
+        args: Value,
+    },
+    Result {
+        key: String,
+        text: String,
+    },
+}
+
+fn text_of(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    }
+}
+
+/// The tool-call history of a serialized request, per wire. Ids pair calls and results; Gemini
+/// carries none in mare's requests, so there the function name pairs them in order.
+fn steps(wire: &str, body: &Value) -> Vec<Step> {
     let s = |v: &Value| v.as_str().unwrap_or("").to_string();
+    let args = |v: &Value| match v {
+        Value::String(raw) => serde_json::from_str(raw).unwrap_or(Value::String(raw.clone())),
+        other => other.clone(),
+    };
+    let mut out = Vec::new();
     match wire {
         "responses" => {
+            let mut after_result = true;
             for item in body["input"].as_array().into_iter().flatten() {
                 match item["type"].as_str() {
-                    Some("function_call" | "custom_tool_call") => calls.push(s(&item["call_id"])),
-                    Some("function_call_output" | "custom_tool_call_output") => results.push(s(&item["call_id"])),
+                    Some("function_call" | "custom_tool_call") => {
+                        if after_result {
+                            out.push(Step::Turn);
+                        }
+                        after_result = false;
+                        let a = if item["type"] == "function_call" {
+                            args(&item["arguments"])
+                        } else {
+                            item["input"].clone()
+                        };
+                        out.push(Step::Call { key: s(&item["call_id"]), name: s(&item["name"]), args: a });
+                    }
+                    Some("function_call_output" | "custom_tool_call_output") => {
+                        after_result = true;
+                        out.push(Step::Result { key: s(&item["call_id"]), text: text_of(&item["output"]) });
+                    }
+                    Some("message") if item["role"] == "assistant" => {
+                        out.push(Step::Turn);
+                        after_result = false;
+                    }
                     _ => {}
                 }
             }
         }
         "anthropic" => {
             for m in body["messages"].as_array().into_iter().flatten() {
+                if m["role"] == "assistant" {
+                    out.push(Step::Turn);
+                }
                 for b in m["content"].as_array().into_iter().flatten() {
                     match b["type"].as_str() {
-                        Some("tool_use") => calls.push(s(&b["id"])),
-                        Some("tool_result") => results.push(s(&b["tool_use_id"])),
+                        Some("tool_use") => {
+                            out.push(Step::Call { key: s(&b["id"]), name: s(&b["name"]), args: b["input"].clone() })
+                        }
+                        Some("tool_result") => {
+                            out.push(Step::Result { key: s(&b["tool_use_id"]), text: text_of(&b["content"]) })
+                        }
                         _ => {}
                     }
                 }
@@ -281,42 +393,95 @@ pub fn assert_tool_pairs(wire: &str, body: &Value, allow: &[&str]) {
         }
         "compat" => {
             for m in body["messages"].as_array().into_iter().flatten() {
+                if m["role"] == "assistant" {
+                    out.push(Step::Turn);
+                }
                 for c in m["tool_calls"].as_array().into_iter().flatten() {
-                    calls.push(s(&c["id"]));
+                    out.push(Step::Call {
+                        key: s(&c["id"]),
+                        name: s(&c["function"]["name"]),
+                        args: args(&c["function"]["arguments"]),
+                    });
                 }
                 if m["role"] == "tool" {
-                    results.push(s(&m["tool_call_id"]));
+                    out.push(Step::Result { key: s(&m["tool_call_id"]), text: text_of(&m["content"]) });
                 }
             }
         }
         "gemini" => {
-            // ids are optional on this wire: pair by id when given, else by function name
-            let key = |p: &Value| match p["id"].as_str() {
-                Some(id) if !id.is_empty() => id.to_string(),
-                _ => format!("name:{}", s(&p["name"])),
-            };
             for c in body["contents"].as_array().into_iter().flatten() {
+                if c["role"] == "model" {
+                    out.push(Step::Turn);
+                }
                 for p in c["parts"].as_array().into_iter().flatten() {
-                    if p.get("functionCall").is_some() {
-                        calls.push(key(&p["functionCall"]));
+                    let key = |f: &Value| match f["id"].as_str() {
+                        Some(id) if !id.is_empty() => id.to_string(),
+                        _ => format!("name:{}", s(&f["name"])),
+                    };
+                    if let Some(f) = p.get("functionCall") {
+                        out.push(Step::Call { key: key(f), name: s(&f["name"]), args: f["args"].clone() });
                     }
-                    if p.get("functionResponse").is_some() {
-                        results.push(key(&p["functionResponse"]));
+                    if let Some(f) = p.get("functionResponse") {
+                        out.push(Step::Result { key: key(f), text: text_of(&f["response"]) });
                     }
                 }
             }
         }
-        other => panic!("assert_tool_pairs: no pairing rule for wire {other}"),
+        other => panic!("no pairing rule for wire {other}"),
     }
-    let count = |v: &[String], id: &str| v.iter().filter(|x| *x == id).count();
+    out
+}
+
+/// Calls and results pair up in order (Codex `validate_request_body_invariants`,
+/// core/tests/common/responses.rs:1645, compares id sets; this also checks order and counts):
+/// every result answers an earlier, still-open call (no orphan, no duplicate, never before its
+/// call), and a model turn starts only after all calls of the previous one were answered.
+/// `pending` names calls the test leaves open on purpose — only at the end of the history.
+pub fn assert_tool_pairs(wire: &str, body: &Value, pending: &[&str]) {
+    let mut open: Vec<(String, String)> = Vec::new(); // (key, name)
     let mut problems = Vec::new();
-    for id in calls.iter().chain(results.iter()) {
-        if id.is_empty() {
-            problems.push("an empty call id".to_string());
-        } else if !allow.contains(&id.as_str()) && (count(&calls, id) != 1 || count(&results, id) != 1) {
-            problems.push(format!("{id}: {} call(s), {} result(s)", count(&calls, id), count(&results, id)));
+    for step in steps(wire, body) {
+        match step {
+            Step::Turn => {
+                if !open.is_empty() {
+                    problems.push(format!("a model turn starts with calls unanswered: {open:?}"));
+                }
+            }
+            Step::Call { key, name, .. } => {
+                if key.is_empty() || key == "name:" || name.is_empty() {
+                    problems.push(format!("a call without id or name: {key:?} {name:?}"));
+                }
+                open.push((key, name));
+            }
+            Step::Result { key, .. } => match open.iter().position(|(k, _)| *k == key) {
+                Some(i) => {
+                    open.remove(i);
+                }
+                None => problems.push(format!("{key}: a result with no open call (orphan, duplicate or early)")),
+            },
         }
     }
-    problems.dedup();
+    let unanswered: Vec<_> = open.iter().filter(|(k, _)| !pending.contains(&k.as_str())).collect();
+    if !unanswered.is_empty() {
+        problems.push(format!("calls never answered: {unanswered:?}"));
+    }
     assert!(problems.is_empty(), "{wire}: tool calls and results don't pair: {problems:?}\n{body}");
+}
+
+/// The tool rounds of a serialized request, in order: `(name, arguments, result text)` per call
+/// (pairing as in [`assert_tool_pairs`]; a call without a result has an empty text).
+pub fn tool_round(wire: &str, body: &Value) -> Vec<(String, Value, String)> {
+    let mut rounds: Vec<(String, String, Value, Option<String>)> = Vec::new(); // key, name, args, result
+    for step in steps(wire, body) {
+        match step {
+            Step::Turn => {}
+            Step::Call { key, name, args } => rounds.push((key, name, args, None)),
+            Step::Result { key, text } => {
+                if let Some(r) = rounds.iter_mut().find(|r| r.0 == key && r.3.is_none()) {
+                    r.3 = Some(text);
+                }
+            }
+        }
+    }
+    rounds.into_iter().map(|(_, name, args, text)| (name, args, text.unwrap_or_default())).collect()
 }
