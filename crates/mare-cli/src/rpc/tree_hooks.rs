@@ -88,6 +88,23 @@ fn mode_name(mode: proto::HookMode) -> Option<&'static str> {
 }
 
 /// One non-policy hook on the tree: `rpc:hook(...)`, returning its dispose function.
+/// `services.register` on the tree: `rpc:provide(...)` from the connection's fiber, returning a
+/// `remove()` that disposes the provision and answers true.
+pub(super) fn provide(
+    conn: &Rc<Conn>,
+    name: &str,
+    implementation: mlua::Value,
+    options: Table,
+) -> mlua::Result<Function> {
+    let rpc = rpc_service(conn).ok_or_else(|| mlua::Error::runtime("the rpc host plugin is not running"))?;
+    let disposer: mlua::Value = invoker(conn)?.call((rpc, "provide", conn.ctx_id, name, implementation, options))?;
+    conn.host
+        .lua()
+        .load("local d = ...; return function() d(); return true end")
+        .set_name("=rpc-unprovide")
+        .call::<Function>(disposer)
+}
+
 /// Dispose a hook (cordis's effect disposer: a callable table).
 pub(super) fn dispose(conn: &Conn, disposer: mlua::Value) {
     if let Ok(call) = conn.host.lua().load("local d = ...; d()").set_name("=rpc-dispose").into_function() {

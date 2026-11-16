@@ -6,6 +6,8 @@ use super::*;
 pub(super) struct Registration {
     remove: Function,
     cancel: CancellationToken,
+    /// the service name (an explicit replacement on the cordis tree withdraws this connection's own)
+    name: String,
 }
 
 /// A service error on the wire (SPEC 5.8.1): the number follows from the code, `data.code` is
@@ -243,6 +245,13 @@ impl RemoteMethod {
                 (Some(id.to_string()), cancel)
             }
             Value::Nil => (None, CancellationToken::new()),
+            // the cordis tree: the legacy layer's compat ctx, whose `id` is the caller's owner
+            Value::Table(compat) if mare_kernel::Kernel::cordis_tree() => {
+                let id: u64 = compat.raw_get("id")?;
+                let caller = lua.create_userdata(mare_kernel::Ctx { id, kernel: connection.host.kernel.weak() })?;
+                let (id, cancel) = connection.host.kernel.service_caller(&caller).map_err(mlua::Error::external)?;
+                (Some(id.to_string()), cancel)
+            }
             _ => return Err(mlua::Error::external(E::CallerDisposed)),
         };
         if self.cancel.is_cancelled() || !connection.caps.borrow().services {
@@ -440,6 +449,25 @@ async fn register(conn: &Rc<Conn>, definition: proto::services::RegisterParams) 
     if conn.host.kernel.service(&definition.name).is_some() && !definition.replace {
         return Err(invalid("service already has a provider; replacement must be explicit"));
     }
+    // the cordis tree has one slot per service (SPEC 3.2): an explicit replacement withdraws this
+    // connection's own earlier provision first; another owner's provision stays and the provide is
+    // refused (already_provided)
+    if definition.replace && mare_kernel::Kernel::cordis_tree() {
+        let own: Vec<String> = conn
+            .service_registrations
+            .borrow()
+            .iter()
+            .filter(|(_, registration)| registration.name == definition.name)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in own {
+            let registration = conn.service_registrations.borrow_mut().remove(&id);
+            if let Some(registration) = registration {
+                registration.cancel.cancel();
+                registration.remove.call_async::<bool>(()).await?;
+            }
+        }
+    }
     let declared = conn.host.kernel.declared_contract(&definition.name);
     if let Some(contract) = &declared {
         remotely_implementable(&definition.name, contract).map_err(mlua::Error::runtime)?;
@@ -520,7 +548,14 @@ async fn register(conn: &Rc<Conn>, definition: proto::services::RegisterParams) 
     let provide: Function = lua
         .load("local owner,name,implementation,options=...;return owner:provide(name,implementation,options)")
         .into_function()?;
-    let remove: Function = provide.call((conn.ctx.clone(), definition.name.clone(), implementation, options))?;
-    conn.service_registrations.borrow_mut().insert(id.clone(), Registration { remove, cancel });
+    // the cordis tree: provided from the connection's fiber through the contracts host plugin
+    let remove: Function = if mare_kernel::Kernel::cordis_tree() {
+        super::tree_hooks::provide(conn, &definition.name, mlua::Value::Table(implementation), options)?
+    } else {
+        provide.call((conn.ctx.clone(), definition.name.clone(), implementation, options))?
+    };
+    conn.service_registrations
+        .borrow_mut()
+        .insert(id.clone(), Registration { remove, cancel, name: definition.name.clone() });
     Ok(json!({"id":id,"name":definition.name}))
 }

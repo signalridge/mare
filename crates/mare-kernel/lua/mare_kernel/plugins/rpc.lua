@@ -138,6 +138,24 @@ function RpcService:hook(id, hook, event, mode, prepend)
 	return ctx:on(event, listener, prepend == true)
 end
 
+---`services.register` on the tree: provide `impl` as service `name` from the connection's fiber, admitted
+---under its contract like any provide (contracts host plugin), running as the connection's owner
+---(`id` is the connection's owner id). Returns the disposer; the provision also goes with the connection.
+function RpcService:provide(id, name, impl, options)
+	local ctx = self.contexts[id]
+	if not ctx then
+		fail("inactive_ctx", "the connection is closed")
+	end
+	local contracts = self.ctx.reflect:get("contracts", false)
+	if not contracts then
+		fail("unavailable", "the contracts host plugin is not running")
+	end
+	local prims = self.prims
+	return prims.owner.enter(id, function()
+		return contracts:provide(ctx, name, impl, options)
+	end)
+end
+
 ---`hooks.next { next_id }`: run the inner part of a remote waterfall step once, return its value.
 function RpcService:next(id, next_id)
 	local slots = self.nexts[id]
