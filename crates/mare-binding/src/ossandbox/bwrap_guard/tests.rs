@@ -198,23 +198,63 @@ fn zombie_leader_with_live_thread_keeps_group_live() {
     child.wait().unwrap();
 }
 
+/// A vanished `/proc` entry restarts the observation (bounded), and exhausting the retries is an
+/// error, never an empty group. The scan runs over an empty fixture tree, not the host's /proc,
+/// so unrelated churn can't decide it (that churn is the separate stress repro below). The
+/// watcher's handling of such an error is `unknown_group_observation_keeps_the_target…`.
 #[test]
-fn scan_retry_exhaustion_remains_unknown_and_keeps_target() {
-    let dir = tempfile::tempdir().unwrap();
-    let p = policy(dir.path());
-    let held = prepare(&p).unwrap();
-    // Whether a real observation completes depends on unrelated host churn: the known defect
-    // pinned by `unrelated_process_churn_does_not_starve_group_observation`. The retry check below
-    // still ends in one real scan, so it fails under that defect too.
+fn scan_retry_is_bounded_and_exhaustion_is_an_error() {
+    let fixture = tempfile::tempdir().unwrap();
+    TEST_PROC_ROOT.with(|root| *root.borrow_mut() = Some(fixture.path().to_path_buf()));
     FORCE_SCAN_ENOENT.with(|count| count.set(3));
-    assert!(group_has_live_processes(u32::MAX).is_ok(), "transient ENOENT is retried");
+    assert!(matches!(group_has_live_processes(u32::MAX), Ok(false)), "transient ENOENT is retried");
+    assert_eq!(FORCE_SCAN_ENOENT.with(|count| count.get()), 0, "each retry rescans");
     FORCE_SCAN_ENOENT.with(|count| count.set(MAX_PROC_OBSERVATIONS));
-    let started = Instant::now();
     let result = group_has_live_processes(u32::MAX);
-    eprintln!("exhausted {} observations in {:?}", MAX_PROC_OBSERVATIONS, started.elapsed());
-    assert!(result.is_err(), "exhaustion must never be treated as an empty group");
-    assert!(dir.path().join(".mare").exists(), "unknown state must retain protection");
-    drop(held);
+    assert!(result.is_err(), "exhaustion must never be treated as an empty group: {result:?}");
+    FORCE_SCAN_ENOENT.with(|count| count.set(0));
+    TEST_PROC_ROOT.with(|root| *root.borrow_mut() = None);
+}
+
+/// The legacy watcher keeps the lease while the group's state is unknown: it takes an
+/// observation error, reports that it kept waiting, the target is still there, and only a clean
+/// "group empty" releases it (terra b21-1525 FLAKY-SANDBOX must-fix 1).
+#[tokio::test]
+async fn unknown_group_observation_keeps_the_target_until_the_group_is_seen_empty() {
+    use crate::platform::{self, ProcessBackend};
+    use std::sync::mpsc;
+    // same precondition as exited_wrapper_retains_target_while_group_member_is_live below
+    if crate::ossandbox::backend::backend() != Backend::Bwrap {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let prepared = Prepared::from_policy(policy(dir.path()), dir.path()).unwrap();
+    prepared.use_legacy_lifecycle_for_test();
+    let monitor = prepared.start_monitor().unwrap().unwrap();
+    let mut command = tokio::process::Command::new("sh");
+    command.args(["-c", "read _"]).stdin(std::process::Stdio::piped()).kill_on_drop(true);
+    <platform::Process as ProcessBackend>::isolate(&mut command);
+    let mut child = platform::spawn(&mut command).unwrap();
+    let pid = child.id().unwrap();
+    let (feed, feed_rx) = mpsc::channel();
+    let (report_tx, report) = mpsc::channel();
+    OBSERVE_HOOKS.lock().unwrap().push((pid, ObserveHook { feed: Some(feed_rx), report: report_tx }));
+    monitor.attach(Some(pid)).unwrap();
+    drop(child.stdin.take());
+    child.wait().await.unwrap();
+
+    feed.send(Err(std::io::Error::other("injected: group state unknown"))).unwrap();
+    let (observed, released) = report.recv_timeout(Duration::from_secs(60)).expect("the watcher took no observation");
+    assert!(
+        observed.is_err() && !released,
+        "an unknown group state must keep the lease: {observed:?}, released={released}"
+    );
+    assert!(dir.path().join(".mare").exists(), "the target must stay while the group state is unknown");
+
+    feed.send(Ok(false)).unwrap();
+    let (observed, released) = report.recv_timeout(Duration::from_secs(60)).expect("the watcher took no observation");
+    assert!(matches!(observed, Ok(false)) && released, "{observed:?}, released={released}");
+    tokio::time::timeout(Duration::from_secs(60), monitor.finished()).await.expect("monitor never finished");
     assert!(!dir.path().join(".mare").exists());
 }
 
@@ -357,6 +397,9 @@ async fn exited_wrapper_retains_target_while_group_member_is_live() {
     <platform::Process as ProcessBackend>::isolate(&mut command);
     let mut child = platform::spawn(&mut command).unwrap();
     let pid = child.id().unwrap();
+    // the watcher reports each real observation, so the test knows it has *seen* the member
+    let (report_tx, report) = std::sync::mpsc::channel();
+    OBSERVE_HOOKS.lock().unwrap().push((pid, ObserveHook { feed: None, report: report_tx }));
     struct KillGroup(u32);
     impl Drop for KillGroup {
         fn drop(&mut self) {
@@ -370,6 +413,20 @@ async fn exited_wrapper_retains_target_while_group_member_is_live() {
     assert_eq!(line.trim(), "ready");
     child.wait().await.unwrap();
     assert_eq!(unsafe { libc::kill(-(pid as libc::pid_t), 0) }, 0, "test requires a surviving group member");
+    // barrier: the watcher (past the leader's exit) has observed the live member and kept the
+    // lease; only then is the target checked (terra b21-1525 must-fix 2)
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let left = deadline.checked_duration_since(Instant::now()).expect("the watcher never observed the live member");
+        match report.recv_timeout(left).expect("the watcher never observed the live member") {
+            (Ok(true), released) => {
+                assert!(!released, "a live member must not release the lease");
+                break;
+            }
+            (_, true) => panic!("the watcher released the lease while the member was alive"),
+            _ => {}
+        }
+    }
     assert!(dir.path().join(".mare").exists(), "a live group member keeps the target");
     std::fs::write(&release, "").unwrap();
     // `finished` fires once the watcher saw the group empty and dropped the lease. The bound
