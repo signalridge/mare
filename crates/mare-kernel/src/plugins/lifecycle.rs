@@ -25,7 +25,7 @@ impl Kernel {
         Ok(())
     }
 
-    fn plugin_config(&self, d: &PluginDef) -> mlua::Result<Table> {
+    pub(crate) fn plugin_config(&self, d: &PluginDef) -> mlua::Result<Table> {
         let lua = self.lua();
         // an invalid option declared `on_invalid = "fail"` keeps the plugin from starting rather
         // than falling back to its default (a restrictive policy never silently becomes `ask`)
