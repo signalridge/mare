@@ -211,12 +211,7 @@ end}
     for (field, value) in [("access", "owner"), ("scope", "global"), ("expose", "sideways")] {
         let mut bad_method = echo.clone();
         bad_method[field] = json!(value);
-        refused(
-            &mut client,
-            "services.register",
-            json!({ "name": "rpc-bad", "methods": { "m": bad_method } }),
-            None,
-        );
+        refused(&mut client, "services.register", json!({ "name": "rpc-bad", "methods": { "m": bad_method } }), None);
     }
     assert!(client.call("services.list", json!({})).as_array().unwrap().iter().all(|row| row["name"] != "rpc-bad"));
     client.call("services.register", json!({ "name": "rpc-wide", "methods": { "open": echo, "owner": owner_only } }));
@@ -489,18 +484,14 @@ end}
             })
             .collect();
         assert_eq!(rows, vec![("rpc-demo", vec!["echo"]), ("rpc-wide", vec!["open"])], "{listed}");
-        let owner_call = peer.call(
-            "services.call",
-            json!({ "service": "rpc-wide", "method": "owner", "arguments": { "text": "x" } }),
-        );
+        let owner_call = peer
+            .call("services.call", json!({ "service": "rpc-wide", "method": "owner", "arguments": { "text": "x" } }));
         assert!(
             matches!(owner_call["error"]["data"]["code"].as_str(), Some("denied" | "method_not_found")),
             "{owner_call}"
         );
-        let opened = peer.call(
-            "services.call",
-            json!({ "service": "rpc-wide", "method": "open", "arguments": { "text": "x" } }),
-        );
+        let opened = peer
+            .call("services.call", json!({ "service": "rpc-wide", "method": "open", "arguments": { "text": "x" } }));
         assert_eq!(opened["error"]["data"]["code"], "timed_out", "{opened}");
         assert!(
             peer.call(

@@ -296,9 +296,22 @@ impl RpcClient {
         None
     }
 
+    fn read_before(&mut self, deadline: Instant, what: &str) -> Value {
+        let rem = deadline.saturating_duration_since(Instant::now());
+        if rem.is_zero() {
+            self.kill_and_wait();
+            panic!("timed out after {}s waiting for {what}", RPC_TIMEOUT.as_secs());
+        }
+        self.read_timeout(rem).unwrap_or_else(|| {
+            self.kill_and_wait();
+            panic!("timed out after {}s waiting for {what}", RPC_TIMEOUT.as_secs());
+        })
+    }
+
     pub fn wait(&mut self, rid: u64) -> Result<Value, Value> {
+        let deadline = Instant::now() + RPC_TIMEOUT;
         loop {
-            let msg = self.read();
+            let msg = self.read_before(deadline, &format!("rpc response id={rid}"));
             if let Some(resp) = self.dispatch(msg)
                 && resp.get("id").and_then(Value::as_u64) == Some(rid)
             {
@@ -323,18 +336,20 @@ impl RpcClient {
     }
 
     pub fn wait_status(&mut self, state: &str) {
+        let deadline = Instant::now() + RPC_TIMEOUT;
         while self.statuses.last().and_then(|s| s.get("state")).and_then(Value::as_str) != Some(state) {
-            let msg = self.read();
+            let msg = self.read_before(deadline, &format!("status {state}"));
             self.dispatch(msg);
         }
     }
 
     pub fn wait_event(&mut self, kind: &str) -> Value {
+        let deadline = Instant::now() + RPC_TIMEOUT;
         loop {
             if let Some(pos) = self.events.iter().position(|e| e.get("type").and_then(Value::as_str) == Some(kind)) {
                 return self.events.remove(pos);
             }
-            let msg = self.read();
+            let msg = self.read_before(deadline, &format!("event {kind}"));
             self.dispatch(msg);
         }
     }

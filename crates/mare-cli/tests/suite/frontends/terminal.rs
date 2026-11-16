@@ -197,20 +197,16 @@ fn terminal_kitty_idle_and_hostile_output_under_a_pty() {
     fn spawn_tty(args: &[&str], answer_kitty: bool, env_extra: &[(&str, &str)], init_tail: Option<&str>) -> PtySession {
         let answered = Arc::new(AtomicBool::new(false));
         let mut cmd = MareCmd::new()
-            .no_init()
             .arg("--model")
             .arg("faux/echo")
-            .args(args)
+            .args(args.iter().copied())
             .env("TERM", "xterm-256color")
             .env_remove("TMUX")
             .respond(move |buf| {
                 if !answered.load(Ordering::Relaxed) && contains(buf, b"\x1b[6n") {
                     answered.store(true, Ordering::Relaxed);
-                    let reply: &[u8] = if answer_kitty {
-                        b"\x1b[?1u\x1b[3;1R\x1b[?62;22c"
-                    } else {
-                        b"\x1b[3;1R\x1b[?62;22c"
-                    };
+                    let reply: &[u8] =
+                        if answer_kitty { b"\x1b[?1u\x1b[3;1R\x1b[?62;22c" } else { b"\x1b[3;1R\x1b[?62;22c" };
                     Some(reply.to_vec())
                 } else {
                     None
@@ -221,6 +217,8 @@ fn terminal_kitty_idle_and_hostile_output_under_a_pty() {
         }
         if let Some(lua) = init_tail {
             cmd = cmd.init_tail(lua);
+        } else {
+            cmd = cmd.no_init();
         }
         cmd.pty(100, 30)
     }
@@ -253,7 +251,10 @@ fn terminal_kitty_idle_and_hostile_output_under_a_pty() {
             let q = find_subslice(&before_quit, b"\x1b[6n");
             if answer {
                 let push = find_subslice(&before_quit, b"\x1b[>1u");
-                assert!(push.is_some() && q.is_some() && push.unwrap() > q.unwrap(), "kitty must be pushed after probe");
+                assert!(
+                    push.is_some() && q.is_some() && push.unwrap() > q.unwrap(),
+                    "kitty must be pushed after probe"
+                );
                 assert_eq!(count_subseq(&before_quit, b"\x1b[>1u"), 1, "pushed once");
                 assert_eq!(count_subseq(&tail_bytes, b"\x1b[<1u"), 1, "popped exactly once");
             } else {
@@ -324,22 +325,31 @@ fn terminal_kitty_idle_and_hostile_output_under_a_pty() {
     };
 
     let extension_points = || {
-        let mut p = spawn_tty(
-            &[],
-            false,
-            &[],
-            Some(
+        let answered = Arc::new(AtomicBool::new(false));
+        let mut p = MareCmd::new()
+            .arg("--model")
+            .arg("faux/echo")
+            .setup("logo = true")
+            .init_tail(
                 "mare.on(\"ui/commit:before\", function(e) e.lines[#e.lines + 1] = \"HOOKED-LINE\"; return e end)\n\
                  mare.on(\"ui/caps\", function(c) c.sync = false; return c end)\n",
-            ),
-        );
+            )
+            .env("TERM", "xterm-256color")
+            .env_remove("TMUX")
+            .respond(move |buf| {
+                if !answered.load(Ordering::Relaxed) && contains(buf, b"\x1b[6n") {
+                    answered.store(true, Ordering::Relaxed);
+                    Some(b"\x1b[3;1R\x1b[?62;22c".to_vec())
+                } else {
+                    None
+                }
+            })
+            .pty(100, 30);
         p.wait_raw("input box", |b| contains(b, INPUT_BOX));
         p.wait_raw("welcome HOOKED-LINE", |b| contains(b, b"HOOKED-LINE"));
         settle(&p, Duration::from_millis(500), BOOT);
         let mark = p.bytes().len();
-        p.prompt("hello", "HOOKED-LINE", |t| {
-            t.as_bytes().get(mark..).is_some_and(|s| contains(s, b"HOOKED-LINE"))
-        });
+        p.prompt("hello", "HOOKED-LINE", |t| t.as_bytes().get(mark..).is_some_and(|s| contains(s, b"HOOKED-LINE")));
         settle(&p, Duration::from_millis(300), BOOT);
         quit_tui(&mut p);
         let after = p.bytes()[mark..].to_vec();

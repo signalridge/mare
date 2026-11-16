@@ -786,7 +786,6 @@ mare.config_sensitive("plugins.probe.private_value")
         assert!(texts.is_empty(), "{texts:?}");
         c.kill_and_wait();
     }
-
 }
 
 /// RPC `prompt` with a `requestId` is idempotent per session (SPEC §5.8): a repeat returns the

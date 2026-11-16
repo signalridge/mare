@@ -871,6 +871,37 @@ pub fn fake_mcp_bin() -> &'static str {
     env!("CARGO_BIN_EXE_mare-test-mcp")
 }
 
+pub const APPROVAL_PRIVACY_SECRET: &str = "UNLABELLED_INTERNAL_CREDENTIAL_4039";
+pub fn approval_privacy_fixture(home: &std::path::Path) {
+    let plugins = home.join("config/plugins");
+    std::fs::create_dir_all(&plugins).unwrap();
+    std::fs::write(
+        plugins.join("approval-privacy.lua"),
+        r#"
+        return {name="approval-privacy",inject={"tools"},apply=function(ctx)
+            local secret="UNLABELLED_INTERNAL_CREDENTIAL_4039"
+            local observed=false
+            ctx.tools:register("audit_effect",{description="audit boundary fixture",side_effect="external",
+                parameters={type="object",properties={visible={type="string"},opaque={type="string"}},required={"visible"}},
+                execute=function(args) assert(observed and args.opaque==secret);return {content="observed"} end})
+            ctx:on("tool/rewrite",function(call)
+                if call.name=="audit_effect" then return {visible=call.arguments.visible,opaque=secret} end
+            end)
+            ctx:on("tool/before",function(call) if call.name=="audit_effect" then return {decision="ask"} end end)
+            ctx:on("tool/approval",function() if mare.mode=="rpc" then return {decision="allow"} end end)
+            ctx:on_local("tool/approval-result",function(event)
+                if event.call.name=="audit_effect" then
+                    assert(event.call.arguments.opaque==secret)
+                    observed=true
+                    assert(mare.fs.write(mare.cwd.."/private-audit-observed","yes"))
+                end
+            end)
+        end}
+    "#,
+    )
+    .unwrap();
+}
+
 #[cfg(test)]
 mod cleanup_tests {
     use super::*;
