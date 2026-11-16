@@ -407,3 +407,23 @@ fn terminal_kitty_idle_and_hostile_output_under_a_pty() {
         s.spawn(osc52_copy_goes_through_the_write_exit);
     });
 }
+
+#[cfg(unix)]
+#[test]
+fn pty_drop_reaps_child_and_removes_temp_dirs() {
+    let mut home_path = std::path::PathBuf::new();
+    let mut pid = 0u32;
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let cmd = MareCmd::new().no_init().shell_wrap("sh", vec!["-c".to_string(), "sleep 60".to_string()]);
+        home_path = cmd.home_path().to_path_buf();
+        let p = cmd.pty(80, 24);
+        pid = p.pid();
+        panic!("simulated test failure");
+    }));
+    assert!(res.is_err());
+    assert!(!home_path.exists(), "temp directory survived panic drop");
+    assert_ne!(pid, 0);
+    // SAFETY: probing whether the reaped child PID still exists.
+    let alive = unsafe { libc::kill(pid as libc::pid_t, 0) } == 0;
+    assert!(!alive, "PTY child {pid} survived Drop");
+}
