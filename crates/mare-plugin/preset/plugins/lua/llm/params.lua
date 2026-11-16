@@ -605,7 +605,9 @@ return function(D)
 			-- --effort and MARE_EFFORT are invocation overrides, above per-model selections.
 			-- Old global init.lua/state.json effort values are deliberately ignored.
 			if name == "effort" then
-				local sources = mare.config_sources()
+				-- the host installs config_sources after the plugins start; a read during apply
+				-- (the statusline's effort) sees no invocation override yet
+				local sources = mare.config_sources and mare.config_sources() or {}
 				local source = sources.effort and sources.effort.layer
 				if source == "cli" or (type(source) == "string" and source:find("^env ")) then
 					offer("session", 100, mare.config.effort, source)

@@ -879,3 +879,28 @@ async fn explicit_plan_and_global_effort_persist_across_restart_resume_and_model
     })
     .await
 }
+
+/// The effort resolves before the host installs `mare.config_sources` (it does so after the plugins
+/// start, so a plugin reading the effort in apply — the statusline's layout — got an error and lost
+/// its segments): no source yet means no invocation override, not a failure.
+#[tokio::test]
+async fn effort_resolves_before_the_config_sources_are_installed() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let h = params_host(&mut env, &server, json!({ "model": "openai/gpt-6.1-terra" })).await;
+        let effort: String = eval(
+            &h,
+            r#"local saved = mare.config_sources
+               mare.config_sources = nil
+               local ok, e = pcall(LLM.effort, LLM, nil)
+               mare.config_sources = saved
+               assert(ok, e)
+               return e"#,
+        )
+        .await;
+        assert_eq!(effort, "medium");
+        h.shutdown().await;
+    })
+    .await
+}
