@@ -421,6 +421,10 @@ async fn exited_wrapper_retains_target_while_group_member_is_live() {
         match report.recv_timeout(left).expect("the watcher never observed the live member") {
             (Ok(true), released) => {
                 assert!(!released, "a live member must not release the lease");
+                // the watcher reports before acting on an observation; its *next* report proves
+                // it took the "keep waiting" branch (slept and observed again) with the lease held
+                let (next, released) = report.recv_timeout(left).expect("the watcher stopped observing");
+                assert!(!released, "the watcher released the lease while the member was alive: {next:?}");
                 break;
             }
             (_, true) => panic!("the watcher released the lease while the member was alive"),
