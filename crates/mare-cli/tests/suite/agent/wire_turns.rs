@@ -235,6 +235,50 @@ macro_rules! per_wire {
     };
 }
 
+/// Agent-loop corpus P0 #5, its last clause: the stream is cut after a complete tool call but
+/// before the response ends. The retried answer is the turn's answer and the tool call of the cut
+/// attempt never runs (it was never committed). dsh packages/core/agent-loop/tests/cancel.spec.ts:748;
+/// review/test-corpus/agent-loop.md #5 ("失败那次的工具调用不执行").
+async fn a_tool_call_in_a_cut_attempt_is_not_run_and_the_retry_answers(wire: Wire) {
+    local(async {
+        let mut env = TestEnv::new().await;
+        // events before the response's terminal ones: the call is fully streamed, the end is not
+        let before_end = match wire {
+            Wire::Responses => 5, // created, item added, arguments delta/done, item done
+            Wire::Anthropic => 4, // message_start, block start/delta/stop
+            Wire::Compat => 2,    // role chunk, the tool_calls chunk
+            Wire::Gemini => 1,    // the functionCall chunk
+        };
+        let call = Part::ToolCall { id: "call_cut".into(), name: "mark_probe".into(), args: json!({ "n": 5 }) };
+        let mock = ScriptedModel::start(
+            wire,
+            vec![
+                Step::CutAfter { parts: vec![call], events: before_end },
+                Step::Reply(vec![Part::Text("answered after the retry".into())]),
+            ],
+        )
+        .await;
+        let h = mock.host(&mut env, false).await;
+        register_probes(&h).await;
+        exec(&h, r#"RETRIES = 0; C:on("llm/retry", function() RETRIES = RETRIES + 1 end)"#).await;
+        let res = h.prompt("go", json!({})).await.unwrap();
+        let ran: Vec<i64> = eval(&h, "return RAN").await;
+        let retries: i64 = eval(&h, "return RETRIES").await;
+        h.shutdown().await;
+        assert!(ran.is_empty(), "{wire}: the cut attempt's tool call ran: {ran:?}");
+        assert_eq!(retries, 1, "{wire}: the cut stream is retried once: {res}");
+        assert_eq!(res["text"], "answered after the retry", "{wire}: {res}");
+        let sent = mock.requests();
+        assert!(
+            tool_rounds(wire, &sent[1].json()).is_empty(),
+            "{wire}: the retry carries a round of the cut attempt: {}",
+            sent[1].body
+        );
+        mock.finish();
+    })
+    .await
+}
+
 per_wire!(
     abort_during_the_first_of_three_calls_answers_each_call_once:
     responses => super::Wire::Responses,
@@ -249,4 +293,11 @@ per_wire!(
     abort_during_a_tool_then_follow_up_carries_its_output_and_one_marker:
     responses => super::Wire::Responses,
     anthropic => super::Wire::Anthropic
+);
+per_wire!(
+    a_tool_call_in_a_cut_attempt_is_not_run_and_the_retry_answers:
+    responses => super::Wire::Responses,
+    anthropic => super::Wire::Anthropic,
+    compat => super::Wire::Compat,
+    gemini => super::Wire::Gemini
 );
