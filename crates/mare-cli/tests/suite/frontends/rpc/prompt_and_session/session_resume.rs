@@ -383,3 +383,108 @@ fn rpc_session_resume_does_not_block_concurrent_requests_on_large_session_file()
     let _ = child.wait();
     let _ = reader.join();
 }
+
+/// A peer granted `session.resume` must not be able to probe host files or create `<path>.lock`
+/// files by passing path-like targets; only session IDs/prefixes/names are resolved, while the
+/// primary connection retains path-based resume.
+#[cfg(unix)]
+#[test]
+fn rpc_peer_session_resume_rejects_path_targets_without_file_probe_or_lock() {
+    use std::os::unix::net::UnixStream;
+    use std::time::{Duration, Instant};
+
+    let home = tempfile::tempdir().unwrap();
+    let work = home.path().join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let cfg = home.path().join("config");
+    std::fs::create_dir_all(&cfg).unwrap();
+    std::fs::write(cfg.join("init.lua"), "mare.setup { peer = { allow = { \"session.resume\" } } }\n").unwrap();
+
+    let faux = home.path().join("faux.json");
+    std::fs::write(&faux, json!([{ "text": "one" }, { "text": "two" }]).to_string()).unwrap();
+
+    let existing_file = home.path().join("secret.txt");
+    std::fs::write(&existing_file, "not a session\n").unwrap();
+    let existing_lock = home.path().join("secret.txt.lock");
+
+    let rel_dir = work.join("sub");
+    std::fs::create_dir_all(&rel_dir).unwrap();
+    let rel_existing_file = rel_dir.join("note.txt");
+    std::fs::write(&rel_existing_file, "relative non-session\n").unwrap();
+    let rel_existing_lock = rel_dir.join("note.txt.lock");
+
+    let missing_file = home.path().join("missing.txt");
+    let missing_jsonl = home.path().join("missing.jsonl");
+
+    let mut child = mare_cmd()
+        .args(["--rpc", "--peer", "--yolo", "--model", "faux/echo"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &faux)
+        .current_dir(&work)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+
+    let pid = child.id();
+    let sock = home.path().join(format!("state/peers/{pid}.sock"));
+    let t0 = Instant::now();
+    while !sock.exists() {
+        assert!(t0.elapsed() < Duration::from_secs(30), "peer socket never appeared");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    let mut primary = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    primary.call("initialize", json!({ "capabilities": {} }), |_| json!(null));
+
+    // Create two sessions so both peer name/id resume and primary path resume can be verified.
+    let s1 = primary.call("session.new", json!({}), |_| json!(null));
+    let id1 = s1["result"]["id"].as_str().unwrap().to_string();
+    let p1 = primary.call("prompt", json!({ "text": "hi 1", "wait": true }), |_| json!(null));
+    assert!(p1.get("error").is_none(), "{p1}");
+    let r1 = primary.call("session.rename", json!({ "name": "Peer-Target" }), |_| json!(null));
+    let path1 = r1["result"]["path"].as_str().unwrap().to_string();
+
+    let _s2 = primary.call("session.new", json!({}), |_| json!(null));
+    let p2 = primary.call("prompt", json!({ "text": "hi 2", "wait": true }), |_| json!(null));
+    assert!(p2.get("error").is_none(), "{p2}");
+
+    let stream = UnixStream::connect(&sock).unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+    let mut peer = LineRpc::new(BufReader::new(stream.try_clone().unwrap()), stream);
+    let init = peer.call("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    assert!(init.get("error").is_none(), "{init}");
+
+    // Existing non-session files and nonexistent paths must be rejected uniformly with -32602
+    // and must not leave any `.lock` file on disk.
+    for target in [
+        existing_file.to_str().unwrap(),
+        missing_file.to_str().unwrap(),
+        missing_jsonl.to_str().unwrap(),
+        "sub/note.txt",
+        "bare.jsonl",
+    ] {
+        let resp = peer.call("session.resume", json!({ "session": target }), |_| json!(null));
+        assert_eq!(
+            resp["error"]["code"], -32602,
+            "peer session.resume({target}) must return uniform -32602 invalid params: {resp}"
+        );
+        let msg = resp["error"]["message"].as_str().unwrap_or_default();
+        assert!(
+            msg.contains(&format!("no session matches `{target}`")),
+            "unexpected error message for {target}: {resp}"
+        );
+    }
+
+    assert!(!existing_lock.exists(), "peer must not create lock file beside {}", existing_file.display());
+    assert!(!rel_existing_lock.exists(), "peer must not create lock file beside {}", rel_existing_file.display());
+
+    // Primary connection can still resume by file path.
+    let primary_by_path = primary.call("session.resume", json!({ "session": path1 }), |_| json!(null));
+    assert_eq!(primary_by_path["result"]["id"], id1, "{primary_by_path}");
+
+    drop(peer);
+    primary.call("shutdown", json!({}), |_| json!(null));
+    let _ = child.wait();
+}

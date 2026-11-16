@@ -766,12 +766,13 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             // argument error and keeps its message; anything else stays masked as internal
             // the matches it lists (titles, short ids) are what `session.list` shows: a caller
             // without that grant hears only that the selector needs fixing
-            let path =
-                resolve_session(host, &sp.session).await.map_err(|e| match e.downcast_ref::<SelectorError>() {
+            let path = resolve_session(host, &sp.session, conn.primary).await.map_err(|e| {
+                match e.downcast_ref::<SelectorError>() {
                     Some(err) if conn.allowed(methods::SESSION_LIST) => invalid(err.detail.clone()),
                     Some(err) => invalid(err.plain.clone()),
                     None => internal(e),
-                })?;
+                }
+            })?;
             call_service(host, "session", "load", vec![J::String(path)]).await.map_err(internal)?;
             let info = call_service(host, "session", "info", vec![]).await.map_err(internal)?;
             track_active_session(conn, &info);
@@ -1974,14 +1975,21 @@ fn resolve_session_from_service_entries(entries: &[J], s: &str) -> Result<String
     )
 }
 
-/// A session path, or an exact id, case-insensitive normalized session name, or unique id prefix
-/// looked up in the built-in session index (or `session.list` when a custom plugin replaces
-/// the `session` service).
-async fn resolve_session(host: &Host, s: &str) -> Result<String> {
+fn is_path_like_session_selector(s: &str) -> bool {
+    s.contains('/') || s.contains('\\') || s.ends_with(".jsonl") || std::path::Path::new(s).is_absolute()
+}
+
+/// A session path (when `allow_path` is true for the primary caller), or an exact id,
+/// case-insensitive normalized session name, or unique id prefix looked up in the built-in
+/// session index (or `session.list` when a custom plugin replaces the `session` service).
+async fn resolve_session(host: &Host, s: &str, allow_path: bool) -> Result<String> {
     if s.is_empty() {
         return Err(SelectorError::same("no session given".into()).into());
     }
-    if s.contains('/') || s.contains('\\') || s.ends_with(".jsonl") {
+    if is_path_like_session_selector(s) {
+        if !allow_path {
+            return Err(SelectorError::same(format!("no session matches `{s}`")).into());
+        }
         let p = s.to_string();
         if tokio::task::spawn_blocking(move || std::path::Path::new(&p).is_file()).await? {
             return Ok(s.to_string());
@@ -2260,6 +2268,17 @@ mod tests {
         assert!(path_sub.contains("no session matches"), "{path_sub}");
         // Empty input is rejected.
         assert!(resolve_session_from_service_entries(&entries, "").is_err());
+    }
+
+    #[test]
+    fn is_path_like_session_selector_identifies_paths_and_jsonl_files() {
+        assert!(is_path_like_session_selector("/etc/passwd"));
+        assert!(is_path_like_session_selector("sub/session.txt"));
+        assert!(is_path_like_session_selector(r"sub\session.txt"));
+        assert!(is_path_like_session_selector("session.jsonl"));
+        assert!(!is_path_like_session_selector("Peer-Target"));
+        assert!(!is_path_like_session_selector("aaaa1111-0000-0000-0000-000000000001"));
+        assert!(!is_path_like_session_selector("aaaa1111"));
     }
 
     #[test]
