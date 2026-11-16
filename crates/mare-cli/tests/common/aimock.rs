@@ -74,13 +74,21 @@ pub struct Aimock {
 
 impl Aimock {
     pub fn start() -> Self {
+        // these tests stay off the network by the offline guard; refuse its live override
+        assert_ne!(
+            std::env::var("MARE_TEST_ALLOW_LIVE").as_deref(),
+            Ok("1"),
+            "aimock tests never run with MARE_TEST_ALLOW_LIVE=1 (it turns the offline guard off)"
+        );
         let node = std::env::var_os("MARE_TEST_NODE").unwrap_or_else(|| "node".into());
         // fixtures come over the control API; the directory only satisfies the CLI
         let fixtures = tempfile::tempdir().unwrap();
         let mut child = Command::new(&node)
             .arg(cli())
             // the journal must hold every request of the test (default: the last 1000)
-            .args(["--port", "0", "--host", "127.0.0.1", "--log-level", "info", "--journal-max", "0", "--fixtures"])
+            // `misbehavior` fixtures are ignored unless enabled
+            .args(["--port", "0", "--host", "127.0.0.1", "--log-level", "info", "--journal-max", "0", "--misbehavior"])
+            .arg("--fixtures")
             .arg(fixtures.path())
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -150,12 +158,19 @@ impl Aimock {
             assert_eq!(entries.len(), total, "the aimock journal dropped entries");
         }
         entries.sort_by_key(|e| e["timestamp"].as_i64());
+        // a body over 64 KiB is replaced by a marker (aimock journal.js capBody): content
+        // assertions on it would silently look at the marker
+        for e in &entries {
+            assert!(e["body"]["__aimock_truncated"].is_null(), "journal body truncated by aimock: {}", e["path"]);
+        }
         entries
     }
 
-    /// The test's final check, after the host shut down: exactly `requests` model requests, each
-    /// answered by a fixture (an unmatched request gets a 404 that mare may report or retry in
-    /// ways a test doesn't see). Business assertions stay in the test.
+    /// The test's final check, after the host shut down: `requests` is the number of model
+    /// requests mare made, counted independently of aimock (e.g. from [`spied_requests`]: the
+    /// journal skips a request whose client hung up during an injected delay); the journal must
+    /// hold exactly that many, each answered by a fixture (an unmatched request gets a 404 that
+    /// mare may report or retry unseen). Business assertions stay in the test.
     pub async fn finish(mut self, requests: usize) -> Vec<Value> {
         self.finished = true;
         let journal = self.journal().await;

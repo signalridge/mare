@@ -94,7 +94,8 @@ async fn tool_round_with_a_cut_answer_is_retried_saved_and_resumed(wire: &str) {
             assert!(body.contains(part), "{wire}: the resumed request lacks {part:?}: {body}");
         }
 
-        let journal = mock.finish(4).await;
+        // mare's own count of the requests it sent (spy), checked against aimock's journal
+        let journal = mock.finish(sent.len() + resumed.len()).await;
         assert_eq!(
             journal[1]["response"]["interrupted"], true,
             "{wire}: the second stream was not cut: {}",
