@@ -83,12 +83,29 @@ pub(crate) async fn run(
         args: serde_json::json!({ "no_session": true }),
         no_user_plugins: no_plugins,
     };
-    let host = Host::new(opts).await?;
+    let host = match Host::new(opts).await {
+        Ok(h) => h,
+        Err(e) => {
+            eprintln!("mare test: failed to start host: {e:#}");
+            return Ok(2);
+        }
+    };
+
+    if let Some(err) = host.config_error() {
+        eprintln!("mare test: {err}");
+        host.shutdown().await;
+        return Ok(2);
+    }
+    if let Err(msg) = crate::report_config_warnings(&host, true) {
+        eprintln!("mare test: {msg}");
+        host.shutdown().await;
+        return Ok(2);
+    }
 
     let mut total_cases = 0usize;
     let mut total_passed = 0usize;
     let mut total_filtered = 0usize;
-    let mut has_load_error = false;
+    let mut load_errors = Vec::new();
     let mut failures = Vec::new();
 
     for spec in &specs {
@@ -96,8 +113,7 @@ pub(crate) async fn run(
         let source = match std::fs::read_to_string(spec) {
             Ok(s) => s,
             Err(e) => {
-                has_load_error = true;
-                failures.push(format!("{label}: failed to read spec file: {e}"));
+                load_errors.push(format!("ERROR {label}: failed to read spec file: {e}"));
                 continue;
             }
         };
@@ -109,9 +125,10 @@ pub(crate) async fn run(
                 total_passed += report.passed;
                 total_filtered += report.filtered;
                 if report.load_error {
-                    has_load_error = true;
-                }
-                if !report.failures.is_empty() {
+                    for f in report.failures {
+                        load_errors.push(format!("ERROR {label} :: {}\n{}", f.name, f.error));
+                    }
+                } else if !report.failures.is_empty() {
                     for f in report.failures {
                         failures.push(format!("FAIL {label} :: {}\n{}", f.name, f.error));
                     }
@@ -120,14 +137,16 @@ pub(crate) async fn run(
                 }
             }
             Err(e) => {
-                has_load_error = true;
-                failures.push(format!("{label}: runner error: {e}"));
+                load_errors.push(format!("ERROR {label}: runner error: {e}"));
             }
         }
     }
 
     host.shutdown().await;
 
+    for err in &load_errors {
+        eprintln!("{err}\n");
+    }
     for failure in &failures {
         eprintln!("{failure}\n");
     }
@@ -141,7 +160,7 @@ pub(crate) async fn run(
         println!("Tests: {total_passed} passed, {failed_count} failed, {total_cases} total");
     }
 
-    if has_load_error {
+    if !load_errors.is_empty() {
         Ok(2)
     } else if !failures.is_empty() {
         Ok(1)

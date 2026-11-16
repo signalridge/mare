@@ -27,7 +27,7 @@ Commands:
   peer        Talk to mare sessions over their peer sockets (SPEC §5.11)
   rpc         RPC protocol helpers
   sandbox     Windows enhanced sandbox: install, remove or inspect (SPEC §2.2, §5.9)
-  test        Run Lua *_spec.lua tests using the mare.test harness
+  test        Run Lua *_spec.lua tests using the mare.test harness (cases in the same spec file share an isolated file-level Lua environment)
   help        Print this message or the help of the given subcommand(s)
 
 Arguments:
@@ -988,7 +988,7 @@ Options:
 ## mare test
 
 ```text
-Run Lua *_spec.lua tests using the mare.test harness
+Run Lua *_spec.lua tests using the mare.test harness (cases in the same spec file share an isolated file-level Lua environment)
 
 Usage: mare test [OPTIONS] [PATH]...
 

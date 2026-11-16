@@ -52,7 +52,7 @@ function mare.test.expect.snapshot(value, name) end
 ---@param fn fun()
 function mare.test.describe(name, fn) end
 
---- Define a single spec test case.
+--- Define a single spec test case. Cases within the same spec file share an isolated file-level Lua environment (use `before_each` / `after_each` to reset shared state).
 ---@param name string
 ---@param fn fun()
 function mare.test.it(name, fn) end

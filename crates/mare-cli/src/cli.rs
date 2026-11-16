@@ -208,7 +208,7 @@ pub(crate) enum Cmd {
         #[command(subcommand)]
         action: SandboxCmd,
     },
-    /// Run Lua *_spec.lua tests using the mare.test harness
+    /// Run Lua *_spec.lua tests using the mare.test harness (cases in the same spec file share an isolated file-level Lua environment)
     Test {
         /// Spec files or directories to run (default: current directory)
         #[arg(value_name = "PATH")]

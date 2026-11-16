@@ -1022,7 +1022,7 @@ Defined in `types/mare/test.lua`.
 | | |
 |---|---|
 | `mare.test.describe(name, fn)` | Group related spec cases under a named suite (may be nested). |
-| `mare.test.it(name, fn)` | Define a single spec test case. |
+| `mare.test.it(name, fn)` | Define a single spec test case. Cases within the same spec file share an isolated file-level Lua environment (use `before_each` / `after_each` to reset shared state). |
 | `mare.test.before_each(fn)` | Register a hook that runs before each test case in the current suite and its nested suites. |
 | `mare.test.after_each(fn)` | Register a hook that runs after each test case in the current suite and its nested suites. |
 

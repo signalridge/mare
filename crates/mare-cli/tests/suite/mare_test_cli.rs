@@ -101,12 +101,22 @@ fn mare_test_returns_exit_2_on_missing_or_syntax_error_spec() {
     let combined = format!("{stdout}\n{stderr}");
     assert_eq!(code, Some(2), "expected exit 2 when no specs found:\n{combined}");
 
-    // 2. Syntax error in spec -> exit 2.
+    // 2. Syntax error in spec -> exit 2, not counted as a test case failure.
     std::fs::write(proj.join("bad_spec.lua"), "local x = (\n").unwrap();
     let (code, stdout, stderr) = run_mare_test(&proj, &home, &["--no-plugins", "bad_spec.lua"], &[]);
     let combined = format!("{stdout}\n{stderr}");
     assert_eq!(code, Some(2), "expected exit 2 on syntax error:\n{combined}");
     assert!(combined.contains("bad_spec.lua"), "expected spec path in syntax error:\n{combined}");
+    assert!(!combined.contains("1 failed"), "syntax/load error must not be counted as a failed test case:\n{combined}");
+
+    // 3. Broken .mare/init.lua in a trusted project -> exit 2 even if spec would pass.
+    std::fs::create_dir_all(proj.join(".mare")).unwrap();
+    std::fs::write(proj.join(".mare/init.lua"), "local broken = (\n").unwrap();
+    std::fs::write(proj.join("ok_spec.lua"), "mare.test.it('passes', function() mare.test.expect.eq(1, 1) end)\n")
+        .unwrap();
+    let (code, stdout, stderr) = run_mare_test(&proj, &home, &["--approve", "ok_spec.lua"], &[]);
+    let combined = format!("{stdout}\n{stderr}");
+    assert_eq!(code, Some(2), "expected exit 2 on broken .mare/init.lua:\n{combined}");
 }
 
 #[test]
