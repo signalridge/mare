@@ -259,8 +259,11 @@ function M.new_parser(sink, on_error, opts)
 		-- skip keep-alive `data:` lines and the [DONE] sentinel before parsing; anything else that
 		-- doesn't parse is a malformed stream (dsh sse.ts:14-17), not silently dropped
 		local data = ev.data or ""
-		if data == "[DONE]" or not data:match("%S") then
-			return
+		if data == "[DONE]" then
+			return true
+		end
+		if not data:match("%S") then
+			return false
 		end
 		local d = mare.json.decode(data)
 		if type(d) ~= "table" then
@@ -268,7 +271,7 @@ function M.new_parser(sink, on_error, opts)
 		end
 		if d.error then
 			P.error = type(d.error) == "table" and d.error or { message = tostring(d.error) }
-			return
+			return true
 		end
 		if type(d.usage) == "table" then
 			P.usage = M.parse_usage(d.usage, opts)
@@ -661,7 +664,9 @@ return {
 						if hook_events then
 							ev = ctx:waterfall_local("provider/event", ev, { provider = name }) or ev
 						end
-						P.feed(ev)
+						if P.feed(ev) then
+							break
+						end
 					end
 					return P.finish_message()
 				end)

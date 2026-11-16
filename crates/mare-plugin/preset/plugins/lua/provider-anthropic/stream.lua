@@ -178,7 +178,9 @@ return function(D)
 				if hook_events then
 					ev = ctx:waterfall_local("provider/event", ev, { provider = endpoint.provider }) or ev
 				end
-				P.feed(ev)
+				if P.feed(ev) then
+					break
+				end
 			end
 			return P.finish()
 		end)

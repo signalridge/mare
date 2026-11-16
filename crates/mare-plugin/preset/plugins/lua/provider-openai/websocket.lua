@@ -85,6 +85,13 @@ return function(D)
 		end
 		local done = false
 		local resp = { ok = true, status = 200, headers = {}, transport = "websocket" }
+		function resp:close()
+			if not done then
+				ws_conns[key] = nil
+				pcall(conn.close, conn)
+				done = true
+			end
+		end
 		function resp:next_event()
 			if done then
 				return nil
@@ -111,22 +118,25 @@ return function(D)
 			end
 			local j = mare.json.decode(msg)
 			if type(j) == "table" then
-				-- Codex: a wrapped error event ends the stream; connection-limit and
-				-- previous-response errors are retryable on a fresh connection
-				if j.type == "error" and (j.status or j.status_code) then
+				-- Codex: an error event ends the stream; invalidate and close the cached connection
+				-- even when there is no status/status_code so trailing frames are never reused.
+				if j.type == "error" then
 					ws_conns[key] = nil
 					pcall(conn.close, conn)
-					local err = j.error or {}
-					local code = err.code
-					local st = j.status or j.status_code
-					local e = M.classify(("%s %d: %s"):format(prov.label, st, err.message or msg), code, st, err)
-					if can_cap_reply ~= false and (st == 400 or st == 422 or st == nil) and e.reply_left == nil then
-						e.reply_left = require("mare_lib").parse_reply_left(err.message or msg)
+					done = true
+					if j.status or j.status_code then
+						local err = j.error or {}
+						local code = err.code
+						local st = j.status or j.status_code
+						local e = M.classify(("%s %d: %s"):format(prov.label, st, err.message or msg), code, st, err)
+						if can_cap_reply ~= false and (st == 400 or st == 422 or st == nil) and e.reply_left == nil then
+							e.reply_left = require("mare_lib").parse_reply_left(err.message or msg)
+						end
+						if code == "websocket_connection_limit_reached" or code == "previous_response_not_found" then
+							e.retryable, e.kind = true, "transport"
+						end
+						error(e)
 					end
-					if code == "websocket_connection_limit_reached" or code == "previous_response_not_found" then
-						e.retryable, e.kind = true, "transport"
-					end
-					error(e)
 				end
 				if TERMINAL[j.type] then
 					done = true

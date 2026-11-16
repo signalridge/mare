@@ -493,9 +493,12 @@ function M.new_parser(sink, on_error, opts)
 			end
 		elseif t == "message_stop" then
 			P.done = true -- Anthropic's end signal
+			return true
 		elseif t == "error" then
 			P.error = type(d.error) == "table" and d.error or { message = ev.data }
+			return true
 		end
+		return false
 	end
 
 	function P.finish()

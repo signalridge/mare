@@ -212,6 +212,86 @@ async fn openai_websocket_opens_a_new_connection_when_the_credential_changes() {
     .await
 }
 
+/// PROV-EOF regression: an in-stream `error` event without `status`/`status_code` must still
+/// invalidate and close the cached WebSocket connection; otherwise trailing frames left on the
+/// open socket would be consumed by the next turn (Codex responses_error_tests.rs:112,
+/// client_websockets.rs:2599).
+#[tokio::test]
+async fn openai_websocket_in_stream_error_without_status_closes_connection_before_next_turn() {
+    use futures_util::{SinkExt, StreamExt};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio_tungstenite::tungstenite::Message;
+
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let conns = Arc::new(AtomicUsize::new(0));
+        let events: Vec<String> =
+            fixture("openai-responses.sse").lines().filter_map(|l| l.strip_prefix("data: ").map(str::to_string)).collect();
+        let conns_srv = conns.clone();
+        tokio::spawn(async move {
+            while let Ok((sock, _)) = listener.accept().await {
+                let id = conns_srv.fetch_add(1, Ordering::SeqCst);
+                let events = events.clone();
+                tokio::spawn(async move {
+                    let Ok(mut ws) = tokio_tungstenite::accept_async(sock).await else { return };
+                    while let Some(Ok(msg)) = ws.next().await {
+                        if !matches!(msg, Message::Text(_)) {
+                            continue;
+                        }
+                        if id == 0 {
+                            let _ = ws
+                                .send(Message::Text(
+                                    r#"{"type":"error","code":"invalid_request_error","message":"boom"}"#.into(),
+                                ))
+                                .await;
+                            let _ = ws
+                                .send(Message::Text(
+                                    r#"{"type":"response.output_text.delta","item_id":"stale","delta":"STALE_TRAILING"}"#
+                                        .into(),
+                                ))
+                                .await;
+                            let _ = ws.flush().await;
+                            // Keep the WebSocket open; wait until the client closes or drops it.
+                            while let Some(Ok(_)) = ws.next().await {}
+                            return;
+                        } else {
+                            for e in &events {
+                                if ws.send(Message::Text(e.clone().into())).await.is_err() {
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({ "plugins": { "provider-openai": {
+                "base_url": format!("http://127.0.0.1:{port}/openai"), "transport": "websocket" } } }),
+        )
+        .await;
+        let err = openai_call(&h).await.unwrap_err();
+        assert!(err.contains("boom"), "expected in-stream error, got: {err}");
+        let ok = openai_call(&h).await.unwrap();
+        let text = ok["content"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|b| b["type"] == "text")
+            .map(|b| b["text"].as_str().unwrap_or(""))
+            .unwrap_or("");
+        assert_eq!(text, "Reading it now.", "next turn must not see stale trailing frame: {ok}");
+        assert_eq!(conns.load(Ordering::SeqCst), 2, "must open a fresh WebSocket after in-stream error");
+        h.shutdown().await;
+    })
+    .await
+}
+
 /// SPEC §4 / §8.1: a WebSocket that can't connect (no upgrade) falls back to HTTP streaming,
 /// and the rest of the session stays on HTTP (no second handshake attempt).
 #[tokio::test]

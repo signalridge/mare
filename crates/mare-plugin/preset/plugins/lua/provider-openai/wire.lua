@@ -561,8 +561,11 @@ function M.new_parser(sink, on_error)
 
 	function P.feed(ev)
 		local data = ev.data or ""
-		if data == "[DONE]" or not data:match("%S") then
-			return
+		if data == "[DONE]" then
+			return true
+		end
+		if not data:match("%S") then
+			return false
 		end
 		local d = mare.json.decode(data)
 		if type(d) ~= "table" then
@@ -729,16 +732,20 @@ function M.new_parser(sink, on_error)
 					P.error_obj = { code = "incomplete", reason = reason }
 				end
 			end
+			return true
 		elseif t == "response.failed" then
 			local r = d.response or {}
 			P.error = (r.error and r.error.message) or "response failed"
 			P.error_code = r.error and r.error.code
 			P.error_obj = r.error
+			return true
 		elseif t == "error" then
 			P.error = d.message or (d.error and d.error.message) or ev.data
 			P.error_code = d.code or (d.error and d.error.code)
 			P.error_obj = d.error or d
+			return true
 		end
+		return false
 	end
 
 	function P.finish()
