@@ -32,7 +32,7 @@ POST /compat/chat/completions
 
 # openrouter/anthropic/claude-sonnet-5-5 default
 POST /openrouter/chat/completions
-{"messages":[{"content":"S","role":"system"},{"content":"hi","role":"user"}],"model":"anthropic/claude-sonnet-5-5","reasoning":{"effort":"medium"},"stream":true,"stream_options":{"include_usage":true}}
+{"messages":[{"content":[{"cache_control":{"type":"ephemeral"},"text":"S","type":"text"}],"role":"system"},{"content":[{"cache_control":{"type":"ephemeral"},"text":"hi","type":"text"}],"role":"user"}],"model":"anthropic/claude-sonnet-5-5","reasoning":{"effort":"medium"},"stream":true,"stream_options":{"include_usage":true}}
 
 # localre/qwen3 default
 POST /localre/chat/completions
@@ -80,7 +80,7 @@ POST /google/models/gemini-2.5-flash:streamGenerateContent?alt=sse
 
 # openrouter/anthropic/claude-sonnet-5-5 request off
 POST /openrouter/chat/completions
-{"messages":[{"content":"S","role":"system"},{"content":"hi","role":"user"}],"model":"anthropic/claude-sonnet-5-5","stream":true,"stream_options":{"include_usage":true}}
+{"messages":[{"content":[{"cache_control":{"type":"ephemeral"},"text":"S","type":"text"}],"role":"system"},{"content":[{"cache_control":{"type":"ephemeral"},"text":"hi","type":"text"}],"role":"user"}],"model":"anthropic/claude-sonnet-5-5","stream":true,"stream_options":{"include_usage":true}}
 
 # localre/qwen3 request off
 POST /localre/chat/completions
@@ -100,7 +100,7 @@ POST /google/models/gemini-3-pro-preview:streamGenerateContent?alt=sse
 
 # openrouter/anthropic/claude-sonnet-5-5 request high
 POST /openrouter/chat/completions
-{"messages":[{"content":"S","role":"system"},{"content":"hi","role":"user"}],"model":"anthropic/claude-sonnet-5-5","reasoning":{"effort":"high"},"stream":true,"stream_options":{"include_usage":true}}
+{"messages":[{"content":[{"cache_control":{"type":"ephemeral"},"text":"S","type":"text"}],"role":"system"},{"content":[{"cache_control":{"type":"ephemeral"},"text":"hi","type":"text"}],"role":"user"}],"model":"anthropic/claude-sonnet-5-5","reasoning":{"effort":"high"},"stream":true,"stream_options":{"include_usage":true}}
 
 # localre/qwen3 request high
 POST /localre/chat/completions

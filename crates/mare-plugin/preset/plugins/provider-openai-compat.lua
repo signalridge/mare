@@ -30,6 +30,87 @@ local function OVERFLOW(msg)
 		or m:find("input token count", 1, true) ~= nil
 end
 
+local function ephemeral_cache_control()
+	return { type = "ephemeral" }
+end
+
+local function add_cache_control_to_text_content(msg)
+	local content = msg.content
+	if type(content) == "string" then
+		if content == "" then
+			return false
+		end
+		msg.content = { { type = "text", text = content, cache_control = ephemeral_cache_control() } }
+		return true
+	end
+	if type(content) ~= "table" then
+		return false
+	end
+	for i = #content, 1, -1 do
+		local part = content[i]
+		if type(part) == "table" and part.type == "text" then
+			part.cache_control = ephemeral_cache_control()
+			return true
+		end
+	end
+	return false
+end
+
+--- Anthropic-style prompt-cache breakpoints on Chat Completions (pi `openai-completions.ts:1080-1182`):
+--- system prompt, last tool definition, and last conversation message with non-empty text.
+local function apply_anthropic_cache_control(messages, tools)
+	for _, msg in ipairs(messages or {}) do
+		if msg.role == "system" or msg.role == "developer" then
+			add_cache_control_to_text_content(msg)
+			break
+		end
+	end
+	if type(tools) == "table" and #tools > 0 then
+		tools[#tools].cache_control = ephemeral_cache_control()
+	end
+	for i = #(messages or {}), 1, -1 do
+		local msg = messages[i]
+		if msg.role == "user" or msg.role == "assistant" or msg.role == "tool" then
+			if add_cache_control_to_text_content(msg) then
+				break
+			end
+		end
+	end
+end
+
+local function is_openai_host(url)
+	if type(url) ~= "string" or url == "" then
+		return false
+	end
+	local ok, normalized = pcall(mare.http.build_url, url)
+	if not ok or type(normalized) ~= "string" then
+		return false
+	end
+	local authority = normalized:match("^https?://([^/?#]+)")
+	if not authority then
+		return false
+	end
+	authority = authority:match("([^@]+)$") or authority
+	local host = authority:match("^([^:]+):?%d*$")
+	return host == "api.openai.com"
+end
+
+--- Clamp prompt_cache_key to 64 characters (pi `openai-prompt-cache.ts:1-8`).
+local function clamp_prompt_cache_key(key)
+	if type(key) ~= "string" or key == "" then
+		return nil
+	end
+	local len = utf8.len(key)
+	if not len then
+		return #key <= 64 and key or key:sub(1, 64)
+	end
+	if len <= 64 then
+		return key
+	end
+	local end_byte = utf8.offset(key, 65)
+	return end_byte and key:sub(1, end_byte - 1) or key
+end
+
 local M = {}
 
 --- One entry of GET /models, keeping what the endpoint says about the model (SPEC §3.3.2): the
@@ -584,6 +665,8 @@ return {
 				local schema_sanitize = require("mare_lib.schema_sanitize")
 				local compat_base = llm:base_url(name, ep.base_url)
 				local dialect = schema_sanitize.detect_dialect(name, compat_base, model.id)
+				local wire_url = llm:base_url(name, ep.base_url) .. "/chat/completions"
+				local is_openrouter = require("mare_lib").is_openrouter(name, wire_url)
 				local body = {
 					model = model.id,
 					messages = M.convert_messages(req.system, req.messages, name),
@@ -596,6 +679,22 @@ return {
 					if req.tool_choice == "none" then
 						body.tool_choice = "none" -- summary requests (SPEC §5.5.1)
 					end
+				end
+				if
+					is_openrouter
+					and type(model.id) == "string"
+					and model.id:sub(1, 10) == "anthropic/"
+					and req.cache ~= false
+					and req.cache ~= "read"
+				then
+					apply_anthropic_cache_control(body.messages, body.tools)
+				end
+				local cache_key = type(req.prompt_cache_key) == "string"
+						and req.prompt_cache_key ~= ""
+						and req.prompt_cache_key
+					or (is_openai_host(wire_url) and req.session_id or nil)
+				if cache_key and req.cache ~= false then
+					body.prompt_cache_key = clamp_prompt_cache_key(cache_key)
 				end
 				local guard_tools = require("mare_lib").guard_tool_declarations(body)
 				if req.max_tokens then
@@ -625,6 +724,10 @@ return {
 				for name, value in next, mapped_headers do
 					headers[name] = value
 				end
+				-- OpenRouter session affinity for sticky routing (pi `openai-completions.ts:761-764,1683-1684`)
+				if is_openrouter and type(req.session_id) == "string" and req.session_id ~= "" then
+					headers["x-session-id"] = req.session_id
+				end
 				if key then
 					for name in pairs(headers) do
 						if type(name) == "string" and string.lower(name) == "authorization" then
@@ -644,7 +747,7 @@ return {
 				-- let a transport plugin take it (bail → a response with :next_event()), else HTTP SSE
 				local wire = {
 					provider = name,
-					url = llm:base_url(name, ep.base_url) .. "/chat/completions",
+					url = wire_url,
 					headers = headers,
 					body = body,
 					model = model.id,

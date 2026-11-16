@@ -16,6 +16,7 @@ mod golden_wire;
 mod models;
 mod openai;
 mod opencode_go;
+mod openrouter_cache;
 mod params;
 mod protocol_quirks;
 mod reasoning;
