@@ -376,8 +376,26 @@ function Ctx:is_builtin() end
 --- fixes (`override = true`, or rename the plugin). `/plugins` and `mare doctor`
 --- show "overrides built-in <name>".
 ---@field override? boolean
----@field config_types? table<string, string|string[]> optional/union value types for config warnings; default value types are inferred
 --- Config callbacks are discovered before evaluating init.lua for the installed definition set.
 ---@field config_api? table<string, mare.ConfigApiEntry>
----@field config? table defaults; overridden by [plugins.<name>] in config.toml
+--- The plugin's options, one declaration each (SPEC 5.8.2): `{ type, default, desc, choices?, min?, max?,
+--- unit?, fields?, items?, values?, on_invalid?, apply?, scope? }`. Gives the defaults `apply` receives as `cfg`
+--- and the checks every entry point runs (init.lua, --set, MARE_*, runtime writes).
+---@field config_schema? table<string, mare.ConfigEntry>
 ---@field apply? async fun(ctx: mare.Ctx, cfg: table)
+
+--- One option of a `config_schema`.
+---@class mare.ConfigEntry
+---@field type "boolean"|"number"|"integer"|"string"|"enum"|"list"|"object"|"map"|"function"|string[]
+---@field default? any
+---@field desc string
+---@field choices? string[] the values of an `enum` (or a closed `string`)
+---@field min? number
+---@field max? number
+---@field unit? string `ms`, `bytes`, ...
+---@field fields? table<string, mare.ConfigEntry> an `object`'s keys (every one a user may set)
+---@field items? mare.ConfigEntry a `list`'s elements
+---@field values? mare.ConfigEntry a `map`'s values (its keys are open)
+---@field on_invalid? "warn_default"|"error" what an invalid value does (default: warn, keep the default)
+---@field apply? "live"|"next_op"|"reload"|"restart" when a runtime write takes effect (default: reload)
+---@field scope? "lua" a value that cannot leave Lua (a function)

@@ -14,7 +14,14 @@ mod modules;
 mod reload;
 mod schema;
 
-const PROBE: &str = r#"return { name = "NAME", config = { a = { x = 0, y = 0 }, list = {}, n = 0 },
+const PROBE: &str = r#"return { name = "NAME",
+  config_schema = {
+    a = { type = "object", desc = "a group", fields = {
+      x = { type = "number", default = 0, desc = "x" }, y = { type = "number", default = 0, desc = "y" } } },
+    list = { type = "list", default = {}, desc = "a list" },
+    n = { type = "number", default = 0, desc = "a number" },
+    cb = { type = "function", scope = "lua", desc = "a callback" },
+  },
   apply = function(ctx, cfg)
     mare._applies = mare._applies or {}
     mare._applies.NAME = (mare._applies.NAME or 0) + 1

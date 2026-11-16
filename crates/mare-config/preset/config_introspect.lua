@@ -241,8 +241,12 @@ local function plugin_meta(k)
 	end
 	local parts = split_dots(rest)
 	local def = walk_path(mare._plugin_defaults and mare._plugin_defaults[name], parts, 1)
-	local ty = (#parts == 1) and mare._plugin_types and mare._plugin_types[name] and mare._plugin_types[name][parts[1]]
-		or nil
+	-- the declared type of a top-level option (`config_schema`)
+	local entry = (#parts == 1)
+		and mare._plugin_schemas
+		and mare._plugin_schemas[name]
+		and mare._plugin_schemas[name][parts[1]]
+	local ty = entry and (type(entry.type) == "table" and table.concat(entry.type, "|") or entry.type) or nil
 	if ty == nil and def ~= nil then
 		ty = type(def)
 	end

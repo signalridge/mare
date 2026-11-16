@@ -118,14 +118,13 @@ See [Services and events](services-and-events.md) for the event names and what a
 
 ## Step 4: a configuration option
 
-Declare defaults in `config`. The merged table arrives as `cfg`.
+Declare each option in `config_schema`. Its defaults, with what the user set, arrive as `cfg`; a value of the wrong type or out of range is reported and keeps the default.
 
 ```lua
-config = {
-  warn_after = 25,        -- notify when one turn makes more tool calls than this
-  show_in_status = true,
+config_schema = {
+  warn_after = { type = "integer", default = 25, min = 1, desc = "notify when one turn makes more tool calls than this" },
+  show_in_status = { type = "boolean", default = true, desc = "show the count in the status line" },
 },
-config_types = { warn_after = "number", show_in_status = "boolean" },
 ```
 
 Use it in the listener:
@@ -166,7 +165,7 @@ end
 
 Add `ctx.ui:invalidate("tally")` after each change to `calls`. `ctx.ui:widget(id, { slot = "above-editor", render = function(width, max_height) ... end })` draws a block above or below the input instead.
 
-The snippets above all go inside `apply`, in order, with `local calls = 0` at the top. Keep `inject`, `config` and `config_types` beside `apply` in the returned table. The result is one file of about 55 lines.
+The snippets above all go inside `apply`, in order, with `local calls = 0` at the top. Keep `inject` and `config_schema` beside `apply` in the returned table. The result is one file of about 55 lines.
 
 ## Test it
 

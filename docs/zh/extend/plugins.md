@@ -10,7 +10,7 @@ mare 插件是什么：插件从哪里加载、插件定义的字段、生命周
 -- ~/.config/mare/plugins/hello.lua
 return {
   name = "hello",
-  config = { greeting = "hello" },
+  config_schema = { greeting = { type = "string", default = "hello", desc = "what to say" } },
   apply = function(ctx, cfg)
     ctx.commands:register("hello", {
       description = "Say hello",
@@ -48,8 +48,7 @@ mare 按以下顺序收集插件来源。靠后的来源优先级更高。
 | `optional` | 字符串列表 | 如果存在就可以使用的服务。它们先于此插件启动。 |
 | `provide` | 字符串列表 | 它用 `ctx:provide` 提供的服务。必须在此声明。 |
 | `contracts` | 表 | 它定义的新服务的方法列表。见[服务与事件](services-and-events.md)。 |
-| `config` | 表 | 默认选项。用户用 `mare.plugin(name, {...})` 覆盖它们。 |
-| `config_types` | 表 | 用于警告的类型，例如 `{ limit = "number", path = { "string", "table" } }`。缺省时从 `config` 推断。 |
+| `config_schema` | 表 | 插件的选项，每项一条声明：`{ type, default, desc, choices?, min?, max?, fields?, items?, values?, on_invalid?, apply? }`。由它得出 `apply` 收到的 `cfg` 默认值，并对每个入口（init.lua、`--set`、`MARE_*`、运行时 `mare.plugin` 写入）做同样的检查；无效值会报告并保留默认值。用户用 `mare.plugin(name, {...})` 设置选项。 |
 | `config_api` | 表 | 在 `init.lua` 中成为 `mare.<name>` 的函数。见下文。 |
 | `apply` | 函数 | `apply(ctx, cfg)`。在启动时和每次重新加载后运行。可以 yield。 |
 | `required` | 布尔值 | 如果启动失败，所有模型请求都会被拒绝，直到完整的 `/reload` 成功。 |

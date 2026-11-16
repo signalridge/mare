@@ -141,6 +141,18 @@ impl Kernel {
             ),
         };
         let name: String = table.get::<Option<String>>("name")?.unwrap_or_else(|| src.name_hint.clone());
+        // SPEC 5.8.2 第 2/9 条: one declaration, no alias for the old pair
+        let old: Vec<&str> = ["config", "config_types"]
+            .into_iter()
+            .filter(|k| !matches!(table.raw_get::<Value>(*k), Ok(Value::Nil)))
+            .collect();
+        if !old.is_empty() {
+            anyhow::bail!(
+                "loading plugin {name} ({file}): `{}` replaced by `config_schema` (one entry per option: \
+                 `{{ type, default, desc, ... }}`); declare the options there",
+                old.join("` and `")
+            );
+        }
         let list = |key: &str| -> anyhow::Result<Vec<String>> {
             Ok(match table.get::<Value>(key)? {
                 Value::Table(t) => t.sequence_values::<String>().collect::<mlua::Result<Vec<_>>>()?,

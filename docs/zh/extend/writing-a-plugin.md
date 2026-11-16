@@ -118,14 +118,13 @@ end,
 
 ## 第 4 步：配置选项
 
-在 `config` 中声明默认值。合并后的表以 `cfg` 的形式传入。
+在 `config_schema` 中逐项声明选项。默认值加上用户的设置以 `cfg` 传入；类型不对或超出范围的值会被报告并保留默认值。
 
 ```lua
-config = {
-  warn_after = 25,        -- notify when one turn makes more tool calls than this
-  show_in_status = true,
+config_schema = {
+  warn_after = { type = "integer", default = 25, min = 1, desc = "notify when one turn makes more tool calls than this" },
+  show_in_status = { type = "boolean", default = true, desc = "show the count in the status line" },
 },
-config_types = { warn_after = "number", show_in_status = "boolean" },
 ```
 
 在监听器中使用它：
@@ -166,7 +165,7 @@ end
 
 每次修改 `calls` 之后加上 `ctx.ui:invalidate("tally")`。`ctx.ui:widget(id, { slot = "above-editor", render = function(width, max_height) ... end })` 则在输入框的上方或下方绘制一个块。
 
-上面所有的代码片段都按顺序放在 `apply` 里，`local calls = 0` 放在最前面。`inject`、`config` 和 `config_types` 与 `apply` 一起放在返回的表中。最终结果是一个约 55 行的文件。
+上面所有的代码片段都按顺序放在 `apply` 里，`local calls = 0` 放在最前面。`inject` 和 `config_schema` 与 `apply` 一起放在返回的表中。最终结果是一个约 55 行的文件。
 
 ## 测试
 

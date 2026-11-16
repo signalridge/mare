@@ -10,7 +10,7 @@ A plugin is a Lua file that returns one table. The table describes the plugin; i
 -- ~/.config/mare/plugins/hello.lua
 return {
   name = "hello",
-  config = { greeting = "hello" },
+  config_schema = { greeting = { type = "string", default = "hello", desc = "what to say" } },
   apply = function(ctx, cfg)
     ctx.commands:register("hello", {
       description = "Say hello",
@@ -48,8 +48,7 @@ Two plugins cannot share a name silently. If a later source defines a name that 
 | `optional` | string list | Services it can use if present. They start before it. |
 | `provide` | string list | Services it provides with `ctx:provide`. Must be declared here. |
 | `contracts` | table | Method lists for new services it defines. See [Services and events](services-and-events.md). |
-| `config` | table | Default options. Users override them with `mare.plugin(name, {...})`. |
-| `config_types` | table | Types for warnings, such as `{ limit = "number", path = { "string", "table" } }`. Inferred from `config` when absent. |
+| `config_schema` | table | The plugin's options, one entry each: `{ type, default, desc, choices?, min?, max?, fields?, items?, values?, on_invalid?, apply? }`. It gives the defaults `apply` receives as `cfg` and the checks every entry point runs (init.lua, `--set`, `MARE_*`, runtime `mare.plugin` writes). An invalid value is reported and keeps the default. Users set options with `mare.plugin(name, {...})`. |
 | `config_api` | table | Functions that become `mare.<name>` in `init.lua`. See below. |
 | `apply` | function | `apply(ctx, cfg)`. Runs at start and after each reload. May yield. |
 | `required` | boolean | If it fails to start, every model request is refused until a full `/reload` succeeds. |

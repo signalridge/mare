@@ -3,7 +3,6 @@ mare._sources = mare._sources or {}
 mare._warnings = mare._warnings or {}
 mare._layer = mare._layer or "user"
 mare._plugin_defaults = mare._plugin_defaults or {}
-mare._plugin_types = mare._plugin_types or {}
 -- plugin name → its `config_schema` (SPEC 5.8.2 第 2 条): what check_plugin checks values against
 mare._plugin_schemas = mare._plugin_schemas or {}
 mare._pending_on = mare._pending_on or {}
@@ -604,7 +603,12 @@ local function check_plugin_preset(v)
 		end
 		table.sort(names)
 		-- a configuration error (on_invalid = error): reported, then no preset applies
-		warn(("unknown plugins.preset `%s` (presets: %s); no preset applies"):format(tostring(v), table.concat(names, ", ")))
+		warn(
+			("unknown plugins.preset `%s` (presets: %s); no preset applies"):format(
+				tostring(v),
+				table.concat(names, ", ")
+			)
+		)
 	end
 end
 
@@ -651,7 +655,7 @@ check_entry = function(plugin, entry, v, path)
 				return true
 			end
 		end
-		return say(("%s expects %s, got %s"):format(label, table.concat(want, " or "), actual))
+		return say(("%s expects %s, got %s"):format(label, article(table.concat(want, " or ")), actual))
 	end
 	local actual = luatype(v)
 	local expected = ({
@@ -668,7 +672,7 @@ check_entry = function(plugin, entry, v, path)
 	if want == "integer" and math.type(v) ~= "integer" and v ~= math.floor(v) then
 		return say(("%s expects an integer, got %s"):format(label, tostring(v)))
 	end
-	if (want == "number" or want == "integer") then
+	if want == "number" or want == "integer" then
 		if entry.min and v < entry.min then
 			return say(("%s: %s is below the minimum %s"):format(label, tostring(v), tostring(entry.min)))
 		end
@@ -747,27 +751,11 @@ local function check_plugin(name, t)
 		local near = mare._closest(name, mare._plugin_defaults)
 		warn(("unknown plugin `%s`%s"):format(name, near and (" — did you mean `" .. near .. "`?") or ""))
 	elseif defaults then
-		local types = mare._plugin_types[name] or {}
-		local known = {}
-		for k in pairs(defaults) do
-			known[k] = true
-		end
-		for k in pairs(types) do
-			known[k] = true
-		end
-		for k, v in pairs(t or {}) do
-			local expected = types[k] or (defaults[k] ~= nil and luatype(defaults[k]))
-			if k ~= "enabled" and not known[k] and next(known) ~= nil then
-				local near = mare._closest(k, known)
-				warn(
-					("plugin `%s` has no option `%s`%s"):format(
-						name,
-						k,
-						near and (" — did you mean `" .. near .. "`?") or ""
-					)
-				)
-			elseif expected then
-				check_type(expected, v, ("plugin `%s` option `%s`"):format(name, k))
+		-- a plugin that declares no options (no `config_schema`): only the slot switch
+		for k in pairs(t or {}) do
+			if k ~= "enabled" then
+				warn(("plugin `%s` has no option `%s` (it declares no config_schema)"):format(name, tostring(k)))
+				t[k] = nil
 			end
 		end
 	end

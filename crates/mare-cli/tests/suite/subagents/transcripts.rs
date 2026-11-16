@@ -125,7 +125,9 @@ async fn same_named_children_finish_in_reverse_order_without_swapping_transcript
         std::fs::write(
             pdir.join("child-finish-gate.lua"),
             r#"
-            return { name="child-finish-gate", config={gate_dir=false}, apply=function(ctx, cfg)
+            return { name="child-finish-gate",
+              config_schema={gate_dir={type={"boolean","string"}, default=false, desc="where to signal"}},
+              apply=function(ctx, cfg)
               if mare.mode ~= "child" or not cfg.gate_dir then return end
               ctx:on("agent/end", function()
                 assert(mare.fs.write(cfg.gate_dir .. "/slow-entered", "ready"))

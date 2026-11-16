@@ -27,9 +27,6 @@ pub fn install_plugin_config_apis(
             t
         }
     };
-    // Explicit types declare optional/union-valued options whose keys cannot be inferred
-    // from Lua defaults (a nil entry is absent from its table).
-    let types: mlua::Table = mare.get("_plugin_types")?;
     // declarations (`config_schema`): what config_api.lua checks a plugin's values against
     let schemas: mlua::Table = match mare.get::<mlua::Value>("_plugin_schemas")? {
         mlua::Value::Table(t) => t,
@@ -59,18 +56,12 @@ pub fn install_plugin_config_apis(
             Ok(mlua::Value::Table(t)) => Some(t),
             _ => None,
         };
-        let opts = match (&schema, def.get::<mlua::Value>("config")) {
-            (Some(schema), _) => mare_shared::config_schema::defaults(lua, schema)?,
-            (None, Ok(mlua::Value::Table(t))) => t,
-            _ => lua.create_table()?,
+        let opts = match &schema {
+            Some(schema) => mare_shared::config_schema::defaults(lua, schema)?,
+            None => lua.create_table()?,
         };
         // a same-name plugin replaces the declarations, a stale schema of the plugin it replaces included
         schemas.set(name.clone(), schema)?;
-        let declared = match def.get::<mlua::Value>("config_types") {
-            Ok(mlua::Value::Table(t)) => t,
-            _ => lua.create_table()?,
-        };
-        types.set(name.clone(), declared)?;
         defaults.set(name, opts)?;
         if let Ok(mlua::Value::Table(api)) = def.get::<mlua::Value>("config_api") {
             apis.push(api)?;

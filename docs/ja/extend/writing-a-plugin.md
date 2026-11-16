@@ -118,14 +118,13 @@ end,
 
 ## ステップ 4: 設定オプション
 
-既定値を `config` で宣言します。マージされたテーブルは `cfg` として渡されます。
+各オプションを `config_schema` で宣言します。既定値とユーザーの設定が `cfg` として渡されます。型が違う値や範囲外の値は報告され、既定値が残ります。
 
 ```lua
-config = {
-  warn_after = 25,        -- notify when one turn makes more tool calls than this
-  show_in_status = true,
+config_schema = {
+  warn_after = { type = "integer", default = 25, min = 1, desc = "notify when one turn makes more tool calls than this" },
+  show_in_status = { type = "boolean", default = true, desc = "show the count in the status line" },
 },
-config_types = { warn_after = "number", show_in_status = "boolean" },
 ```
 
 リスナー内で使います。
@@ -166,7 +165,7 @@ end
 
 `calls` を変更するたびに、`ctx.ui:invalidate("tally")` を追加してください。`ctx.ui:widget(id, { slot = "above-editor", render = function(width, max_height) ... end })` は、代わりに入力の上または下にブロックを描画します。
 
-上記のスニペットはすべて `apply` の中に順番に入れ、先頭に `local calls = 0` を置きます。`inject`、`config`、`config_types` は、返すテーブルの中で `apply` の隣に置きます。結果は約 55 行の 1 つのファイルになります。
+上記のスニペットはすべて `apply` の中に順番に入れ、先頭に `local calls = 0` を置きます。`inject` と `config_schema` は、返すテーブルの中で `apply` の隣に置きます。結果は約 55 行の 1 つのファイルになります。
 
 ## テストする
 

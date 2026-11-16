@@ -256,12 +256,15 @@ fn invocation_config_overrides_warn_and_strict_config_refuses() {
         ("logo", "42", "option `logo` expects a boolean or string, got number", 0),
         ("peer", "42", "option `peer` expects a boolean or table, got number", 0),
         ("working_indicator", "42", "option `working_indicator` expects a string or table, got number", 0),
-        ("plugins", r#"{"probe":{"count":"oops"}}"#, "plugin `probe` option `count` expects a number", 0),
+        ("plugins", r#"{"probe":{"count":"oops"}}"#, "plugin `probe` option `count` expects an integer", 0),
         ("plugins", r#"{"probe":{"coutn":3}}"#, "plugin `probe` has no option `coutn`", 0),
     ] {
         let dir = home.path().join("config/plugins/probe");
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("init.lua"), "return { name='probe', config={count=1}, apply=function() end }")
+        std::fs::write(
+            dir.join("init.lua"),
+            "return { name='probe', config_schema={count={type='integer', default=1, desc='a count'}}, apply=function() end }",
+        )
             .unwrap();
         for strict in [false, true] {
             let mut cmd = mare_cmd();
@@ -339,8 +342,11 @@ fn strict_config_accepts_declared_optional_plugin_options_and_rejects_wrong_type
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
         dir.join("init.lua"),
-        r#"return { name="optional-probe", config={count=1},
-        config_types={endpoint="string", prelude={"string","table"}}, apply=function() end }"#,
+        r#"return { name="optional-probe", config_schema={
+          count={type="integer", default=1, desc="a count"},
+          endpoint={type="string", desc="an optional endpoint"},
+          prelude={type={"string","table"}, desc="a string or a list"},
+        }, apply=function() end }"#,
     )
     .unwrap();
     for (key, value) in [
@@ -366,7 +372,7 @@ fn strict_config_accepts_declared_optional_plugin_options_and_rejects_wrong_type
     std::fs::create_dir_all(&replacement).unwrap();
     std::fs::write(
         replacement.join("init.lua"),
-        "return {name='provider-openai', config={count=1}, apply=function() end}",
+        "return {name='provider-openai', override=true, config_schema={count={type='integer', default=1, desc='a count'}}, apply=function() end}",
     )
     .unwrap();
     let (code, _, err) =

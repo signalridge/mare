@@ -10,7 +10,7 @@ mare のプラグインとは何かを説明します。プラグインの読み
 -- ~/.config/mare/plugins/hello.lua
 return {
   name = "hello",
-  config = { greeting = "hello" },
+  config_schema = { greeting = { type = "string", default = "hello", desc = "what to say" } },
   apply = function(ctx, cfg)
     ctx.commands:register("hello", {
       description = "Say hello",
@@ -48,8 +48,7 @@ mare は、次の順序でプラグインのソースを集めます。後のソ
 | `optional` | 文字列のリスト | あれば使えるサービス。このプラグインより先に起動します。 |
 | `provide` | 文字列のリスト | `ctx:provide` で提供するサービス。ここで宣言する必要があります。 |
 | `contracts` | テーブル | 新たに定義するサービスのメソッド一覧。[サービスとイベント](services-and-events.md) を参照。 |
-| `config` | テーブル | 既定のオプション。ユーザーは `mare.plugin(name, {...})` で上書きします。 |
-| `config_types` | テーブル | 警告のための型。例: `{ limit = "number", path = { "string", "table" } }`。ない場合は `config` から推論されます。 |
+| `config_schema` | テーブル | プラグインのオプションを 1 項目ずつ宣言します: `{ type, default, desc, choices?, min?, max?, fields?, items?, values?, on_invalid?, apply? }`。`apply` が `cfg` として受け取る既定値と、すべての入口 (init.lua、`--set`、`MARE_*`、実行時の `mare.plugin` 書き込み) で行うチェックはここから決まります。無効な値は報告され、既定値が残ります。ユーザーは `mare.plugin(name, {...})` でオプションを設定します。 |
 | `config_api` | テーブル | `init.lua` で `mare.<name>` になる関数。後述。 |
 | `apply` | 関数 | `apply(ctx, cfg)`。起動時と再読み込みのたびに実行されます。yield できます。 |
 | `required` | 真偽値 | 起動に失敗すると、完全な `/reload` が成功するまで、すべてのモデルリクエストが拒否されます。 |

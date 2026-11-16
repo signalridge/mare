@@ -101,7 +101,7 @@ async fn invalid_leaves_are_reported_and_keep_the_default() {
             "plugin `probe` option `names[2]` expects a string, got number",
             "plugin `probe` option `limits.x`: -1 is below the minimum 0",
             "plugin `probe` has no option `cuont` — did you mean `count`?",
-            "plugin `probe` option `target` expects string or table, got number",
+            "plugin `probe` option `target` expects a string or table, got number",
         ] {
             assert!(w.contains(want), "missing {want:?} in:\n{w}");
         }
@@ -261,6 +261,29 @@ async fn runtime_plugin_writes_validate_emit_and_apply() {
 
         let changed: Vec<String> = eval(&h, "return CHANGED").await;
         assert_eq!(changed, vec!["plugins.live.rate=5", "plugins.live.boot=b"], "{changed:?}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// SPEC 5.8.2 第 2 条 / 第 9 条: `config_schema` replaced `config` + `config_types`, no alias. A
+/// definition still declaring them is refused with the fix in the message, never run with an
+/// empty `cfg`.
+#[tokio::test]
+async fn a_definition_with_the_old_config_fields_is_refused() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.config_dir().join("plugins")).unwrap();
+        std::fs::write(
+            env.config_dir().join("plugins/old.lua"),
+            "return { name = 'old', config = { n = 1 }, config_types = { m = 'string' }, apply = function() mare.g.old_ran = true end }",
+        )
+        .unwrap();
+        let opts = env.host().user_plugins().no_session().opts;
+        let h = mare_host::Host::new(opts).await.unwrap();
+        assert!(!eval::<bool>(&h, "return mare.g.old_ran == true").await);
+        let w = h.plugin_warnings().join("\n");
+        assert!(w.contains("`old`") && w.contains("config_schema") && w.contains("config_types"), "{w}");
         h.shutdown().await;
     })
     .await
