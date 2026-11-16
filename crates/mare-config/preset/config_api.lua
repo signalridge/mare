@@ -4,6 +4,8 @@ mare._warnings = mare._warnings or {}
 mare._layer = mare._layer or "user"
 mare._plugin_defaults = mare._plugin_defaults or {}
 mare._plugin_types = mare._plugin_types or {}
+-- plugin name → its `config_schema` (SPEC 5.8.2 第 2 条): what check_plugin checks values against
+mare._plugin_schemas = mare._plugin_schemas or {}
 mare._pending_on = mare._pending_on or {}
 -- Plugins may mark configuration paths as sensitive for user-facing diagnostics. Keep old
 -- marks across reloads: failing to unmark a field is safer than showing a previously hidden key.
@@ -581,9 +583,135 @@ local function check_plugin_preset(v)
 	end
 end
 
+-- One check for every entry point (init.lua, --set, MARE_*, runtime writes): a value against its
+-- declaration `{ type, choices?, min?, max?, fields?, items?, values?, on_invalid? }`. Returns false
+-- when the value as a whole is invalid (the caller drops it, so the declared default stays); an
+-- object or map keeps its valid keys and drops the rest. `on_invalid = "error"` reports an error.
+local check_entry
+local function article(t)
+	return (t:match("^[aeiou]") and "an " or "a ") .. t
+end
+local function check_object(plugin, fields, v, path)
+	for k, x in pairs(v) do
+		local sub = type(k) == "string" and fields[k] or nil
+		if not sub then
+			local near = type(k) == "string" and mare._closest(k, fields) or nil
+			warn(
+				("plugin `%s` has no option `%s.%s`%s"):format(
+					plugin,
+					path,
+					tostring(k),
+					near and (" — did you mean `" .. path .. "." .. near .. "`?") or ""
+				)
+			)
+			v[k] = nil
+		elseif not check_entry(plugin, sub, x, path .. "." .. k) then
+			v[k] = nil
+		end
+	end
+	return true
+end
+check_entry = function(plugin, entry, v, path)
+	local function say(msg)
+		warn((entry.on_invalid == "error" and "error: " or "") .. msg)
+		return false
+	end
+	local label = ("plugin `%s` option `%s`"):format(plugin, path)
+	local want = entry.type
+	if type(want) == "table" then
+		-- plain alternatives (`{ "string", "table" }`): the value is one of these Lua types
+		local actual = luatype(v)
+		for _, t in ipairs(want) do
+			if t == actual or (t == "integer" and math.type(v) == "integer") then
+				return true
+			end
+		end
+		return say(("%s expects %s, got %s"):format(label, table.concat(want, " or "), actual))
+	end
+	local actual = luatype(v)
+	local expected = ({
+		enum = "string",
+		integer = "number",
+		list = "table",
+		object = "table",
+		map = "table",
+		union = "table",
+	})[want] or want
+	if expected and actual ~= expected then
+		return say(("%s expects %s, got %s"):format(label, article(want == "enum" and "string" or want), actual))
+	end
+	if want == "integer" and math.type(v) ~= "integer" and v ~= math.floor(v) then
+		return say(("%s expects an integer, got %s"):format(label, tostring(v)))
+	end
+	if (want == "number" or want == "integer") then
+		if entry.min and v < entry.min then
+			return say(("%s: %s is below the minimum %s"):format(label, tostring(v), tostring(entry.min)))
+		end
+		if entry.max and v > entry.max then
+			return say(("%s: %s is above the maximum %s"):format(label, tostring(v), tostring(entry.max)))
+		end
+	end
+	if entry.choices and (want == "enum" or want == "string") then
+		local ok = false
+		for _, c in ipairs(entry.choices) do
+			ok = ok or c == v
+		end
+		if not ok then
+			return say(("%s: `%s` is not one of %s"):format(label, tostring(v), table.concat(entry.choices, ", ")))
+		end
+	end
+	if want == "list" and entry.items then
+		for i, x in ipairs(v) do
+			if not check_entry(plugin, entry.items, x, ("%s[%d]"):format(path, i)) then
+				return false -- a list is one value: invalid as a whole
+			end
+		end
+	elseif want == "object" and type(entry.fields) == "table" then
+		return check_object(plugin, entry.fields, v, path)
+	elseif want == "map" and entry.values then
+		for k, x in pairs(v) do
+			if not check_entry(plugin, entry.values, x, path .. "." .. tostring(k)) then
+				v[k] = nil
+			end
+		end
+	end
+	return true
+end
+
 local function check_plugin(name, t)
 	if name == "preset" then
 		return check_plugin_preset(t)
+	end
+	local schema = mare._plugin_schemas[name]
+	if schema then
+		if t ~= nil and type(t) ~= "table" then
+			warn(("plugin `%s` expects a table, got %s"):format(name, luatype(t)))
+			return
+		end
+		for k, v in pairs(t or {}) do
+			if k == "enabled" then
+				-- the slot switch (SPEC 3.5.1), not a plugin option
+				if type(v) ~= "boolean" then
+					warn(("plugin `%s` option `enabled` expects a boolean, got %s"):format(name, luatype(v)))
+					t[k] = nil
+				end
+			elseif type(k) == "string" and schema[k] then
+				if not check_entry(name, schema[k], v, k) then
+					t[k] = nil
+				end
+			else
+				local near = type(k) == "string" and mare._closest(k, schema) or nil
+				warn(
+					("plugin `%s` has no option `%s`%s"):format(
+						name,
+						tostring(k),
+						near and (" — did you mean `" .. near .. "`?") or ""
+					)
+				)
+				t[k] = nil
+			end
+		end
+		return
 	end
 	if t ~= nil and type(t) ~= "table" then
 		warn(("plugin `%s` expects a table, got %s"):format(name, luatype(t)))
@@ -648,6 +776,8 @@ function mare._validate_options(t)
 	return problems
 end
 
+--- Check an invocation layer (command line, environment) like any other entry point and return
+--- it with the invalid values of declared plugin options taken out (their defaults stay).
 function mare._check_config(t, layer)
 	local previous = validation_layer
 	validation_layer = layer
@@ -656,6 +786,7 @@ function mare._check_config(t, layer)
 	if not ok then
 		error(err, 0)
 	end
+	return t
 end
 
 --- mare.plugin(name, opts): deep-merge over the plugin's default opts

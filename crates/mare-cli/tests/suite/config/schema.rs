@@ -1,0 +1,155 @@
+//! A plugin's `config_schema` (SPEC 5.8.2 第 2 条): one declaration gives the defaults its `apply`
+//! receives and the checks every config entry point runs — types, enum choices, ranges, nested
+//! keys, list items, close-name hints — with `on_invalid` deciding what an invalid value does.
+//!
+//! Sources: dsh `packages/settings/settings/src/schema.ts:20-40` (one schema per setting: type,
+//! default, enum, range) and Codex `codex-rs/config/src/strict_config.rs:1-15` (unknown nested keys
+//! are reported); the cases follow the SPEC entry format, written here.
+use crate::common::*;
+use serde_json::{Value, json};
+
+const PROBE: &str = r#"
+return { name = "probe",
+  config_schema = {
+    count = { type = "integer", default = 1, min = 0, max = 10, desc = "how many" },
+    mode = { type = "enum", choices = { "fast", "deep" }, default = "fast", desc = "how" },
+    strict = { type = "enum", choices = { "on", "off" }, default = "off", on_invalid = "error", desc = "guarded" },
+    ratio = { type = "number", default = 0.5, min = 0, max = 1, desc = "share" },
+    nested = { type = "object", desc = "a group", fields = {
+      flag = { type = "boolean", default = false, desc = "a flag" },
+      label = { type = "string", default = "x", desc = "a label" },
+    } },
+    names = { type = "list", items = { type = "string" }, default = {}, desc = "names" },
+    limits = { type = "map", values = { type = "integer", min = 0 }, default = {}, desc = "per name" },
+    hook = { type = "function", desc = "a callback", scope = "lua" },
+    target = { type = { "string", "table" }, desc = "a command: string or argv" },
+  },
+  apply = function(ctx, cfg) mare.g.probe_cfg = mare.json.encode(cfg) end,
+}
+"#;
+
+async fn probe_host(init: &str) -> (TestEnv, std::sync::Arc<mare_host::Host>) {
+    let env = TestEnv::new().await;
+    std::fs::create_dir_all(env.config_dir().join("plugins")).unwrap();
+    std::fs::write(env.config_dir().join("plugins/probe.lua"), PROBE).unwrap();
+    std::fs::write(env.config_dir().join("init.lua"), format!("mare.setup {{ model = 'faux/echo' }}\n{init}")).unwrap();
+    let h = env.host().user_config(false).no_session().build().await;
+    (env, h)
+}
+
+async fn cfg_and_warnings(h: &mare_host::Host) -> (Value, String) {
+    let cfg: String = eval(h, "return mare.g.probe_cfg").await;
+    let w: String = eval(h, "return table.concat(mare.config_warnings(), '\\n')").await;
+    (serde_json::from_str(&cfg).unwrap(), w)
+}
+
+/// The defaults come from the declaration, nested fields included.
+#[tokio::test]
+async fn defaults_come_from_the_schema() {
+    local(async {
+        let (_env, h) = probe_host("").await;
+        let (cfg, w) = cfg_and_warnings(&h).await;
+        assert_eq!(cfg["count"], 1);
+        assert_eq!(cfg["mode"], "fast");
+        assert_eq!(cfg["nested"], json!({ "flag": false, "label": "x" }));
+        assert_eq!(cfg["ratio"], 0.5);
+        assert!(w.is_empty(), "{w}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Valid values are taken, leaf by leaf (nested tables merge by key).
+#[tokio::test]
+async fn valid_values_are_taken() {
+    local(async {
+        let (_env, h) = probe_host(
+            "mare.plugin('probe', { count = 3, mode = 'deep', nested = { flag = true }, names = { 'a' }, limits = { x = 2 }, \
+             target = { 'cmd', '-x' } })",
+        )
+        .await;
+        let (cfg, w) = cfg_and_warnings(&h).await;
+        assert!(w.is_empty(), "{w}");
+        assert_eq!(cfg["count"], 3);
+        assert_eq!(cfg["mode"], "deep");
+        assert_eq!(cfg["nested"], json!({ "flag": true, "label": "x" }));
+        assert_eq!(cfg["names"], json!(["a"]));
+        assert_eq!(cfg["limits"], json!({ "x": 2 }));
+        assert_eq!(cfg["target"], json!(["cmd", "-x"]));
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Each invalid leaf is reported with its path and why, and does not take effect: the declared
+/// default stays (warn_default, the default `on_invalid`).
+#[tokio::test]
+async fn invalid_leaves_are_reported_and_keep_the_default() {
+    local(async {
+        let (_env, h) = probe_host(
+            "mare.plugin('probe', { count = 99, mode = 'slow', ratio = -1, nested = { flag = 'yes', lable = 'y' }, \
+             names = { 'a', 2 }, limits = { x = -1 }, cuont = 4, target = 5 })",
+        )
+        .await;
+        let (cfg, w) = cfg_and_warnings(&h).await;
+        for want in [
+            "plugin `probe` option `count`: 99 is above the maximum 10",
+            "plugin `probe` option `mode`: `slow` is not one of fast, deep",
+            "plugin `probe` option `ratio`: -1 is below the minimum 0",
+            "plugin `probe` option `nested.flag` expects a boolean, got string",
+            "plugin `probe` has no option `nested.lable` — did you mean `nested.label`?",
+            "plugin `probe` option `names[2]` expects a string, got number",
+            "plugin `probe` option `limits.x`: -1 is below the minimum 0",
+            "plugin `probe` has no option `cuont` — did you mean `count`?",
+            "plugin `probe` option `target` expects string or table, got number",
+        ] {
+            assert!(w.contains(want), "missing {want:?} in:\n{w}");
+        }
+        assert_eq!(cfg["count"], 1, "invalid: the default stays");
+        assert_eq!(cfg["mode"], "fast");
+        assert_eq!(cfg["ratio"], 0.5);
+        assert_eq!(cfg["nested"]["flag"], false);
+        assert_eq!(cfg["names"], json!([]), "a list is one value: invalid as a whole");
+        assert!(cfg.get("cuont").is_none());
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// `on_invalid = "error"` is a configuration error (`--strict-config` refuses to start on any);
+/// the value does not take effect either.
+#[tokio::test]
+async fn on_invalid_error_is_reported_as_an_error() {
+    local(async {
+        let (_env, h) = probe_host("mare.plugin('probe', { strict = 'maybe' })").await;
+        let (cfg, w) = cfg_and_warnings(&h).await;
+        assert!(w.contains("error: plugin `probe` option `strict`: `maybe` is not one of on, off"), "{w}");
+        assert_eq!(cfg["strict"], "off");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// `--set plugins.<p>.<path>=…` (the command-line layer) goes through the same checks.
+#[tokio::test]
+async fn the_command_line_layer_is_checked_the_same_way() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.config_dir().join("plugins")).unwrap();
+        std::fs::write(env.config_dir().join("plugins/probe.lua"), PROBE).unwrap();
+        std::fs::write(env.config_dir().join("init.lua"), "mare.setup { model = 'faux/echo' }\n").unwrap();
+        let h = env
+            .host()
+            .user_config(false)
+            .no_session()
+            .config(json!({ "plugins": { "probe": { "count": 42, "mode": "deep" } } }))
+            .build()
+            .await;
+        let (cfg, w) = cfg_and_warnings(&h).await;
+        assert!(w.contains("plugin `probe` option `count`: 42 is above the maximum 10"), "{w}");
+        assert_eq!(cfg["count"], 1);
+        assert_eq!(cfg["mode"], "deep");
+        h.shutdown().await;
+    })
+    .await
+}

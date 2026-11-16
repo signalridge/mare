@@ -27,7 +27,11 @@ impl Kernel {
 
     fn plugin_config(&self, d: &PluginDef) -> mlua::Result<Table> {
         let lua = self.lua();
-        let defaults: Value = d.table.get("config")?;
+        // the declaration's defaults (`config_schema`, SPEC 5.8.2 第 2 条), else a plain `config`
+        let defaults: Value = match d.table.get::<Value>("config_schema")? {
+            Value::Table(schema) => Value::Table(mare_shared::config_schema::defaults(lua, &schema)?),
+            _ => d.table.get("config")?,
+        };
         let user = self.config().get("plugins").and_then(|p| p.get(&d.name)).cloned();
         let mut merged = match &defaults {
             Value::Table(_) => mare_shared::lua::config_to_json(lua, defaults.clone())?,

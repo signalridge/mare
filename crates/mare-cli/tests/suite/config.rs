@@ -12,6 +12,7 @@ mod concurrent;
 mod layers;
 mod modules;
 mod reload;
+mod schema;
 
 const PROBE: &str = r#"return { name = "NAME", config = { a = { x = 0, y = 0 }, list = {}, n = 0 },
   apply = function(ctx, cfg)

@@ -172,8 +172,13 @@ pub(crate) async fn evaluate_config(
             }
         }
     }
-    check.call::<()>((mare_shared::lua::config_to_lua(lua, cli)?, "cli"))?;
-    mare_config::merge_json(&mut cfg.value, cli.clone());
+    // what the checks left of the command-line layer: an invalid declared plugin value is dropped
+    let checked: Value = check.call((mare_shared::lua::config_to_lua(lua, cli)?, "cli"))?;
+    let cli = match checked {
+        Value::Nil => cli.clone(),
+        checked => mare_shared::lua::config_to_json(lua, checked)?,
+    };
+    mare_config::merge_json(&mut cfg.value, cli);
     // refill the table the config API closures write into (no second evaluation of plugin defs)
     let keys: Vec<Value> = c.pairs::<Value, Value>().filter_map(|kv| kv.ok().map(|(k, _)| k)).collect();
     for k in keys {

@@ -30,6 +30,15 @@ pub fn install_plugin_config_apis(
     // Explicit types declare optional/union-valued options whose keys cannot be inferred
     // from Lua defaults (a nil entry is absent from its table).
     let types: mlua::Table = mare.get("_plugin_types")?;
+    // declarations (`config_schema`): what config_api.lua checks a plugin's values against
+    let schemas: mlua::Table = match mare.get::<mlua::Value>("_plugin_schemas")? {
+        mlua::Value::Table(t) => t,
+        _ => {
+            let t = lua.create_table()?;
+            mare.set("_plugin_schemas", t.clone())?;
+            t
+        }
+    };
     let t_discover = std::time::Instant::now();
     let sources = crate::loader::discover(&Value::Object(Map::new()), cwd, project_trusted, false);
     mare_shared::profile::record("config: discover plugin APIs", t_discover.elapsed());
@@ -46,10 +55,18 @@ pub fn install_plugin_config_apis(
             lua.load(&code[..]).set_mode(mode).set_name(src.chunk_name()).set_environment(env).eval();
         let Ok(def) = def else { continue };
         let name: String = def.get::<Option<String>>("name").ok().flatten().unwrap_or_else(|| src.name_hint.clone());
-        let opts = match def.get::<mlua::Value>("config") {
-            Ok(mlua::Value::Table(t)) => t,
+        let schema = match def.get::<mlua::Value>("config_schema") {
+            Ok(mlua::Value::Table(t)) => Some(t),
+            _ => None,
+        };
+        let opts = match (&schema, def.get::<mlua::Value>("config")) {
+            (Some(schema), _) => mare_shared::config_schema::defaults(lua, schema)?,
+            (None, Ok(mlua::Value::Table(t))) => t,
             _ => lua.create_table()?,
         };
+        if let Some(schema) = schema {
+            schemas.set(name.clone(), schema)?;
+        }
         let declared = match def.get::<mlua::Value>("config_types") {
             Ok(mlua::Value::Table(t)) => t,
             _ => lua.create_table()?,

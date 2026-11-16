@@ -4,6 +4,7 @@ pub mod ansi;
 pub mod authority;
 pub mod bindings;
 pub mod carry;
+pub mod config_schema;
 pub mod errors;
 pub mod exec_ctx;
 pub mod flags;
