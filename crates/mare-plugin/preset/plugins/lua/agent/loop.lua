@@ -76,7 +76,7 @@ return function(D)
 			end
 			cont_msg = cont
 		end
-		return true, { calls = calls, cont = cont_msg }
+		return true, { calls = calls, terminate = terminate, cont = cont_msg }
 	end
 
 	--- Run the loop until the model stops and the follow-up queue is empty.
@@ -122,7 +122,7 @@ return function(D)
 					if noted then
 						append(note_message(drain(A.notes)))
 					end
-					if #pending.calls == 0 and #steered == 0 and not noted then
+					if (#pending.calls == 0 or pending.terminate) and #steered == 0 and not noted then
 						local follow = consume_or_fail(S, "follow")
 						if not follow then
 							return false, S.run_error

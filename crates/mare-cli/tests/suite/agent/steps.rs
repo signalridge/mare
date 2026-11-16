@@ -437,3 +437,77 @@ async fn step_ready_denial_on_second_step_preserves_follow_up_in_queue() {
     })
     .await
 }
+
+#[tokio::test]
+async fn terminate_tool_preserves_stopping_and_follow_up_across_step_ready() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .faux(json!([
+                { "tool_calls": [{ "name": "term_probe", "arguments": {} }] },
+                { "text": "continued-after-terminate" },
+                { "tool_calls": [{ "name": "term_probe", "arguments": {} }] },
+            ]))
+            .build()
+            .await;
+        expose(&h);
+        let result_json: String = eval(
+            &h,
+            r#"
+            T:register(C, "term_probe", {
+                description = "terminating probe",
+                parameters = { type = "object", properties = {} },
+                execute = function()
+                    return { content = "ok", terminate = true }
+                end,
+            })
+            C:on("agent/turn-stopping", function(ev)
+                if ev.turn == 1 then
+                    return { message = "stopping-continue" }
+                end
+            end)
+            local res1 = A:prompt(C, "run-1")
+            local msgs1 = A:messages(C)
+
+            local queued_once = false
+            C:on("request/build", function(req)
+                if not queued_once then
+                    queued_once = true
+                    A:follow_up(nil, "follow-after-terminate")
+                end
+                return req
+            end)
+            local saw_deny = false
+            C:on("agent/step-ready", function(ev)
+                if not saw_deny and ev.step >= 2 then
+                    saw_deny = true
+                    return { decision = "deny", reason = "deny after terminate" }
+                end
+                return { decision = "allow" }
+            end)
+            local res2 = A:prompt(C, "run-2")
+            local q2 = A:queued(nil).follow
+            local msgs2 = A:messages(C)
+            return mare.json.encode({
+                res1_text = res1.text,
+                msgs1 = msgs1,
+                res2_err = res2.error,
+                follow_len = #q2,
+                follow_text = q2[1] and q2[1].text or nil,
+                msgs2 = msgs2,
+            })
+        "#,
+        )
+        .await;
+        let r: Value = serde_json::from_str(&result_json).unwrap();
+        assert_eq!(r["res1_text"], "continued-after-terminate", "{r}");
+        assert!(r["msgs1"].to_string().contains("stopping-continue"), "stopping message must be injected after terminate: {r}");
+        assert!(r["res2_err"].as_str().unwrap_or("").contains("deny after terminate"), "{r}");
+        assert_eq!(r["follow_len"], 1, "denied step after terminate must keep follow-up in queue: {r}");
+        assert_eq!(r["follow_text"], "follow-after-terminate", "{r}");
+        assert!(!r["msgs2"].to_string().contains("follow-after-terminate"), "{r}");
+        h.shutdown().await;
+    })
+    .await
+}
