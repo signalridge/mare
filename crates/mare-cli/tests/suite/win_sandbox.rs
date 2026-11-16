@@ -21,7 +21,7 @@ async fn default_tier_confines_writes_runs_powershell_and_bridges_conpty() {
 async fn inner() {
     // the runner is the mare binary itself (`mare __sandbox-exec …`)
     let mut env = TestEnv::new().await;
-    env.set_var("MARE_SANDBOX_HELPER", mare_bin());
+    env.set_var("MARE_SANDBOX_HELPER", sandbox_helper_bin());
     let cwd = env.cwd.clone();
     // outside the workspace, normally writable by the user
     let outside = std::path::PathBuf::from(std::env::var("USERPROFILE").unwrap())
@@ -110,7 +110,7 @@ async fn default_tier_runs_restricted_network_as_partial_via_permissions() {
     }
     local(async {
         let mut env = TestEnv::new().await;
-        env.set_var("MARE_SANDBOX_HELPER", mare_bin());
+        env.set_var("MARE_SANDBOX_HELPER", sandbox_helper_bin());
         let mut b = env.host().no_session().config(serde_json::json!({ "plugins": { "permissions": { "enabled": true, "preset": "read-only" } } }));
         b.opts.project_trusted = true;
         let h = b.build().await;
@@ -149,7 +149,7 @@ async fn an_approved_write_lands_in_a_project_under_temp() {
     }
     local(async {
         let mut env = TestEnv::new().await;
-        env.set_var("MARE_SANDBOX_HELPER", mare_bin());
+        env.set_var("MARE_SANDBOX_HELPER", sandbox_helper_bin());
         let temp = dunce::canonicalize(std::env::temp_dir()).unwrap();
         assert!(env.cwd.starts_with(&temp), "{} is not under %TEMP% ({})", env.cwd.display(), temp.display());
         let cwd = env.cwd.clone();
@@ -193,7 +193,7 @@ async fn an_approved_bash_write_lands_in_a_second_directory_under_temp() {
     }
     local(async {
         let mut env = TestEnv::new().await;
-        env.set_var("MARE_SANDBOX_HELPER", mare_bin());
+        env.set_var("MARE_SANDBOX_HELPER", sandbox_helper_bin());
         // trusted (`auto`): a command asking for a second directory under %TEMP%
         let other = tempfile::tempdir().unwrap();
         let other = dunce::canonicalize(other.path()).unwrap();
@@ -240,7 +240,7 @@ async fn an_approved_write_lands_in_a_workspace_containing_temp() {
     }
     local(async {
         let mut env = TestEnv::new().await;
-        env.set_var("MARE_SANDBOX_HELPER", mare_bin());
+        env.set_var("MARE_SANDBOX_HELPER", sandbox_helper_bin());
         let cwd = env.cwd.clone();
         let temp = cwd.join("tmp");
         std::fs::create_dir_all(&temp).unwrap();
@@ -311,7 +311,7 @@ async fn git_bash_under_the_sandbox_works_or_reports_msys_unsupported() {
     }
     local(async {
         let mut env = TestEnv::new().await;
-        env.set_var("MARE_SANDBOX_HELPER", mare_bin());
+        env.set_var("MARE_SANDBOX_HELPER", sandbox_helper_bin());
         let mut b =
             env.host().no_session().config(serde_json::json!({ "plugins": { "permissions": { "enabled": true } } }));
         b.opts.project_trusted = true;

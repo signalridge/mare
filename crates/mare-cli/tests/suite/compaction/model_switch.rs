@@ -885,10 +885,7 @@ async fn compaction_observers_can_yield_after_context_and_model_are_published() 
 /// reported failure is the expected refusal llm.model_unavailable (the test above).
 #[test]
 fn rpc_model_switch_hides_a_compaction_stage_exception() {
-    use std::{
-        io::BufReader,
-        process::{Command, Stdio},
-    };
+    use std::{io::BufReader, process::Stdio};
     let home = tempfile::tempdir().unwrap();
     process_config(home.path());
     std::fs::write(
@@ -902,7 +899,7 @@ fn rpc_model_switch_hides_a_compaction_stage_exception() {
     .unwrap();
     let script = home.path().join("faux.json");
     std::fs::write(&script, json!([{ "text": "seed answer" }, { "text": "unused" }]).to_string()).unwrap();
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(["--rpc", "--yolo", "--model", "faux/echo"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)

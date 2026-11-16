@@ -78,13 +78,6 @@ impl Pty {
             ),
         )
         .unwrap();
-        let (prog, args) = if stty_after {
-            let script = "\"$0\"; stty -a > \"$1\"";
-            let stty = stty_file(home.path()).to_string_lossy().into_owned();
-            ("sh", vec!["-c".to_string(), script.to_string(), mare_bin().to_string(), stty])
-        } else {
-            (mare_bin(), vec![])
-        };
         // the whole environment is given (nothing is inherited)
         let mut env: Vec<(std::ffi::OsString, std::ffi::OsString)> = std::env::vars_os()
             .filter(|(k, _)| !matches!(k.to_str(), Some("MARE_HOME" | "TERM" | "MARE_NO_TERM_PROBE")))
@@ -100,13 +93,15 @@ impl Pty {
         env.push(("TERM".into(), "xterm-256color".into()));
         // no startup probe: nothing answers it in a bare pty (it would just wait out its deadline)
         env.push(("MARE_NO_TERM_PROBE".into(), "1".into()));
-        // NOTE (M11-LANG pty.rs compatibility): any `MARE_*` env filter (such as `!k.starts_with("MARE_")`
-        // in extracted PTY drivers) strips `MARE_TEST_OFFLINE`, so `MARE_TEST_OFFLINE=1` MUST be
-        // explicitly re-injected after filtering unless `MARE_TEST_ALLOW_LIVE=1`.
-        if std::env::var("MARE_TEST_ALLOW_LIVE").as_deref() != Ok("1") {
-            env.retain(|(name, _)| name != "MARE_TEST_OFFLINE");
-            env.push(("MARE_TEST_OFFLINE".into(), "1".into()));
-        }
+        // the offline guard goes into the hand-built environment with the program itself
+        let mare = mare_pty_program(&mut env);
+        let (prog, args) = if stty_after {
+            let script = "\"$0\"; stty -a > \"$1\"";
+            let stty = stty_file(home.path()).to_string_lossy().into_owned();
+            ("sh", vec!["-c".to_string(), script.to_string(), mare.to_string(), stty])
+        } else {
+            (mare, vec![])
+        };
         for (k, v) in extra_env {
             env.retain(|(name, _)| name.to_str() != Some(k));
             env.push((k.into(), v.into()));

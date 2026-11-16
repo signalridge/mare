@@ -731,10 +731,28 @@ impl<W: std::io::Write> TimedLineRpc<W> {
     }
 }
 
-/// The `mare` binary under test.
-pub fn mare_bin() -> &'static str {
+/// The `mare` binary under test. Private on purpose (Fable batch 4 #3 / R10-c): every child
+/// `mare` starts through one of the named entry points below, which carry the offline guard, so
+/// a direct `Command::new(<binary>)` outside this module doesn't compile.
+fn mare_bin() -> &'static str {
     ensure_test_offline();
     env!("CARGO_BIN_EXE_mare")
+}
+
+/// For a PTY child whose environment the test builds by hand (nothing inherited): sets the
+/// offline guard in `env` (unless `MARE_TEST_ALLOW_LIVE=1`) and returns the program to start.
+pub fn mare_pty_program(env: &mut Vec<(std::ffi::OsString, std::ffi::OsString)>) -> &'static str {
+    if std::env::var("MARE_TEST_ALLOW_LIVE").as_deref() != Ok("1") {
+        env.retain(|(name, _)| name != "MARE_TEST_OFFLINE");
+        env.push(("MARE_TEST_OFFLINE".into(), "1".into()));
+    }
+    mare_bin()
+}
+
+/// The `mare` binary as the sandbox helper (`MARE_SANDBOX_HELPER`): it re-executes itself only
+/// as the sandbox wrapper, never as an agent, so it carries no network guard of its own.
+pub fn sandbox_helper_bin() -> &'static str {
+    mare_bin()
 }
 
 /// The scripted MCP servers (`tests/fake_mcp`): `scripted <config>`, `simple`, `tiered …`, `http …`.

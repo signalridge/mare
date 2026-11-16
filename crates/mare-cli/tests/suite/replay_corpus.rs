@@ -468,7 +468,8 @@ fn run_headless_turn(
     resume: Option<&Path>,
     api_key: &str,
 ) -> (Vec<Value>, String) {
-    let mut cmd = Command::new(mare_bin());
+    // replay and MARE_RECORD=1 both talk to a local server (the recorder proxies in-process)
+    let mut cmd = mare_cmd();
     cmd.args(["-p", "--json", "--permission", "auto", "--model", model_ref, "--effort", "high"]);
     if let Some(p) = resume {
         cmd.args(["--resume", &p.to_string_lossy()]);

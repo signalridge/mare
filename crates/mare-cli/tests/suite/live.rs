@@ -396,7 +396,9 @@ fn replay_corpus_live_smoke_skips_without_key() {
     }
     let home = tempfile::tempdir().unwrap();
     let work = tempfile::tempdir().unwrap();
-    let out = std::process::Command::new(mare_bin())
+    let out = mare_cmd()
+        // the live group reaches the real provider: opt out of the offline guard explicitly
+        .env("MARE_TEST_ALLOW_LIVE", "1")
         .args(["-p", "--json", "--permission", "auto", "--model", "opencode-go/glm-5.3-flash", "只回复：ok"])
         .current_dir(work.path())
         .env("MARE_HOME", home.path())

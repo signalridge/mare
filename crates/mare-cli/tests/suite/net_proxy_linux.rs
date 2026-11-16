@@ -65,7 +65,7 @@ const RUN: &str = r#"
 
 async fn env_and_host() -> (TestEnv, Arc<Host>) {
     let mut env = TestEnv::new().await;
-    env.set_var("MARE_SANDBOX_HELPER", mare_bin());
+    env.set_var("MARE_SANDBOX_HELPER", sandbox_helper_bin());
     let h = env.host().no_session().build().await;
     (env, h)
 }
