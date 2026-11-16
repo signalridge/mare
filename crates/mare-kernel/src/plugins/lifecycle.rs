@@ -187,7 +187,6 @@ impl Kernel {
         for entry in self.st().services.values().flatten().filter(|entry| entry.ctx == id) {
             entry.lifetime.cancel();
         }
-        self.watchers_before_dispose(id).await;
         // registrations held for JSON callers go with their owner, before its own hooks; ones that
         // failed earlier get another attempt
         self.release_all(&plugin, registrations).await;
@@ -231,7 +230,6 @@ impl Kernel {
             st.order.retain(|n| n != &plugin);
         }
         drop(st);
-        self.watchers_after_dispose();
     }
 
     /// Dispose everything in reverse activation order and stop the Lua watchdog task.

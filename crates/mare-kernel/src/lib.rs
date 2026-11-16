@@ -2,7 +2,6 @@
 //!
 //! * every plugin gets its own `ctx`; everything registered through it is reclaimed on dispose
 //! * services: `ctx:provide(name, impl)` / `inject = {...}`; later providers shadow earlier ones;
-//!   `ctx:with_service(name, fn)` follows a service without depending on it (Cordis `ctx.inject`)
 //! * events: `emit` (notify all), `bail` (first non-nil wins), `waterfall` (sequential rewrite)
 //! * static dependency resolution at startup (topological sort, cycles are an error)
 //! * `/reload [plugin]` disposes and re-applies (plus dependents)
@@ -115,23 +114,6 @@ struct ServiceEntry {
     implemented: std::collections::BTreeSet<String>,
 }
 
-/// `ctx:with_service(name, fn)`: `fn` ran for the provider entry `entry` inside the child ctx
-/// `scope`; `cleaning` keeps a withdrawn scope as a barrier until disposal completes.
-struct Watcher {
-    id: u64,
-    /// the caller: disposing it stops the watcher and disposes `scope`
-    ctx: u64,
-    name: String,
-    func: Function,
-    entry: Option<u64>,
-    scope: Option<u64>,
-    cleaning: Option<u64>,
-    /// Keep a failed entry after cleanup so it is not retried without a provider change.
-    failed: bool,
-    /// A stopped watcher remains only until its in-flight cleanup can be joined.
-    stopped: bool,
-}
-
 /// A held disposer; `None` once released.
 type Registration = std::rc::Rc<tokio::sync::Mutex<Option<Function>>>;
 
@@ -166,7 +148,6 @@ struct State {
     services: HashMap<String, Vec<ServiceEntry>>,
     /// Built-in service contracts loaded independently of provider implementations.
     contracts: std::collections::BTreeMap<String, ServiceContract>,
-    watchers: Vec<Watcher>,
     /// plugin name -> the services it called `ctx:provide` for since its latest apply, declared
     /// or not (refused): kept after a failure, so the host can tell a failed replacement of a
     /// core service (dsh/cordis marks a provider when `ctx.provide` runs)

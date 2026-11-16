@@ -626,11 +626,9 @@ impl Kernel {
         if !exists {
             return Ok(false);
         }
-        self.watchers_before_service(registration).await;
         for entries in self.st().services.values_mut() {
             entries.retain(|entry| !(entry.ctx == owner && entry.seq == registration));
         }
-        self.watchers_after_dispose();
         Ok(true)
     }
 }

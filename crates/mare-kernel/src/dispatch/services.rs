@@ -502,7 +502,6 @@ impl Kernel {
             },
         );
         drop(st);
-        self.watchers_follow(name);
         Ok(seq)
     }
 
