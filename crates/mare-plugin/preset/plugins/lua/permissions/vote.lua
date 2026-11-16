@@ -148,7 +148,11 @@ return function(D)
 			record("auto", d)
 			return { decision = "allow", sandbox = sandbox, basis = basis }
 		end
-		if preset == "full-access" then
+		-- a forbidden or prompt rule may name what a not-analyzable command runs (`pu\sh`,
+		-- `p{ush,}` are not their argv): it asks in every preset, full-access too, instead of
+		-- running what a rule may forbid (PERM-ESCAPE; rules.lua shell_verdict marks it "prompt")
+		local unresolved = rule and rule.decision == "prompt" and sv and not sv.parsed.analyzable
+		if preset == "full-access" and not unresolved then
 			return auto_allow("full-access")
 		end
 
@@ -313,7 +317,11 @@ return function(D)
 			return auto_allow("session approval", sandbox)
 		end
 		if rule and rule.decision == "prompt" then
-			return ask("a rule asks before this command", "rules")
+			return ask(
+				unresolved and "a permission rule may apply to this command, which could not be analyzed"
+					or "a rule asks before this command",
+				"rules"
+			)
 		end
 		if info.unconfined then
 			return ask("not confined by the local sandbox", "tool")

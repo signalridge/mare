@@ -180,12 +180,13 @@ async fn sequences_match_rules_per_segment() {
         exec(&h, VOTE).await;
         let (both, partial, reason): (String, String, String) = eval(
             &h,
-            r#"local p = VOTE(BASH("git status && rm -rf ~", "all", "x"))
+            r#"local p = VOTE(BASH("git status && rm -rf /tmp/x", "all", "x"))
                return VOTE(BASH("git status && cargo test -p x", "all", "x")).decision, p.decision, p.reason"#,
         )
         .await;
         assert_eq!((both.as_str(), partial.as_str()), ("allow", "ask"));
-        assert!(reason.contains("✓ git status") && reason.contains("&& ✗ rm -rf ~"), "{reason}");
+        // (`rm -rf ~` would not be analyzable: `~` is not the argv the shell runs)
+        assert!(reason.contains("✓ git status") && reason.contains("&& ✗ rm -rf /tmp/x"), "{reason}");
         h.shutdown().await;
     })
     .await
@@ -602,18 +603,16 @@ async fn early_denials_are_recorded() {
 /// where `git push` itself is allowed (the control below), the rule is the only thing in the way:
 /// each spelling must be denied (recognized) or asked (not analyzable), never allowed.
 #[tokio::test]
-#[ignore = "known: PERM-ESCAPE"]
 async fn forbidden_rules_hold_against_escaped_quoted_and_expanded_words() {
     local(async {
         let env = TestEnv::new().await;
         let spellings = r#"{ "git push", "git pu\\sh", "git 'push'", "git \"push\"", "git p'us'h", "git pu\"\"sh",
                              "git p{ush,}", "gi\\t pu\\sh", "\\git push" }"#;
-        let votes = |rules: Value| {
+        let votes = |preset: &'static str, rules: Value| {
             let env = &env;
             async move {
                 let h =
-                    host(env, true, json!({ "preset": "full-access", "rules": rules }), json!({ "no_session": true }))
-                        .await;
+                    host(env, true, json!({ "preset": preset, "rules": rules }), json!({ "no_session": true })).await;
                 exec(&h, VOTE).await;
                 let votes: Vec<String> = eval(
                     &h,
@@ -630,12 +629,19 @@ async fn forbidden_rules_hold_against_escaped_quoted_and_expanded_words() {
                 votes
             }
         };
-        // control: without the rule, full-access runs `git push` (so the rule is what stops it)
-        let free = votes(json!([])).await;
-        assert!(free[0].ends_with("=> allow"), "full-access must allow plain git push: {free:?}");
-        let ruled = votes(json!([{ "argv": ["git", "push"], "decision": "forbidden" }])).await;
-        let allowed: Vec<_> = ruled.iter().filter(|v| v.ends_with("=> allow")).collect();
-        assert!(allowed.is_empty(), "a forbidden command ran under another spelling: {allowed:?} (all: {ruled:?})");
+        let decision = |v: &String| v.rsplit(" => ").next().unwrap().to_string();
+        for preset in ["full-access", "auto"] {
+            // control: without the rule the preset runs `git push` (so the rule is what stops it)
+            let free = votes(preset, json!([])).await;
+            assert_eq!(decision(&free[0]), "allow", "{preset} must allow plain git push: {free:?}");
+            let ruled = votes(preset, json!([{ "argv": ["git", "push"], "decision": "forbidden" }])).await;
+            // quoting and backslash escapes resolve to the literal argv: the rule matches and
+            // denies; a brace expansion is not analyzable: the possible match asks; nothing is
+            // allowed
+            let want = ["deny", "deny", "deny", "deny", "deny", "deny", "ask", "deny", "deny"];
+            let got: Vec<String> = ruled.iter().map(decision).collect();
+            assert_eq!(got, want, "{preset}: {ruled:?}");
+        }
     })
     .await
 }

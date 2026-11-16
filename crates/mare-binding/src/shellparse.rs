@@ -266,13 +266,38 @@ fn plain_words(cmd: Node, src: &str) -> Option<Vec<String>> {
                 if w.kind() != "word" {
                     return None;
                 }
-                words.push(w.utf8_text(src.as_bytes()).ok()?.to_owned());
+                words.push(literal(w, src)?);
             }
             "file_redirect" => {} // validated as a fixed sink by the walk
             _ => words.push(literal(child, src)?),
         }
     }
     (!words.is_empty()).then_some(words)
+}
+
+/// The argv word an unquoted source word becomes, when that is certain. Brace, glob and tilde
+/// expansion (and Zsh's `=cmd` and extended globs) rewrite a word at run time, so its spelling is
+/// not its argv: such a word is not a literal and the command is not analyzable (Codex
+/// shell-command/src/bash.rs:257 `is_literal_word_or_number`). A backslash escape has one meaning
+/// (`\x` is `x`) and is resolved, so a rule naming `push` matches `pu\sh` (PERM-ESCAPE).
+fn plain_literal(word: &str) -> Option<String> {
+    if word.starts_with('=') || word.contains(['{', '}', '*', '?', '[', ']', '~', '^', '#', '$', '`']) {
+        return None;
+    }
+    let mut out = String::with_capacity(word.len());
+    let mut chars = word.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            match chars.next() {
+                Some('\n') => {} // a line continuation joins the word
+                Some(next) => out.push(next),
+                None => return None,
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    (!out.is_empty()).then_some(out)
 }
 
 fn literal(node: Node, src: &str) -> Option<String> {
@@ -282,7 +307,7 @@ fn literal(node: Node, src: &str) -> Option<String> {
             if node.named_children(&mut c).next().is_some() {
                 return None;
             }
-            Some(node.utf8_text(src.as_bytes()).ok()?.to_owned())
+            plain_literal(node.utf8_text(src.as_bytes()).ok()?)
         }
         "string" => {
             let mut c = node.walk();
@@ -290,7 +315,14 @@ fn literal(node: Node, src: &str) -> Option<String> {
                 return None;
             }
             let raw = node.utf8_text(src.as_bytes()).ok()?;
-            Some(raw.strip_prefix('"')?.strip_suffix('"')?.to_string())
+            let inner = raw.strip_prefix('"')?.strip_suffix('"')?;
+            // double quotes stop globbing and brace expansion, not escape removal (Codex
+            // bash.rs `parse_double_quoted_string`)
+            if inner.as_bytes().windows(2).any(|p| p[0] == b'\\' && matches!(p[1], b'$' | b'`' | b'"' | b'\\' | b'\n'))
+            {
+                return None;
+            }
+            Some(inner.to_string())
         }
         "raw_string" => {
             let raw = node.utf8_text(src.as_bytes()).ok()?;
@@ -456,6 +488,41 @@ mod tests {
             let p = bash(cmd);
             assert!(!p.analyzable, "{cmd} should not be analyzable");
             assert!(p.reason.as_deref().unwrap_or("").contains(why), "{cmd}: {:?}", p.reason);
+        }
+    }
+
+    /// Words the shell rewrites at run time are not literals (Codex bash.rs:421
+    /// `rejects_runtime_expansion_in_plain_words`, :474 `rejects_double_quoted_escapes`);
+    /// quoting keeps them literal (:449 `preserves_quoted_literals`); a backslash escape is
+    /// resolved to the character it escapes.
+    #[test]
+    fn runtime_rewritten_words_are_not_analyzable() {
+        for cmd in [
+            "git p{ush,}",
+            "find . -del*",
+            "find . -delet?",
+            "find . -delet[e]",
+            "echo ~",
+            "echo HEAD^",
+            "echo foo#bar",
+            "echo =sh",
+            r#"echo "\$HOME""#,
+            r#"echo "a\\b""#,
+        ] {
+            assert!(!bash(cmd).analyzable, "{cmd} should not be analyzable");
+        }
+        for (cmd, argv) in [
+            ("git 'push'", vec!["git", "push"]),
+            (r#"git "push""#, vec!["git", "push"]),
+            ("git p'us'h", vec!["git", "push"]),
+            (r"git pu\sh", vec!["git", "push"]),
+            (r"gi\t pu\sh", vec!["git", "push"]),
+            (r"find . -de\lete", vec!["find", ".", "-delete"]),
+            (r#"echo '*?[]~^#=\' "-{a,b}""#, vec!["echo", r"*?[]~^#=\", "-{a,b}"]),
+        ] {
+            let p = bash(cmd);
+            assert!(p.analyzable, "{cmd}: {p:?}");
+            assert_eq!(argvs(&p), vec![argv], "{cmd}");
         }
     }
 

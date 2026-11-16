@@ -128,7 +128,11 @@ return function(D)
 			end
 			for _, r in ipairs(all_rules()) do
 				if r.argv and r.argv[1] and seen[exe_key(r.argv[1])] and r.decision ~= "allow" then
-					v.decision, v.rule = "prompt", r
+					-- the verdict is "ask", whatever the rule says: the vote keeps only a rule
+					-- whose decision is the verdict's, so carry a prompt copy (PERM-ESCAPE)
+					local asked = copy(r)
+					asked.decision = "prompt"
+					v.decision, v.rule = "prompt", asked
 					break
 				end
 			end
