@@ -418,6 +418,14 @@ return function(D)
 			)
 			-- Retry-After: seconds, HTTP date or retry-after-ms (parsed by mare.http)
 			e.retry_after_ms = mare.http.retry_after(resp.headers or {}) or e.retry_after_ms
+			local hdrs = resp.headers or {}
+			local rid = hdrs["x-request-id"] or hdrs["request-id"] or hdrs["x-trace-id"] or hdrs["cf-ray"]
+			if type(rid) == "string" and rid ~= "" then
+				e.request_id = rid
+				if not tostring(e.message):find(rid, 1, true) then
+					e.message = ("%s [request-id: %s]"):format(tostring(e.message), rid)
+				end
+			end
 			local xs = resp.headers and resp.headers["x-should-retry"]
 			if xs == "true" then
 				e.should_retry = true

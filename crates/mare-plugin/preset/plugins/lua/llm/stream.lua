@@ -320,6 +320,7 @@ return function(D)
 		-- durable): a resumed request starts from the attempts it already used
 		local attempt, overloaded = math.max(0, math.floor(tonumber(req.attempt) or 0)), 0
 		local auth_refreshed = false
+		local reply_capped = false
 		local function attempts()
 			while true do
 				-- nothing is committed before the provider's end signal: a failed attempt's partial
@@ -377,17 +378,49 @@ return function(D)
 				if (req.purpose or "other") ~= "agent" then
 					emit_usage(res)
 				end
+				local has_visible = false
+				if ok and res then
+					for _, b in ipairs(res.content or {}) do
+						if type(b) == "table" and b.type ~= "thinking" then
+							has_visible = true
+							break
+						end
+					end
+				end
 				if
 					ok
 					and res
-					and #(res.content or {}) == 0
 					and res.stop_reason ~= "aborted"
 					and res.stop_reason ~= "filtered"
 					and res.stop_reason ~= "paused"
+					and (#(res.content or {}) == 0 or (res.stop_reason == "length" and not has_visible))
 				then
-					-- a clean end with no content is transient (dsh error.ts:42, Kimi errors.ts:152);
-					-- an empty answer the content filter produced is not (Kimi :217-221)
-					ok, res = false, { message = "empty response from model", kind = "server" }
+					if res.stop_reason == "length" then
+						local cw = type(model) == "table" and tonumber(model.context_window) or nil
+						local u = type(res.usage) == "table" and res.usage or nil
+						local inp = u and ((tonumber(u.input) or 0) + (tonumber(u.cache_read) or 0)) or 0
+						if cw and cw > 0 and u and (tonumber(u.output) or 0) == 0 and inp >= cw * 0.99 then
+							-- Xiaomi MiMo style silent overflow (pi overflow.ts:170-175)
+							ok, res =
+								false, {
+									message = ("silent context overflow (length): input tokens (%d) reached context window (%d)"):format(inp, cw),
+									kind = "context_overflow",
+								}
+						else
+							-- thinking/reasoning consumed the entire max_tokens budget with zero visible
+							-- output; retrying with the same parameters would burn the budget again (magpie #2972)
+							ok, res =
+								false, {
+									message = "empty response from model (cut at max_tokens — thinking exhausted output budget; increase max_tokens or lower reasoning effort)",
+									kind = "invalid",
+									should_retry = false,
+								}
+						end
+					else
+						-- a clean end with no content is transient (dsh error.ts:42, Kimi errors.ts:152);
+						-- an empty answer the content filter produced is not (Kimi :217-221)
+						ok, res = false, { message = "empty response from model", kind = "server" }
+					end
 				end
 				if ok then
 					if res.stop_reason == "aborted" and (mare.projection.active() or #(res.content or {}) == 0) then
@@ -399,6 +432,20 @@ return function(D)
 					return res
 				end
 				local cancelled = req.cancel and req.cancel:is_cancelled()
+				-- prompt fits in the context window, only prompt + max_tokens exceeded it:
+				-- cap max_tokens to the remaining window and resend once instead of compacting (magpie #2)
+				if
+					not cancelled
+					and not reply_capped
+					and type(res) == "table"
+					and type(res.reply_left) == "number"
+					and res.reply_left >= 8192
+					and (req.max_tokens == nil or req.max_tokens > res.reply_left)
+				then
+					reply_capped = true
+					req.max_tokens = res.reply_left
+					goto next_attempt
+				end
 				local kind, retryable = classify(res, cancelled)
 				if kind == "aborted" then
 					return aborted()

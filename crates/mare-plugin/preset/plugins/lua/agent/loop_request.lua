@@ -208,6 +208,26 @@ return function(D)
 		flush()
 		msg.timestamp = mare.task.now()
 		add_usage(S, msg, req.model)
+		-- silent overflow detection (pi overflow.ts:159-175):
+		-- 1) stop with usage.input + cache_read > context_window (z.ai style)
+		-- 2) length stop with output == 0 and input + cache_read >= 99% context_window (MiMo style)
+		local cw = type(req.model) == "table" and tonumber(req.model.context_window) or nil
+		if cw and cw > 0 and msg.stop_reason ~= "error" and type(msg.usage) == "table" then
+			local input_tokens = (tonumber(msg.usage.input) or 0) + (tonumber(msg.usage.cache_read) or 0)
+			local silent_stop = msg.stop_reason == "stop" and input_tokens > cw
+			local silent_length = msg.stop_reason == "length"
+				and (tonumber(msg.usage.output) or 0) == 0
+				and input_tokens >= cw * 0.99
+			if silent_stop or silent_length then
+				msg.stop_reason = "error"
+				msg.error_kind = "context_overflow"
+				msg.error = ("silent context overflow (%s): input tokens (%d) reached context window (%d)"):format(
+					silent_stop and "stop" or "length",
+					input_tokens,
+					cw
+				)
+			end
+		end
 		if msg.stop_reason == "error" then
 			ctx:emit("agent/request-error", { error = msg.error, kind = msg.error_kind })
 		end
@@ -246,7 +266,7 @@ return function(D)
 		-- files (the older ones first, then every one) and send again; nothing left to offload
 		-- → the error stands
 		local KI = msg.stop_reason == "error"
-			and msg.error_kind == "image_limit"
+			and (msg.error_kind == "image_limit" or msg.error_kind == "payload_too_large")
 			and S.image_rounds < 2
 			and ctx:inject("compact")
 		if KI and KI.offload_images ~= nil and type(KI.offload_images) ~= "function" then

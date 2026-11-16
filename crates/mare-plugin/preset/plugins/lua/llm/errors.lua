@@ -14,7 +14,6 @@ local LIMIT_WORDS = {
 	"exceeded_current_quota_error",
 	"out of budget",
 	"quota exceeded",
-	"billing",
 	"credit balance",
 	"available balance",
 	"monthly usage limit reached",
@@ -22,6 +21,16 @@ local LIMIT_WORDS = {
 	"subscription_sharing_workplace_individual_usage_limit_exceeded",
 	"goUsageLimitError",
 	"freeusagelimiterror",
+	-- Chinese account balance / quota exhaustion (magpie fallback.go:1667)
+	"余额不足",
+	"欠费",
+	"账户余额",
+	"额度已用完",
+	"额度不足",
+	"配额不足",
+	"配额已用完",
+	"套餐额度",
+	"资源包已用完",
 }
 local RETRY_WORDS = {
 	"overloaded",
@@ -33,6 +42,7 @@ local RETRY_WORDS = {
 	"rate_limit",
 	"ratelimit",
 	"too many requests",
+	"allocated quota exceeded",
 	"temporarily unavailable",
 	"service unavailable",
 	"server error",
@@ -53,6 +63,18 @@ local RETRY_WORDS = {
 	"connection lost",
 	"other side closed",
 	"fetch failed",
+	-- Chinese transient rate limits (magpie fallback.go:1667)
+	"限流",
+	"请求过于频繁",
+	"访问过于频繁",
+	"频率限制",
+	"速率限制",
+	"并发超限",
+	"并发数超限",
+	"超出tpm",
+	"超出tps",
+	"超出rpm",
+	"超出qps",
 }
 -- status codes as whole words only (pi #11057: not inside a request id or byte count)
 local RETRY_STATUS_WORDS = { "408", "409", "429", "500", "502", "503", "504", "520", "524", "529" }
@@ -95,6 +117,166 @@ local function status_kind(status)
 	end
 end
 
+local LONG_WINDOW_WORDS = {
+	"per hour",
+	"per_hour",
+	"per day",
+	"per_day",
+	"per week",
+	"per_week",
+	"per month",
+	"per_month",
+	"hourly",
+	"daily",
+	"weekly",
+	"monthly",
+	"每小时",
+	"每天",
+	"每日",
+	"每周",
+	"每月",
+	"本月",
+}
+local BROKE_WORDS = {
+	"balance",
+	"credit",
+	"欠费",
+	"余额",
+	"充值",
+}
+
+local function has_long_window(m)
+	for _, w in ipairs(LONG_WINDOW_WORDS) do
+		if m:find(w, 1, true) then
+			return true
+		end
+	end
+	return m:find("in %d+%s*hours?") ~= nil or m:find("in %d+%s*days?") ~= nil
+end
+
+local function is_minute_rate(m)
+	if has_long_window(m) then
+		return false
+	end
+	for _, w in ipairs(BROKE_WORDS) do
+		if m:find(w, 1, true) then
+			return false
+		end
+	end
+	for _, w in ipairs({
+		"per minute",
+		"per_minute",
+		"perminute",
+		"per second",
+		"per_second",
+		"每分钟",
+		"每秒",
+		"allocated quota exceeded",
+	}) do
+		if m:find(w, 1, true) then
+			return true
+		end
+	end
+	for _, w in ipairs({ "tpm", "rpm", "tps", "rps" }) do
+		if has_word(m, w) then
+			return true
+		end
+	end
+	return m:find("in %d+%s*minutes?") ~= nil or m:find("in %d+%s*seconds?") ~= nil
+end
+
+local NON_OVERFLOW_PATTERNS = {
+	"^throttling error:",
+	"^service unavailable:",
+	"rate limit",
+	"rate_limit",
+	"ratelimit",
+	"too many requests",
+	"max[_ ]tokens must be less than",
+	"too many tokens.*please wait",
+}
+
+local OVERFLOW_PATTERNS = {
+	"prompt is too long",
+	"prompt too long",
+	"prompt exceeds max length",
+	"prompt 超长",
+	"request_too_large",
+	"input is too long for",
+	"too large for the model'?s configured input limit",
+	"exceeded this model context window limit",
+	"exceeds the context window",
+	"context window",
+	"maximum context",
+	"input token count",
+	"number of input tokens exceeds maximum length",
+	"tokens in request more than max tokens allowed",
+	"maximum prompt length is %d+",
+	"reduce the length of the messages",
+	"requested input length %d+ exceeds maximum input length",
+	"exceeds .*maximum allowed input length",
+	"is longer than the model'?s context length",
+	"exceeds the limit of %d+",
+	"exceeds the available context size",
+	"greater than the context length",
+	"`inputs` tokens %+ `max_new_tokens` must be <= %d+",
+	"exceeded model token limit",
+	"too large for model with %d+ maximum context length",
+	"prompt has [%d,]+ tokens?, but the configured context size is [%d,]+ tokens?",
+	"model_context_window_exceeded",
+	"range of input length should be",
+	"context length is only %d+ tokens",
+	"input length.*exceeds.*context length",
+	"context[_ ]length[_ ]exceeded",
+	"too many tokens",
+	"token limit exceeded",
+	"exceeds the maximum number of tokens",
+	-- Chinese overflow messages
+	"输入过长",
+	"输入太长",
+	"输入超长",
+	"输入长度超过",
+	"上下文过长",
+	"上下文超长",
+	"上下文长度超过",
+	"上下文长度超出",
+	"超出最大上下文",
+	"超过最大上下文",
+	"超出上下文长度",
+	"超过上下文长度",
+	"超过模型最大",
+}
+
+local function is_overflow(msg, opts)
+	opts = opts or {}
+	if opts.code == "context_length_exceeded" then
+		return true
+	end
+	local raw = tostring(msg or "")
+	local m = string.lower(raw)
+	for _, pat in ipairs(NON_OVERFLOW_PATTERNS) do
+		if m:find(pat) then
+			return false
+		end
+	end
+	for _, pat in ipairs(OVERFLOW_PATTERNS) do
+		if m:find(pat) then
+			return true
+		end
+	end
+	local prov = string.lower(tostring(opts.provider or ""))
+	if prov == "cerebras" then
+		local st = opts.status
+		if (st == 400 or st == 413) and raw:match("^%s*$") then
+			return true
+		end
+		if m:match("^4[01][03]%s*status code%s*%(no body%)") or m:match("^4[01][03]%s*%(no body%)") then
+			return true
+		end
+	end
+	return false
+end
+
 --- classify(err, cancelled) -> kind, retryable. `err` is a provider error table
 --- ({message, status, kind, code, should_retry}) or any other error value.
 local function classify(err, cancelled)
@@ -116,11 +298,26 @@ local function classify(err, cancelled)
 	if FATAL_KINDS[t.kind or ""] then
 		return t.kind, false
 	end
-	-- a per-minute / per-second quota is a rate limit, not an exhausted account (SPEC §8.1)
-	for _, w in ipairs({ "per minute", "per_minute", "perminute", "per second", "per_second" }) do
-		if m:find(w, 1, true) then
-			return "rate_limit", true
-		end
+	-- a per-minute / per-second quota is a rate limit, not an exhausted account (SPEC §8.1),
+	-- unless a longer window (hours/days) or account balance wording is also present (magpie routing.go:650)
+	if is_minute_rate(m) then
+		return "rate_limit", true
+	end
+	-- a 429 naming a longer window (hours/days/weekly/monthly) with quota/limit/reset is
+	-- an exhausted window, not a per-minute rate limit (magpie routing.go:610-615)
+	if
+		t.status == 429
+		and has_long_window(m)
+		and (
+			m:find("quota", 1, true)
+			or m:find("limit", 1, true)
+			or m:find("reset", 1, true)
+			or m:find("额度", 1, true)
+			or m:find("配额", 1, true)
+			or m:find("用量", 1, true)
+		)
+	then
+		return "quota", false
 	end
 	for _, w in ipairs(LIMIT_WORDS) do
 		if m:find(string.lower(w), 1, true) then
@@ -151,7 +348,23 @@ local function classify(err, cancelled)
 		if m:find(w, 1, true) then
 			return (w:find("overload", 1, true) or w:find("capacity", 1, true) or w:find("busy", 1, true))
 					and "overloaded"
-				or ((w:find("rate", 1, true) or w:find("many", 1, true)) and "rate_limit" or "transport"),
+				or (
+					(
+							w:find("rate", 1, true)
+							or w:find("many", 1, true)
+							or w:find("allocated quota", 1, true)
+							or w:find("限流", 1, true)
+							or w:find("频繁", 1, true)
+							or w:find("频率", 1, true)
+							or w:find("速率", 1, true)
+							or w:find("并发", 1, true)
+							or w:find("超出tp", 1, true)
+							or w:find("超出rp", 1, true)
+							or w:find("超出qp", 1, true)
+						)
+						and "rate_limit"
+					or "transport"
+				),
 				true
 		end
 	end
@@ -163,4 +376,4 @@ local function classify(err, cancelled)
 	return t.kind or "fatal", false
 end
 
-return { classify = classify, status_kind = status_kind }
+return { classify = classify, status_kind = status_kind, is_overflow = is_overflow }

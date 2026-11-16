@@ -2,7 +2,7 @@
 -- stream_error; part of the `llm` plugin (plugins/llm.lua), loaded at the start of its apply (SPEC §3.2.1).
 return function(D)
 	local lib, llm = D.lib, D.llm
-	local classify, status_kind = D.errors.classify, D.errors.status_kind
+	local classify, status_kind, is_overflow = D.errors.classify, D.errors.status_kind, D.errors.is_overflow
 	local transform_messages = D.history.transform_messages
 
 	llm.classify = function(_, _, err, cancelled)
@@ -36,22 +36,108 @@ return function(D)
 		return table.unpack(r, 2, r.n)
 	end
 
+	local REQUEST_ID_HEADERS = {
+		"x-request-id",
+		"request-id",
+		"x-trace-id",
+		"cf-ray",
+		"x-amzn-requestid",
+		"apim-request-id",
+		"x-ms-request-id",
+		"anthropic-request-id",
+		"x-correlation-id",
+	}
+
+	local function extract_request_id(headers, j, api)
+		if type(headers) == "table" then
+			for _, h in ipairs(REQUEST_ID_HEADERS) do
+				local v = headers[h]
+				if type(v) == "string" and v ~= "" then
+					return v
+				end
+			end
+			for k, v in pairs(headers) do
+				local lk = string.lower(tostring(k))
+				for _, h in ipairs(REQUEST_ID_HEADERS) do
+					if lk == h and type(v) == "string" and v ~= "" then
+						return v
+					end
+				end
+			end
+		end
+		if type(api) == "table" then
+			local v = api.request_id or api.trace_id
+			if type(v) == "string" and v ~= "" then
+				return v
+			end
+		end
+		if type(j) == "table" then
+			local v = j.request_id or j.trace_id
+			if type(v) == "string" and v ~= "" then
+				return v
+			end
+		end
+		return nil
+	end
+
+	-- magpie maxoutput.go:131-172: when the prompt fits in the context window and only
+	-- prompt + max_tokens exceeds it, return the remaining tokens available for the reply.
+	local function parse_reply_left(msg)
+		local m = string.lower(tostring(msg or ""))
+		local window, prompt
+		local w1, p1 =
+			m:match("maximum context length is (%d+) tokens.-%((%d+) in the messages, %d+ in the completion%)")
+		if w1 and p1 then
+			window, prompt = tonumber(w1), tonumber(p1)
+		else
+			local w2, p2 =
+				m:match("maximum context length is (%d+) tokens.-your prompt contains at least (%d+) input tokens")
+			if w2 and p2 then
+				window, prompt = tonumber(w2), tonumber(p2)
+			else
+				local p3, w3 =
+					m:match("input length and .?max_tokens.? exceed context limit:%s*(%d+)%s*%+%s*%d+%s*>%s*(%d+)")
+				if p3 and w3 then
+					prompt, window = tonumber(p3), tonumber(w3)
+				else
+					local w4, inner = m:match(
+						"maximum context length is (%d+) tokens%.%s*however,? you requested about %d+ tokens %(([^%)]-%d+ in the output)%)"
+					)
+					if w4 and inner then
+						window = tonumber(w4)
+						local sum = 0
+						for n in inner:gmatch("(%d+) of [a-z ]+ input") do
+							sum = sum + tonumber(n)
+						end
+						if sum > 0 then
+							prompt = sum
+						end
+					end
+				end
+			end
+		end
+		if window and prompt and window > 0 and prompt > 0 and prompt < window then
+			return window - prompt
+		end
+		return nil
+	end
+
 	-- the provider-independent part of an API error's kind: too many / too large images,
 	-- context overflow, 413, auth, the provider's own codes (`opts.map`), other 4xx → invalid
 	local function api_kind(err, msg, code, status, api, j, opts)
-		local m = string.lower(tostring(msg))
 		-- the provider's image wording (`opts.image_limit`) is checked first: "too many images"
 		-- is neither a context overflow nor a rate limit ("too many")
 		if opts.image_limit and opts.image_limit(msg, code) then
 			err.kind = "image_limit"
 			return
 		end
-		local overflow = code == "context_length_exceeded"
-			or m:find("context window", 1, true)
-			or m:find("context_length_exceeded", 1, true)
-			or m:find("maximum context", 1, true)
-			or m:find("prompt is too long", 1, true)
-			or m:find("too many tokens", 1, true)
+		if status == 400 or status == 422 or status == nil then
+			local left = parse_reply_left(msg)
+			if left then
+				err.reply_left = left
+			end
+		end
+		local overflow = is_overflow(msg, { code = code, status = status, provider = opts.provider })
 			or (opts.overflow and opts.overflow(msg, code))
 		if overflow then
 			err.kind = "context_overflow"
@@ -99,11 +185,13 @@ return function(D)
 			or text
 		local code = api.code ~= nil and tostring(api.code) or nil
 		local status = resp.status
+		local rid = extract_request_id(resp.headers, j, api)
 		local err = {
 			message = ("%s %d: %s"):format(label, status, tostring(msg)),
 			status = status,
 			code = code,
 			type = api.type or api.status,
+			request_id = rid,
 			retry_after_ms = mare.http.retry_after(resp.headers or {}),
 		}
 		local xs = resp.headers and resp.headers["x-should-retry"]
@@ -113,6 +201,9 @@ return function(D)
 			err.should_retry = false
 		end
 		api_kind(err, msg, code, status, api, j, opts)
+		if rid and not tostring(err.message):find(rid, 1, true) then
+			err.message = ("%s [request-id: %s]"):format(err.message, rid)
+		end
 		return err
 	end
 
@@ -135,15 +226,20 @@ return function(D)
 		if etype == nil and type(e.status) == "string" and not tonumber(e.status) then
 			etype = e.status -- Google: "RESOURCE_EXHAUSTED"
 		end
+		local rid = extract_request_id(nil, e, e)
 		local err = {
 			message = status and ("%s %d: %s"):format(label, status, tostring(msg))
 				or ("%s: %s"):format(label, tostring(msg)),
 			status = status,
 			code = code,
 			type = etype,
+			request_id = rid,
 			retry_after_ms = lib.retry_after_from_text(msg),
 		}
 		api_kind(err, msg, code, status, e, nil, opts)
+		if rid and not tostring(err.message):find(rid, 1, true) then
+			err.message = ("%s [request-id: %s]"):format(err.message, rid)
+		end
 		return err
 	end
 end
