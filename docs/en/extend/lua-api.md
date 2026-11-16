@@ -50,6 +50,7 @@ Defined in `types/mare/services/ctx.lua`.
 | `ctx:reload(name)` |  |
 | `ctx:plugins()` |  |
 | `ctx:problems()` |  |
+| `ctx:is_builtin()` |  |
 
 ## ctx.agent
 
@@ -963,6 +964,7 @@ Defined in `types/mare/store.lua`.
 | `mare.store.read_tail_snapshot(file)` | Capture a stable tail and revision from the same locked writer observation. A subsequent full read can use its revision to reject source mutation. Refused inside a tool call. |
 | `mare.store.snapshot_matches(file, revision)` | Check both the exact handle identity and its current journal generation/file stamp. A revision from another file returns false. Refused inside a tool call. |
 | `mare.store.reserve_staging_attachments(path)` | Exclusively reserve the attachment directory for an unpublished session path. The stage owns cleanup until its owner and every pending write release it. Refused in tool calls and ephemeral read-only sessions. No existing directory is reused or overwritten. |
+| `mare.store.read_attachment(journal, name, max_bytes)` | Read a session attachment constrained to `<session>.attachments/` without following directory or file symlinks, bounded by `max_bytes` and verified against its SHA-256 name. |
 | `mare.store.read(path, opts)` | Read all entries, lock-free, up to the end as of the call; an unterminated final entry (still being written, or torn) never counts. Strict: any other unparseable line is an error ("session file is corrupt"). `lenient = true` (read-only views of a damaged file) skips bad lines and returns how many. Never migrates or rewrites the file. The file is stat'ed (inode, length, mtime) before and after; if it changed it is read once more — `stable = false` means it still changed, so the result may be incomplete. |
 | `mare.store.list(dir)` |  |
 | `mare.store.files(path)` | Every file of a session: the session file, its lock file, migration backup, attachments, snapshot journal and sub-agent sessions (`<dir>/agents/<run>/` naming it as parent). |
