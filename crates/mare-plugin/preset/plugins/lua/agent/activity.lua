@@ -49,7 +49,9 @@ return function(D)
 				ctx:emit("agent/activity-changed", { namespace = name, kind = "removed" })
 			end
 		end
-		caller:on_dispose(remove)
+		caller:effect(function()
+			return remove
+		end, "agent activity " .. name)
 		ctx:emit("agent/activity-changed", { namespace = name, kind = "registered" })
 		return remove
 	end

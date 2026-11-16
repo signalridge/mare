@@ -117,7 +117,9 @@ return function(D)
 				end
 			end,
 		})
-		caller:on_dispose(handle.close)
+		caller:effect(function()
+			return handle.close
+		end, "session child")
 		attached = true
 		return handle
 	end

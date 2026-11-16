@@ -168,9 +168,11 @@ return {
 			for _, ev in ipairs({ "session/start", "session/changed", "session/new", "session/loaded", "session/named" }) do
 				ctx:on(ev, publish)
 			end
-			ctx:on_dispose(function()
-				mare.peers.publish("session", nil)
-			end)
+			ctx:effect(function()
+				return function()
+					mare.peers.publish("session", nil)
+				end
+			end, "session peers publication")
 		end
 
 		-- registered while the optional `commands` service is up (a child fiber on the cordis tree)
@@ -179,7 +181,8 @@ return {
 			-- not to the session plugin: D with the follower's ctx
 			require("session.commands")(setmetatable({ ctx = sub }, { __index = D }))
 		end)
-		ctx:provide("session", session)
+		-- a mare.Service (SPEC 3.2, CK-3)
+		require("mare_lib").service(ctx, "session", session)
 		D.lifecycle.reset()
 	end,
 }

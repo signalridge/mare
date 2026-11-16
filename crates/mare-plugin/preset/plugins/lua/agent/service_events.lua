@@ -3,13 +3,16 @@ return function(S)
 	local ctx, A, orphans, agent = S.ctx, S.A, S.orphans, S.agent
 
 	-- disposing the agent (e.g. /reload) cancels the running turn and its tool tasks
-	ctx:on_dispose(function()
-		if A.token then
-			A.token:cancel()
+	ctx:effect(function()
+		return function()
+			if A.token then
+				A.token:cancel()
+			end
 		end
-	end)
+	end, "agent running turn")
 
-	ctx:provide("agent", agent)
+	-- a mare.Service (SPEC 3.2, CK-3)
+	require("mare_lib").service(ctx, "agent", agent)
 
 	-- a resumed crashed session or a fork writes its missing tool results at once (SPEC §3.6 part 4)
 	local load_reason -- `session/changed` names why the next `session/loaded` comes
