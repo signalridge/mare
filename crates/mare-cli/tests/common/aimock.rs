@@ -13,8 +13,9 @@
 //! - `suite/providers/golden_wire.rs`: the bytes actually sent.
 //!
 //! Byte/timing control and non-model endpoints stay on the in-process `MockServer`. The version
-//! is pinned by `tests/aimock/package-lock.json`; missing Node.js or an uninstalled/stale
-//! package fails the test with the command that fixes it — nothing skips.
+//! is pinned exactly in `tests/aimock/package.json` (lockfile `bun.lock`) and runs under bun;
+//! missing bun or an uninstalled/stale package fails the test with the command that fixes it —
+//! nothing skips.
 
 use std::io::{BufRead, BufReader, Read};
 use std::path::PathBuf;
@@ -25,8 +26,8 @@ use std::time::Duration;
 use mare_host::Host;
 use serde_json::{Value, json};
 
-const FIX: &str = "aimock tests need Node.js >= 20.15 on PATH (or MARE_TEST_NODE=/path/to/node) and the pinned \
-                   package: `npm ci --prefix crates/mare-cli/tests/aimock`";
+const FIX: &str = "aimock tests need bun on PATH (or MARE_TEST_BUN=/path/to/bun) and the pinned package: \
+                   `bun install --frozen-lockfile --cwd crates/mare-cli/tests/aimock`";
 
 /// The wires one scenario runs on: `(name, model, request path marker)`.
 pub const WIRES: &[(&str, &str, &str)] = &[
@@ -50,15 +51,16 @@ fn read_json(path: &std::path::Path) -> Value {
     serde_json::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}\n{FIX}", path.display()))
 }
 
-/// The installed CLI, checked against the lockfile so a stale `node_modules` can't run.
+/// The installed CLI, checked against the exact version package.json pins (`bun.lock` freezes
+/// the rest), so a stale `node_modules` can't run.
 fn cli() -> PathBuf {
-    let pinned = read_json(&dir().join("package-lock.json"))["packages"]["node_modules/@copilotkit/aimock"]["version"]
+    let pinned = read_json(&dir().join("package.json"))["dependencies"]["@copilotkit/aimock"]
         .as_str()
-        .unwrap_or_else(|| panic!("package-lock.json has no @copilotkit/aimock entry\n{FIX}"))
+        .unwrap_or_else(|| panic!("package.json pins no @copilotkit/aimock\n{FIX}"))
         .to_string();
     let pkg = dir().join("node_modules/@copilotkit/aimock");
     let installed = read_json(&pkg.join("package.json"))["version"].as_str().unwrap_or_default().to_string();
-    assert_eq!(installed, pinned, "installed aimock {installed} differs from the lockfile's {pinned}\n{FIX}");
+    assert_eq!(installed, pinned, "installed aimock {installed} differs from the pinned {pinned}\n{FIX}");
     pkg.join("dist/cli.js")
 }
 
@@ -90,10 +92,10 @@ impl Aimock {
             Ok("1"),
             "aimock tests never run with MARE_TEST_ALLOW_LIVE=1 (it turns the offline guard off)"
         );
-        let node = std::env::var_os("MARE_TEST_NODE").unwrap_or_else(|| "node".into());
+        let bun = std::env::var_os("MARE_TEST_BUN").unwrap_or_else(|| "bun".into());
         // fixtures come over the control API; the directory only satisfies the CLI
         let fixtures = tempfile::tempdir().unwrap();
-        let mut child = Command::new(&node)
+        let mut child = Command::new(&bun)
             .arg(cli())
             // the journal must hold every request of the test (default: the last 1000);
             // `misbehavior` fixtures are ignored unless enabled; debug logs the server-side
@@ -105,7 +107,7 @@ impl Aimock {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .unwrap_or_else(|e| panic!("cannot start {}: {e}\n{FIX}", PathBuf::from(&node).display()));
+            .unwrap_or_else(|e| panic!("cannot start {}: {e}\n{FIX}", PathBuf::from(&bun).display()));
         let (tx, rx) = mpsc::channel();
         let stdout = child.stdout.take().unwrap();
         let log = Arc::new(Log::default());

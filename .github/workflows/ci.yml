@@ -23,12 +23,13 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@nextest
-      # aimock, the model-provider mock of the agent-level tests: pinned Node and package
-      # (crates/mare-cli/tests/aimock; tests fail without them, nothing skips)
-      - uses: actions/setup-node@v7
+      # aimock, the model-provider mock of the agent-level tests: bun at the version package.json
+      # pins (packageManager) and the locked package (crates/mare-cli/tests/aimock; tests fail
+      # without them, nothing skips)
+      - uses: oven-sh/setup-bun@v2
         with:
-          node-version-file: crates/mare-cli/tests/aimock/.node-version
-      - run: npm ci --prefix crates/mare-cli/tests/aimock --no-audit --no-fund --ignore-scripts
+          bun-version-file: crates/mare-cli/tests/aimock/package.json
+      - run: bun install --frozen-lockfile --cwd crates/mare-cli/tests/aimock
       - run: cargo fmt --check
       # every library runs its unit tests and doctests (no test = false / doctest = false in a [lib])
       - run: sh scripts/check_test_flags.sh
@@ -104,12 +105,13 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@nextest
-      # aimock, the model-provider mock of the agent-level tests: pinned Node and package
-      # (crates/mare-cli/tests/aimock; tests fail without them, nothing skips)
-      - uses: actions/setup-node@v7
+      # aimock, the model-provider mock of the agent-level tests: bun at the version package.json
+      # pins (packageManager) and the locked package (crates/mare-cli/tests/aimock; tests fail
+      # without them, nothing skips)
+      - uses: oven-sh/setup-bun@v2
         with:
-          node-version-file: crates/mare-cli/tests/aimock/.node-version
-      - run: npm ci --prefix crates/mare-cli/tests/aimock --no-audit --no-fund --ignore-scripts
+          bun-version-file: crates/mare-cli/tests/aimock/package.json
+      - run: bun install --frozen-lockfile --cwd crates/mare-cli/tests/aimock
       - uses: taiki-e/install-action@cargo-deny
       - uses: taiki-e/install-action@stylua
       - uses: taiki-e/install-action@ast-grep
