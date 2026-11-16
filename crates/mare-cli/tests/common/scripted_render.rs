@@ -353,6 +353,7 @@ pub fn render_step(wire: Wire, step: &Step) -> Resp {
     match step {
         Step::Reply(parts) => Resp::sse(render(wire, parts).concat()),
         Step::Empty => Resp::sse(render(wire, &[]).concat()),
+        Step::Raw(r) => r.clone(),
         Step::HttpError { status, retry_after, message } => {
             let body = match wire {
                 Wire::Anthropic => {

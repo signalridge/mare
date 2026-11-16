@@ -115,6 +115,10 @@ pub enum Step {
     CutAfter { parts: Vec<Part>, events: usize },
     StallAfter { parts: Vec<Part>, events: usize, ms: u64 },
     Empty,
+    /// A hand-written response (status, headers, body) for shapes the renderers don't produce:
+    /// an upstream's exact error body, an error event with nested headers. Requests to it are
+    /// still captured and checked like any other step.
+    Raw(Resp),
 }
 
 /// Wire-agnostic view of a captured request's history.
