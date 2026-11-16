@@ -332,7 +332,7 @@ async fn c11_providers_login_logout_and_usage_through_contracts() {
 #[test]
 fn c11_get_model_by_ref_over_real_rpc() {
     use std::io::BufReader;
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     let home = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(home.path().join("config/plugins")).unwrap();
     std::fs::write(
@@ -355,7 +355,7 @@ fn c11_get_model_by_ref_over_real_rpc() {
         "#,
     )
     .unwrap();
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(["--rpc", "--model", "probe/ready-model"])
         .env("MARE_HOME", home.path())
         .current_dir(home.path())

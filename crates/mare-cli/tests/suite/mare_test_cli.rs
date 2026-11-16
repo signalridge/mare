@@ -1,12 +1,12 @@
 //! Integration tests for `mare test` CLI subcommand and `expect.snapshot`.
 
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
-use crate::common::mare_bin;
+use crate::common::mare_cmd;
 
 fn run_mare_test(cwd: &Path, home: &Path, args: &[&str], envs: &[(&str, &str)]) -> (Option<i32>, String, String) {
-    let mut cmd = Command::new(mare_bin());
+    let mut cmd = mare_cmd();
     cmd.arg("test")
         .args(args)
         .env("MARE_HOME", home)

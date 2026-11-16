@@ -591,10 +591,16 @@ mod tests {
                 let Ok((mut s, _)) = local_listener.accept().await else { break };
                 local_hits_srv.fetch_add(1, Ordering::SeqCst);
                 let mut buf = [0u8; 2048];
-                let _ = s.read(&mut buf).await;
-                let body = r#"{"access_token":"bypassed","token_type":"Bearer"}"#;
+                let n = s.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("");
+                let (status, body) = if first_line.contains("/register") {
+                    ("201 Created", r#"{"client_id":"bypassed-client","redirect_uris":["http://127.0.0.1/cb"]}"#)
+                } else {
+                    ("200 OK", r#"{"access_token":"bypassed","token_type":"Bearer"}"#)
+                };
                 let resp = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
                 );
                 let _ = s.write_all(resp.as_bytes()).await;
@@ -619,10 +625,11 @@ mod tests {
             "issuer": "https://example.com/mcp",
             "authorization_endpoint": "https://example.com/authorize",
             "token_endpoint": format!("http://127.0.0.1:{local_port}/token"),
+            "registration_endpoint": format!("http://127.0.0.1:{local_port}/register"),
             "response_types_supported": ["code"]
         }))
         .unwrap();
-        nonpub_mgr.set_metadata(nonpub_meta);
+        nonpub_mgr.set_metadata(nonpub_meta.clone());
         nonpub_mgr.configure_client_id("test-client").unwrap();
         nonpub_mgr.set_credential_store(store_nonpub);
 
@@ -637,11 +644,19 @@ mod tests {
             out.to_ascii_lowercase()
         };
 
+        let nonpub_reg_err = nonpub_mgr
+            .register_client("mare", "http://127.0.0.1/cb", &[])
+            .await
+            .expect_err("MetadataAddressResolver must reject loopback registration_endpoint for public base_url");
+        let nonpub_reg_msg = error_chain(&nonpub_reg_err);
+        assert!(
+            nonpub_reg_msg.contains("address not allowed for this resource"),
+            "expected rmcp DisallowedAddress rejection for loopback registration_endpoint, got: {nonpub_reg_msg}"
+        );
         let nonpub_err = nonpub_mgr
             .refresh_token()
             .await
             .expect_err("MetadataAddressResolver must reject loopback token_endpoint for public base_url");
-        local_srv.abort();
         let nonpub_msg = error_chain(&nonpub_err);
         assert!(
             nonpub_msg.contains("oauth token refresh failed"),
@@ -649,8 +664,41 @@ mod tests {
         );
         assert_eq!(local_hits.load(Ordering::SeqCst), 0, "local listener must never be dialed when resolver rejects");
 
+        // Negative control for 1a: removing MetadataAddressResolver via with_client() hits local_srv and succeeds.
+        let unfiltered_http = crate::http::build_client(
+            crate::http::base_builder()
+                .unwrap()
+                .proxy(reqwest::Proxy::http(format!("http://127.0.0.1:{local_port}")).unwrap()),
+        )
+        .unwrap();
+        let (store_nonpub_unfilt, tok_nonpub_unfilt) = seed_store(&dir, "nonpub-unfilt.json");
+        store_nonpub_unfilt
+            .save(StoredCredentials::new("test-client".into(), Some(tok_nonpub_unfilt), vec![], None))
+            .await
+            .unwrap();
+        let mut nonpub_unfilt_mgr = auth_manager_with_mode(
+            "https://example.com/mcp",
+            "srv-nonpub-unfilt",
+            &OAuthOpts::default(),
+            AuthManagerMode::ProductionPathNoOfflineGuard,
+        )
+        .await
+        .unwrap();
+        nonpub_unfilt_mgr.with_client(unfiltered_http.clone()).unwrap();
+        nonpub_unfilt_mgr.set_metadata(nonpub_meta);
+        nonpub_unfilt_mgr.configure_client_id("test-client").unwrap();
+        nonpub_unfilt_mgr.set_credential_store(store_nonpub_unfilt);
+        nonpub_unfilt_mgr.register_client("mare", "http://127.0.0.1/cb", &[]).await.expect(
+            "removing MetadataAddressResolver filter must allow registration_endpoint through to local fixture",
+        );
+        assert_eq!(local_hits.load(Ordering::SeqCst), 1, "unfiltered client must hit local fixture");
+
         // 1b. Even with a loopback base_url (new_allowing_private_addresses), link-local 169.254.169.254
-        //     must be rejected immediately by MetadataAddressResolver before dialing.
+        //     must be rejected immediately by MetadataAddressResolver before dialing:
+        //     - register_client() surfaces the specific DisallowedAddress policy error ("address not allowed for this resource");
+        //     - refresh_token() rejects http://169.254.169.254/token immediately;
+        //     - removing MetadataAddressResolver via with_client(unfiltered_http) routes 169.254.169.254
+        //       through the local proxy fixture (without dialing real 169.254.169.254) and succeeds.
         let (store_ll, tok_ll) = seed_store(&dir, "linklocal.json");
         store_ll.save(StoredCredentials::new("test-client".into(), Some(tok_ll), vec![], None)).await.unwrap();
         let mut ll_mgr = auth_manager_with_mode(
@@ -665,12 +713,26 @@ mod tests {
             "issuer": format!("http://127.0.0.1:{local_port}/mcp"),
             "authorization_endpoint": format!("http://127.0.0.1:{local_port}/authorize"),
             "token_endpoint": "http://169.254.169.254/token",
+            "registration_endpoint": "http://169.254.169.254/register",
             "response_types_supported": ["code"]
         }))
         .unwrap();
-        ll_mgr.set_metadata(ll_meta);
+        ll_mgr.set_metadata(ll_meta.clone());
         ll_mgr.configure_client_id("test-client").unwrap();
         ll_mgr.set_credential_store(store_ll);
+
+        let ll_reg_err = tokio::time::timeout(
+            Duration::from_millis(500),
+            ll_mgr.register_client("mare", "http://127.0.0.1/cb", &[]),
+        )
+        .await
+        .expect("rmcp MetadataAddressResolver must reject 169.254.169.254 registration immediately")
+        .expect_err("link-local 169.254.169.254 registration must be rejected by rmcp");
+        let ll_reg_msg = error_chain(&ll_reg_err);
+        assert!(
+            ll_reg_msg.contains("address not allowed for this resource"),
+            "expected rmcp DisallowedAddress rejection for 169.254.169.254, got: {ll_reg_msg}"
+        );
 
         let ll_err = tokio::time::timeout(Duration::from_millis(500), ll_mgr.refresh_token())
             .await
@@ -681,6 +743,43 @@ mod tests {
             ll_msg.contains("oauth token refresh failed"),
             "expected rmcp token refresh rejection for 169.254.169.254, got: {ll_msg}"
         );
+        assert_eq!(local_hits.load(Ordering::SeqCst), 1, "filtered 169.254.169.254 must not hit local fixture");
+
+        // Negative control for 1b: removing MetadataAddressResolver via with_client(unfiltered_http)
+        // routes http://169.254.169.254/{register,token} to the local proxy fixture (without dialing real 169.254.169.254)
+        // and succeeds, proving the filter is what blocks link-local requests.
+        let (store_ll_unfilt, tok_ll_unfilt) = seed_store(&dir, "linklocal-unfilt.json");
+        store_ll_unfilt
+            .save(StoredCredentials::new("test-client".into(), Some(tok_ll_unfilt), vec![], None))
+            .await
+            .unwrap();
+        let mut ll_unfilt_mgr = auth_manager_with_mode(
+            &format!("http://127.0.0.1:{local_port}/mcp"),
+            "srv-ll-unfilt",
+            &OAuthOpts::default(),
+            AuthManagerMode::ProductionPathNoOfflineGuard,
+        )
+        .await
+        .unwrap();
+        ll_unfilt_mgr.with_client(unfiltered_http).unwrap();
+        ll_unfilt_mgr.set_metadata(ll_meta);
+        ll_unfilt_mgr.configure_client_id("test-client").unwrap();
+        ll_unfilt_mgr.set_credential_store(store_ll_unfilt);
+        ll_unfilt_mgr
+            .register_client("mare", "http://127.0.0.1/cb", &[])
+            .await
+            .expect("removing MetadataAddressResolver filter must allow 169.254.169.254 registration through local proxy fixture");
+        let (store_ll_unfilt_tok, tok_ll_unfilt_tok) = seed_store(&dir, "linklocal-unfilt-tok.json");
+        store_ll_unfilt_tok
+            .save(StoredCredentials::new("bypassed-client".into(), Some(tok_ll_unfilt_tok), vec![], None))
+            .await
+            .unwrap();
+        ll_unfilt_mgr.set_credential_store(store_ll_unfilt_tok);
+        ll_unfilt_mgr.refresh_token().await.expect(
+            "removing MetadataAddressResolver filter must allow 169.254.169.254 token through local proxy fixture",
+        );
+        assert_eq!(local_hits.load(Ordering::SeqCst), 3, "unfiltered 169.254.169.254 must hit local proxy fixture");
+        local_srv.abort();
 
         // 2. Token endpoint 307 and 308 redirects must BOTH be refused individually in production
         //    (proves with_client() did not override OAuthHttpRedirectPolicy::Stop).

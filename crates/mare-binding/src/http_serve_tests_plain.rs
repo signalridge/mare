@@ -731,7 +731,7 @@ async fn http_request_json_preserves_null_in_objects_and_arrays() {
                 .unwrap();
 
             let addr: String = srv.call_method("addr", ()).unwrap();
-            let client = reqwest::Client::new();
+            let client = crate::http::test_client();
             let resp = client
                 .post(format!("http://{addr}/"))
                 .header("content-type", "application/json")

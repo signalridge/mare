@@ -374,7 +374,7 @@ fn rpc_session_resume_resolves_by_id_prefix_and_name_without_path_substring() {
     let home = tempfile::tempdir().unwrap();
     let faux = home.path().join("faux.json");
     std::fs::write(&faux, json!([{ "text": "one" }, { "text": "two" }]).to_string()).unwrap();
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(["--rpc", "--model", "faux/echo"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &faux)
@@ -501,7 +501,7 @@ fn rpc_session_resume_prioritizes_exact_id_and_rejects_ambiguous_prefix() {
 }"#,
     )
     .unwrap();
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(["--rpc", "--model", "faux/echo"])
         .env("MARE_HOME", home.path())
         .current_dir(home.path())
@@ -541,7 +541,7 @@ fn rpc_session_resume_normalizes_whitespace_and_truncation_and_rejects_archived_
         json!([{ "text": "one" }, { "text": "two" }, { "text": "three" }, { "text": "four" }]).to_string(),
     )
     .unwrap();
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(["--rpc", "--model", "faux/echo"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &faux)
@@ -623,7 +623,7 @@ fn rpc_session_resume_ignores_incomplete_trailing_line_and_truncated_utf8() {
     let home = tempfile::tempdir().unwrap();
     let faux = home.path().join("faux.json");
     std::fs::write(&faux, json!([{ "text": "one" }, { "text": "two" }]).to_string()).unwrap();
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(["--rpc", "--model", "faux/echo"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &faux)
@@ -695,7 +695,7 @@ fn rpc_session_resume_does_not_block_concurrent_requests_on_large_session_file()
     f.flush().unwrap();
     drop(f);
 
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(["--rpc", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .current_dir(home.path())

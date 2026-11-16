@@ -1,7 +1,7 @@
 //! Behavioral tests for M8-SAVEFAIL: session save failure degradation
 //! (still output final answer, quarantine unsaved records, warn, exit code 5).
 
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use serde_json::{Value, json};
 
@@ -17,7 +17,7 @@ fn headless_plain_save_failure_outputs_final_answer_quarantines_warns_and_exits_
     let script = home.path().join("faux.json");
     std::fs::write(&script, json!([{ "text": "final answer from model" }]).to_string()).unwrap();
 
-    let out = Command::new(mare_bin())
+    let out = mare_cmd()
         .args(["-p", "--model", "faux/echo", "hello"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)
@@ -66,7 +66,7 @@ fn headless_json_save_failure_emits_settled_text_reason_save_failed_and_quaranti
     let script = home.path().join("faux.json");
     std::fs::write(&script, json!([{ "text": "json final answer" }]).to_string()).unwrap();
 
-    let out = Command::new(mare_bin())
+    let out = mare_cmd()
         .args(["--json", "--model", "faux/echo", "hello"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)
@@ -125,7 +125,7 @@ fn run_end_save_failure_after_response_outputs_answer_quarantines_and_exits_5() 
     let script = home.path().join("faux.json");
     std::fs::write(&script, json!([{ "text": "answer before run-end fail" }]).to_string()).unwrap();
 
-    let out = Command::new(mare_bin())
+    let out = mare_cmd()
         .args(["-p", "--model", "faux/echo", "hello"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)
@@ -185,7 +185,7 @@ fn save_failure_does_not_override_max_turns_and_still_warns() {
     )
     .unwrap();
 
-    let mut cmd = Command::new(mare_bin());
+    let mut cmd = mare_cmd();
     if cfg!(windows) {
         cmd.arg("--yolo");
     }
@@ -239,7 +239,7 @@ fn structured_output_preserved_on_save_failed() {
     let script = home.path().join("faux.json");
     std::fs::write(&script, json!([{ "text": "{\"answer\":42}" }]).to_string()).unwrap();
 
-    let out = Command::new(mare_bin())
+    let out = mare_cmd()
         .args(["--json", "--model", "faux/echo", "--output-schema", schema.to_str().unwrap(), "compute"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)
@@ -310,7 +310,7 @@ fn quarantine_rejects_symlink_outside_state_dir() {
     let script = home.path().join("faux.json");
     std::fs::write(&script, json!([{ "text": "still answered" }]).to_string()).unwrap();
 
-    let out = Command::new(mare_bin())
+    let out = mare_cmd()
         .args(["-p", "--model", "faux/echo", "hello"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)
@@ -701,7 +701,7 @@ fn quarantine_rejects_symlinks_when_mare_home_is_symlink_alias() {
     // 1) state/quarantine points to another dir inside state: must be rejected even via symlinked MARE_HOME.
     let q_link = real_home.join("state/quarantine");
     std::os::unix::fs::symlink(real_home.join("state/inside_target"), &q_link).unwrap();
-    let out1 = Command::new(mare_bin())
+    let out1 = mare_cmd()
         .args(["-p", "--model", "faux/echo", "hello"])
         .env("MARE_HOME", &alias_home)
         .env("MARE_FAUX_SCRIPT", &script)
@@ -722,7 +722,7 @@ fn quarantine_rejects_symlinks_when_mare_home_is_symlink_alias() {
     if let Ok(shm_dir) = tempfile::tempdir_in("/dev/shm") {
         std::fs::remove_file(&q_link).unwrap();
         std::os::unix::fs::symlink(shm_dir.path(), &q_link).unwrap();
-        let out2 = Command::new(mare_bin())
+        let out2 = mare_cmd()
             .args(["-p", "--model", "faux/echo", "hello"])
             .env("MARE_HOME", &alias_home)
             .env("MARE_FAUX_SCRIPT", &script)
@@ -742,7 +742,7 @@ fn quarantine_rejects_symlinks_when_mare_home_is_symlink_alias() {
 
     // 3) Normal state/quarantine under symlinked MARE_HOME must succeed.
     std::fs::remove_file(&q_link).unwrap();
-    let out3 = Command::new(mare_bin())
+    let out3 = mare_cmd()
         .args(["-p", "--model", "faux/echo", "hello"])
         .env("MARE_HOME", &alias_home)
         .env("MARE_FAUX_SCRIPT", &script)

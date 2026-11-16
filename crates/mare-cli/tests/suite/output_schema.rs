@@ -537,7 +537,7 @@ fn rpc_extreme_exponent_schemas_do_not_panic_and_reject_cleanly() {
     let faux_script = home.path().join("faux.json");
     std::fs::write(&faux_script, json!([{ "text": r#"{"x":0}"# }]).to_string()).unwrap();
 
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(["--rpc", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &faux_script)

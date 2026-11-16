@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use crate::common::{LineRpc, mare_bin};
+use crate::common::{LineRpc, mare_cmd};
 
 struct ChildGuard(Option<Child>);
 
@@ -64,7 +64,7 @@ fn run_mare_app_ready(plugin_code: &str, faux_script: Option<Value>) -> Value {
     let plugin_code = plugin_code.replace("__OUT_PATH__", &out_escaped);
     std::fs::write(cwd.join(".mare/plugins/repro.lua"), plugin_code).unwrap();
 
-    let mut cmd = Command::new(mare_bin());
+    let mut cmd = mare_cmd();
     cmd.args(["--rpc", "--approve", "-m", "faux/echo", "-C", cwd.to_str().unwrap()])
         .env("HOME", &home)
         .env("MARE_HOME", &home)

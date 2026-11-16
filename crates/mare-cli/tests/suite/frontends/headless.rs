@@ -392,7 +392,7 @@ fn headless_exit_prints_resume_hint_on_stderr_only_when_persisted() {
     std::fs::write(&script_resume, json!([{ "text": "resumed ok" }]).to_string()).unwrap();
 
     // 1) Plain `-p` with persisted session: hint on stderr, stdout stays pure response text.
-    let out = Command::new(mare_bin())
+    let out = mare_cmd()
         .args(["--model", "faux/echo", "-p", "hi"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)
@@ -412,7 +412,7 @@ fn headless_exit_prints_resume_hint_on_stderr_only_when_persisted() {
     assert!(!session_id.is_empty(), "empty session id in hint: {hint_line}");
 
     // The hinted `mare -r <id>` actually resumes the persisted session.
-    let resumed = Command::new(mare_bin())
+    let resumed = mare_cmd()
         .args(["--model", "faux/echo", "-r", session_id, "-p", "again"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script_resume)
@@ -424,7 +424,7 @@ fn headless_exit_prints_resume_hint_on_stderr_only_when_persisted() {
     assert_eq!(String::from_utf8_lossy(&resumed.stdout).trim(), "resumed ok");
 
     // 2) `--no-session` in plain `-p`: no resume hint on stderr.
-    let no_sess = Command::new(mare_bin())
+    let no_sess = mare_cmd()
         .args(["--model", "faux/echo", "--no-session", "-p", "hi"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)
@@ -437,7 +437,7 @@ fn headless_exit_prints_resume_hint_on_stderr_only_when_persisted() {
     assert!(!no_sess_err.contains("Resume this session with:"), "unexpected hint under --no-session:\n{no_sess_err}");
 
     // 3) `--json` with persisted session: stdout stays valid JSONL, stderr carries the matching hint.
-    let json_out = Command::new(mare_bin())
+    let json_out = mare_cmd()
         .args(["--json", "--model", "faux/echo", "-p", "hi"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)
@@ -459,7 +459,7 @@ fn headless_exit_prints_resume_hint_on_stderr_only_when_persisted() {
     );
 
     // 4) `--json --no-session`: no resume hint on stderr.
-    let json_no_sess = Command::new(mare_bin())
+    let json_no_sess = mare_cmd()
         .args(["--json", "--model", "faux/echo", "--no-session", "-p", "hi"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)

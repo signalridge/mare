@@ -627,11 +627,212 @@ async fn integration_tests_block_non_loopback_http_by_default() {
     .await
 }
 
+fn strip_rust_comments_for_scan(src: &str) -> String {
+    let bytes = src.as_bytes();
+    let mut out = String::with_capacity(src.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'/') {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            let mut depth = 1usize;
+            i += 2;
+            while i < bytes.len() && depth > 0 {
+                if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
+                    depth += 1;
+                    i += 2;
+                } else if bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/') {
+                    depth -= 1;
+                    i += 2;
+                } else {
+                    out.push(if bytes[i] == b'\n' { '\n' } else { ' ' });
+                    i += 1;
+                }
+            }
+            continue;
+        }
+        let raw_prefix = if bytes[i] == b'r' {
+            Some(1)
+        } else if bytes[i] == b'b' && bytes.get(i + 1) == Some(&b'r') {
+            Some(2)
+        } else {
+            None
+        };
+        if let Some(p) = raw_prefix
+            && (i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_'))
+        {
+            let mut j = i + p;
+            let mut hashes = 0usize;
+            while bytes.get(j) == Some(&b'#') {
+                hashes += 1;
+                j += 1;
+            }
+            if bytes.get(j) == Some(&b'"') {
+                out.push_str(&src[i..=j]);
+                i = j + 1;
+                while i < bytes.len() {
+                    let ch = src[i..].chars().next().unwrap();
+                    i += ch.len_utf8();
+                    if ch == '"' && bytes.get(i..i + hashes).is_some_and(|s| s.iter().all(|&b| b == b'#')) {
+                        out.push('"');
+                        for _ in 0..hashes {
+                            out.push('#');
+                        }
+                        i += hashes;
+                        break;
+                    }
+                    out.push(if ch == '\n' { '\n' } else { ' ' });
+                }
+                continue;
+            }
+        }
+        // Char / byte literal: 'a', '\'', '"', b'"' (do not confuse '"' with string start or 'a lifetime).
+        if bytes[i] == b'\'' {
+            if bytes.get(i + 1) == Some(&b'\\') {
+                if let Some(rel_end) = bytes[i + 2..].iter().take(12).position(|&b| b == b'\'') {
+                    let end = i + 2 + rel_end;
+                    out.push_str(&src[i..=end]);
+                    i = end + 1;
+                    continue;
+                }
+            } else if bytes.get(i + 1).is_some_and(|&b| b != b'\'' && b != b'\n') && bytes.get(i + 2) == Some(&b'\'') {
+                out.push_str(&src[i..=i + 2]);
+                i += 3;
+                continue;
+            }
+            out.push('\'');
+            i += 1;
+            continue;
+        }
+        if bytes[i] == b'"' {
+            out.push('"');
+            i += 1;
+            while i < bytes.len() {
+                let ch = src[i..].chars().next().unwrap();
+                i += ch.len_utf8();
+                if ch == '\\' && i < bytes.len() {
+                    let esc = src[i..].chars().next().unwrap();
+                    out.push(if esc == '\n' { '\n' } else { ' ' });
+                    i += esc.len_utf8();
+                } else if ch == '"' {
+                    out.push('"');
+                    break;
+                } else {
+                    out.push(if ch == '\n' { '\n' } else { ' ' });
+                }
+            }
+            continue;
+        }
+        let ch = src[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn contains_ident(haystack: &str, ident: &str) -> bool {
+    let mut start = 0;
+    while let Some(pos) = haystack[start..].find(ident) {
+        let abs = start + pos;
+        let prev_ok =
+            abs == 0 || !haystack[..abs].chars().next_back().is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+        let after = abs + ident.len();
+        let next_ok = after == haystack.len()
+            || !haystack[after..].chars().next().is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+        if prev_ok && next_ok {
+            return true;
+        }
+        start = after;
+    }
+    false
+}
+
+fn collect_mare_bin_bindings(stripped: &str) -> Vec<String> {
+    let mut bindings = Vec::new();
+    for stmt in stripped.split(';') {
+        let trimmed = stmt.trim();
+        let Some(rest) = trimmed.strip_prefix("let") else { continue };
+        if !rest.starts_with(char::is_whitespace) {
+            continue;
+        }
+        let Some((lhs, rhs)) = rest.split_once('=') else { continue };
+        if !contains_ident(rhs, "mare_bin") {
+            continue;
+        }
+        let lhs = lhs.split(':').next().unwrap_or(lhs).trim();
+        let lhs = lhs.strip_prefix("mut").filter(|r| r.starts_with(char::is_whitespace)).unwrap_or(lhs).trim();
+        let ident: String = lhs.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+        if !ident.is_empty() && !bindings.contains(&ident) {
+            bindings.push(ident);
+        }
+    }
+    bindings
+}
+
+fn scan_direct_mare_bin(path: &str, src: &str) -> Vec<String> {
+    let stripped = strip_rust_comments_for_scan(src);
+    let bindings = collect_mare_bin_bindings(&stripped);
+    let mut violations = Vec::new();
+    let needle = "Command::new(";
+    let mut search_from = 0;
+    while let Some(pos) = stripped[search_from..].find(needle) {
+        let abs = search_from + pos;
+        let open_paren = abs + needle.len() - 1;
+        let mut depth = 0usize;
+        let mut close_paren = None;
+        for (offset, ch) in stripped[open_paren..].char_indices() {
+            match ch {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        close_paren = Some(open_paren + offset);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let end = close_paren.unwrap_or(stripped.len());
+        let arg = &stripped[open_paren + 1..end];
+        if contains_ident(arg, "mare_bin") || bindings.iter().any(|b| contains_ident(arg, b)) {
+            let line_no = stripped[..abs].bytes().filter(|&b| b == b'\n').count() + 1;
+            let line = src.lines().nth(line_no - 1).unwrap_or("").trim();
+            violations.push(format!("{path}:{line_no}: {line}"));
+        }
+        search_from = open_paren + 1;
+    }
+    violations
+}
+
 /// Static scan: all integration tests in `tests/suite/` must launch `mare` through `mare_cmd()`
 /// (or `Terminal::spawn` with explicit `MARE_TEST_OFFLINE=1`) rather than `Command::new(mare_bin())`.
 #[test]
 fn no_direct_command_mare_bin_in_suite() {
-    let forbidden = format!("Command::new({}())", "mare_bin");
+    let indirect = format!("let bin = {}();\nCommand::new(bin);", "mare_bin");
+    assert!(!scan_direct_mare_bin("mem.rs", &indirect).is_empty(), "indirect mare_bin() binding must be caught");
+    let indirect_ref = format!("let mut bin = {}().to_string();\nCommand::new(&bin);", "mare_bin");
+    assert!(!scan_direct_mare_bin("mem.rs", &indirect_ref).is_empty(), "indirect &bin binding must be caught");
+    let after_url = format!("let _ = \"http://127.0.0.1\"; Command::new({}());", "mare_bin");
+    assert!(
+        !scan_direct_mare_bin("mem.rs", &after_url).is_empty(),
+        "Command::new(mare_bin()) after http:// literal must be caught"
+    );
+    let commented = format!("// Command::new({}());\nlet _ = mare_cmd();", "mare_bin");
+    assert!(
+        scan_direct_mare_bin("mem.rs", &commented).is_empty(),
+        "commented Command::new(mare_bin()) must be ignored"
+    );
+    let allowed = format!(
+        "TerminalCommand {{ prog: {}() }};\nenv.set_var(\"MARE_SANDBOX_HELPER\", {}());",
+        "mare_bin", "mare_bin"
+    );
+    assert!(scan_direct_mare_bin("mem.rs", &allowed).is_empty(), "TerminalCommand and env helper must be allowed");
+
     let suite_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("suite");
     let mut stack = vec![suite_dir];
     let mut violations = Vec::new();
@@ -647,15 +848,14 @@ fn no_direct_command_mare_bin_in_suite() {
                 continue;
             }
             let src = std::fs::read_to_string(&path).unwrap();
-            for (idx, line) in src.lines().enumerate() {
-                let code = line.split("//").next().unwrap_or("");
-                if code.contains(&forbidden) {
-                    violations.push(format!("{}:{}: {}", path.display(), idx + 1, line.trim()));
-                }
-            }
+            violations.extend(scan_direct_mare_bin(&path.display().to_string(), &src));
         }
     }
-    assert!(violations.is_empty(), "direct {forbidden} bypasses mare_cmd() offline guard:\n{}", violations.join("\n"));
+    assert!(
+        violations.is_empty(),
+        "direct mare_bin() Command::new bypasses mare_cmd() offline guard:\n{}",
+        violations.join("\n")
+    );
 }
 
 #[tokio::test]
