@@ -72,19 +72,20 @@ impl Upstream {
     }
 }
 
-/// Connect to an allowed target: directly to the checked addresses, or via a CONNECT through
-/// the upstream proxy. When `pin_via_ip` is true (`allow_local = false`), upstream CONNECT uses
-/// the pinned IP address(es) from authorization so the proxy cannot re-resolve or rebind.
-async fn connect_via_http_proxy(
+/// Connect to `target_host:port` through an HTTP `CONNECT` proxy, sending `Proxy-Authorization`
+/// when `auth` is present and reading the response head byte-by-byte so no tunnel payload is
+/// consumed.
+pub(crate) async fn connect_via_http_proxy(
     proxy: &str,
     auth: Option<&str>,
     target_host: &str,
     port: u16,
 ) -> std::io::Result<TcpStream> {
     let mut up = TcpStream::connect(proxy).await?;
-    let h = if target_host.contains(':') { format!("[{target_host}]") } else { target_host.to_string() };
+    let host = target_host.trim_start_matches('[').trim_end_matches(']');
+    let authority = if host.contains(':') { format!("[{host}]:{port}") } else { format!("{host}:{port}") };
     let auth_hdr = auth.map(|a| format!("Proxy-Authorization: {a}\r\n")).unwrap_or_default();
-    let req = format!("CONNECT {h}:{port} HTTP/1.1\r\nHost: {h}:{port}\r\n{auth_hdr}\r\n");
+    let req = format!("CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n{auth_hdr}\r\n");
     up.write_all(req.as_bytes()).await?;
     // read the upstream's response head byte by byte (nothing of the tunnel may be consumed)
     let mut head = Vec::new();
@@ -99,13 +100,40 @@ async fn connect_via_http_proxy(
     let code = status.split_whitespace().nth(1).unwrap_or("");
     if code != "200" {
         return Err(std::io::Error::other(format!(
-            "upstream proxy refused CONNECT {h}:{port}: {}",
+            "upstream proxy refused CONNECT {authority}: {}",
             status.lines().next().unwrap_or("")
         )));
     }
     Ok(up)
 }
 
+/// Connect through an HTTP `CONNECT` proxy using pre-authorized `addrs` (IP + port) in order,
+/// so the upstream proxy cannot re-resolve or DNS-rebind the target.
+pub(crate) async fn connect_via_http_proxy_pinned(
+    proxy: &str,
+    auth: Option<&str>,
+    addrs: &[std::net::SocketAddr],
+) -> std::io::Result<TcpStream> {
+    if addrs.is_empty() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "by-name upstream proxy routing is disabled when allow_local = false",
+        ));
+    }
+    let mut last_err = None;
+    for addr in addrs {
+        let ip_str = addr.ip().to_string();
+        match connect_via_http_proxy(proxy, auth, &ip_str, addr.port()).await {
+            Ok(up) => return Ok(up),
+            Err(e) => last_err = Some(e),
+        }
+    }
+    Err(last_err.unwrap_or_else(|| std::io::Error::other("no pinned addresses available")))
+}
+
+/// Connect to an allowed target: directly to the checked addresses, or via a CONNECT through
+/// the upstream proxy. When `pin_via_ip` is true (`allow_local = false`), upstream CONNECT uses
+/// the pinned IP address(es) from authorization so the proxy cannot re-resolve or rebind.
 async fn connect_target(
     via: Option<(String, Option<String>)>,
     host: &str,
@@ -120,21 +148,7 @@ async fn connect_target(
     if !pin_via_ip {
         return connect_via_http_proxy(&proxy, auth.as_deref(), host, port).await;
     }
-    if addrs.is_empty() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::PermissionDenied,
-            "by-name upstream proxy routing is disabled when allow_local = false",
-        ));
-    }
-    let mut last_err = None;
-    for addr in addrs {
-        let ip_str = addr.ip().to_string();
-        match connect_via_http_proxy(&proxy, auth.as_deref(), &ip_str, addr.port()).await {
-            Ok(up) => return Ok(up),
-            Err(e) => last_err = Some(e),
-        }
-    }
-    Err(last_err.unwrap_or_else(|| std::io::Error::other("no pinned addresses available")))
+    connect_via_http_proxy_pinned(&proxy, auth.as_deref(), addrs).await
 }
 
 /// A running proxy; stops when the last handle drops.
@@ -949,5 +963,68 @@ mod tests {
         up_task.abort();
         drop(proxy);
         crate::netauth::set_resolver_override(None);
+    }
+
+    #[tokio::test]
+    async fn shared_connect_via_http_proxy_pinned_handles_empty_fallback_auth_ipv6_and_pipelined_bytes() {
+        let err = connect_via_http_proxy_pinned("127.0.0.1:1", None, &[]).await.unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+
+        let up_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let up_port = up_listener.local_addr().unwrap().port();
+        let seen = Arc::new(Mutex::new(Vec::<(String, Option<String>)>::new()));
+        let seen_c = seen.clone();
+        let up_task = tokio::spawn(async move {
+            while let Ok((sock, _)) = up_listener.accept().await {
+                let seen_c = seen_c.clone();
+                tokio::spawn(async move {
+                    let mut r = BufReader::new(sock);
+                    let mut line = String::new();
+                    if r.read_line(&mut line).await.unwrap_or(0) == 0 {
+                        return;
+                    }
+                    let mut auth_hdr = None;
+                    loop {
+                        let mut h = String::new();
+                        if r.read_line(&mut h).await.unwrap_or(0) == 0 || h == "\r\n" {
+                            break;
+                        }
+                        if let Some((k, v)) = h.split_once(':')
+                            && k.eq_ignore_ascii_case("proxy-authorization")
+                        {
+                            auth_hdr = Some(v.trim().to_string());
+                        }
+                    }
+                    let req_line = line.trim().to_string();
+                    let target = req_line.split_whitespace().nth(1).unwrap_or("").to_string();
+                    seen_c.lock().unwrap().push((req_line, auth_hdr));
+                    let mut sock = r.into_inner();
+                    if target == "[::1]:8443" {
+                        let _ = sock.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\npipelined-bytes").await;
+                    } else {
+                        let _ = sock.write_all(b"HTTP/1.1 502 Bad Gateway\r\n\r\n").await;
+                    }
+                });
+            }
+        });
+
+        let addrs = vec![
+            "203.0.113.10:8443".parse::<std::net::SocketAddr>().unwrap(),
+            "[::1]:8443".parse::<std::net::SocketAddr>().unwrap(),
+        ];
+        let mut up = connect_via_http_proxy_pinned(&format!("127.0.0.1:{up_port}"), Some("Basic dXNlcjpwYXNz"), &addrs)
+            .await
+            .unwrap();
+        let mut buf = [0u8; 15];
+        up.read_exact(&mut buf).await.unwrap();
+        assert_eq!(&buf, b"pipelined-bytes", "CONNECT head reader must not consume tunnel payload");
+        assert_eq!(
+            seen.lock().unwrap().as_slice(),
+            [
+                ("CONNECT 203.0.113.10:8443 HTTP/1.1".to_string(), Some("Basic dXNlcjpwYXNz".to_string())),
+                ("CONNECT [::1]:8443 HTTP/1.1".to_string(), Some("Basic dXNlcjpwYXNz".to_string())),
+            ]
+        );
+        up_task.abort();
     }
 }

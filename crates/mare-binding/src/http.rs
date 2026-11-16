@@ -882,6 +882,11 @@ struct ResolvedProxy {
 }
 
 impl ResolvedProxy {
+    fn connect_addr(&self) -> String {
+        let host = self.host.trim_start_matches('[').trim_end_matches(']');
+        if host.contains(':') { format!("[{host}]:{}", self.port) } else { format!("{host}:{}", self.port) }
+    }
+
     fn from_intercept(intercept: hyper_util::client::proxy::matcher::Intercept) -> Result<Self, String> {
         let uri = intercept.uri();
         let scheme = uri.scheme_str().ok_or_else(|| "proxy URI missing scheme".to_string())?.to_ascii_lowercase();
@@ -1006,70 +1011,6 @@ async fn read_http_head(stream: &mut tokio::net::TcpStream) -> std::io::Result<(
     }
 }
 
-async fn connect_upstream_pinned(
-    upstream: &ResolvedProxy,
-    addrs: &[std::net::SocketAddr],
-) -> std::io::Result<tokio::net::TcpStream> {
-    if addrs.is_empty() {
-        return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "no pinned addresses available"));
-    }
-    let proxy_host = upstream.host.trim_start_matches('[').trim_end_matches(']');
-    let mut last_err = None;
-    for addr in addrs {
-        let mut up = match tokio::net::TcpStream::connect((proxy_host, upstream.port)).await {
-            Ok(s) => s,
-            Err(e) => {
-                last_err = Some(e);
-                continue;
-            }
-        };
-        let authority = if addr.ip().is_ipv6() {
-            format!("[{}]:{}", addr.ip(), addr.port())
-        } else {
-            format!("{}:{}", addr.ip(), addr.port())
-        };
-        let auth_hdr =
-            upstream.basic_auth.as_deref().map(|a| format!("Proxy-Authorization: {a}\r\n")).unwrap_or_default();
-        let req = format!("CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n{auth_hdr}\r\n");
-        if let Err(e) = up.write_all(req.as_bytes()).await {
-            last_err = Some(e);
-            continue;
-        }
-        let mut head = Vec::new();
-        let mut b = [0u8; 1];
-        let mut ok = true;
-        while !head.ends_with(b"\r\n\r\n") {
-            match up.read(&mut b).await {
-                Ok(0) | Err(_) => {
-                    ok = false;
-                    break;
-                }
-                Ok(_) => {
-                    head.push(b[0]);
-                    if head.len() > 16 * 1024 {
-                        ok = false;
-                        break;
-                    }
-                }
-            }
-        }
-        if !ok {
-            last_err = Some(std::io::Error::other("upstream proxy closed CONNECT"));
-            continue;
-        }
-        let status = String::from_utf8_lossy(&head);
-        let code = status.split_whitespace().nth(1).unwrap_or("");
-        if code == "200" {
-            return Ok(up);
-        }
-        last_err = Some(std::io::Error::other(format!(
-            "upstream proxy refused CONNECT {authority}: {}",
-            status.lines().next().unwrap_or("")
-        )));
-    }
-    Err(last_err.unwrap_or_else(|| std::io::Error::other("upstream CONNECT failed")))
-}
-
 async fn handle_pinned_proxy_conn(
     mut client: tokio::net::TcpStream,
     upstream: &ResolvedProxy,
@@ -1107,7 +1048,13 @@ async fn handle_pinned_proxy_conn(
             let _ = client.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
             return Ok(());
         }
-        let mut up = match connect_upstream_pinned(upstream, addrs).await {
+        let mut up = match crate::netproxy::connect_via_http_proxy_pinned(
+            &upstream.connect_addr(),
+            upstream.basic_auth.as_deref(),
+            addrs,
+        )
+        .await
+        {
             Ok(s) => s,
             Err(_) => {
                 let _ = client
@@ -1137,7 +1084,13 @@ async fn handle_pinned_proxy_conn(
         Some(q) => format!("{}?{}", u.path(), q),
         None => u.path().to_string(),
     };
-    let mut up = match connect_upstream_pinned(upstream, addrs).await {
+    let mut up = match crate::netproxy::connect_via_http_proxy_pinned(
+        &upstream.connect_addr(),
+        upstream.basic_auth.as_deref(),
+        addrs,
+    )
+    .await
+    {
         Ok(s) => s,
         Err(_) => {
             let _ =
