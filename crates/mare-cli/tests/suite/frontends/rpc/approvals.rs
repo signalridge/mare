@@ -210,12 +210,14 @@ fn rpc_independent_approval_policy_precedes_host_and_can_switch() {
     let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     let init = rpc.call("initialize", json!({"capabilities":{"approvals":true}}), |_| panic!("unexpected callback"));
     assert!(init.get("error").is_none(), "{init}");
-    let options = rpc.call("options.get", json!({"keys":["approval_policy"]}), |_| panic!("unexpected callback"));
-    assert_eq!(options["result"]["approval_policy"], "never", "{options}");
+    let options =
+        rpc.call("options.get", json!({"keys":["plugins.approvals.policy"]}), |_| panic!("unexpected callback"));
+    assert_eq!(options["result"]["plugins.approvals.policy"], "never", "{options}");
     let first = rpc.call("prompt", json!({"text":"first","wait":true}), |_| panic!("never must not call host"));
     assert!(first.get("error").is_none(), "{first}");
     assert!(!home.path().join("blocked.txt").exists());
-    let set = rpc.call("options.set", json!({"values":{"approval_policy":"ask"}}), |_| panic!("unexpected callback"));
+    let set = rpc
+        .call("options.set", json!({"values":{"plugins.approvals.policy":"ask"}}), |_| panic!("unexpected callback"));
     assert!(set.get("error").is_none(), "{set}");
     let mut approvals = 0;
     let second = rpc.call("prompt", json!({"text":"second","wait":true}), |request| {

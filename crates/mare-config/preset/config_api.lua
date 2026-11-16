@@ -137,10 +137,6 @@ mare.options = mare.options
 			desc = 'display width overrides { { from = 0x2600, to = 0x26FF, width = 2 }, { char = "⚡", width = 1 }, … }',
 		},
 		prompt = { type = "string", default = "❯", desc = "input prompt symbol" },
-		approval_policy = {
-			type = { "string", "table" },
-			desc = "independent approval policy: ask|never|untrusted or {mode=granular,categories={tool=true,network=true}}",
-		},
 		permission = {
 			type = "string",
 			desc = "permission preset: read-only|auto|full-access (default: the permissions plugin's `preset`)",

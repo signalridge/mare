@@ -13,7 +13,7 @@ async fn read_options(host: &Host, keys: Option<Vec<String>>, describe: bool) ->
             local keys, describe, llm, approvals = ...
             local overrides = {}
             if approvals then
-                overrides.approval_policy = approvals.policy(approvals, nil)
+                overrides["plugins.approvals.policy"] = approvals.policy(approvals, nil)
                 overrides.approval_constraints = {
                     policies = approvals.inheritance(approvals, nil),
                     review_all = approvals.review_required(approvals, nil),
@@ -134,7 +134,13 @@ pub(super) async fn options_set(
             .lua()
             .load(
                 r#"local key = ...
-                local def = mare.options and mare.options[key:match("^[^.]+")]
+                local plugin, option = key:match("^plugins%.([^.]+)%.([^.]+)")
+                local def
+                if plugin then
+                    def = mare._plugin_schemas and mare._plugin_schemas[plugin] and mare._plugin_schemas[plugin][option]
+                else
+                    def = mare.options and mare.options[key:match("^[^.]+")]
+                end
                 return def ~= nil and def.peer == true"#,
             )
             .set_name("=rpc/options.set peer")
@@ -155,14 +161,37 @@ pub(super) async fn options_set(
     if values.contains_key("approval_constraints") {
         return Err(invalid("approval_constraints is read-only".into()));
     }
-    // SPEC 5.8.2 第 6 条: the whole candidate is validated before anything is committed. The
-    // registry options are checked here; model, effort and the approval policy are checked by
-    // their own operation, and a later refusal rolls back what this call already committed.
-    let generic: serde_json::Map<String, J> = values
-        .iter()
-        .filter(|(k, _)| !matches!(k.as_str(), "model" | "effort" | "approval_policy"))
-        .map(|(k, v)| (k.clone(), v.clone()))
-        .collect();
+    // SPEC 5.8.2 第 6 条: the whole candidate is validated before anything is committed. Model
+    // and effort are checked by their own operation; a `plugins.<p>.<path>` key is that plugin's
+    // option, written through `mare.plugin` (validated, applied and waited for by its owner). A
+    // later refusal rolls back what this call already committed.
+    let mut plugin_writes: BTreeMap<String, serde_json::Map<String, J>> = BTreeMap::new();
+    let mut generic = serde_json::Map::new();
+    for (k, v) in &values {
+        if matches!(k.as_str(), "model" | "effort") {
+            continue;
+        }
+        let Some(rest) = k.strip_prefix("plugins.") else {
+            generic.insert(k.clone(), v.clone());
+            continue;
+        };
+        let mut parts = rest.split('.');
+        let (Some(plugin), Some(first)) = (parts.next(), parts.next()) else {
+            return Err(invalid(format!("option `{k}`: name a plugin option as plugins.<plugin>.<option>")));
+        };
+        // `plugins.p.a.b = v` is `{ a = { b = v } }`
+        let mut value = v.clone();
+        for part in rest.split('.').skip(2).collect::<Vec<_>>().into_iter().rev() {
+            value = json!({ part: value });
+        }
+        let own = plugin_writes.entry(plugin.to_string()).or_default();
+        match (own.get_mut(first), value) {
+            (Some(J::Object(existing)), J::Object(more)) => existing.extend(more),
+            (_, value) => {
+                own.insert(first.to_string(), value);
+            }
+        }
+    }
     let lua = host.lua();
     let problems: Vec<String> = {
         let f: Function = lua
@@ -170,15 +199,17 @@ pub(super) async fn options_set(
             .set_name("=rpc/options.set validate")
             .into_function()
             .map_err(|e| internal(e.into()))?;
-        let t = json_to_lua(lua, &J::Object(generic.clone())).map_err(|e| internal(e.into()))?;
+        let mut all = generic.clone();
+        if !plugin_writes.is_empty() {
+            all.insert("plugins".into(), serde_json::to_value(&plugin_writes).map_err(|e| internal(e.into()))?);
+        }
+        let t = json_to_lua(lua, &J::Object(all)).map_err(|e| internal(e.into()))?;
         f.call_async(t).await.map_err(|e| internal(e.into()))?
     };
     if !problems.is_empty() {
         return Err(invalid(problems.join("; ")));
     }
-    let previous = read_options(host, Some(vec!["model".into(), "effort".into(), "approval_policy".into()]), false)
-        .await
-        .map_err(internal)?;
+    let previous = read_options(host, Some(vec!["model".into(), "effort".into()]), false).await.map_err(internal)?;
     let raw: Function = lua
         .load(
             r#"local op, k, v = ...
@@ -188,6 +219,13 @@ pub(super) async fn options_set(
                 if mare._option_changed then mare._option_changed(k, v) end
                 return
             end
+            if op == "plugin_get" then
+                -- the effective values of the options about to change, to put back on a refusal
+                local old = {}
+                for key in pairs(v) do old[key] = mare._deepcopy(mare._resolve_config_key("plugins." .. k .. "." .. key)) end
+                return old
+            end
+            if op == "plugin" then return mare.plugin(k, v) end
             local o = rawget(mare, "o")
             if o then o[k] = v else mare.config[k] = v end"#,
         )
@@ -198,13 +236,12 @@ pub(super) async fn options_set(
     enum Undo {
         Service(&'static str, &'static str, J),
         Option(String, Value),
+        Plugin(String, Value),
     }
     let mut done: Vec<Undo> = vec![];
     let result: std::result::Result<(), proto::RpcError> = async {
         // Model admission can compact or fail: it goes first, so nothing else is applied yet.
-        for (key, service, method) in
-            [("model", "llm", "set_model"), ("effort", "llm", "set_effort"), ("approval_policy", "approvals", "set")]
-        {
+        for (key, service, method) in [("model", "llm", "set_model"), ("effort", "llm", "set_effort")] {
             if let Some(v) = values.get(key) {
                 service_set(conn, host, service, method, v.clone()).await?;
                 if let Some(old) = previous.get(key).filter(|old| !old.is_null()) {
@@ -219,6 +256,13 @@ pub(super) async fn options_set(
                 .map_err(|e| internal(e.into()))?;
             done.push(Undo::Option(k.clone(), old));
         }
+        for (plugin, patch) in &plugin_writes {
+            let patch = json_to_lua(lua, &J::Object(patch.clone())).map_err(|e| internal(e.into()))?;
+            let old: Value =
+                raw.call_async(("plugin_get", plugin.as_str(), patch.clone())).await.map_err(|e| internal(e.into()))?;
+            raw.call_async::<()>(("plugin", plugin.as_str(), patch)).await.map_err(|e| invalid(e.to_string()))?;
+            done.push(Undo::Plugin(plugin.clone(), old));
+        }
         Ok(())
     }
     .await;
@@ -229,6 +273,7 @@ pub(super) async fn options_set(
                     service_set(conn, host, service, method, old).await.map_err(|e| anyhow::anyhow!(e.message))
                 }
                 Undo::Option(k, old) => raw.call_async::<()>(("restore", k, old)).await.map_err(Into::into),
+                Undo::Plugin(p, old) => raw.call_async::<()>(("plugin", p, old)).await.map_err(Into::into),
             };
             if let Err(why) = restored {
                 tracing::warn!("options.set rollback failed: {why}");

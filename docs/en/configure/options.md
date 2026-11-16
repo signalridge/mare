@@ -10,7 +10,6 @@ Plugin options are set with `mare.plugin("name", { ... })`; `/config` shows ever
 |---|---|---|---|
 | `agents` | table | `{ max_active = 16, max_depth = 4 }` | root-shared subagent limits: non-negative integers max_active (all live descendant threads) and max_depth (edges from root); zero disables delegation |
 | `ambiwidth` | string |  | width of East Asian ambiguous characters (bullets, ✓, ⚠ …): single\|double, like Vim (default single) |
-| `approval_policy` | string or table |  | independent approval policy: ask\|never\|untrusted or {mode=granular,categories={tool=true,network=true}} |
 | `border` | string | `"rounded"` | panel/popup borders: rounded\|single\|double\|thick\|hidden |
 | `char_widths` | table |  | display width overrides { { from = 0x2600, to = 0x26FF, width = 2 }, { char = "⚡", width = 1 }, … } |
 | `copy` | table |  | /copy (SPEC §6.5.2): { always_full = true } skips the code-block picker and copies the whole response |

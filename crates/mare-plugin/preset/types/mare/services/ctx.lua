@@ -386,7 +386,7 @@ function Ctx:is_builtin() end
 
 --- One option of a `config_schema`.
 ---@class mare.ConfigEntry
----@field type "boolean"|"number"|"integer"|"string"|"enum"|"list"|"object"|"map"|"function"|string[]
+---@field type "boolean"|"number"|"integer"|"string"|"enum"|"list"|"object"|"map"|"union"|"function"|string[]
 ---@field default? any
 ---@field desc string
 ---@field choices? string[] the values of an `enum` (or a closed `string`)
@@ -396,6 +396,7 @@ function Ctx:is_builtin() end
 ---@field fields? table<string, mare.ConfigEntry> an `object`'s keys (every one a user may set)
 ---@field items? mare.ConfigEntry a `list`'s elements
 ---@field values? mare.ConfigEntry a `map`'s values (its keys are open)
+---@field variants? mare.ConfigEntry[] a `union`'s forms: the value matches one of them exactly
 ---@field on_invalid? "warn_default"|"error" what an invalid value does (default: warn, keep the default)
 ---@field apply? "live"|"next_op"|"reload"|"restart" when a runtime write takes effect (default: reload)
 ---@field scope? "lua" a value that cannot leave Lua (a function)

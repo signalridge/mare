@@ -7,9 +7,20 @@ return {
 	optional = { "session", "commands", "context" },
 	config_schema = {
 		policy = {
-			type = { "string", "table" },
+			type = "union",
 			default = "ask",
+			apply = "live",
 			desc = "Approval policy: ask, never, untrusted, or a granular table.",
+			variants = {
+				{ type = "enum", choices = { "ask", "never", "untrusted" } },
+				{
+					type = "object",
+					fields = {
+						mode = { type = "enum", choices = { "granular" } },
+						categories = { type = "map", values = { type = "boolean" } },
+					},
+				},
+			},
 		},
 		reviewer = {
 			type = "string",
@@ -64,7 +75,7 @@ return {
 			inherited_untrusted = inherited_untrusted or value == "untrusted"
 			inherited_never = inherited_never or value == "never"
 		end
-		local default = validate((mare.args and mare.args.approval_policy) or mare.config.approval_policy or cfg.policy)
+		local default = validate((mare.args and mare.args.approval_policy) or cfg.policy)
 		local function changed()
 			revision = revision + 1
 			ctx:emit("approval/changed", { policy = copy(policy), revision = revision })
@@ -95,7 +106,9 @@ return {
 			changed()
 		end)
 		ctx:on("option/changed", function(ev)
-			if ev.name == "approval_policy" then
+			-- a runtime write of `plugins.approvals.policy` is applied here and waited for: a failed
+			-- save fails the write (SPEC 5.8.2 第 6 条)
+			if ev.name == "plugins.approvals.policy" then
 				set(ev.value)
 			end
 		end)

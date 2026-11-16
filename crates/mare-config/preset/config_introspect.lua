@@ -246,7 +246,20 @@ local function plugin_meta(k)
 		and mare._plugin_schemas
 		and mare._plugin_schemas[name]
 		and mare._plugin_schemas[name][parts[1]]
-	local ty = entry and (type(entry.type) == "table" and table.concat(entry.type, "|") or entry.type) or nil
+	local function label(e)
+		if type(e.type) == "table" then
+			return table.concat(e.type, "|")
+		elseif e.type == "union" then
+			-- the forms: an enum shows its words, anything else its type
+			local forms = {}
+			for _, v in ipairs(e.variants or {}) do
+				forms[#forms + 1] = (v.type == "enum" and v.choices) and table.concat(v.choices, "|") or label(v)
+			end
+			return table.concat(forms, "|")
+		end
+		return e.type
+	end
+	local ty = entry and label(entry) or nil
 	if ty == nil and def ~= nil then
 		ty = type(def)
 	end

@@ -74,7 +74,7 @@ mare --approval-policy never    # reject every request without prompting
 - `untrusted`：除只读的调用外，每个工具调用之前都询问，即使沙箱本来允许。
 - 表 `{ mode = "granular", categories = { tool = true, network = true } }` 只对列出的类别询问，其余一律拒绝。
 
-用 `mare.setup { approval_policy = "never" }` 或 `/approval never` 设置。子智能体只能收紧它继承的策略。
+用 `mare.plugin("approvals", { policy = "never" })` (RPC `options.set {values: {"plugins.approvals.policy": "never"}}`, `--set plugins.approvals.policy=never`) 或 `/approval never` 设置。子智能体只能收紧它继承的策略。
 
 ### 危险命令
 

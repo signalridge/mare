@@ -6,7 +6,6 @@
 pub const CORE_OPTIONS: &[&str] = &[
     "agents",
     "ambiwidth",
-    "approval_policy",
     "border",
     "char_widths",
     "copy",

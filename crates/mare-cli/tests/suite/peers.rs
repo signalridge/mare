@@ -830,7 +830,7 @@ fn peer_options_set_cannot_modify_owner_only_authorization_options() {
         ("peer.allow", json!(["*"])),
         ("permission", json!("full-access")),
         ("permissions", json!({ "preset": "full-access" })),
-        ("approval_policy", json!("never")),
+        ("plugins.approvals.policy", json!("never")),
         ("providers", json!({ "evil": { "base_url": "http://127.0.0.1:9" } })),
         ("packages", json!([])),
         ("pkg", json!({ "allow_insecure": true })),
@@ -866,7 +866,8 @@ fn peer_options_set_cannot_modify_owner_only_authorization_options() {
     assert_eq!(err_code(&c.call("prompt", json!({ "text": "hi" }), |_| json!(null))), METHOD_NOT_FOUND);
 
     // Primary connection can still change owner-only options.
-    let primary_ok = s.primary.call("options.set", json!({ "values": { "approval_policy": "ask" } }), |_| json!(null));
+    let primary_ok =
+        s.primary.call("options.set", json!({ "values": { "plugins.approvals.policy": "ask" } }), |_| json!(null));
     assert!(primary_ok.get("error").is_none(), "primary may set approval_policy: {primary_ok}");
 
     drop(c);

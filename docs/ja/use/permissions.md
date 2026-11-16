@@ -74,7 +74,7 @@ mare --approval-policy never    # reject every request without prompting
 - `untrusted`: 読み取りだけを行うものを除き、サンドボックスが許可する場合でも、すべてのツール呼び出しの前に確認します。
 - テーブル `{ mode = "granular", categories = { tool = true, network = true } }`: 列挙したカテゴリでのみ確認を許可し、残りは拒否します。
 
-設定は `mare.setup { approval_policy = "never" }` または `/approval never` で行います。サブエージェントは、継承したポリシーを厳しくすることしかできません。
+設定は `mare.plugin("approvals", { policy = "never" })` (RPC `options.set {values: {"plugins.approvals.policy": "never"}}`, `--set plugins.approvals.policy=never`) または `/approval never` で行います。サブエージェントは、継承したポリシーを厳しくすることしかできません。
 
 ### 危険なコマンド
 

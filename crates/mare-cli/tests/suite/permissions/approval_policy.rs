@@ -310,7 +310,7 @@ async fn real_child_uses_parents_live_policy_after_delegation() {
                 {text="done"}
             }
             local child=mare.agent.spawn({prompt="write",no_session=true,approval_policy="ask",
-                config={model="faux/echo",approval_policy="ask",plugins={
+                config={model="faux/echo",plugins={approvals={policy="ask"},
                     ["provider-faux"]={script_json=mare.json.encode(script)},permissions={enabled=true}}}})
             Q:set("never")
             local result=child:wait()

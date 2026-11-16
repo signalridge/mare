@@ -9,7 +9,6 @@
 ---@class mare.SetupOpts
 ---@field agents? mare.AgentLimits root-shared subagent limits: non-negative integers max_active (all live descendant threads) and max_depth (edges from root); zero disables delegation
 ---@field ambiwidth? string width of East Asian ambiguous characters (bullets, ✓, ⚠ …): single|double, like Vim (default single)
----@field approval_policy? string|table independent approval policy: ask|never|untrusted or {mode=granular,categories={tool=true,network=true}}
 ---@field border? string panel/popup borders: rounded|single|double|thick|hidden
 ---@field char_widths? table display width overrides { { from = 0x2600, to = 0x26FF, width = 2 }, { char = "⚡", width = 1 }, … }
 ---@field copy? table /copy (SPEC §6.5.2): { always_full = true } skips the code-block picker and copies the whole response

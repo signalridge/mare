@@ -380,12 +380,12 @@ async fn valid_invocation_layers_keep_precedence_and_share_runtime_checks() {
         let refused: (String, String) = eval(
             &h,
             "local _, a = pcall(function() mare.o.reduce_motion = 'oops' end)
-             local _, b = pcall(function() mare.o.approval_policy = 42 end)
+             local _, b = pcall(mare.plugin, 'approvals', { policy = 42 })
              return tostring(a), tostring(b)",
         )
         .await;
         assert!(refused.0.contains("expects a boolean"), "{refused:?}");
-        assert!(refused.1.contains("expects a string or table"), "{refused:?}");
+        assert!(refused.1.contains("matches none of its forms"), "{refused:?}");
         assert!(!eval::<bool>(&h, "return mare.o.reduce_motion").await, "the old value stays");
         // /reload config re-evaluates and keeps invocation precedence and clean warning state.
         h.reload_config().await.unwrap();

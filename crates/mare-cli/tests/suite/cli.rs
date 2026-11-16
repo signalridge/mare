@@ -250,9 +250,9 @@ fn invocation_config_overrides_warn_and_strict_config_refuses() {
         ("custom_switch", "oops", "option `custom_switch` expects a boolean, got string", 0),
         ("reduce_motion", "oops", "option `reduce_motion` expects a boolean, got string", 0),
         ("editor", "42", "option `editor` expects a string, got number", 0),
-        // `approvals` is an essential service that rejects non-policy values at setup (exit 1),
-        // while `--strict-config` refuses earlier on the config warning itself (exit 2).
-        ("approval_policy", "42", "option `approval_policy` expects a string or table, got number", 1),
+        // an invalid policy is dropped (the declared default stays); `--strict-config` refuses on the
+        // warning itself (exit 2)
+        ("plugins.approvals.policy", "42", "plugin `approvals` option `policy` matches none of its forms", 0),
         ("logo", "42", "option `logo` expects a boolean or string, got number", 0),
         ("peer", "42", "option `peer` expects a boolean or table, got number", 0),
         ("working_indicator", "42", "option `working_indicator` expects a string or table, got number", 0),
@@ -291,7 +291,7 @@ fn invocation_config_overrides_warn_and_strict_config_refuses() {
             "--set",
             "watchdog_ms=10000",
             "--set",
-            "approval_policy=ask",
+            "plugins.approvals.policy=ask",
             "--set",
             "logo=compact",
             "--set",
@@ -307,16 +307,18 @@ fn invocation_config_overrides_warn_and_strict_config_refuses() {
     assert!(!err.contains("config warning"), "{err}");
     let (code, out, err) = headless(
         home.path(),
-        &["--strict-config", "--set", r#"approval_policy={"mode":"granular","categories":{"tool":true}}"#, "hi"],
+        &[
+            "--strict-config",
+            "--set",
+            r#"plugins.approvals.policy={"mode":"granular","categories":{"tool":true}}"#,
+            "hi",
+        ],
         None,
     );
     assert_eq!(code, Some(0), "{err}");
     assert_eq!(out.trim_end(), "echo: hi");
     assert!(!err.contains("config warning"), "{err}");
-    for (var, val, expected, non_strict_code) in [
-        ("MARE_REDUCE_MOTION", "oops", "expects a boolean", 0),
-        ("MARE_APPROVAL_POLICY", "42", "expects a string or table", 1),
-    ] {
+    for (var, val, expected, non_strict_code) in [("MARE_REDUCE_MOTION", "oops", "expects a boolean", 0)] {
         for strict in [false, true] {
             let mut cmd = mare_cmd();
             cmd.args(["-p", "--model", "faux/echo", "--no-session"])
@@ -384,7 +386,8 @@ fn strict_config_accepts_declared_optional_plugin_options_and_rejects_wrong_type
 #[test]
 fn strict_config_rpc_startup_rejects_invocation_type_warnings() {
     let home = tempfile::tempdir().unwrap();
-    for (set_arg, expected) in [("editor=42", "expects a string"), ("approval_policy=42", "expects a string or table")]
+    for (set_arg, expected) in
+        [("editor=42", "expects a string"), ("plugins.approvals.policy=42", "matches none of its forms")]
     {
         let output = mare_cmd()
             .args(["--rpc", "--strict-config", "--model", "faux/echo", "--set", set_arg, "--no-session"])

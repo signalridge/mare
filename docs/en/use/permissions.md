@@ -74,7 +74,7 @@ mare --approval-policy never    # reject every request without prompting
 - `untrusted`: ask before every tool call except those that only read, even where the sandbox would allow it.
 - A table `{ mode = "granular", categories = { tool = true, network = true } }` allows asking only for the listed categories and rejects the rest.
 
-Set it with `mare.setup { approval_policy = "never" }` or `/approval never`. A sub-agent can only tighten the policy it inherits.
+Set it with `mare.plugin("approvals", { policy = "never" })` (RPC `options.set {values: {"plugins.approvals.policy": "never"}}`, `--set plugins.approvals.policy=never`) or `/approval never`. A sub-agent can only tighten the policy it inherits.
 
 ### Dangerous commands
 

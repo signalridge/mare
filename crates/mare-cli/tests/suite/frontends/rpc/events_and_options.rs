@@ -144,10 +144,11 @@ fn rpc_options_set_validates_the_whole_batch_before_committing() {
     let init = rpc.call("initialize", json!({}), |_| panic!("unexpected callback"));
     assert!(init.get("error").is_none(), "{init}");
     let get = |rpc: &mut LineRpc<_, _>| {
-        let got =
-            rpc.call("options.get", json!({"keys": ["reduce_motion", "modle", "effort", "approval_policy"]}), |_| {
-                panic!("unexpected callback")
-            });
+        let got = rpc.call(
+            "options.get",
+            json!({"keys": ["reduce_motion", "modle", "effort", "plugins.approvals.policy"]}),
+            |_| panic!("unexpected callback"),
+        );
         got["result"].clone()
     };
     let before = get(&mut rpc);
@@ -155,7 +156,10 @@ fn rpc_options_set_validates_the_whole_batch_before_committing() {
         json!({"reduce_motion": "oops"}),
         json!({"reduce_motion": true, "modle": "x"}),
         json!({"reduce_motion": true, "effort": "not-an-effort"}),
-        json!({"reduce_motion": true, "approval_policy": 42}),
+        json!({"reduce_motion": true, "plugins.approvals.policy": 42}),
+        // the schema accepts the form, the approvals plugin refuses it when applying (no categories):
+        // the apply is part of the write, so the call fails and the committed reduce_motion rolls back
+        json!({"reduce_motion": true, "plugins.approvals.policy": {"mode": "granular"}}),
     ] {
         let r = rpc.call("options.set", json!({ "values": values }), |_| panic!("unexpected callback"));
         assert!(r["error"].is_object(), "{values}: {r}");
