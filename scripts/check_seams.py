@@ -3,6 +3,7 @@
 
 import argparse
 import base64
+import http.server
 import json
 import os
 import pathlib
@@ -890,11 +891,161 @@ def _run_seams_probe(binary: pathlib.Path, *, expect_active: bool) -> None:
                     f"MARE_TEST_CLIPBOARD release probe did not reach native clipboard path: {probe_text!r}"
                 )
 
-        # 4. MARE_TEST_PIPE_FIRST_NAME (Windows named pipe endpoint)
+        # 4. MARE_TEST_OFFLINE and MARE_TEST_ALLOW_LIVE via local mock HTTP proxy
+        _probe_offline_seams(
+            binary,
+            mare_home,
+            ws,
+            root,
+            base_env,
+            expect_active=expect_active,
+            mode_label=mode_label,
+        )
+
+        # 5. MARE_TEST_PIPE_FIRST_NAME (Windows named pipe endpoint)
         if sys.platform == "win32":
             _probe_pipe_first_name(
                 binary, mare_home, ws, base_env, expect_active=expect_active
             )
+
+
+class _MockProxyHandler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self) -> None:
+        self.server.hits += 1  # type: ignore[attr-defined]
+        body = b"from-mock-proxy"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, format: str, *args: object) -> None:
+        pass
+
+
+def _probe_offline_seams(
+    binary: pathlib.Path,
+    mare_home: pathlib.Path,
+    ws: pathlib.Path,
+    root: pathlib.Path,
+    base_env: dict[str, str],
+    *,
+    expect_active: bool,
+    mode_label: str,
+) -> None:
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _MockProxyHandler)
+    server.hits = 0  # type: ignore[attr-defined]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        proxy_url = f"http://127.0.0.1:{server.server_port}"
+        config_dir = mare_home / "config"
+        config_dir.mkdir(parents=True, exist_ok=True)
+        (config_dir / "init.lua").write_text(
+            'mare.on("session/start", function()\n'
+            "  local ok, res = pcall(function()\n"
+            '    return mare.http.request({ url = "http://example.com/", timeout_ms = 5000 })\n'
+            "  end)\n"
+            "  local line\n"
+            "  if ok then\n"
+            '    line = "ok=true;body=" .. tostring(res:text()) .. "\\n"\n'
+            "  else\n"
+            '    line = "ok=false;error=" .. tostring(res) .. "\\n"\n'
+            "  end\n"
+            '  local f = assert(io.open(os.getenv("MARE_PROBE_OUT"), "w"))\n'
+            "  f:write(line)\n"
+            "  f:close()\n"
+            "end)\n",
+            encoding="utf-8",
+        )
+        proxy_base = dict(base_env)
+        for var in (
+            "NO_PROXY",
+            "no_proxy",
+            "ALL_PROXY",
+            "all_proxy",
+            "HTTPS_PROXY",
+            "https_proxy",
+            "MARE_TEST_OFFLINE",
+            "MARE_TEST_ALLOW_LIVE",
+        ):
+            proxy_base.pop(var, None)
+        proxy_base["HTTP_PROXY"] = proxy_url
+        proxy_base["http_proxy"] = proxy_url
+
+        def _run_case(
+            label: str, extra_env: dict[str, str], probe_name: str
+        ) -> tuple[str, int]:
+            server.hits = 0  # type: ignore[attr-defined]
+            probe_out = root / probe_name
+            env = dict(proxy_base, MARE_PROBE_OUT=str(probe_out), **extra_env)
+            resps = rpc_exchange(
+                binary,
+                [
+                    {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+                    {"jsonrpc": "2.0", "id": 2, "method": "shutdown", "params": {}},
+                ],
+                env=env,
+                cwd=ws,
+                no_session=False,
+            )
+            init_resp = next((r for r in resps if r.get("id") == 1), None)
+            if not init_resp or "error" in init_resp:
+                raise RuntimeError(
+                    f"{label} ({mode_label}) rpc init failed: {init_resp}"
+                )
+            if not probe_out.is_file():
+                raise RuntimeError(
+                    f"{label} ({mode_label}) probe did not execute (missing {probe_out})"
+                )
+            return probe_out.read_text(encoding="utf-8"), int(server.hits)  # type: ignore[attr-defined]
+
+        text_off, hits_off = _run_case(
+            "MARE_TEST_OFFLINE",
+            {"MARE_TEST_OFFLINE": "1"},
+            "http_offline_probe.txt",
+        )
+        if expect_active:
+            if "ok=false;" not in text_off or "offline test guard" not in text_off:
+                raise RuntimeError(
+                    f"MARE_TEST_OFFLINE was not active in debug: {text_off!r}"
+                )
+            if hits_off != 0:
+                raise RuntimeError(
+                    f"MARE_TEST_OFFLINE debug probe contacted mock proxy ({hits_off} hits): {text_off!r}"
+                )
+        else:
+            if (
+                "offline test guard" in text_off
+                or "ok=true;body=from-mock-proxy" not in text_off
+            ):
+                raise RuntimeError(
+                    f"MARE_TEST_OFFLINE was not inert in release: {text_off!r}"
+                )
+            if hits_off < 1:
+                raise RuntimeError(
+                    f"MARE_TEST_OFFLINE release probe did not reach mock proxy ({hits_off} hits): {text_off!r}"
+                )
+
+        text_live, hits_live = _run_case(
+            "MARE_TEST_ALLOW_LIVE",
+            {"MARE_TEST_OFFLINE": "1", "MARE_TEST_ALLOW_LIVE": "1"},
+            "http_live_probe.txt",
+        )
+        if expect_active:
+            if "ok=true;body=from-mock-proxy" not in text_live or hits_live < 1:
+                raise RuntimeError(
+                    f"MARE_TEST_ALLOW_LIVE did not override MARE_TEST_OFFLINE in debug (hits={hits_live}): {text_live!r}"
+                )
+        else:
+            if "ok=true;body=from-mock-proxy" not in text_live or hits_live < 1:
+                raise RuntimeError(
+                    f"MARE_TEST_ALLOW_LIVE changed request behavior in release (hits={hits_live}): {text_live!r}"
+                )
+    finally:
+        server.shutdown()
+        server.server_close()
 
 
 def verify_release_seams_inert(binary: pathlib.Path) -> None:
@@ -1310,7 +1461,7 @@ if "--rpc" in sys.argv:
         if os.name == "nt":
             self.skipTest("executable python shebang mock is POSIX-only")
         mock_body = """
-import base64, json, os, pathlib, sys
+import base64, json, os, pathlib, sys, urllib.parse, urllib.request
 mode = os.environ["MOCK_MODE"]
 if "--peer" in sys.argv:
     peers = pathlib.Path(os.environ["MARE_HOME"]) / "state" / "peers"
@@ -1328,7 +1479,20 @@ if "--peer" in sys.argv:
 
 if "--rpc" in sys.argv:
     if "--no-session" not in sys.argv and os.environ.get("MARE_PROBE_OUT"):
-        if mode == "debug" and os.environ.get("MARE_TEST_CLIPBOARD") == "osc52":
+        if os.environ.get("HTTP_PROXY"):
+            offline = os.environ.get("MARE_TEST_OFFLINE") == "1"
+            allow_live = os.environ.get("MARE_TEST_ALLOW_LIVE") == "1"
+            if mode == "debug" and offline and not allow_live:
+                msg = "ok=false;error=offline test guard: example.com is not a loopback address\\n"
+            else:
+                proxy = urllib.parse.urlparse(os.environ["HTTP_PROXY"])
+                opener = urllib.request.build_opener(
+                    urllib.request.ProxyHandler({"http": f"http://{proxy.hostname}:{proxy.port}"})
+                )
+                with opener.open("http://example.com/", timeout=5) as resp:
+                    body = resp.read().decode("utf-8")
+                msg = f"ok=true;body={body}\\n"
+        elif mode == "debug" and os.environ.get("MARE_TEST_CLIPBOARD") == "osc52":
             msg = "ok=false;method=;error=OSC 52 clipboard copy failed over SSH: no terminal\\n"
         else:
             msg = "ok=false;method=;error=native clipboard: unavailable; OSC 52 fallback: no terminal\\n"
@@ -1371,6 +1535,84 @@ if "--rpc" in sys.argv:
                     verify_release_seams_inert(mock)
             finally:
                 sys.platform = orig_plat
+                if orig_mode is None:
+                    os.environ.pop("MOCK_MODE", None)
+                else:
+                    os.environ["MOCK_MODE"] = orig_mode
+
+    def test_verify_release_rejects_active_offline_guard_and_debug_requires_allow_live(self):
+        if os.name == "nt":
+            self.skipTest("executable python shebang mock is POSIX-only")
+        mock_body = """
+import base64, json, os, pathlib, sys, urllib.parse, urllib.request
+mode = os.environ["MOCK_MODE"]
+if "--rpc" in sys.argv:
+    if "--no-session" not in sys.argv and os.environ.get("MARE_PROBE_OUT"):
+        if os.environ.get("HTTP_PROXY"):
+            offline = os.environ.get("MARE_TEST_OFFLINE") == "1"
+            allow_live = os.environ.get("MARE_TEST_ALLOW_LIVE") == "1"
+            if mode == "release_unguarded":
+                blocked = offline and not allow_live
+            elif mode == "debug_no_offline":
+                blocked = False
+            elif mode == "debug_no_allow_live":
+                blocked = offline
+            else:
+                blocked = False
+            if blocked:
+                msg = "ok=false;error=offline test guard: example.com is not a loopback address\\n"
+            else:
+                proxy = urllib.parse.urlparse(os.environ["HTTP_PROXY"])
+                opener = urllib.request.build_opener(
+                    urllib.request.ProxyHandler({"http": f"http://{proxy.hostname}:{proxy.port}"})
+                )
+                with opener.open("http://example.com/", timeout=5) as resp:
+                    body = resp.read().decode("utf-8")
+                msg = f"ok=true;body={body}\\n"
+            pathlib.Path(os.environ["MARE_PROBE_OUT"]).write_text(msg, encoding="utf-8")
+        else:
+            if mode.startswith("debug") and os.environ.get("MARE_TEST_CLIPBOARD") == "osc52":
+                msg = "ok=false;method=;error=OSC 52 clipboard copy failed over SSH: no terminal\\n"
+            else:
+                msg = "ok=false;method=;error=native clipboard: unavailable; OSC 52 fallback: no terminal\\n"
+            pathlib.Path(os.environ["MARE_PROBE_OUT"]).write_text(msg, encoding="utf-8")
+    for line in sys.stdin:
+        req = json.loads(line)
+        m = req.get("method")
+        if m == "fs.write":
+            raw = base64.b64decode(req["params"]["dataBase64"])
+            p = pathlib.Path(req["params"]["path"])
+            if mode.startswith("debug") and os.environ.get("MARE_TEST_FS_FAULT") == f"write-then-eio:{p.name}":
+                p.write_bytes(raw[: len(raw) // 2])
+                print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "error": {"message": "injected I/O error (MARE_TEST_FS_FAULT)"}}), flush=True)
+            else:
+                p.write_bytes(raw)
+                print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": {}}), flush=True)
+        elif m == "session.resume":
+            sess = pathlib.Path(req["params"]["session"]).name
+            if mode.startswith("debug") and os.environ.get("MARE_TEST_UNSTABLE_READ") == sess:
+                print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "error": {"message": "session file keeps changing while it is opened"}}), flush=True)
+            else:
+                print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": {"id": "busy"}}), flush=True)
+        else:
+            print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": {}}), flush=True)
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            mock = self._write_mock_bin(pathlib.Path(tmp) / "mare-mock", mock_body)
+            orig_mode = os.environ.get("MOCK_MODE")
+            try:
+                os.environ["MOCK_MODE"] = "release_unguarded"
+                with self.assertRaisesRegex(RuntimeError, "MARE_TEST_OFFLINE"):
+                    verify_release_seams_inert(mock)
+
+                os.environ["MOCK_MODE"] = "debug_no_offline"
+                with self.assertRaisesRegex(RuntimeError, "MARE_TEST_OFFLINE"):
+                    verify_debug_seams_active(mock)
+
+                os.environ["MOCK_MODE"] = "debug_no_allow_live"
+                with self.assertRaisesRegex(RuntimeError, "MARE_TEST_ALLOW_LIVE"):
+                    verify_debug_seams_active(mock)
+            finally:
                 if orig_mode is None:
                     os.environ.pop("MOCK_MODE", None)
                 else:
