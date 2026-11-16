@@ -447,7 +447,8 @@ async fn an_invalid_core_value_is_reported_and_keeps_the_default() {
         assert!(w.contains("option `border` expects a string, got number"), "{w}");
         exec(&h, "mare._check_config({ reduce_motion = 'again' }, 'cli')").await;
         let checked: String =
-            eval(&h, "return mare.json.encode(mare._check_config({ reduce_motion = 'again', editor = 'ed' }, 'cli'))").await;
+            eval(&h, "return mare.json.encode(mare._check_config({ reduce_motion = 'again', editor = 'ed' }, 'cli'))")
+                .await;
         assert_eq!(checked, r#"{"editor":"ed"}"#, "the command line layer drops it the same way");
         h.shutdown().await;
     })
