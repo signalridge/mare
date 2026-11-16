@@ -363,3 +363,74 @@ async fn compat_network_error_finish_is_retried() {
     })
     .await
 }
+
+/// A text-only stream on one wire, its frames split at `stall_at` (the byte after the frame
+/// carrying `text`'s delta).
+fn text_stream(wire: &str, text: &str) -> (String, usize) {
+    let frames: Vec<String> = match wire {
+        "openai" => vec![
+            json!({"type":"response.created","response":{"id":"resp_1","status":"in_progress"}}),
+            json!({"type":"response.output_item.added","output_index":0,"item":{"id":"msg_1","type":"message","role":"assistant","content":[]}}),
+            json!({"type":"response.output_text.delta","item_id":"msg_1","delta":text}),
+            json!({"type":"response.output_item.done","output_index":0,"item":{"id":"msg_1","type":"message","role":"assistant","content":[{"type":"output_text","text":text,"annotations":[]}]}}),
+            json!({"type":"response.completed","response":{"id":"resp_1","status":"completed","usage":{"input_tokens":5,"output_tokens":2}}}),
+        ],
+        _ => vec![
+            json!({"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","content":[],"usage":{"input_tokens":5,"output_tokens":0}}}),
+            json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
+            json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":text}}),
+            json!({"type":"content_block_stop","index":0}),
+            json!({"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2}}),
+            json!({"type":"message_stop"}),
+        ],
+    }
+    .into_iter()
+    .map(|f| format!("event: {}\ndata: {f}\n\n", f["type"].as_str().unwrap()))
+    .collect();
+    let stall_at = frames[..3].iter().map(String::len).sum();
+    (frames.concat(), stall_at)
+}
+
+/// SPEC §8.1 / §3.6 (jcode RetryRollback, dsh transport-recovery.spec.ts:192-215): the text a
+/// failed attempt already streamed reaches the sink before the failure, the retry tells the UI
+/// to reset it (`llm/retry.reset`), and only the retried answer is kept. The first response
+/// delivers one complete text delta and then goes silent until the idle watchdog fires.
+#[tokio::test]
+async fn text_streamed_before_an_idle_failure_reaches_the_sink_and_is_reset_on_retry() {
+    for (wire, model) in [("openai", "openai/gpt-6.1-terra"), ("anthropic", "anthropic/claude-sonnet-5-5")] {
+        local(async {
+            let mut env = TestEnv::new().await;
+            let server = MockServer::start().await;
+            let (first, stall_at) = text_stream(wire, "FIRST_PARTIAL");
+            let (retried, _) = text_stream(wire, "FINAL");
+            // wire_server: b — silent after the first text delta (an idle stream, not a cut)
+            server.route(&format!("/{wire}"), vec![Resp::sse(first).stall(stall_at, 5000), Resp::sse(retried)]);
+            let h = provider_host(&mut env, &server, json!({ "plugins": { "llm": { "stream_idle_timeout_ms": 300 } } }))
+                .await;
+            expose(&h);
+            let (seen, text): (String, String) = eval(
+                &h,
+                &format!(
+                    r#"local seen = {{}}
+                       C:on("llm/retry", function(ev) seen[#seen + 1] = "retry reset=" .. tostring(ev.reset) end)
+                       local m = assert(LLM:resolve(nil, "{model}"))
+                       local msg = LLM:stream(nil, {{ model = m, system = "S",
+                           messages = {{ {{ role = "user", content = {{ {{ type = "text", text = "hi" }} }} }} }} }},
+                           function(ev) if ev.type == "text_delta" then seen[#seen + 1] = "text " .. ev.delta end end)
+                       local text = {{}}
+                       for _, b in ipairs(msg.content or {{}}) do if b.type == "text" then text[#text + 1] = b.text end end
+                       return table.concat(seen, " | "), table.concat(text)"#
+                ),
+            )
+            .await;
+            assert_eq!(server.count(&format!("/{wire}")), 2, "{wire}: one idle failure, one retry");
+            assert_eq!(
+                seen, "text FIRST_PARTIAL | retry reset=true | text FINAL",
+                "{wire}: the failed attempt's text must reach the sink before the retry resets it"
+            );
+            assert_eq!(text, "FINAL", "{wire}: the half-streamed text must not be kept");
+            h.shutdown().await;
+        })
+        .await;
+    }
+}
