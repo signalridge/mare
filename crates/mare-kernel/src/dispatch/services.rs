@@ -6,6 +6,15 @@ use mlua::{Table, Value};
 
 use crate::{Kernel, Origin, ServiceContract, ServiceEntry};
 
+/// A value admitted under its contract, not registered yet ([`Kernel::admit_service`]).
+pub(crate) struct Admitted {
+    rank: (u8, usize),
+    contract: ServiceContract,
+    exports: Option<super::service_rpc::ServiceExports>,
+    unconfined: bool,
+    implemented: BTreeSet<String>,
+}
+
 pub(crate) const PRELUDE: &str = r#"
 -- Service references resolve on every access and every call (SPEC §3.2): a proxy is bound to
 -- (service name, caller ctx), not to one implementation, so when the provider is disposed or
@@ -268,6 +277,20 @@ impl Kernel {
         value: Value,
         options: Option<Table>,
     ) -> mlua::Result<u64> {
+        let admitted = self.admit_service(ctx, name, &value, options)?;
+        self.register_admitted(ctx, name, value, admitted)
+    }
+
+    /// The admission half of a provide (CK-2 `prims.contracts.admit`): the contract is selected
+    /// (declared, or the runtime one, never replaced by a different one) and the value is checked
+    /// against it. Nothing is registered.
+    pub(crate) fn admit_service(
+        &self,
+        ctx: u64,
+        name: &str,
+        value: &Value,
+        options: Option<Table>,
+    ) -> mlua::Result<Admitted> {
         let options = super::service_rpc::parse_options(self.lua(), name, options)?;
         let (rank, plugin, contract) = {
             let mut st = self.st();
@@ -334,7 +357,7 @@ impl Kernel {
         // Table::get performs Lua indexing, including __index. Do not hold the kernel lock:
         // an __index function may call back into the kernel.
         let validate = || -> mlua::Result<BTreeSet<String>> {
-            let Value::Table(table) = &value else {
+            let Value::Table(table) = value else {
                 return Err(mlua::Error::runtime(format!("service `{name}` must be a table")));
             };
             for method in &contract.required {
@@ -416,6 +439,18 @@ impl Kernel {
             }
         };
         self.contract_problem(&plugin, name, None);
+        Ok(Admitted { rank, contract, exports, unconfined: options.unconfined, implemented })
+    }
+
+    /// The registry half: `name` is provided by `ctx` with what [`Kernel::admit_service`] admitted.
+    pub(crate) fn register_admitted(
+        &self,
+        ctx: u64,
+        name: &str,
+        value: Value,
+        admitted: Admitted,
+    ) -> mlua::Result<u64> {
+        let Admitted { rank, contract, exports, unconfined, implemented } = admitted;
         let mut st = self.st();
         if !st.ctxs.get(&ctx).is_some_and(|c| !c.disposed) {
             return Err(mlua::Error::runtime("ctx is disposed"));
@@ -434,7 +469,7 @@ impl Kernel {
                 contract,
                 lifetime: tokio_util::sync::CancellationToken::new(),
                 exports,
-                unconfined: options.unconfined,
+                unconfined,
                 implemented,
             },
         );

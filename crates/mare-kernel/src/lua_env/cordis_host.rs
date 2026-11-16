@@ -139,6 +139,8 @@ pub(crate) fn prims(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> mlua::Re
     t.set("rows", crate::plugins::rows::rows_prim(lua, kernel.clone())?)?;
     t.set("refused", crate::plugins::rows::refused_prim(lua, kernel.clone())?)?;
     crate::plugins::prims::add_prims(lua, &t, kernel.clone())?;
+    // CK-2 interface §10 (mare-api): contract admission, export and checks for the contracts host plugin
+    t.set("contracts", crate::dispatch::contract_prims::contracts_prim(lua, kernel.clone())?)?;
     // interim (until cordis-ext's plugin state replaces it): the kernel's active set follows the
     // cordis fibers of the transition layer, so the host's startup and /plugins checks see them
     let k = kernel.clone();
