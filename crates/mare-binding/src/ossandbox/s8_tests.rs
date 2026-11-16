@@ -53,10 +53,44 @@ fn full_access_table_cannot_silently_discard_denies() {
 }
 
 #[cfg(target_os = "linux")]
+fn env_truthy(key: &str) -> bool {
+    std::env::var(key).is_ok_and(|v| !v.is_empty() && v != "0")
+}
+
+#[cfg(target_os = "linux")]
+fn require_bwrap_or_skip(test_name: &str) -> bool {
+    if backend() == Backend::Bwrap {
+        return true;
+    }
+    let reason = format!("SKIPPED[capability=bwrap]: {test_name} (backend is {})", backend().name());
+    assert!(!env_truthy("MARE_TEST_REQUIRE_BWRAP"), "MARE_TEST_REQUIRE_BWRAP is set, refusing silent skip: {reason}");
+    eprintln!("{reason}");
+    false
+}
+
+#[cfg(target_os = "linux")]
+fn require_unshare_or_skip(test_name: &str, args: &[&str]) -> bool {
+    let probe = std::process::Command::new("unshare").args(args).arg("true").output();
+    if probe.as_ref().is_ok_and(|o| o.status.success()) {
+        return true;
+    }
+    let detail = match probe {
+        Ok(o) => format!("status={}, stderr={}", o.status, String::from_utf8_lossy(&o.stderr).trim()),
+        Err(e) => format!("exec error: {e}"),
+    };
+    let reason = format!("SKIPPED[capability=unshare]: {test_name} (unshare {} unavailable: {detail})", args.join(" "));
+    assert!(
+        !env_truthy("MARE_TEST_REQUIRE_UNSHARE") && !env_truthy("MARE_TEST_REQUIRE_BWRAP"),
+        "MARE_TEST_REQUIRE_UNSHARE/MARE_TEST_REQUIRE_BWRAP is set, refusing silent skip: {reason}"
+    );
+    eprintln!("{reason}");
+    false
+}
+
+#[cfg(target_os = "linux")]
 #[test]
 fn strict_spawn_refuses_and_explicit_partial_is_reported() {
-    if backend() != Backend::Bwrap {
-        eprintln!("SKIPPED: strict_spawn_refuses_and_explicit_partial_is_reported (backend is {})", backend().name());
+    if !require_bwrap_or_skip("strict_spawn_refuses_and_explicit_partial_is_reported") {
         return;
     }
     let tmp = tempfile::tempdir().unwrap();
@@ -227,10 +261,10 @@ fn seatbelt_denies_follow_read_grants_and_raw_profiles_remain_partial() {
 }
 
 #[cfg(target_os = "linux")]
+#[cfg(target_os = "linux")]
 #[test]
 fn bwrap_masks_files_and_directories_after_all_binds() {
-    if backend() != Backend::Bwrap {
-        eprintln!("SKIPPED: bwrap_masks_files_and_directories_after_all_binds (backend is {})", backend().name());
+    if !require_bwrap_or_skip("bwrap_masks_files_and_directories_after_all_binds") {
         return;
     }
     let tmp = tempfile::tempdir().unwrap();
@@ -265,7 +299,7 @@ fn run_with_mare_home_subprocess(env_key: &str, test_name: &str) {
         String::from_utf8_lossy(&out.stderr)
     );
     let stderr = String::from_utf8_lossy(&out.stderr);
-    for line in stderr.lines().filter(|l| l.contains("SKIPPED:")) {
+    for line in stderr.lines().filter(|l| l.contains("SKIPPED")) {
         eprintln!("{line}");
     }
 }
@@ -276,11 +310,7 @@ fn bwrap_masks_host_token_dir_even_when_token_created_after_start() {
     use std::io::{BufRead, BufReader, Write};
     use std::process::{Command, Stdio};
 
-    if backend() != Backend::Bwrap {
-        eprintln!(
-            "SKIPPED: bwrap_masks_host_token_dir_even_when_token_created_after_start (backend is {})",
-            backend().name()
-        );
+    if !require_bwrap_or_skip("bwrap_masks_host_token_dir_even_when_token_created_after_start") {
         return;
     }
     const CHILD: &str = "MARE_TEST_BWRAP_CREATED_AFTER_START";
@@ -403,11 +433,7 @@ fn spawn_landlock_wrapped(wrapped: super::prepared::Wrapped, cwd: &std::path::Pa
 #[cfg(target_os = "linux")]
 #[test]
 fn bwrap_masks_preexisting_host_token_and_temp_while_control_readable() {
-    if backend() != Backend::Bwrap {
-        eprintln!(
-            "SKIPPED: bwrap_masks_preexisting_host_token_and_temp_while_control_readable (backend is {})",
-            backend().name()
-        );
+    if !require_bwrap_or_skip("bwrap_masks_preexisting_host_token_and_temp_while_control_readable") {
         return;
     }
     const CHILD: &str = "MARE_TEST_BWRAP_PREEXISTING";
@@ -461,8 +487,7 @@ fn bwrap_masks_preexisting_host_token_and_temp_while_control_readable() {
 #[test]
 fn bwrap_refuses_when_protected_host_dir_creation_fails() {
     use std::os::unix::fs::PermissionsExt;
-    if backend() != Backend::Bwrap {
-        eprintln!("SKIPPED: bwrap_refuses_when_protected_host_dir_creation_fails (backend is {})", backend().name());
+    if !require_bwrap_or_skip("bwrap_refuses_when_protected_host_dir_creation_fails") {
         return;
     }
     const CHILD: &str = "MARE_TEST_BWRAP_DIR_CREATION_FAILS";
@@ -760,8 +785,7 @@ fn bwrap_blocks_parent_dir_rename_and_symlink_escape() {
     use std::io::{BufRead, BufReader, Write};
     use std::process::{Command, Stdio};
 
-    if backend() != Backend::Bwrap {
-        eprintln!("SKIPPED: bwrap_blocks_parent_dir_rename_and_symlink_escape (backend is {})", backend().name());
+    if !require_bwrap_or_skip("bwrap_blocks_parent_dir_rename_and_symlink_escape") {
         return;
     }
     const CHILD: &str = "MARE_TEST_BWRAP_PARENT_ESCAPE";
@@ -836,11 +860,7 @@ fn bwrap_treats_dev_shm_unmaskable_path_as_gap_even_before_token_created() {
     use std::io::{BufRead, BufReader, Write};
     use std::process::{Command, Stdio};
 
-    if backend() != Backend::Bwrap {
-        eprintln!(
-            "SKIPPED: bwrap_treats_dev_shm_unmaskable_path_as_gap_even_before_token_created (backend is {})",
-            backend().name()
-        );
+    if !require_bwrap_or_skip("bwrap_treats_dev_shm_unmaskable_path_as_gap_even_before_token_created") {
         return;
     }
     let Ok(shm_ws) = tempfile::tempdir_in("/dev/shm") else {
@@ -899,11 +919,7 @@ fn bwrap_treats_dev_shm_unmaskable_path_as_gap_even_before_token_created() {
 #[cfg(target_os = "linux")]
 #[test]
 fn bwrap_recognizes_ancestor_deny_read_mask_without_relaxing_protection() {
-    if backend() != Backend::Bwrap {
-        eprintln!(
-            "SKIPPED: bwrap_recognizes_ancestor_deny_read_mask_without_relaxing_protection (backend is {})",
-            backend().name()
-        );
+    if !require_bwrap_or_skip("bwrap_recognizes_ancestor_deny_read_mask_without_relaxing_protection") {
         return;
     }
     const CHILD: &str = "MARE_TEST_BWRAP_ANCESTOR_DENY_READ";
@@ -998,11 +1014,7 @@ fn bwrap_blocks_relative_mare_home_parent_rename_and_refuses_relative_symlink() 
     use std::io::{BufRead, BufReader, Write};
     use std::process::{Command, Stdio};
 
-    if backend() != Backend::Bwrap {
-        eprintln!(
-            "SKIPPED: bwrap_blocks_relative_mare_home_parent_rename_and_refuses_relative_symlink (backend is {})",
-            backend().name()
-        );
+    if !require_bwrap_or_skip("bwrap_blocks_relative_mare_home_parent_rename_and_refuses_relative_symlink") {
         return;
     }
     const CHILD: &str = "MARE_TEST_BWRAP_RELATIVE_MARE_HOME";
@@ -1158,21 +1170,13 @@ fn bwrap_masks_and_locks_bind_mount_aliases_of_host_protected() {
         return;
     }
 
-    if backend() != Backend::Bwrap {
-        eprintln!(
-            "SKIPPED: bwrap_masks_and_locks_bind_mount_aliases_of_host_protected (backend is {})",
-            backend().name()
-        );
+    if !require_bwrap_or_skip("bwrap_masks_and_locks_bind_mount_aliases_of_host_protected") {
         return;
     }
-    let capable = Command::new("unshare")
-        .args(["--user", "--map-root-user", "--mount", "true"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success());
-    if !capable {
-        eprintln!("SKIPPED: unshare --user --map-root-user --mount unavailable");
+    if !require_unshare_or_skip(
+        "bwrap_masks_and_locks_bind_mount_aliases_of_host_protected",
+        &["--user", "--map-root-user", "--mount"],
+    ) {
         return;
     }
 
@@ -1227,11 +1231,7 @@ fn bwrap_refuses_relative_symlink_dotdot_mare_home_before_token() {
         return;
     }
 
-    if backend() != Backend::Bwrap {
-        eprintln!(
-            "SKIPPED: bwrap_refuses_relative_symlink_dotdot_mare_home_before_token (backend is {})",
-            backend().name()
-        );
+    if !require_bwrap_or_skip("bwrap_refuses_relative_symlink_dotdot_mare_home_before_token") {
         return;
     }
     let tmp = tempfile::tempdir().unwrap();
@@ -1261,7 +1261,7 @@ fn bwrap_refuses_relative_symlink_dotdot_mare_home_before_token() {
 #[cfg(target_os = "linux")]
 #[test]
 fn bwrap_refuses_restrict_read_when_mount_inspection_fails_with_alias() {
-    use std::process::{Command, Stdio};
+    use std::process::Command;
 
     const CHILD: &str = "MARE_TEST_BWRAP_MOUNT_FAIL_RESTRICT_READ_ALIAS";
     if let Ok(base_str) = std::env::var(CHILD) {
@@ -1300,21 +1300,13 @@ fn bwrap_refuses_restrict_read_when_mount_inspection_fails_with_alias() {
         return;
     }
 
-    if backend() != Backend::Bwrap {
-        eprintln!(
-            "SKIPPED: bwrap_refuses_restrict_read_when_mount_inspection_fails_with_alias (backend is {})",
-            backend().name()
-        );
+    if !require_bwrap_or_skip("bwrap_refuses_restrict_read_when_mount_inspection_fails_with_alias") {
         return;
     }
-    let capable = Command::new("unshare")
-        .args(["--user", "--map-root-user", "--mount", "--pid", "--fork", "true"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success());
-    if !capable {
-        eprintln!("SKIPPED: unshare --user --map-root-user --mount --pid --fork unavailable");
+    if !require_unshare_or_skip(
+        "bwrap_refuses_restrict_read_when_mount_inspection_fails_with_alias",
+        &["--user", "--map-root-user", "--mount", "--pid", "--fork"],
+    ) {
         return;
     }
 
@@ -1342,4 +1334,105 @@ fn bwrap_refuses_restrict_read_when_mount_inspection_fails_with_alias() {
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn bwrap_capability_skip_is_explicit_and_enforced_when_required() {
+    use std::process::Command;
+
+    let exe = std::env::current_exe().unwrap();
+
+    // 1. When MARE_TEST_REQUIRE_BWRAP=1 and bwrap backend is unavailable, test must fail (not silent pass).
+    let out_req_bwrap = Command::new(&exe)
+        .args([
+            "--exact",
+            "ossandbox::s8_tests::bwrap_refuses_relative_symlink_dotdot_mare_home_before_token",
+            "--nocapture",
+        ])
+        .env("MARE_SANDBOX_BACKEND", "none")
+        .env("MARE_TEST_REQUIRE_BWRAP", "1")
+        .output()
+        .unwrap();
+    assert!(
+        !out_req_bwrap.status.success(),
+        "bwrap test silently passed despite MARE_TEST_REQUIRE_BWRAP=1 and MARE_SANDBOX_BACKEND=none"
+    );
+    let stderr_req_bwrap = String::from_utf8_lossy(&out_req_bwrap.stderr);
+    assert!(
+        stderr_req_bwrap.contains("MARE_TEST_REQUIRE_BWRAP"),
+        "expected MARE_TEST_REQUIRE_BWRAP failure message, got stderr:\n{stderr_req_bwrap}"
+    );
+
+    // 2. When MARE_TEST_REQUIRE_BWRAP is unset and bwrap is unavailable, skip must be explicitly marked.
+    let out_skip_bwrap = Command::new(&exe)
+        .args([
+            "--exact",
+            "ossandbox::s8_tests::bwrap_refuses_relative_symlink_dotdot_mare_home_before_token",
+            "--nocapture",
+        ])
+        .env("MARE_SANDBOX_BACKEND", "none")
+        .env_remove("MARE_TEST_REQUIRE_BWRAP")
+        .output()
+        .unwrap();
+    assert!(out_skip_bwrap.status.success(), "bwrap skip path failed unexpectedly: {out_skip_bwrap:?}");
+    let stderr_skip_bwrap = String::from_utf8_lossy(&out_skip_bwrap.stderr);
+    assert!(
+        stderr_skip_bwrap
+            .contains("SKIPPED[capability=bwrap]: bwrap_refuses_relative_symlink_dotdot_mare_home_before_token"),
+        "expected explicit SKIPPED[capability=bwrap] marker, got stderr:\n{stderr_skip_bwrap}"
+    );
+
+    // 3. When bwrap works but unshare is unavailable, MARE_TEST_REQUIRE_UNSHARE=1 must fail and unset must mark skip.
+    if backend() == Backend::Bwrap {
+        let find_bin = |name: &str| {
+            std::env::var_os("PATH")
+                .and_then(|p| std::env::split_paths(&p).map(|dir| dir.join(name)).find(|cand| cand.is_file()))
+                .unwrap_or_else(|| panic!("{name} binary must exist in PATH when backend() == Backend::Bwrap"))
+        };
+        let fake_bin = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(find_bin("bwrap"), fake_bin.path().join("bwrap")).unwrap();
+        std::os::unix::fs::symlink(find_bin("true"), fake_bin.path().join("true")).unwrap();
+
+        let out_req_unshare = Command::new(&exe)
+            .args([
+                "--exact",
+                "ossandbox::s8_tests::bwrap_refuses_restrict_read_when_mount_inspection_fails_with_alias",
+                "--nocapture",
+            ])
+            .env("PATH", fake_bin.path())
+            .env("MARE_TEST_REQUIRE_UNSHARE", "1")
+            .env_remove("MARE_TEST_REQUIRE_BWRAP")
+            .output()
+            .unwrap();
+        assert!(
+            !out_req_unshare.status.success(),
+            "unshare test silently passed despite MARE_TEST_REQUIRE_UNSHARE=1 and missing unshare"
+        );
+        let stderr_req_unshare = String::from_utf8_lossy(&out_req_unshare.stderr);
+        assert!(
+            stderr_req_unshare.contains("MARE_TEST_REQUIRE_UNSHARE"),
+            "expected MARE_TEST_REQUIRE_UNSHARE failure message, got stderr:\n{stderr_req_unshare}"
+        );
+
+        let out_skip_unshare = Command::new(&exe)
+            .args([
+                "--exact",
+                "ossandbox::s8_tests::bwrap_refuses_restrict_read_when_mount_inspection_fails_with_alias",
+                "--nocapture",
+            ])
+            .env("PATH", fake_bin.path())
+            .env_remove("MARE_TEST_REQUIRE_UNSHARE")
+            .env_remove("MARE_TEST_REQUIRE_BWRAP")
+            .output()
+            .unwrap();
+        assert!(out_skip_unshare.status.success(), "unshare skip path failed unexpectedly: {out_skip_unshare:?}");
+        let stderr_skip_unshare = String::from_utf8_lossy(&out_skip_unshare.stderr);
+        assert!(
+            stderr_skip_unshare.contains(
+                "SKIPPED[capability=unshare]: bwrap_refuses_restrict_read_when_mount_inspection_fails_with_alias"
+            ),
+            "expected explicit SKIPPED[capability=unshare] marker, got stderr:\n{stderr_skip_unshare}"
+        );
+    }
 }
