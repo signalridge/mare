@@ -532,6 +532,24 @@ local function record(key, layer, at)
 	mare._sources[key] = { layer = layer or mare._layer, where = at }
 end
 
+-- an empty table has no leaves to record either way
+local function is_list_value(t)
+	return type(t) == "table" and #t > 0
+end
+
+--- record `key` and, below a table, every leaf (SPEC 5.8.2 第 4 条: sources are kept per leaf;
+--- a list is one value, so one leaf)
+local function record_leaves(key, value, layer, at)
+	record(key, layer, at)
+	if type(value) == "table" and not is_list_value(value) then
+		for k, v in pairs(value) do
+			if type(k) == "string" then
+				record_leaves(key .. "." .. k, v, layer, at)
+			end
+		end
+	end
+end
+
 -- Older option proxies can be retained by callers across a reload. They must not mutate the
 -- committed table while the replacement is being evaluated; the config coroutine may write.
 local function guard_option_write()
@@ -563,7 +581,7 @@ function mare.setup(t)
 	guard_option_write()
 	local at = where()
 	for k, v in pairs(t) do
-		record(k, nil, at)
+		record_leaves(k, v, nil, at)
 	end
 	check_options(t)
 	merge(C, t)
@@ -797,8 +815,8 @@ function mare.plugin(name, t)
 	C.plugins = C.plugins or {}
 	C.plugins[name] = C.plugins[name] or {}
 	merge(C.plugins[name], t or {})
-	for k in pairs(t or {}) do
-		record("plugins." .. name .. "." .. k, nil, at)
+	for k, v in pairs(t or {}) do
+		record_leaves("plugins." .. name .. "." .. k, v, nil, at)
 	end
 end
 

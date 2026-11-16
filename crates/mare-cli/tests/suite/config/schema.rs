@@ -153,3 +153,51 @@ async fn the_command_line_layer_is_checked_the_same_way() {
     })
     .await
 }
+
+/// SPEC 5.8.2 第 4 条: every layer records its explicit values leaf by leaf (lists as a whole) with
+/// the layer and, for a file, file:line — init.lua (`mare.setup`, `mare.plugin`) and the command
+/// line alike, nested tables included.
+#[tokio::test]
+async fn sources_are_recorded_leaf_by_leaf_in_every_layer() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.config_dir().join("plugins")).unwrap();
+        std::fs::write(env.config_dir().join("plugins/probe.lua"), PROBE).unwrap();
+        std::fs::write(
+            env.config_dir().join("init.lua"),
+            "mare.setup { model = 'faux/echo', plugins = { probe = { nested = { flag = true } } } }\n\
+             mare.plugin('probe', { nested = { label = 'y' }, names = { 'a', 'b' } })\n",
+        )
+        .unwrap();
+        let h = env
+            .host()
+            .user_config(false)
+            .no_session()
+            .config(json!({ "plugins": { "probe": { "limits": { "x": 3 }, "count": 2 } } }))
+            .build()
+            .await;
+        let src = |key: &str| {
+            let key = key.to_string();
+            let h = h.clone();
+            async move {
+                let s: String = eval(
+                    &h,
+                    &format!("local s = mare.config_sources()['{key}'] return s and (s.layer or '?') .. '@' .. tostring(s.where) or 'none'"),
+                )
+                .await;
+                s
+            }
+        };
+        let flag = src("plugins.probe.nested.flag").await;
+        assert!(flag.starts_with("user@") && flag.contains("init.lua:1"), "{flag}");
+        let label = src("plugins.probe.nested.label").await;
+        assert!(label.contains("init.lua:2"), "{label}");
+        let names = src("plugins.probe.names").await;
+        assert!(names.contains("init.lua:2"), "a list is one leaf: {names}");
+        assert_eq!(src("plugins.probe.names.1").await, "none", "no leaf inside a list");
+        assert!(src("plugins.probe.limits.x").await.starts_with("cli@"), "{}", src("plugins.probe.limits.x").await);
+        assert!(src("plugins.probe.count").await.starts_with("cli@"));
+        h.shutdown().await;
+    })
+    .await
+}

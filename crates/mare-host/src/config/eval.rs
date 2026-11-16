@@ -156,21 +156,21 @@ pub(crate) async fn evaluate_config(
         cfg.set_dotted(&k, v);
         src(&k, &format!("env MARE_{}", k.to_uppercase()))?;
     }
-    if let Some(obj) = cli.as_object() {
-        for (k, v) in obj {
-            src(k, "cli")?;
-            if k == "plugins"
-                && let Some(plugins) = v.as_object()
-            {
-                for (plugin, opts) in plugins {
-                    if let Some(opts) = opts.as_object() {
-                        for opt in opts.keys() {
-                            src(&format!("plugins.{plugin}.{opt}"), "cli")?;
-                        }
-                    }
-                }
+    // every leaf of the command-line layer (SPEC 5.8.2 第 4 条; a list is one leaf)
+    fn leaves(prefix: &str, v: &serde_json::Value, out: &mut Vec<String>) {
+        out.push(prefix.to_string());
+        if let Some(obj) = v.as_object() {
+            for (k, x) in obj {
+                leaves(&format!("{prefix}.{k}"), x, out);
             }
         }
+    }
+    let mut cli_leaves = vec![];
+    for (k, v) in cli.as_object().into_iter().flatten() {
+        leaves(k, v, &mut cli_leaves);
+    }
+    for leaf in cli_leaves {
+        src(&leaf, "cli")?;
     }
     // what the checks left of the command-line layer: an invalid declared plugin value is dropped
     let checked: Value = check.call((mare_shared::lua::config_to_lua(lua, cli)?, "cli"))?;
