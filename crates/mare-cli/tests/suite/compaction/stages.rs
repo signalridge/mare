@@ -1055,6 +1055,12 @@ async fn measure_propagates_error_instead_of_returning_zero() {
     .await
 }
 
+/// A stage leaves `measure()` throwing after `busy` was taken: the error surfaces and the next run
+/// is admitted. What releases `busy` on this path is the admission's `<close>` guard
+/// (`busy_guard` in `compact/stages.lua`, from ADMIT); with that guard removed this test fails
+/// with "already compacting" (b1-1520 CMP1b #2).
+/// Reference test: dsh packages/compaction/compaction-basic/tests/manual-compaction.spec.ts:388
+/// (admission is released after a summarizer failure and the next request runs).
 #[tokio::test]
 async fn compaction_clears_busy_when_post_stage_measure_throws_and_allows_retry() {
     local(async {

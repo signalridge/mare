@@ -332,7 +332,8 @@ function LlmService:spawn_params(model_ref) end
 --- `sse_max_event_bytes` (16 MiB each) are a malformed_response. The provider sees a converted copy of the history
 --- (SPEC §5.3.1); a request that crashed mare `crash_limit` times is refused (error_kind crash_limit).
 --- `no_fallback`: never answer with `fallback_models` (the agent sets it during a persistence
---- fault, SPEC §3.6 part four); `purpose`: reported with `llm/usage` ("agent" for the
+--- fault, SPEC §3.6 part four); an error `fallback_models` would have answered then carries
+--- `fallback_worthy = true`, so a caller running its own fallback order can follow it; `purpose`: reported with `llm/usage` ("agent" for the
 --- conversation's own requests, "compact", "title", …; default "other").
 ---@param req mare.LlmRequest
 ---@param sink? fun(ev: mare.StreamEvent)

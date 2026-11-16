@@ -521,6 +521,11 @@ return function(D)
 	local stream_one = llm.stream
 	local function stream_with_fallback(self, caller, req, sink)
 		local res = stream_one(self, caller, req, sink)
+		if req.no_fallback and not (req.cancel and req.cancel:is_cancelled()) and fallback_worthy(res) then
+			-- the caller opted out of `fallback_models` to run its own chain: tell it this error
+			-- is one they would have answered (overloaded, missing model, quota)
+			res.fallback_worthy = true
+		end
 		local fb = mare.config.fallback_models
 		if
 			(req.cancel and req.cancel:is_cancelled())

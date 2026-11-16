@@ -487,6 +487,96 @@ async fn summary_model_window_or_limit_failure_falls_back_to_current_model_and_r
     .await
 }
 
+/// b1-1520 CMP1b #1: the summary model's own request opts out of `fallback_models` so the
+/// current model is tried next, but errors `fallback_models` answer (overloaded, a missing model)
+/// must still reach them: summary model → current model → fallback_models.
+/// Reference tests: Codex core/tests/suite/compact.rs:3391 (a not-found previous model falls
+/// back to the selected model) and :3765 (advised errors fall back, then retry on the selected
+/// model); Kimi packages/agent-core-v2/test/agent/fullCompaction/fullCompaction.test.ts:908 (a
+/// filtered response fails fast — kept as the policy counter-example below). dsh has none.
+#[tokio::test]
+async fn summary_model_overload_or_missing_model_tries_current_then_global_fallback() {
+    local(async {
+        let env = TestEnv::new().await;
+        let cfg = json!({
+            "fallback_models": ["summary-fallback/m"],
+            "plugins": {
+                "llm": { "retries": 0, "overloaded_retries": 0 },
+                "compact": {
+                    "auto": false,
+                    "keep_recent_tokens": 1,
+                    "recent_user_tokens": 0,
+                    "summary_model": "faux/echo2",
+                    "stages": ["local"]
+                }
+            }
+        });
+        let h = env.host().faux(json!([])).config(cfg).no_session().build().await;
+        expose(&h);
+        global(&h, "L", h.service_table("llm").unwrap());
+        global(&h, "K", h.service_table("compact").unwrap());
+        exec(
+            &h,
+            r###"MODELS, FAIL = {}, {}
+               local function answer(ref, sink)
+                   MODELS[#MODELS + 1] = ref
+                   local e = FAIL[ref]
+                   if e then
+                       error({ message = e.message, kind = e.kind, retryable = false })
+                   end
+                   sink({ type = "text_delta", id = "t1", delta = "## Summary\nBY " .. ref })
+                   return { role = "assistant", stop_reason = "stop", usage = { input = 10, output = 2 },
+                       content = { { type = "text", text = "## Summary\nBY " .. ref } } }
+               end
+               L:provider(nil, "faux").stream = function(req, sink) return answer(req.model.ref, sink) end
+               L:register_provider(C, { name = "summary-fallback", is_configured = function() return true end,
+                   models = { { id = "m", name = "Fallback", context_window = 100000, max_output = 4096 } },
+                   stream = function(req, sink) return answer(req.model.ref, sink) end })"###,
+        )
+        .await;
+        let run = |fail: &'static str| {
+            let h = h.clone();
+            async move {
+                exec(&h, &long_history(3)).await;
+                eval::<(bool, String, Vec<String>, String)>(
+                    &h,
+                    &format!(
+                        r#"local m = A:messages(nil)
+                           m[#m + 1] = {{ role = "user", content = {{ {{ type = "text", text = "TAIL" }} }} }}
+                           A:set_messages(nil, m)
+                           MODELS, FAIL = {{}}, {fail}
+                           local ok, err = K:run(nil)
+                           return ok == true, tostring(err), MODELS, mare.json.encode(A:messages(nil))"#
+                    ),
+                )
+                .await
+            }
+        };
+
+        // overloaded everywhere but the fallback: all three, in order
+        let (ok, err, models, text) = run(r#"{ ["faux/echo2"] = { message = "overloaded", kind = "overloaded" },
+                 ["faux/echo"] = { message = "overloaded", kind = "overloaded" } }"#)
+        .await;
+        assert!(ok, "fallback_models must still answer: {err}");
+        assert_eq!(models, ["faux/echo2", "faux/echo", "summary-fallback/m"]);
+        assert!(text.contains("BY summary-fallback/m"), "{text}");
+
+        // a missing summary model (recognised by its message) hands over to the current model
+        let (ok, err, models, text) =
+            run(r#"{ ["faux/echo2"] = { message = "404: model not found", kind = "invalid" } }"#).await;
+        assert!(ok, "the current model must answer: {err}");
+        assert_eq!(models, ["faux/echo2", "faux/echo"]);
+        assert!(text.contains("BY faux/echo"), "{text}");
+
+        // the summary model's own request never jumps to fallback_models ahead of the current model
+        let (ok, err, models, _) = run(r#"{ ["faux/echo2"] = { message = "overloaded", kind = "overloaded" } }"#).await;
+        assert!(ok, "{err}");
+        assert_eq!(models, ["faux/echo2", "faux/echo"]);
+        h.shutdown().await;
+    })
+    .await
+}
+
 /// Counter-example: policy refusal and cancellation never fall back to the current model
 /// (Codex `codex-rs/core/src/compact_model_fallback.rs:15-22`, `tests/suite/compact.rs:1451`).
 #[tokio::test]

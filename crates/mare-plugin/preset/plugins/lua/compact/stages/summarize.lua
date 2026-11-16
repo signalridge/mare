@@ -56,7 +56,7 @@ return function(D)
 			if kind == "retry_delay_too_long" and res.original_error_kind then
 				kind = res.original_error_kind
 			end
-			return nil, res.error or "summarization failed", kind
+			return nil, res.error or "summarization failed", kind, res.fallback_worthy
 		end
 		if res.stop_reason == "length" then
 			return nil, "summary hit the token cap and is incomplete"
@@ -230,12 +230,12 @@ return function(D)
 			msgs[#msgs + 1] = instr
 			local extra = tokens(system or "") + (#tools > 0 and tokens(tools) or 0)
 			local need = estimate(msgs) + extra
-			local s, err, kind
+			local s, err, kind, worthy
 			if need > input_budget then
 				kind = "context_overflow"
 				err = "the summary request is longer than the window"
 			else
-				s, err, kind = request({
+				s, err, kind, worthy = request({
 					model = model,
 					system = system,
 					tools = tools,
@@ -250,8 +250,9 @@ return function(D)
 			end
 			if kind == "tool_call" and #tools > 0 and not without_tools then
 				tools, without_tools = {}, true
-			elseif allow_fallback and FALLBACK_KINDS[kind] then
-				return nil, err, kind
+			elseif allow_fallback and (FALLBACK_KINDS[kind] or worthy) then
+				-- `no_fallback` held back `fallback_models`; the current model's attempt has them
+				return nil, err, kind, true
 			else
 				local trimmable = false
 				if kind == "context_overflow" and not trimmed then
@@ -276,18 +277,20 @@ return function(D)
 	--- message; tool_choice = none (once more without tools if the model still calls one). Too
 	--- long → cut every tool result to 2000 characters (pi), then drop the oldest unit and retry
 	--- (Codex compact.rs:310-316); `prefix` is never dropped. If a configured summary model
-	--- fails due to window or limit/quota, retry once with the current model (never on policy
-	--- refusal or cancellation; usage is recorded for both attempts). Returns summary, dropped
+	--- fails due to window or limit/quota — or an error `fallback_models` answer (overloaded, missing
+	--- model) — retry once with the current model, whose request may still use `fallback_models`:
+	--- summary model → current model → fallback_models (never on policy refusal or cancellation;
+	--- usage is recorded for every attempt). Returns summary, dropped
 	--- (units) | nil, err, kind.
 	local function summarize(prefix, units, instruction)
 		local current = ctx.llm:current()
 		local primary = summary_model()
 		local can_fallback = current ~= nil and primary ~= nil and primary.ref ~= current.ref
-		local s, dropped, kind = summarize_with_model(primary, prefix, units, instruction, can_fallback)
+		local s, dropped, kind, handoff = summarize_with_model(primary, prefix, units, instruction, can_fallback)
 		if s then
 			return s, dropped
 		end
-		if can_fallback and FALLBACK_KINDS[kind] and not (S.token and S.token:is_cancelled()) then
+		if can_fallback and (FALLBACK_KINDS[kind] or handoff) and not (S.token and S.token:is_cancelled()) then
 			ctx:log(
 				"warn",
 				("summary model %s failed (%s); retrying with current model %s"):format(
