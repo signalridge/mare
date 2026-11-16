@@ -310,7 +310,9 @@ function mare._config_run(job)
 	local notices, reload, seen = {}, {}, {}
 	for _, o in ipairs(ops) do
 		for _, leaf in ipairs(o.changes) do
-			notices[#notices + 1] = { name = leaf.path, value = copy(leaf.new.value) }
+			-- announced redacted (the one redactor); the kernel copy and running cfg keep real values
+			local safe, redacted = mare.config_redact(leaf.path, copy(leaf.new.value))
+			notices[#notices + 1] = { name = leaf.path, value = safe, redacted = redacted or nil }
 		end
 		if not live(o.p, o.k) and not seen[o.p] and (#o.changes > 0 or not equal(o.old_c, o.new_c)) then
 			seen[o.p] = true

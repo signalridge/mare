@@ -56,7 +56,7 @@ return function(ctx, args)
 	local sources = mare.config_sources()
 	-- Redact via the shared config helper before encoding, truncating, filtering, or building a preview.
 	local function show(path, v, def, truncate)
-		local ok, safe = pcall(mare.config_redact, path, v, { sensitive = def and def.sensitive })
+		local ok, safe = pcall(mare.config_redact, path, v)
 		if not ok then
 			return "[REDACTED]"
 		end

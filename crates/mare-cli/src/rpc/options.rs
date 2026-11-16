@@ -31,7 +31,7 @@ async fn read_options(host: &Host, keys: Option<Vec<String>>, describe: bool) ->
             local out = {}
             local function put(k, v)
                 local def = mare.options and mare.options[k]
-                local safe = mare.config_redact(k, v, { sensitive = def and def.sensitive })
+                local safe = mare.config_redact(k, v)
                 if safe ~= nil then out[k] = safe end
             end
             if type(keys) == "table" and #keys > 0 then
@@ -159,7 +159,9 @@ pub(super) async fn options_set(
         }
     }
     let internal = super::failure;
-    let invalid = |m: String| refuse(codes::INVALID_PARAMS, m);
+    // validation problems and an owner's refusal may quote values: redacted before they leave
+    // (batch 7 §1.7)
+    let invalid = |m: String| refuse(codes::INVALID_PARAMS, mare_shared::redact::redact_str(&m));
     if values.contains_key("approval_constraints") {
         return Err(invalid("approval_constraints is read-only".into()));
     }

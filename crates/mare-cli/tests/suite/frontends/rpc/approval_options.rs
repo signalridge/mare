@@ -42,36 +42,41 @@ mare.store.open = function(path, opts)
 end
 "#;
 
-/// A plugin whose option is applied live and refused on apply when set to "no".
+/// A plugin whose option is applied live and refused on apply when set to "no"; "leak" is refused
+/// with a key-shaped value in the error text (G6).
 const ZETA: &str = r#"
 return { name = "zeta",
   config_schema = { mode = { type = "string", apply = "live", desc = "refused when no" } },
   apply = function(ctx)
-    ctx:on("option/apply", function(ev)
+    ctx:on_local("option/apply", function(ev)
       if ev.name == "plugins.zeta.mode" and ev.value == "no" then error("zeta refuses no") end
+      if ev.name == "plugins.zeta.mode" and ev.value == "leak" then
+        error("zeta refuses: upstream said api_key=sk-proj-0123456789abcdefABCDEF0123456789")
+      end
     end)
   end,
 }
 "#;
 
-/// A plugin with an optional key and no refusal: written before `zeta` in a batch. Its
-/// `servers.<name>.env` holds a credential the owner needs as it is: an applied leaf that is not
-/// the real token (a redaction placeholder written back) is refused.
+/// A plugin with an optional key and no refusal: written before `zeta` in a batch.
 const ALPHA: &str = r#"
 return { name = "alpha",
+  config_schema = { extra = { type = "string", apply = "live", desc = "optional, no default" } },
+  apply = function() end,
+}
+"#;
+
+/// G2: servers with a credential and a field declared sensitive whose name no keyword rule
+/// catches; G4: a top-level option declared sensitive, with a default.
+const VAULT: &str = r#"
+return { name = "vault",
   config_schema = {
-    extra = { type = "string", apply = "live", desc = "optional, no default" },
-    servers = { type = "map", apply = "live", desc = "servers", values = { type = "object", fields = {
-      tier = { type = "string", desc = "tier" },
-      env = { type = "map", values = { type = "string" }, desc = "credentials" } } } },
+    srv = { type = "map", apply = "live", desc = "servers", values = { type = "object", fields = {
+      tier = { type = "string", desc = "t" }, env = { type = "map", values = { type = "string" }, desc = "e" },
+      pin = { type = "string", sensitive = true, desc = "p" } } } },
+    classified = { type = "string", default = "classified-value", sensitive = true, desc = "declared sensitive" },
   },
-  apply = function(ctx)
-    ctx:on("option/apply", function(ev)
-      if ev.name == "plugins.alpha.servers.gh.env.TOKEN" and ev.value ~= "s3cret" then
-        error("alpha lost its credential: " .. tostring(ev.value))
-      end
-    end)
-  end,
+  apply = function() end,
 }
 "#;
 
@@ -85,6 +90,7 @@ fn spawn(
     std::fs::write(home.join("config/init.lua"), init).unwrap();
     std::fs::write(plugins.join("zeta.lua"), ZETA).unwrap();
     std::fs::write(plugins.join("alpha.lua"), ALPHA).unwrap();
+    std::fs::write(plugins.join("vault.lua"), VAULT).unwrap();
     let mut args = vec!["--rpc", "--model", "faux/echo"];
     if !session {
         args.push("--no-session");
@@ -210,22 +216,76 @@ fn a_new_session_starts_from_the_policy_written_at_runtime() {
     finish(child, rpc);
 }
 
-/// b35a CFG #1: a dotted write merges into the owner's real value, never the redacted one
-/// `options.get` shows: changing `servers.gh.tier` keeps the sibling credential `env.TOKEN` for the
-/// plugin (the old code wrote "[REDACTED]" back). Reference: dsh
-/// `packages/settings/settings/tests/configuration.spec.ts:250` (an inherited secret is restored as
-/// itself) and `packages/api/settings-controller/tests/settings-controller.host.spec.ts:24` (layers
-/// are redacted only when described); Codex `codex-rs/app-server/tests/suite/v2/config_rpc.rs:791`
-/// (redaction applies to what is read out).
+/// G2 (b41 CFG #1): the primary connection subscribed to every event sees no `option/apply` or
+/// `option/current` frame and no credential: only an `option/changed` for the one leaf written.
+/// Reference: dsh `packages/settings/settings/tests/configuration.spec.ts:79` (an edit keeps
+/// sibling secrets); Codex `codex-rs/app-server/tests/suite/v2/config_rpc.rs:791` (redaction on
+/// what is read out).
 #[test]
-fn a_dotted_write_keeps_a_sibling_credential_as_it_is() {
+fn g2_nothing_carries_a_credential_out_of_the_process() {
     let home = tempfile::tempdir().unwrap();
-    let init = "mare.setup { model = 'faux/echo' }\nmare.plugin('alpha', { servers = { gh = { tier = 'a', env = { TOKEN = 's3cret' } } } })\n";
+    let init = "mare.setup { model = 'faux/echo', public_events = { 'option/changed' } }\n\
+                mare.plugin('vault', { srv = { gh = { tier = 'a', env = { TOKEN = 's3cret' } } } })\n";
     let (child, mut rpc) = spawn(home.path(), init, false);
-    let r = set(&mut rpc, json!({ "plugins.alpha.servers.gh.tier": "b" }));
+    let sub = rpc.call("events.subscribe", json!({}), |_| json!(null));
+    assert!(sub.get("error").is_none(), "{sub}");
+    let id = rpc.request("options.set", json!({ "values": { "plugins.vault.srv.gh.tier": "b" } }));
+    let mut frames: Vec<Value> = vec![];
+    let r = loop {
+        let m = rpc.read();
+        if m.get("method").is_some() {
+            frames.push(m);
+            continue;
+        }
+        if m["id"] == id {
+            break m;
+        }
+    };
     assert!(r.get("error").is_none(), "{r}");
-    assert_eq!(get(&mut rpc, "plugins.alpha.servers.gh.tier"), "b");
-    let shown = get(&mut rpc, "plugins.alpha.servers.gh.env.TOKEN");
-    assert_ne!(shown, "s3cret", "options.get still redacts what it shows");
+    // events travel through the tap's queue and may trail the response: a follow-up call is the
+    // sync point
+    let id = rpc.request("options.get", json!({ "keys": ["plugins.vault.srv.gh.tier"] }));
+    loop {
+        let m = rpc.read();
+        if m.get("method").is_some() {
+            frames.push(m);
+            continue;
+        }
+        if m["id"] == id {
+            break;
+        }
+    }
+    let out = serde_json::to_string(&frames).unwrap();
+    assert!(!out.contains("s3cret"), "{out}");
+    assert!(!out.contains("option/apply") && !out.contains("option/current"), "{out}");
+    let changed: Vec<&Value> = frames.iter().filter(|f| f["params"]["type"] == "option/changed").collect();
+    assert_eq!(changed.len(), 1, "{out}");
+    assert_eq!(changed[0]["params"]["data"]["name"], "plugins.vault.srv.gh.tier", "{out}");
+    finish(child, rpc);
+}
+
+/// G4 (b41 CFG #2): the full `config.describe` lists a plugin option declared sensitive with its
+/// default redacted and flagged. Reference: dsh
+/// `packages/api/settings-controller/tests/settings-controller.host.spec.ts:24`.
+#[test]
+fn g4_config_describe_redacts_a_declared_sensitive_default() {
+    let home = tempfile::tempdir().unwrap();
+    let (child, mut rpc) = spawn(home.path(), "mare.setup { model = 'faux/echo' }\n", false);
+    let all = rpc.call("config.describe", json!({}), |_| json!(null));
+    let entry = &all["result"]["options"]["plugins.vault.classified"];
+    assert_eq!((entry["sensitive"].clone(), entry["redacted"].clone()), (json!(true), json!(true)), "{entry}");
+    assert!(!all.to_string().contains("classified-value"), "{entry}");
+    finish(child, rpc);
+}
+
+/// G6: an owner's refusal that quotes a key-shaped value reaches the RPC caller redacted.
+#[test]
+fn g6_an_owner_error_is_redacted_for_the_caller() {
+    let home = tempfile::tempdir().unwrap();
+    let (child, mut rpc) = spawn(home.path(), "mare.setup { model = 'faux/echo' }\n", false);
+    let r = set(&mut rpc, json!({ "plugins.zeta.mode": "leak" }));
+    let msg = r["error"]["message"].as_str().unwrap_or_default().to_string();
+    assert!(msg.contains("zeta refuses"), "{r}");
+    assert!(!msg.contains("sk-proj-0123456789abcdef"), "{msg}");
     finish(child, rpc);
 }

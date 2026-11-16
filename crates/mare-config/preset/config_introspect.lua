@@ -46,19 +46,66 @@ local function is_marked(path, sensitive)
 	return false
 end
 
+-- a plugin `config_schema` entry, or anything under it, declared `sensitive` along `parts` from
+-- index `i` (an object descends by `fields`, a map by `values` for any key, a list by `items` for
+-- any index, a union through any variant that leads on)
+local function schema_sensitive(e, parts, i)
+	if type(e) ~= "table" then
+		return false
+	end
+	if e.sensitive == true then
+		return true
+	end
+	if i > #parts then
+		return false
+	end
+	if e.type == "union" then
+		for _, v in ipairs(e.variants or {}) do
+			if schema_sensitive(v, parts, i) then
+				return true
+			end
+		end
+		return false
+	end
+	local next_entry = nil
+	if type(e.fields) == "table" then
+		next_entry = e.fields[parts[i]]
+	elseif e.type == "map" then
+		next_entry = e.values
+	elseif e.type == "list" then
+		next_entry = e.items
+	end
+	return schema_sensitive(next_entry, parts, i + 1)
+end
+
+-- declared sensitive at `path` or a parent of it: a core option (`mare.options[..].sensitive`)
+-- or a plugin option in its `config_schema` (b41 CFG #2)
 local function is_option_sensitive(path)
-	if type(path) ~= "string" or path == "" or not mare.options then
+	if type(path) ~= "string" or path == "" then
 		return false
 	end
 	local cur = ""
 	for part in string.gmatch(path, "[^%.]+") do
-		cur = cur == "" and part or (cur .. "." .. part)
-		local def = mare.options[cur]
+		if cur == "" then
+			cur = part
+		else
+			cur = cur .. "." .. part
+		end
+		local def = mare.options and mare.options[cur]
 		if def and def.sensitive then
 			return true
 		end
 	end
-	return false
+	local plugin, rest = path:match("^plugins%.([^%.]+)%.(.+)$")
+	local schema = plugin and mare._plugin_schemas and mare._plugin_schemas[plugin]
+	if type(schema) ~= "table" then
+		return false
+	end
+	local parts = {}
+	for part in rest:gmatch("[^%.]+") do
+		parts[#parts + 1] = part
+	end
+	return schema_sensitive(schema[parts[1]], parts, 2)
 end
 
 local function is_numeric_or_bool_option(path)
@@ -151,10 +198,12 @@ function mare.config_is_sensitive(path)
 	return is_sensitive_path(path)
 end
 
-function mare.config_redact(path, value, opts)
+function mare.config_redact(path, value)
 	local sensitive = (mare.config_sensitive_paths and mare.config_sensitive_paths()) or {}
 	local p = type(path) == "string" and path or tostring(path or "")
-	local force = (type(opts) == "table" and opts.sensitive == true) or is_sensitive_path(p, sensitive, value)
+	-- every sensitivity rule lives here (marks, core and plugin declarations, keywords): callers
+	-- pass no flag they could forget
+	local force = is_sensitive_path(p, sensitive, value)
 	return redact_walk(p, value, force, sensitive)
 end
 
@@ -357,9 +406,8 @@ function mare.config_describe(keys, opts)
 			def_raw = def.default
 		end
 		local eff_raw, overridden = resolve_value(k, overrides)
-		local sens_opt = { sensitive = def and def.sensitive }
-		local eff_safe, eff_redacted = mare.config_redact(k, eff_raw, sens_opt)
-		local def_safe, def_redacted = mare.config_redact(k, def_raw, sens_opt)
+		local eff_safe, eff_redacted = mare.config_redact(k, eff_raw)
+		local def_safe, def_redacted = mare.config_redact(k, def_raw)
 		local s = sources[k]
 		local src = nil
 		if overridden and (not s or C[k] ~= overrides[k]) then

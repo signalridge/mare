@@ -48,9 +48,15 @@ impl Host {
                     o.insert(name.clone(), mare_shared::lua::lua_to_json(lua, value.clone())?);
                     k.set_config(cfg);
                 }
+                // announced through the one redactor; the kernel copy above keeps the real value
+                let redact: Function = lua.globals().get::<Table>("mare")?.get("config_redact")?;
+                let (safe, redacted): (Value, bool) = redact.call((name.as_str(), value))?;
                 let payload = lua.create_table()?;
                 payload.set("name", name)?;
-                payload.set("value", value)?;
+                payload.set("value", safe)?;
+                if redacted {
+                    payload.set("redacted", true)?;
+                }
                 notifier.announce(payload);
                 Ok(())
             })?,

@@ -179,13 +179,16 @@ fn answer(lua: &mlua::Lua, r: &Table) -> mlua::Result<(Vec<Value>, Vec<Table>, V
 fn install_primitives(host: &Arc<Host>, lua: &mlua::Lua, mare: &Table) -> mlua::Result<()> {
     let kernel = host.kernel.clone();
     // the owner's live value of an option (`option/current`, bail): a service's state can differ
-    // from the configured value (a policy set with `/approval`); nil when the owner keeps none
+    // from the configured value (a policy set with `/approval`); nil when the owner keeps none.
+    // `option/current` and `option/apply` carry real values, so they are in-process only
+    // (`*_local`, listeners via `ctx:on_local`): no event stream, headless output or remote hook
+    // sees them (b41 CFG #1)
     let k = kernel.clone();
     mare.set(
         "_option_current",
         lua.create_async_function(move |lua, path: String| {
             let k = k.clone();
-            async move { Ok(k.bail("option/current", payload(&lua, &path, Value::Nil)?).await) }
+            async move { Ok(k.bail_local("option/current", payload(&lua, &path, Value::Nil)?).await) }
         })?,
     )?;
     // the owner applies one leaf and may refuse it (an error: a failed save)
@@ -199,7 +202,7 @@ fn install_primitives(host: &Arc<Host>, lua: &mlua::Lua, mare: &Table) -> mlua::
                 if let (Some(true), Some(Value::Table(t))) = (restore, p.iter().next()) {
                     t.set("restore", true)?;
                 }
-                k.emit_checked("option/apply", p).await
+                k.emit_checked_local("option/apply", p).await
             }
         })?,
     )?;

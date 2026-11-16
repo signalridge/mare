@@ -45,7 +45,7 @@ return { name = "own",
     local TX = mare.__tx_test
     TX.CFG_OWN, TX.LIVE, TX.APPLIED = cfg, TX.LIVE or {}, TX.APPLIED or {}
     TX.SCRIPT = TX.SCRIPT or {}
-    ctx:on("option/apply", function(ev)
+    ctx:on_local("option/apply", function(ev)
       if ev.name:sub(1, 12) ~= "plugins.own." then return end
       local act = TX.SCRIPT[ev.name] or "ok"
       TX.APPLIED[#TX.APPLIED + 1] = { name = ev.name, value = ev.value, restore = ev.restore == true }
@@ -62,13 +62,13 @@ return { name = "own",
       TX.LIVE[ev.name] = ev.value
     end)
     -- B7: a listener with a short timeout that blocks on the barrier when scripted "slow"
-    ctx:on("option/apply", function(ev)
+    ctx:on_local("option/apply", function(ev)
       if TX.SCRIPT[ev.name] == "slow" and not ev.restore then
         TX.arrive:send(ev.name)
         TX.release:recv()
       end
     end, { timeout_ms = 200 })
-    ctx:on("option/current", function(ev)
+    ctx:on_local("option/current", function(ev)
       if TX.STATEFUL and ev.name:sub(1, 12) == "plugins.own." then return TX.LIVE[ev.name] end
     end)
     ctx:on("test/reset", function()
@@ -90,7 +90,7 @@ return { name = "second",
     mare.__tx_test = mare.__tx_test or {}
     local TX = mare.__tx_test
     TX.SCRIPT2 = TX.SCRIPT2 or {}
-    ctx:on("option/apply", function(ev)
+    ctx:on_local("option/apply", function(ev)
       if TX.SCRIPT2[ev.name] == "fail" and not ev.restore then error("second refuses " .. ev.name) end
     end)
   end,
@@ -103,7 +103,7 @@ const HELPERS: &str = r#"
 TX = mare.__tx_test
 CHANGED = {}
 C:on("option/changed", function(e)
-  if e.name:find("^plugins%.") then CHANGED[#CHANGED + 1] = { name = e.name, value = e.value } end
+  if e.name:find("^plugins%.") then CHANGED[#CHANGED + 1] = { name = e.name, value = e.value, redacted = e.redacted } end
 end)
 TX.arrive, TX.arrive_rx = nil, nil
 do local s, r = mare.task.channel() TX.arrive, TX.arrive_rx = s, r end
@@ -605,6 +605,74 @@ async fn h3_a_clear_with_nothing_to_clear_does_nothing() {
             (json!([]), json!([]), json!(1))
         );
         tail_ok(&h, 19).await;
+        h.shutdown().await;
+    })
+    .await
+}
+
+// ---------- G: redaction ----------
+
+const SRV_INIT: &str = "mare.plugin('own', { srv = { gh = { tier = 'a', env = { TOKEN = 's3cret' } } } })";
+
+/// G1 (b41 #1): a dotted write offers and announces exactly the leaf it names — no untouched
+/// sibling (credential) becomes an event.
+#[tokio::test]
+async fn g1_only_the_written_leaf_is_applied_and_announced() {
+    local(async {
+        let (_env, h) = host(SRV_INIT).await;
+        exec(&h, "RESET()").await;
+        assert_eq!(
+            write(&h, "mare._config_write({ own = { srv = { gh = { tier = 'b' } } } }, { own = { srv = true } })")
+                .await,
+            "ok"
+        );
+        let s = state(&h, "srv").await;
+        let applied: Vec<String> =
+            s["applied"].as_array().unwrap().iter().map(|a| a["name"].as_str().unwrap().to_string()).collect();
+        assert_eq!(applied, vec!["plugins.own.srv.gh.tier"]);
+        assert_eq!(names(&s["changed"]), vec!["plugins.own.srv.gh.tier"]);
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// G3: a leaf declared sensitive (a name no keyword rule catches) is announced redacted and
+/// flagged; the plugin runs with the real value.
+#[tokio::test]
+async fn g3_a_declared_sensitive_leaf_is_announced_redacted() {
+    local(async {
+        let (_env, h) = host(SRV_INIT).await;
+        exec(&h, "RESET()").await;
+        assert_eq!(
+            write(&h, "mare._config_write({ own = { srv = { gh = { pin = '1234' } } } }, { own = { srv = true } })")
+                .await,
+            "ok"
+        );
+        let s = state(&h, "srv").await;
+        assert_eq!(
+            s["changed"],
+            json!([{ "name": "plugins.own.srv.gh.pin", "value": "[REDACTED]", "redacted": true }])
+        );
+        assert_eq!(eval::<String>(&h, "return TX.CFG_OWN.srv.gh.pin").await, "1234");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// G7 (b41 #10): after a dotted write next to it, the plugin still runs with the credential
+/// itself (equality, so a lost credential fails), and reading it back shows it redacted.
+#[tokio::test]
+async fn g7_the_plugin_keeps_the_credential_and_readers_see_it_redacted() {
+    local(async {
+        let (_env, h) = host(SRV_INIT).await;
+        assert_eq!(write(&h, "mare._config_write({ own = { srv = { gh = { tier = 'b' } } } }, { own = { srv = true } })").await, "ok");
+        assert_eq!(eval::<String>(&h, "return TX.CFG_OWN.srv.gh.env.TOKEN").await, "s3cret");
+        let shown: String = eval(
+            &h,
+            "local d = mare.config_describe({ 'plugins.own.srv.gh.env.TOKEN' }) return d['plugins.own.srv.gh.env.TOKEN'].effective",
+        )
+        .await;
+        assert_eq!(shown, "[REDACTED]");
         h.shutdown().await;
     })
     .await

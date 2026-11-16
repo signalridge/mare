@@ -90,12 +90,14 @@ function mare.config_sensitive_paths() end
 ---@param path string
 ---@return boolean
 function mare.config_is_sensitive(path) end
---- Redact sensitive values in a configuration value at `path` (shared by `/config` and RPC `options.get`).
+--- Redact sensitive values in a configuration value at `path`: the one redactor for every way a
+--- config value leaves (`/config`, RPC `options.get` / `config.describe`, `option/changed`). It
+--- knows every rule — `mare.config_sensitive` marks, `sensitive` in core options and in plugins'
+--- `config_schema` (at the path or a parent), key-name rules.
 ---@param path string
 ---@param value any
----@param opts? {sensitive?: boolean}
 ---@return any redacted, boolean was_redacted
-function mare.config_redact(path, value, opts) end
+function mare.config_redact(path, value) end
 
 ---@class mare.OptionInfo
 ---@field type string|string[]
