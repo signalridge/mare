@@ -383,6 +383,7 @@ def write_mare_config(mare_home: pathlib.Path, proxy_base: str, route: str) -> N
     cfg_dir.mkdir(parents=True, exist_ok=True)
     init_lua = (
         'mare.plugin("permissions", { enabled = false })\n'
+        'mare.plugin("compact", { keep_recent_tokens = 1, recent_user_tokens = 0 })\n'
         'mare.plugin("provider-opencode-go", {\n'
         f"  base_url = {json.dumps(proxy_base)},\n"
         f"  default_route = {json.dumps(route)},\n"
@@ -429,8 +430,8 @@ def validate_replay_corpus(corpus: object) -> None:
         if not isinstance(val, str) or not val:
             raise ValueError(f"corpus.{key} must be a non-empty string")
     turns = corpus.get("turns")
-    if not isinstance(turns, list) or len(turns) != 2:
-        raise ValueError("corpus.turns must be a 2-element list (initial + resume)")
+    if not isinstance(turns, list) or len(turns) not in (2, 3):
+        raise ValueError("corpus.turns must be a 2- or 3-element list (initial, [compact], resume)")
     for idx, turn in enumerate(turns):
         if not isinstance(turn, dict) or set(turn.keys()) != {"responses"}:
             raise ValueError(f"corpus.turns[{idx}] must only contain 'responses'")
@@ -507,7 +508,7 @@ def record_session(args: argparse.Namespace) -> pathlib.Path:
 
     turns = [
         {"responses": [str(entry["sse"]) for entry in phases[name]]}
-        for name in ("turn_1", "turn_2")
+        for name in ("turn_1", "compact", "turn_2")
         if phases.get(name)
     ]
     corpus = {
@@ -640,11 +641,17 @@ class RecordSelfTests(unittest.TestCase):
             'event: message_start\n'
             f'data: {{"type":"message_start","message":{{"id":"msg_2","type":"message","role":"assistant","model":"glm-5.3-flash","content":[],"stop_reason":null,"stop_sequence":null,"usage":{{"input_tokens":20,"output_tokens":0,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}}}}}\n\n'
             'event: content_block_start\n'
-            'data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}\n\n'
+            'data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}\n\n'
             'event: content_block_delta\n'
-            f'data: {{"type":"content_block_delta","index":0,"delta":{{"type":"text_delta","text":"中文总结：已读取 corpus.txt (sid={raw_sid} key={secret})"}}}}\n\n'
+            'data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Thinking about corpus.txt."}}\n\n'
             'event: content_block_stop\n'
             'data: {"type":"content_block_stop","index":0}\n\n'
+            'event: content_block_start\n'
+            'data: {"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}\n\n'
+            'event: content_block_delta\n'
+            f'data: {{"type":"content_block_delta","index":1,"delta":{{"type":"text_delta","text":"中文总结：已读取 corpus.txt (sid={raw_sid} key={secret})"}}}}\n\n'
+            'event: content_block_stop\n'
+            'data: {"type":"content_block_stop","index":1}\n\n'
             'event: message_delta\n'
             'data: {"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"input_tokens":20,"output_tokens":15}}\n\n'
             'event: message_stop\n'
@@ -702,6 +709,32 @@ class RecordSelfTests(unittest.TestCase):
         srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Upstream)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         return srv, seen_paths
+
+    def _run_rust_replay_corpus(self, corpus_path: pathlib.Path) -> None:
+        cargo_slot = pathlib.Path.home() / ".cache" / "mare-dev" / "bin" / "cargo-slot"
+        cargo_bin = str(cargo_slot) if cargo_slot.is_file() else (shutil.which("cargo-slot") or shutil.which("cargo"))
+        if not cargo_bin:
+            self.skipTest("neither cargo-slot nor cargo found")
+        env = dict(os.environ)
+        env["MARE_REPLAY_CORPUS_PATH"] = str(corpus_path.resolve())
+        proc = subprocess.run(
+            [
+                cargo_bin,
+                "test",
+                "-p",
+                "mare-cli",
+                "--test",
+                "all",
+                "suite::replay_corpus::replay_corpus_from_env_path",
+            ],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=900,
+        )
+        combined = f"{proc.stdout}\n{proc.stderr}"
+        self.assertEqual(proc.returncode, 0, f"replay_corpus failed:\n{combined}")
+        self.assertIn("1 passed", combined, f"expected 1 passed test in:\n{combined}")
 
     def test_recording_flow_end_to_end_mock_rpc(self) -> None:
         secret = "sk-live-secret-token-9876543210"
@@ -785,12 +818,15 @@ class RecordSelfTests(unittest.TestCase):
 
                 corpus = json.loads(out_path.read_text(encoding="utf-8"))
                 validate_replay_corpus(corpus)
+                self.assertEqual(len(corpus["turns"]), 3)
                 self.assertEqual(len(corpus["turns"][0]["responses"]), 2)
                 self.assertEqual(len(corpus["turns"][1]["responses"]), 1)
+                self.assertEqual(len(corpus["turns"][2]["responses"]), 1)
                 serialized = json.dumps(corpus)
                 self.assertNotIn(secret, serialized)
                 self.assertNotIn(raw_sid, serialized)
                 self.assertIn("sess_recorded_001", serialized)
+                self._run_rust_replay_corpus(out_path)
         finally:
             upstream.shutdown()
             upstream.server_close()
@@ -825,9 +861,11 @@ class RecordSelfTests(unittest.TestCase):
 
                 corpus = json.loads(out_path.read_text(encoding="utf-8"))
                 validate_replay_corpus(corpus)
-                self.assertGreaterEqual(len(seen_paths), 3)
+                self.assertEqual(len(corpus["turns"]), 3)
+                self.assertGreaterEqual(len(seen_paths), 4)
                 serialized = json.dumps(corpus)
                 self.assertNotIn(secret, serialized)
+                self._run_rust_replay_corpus(out_path)
         finally:
             upstream.shutdown()
             upstream.server_close()

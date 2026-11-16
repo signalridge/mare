@@ -76,11 +76,16 @@ fn prepare_workspace(dir: &Path) {
     std::fs::write(dir.join("corpus.txt"), content).unwrap();
 }
 
-fn write_opencode_config(env: &TestEnv, base_url: &str, route: &str) {
+fn write_opencode_config(env: &TestEnv, base_url: &str, route: &str, compact_enabled: bool) {
     std::fs::create_dir_all(env.config_dir()).unwrap();
+    let compact_cfg = if compact_enabled {
+        "mare.plugin(\"compact\", { keep_recent_tokens = 1, recent_user_tokens = 0 })\n"
+    } else {
+        ""
+    };
     let init_lua = format!(
         r#"mare.plugin("permissions", {{ enabled = false }})
-mare.plugin("provider-opencode-go", {{
+{compact_cfg}mare.plugin("provider-opencode-go", {{
   base_url = {base_url:?},
   default_route = {route:?},
 }})
@@ -502,6 +507,87 @@ async fn run_headless_turn_async(
     .unwrap()
 }
 
+fn run_rpc_compact(home: &Path, cwd: &Path, model_ref: &str, sess_path: &Path, api_key: &str) {
+    use std::io::{BufRead as _, BufReader};
+
+    let mut child = mare_cmd()
+        .args([
+            "--rpc",
+            "--permission",
+            "auto",
+            "--model",
+            model_ref,
+            "--effort",
+            "high",
+            "--resume",
+            &sess_path.to_string_lossy(),
+        ])
+        .current_dir(cwd)
+        .env("MARE_HOME", home)
+        .env("OPENCODE_API_KEY", api_key)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    let mut stdin = child.stdin.take().unwrap();
+    let mut reader = BufReader::new(child.stdout.take().unwrap());
+
+    let read_reply = |reader: &mut BufReader<std::process::ChildStdout>, expected_id: i64| -> Value {
+        let mut line = String::new();
+        loop {
+            line.clear();
+            let n = reader.read_line(&mut line).unwrap();
+            assert!(n > 0, "mare --rpc closed stdout waiting for id={expected_id}");
+            if line.trim().is_empty() {
+                continue;
+            }
+            let frame: Value =
+                serde_json::from_str(&line).unwrap_or_else(|e| panic!("invalid RPC JSON line ({e}): {line}"));
+            if frame.get("id").and_then(|v| v.as_i64()) == Some(expected_id) {
+                return frame;
+            }
+        }
+    };
+
+    writeln!(stdin, r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{}}}}"#).unwrap();
+    stdin.flush().unwrap();
+    let init_reply = read_reply(&mut reader, 1);
+    assert!(init_reply.get("error").is_none(), "RPC initialize returned error: {init_reply}");
+
+    writeln!(
+        stdin,
+        r#"{{"jsonrpc":"2.0","id":2,"method":"compact","params":{{"instructions":"Preserve the summary of corpus.txt."}}}}"#
+    )
+    .unwrap();
+    stdin.flush().unwrap();
+    let compact_reply = read_reply(&mut reader, 2);
+    assert!(compact_reply.get("error").is_none(), "RPC compact returned error: {compact_reply}");
+
+    writeln!(stdin, r#"{{"jsonrpc":"2.0","id":3,"method":"shutdown","params":{{}}}}"#).unwrap();
+    stdin.flush().unwrap();
+    let _ = read_reply(&mut reader, 3);
+    drop(stdin);
+    drop(reader);
+
+    let out = child.wait_with_output().unwrap();
+    let stderr = redact_key(&String::from_utf8_lossy(&out.stderr), api_key);
+    assert!(out.status.success(), "mare --rpc compact failed (status={}):\nstderr:\n{stderr}", out.status);
+}
+
+async fn run_rpc_compact_async(
+    home: PathBuf,
+    cwd: PathBuf,
+    model_ref: String,
+    sess_path: PathBuf,
+    api_key: String,
+) {
+    tokio::task::spawn_blocking(move || run_rpc_compact(&home, &cwd, &model_ref, &sess_path, &api_key))
+        .await
+        .unwrap();
+}
+
 async fn run_replay_case(
     fixture_name: &str,
     model: &str,
@@ -510,6 +596,16 @@ async fn run_replay_case(
     expect_thinking_on_resume: bool,
 ) {
     let path = fixture_path(fixture_name);
+    run_replay_case_from_path(&path, model, route, route_prefix, expect_thinking_on_resume).await;
+}
+
+async fn run_replay_case_from_path(
+    path: &Path,
+    model: &str,
+    route: &str,
+    route_prefix: &str,
+    expect_thinking_on_resume: bool,
+) {
     let env = TestEnv::new().await;
     prepare_workspace(&env.cwd);
 
@@ -520,7 +616,7 @@ async fn run_replay_case(
     if is_record_mode() {
         let key = runtime_opencode_key().expect("MARE_RECORD=1 requires OPENCODE_API_KEY in the environment");
         let (proxy_base, recorded) = start_recording_proxy(key.clone()).await;
-        write_opencode_config(&env, &proxy_base, route);
+        write_opencode_config(&env, &proxy_base, route, false);
 
         let model_ref = format!("opencode-go/{model}");
         let (events1, _) = run_headless_turn_async(
@@ -566,10 +662,15 @@ async fn run_replay_case(
     }
 
     let raw =
-        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("missing replay fixture {}: {e}", path.display()));
+        std::fs::read_to_string(path).unwrap_or_else(|e| panic!("missing replay fixture {}: {e}", path.display()));
     let corpus: ReplayCorpus = serde_json::from_str(&raw).unwrap();
     assert_eq!(corpus.model, model);
-    assert_eq!(corpus.turns.len(), 2, "expected 2 recorded turns (initial + resume)");
+    assert!(
+        corpus.turns.len() == 2 || corpus.turns.len() == 3,
+        "expected 2 or 3 recorded turns (initial, [compact], resume), got {}",
+        corpus.turns.len()
+    );
+    let has_compact = corpus.turns.len() == 3;
 
     let server = MockServer::start().await;
     let mut all_resps = Vec::new();
@@ -588,7 +689,7 @@ async fn run_replay_case(
         }
     }
     server.route(route_prefix, all_resps);
-    write_opencode_config(&env, &server.base, route);
+    write_opencode_config(&env, &server.base, route, has_compact);
 
     let model_ref = format!("opencode-go/{model}");
     let (events1, stdout1) = run_headless_turn_async(
@@ -641,6 +742,34 @@ async fn run_replay_case(
     assert!(has_tool_call, "expected read tool_call in saved session: {sess_text}");
 
     let turn1_req_count = server.count(route_prefix);
+    let mut compact_summary = None;
+    if has_compact {
+        run_rpc_compact_async(
+            env.home.path().to_path_buf(),
+            env.cwd.clone(),
+            model_ref.clone(),
+            sess_path.clone(),
+            "replay-dummy-key".to_string(),
+        )
+        .await;
+        let after_compact_count = server.count(route_prefix);
+        assert!(
+            after_compact_count > turn1_req_count,
+            "expected compaction to consume recorded response (before={turn1_req_count}, after={after_compact_count})"
+        );
+        let post_compact_sess = std::fs::read_to_string(&sess_path).unwrap();
+        let compact_entry = post_compact_sess
+            .lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .find(|e| e["type"] == "compaction")
+            .unwrap_or_else(|| panic!("expected compaction entry in saved session: {post_compact_sess}"));
+        compact_summary = compact_entry["summary"].as_str().map(str::to_string);
+        assert!(
+            compact_summary.as_deref().is_some_and(|s| !s.is_empty()),
+            "expected non-empty compaction summary in saved session: {compact_entry}"
+        );
+    }
+    let before_resume_req_count = server.count(route_prefix);
 
     let (events2, stdout2) = run_headless_turn_async(
         env.home.path().to_path_buf(),
@@ -660,17 +789,26 @@ async fn run_replay_case(
     let text2 = settled2["data"]["text"].as_str().expect("resumed settled text");
     assert!(!text2.is_empty(), "expected non-empty resumed text: {settled2}");
 
-    // Verify that --resume actually sent prior conversation history (user prompt, read tool call
-    // + matching tool result, assistant reply, and thinking/reasoning) into the model request.
+    // Verify that --resume actually sent prior conversation history (either uncompacted turn 1
+    // history or the compaction summary) + turn 2 prompt into the model request.
     let all_reqs = server.requests();
     let resume_reqs: Vec<_> =
-        all_reqs.iter().filter(|r| r.path.starts_with(route_prefix)).skip(turn1_req_count).collect();
+        all_reqs.iter().filter(|r| r.path.starts_with(route_prefix)).skip(before_resume_req_count).collect();
     assert!(!resume_reqs.is_empty(), "expected at least one provider request on --resume");
     let resume_body_raw = &resume_reqs[0].body;
     let resume_body: Value = serde_json::from_str(resume_body_raw)
         .unwrap_or_else(|e| panic!("invalid JSON in resumed request ({e}): {resume_body_raw}"));
-    verify_resume_request_history(route, &resume_body, prompt_turn1, prompt_turn2, text1, expect_thinking_on_resume)
-        .unwrap_or_else(|err| panic!("resume request history check failed ({route}): {err}\n{resume_body_raw}"));
+    if let Some(summary) = compact_summary.as_deref() {
+        let body_text = value_text(&resume_body);
+        assert!(body_text.contains(prompt_turn2), "resumed request missing turn 2 prompt: {resume_body_raw}");
+        assert!(
+            body_text.contains(summary),
+            "resumed request missing compaction summary ({summary:?}): {resume_body_raw}"
+        );
+    } else {
+        verify_resume_request_history(route, &resume_body, prompt_turn1, prompt_turn2, text1, expect_thinking_on_resume)
+            .unwrap_or_else(|err| panic!("resume request history check failed ({route}): {err}\n{resume_body_raw}"));
+    }
 
     let full_sess_text = std::fs::read_to_string(&sess_path).unwrap();
     let full_entries: Vec<Value> = full_sess_text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
@@ -709,6 +847,24 @@ async fn replay_corpus_opencode_go_gpt_5_6_luna() {
     local(run_replay_case("opencode-go-gpt-5.6-luna.json", "gpt-5.6-luna", "responses", "/openai/v1", true)).await;
 }
 
+/// Replays an external corpus JSON when `MARE_REPLAY_CORPUS_PATH` is set (e.g. from `record_opencode_go.py --self-test`).
+#[tokio::test]
+async fn replay_corpus_from_env_path() {
+    let Ok(raw_path) = std::env::var("MARE_REPLAY_CORPUS_PATH") else {
+        return;
+    };
+    let path = PathBuf::from(raw_path);
+    let raw = std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("missing MARE_REPLAY_CORPUS_PATH {}: {e}", path.display()));
+    let corpus: ReplayCorpus = serde_json::from_str(&raw).unwrap();
+    let route_prefix = match corpus.route.as_str() {
+        "anthropic" => "/anthropic",
+        "responses" | "openai-completions" => "/openai/v1",
+        other => panic!("unexpected route in MARE_REPLAY_CORPUS_PATH: {other}"),
+    };
+    local(run_replay_case_from_path(&path, &corpus.model, &corpus.route, route_prefix, false)).await;
+}
+
 /// Regression for `SESSION-WRITE`: a prompt whose multi-byte Chinese character crosses byte 2000
 /// (`changes.lua:80`) must persist cleanly to the session `.jsonl` without UTF-8 byte-slice corruption.
 #[tokio::test]
@@ -721,7 +877,7 @@ async fn replay_corpus_multibyte_prompt_crossing_2000_bytes() {
         server.route("/anthropic", resps);
 
         let env = TestEnv::new().await;
-        write_opencode_config(&env, &server.base, "anthropic");
+        write_opencode_config(&env, &server.base, "anthropic", false);
 
         let prompt = format!("{}中 请简短确认。", "a".repeat(1999));
         let (events, stdout) = run_headless_turn_async(
