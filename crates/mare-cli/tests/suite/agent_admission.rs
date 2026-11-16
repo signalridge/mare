@@ -525,7 +525,7 @@ async fn agent_abort_cancels_in_progress_compaction() {
 #[test]
 fn rpc_compact_and_prompt_are_mutually_exclusive_and_abort_cancels_compact() {
     use std::io::BufReader;
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     let home = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(home.path().join("config")).unwrap();
     std::fs::write(
@@ -552,7 +552,7 @@ fn rpc_compact_and_prompt_are_mutually_exclusive_and_abort_cancels_compact() {
         .to_string(),
     )
     .unwrap();
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(["--rpc", "--yolo", "--model", "faux/echo"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", script)
@@ -1028,7 +1028,7 @@ async fn ui_input_execution_failure_does_not_restore_draft() {
 fn rpc_concurrent_retry_during_commit_ready_waits_for_admission_and_reflects_policy_denial() {
     use std::io::{BufReader, Read, Write};
     use std::net::TcpListener;
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
 
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/", listener.local_addr().unwrap());
@@ -1065,7 +1065,7 @@ fn rpc_concurrent_retry_during_commit_ready_waits_for_admission_and_reflects_pol
     let script = home.path().join("script.json");
     std::fs::write(&script, json!([{ "text": "slow turn ".repeat(300), "delay_ms": 20 }]).to_string()).unwrap();
 
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(["--rpc", "--yolo", "--model", "faux/echo"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", script)
@@ -1149,7 +1149,7 @@ fn rpc_concurrent_retry_during_commit_ready_waits_for_admission_and_reflects_pol
 fn rpc_wait_false_cancel_during_agent_queue_preserves_idempotent_receipt() {
     use std::io::{BufReader, Read, Write};
     use std::net::TcpListener;
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
 
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/", listener.local_addr().unwrap());
@@ -1184,7 +1184,7 @@ fn rpc_wait_false_cancel_during_agent_queue_preserves_idempotent_receipt() {
     )
     .unwrap();
 
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(["--rpc", "--yolo", "--model", "faux/echo"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", script)
@@ -1254,7 +1254,7 @@ fn rpc_wait_false_cancel_during_agent_queue_preserves_idempotent_receipt() {
 fn rpc_cancel_wait_true_before_agent_start_does_not_leak_busy() {
     use std::io::{BufReader, Read, Write};
     use std::net::TcpListener;
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
 
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/", listener.local_addr().unwrap());
@@ -1294,7 +1294,7 @@ fn rpc_cancel_wait_true_before_agent_start_does_not_leak_busy() {
     )
     .unwrap();
 
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(["--rpc", "--yolo", "--model", "faux/echo"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", script)
@@ -1361,7 +1361,7 @@ fn rpc_cancel_wait_true_before_agent_start_does_not_leak_busy() {
 fn rpc_wait_false_cancel_in_hook_start_before_agent_queue_preserves_receipt() {
     use std::io::{BufReader, Read, Write};
     use std::net::TcpListener;
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
 
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/", listener.local_addr().unwrap());
@@ -1401,7 +1401,7 @@ fn rpc_wait_false_cancel_in_hook_start_before_agent_queue_preserves_receipt() {
     )
     .unwrap();
 
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(["--rpc", "--yolo", "--model", "faux/echo"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", script)
@@ -1472,7 +1472,7 @@ fn rpc_wait_false_cancel_in_hook_start_before_agent_queue_preserves_receipt() {
 fn rpc_cross_request_agent_start_does_not_forge_started_receipt() {
     use std::io::{BufReader, Read, Write};
     use std::net::TcpListener;
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
 
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/", listener.local_addr().unwrap());
@@ -1521,7 +1521,7 @@ fn rpc_cross_request_agent_start_does_not_forge_started_receipt() {
     )
     .unwrap();
 
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(["--rpc", "--yolo", "--model", "faux/echo"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", script)

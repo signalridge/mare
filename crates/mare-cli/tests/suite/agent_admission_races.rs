@@ -211,7 +211,7 @@ async fn wake_notification_deferred_by_a_replacement_compact_service_runs_on_com
 fn rpc_prompt_is_refused_when_the_session_changes_before_admission() {
     use std::io::{BufReader, Read, Write};
     use std::net::TcpListener;
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
 
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/", listener.local_addr().unwrap());
@@ -241,7 +241,7 @@ fn rpc_prompt_is_refused_when_the_session_changes_before_admission() {
     .unwrap();
     let script = home.path().join("script.json");
     std::fs::write(&script, json!([{ "text": "ran once" }, { "text": "ran twice" }]).to_string()).unwrap();
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(["--rpc", "--yolo", "--model", "faux/echo"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", script)
@@ -315,7 +315,7 @@ fn rpc_with_nth_prompt_gate(
     std::net::TcpListener,
     tempfile::TempDir,
 ) {
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/", listener.local_addr().unwrap());
     let home = tempfile::tempdir().unwrap();
@@ -345,7 +345,7 @@ fn rpc_with_nth_prompt_gate(
     .unwrap();
     let faux = home.path().join("script.json");
     std::fs::write(&faux, script.to_string()).unwrap();
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(["--rpc", "--yolo", "--model", "faux/echo"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", faux)
@@ -479,7 +479,7 @@ fn rpc_prompt_is_not_queued_into_a_busy_session_it_was_not_keyed_to() {
 /// Reference test: Kimi packages/acp-server/test/e2e-turn.test.ts:659.
 #[test]
 fn rpc_prompt_queue_write_failure_is_masked_internal() {
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     let home = tempfile::tempdir().unwrap();
     let plugins_dir = home.path().join("config/plugins");
     std::fs::create_dir_all(&plugins_dir).unwrap();
@@ -504,7 +504,7 @@ fn rpc_prompt_queue_write_failure_is_masked_internal() {
     .unwrap();
     let faux = home.path().join("script.json");
     std::fs::write(&faux, json!([{ "text": "slow turn ".repeat(5000), "delay_ms": 20 }]).to_string()).unwrap();
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(["--rpc", "--yolo", "--model", "faux/echo"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", faux)
