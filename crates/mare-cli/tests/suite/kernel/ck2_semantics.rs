@@ -283,3 +283,85 @@ async fn a_failed_apply_is_rolled_back_before_it_is_reported() {
     })
     .await
 }
+
+/// A user plugin's own `usage`: the built-in contract's seven methods, answering a marker.
+const MY_USAGE: &str = r#"return { name = "my-usage", provide = { "usage" }, apply = function(ctx)
+  ctx:provide("usage", {
+    get = function() return {} end,
+    totals = function() return {} end,
+    context_tokens = function() return 4242 end,
+    set_context = function() end,
+    cost_text = function() return "" end,
+    rate_limits = function() return {} end,
+    quota_lines = function() return {} end,
+  })
+end }"#;
+
+/// The two ways to replace a built-in service (batch 10 §2.3): `override = true` (C9, kept by
+/// plugins/overrides.rs) and turning the built-in off, then providing the name yourself. This is
+/// the second; it holds before and after the switch.
+#[tokio::test]
+async fn turning_a_builtin_off_lets_a_plugin_provide_its_service() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.config_dir()).unwrap();
+        std::fs::write(env.config_dir().join("init.lua"), "mare.builtins.disable { 'usage' }\n").unwrap();
+        write_plugin(&env, "my-usage", MY_USAGE);
+        let b = env.host().user_config(false).no_session();
+        let h = mare_host::Host::new(b.opts).await.unwrap();
+        expose(&h);
+        let tokens: i64 = eval(&h, r#"return C:inject("usage"):context_tokens()"#).await;
+        let p = problems(&h);
+        h.shutdown().await;
+        assert_eq!(tokens, 4242, "the plugin provides the turned-off built-in's service: {p}");
+    })
+    .await
+}
+
+/// Without turning the built-in off, the same plugin is a second provider of `usage`: refused
+/// before it runs, naming both, and the built-in keeps the slot. (Today the user plugin shadows
+/// the built-in.)
+#[tokio::test]
+#[ignore = "CK-2: static provide check (cordis-ext provide_check.rs)"]
+async fn a_plugin_cannot_take_a_builtins_service_without_turning_it_off() {
+    local(async {
+        let env = TestEnv::new().await;
+        write_plugin(&env, "my-usage", MY_USAGE);
+        let h = host(&env).await;
+        let tokens: i64 = eval(&h, r#"return C:inject("usage"):context_tokens()"#).await;
+        let p = problems(&h);
+        h.shutdown().await;
+        assert_ne!(tokens, 4242, "the built-in keeps the slot");
+        assert!(p.contains("my-usage") && p.contains("already provided"), "{p}");
+    })
+    .await
+}
+
+const CYCLE_A: &str = r#"return { name = "cyc-a", provide = { "x" }, inject = { "y" },
+  apply = function(ctx) ctx:provide("x", {}) end }"#;
+const CYCLE_B: &str = r#"return { name = "cyc-b", provide = { "y" }, inject = { "x" },
+  apply = function(ctx) ctx:provide("y", {}) end }"#;
+const INDEPENDENT: &str = r#"return { name = "indep", apply = function() mare._indep = true end }"#;
+
+/// A dependency cycle is two plugins waiting for each other (batch 10 §2.6: "循环依赖表现为相关
+/// fiber 一直 PENDING"): neither runs, neither is a failure, and an independent plugin still
+/// starts. (Was kernel/lifecycle.rs cycles_only_fail_their_members: "circular" problem.)
+#[tokio::test]
+#[ignore = "CK-2: missing inject is PENDING (loader + fiber state)"]
+async fn a_dependency_cycle_waits_and_the_rest_starts() {
+    local(async {
+        let env = TestEnv::new().await;
+        write_plugin(&env, "cyc-a", CYCLE_A);
+        write_plugin(&env, "cyc-b", CYCLE_B);
+        write_plugin(&env, "indep", INDEPENDENT);
+        let h = host(&env).await;
+        let (indep, x, y): (bool, bool, bool) =
+            eval(&h, r#"return mare._indep == true, C:inject("x") ~= nil, C:inject("y") ~= nil"#).await;
+        let p = problems(&h);
+        h.shutdown().await;
+        assert!(indep, "an independent plugin starts");
+        assert!(!x && !y, "neither member of the cycle runs");
+        assert!(!p.contains("failed") && !p.contains("circular"), "waiting is not a failure: {p}");
+    })
+    .await
+}
