@@ -603,6 +603,14 @@ fn rpc_python_client_end_to_end() {
         let r = c.call("prompt", json!({ "text": "go", "wait": true }));
         c.wait_status("idle");
         assert_eq!(r["result"]["text"], "done", "{r}");
+        // PROV-I1b: a tool's image stays in its tool_result message; the empty one stays empty
+        let expected_content = |name: &str| {
+            if name == "image_only_tool" {
+                json!([{ "type": "image", "data": png_b64, "mime": "image/png" }])
+            } else {
+                json!([])
+            }
+        };
 
         let tool_msg_events: Vec<&Value> = c
             .events
@@ -613,14 +621,16 @@ fn rpc_python_client_end_to_end() {
             tool_msg_events.iter().map(|e| e["data"]["message"]["tool_name"].as_str().unwrap()).collect();
         assert_eq!(names, vec!["empty_tool", "image_only_tool"]);
         for ev in tool_msg_events {
-            assert_eq!(ev["data"]["message"]["content"], json!([]), "{ev}");
+            let name = ev["data"]["message"]["tool_name"].as_str().unwrap();
+            assert_eq!(ev["data"]["message"]["content"], expected_content(name), "{ev}");
         }
         let tool_result_events: Vec<&Value> = c.events.iter().filter(|e| e["type"] == "agent/tool-result").collect();
         let names: Vec<&str> = tool_result_events.iter().map(|e| e["data"]["call"]["name"].as_str().unwrap()).collect();
         assert_eq!(names, vec!["empty_tool", "image_only_tool"]);
         for ev in tool_result_events {
             assert_eq!(ev["data"]["result_status"], "success", "{ev}");
-            assert_eq!(ev["data"]["message"]["content"], json!([]), "{ev}");
+            let name = ev["data"]["call"]["name"].as_str().unwrap();
+            assert_eq!(ev["data"]["message"]["content"], expected_content(name), "{ev}");
         }
         let empty_end = c
             .events
@@ -640,7 +650,7 @@ fn rpc_python_client_end_to_end() {
                         .is_some_and(|arr| arr.iter().any(|b| b["type"] == "image" && b["data"] == png_b64))
             })
             .collect();
-        assert_eq!(image_user_msgs.len(), 1);
+        assert_eq!(image_user_msgs.len(), 0, "no separate user message carries the tool image");
 
         for msg_source in [&r["result"]["messages"], &c.call("session.messages", json!({}))["messages"]] {
             let tr: Vec<&Value> =
@@ -648,7 +658,7 @@ fn rpc_python_client_end_to_end() {
             let names: Vec<&str> = tr.iter().map(|m| m["tool_name"].as_str().unwrap()).collect();
             assert_eq!(names, vec!["empty_tool", "image_only_tool"]);
             for m in tr {
-                assert_eq!(m["content"], json!([]), "{m}");
+                assert_eq!(m["content"], expected_content(m["tool_name"].as_str().unwrap()), "{m}");
             }
         }
         c.shutdown_and_wait();
