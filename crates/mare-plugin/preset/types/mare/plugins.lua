@@ -60,3 +60,13 @@ function mare.plugins.failures() end
 ---@param value string
 ---@return string[]
 function mare.plugins.declaring(field, value) end
+
+--- Whether plugins with `startup = "deferred"` have not started yet (they start after the TUI's
+--- first frame, in the background after `app/ready` in `-p`; never pending under RPC/ACP).
+---@return boolean
+function mare.plugins.deferred() end
+
+--- Wait until the plugins with `startup = "deferred"` have started (at once when none is
+--- pending), e.g. before reporting a command or a service of theirs as missing.
+---@async
+function mare.plugins.wait_deferred() end

@@ -373,6 +373,10 @@ pub async fn drive<R: AsyncBufRead + Unpin, W: Write>(
         tokio::task::spawn_local(async move {
             h.emit_json("app/ready", serde_json::json!({})).await;
             h.emit_json("ui/ready", serde_json::json!({})).await;
+            // CK-2 §13: the plugins with `startup = "deferred"` start once the frontend is ready
+            if let Err(e) = h.kernel.start_deferred().await {
+                tracing::warn!("starting the deferred plugins: {e}");
+            }
         });
     }
     if let Some(text) = initial.filter(|t| !t.trim().is_empty()) {

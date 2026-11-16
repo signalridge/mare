@@ -91,7 +91,7 @@ function Loader:dump() end
 ---@return table future a cordis Future: `:await()` it
 function Loader:start_deferred() end
 
---- Settles once the deferred rows have started, or at once when nothing was deferred. A lookup of
---- a service a deferred row provides waits on it instead of failing.
+--- Settles once `start_deferred()` has run. A lookup of a service a deferred row provides waits on
+--- it instead of failing (the kernel does not wait on it when no row is deferred).
 ---@return table future a cordis Future: `:await()` it
 function Loader:deferred() end

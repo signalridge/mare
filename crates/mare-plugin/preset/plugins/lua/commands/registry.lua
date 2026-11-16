@@ -116,6 +116,11 @@ function M.create(ctx)
 		-- a pasted newline): `/thinking high ` is `/thinking high`
 		args = string.match(args, "^%s*(.-)%s*$")
 		local def = registry[name]
+		-- CK-2 §13: a command of a plugin with `startup = "deferred"` may not be registered yet
+		if not def and mare.plugins and mare.plugins.deferred and mare.plugins.deferred() then
+			mare.plugins.wait_deferred()
+			def = registry[name]
+		end
 		if not def then
 			local msg = "Unknown command: /" .. name
 			ui.notify(msg, "warning")

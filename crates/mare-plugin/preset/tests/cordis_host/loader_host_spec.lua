@@ -314,11 +314,34 @@ describe("loader host plugin", function()
 		expect.eq(applied.b, 1)
 	end)
 
-	it("settles the barrier at once when nothing is deferred", function()
+	it("settles the barrier with start_deferred when nothing is deferred", function()
 		local _, loader = setup({ a = { name = "a", apply = function() end } })
 		loader:apply_rows({ { id = "a", name = "a", config = {}, startup = "eager" } }):await()
-		loader:deferred():await()
 		loader:start_deferred():await()
+		loader:deferred():await()
 		expect.eq(byId(loader:dump()).a.state, "ACTIVE")
+	end)
+
+	-- startup applies rows in more than one call (built-ins first, then the user's): a deferred
+	-- row of a later call is held too
+	it("holds a deferred row of a later startup call", function()
+		local applied = {}
+		local function def(name)
+			return {
+				name = name,
+				apply = function()
+					applied[name] = true
+				end,
+			}
+		end
+		local _, loader = setup({ a = def("a"), u = def("u") })
+		local a = { id = "a", name = "a", config = {}, startup = "eager" }
+		local u = { id = "u", name = "u", config = {}, startup = "deferred" }
+		loader:apply_rows({ a }):await()
+		loader:apply_rows({ a, u }):await()
+		expect.eq(applied.u, nil)
+		expect.eq(byId(loader:dump()).u.state, "DEFERRED")
+		loader:start_deferred():await()
+		expect.eq(applied.u, true)
 	end)
 end)

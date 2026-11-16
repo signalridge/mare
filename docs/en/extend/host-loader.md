@@ -43,7 +43,7 @@ refused definitions after the rows, with the reason, and they never run.
 | `loader:apply_rows(rows)` | startup, `/reload config` | The tree follows `rows`. New rows start. Removed and disabled rows are disposed, and their cleanups are awaited. A row whose config changed updates its fiber with the new config. Other fibers are left alone. A fiber that had failed before the call is updated once with its config. |
 | `loader:replace(name, component)` | `/reload plugin <name>` | Replaces the running definition, and its fibers restart on the new one. If the new definition fails to apply, the old one is put back and the future raises the error. |
 | `loader:start_deferred()` | the host, once ready | Starts the rows held back at startup (`startup = "deferred"`): after the TUI's `ui/ready`, after `app/ready` in `-p`, at once under RPC and ACP. The rows already running are left alone. Later calls do nothing. |
-| `loader:deferred()` | service lookups | A future that settles once the deferred rows have started, or at once when nothing was deferred. |
+| `loader:deferred()` | service lookups | A future that settles once `start_deferred()` has run. The kernel waits on it only when some row is deferred. |
 | `loader:dump()` | `mare plugins`, `/plugins` | One item per row: origin, path, overrides, disabled, the fiber state, the services a pending plugin still waits for (`missing`), the services it provides and its effect count. Then the refused definitions. |
 
 `apply_rows` and `replace` return a cordis Future; `:await()` it.

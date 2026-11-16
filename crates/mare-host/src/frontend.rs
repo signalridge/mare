@@ -26,6 +26,8 @@ impl Host {
         {
             mare_binding::exec_gate::check_unpoisoned(self.lua())?;
         }
+        // CK-2 §13: a deferred plugin's service is waited for, not reported missing
+        self.kernel.await_deferred_service(service).await;
         let (f, a) = self.resolve_service_call(service, method, args)?;
         Ok(f.call_async::<MultiValue>(a).await?)
     }
@@ -40,6 +42,8 @@ impl Host {
     /// Call `service:method(...)` with the root ctx as caller inside an `ephemeral-read-only`
     /// frozen execution context (read-only, no network).
     pub async fn call_service_ephemeral(&self, service: &str, method: &str, args: MultiValue) -> Result<MultiValue> {
+        // CK-2 §13: a deferred plugin's service is waited for, not reported missing
+        self.kernel.await_deferred_service(service).await;
         let (f, a) = self.resolve_service_call(service, method, args)?;
         Ok(mare_binding::exec_ctx::run_host_ephemeral_query(self.lua(), &self.cwd, f, a).await?)
     }

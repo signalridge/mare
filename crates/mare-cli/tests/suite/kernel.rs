@@ -10,6 +10,7 @@ mod ck2_semantics;
 #[path = "kernel_contracts.rs"]
 mod contracts;
 mod cordis_contexts;
+mod deferred;
 mod events_and_timers;
 mod lifecycle;
 mod lua_params;

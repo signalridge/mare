@@ -170,14 +170,10 @@ function MareLoader:apply_rows(rows)
 				eager[#eager + 1] = row
 			end
 		end
-		if #held == 0 then
-			self._phase = "running"
-			self._all = nil
-			self._settleDeferred()
-		else
-			self._all = rows
-			rows = eager
-		end
+		-- the phase ends only with start_deferred(): startup may apply rows in several calls
+		-- (built-ins first, then the user's), and a later call can hold rows an earlier one did not
+		self._all = rows
+		rows = eager
 	end
 	return async(self, function()
 		applyRows(self, rows)
@@ -207,7 +203,8 @@ function MareLoader:start_deferred()
 	end)
 end
 
--- The barrier: settles once the deferred rows have started (or at once when nothing was held).
+-- The barrier: settles once start_deferred() has run (the Rust side does not wait on it when no
+-- row is deferred, Kernel::deferred_pending).
 function MareLoader:deferred()
 	return self._deferred
 end
