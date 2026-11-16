@@ -211,10 +211,19 @@ def compute_median_floor(floors: dict[str, float]) -> float:
     return float(statistics.median(floors.values()))
 
 
+def check_completeness(floors: dict[str, float], all_sources: list[str]) -> list[str]:
+    return [
+        f"completeness: {path} is not registered in floors (every tracked source file must be registered)"
+        for path in all_sources
+        if path not in floors
+    ]
+
+
 def check_ratchet(
     current_floors: dict[str, float],
     prev_floors: dict[str, float],
     existing_sources: set[str] | None = None,
+    prev_sources: set[str] | None = None,
 ) -> list[str]:
     errors: list[str] = []
     for path, prev_val in sorted(prev_floors.items()):
@@ -235,6 +244,8 @@ def check_ratchet(
     for path, curr_val in sorted(current_floors.items()):
         if path in prev_floors:
             continue
+        if prev_sources is not None and path in prev_sources:
+            continue
         if existing_sources is not None and path not in existing_sources:
             continue
         if curr_val + 1e-9 < baseline_median:
@@ -249,12 +260,17 @@ def check_coverage(
     floors: dict[str, float],
     all_sources: list[str],
     prev_floors: dict[str, float] | None = None,
+    prev_sources: set[str] | None = None,
 ) -> tuple[list[str], float]:
     median_floor = compute_median_floor(prev_floors if prev_floors is not None else floors)
     failures: list[str] = []
     for path in all_sources:
         actual = measured.get(path, 0.0)
-        is_new_against_baseline = prev_floors is not None and path not in prev_floors
+        is_new_against_baseline = (
+            prev_floors is not None
+            and path not in prev_floors
+            and (prev_sources is None or path not in prev_sources)
+        )
         if is_new_against_baseline:
             registered = floors.get(path)
             if registered is not None and registered + 1e-9 >= median_floor:
@@ -947,6 +963,52 @@ class CoverageFloorsSelfTests(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     parse_lua_cov_dir(cov_dir, root, ["crates/mare-plugin/preset/demo.lua"])
 
+    def test_repo_sources_all_registered(self) -> None:
+        self.assertTrue(DEFAULT_FLOORS_PATH.exists(), f"missing {DEFAULT_FLOORS_PATH}")
+        floors = load_floors(DEFAULT_FLOORS_PATH)
+        all_sources = discover_all_sources(REPO_ROOT)
+        missing = [path for path in all_sources if path not in floors]
+        self.assertEqual(missing, [], f"unregistered source files in {DEFAULT_FLOORS_PATH}: {missing}")
+
+    def test_check_registered_cli_fails_when_source_unregistered(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            rs_a = root / "crates" / "a" / "src" / "lib.rs"
+            rs_a.parent.mkdir(parents=True)
+            rs_a.write_text("pub fn a() {}\n", encoding="utf-8")
+            lua_b = root / "crates" / "mare-plugin" / "preset" / "b.lua"
+            lua_b.parent.mkdir(parents=True)
+            lua_b.write_text("return 1\n", encoding="utf-8")
+
+            floors_path = root / ".config" / "coverage-floors.toml"
+            write_floors_toml(floors_path, {"crates/a/src/lib.rs": 80.0})
+
+            err_buf = tempfile.SpooledTemporaryFile(mode="w+")
+            out_buf = tempfile.SpooledTemporaryFile(mode="w+")
+            orig_out, orig_err = sys.stdout, sys.stderr
+            try:
+                sys.stdout, sys.stderr = out_buf, err_buf
+                rc = main(["--check-registered", "--floors", str(floors_path)], repo_root=root)
+            finally:
+                sys.stdout, sys.stderr = orig_out, orig_err
+            err_buf.seek(0)
+            err = err_buf.read()
+            self.assertEqual(rc, 1, msg=f"expected --check-registered to fail on unregistered lua file; stderr={err}")
+            self.assertIn("crates/mare-plugin/preset/b.lua", err)
+
+            write_floors_toml(
+                floors_path,
+                {"crates/a/src/lib.rs": 80.0, "crates/mare-plugin/preset/b.lua": 90.0},
+            )
+            err_buf = tempfile.SpooledTemporaryFile(mode="w+")
+            out_buf = tempfile.SpooledTemporaryFile(mode="w+")
+            try:
+                sys.stdout, sys.stderr = out_buf, err_buf
+                rc = main(["--check-registered", "--floors", str(floors_path)], repo_root=root)
+            finally:
+                sys.stdout, sys.stderr = orig_out, orig_err
+            self.assertEqual(rc, 0)
+
 
 def main(argv: list[str] | None = None, repo_root: Path | None = None) -> int:
     effective_root = REPO_ROOT if repo_root is None else repo_root
@@ -959,12 +1021,35 @@ def main(argv: list[str] | None = None, repo_root: Path | None = None) -> int:
     parser.add_argument("--lua-cov-dir", type=Path, default=None)
     parser.add_argument("--run", action="store_true", help="Run cargo llvm-cov + Lua coverage")
     parser.add_argument("--write-floors", action="store_true", help="Write/ratchet floors TOML")
+    parser.add_argument(
+        "--check-registered",
+        action="store_true",
+        help="Verify every tracked Rust/Lua source file is registered in floors",
+    )
     args = parser.parse_args(argv)
 
     if args.self_test:
         suite = unittest.defaultTestLoader.loadTestsFromTestCase(CoverageFloorsSelfTests)
         result = unittest.TextTestRunner(verbosity=2).run(suite)
         return 0 if result.wasSuccessful() else 1
+
+    if args.check_registered:
+        if not args.floors.exists():
+            print(f"coverage floors file missing: {args.floors}", file=sys.stderr)
+            return 1
+        all_sources = discover_all_sources(effective_root)
+        floors = load_floors(args.floors)
+        missing_errors = check_completeness(floors, all_sources)
+        if missing_errors:
+            print(
+                f"coverage floors completeness FAILED ({len(missing_errors)} unregistered files):",
+                file=sys.stderr,
+            )
+            for err in missing_errors:
+                print(f"  - {err}", file=sys.stderr)
+            return 1
+        print(f"coverage floors completeness OK: {len(all_sources)} tracked source files registered")
+        return 0
 
     try:
         if args.run:
@@ -1009,22 +1094,24 @@ def main(argv: list[str] | None = None, repo_root: Path | None = None) -> int:
         return 1
 
     effective_prev_floors = prev_floors
+    prev_sources: set[str] | None = git_list_sources(effective_root, effective_ref) if effective_ref is not None else None
     if effective_prev_floors is None and effective_ref is not None:
-        base_sources = git_list_sources(effective_root, effective_ref)
-        if base_sources:
-            effective_prev_floors = {path: val for path, val in floors.items() if path in base_sources}
+        if prev_sources:
+            effective_prev_floors = {path: val for path, val in floors.items() if path in prev_sources}
 
     ratchet_errors: list[str] = []
     if effective_prev_floors is not None:
-        ratchet_errors = check_ratchet(floors, effective_prev_floors, set(all_sources))
+        ratchet_errors = check_ratchet(floors, effective_prev_floors, set(all_sources), prev_sources=prev_sources)
     else:
-        for path in all_sources:
-            if path not in floors:
-                ratchet_errors.append(
-                    f"ratchet: {path} is not registered in floors (every source file must be registered)"
-                )
+        ratchet_errors = check_completeness(floors, all_sources)
 
-    failures, median_floor = check_coverage(measured, floors, all_sources, prev_floors=effective_prev_floors)
+    failures, median_floor = check_coverage(
+        measured,
+        floors,
+        all_sources,
+        prev_floors=effective_prev_floors,
+        prev_sources=prev_sources,
+    )
     all_errors = ratchet_errors + failures
     if all_errors:
         print(

@@ -788,7 +788,7 @@ class AcceptanceCounterProofTests(unittest.TestCase):
             self.assertIn(": FAIL", stale.stdout)
 
     @unittest.skipIf(WINDOWS, "coverage floors step is Linux only")
-    def test_coverage_floors_failure_is_advisory_warn(self):
+    def test_coverage_floors_failure_blocks_acceptance(self):
         with tempfile.TemporaryDirectory() as root:
             root = Path(root)
             scripts = root / "scripts"
@@ -852,9 +852,10 @@ class AcceptanceCounterProofTests(unittest.TestCase):
                 text=True,
                 timeout=10,
             )
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertIn("advisory only; not blocking", result.stderr)
-            self.assertIn("| coverage floors | warn |", result.stdout)
+            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertNotIn("advisory only; not blocking", result.stderr)
+            self.assertIn("| coverage floors | FAIL |", result.stdout)
+            self.assertIn(": FAIL", result.stdout)
 
     def test_advisory_ui_ratchet_failure_warns_without_failing_acceptance(self):
         with tempfile.TemporaryDirectory() as root:
