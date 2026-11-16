@@ -5,7 +5,7 @@ Stdlib-only helper for `just record`. Starts a local HTTP proxy pointing at
 `https://opencode.ai/inference/go` (or `--upstream`), injects `OPENCODE_API_KEY`
 only in memory on upstream requests (never printed, logged, or written to disk),
 drives a multi-turn `mare --rpc` session (tool call -> compaction -> resume),
-and writes sanitized SSE fixtures to `crates/mare-cli/tests/fixtures/recorded/`.
+and writes sanitized SSE fixtures to `crates/mare-cli/tests/fixtures/replay/`.
 """
 
 from __future__ import annotations
@@ -26,8 +26,13 @@ import unittest
 import urllib.parse
 
 DEFAULT_UPSTREAM = "https://opencode.ai/inference/go"
-DEFAULT_OUT_DIR = "crates/mare-cli/tests/fixtures/recorded"
+DEFAULT_OUT_DIR = "crates/mare-cli/tests/fixtures/replay"
 SANITIZED_ISO_TS = "1970-01-01T00:00:00Z"
+PROMPT_TURN_1 = (
+    "请使用 read 工具读取相对路径 corpus.txt（不要传绝对路径），"
+    "简短用中文总结其中包含的中文测试句和最后一行行号。"
+)
+PROMPT_TURN_2 = "请用中文简短确认会话已恢复。"
 
 AUTH_HEADER_NAMES = frozenset(
     {"authorization", "x-api-key", "proxy-authorization", "cookie", "set-cookie"}
@@ -284,6 +289,35 @@ class RpcSession:
         )
         self._next_id = 0
         self.session_id: str | None = None
+        self._completed_turns: list[tuple[str | None, object]] = []
+
+    def _read_frame(self, context: str) -> dict[str, object]:
+        assert self.proc.stdout is not None
+        line = self.proc.stdout.readline()
+        if not line:
+            stderr = self.proc.stderr.read() if self.proc.stderr else ""
+            raise RuntimeError(f"mare --rpc closed stdout waiting for {context}: {stderr}")
+        frame = json.loads(line)
+        self._observe_notification(frame)
+        return frame
+
+    def _observe_notification(self, frame: dict[str, object]) -> None:
+        if frame.get("method") != "event":
+            return
+        params = frame.get("params")
+        if not isinstance(params, dict):
+            return
+        ev_type = params.get("type")
+        if ev_type in ("session/changed", "session/start"):
+            data = params.get("data")
+            if isinstance(data, dict) and isinstance(data.get("id"), str) and data["id"]:
+                self.session_id = data["id"]
+        sid = params.get("sessionId")
+        if isinstance(sid, str) and sid:
+            self.session_id = sid
+        if ev_type == "agent/end":
+            tid = params.get("turnId")
+            self._completed_turns.append((tid if isinstance(tid, str) else None, params.get("data")))
 
     def call(self, method: str, params: dict[str, object] | None = None) -> object:
         self._next_id += 1
@@ -295,31 +329,44 @@ class RpcSession:
             "params": params or {},
         }
         assert self.proc.stdin is not None
-        assert self.proc.stdout is not None
         self.proc.stdin.write(json.dumps(msg) + "\n")
         self.proc.stdin.flush()
 
         while True:
-            line = self.proc.stdout.readline()
-            if not line:
-                stderr = self.proc.stderr.read() if self.proc.stderr else ""
-                raise RuntimeError(
-                    f"mare --rpc closed stdout waiting for {method}: {stderr}"
-                )
-            frame = json.loads(line)
-            if frame.get("method") == "session" and isinstance(frame.get("params"), dict):
-                sid = frame["params"].get("id")
-                if isinstance(sid, str) and sid:
-                    self.session_id = sid
+            frame = self._read_frame(method)
             if frame.get("id") == req_id:
                 if "error" in frame:
                     raise RuntimeError(f"RPC {method} error: {frame['error']}")
                 res = frame.get("result")
                 if isinstance(res, dict):
-                    sid = res.get("sessionId")
+                    sid = res.get("session_id") or res.get("id")
                     if isinstance(sid, str) and sid:
                         self.session_id = sid
                 return res
+
+    def run_turn(self, text: str) -> object:
+        """Send `prompt` and wait until `agent/end` confirms turn completion."""
+        self._completed_turns.clear()
+        res = self.call("prompt", {"text": text})
+        turn_id = res.get("turnId") if isinstance(res, dict) and isinstance(res.get("turnId"), str) else None
+        settled = isinstance(res, dict) and res.get("result") is not None
+
+        end_data: object = None
+        while not settled:
+            for idx, (ev_tid, data) in enumerate(self._completed_turns):
+                if turn_id is None or ev_tid is None or ev_tid == turn_id:
+                    end_data = data
+                    self._completed_turns.pop(idx)
+                    settled = True
+                    break
+            if not settled:
+                self._read_frame("agent/end")
+
+        if isinstance(end_data, dict) and (
+            end_data.get("error") or end_data.get("termination_reason") == "error"
+        ):
+            raise RuntimeError(f"prompt turn failed: {end_data}")
+        return end_data if end_data is not None else res
 
     def close(self) -> None:
         try:
@@ -345,26 +392,51 @@ def write_mare_config(mare_home: pathlib.Path, proxy_base: str, route: str) -> N
 
 
 def prepare_workspace(workspace: pathlib.Path) -> None:
-    lines = ["Project notes for recorded session:"]
-    for i in range(1, 21):
-        lines.append(f"item {i:02d}: alpha-beta-gamma-{i:04d}")
-    (workspace / "notes.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    lines = ["中文跨字节边界测试：你好世界，协议回放验证。"]
+    for i in range(1, 141):
+        lines.append(f"line {i:03d}: 边界数据_alpha_beta_gamma_0123456789abcdef")
+    (workspace / "corpus.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 def find_mare_bin(explicit: str | None) -> str:
     if explicit:
-        return explicit
+        p = pathlib.Path(explicit)
+        if p.is_file():
+            return str(p.resolve())
+        found = shutil.which(explicit)
+        if found:
+            return str(pathlib.Path(found).resolve())
+        raise FileNotFoundError(f"mare binary not found: {explicit}")
     target_dir = pathlib.Path(os.environ.get("CARGO_TARGET_DIR", "target"))
     for candidate in (
         target_dir / "debug" / "mare",
         target_dir / "release" / "mare",
     ):
         if candidate.is_file():
-            return str(candidate)
+            return str(candidate.resolve())
     found = shutil.which("mare")
     if found:
-        return found
+        return str(pathlib.Path(found).resolve())
     raise FileNotFoundError("could not find mare binary; build with `cargo build -p mare-cli`")
+
+
+def validate_replay_corpus(corpus: object) -> None:
+    """Validate that `corpus` matches `ReplayCorpus` in `replay_corpus.rs`."""
+    if not isinstance(corpus, dict):
+        raise ValueError("corpus must be a JSON object")
+    for key in ("provider", "model", "route"):
+        val = corpus.get(key)
+        if not isinstance(val, str) or not val:
+            raise ValueError(f"corpus.{key} must be a non-empty string")
+    turns = corpus.get("turns")
+    if not isinstance(turns, list) or len(turns) != 2:
+        raise ValueError("corpus.turns must be a 2-element list (initial + resume)")
+    for idx, turn in enumerate(turns):
+        if not isinstance(turn, dict) or set(turn.keys()) != {"responses"}:
+            raise ValueError(f"corpus.turns[{idx}] must only contain 'responses'")
+        resps = turn.get("responses")
+        if not isinstance(resps, list) or not resps or not all(isinstance(r, str) and r for r in resps):
+            raise ValueError(f"corpus.turns[{idx}].responses must be a non-empty list of strings")
 
 
 def record_session(args: argparse.Namespace) -> pathlib.Path:
@@ -397,26 +469,21 @@ def record_session(args: argparse.Namespace) -> pathlib.Path:
                 "auto",
                 "--model",
                 model_ref,
+                "--effort",
+                "high",
             ]
 
             # Turn 1: tool call + compaction in a single live session.
             rpc1 = RpcSession(base_argv, env, workspace)
             try:
                 rpc1.call("initialize")
-                proxy.set_phase("tool_call")
-                rpc1.call(
-                    "prompt",
-                    {
-                        "text": (
-                            "Use the read tool to read notes.txt (relative path) "
-                            "and summarize it in one sentence."
-                        )
-                    },
-                )
+                rpc1.call("session.new")
+                proxy.set_phase("turn_1")
+                rpc1.run_turn(PROMPT_TURN_1)
                 proxy.set_phase("compact")
                 rpc1.call(
                     "compact",
-                    {"instructions": "Preserve the summary of notes.txt."},
+                    {"instructions": "Preserve the summary of corpus.txt."},
                 )
                 session_id = rpc1.session_id
             finally:
@@ -429,11 +496,8 @@ def record_session(args: argparse.Namespace) -> pathlib.Path:
             rpc2 = RpcSession([*base_argv, "--resume", session_id], env, workspace)
             try:
                 rpc2.call("initialize")
-                proxy.set_phase("resume")
-                rpc2.call(
-                    "prompt",
-                    {"text": "Confirm what you remember from notes.txt in one sentence."},
-                )
+                proxy.set_phase("turn_2")
+                rpc2.run_turn(PROMPT_TURN_2)
             finally:
                 rpc2.close()
 
@@ -442,9 +506,9 @@ def record_session(args: argparse.Namespace) -> pathlib.Path:
         proxy.stop()
 
     turns = [
-        {"phase": name, "responses": [entry["sse"] for entry in entries]}
-        for name, entries in phases.items()
-        if entries
+        {"responses": [str(entry["sse"]) for entry in phases[name]]}
+        for name in ("turn_1", "turn_2")
+        if phases.get(name)
     ]
     corpus = {
         "provider": "opencode-go",
@@ -452,6 +516,7 @@ def record_session(args: argparse.Namespace) -> pathlib.Path:
         "route": args.route,
         "turns": turns,
     }
+    validate_replay_corpus(corpus)
     out_dir = pathlib.Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     out_path = out_dir / f"opencode-go-{args.model}.json"
@@ -542,6 +607,228 @@ class RecordSelfTests(unittest.TestCase):
             self.assertIn("[REDACTED]", clean_sse)
         finally:
             proxy.stop()
+            upstream.shutdown()
+            upstream.server_close()
+
+    def test_find_mare_bin_resolves_relative_path(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="mare-bin-test-") as tmp:
+            bin_path = pathlib.Path(tmp) / "mare"
+            bin_path.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            rel = os.path.relpath(bin_path, pathlib.Path.cwd())
+            resolved = find_mare_bin(rel)
+            self.assertTrue(os.path.isabs(resolved))
+            self.assertEqual(resolved, str(bin_path.resolve()))
+
+    def _start_mock_anthropic_upstream(
+        self, secret: str, raw_sid: str
+    ) -> tuple[http.server.ThreadingHTTPServer, list[str]]:
+        sse_tool_use = (
+            'event: message_start\n'
+            f'data: {{"type":"message_start","message":{{"id":"msg_1","type":"message","role":"assistant","model":"glm-5.3-flash","content":[],"stop_reason":null,"stop_sequence":null,"usage":{{"input_tokens":10,"output_tokens":0,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}}}}}\n\n'
+            'event: content_block_start\n'
+            'data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"read","input":{}}}\n\n'
+            'event: content_block_delta\n'
+            'data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\\"path\\": \\"corpus.txt\\"}"}}\n\n'
+            'event: content_block_stop\n'
+            'data: {"type":"content_block_stop","index":0}\n\n'
+            'event: message_delta\n'
+            'data: {"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"input_tokens":10,"output_tokens":12}}\n\n'
+            'event: message_stop\n'
+            'data: {"type":"message_stop"}\n\n'
+        )
+        sse_text = (
+            'event: message_start\n'
+            f'data: {{"type":"message_start","message":{{"id":"msg_2","type":"message","role":"assistant","model":"glm-5.3-flash","content":[],"stop_reason":null,"stop_sequence":null,"usage":{{"input_tokens":20,"output_tokens":0,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}}}}}\n\n'
+            'event: content_block_start\n'
+            'data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}\n\n'
+            'event: content_block_delta\n'
+            f'data: {{"type":"content_block_delta","index":0,"delta":{{"type":"text_delta","text":"中文总结：已读取 corpus.txt (sid={raw_sid} key={secret})"}}}}\n\n'
+            'event: content_block_stop\n'
+            'data: {"type":"content_block_stop","index":0}\n\n'
+            'event: message_delta\n'
+            'data: {"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"input_tokens":20,"output_tokens":15}}\n\n'
+            'event: message_stop\n'
+            'data: {"type":"message_stop"}\n\n'
+        )
+        sse_compact = (
+            'event: message_start\n'
+            'data: {"type":"message_start","message":{"id":"msg_3","type":"message","role":"assistant","model":"glm-5.3-flash","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":15,"output_tokens":0,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}}\n\n'
+            'event: content_block_start\n'
+            'data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}\n\n'
+            'event: content_block_delta\n'
+            'data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Compacted summary of corpus.txt."}}\n\n'
+            'event: content_block_stop\n'
+            'data: {"type":"content_block_stop","index":0}\n\n'
+            'event: message_delta\n'
+            'data: {"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"input_tokens":15,"output_tokens":8}}\n\n'
+            'event: message_stop\n'
+            'data: {"type":"message_stop"}\n\n'
+        )
+        sse_resume = (
+            'event: message_start\n'
+            'data: {"type":"message_start","message":{"id":"msg_4","type":"message","role":"assistant","model":"glm-5.3-flash","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":25,"output_tokens":0,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}}\n\n'
+            'event: content_block_start\n'
+            'data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}\n\n'
+            'event: content_block_delta\n'
+            'data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"会话已恢复确认。"}}\n\n'
+            'event: content_block_stop\n'
+            'data: {"type":"content_block_stop","index":0}\n\n'
+            'event: message_delta\n'
+            'data: {"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"input_tokens":25,"output_tokens":10}}\n\n'
+            'event: message_stop\n'
+            'data: {"type":"message_stop"}\n\n'
+        )
+        queue = [sse_tool_use, sse_text, sse_compact, sse_resume]
+        lock = threading.Lock()
+        seen_paths: list[str] = []
+
+        class Upstream(http.server.BaseHTTPRequestHandler):
+            def do_POST(self) -> None:  # noqa: N802
+                length = int(self.headers.get("Content-Length", "0") or "0")
+                _ = self.rfile.read(length)
+                with lock:
+                    seen_paths.append(self.path)
+                    body = queue.pop(0) if queue else sse_resume
+                payload = body.encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def log_message(self, format: str, *args: object) -> None:
+                return
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Upstream)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        return srv, seen_paths
+
+    def test_recording_flow_end_to_end_mock_rpc(self) -> None:
+        secret = "sk-live-secret-token-9876543210"
+        raw_sid = "019abcde-1234-7000-8000-000000000099"
+        upstream, _ = self._start_mock_anthropic_upstream(secret, raw_sid)
+        mock_script = (
+            '#!/usr/bin/env python3\n'
+            'import http.client, json, os, pathlib, re, sys, threading, time, urllib.parse\n'
+            'args = sys.argv[1:]\n'
+            'resume_sid = args[args.index("--resume") + 1] if "--resume" in args else None\n'
+            'cfg = (pathlib.Path(os.environ["MARE_HOME"]) / "config" / "init.lua").read_text()\n'
+            'base_url = re.search(r\'base_url = "([^"]+)"\', cfg).group(1)\n'
+            'u = urllib.parse.urlsplit(base_url)\n'
+            'log_path = pathlib.Path(os.environ["MARE_HOME"]) / "rpc_calls.log"\n'
+            'busy = False\n'
+            'lock = threading.Lock()\n'
+            'def emit(obj):\n'
+            '    with lock:\n'
+            '        sys.stdout.write(json.dumps(obj) + "\\n")\n'
+            '        sys.stdout.flush()\n'
+            'def post_sse():\n'
+            '    conn = http.client.HTTPConnection(u.hostname, u.port, timeout=10)\n'
+            '    conn.request("POST", "/anthropic/v1/messages", body=b"{}", headers={"x-opencode-session": ' + repr(raw_sid) + '})\n'
+            '    r = conn.getresponse(); r.read(); conn.close()\n'
+            'for line in sys.stdin:\n'
+            '    req = json.loads(line)\n'
+            '    m, rid = req["method"], req["id"]\n'
+            '    with log_path.open("a") as f: f.write(m + "\\n")\n'
+            '    if m == "initialize":\n'
+            '        res = {"protocolVersion": "1", "server": {"name": "mock", "version": "0"}, "capabilities": {"methods": []}}\n'
+            '        if resume_sid: res["session_id"] = resume_sid\n'
+            '        emit({"jsonrpc": "2.0", "id": rid, "result": res})\n'
+            '    elif m == "session.new":\n'
+            '        emit({"jsonrpc": "2.0", "id": rid, "result": {"session_id": ' + repr(raw_sid) + '}})\n'
+            '    elif m == "prompt":\n'
+            '        busy = True\n'
+            '        tid = "t2" if resume_sid else "t1"\n'
+            '        emit({"jsonrpc": "2.0", "id": rid, "result": {"started": True, "queued": False, "turnId": tid}})\n'
+            '        def run_bg():\n'
+            '            global busy\n'
+            '            post_sse()\n'
+            '            if not resume_sid: post_sse()\n'
+            '            time.sleep(0.05)\n'
+            '            busy = False\n'
+            '            emit({"jsonrpc": "2.0", "method": "event", "params": {"type": "agent/end", "turnId": tid, "data": {"text": "ok"}}})\n'
+            '        threading.Thread(target=run_bg, daemon=True).start()\n'
+            '    elif m == "compact":\n'
+            '        if busy:\n'
+            '            emit({"jsonrpc": "2.0", "id": rid, "error": {"code": -32603, "message": "agent is busy; cannot compact"}})\n'
+            '        else:\n'
+            '            post_sse()\n'
+            '            emit({"jsonrpc": "2.0", "id": rid, "result": {"ok": True}})\n'
+            '    elif m == "shutdown":\n'
+            '        emit({"jsonrpc": "2.0", "id": rid, "result": {"ok": True}})\n'
+            '        break\n'
+        )
+        try:
+            with tempfile.TemporaryDirectory(prefix="mare-e2e-mock-") as tmp:
+                tmp_path = pathlib.Path(tmp)
+                mock_bin = tmp_path / "mock-mare"
+                mock_bin.write_text(mock_script, encoding="utf-8")
+                mock_bin.chmod(0o755)
+                out_dir = tmp_path / "replay"
+                rel_bin = os.path.relpath(mock_bin, pathlib.Path.cwd())
+                old_key = os.environ.get("OPENCODE_API_KEY")
+                os.environ["OPENCODE_API_KEY"] = secret
+                try:
+                    ns = argparse.Namespace(
+                        model="glm-5.3-flash",
+                        route="anthropic",
+                        upstream=f"http://127.0.0.1:{upstream.server_address[1]}",
+                        out_dir=str(out_dir),
+                        mare_bin=rel_bin,
+                    )
+                    out_path = record_session(ns)
+                finally:
+                    if old_key is None:
+                        os.environ.pop("OPENCODE_API_KEY", None)
+                    else:
+                        os.environ["OPENCODE_API_KEY"] = old_key
+
+                corpus = json.loads(out_path.read_text(encoding="utf-8"))
+                validate_replay_corpus(corpus)
+                self.assertEqual(len(corpus["turns"][0]["responses"]), 2)
+                self.assertEqual(len(corpus["turns"][1]["responses"]), 1)
+                serialized = json.dumps(corpus)
+                self.assertNotIn(secret, serialized)
+                self.assertNotIn(raw_sid, serialized)
+                self.assertIn("sess_recorded_001", serialized)
+        finally:
+            upstream.shutdown()
+            upstream.server_close()
+
+    def test_recording_flow_with_real_mare_if_built(self) -> None:
+        try:
+            mare_bin = find_mare_bin(None)
+        except FileNotFoundError:
+            self.skipTest("mare binary not built")
+        secret = "sk-live-secret-token-real-mare"
+        raw_sid = "019abcde-1234-7000-8000-0000000000aa"
+        upstream, seen_paths = self._start_mock_anthropic_upstream(secret, raw_sid)
+        try:
+            with tempfile.TemporaryDirectory(prefix="mare-e2e-real-") as tmp:
+                out_dir = pathlib.Path(tmp) / "replay"
+                old_key = os.environ.get("OPENCODE_API_KEY")
+                os.environ["OPENCODE_API_KEY"] = secret
+                try:
+                    ns = argparse.Namespace(
+                        model="glm-5.3-flash",
+                        route="anthropic",
+                        upstream=f"http://127.0.0.1:{upstream.server_address[1]}",
+                        out_dir=str(out_dir),
+                        mare_bin=mare_bin,
+                    )
+                    out_path = record_session(ns)
+                finally:
+                    if old_key is None:
+                        os.environ.pop("OPENCODE_API_KEY", None)
+                    else:
+                        os.environ["OPENCODE_API_KEY"] = old_key
+
+                corpus = json.loads(out_path.read_text(encoding="utf-8"))
+                validate_replay_corpus(corpus)
+                self.assertGreaterEqual(len(seen_paths), 3)
+                serialized = json.dumps(corpus)
+                self.assertNotIn(secret, serialized)
+        finally:
             upstream.shutdown()
             upstream.server_close()
 

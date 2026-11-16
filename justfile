@@ -132,7 +132,7 @@ live *args:
         cargo test -p mare-cli --test all -- --ignored --nocapture live:: {{args}}
     fi
 
-# record sanitized opencode-go SSE fixtures (tool call, compaction, session resume) into crates/mare-cli/tests/fixtures/recorded/
+# record sanitized opencode-go SSE fixtures (tool call, compaction, session resume) into crates/mare-cli/tests/fixtures/replay/
 record *args:
     #!/usr/bin/env bash
     set -euo pipefail
