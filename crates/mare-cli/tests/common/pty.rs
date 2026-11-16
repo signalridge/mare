@@ -71,7 +71,8 @@ impl MareCmd {
             .collect();
         env.push(("MARE_HOME".into(), home_path.as_os_str().into()));
         let allow_live = env.iter().any(|(k, v)| k == "MARE_TEST_ALLOW_LIVE" && v == "1");
-        if !allow_live && !env.iter().any(|(k, _)| k == "MARE_TEST_OFFLINE") {
+        if !allow_live {
+            env.retain(|(key, _)| key != "MARE_TEST_OFFLINE");
             env.push(("MARE_TEST_OFFLINE".into(), "1".into()));
         }
         for name in ["TMPDIR", "TMP", "TEMP"] {
@@ -587,12 +588,12 @@ mod tests {
         let removed = MareCmd::new().env_remove("MARE_TEST_OFFLINE");
         assert_eq!(removed.env_value("MARE_TEST_OFFLINE"), None);
 
-        let preserved = MareCmd::new_with_env([
+        let forced = MareCmd::new_with_env([
             (OsString::from("MARE_TEST_OFFLINE"), OsString::from("0")),
             (OsString::from("MARE_UNRELATED"), OsString::from("drop-me")),
         ]);
-        assert_eq!(preserved.env_value("MARE_TEST_OFFLINE"), Some(OsStr::new("0")));
-        assert_eq!(preserved.env_value("MARE_UNRELATED"), None);
+        assert_eq!(forced.env_value("MARE_TEST_OFFLINE"), Some(OsStr::new("1")));
+        assert_eq!(forced.env_value("MARE_UNRELATED"), None);
 
         let live = MareCmd::new_with_env([(OsString::from("MARE_TEST_ALLOW_LIVE"), OsString::from("1"))]);
         assert_eq!(live.env_value("MARE_TEST_ALLOW_LIVE"), Some(OsStr::new("1")));
