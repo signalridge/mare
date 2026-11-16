@@ -1160,8 +1160,9 @@ async fn web_fetch_proxy_pins_ip_across_http_https_redirects_and_fake_ip() {
 
 #[tokio::test]
 async fn web_fetch_enforces_size_and_timeout_bounds_and_closes_connections() {
-    // 参考测试：deepseek-harness/packages/web/web-fetch-http/tests/fetch-http.spec.ts:441,
-    // codex-rs/network-proxy/src/body_budget_tests.rs:10
+    // 参考测试：deepseek-harness/packages/web/web-fetch-http/tests/fetch-http.spec.ts:441,473,
+    // codex-rs/network-proxy/src/body_budget_tests.rs:10,86,
+    // kimi-code/packages/agent-core-v2/test/app/capability/host.test.ts:72
     // - Declared Content-Length > max_response_bytes -> WEB_FETCH_TOO_LARGE
     // - Chunked stream > max_response_bytes -> truncated=true, <= max_response_bytes, early server close
     // - Stalled headers -> WEB_FETCH_TIMEOUT + verified EOF/close
@@ -1299,12 +1300,10 @@ async fn web_fetch_enforces_size_and_timeout_bounds_and_closes_connections() {
             let _ = body_closed_tx.send(res);
         });
 
-        // 5. Cancelled mid-body -> WEB_ABORTED & close
+        // 5. Cancelled mid-body -> WEB_ABORTED & close (server waits mid-body until client aborts read)
         let srv_cancel = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port_cancel = srv_cancel.local_addr().unwrap().port();
-        let cancel_ready = std::sync::Arc::new(tokio::sync::Notify::new());
-        let cancel_ready_c = cancel_ready.clone();
-        let (cancel_closed_tx, cancel_closed_rx) = tokio::sync::oneshot::channel::<Result<(), String>>();
+        let (cancel_closed_tx, mut cancel_closed_rx) = tokio::sync::oneshot::channel::<Result<(), String>>();
         tokio::spawn(async move {
             let res = async {
                 let (mut s, _) = srv_cancel.accept().await.map_err(|e| e.to_string())?;
@@ -1312,7 +1311,7 @@ async fn web_fetch_enforces_size_and_timeout_bounds_and_closes_connections() {
                 s.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 100\r\n\r\npart")
                     .await
                     .map_err(|e| e.to_string())?;
-                cancel_ready_c.notify_one();
+                s.flush().await.map_err(|e| e.to_string())?;
                 assert_peer_closed(&mut s).await
             }
             .await;
@@ -1380,26 +1379,6 @@ async fn web_fetch_enforces_size_and_timeout_bounds_and_closes_connections() {
         assert!(!ok_body && err_body.contains("WEB_FETCH_TIMEOUT"), "{err_body}");
         body_closed_rx.await.unwrap().expect("stalled-body connection did not close cleanly");
 
-        // 5. Cancel mid-body -> WEB_ABORTED + verified socket close.
-        let lua = h.lua();
-        let ctx = lua.create_table().unwrap();
-        let cancel_tok = tokio_util::sync::CancellationToken::new();
-        ctx.set("cancel", lua.create_userdata(mare_binding::task::Token(cancel_tok.clone())).unwrap()).unwrap();
-        let req = mare_shared::lua::json_to_lua(lua, &json!({ "url": format!("http://127.0.0.1:{port_cancel}/") }))
-            .unwrap();
-        let call = h.call_service_confined("web", "fetch", mlua::MultiValue::from_vec(vec![req, mlua::Value::Table(ctx)]));
-        tokio::pin!(call);
-        let cancel_res = tokio::select! {
-            r = &mut call => panic!("cancelled fetch finished before cancel signal: {r:?}"),
-            _ = tokio::time::timeout(std::time::Duration::from_secs(2), cancel_ready.notified()) => {
-                cancel_tok.cancel();
-                call.await
-            }
-        };
-        let err_cancel = cancel_res.unwrap_err().to_string();
-        assert!(err_cancel.contains("WEB_ABORTED"), "expected WEB_ABORTED, got: {err_cancel}");
-        cancel_closed_rx.await.unwrap().expect("cancelled-body connection did not close cleanly");
-
         // 6. Hanging DNS lookup must be interrupted by timeout_ms = 150ms (well under 5s delay).
         mare_binding::netauth::set_resolver_delay(Some(std::time::Duration::from_secs(5)));
         let start = std::time::Instant::now();
@@ -1419,6 +1398,152 @@ async fn web_fetch_enforces_size_and_timeout_bounds_and_closes_connections() {
         assert!(dns_elapsed < std::time::Duration::from_secs(2), "DNS wait ignored timeout_ms: {dns_elapsed:?}");
 
         h.shutdown().await;
+
+        // 5. Cancel mid-body -> verify server waits mid-body, cancellation aborts read(), and socket closes promptly
+        // without waiting for server EOF or timeout_ms (5s).
+        let mut b_cancel = env
+            .host()
+            .no_session()
+            .config(json!({
+                "plugins": {
+                    "permissions": {
+                        "enabled": true,
+                        "preset": "auto",
+                        "network": { "default": "deny", "allow": ["127.0.0.1"], "allow_local": true }
+                    },
+                    "approvals": { "policy": "never" },
+                    "web-fetch-http": { "max_response_bytes": 500, "max_output_bytes": 500, "timeout_ms": 5000 }
+                }
+            }));
+        b_cancel.opts.project_trusted = true;
+        let h_cancel = b_cancel.build().await;
+        let lua = h_cancel.lua();
+
+        let mid_body_ready = std::sync::Arc::new(tokio::sync::Notify::new());
+        let read_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let first_chunk = std::sync::Arc::new(std::sync::Mutex::new(None::<String>));
+        let second_read_err = std::sync::Arc::new(std::sync::Mutex::new(None::<String>));
+
+        let mid_body_ready_c = mid_body_ready.clone();
+        let read_calls_c = read_calls.clone();
+        let first_chunk_c = first_chunk.clone();
+        let second_read_err_c = second_read_err.clone();
+        lua.globals()
+            .set(
+                "__on_mid_body_read",
+                lua.create_function(move |_, ()| {
+                    mid_body_ready_c.notify_one();
+                    Ok(())
+                })
+                .unwrap(),
+            )
+            .unwrap();
+        lua.globals()
+            .set(
+                "__record_first_chunk",
+                lua.create_function(move |_, s: Option<String>| {
+                    *first_chunk_c.lock().unwrap() = s;
+                    Ok(())
+                })
+                .unwrap(),
+            )
+            .unwrap();
+        lua.globals()
+            .set(
+                "__record_read_call",
+                lua.create_function(move |_, ()| {
+                    Ok(read_calls_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1)
+                })
+                .unwrap(),
+            )
+            .unwrap();
+        lua.globals()
+            .set(
+                "__record_second_read_err",
+                lua.create_function(move |_, s: String| {
+                    *second_read_err_c.lock().unwrap() = Some(s);
+                    Ok(())
+                })
+                .unwrap(),
+            )
+            .unwrap();
+        lua.load(
+            r#"
+            local orig_req = mare.http.request
+            mare.http.request = function(opts)
+                local resp = orig_req(opts)
+                local proxy = {
+                    ok = resp.ok,
+                    status = resp.status,
+                    headers = resp.headers,
+                    url = resp.url,
+                }
+                function proxy:read()
+                    local n = __record_read_call()
+                    if n == 1 then
+                        local chunk = resp:read()
+                        __record_first_chunk(chunk)
+                        return chunk
+                    end
+                    if n == 2 then
+                        __on_mid_body_read()
+                        local ok, res = pcall(resp.read, resp)
+                        if not ok then
+                            __record_second_read_err(tostring(res))
+                            error(res, 0)
+                        end
+                        return res
+                    end
+                    return resp:read()
+                end
+                function proxy:close()
+                    return resp:close()
+                end
+                return proxy
+            end
+            "#,
+        )
+        .exec()
+        .unwrap();
+
+        let ctx = lua.create_table().unwrap();
+        let cancel_tok = tokio_util::sync::CancellationToken::new();
+        ctx.set("cancel", lua.create_userdata(mare_binding::task::Token(cancel_tok.clone())).unwrap()).unwrap();
+        let req = mare_shared::lua::json_to_lua(lua, &json!({ "url": format!("http://127.0.0.1:{port_cancel}/") }))
+            .unwrap();
+        let call =
+            h_cancel.call_service_confined("web", "fetch", mlua::MultiValue::from_vec(vec![req, mlua::Value::Table(ctx)]));
+        tokio::pin!(call);
+        let (cancel_res, cancel_started) = tokio::select! {
+            r = &mut call => panic!("cancelled fetch finished before mid-body read barrier: {r:?}"),
+            ready_res = tokio::time::timeout(std::time::Duration::from_secs(2), mid_body_ready.notified()) => {
+                ready_res.expect("timed out waiting for client to enter mid-body read()");
+                assert!(
+                    cancel_closed_rx.try_recv().is_err(),
+                    "server connection closed before cancellation was triggered"
+                );
+                let started = std::time::Instant::now();
+                cancel_tok.cancel();
+                let res = tokio::time::timeout(std::time::Duration::from_secs(2), &mut call)
+                    .await
+                    .expect("cancelled fetch did not abort promptly");
+                (res, started)
+            }
+        };
+        let err_cancel = cancel_res.unwrap_err().to_string();
+        assert!(err_cancel.contains("WEB_ABORTED"), "expected WEB_ABORTED, got: {err_cancel}");
+        assert_eq!(first_chunk.lock().unwrap().as_deref(), Some("part"));
+        assert_eq!(read_calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+        let read_err = second_read_err.lock().unwrap().clone().expect("second read() did not error on cancel");
+        assert!(read_err.to_lowercase().contains("aborted"), "expected read() abort error, got: {read_err}");
+        cancel_closed_rx.await.unwrap().expect("cancelled-body connection did not close cleanly");
+        assert!(
+            cancel_started.elapsed() < std::time::Duration::from_secs(1),
+            "cancellation + socket close took too long (waited for timeout?): {:?}",
+            cancel_started.elapsed()
+        );
+
+        h_cancel.shutdown().await;
     })
     .await
 }
