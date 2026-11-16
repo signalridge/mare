@@ -639,6 +639,45 @@ async fn summary_model_overloaded_with_a_too_long_retry_after_still_hands_over()
     .await
 }
 
+/// b20 CMP1b (should-fix): a filtered answer is a refusal even when it carries text — it is
+/// never committed as the summary and never handed to the current model.
+/// Reference test: Kimi packages/agent-core-v2/test/agent/fullCompaction/fullCompaction.test.ts:908.
+#[tokio::test]
+async fn filtered_summary_text_is_not_a_summary() {
+    local(async {
+        let env = TestEnv::new().await;
+        let cfg = json!({ "plugins": { "compact": {
+            "auto": false, "keep_recent_tokens": 1, "recent_user_tokens": 0,
+            "summary_model": "faux/echo2", "stages": ["local"]
+        } } });
+        let h = env.host().faux(json!([])).config(cfg).no_session().build().await;
+        expose(&h);
+        global(&h, "L", h.service_table("llm").unwrap());
+        global(&h, "K", h.service_table("compact").unwrap());
+        exec(&h, &long_history(3)).await;
+        let (ok, err, models, text): (bool, String, Vec<String>, String) = eval(
+            &h,
+            r#"local m = A:messages(nil)
+               m[#m + 1] = { role = "user", content = { { type = "text", text = "TAIL" } } }
+               A:set_messages(nil, m)
+               MODELS = {}
+               L.complete = function(self, caller, req)
+                   MODELS[#MODELS + 1] = req.model and req.model.ref or "nil"
+                   return { role = "assistant", stop_reason = "filtered",
+                       content = { { type = "text", text = "REFUSAL TEXT" } } }
+               end
+               local ok, err = K:run(nil)
+               return ok == true, tostring(err), MODELS, mare.json.encode(A:messages(nil))"#,
+        )
+        .await;
+        assert!(!ok && err.contains("filtered"), "a filtered answer must fail compaction: {err}");
+        assert_eq!(models, ["faux/echo2"], "a refusal is not handed to the current model");
+        assert!(!text.contains("REFUSAL TEXT"), "the refusal must not become the summary: {text}");
+        h.shutdown().await;
+    })
+    .await
+}
+
 /// Counter-example: policy refusal and cancellation never fall back to the current model
 /// (Codex `codex-rs/core/src/compact_model_fallback.rs:15-22`, `tests/suite/compact.rs:1451`).
 #[tokio::test]

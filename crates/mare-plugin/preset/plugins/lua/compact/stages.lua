@@ -288,8 +288,9 @@ return function(D)
 			success = after <= limit or summarized
 		elseif reason == "overflow" then
 			-- overflow retries when a summary succeeded or persisted projections shrank the context;
-			-- without progress (or on cancel / stop) it must not loop
-			success = not cancelled and not st.stop and (summarized or progressed)
+			-- without progress (or on cancel / stop) it must not loop; a stage that raised is a
+			-- failure even after earlier persisted progress — its error is reported, not retried over
+			success = ok and not cancelled and not st.stop and (summarized or progressed)
 		else
 			success = summarized
 		end

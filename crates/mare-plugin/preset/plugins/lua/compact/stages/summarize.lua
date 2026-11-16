@@ -61,6 +61,10 @@ return function(D)
 		if res.stop_reason == "length" then
 			return nil, "summary hit the token cap and is incomplete"
 		end
+		-- a filtered answer is a refusal, whatever text came with it: never a summary
+		if res.stop_reason == "filtered" then
+			return nil, "the summary was filtered by the provider", "policy"
+		end
 		for _, b in ipairs(res.content or {}) do
 			if b.type == "tool_call" then
 				return nil, "the summarizer called a tool", "tool_call"

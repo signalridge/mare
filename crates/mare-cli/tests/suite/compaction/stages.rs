@@ -990,6 +990,59 @@ async fn overflow_retries_when_prune_persisted_progress_even_if_summary_fails() 
     .await
 }
 
+/// b20 CMP1b: persisted pruning progress does not turn a later stage's exception into success.
+/// The stage after `prune` raises (as the image offload's mkdir does on a read-only attachment
+/// directory): the error is reported, the pruning stays committed, and the agent does not send
+/// the request again. Reference test: dsh
+/// packages/compaction/compaction-basic/tests/manual-compaction.spec.ts:620 (a commit failure is
+/// reported, not retried over).
+#[tokio::test]
+async fn overflow_reports_a_stage_exception_even_after_persisted_progress() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::write(env.cwd.join("big.txt"), "line of filler text\n".repeat(3000)).unwrap();
+        let cfg = json!({ "plugins": { "compact": {
+            "auto": false, "keep_recent_tokens": 1, "prune_tool_result_chars": 2000,
+            "prune_protect_tokens": 100, "prune_min_saving_tokens": 1000,
+            "stages": ["prune", "boom"] } } });
+        let overflow = json!({ "error": "context length exceeded", "kind": "context_overflow", "retryable": false });
+        let script = json!([
+            { "tool_calls": [{ "name": "read", "arguments": { "path": "big.txt" } }] },
+            { "text": "read it" },
+            overflow,
+            { "text": "MUST NOT BE SENT AGAIN" }
+        ]);
+        let h = env.host().faux(script).config(cfg).build().await;
+        expose(&h);
+        global(&h, "K", h.service_table("compact").unwrap());
+        h.prompt("read big.txt", json!({})).await.unwrap();
+        exec(
+            &h,
+            r#"AFTER = {}
+               C:on("compact/after", function(e) AFTER[#AFTER + 1] = e end)
+               K:register_stage(nil, "boom", function() error("mkdir: permission denied", 0) end)"#,
+        )
+        .await;
+        let res = h.prompt("continue", json!({})).await.unwrap();
+        assert!(res["error"].is_string(), "the turn ends with an error, not a retried request: {res}");
+        let (compact_ok, compact_err): (bool, String) =
+            eval(&h, "local e = AFTER[#AFTER]; return e.ok == true, tostring(e.error)").await;
+        assert!(!compact_ok, "the overflow compaction must report failure");
+        assert!(compact_err.contains("mkdir: permission denied"), "the stage error is reported: {compact_err}");
+        assert_ne!(res["text"], "MUST NOT BE SENT AGAIN", "the request must not be retried: {res}");
+        let (pruned, path): (bool, String) = eval(
+            &h,
+            "return mare.json.encode(A:messages(nil)):find('tool result middle pruned', 1, true) ~= nil, S:info(nil).path",
+        )
+        .await;
+        assert!(pruned, "the committed pruning stays in effect");
+        h.shutdown().await;
+        let raw = std::fs::read_to_string(&path).unwrap();
+        assert!(raw.lines().any(|l| l.contains(r#""type":"prune""#)), "prune stays persisted");
+    })
+    .await
+}
+
 /// Counter-example: without persisted progress, overflow compaction must not retry or loop
 /// (dsh `packages/compaction/compaction-basic/src/index.ts:266-268`).
 #[tokio::test]
