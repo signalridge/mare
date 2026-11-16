@@ -379,6 +379,41 @@ async fn pelican_tool_task_writes_an_animated_svg_page() {
     });
 }
 
+/// Layer 3 (SPEC §3.7.1 row 15): live provider smoke test, explicit `#[ignore]` (`just live` only).
+#[test]
+#[ignore = "real model: run with `just live`"]
+fn replay_corpus_live_smoke_skips_without_key() {
+    let Ok(key) = std::env::var(KEY_ENV) else {
+        eprintln!("LIVE replay smoke: skipped ({KEY_ENV} not set)");
+        return;
+    };
+    let key = key.trim();
+    if key.is_empty() {
+        eprintln!("LIVE replay smoke: skipped ({KEY_ENV} is empty)");
+        return;
+    }
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let out = std::process::Command::new(mare_bin())
+        .args(["-p", "--json", "--permission", "auto", "--model", "opencode-go/glm-5.3-flash", "只回复：ok"])
+        .current_dir(work.path())
+        .env("MARE_HOME", home.path())
+        .env("OPENCODE_API_KEY", key)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = redact(&String::from_utf8_lossy(&out.stderr), key);
+    assert!(out.status.success(), "mare -p failed (status={}):\nstderr:\n{stderr}\nstdout:\n{stdout}", out.status);
+    let settled = stdout
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .rfind(|e| e["type"] == "settled")
+        .unwrap_or_else(|| panic!("missing settled event: {stdout}"));
+    assert_ne!(settled["data"]["reason"], "error", "{settled}");
+}
+
 /// Without a key the live tests skip instead of failing (SPEC §8).
 #[test]
 fn live_tests_skip_without_a_key() {

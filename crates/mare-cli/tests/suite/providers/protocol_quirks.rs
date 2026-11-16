@@ -317,39 +317,76 @@ async fn tool_call_id_missing_id_is_deterministic_across_replays() {
         let mut env = TestEnv::new().await;
         let server = MockServer::start().await;
 
-        let compat_no_id = compat_events(&[
-            json!({"id":"chatcmpl_rec_42","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"name":"read","arguments":"{\"path\":\"a.txt\"}"}}]}}]}),
+        let compat_rec_42 = compat_events(&[
+            json!({"id":"chatcmpl_rec_42","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"name":"read","arguments":"{\"path\":\"a.txt\"}"}},{"index":1,"function":{"name":"read","arguments":"{\"path\":\"b.txt\"}"}}]}}]}),
             json!({"id":"chatcmpl_rec_42","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}),
         ]);
-        server.route("/compat", vec![Resp::sse(compat_no_id.clone()), Resp::sse(compat_no_id)]);
+        let compat_rec_43 = compat_events(&[
+            json!({"id":"chatcmpl_rec_43","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"name":"read","arguments":"{\"path\":\"c.txt\"}"}}]}}]}),
+            json!({"id":"chatcmpl_rec_43","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}),
+        ]);
+        server.route("/compat", vec![Resp::sse(compat_rec_42.clone()), Resp::sse(compat_rec_43), Resp::sse(compat_rec_42)]);
 
-        let google_no_id = format!(
+        let google_rec_42 = format!(
             "data: {}\n\n",
             json!({
                 "responseId": "resp_google_42",
                 "candidates": [{
-                    "content": { "role": "model", "parts": [{ "functionCall": { "name": "read", "args": { "path": "a.txt" } } }] },
+                    "content": { "role": "model", "parts": [
+                        { "functionCall": { "name": "read", "args": { "path": "a.txt" } } },
+                        { "functionCall": { "name": "read", "args": { "path": "b.txt" } } }
+                    ] },
                     "finishReason": "STOP"
                 }]
             })
         );
-        server.route("/google", vec![Resp::sse(google_no_id.clone()), Resp::sse(google_no_id)]);
+        let google_rec_43 = format!(
+            "data: {}\n\n",
+            json!({
+                "responseId": "resp_google_43",
+                "candidates": [{
+                    "content": { "role": "model", "parts": [{ "functionCall": { "name": "read", "args": { "path": "c.txt" } } }] },
+                    "finishReason": "STOP"
+                }]
+            })
+        );
+        server.route("/google", vec![Resp::sse(google_rec_42.clone()), Resp::sse(google_rec_43), Resp::sse(google_rec_42)]);
 
         let h = provider_host(&mut env, &server, json!({})).await;
 
-        let c1 = ask(&h, "deepseek/deepseek-reasoner").await;
-        let c2 = ask(&h, "deepseek/deepseek-reasoner").await;
-        let c_id1 = c1["content"].as_array().unwrap().iter().find(|b| b["type"] == "tool_call").unwrap()["id"].as_str().unwrap().to_string();
-        let c_id2 = c2["content"].as_array().unwrap().iter().find(|b| b["type"] == "tool_call").unwrap()["id"].as_str().unwrap().to_string();
-        assert!(!c_id1.is_empty());
-        assert_eq!(c_id1, c_id2, "chat missing tool call id must be deterministic across replays");
+        let tool_ids = |msg: &Value| -> Vec<String> {
+            msg["content"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|b| b["type"] == "tool_call")
+                .map(|b| b["id"].as_str().unwrap().to_string())
+                .collect()
+        };
 
-        let g1 = ask(&h, "google/gemini-2.5-pro").await;
-        let g2 = ask(&h, "google/gemini-2.5-pro").await;
-        let g_id1 = g1["content"].as_array().unwrap().iter().find(|b| b["type"] == "tool_call").unwrap()["id"].as_str().unwrap().to_string();
-        let g_id2 = g2["content"].as_array().unwrap().iter().find(|b| b["type"] == "tool_call").unwrap()["id"].as_str().unwrap().to_string();
-        assert!(!g_id1.is_empty());
-        assert_eq!(g_id1, g_id2, "google missing tool call id must be deterministic across replays");
+        let c_a1 = tool_ids(&ask(&h, "deepseek/deepseek-reasoner").await);
+        let c_b = tool_ids(&ask(&h, "deepseek/deepseek-reasoner").await);
+        let c_a2 = tool_ids(&ask(&h, "deepseek/deepseek-reasoner").await);
+        assert_eq!(c_a1.len(), 2);
+        assert!(c_a1.iter().all(|id| !id.is_empty()));
+        assert_ne!(c_a1[0], c_a1[1], "chat: multiple missing IDs in one record must be distinct: {c_a1:?}");
+        assert_eq!(c_b.len(), 1);
+        assert!(!c_b[0].is_empty());
+        assert_ne!(c_b[0], c_a1[0], "chat: different records must produce distinct IDs");
+        assert_ne!(c_b[0], c_a1[1], "chat: different records must produce distinct IDs");
+        assert_eq!(c_a1, c_a2, "chat: repeated replay of same record must produce identical IDs");
+
+        let g_a1 = tool_ids(&ask(&h, "google/gemini-2.5-pro").await);
+        let g_b = tool_ids(&ask(&h, "google/gemini-2.5-pro").await);
+        let g_a2 = tool_ids(&ask(&h, "google/gemini-2.5-pro").await);
+        assert_eq!(g_a1.len(), 2);
+        assert!(g_a1.iter().all(|id| !id.is_empty()));
+        assert_ne!(g_a1[0], g_a1[1], "google: multiple missing IDs in one record must be distinct: {g_a1:?}");
+        assert_eq!(g_b.len(), 1);
+        assert!(!g_b[0].is_empty());
+        assert_ne!(g_b[0], g_a1[0], "google: different records must produce distinct IDs");
+        assert_ne!(g_b[0], g_a1[1], "google: different records must produce distinct IDs");
+        assert_eq!(g_a1, g_a2, "google: repeated replay of same record must produce identical IDs");
 
         h.shutdown().await;
     })
@@ -378,7 +415,10 @@ async fn encrypted_content_replayed_only_to_same_provider_and_model() {
         let h = provider_host(
             &mut env,
             &server,
-            json!({ "plugins": { "provider-opencode-go": { "base_url": server.base, "routes": { "responses": { "path": "/og" } } } } }),
+            json!({
+                "models": { "opencode-go/gpt-6.1-terra": { "route": "responses" } },
+                "plugins": { "provider-opencode-go": { "base_url": server.base, "routes": { "responses": { "path": "/og" } } } }
+            }),
         )
         .await;
 
@@ -410,10 +450,13 @@ async fn encrypted_content_replayed_only_to_same_provider_and_model() {
         let diff_model_req = server.requests().pop().unwrap().body;
         assert!(!diff_model_req.contains("enc123"), "switching model on same provider must drop encrypted_content: {diff_model_req}");
 
-        // DIFFERENT provider (same Responses wire) -> encrypted_content MUST be dropped
-        stream_with_history(&h, "opencode-go/deepseek-v4.1-flash", history.clone(), Some(read_tool_decl())).await;
+        // DIFFERENT provider + SAME model (same Responses wire) -> encrypted_content MUST be dropped
+        stream_with_history(&h, "opencode-go/gpt-6.1-terra", history.clone(), Some(read_tool_decl())).await;
         let diff_prov_req = server.requests().pop().unwrap().body;
-        assert!(!diff_prov_req.contains("enc123"), "switching provider must drop encrypted_content: {diff_prov_req}");
+        assert!(
+            !diff_prov_req.contains("enc123"),
+            "switching provider with same model id must drop encrypted_content: {diff_prov_req}"
+        );
 
         // DIFFERENT provider (Anthropic wire) -> encrypted_content MUST be dropped
         stream_with_history(&h, "anthropic/claude-sonnet-5-5", history, Some(read_tool_decl())).await;
@@ -445,7 +488,10 @@ async fn encrypted_content_absent_from_gateway_keeps_summary_only() {
         let h = provider_host(
             &mut env,
             &server,
-            json!({ "plugins": { "provider-opencode-go": { "base_url": server.base, "routes": { "responses": { "path": "/og" } } } } }),
+            json!({
+                "models": { "opencode-go/gpt-6.1-terra": { "route": "responses" } },
+                "plugins": { "provider-opencode-go": { "base_url": server.base, "routes": { "responses": { "path": "/og" } } } }
+            }),
         )
         .await;
 

@@ -9,7 +9,7 @@
 //! 2. Re-record (`MARE_RECORD=1`): proxies `mare -p` to `https://opencode.ai/inference/go` using a
 //!    key read at runtime from `OPENCODE_API_KEY` in the environment
 //!    (never printed, never logged, never written to disk) and updates `tests/fixtures/replay/*.json`.
-//! 3. Live check (`live_opencode_go_smoke`): skips cleanly when no key is available.
+//! 3. Live check (`suite::live::replay_corpus_live_smoke_skips_without_key`, `#[ignore]`d): runs only via `just live`.
 
 use std::fmt::Write as _;
 use std::io::Write as _;
@@ -708,11 +708,9 @@ async fn replay_corpus_opencode_go_gpt_5_6_luna() {
     local(run_replay_case("opencode-go-gpt-5.6-luna.json", "gpt-5.6-luna", "responses", "/openai/v1", true)).await;
 }
 
-/// Regression for SESSION-WRITE-BUG (`fix/session-write-json-bytes@4bf34d22`): a prompt whose
-/// multi-byte Chinese character crosses byte 2000 (`changes.lua:80`) must persist cleanly to the
-/// session `.jsonl` without UTF-8 byte-slice corruption.
+/// Regression for `SESSION-WRITE`: a prompt whose multi-byte Chinese character crosses byte 2000
+/// (`changes.lua:80`) must persist cleanly to the session `.jsonl` without UTF-8 byte-slice corruption.
 #[tokio::test]
-#[ignore = "M11-REPLAY baseline: requires fix/session-write-json-bytes@4bf34d22 (changes.lua:80 string.sub byte-2000 UTF-8 split)"]
 async fn replay_corpus_multibyte_prompt_crossing_2000_bytes() {
     local(async {
         let raw = std::fs::read_to_string(fixture_path("opencode-go-glm-5.3-flash.json")).unwrap();
@@ -736,7 +734,7 @@ async fn replay_corpus_multibyte_prompt_crossing_2000_bytes() {
         .await;
         assert!(!stdout.contains('\u{FFFD}'), "UTF-8 replacement char found: {stdout}");
         let settled = events.iter().rfind(|e| e["type"] == "settled").expect("settled event");
-        assert_ne!(settled["data"]["stop_reason"], "error", "{settled}");
+        assert_ne!(settled["data"]["reason"], "error", "{settled}");
 
         let sid = events
             .iter()
@@ -748,25 +746,6 @@ async fn replay_corpus_multibyte_prompt_crossing_2000_bytes() {
         assert!(sess_text.contains("changes/turn"), "saved session must contain changes/turn: {sess_text}");
     })
     .await;
-}
-
-/// Layer 3 (SPEC §3.7.1 row 15): live provider smoke test, skips cleanly without a key.
-#[test]
-fn replay_corpus_live_smoke_skips_without_key() {
-    let Ok(key) = std::env::var("MARE_LIVE_OPENCODE_KEY") else {
-        eprintln!("skipping live replay smoke test: MARE_LIVE_OPENCODE_KEY not set");
-        return;
-    };
-    if key.trim().is_empty() {
-        eprintln!("skipping live replay smoke test: MARE_LIVE_OPENCODE_KEY is empty");
-        return;
-    }
-    let home = tempfile::tempdir().unwrap();
-    let work = tempfile::tempdir().unwrap();
-    let (events, _) =
-        run_headless_turn(home.path(), work.path(), "opencode-go/glm-5.3-flash", "只回复：ok", None, key.trim());
-    let settled = events.iter().rfind(|e| e["type"] == "settled").expect("settled");
-    assert_ne!(settled["data"]["stop_reason"], "error", "{settled}");
 }
 
 #[test]
