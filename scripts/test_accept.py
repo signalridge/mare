@@ -1317,82 +1317,80 @@ class AcceptanceCounterProofTests(unittest.TestCase):
                 self.assertIn(": PARTIAL", out_allowed)
                 self.assertNotIn(": PASS", out_allowed)
 
-    def test_release_mode_runs_three_steps_and_labels_report(self):
+    def _prepare_release_mode_repo(self, root: Path) -> tuple[Path, dict[str, str]]:
         repo_root = Path(__file__).resolve().parent.parent
-        with tempfile.TemporaryDirectory() as root:
-            root = Path(root)
-            scripts = root / "scripts"
-            scripts.mkdir()
-            for name in (
-                "accept.sh",
-                "check_seams.py",
-                "check_file_size.py",
-                "check_spec_rules.py",
-            ):
-                shutil.copyfile(Path(__file__).with_name(name), scripts / name)
-            (scripts / "check_test_flags.sh").write_text("exit 0\n")
-            # the new-sleeps diff gate (M11-R9) needs a repository; it is not under test here
-            (scripts / "check_new_sleeps.py").write_text("import sys; sys.exit(0)\n")
-            (scripts / "check_commit_evidence.py").write_text("import sys; sys.exit(0)\n")
-            subprocess.run(["git", "init", "-q", str(root)], check=True)
+        scripts = root / "scripts"
+        scripts.mkdir()
+        for name in (
+            "accept.sh",
+            "check_seams.py",
+            "check_file_size.py",
+            "check_spec_rules.py",
+        ):
+            shutil.copyfile(Path(__file__).with_name(name), scripts / name)
+        (scripts / "check_test_flags.sh").write_text("exit 0\n")
+        # the new-sleeps diff gate (M11-R9) needs a repository; it is not under test here
+        (scripts / "check_new_sleeps.py").write_text("import sys; sys.exit(0)\n")
+        (scripts / "check_commit_evidence.py").write_text("import sys; sys.exit(0)\n")
+        subprocess.run(["git", "init", "-q", str(root)], check=True)
 
-            (root / ".config").mkdir()
-            (root / ".config" / "seams.toml").write_text(
-                '[[seam]]\nenv_var = "MARE_TEST_OK"\n'
-                'file = "crates/a/src/ok.rs"\nsymbol = "f"\ncondition = "#[cfg(debug_assertions)]"\n\n'
-                '[faux]\nfile = "crates/p/src/loader.rs"\nsymbol = "FAUX"\n'
-                'condition = "debug_assertions or feature = \\"faux\\""\n',
-                encoding="utf-8",
-            )
-            (root / ".config" / "file-size.toml").write_text(
-                "[limits]\nrs_max = 1000\nlua_max = 800\n",
-                encoding="utf-8",
-            )
-            (root / "crates" / "a" / "src").mkdir(parents=True)
-            (root / "crates" / "a" / "src" / "ok.rs").write_text(
-                "fn f() {\n    #[cfg(debug_assertions)]\n"
-                '    let _ = std::env::var("MARE_TEST_OK");\n}\n',
-                encoding="utf-8",
-            )
-            (root / "crates" / "p" / "src").mkdir(parents=True)
-            (root / "crates" / "p" / "src" / "loader.rs").write_text(
-                '#[cfg(all(not(debug_assertions), feature = "faux"))]\n'
-                "const FAUX: usize = 1;\n",
-                encoding="utf-8",
-            )
-            shutil.copyfile(repo_root / "SPEC.md", root / "SPEC.md")
-            (root / ".github" / "workflows").mkdir(parents=True)
-            shutil.copyfile(
-                repo_root / ".github" / "workflows" / "release.yml",
-                root / ".github" / "workflows" / "release.yml",
-            )
+        (root / ".config").mkdir()
+        (root / ".config" / "seams.toml").write_text(
+            '[[seam]]\nenv_var = "MARE_TEST_OK"\n'
+            'file = "crates/a/src/ok.rs"\nsymbol = "f"\ncondition = "#[cfg(debug_assertions)]"\n\n'
+            '[faux]\nfile = "crates/p/src/loader.rs"\nsymbol = "FAUX"\n'
+            'condition = "debug_assertions or feature = \\"faux\\""\n',
+            encoding="utf-8",
+        )
+        (root / ".config" / "file-size.toml").write_text(
+            "[limits]\nrs_max = 1000\nlua_max = 800\n",
+            encoding="utf-8",
+        )
+        (root / "crates" / "a" / "src").mkdir(parents=True)
+        (root / "crates" / "a" / "src" / "ok.rs").write_text(
+            "fn f() {\n    #[cfg(debug_assertions)]\n"
+            '    let _ = std::env::var("MARE_TEST_OK");\n}\n',
+            encoding="utf-8",
+        )
+        (root / "crates" / "p" / "src").mkdir(parents=True)
+        (root / "crates" / "p" / "src" / "loader.rs").write_text(
+            '#[cfg(all(not(debug_assertions), feature = "faux"))]\n'
+            "const FAUX: usize = 1;\n",
+            encoding="utf-8",
+        )
+        shutil.copyfile(repo_root / "SPEC.md", root / "SPEC.md")
+        (root / ".github" / "workflows").mkdir(parents=True)
+        shutil.copyfile(
+            repo_root / ".github" / "workflows" / "release.yml",
+            root / ".github" / "workflows" / "release.yml",
+        )
 
-            commands = root / "bin"
-            commands.mkdir()
-            for name in ("cargo-nextest", "cargo-deny", "stylua", "lua-language-server", "ast-grep", "lua"):
-                command = commands / name
-                command.write_text(
-                    "#!/bin/sh\n"
-                    'printf "%s\\n" "$*" >> "$COMMAND_LOG"\n'
-                )
-                command.chmod(0o755)
-
-            # Real python3 wrapper: skip recursive test_accept / PTY / lua-public-api
-            # tests, but execute the real check_seams / check_file_size / check_spec_rules!
-            py_cmd = commands / "python3"
-            py_cmd.write_text(
-                f"#!/bin/sh\n"
+        commands = root / "bin"
+        commands.mkdir()
+        for name in ("cargo-nextest", "cargo-deny", "stylua", "lua-language-server", "ast-grep", "lua"):
+            command = commands / name
+            command.write_text(
+                "#!/bin/sh\n"
                 'printf "%s\\n" "$*" >> "$COMMAND_LOG"\n'
-                'case "$1" in\n'
-                '  scripts/test_accept.py|scripts/test_gen_docs.py|scripts/check_commit_evidence.py|scripts/check_ui_ratchet.py|scripts/gen_options.py|scripts/gen_docs.py|scripts/check_coverage_floors.py|crates/mare-cli/tests/test_pty_cleanup.py|scripts/check_lua_public_api.py) exit 0 ;;\n'
-                f'  *) exec "{sys.executable}" "$@" ;;\n'
-                "esac\n"
             )
-            py_cmd.chmod(0o755)
+            command.chmod(0o755)
 
-            mock_bin_template = f"""#!{sys.executable}
+        # Real python3 wrapper: skip recursive test_accept / PTY / lua-public-api
+        # tests, but execute the real check_seams / check_file_size / check_spec_rules!
+        py_cmd = commands / "python3"
+        py_cmd.write_text(
+            f"#!/bin/sh\n"
+            'printf "%s\\n" "$*" >> "$COMMAND_LOG"\n'
+            'case "$1" in\n'
+            '  scripts/test_accept.py|scripts/test_gen_docs.py|scripts/check_commit_evidence.py|scripts/check_ui_ratchet.py|scripts/gen_options.py|scripts/gen_docs.py|scripts/check_coverage_floors.py|crates/mare-cli/tests/test_pty_cleanup.py|scripts/check_lua_public_api.py) exit 0 ;;\n'
+            f'  *) exec "{sys.executable}" "$@" ;;\n'
+            "esac\n"
+        )
+        py_cmd.chmod(0o755)
+
+        mock_bin_template = f"""#!{sys.executable}
 # __FAUX_ARTIFACT_MARKER__
-import base64, json, os, pathlib, sys
+import base64, json, os, pathlib, sys, urllib.request
 faux_enabled = __FAUX_ENABLED__
 debug_enabled = __DEBUG_ENABLED__
 if "-p" in sys.argv:
@@ -1403,7 +1401,20 @@ if "-p" in sys.argv:
     sys.exit(1)
 if "--rpc" in sys.argv:
     if "--no-session" not in sys.argv and os.environ.get("MARE_PROBE_OUT"):
-        if debug_enabled and os.environ.get("MARE_TEST_CLIPBOARD") == "osc52":
+        bug = os.environ.get("MARE_ACCEPT_FAKE_SEAM_BUG", "")
+        if "MARE_TEST_OFFLINE" in os.environ:
+            offline_active = (
+                (debug_enabled and bug != "debug-ignores-offline")
+                or (not debug_enabled and bug == "release-enforces-offline")
+            )
+            if offline_active and os.environ.get("MARE_TEST_ALLOW_LIVE") != "1":
+                msg = "ok=false;error=offline test guard blocked HTTP request\\n"
+            else:
+                proxy_url = os.environ.get("HTTP_PROXY", "")
+                with urllib.request.urlopen(proxy_url, timeout=5) as resp:
+                    body = resp.read().decode("utf-8")
+                msg = f"ok=true;body={{body}}\\n"
+        elif debug_enabled and os.environ.get("MARE_TEST_CLIPBOARD") == "osc52":
             msg = "ok=false;method=;error=OSC 52 clipboard copy failed over SSH: no terminal\\n"
         else:
             msg = "ok=false;method=;error=native clipboard: unavailable; OSC 52 fallback: no terminal\\n"
@@ -1434,39 +1445,45 @@ if "--rpc" in sys.argv:
         else:
             print(json.dumps({{"jsonrpc": "2.0", "id": req["id"], "result": {{}}}}), flush=True)
 """
-            cargo_cmd = commands / "cargo"
-            cargo_cmd.write_text(
-                f"#!{sys.executable}\n"
-                "import json, os, pathlib, sys\n"
-                'log = pathlib.Path(os.environ["COMMAND_LOG"])\n'
-                'with log.open("a", encoding="utf-8") as fh:\n'
-                '    fh.write(" ".join(sys.argv[1:]) + "\\n")\n'
-                'if len(sys.argv) >= 2 and sys.argv[1] == "build":\n'
-                '    is_release = "--release" in sys.argv\n'
-                '    profile = "release" if is_release else "debug"\n'
-                '    out = pathlib.Path(os.environ["CARGO_TARGET_DIR"]) / profile / ("mare.exe" if os.name == "nt" else "mare")\n'
-                "    out.parent.mkdir(parents=True, exist_ok=True)\n"
-                '    faux = "--features" in sys.argv and "faux" in sys.argv\n'
-                f"    tmpl = {mock_bin_template!r}\n"
-                '    marker = "MARE_FAUX_SCRIPT / Faux Echo" if faux else ""\n'
-                '    rendered = tmpl.replace("__FAUX_ENABLED__", "True" if faux else "False").replace("__DEBUG_ENABLED__", "False" if is_release else "True").replace("__FAUX_ARTIFACT_MARKER__", marker)\n'
-                '    out.write_text(rendered, encoding="utf-8")\n'
-                "    out.chmod(0o755)\n"
-                '    if "--message-format=json" in sys.argv:\n'
-                '        print(json.dumps({"reason": "compiler-artifact", "target": {"kind": ["bin"], "crate_types": ["bin"], "name": "mare"}, "executable": str(out)}, separators=(",", ":")))\n'
-            )
-            cargo_cmd.chmod(0o755)
+        cargo_cmd = commands / "cargo"
+        cargo_cmd.write_text(
+            f"#!{sys.executable}\n"
+            "import json, os, pathlib, sys\n"
+            'log = pathlib.Path(os.environ["COMMAND_LOG"])\n'
+            'with log.open("a", encoding="utf-8") as fh:\n'
+            '    fh.write(" ".join(sys.argv[1:]) + "\\n")\n'
+            'if len(sys.argv) >= 2 and sys.argv[1] == "build":\n'
+            '    is_release = "--release" in sys.argv\n'
+            '    profile = "release" if is_release else "debug"\n'
+            '    out = pathlib.Path(os.environ["CARGO_TARGET_DIR"]) / profile / ("mare.exe" if os.name == "nt" else "mare")\n'
+            "    out.parent.mkdir(parents=True, exist_ok=True)\n"
+            '    faux = "--features" in sys.argv and "faux" in sys.argv\n'
+            f"    tmpl = {mock_bin_template!r}\n"
+            '    marker = "MARE_FAUX_SCRIPT / Faux Echo" if faux else ""\n'
+            '    rendered = tmpl.replace("__FAUX_ENABLED__", "True" if faux else "False").replace("__DEBUG_ENABLED__", "False" if is_release else "True").replace("__FAUX_ARTIFACT_MARKER__", marker)\n'
+            '    out.write_text(rendered, encoding="utf-8")\n'
+            "    out.chmod(0o755)\n"
+            '    if "--message-format=json" in sys.argv:\n'
+            '        print(json.dumps({"reason": "compiler-artifact", "target": {"kind": ["bin"], "crate_types": ["bin"], "name": "mare"}, "executable": str(out)}, separators=(",", ":")))\n'
+        )
+        cargo_cmd.chmod(0o755)
 
-            env = dict(
-                os.environ,
-                HOME=shell_path(root / "home"),
-                PATH=os.pathsep.join((str(commands), os.environ["PATH"])),
-                CARGO_TARGET_DIR=shell_path(root / "target"),
-                MBX_DISABLE="1",
-                MARE_ACCEPT_MIN_FREE_GB="0",
-                MARE_SLEEP_BASE="HEAD",
-                COMMAND_LOG=shell_path(root / "commands"),
-            )
+        env = dict(
+            os.environ,
+            HOME=shell_path(root / "home"),
+            PATH=os.pathsep.join((str(commands), os.environ["PATH"])),
+            CARGO_TARGET_DIR=shell_path(root / "target"),
+            MBX_DISABLE="1",
+            MARE_ACCEPT_MIN_FREE_GB="0",
+            MARE_SLEEP_BASE="HEAD",
+            COMMAND_LOG=shell_path(root / "commands"),
+        )
+        return scripts, env
+
+    def test_release_mode_runs_three_steps_and_labels_report(self):
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root)
+            scripts, env = self._prepare_release_mode_repo(root)
             result = subprocess.run(
                 ["sh", "scripts/accept.sh", "--release"],
                 cwd=root,
@@ -1516,6 +1533,28 @@ if "--rpc" in sys.argv:
                 0,
                 f"final release binary must not be faux: {faux_check.stdout}{faux_check.stderr}",
             )
+
+    def test_release_mode_fails_when_offline_seam_misbehaves(self):
+        for bug, failed_step in (
+            ("release-enforces-offline", "release seams inert"),
+            ("debug-ignores-offline", "debug seams active"),
+        ):
+            with self.subTest(bug=bug), tempfile.TemporaryDirectory() as root:
+                root = Path(root)
+                _, env = self._prepare_release_mode_repo(root)
+                env["MARE_ACCEPT_FAKE_SEAM_BUG"] = bug
+                result = subprocess.run(
+                    ["sh", "scripts/accept.sh", "--release"],
+                    cwd=root,
+                    check=False,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                )
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn(f"| {failed_step} | FAIL |", result.stdout)
+                self.assertIn("| spec rules | FAIL |", result.stdout)
 
     @unittest.skipIf(WINDOWS, "new sleeps git diff gate is Unix-only in accept.sh")
     def test_shallow_clone_does_not_scan_empty_tree(self):
