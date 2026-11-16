@@ -8,7 +8,6 @@
 
 mod pty;
 pub use pty::{MareCmd, PtySession, render_screen, tail};
-pub mod aimock;
 pub mod rpc;
 pub mod scripted;
 mod scripted_render;

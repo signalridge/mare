@@ -1,6 +1,6 @@
 //! Rust-native scripted model server (`ScriptedModel`) mounted on `common::MockServer`.
-//! Replaces `aimock` + `bun` with an in-process HTTP/SSE renderer and capture-time request
-//! invariant checker (Codex `validate_request_body_invariants` + Kimi `Step`/`Part` model).
+//! In-process HTTP/SSE renderer and capture-time request invariant checker
+//! (Codex `validate_request_body_invariants` + Kimi `Step`/`Part` model).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -244,7 +244,7 @@ fn extract_steps(wire: Wire, body: &Value) -> Vec<HistStep> {
     out
 }
 
-/// Ported from `aimock::assert_wire`: checks path marker, JSON object body, wire array key, and Anthropic `max_tokens`.
+/// Checks wire path marker, JSON object body, wire array key, and Anthropic `max_tokens`.
 pub fn assert_wire(wire: Wire, req: &Request) -> Result<(), String> {
     if !req.path.contains(wire.path()) {
         return Err(format!("{wire}: request to {}", req.path));

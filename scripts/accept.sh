@@ -254,26 +254,6 @@ check_required_tools() {
 			versions="$versions; $ver"
 		fi
 	done
-	# aimock (tests/common/aimock.rs): the bun the tests run it with (MARE_TEST_BUN, else bun) and,
-	# in a tree that has the aimock package, that package installed at the version package.json pins
-	bun_bin=${MARE_TEST_BUN:-bun}
-	if ! have "$bun_bin"; then
-		echo "accept: missing required tool: $bun_bin (install bun or set MARE_TEST_BUN)" >&2
-		missing=1
-	elif [ -f crates/mare-cli/tests/aimock/package.json ] && ! "$bun_bin" -e '
-		const fs = require("fs"), d = "crates/mare-cli/tests/aimock";
-		const want = JSON.parse(fs.readFileSync(d + "/package.json")).dependencies["@copilotkit/aimock"];
-		let got = "missing";
-		try { got = JSON.parse(fs.readFileSync(d + "/node_modules/@copilotkit/aimock/package.json")).version } catch {}
-		if (got !== want) { console.error("aimock " + got + ", pinned " + want); process.exit(1) }
-	'; then
-		echo "accept: aimock needs the pinned package (run: bun install --frozen-lockfile --cwd crates/mare-cli/tests/aimock)" >&2
-		missing=1
-	else
-		ver="bun $("$bun_bin" --version)"
-		echo "$ver"
-		versions="${versions:+$versions; }$ver"
-	fi
 	printf '%s' "$versions" >"$work/tools"
 	return "$missing"
 }
