@@ -213,12 +213,6 @@ fn bwrap_writable_binds(policy: &Policy, grants: Option<&[PathBuf]>) -> Vec<Path
     binds
 }
 
-fn abs_lexical(path: &Path) -> PathBuf {
-    let abs =
-        if path.is_absolute() { path.to_path_buf() } else { std::env::current_dir().unwrap_or_default().join(path) };
-    crate::realpath::lexical(&abs)
-}
-
 fn host_protection_aliases(
     policy: &Policy,
     resolved: &Path,
@@ -245,20 +239,83 @@ fn host_protection_aliases(
 }
 
 fn has_symlink_ancestor_under(path: &Path, root: &Path) -> bool {
-    let path_abs = abs_lexical(path);
-    let root_abs = abs_lexical(root);
+    use std::collections::VecDeque;
+    use std::ffi::OsString;
+    use std::path::Component;
+
+    let abs =
+        if path.is_absolute() { path.to_path_buf() } else { std::env::current_dir().unwrap_or_default().join(path) };
     let root_res = crate::realpath::resolve(root);
-    let mut cur = path_abs.parent();
-    while let Some(anc) = cur {
-        if anc == root_abs || anc == root_res {
-            break;
+    let root_abs = crate::realpath::lexical(&if root.is_absolute() {
+        root.to_path_buf()
+    } else {
+        std::env::current_dir().unwrap_or_default().join(root)
+    });
+
+    let mut pending: VecDeque<OsString> = VecDeque::new();
+    let mut out = PathBuf::new();
+    let mut prefix_len = 0usize;
+    for c in abs.components() {
+        match c {
+            Component::Prefix(_) | Component::RootDir => {
+                out.push(c.as_os_str());
+                prefix_len = out.components().count();
+            }
+            other => pending.push_back(other.as_os_str().to_os_string()),
         }
-        if (anc.starts_with(&root_abs) || anc.starts_with(&root_res))
-            && std::fs::symlink_metadata(anc).is_ok_and(|m| m.file_type().is_symlink())
-        {
-            return true;
+    }
+
+    let mut hops = 0usize;
+    while let Some(name) = pending.pop_front() {
+        if name == "." {
+            continue;
         }
-        cur = anc.parent();
+        if name == ".." {
+            if out.components().count() > prefix_len {
+                out.pop();
+            }
+            continue;
+        }
+        let cand = out.join(&name);
+        let under_root =
+            (cand != root_res && cand.starts_with(&root_res)) || (cand != root_abs && cand.starts_with(&root_abs));
+        match std::fs::symlink_metadata(&cand) {
+            Ok(m) if m.file_type().is_symlink() => {
+                if under_root {
+                    return true;
+                }
+                hops += 1;
+                if hops > 40 {
+                    out = cand;
+                    continue;
+                }
+                let Ok(target) = std::fs::read_link(&cand) else {
+                    out = cand;
+                    continue;
+                };
+                let mut front: Vec<OsString> = Vec::new();
+                if target.is_absolute() {
+                    out = PathBuf::new();
+                    prefix_len = 0;
+                    for c in target.components() {
+                        match c {
+                            Component::Prefix(_) | Component::RootDir => {
+                                out.push(c.as_os_str());
+                                prefix_len = out.components().count();
+                            }
+                            other => front.push(other.as_os_str().to_os_string()),
+                        }
+                    }
+                } else {
+                    front.extend(target.components().map(|c| c.as_os_str().to_os_string()));
+                }
+                for f in front.into_iter().rev() {
+                    pending.push_front(f);
+                }
+            }
+            Ok(_) => out = cand,
+            Err(_) => break,
+        }
     }
     false
 }

@@ -382,7 +382,7 @@ impl Policy {
             && self.restrict_read
             && let Some(read_set) = crate::read_mask::effective_read_set(self, extra_binds)
         {
-            return !host_protected_touched_by_read_set(&read_set);
+            return !host_protected_touched_by_read_set(backend, &read_set);
         }
         false
     }
@@ -414,17 +414,30 @@ impl Policy {
     }
 }
 
-fn host_protected_touched_by_read_set(read_set: &[std::path::PathBuf]) -> bool {
+fn host_protected_touched_by_read_set(backend: Backend, read_set: &[std::path::PathBuf]) -> bool {
+    let resolved_reads: Vec<std::path::PathBuf> = read_set.iter().map(|r| crate::realpath::resolve(r)).collect();
+    let overlaps_read = |target: &std::path::Path| {
+        resolved_reads
+            .iter()
+            .any(|r| crate::realpath::path_within(target, r) || crate::realpath::path_within(r, target))
+    };
+
     super::protected::host_protected().into_iter().filter(|e| e.on_gap == super::protected::GapAction::Refuse).any(
         |entry| {
             let entry_resolved = crate::realpath::resolve(&entry.path);
-            read_set.iter().any(|r| {
-                let r_resolved = crate::realpath::resolve(r);
-                crate::realpath::path_within(&entry_resolved, &r_resolved)
-                    || crate::realpath::path_within(&r_resolved, &entry_resolved)
-                    || crate::realpath::path_within(&entry.path, &r_resolved)
-                    || crate::realpath::path_within(&r_resolved, &entry.path)
-            })
+            if overlaps_read(&entry_resolved) || overlaps_read(&entry.path) {
+                return true;
+            }
+            #[cfg(target_os = "linux")]
+            if matches!(backend, Backend::Bwrap | Backend::Landlock { .. }) {
+                let Ok(aliases) = super::mount_inspection::all_aliases_or_fail(&entry_resolved) else {
+                    // Mount identity could not be verified: never fall back to lexical prefix proof.
+                    return true;
+                };
+                return aliases.iter().any(|alias| overlaps_read(alias));
+            }
+            let _ = backend;
+            false
         },
     )
 }

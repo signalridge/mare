@@ -1020,9 +1020,7 @@ where
     if !is_loopback_ip(local_addr.ip()) {
         return nil_err(&lua, format!("mare.http.serve bound non-loopback address {}", local_addr.ip()));
     }
-    static NEXT_LISTENER_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    let listener_id = NEXT_LISTENER_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    auth.set_cookie_name(format!("mare_session_{}_{}_{:08x}", local_addr.port(), listener_id, rand::random::<u32>()));
+    auth.set_cookie_name(next_listener_cookie_name(local_addr.port()));
     let auth = Arc::new(auth);
 
     let mut ws_config = WebSocketConfig::default();
@@ -1108,6 +1106,12 @@ async fn serve(lua: Lua, opts: Table) -> mlua::Result<MultiValue> {
         Ok((listener, local_addr))
     })
     .await
+}
+
+pub(crate) fn next_listener_cookie_name(port: u16) -> String {
+    static NEXT_LISTENER_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let listener_id = NEXT_LISTENER_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("mare_session_{port}_{listener_id}_{:08x}", rand::random::<u32>())
 }
 
 pub fn install(lua: &Lua, http: &Table) -> mlua::Result<()> {

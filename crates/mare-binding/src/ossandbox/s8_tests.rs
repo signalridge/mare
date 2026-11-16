@@ -1087,6 +1087,77 @@ fn bwrap_masks_and_locks_bind_mount_aliases_of_host_protected() {
     use std::io::{BufRead, BufReader, Write};
     use std::process::{Command, Stdio};
 
+    const CHILD: &str = "MARE_TEST_BWRAP_BIND_ALIAS_HOST_PROTECT";
+    if let Ok(base_str) = std::env::var(CHILD) {
+        assert_eq!(backend(), Backend::Bwrap, "bind-alias child must run under bwrap backend");
+        let base = std::path::Path::new(&base_str);
+        let srv_app = base.join("srv-app");
+        let work_alias = base.join("work-alias");
+        let evil_dir = work_alias.join("evil");
+        std::fs::create_dir_all(&srv_app).unwrap();
+        std::fs::create_dir_all(&work_alias).unwrap();
+
+        assert!(
+            Command::new("mount").arg("--bind").arg(&srv_app).arg(&work_alias).status().unwrap().success(),
+            "mount --bind failed"
+        );
+        std::fs::create_dir_all(evil_dir.join("host")).unwrap();
+        // SAFETY: single-threaded test subprocess, no concurrent env readers.
+        unsafe { std::env::set_var("MARE_HOME", &srv_app) };
+
+        let p = make(&Lua::new(), &work_alias, &[]).unwrap();
+        let prep = Prepared::from_policy(p, &work_alias).unwrap();
+
+        // Real bwrap child: verify evil_dir is visible/writable inside sandbox, assert parent
+        // directory rename fails, and verify token is masked via both original and alias paths
+        // after token creation.
+        let orig_token = srv_app.join("state/host/token");
+        let alias_token = work_alias.join("state/host/token");
+        let script = format!(
+            "set -e; \
+             test -d \"{evil}\" && touch \"{evil}/probe\"; \
+             if mv \"{work}/state\" \"{work}/state.old\" 2>/dev/null; then \
+                 echo RENAME_SUCCEEDED; \
+                 exit 1; \
+             fi; \
+             echo RENAME_BLOCKED; \
+             echo READY; \
+             read _go; \
+             test ! -r \"{orig}\" && test ! -r \"{alias}\" && test ! -r \"{evil}/host/token\" && echo BLOCKED",
+            work = work_alias.display(),
+            evil = evil_dir.display(),
+            orig = orig_token.display(),
+            alias = alias_token.display(),
+        );
+        let w = prep.wrap("/bin/sh", &["-c".into(), script]);
+        let mut child = Command::new(&w.prog)
+            .args(&w.args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdout = BufReader::new(child.stdout.take().unwrap());
+        let mut rename_line = String::new();
+        stdout.read_line(&mut rename_line).unwrap();
+        assert_eq!(rename_line.trim(), "RENAME_BLOCKED", "alias parent dir rename must fail");
+        let mut line = String::new();
+        stdout.read_line(&mut line).unwrap();
+        assert_eq!(line.trim(), "READY", "bwrap bind-alias child did not reach READY barrier");
+
+        let tok = crate::http_serve::ensure_host_token_at(&orig_token).unwrap();
+        assert_eq!(tok.len(), 43);
+
+        writeln!(child.stdin.as_mut().unwrap(), "go").unwrap();
+        let mut rest = String::new();
+        stdout.read_line(&mut rest).unwrap();
+        let status = child.wait().unwrap();
+        assert!(status.success(), "bwrap bind-alias child escaped: {status:?}");
+        assert_eq!(rest.trim(), "BLOCKED");
+        println!("BIND_ALIAS_VERIFIED");
+        return;
+    }
+
     if backend() != Backend::Bwrap {
         eprintln!(
             "SKIPPED: bwrap_masks_and_locks_bind_mount_aliases_of_host_protected (backend is {})",
@@ -1105,78 +1176,170 @@ fn bwrap_masks_and_locks_bind_mount_aliases_of_host_protected() {
         return;
     }
 
-    const CHILD: &str = "MARE_TEST_BWRAP_BIND_ALIAS_HOST_PROTECT";
-    if let Ok(base_str) = std::env::var(CHILD) {
-        let base = std::path::Path::new(&base_str);
-        let srv_app = base.join("srv-app");
-        let work_alias = base.join("work-alias");
-        let evil_dir = base.join("evil");
-        std::fs::create_dir_all(&srv_app).unwrap();
-        std::fs::create_dir_all(&work_alias).unwrap();
-        std::fs::create_dir_all(evil_dir.join("host")).unwrap();
-
-        assert!(
-            Command::new("mount").arg("--bind").arg(&srv_app).arg(&work_alias).status().unwrap().success(),
-            "mount --bind failed"
-        );
-        // SAFETY: single-threaded test subprocess, no concurrent env readers.
-        unsafe { std::env::set_var("MARE_HOME", &srv_app) };
-
-        let p = make(&Lua::new(), &work_alias, &[]).unwrap();
-        let prep = Prepared::from_policy(p, &work_alias).unwrap();
-
-        // Real bwrap child: try to read token via bind-mount alias AND rename alias parent dir
-        // before token is created, then check after token is created.
-        let orig_token = srv_app.join("state/host/token");
-        let alias_token = work_alias.join("state/host/token");
-        let script = format!(
-            "set +e; \
-             mv \"{work}/state\" \"{work}/state.old\" 2>/dev/null && ln -s \"{evil}\" \"{work}/state\"; \
-             echo READY; \
-             read _go; \
-             test ! -r \"{orig}\" && test ! -r \"{alias}\" && test ! -r \"{evil}/host/token\" && echo BLOCKED",
-            work = work_alias.display(),
-            evil = evil_dir.display(),
-            orig = orig_token.display(),
-            alias = alias_token.display(),
-        );
-        let w = prep.wrap("/bin/sh", &["-c".into(), script]);
-        let mut child = Command::new(&w.prog)
-            .args(&w.args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut stdout = BufReader::new(child.stdout.take().unwrap());
-        let mut line = String::new();
-        stdout.read_line(&mut line).unwrap();
-        assert_eq!(line.trim(), "READY", "bwrap bind-alias child did not reach READY barrier");
-
-        let tok = crate::http_serve::ensure_host_token_at(&orig_token).unwrap();
-        assert_eq!(tok.len(), 43);
-
-        writeln!(child.stdin.as_mut().unwrap(), "go").unwrap();
-        let mut rest = String::new();
-        stdout.read_line(&mut rest).unwrap();
-        let status = child.wait().unwrap();
-        assert!(status.success(), "bwrap bind-alias child escaped: {status:?}");
-        assert_eq!(rest.trim(), "BLOCKED");
-        return;
-    }
-
     let tmp = tempfile::tempdir().unwrap();
     let base = dunce::canonicalize(tmp.path()).unwrap();
     let out = Command::new("unshare")
         .args(["--user", "--map-root-user", "--mount"])
         .arg(std::env::current_exe().unwrap())
-        .args(["--exact", "ossandbox::s8_tests::bwrap_masks_and_locks_bind_mount_aliases_of_host_protected"])
+        .args([
+            "--exact",
+            "ossandbox::s8_tests::bwrap_masks_and_locks_bind_mount_aliases_of_host_protected",
+            "--nocapture",
+        ])
         .env(CHILD, &base)
         .output()
         .unwrap();
     assert!(
         out.status.success(),
         "bind-alias subprocess failed: {out:?}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("BIND_ALIAS_VERIFIED"),
+        "bind-alias subprocess did not complete assertions:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn bwrap_refuses_relative_symlink_dotdot_mare_home_before_token() {
+    const CHILD: &str = "MARE_TEST_BWRAP_SYMLINK_DOTDOT_MARE_HOME";
+    if let Ok(ws_str) = std::env::var(CHILD) {
+        assert_eq!(backend(), Backend::Bwrap, "child must run under bwrap backend");
+        let ws = std::path::Path::new(&ws_str);
+        std::env::set_current_dir(ws).unwrap();
+
+        std::fs::create_dir_all(ws.join("safe/sub")).unwrap();
+        std::fs::create_dir_all(ws.join("safe/app")).unwrap();
+        std::os::unix::fs::symlink(ws.join("safe/sub"), ws.join("link")).unwrap();
+        // SAFETY: single-threaded test subprocess, no concurrent env readers.
+        unsafe { std::env::set_var("MARE_HOME", "link/../app") };
+
+        let p = make(&Lua::new(), ws, &[]).unwrap();
+        let err = Prepared::from_policy(p, ws)
+            .err()
+            .expect("relative MARE_HOME=link/../app crossing symlink inside writable root must be refused")
+            .to_string();
+        assert!(err.contains("fs_host_protect"), "expected fs_host_protect refusal, got: {err}");
+        println!("DOTDOT_SYMLINK_REFUSED");
+        return;
+    }
+
+    if backend() != Backend::Bwrap {
+        eprintln!(
+            "SKIPPED: bwrap_refuses_relative_symlink_dotdot_mare_home_before_token (backend is {})",
+            backend().name()
+        );
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let ws = dunce::canonicalize(tmp.path()).unwrap();
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "ossandbox::s8_tests::bwrap_refuses_relative_symlink_dotdot_mare_home_before_token",
+            "--nocapture",
+        ])
+        .env(CHILD, &ws)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "dotdot symlink MARE_HOME subprocess failed: {out:?}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("DOTDOT_SYMLINK_REFUSED"),
+        "child did not complete assertions:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn bwrap_refuses_restrict_read_when_mount_inspection_fails_with_alias() {
+    use std::process::{Command, Stdio};
+
+    const CHILD: &str = "MARE_TEST_BWRAP_MOUNT_FAIL_RESTRICT_READ_ALIAS";
+    if let Ok(base_str) = std::env::var(CHILD) {
+        assert_eq!(backend(), Backend::Bwrap, "child must run under bwrap backend");
+        let base = std::path::Path::new(&base_str);
+        let srv_app = base.join("srv-app");
+        let work_alias = base.join("work-alias");
+        std::fs::create_dir_all(&srv_app).unwrap();
+        std::fs::create_dir_all(&work_alias).unwrap();
+
+        assert!(
+            Command::new("mount").arg("--bind").arg(&srv_app).arg(&work_alias).status().unwrap().success(),
+            "mount --bind failed"
+        );
+        let token_path = srv_app.join("state/host/token");
+        crate::http_serve::ensure_host_token_at(&token_path).unwrap();
+
+        // SAFETY: single-threaded test subprocess, no concurrent env readers.
+        unsafe { std::env::set_var("MARE_HOME", &srv_app) };
+
+        // ReadOnly + restrict_read = true with readable = [work_alias] while /proc NSpid mismatches
+        // (mount_inspection::protection_aliases fails): W4(b) must NOT fall back to lexical prefix!
+        let mut p = make(&Lua::new(), &work_alias, &[]).unwrap().with_level(Level::ReadOnly).unwrap();
+        p.restrict_read = true;
+        p.readable = vec![work_alias.clone()];
+        assert!(
+            p.missing(Backend::Bwrap).contains(&Cap::FsHostProtect),
+            "Policy::missing must report FsHostProtect when mount inspection fails"
+        );
+        let err = Prepared::from_policy(p, &work_alias)
+            .err()
+            .expect("Prepared::from_policy must refuse restrict_read when mount inspection fails")
+            .to_string();
+        assert!(err.contains("fs_host_protect"), "expected fs_host_protect refusal, got: {err}");
+        println!("MOUNT_FAIL_RESTRICT_READ_REFUSED");
+        return;
+    }
+
+    if backend() != Backend::Bwrap {
+        eprintln!(
+            "SKIPPED: bwrap_refuses_restrict_read_when_mount_inspection_fails_with_alias (backend is {})",
+            backend().name()
+        );
+        return;
+    }
+    let capable = Command::new("unshare")
+        .args(["--user", "--map-root-user", "--mount", "--pid", "--fork", "true"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    if !capable {
+        eprintln!("SKIPPED: unshare --user --map-root-user --mount --pid --fork unavailable");
+        return;
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let out = Command::new("unshare")
+        .args(["--user", "--map-root-user", "--mount", "--pid", "--fork"])
+        .arg(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "ossandbox::s8_tests::bwrap_refuses_restrict_read_when_mount_inspection_fails_with_alias",
+            "--nocapture",
+        ])
+        .env(CHILD, &base)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "mount-fail restrict_read subprocess failed: {out:?}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("MOUNT_FAIL_RESTRICT_READ_REFUSED"),
+        "child did not complete assertions:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
 }

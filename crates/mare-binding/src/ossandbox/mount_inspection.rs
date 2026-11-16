@@ -142,6 +142,40 @@ pub(super) fn protection_aliases(paths: &[PathBuf], roots: &[PathBuf]) -> io::Re
     protection_aliases_in(paths, roots, &table)
 }
 
+/// Project all visible mount aliases of `path` (or its deepest existing ancestor when `path` does
+/// not exist yet), failing if procfs/mountinfo cannot be verified.
+pub(super) fn all_aliases_or_fail(path: &Path) -> io::Result<Vec<PathBuf>> {
+    let table = mounts()?;
+    validate_proc(&table)?;
+
+    let mut cur = path.to_path_buf();
+    let mut tail: Vec<OsString> = Vec::new();
+    while std::fs::metadata(&cur).is_err() {
+        let Some(name) = cur.file_name().map(|n| n.to_os_string()) else {
+            return Err(invalid());
+        };
+        let Some(parent) = cur.parent() else {
+            return Err(invalid());
+        };
+        tail.push(name);
+        cur = parent.to_path_buf();
+    }
+
+    let anc_aliases = protection_aliases_in(&[cur], &[PathBuf::from("/")], &table)?;
+    let mut out: Vec<PathBuf> = anc_aliases
+        .into_iter()
+        .map(|mut a| {
+            for part in tail.iter().rev() {
+                a.push(part);
+            }
+            a
+        })
+        .collect();
+    out.sort_by_key(|p| p.components().count());
+    out.dedup();
+    Ok(out)
+}
+
 fn protection_aliases_in(paths: &[PathBuf], roots: &[PathBuf], table: &[Mount]) -> io::Result<Vec<PathBuf>> {
     use std::os::unix::fs::MetadataExt;
 
