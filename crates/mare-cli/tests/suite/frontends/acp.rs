@@ -1214,3 +1214,95 @@ fn acp_allow_always_only_widens_a_request_that_offered_it() {
     let _ = child.kill();
     let _ = child.wait();
 }
+
+#[test]
+fn acp_set_config_option_is_session_scoped_and_resumable() {
+    let home = tempfile::tempdir().unwrap();
+    let script_path = home.path().join("faux.json");
+    std::fs::write(&script_path, json!([{ "text": "a1" }, { "text": "a2" }]).to_string()).unwrap();
+
+    // Start without `--model` so new sessions read the global default from state.json.
+    let mut cmd = mare_cmd();
+    cmd.arg("acp")
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &script_path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn().unwrap();
+    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+
+    let init = rpc.call("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
+    assert_eq!(init["result"]["protocolVersion"], 1, "{init}");
+    let cwd = dunce::canonicalize(home.path()).unwrap();
+
+    let option_val = |opts: &Value, id: &str| -> String {
+        opts.as_array()
+            .and_then(|arr| arr.iter().find(|o| o["id"] == id))
+            .and_then(|o| o["currentValue"].as_str())
+            .unwrap_or_else(|| panic!("missing `{id}` in {opts}"))
+            .to_string()
+    };
+
+    // Session A1: change reasoning_effort without overwriting global default.
+    let s_a1 = rpc.call("session/new", json!({ "cwd": cwd, "mcpServers": [] }), |_| json!(null));
+    let sid_a1 = s_a1["result"]["sessionId"].as_str().unwrap_or_else(|| panic!("{s_a1}")).to_string();
+    let default_model = option_val(&s_a1["result"]["configOptions"], "model");
+    let default_effort = option_val(&s_a1["result"]["configOptions"], "reasoning_effort");
+    assert_eq!(default_model, "faux/echo");
+    let alt_effort = if default_effort == "high" { "low" } else { "high" };
+
+    let set_effort = rpc.call(
+        "session/set_config_option",
+        json!({ "sessionId": sid_a1, "configId": "reasoning_effort", "value": alt_effort }),
+        |_| json!(null),
+    );
+    assert_eq!(option_val(&set_effort["result"]["configOptions"], "reasoning_effort"), alt_effort, "{set_effort}");
+    let p_a1 = rpc.call(
+        "session/prompt",
+        json!({ "sessionId": sid_a1, "prompt": [{ "type": "text", "text": "hello a1" }] }),
+        |_| json!(null),
+    );
+    assert_eq!(p_a1["result"]["stopReason"], "end_turn", "{p_a1}");
+    let close_a1 = rpc.call("session/close", json!({ "sessionId": sid_a1 }), |_| json!(null));
+    assert!(close_a1.get("result").is_some(), "{close_a1}");
+
+    // Session A2: change model without overwriting global default.
+    let s_a2 = rpc.call("session/new", json!({ "cwd": cwd, "mcpServers": [] }), |_| json!(null));
+    let sid_a2 = s_a2["result"]["sessionId"].as_str().unwrap_or_else(|| panic!("{s_a2}")).to_string();
+    let set_model = rpc.call(
+        "session/set_config_option",
+        json!({ "sessionId": sid_a2, "configId": "model", "value": "faux/echo2" }),
+        |_| json!(null),
+    );
+    assert_eq!(option_val(&set_model["result"]["configOptions"], "model"), "faux/echo2", "{set_model}");
+    let p_a2 = rpc.call(
+        "session/prompt",
+        json!({ "sessionId": sid_a2, "prompt": [{ "type": "text", "text": "hello a2" }] }),
+        |_| json!(null),
+    );
+    assert_eq!(p_a2["result"]["stopReason"], "end_turn", "{p_a2}");
+    let close_a2 = rpc.call("session/close", json!({ "sessionId": sid_a2 }), |_| json!(null));
+    assert!(close_a2.get("result").is_some(), "{close_a2}");
+
+    // Session B: newly created session without explicit startup model must still use original global defaults.
+    let s_b = rpc.call("session/new", json!({ "cwd": cwd, "mcpServers": [] }), |_| json!(null));
+    let sid_b = s_b["result"]["sessionId"].as_str().unwrap_or_else(|| panic!("{s_b}")).to_string();
+    assert_eq!(option_val(&s_b["result"]["configOptions"], "model"), default_model, "{s_b}");
+    assert_eq!(option_val(&s_b["result"]["configOptions"], "reasoning_effort"), default_effort, "{s_b}");
+    let _ = rpc.call("session/close", json!({ "sessionId": sid_b }), |_| json!(null));
+
+    // Resuming A1 and A2 restores their respective session-scoped selections.
+    let res_a1 =
+        rpc.call("session/resume", json!({ "sessionId": sid_a1, "cwd": cwd, "mcpServers": [] }), |_| json!(null));
+    assert_eq!(option_val(&res_a1["result"]["configOptions"], "model"), default_model, "{res_a1}");
+    assert_eq!(option_val(&res_a1["result"]["configOptions"], "reasoning_effort"), alt_effort, "{res_a1}");
+
+    let res_a2 =
+        rpc.call("session/resume", json!({ "sessionId": sid_a2, "cwd": cwd, "mcpServers": [] }), |_| json!(null));
+    assert_eq!(option_val(&res_a2["result"]["configOptions"], "model"), "faux/echo2", "{res_a2}");
+
+    drop(rpc);
+    let _ = child.kill();
+    let _ = child.wait();
+}
