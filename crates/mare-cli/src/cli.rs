@@ -153,6 +153,15 @@ pub(crate) enum Cmd {
     Runtime,
     /// Create a default ~/.config/mare/init.lua and .luarc.json
     Init,
+    /// Print the composed plugin tree: each plugin's source, state, and what it waits for
+    Plugins {
+        /// The whole tree, refused definitions included (the default; kept for scripts)
+        #[arg(long)]
+        dump: bool,
+        /// Print it as JSON
+        #[arg(long)]
+        json: bool,
+    },
     /// Check config, credentials, connectivity and plugins
     Doctor {
         /// Safe fixes only: create missing directories, tighten permissions (0700 / 0600)

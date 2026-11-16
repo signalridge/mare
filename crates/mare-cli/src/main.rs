@@ -28,6 +28,7 @@ mod login_cmd;
 mod not_sent;
 mod peer;
 mod plain;
+mod plugins_cmd;
 #[doc(hidden)]
 pub mod rpc;
 mod sandbox_cmd;

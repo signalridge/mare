@@ -33,6 +33,10 @@ pub(crate) async fn dispatch(cmd: &Cmd, cli: &Cli, cwd: &Path) -> Result<Option<
             }
             Ok(Some(0))
         }
+        Cmd::Plugins { dump: _, json } => {
+            let trusted = mare_config::trust::decision(cwd).unwrap_or(false);
+            Ok(Some(crate::plugins_cmd::run(cwd, trusted, *json).await?))
+        }
         Cmd::Doctor { fix, json } => {
             let trusted = mare_config::trust::decision(cwd).unwrap_or(false);
             Ok(Some(crate::doctor::run(cwd, trusted, *fix, *json).await?))
