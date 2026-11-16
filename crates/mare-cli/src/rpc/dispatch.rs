@@ -933,7 +933,7 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             }
             let check_open = || {
                 if conn.closed.get() || cancel.is_cancelled() {
-                    Err(rpc_err(codes::INTERNAL_ERROR, "connection closed"))
+                    Err(proto::RpcError::coded("cancelled", "connection closed"))
                 } else {
                     Ok(())
                 }
@@ -949,7 +949,7 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             // block lifts with `session.new` / `session.resume`
             let resume_err = tokio::select! {
                 biased;
-                _ = cancel.cancelled() => return Err(rpc_err(codes::INTERNAL_ERROR, "connection closed")),
+                _ = cancel.cancelled() => return Err(proto::RpcError::coded("cancelled", "connection closed")),
                 err = crate::headless::resume_error(host) => err,
             };
             if let Some(err) = resume_err {
@@ -979,7 +979,7 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
                 Some(rid) => {
                     let info_res = tokio::select! {
                         biased;
-                        _ = cancel.cancelled() => return Err(rpc_err(codes::INTERNAL_ERROR, "connection closed")),
+                        _ = cancel.cancelled() => return Err(proto::RpcError::coded("cancelled", "connection closed")),
                         info = call_service(host, "session", "info", vec![]) => info,
                     };
                     let info = info_res.ok();
@@ -1031,7 +1031,7 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
                             tokio::select! {
                                 biased;
                                 _ = cancel.cancelled() => {
-                                    return Err(rpc_err(codes::INTERNAL_ERROR, "connection closed"));
+                                    return Err(proto::RpcError::coded("cancelled", "connection closed"));
                                 }
                                 _ = pending.notify.notified() => {}
                             }
@@ -1060,7 +1060,7 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
                         });
                         if pending.result.borrow().is_none() {
                             *pending.result.borrow_mut() =
-                                Some(Err((codes::INTERNAL_ERROR, "connection closed".to_string(), None)));
+                                Some(Err((codes::CANCELLED, "connection closed".to_string(), None)));
                         }
                         pending.notify.notify_waiters();
                     }
@@ -1135,7 +1135,14 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
                 if is_invalid {
                     rpc_err(codes::INVALID_PARAMS, msg.replace("output_schema", "outputSchema"))
                 } else {
-                    rpc_err(codes::INTERNAL_ERROR, msg)
+                    // a refusal before the work started is the caller's to act on (retry, or
+                    // re-read the session): it keeps its message under a vocabulary code
+                    let kind = r
+                        .get("error_kind")
+                        .and_then(J::as_str)
+                        .filter(|k| mare_shared::errors::is_core(k) && *k != "internal")
+                        .unwrap_or("busy");
+                    proto::RpcError::coded(kind, msg)
                 }
             };
 
@@ -1204,7 +1211,7 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
                             std::future::pending::<()>().await;
                         }
                     } => {
-                        let err = rpc_err(codes::INTERNAL_ERROR, "connection closed");
+                        let err = proto::RpcError::coded("cancelled", "connection closed");
                         resolve_pending_err(&err);
                         let _ = tx.send(Err(err));
                         return;
@@ -1254,7 +1261,7 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
                     if !committed.get() {
                         task.abort();
                     }
-                    Err(rpc_err(codes::INTERNAL_ERROR, "connection closed"))
+                    Err(proto::RpcError::coded("cancelled", "connection closed"))
                 }
             }
         }
@@ -1320,12 +1327,12 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             // over RPC or a peer connection (SPEC §5.2 lua-console)
             let local_res = tokio::select! {
                 biased;
-                _ = cancel.cancelled() => return Err(rpc_err(codes::INTERNAL_ERROR, "connection closed")),
+                _ = cancel.cancelled() => return Err(proto::RpcError::coded("cancelled", "connection closed")),
                 res = call_service(host, "commands", "local_only", vec![J::String(cp.text.clone())]) => res,
             };
             let local_only = local_res.ok().and_then(|v| v.as_bool()).unwrap_or(false);
             if conn.closed.get() || cancel.is_cancelled() {
-                return Err(rpc_err(codes::INTERNAL_ERROR, "connection closed"));
+                return Err(proto::RpcError::coded("cancelled", "connection closed"));
             }
             if local_only {
                 return Err(invalid("this command is only available in the terminal UI".into()));

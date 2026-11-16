@@ -146,6 +146,58 @@ async fn wake_notification_deferred_by_summarize_only_runs_after_it_releases() {
     }
 }
 
+/// b11 ADMIT #1: a replacement `compact` service (SPEC: compaction is replaceable) knows
+/// nothing of the built-in's process-local `compact/idle`; it ends with the public
+/// `compact/after`, and that must still run a notification deferred while it was busy — once.
+#[tokio::test]
+async fn wake_notification_deferred_by_a_replacement_compact_service_runs_on_compact_after() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .faux(json!([{ "text": "noted" }, { "text": "unexpected second run" }]))
+            .no_session()
+            .build()
+            .await;
+        expose(&h);
+        global(&h, "K", h.service_table("compact").unwrap());
+        exec(
+            &h,
+            r#"
+            STARTS = {}; ENDS = {}
+            C:on("agent/start", function(e) STARTS[#STARTS + 1] = e end)
+            C:on("agent/end", function(e) ENDS[#ENDS + 1] = e end)
+            FAKE_BUSY = true
+            C:provide("compact", setmetatable({ busy = function() return FAKE_BUSY end }, { __index = K }))
+            A:notify(nil, "background job finished", { wake = true })
+            DEFERRED = #STARTS
+        "#,
+        )
+        .await;
+        assert_eq!(eval::<usize>(&h, "return DEFERRED").await, 0, "the busy replacement defers the notification");
+        exec(
+            &h,
+            r#"
+            FAKE_BUSY = false
+            C:emit("compact/after", { reason = "manual", ok = true, tokens_before = 10, tokens_after = 5 })
+        "#,
+        )
+        .await;
+        wait_until(10, "deferred notification turn to run", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return #ENDS == 1").await }
+        })
+        .await;
+        // a second, unrelated compaction signal must not start another run of the same notes
+        exec(&h, r#"C:emit("compact/after", { reason = "manual", ok = true, tokens_before = 5, tokens_after = 5 })"#)
+            .await;
+        let (starts, text): (usize, String) = eval(&h, "return #STARTS, ENDS[1].text").await;
+        assert_eq!((starts, text.as_str()), (1, "noted"));
+        h.shutdown().await;
+    })
+    .await
+}
+
 /// b1-1520 ADMIT #2: an RPC prompt keyed by `requestId` reads the session before it reaches
 /// the agent. If `session.new` lands in between, the prompt must not start in the new session
 /// while its receipt is filed under the old one; it is refused, and a retry of the same
@@ -243,6 +295,166 @@ fn rpc_prompt_is_refused_when_the_session_changes_before_admission() {
     assert_eq!(seen.starts, 1, "the prompt ran exactly once across both sessions");
 
     drop(rpc);
+    let _ = child.wait();
+}
+
+/// Starts `mare --rpc` with a plugin that parks the `nth` `frontend/prompt` (after the RPC layer
+/// keyed it, before the agent admits it) on an HTTP barrier; returns the child, its RPC and the
+/// barrier listener.
+fn rpc_with_nth_prompt_gate(
+    nth: usize,
+    script: serde_json::Value,
+) -> (
+    std::process::Child,
+    LineRpc<std::io::BufReader<std::process::ChildStdout>, std::process::ChildStdin>,
+    std::net::TcpListener,
+    tempfile::TempDir,
+) {
+    use std::process::{Command, Stdio};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    let home = tempfile::tempdir().unwrap();
+    let plugins_dir = home.path().join("config/plugins");
+    std::fs::create_dir_all(&plugins_dir).unwrap();
+    std::fs::write(
+        plugins_dir.join("prompt_gate.lua"),
+        format!(
+            r#"
+            return {{
+                name = "nth-prompt-gate-test",
+                apply = function(ctx)
+                    local seen = 0
+                    ctx:on("hook/start", function(info)
+                        if info and info.event == "frontend/prompt" then
+                            seen = seen + 1
+                            if seen == {nth} then
+                                mare.http.request({{ url = "{url}", timeout_ms = 20000 }})
+                            end
+                        end
+                    end)
+                end,
+            }}
+            "#
+        ),
+    )
+    .unwrap();
+    let faux = home.path().join("script.json");
+    std::fs::write(&faux, script.to_string()).unwrap();
+    let mut child = Command::new(mare_bin())
+        .args(["--rpc", "--yolo", "--model", "faux/echo"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", faux)
+        .current_dir(home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let rpc = LineRpc::new(std::io::BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    (child, rpc, listener, home)
+}
+
+fn accept_barrier(listener: std::net::TcpListener) -> std::net::TcpStream {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(listener.accept());
+    });
+    rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap().unwrap().0
+}
+
+fn release(mut stream: std::net::TcpStream) {
+    use std::io::{Read, Write};
+    let mut buf = [0u8; 256];
+    let _ = stream.read(&mut buf);
+    let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+}
+
+/// b11 ADMIT #3 (generation): the session keeps its id but is a new incarnation (switched away
+/// and resumed back) before the keyed prompt is admitted. The id alone would match; the
+/// generation does not, so the prompt is refused and the retry runs once. Fails if the
+/// generation comparison in `agent.prompt` is removed.
+#[test]
+fn rpc_prompt_is_refused_when_the_same_session_is_reloaded_before_admission() {
+    let (mut child, mut rpc, listener, _home) =
+        rpc_with_nth_prompt_gate(2, json!([{ "text": "first" }, { "text": "ran once" }]));
+    rpc.call("initialize", json!({}), |_| json!(null));
+    rpc.call("events.subscribe", json!({ "include": ["agent/start", "agent/end"] }), |_| json!(null));
+    let s1 = rpc.call("session.new", json!({}), |_| json!(null))["result"].clone();
+    rpc.call("prompt", json!({ "text": "persist me", "wait": true }), |_| json!(null));
+
+    let params = json!({ "text": "run me", "wait": false, "requestId": "req-reloaded" });
+    let req_a = rpc.request("prompt", params.clone());
+    let barrier = accept_barrier(listener);
+    let mut seen = Events::default();
+    let id = rpc.request("session.new", json!({}));
+    seen.wait(&mut rpc, id);
+    let id = rpc.request("session.resume", json!({ "session": s1["id"] }));
+    let back = seen.wait(&mut rpc, id);
+    assert_eq!(back["result"]["id"], s1["id"], "{back}");
+    assert_ne!(back["result"]["generation"], s1["generation"], "a reload is a new incarnation: {back}");
+    seen.starts = 0;
+    release(barrier);
+
+    let resp_a = seen.wait(&mut rpc, req_a);
+    let msg = resp_a["error"]["message"].as_str().unwrap_or_default();
+    assert!(msg.contains("session changed"), "same id, new generation: A must be refused: {resp_a}");
+    let id = rpc.request("prompt", params.clone());
+    let retry = seen.wait(&mut rpc, id);
+    assert_eq!(retry["result"]["started"], true, "{retry}");
+    while seen.ends < 1 {
+        let m = rpc.read();
+        seen.note(&m);
+    }
+    let id = rpc.request("prompt", params);
+    assert_eq!(seen.wait(&mut rpc, id)["result"]["duplicate"], true);
+    assert_eq!(seen.starts, 1, "the prompt ran exactly once");
+    drop(rpc);
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// b11 ADMIT #3 (queue): after the switch the new session already has a running turn, so the
+/// stale keyed prompt would be queued there. It is refused instead; the retry in the new
+/// session queues once and then dedupes. Fails if the check before the busy-queue branch of
+/// `agent.prompt` is removed.
+#[test]
+fn rpc_prompt_is_not_queued_into_a_busy_session_it_was_not_keyed_to() {
+    let (mut child, mut rpc, listener, _home) = rpc_with_nth_prompt_gate(
+        1,
+        json!([{ "text": "slow turn ".repeat(5000), "delay_ms": 20 }, { "text": "queued reply" }]),
+    );
+    rpc.call("initialize", json!({}), |_| json!(null));
+    rpc.call("session.new", json!({}), |_| json!(null));
+
+    let params = json!({ "text": "follow me", "wait": false, "requestId": "req-busy" });
+    let req_a = rpc.request("prompt", params.clone());
+    let barrier = accept_barrier(listener);
+    let mut seen = Events::default();
+    let id = rpc.request("session.new", json!({}));
+    seen.wait(&mut rpc, id);
+    // the new session's own turn is running when A reaches the agent
+    let id = rpc.request("prompt", json!({ "text": "busy turn", "wait": false }));
+    assert_eq!(seen.wait(&mut rpc, id)["result"]["started"], true);
+    release(barrier);
+
+    let resp_a = seen.wait(&mut rpc, req_a);
+    let msg = resp_a["error"]["message"].as_str().unwrap_or_default();
+    assert!(msg.contains("session changed"), "A must not be queued into the new session: {resp_a}");
+    let id = rpc.request("prompt", params.clone());
+    let retry = seen.wait(&mut rpc, id);
+    assert_eq!(retry["result"]["queued"], true, "{retry}");
+    assert!(retry["result"].get("duplicate").is_none(), "the refused attempt left no receipt: {retry}");
+    let id = rpc.request("prompt", params);
+    let again = seen.wait(&mut rpc, id);
+    assert_eq!(again["result"]["duplicate"], true, "{again}");
+    let id = rpc.request("abort", json!({}));
+    let aborted = seen.wait(&mut rpc, id);
+    // exactly one queued copy: the abort returns it as the only draft
+    let drafts = aborted["result"]["cancelled"].as_array().cloned().unwrap_or_default();
+    let copies = drafts.iter().filter(|d| d.to_string().contains("follow me")).count();
+    assert_eq!(copies, 1, "the follow-up was queued exactly once: {aborted}");
+    drop(rpc);
+    let _ = child.kill();
     let _ = child.wait();
 }
 

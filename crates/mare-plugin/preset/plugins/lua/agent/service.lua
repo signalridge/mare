@@ -219,7 +219,7 @@ local function agent_prompt(s, _, _, text, opts)
 			}
 		end
 		if session_moved(s, expected) then
-			return { error = SESSION_MOVED, rejected = true }
+			return { error = SESSION_MOVED, error_kind = "stale_session", rejected = true }
 		end
 		local accepted, err = enqueue(s, s.A.follow, text, opts)
 		if not accepted then
@@ -246,7 +246,7 @@ local function agent_prompt(s, _, _, text, opts)
 		end
 	end
 	if session_moved(s, expected) then
-		return { error = SESSION_MOVED, rejected = true }
+		return { error = SESSION_MOVED, error_kind = "stale_session", rejected = true }
 	end
 	local turn_id = claim_prompt(s, opts)
 	s.ctx:emit_local("agent/commit", { turn_id = turn_id, kind = "started" })
@@ -587,6 +587,12 @@ return function(D)
 	end
 
 	s.ctx:on("session/switch-complete", function()
+		wake_if_noted(s)
+	end)
+	-- compaction finished: the built-in compact signals every release (`compact/idle`, which
+	-- covers summarize_only and early exits); a replacement compact service signals through the
+	-- public `compact/after`. Waking is idempotent, so both arriving runs the notes once.
+	s.ctx:on("compact/after", function()
 		wake_if_noted(s)
 	end)
 	s.ctx:on_local("compact/idle", function()

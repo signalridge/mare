@@ -546,8 +546,8 @@ fn rpc_compact_and_prompt_are_mutually_exclusive_and_abort_cancels_compact() {
             { "text": "first ".repeat(400) },
             { "text": "second ".repeat(400) },
             { "text": "third ".repeat(400) },
-            { "text": "slow turn ".repeat(200), "delay_ms": 20 },
-            { "text": "slow summary ".repeat(200), "delay_ms": 20 }
+            { "text": "slow turn ".repeat(5000), "delay_ms": 20 },
+            { "text": "slow summary ".repeat(5000), "delay_ms": 20 }
         ])
         .to_string(),
     )
@@ -563,91 +563,117 @@ fn rpc_compact_and_prompt_are_mutually_exclusive_and_abort_cancels_compact() {
         .spawn()
         .unwrap();
     let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    rpc.call("initialize", json!({}), |_| json!(null));
-    rpc.call(
+    // Every message is kept until asked for: a reply or event that arrives while another reply is
+    // awaited is never dropped (b11 ADMIT #2: `call`/`wait` discarded them and the test could hang).
+    let mut inbox = Inbox::default();
+    let id = rpc.request("initialize", json!({}));
+    inbox.reply(&mut rpc, id);
+    let id = rpc.request(
         "events.subscribe",
         json!({ "include": ["agent/stream", "agent/end", "compact/start", "compact/end"] }),
-        |_| json!(null),
     );
-    let info = rpc.call("session.new", json!({}), |_| json!(null));
-    let owner = &info["result"];
+    inbox.reply(&mut rpc, id);
+    let id = rpc.request("session.new", json!({}));
+    let info = inbox.reply(&mut rpc, id);
+    let owner = info["result"].clone();
 
     // Build enough history for compaction.
-    rpc.call("prompt", json!({ "text": "msg 1", "wait": true }), |_| json!(null));
-    rpc.call("prompt", json!({ "text": "msg 2", "wait": true }), |_| json!(null));
-    rpc.call("prompt", json!({ "text": "msg 3", "wait": true }), |_| json!(null));
-
-    // (a) Start a slow turn (wait=false), wait for agent/stream, then call compact -> must be rejected.
-    let started = rpc.call("prompt", json!({ "text": "slow", "wait": false }), |_| json!(null));
-    assert_eq!(started["result"]["started"], true, "{started}");
-    loop {
-        let ev = rpc.read();
-        if ev.get("method").and_then(|m| m.as_str()) == Some("event")
-            && ev["params"]["type"].as_str() == Some("agent/stream")
-        {
-            break;
-        }
+    for text in ["msg 1", "msg 2", "msg 3"] {
+        let id = rpc.request("prompt", json!({ "text": text, "wait": true }));
+        inbox.reply(&mut rpc, id);
     }
-    let compact_while_busy = rpc.call("compact", json!({}), |_| json!(null));
+    inbox.clear_events();
+
+    // (a) A slow turn (long enough that it cannot end on its own here), then compact -> rejected.
+    let id = rpc.request("prompt", json!({ "text": "slow", "wait": false }));
+    let started = inbox.reply(&mut rpc, id);
+    assert_eq!(started["result"]["started"], true, "{started}");
+    inbox.event(&mut rpc, "agent/stream");
+    let id = rpc.request("compact", json!({}));
+    let compact_while_busy = inbox.reply(&mut rpc, id);
     assert!(
         compact_while_busy.get("error").is_some() || compact_while_busy["result"]["ok"] == false,
         "RPC compact must be rejected while agent turn is busy: {compact_while_busy}"
     );
-    // `agent/end` may be written before the abort reply: watch for both instead of letting a
-    // reply wait swallow the event (hung 1 in ~5 runs under load).
-    let abort_id = rpc.request("abort", json!({}));
-    let (mut aborted, mut ended) = (false, false);
-    while !(aborted && ended) {
-        let ev = rpc.read();
-        if ev.get("method").is_none() && ev["id"] == abort_id {
-            aborted = true;
-        } else if ev.get("method").and_then(|m| m.as_str()) == Some("event")
-            && ev["params"]["type"].as_str() == Some("agent/end")
-        {
-            ended = true;
-        }
-    }
+    let id = rpc.request("abort", json!({}));
+    inbox.reply(&mut rpc, id);
+    inbox.event(&mut rpc, "agent/end");
 
-    // (b) & (c) Start slow compaction asynchronously, wait for compact/start, then:
-    // - prompt (wait=false) must be rejected (not started=true)
-    // - prompt.try must return status="busy"
-    // - abort must cancel the in-progress compaction
+    // (b) & (c) A slow compaction: prompt is rejected, prompt.try reports busy, abort cancels it.
     let compact_id = rpc.request("compact", json!({}));
-    loop {
-        let ev = rpc.read();
-        if ev.get("method").and_then(|m| m.as_str()) == Some("event")
-            && ev["params"]["type"].as_str() == Some("compact/start")
-        {
-            break;
-        }
-        assert_ne!(
-            ev.get("id").and_then(|v| v.as_u64()),
-            Some(compact_id),
-            "compact finished before compact/start: {ev}"
-        );
-    }
-    let prompt_during_compact = rpc.call("prompt", json!({ "text": "during compact", "wait": false }), |_| json!(null));
+    inbox.event(&mut rpc, "compact/start");
+    assert!(inbox.take_reply(compact_id).is_none(), "compact finished before its abort");
+    let id = rpc.request("prompt", json!({ "text": "during compact", "wait": false }));
+    let prompt_during_compact = inbox.reply(&mut rpc, id);
     assert!(
         prompt_during_compact.get("error").is_some(),
         "RPC prompt must be rejected while compaction is running: {prompt_during_compact}"
     );
-    let try_during_compact = rpc.call(
+    let id = rpc.request(
         "prompt.try",
         json!({ "text": "during compact", "sessionId": owner["id"], "generation": owner["generation"] }),
-        |_| json!(null),
     );
+    let try_during_compact = inbox.reply(&mut rpc, id);
     assert_eq!(
         try_during_compact["result"]["status"], "busy",
         "RPC prompt.try must report busy while compaction is running: {try_during_compact}"
     );
-
-    let abort_res = rpc.call("abort", json!({}), |_| json!(null));
+    let abort_id = rpc.request("abort", json!({}));
+    // either reply may come first; both are kept
+    let abort_res = inbox.reply(&mut rpc, abort_id);
     assert_eq!(abort_res["result"]["ok"], true, "{abort_res}");
-    let compact_res = rpc.wait(compact_id, |_| json!(null));
+    let compact_res = inbox.reply(&mut rpc, compact_id);
     assert_eq!(compact_res["result"]["ok"], false, "aborted compaction must return ok=false: {compact_res}");
 
-    rpc.call("shutdown", json!({}), |_| json!(null));
+    let id = rpc.request("shutdown", json!({}));
+    inbox.reply(&mut rpc, id);
     assert!(child.wait().unwrap().success());
+}
+
+/// Messages read off an RPC connection and not yet asked for (replies by id, events by type).
+#[derive(Default)]
+struct Inbox {
+    kept: Vec<serde_json::Value>,
+}
+
+impl Inbox {
+    fn take_reply(&mut self, id: u64) -> Option<serde_json::Value> {
+        let at = self.kept.iter().position(|m| m.get("method").is_none() && m["id"] == id)?;
+        Some(self.kept.remove(at))
+    }
+
+    fn take_event(&mut self, ty: &str) -> Option<serde_json::Value> {
+        let at = self.kept.iter().position(|m| m["method"] == "event" && m["params"]["type"] == ty)?;
+        Some(self.kept.remove(at))
+    }
+
+    fn clear_events(&mut self) {
+        self.kept.retain(|m| m["method"] != "event");
+    }
+
+    /// The reply to `id`, keeping everything else read meanwhile.
+    fn reply<R: std::io::BufRead, W: std::io::Write>(&mut self, rpc: &mut LineRpc<R, W>, id: u64) -> serde_json::Value {
+        loop {
+            if let Some(m) = self.take_reply(id) {
+                return m;
+            }
+            self.kept.push(rpc.read());
+        }
+    }
+
+    /// The next event of type `ty`, keeping everything else read meanwhile.
+    fn event<R: std::io::BufRead, W: std::io::Write>(
+        &mut self,
+        rpc: &mut LineRpc<R, W>,
+        ty: &str,
+    ) -> serde_json::Value {
+        loop {
+            if let Some(m) = self.take_event(ty) {
+                return m;
+            }
+            self.kept.push(rpc.read());
+        }
+    }
 }
 
 /// Regression: when a new compaction starts while an old compaction is wrapping up (inside a
