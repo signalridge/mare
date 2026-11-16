@@ -813,3 +813,28 @@ async fn one_table_provided_under_two_names_has_a_view_per_name() {
     })
     .await
 }
+
+/// A call bound to the session holds it across a session provider's replacement: a reload gives
+/// a new provider instance, and that instance must not switch sessions while the hold lasts
+/// (API2c 5; terra api2 r4 #6: holds were the old instance's private state).
+#[tokio::test]
+async fn a_session_hold_outlives_the_session_providers_replacement() {
+    local(async {
+        let env = TestEnv::new().await;
+        let host = env.host().faux(json!([])).build().await;
+        expose(&host);
+        exec(&host, "local S = C:inject('session') RELEASE = S.hold and C:service('session').hold(C:service('session'), C)").await;
+        host.reload_all().await.unwrap();
+        let switched: String = eval(
+            &host,
+            "local ok, e = pcall(function() return C:inject('session'):new() end) return tostring(ok) .. '|' .. tostring(type(e) == 'table' and e.code or e)",
+        )
+        .await;
+        assert!(switched.starts_with("false|busy"), "{switched}");
+        exec(&host, "RELEASE()").await;
+        let after: bool = eval(&host, "return (pcall(function() return C:inject('session'):new() end))").await;
+        assert!(after, "the switch goes through once the hold is released");
+        host.shutdown().await;
+    })
+    .await
+}

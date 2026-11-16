@@ -549,6 +549,21 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     // A mare.Error the function raised reaches the caller as that value.
     t.set("run", lua.load(RUN).set_name("=mare.exec.run").call::<mlua::Function>(run)?)?;
     t.set("current", lua.create_function(|lua, ()| public_current(lua))?)?;
+    // mare.shared(name): one table per name for the life of the VM, the same for every plugin
+    // and across plugin reloads and provider replacement (state a contract's providers share,
+    // such as the session holds)
+    mare.set(
+        "shared",
+        lua.create_function(|lua, name: String| {
+            let key = format!("mare.shared.{name}");
+            if let Ok(table) = lua.named_registry_value::<Table>(&key) {
+                return Ok(table);
+            }
+            let table = lua.create_table()?;
+            lua.set_named_registry_value(&key, &table)?;
+            Ok(table)
+        })?,
+    )?;
     // mare.error(code, message, data?): a mare.Error value, raised with error(value, 0); here
     // because mare.exec.run is the bridge that has to recall it
     mare.set(

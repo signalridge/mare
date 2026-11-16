@@ -104,3 +104,10 @@ function ReviewService:viewer(only) end
 ---@param data? any
 ---@return mare.Error
 function mare.error(code, message, data) end
+
+--- One table per name for the life of the Lua VM, the same for every plugin and kept across
+--- plugin reloads and provider replacement: state the providers of one contract share (the
+--- session holds: `mare.shared("session.holds")`).
+---@param name string
+---@return table
+function mare.shared(name) end

@@ -44,14 +44,20 @@ end
 
 -- Calls bound to the current session (a session-scoped RPC method) hold it: no switch starts
 -- until they finish, so they never act on, or report, another session.
+-- The holds are shared by every session provider instance (mare.shared): a provider replaced
+-- or reloaded while a bound call waits must not switch under it.
+local function holds()
+	return mare.shared("session.holds")
+end
+
 local function hold(st)
 	if st.switch_lease then
 		require("mare_lib").fail("busy", "Cannot bind a call to the session while it is switching; retry")
 	end
 	local token = {}
-	st.holds[token] = true
+	holds()[token] = true
 	return function()
-		st.holds[token] = nil
+		holds()[token] = nil
 	end
 end
 
@@ -69,7 +75,7 @@ local function begin_switch(st)
 	if st.switch_lease then
 		require("mare_lib").fail("busy", "Cannot switch sessions while another switch is in progress; retry")
 	end
-	if next(st.holds) then
+	if next(holds()) then
 		require("mare_lib").fail("busy", "Cannot switch sessions while a call bound to this session is running; retry")
 	end
 	local lease = {}
@@ -489,7 +495,6 @@ return function(opts)
 		---@type table?
 		switch_lease = nil,
 		disposed = false,
-		holds = {},
 	}
 	st.ctx:on("agent/start", function()
 		st.turns_in_flight = st.turns_in_flight + 1
