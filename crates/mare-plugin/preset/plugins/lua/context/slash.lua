@@ -90,10 +90,10 @@ return function(D)
 	end
 
 	-- /skill:name [args] — force-load a skill: its instructions go in as a user message
-	if ctx.commands then
+	local function register_commands(commands)
 		for _, tp in ipairs(load_templates()) do
 			-- never shadow an existing command (built-in or another plugin's)
-			if ctx.commands:get(tp.name) then
+			if commands:get(tp.name) then
 				ctx:log("warn", ("prompt template /%s skipped: a command with that name exists"):format(tp.name))
 				goto continue
 			end
@@ -115,7 +115,7 @@ return function(D)
 					end
 				end)
 			end
-			ctx.commands:register(tp.name, {
+			commands:register(tp.name, {
 				description = mare.text.trunc_width(one_line(desc), 60),
 				-- Claude Code `argument-hint`: shown dim after the name in the `/` menu
 				args = type(fm["argument-hint"]) == "string" and fm["argument-hint"] or nil,
@@ -126,7 +126,7 @@ return function(D)
 			::continue::
 		end
 		for _, sk in ipairs(load_skills()) do
-			ctx.commands:register("skill:" .. sk.name, {
+			commands:register("skill:" .. sk.name, {
 				description = mare.text.trunc_width(one_line(sk.description), 60),
 				args = sk.argument_hint,
 				run = function(args)
@@ -154,9 +154,9 @@ return function(D)
 		end
 		-- /skills also lists what the scan warned about or skipped (SPEC §5.5: warnings are
 		-- shown there and in doctor, never as a startup interruption)
-		local base = ctx.commands:get("skills")
+		local base = commands:get("skills")
 		if base then
-			ctx.commands:register("skills", {
+			commands:register("skills", {
 				description = base.description,
 				run = function(args)
 					local probs = context.skill_problems(context, ctx)
@@ -171,5 +171,13 @@ return function(D)
 				end,
 			})
 		end
+	end
+	-- registered now when the commands service is up; otherwise when it comes up: on the cordis
+	-- tree loading follows service availability, so it may start after this plugin (the follower
+	-- runs in its own task there, where reading the template files may yield)
+	if ctx.commands then
+		register_commands(ctx.commands)
+	else
+		ctx:with_service("commands", register_commands)
 	end
 end
