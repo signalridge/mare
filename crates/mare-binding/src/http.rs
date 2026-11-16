@@ -875,6 +875,19 @@ async fn send_authorized(
                 "offline test guard: {host} resolved to a non-loopback address; tests stay off the network"
             )));
         }
+        if route != crate::netauth::ProxyRoute::Direct
+            && !np.allows_local()
+            && host.parse::<std::net::IpAddr>().is_err()
+        {
+            return Err(crate::exec_ctx::deny_network(
+                lua,
+                a,
+                &host,
+                &format!(
+                    "{host} is routed through an HTTP proxy that resolves hostnames itself (set allow_local = true)"
+                ),
+            ));
+        }
         let mut cb = apply_route(base_builder().map_err(rt_err)?, &p.route, p.fresh)?
             .redirect(reqwest::redirect::Policy::none());
         if let crate::netauth::AuthTarget::Pinned(addrs) = &target {

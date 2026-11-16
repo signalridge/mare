@@ -237,7 +237,7 @@ impl Prepared {
     pub fn new(lua: &Lua, v: &Value, cwd: &Path) -> mlua::Result<Option<Self>> {
         let Some(mut policy) = Policy::from_lua(lua, v, cwd)? else { return Ok(None) };
         if let Network::Proxy(np) = &mut policy.network {
-            np.fake_ip = crate::netauth::fake_ip_mode_from_lua(lua);
+            np.tighten_fake_ip(crate::netauth::fake_ip_mode_from_lua(lua));
         }
         let approver = crate::netauth::approver(lua);
         Self::from_policy_with_approver(policy, cwd, approver).map(Some)

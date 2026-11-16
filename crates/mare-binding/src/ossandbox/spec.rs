@@ -19,19 +19,40 @@ impl Policy {
     /// Parse the Lua `sandbox` option. `None` = unconfined (absent, `false`,
     /// `danger-full-access`). `"current"` = the session's current policy.
     pub fn from_lua(lua: &Lua, v: &Value, cwd: &Path) -> mlua::Result<Option<Self>> {
+        let cfg_fake_ip = crate::netauth::fake_ip_mode_from_lua(lua);
+        let apply_fresh = |mut policy: Self| -> Self {
+            if let Network::Proxy(np) = &mut policy.network {
+                np.fake_ip = cfg_fake_ip;
+            }
+            policy
+        };
         let t = match v {
-            Value::UserData(ud) if ud.is::<PolicyUd>() => return Ok(Some(ud.borrow::<PolicyUd>()?.0.clone())),
+            Value::UserData(ud) if ud.is::<PolicyUd>() => {
+                let mut p = ud.borrow::<PolicyUd>()?.0.clone();
+                if let Network::Proxy(np) = &mut p.network {
+                    np.tighten_fake_ip(cfg_fake_ip);
+                }
+                return Ok(Some(p));
+            }
             Value::Nil | Value::Boolean(false) => return Ok(None),
             // every dimension at its strictest default: files read-only, network restricted
-            Value::Boolean(true) => return Self::build(Level::ReadOnly, cwd, None, &Value::Nil).map(Some),
+            Value::Boolean(true) => {
+                return Self::build(Level::ReadOnly, cwd, None, &Value::Nil).map(|p| Some(apply_fresh(p)));
+            }
             Value::String(s) => {
                 let s = s.to_str()?;
                 if &*s == "current" {
-                    return Ok(current(lua));
+                    let mut cur = current(lua);
+                    if let Some(p) = &mut cur
+                        && let Network::Proxy(np) = &mut p.network
+                    {
+                        np.tighten_fake_ip(cfg_fake_ip);
+                    }
+                    return Ok(cur);
                 }
                 return match Level::parse(&s)? {
                     Level::FullAccess => Ok(None),
-                    level => Self::build(level, cwd, None, &Value::Nil).map(Some),
+                    level => Self::build(level, cwd, None, &Value::Nil).map(|p| Some(apply_fresh(p))),
                 };
             }
             Value::Table(t) => t,
@@ -49,7 +70,7 @@ impl Policy {
             return Ok(None);
         }
         let root = t.get::<Option<String>>("cwd")?.map(PathBuf::from).unwrap_or_else(|| cwd.to_path_buf());
-        let mut policy = Self::build(level, &root, Some(t), &t.get::<Value>("network")?)?;
+        let mut policy = apply_fresh(Self::build(level, &root, Some(t), &t.get::<Value>("network")?)?);
         policy.reads_pinned = t.get::<Option<bool>>("reads_pinned")?.unwrap_or(false);
         Ok(Some(policy))
     }

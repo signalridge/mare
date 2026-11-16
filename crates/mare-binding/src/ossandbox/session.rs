@@ -151,11 +151,17 @@ pub fn lifted(lua: &Lua, call_id: Option<&str>, key: &str) -> Option<Option<Poli
 }
 
 pub fn enforce_ceiling(lua: &Lua, policy: Option<Policy>) -> Option<Policy> {
-    match (policy, ceiling(lua)) {
+    let mut effective = match (policy, ceiling(lua)) {
         (Some(p), Some(limit)) => Some(limit.intersect(&p)),
         (None, Some(limit)) => Some(limit),
         (p, None) => p,
+    };
+    if let Some(p) = &mut effective
+        && let super::Network::Proxy(np) = &mut p.network
+    {
+        np.tighten_fake_ip(crate::netauth::fake_ip_mode_from_lua(lua));
     }
+    effective
 }
 
 pub fn set_current(lua: &Lua, p: Option<Policy>) -> mlua::Result<Option<Policy>> {

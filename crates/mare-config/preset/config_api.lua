@@ -159,9 +159,9 @@ mare.options = mare.options
 		net = {
 			type = "table",
 			default = {
-				fake_ip = "auto",
+				fake_ip = "off",
 			},
-			desc = 'network authorization: { fake_ip = "auto"|"off" } ("auto" recognizes fake-IP 198.18.0.0/15 resolution shape; "off" disables)',
+			desc = 'network authorization: { fake_ip = "off"|"auto" } ("off" default; "auto" recognizes fake-IP 198.18.0.0/15 resolution shape and relaxes non-public checks for it)',
 		},
 		public_events = {
 			type = "table",

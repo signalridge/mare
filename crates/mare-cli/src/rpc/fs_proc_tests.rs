@@ -1834,3 +1834,91 @@ async fn rpc_primary_image_enforces_verdict_sandboxes_explicit_provider_and_pare
         })
         .await;
 }
+
+#[tokio::test]
+async fn rpc_process_spawn_pipe_and_pty_apply_net_fake_ip_off() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            mare_binding::netauth::set_resolver_override(Some(std::collections::HashMap::from([(
+                "fake.test".to_string(),
+                vec!["198.18.0.5".parse().unwrap()],
+            )])));
+            let ws = tempfile::tempdir().unwrap();
+            let host = Host::new(mare_host::HostOptions {
+                cwd: ws.path().to_owned(),
+                mode: mare_plugin::Mode::Print,
+                config: json!({
+                    "model": "faux/echo",
+                    "plugins": {"permissions": {"enabled": false}},
+                    "net": {"fake_ip": "off"}
+                }),
+                load_init: false,
+                project_trusted: false,
+                args: json!({"no_session": true}),
+                no_user_plugins: true,
+            })
+            .await
+            .unwrap();
+            set_lua_sandbox(
+                &host,
+                r#"{ level = "workspace-write", network = { allow = { "fake.test" } }, accept_partial = { "net_proxy" }, exclude_slash_tmp = true, exclude_tmpdir_env_var = true }"#,
+            );
+
+            let (client, server) = tokio::io::duplex(65536);
+            let (sr, sw) = tokio::io::split(server);
+            let server_task = tokio::task::spawn_local(serve(host.clone(), sr, sw, true, std::future::pending()));
+            let (cr, mut cw) = tokio::io::split(client);
+            let mut cr = BufReader::new(cr);
+
+            let _ = call_rpc(&mut cw, &mut cr, 1, "initialize", json!({"capabilities": {}})).await;
+
+            let py = "import os, socket, urllib.parse; u = urllib.parse.urlparse(os.environ['HTTP_PROXY']); s = socket.create_connection((u.hostname, u.port), 5); s.sendall(b'CONNECT fake.test:80 HTTP/1.1\\r\\nHost: fake.test:80\\r\\n\\r\\n'); print(s.recv(4096).decode(errors='replace').splitlines()[0])";
+
+            for (idx, tty) in [(2u64, false), (3u64, true)] {
+                let handle = if tty { "p-pty-off" } else { "p-pipe-off" };
+                let sp = call_rpc(
+                    &mut cw,
+                    &mut cr,
+                    idx,
+                    "process.spawn",
+                    json!({
+                        "processHandle": handle,
+                        "command": ["python3", "-c", py],
+                        "tty": tty,
+                        "size": {"rows": 24, "cols": 80}
+                    }),
+                )
+                .await;
+                assert!(sp.get("error").is_none(), "{sp}");
+                let mut out = String::new();
+                loop {
+                    let msg = rpc_read(&mut cr).await;
+                    match msg.get("method").and_then(J::as_str) {
+                        Some("process/outputDelta") if msg["params"]["processHandle"] == handle => {
+                            let chunk = String::from_utf8_lossy(
+                                &STANDARD.decode(msg["params"]["dataBase64"].as_str().unwrap()).unwrap(),
+                            )
+                            .into_owned();
+                            out.push_str(&chunk);
+                        }
+                        Some("process/exited") if msg["params"]["processHandle"] == handle => {
+                            break;
+                        }
+                        _ => {}
+                    }
+                }
+                assert!(
+                    out.contains("403 Forbidden"),
+                    "RPC process.spawn (tty={tty}) must enforce net.fake_ip=\"off\" and reject fake-IP with 403, got: {out:?}"
+                );
+            }
+
+            drop(cr);
+            drop(cw);
+            server_task.await.unwrap();
+            mare_binding::netauth::set_resolver_override(None);
+            host.shutdown().await;
+        })
+        .await;
+}

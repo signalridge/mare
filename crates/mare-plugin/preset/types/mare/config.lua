@@ -29,7 +29,7 @@
 ---@field markdown? table Markdown rendering: { glyphs = { bullet1 = "•", rule = "─", … }, code_line_numbers = false }
 ---@field model? string model as provider/id
 ---@field models? table<string, table> per-model overrides
----@field net? table network authorization: { fake_ip = "auto"|"off" } ("auto" recognizes fake-IP 198.18.0.0/15 resolution shape; "off" disables)
+---@field net? table network authorization: { fake_ip = "off"|"auto" } ("off" default; "auto" recognizes fake-IP 198.18.0.0/15 resolution shape and relaxes non-public checks for it)
 ---@field news? boolean after mare or an enabled extra is upgraded, show its NEWS.md once in the scrollback
 ---@field paste_burst? boolean treat a fast stream of keys as a paste (an Enter inside it inserts a newline); default on Windows only, where pastes aren't bracketed
 ---@field peer? boolean|table peer socket + registry (SPEC §5.11): false disables; { name = "...", allow = { "prompt", "events", ... } } names the session and opens methods beyond the peer defaults; inbound messages always wait for the user

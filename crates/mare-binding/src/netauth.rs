@@ -96,12 +96,12 @@ limit the application-level name inside a pass-through HTTPS tunnel (no TLS term
 /// How `198.18.0.0/15` fake-IP answers are handled (configured via `net.fake_ip`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum FakeIpMode {
+    /// Disable fake-IP recognition; treat `198.18.0.0/15` as normal non-public addresses.
+    #[default]
+    Off,
     /// Recognize fake-IP resolution shape (all A records in `198.18.0.0/15`, ignoring paired
     /// ULA / `2001:2::/48` AAAA records).
-    #[default]
     Auto,
-    /// Disable fake-IP recognition; treat `198.18.0.0/15` as normal non-public addresses.
-    Off,
 }
 
 /// How an authorized connection will reach the target.
@@ -125,21 +125,21 @@ pub enum AuthTarget {
     ViaLocalProxyByName,
 }
 
-/// Read `net.fake_ip` from Lua `mare.o` / `mare.config` (`"off"` -> `Off`, else `Auto`).
+/// Read `net.fake_ip` from Lua `mare.o` / `mare.config` (`"auto"` -> `Auto`, else `Off`).
 pub fn fake_ip_mode_from_lua(lua: &Lua) -> FakeIpMode {
     let Ok(mare) = lua.globals().get::<Table>("mare") else {
-        return FakeIpMode::Auto;
+        return FakeIpMode::Off;
     };
     let cfg = mare.get::<Table>("o").or_else(|_| mare.get::<Table>("config"));
     let Ok(cfg) = cfg else {
-        return FakeIpMode::Auto;
+        return FakeIpMode::Off;
     };
     let Ok(net) = cfg.get::<Table>("net") else {
-        return FakeIpMode::Auto;
+        return FakeIpMode::Off;
     };
     match net.get::<Option<String>>("fake_ip") {
-        Ok(Some(s)) if s.trim().eq_ignore_ascii_case("off") => FakeIpMode::Off,
-        _ => FakeIpMode::Auto,
+        Ok(Some(s)) if s.trim().eq_ignore_ascii_case("auto") => FakeIpMode::Auto,
+        _ => FakeIpMode::Off,
     }
 }
 
@@ -337,6 +337,16 @@ impl NetPolicy {
         !self.default_allow && self.allow.is_empty()
     }
 
+    pub fn allows_local(&self) -> bool {
+        self.allow_local
+    }
+
+    pub fn tighten_fake_ip(&mut self, mode: FakeIpMode) {
+        if mode == FakeIpMode::Off {
+            self.fake_ip = FakeIpMode::Off;
+        }
+    }
+
     pub fn from_lua(t: &Table) -> Result<Self, String> {
         let list = |k: &str| -> Result<Vec<String>, String> {
             t.get::<Option<Vec<String>>>(k)
@@ -446,7 +456,10 @@ impl NetPolicy {
             if !non_paired.is_empty() && non_paired.iter().all(|a| is_fake_ip(a.ip())) {
                 return match route {
                     ProxyRoute::Direct => Ok(AuthTarget::Pinned(non_paired)),
-                    ProxyRoute::LocalProxy => Ok(AuthTarget::ViaLocalProxyByName),
+                    ProxyRoute::LocalProxy if self.allow_local => Ok(AuthTarget::ViaLocalProxyByName),
+                    ProxyRoute::LocalProxy => Err(format!(
+                        "{h} resolves to a fake-ip address; by-name local proxy routing requires allow_local = true"
+                    )),
                     ProxyRoute::RemoteProxy if self.allow_local => Ok(AuthTarget::Pinned(non_paired)),
                     ProxyRoute::RemoteProxy => Err(format!(
                         "{h} resolves to a fake-ip address, which cannot be routed through a non-local proxy"
@@ -592,15 +605,50 @@ mod v6_tests {
         );
         // unpaired ULA is still rejected
         assert!(p.authorize_target("ula-only.test", 443, None, ProxyRoute::Direct, FakeIpMode::Auto).await.is_err());
-        // 5. via local proxy, request uses hostname (not fake address)
+        // 5. via local proxy, allow_local = false rejects by-name routing; allow_local = true uses hostname
+        assert!(p.authorize_target("fake.test", 443, None, ProxyRoute::LocalProxy, FakeIpMode::Auto).await.is_err());
+        let p_local = NetPolicy { allow_local: true, ..p.clone() };
         assert_eq!(
-            p.authorize_target("fake.test", 443, None, ProxyRoute::LocalProxy, FakeIpMode::Auto).await.unwrap(),
+            p_local.authorize_target("fake.test", 443, None, ProxyRoute::LocalProxy, FakeIpMode::Auto).await.unwrap(),
             AuthTarget::ViaLocalProxyByName
         );
         // 6. via non-local proxy, rejected
         assert!(p.authorize_target("fake.test", 443, None, ProxyRoute::RemoteProxy, FakeIpMode::Auto).await.is_err());
         // 7. net.fake_ip = "off" rejects fake-ip hostname
         assert!(p.authorize_target("fake.test", 443, None, ProxyRoute::Direct, FakeIpMode::Off).await.is_err());
+        set_resolver_override(None);
+    }
+
+    #[tokio::test]
+    async fn default_fake_ip_mode_is_off_and_local_proxy_requires_allow_local() {
+        let _guard = RESOLVER_TEST_LOCK.lock().await;
+        set_resolver_override(Some(HashMap::from([
+            ("fake.test".to_string(), vec!["198.18.0.5".parse().unwrap()]),
+            ("fake-ula.test".to_string(), vec!["198.18.0.6".parse().unwrap(), "fd00::1".parse().unwrap()]),
+        ])));
+        assert_eq!(FakeIpMode::default(), FakeIpMode::Off);
+        let lua = mlua::Lua::new();
+        let t: mlua::Table = lua.load(r#"return { allow = { "fake.test", "fake-ula.test" } }"#).eval().unwrap();
+        let p = NetPolicy::from_lua(&t).unwrap();
+        assert_eq!(p.fake_ip, FakeIpMode::Off);
+        // Default mode rejects 198.18.0.0/15 direct connection
+        assert!(p.authorize_target("fake.test", 443, None, ProxyRoute::Direct, p.fake_ip).await.is_err());
+        // Even with FakeIpMode::Auto, by-name LocalProxy is rejected when allow_local = false
+        assert!(p.authorize_target("fake.test", 443, None, ProxyRoute::LocalProxy, FakeIpMode::Auto).await.is_err());
+        assert!(
+            p.authorize_target("fake-ula.test", 443, None, ProxyRoute::LocalProxy, FakeIpMode::Auto).await.is_err()
+        );
+        // With allow_local = true and FakeIpMode::Auto, LocalProxy returns ViaLocalProxyByName
+        let t_local: mlua::Table =
+            lua.load(r#"return { allow = { "fake.test", "fake-ula.test" }, allow_local = true }"#).eval().unwrap();
+        let p_local = NetPolicy::from_lua(&t_local).unwrap();
+        assert_eq!(
+            p_local
+                .authorize_target("fake-ula.test", 443, None, ProxyRoute::LocalProxy, FakeIpMode::Auto)
+                .await
+                .unwrap(),
+            AuthTarget::ViaLocalProxyByName
+        );
         set_resolver_override(None);
     }
 }
