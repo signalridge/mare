@@ -288,13 +288,19 @@ return function(prims)
 				return restart[id]
 			end)
 			loader():apply_rows(list):await()
-			-- a restarted plugin whose new definition fails runs on its previous one again
-			-- (SPEC §3.6: the last good definition keeps running)
+			-- a restarted plugin whose new definition does not start (FAILED, or PENDING: e.g. the
+			-- new definitions form a dependency cycle) runs on its previous one again (SPEC §3.6:
+			-- the last good definition keeps running; the old path did this through resolve_partial).
+			-- Rows are taken in order: putting one back can let a later one start on its own.
 			for _, row in ipairs(list) do
 				local id = row.id
-				if restart[id] and prev[id] and stateOf(id) == "FAILED" then
+				local state = restart[id] and prev[id] and stateOf(id)
+				if state and state ~= "ACTIVE" and not row.disabled then
 					local err = legacy.errors[id]
-					failures[#failures + 1] = "plugin " .. id .. " failed" .. (err and (": " .. err) or "")
+					failures[#failures + 1] = "plugin "
+						.. id
+						.. (state == "FAILED" and " failed" or " cannot start (" .. state .. ")")
+						.. (err and (": " .. err) or "")
 					pcall(function()
 						loader():replace(id, prev[id]):await()
 					end)
