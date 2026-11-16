@@ -137,7 +137,7 @@ fn resumed_stdout_preserves_required_records_and_exact_lagged_order() {
     let status = pressure.child.0.wait().unwrap();
     assert!(
         status.success(),
-        "status={status:?}, last={:?}, stderr={}",
+        "mare exited with {status}; last record: {:?}; stderr:\n{}",
         records.last(),
         std::fs::read_to_string(pressure._home.path().join("stderr.log")).unwrap_or_default()
     );
@@ -159,7 +159,7 @@ fn resumed_stdout_preserves_required_records_and_exact_lagged_order() {
             }
             "lagged" => {
                 skipped += record["data"]["skipped"].as_u64().unwrap() as usize;
-                lagged = Some(index);
+                lagged.get_or_insert(index);
             }
             "agent/message" => {
                 assert!(message.is_none());
@@ -168,8 +168,12 @@ fn resumed_stdout_preserves_required_records_and_exact_lagged_order() {
             _ => {}
         }
     }
-    assert!(skipped > 0, "the paused reader must produce visible best-effort loss");
-    assert_eq!(notices + skipped, 6001, "skipped count must exactly account for selected notices");
+    assert_eq!(notices, 1 + last_notice, "notice prefix must be contiguous before Lagged");
+    let dropped_notices = 6001usize.checked_sub(notices).expect("more notices than emitted");
+    assert!(dropped_notices > 0, "the paused reader must produce visible best-effort notice loss");
+    // `skipped` counts all dropped selected best-effort events (including kernel hook/start and
+    // hook/end records emitted while the tap is full), so it must at least cover every dropped notice.
+    assert!(skipped >= dropped_notices, "skipped count ({skipped}) must cover all dropped notices ({dropped_notices})");
     assert!(lagged.unwrap() < message.unwrap(), "Lagged must precede the required message");
     assert_eq!(records.last().unwrap()["type"], "settled");
     assert_eq!(records.last().unwrap()["data"]["text"], "pressure-done");
@@ -190,8 +194,31 @@ fn flood_barrier_thread_is_reclaimed_on_drop() {
 }
 
 #[cfg(unix)]
-#[test]
-fn flood_barrier_drop_does_not_hang_when_wakeup_connect_fails() {
+struct NofileGuard {
+    saved: libc::rlimit,
+}
+
+#[cfg(unix)]
+impl NofileGuard {
+    fn lower_to(limit: libc::rlim_t) -> Self {
+        let mut rlim = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+        assert_eq!(unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut rlim) }, 0);
+        let saved = rlim;
+        rlim.rlim_cur = limit.min(rlim.rlim_max);
+        assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &rlim) }, 0);
+        Self { saved }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for NofileGuard {
+    fn drop(&mut self) {
+        unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &self.saved) };
+    }
+}
+
+#[cfg(unix)]
+fn run_fd_exhaustion_barrier_drop_probe() {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -200,12 +227,7 @@ fn flood_barrier_drop_does_not_hang_when_wakeup_connect_fails() {
     let finished = Arc::new(AtomicBool::new(false));
     let barrier = AcceptBarrier::spawn_with_done(listener, Some(Arc::clone(&finished)));
 
-    let mut rlim = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
-    assert_eq!(unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut rlim) }, 0);
-    let saved_cur = rlim.rlim_cur;
-    rlim.rlim_cur = 64.min(rlim.rlim_max);
-    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &rlim) }, 0);
-
+    let rlim_guard = NofileGuard::lower_to(64);
     let mut held_fds = Vec::new();
     while let Ok(file) = std::fs::File::open("/dev/null") {
         held_fds.push(file);
@@ -220,8 +242,7 @@ fn flood_barrier_drop_does_not_hang_when_wakeup_connect_fails() {
     let drop_res = rx.recv_timeout(Duration::from_secs(1));
 
     drop(held_fds);
-    rlim.rlim_cur = saved_cur;
-    unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &rlim) };
+    drop(rlim_guard);
 
     if drop_res.is_err() {
         let _ = std::net::TcpStream::connect(addr);
@@ -230,4 +251,72 @@ fn flood_barrier_drop_does_not_hang_when_wakeup_connect_fails() {
     }
     dropper.join().unwrap();
     assert!(finished.load(Ordering::Acquire), "listener thread was not joined/reclaimed on drop");
+}
+
+#[cfg(unix)]
+#[test]
+fn flood_barrier_drop_does_not_hang_when_wakeup_connect_fails() {
+    const CHILD_ENV: &str = "MARE_TEST_FD_EXHAUSTION_CHILD";
+    if std::env::var_os(CHILD_ENV).is_some() {
+        run_fd_exhaustion_barrier_drop_probe();
+        return;
+    }
+
+    let mut rlim_before = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    assert_eq!(unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut rlim_before) }, 0);
+
+    let exe = std::env::current_exe().expect("current_exe");
+    let output = std::process::Command::new(exe)
+        .args([
+            "--exact",
+            "suite::frontends::headless_pressure::flood_barrier_drop_does_not_hang_when_wakeup_connect_fails",
+            "--nocapture",
+        ])
+        .env(CHILD_ENV, "1")
+        .output()
+        .expect("spawn fd exhaustion child");
+    assert!(
+        output.status.success(),
+        "fd exhaustion child failed ({}):\nstdout:\n{}\nstderr:\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+
+    let mut rlim_after = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    assert_eq!(unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut rlim_after) }, 0);
+    assert_eq!(rlim_after.rlim_cur, rlim_before.rlim_cur, "parent RLIMIT_NOFILE must stay untouched");
+}
+
+#[cfg(unix)]
+#[test]
+fn nofile_guard_restores_rlimit_on_panic() {
+    const CHILD_ENV: &str = "MARE_TEST_NOFILE_GUARD_PANIC_CHILD";
+    if std::env::var_os(CHILD_ENV).is_some() {
+        let mut before = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+        assert_eq!(unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut before) }, 0);
+        let res = std::panic::catch_unwind(|| {
+            let _guard = NofileGuard::lower_to(64);
+            panic!("simulated failure under lowered RLIMIT_NOFILE");
+        });
+        assert!(res.is_err());
+        let mut after = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+        assert_eq!(unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut after) }, 0);
+        assert_eq!(after.rlim_cur, before.rlim_cur, "NofileGuard must restore RLIMIT_NOFILE on unwind");
+        return;
+    }
+
+    let exe = std::env::current_exe().expect("current_exe");
+    let output = std::process::Command::new(exe)
+        .args(["--exact", "suite::frontends::headless_pressure::nofile_guard_restores_rlimit_on_panic", "--nocapture"])
+        .env(CHILD_ENV, "1")
+        .output()
+        .expect("spawn NofileGuard panic child");
+    assert!(
+        output.status.success(),
+        "NofileGuard panic child failed ({}):\nstdout:\n{}\nstderr:\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
 }

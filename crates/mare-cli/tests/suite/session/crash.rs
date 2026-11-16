@@ -55,6 +55,8 @@ return {
 }
 "#;
 
+const STDERR_DIAG_MAX_BYTES: usize = 64 * 1024;
+
 #[cfg(unix)]
 fn read_stderr_bounded(stderr: Option<std::process::ChildStderr>, timeout: std::time::Duration) -> String {
     use std::io::Read;
@@ -71,7 +73,12 @@ fn read_stderr_bounded(stderr: Option<std::process::ChildStderr>, timeout: std::
     let mut out = Vec::new();
     let mut buf = [0u8; 4096];
     loop {
-        match stderr.read(&mut buf) {
+        let remaining = STDERR_DIAG_MAX_BYTES.saturating_sub(out.len());
+        if remaining == 0 || std::time::Instant::now() >= deadline {
+            break;
+        }
+        let cap = buf.len().min(remaining);
+        match stderr.read(&mut buf[..cap]) {
             Ok(0) => break,
             Ok(n) => out.extend_from_slice(&buf[..n]),
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
@@ -106,6 +113,10 @@ fn read_stderr_bounded(stderr: Option<std::process::ChildStderr>, timeout: std::
     let mut out = Vec::new();
     let mut buf = [0u8; 4096];
     loop {
+        let remaining = STDERR_DIAG_MAX_BYTES.saturating_sub(out.len());
+        if remaining == 0 || std::time::Instant::now() >= deadline {
+            break;
+        }
         let mut avail = 0u32;
         let ok = unsafe {
             PeekNamedPipe(handle, std::ptr::null_mut(), 0, std::ptr::null_mut(), &mut avail, std::ptr::null_mut())
@@ -114,14 +125,15 @@ fn read_stderr_bounded(stderr: Option<std::process::ChildStderr>, timeout: std::
             if unsafe { GetLastError() } == ERROR_BROKEN_PIPE {
                 break;
             }
-            match stderr.read(&mut buf) {
+            let cap = buf.len().min(remaining);
+            match stderr.read(&mut buf[..cap]) {
                 Ok(0) | Err(_) => break,
                 Ok(n) => out.extend_from_slice(&buf[..n]),
             }
             continue;
         }
         if avail > 0 {
-            let to_read = (avail as usize).min(buf.len());
+            let to_read = (avail as usize).min(buf.len()).min(remaining);
             match stderr.read(&mut buf[..to_read]) {
                 Ok(0) | Err(_) => break,
                 Ok(n) => out.extend_from_slice(&buf[..n]),
@@ -158,9 +170,15 @@ fn read_stderr_bounded(stderr: Option<std::process::ChildStderr>, timeout: std::
     });
     let deadline = std::time::Instant::now() + timeout;
     let mut out = Vec::new();
-    while let Some(rem) = deadline.checked_duration_since(std::time::Instant::now()) {
+    while out.len() < STDERR_DIAG_MAX_BYTES {
+        let Some(rem) = deadline.checked_duration_since(std::time::Instant::now()) else {
+            break;
+        };
         match rx.recv_timeout(rem) {
-            Ok(chunk) => out.extend_from_slice(&chunk),
+            Ok(chunk) => {
+                let take = chunk.len().min(STDERR_DIAG_MAX_BYTES - out.len());
+                out.extend_from_slice(&chunk[..take]);
+            }
             Err(_) => break,
         }
     }
@@ -545,4 +563,74 @@ fn await_park_kills_stuck_child_and_returns_within_deadline() {
     assert!(exited, "stuck child must be killed before returning");
     assert!(!tree_alive, "stuck descendant process tree must be killed before await_park returns");
     assert!(finished.load(Ordering::Acquire), "listener accept thread leaked after await_park timeout");
+}
+
+#[test]
+fn read_stderr_bounded_stops_at_deadline_and_byte_cap_when_pipe_stays_readable() {
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    #[cfg(unix)]
+    let mut cmd = {
+        let mut c = Command::new("sh");
+        c.args(["-c", "while :; do printf '0123456789abcdef0123456789abcdef\\n' >&2; done"]);
+        c
+    };
+    #[cfg(windows)]
+    let mut cmd = {
+        let mut c = Command::new("cmd");
+        c.args(["/c", "for /L %i in (1,0,2) do @echo 0123456789abcdef0123456789abcdef 1>&2"]);
+        c
+    };
+    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
+    let mut child = ChildGroup::spawn(&mut cmd).unwrap();
+    let stderr = child.0.stderr.take();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let start = Instant::now();
+    let worker = std::thread::spawn(move || {
+        let out = read_stderr_bounded(stderr, Duration::from_millis(80));
+        let _ = tx.send((out, start.elapsed()));
+    });
+
+    let result = rx.recv_timeout(Duration::from_secs(1));
+    drop(child);
+    let (out, elapsed) = result.expect("read_stderr_bounded hung on continuously readable stderr");
+    worker.join().unwrap();
+    assert!(!out.is_empty(), "expected diagnostic stderr bytes");
+    assert!(elapsed < Duration::from_millis(500), "read_stderr_bounded exceeded deadline: {elapsed:?}");
+    assert!(out.len() <= STDERR_DIAG_MAX_BYTES, "read_stderr_bounded exceeded byte cap: {}", out.len());
+}
+
+#[test]
+fn child_group_drop_reclaims_descendant_tree_and_confirm_tree_exited_bounds_wait() {
+    use std::process::{Command, Stdio};
+    use std::time::Duration;
+
+    let mut polls = 0usize;
+    assert!(confirm_tree_exited(
+        || {
+            polls += 1;
+            polls < 3
+        },
+        Duration::from_millis(200),
+    ));
+    assert!(!confirm_tree_exited(|| true, Duration::from_millis(20)));
+
+    #[cfg(unix)]
+    let mut cmd = {
+        let mut c = Command::new("sh");
+        c.args(["-c", "sleep 60 & sleep 60"]);
+        c
+    };
+    #[cfg(windows)]
+    let mut cmd = {
+        let mut c = Command::new("cmd");
+        c.args(["/c", "start /b ping -n 30 127.0.0.1 >NUL & ping -n 30 127.0.0.1 >NUL"]);
+        c
+    };
+    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    let child = ChildGroup::spawn(&mut cmd).unwrap();
+    let pid = child.0.id();
+    drop(child);
+    assert!(!mare_binding::platform::tree_alive(Some(pid)), "ChildGroup::drop left descendant tree alive");
 }

@@ -34,11 +34,28 @@ impl ChildGroup {
     }
 }
 
+const CHILD_GROUP_REAP_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Poll `is_alive` until it reports the process tree is empty or `timeout` elapses.
+pub fn confirm_tree_exited(mut is_alive: impl FnMut() -> bool, timeout: Duration) -> bool {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        if !is_alive() {
+            return true;
+        }
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 impl Drop for ChildGroup {
     fn drop(&mut self) {
         use mare_binding::platform::{Process, ProcessBackend, Signal};
 
-        if let Err(error) = <Process as ProcessBackend>::signal_tree(self.0.id(), Signal::Kill) {
+        let pid = self.0.id();
+        if let Err(error) = <Process as ProcessBackend>::signal_tree(pid, Signal::Kill) {
             #[cfg(unix)]
             let ignorable = error.raw_os_error() == Some(libc::ESRCH);
             #[cfg(not(unix))]
@@ -49,6 +66,14 @@ impl Drop for ChildGroup {
         }
         if let Err(error) = self.0.wait() {
             eprintln!("test child reap: {error}");
+        }
+        if !confirm_tree_exited(|| mare_binding::platform::tree_alive(Some(pid)), CHILD_GROUP_REAP_TIMEOUT) {
+            let msg = format!("test child group (pid {pid}) still alive after bounded kill wait");
+            if std::thread::panicking() {
+                eprintln!("{msg}");
+            } else {
+                panic!("{msg}");
+            }
         }
     }
 }
