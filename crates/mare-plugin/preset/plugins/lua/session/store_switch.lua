@@ -220,7 +220,7 @@ local function verify_agent_revision(st, agent, rev)
 	-- Provider lookup and revision checking can execute arbitrary Lua. A throw or
 	-- yield here is ambiguous, so the Rust guard poisons before returning it.
 	local ok, valid = pcall(session_guard, function()
-		local valid, err = agent:check_session_revision(st.ctx, rev.agent)
+		local valid, err = agent:check_session_revision(rev.agent)
 		if type(valid) ~= "boolean" or (valid == false and err ~= nil) then
 			error(tostring(err or "invalid agent revision result"), 0)
 		end
@@ -255,13 +255,13 @@ local function activate_and_adopt(st, lease, snapshot, rev, messages, agent)
 	end
 	local adopted, err = pcall(session_guard, function()
 		local adopt = agent.adopt_session
-		if type(adopt) ~= "function" then
+		if not require("mare_lib").callable(adopt) then
 			error("agent service does not support atomic session publication", 0)
 		end
 		if not rawequal(st.ctx:service("agent"), agent) or not table_revision.unchanged(rev.state) then
 			error("the active session or agent provider changed during publication", 0)
 		end
-		st.checked_call(adopt, agent, st.ctx, {
+		st.checked_call(adopt, agent, {
 			id = snapshot.id,
 			messages = messages,
 			tool_states = snapshot.tool_states,
