@@ -100,6 +100,104 @@ end
 M.release = release
 M.queueMicrotask = enqueueJob
 
+-- extension X1: execution contexts -------------------------------------------
+
+---The execution context of the running code, if the host has `capture`
+---(extension X1): `host.capture() -> scope`, where `scope.run(fn, ...)` calls
+---`fn` right away in the captured context and returns its results (the
+---caller waits), and `scope.spawn(fn)` starts `fn` as a task in that context.
+function M.capture(host)
+  local capture = host.capture
+  if capture then
+    return capture()
+  end
+end
+
+---Is the running task one of the library's job-queue drainers?
+function M.inDrainer()
+  return drainers[coroutine.running()] ~= nil
+end
+
+---Call a user callback at a point upstream calls it synchronously (listeners
+---of emit / bail / waterfall): in the context it was registered in.
+function M.runSync(host, scope, fn, ...)
+  if scope == nil then
+    return M.call(host, fn, ...)
+  end
+  local args = table.pack(...)
+  return scope.run(function()
+    return M.call(host, fn, table.unpack(args, 1, args.n))
+  end)
+end
+
+---Run a user callback that was handed to the library when `scope` was
+---captured and is invoked later (a component, a disposer, a reaction). Without
+---a scope (a host without `capture`) it runs inline, as before. Outside a
+---drainer it runs through `scope.run`, keeping upstream's synchronous result.
+---Inside a drainer it runs as its own task in the captured context and a Future
+---of its result is returned: a drainer only runs library bookkeeping, so a
+---callback that blocks natively holds up nothing but itself.
+function M.run(host, scope, fn, ...)
+  if scope == nil then
+    return M.call(host, fn, ...)
+  end
+  if not drainers[coroutine.running()] then
+    return M.runSync(host, scope, fn, ...)
+  end
+  local args = table.pack(...)
+  local f, resolve, reject = Future.withResolvers(host)
+  scope.spawn(function()
+    taskHosts[coroutine.running()] = host
+    local ok, result = pcall(M.call, host, fn, table.unpack(args, 1, args.n))
+    if ok then
+      resolve(result)
+    else
+      reject(result)
+    end
+  end)
+  return f
+end
+
+-- functions the library itself hands to its effects (bookkeeping disposers):
+-- they are not user callbacks and keep running inline
+local internals = setmetatable({}, { __mode = "k" })
+
+---Mark `fn` as library-internal (see `M.run`); returns `fn`.
+function M.internal(fn)
+  internals[fn] = true
+  return fn
+end
+
+function M.isInternal(fn)
+  return internals[fn] == true
+end
+
+---A Future settled one hop later. Without `capture` that is one job hop; with
+---it, one host task turn, because user callbacks invoked from the job queue
+---then start as tasks: a continuation that must come after such callbacks
+---started (upstream: after their microtask) waits for a task turn too.
+function M.hop(host)
+  if not host.capture then
+    return Future.resolve(host, nil)
+  end
+  local f, resolve = Future.withResolvers(host)
+  M.spawn(host, function()
+    resolve(nil)
+  end)
+  return f
+end
+
+---Spawn `fn` as a task in `scope` (or as a plain library task without one).
+function M.spawnIn(host, scope, fn)
+  if scope == nil then
+    return M.spawn(host, fn)
+  end
+  scope.spawn(function()
+    taskHosts[coroutine.running()] = host
+    fn()
+  end)
+end
+
 -- construction ----------------------------------------------------------------
 
 local function settle(self, state, value)
@@ -229,7 +327,8 @@ end
 -- chaining --------------------------------------------------------------------
 
 ---`then` is a Lua keyword, so it is spelled `next`.
-function Future:next(onFulfilled, onRejected)
+-- `next` without capturing: for the library's own bookkeeping reactions
+function Future:_next(onFulfilled, onRejected)
   local f = create(self._host)
   self._handled = true
   subscribe(self, function(state, value)
@@ -257,18 +356,39 @@ function Future:next(onFulfilled, onRejected)
   return f
 end
 
+---`then` is a Lua keyword, so it is spelled `next`. On a host with `capture`
+---(extension X1) the handlers run in the execution context captured here.
+function Future:next(onFulfilled, onRejected)
+  local host = self._host
+  local scope = M.capture(host)
+  if scope then
+    local f, g = onFulfilled, onRejected
+    onFulfilled = f and function(value)
+      return M.run(host, scope, f, value)
+    end
+    onRejected = g and function(reason)
+      return M.run(host, scope, g, reason)
+    end
+  end
+  return self:_next(onFulfilled, onRejected)
+end
+
 function Future:catch(onRejected)
   return self:next(nil, onRejected)
+end
+
+function Future:_catch(onRejected)
+  return self:_next(nil, onRejected)
 end
 
 function Future:finally(onFinally)
   local host = self._host
   return self:next(function(value)
-    return Future.resolve(host, onFinally()):next(function()
+    return Future.resolve(host, onFinally()):_next(function()
       return value
     end)
   end, function(reason)
-    return Future.resolve(host, onFinally()):next(function()
+    return Future.resolve(host, onFinally()):_next(function()
       error(reason, 0)
     end)
   end)
@@ -334,7 +454,7 @@ function Future.all(host, list)
     return f
   end
   for i = 1, n do
-    toFuture(host, list[i]):next(function(v)
+    toFuture(host, list[i]):_next(function(v)
       results[i] = v
       remaining = remaining - 1
       if remaining == 0 then
@@ -361,7 +481,7 @@ function Future.allSettled(host, list)
     end
   end
   for i = 1, n do
-    toFuture(host, list[i]):next(function(v)
+    toFuture(host, list[i]):_next(function(v)
       done(i, { status = "fulfilled", value = v })
     end, function(e)
       done(i, { status = "rejected", reason = e })
@@ -427,7 +547,19 @@ function AsyncFunction:spawn(host, ...)
   local args = table.pack(...)
   local fn = self.fn
   local f, resolve, reject = Future.withResolvers(host)
-  M.spawn(host, function()
+  -- extension X1: the body runs in the execution context of the call
+  local scope = M.capture(host)
+  local spawn = scope
+      and function(body)
+        scope.spawn(function()
+          taskHosts[coroutine.running()] = host
+          body()
+        end)
+      end
+    or function(body)
+      M.spawn(host, body)
+    end
+  spawn(function()
     local ok, result = pcall(fn, table.unpack(args, 1, args.n))
     if ok then
       resolve(result)

@@ -1,7 +1,7 @@
 -- Error objects (deviation D9): `{ name, message, traceback, ... }` tables.
 local class = require("cordis.class").class
 
--- `debug.traceback` when the `debug` library exists; sandboxes such as mare's
+-- `debug.traceback` when the `debug` library exists; sandboxed embedders
 -- plugin environment have none, and tracebacks then degrade to the message
 local function traceback(message, level)
   local dbg = rawget(_G, "debug")

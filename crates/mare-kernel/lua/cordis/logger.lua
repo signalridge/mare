@@ -1,5 +1,6 @@
 -- Ported from cordis packages/core/src/logger.ts (MIT, (c) Shigma)
 local proto = require("cordis.proto")
+local future = require("cordis.future")
 local classlib = require("cordis.class")
 local class = classlib.class
 local symbols = require("cordis.symbols")
@@ -427,9 +428,9 @@ function LoggerService:exporter(exporter)
     this._snExporter = this._snExporter + 1
     local id = this._snExporter
     this.exporters:set(id, exporter)
-    return function()
+    return future.internal(function()
       return this.exporters:delete(id)
-    end
+    end)
   end, "ctx.logger.exporter()")
 end
 

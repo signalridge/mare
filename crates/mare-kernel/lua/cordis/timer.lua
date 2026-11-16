@@ -9,7 +9,12 @@ local cordis = require("cordis")
 local Future = cordis.Future
 
 local unpack = table.unpack
-local spawn = require("cordis.future").spawn
+local future = require("cordis.future")
+
+-- extension X1: a timer task runs in the execution context it was scheduled in
+local function spawn(host, fn)
+  future.spawnIn(host, future.capture(host), fn)
+end
 
 -- A timer callback that raises is an uncaught exception upstream; here it is
 -- reported through the logger of the context that scheduled it (TD-1).

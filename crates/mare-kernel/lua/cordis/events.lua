@@ -41,10 +41,10 @@ function EventsService:constructor(ctx)
           end
           return listener(thisFiber, config, nextFn)
         end)
-        return function()
+        return future.internal(function()
           removed = true
           return dispose()
-        end
+        end)
       end, 'ctx.on("internal/update")')
     end
   end)
@@ -118,7 +118,9 @@ local function invoke(host, hook, thisArg, args, ...)
     all[n + i] = (select(i, ...))
   end
   n = n + extra
-  return future.call(host, hook.callback, table.unpack(all, 1, n))
+  -- extension X1: a listener runs in the context it was registered in, called
+  -- synchronously as upstream (`scope.run`) so dispatch results are unchanged
+  return future.runSync(host, hook.scope, hook.callback, table.unpack(all, 1, n))
 end
 
 ---@deprecated
@@ -175,7 +177,7 @@ function EventsService:parallel(...)
   for i = 1, #hooks do
     list[i] = tasks[i] or Future.resolve(host, nil)
   end
-  return Future.allSettled(host, list):next(function(results)
+  return Future.allSettled(host, list):_next(function(results)
     -- count rejections by status: a rejection may carry no reason (nil),
     -- which is kept as `cordis.null` (events.ts:113)
     local errs = { n = 0 }
@@ -240,7 +242,7 @@ function EventsService:serial(...)
         end
         -- `await` every result, as upstream: the next listener runs in a later
         -- job even after a synchronous result (events.ts:126-133)
-        Future.resolve(host, result):next(function(value)
+        Future.resolve(host, result):_next(function(value)
           if isBailed(value) then
             return resolve(value)
           end
@@ -305,15 +307,21 @@ function EventsService:register(lbl, name, callback, options)
       hooks = {}
       this._hooks[name] = hooks
     end
-    local hook = { ctx = this.ctx, callback = callback, prepend = options.prepend, global = options.global }
+    local hook = {
+      ctx = this.ctx,
+      callback = callback,
+      prepend = options.prepend,
+      global = options.global,
+      scope = future.capture(this.ctx.host),
+    }
     if method == "unshift" then
       table.insert(hooks, 1, hook)
     else
       hooks[#hooks + 1] = hook
     end
-    return function()
+    return future.internal(function()
       return this:unregister(name, hook)
-    end
+    end)
   end, lbl)
 end
 
@@ -358,10 +366,11 @@ end
 
 function EventsService:once(name, listener, options)
   local host = self.ctx.host
+  local scope = future.capture(host)
   local dispose
   dispose = self:on(name, function(...)
     dispose()
-    return future.call(host, listener, ...)
+    return future.runSync(host, scope, listener, ...)
   end, options)
   return dispose
 end

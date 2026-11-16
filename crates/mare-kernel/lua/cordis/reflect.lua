@@ -272,7 +272,7 @@ function ReflectService:provide(name, value, check)
     if ctx.fiber.state == state().ACTIVE then
       this:notify({ name })
     end
-    return function()
+    return future.internal(function()
       if this.store[impl.isolate] == impl then
         this.store[impl.isolate] = nil
       end
@@ -287,12 +287,17 @@ function ReflectService:provide(name, value, check)
       if impl.dependents:size() == 0 then
         release()
       end
-      return released:next(function()
-        impl.release = nil
-        -- ensure self access before dependencies cleanup
-        ctx.fiber.provisions:delete(impl)
-      end)
-    end
+      return released
+        :_next(function()
+          -- one hop, so that child cleanup started meanwhile still sees the service
+          return future.hop(host)
+        end)
+        :_next(function()
+          impl.release = nil
+          -- ensure self access before dependencies cleanup
+          ctx.fiber.provisions:delete(impl)
+        end)
+    end)
   end, label("ctx.provide(%s)", name))
 end
 
@@ -332,9 +337,9 @@ function ReflectService:accessor(name, options)
       error(errors.Error.new(string.format('property "%s" is already declared as %s', name, this.props[name].type)), 0)
     end
     this.props[name] = { type = "accessor", get = options.get, set = options.set }
-    return function()
+    return future.internal(function()
       this.props[name] = nil
-    end
+    end)
   end, label("ctx.accessor(%s)", name))
 end
 

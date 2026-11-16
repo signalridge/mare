@@ -258,7 +258,7 @@ function M.composeError(callback, getOuterStack)
     if not future.isFuture(result) then
       result = getmetatable(result).__future(result)
     end
-    return result:catch(function(reason)
+    return result:_catch(function(reason)
       if type(reason) == "table" then
         annotate(reason, getOuterStack)
       end

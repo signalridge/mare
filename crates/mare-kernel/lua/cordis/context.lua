@@ -86,6 +86,31 @@ proto.defineOwn(ContextProto, "extend", function(self, meta)
   return outer
 end)
 
+-- extension X2 (docs/deviations.md): a terminal close of the root context.
+-- Upstream's root dispose is a restart: the root stays usable. `close` marks
+-- the root fiber disposed first, so nothing can register on it any more (not
+-- even cleanup that runs during the close), unloads it like any fiber (every
+-- effect and child fiber is disposed, asynchronous cleanup included), and
+-- returns a Future that settles once that is done. Repeated calls return it.
+local closing = setmetatable({}, { __mode = "k" })
+
+proto.defineOwn(ContextProto, "close", function(self)
+  local fiber = self.fiber
+  if fiber.runtime then
+    error(require("cordis.error").Error.new("only the root context can be closed"), 2)
+  end
+  local pending = closing[fiber]
+  if pending then
+    return pending
+  end
+  local fiberlib = require("cordis.fiber")
+  fiber.uid = nil
+  fiber:_setEpoch(fiberlib.INACTIVE)
+  pending = fiber:await():_next(function() end)
+  closing[fiber] = pending
+  return pending
+end)
+
 proto.defineOwn(ContextProto, "isolate", function(self, name, label)
   local shadow = proto.create(self[S.isolate])
   shadow[name] = label or symbols.symbol(name)

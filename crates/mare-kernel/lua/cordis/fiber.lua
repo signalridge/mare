@@ -70,8 +70,23 @@ end
 local Fiber = class("Fiber")
 M.Fiber = Fiber
 
+-- extension X1: the execution context each user disposer was collected in
+local disposerScopes = setmetatable({}, { __mode = "k" })
+
+local function remember(scope, d)
+  if scope and getmetatable(d) ~= M.Disposer and not future.isInternal(d) then
+    disposerScopes[d] = scope
+  end
+end
+
+-- library disposers (effect wrappers) run inline; a user disposer runs in the
+-- context it was collected in (inline when that is the running one)
 local function callDisposer(host, d)
-  return future.call(host, d)
+  local scope = disposerScopes[d]
+  if scope == nil then
+    return future.call(host, d)
+  end
+  return future.run(host, scope, d)
 end
 
 -- an effect disposer: callable, awaitable, carries `[Context.effect]` meta
@@ -105,6 +120,7 @@ function Fiber:constructor(parent, config, inject, runtime, getOuterStack)
   local this = self
 
   local function collect(dispose)
+    remember(this._scope, dispose)
     this._disposables:push(dispose)
   end
 
@@ -112,36 +128,23 @@ function Fiber:constructor(parent, config, inject, runtime, getOuterStack)
     self.uid = parent.registry.counter
     self.ctx = parent:extend({ fiber = self })
     self.context = self.ctx
+    -- extension X1: the component runs in the context of `use()`
+    self._scope = future.capture(parent.host)
 
     self._runner = {
       epoch = INACTIVE,
       getOuterStack = getOuterStack,
       execute = function(fiber)
-        local callback = fiber.runtime.callback
-        local cfg = fiber:_resolve(fiber.config)
-        local host = fiber.ctx.host
-        if trace.isConstructor(callback) then
-          local instance = callback.new(fiber.ctx, cfg)
-          local hooks = instance and require("cordis.registry").initHooks(instance)
-          for _, hook in ipairs(hooks or {}) do
-            hook()
-          end
-          local init = instance and proto.get(instance, S.init, instance)
-          if init then
-            return future.call(host, init, instance)
-          end
-          return nil
-        else
-          return future.call(host, callback, fiber.ctx, cfg)
-        end
+        return fiber:_executeComponent()
       end,
+      scope = self._scope,
       collect = collect,
     }
 
     -- F3: the fiber gets its parent-owned disposer before it is published
     self.dispose = parent.fiber:effect(function()
       this._remove = runtime.fibers:push(this)
-      return function()
+      return future.internal(function()
         this.uid = nil
         local host = this.ctx.host
         -- F4: observers on the teardown path are isolated from one another
@@ -159,15 +162,15 @@ function Fiber:constructor(parent, config, inject, runtime, getOuterStack)
         -- failed, so let it propagate.
         local function drain()
           if this.inertia then
-            return this.inertia:next(drain)
+            return this.inertia:_next(drain)
           end
           -- `_setEpoch()` above returns early for a fiber that was not ACTIVE,
           -- so the cached state is not refreshed. Re-derive it now that
           -- `uid` is nil; the empty callback falls through to `_getState()`.
           this:_updateState(function() end)
         end
-        return Future.resolve(host, nil):next(drain)
-      end
+        return Future.resolve(host, nil):_next(drain)
+      end)
     end, "ctx.use()")
 
     local ok, err = pcall(function()
@@ -236,6 +239,27 @@ function Fiber:assertActive()
   error(errors.CordisError.new("INACTIVE_EFFECT"), 2)
 end
 
+-- run the component: called by the fiber's runner, in the fiber's scope
+function Fiber:_executeComponent()
+  local callback = self.runtime.callback
+  local cfg = self:_resolve(self.config)
+  local host = self.ctx.host
+  if trace.isConstructor(callback) then
+    local instance = callback.new(self.ctx, cfg)
+    local hooks = instance and require("cordis.registry").initHooks(instance)
+    for _, hook in ipairs(hooks or {}) do
+      hook()
+    end
+    local init = instance and proto.get(instance, S.init, instance)
+    if init then
+      return future.call(host, init, instance)
+    end
+    return nil
+  else
+    return future.call(host, callback, self.ctx, cfg)
+  end
+end
+
 function Fiber:_resolve(config)
   return self.context:waterfall("internal/config", self, function()
     return config
@@ -261,14 +285,15 @@ function Fiber:_execute(runner)
       -- a function first, as upstream: an effect disposer is callable and a thenable
       return runner.collect(effect)
     elseif future.isThenable(effect) then
-      return Future.resolve(host, effect):next(safeCollect)
+      return Future.resolve(host, effect):_next(safeCollect)
     elseif mt == Iter then
       info.traceback = errors.traceback()
       effect.fn(safeCollect, table.unpack(effect.args, 1, effect.args.n))
       return nil
     elseif mt == AsyncIter then
       local f, resolve, reject = Future.withResolvers(host)
-      future.spawn(host, function()
+      -- extension X1: the iterator body runs in the context of its effect
+      future.spawnIn(host, runner.scope, function()
         -- force async stack trace
         future.tick(host)
         info.traceback = errors.traceback()
@@ -318,7 +343,7 @@ function Fiber:effect(execute, lbl)
     for i = #list, 1, -1 do
       local d = list[i]
       if task then
-        task = task:next(function()
+        task = task:_next(function()
           return callDisposer(host, d)
         end)
       else
@@ -332,12 +357,16 @@ function Fiber:effect(execute, lbl)
   end
 
   local meta = { label = lbl, children = {} }
+  -- extension X1: disposers collected by this effect run in this context
+  local scope = future.capture(host)
   local runner = {
     execute = function()
       return future.call(host, execute)
     end,
     epoch = true,
+    scope = scope,
     collect = function(d)
+      remember(scope, d)
       disposables[#disposables + 1] = d
       this._disposables:delete(d)
       local m = type(d) == "table" and proto.get(d, S.effect, d)
@@ -365,7 +394,7 @@ function Fiber:effect(execute, lbl)
       return f
     end
     if task then
-      return task:next(function()
+      return task:_next(function()
         return dispose()
       end)
     end
@@ -379,7 +408,7 @@ function Fiber:effect(execute, lbl)
     return dispose()
   end
   wrapper._future = function()
-    return Future.resolve(host, task):next(function()
+    return Future.resolve(host, task):_next(function()
       return disposeAsync
     end)
   end
@@ -409,10 +438,10 @@ function Fiber:effect(execute, lbl)
   -- disposer chain if it fails to settle cleanly.
   if task then
     task
-      :catch(function()
+      :_catch(function()
         return dispose()
       end)
-      :catch(function(e)
+      :_catch(function(e)
         this.ctx.logger:error(e)
       end)
   end
@@ -421,7 +450,7 @@ function Fiber:effect(execute, lbl)
     local resolveDeferred = deferred
     deferred = nil
     if task then
-      resolveDeferred(task:next(function()
+      resolveDeferred(task:_next(function()
         return dispose()
       end))
     else
@@ -566,12 +595,16 @@ function Fiber:_reload()
   local oldEpoch = self._runner.epoch
   -- one job hop before executing, like upstream's `await Promise.resolve()`
   return Future.resolve(host, nil)
-    :next(function()
+    :_next(function()
       if self._runner.epoch == oldEpoch then
-        return self:_execute(self._runner)
+        -- extension X1: the component (and the effect shapes it returns, which
+        -- run user code) runs in the context of `use()`, not in the drainer
+        return future.run(host, self._scope, function()
+          return self:_execute(self._runner)
+        end)
       end
     end)
-    :next(function() end, function(err)
+    :_next(function() end, function(err)
       -- impl guarantees that the error is non-null (?)
       self.ctx.logger:error(err)
       -- A superseded load still needs cleanup, but cannot fail the new target.
@@ -580,7 +613,7 @@ function Fiber:_reload()
         self._runner.epoch = INACTIVE
       end
     end)
-    :next(function()
+    :_next(function()
       self:_updateState(function()
         if self._runner.epoch == oldEpoch then
           self.inertia = nil
@@ -636,21 +669,21 @@ function Fiber:_unload()
       -- `await Promise.resolve()`; ordering against other teardown work
       -- (e.g. a provision withdrawn by a sibling disposer) depends on it
       tasks[#tasks + 1] = Future.resolve(host, nil)
-        :next(function()
+        :_next(function()
           return trace.composeError(function()
             return callDisposer(host, d)
           end, self._runner.getOuterStack)
         end)
-        :catch(function(err)
+        :_catch(function(err)
           self.ctx.logger:error(err)
         end)
     end
     Future.all(host, tasks)
-      :next(function()
+      :_next(function()
         finish()
         resolve(nil)
       end)
-      :catch(reject)
+      :_catch(reject)
   end
 
   -- Dependents are notified when this fiber leaves ACTIVE, but may still
@@ -661,7 +694,7 @@ function Fiber:_unload()
       if impl.dependents:size() > 0 then
         local released, release = Future.withResolvers(host)
         self._release = release
-        released:next(check):catch(reject)
+        released:_next(check):_catch(reject)
         return
       end
     end
@@ -677,7 +710,7 @@ function Fiber:await()
   local f, _, reject = Future.withResolvers(host)
   local function loop()
     if this.inertia then
-      this.inertia:next(loop, reject)
+      this.inertia:_next(loop, reject)
     elseif this._error ~= nil then
       reject(this._error)
     else
@@ -685,7 +718,7 @@ function Fiber:await()
       future.fulfill(f, this)
     end
   end
-  Future.resolve(host, nil):next(loop)
+  Future.resolve(host, nil):_next(loop)
   return f
 end
 
@@ -700,7 +733,7 @@ function Fiber:restart()
   if not ok then
     return Future.reject(host, err)
   end
-  return fiber:await():next(function() end)
+  return fiber:await():_next(function() end)
 end
 
 function Fiber:update(config, noSave)
@@ -732,7 +765,7 @@ function Fiber:update(config, noSave)
   end
   local task = Future.resolve(host, result)
   -- the failure is already reported by the fiber, so mark it handled here
-  task:catch(function() end)
+  task:_catch(function() end)
   return task
 end
 
