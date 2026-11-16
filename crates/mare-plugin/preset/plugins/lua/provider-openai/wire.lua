@@ -446,6 +446,18 @@ function M.classify(message, code, status, err)
 	then
 		return { message = message, retryable = false, kind = "context_overflow", status = status }
 	end
+	if
+		code == "subscription_sharing_usage_limit_exceeded"
+		or code == "subscription_sharing_workplace_individual_usage_limit_exceeded"
+	then
+		return {
+			message = message,
+			retryable = false,
+			kind = "quota",
+			status = status,
+			code = code,
+		}
+	end
 	if etype == "usage_limit_reached" or code == "usage_limit_reached" then
 		-- subscription limit: retrying can't help before the reset (Codex UsageLimitReached)
 		local resets_at = err and tonumber(err.resets_at)

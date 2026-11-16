@@ -62,7 +62,9 @@ local RETRY_WORDS = {
 	"connection refused",
 	"connection reset",
 	"connection lost",
+	"connection closed",
 	"other side closed",
+	"try your request again",
 	"fetch failed",
 	-- Chinese transient rate limits (magpie fallback.go:1667)
 	"限流",
@@ -346,8 +348,11 @@ local function classify(err, cancelled)
 	then
 		return "quota", false
 	end
+	local code_l = string.lower(tostring(t.code or ""))
+	local type_l = string.lower(tostring(t.type or ""))
 	for _, w in ipairs(LIMIT_WORDS) do
-		if m:find(string.lower(w), 1, true) then
+		local lw = string.lower(w)
+		if m:find(lw, 1, true) or code_l:find(lw, 1, true) or type_l:find(lw, 1, true) then
 			return "quota", false
 		end
 	end

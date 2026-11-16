@@ -159,7 +159,6 @@ async fn pi_bedrock_service_unavailable_is_retried_not_overflow() {
 /// pi `packages/ai/test/retry.test.ts:154-165`: ChatGPT subscription and Business workspace usage
 /// limit errors on HTTP 429 are non-retryable `quota` errors (never retried despite 429).
 #[tokio::test]
-#[ignore = "BUG: provider-openai/wire.lua:449-467 and llm/errors.lua:348-352 do not check LIMIT_WORDS against error.code (subscription_sharing_*), so 429 subscription limits retry as rate_limit (ref pi retry.test.ts:154-165)"]
 async fn pi_chatgpt_subscription_usage_limits_are_non_retryable() {
     local(async {
         for code in [
@@ -169,12 +168,12 @@ async fn pi_chatgpt_subscription_usage_limits_are_non_retryable() {
             let body = json!({ "error": { "code": code, "message": "Usage limit reached." } });
             let o = run_wire(
                 Wire::Responses,
-                vec![Step::Raw(Resp::status(429, body.to_string())), recovered()],
+                vec![Step::Raw(Resp::status(429, body.to_string()))],
                 json!({ "retry_base_ms": 1, "retries": 2 }),
                 None,
             )
             .await;
-            assert_eq!(o.res["termination_reason"], "error", "{code}: {}", o.res);
+            assert_eq!(o.res["termination_reason"], "usage_limit", "{code}: {}", o.res);
             assert_eq!(o.res["error_kind"], "quota", "{code}: {}", o.res);
             assert_eq!(o.requests, 1, "{code}: must not retry subscription limit");
             assert!(o.retries.is_empty(), "{code}: {:?}", o.retries);
@@ -206,7 +205,6 @@ async fn pi_azure_peak_load_capacity_error_retries_as_overloaded() {
 /// pi `packages/ai/test/retry.test.ts:125-129`: gateway `{"type":"error","error":{"type":"api_error","message":"Connection closed."}}`
 /// (or `response.failed` with `"Connection closed."` and no code) is retryable.
 #[tokio::test]
-#[ignore = "BUG: llm/errors.lua:61-65 RETRY_WORDS omits 'connection closed' (only 'other side closed'/'connection reset'/etc.), so codeless 'Connection closed.' is not retried (ref pi retry.test.ts:125-129)"]
 async fn pi_retry_gateway_connection_closed_without_code() {
     local(async {
         let o = run_wire(
@@ -227,7 +225,6 @@ async fn pi_retry_gateway_connection_closed_without_code() {
 /// (`"The system encountered an unexpected error during processing. Try your request again."`)
 /// without an HTTP status or error code is retryable.
 #[tokio::test]
-#[ignore = "BUG: llm/errors.lua:36-79 RETRY_WORDS omits explicit retry guidance ('try your request again'), so statusless/codeless retry guidance is not retried (ref pi retry.test.ts:7-8,19-35)"]
 async fn pi_retry_bedrock_explicit_retry_guidance_without_status() {
     local(async {
         let o = run_wire(
@@ -361,7 +358,6 @@ async fn pi_anthropic_ignores_unknown_sse_events_after_message_stop() {
 /// `stop_reason: "refusal"` and `stop_details.explanation` preserves the explanation in the
 /// error message rather than replacing it with a generic string.
 #[tokio::test]
-#[ignore = "BUG: provider-anthropic/wire.lua:574 hardcodes refusal error instead of preserving message_delta.delta.stop_details.explanation (ref pi anthropic-sse-parsing.test.ts:579-636)"]
 async fn pi_anthropic_refusal_preserves_stop_details_explanation() {
     local(async {
         let explanation = "This request triggered restrictions on violative cyber content and was blocked.";

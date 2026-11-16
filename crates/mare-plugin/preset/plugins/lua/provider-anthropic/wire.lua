@@ -485,6 +485,10 @@ function M.new_parser(sink, on_error, opts)
 				P.stop = STOPS[sr] or "other"
 				P.raw_stop = sr
 			end
+			local sd = d.delta and d.delta.stop_details
+			if type(sd) == "table" and type(sd.explanation) == "string" and sd.explanation ~= "" then
+				P.stop_explanation = sd.explanation
+			end
 			-- each field only when present: proxies omit input / cache counts here, and the
 			-- values from message_start stand (pi anthropic-messages.ts:1096-1125, MIT)
 			local u = type(d.usage) == "table" and d.usage or {}
@@ -576,7 +580,7 @@ function M.new_parser(sink, on_error, opts)
 		local msg = { role = "assistant", content = content, usage = P.usage, stop_reason = P.stop or "stop" }
 		if P.stop == "filtered" then
 			-- show the refusal (pi anthropic-messages.ts:1946-1949); there may be no text at all
-			msg.error = ("the model declined to answer (%s)"):format(P.raw_stop or "refusal")
+			msg.error = P.stop_explanation or ("the model declined to answer (%s)"):format(P.raw_stop or "refusal")
 			msg.raw_stop_reason = P.raw_stop
 		elseif P.stop == "other" then
 			msg.raw_stop_reason = P.raw_stop
