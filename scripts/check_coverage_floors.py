@@ -60,6 +60,7 @@ CORE_LUA_COV_FILES: frozenset[str] = frozenset(
         "crates/mare-plugin/preset/plugins/lua/agent/loop_preflight.lua",
         "crates/mare-plugin/preset/plugins/lua/agent/loop_request.lua",
         "crates/mare-plugin/preset/plugins/lua/agent/loop_tools.lua",
+        "crates/mare-plugin/preset/plugins/lua/agent/model_snapshot.lua",
         "crates/mare-plugin/preset/plugins/lua/agent/outcome.lua",
         "crates/mare-plugin/preset/plugins/lua/agent/persist.lua",
         "crates/mare-plugin/preset/plugins/lua/agent/service.lua",
@@ -69,6 +70,7 @@ CORE_LUA_COV_FILES: frozenset[str] = frozenset(
         "crates/mare-plugin/preset/plugins/lua/agent/tool_exec.lua",
         "crates/mare-plugin/preset/plugins/llm.lua",
         "crates/mare-plugin/preset/plugins/lua/mare_lib.lua",
+        "crates/mare-plugin/preset/plugins/lua/mare_lib/table_revision.lua",
         "crates/mare-plugin/preset/plugins/lua/llm/api_errors.lua",
         "crates/mare-plugin/preset/plugins/lua/llm/api_keys.lua",
         "crates/mare-plugin/preset/plugins/lua/llm/auth_store.lua",
@@ -97,9 +99,11 @@ CORE_LUA_COV_FILES: frozenset[str] = frozenset(
         "crates/mare-plugin/preset/plugins/lua/session/snapshots.lua",
         "crates/mare-plugin/preset/plugins/lua/session/startup.lua",
         "crates/mare-plugin/preset/plugins/lua/session/store.lua",
+        "crates/mare-plugin/preset/plugins/lua/session/store_switch.lua",
         "crates/mare-plugin/preset/plugins/lua/session/tool_state.lua",
         "crates/mare-plugin/preset/plugins/lua/session/transitions.lua",
         "crates/mare-plugin/preset/plugins/commands.lua",
+        "crates/mare-plugin/preset/plugins/lua/commands/availability.lua",
         "crates/mare-plugin/preset/plugins/lua/commands/builtins.lua",
         "crates/mare-plugin/preset/plugins/lua/commands/completion.lua",
         "crates/mare-plugin/preset/plugins/lua/commands/keymaps.lua",
@@ -107,6 +111,7 @@ CORE_LUA_COV_FILES: frozenset[str] = frozenset(
         "crates/mare-plugin/preset/plugins/tools.lua",
         "crates/mare-plugin/preset/plugins/lua/tools/approval.lua",
         "crates/mare-plugin/preset/plugins/lua/tools/bash_output.lua",
+        "crates/mare-plugin/preset/plugins/lua/tools/bash_persistent.lua",
         "crates/mare-plugin/preset/plugins/lua/tools/bash_run.lua",
         "crates/mare-plugin/preset/plugins/lua/tools/command_tools.lua",
         "crates/mare-plugin/preset/plugins/lua/tools/executors.lua",
@@ -120,7 +125,17 @@ CORE_LUA_COV_FILES: frozenset[str] = frozenset(
         "crates/mare-plugin/preset/plugins/lua/tools/shell_env.lua",
         "crates/mare-plugin/preset/plugins/lua/tools/shell_tools.lua",
         "crates/mare-plugin/preset/plugins/ui.lua",
+        "crates/mare-plugin/preset/plugins/lua/ui/classify.lua",
+        "crates/mare-plugin/preset/plugins/lua/ui/images.lua",
+        "crates/mare-plugin/preset/plugins/lua/ui/input.lua",
+        "crates/mare-plugin/preset/plugins/lua/ui/presentations.lua",
+        "crates/mare-plugin/preset/plugins/lua/ui/queue_edit.lua",
         "crates/mare-plugin/preset/plugins/lua/ui/service.lua",
+        "crates/mare-plugin/preset/plugins/lua/ui/tool_nodes.lua",
+        "crates/mare-plugin/preset/plugins/lua/ui/transcript.lua",
+        "crates/mare-plugin/preset/plugins/lua/ui/working.lua",
+        "crates/mare-plugin/preset/plugins/lua/ui/working_draw.lua",
+        "crates/mare-plugin/preset/plugins/lua/ui/working_looks.lua",
         "crates/mare-plugin/preset/ui_components.lua",
         "crates/mare-plugin/preset/ui_shell.lua",
         "crates/mare-plugin/preset/ui_prelude.lua",
@@ -269,9 +284,11 @@ def parse_lua_cov_dir(
     invalid_records: set[str] = set()
     cov_files = sorted(lua_cov_dir.glob("*.luacov")) if lua_cov_dir.is_dir() else []
     for cov_file in cov_files:
+        file_has_records = False
         for line in cov_file.read_text(encoding="utf-8").splitlines():
             if not line.strip():
                 continue
+            file_has_records = True
             parts = line.split("\t", 1)
             if len(parts) != 2:
                 invalid_records.add(f"{cov_file.name}:<missing tab>")
@@ -285,6 +302,8 @@ def parse_lua_cov_dir(
                 invalid_records.add(rel_path)
                 continue
             covered_by_file.setdefault(rel_path, set()).update(int(seg) for seg in segments)
+        if not file_has_records:
+            invalid_records.add(f"{cov_file.name}:<empty file>")
 
     if invalid_records:
         raise RuntimeError(
@@ -1423,7 +1442,22 @@ class CoverageFloorsSelfTests(unittest.TestCase):
                 "crates/mare-plugin/preset/plugins/lua/agent/admission.lua",
                 "crates/mare-plugin/preset/plugins/lua/agent/service_session.lua",
                 "crates/mare-plugin/preset/plugins/lua/agent/service_events.lua",
+                "crates/mare-plugin/preset/plugins/lua/agent/model_snapshot.lua",
+                "crates/mare-plugin/preset/plugins/lua/commands/availability.lua",
                 "crates/mare-plugin/preset/plugins/lua/commands/registry.lua",
+                "crates/mare-plugin/preset/plugins/lua/mare_lib/table_revision.lua",
+                "crates/mare-plugin/preset/plugins/lua/session/store_switch.lua",
+                "crates/mare-plugin/preset/plugins/lua/tools/bash_persistent.lua",
+                "crates/mare-plugin/preset/plugins/lua/ui/classify.lua",
+                "crates/mare-plugin/preset/plugins/lua/ui/images.lua",
+                "crates/mare-plugin/preset/plugins/lua/ui/input.lua",
+                "crates/mare-plugin/preset/plugins/lua/ui/presentations.lua",
+                "crates/mare-plugin/preset/plugins/lua/ui/queue_edit.lua",
+                "crates/mare-plugin/preset/plugins/lua/ui/tool_nodes.lua",
+                "crates/mare-plugin/preset/plugins/lua/ui/transcript.lua",
+                "crates/mare-plugin/preset/plugins/lua/ui/working.lua",
+                "crates/mare-plugin/preset/plugins/lua/ui/working_draw.lua",
+                "crates/mare-plugin/preset/plugins/lua/ui/working_looks.lua",
             ]
             for target in omitted_core:
                 lua_files = [*present_core, target]
@@ -1533,7 +1567,23 @@ class CoverageFloorsSelfTests(unittest.TestCase):
                 parse_lua_cov_dir(cov_dir, root, [service_rel, loop_rel])
             self.assertIn("invalid or empty Lua coverage records", str(ctx.exception))
 
-            # 5. Positive control: multiple valid shards merge cleanly.
+            # 5. Duplicate entries for the same file within a single shard (valid + empty/corrupted).
+            for bad_line in (f"{loop_rel}\t", f"{loop_rel}\t2,broken", f"{loop_rel}\t1,0", f"{loop_rel}\t1,2,"):
+                shard0.write_text(f"{service_rel}\t1,2\n{loop_rel}\t1\n{bad_line}\n", encoding="utf-8")
+                with self.assertRaises(RuntimeError) as ctx:
+                    parse_lua_cov_dir(cov_dir, root, [service_rel, loop_rel])
+                self.assertIn("invalid or empty Lua coverage records", str(ctx.exception))
+                self.assertIn(loop_rel, str(ctx.exception))
+
+            # 6. Empty (0-byte) .luacov shard alongside a valid shard must fail.
+            shard0.write_text(f"{service_rel}\t1,2\n{loop_rel}\t1,2\n", encoding="utf-8")
+            shard1.write_text("", encoding="utf-8")
+            with self.assertRaises(RuntimeError) as ctx:
+                parse_lua_cov_dir(cov_dir, root, [service_rel, loop_rel])
+            self.assertIn("invalid or empty Lua coverage records", str(ctx.exception))
+            self.assertIn("1-1.luacov:<empty file>", str(ctx.exception))
+
+            # 7. Positive control: multiple valid shards merge cleanly.
             shard0.write_text(f"{service_rel}\t1,2\n{loop_rel}\t1\n", encoding="utf-8")
             shard1.write_text(f"{loop_rel}\t2\n{optional_rel}\t1,2\n", encoding="utf-8")
             parsed = parse_lua_cov_dir(cov_dir, root, [service_rel, loop_rel, optional_rel])
