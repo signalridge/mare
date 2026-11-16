@@ -289,3 +289,32 @@ fn g6_an_owner_error_is_redacted_for_the_caller() {
     assert!(!msg.contains("sk-proj-0123456789abcdef"), "{msg}");
     finish(child, rpc);
 }
+
+/// lazy#46 #1: a map key containing dots (`srv["api.example.com"]`) keeps the `sensitive` field
+/// below it redacted for a real RPC reader (`options.get`) and on the event stream.
+#[test]
+fn a_dotted_map_key_keeps_its_sensitive_field_redacted_over_rpc() {
+    let home = tempfile::tempdir().unwrap();
+    let init = "mare.setup { model = 'faux/echo', public_events = { 'option/changed' } }\n";
+    let (child, mut rpc) = spawn(home.path(), init, false);
+    rpc.call("events.subscribe", json!({}), |_| json!(null));
+    let id = rpc
+        .request("options.set", json!({ "values": { "plugins.vault.srv": { "api.example.com": { "pin": "5678" } } } }));
+    let mut frames: Vec<Value> = vec![];
+    loop {
+        let m = rpc.read();
+        if m.get("method").is_some() {
+            frames.push(m);
+            continue;
+        }
+        if m["id"] == id {
+            assert!(m.get("error").is_none(), "{m}");
+            break;
+        }
+    }
+    let got = rpc.call("options.get", json!({ "keys": ["plugins.vault.srv"] }), |_| json!(null));
+    let out = serde_json::to_string(&frames).unwrap() + &got.to_string();
+    assert!(!out.contains("5678"), "{out}");
+    assert!(got.to_string().contains("[REDACTED]"), "{got}");
+    finish(child, rpc);
+}

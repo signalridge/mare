@@ -677,3 +677,52 @@ async fn g7_the_plugin_keeps_the_credential_and_readers_see_it_redacted() {
     })
     .await
 }
+
+// ---------- F: re-entrancy ----------
+
+/// F4: a public `option/changed` listener writes another option and waits for it: both writes
+/// succeed, announced outer first, inner second (the notifier never waits on a listener).
+#[tokio::test]
+async fn f4_a_write_from_option_changed_completes() {
+    local(async {
+        let (_env, h) = host("").await;
+        exec(
+            &h,
+            "C:on('option/changed', function(e)
+               if e.name == 'plugins.own.num' then INNER = W(function() mare.plugin('own', { str = 'inner' }) end) end
+             end)
+             RESET()",
+        )
+        .await;
+        let outer =
+            tokio::time::timeout(std::time::Duration::from_secs(10), write(&h, "mare.plugin('own', { num = 5 })"))
+                .await;
+        assert_eq!(outer.expect("no deadlock between the notifier and a listener's write"), "ok");
+        assert_eq!(eval::<String>(&h, "return INNER").await, "ok");
+        let s = state(&h, "str").await;
+        assert_eq!(names(&s["changed"]), vec!["plugins.own.num", "plugins.own.str"]);
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// lazy#46 #1: a map key containing dots (`srv["api.example.com"]`) still finds the `sensitive`
+/// declaration below it: the leaf is redacted for readers and in the announcement.
+#[tokio::test]
+async fn g_a_dotted_map_key_keeps_its_sensitive_field_redacted() {
+    local(async {
+        let (_env, h) = host("").await;
+        exec(&h, "RESET()").await;
+        assert_eq!(write(&h, "mare.plugin('own', { srv = { ['api.example.com'] = { pin = '5678' } } })").await, "ok");
+        let s = state(&h, "srv").await;
+        let out = s["changed"].to_string();
+        assert!(!out.contains("5678") && out.contains("[REDACTED]"), "{out}");
+        let shown: String =
+            eval(&h, "return mare.json.encode((mare.config_redact('plugins.own.srv', mare.config.plugins.own.srv)))")
+                .await;
+        assert!(!shown.contains("5678"), "{shown}");
+        assert_eq!(eval::<String>(&h, "return TX.CFG_OWN.srv['api.example.com'].pin").await, "5678");
+        h.shutdown().await;
+    })
+    .await
+}

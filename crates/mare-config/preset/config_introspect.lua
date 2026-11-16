@@ -67,11 +67,19 @@ local function schema_sensitive(e, parts, i)
 		end
 		return false
 	end
+	if e.type == "map" then
+		-- a map key may itself contain dots (`srv["api.example.com"]`): any reading of the
+		-- following segments as one key that reaches a `sensitive` declaration counts (lazy#46 #1)
+		for j = i, #parts do
+			if schema_sensitive(e.values, parts, j + 1) then
+				return true
+			end
+		end
+		return false
+	end
 	local next_entry = nil
 	if type(e.fields) == "table" then
 		next_entry = e.fields[parts[i]]
-	elseif e.type == "map" then
-		next_entry = e.values
 	elseif e.type == "list" then
 		next_entry = e.items
 	end

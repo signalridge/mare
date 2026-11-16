@@ -58,25 +58,33 @@ fn start_notifier(host: Weak<Host>) -> Notifier {
             let Some(h) = host.upgrade() else { break };
             let k = h.kernel.clone();
             drop(h);
-            for t in n.notices {
-                k.emit("option/changed", MultiValue::from_vec(vec![Value::Table(t)])).await;
-            }
-            if let Some((reply, values)) = n.reply {
-                let _ = reply.send(values);
-            }
-            for name in n.reload {
-                if k.is_active(&name) {
-                    let k = k.clone();
-                    tokio::task::spawn_local(async move {
-                        if let Err(e) = k.reload(Some(&name)).await {
-                            k.add_problem(format!("plugin {name} reload after a runtime option write failed: {e}"));
-                        }
-                    });
-                }
-            }
+            // each batch in its own task, started in order: the notifier never waits on a
+            // listener, so a listener that writes config and waits for it does not wait on the
+            // notifier (its write's announcements start while the outer listener waits)
+            tokio::task::spawn_local(announce(k, n));
         }
     });
     Notifier(tx)
+}
+
+/// Emit one batch's `option/changed`, then answer its writer, then schedule its reloads.
+async fn announce(k: mare_kernel::Kernel, n: Notice) {
+    for t in n.notices {
+        k.emit("option/changed", MultiValue::from_vec(vec![Value::Table(t)])).await;
+    }
+    if let Some((reply, values)) = n.reply {
+        let _ = reply.send(values);
+    }
+    for name in n.reload {
+        if k.is_active(&name) {
+            let k = k.clone();
+            tokio::task::spawn_local(async move {
+                if let Err(e) = k.reload(Some(&name)).await {
+                    k.add_problem(format!("plugin {name} reload after a runtime option write failed: {e}"));
+                }
+            });
+        }
+    }
 }
 
 pub(super) fn install(host: &Arc<Host>, lua: &mlua::Lua, mare: &Table) -> mlua::Result<Notifier> {
