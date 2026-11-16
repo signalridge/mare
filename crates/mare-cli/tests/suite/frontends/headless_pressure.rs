@@ -126,7 +126,8 @@ fn resumed_stdout_preserves_required_records_and_exact_lagged_order() {
     pressure.blocked();
     let mut stream = pressure.accept_flood_barrier(Duration::from_secs(15));
     // Drain the tap's buffered notices before releasing the flood barrier so subsequent
-    // required records and their hook/start + hook/end events are admitted without dropping.
+    // required records (and, on the old engine, their hook/start + hook/end events) are admitted
+    // without dropping.
     let mut records = Vec::new();
     let mut pre_notices = 0usize;
     let mut line = String::new();

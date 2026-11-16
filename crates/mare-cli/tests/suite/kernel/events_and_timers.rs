@@ -251,90 +251,71 @@ async fn local_channels_keep_process_values_out_of_remote_listeners_and_taps() {
         .await;
 }
 
+/// Every dispatch mode's listener calls are observable without per-call hook/* (gone on the cordis
+/// tree, CK-E A): each is timed in mare.profile (slow_callback_ms = 0 times every call), and a
+/// failing listener is reported in-process through `kernel/error` with its plugin and event.
 #[tokio::test]
-async fn hook_lifecycle_events_cover_all_dispatch_modes_and_skip_local_channels() {
+async fn listener_calls_of_every_dispatch_mode_are_timed_and_failures_reported() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let k = kernel();
+            k.set_config(serde_json::json!({ "slow_callback_ms": 0 }));
             let def = k
                 .load_def(&src(
                     "hook_probe",
                     r#"return { name = "hook_probe", apply = function(ctx)
+            mare._errors = {}
+            ctx:on("kernel/error", function(ev) table.insert(mare._errors, ev.plugin .. " " .. ev.event) end)
             ctx:on("test/emit-ok", function() end)
             ctx:on("test/emit-err", function() error("boom") end)
             ctx:on("test/bail", function() return { handled = true } end)
             ctx:on("test/waterfall", function(v) return v end)
             ctx:on("test/policy-deny", function() return { decision = "deny", reason = "nope" } end)
             ctx:on("test/rewrite", function(c) return c.arguments end)
-            ctx:on_local("test/local", function() end)
         end }"#,
                 ))
                 .unwrap();
             k.set_defs(vec![def]);
             k.start().await.unwrap();
-            let (tx, mut rx) = tokio::sync::mpsc::channel(128);
-            let failure = k.add_reliable_tap(
-                tx,
-                1 << 20,
-                1 << 20,
-                std::sync::Arc::new(|e| matches!(e, "hook/start" | "hook/end").then_some(true)),
-            );
 
             k.emit_json("test/emit-ok", serde_json::json!({})).await;
             k.emit_json("test/emit-err", serde_json::json!({})).await;
-            let _ = k.bail_json("test/bail", serde_json::json!({})).await;
+            let bailed = k.bail_json("test/bail", serde_json::json!({})).await;
             let _ = k.waterfall("test/waterfall", mlua::Value::Integer(1), mlua::MultiValue::new()).await;
             let _ = k.policy("test/policy-deny", mlua::MultiValue::new()).await.unwrap();
             let call = k.lua().create_table().unwrap();
             call.set("arguments", k.lua().create_table().unwrap()).unwrap();
             let _ = k.rewrite("test/rewrite", call).await.unwrap();
-            k.emit_local("test/local", mlua::MultiValue::new()).await;
-            assert!(failure.borrow().is_none());
+            tokio::task::yield_now().await;
+            assert_eq!(bailed.as_ref().map(|v| v["handled"].clone()), Some(serde_json::json!(true)), "{bailed:?}");
 
-            let mut events = Vec::new();
-            while let Ok(ev) = rx.try_recv() {
-                mare_protocol::events::validate_builtin(&ev.event.name, &ev.event.payload)
-                    .unwrap_or_else(|e| panic!("{}: {e}: {}", ev.event.name, ev.event.payload));
-                events.push(ev.event);
-            }
-            assert!(
-                !events.iter().any(|e| e.payload["event"] == "test/local"),
-                "local-only channel must not emit public hook lifecycle events: {events:?}"
-            );
-            assert_eq!(events.len() % 2, 0, "hook events must be paired: {events:?}");
-            let (chunks, _) = events.as_chunks::<2>();
-            let pairs: Vec<_> = chunks
-                .iter()
-                .map(|pair| {
-                    assert_eq!(pair[0].name, "hook/start");
-                    assert_eq!(pair[1].name, "hook/end");
-                    assert_eq!(pair[0].payload["id"], pair[1].payload["id"]);
-                    assert_eq!(pair[0].payload["event"], pair[1].payload["event"]);
-                    assert_eq!(pair[0].payload["plugin"], "hook_probe");
-                    (
-                        pair[1].payload["event"].as_str().unwrap().to_string(),
-                        pair[1].payload["mode"].as_str().unwrap().to_string(),
-                        pair[1].payload["status"].as_str().unwrap().to_string(),
-                    )
-                })
+            let timed: Vec<(String, String, i64)> = k
+                .lua()
+                .load("return mare.profile.callback_timings()")
+                .eval::<Vec<mlua::Table>>()
+                .unwrap()
+                .into_iter()
+                .map(|r| (r.get("plugin").unwrap(), r.get("event").unwrap(), r.get("count").unwrap()))
                 .collect();
-            assert_eq!(
-                pairs,
-                vec![
-                    ("test/emit-ok".into(), "emit".into(), "completed".into()),
-                    ("test/emit-err".into(), "emit".into(), "error".into()),
-                    ("test/bail".into(), "bail".into(), "bailed".into()),
-                    ("test/waterfall".into(), "waterfall".into(), "completed".into()),
-                    ("test/policy-deny".into(), "policy".into(), "denied".into()),
-                    ("test/rewrite".into(), "rewrite".into(), "completed".into()),
-                ]
-            );
+            for event in
+                ["test/emit-ok", "test/emit-err", "test/bail", "test/waterfall", "test/policy-deny", "test/rewrite"]
+            {
+                assert!(
+                    timed.iter().any(|(p, e, n)| p == "hook_probe" && e == event && *n == 1),
+                    "{event}: the listener call was not timed once: {timed:?}"
+                );
+            }
+            let errors: Vec<String> = k.lua().load("return mare._errors").eval().unwrap();
+            assert_eq!(errors, ["hook_probe test/emit-err"], "the failing listener is reported in-process");
         })
         .await;
 }
 
+/// A listener's raw failure (secrets in its message, the traceback) reaches no public event: it is
+/// reported in-process (`kernel/error`, not public), and the public stream carries no copy of it.
+/// Before CK-E A this was checked on hook/end; that event goes, the guarantee stays.
 #[tokio::test]
-async fn hook_end_error_does_not_publish_raw_listener_failure() {
+async fn a_listener_failure_reaches_no_public_event() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let k = kernel();
@@ -342,6 +323,8 @@ async fn hook_end_error_does_not_publish_raw_listener_failure() {
                 .load_def(&src(
                     "hook_leak_probe",
                     r#"return { name = "hook_leak_probe", apply = function(ctx)
+            mare._seen = {}
+            ctx:on("kernel/error", function(ev) table.insert(mare._seen, ev.event) end)
             ctx:on("test/leak", function()
                 error("INTERNAL_LISTENER_SECRET: token=secret-123\nstack traceback:\n\tinternal.lua:42")
             end)
@@ -350,31 +333,28 @@ async fn hook_end_error_does_not_publish_raw_listener_failure() {
                 .unwrap();
             k.set_defs(vec![def]);
             k.start().await.unwrap();
-            let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+            let (tx, mut rx) = tokio::sync::mpsc::channel(256);
             let failure = k.add_reliable_tap(
                 tx,
                 1 << 20,
                 1 << 20,
-                std::sync::Arc::new(|e| matches!(e, "hook/start" | "hook/end").then_some(true)),
+                std::sync::Arc::new(|e| mare_protocol::headless::is_public(e).then_some(true)),
             );
             k.emit_json("test/leak", serde_json::json!({})).await;
+            tokio::task::yield_now().await;
             assert!(failure.borrow().is_none());
-            let mut ends = Vec::new();
+            let seen: Vec<String> = k.lua().load("return mare._seen").eval().unwrap();
+            assert_eq!(seen, ["test/leak"], "the failure is reported in-process");
             while let Ok(ev) = rx.try_recv() {
-                if ev.event.name == "hook/end" {
-                    ends.push(ev.event.payload);
-                }
+                let text = ev.event.payload.to_string();
+                assert!(
+                    !text.contains("INTERNAL_LISTENER_SECRET")
+                        && !text.contains("secret-123")
+                        && !text.contains("stack traceback"),
+                    "raw listener failure leaked into public {}: {text}",
+                    ev.event.name
+                );
             }
-            assert_eq!(ends.len(), 1, "{ends:?}");
-            assert_eq!(ends[0]["status"], "error");
-            let text = ends[0].to_string();
-            assert!(ends[0]["error"].as_str().is_some_and(|e| !e.is_empty()), "{text}");
-            assert!(
-                !text.contains("INTERNAL_LISTENER_SECRET")
-                    && !text.contains("secret-123")
-                    && !text.contains("stack traceback"),
-                "raw listener failure leaked into hook/end: {text}"
-            );
         })
         .await;
 }

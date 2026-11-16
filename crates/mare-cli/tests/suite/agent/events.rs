@@ -124,8 +124,6 @@ async fn real_faux_tool_events_can_be_strictly_serialized() {
             "agent/tool-result",
             "agent/turn-end",
             "agent/end",
-            "hook/start",
-            "hook/end",
             "usage/changed",
         ] {
             assert!(names.iter().any(|n| n == name), "missing {name}: {names:?}");
@@ -136,7 +134,7 @@ async fn real_faux_tool_events_can_be_strictly_serialized() {
 }
 
 #[tokio::test]
-async fn message_and_hook_lifecycle_events_emit_in_order_with_valid_payloads() {
+async fn message_lifecycle_events_emit_in_order_and_listener_calls_are_timed() {
     local(async {
         let env = TestEnv::new().await;
         std::fs::write(env.cwd.join("a.txt"), "alpha").unwrap();
@@ -144,13 +142,14 @@ async fn message_and_hook_lifecycle_events_emit_in_order_with_valid_payloads() {
             { "tool_calls": [{ "name": "read", "arguments": { "path": "a.txt" } }] },
             { "text": "hello world from faux stream" }
         ]);
-        let h = env.host().faux(script).no_session().build().await;
+        // every listener call is timed (slow_callback_ms = 0): per-call hook/start / hook/end are gone
+        // on the cordis tree (CK-E A); a listener's timing is read from mare.profile
+        let h = env.host().faux(script).config(json!({ "slow_callback_ms": 0 })).no_session().build().await;
         expose(&h);
         exec(
             &h,
             r#"
             MSG_SEQ = {}
-            HOOK_EVENTS = {}
             C:on("agent/message-start", function(ev)
                 MSG_SEQ[#MSG_SEQ + 1] = { kind = "start", role = ev.message and ev.message.role }
             end)
@@ -162,12 +161,6 @@ async fn message_and_hook_lifecycle_events_emit_in_order_with_valid_payloads() {
             end)
             C:on("agent/message-end", function(ev)
                 MSG_SEQ[#MSG_SEQ + 1] = { kind = "end", role = ev.message and ev.message.role }
-            end)
-            C:on("hook/start", function(ev)
-                HOOK_EVENTS[#HOOK_EVENTS + 1] = { kind = "start", id = ev.id, event = ev.event, plugin = ev.plugin, mode = ev.mode }
-            end)
-            C:on("hook/end", function(ev)
-                HOOK_EVENTS[#HOOK_EVENTS + 1] = { kind = "end", id = ev.id, event = ev.event, plugin = ev.plugin, mode = ev.mode, status = ev.status, duration_ms = ev.duration_ms }
             end)
             C:on("tool/before", function() return "allow" end)
             "#,
@@ -222,39 +215,23 @@ async fn message_and_hook_lifecycle_events_emit_in_order_with_valid_payloads() {
         }
         assert_eq!(depth, 0);
 
-        // Verify Lua listeners saw the same message lifecycle and balanced hook/start <-> hook/end.
+        // Lua listeners saw the same message lifecycle.
         let lua_msg_count: usize = eval(&h, "return #MSG_SEQ").await;
         assert!(lua_msg_count >= starts * 3);
 
-        let hook_events: Vec<_> = tapped.iter().filter(|e| matches!(e.name.as_str(), "hook/start" | "hook/end")).collect();
-        assert!(!hook_events.is_empty(), "expected hook/start and hook/end events");
-        let mut open_hooks = std::collections::HashMap::new();
-        let mut completed_hooks = 0usize;
-        let mut saw_policy = false;
-        let mut saw_waterfall = false;
-        for ev in &hook_events {
-            let target = ev.payload["event"].as_str().unwrap();
-            assert!(!matches!(target, "hook/start" | "hook/end"), "hook lifecycle must not recurse: {ev:?}");
-            let id = ev.payload["id"].as_str().unwrap().to_string();
-            let mode = ev.payload["mode"].as_str().unwrap();
-            if mode == "policy" && target == "tool/before" {
-                saw_policy = true;
-            }
-            if mode == "waterfall" {
-                saw_waterfall = true;
-            }
-            if ev.name == "hook/start" {
-                assert!(open_hooks.insert(id, (target.to_string(), mode.to_string())).is_none());
-            } else {
-                let (exp_target, exp_mode) = open_hooks.remove(&id).expect("hook/end without matching hook/start");
-                assert_eq!(exp_target, target);
-                assert_eq!(exp_mode, mode);
-                assert!(ev.payload["duration_ms"].as_f64().is_some_and(|d| d >= 0.0));
-                completed_hooks += 1;
-            }
+        // Listener calls are observable through mare.profile (CK-E A replaces per-call hook/*):
+        // the policy listener (tool/before) and the message listeners were each timed.
+        let timed: Vec<(String, i64, f64)> = eval::<Vec<mlua::Table>>(&h, "return mare.profile.callback_timings()")
+            .await
+            .into_iter()
+            .map(|r| (r.get("event").unwrap(), r.get("count").unwrap(), r.get("max_ms").unwrap()))
+            .collect();
+        for event in ["tool/before", "agent/message-start", "agent/message-end"] {
+            assert!(
+                timed.iter().any(|(e, n, ms)| e == event && *n >= 1 && *ms >= 0.0),
+                "no timing for {event} listeners: {timed:?}"
+            );
         }
-        assert!(open_hooks.is_empty(), "unclosed hook/start events: {open_hooks:?}");
-        assert!(completed_hooks >= 2 && saw_policy && saw_waterfall, "hooks={completed_hooks} policy={saw_policy} waterfall={saw_waterfall}");
         h.shutdown().await;
     })
     .await;
