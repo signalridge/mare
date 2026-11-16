@@ -148,17 +148,41 @@ return {
 				if not resp.ok then
 					error(("Anthropic GET /v1/models: HTTP %s"):format(tostring(resp.status)))
 				end
-				local j = resp:json() or {}
+				local ok_decode, j = pcall(mare.json.decode_lossless, resp:text())
+				local function is_array(t)
+					return type(t) == "table" and mare.json.is_array(t)
+				end
+				local function has_error_field(t)
+					local err = type(t) == "table" and t.error or nil
+					return err ~= nil and err ~= mare.json.null and err ~= false
+				end
+				if
+					not ok_decode
+					or type(j) ~= "table"
+					or is_array(j)
+					or j.type == "error"
+					or has_error_field(j)
+					or not is_array(j.data)
+				then
+					error("Anthropic GET /v1/models: invalid response", 0)
+				end
 				local out = {}
-				for _, m in ipairs(type(j.data) == "table" and j.data or {}) do
-					if type(m) == "table" and type(m.id) == "string" then
-						out[#out + 1] = {
-							id = m.id,
-							name = type(m.display_name) == "string" and m.display_name or nil,
-							context_window = tonumber(m.max_input_tokens),
-							max_output = tonumber(m.max_tokens),
-						}
+				for _, m in ipairs(j.data) do
+					if
+						type(m) ~= "table"
+						or is_array(m)
+						or has_error_field(m)
+						or type(m.id) ~= "string"
+						or m.id == ""
+					then
+						error("Anthropic GET /v1/models: invalid response", 0)
 					end
+					out[#out + 1] = {
+						id = m.id,
+						name = type(m.display_name) == "string" and m.display_name or nil,
+						context_window = tonumber(m.max_input_tokens),
+						max_output = tonumber(m.max_tokens),
+					}
 				end
 				return out
 			end,

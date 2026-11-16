@@ -827,3 +827,88 @@ return ok1,
     })
     .await
 }
+
+#[tokio::test]
+async fn anthropic_models_discovery_rejects_error_and_non_array_data_and_preserves_cache() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        server.route(
+            "/anthropic/v1/models",
+            vec![
+                Resp::status(
+                    200,
+                    r#"{"data":[{"id":"claude-cached-api","display_name":"Claude Cached API"}]}"#,
+                ),
+                Resp::status(
+                    200,
+                    r#"{"type":"error","error":{"type":"api_error","message":"overloaded"},"data":[{"id":"claude-top-err"}]}"#,
+                ),
+                Resp::status(200, r#"{"error":{"message":"rate_limited"}}"#),
+                Resp::status(200, r#"{"data":{}}"#),
+                Resp::status(200, r#"{"data":"bad"}"#),
+                Resp::status(
+                    200,
+                    r#"{"data":[{"id":"claude-elem-ok"},{"error":"model_unavailable"}]}"#,
+                ),
+                Resp::status(200, r#"{"data":[null,{"id":"claude-after-null"}]}"#),
+            ],
+        );
+        let h = provider_host(&mut env, &server, json!({ "plugins": { "llm": { "catalog_refresh_ms": 0 } } })).await;
+        let (
+            first_ok,
+            type_err,
+            top_err,
+            empty_obj_err,
+            str_data_err,
+            elem_err,
+            null_elem_err,
+            still_present,
+            rejected_absent,
+        ): (bool, String, String, String, String, String, String, bool, bool) = eval(
+            &h,
+            r#"
+local out1 = LLM:refresh_catalog(nil, { name = "anthropic", force = true })
+local ok1 = type(out1.anthropic) == "number" and out1.anthropic >= 1 and LLM:resolve(nil, "anthropic/claude-cached-api") ~= nil
+local out2 = LLM:refresh_catalog(nil, { name = "anthropic", force = true })
+local out3 = LLM:refresh_catalog(nil, { name = "anthropic", force = true })
+local out4 = LLM:refresh_catalog(nil, { name = "anthropic", force = true })
+local out5 = LLM:refresh_catalog(nil, { name = "anthropic", force = true })
+local out6 = LLM:refresh_catalog(nil, { name = "anthropic", force = true })
+local out7 = LLM:refresh_catalog(nil, { name = "anthropic", force = true })
+local r = LLM:resolve(nil, "anthropic/claude-cached-api")
+local r_top = LLM:resolve(nil, "anthropic/claude-top-err")
+local r_elem = LLM:resolve(nil, "anthropic/claude-elem-ok")
+local r_null = LLM:resolve(nil, "anthropic/claude-after-null")
+return ok1,
+  tostring(out2.anthropic),
+  tostring(out3.anthropic),
+  tostring(out4.anthropic),
+  tostring(out5.anthropic),
+  tostring(out6.anthropic),
+  tostring(out7.anthropic),
+  r ~= nil and r.listed == true,
+  (r_top == nil or r_top.listed == nil)
+    and (r_elem == nil or r_elem.listed == nil)
+    and (r_null == nil or r_null.listed == nil)
+"#,
+        )
+        .await;
+        assert!(first_ok, "initial discovery should succeed");
+        assert!(type_err.contains("invalid response"), "type=error payload must fail: {type_err}");
+        assert!(top_err.contains("invalid response"), "top-level error must fail: {top_err}");
+        assert!(empty_obj_err.contains("invalid response"), "empty object data must fail: {empty_obj_err}");
+        assert!(str_data_err.contains("invalid response"), "non-array string data must fail: {str_data_err}");
+        assert!(elem_err.contains("invalid response"), "element error must fail: {elem_err}");
+        assert!(null_elem_err.contains("invalid response"), "null element must fail: {null_elem_err}");
+        assert!(still_present, "previously cached dynamic model must be preserved");
+        assert!(rejected_absent, "models from rejected batches must not be registered");
+        let cache = std::fs::read_to_string(env.home.path().join("state/models-cache/anthropic.json")).unwrap();
+        assert!(cache.contains("claude-cached-api"), "disk cache must not be overwritten: {cache}");
+        assert!(!cache.contains("claude-top-err"), "disk cache must not include rejected top-err batch: {cache}");
+        assert!(!cache.contains("claude-elem-ok"), "disk cache must not include rejected elem-err batch: {cache}");
+        assert!(!cache.contains("claude-after-null"), "disk cache must not include rejected null-elem batch: {cache}");
+        h.shutdown().await;
+    })
+    .await
+}
