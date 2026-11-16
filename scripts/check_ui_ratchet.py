@@ -538,23 +538,31 @@ def _pick_newer_merge_base(root: Path, resolved: list[tuple[str, str]]) -> tuple
     return ref_a, sha_a
 
 
-def resolve_base_baseline(
-    root: Path, baseline_path: Path, base_ref: str | None = None
-) -> tuple[dict, str | None]:
-    """Load baseline JSON from git merge-base with `base_ref` (or `origin/main` / `main`).
+def _git_rev_parse(root: Path, rev: str) -> str | None:
+    """Resolve `rev` to a full commit SHA, or return None if unresolvable."""
+    res = subprocess.run(
+        ["git", "-C", str(root), "rev-parse", "--verify", rev],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if res.returncode == 0 and res.stdout.strip():
+        return res.stdout.strip()
+    return None
 
-    Raises `RuntimeError` if no merge-base can be resolved. When `merge_base` exists
-    but has no baseline file yet (initial RATCHET-UI merge), derives the base baseline
-    directly from `merge_base`'s source tree so new code and initial baseline cannot
-    grow together, and returns `(derived_base, bootstrap_notice)`.
-    """
+
+def _baseline_rel_path(root: Path, baseline_path: Path) -> str:
+    """Return `baseline_path` relative to `root` in POSIX format."""
+    try:
+        return baseline_path.resolve().relative_to(root.resolve()).as_posix()
+    except ValueError:
+        return ".config/ui_ratchet.json"
+
+
+def _resolve_merge_base(root: Path, base_ref: str | None = None) -> tuple[str, str]:
+    """Resolve `(resolved_ref, merge_base_sha)` against `base_ref` or `origin/main` / `main`."""
     if base_ref is None:
         base_ref = os.environ.get("MARE_UI_RATCHET_BASE") or None
-
-    try:
-        rel_path = baseline_path.resolve().relative_to(root.resolve()).as_posix()
-    except ValueError:
-        rel_path = ".config/ui_ratchet.json"
 
     candidates = (base_ref,) if base_ref is not None else ("origin/main", "main")
     resolved: list[tuple[str, str]] = []
@@ -582,53 +590,88 @@ def resolve_base_baseline(
             "(pass `--base REF` or set `MARE_UI_RATCHET_BASE`)"
         )
 
-    resolved_ref, merge_base = _pick_newer_merge_base(root, resolved)
+    return _pick_newer_merge_base(root, resolved)
 
-    # When running on main (or any branch whose merge-base with main is HEAD itself),
-    # comparing HEAD against itself would miss direct-to-main growth; fall back to
-    # the first parent commit (pre-commit baseline) when one exists.
-    if base_ref is None:
-        head_res = subprocess.run(
-            ["git", "-C", str(root), "rev-parse", "--verify", "HEAD"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        head_sha = head_res.stdout.strip() if head_res.returncode == 0 else None
-        if head_sha is not None and merge_base == head_sha:
-            parent_res = subprocess.run(
-                ["git", "-C", str(root), "rev-parse", "--verify", "HEAD^1"],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            if parent_res.returncode == 0 and parent_res.stdout.strip():
-                merge_base = parent_res.stdout.strip()
-                resolved_ref = "HEAD~1"
 
+def _load_baseline_at_commit(
+    root: Path, commit_sha: str, rel_path: str, ref_label: str
+) -> tuple[dict, str | None]:
+    """Load baseline JSON from `commit_sha`, or derive it from source tree in bootstrap mode."""
     exists_res = subprocess.run(
-        ["git", "-C", str(root), "cat-file", "-e", f"{merge_base}:{rel_path}"],
+        ["git", "-C", str(root), "cat-file", "-e", f"{commit_sha}:{rel_path}"],
         capture_output=True,
         text=True,
         check=False,
     )
     if exists_res.returncode != 0:
         notice = (
-            f"bootstrap: `{rel_path}` not yet present in merge-base {merge_base[:8]} "
-            f"({resolved_ref}); enforcing monotonicity against merge-base source tree"
+            f"bootstrap: `{rel_path}` not yet present in merge-base {commit_sha[:8]} "
+            f"({ref_label}); enforcing monotonicity against merge-base source tree"
         )
-        return derive_baseline_from_git_commit(root, merge_base), notice
+        return derive_baseline_from_git_commit(root, commit_sha), notice
 
     show_res = subprocess.run(
-        ["git", "-C", str(root), "show", f"{merge_base}:{rel_path}"],
+        ["git", "-C", str(root), "show", f"{commit_sha}:{rel_path}"],
         capture_output=True,
         text=True,
         check=False,
     )
     if show_res.returncode != 0:
         detail = f": {show_res.stderr.strip()}" if show_res.stderr.strip() else ""
-        raise RuntimeError(f"failed to read `{rel_path}` from merge-base {merge_base[:8]}{detail}")
+        raise RuntimeError(f"failed to read `{rel_path}` from merge-base {commit_sha[:8]}{detail}")
     return json.loads(show_res.stdout), None
+
+
+def resolve_base_baseline(
+    root: Path, baseline_path: Path, base_ref: str | None = None
+) -> tuple[dict, str | None]:
+    """Load baseline JSON from git merge-base with `base_ref` (or `origin/main` / `main`).
+
+    Raises `RuntimeError` if no merge-base can be resolved. When `merge_base` equals
+    `HEAD` (running on `main` or `--base main`), falls back to `HEAD^1` if it exists
+    so direct-to-main growth is not missed. When the target commit has no baseline
+    file yet (initial RATCHET-UI merge), derives the base baseline directly from its
+    source tree and returns `(derived_base, bootstrap_notice)`.
+    """
+    rel_path = _baseline_rel_path(root, baseline_path)
+    resolved_ref, merge_base = _resolve_merge_base(root, base_ref=base_ref)
+
+    head_sha = _git_rev_parse(root, "HEAD")
+    if head_sha is not None and merge_base == head_sha:
+        parent_sha = _git_rev_parse(root, "HEAD^1")
+        if parent_sha is not None:
+            merge_base = parent_sha
+            resolved_ref = "HEAD~1"
+
+    return _load_baseline_at_commit(root, merge_base, rel_path, resolved_ref)
+
+
+def check_repo_against_base(
+    root: Path, baseline_path: Path, baseline: dict, base_ref: str | None = None
+) -> tuple[list[str], str | None]:
+    """Run UI ratchets against `root`, enforcing both HEAD vs HEAD^1 and worktree vs HEAD on main."""
+    rel_path = _baseline_rel_path(root, baseline_path)
+    resolved_ref, merge_base = _resolve_merge_base(root, base_ref=base_ref)
+    head_sha = _git_rev_parse(root, "HEAD")
+
+    if head_sha is not None and merge_base == head_sha:
+        head_baseline, head_notice = _load_baseline_at_commit(root, head_sha, rel_path, "HEAD")
+        parent_sha = _git_rev_parse(root, "HEAD^1")
+        violations: list[str] = []
+        notice = head_notice
+        if parent_sha is not None:
+            parent_baseline, parent_notice = _load_baseline_at_commit(
+                root, parent_sha, rel_path, "HEAD~1"
+            )
+            if head_notice is None or parent_notice is None:
+                violations.extend(check_baseline_monotonicity(head_baseline, parent_baseline))
+                if notice is None:
+                    notice = parent_notice
+        violations.extend(check_repo(root, baseline, base_baseline=head_baseline))
+        return violations, notice
+
+    base_baseline, notice = _load_baseline_at_commit(root, merge_base, rel_path, resolved_ref)
+    return check_repo(root, baseline, base_baseline=base_baseline), notice
 
 
 def load_base_baseline(root: Path, baseline_path: Path, base_ref: str | None = None) -> dict:
@@ -754,6 +797,11 @@ def check_repo(root: Path, baseline: dict, base_baseline: dict | None = None) ->
 
 
 class UiRatchetSelfTests(unittest.TestCase):
+    def setUp(self):
+        prev = os.environ.pop("MARE_UI_RATCHET_BASE", None)
+        if prev is not None:
+            self.addCleanup(os.environ.__setitem__, "MARE_UI_RATCHET_BASE", prev)
+
     def _make_mini_repo(self, tmp: Path) -> Path:
         for rel in (
             "crates/mare-cli/src/app/view/render.rs",
@@ -1204,11 +1252,18 @@ class UiRatchetSelfTests(unittest.TestCase):
                     text=True,
                 )
 
-            def run_cli(*extra: str) -> subprocess.CompletedProcess[str]:
+            def run_cli(
+                *extra: str, env_overrides: dict[str, str] | None = None
+            ) -> subprocess.CompletedProcess[str]:
+                env = os.environ.copy()
+                env.pop("MARE_UI_RATCHET_BASE", None)
+                if env_overrides:
+                    env.update(env_overrides)
                 return subprocess.run(
                     [sys.executable, str(Path(__file__).resolve()), "--root", str(repo), *extra],
                     capture_output=True,
                     text=True,
+                    env=env,
                     check=False,
                 )
 
@@ -1317,10 +1372,13 @@ class UiRatchetSelfTests(unittest.TestCase):
             ):
                 subprocess.run(args, check=True, capture_output=True, text=True)
 
+            env = os.environ.copy()
+            env.pop("MARE_UI_RATCHET_BASE", None)
             res = subprocess.run(
                 [sys.executable, str(Path(__file__).resolve()), "--root", str(repo)],
                 capture_output=True,
                 text=True,
+                env=env,
                 check=False,
             )
             self.assertEqual(res.returncode, 0, res.stderr)
@@ -1342,10 +1400,13 @@ class UiRatchetSelfTests(unittest.TestCase):
             ):
                 subprocess.run(args, check=True, capture_output=True, text=True)
 
+            env = os.environ.copy()
+            env.pop("MARE_UI_RATCHET_BASE", None)
             res = subprocess.run(
                 [sys.executable, str(Path(__file__).resolve()), "--root", str(repo)],
                 capture_output=True,
                 text=True,
+                env=env,
                 check=False,
             )
             self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
@@ -1367,11 +1428,18 @@ class UiRatchetSelfTests(unittest.TestCase):
                     text=True,
                 )
 
-            def run_cli(*extra: str) -> subprocess.CompletedProcess[str]:
+            def run_cli(
+                *extra: str, env_overrides: dict[str, str] | None = None
+            ) -> subprocess.CompletedProcess[str]:
+                env = os.environ.copy()
+                env.pop("MARE_UI_RATCHET_BASE", None)
+                if env_overrides:
+                    env.update(env_overrides)
                 return subprocess.run(
                     [sys.executable, str(Path(__file__).resolve()), "--root", str(repo), *extra],
                     capture_output=True,
                     text=True,
+                    env=env,
                     check=False,
                 )
 
@@ -1409,6 +1477,96 @@ class UiRatchetSelfTests(unittest.TestCase):
             self.assertEqual(explicit_res.returncode, 1, explicit_res.stdout + explicit_res.stderr)
             self.assertIn("baseline-growth", explicit_res.stderr)
 
+            explicit_main_res = run_cli("--base", "main")
+            self.assertEqual(
+                explicit_main_res.returncode, 1, explicit_main_res.stdout + explicit_main_res.stderr
+            )
+            self.assertIn("baseline-growth", explicit_main_res.stderr)
+
+            env_main_res = run_cli(env_overrides={"MARE_UI_RATCHET_BASE": "main"})
+            self.assertEqual(env_main_res.returncode, 1, env_main_res.stdout + env_main_res.stderr)
+            self.assertIn("baseline-growth", env_main_res.stderr)
+
+    def test_shrink_on_main_then_uncommitted_growth_rejected(self):
+        with tempfile.TemporaryDirectory() as d:
+            repo = self._make_mini_repo(Path(d))
+            keys_rs = repo / "crates/mare-cli/src/app/input/keys.rs"
+            keys_rs.write_text(
+                keys_rs.read_text(encoding="utf-8")
+                + "\nfn second(k: KeyEvent) { let _ = k.code == KeyCode::F(2); }\n",
+                encoding="utf-8",
+            )
+            baseline_path = repo / ".config/ui_ratchet.json"
+            baseline_path.parent.mkdir(parents=True, exist_ok=True)
+            base_2 = self._mini_baseline()
+            base_2["hardcoded_keys"]["max_keycode_by_file"][
+                "crates/mare-cli/src/app/input/keys.rs"
+            ] = 2
+            baseline_path.write_text(json.dumps(base_2, indent=2), encoding="utf-8")
+
+            def git(*args: str) -> None:
+                subprocess.run(
+                    ["git", "-C", str(repo), *args],
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                )
+
+            def run_cli(
+                *extra: str, env_overrides: dict[str, str] | None = None
+            ) -> subprocess.CompletedProcess[str]:
+                env = os.environ.copy()
+                env.pop("MARE_UI_RATCHET_BASE", None)
+                if env_overrides:
+                    env.update(env_overrides)
+                return subprocess.run(
+                    [sys.executable, str(Path(__file__).resolve()), "--root", str(repo), *extra],
+                    capture_output=True,
+                    text=True,
+                    env=env,
+                    check=False,
+                )
+
+            git("init")
+            git("checkout", "-B", "main")
+            git("config", "user.email", "test@example.com")
+            git("config", "user.name", "Test")
+            git("add", ".")
+            git("commit", "-m", "main with budget 2")
+
+            # HEAD on main shrinks budget from 2 to 0.
+            keys_rs.write_text("fn handle(k: KeyEvent) {}\n", encoding="utf-8")
+            shrunk_0 = self._mini_baseline()
+            shrunk_0["hardcoded_keys"]["max_keycode_by_file"][
+                "crates/mare-cli/src/app/input/keys.rs"
+            ] = 0
+            baseline_path.write_text(json.dumps(shrunk_0, indent=2), encoding="utf-8")
+            git("add", ".")
+            git("commit", "-m", "shrink budget to 0 on main")
+
+            clean_res = run_cli()
+            self.assertEqual(clean_res.returncode, 0, clean_res.stdout + clean_res.stderr)
+
+            # Uncommitted working tree inflates back to 1 (still < HEAD^1's 2, but > HEAD's 0).
+            keys_rs.write_text(
+                "fn handle(k: KeyEvent) { let _ = k.code == KeyCode::Enter; }\n",
+                encoding="utf-8",
+            )
+            inflated_1 = self._mini_baseline()
+            inflated_1["hardcoded_keys"]["max_keycode_by_file"][
+                "crates/mare-cli/src/app/input/keys.rs"
+            ] = 1
+            baseline_path.write_text(json.dumps(inflated_1, indent=2), encoding="utf-8")
+
+            for label, res in (
+                ("default", run_cli()),
+                ("--base main", run_cli("--base", "main")),
+                ("MARE_UI_RATCHET_BASE=main", run_cli(env_overrides={"MARE_UI_RATCHET_BASE": "main"})),
+            ):
+                with self.subTest(case=label):
+                    self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+                    self.assertIn("baseline-growth", res.stderr)
+
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
@@ -1441,13 +1599,14 @@ def main() -> int:
     baseline_path = args.baseline.resolve() if args.baseline is not None else root / ".config/ui_ratchet.json"
     baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
     try:
-        base_baseline, bootstrap_notice = resolve_base_baseline(root, baseline_path, args.base)
+        violations, bootstrap_notice = check_repo_against_base(
+            root, baseline_path, baseline, base_ref=args.base
+        )
     except (RuntimeError, ValueError, json.JSONDecodeError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
     if bootstrap_notice is not None:
         print(f"NOTICE: {bootstrap_notice}", file=sys.stderr)
-    violations = check_repo(root, baseline, base_baseline=base_baseline)
     if violations:
         for v in violations:
             print(f"ERROR: {v}", file=sys.stderr)
