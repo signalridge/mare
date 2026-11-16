@@ -3,24 +3,50 @@
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-#[cfg(unix)]
-use std::time::Duration;
-#[cfg(windows)]
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
 use super::{ensure_test_offline, mare_bin};
 
+const RPC_TIMEOUT: Duration = Duration::from_secs(20);
+
 #[cfg(unix)]
 type PeerStream = std::os::unix::net::UnixStream;
 #[cfg(windows)]
 type PeerStream = std::fs::File;
 
+fn spawn_line_reader<R: std::io::Read + Send + 'static>(reader: R) -> Receiver<std::io::Result<Option<String>>> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut buf = BufReader::new(reader);
+        loop {
+            let mut line = String::new();
+            match buf.read_line(&mut line) {
+                Ok(0) => {
+                    let _ = tx.send(Ok(None));
+                    break;
+                }
+                Ok(_) => {
+                    if tx.send(Ok(Some(line))).is_err() {
+                        break;
+                    }
+                }
+                Err(e) => {
+                    let _ = tx.send(Err(e));
+                    break;
+                }
+            }
+        }
+    });
+    rx
+}
+
 /// Line-delimited JSON-RPC 2.0 connection over a peer socket (Unix) or named pipe (Windows).
 pub struct PeerClient {
-    reader: BufReader<PeerStream>,
+    lines: Receiver<std::io::Result<Option<String>>>,
     writer: PeerStream,
     next_id: u64,
 }
@@ -31,7 +57,7 @@ impl PeerClient {
         let sock = home.join("state/peers").join(format!("{pid}.sock"));
         let stream = connect_peer_stream(&sock);
         let writer = stream.try_clone().expect("clone peer stream");
-        Self { reader: BufReader::new(stream), writer, next_id: 100 }
+        Self { lines: spawn_line_reader(stream), writer, next_id: 100 }
     }
 
     /// Send a JSON-RPC request and read until its matching response (ignoring notifications).
@@ -47,10 +73,21 @@ impl PeerClient {
         let line = serde_json::to_string(&msg).expect("serialize peer request");
         writeln!(self.writer, "{line}").expect("write peer request");
         self.writer.flush().expect("flush peer request");
+        let deadline = Instant::now() + RPC_TIMEOUT;
         loop {
-            let mut buf = String::new();
-            let n = self.reader.read_line(&mut buf).expect("read peer reply");
-            assert!(n > 0, "peer closed connection before reply to {method}");
+            let rem = deadline.saturating_duration_since(Instant::now());
+            assert!(!rem.is_zero(), "timed out waiting for peer reply to {method}");
+            let buf = match self.lines.recv_timeout(rem) {
+                Ok(Ok(Some(line))) => line,
+                Ok(Ok(None)) => panic!("peer closed connection before reply to {method}"),
+                Ok(Err(e)) => panic!("read peer reply: {e}"),
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    panic!("timed out waiting for peer reply to {method}")
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    panic!("peer reader disconnected before reply to {method}")
+                }
+            };
             let reply: Value = serde_json::from_str(&buf).expect("parse peer reply");
             if reply.get("id").and_then(Value::as_u64) == Some(id) {
                 return reply;
@@ -59,13 +96,17 @@ impl PeerClient {
     }
 }
 
+impl Drop for PeerClient {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        let _ = self.writer.shutdown(std::net::Shutdown::Both);
+    }
+}
+
 fn connect_peer_stream(sock: &Path) -> PeerStream {
     #[cfg(unix)]
     {
-        let stream =
-            PeerStream::connect(sock).unwrap_or_else(|e| panic!("connecting to peer socket {}: {e}", sock.display()));
-        stream.set_read_timeout(Some(Duration::from_secs(20))).expect("set peer read timeout");
-        stream
+        PeerStream::connect(sock).unwrap_or_else(|e| panic!("connecting to peer socket {}: {e}", sock.display()))
     }
     #[cfg(windows)]
     {
@@ -97,7 +138,7 @@ pub type ApprovalHandler = Box<dyn FnMut(&Value) -> Value>;
 pub struct RpcClient {
     pub child: Child,
     stdin: Option<ChildStdin>,
-    stdout: Option<BufReader<ChildStdout>>,
+    lines: Option<Receiver<std::io::Result<Option<String>>>>,
     next_id: u64,
     pub events: Vec<Value>,
     pub tool_calls: Vec<Value>,
@@ -125,11 +166,11 @@ impl RpcClient {
         }
         let mut child = cmd.spawn().expect("spawn mare --rpc");
         let stdin = child.stdin.take().expect("take stdin");
-        let stdout = BufReader::new(child.stdout.take().expect("take stdout"));
+        let stdout = child.stdout.take().expect("take stdout");
         Self {
             child,
             stdin: Some(stdin),
-            stdout: Some(stdout),
+            lines: Some(spawn_line_reader(stdout)),
             next_id: 0,
             events: Vec::new(),
             tool_calls: Vec::new(),
@@ -173,10 +214,26 @@ impl RpcClient {
     }
 
     pub fn read(&mut self) -> Value {
-        let mut line = String::new();
-        let stdout = self.stdout.as_mut().expect("stdout already closed");
-        let n = stdout.read_line(&mut line).expect("read mare stdout");
-        assert!(n > 0, "mare closed stdout");
+        let rx = self.lines.as_ref().expect("stdout already closed");
+        let line = match rx.recv_timeout(RPC_TIMEOUT) {
+            Ok(Ok(Some(line))) => line,
+            Ok(Ok(None)) => {
+                self.kill_and_wait();
+                panic!("mare closed stdout");
+            }
+            Ok(Err(e)) => {
+                self.kill_and_wait();
+                panic!("read mare stdout: {e}");
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                self.kill_and_wait();
+                panic!("timed out after {}s waiting for mare --rpc stdout line", RPC_TIMEOUT.as_secs());
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                self.kill_and_wait();
+                panic!("mare stdout reader disconnected");
+            }
+        };
         let msg: Value =
             serde_json::from_str(&line).unwrap_or_else(|e| panic!("non-JSON on mare stdout ({e}): {line}"));
         assert_eq!(msg.get("jsonrpc").and_then(Value::as_str), Some("2.0"), "{msg}");
@@ -276,20 +333,35 @@ impl RpcClient {
         }
     }
 
-    /// Close stdin and wait for the process to exit cleanly with status 0.
+    /// Close stdin and wait up to 20s for the process to exit cleanly with status 0.
     pub fn shutdown_and_wait(&mut self) {
         self.call("shutdown", json!({}));
         self.stdin.take();
-        let status = self.child.wait().expect("wait mare --rpc");
-        assert!(status.success(), "mare exited with {status}");
+        let deadline = Instant::now() + RPC_TIMEOUT;
+        loop {
+            match self.child.try_wait().expect("try_wait mare --rpc") {
+                Some(status) => {
+                    assert!(status.success(), "mare exited with {status}");
+                    return;
+                }
+                None if Instant::now() < deadline => {
+                    // sleep-ok: bounded poll waiting for child exit after RPC shutdown
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                None => {
+                    self.kill_and_wait();
+                    panic!("timed out after {}s waiting for mare --rpc to exit", RPC_TIMEOUT.as_secs());
+                }
+            }
+        }
     }
 
-    /// Close stdin/stdout and kill the process (for crash-recovery tests).
+    /// Close stdin/stdout and kill the process (for crash-recovery and timeout cleanup).
     pub fn kill_and_wait(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
         self.stdin.take();
-        self.stdout.take();
+        self.lines.take();
     }
 }
 
