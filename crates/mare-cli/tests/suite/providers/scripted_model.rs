@@ -5,8 +5,21 @@ use std::collections::HashMap;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use crate::common::Request;
-use crate::common::scripted::{Finish, Part, ScriptedModel, Step, Wire, assert_wire, render, validate_request};
+use crate::common::scripted::{
+    Finish, Part, ScriptedModel, Step, Wire, assert_wire, render, render_step, validate_request,
+};
+use crate::common::{Request, TestEnv, local};
+
+fn assert_subsequence(haystack: &[&str], expected_seq: &[&str], label: &str) {
+    let mut pos = 0;
+    for &want in expected_seq {
+        let rel = haystack[pos..]
+            .iter()
+            .position(|&got| got == want)
+            .unwrap_or_else(|| panic!("{label}: missing {want} in order after index {pos}: {haystack:?}"));
+        pos += rel + 1;
+    }
+}
 
 fn fixture_path(rel: &str) -> std::path::PathBuf {
     std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(rel)
@@ -56,17 +69,17 @@ fn renderer_responses_matches_replay_recording() {
     let our_events = parse_sse_json(&rendered.concat());
     let our_types: Vec<&str> = our_events.iter().filter_map(|(e, _)| e.as_deref()).collect();
 
-    for required in [
+    let expected_seq = &[
         "response.created",
         "response.output_item.added",
         "response.output_text.delta",
-        "response.output_item.done",
+        "response.output_item.added",
         "response.function_call_arguments.delta",
+        "response.output_item.done",
         "response.completed",
-    ] {
-        assert!(real_types.contains(&required), "real recording missing {required}");
-        assert!(our_types.contains(&required), "rendered missing {required}");
-    }
+    ];
+    assert_subsequence(&real_types, expected_seq, "real responses");
+    assert_subsequence(&our_types, expected_seq, "rendered responses");
     let fc_done = our_events
         .iter()
         .find(|(e, v)| e.as_deref() == Some("response.output_item.done") && v["item"]["type"] == "function_call")
@@ -103,17 +116,19 @@ fn renderer_anthropic_matches_replay_recording() {
     let our_events = parse_sse_json(&rendered.concat());
     let our_types: Vec<&str> = our_events.iter().filter_map(|(e, _)| e.as_deref()).collect();
 
-    for required in [
+    let expected_seq = &[
         "message_start",
+        "content_block_start",
+        "content_block_delta",
+        "content_block_stop",
         "content_block_start",
         "content_block_delta",
         "content_block_stop",
         "message_delta",
         "message_stop",
-    ] {
-        assert!(real_types.contains(&required), "real recording missing {required}");
-        assert!(our_types.contains(&required), "rendered missing {required}");
-    }
+    ];
+    assert_subsequence(&real_types, expected_seq, "real anthropic");
+    assert_subsequence(&our_types, expected_seq, "rendered anthropic");
     let sig_delta = our_events.iter().find(|(_, v)| v["delta"]["type"] == "signature_delta").unwrap();
     assert_eq!(sig_delta.1["delta"]["signature"], "sig-real-1");
     let msg_delta = our_events.iter().find(|(e, _)| e.as_deref() == Some("message_delta")).unwrap();
@@ -147,14 +162,29 @@ fn renderer_gemini_matches_third_party_recording_and_official_enums() {
         Wire::Gemini,
         &[
             Part::Reasoning { text: "reason".into(), signature: Some("sig-think".into()) },
-            Part::ToolCall { id: "native-call".into(), name: "weather".into(), args: json!({ "city": "sf" }) },
+            Part::SignedToolCall {
+                id: "native-call".into(),
+                name: "weather".into(),
+                args: json!({ "city": "sf" }),
+                signature: "sig-tool".into(),
+            },
             Part::Usage { input: 8, output: 3, cached: 2 },
         ],
     );
     let our_events = parse_sse_json(&rendered.concat());
     assert_eq!(our_events[0].1["candidates"][0]["content"]["parts"][0]["thought"], true);
     assert_eq!(our_events[0].1["candidates"][0]["content"]["parts"][0]["thoughtSignature"], "sig-think");
+    assert_eq!(our_events[1].1["candidates"][0]["content"]["parts"][0]["functionCall"]["id"], "native-call");
     assert_eq!(our_events[1].1["candidates"][0]["content"]["parts"][0]["functionCall"]["name"], "weather");
+    assert_eq!(our_events[1].1["candidates"][0]["content"]["parts"][0]["thoughtSignature"], "sig-tool");
+
+    // Default ToolCall on Gemini omits functionCall.id (when empty) and thoughtSignature.
+    let unsigned = parse_sse_json(
+        &render(Wire::Gemini, &[Part::ToolCall { id: String::new(), name: "read".into(), args: json!({}) }]).concat(),
+    );
+    let fc_part = &unsigned[0].1["candidates"][0]["content"]["parts"][0];
+    assert!(fc_part["functionCall"].get("id").is_none(), "expected omitted id: {fc_part}");
+    assert!(fc_part.get("thoughtSignature").is_none(), "expected omitted thoughtSignature: {fc_part}");
     let fin = &our_events[2].1;
     assert_eq!(fin["candidates"][0]["finishReason"], "STOP");
     assert_eq!(fin["usageMetadata"]["promptTokenCount"], 10);
@@ -269,4 +299,199 @@ async fn scripted_model_drop_without_finish_panics() {
     })
     .await;
     assert!(res.unwrap_err().is_panic(), "Drop without finish() must panic");
+}
+
+#[tokio::test]
+async fn http_error_renders_wire_native_bodies_and_classifies_errors() {
+    let body_of = |wire: Wire, status: u16| -> Value {
+        let r = render_step(wire, &Step::HttpError { status, retry_after: None, message: "boom".into() });
+        serde_json::from_str(&r.body).unwrap()
+    };
+    assert_eq!(body_of(Wire::Anthropic, 429)["type"], "error");
+    assert_eq!(body_of(Wire::Anthropic, 429)["error"]["type"], "rate_limit_error");
+    assert_eq!(body_of(Wire::Anthropic, 529)["error"]["type"], "overloaded_error");
+    assert_eq!(body_of(Wire::Gemini, 429)["error"]["status"], "RESOURCE_EXHAUSTED");
+    assert_eq!(body_of(Wire::Gemini, 429)["error"]["code"], 429);
+    assert_eq!(body_of(Wire::Responses, 429)["error"]["code"], "rate_limit_exceeded");
+    assert_eq!(body_of(Wire::Compat, 401)["error"]["type"], "authentication_error");
+
+    for wire in [Wire::Anthropic, Wire::Gemini] {
+        local(async {
+            let mut env = TestEnv::new().await;
+            let mock = ScriptedModel::start(
+                wire,
+                vec![
+                    Step::HttpError { status: 429, retry_after: Some("0".into()), message: "rate limited".into() },
+                    Step::Reply(vec![Part::Text("recovered".into())]),
+                ],
+            )
+            .await;
+            let h = mock.host(&mut env, false).await;
+            let res = h.prompt("hi", json!({})).await.unwrap();
+            assert_eq!(res["text"], "recovered", "{wire}: {res}");
+            h.shutdown().await;
+            mock.finish();
+        })
+        .await;
+    }
+}
+
+fn parse_ndjson(raw: &str) -> Vec<Value> {
+    raw.lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str::<Value>(l).unwrap_or_else(|e| panic!("invalid ndjson line: {e}: {l}")))
+        .collect()
+}
+
+fn assert_same_shape_keys(real: &Value, ours: &Value, keys: &[&str], label: &str) {
+    for &k in keys {
+        assert!(real.get(k).is_some_and(|v| !v.is_null()), "{label}: real recording missing key {k:?}: {real}");
+        assert!(ours.get(k).is_some_and(|v| !v.is_null()), "{label}: rendered frame missing key {k:?}: {ours}");
+    }
+}
+
+#[test]
+fn upstream_real_recordings_match_rendered_structure_for_all_four_wires() {
+    // 1. Responses (magpie/grok_reasoning_then_call.sse — Real recording: reasoning + function_call)
+    let real_resp = parse_sse_json(
+        &std::fs::read_to_string(fixture_path("third_party/magpie/grok_reasoning_then_call.sse")).unwrap(),
+    );
+    let real_resp_types: Vec<&str> = real_resp.iter().filter_map(|(e, _)| e.as_deref()).collect();
+    let our_resp = parse_sse_json(
+        &render(
+            Wire::Responses,
+            &[
+                Part::Reasoning { text: "thinking".into(), signature: None },
+                Part::ToolCall {
+                    id: "call_1".into(),
+                    name: "session_title".into(),
+                    args: json!({ "session_title": "x" }),
+                },
+            ],
+        )
+        .concat(),
+    );
+    let our_resp_types: Vec<&str> = our_resp.iter().filter_map(|(e, _)| e.as_deref()).collect();
+    let resp_seq = &[
+        "response.created",
+        "response.output_item.added",
+        "response.reasoning_summary_part.added",
+        "response.reasoning_summary_text.delta",
+        "response.output_item.added",
+        "response.function_call_arguments.delta",
+    ];
+    assert_subsequence(&real_resp_types, resp_seq, "real grok responses");
+    assert_subsequence(&our_resp_types, resp_seq, "rendered responses");
+    let find_ev = |evs: &[(Option<String>, Value)], ty: &str, pred: fn(&Value) -> bool| {
+        evs.iter().find(|(e, v)| e.as_deref() == Some(ty) && pred(v)).unwrap().1.clone()
+    };
+    assert_same_shape_keys(
+        &find_ev(&real_resp, "response.created", |_| true)["response"],
+        &find_ev(&our_resp, "response.created", |_| true)["response"],
+        &["id", "object", "status"],
+        "responses.created",
+    );
+    assert_same_shape_keys(
+        &find_ev(&real_resp, "response.output_item.added", |v| v["item"]["type"] == "function_call")["item"],
+        &find_ev(&our_resp, "response.output_item.added", |v| v["item"]["type"] == "function_call")["item"],
+        &["id", "type", "call_id", "name", "arguments", "status"],
+        "responses.function_call",
+    );
+
+    // 2. Anthropic (vercel-ai/anthropic-message-delta-input-tokens.chunks.txt — Real recording: text + usage)
+    let real_anth = parse_ndjson(
+        &std::fs::read_to_string(fixture_path("third_party/vercel-ai/anthropic-message-delta-input-tokens.chunks.txt"))
+            .unwrap(),
+    );
+    let real_anth_types: Vec<&str> = real_anth.iter().filter_map(|v| v["type"].as_str()).collect();
+    let our_anth = parse_sse_json(
+        &render(Wire::Anthropic, &[Part::Text("pong".into()), Part::Usage { input: 61, output: 2, cached: 0 }])
+            .concat(),
+    );
+    let our_anth_types: Vec<&str> = our_anth.iter().filter_map(|(e, _)| e.as_deref()).collect();
+    let anth_seq = &[
+        "message_start",
+        "content_block_start",
+        "content_block_delta",
+        "content_block_stop",
+        "message_delta",
+        "message_stop",
+    ];
+    assert_subsequence(&real_anth_types, anth_seq, "real anthropic");
+    assert_subsequence(&our_anth_types, anth_seq, "rendered anthropic");
+    assert_same_shape_keys(
+        &real_anth.iter().find(|v| v["type"] == "message_start").unwrap()["message"],
+        &find_ev(&our_anth, "message_start", |_| true)["message"],
+        &["id", "type", "role", "content", "usage"],
+        "anthropic.message_start",
+    );
+    assert_same_shape_keys(
+        real_anth.iter().find(|v| v["type"] == "message_delta").unwrap(),
+        &find_ev(&our_anth, "message_delta", |_| true),
+        &["type", "delta", "usage"],
+        "anthropic.message_delta",
+    );
+
+    // 3. Compat (magpie/clinepass_stream.sse — Real recording: role delta + finish + usage + [DONE])
+    let real_compat_raw = std::fs::read_to_string(fixture_path("third_party/magpie/clinepass_stream.sse")).unwrap();
+    assert!(real_compat_raw.contains("data: [DONE]"));
+    let real_compat: Vec<Value> = real_compat_raw
+        .lines()
+        .filter_map(|l| l.strip_prefix("data:").map(str::trim))
+        .filter(|d| !d.is_empty() && *d != "[DONE]")
+        .map(|d| serde_json::from_str::<Value>(d).unwrap())
+        .collect();
+    let our_compat_raw =
+        render(Wire::Compat, &[Part::Text("ok".into()), Part::Usage { input: 37, output: 16, cached: 0 }]).concat();
+    assert!(our_compat_raw.ends_with("data: [DONE]\n\n"));
+    let our_compat = parse_sse_json(&our_compat_raw);
+    assert_same_shape_keys(&real_compat[0], &our_compat[0].1, &["id", "object", "choices"], "compat.role_chunk");
+    assert_same_shape_keys(
+        real_compat.last().unwrap(),
+        &our_compat.last().unwrap().1,
+        &["id", "object", "choices", "usage"],
+        "compat.finish_chunk",
+    );
+
+    // 4. Gemini (vercel-ai/google-stream-tool-call-array-arguments-missing-terminal-function-call.chunks.txt — Real recording)
+    let real_gem = parse_ndjson(
+        &std::fs::read_to_string(fixture_path(
+            "third_party/vercel-ai/google-stream-tool-call-array-arguments-missing-terminal-function-call.chunks.txt",
+        ))
+        .unwrap(),
+    );
+    let our_gem = parse_sse_json(
+        &render(
+            Wire::Gemini,
+            &[
+                Part::SignedToolCall {
+                    id: String::new(),
+                    name: "writeItems".into(),
+                    args: json!({}),
+                    signature: "sig-real".into(),
+                },
+                Part::Usage { input: 54, output: 74, cached: 0 },
+            ],
+        )
+        .concat(),
+    );
+    assert_same_shape_keys(&real_gem[0], &our_gem[0].1, &["responseId", "candidates"], "gemini.tool_call_chunk");
+    assert_same_shape_keys(
+        &real_gem[0]["candidates"][0]["content"]["parts"][0],
+        &our_gem[0].1["candidates"][0]["content"]["parts"][0],
+        &["functionCall", "thoughtSignature"],
+        "gemini.tool_call_part",
+    );
+    assert_same_shape_keys(
+        &real_gem.last().unwrap()["candidates"][0],
+        &our_gem.last().unwrap().1["candidates"][0],
+        &["content", "finishReason"],
+        "gemini.finish_candidate",
+    );
+    assert_same_shape_keys(
+        &real_gem.last().unwrap()["usageMetadata"],
+        &our_gem.last().unwrap().1["usageMetadata"],
+        &["promptTokenCount", "candidatesTokenCount"],
+        "gemini.usage",
+    );
 }

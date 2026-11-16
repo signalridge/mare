@@ -85,6 +85,13 @@ pub enum Part {
         name: String,
         args: Value,
     },
+    /// Tool call with an explicit provider signature (e.g. Gemini `thoughtSignature`).
+    SignedToolCall {
+        id: String,
+        name: String,
+        args: Value,
+        signature: String,
+    },
     /// Tool call whose arguments are still streaming (incomplete JSON, no terminal block stop).
     PartialToolCall {
         id: String,
@@ -119,8 +126,7 @@ pub struct Turn {
 }
 
 /// Render `parts` into individual SSE event frames for `wire`.
-pub use super::scripted_render::render;
-use super::scripted_render::render_step;
+pub use super::scripted_render::{render, render_step};
 
 // ---------------------------------------------------------------------------------------------
 // Request parsing + capture-time invariant validation

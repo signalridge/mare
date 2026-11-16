@@ -12,7 +12,7 @@ pub fn render(wire: Wire, parts: &[Part]) -> Vec<String> {
     let mut has_partial = false;
     for p in parts {
         match p {
-            Part::ToolCall { .. } => has_tool = true,
+            Part::ToolCall { .. } | Part::SignedToolCall { .. } => has_tool = true,
             Part::PartialToolCall { .. } => has_partial = true,
             Part::Finish(f) => finish = Some(*f),
             Part::Usage { input, output, cached } => usage = (*input, *output, *cached),
@@ -103,7 +103,7 @@ fn render_responses(parts: &[Part], finish: Finish, usage: (u64, u64, u64), part
                     json!({ "output_index": idx, "item": { "id": id, "type": "message", "role": "assistant", "status": "completed", "content": [{ "type": "output_text", "text": text, "annotations": [] }] } }),
                 );
             }
-            Part::ToolCall { id, name, args } => {
+            Part::ToolCall { id, name, args } | Part::SignedToolCall { id, name, args, .. } => {
                 let item_id = format!("fc_{idx}");
                 let raw = args.to_string();
                 push(
@@ -193,7 +193,7 @@ fn render_anthropic(parts: &[Part], finish: Finish, usage: (u64, u64, u64), part
                 push("content_block_delta", json!({ "index": idx, "delta": { "type": "text_delta", "text": text } }));
                 push("content_block_stop", json!({ "index": idx }));
             }
-            Part::ToolCall { id, name, args } => {
+            Part::ToolCall { id, name, args } | Part::SignedToolCall { id, name, args, .. } => {
                 push(
                     "content_block_start",
                     json!({ "index": idx, "content_block": { "type": "tool_use", "id": id, "name": name, "input": {} } }),
@@ -253,7 +253,7 @@ fn render_compat(parts: &[Part], finish: Finish, usage: (u64, u64, u64), partial
                 "id": "chatcmpl-1", "object": "chat.completion.chunk",
                 "choices": [{ "index": 0, "delta": { "content": text }, "finish_reason": null }],
             }))),
-            Part::ToolCall { id, name, args } => {
+            Part::ToolCall { id, name, args } | Part::SignedToolCall { id, name, args, .. } => {
                 out.push(sse_data(json!({
                     "id": "chatcmpl-1", "object": "chat.completion.chunk",
                     "choices": [{ "index": 0, "delta": { "tool_calls": [{
@@ -305,10 +305,20 @@ fn render_gemini(parts: &[Part], finish: Finish, usage: (u64, u64, u64), partial
                 v
             }
             Part::Text(text) => json!({ "text": text }),
-            Part::ToolCall { id, name, args } => json!({
-                "functionCall": { "id": id, "name": name, "args": args },
-                "thoughtSignature": "skip_thought_signature_validator",
-            }),
+            Part::ToolCall { id, name, args } => {
+                let mut fc = json!({ "name": name, "args": args });
+                if !id.is_empty() {
+                    fc["id"] = json!(id);
+                }
+                json!({ "functionCall": fc })
+            }
+            Part::SignedToolCall { id, name, args, signature } => {
+                let mut fc = json!({ "name": name, "args": args });
+                if !id.is_empty() {
+                    fc["id"] = json!(id);
+                }
+                json!({ "functionCall": fc, "thoughtSignature": signature })
+            }
             Part::PartialToolCall { id, name, raw_args } => json!({
                 "functionCall": { "id": id, "name": name, "partialArgs": raw_args, "willContinue": true },
             }),
@@ -339,13 +349,43 @@ fn render_gemini(parts: &[Part], finish: Finish, usage: (u64, u64, u64), partial
     out
 }
 
-pub(super) fn render_step(wire: Wire, step: &Step) -> Resp {
+pub fn render_step(wire: Wire, step: &Step) -> Resp {
     match step {
         Step::Reply(parts) => Resp::sse(render(wire, parts).concat()),
         Step::Empty => Resp::sse(render(wire, &[]).concat()),
         Step::HttpError { status, retry_after, message } => {
-            let body = json!({ "error": { "code": status, "message": message, "type": "error" } }).to_string();
-            let mut r = Resp::status(*status, body);
+            let body = match wire {
+                Wire::Anthropic => {
+                    let ty = match *status {
+                        429 => "rate_limit_error",
+                        529 => "overloaded_error",
+                        400 | 422 => "invalid_request_error",
+                        401 | 403 => "authentication_error",
+                        _ => "api_error",
+                    };
+                    json!({ "type": "error", "error": { "type": ty, "message": message } })
+                }
+                Wire::Gemini => {
+                    let st = match *status {
+                        429 => "RESOURCE_EXHAUSTED",
+                        503 | 529 => "UNAVAILABLE",
+                        400 | 422 => "INVALID_ARGUMENT",
+                        401 | 403 => "UNAUTHENTICATED",
+                        _ => "INTERNAL",
+                    };
+                    json!({ "error": { "code": status, "message": message, "status": st } })
+                }
+                Wire::Responses | Wire::Compat => {
+                    let (ty, code) = match *status {
+                        429 => ("rate_limit_error", "rate_limit_exceeded"),
+                        401 | 403 => ("authentication_error", "invalid_api_key"),
+                        400 | 422 => ("invalid_request_error", "invalid_request_error"),
+                        _ => ("server_error", "server_error"),
+                    };
+                    json!({ "error": { "message": message, "type": ty, "code": code } })
+                }
+            };
+            let mut r = Resp::status(*status, body.to_string());
             if let Some(ra) = retry_after {
                 r = r.header("retry-after", ra);
             }
