@@ -143,17 +143,31 @@ return function(prims, hooks)
 				end
 			end, "ctx:on_dispose()")
 		end
+		-- a task's or timer's error reaches `kernel/error` (problems, log), as on the old path,
+		-- and is raised again for the task's own handle
+		local function reported(what, fn)
+			return function(...)
+				local r = table.pack(pcall(fn, ...))
+				if not r[1] then
+					if prims.handler_failed then
+						prims.handler_failed(def.name, what, tostring(r[2]))
+					end
+					error(r[2], 0)
+				end
+				return table.unpack(r, 2, r.n)
+			end
+		end
 		function c:after(ms, fn)
 			hit("after")
-			return ctx:after(ms, fn)
+			return ctx:after(ms, reported("timer", fn))
 		end
 		function c:every(ms, fn)
 			hit("every")
-			return ctx:every(ms, fn)
+			return ctx:every(ms, reported("timer", fn))
 		end
 		function c:spawn(fn, ...)
 			hit("spawn")
-			return ctx:spawn(fn, ...)
+			return ctx:spawn(reported("task", fn), ...)
 		end
 
 		-- services: the cordis service table is the source of truth
