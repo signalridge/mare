@@ -419,24 +419,25 @@ return function(D)
 		readonly, readonly_opened, preparation_warnings =
 			load_helpers.resolve_resume_cwd(cfg, tail, path, opened, f, reuse, lease, snap, readonly)
 		local source_path = path
-		local msgs, made_fork, precomputed_settings
-		snap, msgs, f, path, opened, readonly, made_fork, precomputed_settings = load_helpers.hydrate_snapshot(
-			D,
-			ctx,
-			disabled,
-			snap,
-			history,
-			tail,
-			path,
-			known,
-			opened,
-			f,
-			lease,
-			fork_it,
-			readonly,
-			readonly_opened,
-			stable
-		)
+		local msgs, made_fork, precomputed_settings, usage_stale
+		snap, msgs, f, path, opened, readonly, made_fork, precomputed_settings, usage_stale =
+			load_helpers.hydrate_snapshot(
+				D,
+				ctx,
+				disabled,
+				snap,
+				history,
+				tail,
+				path,
+				known,
+				opened,
+				f,
+				lease,
+				fork_it,
+				readonly,
+				readonly_opened,
+				stable
+			)
 		D.authorize_settings()
 		D.store.publish(lease, snap, revision, msgs)
 		return load_helpers.run_finish_switch(D, ctx, active, critical_call, changed, lease, {
@@ -451,6 +452,7 @@ return function(D)
 			fork_it = fork_it,
 			source_path = source_path,
 			precomputed_settings = precomputed_settings,
+			usage_stale = usage_stale,
 		})
 	end
 	--- hold() -> release: bind a call to the current session; switches are refused (retry)

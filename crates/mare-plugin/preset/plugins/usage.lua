@@ -30,7 +30,8 @@ return {
 		}
 		local limits = {} -- provider -> latest rate-limit snapshot {primary, secondary, …, at}
 		local unassigned = {} -- late usage is kept in memory, never attributed to a different session
-		local usage_cost = require("mare_lib").usage_cost
+		local mare_lib = require("mare_lib")
+		local usage_cost = mare_lib.usage_cost
 
 		local function warn_unsaved(detail)
 			local text = "Usage was not saved and will be lost" .. (detail and (": " .. tostring(detail)) or "")
@@ -236,14 +237,17 @@ return {
 					end
 				end
 			end
-			-- the context from the last assistant usage in the restored history
+			-- the context from the last assistant usage in the restored history (unless it
+			-- predates the latest compaction or projection in the session log)
 			U.last_context, U.last_cache_read = 0, 0
-			for i = #(ev.messages or {}), 1, -1 do
-				local m = ev.messages[i]
-				if m.role == "assistant" and m.usage then
-					U.last_context = context_of(m.usage)
-					U.last_cache_read = m.usage.cache_read or 0
-					break
+			if not mare_lib.session_usage_stale(ctx.session, ev) then
+				for i = #(ev.messages or {}), 1, -1 do
+					local m = ev.messages[i]
+					if m.role == "assistant" and m.usage then
+						U.last_context = context_of(m.usage)
+						U.last_cache_read = m.usage.cache_read or 0
+						break
+					end
 				end
 			end
 			ctx:emit("usage/changed", U)

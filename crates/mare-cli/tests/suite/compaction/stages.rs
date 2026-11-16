@@ -1294,3 +1294,145 @@ async fn overflow_progressed_compares_local_estimate_consistently_across_grew_sa
     })
     .await
 }
+
+#[tokio::test]
+async fn resume_after_compaction_invalidates_stale_pre_compaction_usage() {
+    local(async {
+        let env = TestEnv::new().await;
+        let cfg = json!({
+            "plugins": {
+                "compact": {
+                    "auto": false,
+                    "keep_recent_tokens": 200,
+                    "recent_user_tokens": 0
+                }
+            }
+        });
+        let script = json!([
+            { "text": format!("large first answer {}", "detail ".repeat(2500)) },
+            { "text": format!("kept recent answer {}", "kept ".repeat(200)) },
+            { "text": "## Summary\nCOMPACTED-SUMMARY" },
+            { "text": "post-resume answer" }
+        ]);
+        let h = env.host().faux(script).config(cfg.clone()).build().await;
+        expose(&h);
+        global(&h, "K", h.service_table("compact").unwrap());
+        global(&h, "U", h.service_table("usage").unwrap());
+
+        h.prompt("turn 1", json!({})).await.unwrap();
+        h.prompt("turn 2", json!({})).await.unwrap();
+        let pre_compact_context: i64 = eval(&h, "return U:get(nil).context_tokens").await;
+
+        let (ok, err): (bool, String) =
+            eval(&h, "local ok, err = K:run(nil, nil, { reason = 'manual' }); return ok == true, tostring(err)").await;
+        assert!(ok, "manual compaction failed: {err}");
+
+        let (post_compact_usage, post_compact_measure, has_kept_assistant): (i64, i64, bool) = eval(
+            &h,
+            r#"local kept = false
+               for _, m in ipairs(A:messages(nil)) do
+                   if m.role == "assistant" and m.usage then
+                       kept = true
+                   end
+               end
+               return U:get(nil).context_tokens, K:measure(nil), kept"#,
+        )
+        .await;
+        assert!(has_kept_assistant, "test requires a kept recent assistant message with pre-compaction usage");
+        assert!(
+            post_compact_usage < pre_compact_context,
+            "compaction must shrink context_tokens: {pre_compact_context} -> {post_compact_usage}"
+        );
+        assert_eq!(post_compact_usage, post_compact_measure);
+        h.shutdown().await;
+
+        // Resume before any new model request: usage.get must NOT report the stale pre-compaction context size.
+        let h = env.host().faux(json!([{ "text": "post-resume answer" }])).config(cfg).resume().build().await;
+        expose(&h);
+        global(&h, "K", h.service_table("compact").unwrap());
+        global(&h, "U", h.service_table("usage").unwrap());
+
+        let (resumed_usage, resumed_measure): (i64, i64) =
+            eval(&h, "return U:get(nil).context_tokens, K:measure(nil)").await;
+        assert_eq!(
+            resumed_usage, resumed_measure,
+            "resumed usage.get().context_tokens must report post-compaction estimate, not stale pre-compaction usage ({pre_compact_context})"
+        );
+        assert!(
+            resumed_usage < pre_compact_context,
+            "resumed context_tokens ({resumed_usage}) must stay below pre-compaction ({pre_compact_context})"
+        );
+
+        // On the next model response, usage.get updates normally from the fresh provider usage.
+        let res = h.prompt("turn 3 after resume", json!({})).await.unwrap();
+        assert!(res["error"].is_null(), "{res}");
+        let (after_prompt_usage, fresh_last_usage): (i64, i64) = eval(
+            &h,
+            r#"local msgs = A:messages(nil)
+               local last = msgs[#msgs]
+               local u = last.usage
+               return U:get(nil).context_tokens, (u.input or 0) + (u.cache_read or 0) + (u.cache_write or 0) + (u.output or 0)"#,
+        )
+        .await;
+        assert_eq!(after_prompt_usage, fresh_last_usage);
+        assert!(after_prompt_usage > 0);
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn resume_after_prune_invalidates_stale_pre_prune_usage() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::write(env.cwd.join("big.txt"), "line of filler text\n".repeat(3000)).unwrap();
+        let cfg = json!({
+            "plugins": {
+                "compact": {
+                    "auto": false,
+                    "prune_tool_result_chars": 2000,
+                    "prune_head_chars": 100,
+                    "prune_tail_chars": 100,
+                    "prune_protect_tokens": 100,
+                    "prune_min_saving_tokens": 1000,
+                    "stages": ["prune"]
+                }
+            }
+        });
+        let script = json!([
+            { "tool_calls": [{ "name": "read", "arguments": { "path": "big.txt" } }] },
+            { "text": "done reading" }
+        ]);
+        let h = env.host().faux(script).config(cfg.clone()).build().await;
+        expose(&h);
+        global(&h, "K", h.service_table("compact").unwrap());
+        global(&h, "U", h.service_table("usage").unwrap());
+
+        h.prompt("read the big file", json!({})).await.unwrap();
+        let pre_prune_context: i64 = eval(&h, "return U:get(nil).context_tokens").await;
+        let (ok, err): (bool, String) =
+            eval(&h, "local ok, err = K:run(nil, nil, { reason = 'overflow' }); return ok == true, tostring(err)")
+                .await;
+        assert!(ok, "prune compaction failed: {err}");
+        let (post_prune_usage, post_prune_measure): (i64, i64) =
+            eval(&h, "return U:get(nil).context_tokens, K:measure(nil)").await;
+        assert_eq!(post_prune_usage, post_prune_measure);
+        assert!(post_prune_usage < pre_prune_context, "{post_prune_usage} < {pre_prune_context}");
+        h.shutdown().await;
+
+        let h = env.host().faux(json!([{ "text": "after prune resume" }])).config(cfg).resume().build().await;
+        expose(&h);
+        global(&h, "K", h.service_table("compact").unwrap());
+        global(&h, "U", h.service_table("usage").unwrap());
+
+        let (resumed_usage, resumed_measure): (i64, i64) =
+            eval(&h, "return U:get(nil).context_tokens, K:measure(nil)").await;
+        assert_eq!(resumed_usage, resumed_measure);
+        assert!(
+            resumed_usage < pre_prune_context,
+            "resumed context_tokens ({resumed_usage}) must not revert to stale pre-prune usage ({pre_prune_context})"
+        );
+        h.shutdown().await;
+    })
+    .await
+}

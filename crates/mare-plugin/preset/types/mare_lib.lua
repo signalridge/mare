@@ -232,4 +232,17 @@ function M.resolve_cache_retention(req, model, prov_cfg, plugin_cfg, route_cfg) 
 ---@return {type: "ephemeral", ttl?: "1h"}|nil
 function M.anthropic_cache_control(retention, supports_long, read_only) end
 
+--- True when the last assistant message's usage on `path`/`entries` is stale (before the last compaction/prune).
+---@param path table|nil
+---@param entries table|nil
+---@param compacted? boolean
+---@return boolean
+function M.path_usage_stale(path, entries, compacted) end
+
+--- True when the last assistant message's usage in a loaded session is stale (before the last compaction/prune).
+---@param session table|nil
+---@param ev table|nil
+---@return boolean
+function M.session_usage_stale(session, ev) end
+
 return M

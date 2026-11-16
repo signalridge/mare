@@ -222,7 +222,7 @@ function M.hydrate_snapshot(
 			end
 		end
 	end
-	local precomputed_settings
+	local precomputed_settings, usage_stale
 	if snap.partial then
 		-- Inbox snapshots, message commit identities, and branch settings can precede
 		-- the compaction tail. Replay a detached projection without expanding live history.
@@ -234,6 +234,7 @@ function M.hydrate_snapshot(
 		snap.queue = inbox.queue
 		snap.operations = inbox.operations or {}
 		precomputed_settings = D.prepare_settings(snap.leaf, inbox_history, inbox)
+		usage_stale = require("mare_lib").path_usage_stale(inbox_history.path_to(snap.leaf), inbox.list, false)
 	end
 	if not opened and not stable then
 		snap.unstable = true
@@ -248,13 +249,19 @@ function M.hydrate_snapshot(
 	else
 		msgs = context_for(snap.leaf)
 	end
+	if usage_stale == nil then
+		local path_fn = made_fork
+				and require("session.history")({ ctx = ctx, S = snap, disabled = disabled, store = D.store }).path_to
+			or history.path_to
+		usage_stale = require("mare_lib").path_usage_stale(path_fn(snap.leaf), snap.list, false)
+	end
 	if readonly_opened then
 		opened = false
 	end
 	snap.file = opened and f or nil
 	snap.readonly = readonly or nil
 	snap.crashed = opened and not made_fork and snap.last_state ~= "closed" or nil
-	return snap, msgs, f, path, opened, readonly, made_fork, precomputed_settings
+	return snap, msgs, f, path, opened, readonly, made_fork, precomputed_settings, usage_stale
 end
 
 --- Run post-publish finish_switch notifications, state appends, and lifecycle events.
@@ -316,12 +323,14 @@ function M.run_finish_switch(D, ctx, S, critical_call, changed, lease, opts)
 			changed(made_fork and "fork" or "resume")
 		end)
 		attempt(function()
+			local compacted = ctx.agent:messages() ~= msgs or nil
 			ctx:emit("session/loaded", {
 				messages = ctx.agent:messages(),
 				path = path,
 				name = S.name,
 				shell_cwd = S.shell_cwd,
-				compacted = ctx.agent:messages() ~= msgs or nil,
+				compacted = compacted,
+				usage_stale = compacted == true or opts.usage_stale == true,
 			})
 		end)
 		attempt(function()

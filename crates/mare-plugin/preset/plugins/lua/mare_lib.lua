@@ -1004,4 +1004,102 @@ function M.anthropic_cache_control(retention, supports_long, read_only)
 	return { type = "ephemeral" }
 end
 
+--- True when the last assistant message's provider-reported usage on `path`/`entries` is
+--- stale (predates the latest compaction on the branch, a projection/prune of its active
+--- context, or an in-memory compaction during load).
+function M.path_usage_stale(path, entries, compacted)
+	if compacted then
+		return true
+	end
+	if type(path) ~= "table" or #path == 0 then
+		return false
+	end
+	local cmp_idx, ast_idx
+	for i = #path, 1, -1 do
+		local e = path[i]
+		if not cmp_idx and e.type == "compaction" then
+			cmp_idx = i
+		elseif
+			not ast_idx
+			and e.type == "message"
+			and e.message
+			and e.message.role == "assistant"
+			and type(e.message.usage) == "table"
+		then
+			ast_idx = i
+		end
+		if cmp_idx and ast_idx then
+			break
+		end
+	end
+	if cmp_idx and (not ast_idx or ast_idx < cmp_idx) then
+		return true
+	end
+	if not ast_idx then
+		return false
+	end
+	local start_idx = 1
+	if cmp_idx then
+		local first_kept = path[cmp_idx].first_kept
+		start_idx = cmp_idx + 1
+		if first_kept then
+			for j = 1, cmp_idx do
+				if path[j].id == first_kept then
+					start_idx = j
+					break
+				end
+			end
+		end
+	end
+	local active_ids = {}
+	for j = start_idx, #path do
+		if path[j].id then
+			active_ids[path[j].id] = true
+		end
+	end
+	local last_ast_id = path[ast_idx].id
+	if type(entries) ~= "table" then
+		return false
+	end
+	for i = #entries, 1, -1 do
+		local e = entries[i]
+		if last_ast_id and e.id == last_ast_id then
+			return false
+		end
+		if e.type == "prune" and type(e.targets) == "table" then
+			for id in pairs(e.targets) do
+				if active_ids[id] then
+					return true
+				end
+			end
+		end
+	end
+	return false
+end
+
+--- True when the last assistant message's provider-reported usage in a loaded session is
+--- stale (predates the latest compaction on the branch, a projection/prune of its active
+--- context, or an in-memory compaction during load). Prefers precomputed `ev.usage_stale`
+--- when present so partially-loaded sessions are not expanded on `session/loaded`.
+function M.session_usage_stale(session, ev)
+	if ev and ev.compacted then
+		return true
+	end
+	if ev and type(ev.usage_stale) == "boolean" then
+		return ev.usage_stale
+	end
+	if not session or not session.path_to or not session.entries then
+		return false
+	end
+	local ok_p, path = pcall(session.path_to, session)
+	if not ok_p or type(path) ~= "table" or #path == 0 then
+		return false
+	end
+	local ok_e, entries = pcall(session.entries, session)
+	if not ok_e then
+		return false
+	end
+	return M.path_usage_stale(path, entries, false)
+end
+
 return M

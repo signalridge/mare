@@ -149,9 +149,19 @@ return {
 			end
 		end)
 		ctx:on("session/loaded", function(ev)
-			-- A CLI override may already have compacted the loaded history. Its old provider
-			-- usage must not become current again when session restoration completes.
-			S.usage_version = ev and ev.compacted and -1 or S.version
+			-- A CLI override or a compaction/projection in the session log after the last
+			-- assistant usage invalidates old provider usage so it must not become current again
+			-- when session restoration completes.
+			if require("mare_lib").session_usage_stale(ctx.session, ev) then
+				S.usage_version = -1
+				if ctx.usage then
+					local msgs = (ev and ev.messages) or ctx.agent:messages()
+					local ok, oh = pcall(metrics.overhead)
+					ctx.usage:set_context(metrics.estimate(msgs) + (ok and oh or 0))
+				end
+			else
+				S.usage_version = S.version
+			end
 		end)
 		ctx:on_local("llm/model-changed", function(ev)
 			if not (ev and ev.params_only) then
