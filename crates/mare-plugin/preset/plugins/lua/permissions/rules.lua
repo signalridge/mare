@@ -3,7 +3,7 @@
 return function(D)
 	local ctx, cfg = D.ctx, D.cfg
 	local copy, all_rules = D.copy, D.all_rules
-	local norm_argv, argv_match, exe_key = D.argv.norm_argv, D.argv.argv_match, D.argv.exe_key
+	local norm_argv, argv_match, exe_key, cwd_ok = D.argv.norm_argv, D.argv.argv_match, D.argv.exe_key, D.argv.cwd_ok
 
 	--- the first argv rule matching one segment's argv
 	-- several rules can match one command: the strictest wins, whatever their order or
@@ -127,7 +127,14 @@ return function(D)
 				seen[exe_key(word)] = true
 			end
 			for _, r in ipairs(all_rules()) do
-				if r.argv and r.argv[1] and seen[exe_key(r.argv[1])] and r.decision ~= "allow" then
+				-- the same directory scope as argv_match: a rule for /repos/prod never asks in /repos/dev
+				if
+					r.argv
+					and r.argv[1]
+					and seen[exe_key(r.argv[1])]
+					and r.decision ~= "allow"
+					and cwd_ok(r.cwd, call.cwd)
+				then
 					-- the verdict is "ask", whatever the rule says: the vote keeps only a rule
 					-- whose decision is the verdict's, so carry a prompt copy (PERM-ESCAPE)
 					local asked = copy(r)

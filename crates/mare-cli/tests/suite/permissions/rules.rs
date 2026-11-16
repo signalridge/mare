@@ -645,3 +645,34 @@ async fn forbidden_rules_hold_against_escaped_quoted_and_expanded_words() {
     })
     .await
 }
+
+/// The fallback for a not-analyzable command keeps a rule's directory scope (b54 PERM-ESCAPE
+/// review): a `git push` forbidden only under one directory makes `git diff HEAD~1` (`~` is not
+/// a literal) ask there, and nowhere else.
+#[tokio::test]
+async fn the_unanalyzable_fallback_keeps_a_rules_directory_scope() {
+    local(async {
+        let env = TestEnv::new().await;
+        let (prod, dev) = (env.cwd.join("prod"), env.cwd.join("dev"));
+        std::fs::create_dir_all(&prod).unwrap();
+        std::fs::create_dir_all(&dev).unwrap();
+        let rules =
+            json!([{ "argv": ["git", "push"], "decision": "forbidden", "cwd": format!("{}/**", prod.display()) }]);
+        let h =
+            host(&env, true, json!({ "preset": "full-access", "rules": rules }), json!({ "no_session": true })).await;
+        exec(&h, VOTE).await;
+        let (in_prod, in_dev): (String, String) = eval(
+            &h,
+            &format!(
+                r#"local function at(dir) local c = BASH("git diff HEAD~1"); c.cwd = dir; return VOTE(c).decision end
+                   return at({:?}), at({:?})"#,
+                prod.display().to_string(),
+                dev.display().to_string()
+            ),
+        )
+        .await;
+        h.shutdown().await;
+        assert_eq!((in_prod.as_str(), in_dev.as_str()), ("ask", "allow"), "the rule's cwd scope");
+    })
+    .await
+}

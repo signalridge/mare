@@ -56,5 +56,5 @@ return function(D)
 		return glob_ok(rule.cwd, cwd)
 	end
 
-	return { norm_argv = norm_argv, argv_match = argv_match, exe_key = exe_key }
+	return { norm_argv = norm_argv, argv_match = argv_match, exe_key = exe_key, cwd_ok = glob_ok }
 end
