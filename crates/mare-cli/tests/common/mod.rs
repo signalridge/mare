@@ -9,6 +9,7 @@
 mod pty;
 pub use pty::{MareCmd, PtySession, render_screen, tail};
 pub mod aimock;
+pub mod rpc;
 
 use std::fmt::Write as _;
 use std::future::Future;

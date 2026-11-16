@@ -24,10 +24,109 @@ fn generic_service_rpc_registration_callbacks_and_owned_lifecycle() {
     python_helper("services_rpc.py");
 }
 
-#[cfg(unix)]
 #[test]
 fn contract_methods_session_addressing_and_indirect_peer_authorization() {
-    python_helper("contracts_rpc.py");
+    use std::collections::{BTreeMap, BTreeSet};
+
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    std::fs::create_dir_all(home.join("config/plugins")).unwrap();
+    std::fs::write(
+        home.join("config/init.lua"),
+        r#"mare.setup { peer = { allow = {"llm.list_models", "usage.get", "options.set", "command.run", "llm.logout", "llm.set_effort", "relay.*"} } }
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        home.join("config/plugins/relay.lua"),
+        r#"return {name = "relay", inject = {"llm"}, provide = {"relay"}, contracts = {relay = {methods = {
+    logout = {doc = "log out on behalf of the caller", expose = "both", access = "peer",
+        params = {type = "object", properties = {provider = {type = "string"}}, required = {"provider"},
+            additionalProperties = false}, order = {"provider"}, result = {type = "object"}},
+    logout_later = {doc = "log out from a task branch", expose = "both", access = "peer",
+        params = {type = "object", properties = {provider = {type = "string"}}, required = {"provider"},
+            additionalProperties = false}, order = {"provider"}, result = {type = "object"}},
+}}}, apply = function(ctx)
+    ctx:provide("relay", {
+        logout = function(_, _, provider) return ctx.llm:logout(provider) end,
+        logout_later = function(_, _, provider)
+            local _, ok, err = mare.task.select(function() return pcall(ctx.llm.logout, ctx.llm, provider) end)
+            if not ok then error(err, 0) end
+            return err
+        end,
+    })
+end}
+"#,
+    )
+    .unwrap();
+    let script = root.path().join("faux.json");
+    std::fs::write(&script, "[]").unwrap();
+    let env = BTreeMap::from([
+        ("MARE_HOME".to_string(), home.display().to_string()),
+        ("MARE_FAUX_SCRIPT".to_string(), script.display().to_string()),
+    ]);
+    let mut client =
+        crate::common::rpc::RpcClient::spawn(&["--rpc", "--peer", "--yolo", "--model", "faux/echo"], &env, root.path());
+    let initialized = client.call("initialize", json!({ "capabilities": { "ui": true } }));
+    let session = initialized["session_id"].as_str().expect("non-empty session_id").to_string();
+    assert!(!session.is_empty(), "{initialized}");
+
+    let usage = client.call("usage.get", json!({ "session_id": session }));
+    let keys: BTreeSet<&str> = usage.as_object().unwrap().keys().map(String::as_str).collect();
+    assert_eq!(keys, BTreeSet::from(["totals", "context_tokens", "rate_limits"]), "{usage}");
+    let err = client.call_err("usage.get", json!({}));
+    assert!(err.to_string().contains("session_id"), "{err}");
+    let err = client.call_err("usage.get", json!({ "session_id": "no-such-session" }));
+    assert!(err.to_string().contains("not open"), "{err}");
+    assert_eq!(client.call("llm.get_model", json!({ "session_id": session }))["ref"], "faux/echo");
+
+    assert_eq!(
+        client.call("llm.login", json!({ "provider": "openai", "method": "api_key", "key": "sk-contract-test" }),),
+        json!({})
+    );
+
+    let openai_logged_in = |c: &mut crate::common::rpc::RpcClient| -> bool {
+        let providers = c.call("llm.list_providers", json!({}));
+        providers["data"].as_array().unwrap().iter().find(|p| p["provider"] == "openai").unwrap()["logged_in"]
+            .as_bool()
+            .unwrap()
+    };
+    assert!(openai_logged_in(&mut client));
+
+    let mut peer = crate::common::rpc::PeerClient::connect(&home, client.pid());
+    peer.call("initialize", json!({ "protocolVersion": initialized["protocolVersion"] }));
+    assert!(peer.call("llm.list_models", json!({})).get("result").is_some());
+
+    let denied = peer.call("llm.logout", json!({ "provider": "openai" }));
+    assert_eq!(denied["error"]["data"]["code"], "denied", "{denied}");
+
+    let model = peer.call("options.set", json!({ "values": { "model": "faux/echo" } }));
+    assert!(model["error"]["message"].as_str().is_some_and(|m| m.contains("llm.set_model")), "{model}");
+
+    let ran = peer.call("command.run", json!({ "text": "/logout openai" }));
+    assert!(ran["error"]["message"].as_str().is_some_and(|m| m.contains("not allowed")), "{ran}");
+
+    let relayed = peer.call("relay.logout", json!({ "provider": "openai" }));
+    assert!(relayed.get("error").is_some() && relayed["error"].to_string().contains("denied"), "{relayed}");
+
+    let effort =
+        peer.call("llm.set_effort", json!({ "effort": "high", "persistence": "session", "session_id": session }));
+    assert_eq!(effort.get("result"), Some(&json!({})), "{effort}");
+
+    let relayed = peer.call("relay.logout_later", json!({ "provider": "openai" }));
+    assert!(relayed.get("error").is_some() && relayed["error"].to_string().contains("denied"), "{relayed}");
+    assert!(openai_logged_in(&mut client), "a peer removed a credential through a service");
+
+    client.notices.clear();
+    client.call("command.run", json!({ "text": "/logout openai" }));
+    while !client.notices.iter().any(|n| n.to_string().contains("Logged out")) {
+        let msg = client.read();
+        client.dispatch(msg);
+    }
+    assert!(!openai_logged_in(&mut client));
+
+    drop(peer);
+    client.shutdown_and_wait();
 }
 
 #[cfg(unix)]

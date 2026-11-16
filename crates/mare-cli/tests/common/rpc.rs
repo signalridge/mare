@@ -1,0 +1,303 @@
+//! Cross-platform JSON-RPC 2.0 test client for `mare --rpc` and its peer socket/pipe.
+
+use std::collections::BTreeMap;
+use std::io::{BufRead, BufReader, Write};
+use std::path::Path;
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+#[cfg(unix)]
+use std::time::Duration;
+#[cfg(windows)]
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+use super::{ensure_test_offline, mare_bin};
+
+#[cfg(unix)]
+type PeerStream = std::os::unix::net::UnixStream;
+#[cfg(windows)]
+type PeerStream = std::fs::File;
+
+/// Line-delimited JSON-RPC 2.0 connection over a peer socket (Unix) or named pipe (Windows).
+pub struct PeerClient {
+    reader: BufReader<PeerStream>,
+    writer: PeerStream,
+    next_id: u64,
+}
+
+impl PeerClient {
+    /// Connect to `home/state/peers/<pid>.sock` (or the Windows named pipe resolved from it).
+    pub fn connect(home: &Path, pid: u32) -> Self {
+        let sock = home.join("state/peers").join(format!("{pid}.sock"));
+        let stream = connect_peer_stream(&sock);
+        let writer = stream.try_clone().expect("clone peer stream");
+        Self { reader: BufReader::new(stream), writer, next_id: 100 }
+    }
+
+    /// Send a JSON-RPC request and read until its matching response (ignoring notifications).
+    pub fn call(&mut self, method: &str, params: Value) -> Value {
+        self.next_id += 1;
+        let id = self.next_id;
+        let msg = json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": method,
+            "params": params,
+        });
+        let line = serde_json::to_string(&msg).expect("serialize peer request");
+        writeln!(self.writer, "{line}").expect("write peer request");
+        self.writer.flush().expect("flush peer request");
+        loop {
+            let mut buf = String::new();
+            let n = self.reader.read_line(&mut buf).expect("read peer reply");
+            assert!(n > 0, "peer closed connection before reply to {method}");
+            let reply: Value = serde_json::from_str(&buf).expect("parse peer reply");
+            if reply.get("id").and_then(Value::as_u64) == Some(id) {
+                return reply;
+            }
+        }
+    }
+}
+
+fn connect_peer_stream(sock: &Path) -> PeerStream {
+    #[cfg(unix)]
+    {
+        let stream =
+            PeerStream::connect(sock).unwrap_or_else(|e| panic!("connecting to peer socket {}: {e}", sock.display()));
+        stream.set_read_timeout(Some(Duration::from_secs(20))).expect("set peer read timeout");
+        stream
+    }
+    #[cfg(windows)]
+    {
+        let name = mare_binding::platform::pipe::resolve(sock)
+            .unwrap_or_else(|e| panic!("resolving peer pipe {}: {e}", sock.display()));
+        let t0 = Instant::now();
+        loop {
+            match std::fs::OpenOptions::new().read(true).write(true).open(&name) {
+                Ok(f) => return f,
+                // ERROR_PIPE_BUSY: the server creates the next instance right after accepting
+                Err(e) if e.raw_os_error() == Some(231) && t0.elapsed() < Duration::from_secs(10) => {
+                    // sleep-ok: retry interval while Windows named pipe server re-arms
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                Err(e) => panic!("connecting to peer pipe {name}: {e}"),
+            }
+        }
+    }
+}
+
+/// Custom handler for server-initiated JSON-RPC notifications/requests.
+/// Return `true` if handled (so default dispatch is skipped).
+pub type MethodHandler = Box<dyn FnMut(&mut RpcClient, &Value) -> bool>;
+pub type ToolHandler = Box<dyn FnMut(&Value) -> Option<Value>>;
+pub type HookHandler = Box<dyn FnMut(&Value) -> Value>;
+pub type ApprovalHandler = Box<dyn FnMut(&Value) -> Value>;
+
+/// Subprocess `mare --rpc` client mirroring `rpc_client.py`.
+pub struct RpcClient {
+    pub child: Child,
+    stdin: Option<ChildStdin>,
+    stdout: Option<BufReader<ChildStdout>>,
+    next_id: u64,
+    pub events: Vec<Value>,
+    pub tool_calls: Vec<Value>,
+    pub hook_calls: Vec<Value>,
+    pub statuses: Vec<Value>,
+    pub approvals: Vec<Value>,
+    pub notices: Vec<Value>,
+    pub on_tool: Option<ToolHandler>,
+    pub on_hook: Option<HookHandler>,
+    pub on_approval: Option<ApprovalHandler>,
+    pub on_method: Option<MethodHandler>,
+}
+
+impl RpcClient {
+    /// Spawn `mare_bin()` with `args`, `env` overrides, and `cwd`.
+    pub fn spawn(args: &[&str], env: &BTreeMap<String, String>, cwd: &Path) -> Self {
+        ensure_test_offline();
+        let mut cmd = Command::new(mare_bin());
+        cmd.args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).current_dir(cwd);
+        for (k, v) in env {
+            cmd.env(k, v);
+        }
+        if std::env::var("MARE_TEST_ALLOW_LIVE").as_deref() != Ok("1") {
+            cmd.env("MARE_TEST_OFFLINE", "1");
+        }
+        let mut child = cmd.spawn().expect("spawn mare --rpc");
+        let stdin = child.stdin.take().expect("take stdin");
+        let stdout = BufReader::new(child.stdout.take().expect("take stdout"));
+        Self {
+            child,
+            stdin: Some(stdin),
+            stdout: Some(stdout),
+            next_id: 0,
+            events: Vec::new(),
+            tool_calls: Vec::new(),
+            hook_calls: Vec::new(),
+            statuses: Vec::new(),
+            approvals: Vec::new(),
+            notices: Vec::new(),
+            on_tool: None,
+            on_hook: None,
+            on_approval: None,
+            on_method: None,
+        }
+    }
+
+    pub fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
+    pub fn send(&mut self, mut msg: Value) {
+        let obj = msg.as_object_mut().expect("RPC message must be a JSON object");
+        obj.insert("jsonrpc".to_string(), json!("2.0"));
+        let line = serde_json::to_string(&msg).expect("serialize RPC message");
+        let stdin = self.stdin.as_mut().expect("stdin already closed");
+        writeln!(stdin, "{line}").expect("write to mare stdin");
+        stdin.flush().expect("flush mare stdin");
+    }
+
+    pub fn request(&mut self, method: &str, params: Value) -> u64 {
+        self.next_id += 1;
+        let id = self.next_id;
+        self.send(json!({ "id": id, "method": method, "params": params }));
+        id
+    }
+
+    pub fn notify(&mut self, method: &str, params: Value) {
+        self.send(json!({ "method": method, "params": params }));
+    }
+
+    pub fn tool_update(&mut self, call_id: &str, partial: Value) {
+        self.notify("tool.update", json!({ "callId": call_id, "partial": partial }));
+    }
+
+    pub fn read(&mut self) -> Value {
+        let mut line = String::new();
+        let stdout = self.stdout.as_mut().expect("stdout already closed");
+        let n = stdout.read_line(&mut line).expect("read mare stdout");
+        assert!(n > 0, "mare closed stdout");
+        let msg: Value =
+            serde_json::from_str(&line).unwrap_or_else(|e| panic!("non-JSON on mare stdout ({e}): {line}"));
+        assert_eq!(msg.get("jsonrpc").and_then(Value::as_str), Some("2.0"), "{msg}");
+        msg
+    }
+
+    pub fn dispatch(&mut self, msg: Value) -> Option<Value> {
+        let Some(method) = msg.get("method").and_then(Value::as_str) else {
+            return Some(msg);
+        };
+        if let Some(mut handler) = self.on_method.take() {
+            let handled = handler(self, &msg);
+            if self.on_method.is_none() {
+                self.on_method = Some(handler);
+            }
+            if handled {
+                return None;
+            }
+        }
+        let params = msg.get("params").cloned().unwrap_or(Value::Null);
+        match method {
+            "event" => self.events.push(params),
+            "status/changed" => self.statuses.push(params),
+            "ui.notify" => self.notices.push(params),
+            "tool.call" => {
+                self.tool_calls.push(params);
+                let result =
+                    if let Some(cb) = self.on_tool.as_mut() { cb(&msg) } else { Some(json!({ "content": "ok" })) };
+                if let Some(result) = result {
+                    self.send(json!({ "id": msg["id"], "result": result }));
+                }
+            }
+            "hook.call" => {
+                self.hook_calls.push(params.clone());
+                let call = &params["args"][0];
+                let value = if let Some(cb) = self.on_hook.as_mut() {
+                    cb(&params)
+                } else if call.get("name").and_then(Value::as_str) == Some("bash") {
+                    json!({ "decision": "deny", "reason": "denied by host" })
+                } else {
+                    Value::Null
+                };
+                self.send(json!({ "id": msg["id"], "result": { "value": value } }));
+            }
+            "approval.request" => {
+                self.approvals.push(params.clone());
+                let decision = if let Some(cb) = self.on_approval.as_mut() { cb(&params) } else { json!("deny") };
+                let result = if decision.is_object() { decision } else { json!({ "decision": decision }) };
+                self.send(json!({ "id": msg["id"], "result": result }));
+            }
+            "ui.select" | "ui.input" | "ui.confirm" => {
+                self.send(json!({ "id": msg["id"], "result": {} }));
+            }
+            _ => {}
+        }
+        None
+    }
+
+    pub fn wait(&mut self, rid: u64) -> Result<Value, Value> {
+        loop {
+            let msg = self.read();
+            if let Some(resp) = self.dispatch(msg)
+                && resp.get("id").and_then(Value::as_u64) == Some(rid)
+            {
+                if let Some(err) = resp.get("error") {
+                    return Err(err.clone());
+                }
+                return Ok(resp["result"].clone());
+            }
+        }
+    }
+
+    pub fn call(&mut self, method: &str, params: Value) -> Value {
+        let rid = self.request(method, params);
+        self.wait(rid).unwrap_or_else(|err| panic!("rpc error on {method}: {err}"))
+    }
+
+    pub fn call_err(&mut self, method: &str, params: Value) -> Value {
+        let rid = self.request(method, params);
+        self.wait(rid).expect_err(&format!("expected rpc error on {method}"))
+    }
+
+    pub fn wait_status(&mut self, state: &str) {
+        while self.statuses.last().and_then(|s| s.get("state")).and_then(Value::as_str) != Some(state) {
+            let msg = self.read();
+            self.dispatch(msg);
+        }
+    }
+
+    pub fn wait_event(&mut self, kind: &str) -> Value {
+        loop {
+            if let Some(pos) = self.events.iter().position(|e| e.get("type").and_then(Value::as_str) == Some(kind)) {
+                return self.events.remove(pos);
+            }
+            let msg = self.read();
+            self.dispatch(msg);
+        }
+    }
+
+    /// Close stdin and wait for the process to exit cleanly with status 0.
+    pub fn shutdown_and_wait(&mut self) {
+        self.call("shutdown", json!({}));
+        self.stdin.take();
+        let status = self.child.wait().expect("wait mare --rpc");
+        assert!(status.success(), "mare exited with {status}");
+    }
+
+    /// Close stdin/stdout and kill the process (for crash-recovery tests).
+    pub fn kill_and_wait(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        self.stdin.take();
+        self.stdout.take();
+    }
+}
+
+impl Drop for RpcClient {
+    fn drop(&mut self) {
+        if let Ok(None) = self.child.try_wait() {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+}
