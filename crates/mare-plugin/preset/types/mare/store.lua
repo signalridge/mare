@@ -27,8 +27,8 @@ mare.store = {}
 ---@type string
 mare.store.root = ""
 ---@class mare.SessionFile
----@field append fun(self: mare.SessionFile, entry: table, opts?: {sync?: boolean, ack?: string}): boolean
----@field append_batch fun(self: mare.SessionFile, entries: table[], opts?: {sync?: boolean, ack?: string}): boolean
+---@field append fun(self: mare.SessionFile, entry: table, opts?: {sync?: boolean, ack?: string}): boolean, boolean
+---@field append_batch fun(self: mare.SessionFile, entries: table[], opts?: {sync?: boolean, ack?: string}): boolean, boolean
 ---@field activate fun(self: mare.SessionFile)
 ---@field flush fun(self: mare.SessionFile): boolean
 ---@field close fun(self: mare.SessionFile)

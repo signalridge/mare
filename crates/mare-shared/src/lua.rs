@@ -96,6 +96,7 @@ impl<'de> serde::Deserialize<'de> for LossyJson {
                 Ok(LossyJson(serde_json::Value::Number(v.into())))
             }
             fn visit_f64<E: serde::de::Error>(self, v: f64) -> Result<Self::Value, E> {
+                // Non-finite Lua numbers (NaN/Inf) are converted to JSON null.
                 Ok(LossyJson(
                     serde_json::Number::from_f64(v).map_or(serde_json::Value::Null, serde_json::Value::Number),
                 ))

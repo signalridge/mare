@@ -18,6 +18,12 @@ return function(D)
 		pcall(io.stderr.write, io.stderr, "mare: " .. note .. "\n")
 	end
 
+	local function warn_lossy_utf8(lossy)
+		if lossy then
+			warn("session entry contained non-UTF-8 bytes; replaced lossily with U+FFFD")
+		end
+	end
+
 	local function new_id()
 		-- 16 hex chars (64 bits), retried on a collision with a loaded entry (pi generateId).
 		-- A resumed session may have loaded only its tail, so the check can't see older
@@ -323,7 +329,8 @@ return function(D)
 			lease.stage:close()
 			lease.stage = nil
 		end
-		f:append_batch(batch, { sync = true })
+		local _, lossy = f:append_batch(batch, { sync = true })
+		warn_lossy_utf8(lossy)
 		snapshot.file = f
 	end
 
@@ -415,11 +422,12 @@ return function(D)
 				return nil, "session transaction became stale"
 			end
 			if persisting and file then
-				local ok_append, append_err =
+				local ok_append, append_err, lossy =
 					pcall(checked_call, file.append_batch, file, stored, { sync = options.sync, ack = options.ack })
 				if not ok_append then
 					return nil, append_err, true
 				end
+				warn_lossy_utf8(lossy)
 			end
 			-- A committed batch cannot be rolled back by a failed or yielding replacement
 			-- service. The canonical native guard poisons before exposing that failure.
@@ -589,6 +597,7 @@ return function(D)
 
 	return {
 		warn = warn,
+		warn_lossy_utf8 = warn_lossy_utf8,
 		drain_side = sw.drain_side,
 		require_idle = sw.require_idle,
 		turn_active = sw.turn_active,

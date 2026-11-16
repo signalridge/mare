@@ -438,11 +438,36 @@ async fn multibyte_prompt_crossing_changes_turn_cap_persists_cleanly() {
 }
 
 #[tokio::test]
-async fn non_utf8_and_unrepresentable_session_writes_return_error_without_persisting() {
+async fn non_utf8_object_key_is_rejected_and_lossy_value_persists_with_warning() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().build().await;
+        let mut opts = env.host().opts;
+        opts.mode = mare_plugin::Mode::Tui;
+        let ui = mare_shared::ui::UiShared::new();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        *ui.tx.write().unwrap() = Some(tx);
+        let h = mare_host::Host::with_ui(opts, ui).await.unwrap();
         expose(&h);
+        while rx.try_recv().is_ok() {}
+
+        let ok_clean: bool = eval(
+            &h,
+            r#"local sess = C:inject("session")
+               local ok = sess:record("test/clean", { raw = "valid-utf8" }, { sync = true })
+               return ok == true"#,
+        )
+        .await;
+        assert!(ok_clean);
+        let mut clean_notices = vec![];
+        while let Ok(cmd) = rx.try_recv() {
+            if let mare_shared::ui::UiCmd::Notify { text, level } = cmd
+                && text.contains("non-UTF-8")
+            {
+                clean_notices.push((text, level));
+            }
+        }
+        assert!(clean_notices.is_empty(), "unexpected non-UTF-8 warning on valid UTF-8 write: {clean_notices:?}");
+
         let (bad_val_ok, bad_val_err, bad_key_ok, bad_key_err, nan_ok, nan_err, path): (
             bool,
             Option<String>,
@@ -460,23 +485,38 @@ async fn non_utf8_and_unrepresentable_session_writes_return_error_without_persis
                return ok1 == true, err1 and tostring(err1) or nil, ok2 == true, err2 and tostring(err2) or nil, ok3 == true, err3 and tostring(err3) or nil, S:info(nil).path"#,
         )
         .await;
-        assert!(!bad_val_ok, "non-UTF-8 value must fail instead of writing lossily");
-        assert!(bad_val_err.as_deref().is_some_and(|e| e.contains("UTF-8")), "unexpected err: {bad_val_err:?}");
+        assert!(bad_val_ok, "non-UTF-8 value must persist lossily instead of failing: {bad_val_err:?}");
         assert!(!bad_key_ok, "non-UTF-8 key must fail");
         assert!(bad_key_err.as_deref().is_some_and(|e| e.contains("UTF-8")), "unexpected err: {bad_key_err:?}");
-        assert!(!nan_ok, "non-finite number must fail");
-        assert!(nan_err.as_deref().is_some_and(|e| !e.is_empty()), "unexpected err: {nan_err:?}");
-        h.shutdown().await;
-        if std::path::Path::new(&path).exists() {
-            let entries = mare_store::read_entries(std::path::Path::new(&path)).unwrap();
-            assert!(
-                !entries.iter().any(|e| {
-                    e["type"] == "custom"
-                        && matches!(e["kind"].as_str(), Some("test/bytes" | "test/bad_key" | "test/nan"))
-                }),
-                "rejected records must not be persisted: {entries:?}"
-            );
+        assert!(nan_ok, "non-finite number must convert to null and persist: {nan_err:?}");
+
+        let mut lossy_notices = vec![];
+        while let Ok(cmd) = rx.try_recv() {
+            if let mare_shared::ui::UiCmd::Notify { text, level } = cmd
+                && text.contains("non-UTF-8")
+            {
+                lossy_notices.push((text, level));
+            }
         }
+        assert_eq!(lossy_notices.len(), 1, "expected visible warning notice on lossy session write: {lossy_notices:?}");
+        assert_eq!(lossy_notices[0].1, "warning");
+
+        h.shutdown().await;
+        let entries = mare_store::read_entries(std::path::Path::new(&path)).unwrap();
+        let rec_bytes = entries
+            .iter()
+            .find(|e| e["type"] == "custom" && e["kind"] == "test/bytes")
+            .expect("missing test/bytes entry");
+        assert_eq!(rec_bytes["data"]["raw"], "ab\u{FFFD}");
+        let rec_nan = entries
+            .iter()
+            .find(|e| e["type"] == "custom" && e["kind"] == "test/nan")
+            .expect("missing test/nan entry");
+        assert_eq!(rec_nan["data"]["n"], serde_json::Value::Null);
+        assert!(
+            !entries.iter().any(|e| e["type"] == "custom" && e["kind"] == "test/bad_key"),
+            "rejected non-UTF-8 key record must not be persisted: {entries:?}"
+        );
     })
     .await
 }
@@ -565,6 +605,82 @@ async fn valid_complete_session_records_roundtrip_entry_by_entry() {
             }
             assert_eq!(read_back, &expected, "entry {idx} mismatch between disk and read_tail");
         }
+    })
+    .await
+}
+
+#[tokio::test]
+async fn tool_result_with_non_utf8_bytes_saves_resumes_and_emits_warning() {
+    local(async {
+        let env = TestEnv::new().await;
+        let script = json!([
+            { "tool_calls": [{ "name": "raw_bytes_tool", "arguments": {} }] },
+            { "text": "turn 1 done" }
+        ]);
+        let mut opts = env.host().faux(script).opts;
+        opts.mode = mare_plugin::Mode::Tui;
+        let ui = mare_shared::ui::UiShared::new();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        *ui.tx.write().unwrap() = Some(tx);
+        let h = mare_host::Host::with_ui(opts, ui).await.unwrap();
+        expose(&h);
+        eval::<()>(
+            &h,
+            r#"local tools = C:inject("tools")
+               tools:register("raw_bytes_tool", {
+                   description = "test tool returning non-UTF-8 bytes",
+                   parameters = { type = "object", properties = {} },
+                   readonly = true,
+                   execute = function()
+                       return { content = "ok" }
+                   end,
+               })
+               C:on("tool/after", function(res, call)
+                   if call.name == "raw_bytes_tool" then
+                       res.details = { raw = "prefix\228\184suffix" }
+                   end
+                   return res
+               end)"#,
+        )
+        .await;
+        while rx.try_recv().is_ok() {}
+
+        let res = h.prompt("run raw tool", json!({})).await.unwrap();
+        assert!(res["error"].is_null(), "unexpected error: {res}");
+        assert_eq!(res["text"], "turn 1 done", "{res}");
+
+        let path: String = eval(&h, "return S:info(nil).path").await;
+        h.shutdown().await;
+
+        let entries = mare_store::read_entries(std::path::Path::new(&path)).unwrap();
+        assert!(
+            entries.iter().any(|e| {
+                e["type"] == "message"
+                    && matches!(e["message"]["role"].as_str(), Some("tool_result" | "toolResult"))
+                    && e["message"]["details"]["raw"] == "prefix\u{FFFD}suffix"
+            }),
+            "expected lossily persisted tool_result in session entries: {entries:?}"
+        );
+
+        let mut lossy_notices = vec![];
+        while let Ok(cmd) = rx.try_recv() {
+            if let mare_shared::ui::UiCmd::Notify { text, level } = cmd
+                && text.contains("non-UTF-8")
+            {
+                lossy_notices.push((text, level));
+            }
+        }
+        assert!(
+            !lossy_notices.is_empty(),
+            "expected visible warning notice when tool result contains non-UTF-8 bytes: {lossy_notices:?}"
+        );
+        assert!(lossy_notices.iter().all(|(_, level)| level == "warning"), "{lossy_notices:?}");
+
+        let h2 = env.host().faux(json!([{ "text": "resumed ok" }])).resume().build().await;
+        let res2 = h2.prompt("after resume", json!({})).await.unwrap();
+        assert!(res2["error"].is_null(), "unexpected resume error: {res2}");
+        assert_eq!(res2["text"], "resumed ok", "{res2}");
+        h2.shutdown().await;
     })
     .await
 }

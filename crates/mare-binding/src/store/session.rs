@@ -6,7 +6,7 @@ use std::sync::{
 
 use mlua::{Lua, Table, UserData, UserDataMethods, Value};
 
-use mare_shared::lua::{HISTORY_LOSSLESS_MAX_NODES, json_to_lua, rt_err, strict_lua_to_json_bounded};
+use mare_shared::lua::{json_to_lua, lua_to_json_lossy, rt_err};
 use mare_store::{SessionFile, list_sessions_with_unsupported};
 
 use super::attachments::{AttachmentStage, StagingDir, attachment_dir, install_staged_attachments};
@@ -140,10 +140,11 @@ impl UserData for LuaSessionFile {
             if crate::exec_gate::take_append_failure(lua) {
                 return Err(rt_err("injected journal append failure"));
             }
-            let j = strict_lua_to_json_bounded(lua, v, HISTORY_LOSSLESS_MAX_NODES)?;
-            this.write(vec![j], opts)
+            let (j, lossy) = lua_to_json_lossy(lua, v)?;
+            this.write(vec![j], opts)?;
+            Ok((true, lossy))
         });
-        // append_batch({entry, ...}, {sync, ack}) — several entries as one write (one fsync with
+        // append_batch({entry, ...}, {sync, ack}) -> (true, lossy); same key/value/number rules as append
         // sync); a failed write or fsync truncates the file back to before the batch
         m.add_method("append_batch", |lua, this, (list, opts): (Table, Option<Table>)| {
             host_only(lua, "append_batch")?;
@@ -151,11 +152,17 @@ impl UserData for LuaSessionFile {
             if crate::exec_gate::take_append_failure(lua) {
                 return Err(rt_err("injected journal append failure"));
             }
+            let mut lossy = false;
             let entries = list
                 .sequence_values::<Value>()
-                .map(|v| strict_lua_to_json_bounded(lua, v?, HISTORY_LOSSLESS_MAX_NODES))
+                .map(|v| {
+                    let (j, entry_lossy) = lua_to_json_lossy(lua, v?)?;
+                    lossy |= entry_lossy;
+                    Ok(j)
+                })
                 .collect::<mlua::Result<Vec<_>>>()?;
-            this.write(entries, opts)
+            this.write(entries, opts)?;
+            Ok((true, lossy))
         });
         m.add_method("flush", |lua, this, ()| {
             host_only(lua, "flush")?;
