@@ -38,7 +38,8 @@ return function(prims, hooks)
 		})
 	end
 
-	local function compat(ctx, def, owner, config)
+	local compat
+	function compat(ctx, def, owner, config)
 		local c = { name = def.name, config = config, id = owner, cordis = ctx, __proxies = {} }
 		local optional = {}
 		for _, name in ipairs(def.optional or {}) do
@@ -99,7 +100,8 @@ return function(prims, hooks)
 		}) do
 			c[mode] = function(_, ...)
 				hit(mode)
-				return prims.events.dispatch(owner, mode, ...)
+				-- the emitter is the running scope's owner (fidelity A2), set by owner.enter
+				return prims.events.dispatch(mode, ...)
 			end
 		end
 		function c:has_listeners(event)
@@ -188,8 +190,9 @@ return function(prims, hooks)
 		end
 		function c:with_service(name, fn)
 			hit("with_service")
+			-- the scope handed to `fn` is an old-style ctx too, over the follower's sub-context
 			local fiber = ctx:inject({ name }, function(sub)
-				fn(read(name), sub)
+				fn(read(name), compat(sub, def, owner, config))
 			end)
 			return function()
 				fiber:dispose()

@@ -68,6 +68,15 @@ return function(prims)
 		return booted -- CK-0: the host alone
 	end
 
+	-- the library's logger (load failures, cleanup errors) goes to mare's log
+	root.logger:exporter({
+		levels = { default = cordis.LoggerLevel.WARN },
+		export = function(message)
+			local text = cordis.Logger.format({}, message)
+			pcall(mare.log, message.type == "error" and "error" or "warn", "[" .. message.name .. "] " .. text)
+		end,
+	})
+
 	-- CK-2: host plugins, outside the plugin tree
 	root:use(require("mare_kernel.plugins.task"))
 	local hooks = {}
@@ -86,78 +95,62 @@ return function(prims)
 	end
 	booted.component = component
 
-	-- The plugin tree. Interim until the loader host plugin (cordis-ext) takes over
-	-- (ck2-interface.md §4): one fiber per enabled row, in row order (batch-10 §6.2 T11 fallback).
-	local fibers, configs = {}, {}
-	local function key(config)
-		local ok, s = pcall(mare.json.encode, config)
-		return ok and s or tostring(config)
+	-- The plugin tree: the `loader` host plugin (cordis-ext, ck2-interface.md §4) over the rows.
+	local origins = {}
+	local function rows()
+		local list = prims.rows()
+		for _, row in ipairs(list) do
+			origins[row.id] = row.origin
+		end
+		return list
 	end
-	local function settle(list)
-		local failures = {}
-		for _, f in ipairs(list) do
-			local ok, err = pcall(cordis.await, f:await())
-			if not ok then
-				failures[#failures + 1] = "plugin " .. f.name .. " failed: " .. tostring(err)
+	-- boot itself is synchronous; start / reload (async, from Rust) wait for the loader's fiber
+	local loaderFiber = root:use(require("mare_kernel.plugins.loader"), {
+		prims = prims,
+		component = function(name)
+			return component({ name = name, origin = origins[name] })
+		end,
+	})
+	local function loader()
+		cordis.await(loaderFiber)
+		return root.reflect:get("loader")
+	end
+	booted.loader = loader
+	local function failed()
+		local out = {}
+		for _, item in ipairs(loader():dump()) do
+			if item.state == "FAILED" then
+				out[#out + 1] = "plugin " .. item.id .. " failed"
 			end
 		end
-		return failures
-	end
-	local function use(row)
-		local ok, f = pcall(root.use, root, component(row), row.config)
-		if not ok then
-			return nil, "plugin " .. row.name .. " failed: " .. tostring(f)
-		end
-		fibers[row.id], configs[row.id] = f, key(row.config)
-		return f
+		return out
 	end
 
 	function booted.start()
-		local started, failures = {}, {}
-		for _, row in ipairs(prims.rows()) do
-			if not row.disabled then
-				local f, err = use(row)
-				started[#started + 1] = f
-				failures[#failures + 1] = err
-			end
-		end
-		for _, e in ipairs(settle(started)) do
-			failures[#failures + 1] = e
-		end
-		return { failures = failures }
+		loader():apply_rows(rows()):await()
+		return { failures = failed() }
 	end
 
-	-- `/reload [name]`: Rust has prepared and committed the new definitions. One plugin: dispose
-	-- its fiber and start the new definition (its dependents reload as cordis sees the provider
-	-- change). All: start, update or dispose fibers to match the new row list.
+	-- `/reload [name]`: Rust has prepared and committed the new definitions. One plugin:
+	-- `loader:replace` (its dependents reload as cordis sees the provider change; on failure the
+	-- old definition is put back). All: the tree follows the new row list.
 	function booted.reload(name)
-		local applied, failures, touched = {}, {}, {}
-		for _, row in ipairs(prims.rows()) do
-			local old = fibers[row.id]
-			if name == nil or row.id == name then
-				if row.disabled then
-					if old then
-						cordis.await(old:dispose())
-						fibers[row.id] = nil
-					end
-				elseif name ~= nil or not old or configs[row.id] ~= key(row.config) then
-					if old then
-						cordis.await(old:dispose())
-					end
-					local f, err = use(row)
-					if f then
-						touched[#touched + 1] = f
-						applied[#applied + 1] = row.name
-					else
-						failures[#failures + 1] = err
-					end
-				end
+		local list = rows()
+		local failures = {}
+		if name then
+			local ok, err = pcall(function()
+				loader():replace(name, component({ name = name, origin = origins[name] })):await()
+			end)
+			if not ok then
+				failures[#failures + 1] = "plugin " .. name .. " failed: " .. tostring(err)
 			end
+		else
+			loader():apply_rows(list):await()
 		end
-		for _, e in ipairs(settle(touched)) do
-			failures[#failures + 1] = e
+		for _, f in ipairs(failed()) do
+			failures[#failures + 1] = f
 		end
-		return { applied = applied, failures = failures }
+		return { applied = name and { name } or {}, failures = failures }
 	end
 	hooks.reload = booted.reload
 

@@ -30,16 +30,23 @@ const TIMING_PLUGIN: &str = "cordis";
 struct Scope {
     grant: Option<authority::Grant>,
     exec: Option<Table>,
+    /// the plugin owner the captured code ran for (fidelity A2: the emitter of an event)
+    owner: Option<u64>,
     kernel: std::sync::Weak<KernelInner>,
 }
 
 impl Scope {
     fn capture(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> Self {
-        Self { grant: authority::current(), exec: exec_ctx::current(lua), kernel }
+        Self {
+            grant: authority::current(),
+            exec: exec_ctx::current(lua),
+            owner: crate::plugins::prims::current_owner(),
+            kernel,
+        }
     }
 
     fn root(kernel: std::sync::Weak<KernelInner>) -> Self {
-        Self { grant: None, exec: None, kernel }
+        Self { grant: None, exec: None, owner: None, kernel }
     }
 
     /// Is the code running now in this scope's context? Then `run` may call directly.
@@ -54,7 +61,7 @@ impl Scope {
             (Some(a), Some(b)) => a.to_pointer() == b.to_pointer(),
             _ => false,
         };
-        grant && exec
+        grant && exec && self.owner == crate::plugins::prims::current_owner()
     }
 
     /// A thread running `f`, tagged with this scope's tool context (or untagged).
@@ -76,9 +83,10 @@ impl Scope {
         // the captured grant exactly: a host scope sheds a restricted caller's grant here. The
         // thread guard lives inside it, so that closing the thread on an error or a cancellation
         // (its `<close>` cleanup) still runs under that grant, not the caller's (b60 #1)
+        let owner = self.owner;
         let (r, busy) = timed(authority::act_for(self.grant.clone(), async move {
             let _guard = exec_ctx::ThreadGuard::new(&lua, th.clone())?;
-            th.into_async::<MultiValue>(args)?.await
+            crate::plugins::prims::in_owner(owner, th.into_async::<MultiValue>(args)?).await
         }))
         .await;
         self.account("cordis.run", busy);
@@ -94,7 +102,7 @@ impl Scope {
             let guard = exec_ctx::ThreadGuard::new(&lua, th.clone());
             let r = match th.into_async::<()>(()) {
                 Ok(fut) => {
-                    let (r, busy) = timed(fut).await;
+                    let (r, busy) = timed(crate::plugins::prims::in_owner(scope.owner, fut)).await;
                     scope.account(event, busy);
                     r
                 }
