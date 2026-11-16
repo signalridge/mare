@@ -1,0 +1,22 @@
+---
+source: crates/mare-cli/tests/suite/tui/screen.rs
+assertion_line: 355
+expression: trimmed(&t.history())
+---
+❯ first
+
+● alpha bravo charlie delta echo foxtrot golf hotel india juliett kilo lima mike november
+  oscar papa quebec romeo sierra tango uniform victor whiskey xray yankee zulu
+
+worked Ns · 41 tokens · HH:MM
+
+❯ second
+
+● second answer
+
+worked Ns · 4 tokens · HH:MM
+
+╭────────────────────────────────────────────────────────────────────────────────────────╮
+│ ❯ Ask mare anything… (@ files, / commands)                                             │
+╰────────────────────────────────────────────────────────────────────────────────────────╯
+   READ  ephemeral                          Faux Echo medium · ▱▱▱▱▱▱ 140/100k 0% · $0.00

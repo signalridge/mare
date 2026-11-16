@@ -271,6 +271,11 @@ impl Kernel {
     pub async fn shutdown_until(&self, deadline: tokio::time::Instant) -> Vec<String> {
         let left = || deadline.saturating_duration_since(tokio::time::Instant::now());
         let mut unconfirmed = Vec::new();
+        // on the cordis tree: close it for good (cordis-lua X2 root:close()), every fiber unloading
+        // and its asynchronous cleanup awaited — session writers, jobs and the rest release here
+        if Self::cordis_tree() {
+            self.close_cordis_tree().await;
+        }
         let order = self.st().order.clone();
         for name in order.iter().rev() {
             if tokio::time::timeout(left(), self.dispose_plugin(name)).await.is_err() {
@@ -284,6 +289,23 @@ impl Kernel {
             unconfirmed.push("watchdog".into());
         }
         unconfirmed
+    }
+
+    /// `root:close()` on the booted tree, awaited; a tree that never booted has nothing to close.
+    async fn close_cordis_tree(&self) {
+        let Ok(booted) = self.cordis_boot() else { return };
+        let close: mlua::Result<Function> = self
+            .lua()
+            .load("local booted = ... return function() booted.root:close():await() end")
+            .set_name("=kernel shutdown")
+            .call(booted);
+        let result = match close {
+            Ok(close) => mare_shared::lua::call_async::<()>(self.lua(), &close, ()).await,
+            Err(e) => Err(e),
+        };
+        if let Err(e) = result {
+            tracing::warn!("closing the plugin tree failed: {e}");
+        }
     }
 
     pub fn is_active(&self, name: &str) -> bool {
