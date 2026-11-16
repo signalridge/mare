@@ -24,38 +24,39 @@ return {
 			return dialog.ask(ev)
 		end)
 
-		if not ctx.ui then
-			return
-		end
-		local waiting = {}
-		ctx.ui:widget("agent-approvals", {
-			slot = "below-editor",
-			-- after any other widget there (where the line has always been)
-			order = 1000,
-			render = function()
-				return line.render(waiting)
-			end,
-		})
-		ctx:on("agent/approval-queue", function(ev)
-			waiting = {}
-			for i, o in ipairs(type(ev) == "table" and ev.pending or {}) do
-				waiting[i] = line.label_of(o)
-			end
-			ctx.ui:invalidate("agent-approvals")
-		end)
-		-- a widget's styles are resolved when it is drawn: redraw after theme-default re-applies
-		-- the theme (a new terminal background, `mare.o.flavor` / `mare.o.theme`; lower priority =
-		-- after it), so a visible line never keeps the old colors
-		local function retheme()
-			if waiting[1] then
+		-- the waiting line follows the optional ui service (a child fiber on the cordis tree, where
+		-- ui may start after this plugin; widget and handlers go with the service)
+		ctx:inject({ "ui" }, function(ctx)
+			local waiting = {}
+			ctx.ui:widget("agent-approvals", {
+				slot = "below-editor",
+				-- after any other widget there (where the line has always been)
+				order = 1000,
+				render = function()
+					return line.render(waiting)
+				end,
+			})
+			ctx:on("agent/approval-queue", function(ev)
+				waiting = {}
+				for i, o in ipairs(type(ev) == "table" and ev.pending or {}) do
+					waiting[i] = line.label_of(o)
+				end
 				ctx.ui:invalidate("agent-approvals")
+			end)
+			-- a widget's styles are resolved when it is drawn: redraw after theme-default re-applies
+			-- the theme (a new terminal background, `mare.o.flavor` / `mare.o.theme`; lower priority =
+			-- after it), so a visible line never keeps the old colors
+			local function retheme()
+				if waiting[1] then
+					ctx.ui:invalidate("agent-approvals")
+				end
 			end
-		end
-		ctx:on("ui/background", retheme, { priority = -100 })
-		ctx:on("option/changed", function(ev)
-			if type(ev) == "table" and (ev.name == "flavor" or ev.name == "theme") then
-				retheme()
-			end
-		end, { priority = -100 })
+			ctx:on("ui/background", retheme, { priority = -100 })
+			ctx:on("option/changed", function(ev)
+				if type(ev) == "table" and (ev.name == "flavor" or ev.name == "theme") then
+					retheme()
+				end
+			end, { priority = -100 })
+		end)
 	end,
 }

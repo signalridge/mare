@@ -259,8 +259,13 @@ local function setup_events(ctx, S)
 		end
 		ctx.ui:invalidate("left")
 	end)
-	if not ctx.permissions then
-		ctx:on("app/ready", function()
+	-- checked when the app is ready: on the cordis tree the optional permissions service may
+	-- start after this plugin
+	ctx:on("app/ready", function()
+		if ctx.permissions then
+			return
+		end
+		do
 			local policy = mare.proc.sandbox.current()
 			local WARN = policy
 					and ("Built-in permissions service is off: sandbox %s is active; built-in approvals are unavailable. Other policy hooks may apply."):format(
@@ -272,8 +277,8 @@ local function setup_events(ctx, S)
 			else
 				io.stderr:write("mare: warning: " .. WARN .. "\n")
 			end
-		end)
-	end
+		end
+	end)
 	ctx:on("workflow/changed", function(ev)
 		S.workflow = type(ev) == "table" and ev.enabled == true
 		ctx.ui:invalidate("left")

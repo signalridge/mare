@@ -69,23 +69,33 @@ return {
 	},
 	apply = function(ctx, cfg)
 		local git = require("statusline.git")
-		local partial = false
-		if ctx.permissions and ctx.permissions.is_partial then
-			local ok, current = pcall(function()
-				return ctx.permissions:is_partial()
-			end)
-			partial = ok and current == true
-		end
 		local S = {
 			shown = require("statusline.visibility").setup(ctx, cfg),
-			mode = ctx.permissions and ctx.permissions:preset() or "full-access",
-			partial = partial,
+			-- permissions and session are optional: their state is read when each comes up
+			-- (ctx:inject below), since on the cordis tree they may start after this plugin
+			mode = "full-access",
+			partial = false,
 			workflow = false,
-			ephemeral = (mare.args and mare.args.no_session or not ctx.session) and true or false,
+			ephemeral = true,
 			readonly_view = false,
 			jobs_running = {},
 			limits = nil,
 		}
+		ctx:inject({ "permissions" }, function(c)
+			local permissions = c.permissions
+			S.mode = permissions:preset() or "full-access"
+			if permissions.is_partial then
+				local ok, current = pcall(function()
+					return permissions:is_partial()
+				end)
+				S.partial = ok and current == true
+			end
+			ctx.ui:invalidate("left")
+		end)
+		ctx:inject({ "session" }, function()
+			S.ephemeral = (mare.args and mare.args.no_session) and true or false
+			ctx.ui:invalidate("left")
+		end)
 		local refresh_git = git.setup(ctx, cfg, S)
 		local helpers = require("statusline.bars").setup(ctx, cfg, S)
 		local run_external = require("statusline.external").setup(ctx, cfg, S)

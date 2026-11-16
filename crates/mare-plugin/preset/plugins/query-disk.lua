@@ -37,7 +37,12 @@ return {
 				["session.event_trace"] = source(mare.store.trace_event),
 			},
 		})
-		if ctx.session and ctx.session.live_snapshot and not (mare.args and mare.args.no_session) then
+		-- the live source follows the optional session service (a child fiber on the cordis tree,
+		-- where session may start after this plugin; its registration goes with the service)
+		ctx:inject({ "session" }, function(ctx)
+			if not ctx.session.live_snapshot or (mare.args and mare.args.no_session) then
+				return
+			end
 			local function live_source(execute)
 				return function(args, opts)
 					local call_opts = table.copy(opts or {})
@@ -61,6 +66,6 @@ return {
 					["session.event_trace"] = live_source(mare.store.trace_event),
 				},
 			})
-		end
+		end)
 	end,
 }
