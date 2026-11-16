@@ -473,8 +473,10 @@ async fn deferred_notify_runs_in_host_context_and_wakes_idle_agent() {
 
         let (out, wake_ctx_tool): (mlua::Value, String) = eval(
             &h,
-            r#"local watcher_tx, watcher_rx = mare.task.channel()
+            r#"local entered_tx, entered_rx = mare.task.channel()
+               local watcher_tx, watcher_rx = mare.task.channel()
                local tool_tx, tool_rx = mare.task.channel()
+               local changed_tx, changed_rx = mare.task.channel()
                local wake_ctx_tool = "not-called"
                local woken_tx, woken_rx = mare.task.channel()
                local off_start = C:on("agent/start", function()
@@ -503,6 +505,7 @@ async fn deferred_notify_runs_in_host_context_and_wakes_idle_agent() {
                    end,
                    wait = function(self, opts)
                        if opts and opts.timeout_ms ~= nil then
+                           entered_tx:send(true)
                            tool_rx:recv()
                        else
                            watcher_rx:recv()
@@ -519,21 +522,31 @@ async fn deferred_notify_runs_in_host_context_and_wakes_idle_agent() {
                })
                local off_chg = C:on("jobs/changed", function(ev)
                    if ev and ev.job and ev.job.id == job.id and ev.job.status == "completed" then
-                       tool_tx:send(true)
+                       changed_tx:send(true)
                    end
                end)
+               local reader_task = mare.task.spawn(function()
+                   return mare.exec.run({
+                       tool = "job_output",
+                       sandbox = { level = "read-only", network = false },
+                   }, function()
+                       return T:execute(nil, {
+                           id = "t-partial",
+                           name = "job_output",
+                           arguments = { job_id = job.id, wait = true, timeout_ms = 2000, max_bytes = 5 },
+                       }, {})
+                   end)
+               end)
+               entered_rx:recv()
+               assert((job.reading or 0) > 0, "expected job.reading > 0 inside with_reader")
                exited = true
                watcher_tx:send(true)
-               local out = mare.exec.run({
-                   tool = "job_output",
-                   sandbox = { level = "read-only", network = false },
-               }, function()
-                   return T:execute(nil, {
-                       id = "t-partial",
-                       name = "job_output",
-                       arguments = { job_id = job.id, wait = true, timeout_ms = 2000, max_bytes = 5 },
-                   }, {})
-               end)
+               changed_rx:recv()
+               mare.task.sleep(30)
+               assert(not job.notified, "notify fired while job_output was still inside with_reader")
+               assert(wake_ctx_tool == "not-called", "agent/start fired while still inside with_reader: " .. wake_ctx_tool)
+               tool_tx:send(true)
+               local out = reader_task:wait()
                woken_rx:recv()
                off_chg()
                off_start()
