@@ -219,11 +219,17 @@ async fn serve(tx: mpsc::UnboundedSender<Req>) -> agent_client_protocol::Result<
                     value: req.value,
                     reply: rtx,
                 });
-                match rrx.await {
-                    Ok(Ok(opts)) => responder.respond(SetSessionConfigOptionResponse::new(opts)),
-                    Ok(Err(e)) => responder.respond_with_error(e.into_rpc()),
-                    Err(_) => channel_closed(responder),
-                }
+                // the connection dispatches incoming messages one handler at a time: await the
+                // result in a separate task so a slow config switch (e.g. compaction on model
+                // change) never blocks other sessions' requests, approvals, or cancel
+                tokio::spawn(async move {
+                    let _ = match rrx.await {
+                        Ok(Ok(opts)) => responder.respond(SetSessionConfigOptionResponse::new(opts)),
+                        Ok(Err(e)) => responder.respond_with_error(e.into_rpc()),
+                        Err(_) => channel_closed(responder),
+                    };
+                });
+                Ok(())
             },
             agent_client_protocol::on_receive_request!(),
         )
@@ -378,9 +384,27 @@ async fn start_host(
     Ok(host)
 }
 
+type ConfigMutation = (String, SessionConfigOptionValue, oneshot::Sender<Result<Vec<SessionConfigOption>, AcpErr>>);
+
 struct SessionEntry {
     host: Arc<Host>,
     cancel: CancellationToken,
+    config_tx: mpsc::UnboundedSender<ConfigMutation>,
+}
+
+impl SessionEntry {
+    fn new(host: Arc<Host>, cancel: CancellationToken) -> Self {
+        let (config_tx, mut config_rx) = mpsc::unbounded_channel::<ConfigMutation>();
+        let cfg_host = host.clone();
+        // Serialize config mutations per session in receive order without blocking other sessions.
+        tokio::task::spawn_local(async move {
+            while let Some((config_id, value, reply)) = config_rx.recv().await {
+                let res = set_config_option(&cfg_host, &config_id, &value).await.map_err(AcpErr::InvalidParams);
+                let _ = reply.send(res);
+            }
+        });
+        Self { host, cancel, config_tx }
+    }
 }
 
 async fn session_id_of(host: &Host) -> Option<String> {
@@ -456,7 +480,7 @@ pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
                             continue;
                         }
                         let cfg_opts = config_options(&host).await;
-                        sessions.insert(id.clone(), SessionEntry { host, cancel });
+                        sessions.insert(id.clone(), SessionEntry::new(host, cancel));
                         let _ = reply.send(Ok((id, cfg_opts)));
                     }
                     Err(e) => {
@@ -515,7 +539,7 @@ pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
                             continue;
                         }
                         let cfg_opts = config_options(&host).await;
-                        sessions.insert(session_id, SessionEntry { host, cancel });
+                        sessions.insert(session_id, SessionEntry::new(host, cancel));
                         let _ = reply.send(Ok(cfg_opts));
                     }
                     Err(e) => {
@@ -555,11 +579,9 @@ pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
                     let _ = reply.send(Err(AcpErr::InvalidParams(format!("unknown session `{session}`"))));
                     continue;
                 };
-                let host = entry.host.clone();
-                tokio::task::spawn_local(async move {
-                    let res = set_config_option(&host, &config_id, &value).await.map_err(AcpErr::InvalidParams);
-                    let _ = reply.send(res);
-                });
+                if let Err(mpsc::error::SendError((_, _, reply))) = entry.config_tx.send((config_id, value, reply)) {
+                    let _ = reply.send(Err(AcpErr::Internal("session config worker closed".into())));
+                }
             }
             Req::Prompt { session, text, images, content, updates, reply } => {
                 let Some(entry) = sessions.get(&session) else {

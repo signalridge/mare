@@ -1306,3 +1306,130 @@ fn acp_set_config_option_is_session_scoped_and_resumable() {
     let _ = child.kill();
     let _ = child.wait();
 }
+
+#[test]
+fn acp_slow_set_config_option_does_not_block_other_session_or_reorder_same_session() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::time::{Duration, Instant};
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+
+    let home = tempfile::tempdir().unwrap();
+    let faux_path = home.path().join("faux.json");
+    std::fs::write(&faux_path, json!([{ "text": "x".repeat(4000), "delay_ms": 20 }]).to_string()).unwrap();
+
+    let plugin_dir = home.path().join("config/plugins");
+    std::fs::create_dir_all(&plugin_dir).unwrap();
+    std::fs::write(
+        plugin_dir.join("slow_switch.lua"),
+        format!(
+            r#"return {{
+  name = "slow-switch",
+  apply = function(C)
+    C:on("model/changed", function()
+      if mare.fs.exists(mare.cwd .. "/.slow-switch") then
+        mare.http.request({{
+          url = "http://127.0.0.1:{port}/barrier",
+          timeout_ms = 30000,
+        }})
+      end
+    end, {{ timeout_ms = false }})
+  end,
+}}"#
+        ),
+    )
+    .unwrap();
+
+    let dir_a = tempfile::tempdir().unwrap();
+    let dir_b = tempfile::tempdir().unwrap();
+    let cwd_a = dunce::canonicalize(dir_a.path()).unwrap();
+    let cwd_b = dunce::canonicalize(dir_b.path()).unwrap();
+    std::fs::write(cwd_a.join(".slow-switch"), "1").unwrap();
+
+    let mut child = mare_cmd()
+        .args(["--model", "faux/echo", "--permission", "read-only", "--approval-policy", "ask", "acp"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &faux_path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    let mut rpc = TimedLineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let _ = rpc.call("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
+
+    let s_a =
+        rpc.call("session/new", json!({ "cwd": cwd_a, "mcpServers": [] }), |_| json!(null))["result"]["sessionId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+    let s_b =
+        rpc.call("session/new", json!({ "cwd": cwd_b, "mcpServers": [] }), |_| json!(null))["result"]["sessionId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+    // Start a slow streaming prompt on session B and wait until it is actively streaming.
+    let prompt_b_id =
+        rpc.request("session/prompt", json!({ "sessionId": s_b, "prompt": [{ "type": "text", "text": "slow b" }] }));
+    let stream_deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let m = rpc.read_timeout(stream_deadline).unwrap();
+        if m["method"] == "session/update"
+            && m["params"]["sessionId"] == s_b
+            && m["params"]["update"]["content"]["text"].as_str().is_some_and(|t| t.starts_with('x'))
+        {
+            break;
+        }
+    }
+
+    // Start a slow model switch on session A; its model/changed hook will block on the HTTP barrier.
+    let set_a1_id = rpc
+        .request("session/set_config_option", json!({ "sessionId": s_a, "configId": "model", "value": "faux/echo" }));
+    let (mut barrier1_stream, _) = listener.accept().unwrap();
+    let mut req_buf = [0u8; 512];
+    let _ = barrier1_stream.read(&mut req_buf);
+
+    // Queue a second config mutation on session A while the first is still pending.
+    let set_a2_id = rpc
+        .request("session/set_config_option", json!({ "sessionId": s_a, "configId": "model", "value": "faux/echo" }));
+
+    // While session A's switch is still pending:
+    // 1. Session B's session/cancel must be dispatched promptly and cancel session B's prompt.
+    rpc.send(json!({ "jsonrpc": "2.0", "method": "session/cancel", "params": { "sessionId": s_b } }));
+    let cancel_res = rpc
+        .wait_timeout(prompt_b_id, Duration::from_secs(5), |_| json!(null))
+        .expect("session/cancel for session B must not be blocked by session A's slow set_config_option");
+    assert_eq!(cancel_res["result"]["stopReason"], "cancelled", "{cancel_res}");
+
+    // 2. Session A's second config mutation must remain serialized behind the first (must not hit barrier yet).
+    listener.set_nonblocking(true).unwrap();
+    let second_accept = listener.accept();
+    assert!(
+        matches!(second_accept, Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock),
+        "second set_config_option on session A must wait for the first to finish"
+    );
+    listener.set_nonblocking(false).unwrap();
+
+    // Release the first barrier; first switch completes, then the second hits the barrier.
+    barrier1_stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").unwrap();
+    drop(barrier1_stream);
+
+    let set_a1_resp = rpc.wait_timeout(set_a1_id, Duration::from_secs(5), |_| json!(null)).unwrap();
+    assert!(set_a1_resp["result"]["configOptions"].is_array(), "{set_a1_resp}");
+
+    let (mut barrier2_stream, _) = listener.accept().unwrap();
+    let _ = barrier2_stream.read(&mut req_buf);
+    barrier2_stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").unwrap();
+    drop(barrier2_stream);
+
+    let set_a2_resp = rpc.wait_timeout(set_a2_id, Duration::from_secs(5), |_| json!(null)).unwrap();
+    assert!(set_a2_resp["result"]["configOptions"].is_array(), "{set_a2_resp}");
+
+    drop(rpc);
+    let _ = child.kill();
+    let _ = child.wait();
+}
