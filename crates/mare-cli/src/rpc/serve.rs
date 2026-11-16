@@ -589,6 +589,9 @@ mod resource_limit_tests;
 mod custom_messages_tests;
 
 #[cfg(test)]
+#[path = "approval_timeout_tests.rs"]
+mod approval_timeout_tests;
+#[cfg(test)]
 #[path = "hook_number_tests.rs"]
 mod hook_number_tests;
 #[cfg(test)]

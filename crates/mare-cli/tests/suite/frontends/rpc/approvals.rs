@@ -52,7 +52,9 @@ fn rpc_approval_waits_and_abort_cancels_by_request_id() {
     };
     // The property is that the request outlives callbackTimeoutMs (30 ms) and ends only by the
     // abort: watch the stream for 60 ms (sleep-ok: the window *is* the timeout under test), then
-    // round-trip state.get to prove the approval is still pending before aborting.
+    // round-trip state.get to see the turn still busy before aborting. That the forwarded
+    // approval ignores callbackTimeoutMs regardless of scheduling is proven with a paused clock
+    // in src/rpc/approval_timeout_tests.rs.
     let past_callback_timeout = Instant::now() + Duration::from_millis(60);
     while let Some(remaining) = past_callback_timeout.checked_duration_since(Instant::now()) {
         match rx.recv_timeout(remaining) {
@@ -70,6 +72,9 @@ fn rpc_approval_waits_and_abort_cancels_by_request_id() {
         assert_ne!(m["method"], "$/cancelRequest", "approval.request was cancelled before abort");
         assert!(!(m["method"] == "event" && m["params"]["type"] == "agent/end"), "the turn ended before abort");
         if m["id"] == 99 {
+            assert!(m.get("error").is_none(), "{m}");
+            assert_eq!(m["result"]["busy"], true, "the turn must still wait for the approval: {m}");
+            assert_eq!(m["result"]["turn_cancelled"], false, "{m}");
             break;
         }
     }
