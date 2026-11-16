@@ -606,27 +606,22 @@ pub(crate) fn mark_arguments(lua: &Lua, spec: &MethodSpec, args: &mlua::MultiVal
                 }
             }
             None => {
-                if let Value::Table(options) = value {
+                // the opts table as a whole: its fields' shaped values (callbacks stay out). As a
+                // whole, the same table also passed in another place for other shapes is found
+                // and the call refused (a top-level value has no parent to copy it in)
+                if let (Value::Table(options), Some(object)) = (value, object.as_object()) {
+                    let mut fields = serde_json::Map::new();
                     for pair in options.clone().pairs::<Value, Value>() {
-                        let (key, field) = pair?;
-                        if let (Value::String(key), Some(object)) = (&key, object.as_object())
-                            && let Some(shaped) = object.get(key.to_str()?.as_ref() as &str)
-                        {
-                            // a field of opts: shared with another place, it gets its own copy
-                            if mare_shared::lua::apply_shape_with(lua, &field, shaped, &mut marks).is_err() {
-                                let wrapper = lua.create_table()?;
-                                wrapper.raw_set("v", field.clone())?;
-                                let shaped = serde_json::json!({ "v": shaped });
-                                mare_shared::lua::apply_shape_with(
-                                    lua,
-                                    &Value::Table(wrapper.clone()),
-                                    &shaped,
-                                    &mut marks,
-                                )?;
-                                options.raw_set(key.clone(), wrapper.raw_get::<Value>("v")?)?;
+                        if let (Value::String(key), _) = pair? {
+                            let key = key.to_str()?.to_string();
+                            if !spec.order.contains(&key)
+                                && let Some(shaped) = object.get(&key)
+                            {
+                                fields.insert(key, shaped.clone());
                             }
                         }
                     }
+                    mare_shared::lua::apply_shape_with(lua, value, &Json::Object(fields), &mut marks)?;
                 }
             }
         }

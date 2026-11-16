@@ -627,6 +627,10 @@ async fn empty_tables_take_the_shape_the_contract_declares() {
                 shared = function() local x = {} return { data = x, meta = x } end,
                 -- a shared non-empty parent whose empty field needs a different shape in each place
                 nested = function() local p = { item = {} } return { a = p, b = p } end,
+                alias_in = function(_, _, a, opts)
+                    RECEIVED = mare.json.encode({ a = a, b = opts.b })
+                    return 'ok'
+                end,
                 nested_in = function(_, _, a, opts)
                     RECEIVED = mare.json.encode({ a = a, b = opts.b })
                     return 'ok'
@@ -640,6 +644,10 @@ async fn empty_tables_take_the_shape_the_contract_declares() {
                 list = { doc = 'l', expose = 'both', result = list },
                 shared = { doc = 's', expose = 'both', result = list },
                 nested = { doc = 'n', expose = 'both', result = pair },
+                alias_in = { doc = 'a', expose = 'both', order = { 'a', '...' }, result = { type = 'string' },
+                    params = { type = 'object', properties = {
+                        a = { type = 'object', properties = { b = { type = 'array' } }, required = { 'b' } },
+                        b = { type = 'object' } }, required = { 'a', 'b' }, additionalProperties = false } },
                 nested_in = { doc = 'n', expose = 'both', order = { 'a', '...' }, result = { type = 'string' },
                     params = { type = 'object', properties = { a = pair.properties.a, b = pair.properties.b },
                         required = { 'a', 'b' }, additionalProperties = false } },
@@ -677,6 +685,15 @@ async fn empty_tables_take_the_shape_the_contract_declares() {
             serde_json::from_str::<serde_json::Value>(&nested_in).unwrap(),
             json!({ "a": { "item": [] }, "b": { "item": {} } })
         );
+        // the positional argument and the opts table are one table needing different shapes:
+        // nothing can be delivered right, so the call is refused before the provider runs (b27a)
+        let same: String = eval(
+            &host,
+            "RECEIVED = nil local p = { b = {} } \
+             local ok = pcall(P.alias_in, P, p, p) return tostring(ok) .. '|' .. tostring(RECEIVED)",
+        )
+        .await;
+        assert_eq!(same, "false|nil");
         // a JSON caller: arrays where the schema says array, objects where it says object; the
         // untyped field keeps the old encoding (an empty table is an object)
         let listed: String = eval(&host, "return mare.json.encode(C:call_service('shape', 'list', {}))").await;
