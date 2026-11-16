@@ -124,6 +124,7 @@ rand = "0.10"
 dirs = "7.0"
 tempfile = "3.27"
 insta = { version = "1.49", default-features = false } # snapshot tests (dev only)
+pretty_assertions = "1.4" # readable diffs in test assertions (dev only)
 # SKILL.md / prompt-template frontmatter (SPEC §5.5): YAML 1.2, pure safe Rust, MIT OR Apache-2.0
 yaml-rust2 = { version = "0.13", default-features = false }
 rmcp = { version = "3.9", default-features = false }

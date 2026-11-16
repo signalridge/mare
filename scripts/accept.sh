@@ -14,7 +14,7 @@ if [ -n "${MARE_ACCEPT_LEGACY_TMP_DIR+x}" ]; then
 fi
 
 # Required tools checked upfront (never silently skipped).
-REQUIRED_TOOLS_COMMON="cargo-nextest cargo-deny stylua python3"
+REQUIRED_TOOLS_COMMON="cargo-nextest cargo-deny stylua python3 node"
 REQUIRED_TOOLS_UNIX="lua-language-server ast-grep lua"
 
 accept_mode="standard"
@@ -241,6 +241,17 @@ check_required_tools() {
 			versions="$versions; $ver"
 		fi
 	done
+	# aimock (tests/common/aimock.rs) must be installed at the lockfile's version
+	if have node && ! node -e '
+		const fs = require("fs"), d = "crates/mare-cli/tests/aimock";
+		const want = JSON.parse(fs.readFileSync(d + "/package-lock.json")).packages["node_modules/@copilotkit/aimock"].version;
+		let got = "missing";
+		try { got = JSON.parse(fs.readFileSync(d + "/node_modules/@copilotkit/aimock/package.json")).version } catch {}
+		if (got !== want) { console.error("aimock " + got + ", lockfile " + want); process.exit(1) }
+	'; then
+		echo "accept: aimock is not installed at the pinned version (run: npm ci --prefix crates/mare-cli/tests/aimock)" >&2
+		missing=1
+	fi
 	printf '%s' "$versions" >"$work/tools"
 	return "$missing"
 }

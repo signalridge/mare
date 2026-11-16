@@ -1,0 +1,9 @@
+{
+  "name": "mare-test-aimock",
+  "private": true,
+  "description": "Pinned aimock (model-provider mock server) for mare-cli integration tests; see tests/common/aimock.rs",
+  "license": "MIT",
+  "dependencies": {
+    "@copilotkit/aimock": "1.48.0"
+  }
+}
