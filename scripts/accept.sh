@@ -443,7 +443,8 @@ if should_run "new sleeps"; then
 				elif sleep_base=$(resolve_sleep_base); then
 					step "new sleeps" python3 scripts/check_new_sleeps.py --base "$sleep_base"
 				else
-					step "new sleeps" python3 scripts/check_new_sleeps.py
+					partial=1
+					na "new sleeps" "unable to infer diff base on main; pass --sleep-base REV"
 				fi
 				;;
 		esac

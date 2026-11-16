@@ -824,32 +824,66 @@ class AcceptanceCounterProofTests(unittest.TestCase):
             self.assertIn("| ui ratchet lint | warn |", result.stdout)
             self.assertIn(": PASS", result.stdout)
 
+    def _setup_sleep_gate_repo(self, root: Path, *, include_justfile: bool = False):
+        scripts = root / "scripts"
+        scripts.mkdir()
+        if include_justfile:
+            shutil.copyfile(
+                Path(__file__).resolve().parent.parent / "justfile", root / "justfile"
+            )
+        shutil.copyfile(Path(__file__).with_name("accept.sh"), scripts / "accept.sh")
+        shutil.copyfile(
+            Path(__file__).with_name("check_new_sleeps.py"),
+            scripts / "check_new_sleeps.py",
+        )
+        (scripts / "check_test_flags.sh").write_text("exit 0\n")
+        for py_name in (
+            "check_lua_public_api.py",
+            "check_seams.py",
+            "check_file_size.py",
+            "test_accept.py",
+            "test_gen_docs.py",
+            "check_commit_evidence.py",
+            "check_ui_ratchet.py",
+            "gen_options.py",
+            "gen_docs.py",
+            "check_coverage_floors.py",
+            "check_spec_rules.py",
+        ):
+            (scripts / py_name).write_text("import sys; sys.exit(0)\n")
+        pty_test = root / "crates" / "mare-cli" / "tests" / "test_pty_cleanup.py"
+        pty_test.parent.mkdir(parents=True)
+        pty_test.write_text("import sys; sys.exit(0)\n")
+
+        commands = root / "bin"
+        commands.mkdir()
+        for name in (
+            "cargo-nextest",
+            "cargo-deny",
+            "stylua",
+            "lua-language-server",
+            "ast-grep",
+            "lua",
+        ):
+            command = commands / name
+            command.write_text("#!/bin/sh\nexit 0\n")
+            command.chmod(0o755)
+        cargo = commands / "cargo"
+        cargo.write_text(
+            "#!/bin/sh\n"
+            'case "$1" in build*) b="$CARGO_TARGET_DIR/debug/mare"; mkdir -p "${b%/*}"; '
+            'printf "#!/bin/sh\\nexit 0\\n" >"$b"; chmod +x "$b"; '
+            'printf \'{"reason":"compiler-artifact","target":{"kind":["bin"],"crate_types":["bin"],"name":"mare"},"executable":"%s"}\\n\' "$b";; esac\n'
+            "exit 0\n"
+        )
+        cargo.chmod(0o755)
+        return commands
+
     @unittest.skipIf(WINDOWS, "new sleeps git diff gate is Unix-only in accept.sh")
     def test_new_sleeps_gate_catches_committed_sleep_on_branch_and_main(self):
         with tempfile.TemporaryDirectory() as root:
             root = Path(root)
-            scripts = root / "scripts"
-            scripts.mkdir()
-            shutil.copyfile(
-                Path(__file__).with_name("accept.sh"), scripts / "accept.sh"
-            )
-            shutil.copyfile(
-                Path(__file__).with_name("check_new_sleeps.py"),
-                scripts / "check_new_sleeps.py",
-            )
-            (scripts / "check_test_flags.sh").write_text("exit 0\n")
-            (scripts / "check_lua_public_api.py").write_text("import sys; sys.exit(0)\n")
-            (scripts / "test_accept.py").write_text("import sys; sys.exit(0)\n")
-            pty_test = root / "crates" / "mare-cli" / "tests" / "test_pty_cleanup.py"
-            pty_test.parent.mkdir(parents=True)
-            pty_test.write_text("import sys; sys.exit(0)\n")
-
-            commands = root / "bin"
-            commands.mkdir()
-            for name in ("cargo", "cargo-nextest", "cargo-deny", "stylua"):
-                command = commands / name
-                command.write_text("#!/bin/sh\nexit 0\n")
-                command.chmod(0o755)
+            commands = self._setup_sleep_gate_repo(root)
 
             subprocess.run(
                 ["git", "init", "-b", "main", str(root)],
@@ -923,13 +957,16 @@ class AcceptanceCounterProofTests(unittest.TestCase):
                         timeout=15,
                     )
                     output = result.stdout + result.stderr
-                    self.assertNotEqual(result.returncode, 0, output)
-                    self.assertIn("| new sleeps | FAIL |", output)
                     if branch == "feat":
+                        self.assertNotEqual(result.returncode, 0, output)
+                        self.assertIn("| new sleeps | FAIL |", output)
                         self.assertIn("scripts/check_new_sleeps.py --base ", output)
                         self.assertIn("crates/mare-cli/tests/suite/sample.rs:2:", output)
                     else:
-                        self.assertIn("unable to infer diff base", output)
+                        self.assertEqual(result.returncode, 0, output)
+                        self.assertNotIn(": PASS", output)
+                        self.assertIn(": PARTIAL", output)
+                        self.assertIn("| new sleeps | n/a (", output)
 
             # Multi-commit FF on main: commit 1 has bare sleep, commit 2 is clean.
             base_sha = subprocess.check_output(
@@ -971,7 +1008,7 @@ class AcceptanceCounterProofTests(unittest.TestCase):
             self.assertIn("| new sleeps | FAIL |", output)
 
             # When both main and origin/main are at HEAD, accept.sh without explicit base
-            # must fail/report incomplete rather than silently falling back to HEAD~1 and passing.
+            # must report PARTIAL/incomplete rather than silently falling back to HEAD~1 and passing.
             head_sha = subprocess.check_output(
                 ["git", "-C", str(root), "rev-parse", "HEAD"], text=True
             ).strip()
@@ -996,10 +1033,10 @@ class AcceptanceCounterProofTests(unittest.TestCase):
                 timeout=15,
             )
             out_ambiguous = res_ambiguous.stdout + res_ambiguous.stderr
-            self.assertNotEqual(res_ambiguous.returncode, 0, out_ambiguous)
+            self.assertEqual(res_ambiguous.returncode, 0, out_ambiguous)
             self.assertNotIn(": PASS", out_ambiguous)
-            self.assertIn("| new sleeps | FAIL |", out_ambiguous)
-            self.assertIn("unable to infer diff base", out_ambiguous)
+            self.assertIn(": PARTIAL", out_ambiguous)
+            self.assertIn("| new sleeps | n/a (", out_ambiguous)
 
             # Even without origin/main, explicit --sleep-base and MARE_SLEEP_BASE catch commit 1.
             subprocess.run(
@@ -1034,6 +1071,145 @@ class AcceptanceCounterProofTests(unittest.TestCase):
                     )
                     self.assertIn("crates/mare-cli/tests/suite/sample.rs:2:", out)
                     self.assertIn("| new sleeps | FAIL |", out)
+
+    @unittest.skipIf(WINDOWS, "new sleeps git diff gate is Unix-only in accept.sh")
+    def test_just_accept_and_accept_remote_sleep_base_entrypoints(self):
+        just_bin = shutil.which("just")
+        if just_bin is None:
+            self.skipTest("just is not installed")
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root)
+            commands = self._setup_sleep_gate_repo(root, include_justfile=True)
+            ssh_log = root / "ssh.log"
+            fake_ssh = commands / "ssh"
+            fake_ssh.write_text(
+                "#!/bin/sh\n"
+                "shift\n"
+                f'printf "%s\\n" "$*" >> "{ssh_log}"\n'
+                'exec "$@"\n'
+            )
+            fake_ssh.chmod(0o755)
+
+            subprocess.run(
+                ["git", "init", "-b", "main", str(root)],
+                check=True,
+                stdout=subprocess.PIPE,
+            )
+            subprocess.run(
+                ["git", "-C", str(root), "config", "user.email", "test@example.com"],
+                check=True,
+            )
+            subprocess.run(
+                ["git", "-C", str(root), "config", "user.name", "Test"],
+                check=True,
+            )
+
+            test_file = root / "crates" / "mare-cli" / "tests" / "suite" / "sample.rs"
+            test_file.parent.mkdir(parents=True)
+            test_file.write_text("fn ok() {}\n")
+            subprocess.run(["git", "-C", str(root), "add", "."], check=True)
+            subprocess.run(
+                ["git", "-C", str(root), "commit", "-m", "base"],
+                check=True,
+                stdout=subprocess.PIPE,
+            )
+            base_sha = subprocess.check_output(
+                ["git", "-C", str(root), "rev-parse", "HEAD"], text=True
+            ).strip()
+
+            test_file.write_text(
+                "fn ok() {\n    std::thread::sleep(Duration::from_millis(5));\n}\n"
+            )
+            subprocess.run(["git", "-C", str(root), "add", "."], check=True)
+            subprocess.run(
+                ["git", "-C", str(root), "commit", "-m", "add bare sleep"],
+                check=True,
+                stdout=subprocess.PIPE,
+            )
+
+            env = dict(
+                os.environ,
+                HOME=shell_path(root / "home"),
+                PATH=os.pathsep.join((str(commands), os.environ["PATH"])),
+                CARGO_TARGET_DIR=shell_path(root / "target"),
+                MARE_ACCEPT_MIN_FREE_GB="0",
+            )
+            env.pop("MARE_SLEEP_BASE", None)
+
+            # `just accept` on main==HEAD without origin/main reports PARTIAL (never exit 2 FAIL or PASS).
+            res_default = subprocess.run(
+                [just_bin, "accept"],
+                cwd=root,
+                check=False,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            out_default = res_default.stdout + res_default.stderr
+            self.assertEqual(res_default.returncode, 0, out_default)
+            self.assertNotIn(": PASS", out_default)
+            self.assertIn(": PARTIAL", out_default)
+            self.assertIn("| new sleeps | n/a (", out_default)
+
+            # `just accept --sleep-base <base_sha>` passes the base and catches the sleep.
+            res_flag = subprocess.run(
+                [just_bin, "accept", "--sleep-base", base_sha],
+                cwd=root,
+                check=False,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            out_flag = res_flag.stdout + res_flag.stderr
+            self.assertNotEqual(res_flag.returncode, 0, out_flag)
+            self.assertIn(f"scripts/check_new_sleeps.py --base {base_sha}", out_flag)
+            self.assertIn("crates/mare-cli/tests/suite/sample.rs:2:", out_flag)
+            self.assertIn("| new sleeps | FAIL |", out_flag)
+
+            # `just accept-remote` without base reports PARTIAL; with --sleep-base or MARE_SLEEP_BASE forwards it.
+            res_remote_default = subprocess.run(
+                [just_bin, "accept-remote", "testhost", str(root)],
+                cwd=root,
+                check=False,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            out_remote_default = res_remote_default.stdout + res_remote_default.stderr
+            self.assertEqual(res_remote_default.returncode, 0, out_remote_default)
+            self.assertIn(": PARTIAL", out_remote_default)
+            self.assertNotIn(": PASS", out_remote_default)
+
+            for label, cmd, extra_env in (
+                (
+                    "remote-flag",
+                    [just_bin, "accept-remote", "testhost", str(root), "--sleep-base", base_sha],
+                    {},
+                ),
+                (
+                    "remote-env",
+                    [just_bin, "accept-remote", "testhost", str(root)],
+                    {"MARE_SLEEP_BASE": base_sha},
+                ),
+            ):
+                with self.subTest(override=label):
+                    res_remote = subprocess.run(
+                        cmd,
+                        cwd=root,
+                        check=False,
+                        env=dict(env, **extra_env),
+                        capture_output=True,
+                        text=True,
+                        timeout=15,
+                    )
+                    out_remote = res_remote.stdout + res_remote.stderr
+                    self.assertNotEqual(res_remote.returncode, 0, out_remote)
+                    self.assertIn(f"--sleep-base {base_sha}", ssh_log.read_text())
+                    self.assertIn("crates/mare-cli/tests/suite/sample.rs:2:", out_remote)
+                    self.assertIn("| new sleeps | FAIL |", out_remote)
 
     def test_no_git_never_reports_pass(self):
         for with_git_dir in (True, False):

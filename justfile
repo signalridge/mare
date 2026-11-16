@@ -50,7 +50,7 @@ accept *args:
 
 # run `just accept` on a remote over ssh (host = ssh alias, dir = its mare checkout) and copy the
 # remote's section into the local acceptance file; e.g. `just accept-remote win 'C:/src/mare'`
-accept-remote host dir=env_var_or_default("MARE_REMOTE_DIR", ""):
+accept-remote host dir=env_var_or_default("MARE_REMOTE_DIR", "") *args:
     #!/usr/bin/env sh
     set -eu
     [ -n "{{dir}}" ] || { echo "usage: just accept-remote HOST DIR (or set MARE_REMOTE_DIR)" >&2; exit 2; }
@@ -58,7 +58,17 @@ accept-remote host dir=env_var_or_default("MARE_REMOTE_DIR", ""):
     mkdir -p "$out"
     tmp=$(mktemp "${TMPDIR:-/tmp}/mare-accept-remote.XXXXXX")
     trap 'rm -f "$tmp"' EXIT
-    { ssh "{{host}}" just --justfile "{{dir}}/justfile" --working-directory "{{dir}}" accept; echo $? > "$tmp.rc"; } | tee "$tmp"
+    has_sleep_base=0
+    for arg in {{args}}; do
+        case "$arg" in
+            --sleep-base|--sleep-base=*) has_sleep_base=1 ;;
+        esac
+    done
+    if [ "$has_sleep_base" -eq 0 ] && [ -n "${MARE_SLEEP_BASE:-}" ]; then
+        { ssh "{{host}}" just --justfile "{{dir}}/justfile" --working-directory "{{dir}}" accept --sleep-base "$MARE_SLEEP_BASE" {{args}}; echo $? > "$tmp.rc"; } | tee "$tmp"
+    else
+        { ssh "{{host}}" just --justfile "{{dir}}/justfile" --working-directory "{{dir}}" accept {{args}}; echo $? > "$tmp.rc"; } | tee "$tmp"
+    fi
     rc=$(cat "$tmp.rc")
     rm -f "$tmp.rc"
     awk '/<!-- accept-section-begin -->/ {p=1} p {print} /<!-- accept-section-end -->/ {p=0}' "$tmp" >> "$out/$(date +%Y-%m-%d).md"
