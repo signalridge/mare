@@ -62,7 +62,11 @@ pub fn types_texts() -> Vec<(&'static str, std::borrow::Cow<'static, str>)> {
         ("mare/services/approvals.lua", mare_macro::preset_text!("types/mare/services/approvals.lua")),
         ("mare/services/agent.lua", mare_macro::preset_text!("types/mare/services/agent.lua")),
         ("mare/services/ctx.lua", mare_macro::preset_text!("types/mare/services/ctx.lua")),
-        ("mare/services/contracts.lua", mare_macro::preset_text!("types/mare/services/contracts.lua")),
+        ("mare/services/contracts/schema.lua", mare_macro::preset_text!("types/mare/services/contracts/schema.lua")),
+        ("mare/services/contracts/llm.lua", mare_macro::preset_text!("types/mare/services/contracts/llm.lua")),
+        ("mare/services/contracts/names.lua", mare_macro::preset_text!("types/mare/services/contracts/names.lua")),
+        ("mare/services/contracts/theme.lua", mare_macro::preset_text!("types/mare/services/contracts/theme.lua")),
+        ("mare/services/contracts/usage.lua", mare_macro::preset_text!("types/mare/services/contracts/usage.lua")),
         ("mare/services/extras.lua", mare_macro::preset_text!("types/mare/services/extras.lua")),
         ("mare/services/llm.lua", mare_macro::preset_text!("types/mare/services/llm.lua")),
         ("mare/services/llm.gen.lua", mare_macro::preset_text!("types/mare/services/llm.gen.lua")),
@@ -91,7 +95,24 @@ pub fn types_texts() -> Vec<(&'static str, std::borrow::Cow<'static, str>)> {
 
 /// Built-in service method contracts, loaded by the host before plugin activation.
 pub fn service_contracts_lua() -> std::borrow::Cow<'static, str> {
-    mare_macro::preset_text!("types/mare/services/contracts.lua")
+    use std::fmt::Write as _;
+    // one manifest from the per-service files: schema.lua's helpers and types are passed to each
+    let schema = mare_macro::preset_text!("types/mare/services/contracts/schema.lua");
+    let parts = [
+        mare_macro::preset_text!("types/mare/services/contracts/names.lua"),
+        mare_macro::preset_text!("types/mare/services/contracts/theme.lua"),
+        mare_macro::preset_text!("types/mare/services/contracts/llm.lua"),
+        mare_macro::preset_text!("types/mare/services/contracts/usage.lua"),
+    ];
+    let mut chunk = format!("local S = (function(...)\n{schema}\nend)()\nlocal contracts = {{}}\n");
+    for part in parts {
+        let _ = writeln!(
+            chunk,
+            "for name, contract in pairs((function(...)\n{part}\nend)(S)) do\n  assert(contracts[name] == nil, 'contract ' .. name .. ' is declared twice')\n  contracts[name] = contract\nend"
+        );
+    }
+    chunk.push_str("return contracts\n");
+    std::borrow::Cow::Owned(chunk)
 }
 
 pub struct Env {

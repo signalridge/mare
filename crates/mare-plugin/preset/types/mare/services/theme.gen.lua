@@ -1,5 +1,5 @@
 ---@meta _
--- GENERATED from types/mare/services/contracts.lua (service `theme`): do not edit.
+-- GENERATED from types/mare/services/contracts/theme.lua (service `theme`): do not edit.
 -- Regenerate: UPDATE_GENERATED=1 cargo test -p mare-cli generated_luals_are_current
 
 ---@class mare.ThemeService
