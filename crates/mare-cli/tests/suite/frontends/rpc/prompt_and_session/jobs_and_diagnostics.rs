@@ -94,9 +94,14 @@ fn read_stderr_bounded(mut err: std::process::ChildStderr, timeout: std::time::D
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
         }
     }
+    const TIMEOUT_MARKER: &str = "\n[stderr read timed out]";
     let mut s = String::from_utf8_lossy(&out).into_owned();
+    let max_body = if timed_out { MAX_BYTES.saturating_sub(TIMEOUT_MARKER.len()) } else { MAX_BYTES };
+    if s.len() > max_body {
+        s.truncate(s.floor_char_boundary(max_body));
+    }
     if timed_out {
-        s.push_str("\n[stderr read timed out]");
+        s.push_str(TIMEOUT_MARKER);
     }
     s
 }
@@ -312,6 +317,49 @@ fn read_stderr_bounded_enforces_timeout_and_byte_cap() {
     let _ = noisy.wait();
     assert_eq!(capped.len(), 64 * 1024, "expected 64 KiB cap, got {} bytes", capped.len());
     assert!(!capped.contains("[stderr read timed out]"), "byte-capped read should stop without timeout marker");
+}
+
+#[cfg(unix)]
+#[test]
+fn read_stderr_bounded_caps_non_utf8_and_multibyte_boundaries_within_64_kib() {
+    let mut non_utf8 = std::process::Command::new("sh")
+        .args(["-c", "LC_ALL=C head -c 80000 /dev/zero | LC_ALL=C tr '\\0' '\\377' >&2"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let capped_non_utf8 = read_stderr_bounded(non_utf8.stderr.take().unwrap(), std::time::Duration::from_secs(2));
+    let _ = non_utf8.wait();
+    assert!(
+        capped_non_utf8.len() <= 64 * 1024,
+        "expected non-UTF-8 stderr to stay within 64 KiB, got {} bytes",
+        capped_non_utf8.len()
+    );
+    assert!(!capped_non_utf8.is_empty(), "expected non-empty lossy UTF-8 output");
+    assert!(
+        !capped_non_utf8.contains("[stderr read timed out]"),
+        "byte-capped non-UTF-8 read should stop without timeout marker"
+    );
+
+    // 65,534 ASCII bytes + 4-byte emoji ('😀' = F0 9F 98 80) crosses the 64 KiB raw-byte cap
+    // mid-codepoint; lossy decoding must not push the returned String past 64 KiB.
+    let mut split_utf8 = std::process::Command::new("sh")
+        .args(["-c", "LC_ALL=C printf '%*s\\360\\237\\230\\200b' 65534 '' | LC_ALL=C tr ' ' 'a' >&2"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let capped_split = read_stderr_bounded(split_utf8.stderr.take().unwrap(), std::time::Duration::from_secs(2));
+    let _ = split_utf8.wait();
+    assert!(
+        capped_split.len() <= 64 * 1024,
+        "expected split multi-byte stderr to stay within 64 KiB, got {} bytes",
+        capped_split.len()
+    );
+    assert_eq!(capped_split.len(), 65534);
+    assert!(!capped_split.contains('\u{FFFD}'), "partial trailing codepoint should be dropped");
 }
 
 #[cfg(unix)]
