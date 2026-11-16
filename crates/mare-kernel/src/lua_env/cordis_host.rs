@@ -159,6 +159,17 @@ pub(crate) fn prims(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> mlua::Re
             Ok(())
         })?,
     )?;
+    // a plugin callback's error, reported like the old path did (problems, log, `kernel/error`)
+    let k = kernel.clone();
+    t.set(
+        "handler_failed",
+        lua.create_function(move |_, (plugin, what, err): (String, String, String)| {
+            if let Some(kernel) = Kernel::from_weak(&k) {
+                kernel.handler_failed(&plugin, &what, None, &err);
+            }
+            Ok(())
+        })?,
+    )?;
     let root = Scope::root(kernel);
     t.set("spawn_root", lua.create_function(move |lua, f: Function| root.spawn(lua, f, "cordis.task"))?)?;
     Ok(t)

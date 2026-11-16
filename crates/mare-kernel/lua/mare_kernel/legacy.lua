@@ -12,6 +12,8 @@ return function(prims, hooks)
 	local function hit(name)
 		hits[name] = (hits[name] or 0) + 1
 	end
+	-- the last apply error per plugin, for the failure report (cleared on a successful apply)
+	local errors = {}
 
 	-- a service value that is not a cordis.Service keeps the old calling convention
 	-- `impl.method(impl, caller, ...)`; the caller is the consumer's compat ctx
@@ -37,6 +39,8 @@ return function(prims, hooks)
 			end,
 		})
 	end
+
+	local hidden = { host = true, _host = true, root_spawn = true }
 
 	local compat
 	function compat(ctx, def, owner, config)
@@ -117,8 +121,19 @@ return function(prims, hooks)
 		-- lifetime
 		function c:on_dispose(fn)
 			hit("on_dispose")
+			-- an error is reported once, as the old path did (`kernel/error`), and does not stop
+			-- the other cleanups
 			ctx:effect(function()
-				return fn
+				return function()
+					local ok, err = pcall(fn)
+					if not ok then
+						if prims.handler_failed then
+							prims.handler_failed(def.name, "cleanup", tostring(err))
+						else
+							error(err, 0)
+						end
+					end
+				end
 			end, "ctx:on_dispose()")
 		end
 		function c:after(ms, fn)
@@ -241,7 +256,9 @@ return function(prims, hooks)
 		-- `ctx.<service>` for the definition's inject and optional names
 		return setmetatable(c, {
 			__index = function(_, k)
-				if type(k) ~= "string" then
+				-- the old Ctx had no host: the cordis context's host facade is not forwarded
+				-- (fidelity B2-1; cordis-native components see only the facade)
+				if type(k) ~= "string" or hidden[k] then
 					return nil
 				end
 				if optional[k] then
@@ -295,7 +312,12 @@ return function(prims, hooks)
 					return
 				end
 				local c = compat(ctx, def, owner, config)
-				local result = prims.owner.enter(owner, apply, c, config)
+				errors[def.name] = nil
+				local ok, result = pcall(prims.owner.enter, owner, apply, c, config)
+				if not ok then
+					errors[def.name] = tostring(type(result) == "table" and result.message or result)
+					error(result, 0)
+				end
 				-- interim: the kernel's active set follows the fiber (prims.mark_active)
 				if prims.mark_active then
 					prims.mark_active(def.name, owner)
@@ -310,5 +332,5 @@ return function(prims, hooks)
 		}
 	end
 
-	return { component = component, hits = hits }
+	return { component = component, hits = hits, errors = errors }
 end

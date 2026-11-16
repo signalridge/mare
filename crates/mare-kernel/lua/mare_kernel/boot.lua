@@ -126,7 +126,8 @@ return function(prims)
 		local out = {}
 		for _, item in ipairs(loader():dump()) do
 			if item.state == "FAILED" then
-				out[#out + 1] = "plugin " .. item.id .. " failed"
+				local err = legacy.errors[item.id]
+				out[#out + 1] = "plugin " .. item.id .. " failed" .. (err and (": " .. err) or "")
 			end
 		end
 		return out
@@ -146,7 +147,14 @@ return function(prims)
 	-- `/reload [name]`: Rust has prepared and committed the new definitions. One plugin:
 	-- `loader:replace` (its dependents reload as cordis sees the provider change; on failure the
 	-- old definition is put back). All: the tree follows the new row list.
-	function booted.reload(name)
+	-- `/reload [name]`: Rust has prepared and committed the new definitions; `targets` are the
+	-- plugins to restart (the old path's set: the named one and its dependents, every plugin on a
+	-- full reload, the changed ones on a config reload).
+	-- One running plugin: `loader:replace` (its dependents follow the provider change; if the new
+	-- definition fails, the old one is put back). Otherwise: the rows without the targets first
+	-- (the loader disposes them and waits; cordis unloads dependents before their providers), then
+	-- the whole row list, which builds each target again from its new definition and config.
+	function booted.reload(name, targets)
 		local list = rows()
 		local failures = {}
 		local running = false
@@ -157,7 +165,6 @@ return function(prims)
 				end
 			end
 		end
-		-- a plugin not in the tree yet (new, or enabled again) joins it through the row list
 		if name and running then
 			local ok, err = pcall(function()
 				loader():replace(name, component({ name = name, origin = origins[name] })):await()
@@ -166,12 +173,45 @@ return function(prims)
 				failures[#failures + 1] = "plugin " .. name .. " failed: " .. tostring(err)
 			end
 		else
+			local restart = {}
+			for _, t in ipairs(targets or {}) do
+				restart[t] = true
+			end
+			-- one at a time, last row first: first the rows that are gone (the old path unloaded
+			-- them before reloading), then the targets
+			local current = {}
+			for _, row in ipairs(loader().root.data) do
+				current[#current + 1] = row
+			end
+			local present = {}
+			for _, row in ipairs(list) do
+				present[row.id] = true
+			end
+			local function leave(pick)
+				for i = #current, 1, -1 do
+					if pick(current[i].id) then
+						table.remove(current, i)
+						-- a copy: the loader keeps the list it is given as its own row data
+						loader():apply_rows(table.move(current, 1, #current, 1, {})):await()
+					end
+				end
+			end
+			leave(function(id)
+				return not present[id]
+			end)
+			leave(function(id)
+				return restart[id]
+			end)
 			loader():apply_rows(list):await()
 		end
 		for _, f in ipairs(failed()) do
 			failures[#failures + 1] = f
 		end
-		return { applied = name and { name } or {}, failures = failures }
+		local applied = {}
+		for _, t in ipairs(targets or (name and { name } or {})) do
+			applied[#applied + 1] = t
+		end
+		return { applied = applied, failures = failures }
 	end
 	hooks.reload = booted.reload
 
