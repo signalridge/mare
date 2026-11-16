@@ -88,6 +88,12 @@ impl Host {
         if mare_kernel::Kernel::cordis_tree() {
             let pending: Vec<String> = self.reload_pending.borrow().iter().cloned().collect();
             if !pending.is_empty() {
+                // the changed plugins' definitions are read again first (a broken one keeps its
+                // plugin running as it is and is retried by the next config reload)
+                for (n, message) in self.kernel.prepare_changed_defs(&pending).await {
+                    self.reload_retry.borrow_mut().insert(n);
+                    failures.push(message);
+                }
                 match self.kernel.apply_rows_report().await {
                     Ok(report) => {
                         self.reload_pending.borrow_mut().clear();

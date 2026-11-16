@@ -46,7 +46,8 @@ impl Kernel {
             let row = lua.create_table()?;
             row.set("id", d.name.as_str())?;
             row.set("name", d.name.as_str())?;
-            row.set("config", self.plugin_config(d)?)?;
+            let (config, print) = self.row_state(d)?;
+            row.set("config", config)?;
             row.set("origin", d.source.origin.as_str())?;
             if let Some(p) = &d.source.path {
                 row.set("path", p.display().to_string())?;
@@ -57,7 +58,7 @@ impl Kernel {
             if off(&d.name) {
                 row.set("disabled", true)?;
             }
-            row.set("fingerprint", fingerprint(d))?;
+            row.set("fingerprint", print)?;
             rows.push(row)?;
         }
         // turned off by the config (`plugins.<name>.enabled = false`, a builtins profile): the
@@ -169,4 +170,94 @@ fn fingerprint(d: &crate::PluginDef) -> String {
     }
     Kernel::hash_modules(d, &mut h);
     format!("{:016x}", h.finish())
+}
+
+/// Per plugin, what the last rows gave the loader: `{ json, config, fingerprint, def, held }`
+/// (Lua registry, `mare.rows`).
+const ROW_CACHE: &str = "mare.rows";
+
+impl Kernel {
+    fn row_cache(&self) -> mlua::Result<Table> {
+        let lua = self.lua();
+        if let Ok(t) = lua.named_registry_value::<Table>(ROW_CACHE) {
+            return Ok(t);
+        }
+        let t = lua.create_table()?;
+        lua.set_named_registry_value(ROW_CACHE, &t)?;
+        Ok(t)
+    }
+
+    /// A row's config and fingerprint. The config stays the same table while the plugin's merged
+    /// options (JSON, what `/reload config` compares) are unchanged: cordis.loader compares
+    /// configs with a strict deepEqual, under which a table with a metatable never equals a fresh
+    /// copy, so a rebuilt table would restart the plugin. A plugin whose new definition failed to
+    /// load in a config reload ([`Self::prepare_changed_defs`]) is held: its row stays what the
+    /// loader runs (old config, old fingerprint) while it still has that definition.
+    fn row_state(&self, d: &crate::PluginDef) -> mlua::Result<(Table, String)> {
+        let cache = self.row_cache()?;
+        let prev: Option<Table> = cache.get(d.name.as_str())?;
+        let def_ptr = d.table.to_pointer() as usize as i64;
+        if let Some(prev) = &prev
+            && prev.get::<Option<bool>>("held")?.unwrap_or(false)
+        {
+            if prev.get::<i64>("def")? == def_ptr {
+                return Ok((prev.get("config")?, prev.get("fingerprint")?));
+            }
+            prev.set("held", false)?;
+        }
+        let json = serde_json::to_string(&self.plugin_config_json(d)?).map_err(mlua::Error::external)?;
+        let config: Table = match &prev {
+            Some(p) if p.get::<Option<String>>("json")?.as_deref() == Some(json.as_str()) => p.get("config")?,
+            _ => self.plugin_config(d)?,
+        };
+        let print = fingerprint(d);
+        let entry = self.lua().create_table()?;
+        entry.set("json", json)?;
+        entry.set("config", &config)?;
+        entry.set("fingerprint", print.as_str())?;
+        entry.set("def", def_ptr)?;
+        cache.set(d.name.as_str(), entry)?;
+        Ok((config, print))
+    }
+
+    /// `/reload config` on the cordis tree, step one: the changed plugins' definitions are read
+    /// again (as the per-plugin reload did). A definition that loads replaces the registered one
+    /// (its fingerprint changes when its file did, so apply_rows rebuilds it); one that fails is
+    /// reported, its plugin keeps running as it is (its row is held), and it is retried by the
+    /// next config reload. Returns `(plugin, message)` per failure.
+    pub async fn prepare_changed_defs(&self, names: &[String]) -> Vec<(String, String)> {
+        let mut failures = vec![];
+        let cache = self.row_cache().ok();
+        for n in names {
+            let Some(d) = self.def(n) else { continue };
+            let loaded = self.load_def(&d.source).and_then(|nd| {
+                if nd.name != d.name {
+                    anyhow::bail!("plugin {} renamed itself to `{}` on reload", d.name, nd.name);
+                }
+                match nd.table.get::<mlua::Value>("apply")? {
+                    mlua::Value::Function(_) | mlua::Value::Nil => Ok(nd),
+                    _ => anyhow::bail!("plugin {}: `apply` must be a function", d.name),
+                }
+            });
+            match loaded {
+                Ok(mut nd) => {
+                    nd.replaced = d.replaced;
+                    nd.replaced_provide = d.replaced_provide.clone();
+                    if let Some(slot) = self.st().defs.iter_mut().find(|x| x.name == *n) {
+                        *slot = nd;
+                    }
+                }
+                Err(e) => {
+                    let message = format!("{e} (keeping the running definition)");
+                    self.add_problem(message.clone());
+                    failures.push((n.clone(), message));
+                    if let Some(prev) = cache.as_ref().and_then(|c| c.get::<Option<Table>>(n.as_str()).ok().flatten()) {
+                        let _ = prev.set("held", true);
+                    }
+                }
+            }
+        }
+        self.sync_plugin_flags();
+        failures
+    }
 }

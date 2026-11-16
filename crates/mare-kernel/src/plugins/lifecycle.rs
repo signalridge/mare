@@ -50,6 +50,16 @@ impl Kernel {
     }
 
     pub(crate) fn plugin_config(&self, d: &PluginDef) -> mlua::Result<Table> {
+        let merged = self.plugin_config_json(d)?;
+        match mare_shared::lua::config_to_lua(self.lua(), &merged)? {
+            Value::Table(t) => Ok(t),
+            _ => self.lua().create_table(),
+        }
+    }
+
+    /// The plugin's defaults with the user's options on top, as JSON (what [`Self::plugin_config`]
+    /// converts; rows.rs compares it to keep an unchanged config the same table, CK-2).
+    pub(crate) fn plugin_config_json(&self, d: &PluginDef) -> mlua::Result<serde_json::Value> {
         let lua = self.lua();
         // an invalid option declared `on_invalid = "fail"` keeps the plugin from starting rather
         // than falling back to its default (a restrictive policy never silently becomes `ask`)
@@ -79,10 +89,7 @@ impl Kernel {
                 }
             }
         }
-        match mare_shared::lua::config_to_lua(lua, &merged)? {
-            Value::Table(t) => Ok(t),
-            _ => lua.create_table(),
-        }
+        Ok(merged)
     }
 
     pub async fn apply(&self, d: &PluginDef) -> anyhow::Result<()> {
