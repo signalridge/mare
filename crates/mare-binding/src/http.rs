@@ -550,6 +550,14 @@ pub(crate) fn test_client() -> TestClient {
     TestClient(build_client(base_builder().unwrap()).unwrap())
 }
 
+/// Like [`test_client`] but redirects are returned, not followed (the offline guard still applies).
+#[cfg(test)]
+pub(crate) fn test_client_no_redirect() -> TestClient {
+    TestClient(
+        build_client(base_builder().unwrap().redirect(redirect_policy(Redirect::Manual, MAX_REDIRECTS))).unwrap(),
+    )
+}
+
 #[cfg(test)]
 pub(crate) async fn test_get(url: impl AsRef<str>) -> Result<reqwest::Response, String> {
     test_client().get(url).send().await

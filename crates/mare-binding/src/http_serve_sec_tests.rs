@@ -67,7 +67,7 @@ async fn origin_and_sec_fetch_site_fence_blocks_cross_site_http_and_ws() {
                 .unwrap();
 
             let addr: String = srv.call_method("addr", ()).unwrap();
-            let client = reqwest::Client::new();
+            let client = crate::http::test_client();
 
             // 1. Sec-Fetch-Site: cross-site is rejected even with valid token & matching Origin.
             let resp = client
@@ -195,7 +195,7 @@ async fn runtime_token_persisted_0600_cookie_exchange_and_immediate_rotation() {
                 assert_eq!(dir_mode, 0o700);
             }
 
-            let no_redirect = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap();
+            let no_redirect = crate::http::test_client_no_redirect();
 
             // Unauthenticated request gets 401.
             let resp = no_redirect.get(format!("http://{addr}/app")).send().await.unwrap();
@@ -359,7 +359,7 @@ async fn auth_rate_limiting_and_audit_log_never_leak_token() {
                 .unwrap();
 
             let addr: String = srv.call_method("addr", ()).unwrap();
-            let client = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap();
+            let client = crate::http::test_client_no_redirect();
 
             // Valid request succeeds first.
             let resp = client.get(format!("http://{addr}/hello?token={secret}")).send().await.unwrap();
@@ -430,7 +430,7 @@ async fn header_read_timeout_drops_slowloris_and_frees_connection_slot() {
             drop(slow);
 
             // Connection slot is now free for a normal client.
-            let resp = reqwest::get(format!("http://{addr}/")).await.unwrap();
+            let resp = crate::http::test_get(format!("http://{addr}/")).await.unwrap();
             assert_eq!(resp.status(), 200);
             assert_eq!(resp.text().await.unwrap(), "ok");
 
@@ -535,7 +535,7 @@ async fn accept_error_backs_off_and_continues_serving() {
             tokio::time::timeout(Duration::from_secs(2), err_notified).await.unwrap();
 
             // Server must still accept and serve requests after the transient accept error.
-            let resp = reqwest::get(format!("http://{addr}/")).await.unwrap();
+            let resp = crate::http::test_get(format!("http://{addr}/")).await.unwrap();
             assert_eq!(resp.status(), 200);
             assert_eq!(resp.text().await.unwrap(), "survived");
 
@@ -588,7 +588,7 @@ async fn bearer_and_header_auth_strip_query_token_on_get() {
             )
             .await;
             let addr: String = srv.call_method("addr", ()).unwrap();
-            let no_redirect = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap();
+            let no_redirect = crate::http::test_client_no_redirect();
 
             // Bearer + GET ?token=...&k=v -> 303 stripping token, keeping k=v
             let resp = no_redirect
@@ -648,7 +648,7 @@ async fn per_listener_cookie_names_do_not_collide_across_ports() {
             .await;
             let a1: String = s1.call_method("addr", ()).unwrap();
             let a2: String = s2.call_method("addr", ()).unwrap();
-            let no_redirect = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap();
+            let no_redirect = crate::http::test_client_no_redirect();
 
             let r1 = no_redirect.get(format!("http://{a1}/?token=tok-one")).send().await.unwrap();
             assert_eq!(r1.status(), 303);
@@ -734,7 +734,7 @@ async fn listener_cookie_names_are_unique_for_same_port() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let lua = Lua::new();
-            let no_redirect = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap();
+            let no_redirect = crate::http::test_client_no_redirect();
             let mut last_addr_in_use = None;
             for _attempt in 0..3 {
                 let s1 = start_server(
@@ -875,7 +875,7 @@ async fn per_listener_cookie_names_do_not_collide_on_same_port() {
             };
             let a1: String = s1.call_method("addr", ()).unwrap();
             let a2: String = s2.call_method("addr", ()).unwrap();
-            let no_redirect = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap();
+            let no_redirect = crate::http::test_client_no_redirect();
 
             let r1 = no_redirect.get(format!("http://{a1}/?token=tok-one")).send().await.unwrap();
             assert_eq!(r1.status(), 303);
@@ -938,7 +938,7 @@ async fn runtime_token_rejects_empty_truncated_and_inflight_corruption() {
             let srv = start_with_token_path(&lua, opts_expr, token_path.clone()).await;
             let addr: String = srv.call_method("addr", ()).unwrap();
             let tok1 = std::fs::read_to_string(&token_path).unwrap();
-            let no_redirect = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap();
+            let no_redirect = crate::http::test_client_no_redirect();
 
             let r_cookie = no_redirect.get(format!("http://{addr}/?token={tok1}")).send().await.unwrap();
             assert_eq!(r_cookie.status(), 303);
@@ -1053,7 +1053,7 @@ async fn trusted_hosts_allows_normalized_proxy_host_and_rejects_untrusted() {
             )
             .await;
             let addr: String = srv.call_method("addr", ()).unwrap();
-            let client = reqwest::Client::new();
+            let client = crate::http::test_client();
 
             // Trusted host without port matches both bare and ported Host headers (case-insensitive).
             let resp = client.get(format!("http://{addr}/ok")).header("host", "mare.example").send().await.unwrap();
@@ -1123,7 +1123,7 @@ fn run_http_serve_host_protect_child(mare_home: &Path) {
             )
             .await;
             let static_addr: String = static_srv.call_method("addr", ()).unwrap();
-            let resp = reqwest::Client::new()
+            let resp = crate::http::test_client()
                 .get(format!("http://{static_addr}/"))
                 .header("authorization", "Bearer static-custom-tok")
                 .send()
@@ -1148,7 +1148,7 @@ fn run_http_serve_host_protect_child(mare_home: &Path) {
                 use std::os::unix::fs::PermissionsExt;
                 assert_eq!(std::fs::metadata(&token_file).unwrap().permissions().mode() & 0o777, 0o600);
             }
-            let resp = reqwest::Client::new()
+            let resp = crate::http::test_client()
                 .get(format!("http://{addr}/"))
                 .header("authorization", format!("Bearer {tok}"))
                 .send()
