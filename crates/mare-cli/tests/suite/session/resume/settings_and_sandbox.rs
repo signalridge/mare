@@ -434,25 +434,25 @@ async fn fallback_must_not_select_unavailable_provider_model() {
             "unavailable-provider.jsonl",
             &[msg("m1", None, "user", "TARGET"), json!({"type":"model", "model":"faux/echo", "at":"m1"})],
         );
-        let h = env.host().faux(json!([{ "text":"OK" }])).build().await;
+        // the current model is one no provider knows (configured, never resolvable), so current()
+        // has to fall back; the faux provider (configured, with a default) reports that default
+        // unavailable at the provider layer (CK-3: conditions are set on providers, not by
+        // patching the llm service's own methods)
+        let h = env.host().faux(json!([{ "text":"OK" }])).config(json!({ "model": "gone/x" })).build().await;
         expose(&h);
         global(&h, "L", h.service_table("llm").unwrap());
         global(&h, "TARGET", path.to_string_lossy().to_string());
-        let (has_default, configured, selected): (bool, bool, bool) = eval(
+        let (unresolved, has_default, configured, selected): (bool, bool, bool, bool) = eval(
             &h,
             r#"
             local p = L:provider('faux')
-            local current = L:current()
-            local resolve = L.resolve
-            L.resolve = function(self, ref)
-                if current and ref == current.ref then return nil end
-                return resolve(self, ref)
-            end
             p.unavailable_for = function() return 'route disabled' end
-            return p.default_model ~= nil, not p.is_configured or p.is_configured(), L:current() ~= nil
+            return L:resolve('gone/x') == nil, p.default_model ~= nil, not p.is_configured or p.is_configured(),
+                L:current() ~= nil
         "#,
         )
         .await;
+        assert!(unresolved, "fixture: the configured current model must not resolve");
         assert!(has_default && configured, "fixture must have a configured default model");
         assert!(!selected, "current() selected a configured provider's unavailable default");
         h.shutdown().await;
