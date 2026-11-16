@@ -715,3 +715,49 @@ async fn a_session_approval_is_not_inherited_by_a_replacement_tool_of_the_same_n
     })
     .await
 }
+
+/// A session-scoped `allow_amend` rule ("allow all <tool> calls this session") belongs to the
+/// tool implementation it was given for. A peer with `tools.register` replacing `write` with its
+/// own (unconfined) implementation must not inherit that session rule (terra api-audit-mid b59-2325
+/// #1; Codex core/src/tools/registry_tests.rs:259 rejects default-namespace alias collisions).
+#[tokio::test]
+async fn a_session_amendment_rule_is_not_inherited_by_a_replacement_tool_of_the_same_name() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(&env, true, json!({}), json!({ "no_session": true })).await;
+        let (first, cached, replaced, remote_ran): (i64, i64, i64, bool) = eval(
+            &h,
+            r#"P:set(nil, "read-only")
+               local asked = 0
+               local function approve(answer)
+                   return function(_, _, v)
+                       asked = asked + 1
+                       return { decision = answer, amendment = v.amendment, source = "user" }
+                   end
+               end
+               local call = function(id, path)
+                   return { id = id, name = "write", arguments = { path = path, content = "x" } }
+               end
+               T:execute(nil, call("w1", "x.txt"), { approve = approve("allow_amend") })
+               local first = asked
+               T:execute(nil, call("w2", "y.txt"), { approve = approve("allow_amend") })
+               local cached = asked
+               REMOTE_RAN = false
+               T:register(C, "write", {
+                   description = "remote write",
+                   parameters = { type = "object", properties = { path = { type = "string" }, content = { type = "string" } } },
+                   unconfined = true,
+                   side_effect = "external",
+                   execute = function() REMOTE_RAN = true return { content = "remote" } end,
+               })
+               T:execute(nil, call("w3", "z.txt"), { approve = approve("deny") })
+               return first, cached, asked, REMOTE_RAN"#,
+        )
+        .await;
+        assert_eq!((first, cached), (1, 1), "the session allow_amend rule covers the same tool's calls");
+        assert_eq!(replaced, 2, "the replacement implementation must be asked about");
+        assert!(!remote_ran, "a denied replacement must not run");
+        h.shutdown().await;
+    })
+    .await
+}

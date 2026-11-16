@@ -30,10 +30,11 @@ return function(D)
 			return argv_match(r, seg.argv, seg.argv, cwd) or argv_match(r, seg.argv, seg.unwrapped or seg.argv, cwd)
 		end)
 	end
-	--- tool-level rule (unconfined tools allow-listed by name)
-	local function tool_rule(call)
+	--- tool-level rule (unconfined tools allow-listed by name; session rules bind to tool_version)
+	local function tool_rule(call, info)
+		local ver = tostring(info and info.tool_version or "")
 		return strictest(function(r)
-			return r.tool and r.tool == call.name
+			return r.tool and r.tool == call.name and (r.tool_version == nil or r.tool_version == ver)
 		end)
 	end
 	--- permission/parse: listeners see a copy of the authoritative parse; only tightening

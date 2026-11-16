@@ -90,7 +90,7 @@ return function(D)
 				argv = argv or nil
 			end
 		end
-		local rule = sv and (sv.decision and sv.rule) or tool_rule(call)
+		local rule = sv and (sv.decision and sv.rule) or tool_rule(call, info)
 		if rule and sv and sv.decision ~= rule.decision then
 			rule = nil
 		end
@@ -299,7 +299,12 @@ return function(D)
 		end
 
 		-- rule allow / prompt
-		if rule and rule.decision == "allow" and not net_note then
+		if
+			rule
+			and rule.decision == "allow"
+			and not net_note
+			and (rule.tool_version == nil or rule.tool_version == tostring(info.tool_version or ""))
+		then
 			if rule.scope then
 				local s = widen(rule.scope)
 				if s ~= nil then
