@@ -168,7 +168,8 @@ function M.convert_messages(messages, model_id)
 			local has_text = text_result:match("%S") ~= nil
 			local has_images = #image_parts > 0
 			-- an empty result still needs content the API accepts (W1); images travel as parts (I1)
-			local response_value = has_text and text_result or (has_images and "(see attached image)" or "(no tool output)")
+			local response_value = has_text and text_result
+				or (has_images and "(see attached image)" or "(no tool output)")
 			local response = m.is_error and { error = response_value } or { output = response_value }
 			local fn_resp = {
 				name = m.tool_name or names[m.tool_call_id] or "tool",

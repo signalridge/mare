@@ -202,7 +202,7 @@ function M.convert_messages(messages, no_cache, opts)
 			end
 			local text = table.concat(parts, "\n")
 			if not text:match("%S") then
-				text = has_image and "(image omitted — not attached to request)" or "(no tool output)"
+				text = has_image and "(see attached image)" or "(no tool output)"
 			end
 			local refs = {}
 			local loaded = not m.is_error

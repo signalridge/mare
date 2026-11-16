@@ -137,6 +137,7 @@ async fn google_gemini_3_embeds_tool_result_images_in_function_response_parts() 
         assert_eq!(
             parts[0]["functionResponse"],
             json!({
+                "id": "call_1",
                 "name": "read",
                 "response": { "output": "Image a.png" },
                 "parts": [{ "inlineData": { "mimeType": "image/png", "data": "AAAA" } }]
@@ -145,6 +146,7 @@ async fn google_gemini_3_embeds_tool_result_images_in_function_response_parts() 
         assert_eq!(
             parts[1]["functionResponse"],
             json!({
+                "id": "call_2",
                 "name": "read",
                 "response": { "output": "(see attached image)" },
                 "parts": [{ "inlineData": { "mimeType": "image/jpeg", "data": "BBBB" } }]

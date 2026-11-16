@@ -134,7 +134,7 @@ async fn sealed_reasoning_from_the_stream_is_replayed_before_its_call() {
                         let parts: Vec<Value> = contents.iter().flat_map(|c| c["parts"].as_array().cloned().unwrap_or_default()).collect();
                         let call = only(&parts, "functionCall", &|p| p.get("functionCall").is_some())?;
                         let fc = &parts[call];
-                        if fc["functionCall"]["name"] != "read" || fc["functionCall"]["args"] != args || fc["thoughtSignature"] != "sig123" {
+                        if fc["functionCall"]["name"] != "read" || fc["functionCall"]["args"] != args || fc["thoughtSignature"] != "c2lnMTIz" {
                             return Err(format!("the functionCall is not read(src/main.rs) with its thoughtSignature: {fc}"));
                         }
                         let result = only(&parts, "functionResponse", &|p| p.get("functionResponse").is_some())?;

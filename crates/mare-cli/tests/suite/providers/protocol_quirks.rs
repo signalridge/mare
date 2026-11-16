@@ -878,9 +878,8 @@ async fn empty_tool_result_uses_placeholder_across_all_wires() {
         assert_eq!(a_empty["messages"][2]["content"][0]["content"], "(no tool output)");
         stream_with_history(&h, "anthropic/claude-sonnet-5-5", img_only_history.clone(), Some(read_tool_decl())).await;
         let a_img = server.requests().pop().unwrap().json();
-        assert_eq!(a_img["messages"][2]["content"][0]["content"], "(image omitted — not attached to request)");
-        assert!(!a_img.to_string().contains("AAAA"), "anthropic tool_result image not attached yet: {a_img}");
-        assert!(!a_img.to_string().contains("(see attached image)"));
+        // PROV-I1: the image is attached; nothing claims it was omitted
+        assert!(a_img.to_string().contains("AAAA") && !a_img.to_string().contains("image omitted"), "{a_img}");
 
         // Chat Completions
         stream_with_history(&h, "deepseek/deepseek-chat", empty_err_history.clone(), Some(read_tool_decl())).await;
@@ -888,9 +887,7 @@ async fn empty_tool_result_uses_placeholder_across_all_wires() {
         assert_eq!(c_empty["messages"][3]["content"], "(no tool output)");
         stream_with_history(&h, "deepseek/deepseek-chat", img_only_history.clone(), Some(read_tool_decl())).await;
         let c_img = server.requests().pop().unwrap().json();
-        assert_eq!(c_img["messages"][3]["content"], "(image omitted — not attached to request)");
-        assert!(!c_img.to_string().contains("AAAA"), "compat tool_result image not attached yet: {c_img}");
-        assert!(!c_img.to_string().contains("(see attached image)"));
+        assert!(c_img.to_string().contains("AAAA") && !c_img.to_string().contains("image omitted"), "{c_img}");
 
         // Google
         stream_with_history(&h, "google/gemini-2.5-pro", empty_err_history.clone(), Some(read_tool_decl())).await;
@@ -898,12 +895,7 @@ async fn empty_tool_result_uses_placeholder_across_all_wires() {
         assert_eq!(g_empty["contents"][2]["parts"][0]["functionResponse"]["response"]["error"], "(no tool output)");
         stream_with_history(&h, "google/gemini-2.5-pro", img_only_history, Some(read_tool_decl())).await;
         let g_img = server.requests().pop().unwrap().json();
-        assert_eq!(
-            g_img["contents"][2]["parts"][0]["functionResponse"]["response"]["output"],
-            "(image omitted — not attached to request)"
-        );
-        assert!(!g_img.to_string().contains("AAAA"), "google tool_result image not attached yet: {g_img}");
-        assert!(!g_img.to_string().contains("(see attached image)"));
+        assert!(g_img.to_string().contains("AAAA") && !g_img.to_string().contains("image omitted"), "{g_img}");
 
         // OpenAI Responses
         stream_with_history(&h, "openai/gpt-6.1-terra", empty_err_history, Some(read_tool_decl())).await;
