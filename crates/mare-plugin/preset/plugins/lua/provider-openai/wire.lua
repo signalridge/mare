@@ -485,13 +485,17 @@ function M.classify(message, code, status, err)
 		or m:find("try again", 1, true) ~= nil
 		or m:find("server error", 1, true) ~= nil
 	local e = { message = message, retryable = retryable, status = status, code = code ~= "" and code or nil }
-	-- Codex sse/responses.rs is_server_overloaded_error → ServerOverloaded: counted against
-	-- overloaded_retries, not the general retry budget
-	if code == "server_is_overloaded" or code == "slow_down" then
+	-- Codex sse/responses.rs is_server_overloaded_error → ServerOverloaded; slow_down & rate_limit_exceeded → rate_limit
+	if code == "server_is_overloaded" then
 		e.kind = "overloaded"
+	elseif code == "rate_limit_exceeded" or code == "slow_down" then
+		e.kind = "rate_limit"
 	end
 	if retryable then
-		e.retry_after_ms = M.retry_after_from_text(message)
+		local hdrs = type(err) == "table" and type(err.headers) == "table" and err.headers or nil
+		local from_headers = hdrs and mare.http and type(mare.http.retry_after) == "function" and mare.http.retry_after(hdrs)
+			or nil
+		e.retry_after_ms = from_headers or M.retry_after_from_text(message)
 	end
 	return e
 end

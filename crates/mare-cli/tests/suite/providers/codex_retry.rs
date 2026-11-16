@@ -137,7 +137,6 @@ async fn a_streamed_rate_limit_waits_for_the_advice_in_its_message() {
 /// Codex retry_after.rs:1213 (slow_down_fractional_plaintext): `slow_down` is a rate limit too,
 /// and "Please try again in 1.000s." is one second.
 #[tokio::test]
-#[ignore = "BUG: provider-openai/wire.lua:490 classifies a streamed slow_down as overloaded (overloaded_retries budget, model fallback); Codex makes it a rate limit (codex-api responses_error.rs:92, api_bridge_tests.rs:177)"]
 async fn a_streamed_slow_down_is_a_rate_limit_with_fractional_advice() {
     local(async {
         let err = json!({ "code": "slow_down", "message": "Please try again in 1.000s." });
@@ -151,7 +150,6 @@ async fn a_streamed_slow_down_is_a_rate_limit_with_fractional_advice() {
 /// Codex retry_after.rs:1213 (azure_style_header): an error event's own `headers.Retry-After`
 /// beats the advice in its message.
 #[tokio::test]
-#[ignore = "BUG: provider-openai/wire.lua:494 reads retry advice only from the message text; a streamed error's nested headers.Retry-After (Codex retry_after.rs:1213, valid headers beat message advice) is ignored"]
 async fn a_streamed_errors_retry_after_header_beats_its_message() {
     local(async {
         let err = json!({ "code": "rate_limit_exceeded", "message": "Rate limit exceeded. Try again in 4 seconds.",
@@ -181,7 +179,6 @@ async fn a_malformed_nested_retry_after_falls_back_to_the_message() {
 /// rate limit without advice uses the local backoff, exhausts the retries and ends in one
 /// rate-limit error.
 #[tokio::test]
-#[ignore = "BUG: a streamed rate_limit_exceeded without timing words is classified server — wire.lua marks it retryable without a kind and llm/errors.lua classify returns kind or \"server\"; the code is never read (Codex responses_error.rs:92 → rate limit)"]
 async fn a_streamed_rate_limit_without_advice_exhausts_the_retries() {
     local(async {
         let err = || failed(json!({ "code": "rate_limit_exceeded", "message": "Rate limit exceeded." }));
