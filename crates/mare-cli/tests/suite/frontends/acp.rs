@@ -826,7 +826,7 @@ fn acp_prompt_preserves_origin_and_does_not_attach_files_without_permissions() {
     std::fs::write(&faux_path, json!([{ "text": "ok" }]).to_string()).unwrap();
     let cfg_dir = home.path().join("config");
     std::fs::create_dir_all(&cfg_dir).unwrap();
-    std::fs::write(cfg_dir.join("init.lua"), r#"mare.builtins.disable { "permissions" }"#).unwrap();
+    std::fs::write(cfg_dir.join("init.lua"), r#"mare.plugin("permissions", { enabled = false })"#).unwrap();
     let ws = tempfile::tempdir().unwrap();
     std::fs::write(ws.path().join("secret.txt"), "acp-top-secret-body").unwrap();
 
