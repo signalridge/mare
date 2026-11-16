@@ -58,11 +58,13 @@ def is_excluded(path: pathlib.Path, rel_posix: str, exclude_globs: list[str]) ->
 
 
 _CFG_TEST_RE = re.compile(r"^#\[cfg\((test|all\([^)]*\btest\b[^)]*\))\)\]")
+_LEADING_ATTR_RE = re.compile(r"^#\[[^\]]*\]\s*")
 
 
-def _brace_delta(line: str) -> int:
-    """Count net '{' - '}' outside // line comments and string literals."""
+def _scan_braces(line: str) -> tuple[int, bool]:
+    """Count net '{' - '}' and whether '{' appears outside comments, strings, and char literals."""
     delta = 0
+    saw_open = False
     in_str = False
     escape = False
     i = 0
@@ -84,12 +86,30 @@ def _brace_delta(line: str) -> int:
             break
         if ch == '"':
             in_str = True
+        elif ch == "'":
+            if i + 2 < n and line[i + 1] not in ("\\", "'") and line[i + 2] == "'":
+                i += 3
+                continue
+            if i + 2 < n and line[i + 1] == "\\":
+                j = i + 3
+                limit = min(n, i + 14)
+                while j < limit and line[j] not in ("'", '"', ";") and not line[j].isspace():
+                    j += 1
+                if j < limit and line[j] == "'":
+                    i = j + 1
+                    continue
         elif ch == "{":
             delta += 1
+            saw_open = True
         elif ch == "}":
             delta -= 1
         i += 1
-    return delta
+    return delta, saw_open
+
+
+def _brace_delta(line: str) -> int:
+    """Count net '{' - '}' outside // line comments, string literals, and char literals."""
+    return _scan_braces(line)[0]
 
 
 def count_lines(path: pathlib.Path) -> int:
@@ -106,23 +126,33 @@ def count_lines(path: pathlib.Path) -> int:
     for line in lines:
         stripped = line.strip()
         if not in_test_block:
-            if _CFG_TEST_RE.match(stripped):
+            if not skip_attr:
+                match = _CFG_TEST_RE.match(stripped)
+                if not match:
+                    count += 1
+                    continue
                 skip_attr = True
+                text = stripped[match.end() :].strip()
+                if not text:
+                    continue
+            else:
+                text = stripped
+
+            while True:
+                attr_match = _LEADING_ATTR_RE.match(text)
+                if not attr_match:
+                    break
+                text = text[attr_match.end() :]
+            if not text:
                 continue
-            if skip_attr:
-                if stripped.startswith("#[") or stripped == "":
-                    continue
-                delta = _brace_delta(line)
-                if "{" in line and delta > 0:
-                    brace_depth = delta
-                    in_test_block = True
-                    skip_attr = False
-                    continue
-                if "{" in line or stripped.endswith(";"):
-                    skip_attr = False
-                    continue
-                continue
-            count += 1
+
+            delta, saw_open = _scan_braces(text)
+            if saw_open and delta > 0:
+                brace_depth = delta
+                in_test_block = True
+                skip_attr = False
+            elif saw_open or text.endswith(";"):
+                skip_attr = False
         else:
             brace_depth += _brace_delta(line)
             if brace_depth <= 0:
@@ -294,6 +324,26 @@ class FileSizeSelfTests(unittest.TestCase):
             warns = check_repo(root)
             self.assertEqual(warns, [])
 
+    def test_excludes_test_generated_and_data_table_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._make_repo(
+                tmp,
+                '[limits]\nrs_max = 1000\nlua_max = 800\nexclude = ["crates/a/src/custom_blob.rs"]\n',
+                {
+                    "crates/a/tests/suite.rs": 1500,
+                    "crates/a/src/http_serve_tests.rs": 2705,
+                    "crates/a/src/tests.rs": 1200,
+                    "crates/a/src/gen_header.rs": "// @generated\n" + "line\n" * 1200,
+                    "crates/a/src/schema.generated.rs": 1200,
+                    "crates/a/src/opcodes_tables.rs": 1500,
+                    "crates/a/src/data/unicode.rs": 1500,
+                    "crates/a/src/custom_blob.rs": 1500,
+                },
+            )
+            warns = check_repo(root)
+            self.assertEqual(warns, [])
+
+
     def test_excludes_inline_cfg_test_modules_from_rs_count(self):
         with tempfile.TemporaryDirectory() as tmp:
             prod = "fn prod() {}\n" * 200
@@ -334,24 +384,34 @@ class FileSizeSelfTests(unittest.TestCase):
                 f"expected 1001 product lines (excluding 200+ inline test lines): {warns}",
             )
 
-    def test_excludes_test_generated_and_data_table_files(self):
+    def test_single_line_cfg_test_and_char_braces_count_prod_lines(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = self._make_repo(
                 tmp,
-                '[limits]\nrs_max = 1000\nlua_max = 800\nexclude = ["crates/a/src/custom_blob.rs"]\n',
+                "[limits]\nrs_max = 1000\nlua_max = 800\n",
                 {
-                    "crates/a/tests/suite.rs": 1500,
-                    "crates/a/src/http_serve_tests.rs": 2705,
-                    "crates/a/src/tests.rs": 1200,
-                    "crates/a/src/gen_header.rs": "// @generated\n" + "line\n" * 1200,
-                    "crates/a/src/schema.generated.rs": 1200,
-                    "crates/a/src/opcodes_tables.rs": 1500,
-                    "crates/a/src/data/unicode.rs": 1500,
-                    "crates/a/src/custom_blob.rs": 1500,
+                    "crates/a/src/single_line.rs": (
+                        "#[cfg(test)] mod tests { #[test] fn t() {} }\n"
+                        "fn prod() {}\n"
+                    ),
+                    "crates/a/src/single_line_header.rs": (
+                        "#[cfg(test)] mod tests {\n"
+                        "    #[test] fn t() { let _ = '{'; let _ = '\\u{7b}'; }\n"
+                        "}\n"
+                        "fn prod() {}\n"
+                    ),
+                    "crates/a/src/char_brace.rs": (
+                        "#[cfg(test)]\n"
+                        "mod tests {\n"
+                        "    #[test] fn t() { let _ = '{'; }\n"
+                        "}\n"
+                        "fn prod() {}\n"
+                    ),
                 },
             )
-            warns = check_repo(root)
-            self.assertEqual(warns, [])
+            self.assertEqual(count_lines(root / "crates/a/src/single_line.rs"), 1)
+            self.assertEqual(count_lines(root / "crates/a/src/single_line_header.rs"), 1)
+            self.assertEqual(count_lines(root / "crates/a/src/char_brace.rs"), 1)
 
 
 def main(argv: list[str] | None = None) -> int:

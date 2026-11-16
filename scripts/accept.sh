@@ -117,8 +117,21 @@ case "$work" in */mare-accept.*) ;; *)
 	exit 2
 	;;
 esac
-faux_target=""
-trap 'rm -rf "$work" "${run_tmp:-}" "${faux_target:-}"' EXIT
+# Invoked through EXIT trap below.
+# shellcheck disable=SC2329
+cleanup_accept() {
+	rc=$?
+	if [ -f "$work/faux_target" ]; then
+		faux_path=$(cat "$work/faux_target" 2>/dev/null || true)
+		if [ -n "$faux_path" ] && ! rm -rf "$faux_path"; then
+			echo "accept: failed to remove faux target dir: $faux_path" >&2
+			[ "$rc" -eq 0 ] && rc=1
+		fi
+	fi
+	rm -rf "$work" "${run_tmp:-}"
+	exit "$rc"
+}
+trap cleanup_accept EXIT
 # Own a short namespace: siblings may belong to concurrent acceptance or dev work.
 # Keep report bookkeeping outside it so every leftover child resource is a failure.
 run_tmp=$(mktemp -d "$temp_root/XXXXXX") || exit 2
@@ -549,29 +562,37 @@ run_release_seams_inert() {
 	python3 scripts/check_seams.py --verify-release "$target_dir/release/$mare_bin_name"
 }
 
+cleanup_faux_target() {
+	[ -n "${faux_target:-}" ] || return 0
+	if ! rm -rf "$faux_target"; then
+		echo "accept: failed to remove faux target dir: $faux_target" >&2
+		return 1
+	fi
+	rm -f "$work/faux_target"
+	faux_target=""
+	return 0
+}
+
 # Invoked through step below.
 # shellcheck disable=SC2329
 run_release_faux_absent() {
 	python3 scripts/check_seams.py --verify-faux-absent "$target_dir/release/$mare_bin_name" || return 1
 	faux_target=$(mktemp -d "$target_dir/faux-target.XXXXXX") || return 1
-	CARGO_TARGET_DIR="$faux_target" cargo build --release --locked -p mare-cli --bin mare --features faux || {
-		rm -rf "$faux_target"
-		faux_target=""
+	printf '%s\n' "$faux_target" >"$work/faux_target" || {
+		cleanup_faux_target
 		return 1
 	}
-	python3 scripts/check_seams.py --verify-faux-present "$faux_target/release/$mare_bin_name" || {
-		rm -rf "$faux_target"
-		faux_target=""
-		return 1
-	}
-	if python3 scripts/check_seams.py --verify-faux-absent "$faux_target/release/$mare_bin_name" >/dev/null 2>&1; then
+	step_rc=0
+	if ! CARGO_TARGET_DIR="$faux_target" cargo build --release --locked -p mare-cli --bin mare --features faux; then
+		step_rc=1
+	elif ! python3 scripts/check_seams.py --verify-faux-present "$faux_target/release/$mare_bin_name"; then
+		step_rc=1
+	elif python3 scripts/check_seams.py --verify-faux-absent "$faux_target/release/$mare_bin_name" >/dev/null 2>&1; then
 		echo "accept: --verify-faux-absent unexpectedly passed on faux-enabled binary" >&2
-		rm -rf "$faux_target"
-		faux_target=""
-		return 1
+		step_rc=1
 	fi
-	rm -rf "$faux_target"
-	faux_target=""
+	cleanup_faux_target || step_rc=1
+	return "$step_rc"
 }
 
 # Invoked through step below.
