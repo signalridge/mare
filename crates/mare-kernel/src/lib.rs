@@ -155,6 +155,9 @@ struct State {
     declared: Vec<Declared>,
     /// plugin name -> ctx id (active only)
     active: HashMap<String, u64>,
+    /// plugin name -> the `cfg` table its latest apply received: a runtime write of an option
+    /// declared `apply = "live"`/`"next_op"` updates it in place (SPEC 5.8.2 第 6 条)
+    cfgs: HashMap<String, mlua::Table>,
     /// activation order (names)
     order: Vec<String>,
     listeners: HashMap<String, Vec<Listener>>,

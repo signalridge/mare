@@ -552,6 +552,13 @@ end
 
 -- Older option proxies can be retained by callers across a reload. They must not mutate the
 -- committed table while the replacement is being evaluated; the config coroutine may write.
+--- a write made at runtime (after startup installed the runtime surface, outside config
+--- execution): it must validate before it commits (SPEC 5.8.2 第 6 条); a config file's write
+--- (startup, /reload, a package or doctor VM) warns instead
+local function runtime_write()
+	return mare._layer_runtime ~= nil and not (mare._in_config and mare._config_coroutine == coroutine.running())
+end
+
 local function guard_option_write()
 	if mare._config_stage and not (mare._in_config and mare._config_coroutine == coroutine.running()) then
 		error("option update unavailable during config reload; retry afterwards", 3)
@@ -811,12 +818,24 @@ end
 function mare.plugin(name, t)
 	guard_option_write()
 	local at = where()
-	check_plugin(name, t)
+	local runtime = runtime_write()
+	if runtime then
+		-- a runtime write commits only a valid candidate (SPEC 5.8.2 第 6 条); the old values stay
+		local problems = mare._validate_options({ plugins = { [name] = mare._deepcopy(t or {}) } })
+		if #problems > 0 then
+			error(table.concat(problems, "; "), 2)
+		end
+	else
+		check_plugin(name, t)
+	end
 	C.plugins = C.plugins or {}
 	C.plugins[name] = C.plugins[name] or {}
 	merge(C.plugins[name], t or {})
 	for k, v in pairs(t or {}) do
-		record_leaves("plugins." .. name .. "." .. k, v, nil, at)
+		record_leaves("plugins." .. name .. "." .. k, v, runtime and mare._layer_runtime or nil, at)
+	end
+	if runtime and mare._plugin_changed then
+		mare._plugin_changed(name, t or {})
 	end
 end
 
@@ -948,7 +967,7 @@ mare.o = setmetatable({}, {
 	end,
 	__newindex = function(_, name, value)
 		guard_option_write()
-		if mare._in_config and mare._config_coroutine == coroutine.running() then
+		if not runtime_write() then
 			check_options({ [name] = value })
 		else
 			-- a runtime write commits only a valid candidate; the old value stays otherwise

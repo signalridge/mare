@@ -56,6 +56,7 @@ impl Kernel {
             }
         }
         let cfg = self.plugin_config(d)?;
+        self.st().cfgs.insert(d.name.clone(), cfg.clone());
         let id = {
             let mut st = self.st();
             let id = st.next_id;
@@ -97,6 +98,14 @@ impl Kernel {
             return Err(anyhow::anyhow!("{e}"));
         }
         Ok(())
+    }
+
+    /// The `cfg` table the running plugin `name` received (see [`State`]'s `cfgs`).
+    pub fn plugin_cfg(&self, name: &str) -> Option<Table> {
+        if !self.is_active(name) {
+            return None;
+        }
+        self.st().cfgs.get(name).cloned()
     }
 
     pub async fn dispose_plugin(&self, name: &str) {

@@ -201,3 +201,67 @@ async fn sources_are_recorded_leaf_by_leaf_in_every_layer() {
     })
     .await
 }
+
+const LIVE: &str = r#"
+return { name = "live",
+  config_schema = {
+    rate = { type = "integer", default = 1, min = 1, apply = "next_op", desc = "read on every use" },
+    boot = { type = "string", default = "a", desc = "read once at apply" },
+  },
+  provide = { "live" },
+  contracts = { live = { methods = { read = { doc = "an option's running value", expose = "lua",
+    params = { type = "object", properties = { key = { type = "string" } }, required = { "key" },
+      additionalProperties = false }, order = { "key" } } } } },
+  apply = function(ctx, cfg)
+    mare.g.live_applies = (mare.g.live_applies or 0) + 1
+    -- the running plugin's own cfg table, read when asked
+    ctx:provide("live", { read = function(_, _, key) return cfg[key] end })
+  end,
+}
+"#;
+
+/// SPEC 5.8.2 第 6 条: `mare.plugin(name, {...})` outside config execution validates the candidate,
+/// commits it, emits `option/changed { name = "plugins.<p>.<path>" }` and applies it as declared:
+/// `next_op`/`live` reach the running plugin's `cfg` in place, anything else reloads the plugin; an
+/// invalid write fails and changes nothing.
+#[tokio::test]
+async fn runtime_plugin_writes_validate_emit_and_apply() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.config_dir().join("plugins")).unwrap();
+        std::fs::write(env.config_dir().join("plugins/live.lua"), LIVE).unwrap();
+        std::fs::write(env.config_dir().join("init.lua"), "mare.setup { model = 'faux/echo' }\n").unwrap();
+        let h = env.host().user_config(false).no_session().build().await;
+        expose(&h);
+        exec(&h, "CHANGED = {} C:on('option/changed', function(e) CHANGED[#CHANGED + 1] = e.name .. '=' .. tostring(e.value) end)").await;
+
+        exec(&h, "mare.plugin('live', { rate = 5 })").await;
+        exec(&h, "LIVE = C:inject('live')").await;
+        let (rate, applies): (i64, i64) = eval(&h, "return LIVE:read('rate'), mare.g.live_applies").await;
+        assert_eq!((rate, applies), (5, 1), "next_op: the running cfg changes, no reload");
+
+        exec(&h, "mare.plugin('live', { boot = 'b' })").await;
+        let applied = |h: std::sync::Arc<mare_host::Host>| async move {
+            for _ in 0..200 {
+                let n: i64 = eval(&h, "return mare.g.live_applies").await;
+                if n == 2 {
+                    return true;
+                }
+                tokio::task::yield_now().await;
+            }
+            false
+        };
+        assert!(applied(h.clone()).await, "an option without live/next_op reloads the plugin");
+        let (boot, rate): (String, i64) = eval(&h, "local L = C:inject('live') return L:read('boot'), L:read('rate')").await;
+        assert_eq!((boot.as_str(), rate), ("b", 5), "the reloaded plugin starts with every committed value");
+
+        let err: String = eval(&h, "local ok, e = pcall(mare.plugin, 'live', { rate = 0 }) return tostring(e)").await;
+        assert!(err.contains("below the minimum 1"), "{err}");
+        assert_eq!(eval::<i64>(&h, "return C:inject('live'):read('rate')").await, 5, "a refused write changes nothing");
+
+        let changed: Vec<String> = eval(&h, "return CHANGED").await;
+        assert_eq!(changed, vec!["plugins.live.rate=5", "plugins.live.boot=b"], "{changed:?}");
+        h.shutdown().await;
+    })
+    .await
+}
