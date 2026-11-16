@@ -105,50 +105,44 @@ assert(S.ecma_class_for_rust("a&&b--c~~d\\[x") == "a&&b--c~~d\\[x")
 assert(S.ecma_class_for_rust("^[^][a-z]+$") == "^[\\s\\S][a-z]+$")
 assert(S.ecma_class_for_rust("[]") == "[^\\s\\S]")
 
--- 4. OpenRouter/xgrammar oneOf -> anyOf only for provably disjoint branches (dsh json-schema.spec.ts:384)
+-- 4. OpenRouter/xgrammar oneOf -> anyOf without rejecting valid unprovably-disjoint schemas (lazy#46 #2)
 local or_in = {
     type = "object",
     properties = {
         oneOf = { type = "string" },
         change = { oneOf = { { type = "object" }, { type = "null" } } },
+        source = {
+            oneOf = {
+                {
+                    type = "object",
+                    properties = { path = { type = "string" } },
+                    required = { "path" },
+                    additionalProperties = false,
+                },
+                {
+                    type = "object",
+                    properties = { url = { type = "string" } },
+                    required = { "url" },
+                    additionalProperties = false,
+                },
+            },
+        },
     },
 }
 local or_out = S.sanitize(or_in, "openrouter", "https://openrouter.ai/api/v1", "anthropic/claude-sonnet")
 assert(or_out.properties.oneOf.type == "string", "property named oneOf must remain intact")
 assert(or_out.properties.change.oneOf == nil and type(or_out.properties.change.anyOf) == "table")
+assert(or_out.properties.source.oneOf == nil and #or_out.properties.source.anyOf == 2)
 assert(or_in.properties.change.oneOf ~= nil, "openrouter input must not be mutated")
 
-local ok_overlap = pcall(
-    S.sanitize,
-    { oneOf = { { type = "number" }, { type = "integer" } } },
-    "openrouter",
-    "https://openrouter.ai/api/v1",
-    "anthropic/claude-sonnet"
-)
-assert(not ok_overlap, "overlapping number/integer oneOf must not be silently relaxed to anyOf")
-
-local ok_both = pcall(
-    S.sanitize,
+-- Combined oneOf + anyOf on same node does not error (kept intact when anyOf is already present)
+local both_out = S.sanitize(
     { oneOf = { { type = "string" }, { type = "null" } }, anyOf = { { type = "boolean" } } },
     "openrouter",
     "https://openrouter.ai/api/v1",
     "anthropic/claude-sonnet"
 )
-assert(not ok_both, "combined oneOf+anyOf must be rejected")
-
-local ok_untyped_disc = pcall(
-    S.sanitize,
-    {
-        oneOf = {
-            { required = { "kind" }, properties = { kind = { const = "a" } } },
-            { required = { "kind" }, properties = { kind = { const = "b" } } },
-        },
-    },
-    "openrouter",
-    "https://openrouter.ai/api/v1",
-    "anthropic/claude-sonnet"
-)
-assert(not ok_untyped_disc, "untyped oneOf branches match non-objects (e.g. strings) in both branches")
+assert(both_out.oneOf ~= nil and both_out.anyOf ~= nil)
 
 -- Hostname boundary check (#7)
 local not_or = S.detect_dialect("custom", "https://notopenrouter.ai.example.net/v1", "custom-model")

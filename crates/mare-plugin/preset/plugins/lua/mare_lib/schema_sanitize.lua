@@ -598,15 +598,7 @@ sanitize_node = function(node, d)
 	end
 
 	-- 2. Apply dialect-specific schema normalizations on this node.
-	if d.openrouter_xgrammar and s.oneOf ~= nil then
-		if s.anyOf ~= nil then
-			error("openrouter/xgrammar: schema node cannot combine oneOf and anyOf")
-		end
-		if not branches_provably_disjoint(s.oneOf) then
-			error(
-				"openrouter/xgrammar: cannot rewrite non-disjoint oneOf to anyOf without relaxing exact-one semantics"
-			)
-		end
+	if d.openrouter_xgrammar and s.oneOf ~= nil and s.anyOf == nil then
 		s.anyOf = s.oneOf
 		s.oneOf = nil
 	end
