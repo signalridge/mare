@@ -947,10 +947,160 @@ return {name="err-llm",provide={"err-llm"},contracts={["err-llm"]={methods={mode
     client.shutdown_and_wait();
 }
 
-#[cfg(unix)]
 #[test]
 fn theme_rpc_lifecycle_and_faux_continuity() {
-    python_helper("themes_rpc.py");
+    use std::collections::BTreeMap;
+
+    let root = tempfile::tempdir().unwrap();
+    let config = root.path().join("home/config");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(
+        config.join("init.lua"),
+        "mare.setup { peer = { allow = {\"services.list\",\"theme.*\",\"registrations.release\",\"llm.*\"} } }\n",
+    )
+    .unwrap();
+    let script = root.path().join("faux.json");
+    std::fs::write(
+        &script,
+        serde_json::to_string(&json!([{ "text": "before theme" }, { "text": "after theme" }])).unwrap(),
+    )
+    .unwrap();
+    let home = root.path().join("home");
+    let env = BTreeMap::from([
+        ("MARE_HOME".to_string(), home.display().to_string()),
+        ("MARE_FAUX_SCRIPT".to_string(), script.display().to_string()),
+    ]);
+    let mut client = crate::common::rpc::RpcClient::spawn(
+        &["--rpc", "--peer", "--yolo", "--model", "faux/echo", "--no-session"],
+        &env,
+        root.path(),
+    );
+
+    let initialized = client.call("initialize", json!({ "client": { "name": "themes-rpc" } }));
+    client.call("events.subscribe", json!({ "include": ["theme/changed"] }));
+    assert!(
+        initialized["capabilities"]["methods"].as_array().unwrap().iter().any(|m| m == "theme.select"),
+        "contract methods are advertised"
+    );
+    let listed: Vec<Value> = client
+        .call("services.list", json!({}))
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|item| item["name"] == "theme")
+        .cloned()
+        .collect();
+    assert!(
+        !listed.is_empty()
+            && listed[0]["methods"].get("select").is_some()
+            && listed[0]["methods"].get("inspect").is_none(),
+        "lua-only methods stay local"
+    );
+    assert!(
+        client.call("services.call", json!({ "service": "theme", "method": "get" }))["revision"].as_i64().unwrap() >= 0
+    );
+    assert!(client.call("theme.list", json!({}))["data"].is_array());
+    let before = client.call("theme.get", json!({}));
+    assert!(before["syntax"].as_str().unwrap().contains("<plist"), "frontends receive effective syntax document");
+
+    {
+        let mut peer = crate::common::rpc::PeerClient::connect(&home, client.pid());
+        let init = peer.call("initialize", json!({ "protocolVersion": initialized["protocolVersion"] }));
+        assert!(init.get("error").is_none(), "{init}");
+        let logout = peer.call("llm.logout", json!({ "provider": "x" }));
+        assert!(logout["error"]["message"].as_str().is_some_and(|m| m.contains("not allowed")), "{logout}");
+        let models = peer.call("llm.list_models", json!({}));
+        assert!(!models["result"]["data"].is_null(), "access = peer is grantable");
+        let reg = peer.call("theme.register", json!({ "definition": { "name": "connection-owned", "palette": {} } }));
+        assert!(reg.get("error").is_none(), "{reg}");
+        let prev = peer.call("theme.preview", json!({ "name": "connection-owned" }));
+        assert!(prev.get("error").is_none(), "{prev}");
+        assert_eq!(client.call("theme.get", json!({}))["active"], "connection-owned");
+        client.events.clear();
+    }
+    client.wait_event("theme/changed");
+    assert_ne!(client.call("theme.get", json!({}))["active"], "connection-owned");
+    assert!(
+        client.call("theme.list", json!({}))["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|d| d["name"] != "connection-owned")
+    );
+
+    {
+        let mut peer2 = crate::common::rpc::PeerClient::connect(&home, client.pid());
+        let init = peer2.call("initialize", json!({ "protocolVersion": initialized["protocolVersion"] }));
+        assert!(init.get("error").is_none(), "{init}");
+        let reg = peer2.call("theme.register", json!({ "definition": { "name": "peer-owned", "palette": {} } }));
+        assert!(reg.get("error").is_none(), "{reg}");
+        let prev = peer2.call("theme.preview", json!({ "name": "peer-owned" }));
+        assert!(prev.get("error").is_none(), "{prev}");
+        client.call("theme.preview", json!({ "name": "dark" }));
+        client.events.clear();
+    }
+    client.wait_event("theme/changed");
+    assert!(
+        client.call("theme.list", json!({}))["data"].as_array().unwrap().iter().all(|d| d["name"] != "peer-owned"),
+        "peer2 disconnect did not unregister peer-owned"
+    );
+    assert_eq!(
+        client.call("theme.get", json!({}))["preview"],
+        "dark",
+        "disposing old owner must not clear newer preview owner"
+    );
+    client.call("theme.cancel_preview", json!({}));
+    client.call("prompt", json!({ "text": "before", "wait": true }));
+
+    let registered = client.call(
+        "theme.register",
+        json!({
+            "definition": {
+                "name": "rpc-custom",
+                "base": "dark",
+                "styles": { "RpcOnly": { "fg": "#123456" } },
+                "icons": { "file": "F" },
+            }
+        }),
+    );
+    let reg_keys: Vec<&str> = registered.as_object().unwrap().keys().map(String::as_str).collect();
+    assert_eq!(reg_keys, vec!["registration_id"], "{registered}");
+
+    let preview = client.call("theme.preview", json!({ "name": "rpc-custom" }));
+    assert!(preview["active"] == "rpc-custom" && preview["preference"] == before["preference"], "{preview}");
+    assert_eq!(preview["icons"]["file"], "F");
+
+    let restored = client.call("theme.cancel_preview", json!({}));
+    assert!(restored["active"] == before["active"] && restored["styles"].get("RpcOnly").is_none(), "{restored}");
+
+    let selected = client.call("theme.select", json!({ "name": "rpc-custom", "save": false }));
+    assert_eq!(selected["active"], "rpc-custom");
+
+    let layer =
+        client.call("theme.override", json!({ "id": "layer", "styles": { "RpcOverrideOnly": { "fg": "#abcdef" } } }));
+    assert!(client.call("theme.get", json!({}))["styles"].get("RpcOverrideOnly").is_some());
+    assert_eq!(client.call("registrations.release", json!({ "registration_id": layer["registration_id"] })), json!({}));
+    assert!(client.call("theme.get", json!({}))["styles"].get("RpcOverrideOnly").is_none());
+    assert_eq!(
+        client.call("registrations.release", json!({ "registration_id": layer["registration_id"] })),
+        json!({}),
+        "release is idempotent"
+    );
+
+    for (method, params) in [
+        ("theme.select", json!({})),
+        ("theme.select", json!({ "name": 12 })),
+        ("theme.select", json!({ "name": "dark", "save": "yes" })),
+        ("theme.register", json!({ "definition": { "name": "bad", "palette": { "red": "nonsense" } } })),
+        ("theme.register", json!({ "definition": { "name": "badxml", "syntax": "bad xml", "palette": {} } })),
+    ] {
+        client.call_err(method, params);
+    }
+    assert_eq!(client.call("theme.get", json!({}))["active"], "rpc-custom");
+    client.call("prompt", json!({ "text": "after", "wait": true }));
+    client.call("registrations.release", json!({ "registration_id": registered["registration_id"] }));
+    assert_eq!(client.call("theme.get", json!({}))["preference"], "auto");
+    client.shutdown_and_wait();
 }
 
 #[cfg(target_os = "linux")]
