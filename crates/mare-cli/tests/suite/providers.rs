@@ -32,6 +32,7 @@ mod routes;
 mod schema_sanitize;
 mod scripted_model;
 mod signature_roundtrip;
+mod sm_codex_compact_retry;
 mod streaming;
 mod terminal_event;
 mod thinking_switches;
