@@ -60,7 +60,7 @@ return function(D)
 				error(b or "callback failed", 0)
 			end
 			if a.query.state ~= state then
-				error("state mismatch", 0)
+				require("mare_lib").fail("llm.login_failed", "the pasted URL belongs to another login (state mismatch)")
 			end
 			code = a.query.code
 			redirect = redirect or ("http://localhost:%d/auth/callback"):format(a.port or 1455)
@@ -69,12 +69,12 @@ return function(D)
 			-- a pasted redirect URL must carry our state; a bare code is accepted (pi)
 			local pasted_state = string.match(s2, "[?&]state=([^&%s]+)")
 			if pasted_state and pasted_state ~= state then
-				error("state mismatch", 0)
+				require("mare_lib").fail("llm.login_failed", "the pasted URL belongs to another login (state mismatch)")
 			end
 			code = string.match(s2, "code=([^&%s]+)") or s2
 		end
 		if not code or code == "" then
-			error("no authorization code", 0)
+			require("mare_lib").fail("llm.login_failed", "no authorization code was given")
 		end
 		local tok = token_request({
 			grant_type = "authorization_code",

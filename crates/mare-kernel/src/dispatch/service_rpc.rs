@@ -188,14 +188,14 @@ fn guard(
         guard.set(
             "fail",
             lua.create_function(move |lua, raised: Value| {
-                // the one coordinated exception (until API6 declares its codes): the provider
-                // request methods (llm.stream and its complete/with_response) raise provider
-                // error tables {kind, status, ...} that in-process callers (the agent, retries)
-                // read as they are; JSON callers get `internal`
+                // the one coordinated exception (until API6 declares its codes): llm.stream's
+                // provider error tables {kind, status, code?, ...} -- `code` there is the
+                // provider's own (context_length_exceeded) -- reach in-process callers (the agent,
+                // retries, compaction) as they are; JSON callers get `internal`
                 if service == "llm"
-                    && matches!(method_name.as_str(), "stream" | "complete" | "with_response")
+                    && method_name == "stream"
                     && let Value::Table(table) = &raised
-                    && !matches!(table.raw_get::<Value>("code"), Ok(Value::String(_)))
+                    && matches!(table.raw_get::<Value>("kind"), Ok(Value::String(_)))
                 {
                     return Ok(raised);
                 }

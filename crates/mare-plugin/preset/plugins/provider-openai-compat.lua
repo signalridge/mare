@@ -611,7 +611,7 @@ return {
 				-- raw stream events for observers, only dispatched when someone listens (per chunk)
 				local hook_events = ctx:has_local_listeners("provider/event")
 				-- closed on every exit (end, error, cancel): the connection is released now, not at GC
-				return llm:with_response(resp, function()
+				return require("mare_lib").with_response(llm, resp, function()
 					while true do
 						local ev = resp:next_event()
 						if not ev then

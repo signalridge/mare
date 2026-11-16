@@ -44,10 +44,10 @@ pub(super) fn read(c: Corpus, args: Read) -> mlua::Result<Value> {
         let total = encoded.len();
         let off = args.offset.unwrap_or(0);
         if off >= total && !(off == 0 && total == 0) {
-            return Err(rt_err("QUERY_INVALID_CURSOR: chunk offset exceeds event size"));
+            return Err(super::query_err("QUERY_INVALID_CURSOR: chunk offset exceeds event size"));
         }
         if !encoded.is_char_boundary(off) {
-            return Err(rt_err("QUERY_INVALID_CURSOR: chunk offset must align on UTF-8 boundary"));
+            return Err(super::query_err("QUERY_INVALID_CURSOR: chunk offset must align on UTF-8 boundary"));
         }
         let max_bytes = args.max_bytes.unwrap_or(INLINE_EVENT_LIMIT).clamp(16, INLINE_EVENT_LIMIT);
         let mut slice_end = (off + max_bytes).min(total);
@@ -70,7 +70,7 @@ pub(super) fn read(c: Corpus, args: Read) -> mlua::Result<Value> {
     }
 
     if encoded.len() > INLINE_EVENT_LIMIT {
-        return Err(rt_err("QUERY_EVENT_TOO_LARGE: event exceeds 64 KiB inline limit"));
+        return Err(super::query_err("QUERY_EVENT_TOO_LARGE: event exceeds 64 KiB inline limit"));
     }
     Ok(json!({
         "session_id": p.session_id,

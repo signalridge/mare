@@ -205,7 +205,10 @@ pub fn is_ephemeral(lua: &Lua) -> bool {
 
 pub fn check_mutation(lua: &Lua, operation: &str) -> mlua::Result<()> {
     if is_ephemeral(lua) {
-        return Err(crate::lua::rt_err(format!("ephemeral-read-only: {operation} cannot change host state")));
+        return Err(mlua::Error::external(crate::errors::Coded {
+            code: "denied",
+            message: format!("ephemeral-read-only: {operation} cannot change host state"),
+        }));
     }
     Ok(())
 }

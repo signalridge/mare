@@ -354,12 +354,6 @@ function LlmService:http_error(label, resp, opts) end
 --- without `close` (a transport plugin's) is left alone.
 ---@param resp any
 function LlmService:close_response(resp) end
---- Run `fn(resp)` and close the response on every exit (end, error, cancel); errors re-raised.
----@generic T
----@param resp any
----@param fn fun(resp: any): T
----@return T
-function LlmService:with_response(resp, fn) end
 --- A provider's mid-stream error event as an error table classified like an HTTP error: `code`,
 --- `type`, `status` go through the same mapping (overflow, quota, rate limit, overloaded, auth).
 ---@param label string

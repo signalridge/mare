@@ -186,7 +186,10 @@ return {
 					error("custom message validation failed: " .. tostring(valid), 0)
 				end
 				if valid == false or (valid == nil and reason ~= nil) then
-					error(tostring(reason or ("invalid custom message for type " .. custom_type)), 0)
+					require("mare_lib").fail(
+						"invalid_arguments",
+						tostring(reason or ("invalid custom message for type " .. custom_type))
+					)
 				end
 			end
 

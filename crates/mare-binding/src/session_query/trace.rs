@@ -17,7 +17,7 @@ pub(super) fn trace_event_in_corpus(
         .sessions
         .iter()
         .find(|e| e[0]["id"] == target_session)
-        .ok_or_else(|| rt_err("QUERY_NOT_FOUND: session unavailable in this workspace"))?;
+        .ok_or_else(|| super::query_err("QUERY_NOT_FOUND: session unavailable in this workspace"))?;
     let actual_gen = digest(entries);
     if let Some(exp) = expected_gen
         && exp != actual_gen
@@ -25,7 +25,7 @@ pub(super) fn trace_event_in_corpus(
         return Err(rt_err("stale history event; repeat search"));
     }
     if target_seq == 0 || target_seq >= entries.len() {
-        return Err(rt_err("QUERY_NOT_FOUND: event unavailable in this workspace"));
+        return Err(super::query_err("QUERY_NOT_FOUND: event unavailable in this workspace"));
     }
     let pos = Position { generation: actual_gen, session_id: target_session.to_owned(), seq: target_seq };
     let eid = encode(&pos);
@@ -46,7 +46,7 @@ pub(super) fn install(lua: &Lua, store: &Table) -> mlua::Result<()> {
                 let live = parse_live(&lua, &opts)?;
                 let target: String = args.get("session_id")?;
                 if target.is_empty() || target.len() > 256 {
-                    return Err(rt_err("QUERY_INVALID_FILTER: invalid session id"));
+                    return Err(super::query_err("QUERY_INVALID_FILTER: invalid session id"));
                 }
                 let source = scope(&lua)?;
                 Ok((target, source, live))
@@ -84,24 +84,24 @@ pub(super) fn install(lua: &Lua, store: &Table) -> mlua::Result<()> {
                     if let Some(sid) = &args.session_id
                         && sid != &p.session_id
                     {
-                        return Err(rt_err("QUERY_INVALID_FILTER: session_id mismatches event_id"));
+                        return Err(super::query_err("QUERY_INVALID_FILTER: session_id mismatches event_id"));
                     }
                     if let Some(s) = args.seq
                         && s != p.seq
                     {
-                        return Err(rt_err("QUERY_INVALID_FILTER: seq mismatches event_id"));
+                        return Err(super::query_err("QUERY_INVALID_FILTER: seq mismatches event_id"));
                     }
                     (p.session_id, p.seq, Some(p.generation))
                 } else {
                     let sid = args
                         .session_id
                         .filter(|s| !s.is_empty() && s.len() <= 256)
-                        .ok_or_else(|| rt_err("QUERY_INVALID_FILTER: session_id and seq are required"))?;
-                    let seq = args.seq.ok_or_else(|| rt_err("QUERY_INVALID_FILTER: seq is required"))?;
+                        .ok_or_else(|| super::query_err("QUERY_INVALID_FILTER: session_id and seq are required"))?;
+                    let seq = args.seq.ok_or_else(|| super::query_err("QUERY_INVALID_FILTER: seq is required"))?;
                     (sid, seq, None)
                 };
                 if seq == 0 {
-                    return Err(rt_err("QUERY_INVALID_FILTER: seq must be >= 1"));
+                    return Err(super::query_err("QUERY_INVALID_FILTER: seq must be >= 1"));
                 }
                 let source = scope(&lua)?;
                 Ok((session_id, seq, expected_gen, source, live))

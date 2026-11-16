@@ -151,7 +151,13 @@ fn every_sent_error_has_a_vocabulary_code() {
         message: "x".into(),
         data: Some(serde_json::json!({ "path": "/p" })),
     });
-    assert_eq!(extra["data"], serde_json::json!({ "code": "internal", "data": { "path": "/p" } }));
+    // internal: a fixed message, none of the original's data
+    assert_eq!(
+        extra,
+        serde_json::json!({ "code": -32603, "message": "internal error (details are in the log)", "data": { "code": "internal" } })
+    );
+    let safe = sent(RpcError::coded("internal", "theme.get failed (details are in the log)"));
+    assert_eq!(safe["message"], "theme.get failed (details are in the log)");
     let coded = sent(RpcError::coded("busy", "full").with_data(serde_json::json!([1])));
     assert_eq!(
         coded,

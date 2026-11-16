@@ -132,7 +132,8 @@ async fn run_store(host: &Host, store_fn: &str, args: J) -> Result<J> {
     };
     let result =
         mare_binding::exec_ctx::run_host_query(lua, &host.cwd, func, MultiValue::from_vec(vec![args_lua, opts_lua]))
-            .await?;
+            .await
+            .map_err(|error| super::coded(lua, error.into()))?;
     Ok(match result.into_iter().next() {
         Some(Value::Nil) | None => J::Null,
         Some(v) => lua_to_json(lua, v)?,
@@ -164,7 +165,7 @@ fn rpc_err(code: i64, message: impl Into<String>) -> proto::RpcError {
 
 pub(super) async fn query(host: &Host, method: &str, p: &Option<J>) -> std::result::Result<J, proto::RpcError> {
     let invalid = |e: String| rpc_err(codes::INVALID_PARAMS, e);
-    let internal = |e: anyhow::Error| rpc_err(codes::INTERNAL_ERROR, e.to_string());
+    let internal = super::failure;
     match method {
         methods::SESSION_SEARCH_SESSIONS => {
             let args: proto::HistorySearchParams = params_req(p).map_err(invalid)?;

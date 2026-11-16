@@ -20,7 +20,9 @@ pub(super) async fn invoke(conn: &Rc<Conn>, kind: proto::WebKind, request: J, ti
     anyhow::ensure!((1..=300_000).contains(&timeout), "timeoutMs must be in 1..=300000");
     let lua = conn.host.lua();
     let parent = request_cancel();
-    anyhow::ensure!(!parent.is_cancelled(), "WEB_CANCELLED");
+    if parent.is_cancelled() {
+        return Err(anyhow::Error::new(web_cancelled()));
+    }
     let cancel = parent.child_token();
     let context = lua.create_table()?;
     context.set("cancel", lua.create_userdata(mare_binding::task::Token(cancel.clone()))?)?;
@@ -30,13 +32,13 @@ pub(super) async fn invoke(conn: &Rc<Conn>, kind: proto::WebKind, request: J, ti
     tokio::pin!(call);
     let interrupted = tokio::select! {
         value = &mut call => return checked_result(&kind, lua_to_json(lua, value?.into_iter().next().unwrap_or(Value::Nil))?),
-        _ = parent.cancelled() => "WEB_CANCELLED",
-        _ = tokio::time::sleep(Duration::from_millis(timeout)) => "WEB_TIMEOUT",
+        _ = parent.cancelled() => ("cancelled", "WEB_CANCELLED"),
+        _ = tokio::time::sleep(Duration::from_millis(timeout)) => ("timed_out", "WEB_TIMEOUT"),
     };
     cancel.cancel();
     // The registry's cancellation branch must settle and remove its active-call lease.
     let _ = tokio::time::timeout(Duration::from_secs(5), &mut call).await;
-    anyhow::bail!(interrupted)
+    Err(anyhow::Error::new(mare_shared::errors::Coded { code: interrupted.0, message: interrupted.1.into() }))
 }
 
 fn checked_result(kind: &proto::WebKind, result: J) -> Result<J> {
@@ -92,7 +94,7 @@ pub(super) async fn register(conn: &Rc<Conn>, params: proto::WebBackendParams) -
                 })
                 .map_err(mlua::Error::external)?;
                 let result = tokio::select! {
-                    _ = token.cancelled() => return Err(mlua::Error::runtime("WEB_CANCELLED")),
+                    _ = token.cancelled() => return Err(mlua::Error::external(web_cancelled())),
                     response = conn.call_result(methods::WEB_CALL, params, Some(conn.timeout.get())) => {
                         response.map_err(|e| {
                             let code = match e {
@@ -123,4 +125,9 @@ pub(super) async fn unregister(conn: &Rc<Conn>, params: proto::WebBackendParams)
         dispose.call_async::<()>(()).await?;
     }
     Ok(())
+}
+
+/// A web call cancelled by its parent: `cancelled` for every caller.
+fn web_cancelled() -> mare_shared::errors::Coded {
+    mare_shared::errors::Coded { code: "cancelled", message: "WEB_CANCELLED".into() }
 }

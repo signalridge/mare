@@ -458,7 +458,7 @@ fn clear_deleted_session_prompt_requests(active_session: &RefCell<Option<String>
 /// Handle one host → mare request. Errors become JSON-RPC errors.
 pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Result<J, proto::RpcError> {
     let host = &conn.host;
-    let internal = |e: anyhow::Error| rpc_err(codes::INTERNAL_ERROR, e.to_string());
+    let internal = super::failure;
     let invalid = |e: String| rpc_err(codes::INVALID_PARAMS, e);
     // Domain operations are derived from service contracts; the protocol layer knows no names.
     if !ALL_METHODS.contains(&method)
@@ -610,7 +610,7 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
         methods::PROMPT_TRY => {
             let pp: proto::TryPromptParams = params_req(p).map_err(invalid)?;
             if conn.primary && host.kernel.listener_count("frontend/abort-turn") == 0 {
-                return Err(rpc_err(codes::INTERNAL_ERROR, "agent does not support turn-scoped cancellation"));
+                return Err(proto::RpcError::coded("unsupported", "agent does not support turn-scoped cancellation"));
             }
             if conn.output_lost.get() {
                 return Err(rpc_err(codes::INTERNAL_ERROR, "RPC output disconnected"));
@@ -707,7 +707,7 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             // A replacement agent must support conditional abort before this connection may own
             // a turn; falling back to a global abort could cancel an unrelated peer's turn.
             if conn.primary && host.kernel.listener_count("frontend/abort-turn") == 0 {
-                return Err(rpc_err(codes::INTERNAL_ERROR, "agent does not support turn-scoped cancellation"));
+                return Err(proto::RpcError::coded("unsupported", "agent does not support turn-scoped cancellation"));
             }
             // a blocked startup (`-c` / `--resume` found no session) refuses prompts instead of
             // holding them or running them in a silent new session (SPEC §3.3, §5.3.2); the
@@ -718,8 +718,8 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
                 err = crate::headless::resume_error(host) => err,
             };
             if let Some(err) = resume_err {
-                return Err(rpc_err(
-                    codes::INTERNAL_ERROR,
+                return Err(proto::RpcError::coded(
+                    "unavailable",
                     format!("startup blocked: {err} — session.new or session.resume can fix it"),
                 ));
             }
@@ -882,7 +882,7 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             let cancel = super::request_cancel();
             let cp: proto::CommandRunParams = params_req(p).map_err(invalid)?;
             if conn.primary && host.kernel.listener_count("frontend/abort-turn") == 0 {
-                return Err(rpc_err(codes::INTERNAL_ERROR, "agent does not support turn-scoped cancellation"));
+                return Err(proto::RpcError::coded("unsupported", "agent does not support turn-scoped cancellation"));
             }
             if !cp.text.starts_with('/') {
                 return Err(invalid("commands start with `/`".into()));

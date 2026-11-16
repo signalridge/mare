@@ -399,7 +399,7 @@ return function(D)
 			return stream_for(prov, req, sink, true)
 		end
 		if not resp.ok then
-			local text = llm:with_response(resp, function()
+			local text = require("mare_lib").with_response(llm, resp, function()
 				return resp:text()
 			end)
 			local msg = text
@@ -443,7 +443,7 @@ return function(D)
 		local P = M.new_parser(sink)
 		local hook_events = ctx:has_local_listeners("provider/event")
 		-- closed on every exit (end, error, cancel): the connection is released now, not at GC
-		local msg = llm:with_response(resp, function()
+		local msg = require("mare_lib").with_response(llm, resp, function()
 			while true do
 				-- the idle watchdog lives in mare.http (any byte counts, heartbeats included) and
 				-- raises a retryable `transport:` error (Codex stream_idle_timeout)

@@ -427,13 +427,49 @@ fn params_req<T: serde::de::DeserializeOwned>(p: &Option<J>) -> Result<T, String
     serde_json::from_value(p.clone().unwrap_or(J::Null)).map_err(|e| e.to_string())
 }
 
+/// A Lua failure as it reaches a hand-written RPC method: a mare.Error the Lua side raised is the
+/// coded error it was (recalled by its print, mare_shared::lua_error); anything else stays as it
+/// is and leaves as `internal`.
+pub(super) fn coded(lua: &mlua::Lua, error: anyhow::Error) -> anyhow::Error {
+    let Some(value) = mare_shared::lua_error::recall_error(lua, &error.to_string()) else { return error };
+    let (Ok(code), Ok(message)) = (value.get::<String>("code"), value.get::<String>("message")) else { return error };
+    if code == "internal" || !(mare_shared::errors::is_core(&code) || mare_shared::errors::is_domain_code(&code)) {
+        return error;
+    }
+    let data = match value.get::<Value>("data") {
+        Ok(Value::Nil) | Err(_) => None,
+        Ok(data) => mare_shared::lua::strict_lua_to_json(lua, data).ok(),
+    };
+    anyhow::Error::new(mare_kernel::ServiceCallError::Coded(mare_kernel::ErrorValue { code, message, data }))
+}
+
+/// The RPC error of a hand-written method's failure: a coded error keeps its code, anything else
+/// is `internal` (sent with a fixed message, see RpcError::normalized).
+pub(crate) fn failure(error: anyhow::Error) -> proto::RpcError {
+    for cause in error.chain() {
+        if let Some(coded) = cause.downcast_ref::<mare_kernel::ServiceCallError>() {
+            return services::error(coded.clone());
+        }
+        if let Some(coded) = cause.downcast_ref::<mare_shared::errors::Coded>() {
+            return proto::RpcError::coded(coded.code, coded.message.clone());
+        }
+        // an mlua error keeps an external cause out of the std chain
+        if let Some(lua) = cause.downcast_ref::<mlua::Error>()
+            && let Some(coded) = lua.downcast_ref::<mare_shared::errors::Coded>()
+        {
+            return proto::RpcError::coded(coded.code, coded.message.clone());
+        }
+    }
+    proto::RpcError { code: codes::INTERNAL_ERROR, message: error.to_string(), data: None }
+}
+
 pub(crate) async fn call_service(host: &Host, service: &str, method: &str, args: Vec<J>) -> Result<J> {
     let lua = host.lua();
     let mut mv = MultiValue::new();
     for a in args {
         mv.push_back(json_to_lua(lua, &a)?);
     }
-    let r = host.call_service(service, method, mv).await?;
+    let r = host.call_service(service, method, mv).await.map_err(|error| coded(lua, error))?;
     Ok(match r.into_iter().next() {
         Some(Value::Nil) | None => J::Null,
         Some(v) => lua_to_json(lua, v)?,

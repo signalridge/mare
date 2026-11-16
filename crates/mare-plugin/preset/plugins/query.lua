@@ -96,7 +96,10 @@ return {
 				error("QUERY_UNAVAILABLE: no provider supports this operation", 0)
 			end
 			if p.source.capability ~= "in-process" then
-				error("QUERY_CAPABILITY_UNAVAILABLE: opaque query callbacks cannot be constrained by this runtime", 0)
+				require("mare_lib").fail(
+					"unavailable",
+					"QUERY_CAPABILITY_UNAVAILABLE: opaque query callbacks cannot be constrained by this runtime"
+				)
 			end
 			local request = table.copy(args)
 			if request.cursor then

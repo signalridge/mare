@@ -1,23 +1,41 @@
 //! The `mare.Error` value in Lua (SPEC 5.8.1): a table `{code, message, data?}` that prints as
 //! `code: message`. A Lua table raised as an error keeps no structure once it crosses a Rust
-//! boundary (mlua turns it into its text), so printing it also records the table under that
-//! text: a bridge that gets the text back (mare.exec.run's thread) can recall the value itself.
+//! boundary (mlua keeps its print, `__tostring`, plus a traceback). Printing also records the
+//! value under its print, so a bridge that gets the text back (mare.exec.run's thread) takes the
+//! value itself again. (Catching it inside the thread instead would change how the thread ends:
+//! a closer's error would replace the original.)
 use mlua::{Lua, Table, Value};
 
 const META: &str = "mare.error.meta";
 const RECENT: &str = "mare.error.recent";
+const ORDER: &str = "mare.error.order";
+/// Printed values kept for recall; older ones are dropped (an error is recalled right after it
+/// crossed a boundary, so a short history is enough, and it is held strongly so a collection in
+/// between cannot lose it).
+const KEPT: i64 = 128;
 
 fn recent(lua: &Lua) -> mlua::Result<Table> {
     if let Ok(table) = lua.named_registry_value::<Table>(RECENT) {
         return Ok(table);
     }
-    // weak values: a recalled error lives only while something still holds it
     let table = lua.create_table()?;
-    let mode = lua.create_table()?;
-    mode.set("__mode", "v")?;
-    table.set_metatable(Some(mode))?;
     lua.set_named_registry_value(RECENT, &table)?;
+    lua.set_named_registry_value(ORDER, lua.create_table()?)?;
     Ok(table)
+}
+
+fn remember(lua: &Lua, text: &str, error: Table) -> mlua::Result<()> {
+    let table = recent(lua)?;
+    let order: Table = lua.named_registry_value(ORDER)?;
+    if table.raw_get::<Option<Table>>(text)?.is_none() {
+        order.raw_push(text)?;
+        if order.raw_len() as i64 > KEPT {
+            let oldest: String = order.raw_get(1)?;
+            lua.load("table.remove(...,1)").call::<()>(order.clone())?;
+            table.raw_set(oldest, Value::Nil)?;
+        }
+    }
+    table.raw_set(text, error)
 }
 
 /// The one `mare.Error` metatable.
@@ -30,7 +48,7 @@ pub fn error_metatable(lua: &Lua) -> mlua::Result<Table> {
         "__tostring",
         lua.create_function(|lua, error: Table| {
             let text = format!("{}: {}", error.get::<String>("code")?, error.get::<String>("message")?);
-            recent(lua)?.set(text.as_str(), error)?;
+            remember(lua, &text, error)?;
             Ok(text)
         })?,
     )?;
@@ -51,14 +69,14 @@ pub fn error_value(lua: &Lua, code: &str, message: &str, data: Value) -> mlua::R
     Ok(table)
 }
 
-/// The `mare.Error` value whose text an error crossing a Rust boundary carried (`text` as mlua
-/// reports it, with or without its `runtime error: ` prefix), if it is still alive.
+/// The `mare.Error` value an error crossing a Rust boundary carried: `text` as mlua reports it
+/// (maybe with `runtime error: ` before and a traceback after) is that value's print, which may
+/// span lines.
 pub fn recall_error(lua: &Lua, text: &str) -> Option<Table> {
     let mut text = text;
     while let Some(rest) = text.strip_prefix("runtime error: ") {
         text = rest;
     }
-    let recent = recent(lua).ok()?;
-    let first = text.lines().next().unwrap_or_default();
-    [text, first].into_iter().find_map(|key| recent.get::<Option<Table>>(key).ok().flatten())
+    let printed = text.split("\nstack traceback:").next().unwrap_or(text);
+    recent(lua).ok()?.get::<Option<Table>>(printed).ok().flatten()
 }

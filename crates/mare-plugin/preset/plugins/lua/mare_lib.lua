@@ -128,6 +128,18 @@ local RETRY_PATTERNS = {
 --- A coded error value for a service contract (SPEC 5.8.1): `code` is a core code or one the
 --- service declares (`<service>.<name>`); it prints as `code: message`, also when the provider
 --- calls its own method directly.
+--- with_response(llm, resp, fn) -> fn(resp)'s results; the response is closed on every exit
+--- (normal end, error, cancel) and errors are re-raised unchanged (Codex
+--- codex-api/src/sse/responses.rs:505-523 drops the stream on each exit path).
+function M.with_response(llm, resp, fn)
+	local r = table.pack(pcall(fn, resp))
+	pcall(llm.close_response, llm, resp)
+	if not r[1] then
+		error(r[2], 0)
+	end
+	return table.unpack(r, 2, r.n)
+end
+
 function M.fail(code, message, data)
 	error(mare.error(code, message, data), 0)
 end

@@ -496,7 +496,6 @@ return {
 			classify = { access = "peer" },
 			http_error = {},
 			close_response = {},
-			with_response = {},
 			stream_error = {},
 			transform_messages = {},
 			fingerprint = { access = "peer" },

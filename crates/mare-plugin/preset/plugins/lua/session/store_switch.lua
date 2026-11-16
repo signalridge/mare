@@ -13,7 +13,7 @@ end
 -- All public session switches share this guard, including RPC and plugin callers.
 local function require_idle(st)
 	if turn_active(st) then
-		error("Cannot switch sessions while a turn is running or ending", 0)
+		require("mare_lib").fail("busy", "Cannot switch sessions while a turn is running or ending")
 	end
 	local failure = st.ctx.agent:persist_error()
 	if failure then
@@ -46,7 +46,7 @@ end
 -- until they finish, so they never act on, or report, another session.
 local function hold(st)
 	if st.switch_lease then
-		error("Cannot bind a call to the session while it is switching; retry", 0)
+		require("mare_lib").fail("busy", "Cannot bind a call to the session while it is switching; retry")
 	end
 	local token = {}
 	st.holds[token] = true
@@ -67,10 +67,10 @@ local function begin_switch(st)
 		error("Cannot switch sessions from inside a tool call", 0)
 	end
 	if st.switch_lease then
-		error("Cannot switch sessions while another switch is in progress; retry", 0)
+		require("mare_lib").fail("busy", "Cannot switch sessions while another switch is in progress; retry")
 	end
 	if next(st.holds) then
-		error("Cannot switch sessions while a call bound to this session is running; retry", 0)
+		require("mare_lib").fail("busy", "Cannot switch sessions while a call bound to this session is running; retry")
 	end
 	local lease = {}
 	st.switch_lease = lease
@@ -224,7 +224,7 @@ local function verify_agent_revision(st, agent, rev)
 		error("agent revision check failed or yielded: " .. tostring(valid), 0)
 	end
 	if not valid then
-		error("Cannot switch sessions: agent context changed", 0)
+		require("mare_lib").fail("stale_session", "Cannot switch sessions: agent context changed")
 	end
 end
 
@@ -341,7 +341,10 @@ local function publish(st, lease, snapshot, rev, messages)
 			or st.S.file ~= rev.file
 			or not table_revision.unchanged(rev.state)
 		then
-			error("Cannot switch sessions: the active session changed; agent context may also have changed", 0)
+			require("mare_lib").fail(
+				"stale_session",
+				"Cannot switch sessions: the active session changed; agent context may also have changed"
+			)
 		end
 		local agent = st.ctx:service("agent")
 		if not rawequal(agent, rev.agent_provider) then

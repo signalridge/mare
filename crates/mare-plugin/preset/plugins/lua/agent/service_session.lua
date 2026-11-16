@@ -65,7 +65,7 @@ return function(S)
 			error("invalid session queue", 0)
 		end
 		if not agent.check_session_revision(nil, nil, snapshot.revision) then
-			error("agent context changed during session preparation", 0)
+			require("mare_lib").fail("stale_session", "agent context changed during session preparation")
 		end
 		-- Build everything that can fail before the first mutation.
 		local follow = {}

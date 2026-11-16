@@ -72,7 +72,7 @@ pub(super) fn availability_flags(predicate: &Filters) -> (bool, bool) {
 
 pub(super) fn validate_source_identity(entries: &[Value], header: &Value) -> mlua::Result<()> {
     if entries.first().is_none_or(|e| e["id"] != header["id"] || e["cwd"] != header["cwd"]) {
-        return Err(rt_err("QUERY_SOURCE_CHANGED: source identity changed; retry"));
+        return Err(super::query_err("QUERY_SOURCE_CHANGED: source identity changed; retry"));
     }
     Ok(())
 }
@@ -86,7 +86,7 @@ pub(super) fn record_logical_generation(
 ) -> mlua::Result<bool> {
     if let Some(previous) = seen.insert(id, generation.clone()) {
         if previous != generation {
-            return Err(rt_err("QUERY_SOURCE_CONFLICT: inconsistent observations for one logical session"));
+            return Err(super::query_err("QUERY_SOURCE_CONFLICT: inconsistent observations for one logical session"));
         }
         return Ok(false);
     }
@@ -95,43 +95,45 @@ pub(super) fn record_logical_generation(
 
 pub(super) fn ensure_stamps_unchanged(sources: &[SourceObservation]) -> mlua::Result<()> {
     if sources.iter().any(|(path, stamp, _)| mare_store::stamp(path).ok() != Some(*stamp)) {
-        return Err(rt_err("QUERY_SOURCE_CHANGED: history changed during observation; retry"));
+        return Err(super::query_err("QUERY_SOURCE_CHANGED: history changed during observation; retry"));
     }
     Ok(())
 }
 
 pub(super) fn catalog(scope: &SourceScope, cancel: &CancellationToken) -> mlua::Result<Catalog> {
     if scope.policy.as_ref().is_some_and(|p| !p.can_read(&scope.dir)) {
-        return Err(rt_err("QUERY_UNAUTHORIZED: query source is no longer readable"));
+        return Err(super::query_err("QUERY_UNAUTHORIZED: query source is no longer readable"));
     }
     let mut directories = vec![(scope.dir.clone(), false, 0usize)];
     let (mut paths, mut directory_count) = (Vec::new(), 0usize);
     while let Some((directory, runs, depth)) = directories.pop() {
         if cancel.is_cancelled() {
-            return Err(rt_err("QUERY_CANCELLED: query cancelled"));
+            return Err(super::query_err("QUERY_CANCELLED: query cancelled"));
         }
         if scope.policy.as_ref().is_some_and(|p| !p.can_read(&directory)) {
             continue;
         }
         directory_count += 1;
         if directory_count > CATALOG_LIMIT || depth > 32 {
-            return Err(rt_err("QUERY_BUDGET_EXCEEDED: source directory limit exceeded"));
+            return Err(super::query_err("QUERY_BUDGET_EXCEEDED: source directory limit exceeded"));
         }
         let listing = match std::fs::read_dir(&directory) {
             Ok(v) => v,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(_) => return Err(rt_err("QUERY_STORAGE_UNAVAILABLE: query source unavailable")),
+            Err(_) => return Err(super::query_err("QUERY_STORAGE_UNAVAILABLE: query source unavailable")),
         };
         for item in listing {
             if cancel.is_cancelled() {
-                return Err(rt_err("QUERY_CANCELLED: query cancelled"));
+                return Err(super::query_err("QUERY_CANCELLED: query cancelled"));
             }
-            let item = item.map_err(|_| rt_err("QUERY_STORAGE_UNAVAILABLE: query source unavailable"))?;
+            let item = item.map_err(|_| super::query_err("QUERY_STORAGE_UNAVAILABLE: query source unavailable"))?;
             let path = item.path();
             if scope.policy.as_ref().is_some_and(|p| !p.can_read(&path)) {
                 continue;
             }
-            let kind = item.file_type().map_err(|_| rt_err("QUERY_STORAGE_UNAVAILABLE: query source unavailable"))?;
+            let kind = item
+                .file_type()
+                .map_err(|_| super::query_err("QUERY_STORAGE_UNAVAILABLE: query source unavailable"))?;
             if kind.is_dir() {
                 if runs {
                     directories.push((path, false, depth + 1));
@@ -144,7 +146,7 @@ pub(super) fn catalog(scope: &SourceScope, cancel: &CancellationToken) -> mlua::
                 continue;
             }
             if paths.len() == CATALOG_LIMIT {
-                return Err(rt_err("QUERY_BUDGET_EXCEEDED: source catalogue exceeds its limit"));
+                return Err(super::query_err("QUERY_BUDGET_EXCEEDED: source catalogue exceeds its limit"));
             }
             paths.push(path);
         }
@@ -153,7 +155,7 @@ pub(super) fn catalog(scope: &SourceScope, cancel: &CancellationToken) -> mlua::
     let (mut headers, mut sources, mut incomplete) = (Vec::new(), Vec::new(), false);
     for path in paths {
         if cancel.is_cancelled() {
-            return Err(rt_err("QUERY_CANCELLED: query cancelled"));
+            return Err(super::query_err("QUERY_CANCELLED: query cancelled"));
         }
         let stamp = match mare_store::stamp(&path) {
             Ok(v) => v,
@@ -164,7 +166,7 @@ pub(super) fn catalog(scope: &SourceScope, cancel: &CancellationToken) -> mlua::
         };
         let h = match mare_store::bounded::header(&path, || cancel.is_cancelled()) {
             Ok(v) => v,
-            Err(_) if cancel.is_cancelled() => return Err(rt_err("QUERY_CANCELLED: query cancelled")),
+            Err(_) if cancel.is_cancelled() => return Err(super::query_err("QUERY_CANCELLED: query cancelled")),
             Err(_) => {
                 incomplete = true;
                 continue;
@@ -274,7 +276,7 @@ pub(super) fn corpus_with_live(
 
     for rec in live_records {
         if cancel.is_cancelled() {
-            return Err(rt_err("QUERY_CANCELLED: query cancelled"));
+            return Err(super::query_err("QUERY_CANCELLED: query cancelled"));
         }
         if target.is_some_and(|id| rec.id != id)
             || !predicate.accepts_with_availability(std::slice::from_ref(&rec.header), &headers, true)?
@@ -290,7 +292,7 @@ pub(super) fn corpus_with_live(
     if wants_persisted {
         for (path, stamp, h) in &sources {
             if cancel.is_cancelled() {
-                return Err(rt_err("QUERY_CANCELLED: query cancelled"));
+                return Err(super::query_err("QUERY_CANCELLED: query cancelled"));
             }
             let id = h["id"].as_str().unwrap_or_default().to_owned();
             if live_ids.contains(&id) {
@@ -309,7 +311,7 @@ pub(super) fn corpus_with_live(
             budget -= stamp.len;
             let entries = match mare_store::bounded::read_with_cancel(path, stamp.len, || cancel.is_cancelled()) {
                 Ok(v) => v,
-                Err(_) if cancel.is_cancelled() => return Err(rt_err("QUERY_CANCELLED: query cancelled")),
+                Err(_) if cancel.is_cancelled() => return Err(super::query_err("QUERY_CANCELLED: query cancelled")),
                 Err(_) => {
                     incomplete = true;
                     continue;

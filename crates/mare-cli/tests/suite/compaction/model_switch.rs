@@ -885,3 +885,48 @@ async fn compaction_observers_can_yield_after_context_and_model_are_published() 
     })
     .await
 }
+
+/// A compaction stage that raises during a model switch is an unexpected failure: the RPC caller
+/// gets `internal` with nothing of the exception (it goes to the log), and nothing changes. A
+/// reported failure is the expected refusal llm.model_unavailable (the test above).
+#[test]
+fn rpc_model_switch_hides_a_compaction_stage_exception() {
+    use std::{
+        io::BufReader,
+        process::{Command, Stdio},
+    };
+    let home = tempfile::tempdir().unwrap();
+    process_config(home.path());
+    std::fs::write(
+        home.path().join("config/plugins/crash-stage.lua"),
+        r#"return { name = "crash-stage", requires = { "compact" }, apply = function(ctx)
+             for _, name in ipairs({ "prune", "offload", "remote", "local" }) do
+               ctx.compact:register_stage(name, function() error("stage crashed s3cret") end)
+             end
+           end }"#,
+    )
+    .unwrap();
+    let script = home.path().join("faux.json");
+    std::fs::write(&script, json!([{ "text": "seed answer" }, { "text": "unused" }]).to_string()).unwrap();
+    let mut child = Command::new(mare_bin())
+        .args(["--rpc", "--yolo", "--model", "faux/echo"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &script)
+        .current_dir(home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    rpc.call("initialize", json!({}), |_| json!(null));
+    let seed = rpc.call("prompt", json!({ "text": "HISTORY ".repeat(35000), "wait": true }), |_| json!(null));
+    assert!(seed["error"].is_null(), "{seed}");
+    let switched = rpc.call("options.set", json!({ "values": { "model": "faux/echo2" } }), |_| json!(null));
+    assert_eq!(switched["error"]["data"]["code"], "internal", "{switched}");
+    assert!(!switched.to_string().contains("s3cret"), "{switched}");
+    let current = rpc.call("options.get", json!({}), |_| json!(null));
+    assert_eq!(current["result"]["model"], "faux/echo", "{current}");
+    rpc.call("shutdown", json!({}), |_| json!(null));
+    assert!(child.wait().unwrap().success());
+}

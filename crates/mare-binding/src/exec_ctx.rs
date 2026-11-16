@@ -491,7 +491,8 @@ impl exec_ctx::Enforcer for BindingEnforcer {
 /// `os.execute` are refused while a policy is active — they can't be confined).
 // The run thread ends with the function's error exactly as before (the host sees a failed run
 // and closes it the same way). A mare.Error the function raised comes back from the thread as its
-// text only; the Rust side recalls the value by that text (lua_error) and this wrapper raises it.
+// text only; the Rust side takes back the value by that text (lua_error) and this wrapper
+// raises it.
 const RUN: &str = r#"
 local raw = ...
 local pack, unpack = table.pack, table.unpack
@@ -529,7 +530,7 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
             mare_shared::lua::attach_cov_hook(&lua, &th);
             exec_ctx::bind(&lua, &th, Some(ctx))?;
             let _guard = exec_ctx::ThreadGuard::new(&lua, th.clone())?;
-            match th.into_async::<mlua::MultiValue>(args)?.await {
+            match th.clone().into_async::<mlua::MultiValue>(args)?.await {
                 Ok(mut values) => {
                     values.push_front(mlua::Value::Boolean(true));
                     Ok(values)

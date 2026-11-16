@@ -11,7 +11,7 @@ fn invalid(message: impl Into<String>) -> proto::RpcError {
 }
 
 fn internal(err: anyhow::Error) -> proto::RpcError {
-    rpc_err(codes::INTERNAL_ERROR, format!("{err:#}"))
+    super::failure(err)
 }
 
 fn jobs_service(host: &Host) -> Result<Table, proto::RpcError> {

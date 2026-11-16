@@ -311,7 +311,7 @@ return function(D)
 		local history = require("session.history")({ ctx = ctx, S = source, disabled = disabled, store = D.store })
 		history.apply_entries(entries)
 		if not table_revision.unchanged(revision) then
-			error("Cannot expand session history: the active session changed; retry", 0)
+			require("mare_lib").fail("busy", "Cannot expand session history: the active session changed; retry")
 		end
 		S.entries, S.list = source.entries, source.list
 		S.labels, S.model_recs, S.prunes, S.tool_states =

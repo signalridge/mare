@@ -566,3 +566,36 @@ async fn a_peer_cannot_reach_undeclared_methods_and_is_refused_before_the_provid
     })
     .await
 }
+
+/// A provider's stream error raised inside mare_lib.with_response (how providers read a
+/// response) keeps its own `code` and `kind`: context_length_exceeded stays a context overflow
+/// (compaction runs), it does not become `internal` or `fatal`.
+#[tokio::test]
+async fn llm_stream_keeps_a_providers_native_error_code_and_kind() {
+    local(async {
+        let env = TestEnv::new().await;
+        let host = env.host().faux(json!([])).build().await;
+        expose(&host);
+        let kind: String = eval(
+            &host,
+            r#"
+            local llm = C:inject('llm')
+            llm:register_provider({ name = 'native-code', models = { { id = 'm', name = 'M' } },
+                is_configured = function() return true end,
+                stream = function()
+                    return require('mare_lib').with_response(llm, {}, function()
+                        error({ code = 'context_length_exceeded', kind = 'context_overflow', status = 400,
+                            message = 'prompt is too long' }, 0)
+                    end)
+                end })
+            local m = llm:stream({ model = { ref = 'native-code/m', provider = 'native-code', id = 'm' }, messages = {} },
+                function() end)
+            return tostring(m.error_kind)
+            "#,
+        )
+        .await;
+        assert_eq!(kind, "context_overflow");
+        host.shutdown().await;
+    })
+    .await
+}

@@ -8,11 +8,17 @@ return {
 		local function source(execute)
 			return function(args, opts)
 				if args.step_bound then
-					error("QUERY_CAPABILITY_UNAVAILABLE: current-session step-bound observation is unavailable", 0)
+					require("mare_lib").fail(
+						"unavailable",
+						"QUERY_CAPABILITY_UNAVAILABLE: current-session step-bound observation is unavailable"
+					)
 				end
 				for _, availability in ipairs(args.filters and args.filters.availability or {}) do
 					if availability == "live" then
-						error("QUERY_CAPABILITY_UNAVAILABLE: this source observes persisted history only", 0)
+						require("mare_lib").fail(
+							"unavailable",
+							"QUERY_CAPABILITY_UNAVAILABLE: this source observes persisted history only"
+						)
 					end
 				end
 				local result = execute(args, opts)

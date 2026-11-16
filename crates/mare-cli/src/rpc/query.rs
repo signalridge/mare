@@ -8,7 +8,8 @@ pub(super) async fn call(host: &Host, params: proto::QueryCallParams) -> Result<
         json_to_lua(lua, &params.arguments)?,
         json_to_lua(lua, &json!({ "provider": params.provider }))?,
     ]);
-    let result = host.call_service_ephemeral("query", "call", arguments).await?;
+    let result =
+        host.call_service_ephemeral("query", "call", arguments).await.map_err(|error| super::coded(lua, error))?;
     Ok(match result.into_iter().next() {
         Some(v) => lua_to_json(lua, v)?,
         None => J::Null,

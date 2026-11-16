@@ -35,7 +35,7 @@ pub(super) type EligibleBundle = (Vec<EligibleSource>, Vec<Value>, Vec<SourceObs
 
 pub(super) fn validate_text_query(q: &str, kind: &str) -> mlua::Result<String> {
     if q.contains('\0') || q.chars().count() > 512 || q.trim().is_empty() {
-        return Err(rt_err(format!("QUERY_INVALID_QUERY: {kind} must contain 1..512 non-NUL characters")));
+        return Err(super::query_err(format!("QUERY_INVALID_QUERY: {kind} must contain 1..512 non-NUL characters")));
     }
     Ok(q.split_whitespace().collect::<Vec<_>>().join(" "))
 }
@@ -71,12 +71,12 @@ fn parse_sort_order(
         Some("relevance") => "relevance",
         Some("created_at") => "created_at",
         Some("updated_at") => "updated_at",
-        Some(_) => return Err(rt_err("QUERY_INVALID_FILTER: unsupported sort_key")),
+        Some(_) => return Err(super::query_err("QUERY_INVALID_FILTER: unsupported sort_key")),
     };
     let dir = match sort_direction {
         None | Some("desc") => "desc",
         Some("asc") => "asc",
-        Some(_) => return Err(rt_err("QUERY_INVALID_FILTER: unsupported sort_direction")),
+        Some(_) => return Err(super::query_err("QUERY_INVALID_FILTER: unsupported sort_direction")),
     };
     let order = match (key, dir) {
         ("relevance", _) => SortOrder::Relevance,
@@ -158,14 +158,14 @@ fn validate_search_args(args: &Search) -> mlua::Result<ValidatedSearch> {
     let has_query = !args.query.trim().is_empty();
     let has_title = args.title_query.as_deref().is_some_and(|t| !t.trim().is_empty());
     if !has_query && !has_title {
-        return Err(rt_err("QUERY_INVALID_QUERY: query or title_query must be non-empty"));
+        return Err(super::query_err("QUERY_INVALID_QUERY: query or title_query must be non-empty"));
     }
     let q = if has_query {
         let _ = pattern(&args.query)?;
         validate_text_query(&args.query, "query")?.to_lowercase()
     } else {
         if args.query.contains('\0') || args.query.chars().count() > 512 {
-            return Err(rt_err("QUERY_INVALID_QUERY: query must contain 1..512 non-NUL characters"));
+            return Err(super::query_err("QUERY_INVALID_QUERY: query must contain 1..512 non-NUL characters"));
         }
         String::new()
     };
@@ -208,7 +208,10 @@ fn resolve_cursor(
     };
     let cursor: Cursor = decode(&token)?;
     if cursor.generation != generation || cursor.identity != identity || cursor.batch_start > eligible_len {
-        return Err(rt_err("stale history cursor; restart search"));
+        return Err(mlua::Error::external(mare_shared::errors::Coded {
+            code: "stale_session",
+            message: "stale history cursor; restart search".into(),
+        }));
     }
     Ok((cursor.batch_start, cursor.offset))
 }
@@ -228,14 +231,16 @@ fn search_title_only(
     let mut sessions_out = Vec::new();
     for src in eligible {
         if cancel.is_cancelled() {
-            return Err(rt_err("QUERY_CANCELLED: query cancelled"));
+            return Err(super::query_err("QUERY_CANCELLED: query cancelled"));
         }
         let entries = match read_source_entries(&src.kind, cancel) {
             Ok((v, _)) => v,
             Err(ReadErr::Budget) => {
-                return Err(rt_err("QUERY_BUDGET_EXCEEDED: session file exceeds 8 MiB limit; narrow session_ids"));
+                return Err(super::query_err(
+                    "QUERY_BUDGET_EXCEEDED: session file exceeds 8 MiB limit; narrow session_ids",
+                ));
             }
-            Err(ReadErr::Cancelled) => return Err(rt_err("QUERY_CANCELLED: query cancelled")),
+            Err(ReadErr::Cancelled) => return Err(super::query_err("QUERY_CANCELLED: query cancelled")),
             Err(ReadErr::Incomplete) => {
                 incomplete = true;
                 continue;
@@ -329,14 +334,16 @@ fn collect_search_batch(
 
     for (idx, src) in eligible.iter().enumerate().skip(batch_start) {
         if cancel.is_cancelled() {
-            return Err(rt_err("QUERY_CANCELLED: query cancelled"));
+            return Err(super::query_err("QUERY_CANCELLED: query cancelled"));
         }
         let file_len = match &src.kind {
             SourceKind::Disk(_, s) => s.len,
             SourceKind::Live(e) => serde_json::to_vec(e).map(|b| b.len() as u64).unwrap_or(0),
         };
         if file_len > mare_store::bounded::MAX_BYTES {
-            return Err(rt_err("QUERY_BUDGET_EXCEEDED: snapshot exceeds 8 MiB per-session limit; narrow filters"));
+            return Err(super::query_err(
+                "QUERY_BUDGET_EXCEEDED: snapshot exceeds 8 MiB per-session limit; narrow filters",
+            ));
         }
         if batch_bytes > 0 && batch_bytes + file_len > TOTAL_BYTES {
             next_batch = idx;
@@ -345,9 +352,11 @@ fn collect_search_batch(
         let (entries, bytes_read) = match read_source_entries(&src.kind, cancel) {
             Ok(v) => v,
             Err(ReadErr::Budget) => {
-                return Err(rt_err("QUERY_BUDGET_EXCEEDED: snapshot exceeds 8 MiB per-session limit; narrow filters"));
+                return Err(super::query_err(
+                    "QUERY_BUDGET_EXCEEDED: snapshot exceeds 8 MiB per-session limit; narrow filters",
+                ));
             }
-            Err(ReadErr::Cancelled) => return Err(rt_err("QUERY_CANCELLED: query cancelled")),
+            Err(ReadErr::Cancelled) => return Err(super::query_err("QUERY_CANCELLED: query cancelled")),
             Err(ReadErr::Incomplete) => {
                 incomplete = true;
                 continue;
@@ -373,7 +382,7 @@ fn collect_search_batch(
         let proj = crate::session_surface::project(&entries)?;
         for (seq, entry) in entries.iter().enumerate().skip(1) {
             if cancel.is_cancelled() {
-                return Err(rt_err("QUERY_CANCELLED: query cancelled"));
+                return Err(super::query_err("QUERY_CANCELLED: query cancelled"));
             }
             let surface = proj.surfaces[seq].as_str();
             if !validated.event_filters.accepts_with_surface(entry, seq, Some(surface))? {
@@ -573,7 +582,9 @@ pub(super) fn install(lua: &Lua, store: &Table) -> mlua::Result<()> {
                     if !args.query.trim().is_empty() {
                         pattern(&args.query)?;
                     } else if args.title_query.as_deref().is_none_or(|t| t.trim().is_empty()) {
-                        return Err(rt_err("QUERY_INVALID_QUERY: query must contain 1..512 non-NUL characters"));
+                        return Err(super::query_err(
+                            "QUERY_INVALID_QUERY: query must contain 1..512 non-NUL characters",
+                        ));
                     }
                     if let Some(tq) = &args.title_query {
                         validate_text_query(tq, "title_query")?;

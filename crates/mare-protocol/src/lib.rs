@@ -275,10 +275,23 @@ impl RpcError {
             }
         };
         let mut data = serde_json::Map::from_iter([("code".to_owned(), Value::String(code.clone()))]);
-        if let Some(inner) = inner {
-            data.insert("data".to_owned(), inner);
-        }
-        Self { code: errors::rpc_number(&code), message: self.message, data: Some(Value::Object(data)) }
+        // an internal error leaves the process with a fixed message and no data; what it said
+        // goes to the log (SPEC 5.8.1). Messages already made safe (the kernel's
+        // "<service>.<method> failed (details are in the log)") pass as they are.
+        let message = if code == "internal" {
+            if !self.message.ends_with("(details are in the log)") {
+                tracing::warn!(target: "mare::rpc", "internal error: {} {:?}", self.message, inner);
+                "internal error (details are in the log)".to_owned()
+            } else {
+                self.message
+            }
+        } else {
+            if let Some(inner) = inner {
+                data.insert("data".to_owned(), inner);
+            }
+            self.message
+        };
+        Self { code: errors::rpc_number(&code), message, data: Some(Value::Object(data)) }
     }
 }
 

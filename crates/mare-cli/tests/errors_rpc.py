@@ -46,6 +46,7 @@ return {name="err-probe",provide={"err-probe"},contracts={["err-probe"]={
       elseif kind=="unencodable" then error({code="err-probe.too_large",message="bad data s3cret",data={f=function() end}})
       elseif kind=="baddata" then error({code="err-probe.too_large",message="data off its schema s3cret",data={max_chars="four",actual_chars=9}})
       elseif kind=="downdata" then error({code="err-probe.backend_down",message="data it does not declare s3cret",data={host="s3cret"}})
+      elseif kind=="multiline" then error({code="err-probe.too_large",message="line one\nline two",data={max_chars=1,actual_chars=2}})
       elseif kind=="nocode" then error({kind="rate_limit",message="a table without a code s3cret"})
       elseif kind=="plain" then error("plain failure s3cret\nwith a second line")
       elseif kind=="long" then error(LONG.."s3cret")
@@ -230,6 +231,12 @@ with tempfile.TemporaryDirectory(prefix="me-", dir=Path.home() / ".cache") as di
                 how,
                 caught,
             )
+        # a multi-line message and data keep their structure through every entry point too
+        for how in ["proxy", "call_service", "exec_run"]:
+            caught = lua("multiline", how=how)
+            assert caught["code"] == "err-probe.too_large", (how, caught)
+            assert caught["message"] == "line one\nline two", (how, caught)
+            assert caught["data"] == {"max_chars": 1, "actual_chars": 2}, (how, caught)
         # `nil, err` is the same as raising err
         assert rpc("returned")["data"] == {
             "code": "err-probe.too_large",

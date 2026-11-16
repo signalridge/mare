@@ -121,7 +121,7 @@ pub(super) async fn options_set(
             }
         }
     }
-    let internal = |e: anyhow::Error| refuse(codes::INTERNAL_ERROR, e.to_string());
+    let internal = super::failure;
     // Model admission can compact or fail. Do it before effort or other settings mutate so a
     // rejected model switch cannot leave half of the requested settings behind.
     if let Some(model) = values.get("model") {

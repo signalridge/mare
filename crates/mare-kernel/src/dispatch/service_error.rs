@@ -121,6 +121,9 @@ impl From<mlua::Error> for ServiceCallError {
         if let Some(known) = error.chain().find_map(|cause| cause.downcast_ref::<Self>()) {
             return known.clone();
         }
+        if let Some(coded) = error.downcast_ref::<mare_shared::errors::Coded>() {
+            return Self::coded(coded.code, coded.message.clone());
+        }
         internal("service call", &error.to_string())
     }
 }

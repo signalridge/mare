@@ -47,6 +47,14 @@ function M.guard_tool_declarations(body) end
 ---@return string|nil err
 function M.parse_args(raw) end
 
+--- fn(resp)'s results; the response is closed (llm:close_response) on every exit and errors are
+--- re-raised unchanged.
+---@param llm mare.LlmService
+---@param resp table
+---@param fn fun(resp: table): ...
+---@return ...
+function M.with_response(llm, resp, fn) end
+
 --- Raise a coded error value `{code, message, data?}` (mare.Error) for a service contract: a core
 --- code or one the service declares (`<service>.<name>`). Prints as `code: message`.
 ---@param code string

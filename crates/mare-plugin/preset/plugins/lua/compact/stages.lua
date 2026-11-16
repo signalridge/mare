@@ -205,6 +205,11 @@ return function(D)
 				S.busy = false
 				error(tostring(perr), 0)
 			end
+			-- a stage raising is unexpected: for a model switch it goes on as it is (the caller
+			-- refuses only for reported failures; outside callers see `internal`)
+			if reason == "model_switch" then
+				error(perr, 0)
+			end
 			errs[#errs + 1] = tostring(perr)
 		end
 		local after = measure()

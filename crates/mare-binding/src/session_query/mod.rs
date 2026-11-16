@@ -188,3 +188,22 @@ pub fn install(lua: &Lua, store: &Table) -> mlua::Result<()> {
     reader::install(lua, store)?;
     Ok(())
 }
+
+/// A query failure: its `QUERY_*` text says what failed, and it carries the vocabulary code
+/// callers act on (outside callers keep it instead of `internal`, SPEC 5.8.1).
+pub(crate) fn query_err(message: impl Into<String>) -> mlua::Error {
+    let message = message.into();
+    let kind = message.split(':').next().unwrap_or_default();
+    let code = match kind {
+        "QUERY_CANCELLED" => "cancelled",
+        "QUERY_INVALID_CURSOR" | "QUERY_INVALID_FILTER" | "QUERY_INVALID_QUERY" | "QUERY_EVENT_TOO_LARGE" => {
+            "invalid_arguments"
+        }
+        "QUERY_NOT_FOUND" | "QUERY_STORAGE_UNAVAILABLE" | "QUERY_CAPABILITY_UNAVAILABLE" => "unavailable",
+        "QUERY_SOURCE_CHANGED" | "QUERY_SOURCE_CONFLICT" => "stale_session",
+        "QUERY_UNAUTHORIZED" => "denied",
+        "QUERY_BUDGET_EXCEEDED" => "overloaded",
+        _ => return mlua::Error::runtime(message),
+    };
+    mlua::Error::external(mare_shared::errors::Coded { code, message })
+}

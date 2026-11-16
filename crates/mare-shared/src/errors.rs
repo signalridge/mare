@@ -99,6 +99,20 @@ pub fn internal_message(text: &str) -> String {
     bounded(first)
 }
 
+/// A failure with a vocabulary code, raised from Rust code that has no service context (a
+/// binding): callers outside the process keep its code instead of `internal`.
+#[derive(Clone, Debug)]
+pub struct Coded {
+    pub code: &'static str,
+    pub message: String,
+}
+impl std::fmt::Display for Coded {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.message)
+    }
+}
+impl std::error::Error for Coded {}
+
 #[cfg(test)]
 mod tests {
     use super::*;

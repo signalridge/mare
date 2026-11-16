@@ -25,10 +25,9 @@ return function(D)
 			pcall(close, resp)
 		end
 	end
-	--- with_response(resp, fn) -> fn(resp)'s results; the response is closed on every exit —
-	--- normal end, error, cancel — and errors are re-raised unchanged (Codex
-	--- codex-api/src/sse/responses.rs:505-523 drops the stream on each exit path).
-	function llm.with_response(_, _, resp, fn)
+	-- the response is closed on every exit and errors re-raised unchanged (mare_lib.with_response
+	-- is the same for providers)
+	local function with_response(resp, fn)
 		local r = table.pack(pcall(fn, resp))
 		llm.close_response(nil, nil, resp)
 		if not r[1] then
@@ -82,7 +81,7 @@ return function(D)
 	function llm.http_error(_, _, label, resp, opts)
 		opts = opts or {}
 		-- a failed body read (reset, idle) raises a retryable `transport:` error
-		local text = llm.with_response(nil, nil, resp, function()
+		local text = with_response(resp, function()
 			return resp:text()
 		end)
 		local j = mare.json.decode(text)
