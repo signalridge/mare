@@ -196,6 +196,44 @@ async fn long_output_says_which_lines_are_shown_and_where_the_rest_is() {
     .await
 }
 
+/// The full-output file of a long command is paged back with `read` (agent-loop corpus P0 #6;
+/// kimi-code agent-core-v2 toolExecutor.test.ts:1209, :1620; deepseek-harness
+/// packages/spill/spill-policy/tests/spill-policy.spec.ts:262): offset/limit pages put together
+/// give the command's output line for line, and no page is itself cut and spilled again (no
+/// read → spill → read loop).
+#[cfg(unix)]
+#[tokio::test]
+async fn the_full_output_file_is_paged_back_with_read() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(&env).await;
+        let r = call(&h, "bash", json!({ "command": "seq 1 5000" })).await;
+        let t = text(&r);
+        let file = t.split("full output").nth(1).and_then(|s| s.split(": ").nth(1)).and_then(|s| s.split(']').next());
+        let file = file.expect("names the full-output file").to_string();
+        let mut lines = Vec::new();
+        let mut offset = 1;
+        while offset <= 5000 {
+            let page = call(&h, "read", json!({ "path": file, "offset": offset, "limit": 1000 })).await;
+            let p = text(&page);
+            assert!(page["is_error"] != true, "read failed at offset {offset}: {page}");
+            assert!(!p.contains("full output"), "a read page was spilled again at offset {offset}: {p}");
+            let got: Vec<String> = p
+                .lines()
+                .map(|l| l.split_once('\t').map_or(l, |(_, rest)| rest).trim().to_string())
+                .filter(|l| l.chars().all(|c| c.is_ascii_digit()) && !l.is_empty())
+                .collect();
+            assert!(!got.is_empty(), "an empty page at offset {offset}: {p}");
+            offset += got.len();
+            lines.extend(got);
+        }
+        let want: Vec<String> = (1..=5000).map(|n| n.to_string()).collect();
+        assert_eq!(lines, want, "the pages do not give the command's output back");
+        h.shutdown().await;
+    })
+    .await
+}
+
 /// SPEC §8.1 "命令在等输入": stdin is empty (a reader gets EOF, the shell's control channel is
 /// untouched), and a silent command comes back as "still running" with a hint when its output
 /// ends like a question.
