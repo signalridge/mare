@@ -19,10 +19,20 @@ pub struct OverrideRefusal {
 }
 
 impl OverrideRefusal {
+    /// A definition named `preset`: a reserved field of the `plugins` table (SPEC 5.8.2 第 3 条).
+    pub fn reserved(source: PluginSource) -> Self {
+        Self { name: "preset".into(), kept: source.origin, source, twin: None }
+    }
+
     /// The error shown like any other plugin failure: what collided and the two fixes.
     pub fn message(&self) -> String {
         let n = &self.name;
         let place = self.source.path.as_ref().map(|p| format!(" ({})", p.display())).unwrap_or_default();
+        if self.name == "preset" && self.twin.is_none() && self.kept == self.source.origin {
+            return format!(
+                "plugin name `preset` is reserved{place}: `plugins.preset` selects a plugin-set preset; rename the plugin"
+            );
+        }
         if let Some(twin) = &self.twin {
             let other = twin.path.as_ref().map(|p| format!(" and {}", p.display())).unwrap_or_default();
             return format!(

@@ -7,9 +7,10 @@ use mare_plugin::loader;
 /// (SPEC §3.5.1 名字槽位, §5.8.2 第 3 条 `plugins.preset`). A slot is one plugin name across every
 /// source; `plugins.<name>.enabled = false` closes all of them (a deliberate disable, never a
 /// failure), and replacing a definition always takes `override = true` (resolved by the kernel).
-/// Load errors go to `on_error` with the services of the same-name definition the unreadable one
-/// would have replaced (read this time, a closed slot included). `preset` is a reserved field of
-/// the `plugins` table, so a definition by that name is a naming error.
+/// Read errors go to `on_error` with the services of the same-name definition the unreadable one
+/// would have replaced (read this time, a closed slot included). Same-source duplicates and a
+/// definition named `preset` (a reserved field of the `plugins` table) are refusals, returned
+/// apart: they are decided here, never "a definition that no longer reads".
 pub(crate) fn wanted_defs(
     kernel: &Kernel,
     config: &serde_json::Value,
@@ -17,7 +18,7 @@ pub(crate) fn wanted_defs(
     trusted: bool,
     no_user: bool,
     on_error: &mut dyn FnMut(&mare_kernel::PluginSource, String, &[String]),
-) -> Vec<mare_kernel::PluginDef> {
+) -> (Vec<mare_kernel::PluginDef>, Vec<mare_kernel::OverrideRefusal>) {
     let mut defs = Vec::new();
     let mut errors = Vec::new();
     for s in loader::discover(config, cwd, trusted, no_user) {
@@ -30,8 +31,9 @@ pub(crate) fn wanted_defs(
         let slot = defs.iter().find(|d| d.name == s.name_hint).map(|d| d.services()).unwrap_or_default();
         on_error(&s, e, &slot);
     }
-    // what each one declares (`tags`, `wires`) stays known while it is turned off
-    kernel.set_declared(defs.iter().map(mare_kernel::PluginDef::declared).collect());
+    // what each one declares stays known while it is turned off or refused (`sources`)
+    let mut declared: Vec<mare_kernel::Declared> = defs.iter().map(mare_kernel::PluginDef::declared).collect();
+    let mut refusals = vec![];
     // Same-name definitions from one source are an error found while reading (SPEC §3.2): none
     // of them loads, whatever the slot or the preset decides, and one error names both files.
     // Taken out first, so a refused definition never stands for the slot below.
@@ -55,7 +57,7 @@ pub(crate) fn wanted_defs(
             kept: d.source.origin,
             twin: other.map(|o| o.source.clone()),
         };
-        on_error(&d.source, refusal.message(), &[]);
+        refusals.push(refusal);
     }
     // The effective definition of a slot is a built-in unless a higher source replaces it with
     // `override = true`; a preset only ever decides built-in slots.
@@ -81,11 +83,27 @@ pub(crate) fn wanted_defs(
         .collect();
     let (reserved, defs): (Vec<_>, Vec<_>) = defs.into_iter().partition(|d| d.name == "preset");
     for d in reserved {
-        on_error(
-            &d.source,
-            "plugin name `preset` is reserved: `plugins.preset` selects a plugin-set preset; rename the plugin".into(),
-            &[],
-        );
+        refusals.push(mare_kernel::OverrideRefusal::reserved(d.source.clone()));
     }
-    defs.into_iter().filter(|d| open.contains(&d.name)).collect()
+    // the same-name rule's pick per name (as the kernel merges: in precedence order, a higher
+    // source replaces only with `override = true`), for queries about a name that does not run
+    // (`declaring`, `status(..).tags`)
+    let mut picks: Vec<&mare_kernel::PluginDef> = vec![];
+    for d in &defs {
+        match picks.iter_mut().find(|p| p.name == d.name) {
+            Some(p) if d.source.origin > p.source.origin && d.overrides => *p = d,
+            Some(_) => {}
+            None => picks.push(d),
+        }
+    }
+    for d in picks {
+        if let Some(entry) = declared
+            .iter_mut()
+            .find(|e| e.name == d.name && e.origin == d.source.origin.as_str() && e.path == d.source.path)
+        {
+            entry.effective = true;
+        }
+    }
+    kernel.set_declared(declared);
+    (defs.into_iter().filter(|d| open.contains(&d.name)).collect(), refusals)
 }

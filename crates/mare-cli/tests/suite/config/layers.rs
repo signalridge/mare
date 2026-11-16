@@ -376,10 +376,17 @@ async fn valid_invocation_layers_keep_precedence_and_share_runtime_checks() {
         assert!(warnings.is_empty(), "{warnings:?}");
         assert_eq!(eval::<String>(&h, "return mare.config_sources().reduce_motion.layer").await, "cli");
         assert_eq!(eval::<String>(&h, "return mare.config_sources()['plugins.probe.count'].layer").await, "cli");
-        exec(&h, "mare.o.reduce_motion = 'oops'; mare.o.approval_policy = 42").await;
-        let warnings: Vec<String> = eval(&h, "return mare.config_warnings()").await;
-        assert!(warnings.iter().any(|w| w.contains("expects a boolean")), "{warnings:?}");
-        assert!(warnings.iter().any(|w| w.contains("expects a string or table")), "{warnings:?}");
+        // a runtime write commits only a valid value (SPEC 5.8.2 第 6 条): refused, the old one stays
+        let refused: (String, String) = eval(
+            &h,
+            "local _, a = pcall(function() mare.o.reduce_motion = 'oops' end)
+             local _, b = pcall(function() mare.o.approval_policy = 42 end)
+             return tostring(a), tostring(b)",
+        )
+        .await;
+        assert!(refused.0.contains("expects a boolean"), "{refused:?}");
+        assert!(refused.1.contains("expects a string or table"), "{refused:?}");
+        assert!(!eval::<bool>(&h, "return mare.o.reduce_motion").await, "the old value stays");
         // /reload config re-evaluates and keeps invocation precedence and clean warning state.
         h.reload_config().await.unwrap();
         assert_eq!(h.kernel.config()["reduce_motion"], false);

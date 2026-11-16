@@ -7,8 +7,6 @@ use anyhow::Result;
 use mlua::{MultiValue, Table, Value};
 
 use crate::Host;
-use crate::plugins::plugin_failures::PluginFailure;
-use mare_plugin::loader;
 
 /// The answer to the trust overlay (SPEC §3.3 part four, after Codex
 /// `onboarding/trust_directory.rs`).
@@ -74,20 +72,13 @@ impl Host {
             self.kernel.add_problem(format!("project config: {e:#}"));
             return Err(e.context("loading trusted project configuration"));
         }
-        let srcs = loader::dir_sources(&self.cwd.join(".mare").join("plugins"), mare_kernel::Origin::Project, None);
-        let mut defs = vec![];
-        for src in &srcs {
-            match self.kernel.load_def(src) {
-                Ok(d) => defs.push(d),
-                Err(e) => {
-                    self.kernel.add_problem(format!("{e}"));
-                    return Err(e.context("loading trusted project plugin"));
-                }
-            }
-        }
-        let (replaced, refused) = self.kernel.merge_defs(defs);
-        self.plugin_failures.borrow_mut().extend(refused.iter().map(PluginFailure::override_refused));
-        for name in replaced {
+        // the project's plugins join through the same resolution as startup (the same-name
+        // rule, name slots, `plugins.preset`, the reserved name), with the config that now
+        // includes the project layer
+        let config = self.kernel.config();
+        let sync = self.sync_definitions(&config).await;
+        self.plugin_failures.borrow_mut().extend(sync.failures);
+        for name in sync.replaced {
             if let Err(e) = self.kernel.reload(Some(&name)).await {
                 self.kernel.add_problem(format!("{e}"));
                 return Err(e.context("reloading trusted project plugin"));

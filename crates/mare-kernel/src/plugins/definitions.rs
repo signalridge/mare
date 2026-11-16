@@ -253,7 +253,7 @@ impl Kernel {
             .iter()
             .find(|d| d.name == name)
             .map(PluginDef::declared)
-            .or_else(|| st.declared.iter().rev().find(|d| d.name == name).cloned())
+            .or_else(|| st.declared.iter().rev().find(|d| d.name == name && d.effective).cloned())
     }
 
     /// The plugins whose definition declares `value` in `field` (`"tags"` or `"wires"`):
@@ -266,9 +266,9 @@ impl Kernel {
         };
         let st = self.st();
         let mut out: Vec<String> = st.defs.iter().map(PluginDef::declared).filter(&has).map(|d| d.name).collect();
-        // a turned-off name counts by its last definition read (the one that would have run)
+        // a turned-off name counts by its effective definition (the one that would have run)
         let mut seen: Vec<&str> = st.defs.iter().map(|d| d.name.as_str()).collect();
-        for d in st.declared.iter().rev() {
+        for d in st.declared.iter().rev().filter(|d| d.effective) {
             if !seen.contains(&d.name.as_str()) {
                 seen.push(&d.name);
                 if has(d) {

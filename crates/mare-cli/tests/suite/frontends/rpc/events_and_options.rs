@@ -143,7 +143,7 @@ fn rpc_options_set_validates_the_whole_batch_before_committing() {
     let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     let init = rpc.call("initialize", json!({}), |_| panic!("unexpected callback"));
     assert!(init.get("error").is_none(), "{init}");
-    let mut get = |rpc: &mut LineRpc<_, _>| {
+    let get = |rpc: &mut LineRpc<_, _>| {
         let got =
             rpc.call("options.get", json!({"keys": ["reduce_motion", "modle", "effort", "approval_policy"]}), |_| {
                 panic!("unexpected callback")

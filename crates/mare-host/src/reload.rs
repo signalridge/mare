@@ -31,6 +31,27 @@ impl Host {
         let _activity = ReloadActivity(&self.reload_active);
         self.reload_epoch.set(self.reload_epoch.get().wrapping_add(1));
         let (old, new, mut changed) = self.reevaluate().await?;
+        let mut reloaded = vec![];
+        let mut failures = vec![];
+        // `plugins.preset` or a slot's `enabled` changed: the plugin set is resolved again as at
+        // startup (SPEC 5.8.2 第 3 条), loading and unloading through the ordinary path
+        let mut started = vec![];
+        if slot_state(&old) != slot_state(&new) {
+            let sync = self.sync_definitions(&new).await;
+            changed.push("plugins (slots)".into());
+            for n in &sync.replaced {
+                if let Err(e) = self.kernel.reload(Some(n)).await {
+                    failures.push(format!("plugin {n} reload failed: {e}"));
+                }
+            }
+            if let Err(e) = self.kernel.start().await {
+                failures.push(format!("starting plugins: {e}"));
+            }
+            failures.extend(sync.notices);
+            self.plugin_failures.borrow_mut().extend(sync.failures);
+            reloaded.extend(sync.added.iter().cloned());
+            started = sync.added;
+        }
         // plugins whose opts changed → reload just those (and their dependents)
         let empty = serde_json::json!({});
         let po = old.get("plugins").unwrap_or(&empty);
@@ -54,8 +75,8 @@ impl Host {
                 self.reload_pending.borrow_mut().insert(n.clone());
             }
         }
-        let mut reloaded = vec![];
-        let mut failures = vec![];
+        // just started on the new config: nothing to reload
+        self.reload_pending.borrow_mut().retain(|n| !started.contains(n));
         for n in names {
             if self.reload_pending.borrow().contains(&n) && definitions.contains(&n) {
                 match self.kernel.reload_report_in_host_transaction(Some(&n)).await {
@@ -130,39 +151,9 @@ impl Host {
             incomplete |= package_failed;
             notices.extend(package_notices);
         }
-        // a definition that no longer loads: a running plugin keeps its definition (and keeps
-        // running; WezTerm keeps the last good config), any other is recorded as failed
-        let mut definition_failures = vec![];
-        let mut kept = vec![];
-        let mut defs = wanted_defs(
-            &self.kernel,
-            &config,
-            &self.cwd,
-            self.reload.project_trusted.get(),
-            self.reload.no_user_plugins,
-            &mut |src, e, slot| {
-                let running = plugin_failures::running_def(&self.kernel, src);
-                // responsible for what the same-name definition it would replace provides: the
-                // running one, or the one read now (a left-out built-in's slot included)
-                let mut same_name = self.kernel.def(&src.name_hint).map(|d| d.services()).unwrap_or_default();
-                same_name.extend(slot.iter().filter(|s| !same_name.contains(s)).cloned().collect::<Vec<_>>());
-                let failure =
-                    PluginFailure::plugin(&src.name_hint, "definition", e.clone(), Some(src), &same_name, false);
-                match running {
-                    // the kernel's reload reports it ("keeping the running definition")
-                    Some(d) => kept.push(d),
-                    None => {
-                        self.kernel.add_problem(e);
-                        notices.push(failure.notice());
-                        definition_failures.push(failure);
-                    }
-                }
-            },
-        );
-        defs.extend(kept);
-        let (added, removed, replaced, refused) = self.kernel.sync_defs(defs).await;
-        notices.extend(refused.iter().map(|r| PluginFailure::override_refused(r).notice()));
-        definition_failures.extend(refused.iter().map(PluginFailure::override_refused));
+        let SlotSync { added, removed, replaced, notices: sync_notices, failures: definition_failures } =
+            self.sync_definitions(&config).await;
+        notices.extend(sync_notices);
         if self.reload.load_init {
             let problems = package_hooks(&self.kernel, "init", &config).await;
             incomplete |= !problems.is_empty();
@@ -206,4 +197,85 @@ impl Host {
         self.kernel.emit_json("reload/done", out.clone()).await;
         Ok(out)
     }
+}
+
+/// What [`Host::sync_definitions`] changed.
+pub(crate) struct SlotSync {
+    pub added: Vec<String>,
+    pub removed: Vec<String>,
+    pub replaced: Vec<String>,
+    pub notices: Vec<String>,
+    pub failures: Vec<PluginFailure>,
+}
+
+impl Host {
+    /// Resolve the plugin definitions for `config` as startup does (discovery, the same-name
+    /// rule, name slots, `plugins.preset`) and make the running set match: removed names are
+    /// disposed, added ones are registered (the caller starts them), replaced ones swap their
+    /// definition. A definition that no longer reads keeps a running plugin on its old one; a
+    /// refusal (same-source twins, the reserved name) never does. Shared by a full `/reload`,
+    /// `/reload config` when a slot changed, and a project trusted mid-session.
+    pub(crate) async fn sync_definitions(self: &Arc<Self>, config: &serde_json::Value) -> SlotSync {
+        let mut notices = vec![];
+        // a definition that no longer loads: a running plugin keeps its definition (and keeps
+        // running; WezTerm keeps the last good config), any other is recorded as failed
+        let mut definition_failures = vec![];
+        let mut kept = vec![];
+        let (mut defs, refusals) = wanted_defs(
+            &self.kernel,
+            config,
+            &self.cwd,
+            self.reload.project_trusted.get(),
+            self.reload.no_user_plugins,
+            &mut |src, e, slot| {
+                let running = plugin_failures::running_def(&self.kernel, src);
+                // responsible for what the same-name definition it would replace provides: the
+                // running one, or the one read now (a left-out built-in's slot included)
+                let mut same_name = self.kernel.def(&src.name_hint).map(|d| d.services()).unwrap_or_default();
+                same_name.extend(slot.iter().filter(|s| !same_name.contains(s)).cloned().collect::<Vec<_>>());
+                let failure =
+                    PluginFailure::plugin(&src.name_hint, "definition", e.clone(), Some(src), &same_name, false);
+                match running {
+                    // the kernel's reload reports it ("keeping the running definition")
+                    Some(d) => kept.push(d),
+                    None => {
+                        self.kernel.add_problem(e);
+                        notices.push(failure.notice());
+                        definition_failures.push(failure);
+                    }
+                }
+            },
+        );
+        // a kept definition is still subject to its slot (closed, or left out by the preset)
+        defs.extend(kept.into_iter().filter(|d| {
+            !refusals.iter().any(|r| r.name == d.name)
+                && mare_plugin::loader::slot_enabled(
+                    &d.name,
+                    d.source.origin == mare_kernel::Origin::Builtin,
+                    &d.tags,
+                    config,
+                )
+        }));
+        let (added, removed, replaced, refused) = self.kernel.sync_defs(defs).await;
+        notices.extend(refused.iter().map(|r| PluginFailure::override_refused(r).notice()));
+        definition_failures.extend(refused.iter().map(PluginFailure::override_refused));
+        for r in &refusals {
+            self.kernel.add_problem(r.message());
+            notices.push(PluginFailure::override_refused(r).notice());
+            definition_failures.push(PluginFailure::override_refused(r));
+        }
+        SlotSync { added, removed, replaced, notices, failures: definition_failures }
+    }
+}
+
+/// What decides the plugin set in a config: `plugins.preset` and every slot's explicit `enabled`.
+fn slot_state(config: &serde_json::Value) -> (Option<String>, std::collections::BTreeMap<String, bool>) {
+    let plugins = config.get("plugins").and_then(|p| p.as_object());
+    let preset = plugins.and_then(|p| p.get("preset")).and_then(|v| v.as_str()).map(str::to_string);
+    let enabled = plugins
+        .into_iter()
+        .flatten()
+        .filter_map(|(name, v)| v.get("enabled").and_then(|e| e.as_bool()).map(|e| (name.clone(), e)))
+        .collect();
+    (preset, enabled)
 }

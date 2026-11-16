@@ -35,7 +35,7 @@ async fn discover_inner(cwd: &Path, trusted: bool, no_plugins: bool) -> Result<V
     mare.set("no_user_plugins", no_plugins)?;
     let config = evaluate_config(&lua, &mare, cwd, trusted, &env.config, None).await?;
     let kernel = Kernel::new(lua, config.clone())?;
-    let defs = wanted_defs(&kernel, &config, cwd, trusted, no_plugins, &mut |_, e, _| {
+    let (defs, _) = wanted_defs(&kernel, &config, cwd, trusted, no_plugins, &mut |_, e, _| {
         tracing::debug!("cli flag discovery skipped plugin definition: {e}");
     });
     kernel.set_defs(defs);

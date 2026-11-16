@@ -128,6 +128,9 @@ pub struct Declared {
     pub provide: Vec<String>,
     /// `override = true`
     pub overrides: bool,
+    /// the one the same-name rule picks for the name (not a refused twin or a refused
+    /// definition without `override`); the host marks it ([`Kernel::set_declared`])
+    pub effective: bool,
 }
 
 impl PluginDef {
@@ -141,6 +144,7 @@ impl PluginDef {
             path: self.source.path.clone(),
             provide: self.provide.clone(),
             overrides: self.overrides,
+            effective: false,
         }
     }
 

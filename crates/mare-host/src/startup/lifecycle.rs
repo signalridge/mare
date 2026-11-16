@@ -182,7 +182,7 @@ impl Host {
             failures.push(PluginFailure::config_file(file, e));
         }
         let mut unread = vec![];
-        let defs = wanted_defs(
+        let (defs, refusals) = wanted_defs(
             &kernel,
             &config,
             &opts.cwd,
@@ -202,6 +202,11 @@ impl Host {
             failures.push(PluginFailure::plugin(&src.name_hint, "definition", e.clone(), Some(&src), &slot, false));
             kernel.add_problem(e);
         }
+        // same-source duplicates and the reserved name: refused while reading
+        for r in &refusals {
+            kernel.add_problem(r.message());
+        }
+        failures.extend(refusals.iter().map(PluginFailure::override_refused));
         // a same-name definition without `override = true` is refused (the kernel recorded the
         // problem); the earlier one stays, so it only warns
         failures.extend(kernel.set_defs(defs).iter().map(PluginFailure::override_refused));

@@ -338,3 +338,174 @@ async fn refused_same_source_duplicates_do_not_shield_a_builtin_from_the_preset(
     })
     .await
 }
+
+// ---- cfg-r1 ----
+
+/// cfg-r1 must-fix 1: a project trusted mid-session goes through the same slot and preset
+/// resolution as startup — a closed slot stays closed for the project's definition, a definition
+/// without `override = true` does not take a name, and `preset` stays a reserved name.
+#[tokio::test]
+async fn a_project_trusted_mid_session_obeys_slots_and_reserved_names() {
+    local(async {
+        let env = TestEnv::new().await;
+        let dir = env.cwd.join(".mare/plugins");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("jobs.lua"),
+            "return { name = 'jobs', override = true, apply = function() mare.g.proj_jobs = true end }",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("review.lua"),
+            "return { name = 'review', apply = function() mare.g.proj_review = true end }",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("preset.lua"),
+            "return { name = 'preset', apply = function() mare.g.proj_preset = true end }",
+        )
+        .unwrap();
+        let mut b = env
+            .host()
+            .faux(json!([]))
+            .user_plugins()
+            .config(json!({ "plugins": { "jobs": { "enabled": false } } }))
+            .args(json!({ "no_session": true, "trust": "undecided" }));
+        b.opts.project_trusted = false;
+        let h = b.build().await;
+        h.answer_trust(mare_host::TrustChoice::Trust).await.unwrap();
+        let ran: (bool, bool, bool) =
+            eval(&h, "return mare.g.proj_jobs == true, mare.g.proj_review == true, mare.g.proj_preset == true").await;
+        assert_eq!(ran, (false, false, false), "closed slot, no override, reserved name");
+        assert!(!active(&h, "jobs"));
+        assert_eq!(slot(&h, "review"), Some(("builtin".to_string(), true)), "the built-in keeps its name");
+        let sources: String = eval(&h, "return mare.json.encode(mare.plugins.status('review').sources)").await;
+        assert!(sources.contains("\"project\""), "the project's definition is recorded: {sources}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// cfg-r1 must-fix 2: `/reload config` re-expands the plugin set when `plugins.preset` or a
+/// slot's `enabled` changed — both directions.
+#[tokio::test]
+async fn reload_config_resolves_slots_again() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.config_dir()).unwrap();
+        let init = env.config_dir().join("init.lua");
+        let h = {
+            std::fs::write(&init, "mare.setup { model = 'faux/echo' }\n").unwrap();
+            env.host().user_config(false).no_session().build().await
+        };
+        assert!(active(&h, "review"));
+        for (body, review, jobs) in [
+            ("plugins = { preset = 'minimal' }", false, false),
+            ("plugins = { preset = 'minimal', review = { enabled = true } }", true, false),
+            ("", true, true),
+            ("plugins = { jobs = { enabled = false } }", true, false),
+            ("", true, true),
+        ] {
+            std::fs::write(&init, format!("mare.setup {{ model = 'faux/echo', {body} }}\n")).unwrap();
+            h.reload_config().await.unwrap();
+            assert_eq!((active(&h, "review"), active(&h, "jobs")), (review, jobs), "{body}");
+        }
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// cfg-r1 must-fix 3: a running replacement that gets a same-source twin is refused by a full
+/// `/reload` like at startup — not kept as "the running definition" — and the built-in under
+/// it is decided by the preset.
+#[tokio::test]
+async fn a_full_reload_refuses_a_new_same_source_twin_of_a_running_plugin() {
+    local(async {
+        let env = TestEnv::new().await;
+        let dir = env.config_dir().join("plugins");
+        std::fs::create_dir_all(dir.join("review")).unwrap();
+        std::fs::write(
+            dir.join("review/init.lua"),
+            "return { name = 'review', override = true, apply = function() end }",
+        )
+        .unwrap();
+        let init = env.config_dir().join("init.lua");
+        std::fs::write(&init, "mare.setup { model = 'faux/echo' }\n").unwrap();
+        let h = env.host().user_config(false).no_session().build().await;
+        assert_eq!(slot(&h, "review"), Some(("user".to_string(), true)));
+        std::fs::write(dir.join("review.lua"), "return { name = 'review', override = true, apply = function() end }")
+            .unwrap();
+        std::fs::write(&init, "mare.setup { model = 'faux/echo', plugins = { preset = 'minimal' } }\n").unwrap();
+        h.reload_all().await.unwrap();
+        assert!(
+            !active(&h, "review"),
+            "neither twin runs and the built-in is off by the preset: {:?}",
+            slot(&h, "review")
+        );
+        assert!(
+            h.plugin_warnings().iter().any(|w| w.contains("`review`") && w.contains("twice")),
+            "{:?}",
+            h.plugin_warnings()
+        );
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// cfg-r1 should-fix 1: a refused definition does not stand for a name in `declaring`: with
+/// `provider-openai` closed and two refused same-source twins declaring no wires, the
+/// `openai-responses` wire still belongs to the built-in.
+#[tokio::test]
+async fn declaring_answers_from_the_effective_definition() {
+    local(async {
+        let env = TestEnv::new().await;
+        let dir = env.config_dir().join("plugins");
+        std::fs::create_dir_all(dir.join("provider-openai")).unwrap();
+        std::fs::write(
+            dir.join("provider-openai.lua"),
+            "return { name = 'provider-openai', override = true, apply = function() end }",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("provider-openai/init.lua"),
+            "return { name = 'provider-openai', override = true, apply = function() end }",
+        )
+        .unwrap();
+        let opts = env
+            .host()
+            .user_plugins()
+            .no_session()
+            .config(json!({ "plugins": { "provider-openai": { "enabled": false } } }))
+            .opts;
+        let h = mare_host::Host::new(opts).await.unwrap();
+        let owners: String =
+            eval(&h, "return table.concat(mare.plugins.declaring('wires', 'openai-responses'), ',')").await;
+        assert_eq!(owners, "provider-openai", "the built-in still declares the wire");
+        let wires: String = eval(&h, "return table.concat(mare.plugins.status('provider-openai').wires, ',')").await;
+        assert_eq!(wires, "openai-responses");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// cfg-r1 should-fix 2: every built-in provider (by name, independent of its tag) stays in the
+/// minimal set, and so does the permissions service.
+#[tokio::test]
+async fn preset_minimal_keeps_every_builtin_provider_by_name() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().config(json!({ "plugins": { "preset": "minimal" } })).build().await;
+        for name in [
+            "provider-faux",
+            "provider-openai",
+            "provider-anthropic",
+            "provider-google",
+            "provider-openai-compat",
+            "provider-opencode-go",
+        ] {
+            assert!(active(&h, name), "{name} is kept by preset minimal");
+        }
+        h.shutdown().await;
+    })
+    .await
+}
