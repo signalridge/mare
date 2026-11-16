@@ -52,6 +52,7 @@ class AcceptanceTempTests(unittest.TestCase):
                         scripts / "check_new_sleeps.py",
                     )
                     (scripts / "check_test_flags.sh").write_text("exit 0\n")
+                    (scripts / "check_python.py").write_text("import sys; sys.exit(0)\n")
                     for py_stub in (
                         "check_seams.py",
                         "check_file_size.py",
@@ -277,6 +278,7 @@ class AcceptanceTempTests(unittest.TestCase):
                 scripts / "check_commit_evidence.py",
             )
             (scripts / "check_test_flags.sh").write_text("exit 0\n")
+            (scripts / "check_python.py").write_text("import sys; sys.exit(0)\n")
             (root / "README.md").write_text("init\n")
             subprocess.run(["git", "add", "."], cwd=root, check=True)
             subprocess.run(
@@ -431,6 +433,7 @@ class AcceptanceTempTests(unittest.TestCase):
             scripts / "check_commit_evidence.py",
         )
         (scripts / "check_test_flags.sh").write_text("exit 0\n")
+        (scripts / "check_python.py").write_text("import sys; sys.exit(0)\n")
         (root / "README.md").write_text("init\n")
         subprocess.run(["git", "add", "."], cwd=root, check=True)
         subprocess.run(
@@ -797,6 +800,7 @@ class AcceptanceCounterProofTests(unittest.TestCase):
                 Path(__file__).with_name("accept.sh"), scripts / "accept.sh"
             )
             (scripts / "check_test_flags.sh").write_text("exit 0\n")
+            (scripts / "check_python.py").write_text("import sys; sys.exit(0)\n")
             commands = root / "bin"
             commands.mkdir()
             # every tool accept.sh requires (M11-R1/R2) and a cargo that reports a built mare (API3 docs step)
@@ -866,6 +870,7 @@ class AcceptanceCounterProofTests(unittest.TestCase):
                 Path(__file__).with_name("accept.sh"), scripts / "accept.sh"
             )
             (scripts / "check_test_flags.sh").write_text("exit 0\n")
+            (scripts / "check_python.py").write_text("import sys; sys.exit(0)\n")
             commands = root / "bin"
             commands.mkdir()
             # every tool accept.sh requires (M11-R1/R2) and a cargo that reports a built mare (API3 docs step)
@@ -949,6 +954,7 @@ class AcceptanceCounterProofTests(unittest.TestCase):
             scripts / "check_new_sleeps.py",
         )
         (scripts / "check_test_flags.sh").write_text("exit 0\n")
+        (scripts / "check_python.py").write_text("import sys; sys.exit(0)\n")
         for py_name in (
             "check_lua_public_api.py",
             "check_seams.py",
@@ -1352,6 +1358,7 @@ class AcceptanceCounterProofTests(unittest.TestCase):
                     scripts / "check_new_sleeps.py",
                 )
                 (scripts / "check_test_flags.sh").write_text("exit 0\n")
+                (scripts / "check_python.py").write_text("import sys; sys.exit(0)\n")
                 (scripts / "check_lua_public_api.py").write_text("import sys; sys.exit(0)\n")
                 (scripts / "test_accept.py").write_text("import sys; sys.exit(0)\n")
                 (scripts / "test_gen_docs.py").write_text("import sys; sys.exit(0)\n")
@@ -1461,6 +1468,7 @@ class AcceptanceCounterProofTests(unittest.TestCase):
         ):
             shutil.copyfile(Path(__file__).with_name(name), scripts / name)
         (scripts / "check_test_flags.sh").write_text("exit 0\n")
+        (scripts / "check_python.py").write_text("import sys; sys.exit(0)\n")
         # the new-sleeps diff gate (M11-R9) needs a repository; it is not under test here
         (scripts / "check_new_sleeps.py").write_text("import sys; sys.exit(0)\n")
         (scripts / "check_commit_evidence.py").write_text("import sys; sys.exit(0)\n")
