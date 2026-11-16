@@ -206,8 +206,14 @@ function M.validate_cache_retention(val, source) end
 ---@return T
 function M.resolve_cache_cap(key, default_val, model, prov_cfg, route_cfg, plugin_cfg) end
 
---- Resolve effective prompt cache retention ("none" | "short" | "long"), read_only flag, and
---- supports_long flag across request, model, provider, route, plugin, and global config layers.
+--- Emit a caller-visible warning when a requested cache_retention tier cannot be guaranteed.
+---@param ctx? table
+---@param msg string
+function M.warn_cache_limitation(ctx, msg) end
+
+--- Resolve effective prompt cache retention ("none" | "short" | "long"), read_only flag,
+--- supports_long flag, and resolution source across request, model, provider, route, plugin, and
+--- global config layers.
 ---@param req? table
 ---@param model? table
 ---@param prov_cfg? table
@@ -216,6 +222,7 @@ function M.resolve_cache_cap(key, default_val, model, prov_cfg, route_cfg, plugi
 ---@return "none"|"short"|"long" retention
 ---@return boolean read_only
 ---@return boolean supports_long
+---@return string|nil source
 function M.resolve_cache_retention(req, model, prov_cfg, plugin_cfg, route_cfg) end
 
 --- Build an Anthropic cache_control marker table (or nil when caching is disabled / read-only).

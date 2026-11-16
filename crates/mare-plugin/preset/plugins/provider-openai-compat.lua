@@ -743,10 +743,14 @@ return {
 				end
 				local cc_format = lib.resolve_cache_cap("cache_control_format", nil, model, prov_cfg, ep, cfg)
 				local host = type(base_url) == "string" and base_url:match("^https?://([^/:]+)") or nil
+				local host_lc = type(host) == "string" and host:lower() or nil
 				local is_openrouter = name == "openrouter"
 					or ep.effort_param == "openrouter"
 					or (type(prov_cfg) == "table" and prov_cfg.effort_param == "openrouter")
-					or (type(host) == "string" and (host == "openrouter.ai" or host:sub(-14) == ".openrouter.ai"))
+					or (
+						type(host_lc) == "string"
+						and (host_lc == "openrouter.ai" or host_lc:sub(-14) == ".openrouter.ai")
+					)
 				local use_anthropic_cc = cc_format == "anthropic"
 					or (is_openrouter and type(model.id) == "string" and model.id:match("^anthropic/") ~= nil)
 				if use_anthropic_cc then

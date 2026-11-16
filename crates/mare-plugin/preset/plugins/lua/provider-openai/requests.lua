@@ -223,19 +223,51 @@ return function(D)
 		return req.session_id
 	end
 
-	local function apply_prompt_cache(body, prov, req, model, codex)
+	local function is_openai_host(url)
+		local host = type(url) == "string" and url:match("^https?://([^/:]+)") or nil
+		if type(host) ~= "string" then
+			return false
+		end
+		host = host:lower()
+		return host == "api.openai.com" or host == "chatgpt.com"
+	end
+
+	local function is_explicit_cache_model(model)
+		local id = type(model) == "table" and type(model.id) == "string" and model.id:lower() or ""
+		if id:match("^gpt%-5%.[6-9]") or id:match("^gpt%-6") or id:match("^gpt%-7") then
+			return true
+		end
+		return type(model) == "table" and type(model.cost) == "table" and (model.cost.cache_write or 0) > 0
+	end
+
+	local function is_in_memory_cache_model(model)
+		local id = type(model) == "table" and type(model.id) == "string" and model.id:lower() or ""
+		-- GPT-5.5 only supports 24h retention (not in_memory); legacy GPT-5.1/5.2/5.4/4.1/4o/o3/o4 support in_memory.
+		if id:match("^gpt%-5%.5") then
+			return false
+		end
+		return id:match("^gpt%-5%.[0-4]") ~= nil or id:match("^gpt%-4") ~= nil or id:match("^o[34]") ~= nil
+	end
+
+	local function apply_prompt_cache(body, prov, req, model, codex, url)
 		local lib = require("mare_lib")
 		local prov_cfg = prov.name and (mare.config.providers or {})[prov.name] or nil
 		local route_cfg = prov.route_cfg
 		local plugin_cfg = prov.name == "openai" and cfg or prov.plugin_cfg
-		local retention, read_only, supports_long =
+		local retention, read_only, supports_long, source =
 			lib.resolve_cache_retention(req, model, prov_cfg, plugin_cfg, route_cfg)
+		local is_openai_endpoint = prov.name == "openai" or is_openai_host(url)
 		local explicit_mode =
 			lib.resolve_cache_cap("supports_explicit_prompt_cache_mode", nil, model, prov_cfg, route_cfg, plugin_cfg)
-		if explicit_mode == nil then
-			-- pi catalog/providers/openai.ts:137: models with cache_write > 0 use prompt_cache_options
-			explicit_mode = prov.name == "openai" and type(model.cost) == "table" and (model.cost.cache_write or 0) > 0
+		if explicit_mode == nil and is_openai_endpoint then
+			explicit_mode = is_explicit_cache_model(model)
 		end
+		local supports_in_memory =
+			lib.resolve_cache_cap("supports_in_memory_cache_retention", nil, model, prov_cfg, route_cfg, plugin_cfg)
+		if supports_in_memory == nil and is_openai_endpoint and not explicit_mode then
+			supports_in_memory = is_in_memory_cache_model(model)
+		end
+
 		if explicit_mode and not codex then
 			if retention == "none" then
 				body.prompt_cache_options = { mode = "explicit" }
@@ -243,35 +275,66 @@ return function(D)
 				if req.session_id then
 					body.prompt_cache_key = req.session_id
 				end
-				body.prompt_cache_options = { ttl = "30m" }
+				-- Codex turn_input_submission.rs:71 / responses_websocket.rs:1223: 12h for long vs 30m default.
+				body.prompt_cache_options = { ttl = "12h" }
 			else
 				if req.session_id then
 					body.prompt_cache_key = req.session_id
+				end
+				if retention == "long" and not supports_long and source and source ~= "default" then
+					lib.warn_cache_limitation(
+						ctx,
+						("provider-openai: %s/%s does not support long prompt cache retention; using short default"):format(
+							tostring(prov.name or "openai"),
+							tostring(model.id or "?")
+						)
+					)
 				end
 			end
 			return
 		end
 		if retention == "none" then
-			ctx:log(
-				"warn",
-				("provider-openai: %s/%s does not support explicit prompt-cache opt-out; omitting prompt_cache_key only"):format(
-					tostring(prov.name or "openai"),
-					tostring(model.id or "?")
+			if req.cache ~= false then
+				lib.warn_cache_limitation(
+					ctx,
+					("provider-openai: %s/%s does not support disabling server-side automatic prompt caching; omitting prompt_cache_key only"):format(
+						tostring(prov.name or "openai"),
+						tostring(model.id or "?")
+					)
 				)
-			)
+			end
 			return
 		end
 		if req.session_id then
 			body.prompt_cache_key = req.session_id
 		end
-		-- ChatGPT OAuth (Codex) rejects prompt_cache_retention (pi openai-responses.ts:364,370).
-		if codex or not supports_long or read_only then
+		if codex or read_only then
 			return
 		end
 		if retention == "long" then
-			body.prompt_cache_retention = "24h"
-		elseif retention == "short" and prov.name == "openai" then
-			body.prompt_cache_retention = "in_memory"
+			if supports_long then
+				body.prompt_cache_retention = "24h"
+			elseif source and source ~= "default" then
+				lib.warn_cache_limitation(
+					ctx,
+					("provider-openai: %s/%s does not support long prompt cache retention"):format(
+						tostring(prov.name or "openai"),
+						tostring(model.id or "?")
+					)
+				)
+			end
+		elseif retention == "short" then
+			if supports_in_memory and supports_long then
+				body.prompt_cache_retention = "in_memory"
+			elseif source and source ~= "default" and is_openai_endpoint then
+				lib.warn_cache_limitation(
+					ctx,
+					("provider-openai: %s/%s does not support in_memory prompt cache retention; omitting prompt_cache_retention"):format(
+						tostring(prov.name or "openai"),
+						tostring(model.id or "?")
+					)
+				)
+			end
 		end
 	end
 
@@ -294,7 +357,7 @@ return function(D)
 			parallel_tool_calls = true,
 			include = { "reasoning.encrypted_content" },
 		}
-		apply_prompt_cache(body, prov, req, model, codex)
+		apply_prompt_cache(body, prov, req, model, codex, url)
 		-- Codex build_session_headers + responses.rs: session-id / thread-id, the request id,
 		-- the sticky-routing token of this turn and the sub-agent kind
 		if prov.codex_headers then
@@ -631,7 +694,7 @@ return function(D)
 			headers[name] = value
 		end
 		put_auth(headers, auth)
-		apply_prompt_cache(body, OPENAI, req, model, codex)
+		apply_prompt_cache(body, OPENAI, req, model, codex, url)
 		if req.session_id then
 			headers["session-id"] = req.session_id
 			headers["thread-id"] = req.session_id

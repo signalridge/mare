@@ -73,6 +73,10 @@ return {
 			choices = { "none", "short", "long" },
 			desc = 'Prompt cache retention tier: "none" | "short" | "long" (nil = global/short).',
 		},
+		supports_long_cache_retention = {
+			type = "boolean",
+			desc = "Whether the provider supports long (1h / 24h / 12h) prompt cache retention.",
+		},
 	},
 	apply = function(ctx, cfg)
 		local lib = require("mare_lib")

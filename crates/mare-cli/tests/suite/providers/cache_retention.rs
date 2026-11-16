@@ -99,7 +99,7 @@ async fn openai_responses_cache_retention_tiers_and_caps() {
         let mut env = TestEnv::new().await;
         env.set_var("MYRESP_KEY", "test-myresp");
         let server = MockServer::start().await;
-        server.route("/openai", vec![Resp::sse(responses_text("ok")); 8]);
+        server.route("/openai", vec![Resp::sse(responses_text("ok")); 14]);
         server.route("/myresp", vec![Resp::sse(responses_text("ok")); 3]);
 
         let h = provider_host(
@@ -115,7 +115,9 @@ async fn openai_responses_cache_retention_tiers_and_caps() {
                     }
                 },
                 "models": {
-                    "openai/gpt-6.1-luna": { "supports_explicit_prompt_cache_mode": false }
+                    "openai/gpt-5.5": { "id": "gpt-5.5" },
+                    "openai/gpt-6-astra": { "id": "gpt-6-astra" },
+                    "openai/gpt-6.1-luna": { "supports_explicit_prompt_cache_mode": false, "supports_in_memory_cache_retention": true }
                 }
             }),
         )
@@ -124,20 +126,30 @@ async fn openai_responses_cache_retention_tiers_and_caps() {
         exec(
             &h,
             r#"
+            CACHE_WARNS = {}
+            local orig_notify = mare.ui and mare.ui.notify
+            mare.ui = mare.ui or {}
+            mare.ui.notify = function(msg, level)
+                CACHE_WARNS[#CACHE_WARNS + 1] = { msg = tostring(msg), level = tostring(level) }
+                if orig_notify then pcall(orig_notify, msg, level) end
+            end
+
             local oa = assert(LLM:resolve(nil, "openai/gpt-6.1-terra"))
             local oa_legacy = assert(LLM:resolve(nil, "openai/gpt-6.1-luna"))
+            local oa_55 = assert(LLM:resolve(nil, "openai/gpt-5.5"))
+            local oa_dyn = assert(LLM:resolve(nil, "openai/gpt-6-astra"))
             local other = assert(LLM:resolve(nil, "myresp/some-model"))
             local msgs = { { role = "user", content = { { type = "text", text = "hi" } } } }
 
             -- 1. Explicit-mode model default ("short"): sends prompt_cache_key, omits prompt_cache_options/retention
             LLM:stream(nil, { model = oa, system = "S", session_id = "sess-1", messages = msgs }, function() end)
-            -- 2. Explicit-mode model "long": sends prompt_cache_key AND prompt_cache_options = { ttl = "30m" }
+            -- 2. Explicit-mode model "long": sends prompt_cache_key AND prompt_cache_options = { ttl = "12h" } (distinct from short 30m default)
             LLM:stream(nil, { model = oa, system = "S", session_id = "sess-2", messages = msgs, cache_retention = "long" }, function() end)
             -- 3. Explicit-mode model "none": omits prompt_cache_key AND sends prompt_cache_options = { mode = "explicit" }
             LLM:stream(nil, { model = oa, system = "S", session_id = "sess-3", messages = msgs, cache_retention = "none" }, function() end)
             -- 4. req.cache = "read" with "long": keeps prompt_cache_key, omits prompt_cache_options/retention
             LLM:stream(nil, { model = oa, system = "S", session_id = "sess-4", messages = msgs, cache = "read", cache_retention = "long" }, function() end)
-            -- 5. Non-explicit OpenAI model "short": sends prompt_cache_retention = "in_memory"
+            -- 5. Non-explicit OpenAI model with supports_in_memory_cache_retention=true "short": sends prompt_cache_retention = "in_memory"
             LLM:stream(nil, { model = oa_legacy, system = "S", session_id = "sess-5", messages = msgs, cache_retention = "short" }, function() end)
             -- 6. Non-explicit OpenAI model "long": sends prompt_cache_retention = "24h"
             LLM:stream(nil, { model = oa_legacy, system = "S", session_id = "sess-6", messages = msgs, cache_retention = "long" }, function() end)
@@ -145,14 +157,18 @@ async fn openai_responses_cache_retention_tiers_and_caps() {
             LLM:stream(nil, { model = other, system = "S", session_id = "sess-7", messages = msgs, cache_retention = "long" }, function() end)
             -- 8. Per-request cache_retention applies only to that request (Codex turn_input_submission.rs:67-97)
             LLM:stream(nil, { model = oa, system = "S", session_id = "sess-8", messages = msgs }, function() end)
-            -- 9. Non-explicit OpenAI model with "none" omits prompt_cache_key and prompt_cache_options
+            -- 9. Non-explicit OpenAI model with "none" omits prompt_cache_key and emits caller-visible warning
             LLM:stream(nil, { model = oa_legacy, system = "S", session_id = "sess-9", messages = msgs, cache_retention = "none" }, function() end)
+            -- 10. GPT-5.5 default ("short") must NOT send unsupported prompt_cache_retention = "in_memory"
+            LLM:stream(nil, { model = oa_55, system = "S", session_id = "sess-10", messages = msgs }, function() end)
+            -- 11. Dynamic model without cost metadata (gpt-6-astra) with "none" sends prompt_cache_options = { mode = "explicit" }
+            LLM:stream(nil, { model = oa_dyn, system = "S", session_id = "sess-11", messages = msgs, cache_retention = "none" }, function() end)
             "#,
         )
         .await;
 
         let reqs = server.requests();
-        assert_eq!(reqs.len(), 9);
+        assert_eq!(reqs.len(), 11);
 
         let b0 = reqs[0].json();
         assert_eq!(b0["prompt_cache_key"], "sess-1");
@@ -161,7 +177,7 @@ async fn openai_responses_cache_retention_tiers_and_caps() {
 
         let b1 = reqs[1].json();
         assert_eq!(b1["prompt_cache_key"], "sess-2");
-        assert_eq!(b1["prompt_cache_options"], json!({ "ttl": "30m" }));
+        assert_eq!(b1["prompt_cache_options"], json!({ "ttl": "12h" }));
         assert!(b1.get("prompt_cache_retention").is_none());
 
         let b2 = reqs[2].json();
@@ -194,6 +210,22 @@ async fn openai_responses_cache_retention_tiers_and_caps() {
         assert!(b8.get("prompt_cache_key").is_none());
         assert!(b8.get("prompt_cache_options").is_none());
         assert!(b8.get("prompt_cache_retention").is_none());
+
+        let b9 = reqs[9].json();
+        assert_eq!(b9["prompt_cache_key"], "sess-10");
+        assert!(b9.get("prompt_cache_retention").is_none(), "gpt-5.5 must not receive in_memory: {b9}");
+
+        let b10 = reqs[10].json();
+        assert!(b10.get("prompt_cache_key").is_none());
+        assert_eq!(b10["prompt_cache_options"], json!({ "mode": "explicit" }));
+
+        let warns_val: mlua::Value = h.lua().load("return CACHE_WARNS").eval().unwrap();
+        let warns = mare_shared::lua::lua_to_json(h.lua(), warns_val).unwrap();
+        let warn_arr = warns.as_array().expect("CACHE_WARNS array");
+        assert!(
+            warn_arr.iter().any(|w| w["msg"].as_str().unwrap_or("").contains("gpt-6.1-luna")),
+            "expected caller-visible ui.notify warning for unsupported none on gpt-6.1-luna: {warns}"
+        );
 
         h.shutdown().await;
     })
@@ -289,8 +321,56 @@ async fn opencode_go_routes_preserve_cache_retention_and_precedence() {
         .await;
         h2.shutdown().await;
 
+        // Case C: route-level cache_retention = "none" with provider unset and plugin = "long".
+        let h3 = provider_host(
+            &mut env,
+            &server,
+            json!({
+                "plugins": {
+                    "provider-opencode-go": {
+                        "base_url": server.base,
+                        "cache_retention": "long",
+                        "model_routes": { "glm-*": "anthropic" },
+                        "routes": {
+                            "responses": { "path": "/og-resp", "cache_retention": "none" },
+                            "anthropic": { "path": "/og-anth", "cache_retention": "none" }
+                        }
+                    }
+                }
+            }),
+        )
+        .await;
+        exec(
+            &h3,
+            r#"
+            OG_WARNS = {}
+            mare.ui = mare.ui or {}
+            mare.ui.notify = function(msg, level)
+                OG_WARNS[#OG_WARNS + 1] = { msg = tostring(msg), level = tostring(level) }
+            end
+            local og_resp = assert(LLM:resolve(nil, "opencode-go/crouton-alpha-free"))
+            local og_anth = assert(LLM:resolve(nil, "opencode-go/glm-5.3-flash"))
+            local msgs = { { role = "user", content = { { type = "text", text = "hi" } } } }
+
+            -- 6. route-level "none" beats plugin "long" on responses -> omits prompt_cache_key and notifies caller
+            LLM:stream(nil, { model = og_resp, system = "S", session_id = "sess-og4", messages = msgs }, function() end)
+            -- 7. route-level "none" beats plugin "long" on anthropic -> omits cache_control
+            LLM:stream(nil, { model = og_anth, system = "S", messages = msgs }, function() end)
+            "#,
+        )
+        .await;
+        let og_warns_val: mlua::Value = h3.lua().load("return OG_WARNS").eval().unwrap();
+        let og_warns = mare_shared::lua::lua_to_json(h3.lua(), og_warns_val).unwrap();
+        assert!(
+            og_warns
+                .as_array()
+                .is_some_and(|a| a.iter().any(|w| w["msg"].as_str().unwrap_or("").contains("opencode-go"))),
+            "expected caller-visible ui.notify for route-level none on opencode-go responses: {og_warns}"
+        );
+        h3.shutdown().await;
+
         let reqs = server.requests();
-        assert_eq!(reqs.len(), 5);
+        assert_eq!(reqs.len(), 7);
 
         let r0 = reqs[0].json();
         assert!(r0.get("prompt_cache_key").is_none());
@@ -307,6 +387,12 @@ async fn opencode_go_routes_preserve_cache_retention_and_precedence() {
         assert!(reqs[4].path.starts_with("/og-anth"), "expected anthropic route, got {}", reqs[4].path);
         let r4 = reqs[4].json();
         assert_eq!(r4["system"][0]["cache_control"], json!({ "type": "ephemeral", "ttl": "1h" }));
+
+        let r5 = reqs[5].json();
+        assert!(r5.get("prompt_cache_key").is_none(), "route-level none must omit prompt_cache_key: {r5}");
+        assert!(reqs[6].path.starts_with("/og-anth"), "expected anthropic route, got {}", reqs[6].path);
+        let r6 = reqs[6].json();
+        assert!(r6["system"][0].get("cache_control").is_none(), "route-level none must omit cache_control: {r6}");
     })
     .await
 }
@@ -363,33 +449,53 @@ async fn custom_responses_provider_respects_runtime_updates() {
     .await
 }
 
-#[tokio::test]
-async fn plugin_cache_retention_produces_no_config_warnings() {
-    local(async {
-        let mut env = TestEnv::new().await;
-        let server = MockServer::start().await;
-        let h = provider_host(
-            &mut env,
-            &server,
-            json!({
-                "plugins": {
-                    "provider-anthropic": { "cache_retention": "long" },
-                    "provider-openai": { "cache_retention": "short" },
-                    "provider-openai-compat": { "cache_retention": "none" },
-                    "provider-opencode-go": { "cache_retention": "short" }
-                }
-            }),
-        )
-        .await;
-        let v: mlua::Value =
-            h.lua().load("return mare.config_warnings()").into_function().unwrap().call_async(()).await.unwrap();
-        let warnings = mare_shared::lua::lua_to_json(h.lua(), v).unwrap();
-        let empty = warnings.as_array().is_some_and(Vec::is_empty)
-            || warnings.as_object().is_some_and(serde_json::Map::is_empty);
-        assert!(empty, "unexpected config warnings: {warnings}");
-        h.shutdown().await;
-    })
-    .await
+#[test]
+fn strict_config_accepts_declared_plugin_cache_retention_and_rejects_unknown() {
+    let home = tempfile::tempdir().unwrap();
+    let cfg_dir = home.path().join("config");
+    std::fs::create_dir_all(&cfg_dir).unwrap();
+    std::fs::write(
+        cfg_dir.join("init.lua"),
+        r#"
+mare.setup { model = "faux/echo", cache_retention = "short" }
+mare.plugin("provider-faux", { script_json = '[{"text":"ok"}]' })
+"#,
+    )
+    .unwrap();
+
+    for (key, value) in [
+        ("provider-anthropic.cache_retention", "long"),
+        ("provider-openai.cache_retention", "short"),
+        ("provider-openai-compat.cache_retention", "none"),
+        ("provider-opencode-go.cache_retention", "short"),
+        ("provider-opencode-go.supports_long_cache_retention", "false"),
+    ] {
+        let out = std::process::Command::new(mare_bin())
+            .args(["--strict-config", "--no-session", "--set", &format!("plugins.{key}={value}"), "-p", "hi"])
+            .env("MARE_HOME", home.path())
+            .current_dir(home.path())
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{key}={value} failed under --strict-config: {err}");
+    }
+
+    let bad = std::process::Command::new(mare_bin())
+        .args([
+            "--strict-config",
+            "--no-session",
+            "--set",
+            "plugins.provider-anthropic.unknown_cache_opt=1",
+            "-p",
+            "hi",
+        ])
+        .env("MARE_HOME", home.path())
+        .current_dir(home.path())
+        .output()
+        .unwrap();
+    let bad_err = String::from_utf8_lossy(&bad.stderr);
+    assert_eq!(bad.status.code(), Some(2), "unknown plugin option must fail --strict-config: {bad_err}");
+    assert!(bad_err.contains("has no option `unknown_cache_opt`"), "unexpected error: {bad_err}");
 }
 
 #[tokio::test]
@@ -428,7 +534,12 @@ async fn openai_compat_cache_retention_and_openrouter_anthropic() {
                         "wire_api": "chat",
                         "base_url": format!("{}/work-or", server.base),
                         "api_key_env": "WORK_OR_KEY",
-                        "cache_control_format": "anthropic"
+                        "effort_param": "openrouter"
+                    },
+                    "work-openrouter-case": {
+                        "wire_api": "chat",
+                        "base_url": "https://API.OpenRouter.ai/api/v1",
+                        "api_key_env": "WORK_OR_KEY"
                     },
                     "oac": {
                         "wire_api": "chat",
@@ -473,9 +584,42 @@ async fn openai_compat_cache_retention_and_openrouter_anthropic() {
             LLM:stream(nil, { model = or_anth, system = "S", session_id = "sess-or2", messages = msgs, cache_retention = "long" }, function() end)
             -- 9. Custom-named OpenRouter provider gets Anthropic cache_control
             LLM:stream(nil, { model = work_or, system = "S", session_id = "sess-wor1", messages = msgs, cache_retention = "long" }, function() end)
+            -- 10. Custom-named OpenRouter provider with mixed-case host https://API.OpenRouter.ai gets Anthropic cache_control
+            local work_or_case = assert(LLM:resolve(nil, "work-openrouter-case/anthropic/claude-sonnet-4-5"))
+            CAPTURED_CASE_BODY = nil
+            local orig_req = mare.http.request
+            mare.http.request = function(o)
+                if type(o) == "table" and o.url == "https://API.OpenRouter.ai/api/v1/chat/completions" then
+                    CAPTURED_CASE_BODY = o.json
+                    local lines = {
+                        'data: {"choices":[{"index":0,"delta":{"content":"ok"}}]}\n\n',
+                        'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n',
+                        'data: [DONE]\n\n',
+                    }
+                    local i = 0
+                    return {
+                        ok = true,
+                        status = 200,
+                        headers = {},
+                        next_event = function()
+                            i = i + 1
+                            if i <= #lines then return { data = lines[i]:match("data: (.-)\n") } end
+                            return nil
+                        end,
+                    }
+                end
+                return orig_req(o)
+            end
+            LLM:stream(nil, { model = work_or_case, system = "S", messages = msgs, cache_retention = "long" }, function() end)
+            mare.http.request = orig_req
             "#,
         )
         .await;
+
+        let case_val: mlua::Value = h.lua().load("return CAPTURED_CASE_BODY").eval().unwrap();
+        let case_body = mare_shared::lua::lua_to_json(h.lua(), case_val).unwrap();
+        assert_eq!(case_body["messages"][0]["content"][0]["cache_control"], json!({ "type": "ephemeral", "ttl": "1h" }));
+        assert_eq!(case_body["messages"][1]["content"][0]["cache_control"], json!({ "type": "ephemeral", "ttl": "1h" }));
 
         let reqs = server.requests();
         assert_eq!(reqs.len(), 9);
