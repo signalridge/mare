@@ -53,6 +53,12 @@ function RpcService:connect(id)
 	return fiber
 end
 
+---The connection's cordis context (nil once closed): services called with it see the connection as
+---the caller, and what they register goes with the connection's fiber.
+function RpcService:context(id)
+	return self.contexts[id]
+end
+
 function RpcService:disconnect(id)
 	local fiber = self.fibers[id]
 	self.fibers[id] = nil

@@ -88,6 +88,21 @@ fn mode_name(mode: proto::HookMode) -> Option<&'static str> {
 }
 
 /// One non-policy hook on the tree: `rpc:hook(...)`, returning its dispose function.
+/// The connection fiber's cordis ctx on the tree (`rpc:context(id)`), or None (the Rust engine,
+/// or the connection is closed). Calling a service with it makes the connection the caller; what a
+/// call registers is an effect of the connection's fiber, withdrawn when the connection ends.
+#[allow(dead_code)] // for the CK-3 callers (mare-fix)
+pub(super) fn connection_ctx(conn: &Rc<Conn>) -> Option<mlua::Value> {
+    if !mare_kernel::Kernel::cordis_tree() {
+        return None;
+    }
+    let rpc = rpc_service(conn)?;
+    match invoker(conn).ok()?.call::<mlua::Value>((rpc, "context", conn.ctx_id)) {
+        Ok(mlua::Value::Nil) | Err(_) => None,
+        Ok(ctx) => Some(ctx),
+    }
+}
+
 /// `services.register` on the tree: `rpc:provide(...)` from the connection's fiber, returning a
 /// `remove()` that disposes the provision and answers true.
 pub(super) fn provide(
