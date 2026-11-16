@@ -452,6 +452,41 @@ async fn a_full_reload_refuses_a_new_same_source_twin_of_a_running_plugin() {
     .await
 }
 
+/// cfg-r2 should-fix 2: the running user `review/init.lua` turns into invalid Lua while a valid
+/// user `review.lua` (override) appears, with `minimal` on. The unreadable one is kept as the
+/// running definition, so the two are same-source twins and both are refused: the new one must
+/// not decide the slot first (as a replacement it kept the built-in's slot open), so the
+/// built-in `review` is decided by the preset and stays off.
+#[tokio::test]
+async fn an_unreadable_running_plugin_and_its_new_same_source_twin_leave_the_slot_to_the_preset() {
+    local(async {
+        let env = TestEnv::new().await;
+        let dir = env.config_dir().join("plugins");
+        std::fs::create_dir_all(dir.join("review")).unwrap();
+        std::fs::write(
+            dir.join("review/init.lua"),
+            "return { name = 'review', override = true, apply = function() end }",
+        )
+        .unwrap();
+        let init = env.config_dir().join("init.lua");
+        std::fs::write(&init, "mare.setup { model = 'faux/echo' }\n").unwrap();
+        let h = env.host().user_config(false).no_session().build().await;
+        assert_eq!(slot(&h, "review"), Some(("user".to_string(), true)));
+        std::fs::write(dir.join("review/init.lua"), "return { name = 'review', override = true, apply = ").unwrap();
+        std::fs::write(dir.join("review.lua"), "return { name = 'review', override = true, apply = function() end }")
+            .unwrap();
+        std::fs::write(&init, "mare.setup { model = 'faux/echo', plugins = { preset = 'minimal' } }\n").unwrap();
+        let _ = h.reload_all().await;
+        assert!(
+            !active(&h, "review"),
+            "no twin runs and the built-in is off by the preset: {:?}",
+            slot(&h, "review")
+        );
+        h.shutdown().await;
+    })
+    .await
+}
+
 /// cfg-r1 should-fix 1: a refused definition does not stand for a name in `declaring`: with
 /// `provider-openai` closed and two refused same-source twins declaring no wires, the
 /// `openai-responses` wire still belongs to the built-in.

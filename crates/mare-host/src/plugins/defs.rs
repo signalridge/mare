@@ -27,8 +27,16 @@ pub(crate) fn wanted_defs(
             Err(e) => errors.push((s, e.to_string())),
         }
     }
+    // An unreadable file whose definition is running stays as that running definition (a failed
+    // read never unloads what runs). A new same-name definition from the same source is then its
+    // twin (cfg-r2 should-fix 2): both are refused below, before the slot is decided, so the new
+    // one never keeps a built-in's slot open as a "replacement" that ends up refused.
+    let mut kept_twins: Vec<mare_kernel::PluginSource> = vec![];
     for (s, e) in errors {
         let slot = defs.iter().find(|d| d.name == s.name_hint).map(|d| d.services()).unwrap_or_default();
+        if kernel.def(&s.name_hint).is_some_and(|run| run.source.origin == s.origin && run.source.path == s.path) {
+            kept_twins.push(s.clone());
+        }
         on_error(&s, e, &slot);
     }
     // what each one declares stays known while it is turned off or refused (`sources`)
@@ -39,6 +47,9 @@ pub(crate) fn wanted_defs(
     // Taken out first, so a refused definition never stands for the slot below.
     let same_source = |d: &mare_kernel::PluginDef, all: &[mare_kernel::PluginDef]| {
         all.iter().filter(|x| x.name == d.name && x.source.origin == d.source.origin).count() > 1
+            || kept_twins
+                .iter()
+                .any(|k| k.name_hint == d.name && k.origin == d.source.origin && k.path != d.source.path)
     };
     let twins: Vec<bool> = defs.iter().map(|d| same_source(d, &defs)).collect();
     let mut twins = twins.into_iter();
@@ -49,13 +60,16 @@ pub(crate) fn wanted_defs(
             continue;
         }
         reported.push((d.name.clone(), d.source.origin));
-        let other =
-            twins.iter().find(|x| x.name == d.name && x.source.origin == d.source.origin && !std::ptr::eq(*x, d));
+        let other = twins
+            .iter()
+            .find(|x| x.name == d.name && x.source.origin == d.source.origin && !std::ptr::eq(*x, d))
+            .map(|o| o.source.clone())
+            .or_else(|| kept_twins.iter().find(|k| k.name_hint == d.name && k.origin == d.source.origin).cloned());
         let refusal = mare_kernel::OverrideRefusal {
             name: d.name.clone(),
             source: d.source.clone(),
             kept: d.source.origin,
-            twin: other.map(|o| o.source.clone()),
+            twin: other,
         };
         refusals.push(refusal);
     }
