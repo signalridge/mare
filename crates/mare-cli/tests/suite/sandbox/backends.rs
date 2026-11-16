@@ -62,8 +62,12 @@ async fn a_terminal_under_a_policy_is_confined() {
             return h.shutdown().await;
         }
         let outside = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
-        let out = dunce::canonicalize(outside.path()).unwrap().join("pty-escape.txt");
+        let outside_dir = dunce::canonicalize(outside.path()).unwrap().join("with space");
+        std::fs::create_dir(&outside_dir).unwrap();
+        let out = outside_dir.join("pty-escape.txt");
+        let unconfined_out = outside_dir.join("unconfined-escape.txt");
         global(&h, "OUTSIDE", out.to_string_lossy().to_string());
+        global(&h, "UNCONFINED_OUTSIDE", unconfined_out.to_string_lossy().to_string());
         // a Unix socket from inside the terminal (when python3 is there to try): the policy's
         // network is restricted, so on Linux the seccomp filter refuses it in the PTY child too
         global(
@@ -73,7 +77,7 @@ async fn a_terminal_under_a_policy_is_confined() {
         );
         let (ok, msg): (bool, String) = eval(
             &h,
-            r#"local ok, p = pcall(mare.pty.spawn, { cmd = "sh", args = { "-c", "echo ok > in-pty.txt; echo x > " .. OUTSIDE .. "; " .. SOCK .. "; echo done" },
+            r#"local ok, p = pcall(mare.pty.spawn, { cmd = "sh", args = { "-c", 'echo ok > in-pty.txt; echo x > "$1"; ' .. SOCK .. '; echo done', "sh", OUTSIDE },
                    sandbox = { level = "workspace-write", exclude_tmpdir_env_var = true, exclude_slash_tmp = true } })
                if not ok then return false, tostring(p) end
                local seen = ""
@@ -93,6 +97,23 @@ async fn a_terminal_under_a_policy_is_confined() {
         if cfg!(target_os = "linux") {
             assert!(!msg.contains("SOCK-OPEN"), "{mech}: the pty child opened a Unix socket: {msg}");
         }
+        // positive control: an unconfined PTY command creates the target path containing spaces
+        let (u_ok, u_msg): (bool, String) = eval(
+            &h,
+            r#"local ok, p = pcall(mare.pty.spawn, { cmd = "sh", args = { "-c", 'echo x > "$1"; echo done', "sh", UNCONFINED_OUTSIDE },
+                   sandbox = "danger-full-access" })
+               if not ok then return false, tostring(p) end
+               local seen = ""
+               while true do
+                   local chunk = p:read()
+                   if not chunk then break end
+                   seen = seen .. chunk
+               end
+               return true, seen"#,
+        )
+        .await;
+        assert!(u_ok && u_msg.contains("done"), "unconfined pty failed: {u_msg}");
+        assert!(unconfined_out.exists(), "unconfined pty did not create target with spaces: {u_msg}");
         h.shutdown().await;
     })
     .await
