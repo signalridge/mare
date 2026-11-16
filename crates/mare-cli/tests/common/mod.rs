@@ -49,6 +49,7 @@ pub fn confirm_tree_exited(mut is_alive: impl FnMut() -> bool, timeout: Duration
         if std::time::Instant::now() >= deadline {
             return false;
         }
+        // sleep-ok: polls another process tree for exit until the deadline; there is no event for it
         std::thread::sleep(Duration::from_millis(5));
     }
 }

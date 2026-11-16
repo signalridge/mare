@@ -1079,6 +1079,7 @@ where
                         tokio::select! {
                             biased;
                             _ = shutdown_loop.cancelled() => break,
+                            // sleep-ok: bounded exponential accept backoff after an accept error; the shutdown branch cancels it
                             _ = tokio::time::sleep(accept_backoff) => continue,
                         }
                     }

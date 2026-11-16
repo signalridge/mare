@@ -54,6 +54,7 @@ fn quitting_restores_the_terminal() {
     {
         let end = Instant::now() + Duration::from_secs(WAIT_SECS);
         while !stty_file(p.home_path()).exists() && Instant::now() < end {
+            // sleep-ok: polls for the stty file the child writes, until the deadline
             std::thread::sleep(Duration::from_millis(20));
         }
         let stty = std::fs::read_to_string(stty_file(p.home_path())).unwrap_or_default();
@@ -181,6 +182,7 @@ fn a_second_ctrl_c_while_stopping_sigkills_the_process_group() {
             "the second Ctrl+C didn't SIGKILL the group; output tail: {:?}",
             tail(&p.text(), 600)
         );
+        // sleep-ok: polls the process group until it is gone or the 5 s deadline; no exit event for it
         std::thread::sleep(Duration::from_millis(20));
     }
     assert!(p.running(), "forcing the stop doesn't quit");
@@ -189,6 +191,7 @@ fn a_second_ctrl_c_while_stopping_sigkills_the_process_group() {
     let end = Instant::now() + Duration::from_secs(WAIT_SECS);
     while screen(&p.text()).contains("Ctrl+C again to force") {
         assert!(Instant::now() < end, "the stop never finished; screen:\n{}", screen(&p.text()));
+        // sleep-ok: polls the PTY screen until the stop finishes or the deadline
         std::thread::sleep(Duration::from_millis(20));
     }
     p.send(b"\x04");
@@ -331,6 +334,7 @@ fn a_broken_init_lua_asks_before_the_ui() {
     p.prompt("hello", "the config refusal and restored draft", |s| config_refusal_restored(&screen(s)));
     // the refused text is back in the input box: one Ctrl+C clears it, two more quit
     p.send(b"\x03");
+    // sleep-ok: gives the TUI the first Ctrl+C as a separate keypress before the next ones
     std::thread::sleep(Duration::from_millis(200));
     p.send(b"\x03\x03");
     p.wait_exit(15);
