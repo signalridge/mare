@@ -70,7 +70,10 @@ fn builtin_may_require(name: &str, plugin: &str) -> bool {
 /// cordis-lua (`lua/cordis/VENDOR`, `scripts/vendor-cordis.sh`). Batch-10 CK-0: reachable only
 /// where a test enabled them ([`Kernel::enable_kernel_libs`], e.g. `mare test`); plugins in a
 /// normal run cannot `require` them until the kernel itself is built on them (CK-2).
-const KERNEL_LIBS: &[&str] = &["cordis"];
+/// `mare_kernel` is the kernel's own startup fragment on top of it (`lua/mare_kernel/boot.lua`);
+/// requiring it gives only the boot function, the host primitives it needs come from Rust
+/// ([`Kernel::cordis_boot`]).
+const KERNEL_LIBS: &[&str] = &["cordis", "mare_kernel"];
 
 /// `(module name, source)` of every embedded kernel library module.
 static KERNEL_LUA: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/kernel_lua.rs"));
@@ -84,6 +87,24 @@ impl Kernel {
     /// during batch-10 CK-0 (`mare test`, kernel tests).
     pub fn enable_kernel_libs(&self) {
         self.0.modules.lock().unwrap().kernel_libs = true;
+        // tests reach the booted host through `require("mare_kernel.test").boot()`
+        let w = self.weak();
+        let lua = self.lua();
+        let result: mlua::Result<()> = (|| {
+            let boot = lua.create_function(move |_, ()| match Self::from_weak(&w) {
+                Some(k) => k.cordis_boot(),
+                None => Err(mlua::Error::runtime("kernel gone")),
+            })?;
+            let module = lua.create_table()?;
+            module.set("boot", boot)?;
+            let loader = lua.create_function(move |_, ()| Ok(module.clone()))?;
+            let package: Table = lua.globals().get("package")?;
+            let preload: Table = package.get("preload")?;
+            preload.set("mare_kernel.test", loader)
+        })();
+        if let Err(e) = result {
+            tracing::warn!("mare_kernel.test unavailable: {e}");
+        }
     }
 
     /// `require("review.run")` looks in every registered `<plugin>/lua/` dir (Neovim `lua/`

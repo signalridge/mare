@@ -1,0 +1,224 @@
+//! Kernel-internal host primitives for the vendored cordis-lua (batch-10 CK-0 T3/T5): the
+//! execution-context capture behind its `host.capture()` (extension X1) and the root-context
+//! spawn for the library's own tasks. They are handed to `lua/mare_kernel/boot.lua` as an
+//! argument only — never a global, never a `require`-able module — so plugins cannot reach the
+//! host or start a second tree.
+//!
+//! A scope is the execution context of the code that was running when it was captured: the
+//! peer grant ([`authority::current`]) and the tool execution context ([`exec_ctx::current`]).
+//! `scope:run(fn, ...)` calls `fn` under that context and waits for it; `scope:spawn(fn)` starts
+//! `fn` as a task under it. Unlike `mare.task.spawn` (which inherits the *spawner's* context) a
+//! scope uses the captured one, so a callback runs with the rights of whoever registered it,
+//! not of whoever triggers it. The root scope has neither: the host's own context.
+//!
+//! The time each run or task keeps the loop thread busy is accounted like an event listener's
+//! (SPEC §6.7, [`crate::dispatch::timing`]): over the budget it is logged and shows up in
+//! `/profile` under the plugin `cordis`.
+
+use std::rc::Rc;
+
+use mare_shared::{authority, exec_ctx};
+use mlua::{Function, Lua, MultiValue, Table, Thread, UserData, UserDataMethods};
+
+use crate::dispatch::timing::timed;
+use crate::{Kernel, KernelInner};
+
+/// Where the slow-callback accounting files cordis host work (no fiber owner yet; CK-2).
+const TIMING_PLUGIN: &str = "cordis";
+
+#[derive(Clone)]
+struct Scope {
+    grant: Option<authority::Grant>,
+    exec: Option<Table>,
+    kernel: std::sync::Weak<KernelInner>,
+}
+
+impl Scope {
+    fn capture(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> Self {
+        Self { grant: authority::current(), exec: exec_ctx::current(lua), kernel }
+    }
+
+    fn root(kernel: std::sync::Weak<KernelInner>) -> Self {
+        Self { grant: None, exec: None, kernel }
+    }
+
+    /// Is the code running now in this scope's context? Then `run` may call directly.
+    fn is_current(&self, lua: &Lua) -> bool {
+        let grant = match (&self.grant, authority::current()) {
+            (None, None) => true,
+            (Some(a), Some(b)) => Rc::ptr_eq(a, &b),
+            _ => false,
+        };
+        let exec = match (&self.exec, exec_ctx::current(lua)) {
+            (None, None) => true,
+            (Some(a), Some(b)) => a.to_pointer() == b.to_pointer(),
+            _ => false,
+        };
+        grant && exec
+    }
+
+    /// A thread running `f`, tagged with this scope's tool context (or untagged).
+    fn thread(&self, lua: &Lua, f: Function) -> mlua::Result<Thread> {
+        let th = lua.create_thread(f)?;
+        mare_shared::lua::attach_cov_hook(lua, &th);
+        exec_ctx::bind(lua, &th, self.exec.clone())?;
+        Ok(th)
+    }
+
+    fn account(&self, event: &str, busy: std::time::Duration) {
+        if let Some(k) = Kernel::from_weak(&self.kernel) {
+            k.record_slow_callback(event, TIMING_PLUGIN, busy);
+        }
+    }
+
+    async fn run(self, lua: Lua, f: Function, args: MultiValue) -> mlua::Result<MultiValue> {
+        let th = self.thread(&lua, f)?;
+        let _guard = exec_ctx::ThreadGuard::new(&lua, th.clone())?;
+        let fut = th.into_async::<MultiValue>(args)?;
+        // the captured grant exactly: a host scope sheds a restricted caller's grant here
+        let (r, busy) = timed(authority::act_for(self.grant.clone(), fut)).await;
+        self.account("cordis.run", busy);
+        r
+    }
+
+    fn spawn(&self, lua: &Lua, f: Function, event: &'static str) -> mlua::Result<()> {
+        let th = self.thread(lua, f)?;
+        let scope = self.clone();
+        let lua = lua.clone();
+        // not `authority::spawn_local`: that inherits the spawner's grant, the scope has its own
+        tokio::task::spawn_local(authority::act_for(self.grant.clone(), async move {
+            let guard = exec_ctx::ThreadGuard::new(&lua, th.clone());
+            let r = match th.into_async::<()>(()) {
+                Ok(fut) => {
+                    let (r, busy) = timed(fut).await;
+                    scope.account(event, busy);
+                    r
+                }
+                Err(e) => Err(e),
+            };
+            drop(guard);
+            if let Err(e) = r {
+                // the library wraps user callbacks itself; an error here is the library's own
+                tracing::warn!("cordis host task failed: {e}");
+            }
+        }));
+        Ok(())
+    }
+}
+
+impl UserData for Scope {
+    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+        m.add_method("is_current", |lua, this, ()| Ok(this.is_current(lua)));
+        m.add_async_method("run", |lua, this, (f, args): (Function, MultiValue)| {
+            let scope = this.clone();
+            async move { scope.run(lua, f, args).await }
+        });
+        m.add_method("spawn", |lua, this, f: Function| this.spawn(lua, f, "cordis.spawn"));
+    }
+}
+
+/// `{ capture = fn() -> scope, spawn_root = fn(f) }` for boot.lua.
+pub(crate) fn prims(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> mlua::Result<Table> {
+    let t = lua.create_table()?;
+    let k = kernel.clone();
+    t.set("capture", lua.create_function(move |lua, ()| Ok(Scope::capture(lua, k.clone())))?)?;
+    let root = Scope::root(kernel);
+    t.set("spawn_root", lua.create_function(move |lua, f: Function| root.spawn(lua, f, "cordis.task"))?)?;
+    Ok(t)
+}
+
+impl Kernel {
+    /// Boot the cordis host (`lua/mare_kernel/boot.lua`) once per VM and return what it built:
+    /// `{ cordis, host, root }`. Batch-10 CK-0: needs the kernel libraries
+    /// ([`Kernel::enable_kernel_libs`]); CK-2 runs it at kernel start.
+    pub fn cordis_boot(&self) -> mlua::Result<Table> {
+        const KEY: &str = "mare.cordis_boot";
+        let lua = self.lua();
+        if let Ok(t) = lua.named_registry_value::<Table>(KEY) {
+            return Ok(t);
+        }
+        let require: Function = lua.globals().get("require")?;
+        let boot: Function = require.call("mare_kernel.boot")?;
+        let booted: Table = boot.call(prims(lua, self.weak())?)?;
+        lua.set_named_registry_value(KEY, booted.clone())?;
+        Ok(booted)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lua_with_probe(seen: Rc<std::cell::RefCell<Vec<(bool, bool)>>>) -> Lua {
+        let lua = Lua::new();
+        let probe = lua
+            .create_function(move |lua, ()| {
+                // (acts for a restricted peer?, inside a tool execution context?)
+                seen.borrow_mut().push((authority::restricted(), exec_ctx::current(lua).is_some()));
+                Ok(())
+            })
+            .unwrap();
+        lua.globals().set("probe", probe).unwrap();
+        lua.globals().set("prims", prims(&lua, std::sync::Weak::new()).unwrap()).unwrap();
+        lua
+    }
+
+    /// T3: a scope carries the peer grant and tool context of the code that captured it, into
+    /// `run` and `spawn`, whatever context later calls them; the root scope carries neither.
+    #[tokio::test]
+    async fn scopes_carry_the_capturing_context() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let seen = Rc::new(std::cell::RefCell::new(Vec::new()));
+                let lua = lua_with_probe(seen.clone());
+                // capture inside a restricted peer scope and a tool execution context
+                let capture: Function = lua
+                    .load("return function() scope = prims.capture(); return scope:is_current() end")
+                    .eval()
+                    .unwrap();
+                let tool_ctx = lua.create_table().unwrap();
+                let grant: authority::Grant = Rc::new(|_, _, _| false);
+                let current = authority::scope(grant, async {
+                    exec_ctx::run_in(&lua, tool_ctx, capture, MultiValue::new()).await.unwrap()
+                })
+                .await;
+                assert_eq!(current.into_iter().next().and_then(|v| v.as_boolean()), Some(true));
+
+                // the host's own context runs and spawns through the captured scope
+                let drive: Function = lua
+                    .load(
+                        r#"return function()
+                            assert(not scope:is_current(), "host context is not the captured one")
+                            scope:run(probe)
+                            scope:spawn(probe)
+                            prims.spawn_root(probe)
+                        end"#,
+                    )
+                    .eval()
+                    .unwrap();
+                drive.call_async::<()>(()).await.unwrap();
+                for _ in 0..10 {
+                    tokio::task::yield_now().await;
+                }
+                assert_eq!(*seen.borrow(), vec![(true, true), (true, true), (false, false)]);
+            })
+            .await;
+    }
+
+    /// The captured context is the registrant's, not the caller's: a restricted caller running a
+    /// scope captured by the host acts for the host inside it.
+    #[tokio::test]
+    async fn a_host_scope_runs_with_host_rights_for_a_restricted_caller() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let seen = Rc::new(std::cell::RefCell::new(Vec::new()));
+                let lua = lua_with_probe(seen.clone());
+                lua.load("scope = prims.capture()").exec().unwrap();
+                let call: Function = lua.load("return function() scope:run(probe) end").eval().unwrap();
+                let grant: authority::Grant = Rc::new(|_, _, _| false);
+                authority::scope(grant, async { call.call_async::<()>(()).await.unwrap() }).await;
+                assert_eq!(*seen.borrow(), vec![(false, false)]);
+            })
+            .await;
+    }
+}

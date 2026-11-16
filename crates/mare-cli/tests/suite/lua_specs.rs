@@ -21,7 +21,7 @@ macro_rules! register_spec_dirs {
     };
 }
 
-register_spec_dirs!(lib, test_harness, text);
+register_spec_dirs!(cordis_host, lib, test_harness, text);
 
 fn preset_tests_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../mare-plugin/preset/tests")
@@ -45,6 +45,10 @@ async fn try_run_spec_dir(dir: &Path) -> Result<usize, String> {
 
     let env = TestEnv::new().await;
     let host = env.host().build().await;
+    // cordis_host/: the cordis host on mare.task (batch-10 CK-0), a kernel library
+    if dir.file_name().is_some_and(|n| n == "cordis_host") {
+        host.kernel.enable_kernel_libs();
+    }
 
     let mut total_cases = 0usize;
     let mut failures = Vec::new();

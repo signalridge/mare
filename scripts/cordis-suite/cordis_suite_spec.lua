@@ -32,7 +32,9 @@ local p = io.popen('find "' .. tests .. '" -name "*_spec.lua" | sort')
 for line in p:lines() do
 	-- lib/host_spec.lua tests cordis-lua's reference scheduler (cordis.host.coroutine), which is
 	-- not vendored: inside mare the host is mare's own
-	if not line:find("/test/lib/host_spec.lua", 1, true) then
+	-- lib/capture_spec.lua drives that scheduler's labelled contexts to test extension X1; on
+	-- mare, X1 is covered by preset/tests/cordis_host/ against the real capture binding
+	if not line:find("/test/lib/host_spec.lua", 1, true) and not line:find("/test/lib/capture_spec.lua", 1, true) then
 		files[#files + 1] = line
 	end
 end
