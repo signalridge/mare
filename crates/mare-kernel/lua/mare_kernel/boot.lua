@@ -149,7 +149,16 @@ return function(prims)
 	function booted.reload(name)
 		local list = rows()
 		local failures = {}
+		local running = false
 		if name then
+			for _, item in ipairs(loader():dump()) do
+				if item.id == name and item.state ~= nil and item.state ~= "NONE" then
+					running = not item.disabled
+				end
+			end
+		end
+		-- a plugin not in the tree yet (new, or enabled again) joins it through the row list
+		if name and running then
 			local ok, err = pcall(function()
 				loader():replace(name, component({ name = name, origin = origins[name] })):await()
 			end)
