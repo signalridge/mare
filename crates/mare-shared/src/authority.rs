@@ -9,35 +9,45 @@ use std::{future::Future, rc::Rc};
 pub type Grant = Rc<dyn Fn(&str, &str, &str) -> bool>;
 
 tokio::task_local! {
-    static GRANT: Grant;
+    /// `None` inside [`act_for`]`(None, ..)`: explicitly acting for the host again.
+    static GRANT: Option<Grant>;
 }
 
 /// Run `f` acting for the caller described by `grant`.
 pub async fn scope<F: Future>(grant: Grant, f: F) -> F::Output {
+    GRANT.scope(Some(grant), f).await
+}
+
+/// Run `f` acting for exactly `grant`: a peer's (`Some`) or the host's (`None`), even inside a
+/// peer's scope. Unlike [`inherit`], `None` here sheds the surrounding scope. Only the kernel's
+/// cordis host uses it (`mare-kernel` `lua_env/cordis_host.rs`): a callback runs with the rights
+/// of whoever registered it, not of whoever triggers it (batch-10 §2.7.1). Not reachable from
+/// plugins.
+pub async fn act_for<F: Future>(grant: Option<Grant>, f: F) -> F::Output {
     GRANT.scope(grant, f).await
 }
 
 /// The grant of the current scope, to carry into work spawned from it.
 pub fn current() -> Option<Grant> {
-    GRANT.try_with(Rc::clone).ok()
+    GRANT.try_with(|g| g.clone()).ok().flatten()
 }
 
 /// Run a spawned future with the grant captured where it was spawned.
 pub async fn inherit<F: Future>(grant: Option<Grant>, f: F) -> F::Output {
     match grant {
-        Some(grant) => GRANT.scope(grant, f).await,
+        Some(grant) => GRANT.scope(Some(grant), f).await,
         None => f.await,
     }
 }
 
 /// Does the current work act for a connection with restricted access?
 pub fn restricted() -> bool {
-    GRANT.try_with(|_| ()).is_ok()
+    GRANT.try_with(|g| g.is_some()).unwrap_or(false)
 }
 
 /// May the current scope's caller perform `service.method` (declared with `access`)?
 pub fn permits(service: &str, method: &str, access: &str) -> bool {
-    GRANT.try_with(|grant| grant(service, method, access)).unwrap_or(true)
+    GRANT.try_with(|grant| grant.as_ref().is_none_or(|g| g(service, method, access))).unwrap_or(true)
 }
 
 /// `tokio::task::spawn_local` for runtime work: the new task acts for whoever spawned it. Every
