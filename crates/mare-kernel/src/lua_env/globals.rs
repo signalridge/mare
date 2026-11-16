@@ -68,6 +68,88 @@ return setmetatable({}, {
                 Ok(loader_prune())
             })?,
         )?;
-        mare.raw_set("loader", loader)
+        mare.raw_set("loader", loader)?;
+        self.install_log_and_profile(&mare)
+    }
+
+    /// `mare.log(level, msg)` and `mare.profile.*` (ck2-interface.md §7; were `ctx:log`,
+    /// `ctx:profile_mark`, `ctx:profile`, `ctx:slow_callbacks`, `ctx:callback_timings`). A log
+    /// line is attributed to the owner the running work entered (`prims.owner.enter`).
+    fn install_log_and_profile(&self, mare: &Table) -> mlua::Result<()> {
+        let lua = self.lua();
+        let w = self.weak();
+        mare.raw_set(
+            "log",
+            lua.create_function(move |_, (level, msg): (String, String)| {
+                let plugin = crate::plugins::prims::current_owner()
+                    .and_then(|id| Self::from_weak(&w).and_then(|k| k.ctx_plugin(id)))
+                    .unwrap_or_default();
+                match level.as_str() {
+                    "error" => tracing::error!(target: "plugin", "[{plugin}] {msg}"),
+                    "warn" => tracing::warn!(target: "plugin", "[{plugin}] {msg}"),
+                    "debug" => tracing::debug!(target: "plugin", "[{plugin}] {msg}"),
+                    _ => tracing::info!(target: "plugin", "[{plugin}] {msg}"),
+                }
+                Ok(())
+            })?,
+        )?;
+        let profile = lua.create_table()?;
+        profile.set(
+            "mark",
+            lua.create_function(|_, label: String| {
+                mare_shared::profile::mark(&label);
+                Ok(())
+            })?,
+        )?;
+        // report() -> { {at = ms, took = ms, label}, ... }: startup timeline and plugin load times
+        profile.set(
+            "report",
+            lua.create_function(|lua, ()| {
+                let t = lua.create_table()?;
+                for (i, e) in mare_shared::profile::entries().into_iter().enumerate() {
+                    let r = lua.create_table()?;
+                    r.set("at", e.at.as_secs_f64() * 1000.0)?;
+                    r.set("took", e.took.as_secs_f64() * 1000.0)?;
+                    r.set("label", e.label)?;
+                    t.set(i + 1, r)?;
+                }
+                Ok(t)
+            })?,
+        )?;
+        profile.set(
+            "slow_callbacks",
+            lua.create_function(|lua, ()| {
+                let t = lua.create_table()?;
+                for (i, cb) in mare_shared::profile::slow_callbacks().into_iter().enumerate() {
+                    let r = lua.create_table()?;
+                    r.set("at_ms", cb.at_ms)?;
+                    r.set("ms", cb.ms)?;
+                    r.set("plugin", cb.plugin)?;
+                    r.set("event", cb.event)?;
+                    t.set(i + 1, r)?;
+                }
+                Ok(t)
+            })?,
+        )?;
+        let w = self.weak();
+        profile.set(
+            "callback_timings",
+            lua.create_function(move |lua, limit: Option<usize>| {
+                let limit =
+                    limit.unwrap_or_else(|| Self::from_weak(&w).map(|k| k.slow_callback_table_rows()).unwrap_or(100));
+                let t = lua.create_table()?;
+                for (i, row) in mare_shared::profile::callback_timings(limit).into_iter().enumerate() {
+                    let r = lua.create_table()?;
+                    r.set("plugin", row.plugin)?;
+                    r.set("event", row.event)?;
+                    r.set("count", row.count)?;
+                    r.set("total_ms", row.total_ms)?;
+                    r.set("max_ms", row.max_ms)?;
+                    t.set(i + 1, r)?;
+                }
+                Ok(t)
+            })?,
+        )?;
+        mare.raw_set("profile", profile)
     }
 }

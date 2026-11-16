@@ -7,6 +7,7 @@ mod graph;
 mod lifecycle;
 pub(crate) mod overrides;
 pub(crate) mod provide_check;
+pub(crate) mod prims;
 pub(crate) mod reload;
 pub(crate) mod rows;
 mod watch;

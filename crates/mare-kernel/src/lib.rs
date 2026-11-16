@@ -40,8 +40,9 @@ pub use dispatch::tap::{
 pub use dispatch::timing::{SLOW_CALLBACK, timed};
 pub use lua_env::modules::set_builtin_modules;
 pub use lua_env::watchdog::install_watchdog;
-pub use plugins::ctx_api::{DEFAULT_POLICY_TIMEOUT, root_ctx};
+pub use plugins::ctx_api::root_ctx;
 pub use plugins::overrides::OverrideRefusal;
+pub use plugins::prims::DEFAULT_POLICY_TIMEOUT;
 pub use plugins::reload::ReloadReport;
 pub use source::{Declared, Origin, PluginDef, PluginSource, ServiceContract};
 

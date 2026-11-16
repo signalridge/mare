@@ -1,0 +1,491 @@
+//! Kernel primitives for the boot fragment and the host plugins (batch-10 CK-2,
+//! handoff/ck2-interface.md §7): plugin owners (attribution only, no lifecycle), the event
+//! primitives used until CK-E, definitions and their module dirs, the reload gate. They are
+//! fields of `prims`, which boot.lua gets as its argument and passes to host plugins as config;
+//! never a global or a requirable module.
+// Until `lua_env/cordis_host.rs::prims` (cordis-core) calls `add_prims`, only the tests reach
+// these; drop this allow in the commit that wires it.
+#![allow(dead_code)]
+
+use mlua::{Function, Lua, MultiValue, Table, Value};
+
+use crate::{CtxState, Kernel};
+
+tokio::task_local! {
+    /// The plugin owner the running work is attributed to (`prims.owner.enter`).
+    static OWNER: u64;
+}
+
+/// The owner `prims.owner.enter` set for the running task, if any.
+pub(crate) fn current_owner() -> Option<u64> {
+    OWNER.try_with(|id| *id).ok()
+}
+
+pub(crate) fn parse_policy_options(opts: Option<&Table>) -> mlua::Result<crate::PolicyOptions> {
+    let mut out = crate::PolicyOptions::default();
+    let Some(t) = opts else { return Ok(out) };
+    if t.metatable().is_some() {
+        return Err(mlua::Error::runtime("policy_with options table cannot have a metatable"));
+    }
+    for pair in t.pairs::<Value, Value>() {
+        let (k, v) = pair?;
+        let Value::String(key) = k else {
+            return Err(mlua::Error::runtime("policy_with options keys must be strings"));
+        };
+        match key.to_str()?.as_ref() {
+            "require_explicit_approval" => {
+                let Value::Boolean(b) = v else {
+                    return Err(mlua::Error::runtime(
+                        "policy_with option `require_explicit_approval` must be a boolean",
+                    ));
+                };
+                out.require_explicit_approval = b;
+            }
+            other => {
+                return Err(mlua::Error::runtime(format!("unknown policy_with option `{other}`")));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Default answer time for a policy / rewrite listener that didn't set `timeout_ms` (SPEC §3.2:
+/// a listener that never answers must still end in `deny`); `policy_timeout_ms` overrides it.
+pub const DEFAULT_POLICY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+pub(crate) fn subscribe(
+    lua: &Lua,
+    owner: (&Kernel, u64),
+    event: &str,
+    func: Function,
+    opts: Option<&Table>,
+    once: bool,
+    local_only: bool,
+) -> mlua::Result<Function> {
+    let (k, ctx) = owner;
+    let prio = opts.and_then(|o| o.get::<Option<i64>>("priority").ok().flatten()).unwrap_or(0);
+    let timeout = match opts.map(|o| o.get::<Value>("timeout_ms")).transpose()? {
+        None | Some(Value::Nil) => Some(
+            k.config()
+                .get("policy_timeout_ms")
+                .and_then(|v| v.as_u64())
+                .map(std::time::Duration::from_millis)
+                .unwrap_or(DEFAULT_POLICY_TIMEOUT),
+        ),
+        Some(Value::Boolean(false)) => None,
+        Some(Value::Integer(n)) if n <= 0 => None,
+        Some(Value::Number(n)) if n <= 0.0 => None,
+        Some(Value::Integer(n)) => Some(std::time::Duration::from_millis(n as u64)),
+        Some(Value::Number(n)) => Some(std::time::Duration::from_millis(n as u64)),
+        Some(other) => {
+            return Err(mlua::Error::runtime(format!(
+                "timeout_ms must be a number of milliseconds or false, got {}",
+                other.type_name()
+            )));
+        }
+    };
+    let id = k.on_with(ctx, event, func, prio, timeout)?;
+    if let Some(slot) = opts.and_then(|o| o.get::<Option<String>>("slot").ok().flatten()) {
+        k.set_listener_slot(id, &slot);
+    }
+    if local_only {
+        k.set_listener_local(id);
+    }
+    if once || opts.and_then(|o| o.get::<Option<bool>>("once").ok().flatten()).unwrap_or(false) {
+        k.set_listener_once(id);
+    }
+    let w = k.weak();
+    lua.create_function(move |_, ()| {
+        if let Some(k) = Kernel::from_weak(&w) {
+            k.off(id);
+        }
+        Ok(())
+    })
+}
+fn origin_rank(origin: &str) -> mlua::Result<u8> {
+    Ok(match origin {
+        "builtin" => crate::Origin::Builtin as u8,
+        "package" => crate::Origin::Package as u8,
+        "user" => crate::Origin::User as u8,
+        "project" => crate::Origin::Project as u8,
+        "root" => u8::MAX,
+        other => return Err(mlua::Error::runtime(format!("unknown plugin origin `{other}`"))),
+    })
+}
+
+impl Kernel {
+    /// `prims.owner.open(name, origin)`: a record that attributes listeners, problems, timing
+    /// and RPC registration ids to plugin `name`. It has no lifecycle: the fiber that opened it
+    /// closes it.
+    pub(crate) fn owner_open(&self, name: &str, origin: &str) -> mlua::Result<u64> {
+        let rank = origin_rank(origin)?;
+        let config = match self.def(name) {
+            Some(d) => Some(self.plugin_config(&d)?),
+            None => None,
+        };
+        let mut st = self.st();
+        let id = st.next_id;
+        st.next_id += 1;
+        let index = st.defs.iter().position(|x| x.name == name).unwrap_or(usize::MAX);
+        st.ctxs.insert(
+            id,
+            CtxState {
+                plugin: name.to_owned(),
+                rank: (rank, index),
+                disposers: vec![],
+                tasks: vec![],
+                disposed: false,
+                cancel: tokio_util::sync::CancellationToken::new(),
+                config,
+                registrations: Default::default(),
+            },
+        );
+        Ok(id)
+    }
+
+    /// `prims.owner.close(id)`: drop the record and whatever is still attributed to it in the
+    /// kernel's tables (listeners, local-event declarations). Idempotent.
+    pub(crate) fn owner_close(&self, id: u64) {
+        let removed = {
+            let mut st = self.st();
+            let Some(c) = st.ctxs.remove(&id) else { return };
+            c.cancel.cancel();
+            let mut removed = false;
+            for v in st.listeners.values_mut() {
+                let before = v.len();
+                v.retain(|l| l.ctx != id);
+                removed |= v.len() != before;
+            }
+            st.event_metadata.retain(|_, metadata| {
+                metadata.local_owners.remove(&id);
+                !metadata.local_owners.is_empty() || metadata.policy != crate::PolicyMetadata::default()
+            });
+            removed
+        };
+        if removed {
+            self.bump_policy_epoch();
+        }
+    }
+
+    fn owner_live(&self, id: u64) -> mlua::Result<()> {
+        if self.st().ctxs.contains_key(&id) {
+            Ok(())
+        } else {
+            Err(mlua::Error::runtime(format!("plugin owner {id} is closed")))
+        }
+    }
+}
+
+fn owner_table(lua: &Lua, weak: &std::sync::Weak<crate::KernelInner>) -> mlua::Result<Table> {
+    let t = lua.create_table()?;
+    let w = weak.clone();
+    t.set(
+        "open",
+        lua.create_function(move |_, (name, origin): (String, String)| kernel(&w)?.owner_open(&name, &origin))?,
+    )?;
+    let w = weak.clone();
+    t.set(
+        "close",
+        lua.create_function(move |_, id: u64| {
+            kernel(&w)?.owner_close(id);
+            Ok(())
+        })?,
+    )?;
+    let w = weak.clone();
+    t.set(
+        "problem",
+        lua.create_function(move |_, (id, message, phase): (u64, String, Option<String>)| {
+            let k = kernel(&w)?;
+            let plugin = k.ctx_plugin(id).unwrap_or_else(|| format!("<owner {id}>"));
+            let msg = match phase {
+                Some(phase) => format!("plugin {plugin} {phase} failed: {message}"),
+                None => format!("plugin {plugin}: {message}"),
+            };
+            tracing::warn!("{msg}");
+            k.add_problem(msg);
+            Ok(())
+        })?,
+    )?;
+    t.set("current", lua.create_function(|_, ()| Ok(current_owner()))?)?;
+    t.set(
+        "enter",
+        lua.create_async_function(|lua, (id, f, args): (u64, Function, MultiValue)| async move {
+            OWNER.scope(id, mare_shared::lua::call_async::<MultiValue>(&lua, &f, args)).await
+        })?,
+    )?;
+    Ok(t)
+}
+
+fn events_table(lua: &Lua, weak: &std::sync::Weak<crate::KernelInner>) -> mlua::Result<Table> {
+    let t = lua.create_table()?;
+    let w = weak.clone();
+    // on(owner, event, fn, opts) -> unsubscribe; opts as ctx:on today plus `local = true`
+    t.set(
+        "on",
+        lua.create_function(move |lua, (owner, event, func, opts): (u64, String, Function, Option<Table>)| {
+            let k = kernel(&w)?;
+            k.owner_live(owner)?;
+            let local = opts.as_ref().and_then(|o| o.get::<Option<bool>>("local").ok().flatten()).unwrap_or(false);
+            subscribe(lua, (&k, owner), &event, func, opts.as_ref(), false, local)
+        })?,
+    )?;
+    let w = weak.clone();
+    t.set(
+        "declare_local",
+        lua.create_function(move |_, (owner, event): (u64, String)| {
+            let k = kernel(&w)?;
+            k.owner_live(owner)?;
+            k.declare_local_event(owner, &event);
+            Ok(())
+        })?,
+    )?;
+    let w = weak.clone();
+    t.set(
+        "has_listeners",
+        lua.create_function(move |_, (event, local): (String, Option<bool>)| {
+            let k = kernel(&w)?;
+            Ok(if local.unwrap_or(false) { k.local_listener_count(&event) } else { k.listener_count(&event) } > 0)
+        })?,
+    )?;
+    let w = weak.clone();
+    t.set("policy_epoch", lua.create_function(move |_, ()| Ok(kernel(&w)?.policy_epoch()))?)?;
+    let w = weak.clone();
+    // dispatch(owner, mode, event, ...): the kernel's dispatch modes until CK-E; `mode` is the
+    // old ctx method name (emit, emit_local, emit_checked[_local], bail[_local], policy,
+    // policy_with (opts first), rewrite, waterfall[_local], waterfall_checked[_local]; the
+    // waterfall forms take the value first)
+    t.set(
+        "dispatch",
+        lua.create_async_function(move |lua, (owner, mode, event, rest): (u64, String, String, MultiValue)| {
+            let w = w.clone();
+            async move {
+                let k = kernel(&w)?;
+                k.owner_live(owner)?;
+                dispatch(&lua, &k, &mode, &event, rest).await
+            }
+        })?,
+    )?;
+    Ok(t)
+}
+
+async fn dispatch(lua: &Lua, k: &Kernel, mode: &str, event: &str, rest: MultiValue) -> mlua::Result<MultiValue> {
+    let mut rest = rest;
+    let none = || Ok(MultiValue::new());
+    let one = |v: Value| Ok(MultiValue::from_vec(vec![v]));
+    let mut first = || rest.pop_front().unwrap_or(Value::Nil);
+    match mode {
+        "emit" => {
+            k.emit(event, rest).await;
+            none()
+        }
+        "emit_local" => {
+            k.emit_local(event, rest).await;
+            none()
+        }
+        "emit_checked" => k.emit_checked(event, rest).await.and_then(|()| none()),
+        "emit_checked_local" => k.emit_checked_local(event, rest).await.and_then(|()| none()),
+        "bail" => one(k.bail(event, rest).await),
+        "bail_local" => one(k.bail_local(event, rest).await),
+        "policy" => one(Value::Table(k.policy(event, rest).await?)),
+        "policy_with" => {
+            let opts = match first() {
+                Value::Table(t) => Some(t),
+                Value::Nil => None,
+                other => {
+                    return Err(mlua::Error::runtime(format!(
+                        "policy_with options must be a table, got {}",
+                        other.type_name()
+                    )));
+                }
+            };
+            let options = parse_policy_options(opts.as_ref())?;
+            one(Value::Table(k.policy_with(event, rest, options).await?))
+        }
+        "rewrite" => {
+            let Value::Table(call) = first() else { return Err(mlua::Error::runtime("rewrite needs a call table")) };
+            Ok(match k.rewrite(event, call).await? {
+                Ok(v) => MultiValue::from_vec(vec![v]),
+                Err(e) => MultiValue::from_vec(vec![Value::Nil, Value::String(lua.create_string(&e)?)]),
+            })
+        }
+        "waterfall" => {
+            let value = first();
+            one(k.waterfall(event, value, rest).await)
+        }
+        "waterfall_local" => {
+            let value = first();
+            one(k.waterfall_local(event, value, rest).await)
+        }
+        "waterfall_checked" => {
+            let value = first();
+            one(k.waterfall_checked(event, value, rest).await?)
+        }
+        "waterfall_checked_local" => {
+            let value = first();
+            one(k.waterfall_checked_local(event, value, rest).await?)
+        }
+        other => Err(mlua::Error::runtime(format!("unknown dispatch mode `{other}`"))),
+    }
+}
+
+fn kernel(w: &std::sync::Weak<crate::KernelInner>) -> mlua::Result<Kernel> {
+    Kernel::from_weak(w).ok_or_else(|| mlua::Error::runtime("kernel is gone"))
+}
+
+/// The mare-fix half of `prims` (ck2-interface.md §7): `owner`, `events`, `definition`,
+/// `module_dir`, `reload`. Called by `lua_env/cordis_host.rs::prims`.
+pub(crate) fn add_prims(lua: &Lua, t: &Table, weak: std::sync::Weak<crate::KernelInner>) -> mlua::Result<()> {
+    t.set("owner", owner_table(lua, &weak)?)?;
+    t.set("events", events_table(lua, &weak)?)?;
+    let w = weak.clone();
+    // definition(name) -> the evaluated definition table | nil
+    t.set("definition", lua.create_function(move |_, name: String| Ok(kernel(&w)?.def(&name).map(|d| d.table)))?)?;
+    let w = weak.clone();
+    // module_dir(name): register the plugin's `lua/` modules for require (idempotent)
+    t.set(
+        "module_dir",
+        lua.create_function(move |_, name: String| {
+            let k = kernel(&w)?;
+            let d = k.def(&name).ok_or_else(|| mlua::Error::runtime(format!("module '{name}' not found:")))?;
+            k.add_module_dir(&d);
+            Ok(())
+        })?,
+    )?;
+    let reload = lua.create_table()?;
+    let w = weak.clone();
+    // gate(fn, ...): run fn holding the reload gate (single flight); refused while one is held
+    reload.set(
+        "gate",
+        lua.create_async_function(move |lua, (f, args): (Function, MultiValue)| {
+            let w = w.clone();
+            async move {
+                let gate = kernel(&w)?.reload_gate();
+                let _held = gate.try_lock_owned().map_err(|_| {
+                    mlua::Error::runtime("reload or model request already in progress; retry afterwards")
+                })?;
+                mare_shared::lua::call_async::<MultiValue>(&lua, &f, args).await
+            }
+        })?,
+    )?;
+    let w = weak.clone();
+    reload.set(
+        "barrier",
+        lua.create_async_function(move |_, ()| {
+            let w = w.clone();
+            async move {
+                kernel(&w)?.reload_barrier().await;
+                Ok(())
+            }
+        })?,
+    )?;
+    let w = weak;
+    reload.set("generation", lua.create_function(move |_, ()| Ok(kernel(&w)?.reload_generation()))?)?;
+    t.set("reload", reload)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn kernel_with_prims() -> Kernel {
+        let k = Kernel::new(Lua::new(), serde_json::json!({})).unwrap();
+        let t = k.lua().create_table().unwrap();
+        add_prims(k.lua(), &t, k.weak()).unwrap();
+        k.lua().globals().set("prims", t).unwrap();
+        k
+    }
+
+    /// A listener registered for an owner is attributed to it and goes when the owner closes.
+    #[tokio::test]
+    async fn an_owners_listeners_go_with_it_and_dispatch_reaches_them() {
+        let k = kernel_with_prims();
+        let (seen, after): (i64, i64) = k
+            .lua()
+            .load(
+                r#"
+                local id = prims.owner.open("probe", "user")
+                local n = 0
+                prims.events.on(id, "probe/ping", function(v) n = n + v end)
+                prims.events.dispatch(id, "emit", "probe/ping", 2)
+                local seen = n
+                assert(prims.events.has_listeners("probe/ping"))
+                prims.owner.close(id)
+                prims.owner.close(id) -- idempotent
+                local root = prims.owner.open("<root>", "root")
+                prims.events.dispatch(root, "emit", "probe/ping", 5)
+                return seen, n
+                "#,
+            )
+            .eval_async()
+            .await
+            .unwrap();
+        assert_eq!((seen, after), (2, 2));
+        assert_eq!(k.total_listeners(), 0);
+    }
+
+    /// A closed owner can register nothing; an unknown origin is refused.
+    #[tokio::test]
+    async fn a_closed_owner_refuses_registrations() {
+        let k = kernel_with_prims();
+        let err: String = k
+            .lua()
+            .load(
+                r#"
+                local id = prims.owner.open("probe", "builtin")
+                prims.owner.close(id)
+                local ok, e = pcall(prims.events.on, id, "probe/ping", function() end)
+                assert(not ok)
+                local ok2, e2 = pcall(prims.owner.open, "probe", "nowhere")
+                assert(not ok2 and tostring(e2):find("unknown plugin origin", 1, true), tostring(e2))
+                return tostring(e)
+                "#,
+            )
+            .eval_async()
+            .await
+            .unwrap();
+        assert!(err.contains("is closed"), "{err}");
+    }
+
+    /// `enter` attributes the running work to an owner; outside it there is none.
+    #[tokio::test]
+    async fn enter_sets_the_current_owner_for_the_call_only() {
+        let k = kernel_with_prims();
+        let (inside, outside): (Option<u64>, Option<u64>) = k
+            .lua()
+            .load(
+                r#"
+                local id = prims.owner.open("probe", "user")
+                local inside = prims.owner.enter(id, function() return prims.owner.current() end)
+                return inside == id and id or nil, prims.owner.current()
+                "#,
+            )
+            .eval_async()
+            .await
+            .unwrap();
+        assert!(inside.is_some());
+        assert_eq!(outside, None);
+    }
+
+    /// policy through the primitive keeps its fail-closed rules (an explicit-approval policy with
+    /// no voter denies) and the waterfall form takes the value first.
+    #[tokio::test]
+    async fn dispatch_modes_keep_their_semantics() {
+        let k = kernel_with_prims();
+        let (decision, value): (String, i64) = k
+            .lua()
+            .load(
+                r#"
+                local id = prims.owner.open("probe", "user")
+                local v = prims.events.dispatch(id, "policy_with", "custom/policy", { require_explicit_approval = true }, {})
+                prims.events.on(id, "probe/w", function(x) return x * 10 end)
+                local w = prims.events.dispatch(id, "waterfall", "probe/w", 4)
+                return v.decision, w
+                "#,
+            )
+            .eval_async()
+            .await
+            .unwrap();
+        assert_eq!((decision.as_str(), value), ("deny", 40));
+    }
+}

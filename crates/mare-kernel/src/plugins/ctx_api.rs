@@ -2,39 +2,12 @@
 
 use mlua::{AnyUserData, Function, IntoLua, Lua, MetaMethod, MultiValue, Table, UserData, UserDataMethods, Value};
 
+use super::prims::{parse_policy_options, subscribe};
 use crate::{Ctx, CtxState, Kernel};
 
 fn args_from(lua: &Lua, rest: MultiValue) -> MultiValue {
     let _ = lua;
     rest
-}
-
-fn parse_policy_options(opts: Option<&Table>) -> mlua::Result<crate::PolicyOptions> {
-    let mut out = crate::PolicyOptions::default();
-    let Some(t) = opts else { return Ok(out) };
-    if t.metatable().is_some() {
-        return Err(mlua::Error::runtime("policy_with options table cannot have a metatable"));
-    }
-    for pair in t.pairs::<Value, Value>() {
-        let (k, v) = pair?;
-        let Value::String(key) = k else {
-            return Err(mlua::Error::runtime("policy_with options keys must be strings"));
-        };
-        match key.to_str()?.as_ref() {
-            "require_explicit_approval" => {
-                let Value::Boolean(b) = v else {
-                    return Err(mlua::Error::runtime(
-                        "policy_with option `require_explicit_approval` must be a boolean",
-                    ));
-                };
-                out.require_explicit_approval = b;
-            }
-            other => {
-                return Err(mlua::Error::runtime(format!("unknown policy_with option `{other}`")));
-            }
-        }
-    }
-    Ok(out)
 }
 
 /// ctx:call_service without the raise: `(true, value)` or `(false, mare.Error value)`.
@@ -421,60 +394,6 @@ fn spawn_task(lua: &Lua, this: &Ctx, f: Function, args: MultiValue) -> mlua::Res
     });
     k.add_task(this.id, h.abort_handle())?;
     mare_shared::lua::TaskHandle::wrap(lua, h)
-}
-
-/// Default answer time for a policy / rewrite listener that didn't set `timeout_ms` (SPEC §3.2:
-/// a listener that never answers must still end in `deny`); `policy_timeout_ms` overrides it.
-pub const DEFAULT_POLICY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
-
-fn subscribe(
-    lua: &Lua,
-    owner: (&Kernel, u64),
-    event: &str,
-    func: Function,
-    opts: Option<&Table>,
-    once: bool,
-    local_only: bool,
-) -> mlua::Result<Function> {
-    let (k, ctx) = owner;
-    let prio = opts.and_then(|o| o.get::<Option<i64>>("priority").ok().flatten()).unwrap_or(0);
-    let timeout = match opts.map(|o| o.get::<Value>("timeout_ms")).transpose()? {
-        None | Some(Value::Nil) => Some(
-            k.config()
-                .get("policy_timeout_ms")
-                .and_then(|v| v.as_u64())
-                .map(std::time::Duration::from_millis)
-                .unwrap_or(DEFAULT_POLICY_TIMEOUT),
-        ),
-        Some(Value::Boolean(false)) => None,
-        Some(Value::Integer(n)) if n <= 0 => None,
-        Some(Value::Number(n)) if n <= 0.0 => None,
-        Some(Value::Integer(n)) => Some(std::time::Duration::from_millis(n as u64)),
-        Some(Value::Number(n)) => Some(std::time::Duration::from_millis(n as u64)),
-        Some(other) => {
-            return Err(mlua::Error::runtime(format!(
-                "timeout_ms must be a number of milliseconds or false, got {}",
-                other.type_name()
-            )));
-        }
-    };
-    let id = k.on_with(ctx, event, func, prio, timeout)?;
-    if let Some(slot) = opts.and_then(|o| o.get::<Option<String>>("slot").ok().flatten()) {
-        k.set_listener_slot(id, &slot);
-    }
-    if local_only {
-        k.set_listener_local(id);
-    }
-    if once || opts.and_then(|o| o.get::<Option<bool>>("once").ok().flatten()).unwrap_or(false) {
-        k.set_listener_once(id);
-    }
-    let w = k.weak();
-    lua.create_function(move |_, ()| {
-        if let Some(k) = Kernel::from_weak(&w) {
-            k.off(id);
-        }
-        Ok(())
-    })
 }
 
 fn timer(lua: &Lua, this: &Ctx, ms: f64, f: Function, repeat: bool) -> mlua::Result<AnyUserData> {
