@@ -54,7 +54,11 @@ return function(prims, hooks)
 		local function listen(event, fn, opts)
 			local unsubscribe
 			local dispose = ctx:effect(function()
-				unsubscribe = prims.events.on(owner, event, fn, opts)
+				-- the listener runs as its registrant (owner): what it provides, emits or registers is
+				-- attributed to that plugin, as on the old path (A2/M2 owner switch)
+				unsubscribe = prims.events.on(owner, event, function(...)
+					return prims.owner.enter(owner, fn, ...)
+				end, opts)
 				return unsubscribe
 			end, "ctx:on(" .. tostring(event) .. ")")
 			return function()

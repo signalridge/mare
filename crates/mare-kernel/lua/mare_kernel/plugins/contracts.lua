@@ -128,14 +128,18 @@ function ContractsService:provide(pctx, name, impl, opts)
 				and type(impl) == "table"
 				and guarded(name, contracts.view(name, impl, seq), registrations, live)
 			or impl
-		local ok, err = pcall(pctx.reflect.provide, pctx.reflect, name, value)
+		local ok, provided = pcall(pctx.reflect.provide, pctx.reflect, name, value)
 		if not ok then
 			contracts.withdraw(owner, seq)
-			error(err, 0)
+			error(provided, 0)
 		end
+		-- a provide made inside this effect's setup belongs to the fiber, not to this effect
+		-- (upstream: only effect iterators collect nested effects), so its disposer is called
+		-- here. It frees the slot at once and settles once the dependents have unloaded.
 		return function()
 			live.alive = false
 			contracts.withdraw(owner, seq)
+			return provided()
 		end
 	end, ("contracts.provide(%s)"):format(name))
 end

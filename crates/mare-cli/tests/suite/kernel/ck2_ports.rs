@@ -469,7 +469,6 @@ end }"#;
 /// alive — and it ends on the latest service. Cordis service.spec.ts:190 (cordis-lua
 /// service_spec.lua:186); old mare kernel/services.rs with_service_serializes_rapid_replacements.
 #[tokio::test]
-#[ignore = "CK-2: runtime service replacement — on the cordis tree ctx:provide from a listener fails (prims.contracts.admit: no owner is running; the old path allows it) and the provide disposer does not dispose the injected dependent"]
 async fn rapid_service_replacements_never_overlap_two_dependent_instances() {
     local(async {
         let env = TestEnv::new().await;
