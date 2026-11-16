@@ -1,0 +1,242 @@
+use super::*;
+
+#[tokio::test]
+async fn rejected_archive_switch_leaves_zero_archive_records() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{"text": "saved-ok"}])).build().await;
+        expose(&h);
+        let (path, blocked_err, archived_after_allow): (String, String, bool) = eval(
+            &h,
+            r#"
+            local r = C.agent:prompt('save me before archive', {})
+            assert(not r.error, tostring(r.error))
+            local before = C.session:info()
+
+            local block = true
+            C:on('session/before-switch', function()
+                if block then
+                    return { decision = 'deny', reason = 'blocked archive switch' }
+                end
+                return { decision = 'allow' }
+            end)
+
+            local res, err = C.session:archive()
+            assert(res == nil, 'rejected archive switch must fail')
+            local after_reject = C.session:info()
+            assert(after_reject.id == before.id and after_reject.path == before.path, 'session must stay active on rejection')
+            local archived_rows = mare.store.index_read({ id = before.id, archived = true })
+            assert(#archived_rows == 0, 'rejected archive must not mark index archived')
+
+            block = false
+            local ok_res, ok_err = C.session:archive()
+            assert(ok_res ~= nil, tostring(ok_err))
+            assert(ok_res.archived_id == before.id and ok_res.archived_path == before.path)
+            assert(C.session:info().id ~= before.id)
+            local archived_now = mare.store.index_read({ id = before.id, archived = true })
+            return before.path, tostring(err), #archived_now == 1
+        "#,
+        )
+        .await;
+        assert!(blocked_err.contains("blocked archive switch"), "{blocked_err}");
+        assert!(archived_after_allow);
+        let disk = std::fs::read_to_string(&path).unwrap();
+        let archive_lines = disk
+            .lines()
+            .filter(|line| line.contains("\"type\":\"archive\""))
+            .count();
+        assert_eq!(archive_lines, 1, "expected exactly 1 archive record after allowed switch, got: {disk}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn archive_and_delete_rollback_bypass_before_switch_policy() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{"text": "saved-ok"}])).build().await;
+        expose(&h);
+        let (arch_err, del_err, arch_path): (String, String, String) = eval(
+            &h,
+            r#"
+            local r = C.agent:prompt('keep me across rollback', {})
+            assert(not r.error, tostring(r.error))
+            local before = C.session:info()
+
+            -- Deny resume switches (which a naive session.load rollback would hit),
+            -- and allow toggling denial of new switches to verify archive rejection.
+            local block_new = true
+            C:on('session/before-switch', function(ev)
+                if ev and ev.reason == 'resume' then
+                    return { decision = 'deny', reason = 'policy blocks resume' }
+                end
+                if block_new and ev and ev.reason == 'new' then
+                    return { decision = 'deny', reason = 'injected archive switch rejection' }
+                end
+                return { decision = 'allow' }
+            end)
+
+            -- If session.new is rejected before close_file, current-session archive
+            -- must fail cleanly with zero archive records written.
+            local arch_res, arch_err = C.session:archive()
+            block_new = false
+            assert(arch_res == nil, 'archive must fail when switch is rejected')
+            local after_arch = C.session:info()
+            assert(after_arch.id == before.id and after_arch.path == before.path, 'archive failure must keep active session')
+            local archived_rows = mare.store.index_read({ id = before.id, archived = true })
+            assert(#archived_rows == 0, 'failed archive must not mark index archived')
+
+            local orig_delete = mare.store.delete
+            mare.store.delete = function()
+                return nil, 'injected delete failure'
+            end
+            local del_res, del_err = C.session:delete()
+            mare.store.delete = orig_delete
+            assert(del_res == nil, 'delete must fail when store.delete fails')
+            local after_del = C.session:info()
+            assert(after_del.id == before.id and after_del.path == before.path, 'delete rollback must restore session')
+
+            return tostring(arch_err), tostring(del_err), before.path
+        "#,
+        )
+        .await;
+        assert!(arch_err.contains("injected archive switch rejection"), "{arch_err}");
+        assert!(!arch_err.contains("rollback failed"), "{arch_err}");
+        assert!(del_err.contains("injected delete failure"), "{del_err}");
+        assert!(!del_err.contains("rollback failed"), "{del_err}");
+        let disk = std::fs::read_to_string(&arch_path).unwrap();
+        let archive_lines = disk
+            .lines()
+            .filter(|line| line.contains("\"type\":\"archive\""))
+            .count();
+        assert_eq!(archive_lines, 0, "expected 0 archive records after failed archive, got: {disk}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn archive_rejects_concurrent_switch_during_before_switch_policy() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{"text": "saved-a"}, {"text": "saved-b"}])).build().await;
+        expose(&h);
+        let (path_a, path_b, err): (String, String, String) = eval(
+            &h,
+            r#"
+            local r_a = C.agent:prompt('session A', {})
+            assert(not r_a.error, tostring(r_a.error))
+            local info_a = C.session:info()
+
+            C.session:new()
+            local r_b = C.agent:prompt('session B', {})
+            assert(not r_b.error, tostring(r_b.error))
+            local info_b = C.session:info()
+
+            local loaded, lerr = C.session:load(info_a.path)
+            assert(loaded, tostring(lerr))
+            assert(C.session:info().id == info_a.id)
+
+            local switched_concurrently = false
+            C:on('session/before-switch', function()
+                if not switched_concurrently then
+                    switched_concurrently = true
+                    local ok, serr = C.session:load(info_b.path)
+                    assert(ok, tostring(serr))
+                end
+                return { decision = 'allow' }
+            end)
+
+            local res, aerr = C.session:archive()
+            assert(res == nil, 'archive must reject when session changed during before-switch')
+            local active = C.session:info()
+            assert(active.id == info_b.id and active.path == info_b.path, 'session B must remain active')
+            return info_a.path, info_b.path, tostring(aerr)
+        "#,
+        )
+        .await;
+        assert!(err.contains("active session changed before switch"), "unexpected archive error: {err}");
+        for (label, path) in [("session A", &path_a), ("session B", &path_b)] {
+            let disk = std::fs::read_to_string(path).unwrap();
+            assert!(
+                disk.lines().all(|line| !line.contains("\"type\":\"archive\"")),
+                "{label} must have zero archive records on disk: {disk}"
+            );
+        }
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn archive_close_entry_write_failure_poisons_and_leaves_zero_archive_records() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{"text": "saved-ok"}])).build().await;
+        expose(&h);
+        let (arch_err, arch_path, switching): (String, String, bool) = eval(
+            &h,
+            r#"
+            local orig_open = mare.store.open
+            mare.store.open = function(path, opts)
+                local f = orig_open(path, opts)
+                if not opts or (not opts.auxiliary and not opts.create_new and not opts.existing) then
+                    return setmetatable({}, {
+                        __index = function(_, k)
+                            if k == 'append' then
+                                return function(_, entry, append_opts)
+                                    if type(entry) == 'table' and entry.type == 'archive' then
+                                        return nil, 'injected archive write failure'
+                                    end
+                                    return f:append(entry, append_opts)
+                                end
+                            end
+                            local v = f[k]
+                            if type(v) == 'function' then
+                                return function(_, ...)
+                                    return v(f, ...)
+                                end
+                            end
+                            return v
+                        end,
+                    })
+                end
+                return f
+            end
+
+            local r = C.agent:prompt('keep me before write failure', {})
+            mare.store.open = orig_open
+            assert(not r.error, tostring(r.error))
+            local before = C.session:info()
+
+            local arch_res, arch_err = C.session:archive()
+            assert(arch_res == nil, 'archive must fail when close_file extra_entries append fails')
+            local after_arch = C.session:info()
+            assert(after_arch.id == before.id and after_arch.path == before.path, 'failed archive must keep session id/path')
+            local archived_rows = mare.store.index_read({ id = before.id, archived = true })
+            assert(#archived_rows == 0, 'failed archive must not mark index archived')
+
+            return tostring(arch_err), before.path, C.session:switching()
+        "#,
+        )
+        .await;
+        assert!(
+            arch_err.contains("old session close entry failed: injected archive write failure"),
+            "{arch_err}"
+        );
+        assert!(switching, "close_file failure must activate poison barrier");
+        assert!(
+            h.prompt("MUST-NOT-RUN", json!({})).await.is_err(),
+            "poison barrier must block subsequent turns"
+        );
+        let disk = std::fs::read_to_string(&arch_path).unwrap();
+        let archive_lines = disk
+            .lines()
+            .filter(|line| line.contains("\"type\":\"archive\""))
+            .count();
+        assert_eq!(archive_lines, 0, "expected 0 archive records after failed close_file write, got: {disk}");
+        h.shutdown().await;
+    })
+    .await
+}
