@@ -618,7 +618,7 @@ fn rpc_native_human_receipts_authorize_protected_root_and_child_calls() {
         format!("mare.setup {{ plugins = {{ ['provider-faux'] = {{ script_json = [=[{parent_script}]=] }} }} }}"),
     )
     .unwrap();
-    let mut process = Command::new(mare_bin())
+    let mut process = mare_cmd()
         .args(["--rpc", "--permission", "read-only", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .env_remove("MARE_FAUX_SCRIPT")
@@ -659,7 +659,7 @@ fn headless_approval_audit_never_exposes_rewrite_only_execution_data() {
         .to_string(),
     )
     .unwrap();
-    let output = Command::new(mare_bin())
+    let output = mare_cmd()
         .args(["--json", "--yolo", "--model", "faux/echo", "--no-session", "go"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", script)

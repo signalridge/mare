@@ -430,7 +430,7 @@ fn rpc_primary_approval_issues_human_credential_for_protected_arguments() {
         .unwrap(),
     )
     .unwrap();
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args([
             "--rpc",
             "--permission",
