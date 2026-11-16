@@ -132,6 +132,12 @@ return function(prims)
 		return out
 	end
 
+	-- interim (until the kernel's Rust readers move to cordis): a service by name from the root,
+	-- for Kernel::service when the tree runs on cordis
+	function booted.service(name)
+		return root.reflect:get(name, false)
+	end
+
 	function booted.start()
 		loader():apply_rows(rows()):await()
 		return { failures = failed() }

@@ -450,11 +450,23 @@ impl Kernel {
     }
 
     pub fn service(&self, name: &str) -> Option<Value> {
-        self.st()
+        let found = self
+            .st()
             .services
             .get(name)
             .and_then(|v| v.iter().rev().find(|entry| !entry.lifetime.is_cancelled()))
-            .map(|e| e.value.clone())
+            .map(|e| e.value.clone());
+        found.or_else(|| self.cordis_service(name))
+    }
+
+    /// Interim (CK-2, MARE_CORDIS_TREE): a service the cordis tree provides, once boot.lua ran.
+    fn cordis_service(&self, name: &str) -> Option<Value> {
+        let booted = self.lua().named_registry_value::<mlua::Table>("mare.cordis_boot").ok()?;
+        let lookup: mlua::Function = booted.get("service").ok()?;
+        match lookup.call::<Value>(name).ok()? {
+            Value::Nil => None,
+            v => Some(v),
+        }
     }
 
     /// The currently selected service provider, for diagnostics. This identifies who supplied
