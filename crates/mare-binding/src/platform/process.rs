@@ -74,6 +74,10 @@ impl ProcessBackend for Host {
         if error.raw_os_error() == Some(libc::ESRCH) { session_result } else { Err(error) }
     }
     fn tree_alive(pid: u32) -> bool {
+        #[cfg(target_os = "linux")]
+        if let Ok(alive) = super::session_tree::tree_alive(pid) {
+            return alive;
+        }
         super::session_tree::alive(pid)
             || unsafe { libc::kill(-(pid as i32), 0) } == 0
             || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)

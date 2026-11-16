@@ -62,6 +62,27 @@ pub(super) fn alive(session: u32) -> bool {
     groups(session).map_or(true, |g| !g.is_empty())
 }
 
+#[cfg(target_os = "linux")]
+pub(super) fn tree_alive(root: u32) -> io::Result<bool> {
+    let root_pgid = i32::try_from(root).ok();
+    for entry in std::fs::read_dir("/proc")? {
+        let entry = entry?;
+        let Some(_pid) = entry.file_name().to_str().and_then(|s| s.parse::<i32>().ok()) else { continue };
+        let Ok(stat) = std::fs::read(entry.path().join("stat")) else { continue };
+        let Some(end) = stat.iter().rposition(|&b| b == b')') else { continue };
+        let Ok(fields) = std::str::from_utf8(&stat[end + 1..]) else { continue };
+        let mut fields = fields.split_whitespace();
+        let state = fields.next();
+        let _parent = fields.next();
+        let pgid = fields.next().and_then(|s| s.parse::<i32>().ok());
+        let sid = fields.next().and_then(|s| s.parse::<u32>().ok());
+        if state != Some("Z") && (sid == Some(root) || (root_pgid.is_some() && pgid == root_pgid)) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 pub(super) fn signal(session: u32, signal: i32) -> io::Result<()> {
     let groups = groups(session)?;
     let mut first_error = None;

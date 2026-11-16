@@ -57,6 +57,18 @@ return {
 
 const STDERR_DIAG_MAX_BYTES: usize = 64 * 1024;
 
+fn lossy_bounded_utf8(bytes: &[u8], max_bytes: usize) -> String {
+    let mut s = String::from_utf8_lossy(bytes).into_owned();
+    if s.len() > max_bytes {
+        let mut end = max_bytes;
+        while !s.is_char_boundary(end) {
+            end -= 1;
+        }
+        s.truncate(end);
+    }
+    s
+}
+
 #[cfg(unix)]
 fn read_stderr_bounded(stderr: Option<std::process::ChildStderr>, timeout: std::time::Duration) -> String {
     use std::io::Read;
@@ -95,7 +107,7 @@ fn read_stderr_bounded(stderr: Option<std::process::ChildStderr>, timeout: std::
             Err(_) => break,
         }
     }
-    String::from_utf8_lossy(&out).into_owned()
+    lossy_bounded_utf8(&out, STDERR_DIAG_MAX_BYTES)
 }
 
 #[cfg(windows)]
@@ -145,7 +157,7 @@ fn read_stderr_bounded(stderr: Option<std::process::ChildStderr>, timeout: std::
         };
         std::thread::park_timeout(rem.min(std::time::Duration::from_millis(5)));
     }
-    String::from_utf8_lossy(&out).into_owned()
+    lossy_bounded_utf8(&out, STDERR_DIAG_MAX_BYTES)
 }
 
 #[cfg(not(any(unix, windows)))]
@@ -184,7 +196,7 @@ fn read_stderr_bounded(stderr: Option<std::process::ChildStderr>, timeout: std::
     }
     drop(rx);
     let _ = handle.join();
-    String::from_utf8_lossy(&out).into_owned()
+    lossy_bounded_utf8(&out, STDERR_DIAG_MAX_BYTES)
 }
 
 fn await_park(
@@ -602,7 +614,93 @@ fn read_stderr_bounded_stops_at_deadline_and_byte_cap_when_pipe_stays_readable()
 }
 
 #[test]
+fn read_stderr_bounded_caps_invalid_utf8_output_at_char_boundary() {
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    #[cfg(unix)]
+    let mut cmd = {
+        let mut c = Command::new("sh");
+        c.args(["-c", "head -c 65536 /dev/zero | tr '\\0' '\\377' >&2; sleep 60"]);
+        c
+    };
+    #[cfg(windows)]
+    let mut cmd = {
+        let mut c = Command::new("cmd");
+        c.args(["/c", "for /L %i in (1,1,2048) do @echo 0123456789abcdef0123456789abcdef 1>&2"]);
+        c
+    };
+    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
+    let mut child = ChildGroup::spawn(&mut cmd).unwrap();
+    let stderr = child.0.stderr.take();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let start = Instant::now();
+    let worker = std::thread::spawn(move || {
+        let out = read_stderr_bounded(stderr, Duration::from_millis(250));
+        let _ = tx.send((out, start.elapsed()));
+    });
+
+    let result = rx.recv_timeout(Duration::from_secs(2));
+    drop(child);
+    let (out, elapsed) = result.expect("read_stderr_bounded hung on invalid UTF-8 stderr");
+    worker.join().unwrap();
+    assert!(!out.is_empty(), "expected diagnostic stderr output");
+    assert!(elapsed < Duration::from_secs(1), "read_stderr_bounded exceeded deadline: {elapsed:?}");
+    assert!(
+        out.len() <= STDERR_DIAG_MAX_BYTES,
+        "read_stderr_bounded exceeded UTF-8 byte cap after lossy conversion: {} > {}",
+        out.len(),
+        STDERR_DIAG_MAX_BYTES
+    );
+}
+
+#[test]
+fn read_stderr_bounded_stops_at_deadline_before_byte_cap() {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    #[cfg(unix)]
+    let mut cmd = {
+        let mut c = Command::new("sh");
+        c.args(["-c", "printf 'diag\\n' >&2; printf 'ready\\n'; sleep 60"]);
+        c
+    };
+    #[cfg(windows)]
+    let mut cmd = {
+        let mut c = Command::new("cmd");
+        c.args(["/c", "echo diag 1>&2 & echo ready & ping -n 30 127.0.0.1 >NUL"]);
+        c
+    };
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = ChildGroup::spawn(&mut cmd).unwrap();
+    let mut stdout = BufReader::new(child.0.stdout.take().unwrap());
+    let mut ready = String::new();
+    stdout.read_line(&mut ready).unwrap();
+    assert_eq!(ready.trim_end(), "ready");
+    drop(stdout);
+
+    let stderr = child.0.stderr.take();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let start = Instant::now();
+    let worker = std::thread::spawn(move || {
+        let out = read_stderr_bounded(stderr, Duration::from_millis(80));
+        let _ = tx.send((out, start.elapsed()));
+    });
+
+    let result = rx.recv_timeout(Duration::from_secs(1));
+    drop(child);
+    let (out, elapsed) = result.expect("read_stderr_bounded hung without hitting byte cap");
+    worker.join().unwrap();
+    assert!(out.contains("diag"), "expected diagnostic line before deadline: {out:?}");
+    assert!(out.len() < STDERR_DIAG_MAX_BYTES, "unexpectedly hit byte cap: {}", out.len());
+    assert!(elapsed >= Duration::from_millis(50), "returned before deadline: {elapsed:?}");
+    assert!(elapsed < Duration::from_millis(500), "read_stderr_bounded exceeded deadline: {elapsed:?}");
+}
+
+#[test]
 fn child_group_drop_reclaims_descendant_tree_and_confirm_tree_exited_bounds_wait() {
+    use std::io::{BufRead, BufReader};
     use std::process::{Command, Stdio};
     use std::time::Duration;
 
@@ -619,18 +717,68 @@ fn child_group_drop_reclaims_descendant_tree_and_confirm_tree_exited_bounds_wait
     #[cfg(unix)]
     let mut cmd = {
         let mut c = Command::new("sh");
-        c.args(["-c", "sleep 60 & sleep 60"]);
+        c.args(["-c", "sleep 60 >/dev/null 2>&1 & printf 'ready\\n'; wait"]);
         c
     };
     #[cfg(windows)]
     let mut cmd = {
         let mut c = Command::new("cmd");
-        c.args(["/c", "start /b ping -n 30 127.0.0.1 >NUL & ping -n 30 127.0.0.1 >NUL"]);
+        c.args(["/c", "start /b ping -n 30 127.0.0.1 >NUL & echo ready & ping -n 30 127.0.0.1 >NUL"]);
         c
     };
-    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-    let child = ChildGroup::spawn(&mut cmd).unwrap();
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    let mut child = ChildGroup::spawn(&mut cmd).unwrap();
+    let mut stdout = BufReader::new(child.0.stdout.take().unwrap());
+    let mut ready = String::new();
+    stdout.read_line(&mut ready).unwrap();
+    assert_eq!(ready.trim_end(), "ready");
+    drop(stdout);
+
     let pid = child.0.id();
     drop(child);
     assert!(!mare_binding::platform::tree_alive(Some(pid)), "ChildGroup::drop left descendant tree alive");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn child_group_drop_ignores_unreaped_zombie_descendants() {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+
+    const CHILD_ENV: &str = "MARE_TEST_SUBREAPER_ZOMBIE_CHILD";
+    if std::env::var_os(CHILD_ENV).is_some() {
+        assert_eq!(unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) }, 0);
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "sleep 60 >/dev/null 2>&1 & printf 'ready\\n'; wait"]);
+        cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+        let mut child = ChildGroup::spawn(&mut cmd).unwrap();
+        let mut stdout = BufReader::new(child.0.stdout.take().unwrap());
+        let mut ready = String::new();
+        stdout.read_line(&mut ready).unwrap();
+        assert_eq!(ready.trim_end(), "ready");
+        drop(stdout);
+
+        let pid = child.0.id();
+        drop(child);
+        assert!(
+            !mare_binding::platform::tree_alive(Some(pid)),
+            "tree_alive treated unreaped zombie descendants as alive"
+        );
+        unsafe { while libc::waitpid(-1, std::ptr::null_mut(), libc::WNOHANG) > 0 {} }
+        return;
+    }
+
+    let exe = std::env::current_exe().expect("current_exe");
+    let output = Command::new(exe)
+        .args(["--exact", "suite::session::crash::child_group_drop_ignores_unreaped_zombie_descendants", "--nocapture"])
+        .env(CHILD_ENV, "1")
+        .output()
+        .expect("spawn subreaper zombie probe");
+    assert!(
+        output.status.success(),
+        "subreaper zombie probe failed ({}):\nstdout:\n{}\nstderr:\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
 }
