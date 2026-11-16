@@ -1484,7 +1484,7 @@ fn acp_slow_set_config_option_does_not_block_other_session_or_reorder_same_sessi
 }
 
 #[test]
-fn acp_close_session_propagates_stop_unconfirmed_and_retains_closing_state() {
+fn acp_close_session_propagates_stop_unconfirmed_and_releases_once_stop_is_confirmed() {
     use std::{
         io::BufReader,
         process::{Command, Stdio},
@@ -1540,23 +1540,78 @@ fn acp_close_session_propagates_stop_unconfirmed_and_retains_closing_state() {
     let err_data = close_resp["error"]["data"].as_str().unwrap_or("");
     assert!(err_data.contains("stop_unconfirmed"), "expected stop_unconfirmed in error: {close_resp}");
 
-    // Session must retain its closing state and refuse resume/reuse.
-    let resume_after =
-        rpc.call("session/resume", json!({ "sessionId": sid, "cwd": cwd, "mcpServers": [] }), |_| json!(null));
-    assert!(resume_after.get("error").is_some(), "unconfirmed closing session must not be resumable: {resume_after}");
+    // b7b M8-CG #8: the session stays "closing" (refusing resume) only until a later attempt
+    // confirms the stop — here the hung app/shutdown listener was dropped with its plugin, so the
+    // next attempt confirms — and is then resumable again instead of refused forever.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        let resume_after =
+            rpc.call("session/resume", json!({ "sessionId": sid, "cwd": cwd, "mcpServers": [] }), |_| json!(null));
+        if resume_after.get("result").is_some() {
+            break;
+        }
+        let why = resume_after["error"]["data"].as_str().unwrap_or_default().to_string();
+        assert!(why.contains("closing"), "only a still-closing session may refuse resume: {resume_after}");
+        assert!(std::time::Instant::now() < deadline, "the closing session was never released");
+        // sleep-ok: poll interval; no message tells the client a closing session was released
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
 
     drop(rpc);
     let _ = child.kill();
     let _ = child.wait();
 }
 
+/// A user plugin that parks `session/new` for a workspace whose path contains `acpblock` in
+/// `app/ready` until the HTTP barrier at `url` answers — the session actor is blocked meanwhile.
+fn write_new_session_barrier(home: &std::path::Path, url: &str) {
+    let plugins = home.join("config/plugins");
+    std::fs::create_dir_all(&plugins).unwrap();
+    std::fs::write(
+        plugins.join("block_new_session.lua"),
+        format!(
+            r#"
+            return {{
+                name = "block-new-session-test",
+                apply = function(ctx)
+                    ctx:on("app/ready", function()
+                        if (mare.workspace.dirs()[1] or ""):find("acpblock", 1, true) then
+                            mare.http.request({{ url = "{url}", timeout_ms = 30000 }})
+                        end
+                    end)
+                end,
+            }}
+            "#
+        ),
+    )
+    .unwrap();
+}
+
+fn release_barrier(mut barrier: std::net::TcpStream) {
+    use std::io::{Read, Write};
+    let mut buf = [0u8; 256];
+    let _ = barrier.read(&mut buf);
+    let _ = barrier.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+}
+
+/// b7b M8-CG #9 (+#3/#4): with the session actor provably blocked (a `session/new` parked in a
+/// plugin's `app/ready` on an HTTP barrier) and the request queue provably full (later
+/// `session/list` requests are refused with "request queue full"), `session/cancel` for a
+/// session whose turn is waiting on a permission still ends that turn as `cancelled`.
+/// Reference tests: Codex app-server/tests/suite/v2/connection_handling_websocket.rs:457 (a
+/// disconnect cancels pending work while the thread is busy); Kimi
+/// packages/remote-control/test/remote-control.test.ts:1660 (a cancel overtakes queued work).
+/// dsh has none for a full transport queue.
 #[test]
-fn acp_cancel_succeeds_when_normal_request_queue_is_flooded() {
-    use std::{
-        io::BufReader,
-        process::{Command, Stdio},
-    };
+fn acp_cancel_succeeds_while_the_session_actor_is_blocked_and_the_queue_is_full() {
+    use std::io::BufReader;
+    use std::net::TcpListener;
+    use std::process::{Command, Stdio};
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
     let home = tempfile::tempdir().unwrap();
+    write_new_session_barrier(home.path(), &url);
     let faux_path = home.path().join("faux.json");
     std::fs::write(
         &faux_path,
@@ -1567,11 +1622,10 @@ fn acp_cancel_succeeds_when_normal_request_queue_is_flooded() {
         .unwrap(),
     )
     .unwrap();
-
-    let dir_a = tempfile::tempdir().unwrap();
     let dir_b = tempfile::tempdir().unwrap();
-    let cwd_a = dunce::canonicalize(dir_a.path()).unwrap();
+    let dir_c = tempfile::Builder::new().prefix("acpblock").tempdir().unwrap();
     let cwd_b = dunce::canonicalize(dir_b.path()).unwrap();
+    let cwd_c = dunce::canonicalize(dir_c.path()).unwrap();
 
     let mut child = mare_cmd()
         .args(["--model", "faux/echo", "--permission", "read-only", "--approval-policy", "ask", "acp"])
@@ -1579,28 +1633,20 @@ fn acp_cancel_succeeds_when_normal_request_queue_is_flooded() {
         .env("MARE_FAUX_SCRIPT", &faux_path)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::null())
         .spawn()
         .unwrap();
-
     let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     let _ = rpc.call("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
-
-    let _s_a =
-        rpc.call("session/new", json!({ "cwd": cwd_a, "mcpServers": [] }), |_| json!(null))["result"]["sessionId"]
-            .as_str()
-            .unwrap()
-            .to_string();
     let s_b =
         rpc.call("session/new", json!({ "cwd": cwd_b, "mcpServers": [] }), |_| json!(null))["result"]["sessionId"]
             .as_str()
             .unwrap()
             .to_string();
 
-    // Start a prompt on session B that blocks waiting for permission.
-    let prompt_b_id = rpc
-        .request("session/prompt", json!({ "sessionId": s_b, "prompt": [{ "type": "text", "text": "write file" }] }));
-    // Wait until session B's permission request arrives so we know the turn is in-flight.
+    // B's turn waits on a permission request the test never answers.
+    let prompt_b =
+        rpc.request("session/prompt", json!({ "sessionId": s_b, "prompt": [{ "type": "text", "text": "write" }] }));
     loop {
         let msg = rpc.read();
         if msg.get("method").and_then(|m| m.as_str()) == Some("session/request_permission")
@@ -1610,17 +1656,126 @@ fn acp_cancel_succeeds_when_normal_request_queue_is_flooded() {
         }
     }
 
-    // Flood >256 normal requests without reading replies, then send session/cancel for session B.
-    for _ in 0..300 {
-        let _ = rpc.request("session/list", json!({ "cwd": cwd_a }));
-    }
-    rpc.notify("session/cancel", json!({ "sessionId": s_b }));
+    // Block the session actor: C's start parks in app/ready until the barrier is answered.
+    let new_c = rpc.request("session/new", json!({ "cwd": cwd_c, "mcpServers": [] }));
+    let (accept_tx, accept_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = accept_tx.send(listener.accept());
+    });
+    let (barrier, _) = accept_rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap().unwrap();
 
-    let prompt_b_resp = rpc.wait(prompt_b_id, |_| json!(null));
-    assert_eq!(
-        prompt_b_resp["result"]["stopReason"], "cancelled",
-        "session/cancel was blocked by normal request flood: {prompt_b_resp}"
-    );
+    // Fill the request queue (256 slots) behind the blocked actor until a request is refused.
+    let lists: Vec<u64> = (0..300).map(|_| rpc.request("session/list", json!({ "cwd": cwd_b }))).collect();
+    let mut refused = false;
+    let mut b_reply = None;
+    while !refused {
+        let m = rpc.read();
+        if let Some(id) = m.get("id").and_then(|v| v.as_u64()) {
+            if lists.contains(&id) && m["error"]["data"].as_str().is_some_and(|d| d.contains("request queue full")) {
+                refused = true;
+            }
+            assert_ne!(id, new_c, "session/new for C finished while its barrier was held: {m}");
+            if id == prompt_b {
+                b_reply = Some(m);
+            }
+        }
+    }
+    assert!(b_reply.is_none(), "B's turn ended before the cancel: {b_reply:?}");
+
+    // The actor is still blocked and the queue is full: cancel B.
+    rpc.notify("session/cancel", json!({ "sessionId": s_b }));
+    let resp_b = rpc.wait(prompt_b, |_| json!(null));
+    assert_eq!(resp_b["result"]["stopReason"], "cancelled", "cancel must not wait for the blocked actor: {resp_b}");
+
+    release_barrier(barrier);
+    let c = rpc.wait(new_c, |_| json!(null));
+    assert!(c["result"]["sessionId"].is_string(), "{c}");
+
+    drop(rpc);
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// b7b M8-CG #3: a `session/prompt` followed by `session/cancel`, both received while the
+/// session actor is blocked (so the prompt has not started), ends as `cancelled` and never
+/// reaches the model; a prompt sent after the cancel runs normally.
+/// Reference tests: dsh packages/core/agent-loop/tests/cancel.spec.ts:387 (work queued before the
+/// claim is dropped and never reaches the model); Codex core/tests/suite/wake_reservation.rs:147.
+#[test]
+fn acp_cancel_right_after_prompt_covers_the_prompt_not_yet_started() {
+    use std::io::BufReader;
+    use std::net::TcpListener;
+    use std::process::{Command, Stdio};
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    let home = tempfile::tempdir().unwrap();
+    write_new_session_barrier(home.path(), &url);
+    let faux_path = home.path().join("faux.json");
+    std::fs::write(&faux_path, serde_json::to_string(&json!([{ "text": "FIRST MODEL CALL" }])).unwrap()).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let dir_c = tempfile::Builder::new().prefix("acpblock").tempdir().unwrap();
+    let cwd = dunce::canonicalize(dir.path()).unwrap();
+    let cwd_c = dunce::canonicalize(dir_c.path()).unwrap();
+    let mut child = Command::new(mare_bin())
+        .args(["--model", "faux/echo", "acp"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &faux_path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let _ = rpc.call("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
+    let sid = rpc.call("session/new", json!({ "cwd": cwd, "mcpServers": [] }), |_| json!(null))["result"]["sessionId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let new_c = rpc.request("session/new", json!({ "cwd": cwd_c, "mcpServers": [] }));
+    let (accept_tx, accept_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = accept_tx.send(listener.accept());
+    });
+    let (barrier, _) = accept_rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap().unwrap();
+
+    // Both arrive while the actor is parked on C: the prompt is queued, not started.
+    let prompt =
+        rpc.request("session/prompt", json!({ "sessionId": sid, "prompt": [{ "type": "text", "text": "hi" }] }));
+    rpc.notify("session/cancel", json!({ "sessionId": sid }));
+    // ordering barrier on the protocol thread (answered there, not by the blocked actor): both
+    // earlier messages have been dispatched
+    let _ = rpc.call("authenticate", json!({ "methodId": "none" }), |_| json!(null));
+    release_barrier(barrier);
+
+    let mut text = String::new();
+    fn read_until<R: std::io::BufRead, W: std::io::Write>(
+        rpc: &mut LineRpc<R, W>,
+        id: u64,
+        text: &mut String,
+    ) -> Value {
+        loop {
+            let m = rpc.read();
+            if m["method"] == "session/update" {
+                text.push_str(m["params"]["update"]["content"]["text"].as_str().unwrap_or(""));
+            }
+            if m.get("method").is_none() && m["id"] == id {
+                break m;
+            }
+        }
+    }
+    // the actor handles its queue in order: C's start (it was blocked in) answers first
+    let _ = read_until(&mut rpc, new_c, &mut text);
+    let resp = read_until(&mut rpc, prompt, &mut text);
+    assert_eq!(resp["result"]["stopReason"], "cancelled", "{resp}");
+    assert!(!text.contains("FIRST MODEL CALL"), "the cancelled prompt reached the model: {text}");
+
+    // the cancel does not outlive the prompt it covered
+    let next =
+        rpc.request("session/prompt", json!({ "sessionId": sid, "prompt": [{ "type": "text", "text": "again" }] }));
+    let resp = read_until(&mut rpc, next, &mut text);
+    assert_eq!(resp["result"]["stopReason"], "end_turn", "{resp}");
+    assert!(text.contains("FIRST MODEL CALL"), "the next prompt must reach the model: {text}");
 
     drop(rpc);
     let _ = child.kill();

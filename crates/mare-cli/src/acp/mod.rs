@@ -4,6 +4,7 @@
 
 mod approvals;
 mod helpers;
+mod turns;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -30,8 +31,9 @@ use mare_shared::ui::Mode;
 
 use helpers::{
     config_options, extract_prompt, find_session, list_sessions, resolve_cwd, same_directory, set_config_option,
-    to_update, translate_mcp_servers,
+    translate_mcp_servers,
 };
+use turns::{PROMPT_DRAIN_TIMEOUT, TurnCancels, close_until_confirmed, drain_prompt_forwarder, spawn_prompt_forwarder};
 
 enum AcpErr {
     InvalidParams(String),
@@ -84,6 +86,8 @@ enum Req {
         images: Vec<J>,
         content: Vec<J>,
         updates: mpsc::Sender<J>,
+        /// the session's turn token when the protocol thread accepted the prompt
+        turn_cancel: CancellationToken,
         reply: oneshot::Sender<Result<String, AcpErr>>,
     },
 }
@@ -123,7 +127,8 @@ where
 }
 
 /// Protocol side (separate thread, Send world).
-async fn serve(tx: mpsc::Sender<Req>, cancel_tx: mpsc::UnboundedSender<String>) -> agent_client_protocol::Result<()> {
+async fn serve(tx: mpsc::Sender<Req>, cancels: TurnCancels) -> agent_client_protocol::Result<()> {
+    let prompt_cancels = cancels.clone();
     let tx_new = tx.clone();
     let tx_resume = tx.clone();
     let tx_list = tx.clone();
@@ -173,11 +178,16 @@ async fn serve(tx: mpsc::Sender<Req>, cancel_tx: mpsc::UnboundedSender<String>) 
                 ) else {
                     return Ok(());
                 };
-                match rrx.await {
-                    Ok(Ok((id, opts))) => responder.respond(NewSessionResponse::new(id).config_options(opts)),
-                    Ok(Err(e)) => responder.respond_with_error(e.into_rpc()),
-                    Err(_) => channel_closed(responder),
-                }
+                // the connection dispatches one handler at a time: answer from a task, so a
+                // busy session actor never holds up later messages (other requests, cancels)
+                tokio::spawn(async move {
+                    let _ = match rrx.await {
+                        Ok(Ok((id, opts))) => responder.respond(NewSessionResponse::new(id).config_options(opts)),
+                        Ok(Err(e)) => responder.respond_with_error(e.into_rpc()),
+                        Err(_) => channel_closed(responder),
+                    };
+                });
+                Ok(())
             },
             agent_client_protocol::on_receive_request!(),
         )
@@ -198,11 +208,16 @@ async fn serve(tx: mpsc::Sender<Req>, cancel_tx: mpsc::UnboundedSender<String>) 
                 ) else {
                     return Ok(());
                 };
-                match rrx.await {
-                    Ok(Ok(opts)) => responder.respond(ResumeSessionResponse::new().config_options(opts)),
-                    Ok(Err(e)) => responder.respond_with_error(e.into_rpc()),
-                    Err(_) => channel_closed(responder),
-                }
+                // the connection dispatches one handler at a time: answer from a task, so a
+                // busy session actor never holds up later messages (other requests, cancels)
+                tokio::spawn(async move {
+                    let _ = match rrx.await {
+                        Ok(Ok(opts)) => responder.respond(ResumeSessionResponse::new().config_options(opts)),
+                        Ok(Err(e)) => responder.respond_with_error(e.into_rpc()),
+                        Err(_) => channel_closed(responder),
+                    };
+                });
+                Ok(())
             },
             agent_client_protocol::on_receive_request!(),
         )
@@ -214,10 +229,15 @@ async fn serve(tx: mpsc::Sender<Req>, cancel_tx: mpsc::UnboundedSender<String>) 
                 else {
                     return Ok(());
                 };
-                match rrx.await {
-                    Ok(res) => send_reply(responder, res),
-                    Err(_) => channel_closed(responder),
-                }
+                // the connection dispatches one handler at a time: answer from a task, so a
+                // busy session actor never holds up later messages (other requests, cancels)
+                tokio::spawn(async move {
+                    let _ = match rrx.await {
+                        Ok(res) => send_reply(responder, res),
+                        Err(_) => channel_closed(responder),
+                    };
+                });
+                Ok(())
             },
             agent_client_protocol::on_receive_request!(),
         )
@@ -281,6 +301,9 @@ async fn serve(tx: mpsc::Sender<Req>, cancel_tx: mpsc::UnboundedSender<String>) 
                     Err(msg) => return responder.respond_with_error(AcpErr::InvalidParams(msg).into_rpc()),
                 };
                 let session = req.session_id.to_string();
+                // taken in dispatch order: a later `session/cancel` covers this prompt even before
+                // the session actor starts it; an unknown session gets a token nobody cancels
+                let turn_cancel = prompt_cancels.current(&session).unwrap_or_default();
                 let (utx, mut urx) = mpsc::channel::<J>(mare_kernel::TAP_CAPACITY);
                 let (rtx, mut rrx) = oneshot::channel();
                 let Some(responder) = try_enqueue_req(
@@ -291,6 +314,7 @@ async fn serve(tx: mpsc::Sender<Req>, cancel_tx: mpsc::UnboundedSender<String>) 
                         images: extracted.images,
                         content: extracted.content,
                         updates: utx,
+                        turn_cancel,
                         reply: rtx,
                     },
                     responder,
@@ -336,7 +360,7 @@ async fn serve(tx: mpsc::Sender<Req>, cancel_tx: mpsc::UnboundedSender<String>) 
         )
         .on_receive_notification(
             async move |n: CancelNotification, _conn| {
-                let _ = cancel_tx.send(n.session_id.to_string());
+                cancels.cancel(&n.session_id.to_string());
                 Ok(())
             },
             agent_client_protocol::on_receive_notification!(),
@@ -462,42 +486,6 @@ async fn session_id_of(host: &Host) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-const PROMPT_DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
-
-fn spawn_prompt_forwarder(
-    mut erx: mpsc::Receiver<mare_kernel::TapEvent>,
-    updates: mpsc::Sender<J>,
-    stop_tap: CancellationToken,
-) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
-        let mut closing = false;
-        loop {
-            tokio::select! {
-                biased;
-                ev = erx.recv() => {
-                    let Some(ev) = ev else { break; };
-                    if let Some(u) = to_update(&ev.name, &ev.payload)
-                        && updates.send(u).await.is_err()
-                    {
-                        break;
-                    }
-                }
-                _ = stop_tap.cancelled(), if !closing => {
-                    closing = true;
-                    erx.close();
-                }
-            }
-        }
-    })
-}
-
-async fn drain_prompt_forwarder(stop_tap: &CancellationToken, mut fwd: tokio::task::JoinHandle<()>) {
-    stop_tap.cancel();
-    if tokio::time::timeout(PROMPT_DRAIN_TIMEOUT, &mut fwd).await.is_err() {
-        fwd.abort();
-    }
-}
-
 pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
     if strict_config {
         let warnings = mare_config::env_warnings();
@@ -507,10 +495,11 @@ pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
         }
     }
     let (tx, mut rx) = mpsc::channel::<Req>(256);
-    let (cancel_tx, mut cancel_rx) = mpsc::unbounded_channel::<String>();
+    let cancels = TurnCancels::default();
+    let proto_cancels = cancels.clone();
     let proto = std::thread::Builder::new().name("mare-acp".into()).spawn(move || {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("acp runtime");
-        if let Err(e) = rt.block_on(serve(tx, cancel_tx)) {
+        if let Err(e) = rt.block_on(serve(tx, proto_cancels)) {
             eprintln!("mare acp: {e:?}");
         }
     })?;
@@ -522,15 +511,6 @@ pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
             biased;
             Some(sid) = close_done_rx.recv() => {
                 closing.remove(&sid);
-                continue;
-            }
-            Some(session) = cancel_rx.recv() => {
-                if let Some(entry) = sessions.get(&session) {
-                    let host = entry.host.clone();
-                    tokio::task::spawn_local(async move {
-                        let _ = host.abort().await;
-                    });
-                }
                 continue;
             }
             req = rx.recv() => {
@@ -573,6 +553,7 @@ pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
                             continue;
                         }
                         let cfg_opts = config_options(&host).await;
+                        cancels.open(&id);
                         sessions.insert(id.clone(), SessionEntry::new(host, cancel));
                         let _ = reply.send(Ok((id, cfg_opts)));
                     }
@@ -632,6 +613,7 @@ pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
                             continue;
                         }
                         let cfg_opts = config_options(&host).await;
+                        cancels.open(&session_id);
                         sessions.insert(session_id, SessionEntry::new(host, cancel));
                         let _ = reply.send(Ok(cfg_opts));
                     }
@@ -657,20 +639,39 @@ pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
                     continue;
                 };
                 entry.cancel.cancel();
+                cancels.close(&session);
                 let done_tx = close_done_tx.clone();
                 let sid = session.clone();
                 let handle = tokio::task::spawn_local(async move {
                     let _ = entry.host.abort().await;
-                    let report = entry.host.shutdown_report().await;
-                    if report.stop_unconfirmed() {
-                        let _ = reply.send(Err(AcpErr::Internal(format!(
-                            "stop_unconfirmed: session `{sid}` did not confirm stop (tasks: {:?}, trees: {:?})",
-                            report.unconfirmed_tasks, report.unconfirmed_trees
-                        ))));
-                    } else {
-                        let _ = done_tx.send(sid);
-                        let _ = reply.send(Ok(()));
-                    }
+                    let host = entry.host.clone();
+                    let attempt = || {
+                        let host = host.clone();
+                        let sid = sid.clone();
+                        async move {
+                            let report = host.shutdown_report().await;
+                            if report.stop_unconfirmed() {
+                                Err(format!(
+                                    "stop_unconfirmed: session `{sid}` did not confirm stop (tasks: {:?}, trees: {:?})",
+                                    report.unconfirmed_tasks, report.unconfirmed_trees
+                                ))
+                            } else {
+                                Ok(())
+                            }
+                        }
+                    };
+                    // the session stays "closing" (refusing resume / a second close) until a stop
+                    // is confirmed, then it is released
+                    close_until_confirmed(
+                        attempt,
+                        |res| {
+                            let _ = reply.send(res.map_err(AcpErr::Internal));
+                        },
+                        || {
+                            let _ = done_tx.send(sid.clone());
+                        },
+                    )
+                    .await;
                 });
                 closing.insert(session, handle);
             }
@@ -683,11 +684,16 @@ pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
                     let _ = reply.send(Err(AcpErr::Internal("session config worker closed".into())));
                 }
             }
-            Req::Prompt { session, text, images, content, updates, reply } => {
+            Req::Prompt { session, text, images, content, updates, turn_cancel, reply } => {
                 let Some(entry) = sessions.get(&session) else {
                     let _ = reply.send(Err(AcpErr::InvalidParams(format!("unknown session `{session}`"))));
                     continue;
                 };
+                // cancelled while it waited in the queue: never start it
+                if turn_cancel.is_cancelled() {
+                    let _ = reply.send(Ok("cancelled".into()));
+                    continue;
+                }
                 let host = entry.host.clone();
                 tokio::task::spawn_local(async move {
                     let (etx, erx) = mpsc::channel(mare_kernel::TAP_CAPACITY);
@@ -701,7 +707,15 @@ pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
                     if !content.is_empty() {
                         prompt_opts["content"] = json!(content);
                     }
-                    let res = host.prompt(&text, prompt_opts).await;
+                    let run = host.prompt(&text, prompt_opts);
+                    tokio::pin!(run);
+                    let res = tokio::select! {
+                        res = &mut run => res,
+                        _ = turn_cancel.cancelled() => {
+                            let _ = host.abort().await;
+                            run.await
+                        }
+                    };
                     let stop: Result<String, AcpErr> = match &res {
                         Err(e) => Err(AcpErr::Internal(e.to_string())),
                         Ok(v) if v["error"] == "aborted" => Ok("cancelled".into()),
@@ -720,7 +734,10 @@ pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
                         _ => Ok("end_turn".into()),
                     };
                     // Close the tap producer and drain all queued updates before sending the final reply.
-                    drain_prompt_forwarder(&stop_tap, fwd).await;
+                    let stop = match drain_prompt_forwarder(&stop_tap, fwd, PROMPT_DRAIN_TIMEOUT).await {
+                        Ok(()) => stop,
+                        Err(e) => Err(AcpErr::Internal(e)),
+                    };
                     let _ = reply.send(stop);
                 });
             }
@@ -736,86 +753,4 @@ pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
     }
     let _ = proto.join();
     Ok(0)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn prompt_forwarder_drains_all_updates_when_update_queue_is_full() {
-        let (etx, erx) = mpsc::channel::<mare_kernel::TapEvent>(32);
-        // Bounded updates channel with capacity 2 so the forwarder blocks on send().
-        let (utx, mut urx) = mpsc::channel::<J>(2);
-        let stop_tap = CancellationToken::new();
-        let fwd = spawn_prompt_forwarder(erx, utx, stop_tap.clone());
-
-        let total = 12usize;
-        for i in 0..total {
-            etx.send(mare_kernel::TapEvent {
-                name: "agent/stream".into(),
-                payload: json!({ "type": "text_delta", "delta": format!("chunk-{i}") }),
-            })
-            .await
-            .unwrap();
-        }
-
-        // Start draining on the producer side while updates queue is still full.
-        let drain_task = tokio::spawn(async move {
-            drain_prompt_forwarder(&stop_tap, fwd).await;
-        });
-
-        // Slowly drain urx; all 12 updates must arrive before drain_task completes.
-        let mut received = Vec::new();
-        while let Some(u) = urx.recv().await {
-            received.push(u["content"]["text"].as_str().unwrap().to_string());
-        }
-        drain_task.await.unwrap();
-
-        assert_eq!(received.len(), total, "dropped updates on full queue: {received:?}");
-        for (i, text) in received.iter().enumerate() {
-            assert_eq!(text, &format!("chunk-{i}"));
-        }
-    }
-
-    #[tokio::test]
-    async fn prompt_forwarder_exits_promptly_on_disconnect() {
-        let (etx, erx) = mpsc::channel::<mare_kernel::TapEvent>(8);
-        let (utx, urx) = mpsc::channel::<J>(1);
-        let stop_tap = CancellationToken::new();
-        let fwd = spawn_prompt_forwarder(erx, utx, stop_tap.clone());
-
-        etx.send(mare_kernel::TapEvent {
-            name: "agent/stream".into(),
-            payload: json!({ "type": "text_delta", "delta": "a" }),
-        })
-        .await
-        .unwrap();
-        drop(urx);
-
-        tokio::time::timeout(std::time::Duration::from_secs(1), drain_prompt_forwarder(&stop_tap, fwd))
-            .await
-            .expect("forwarder did not exit on disconnect");
-    }
-
-    #[test]
-    fn full_normal_queue_rejects_new_requests_without_blocking_cancel() {
-        let (tx, _rx) = mpsc::channel::<Req>(2);
-        let (cancel_tx, mut cancel_rx) = mpsc::unbounded_channel::<String>();
-
-        // Fill normal request queue.
-        for _ in 0..2 {
-            let (rtx, _rrx) = oneshot::channel();
-            tx.try_send(Req::ListSessions { cwd: None, cursor: None, reply: rtx }).unwrap();
-        }
-        let (rtx, _rrx) = oneshot::channel();
-        assert!(matches!(
-            tx.try_send(Req::ListSessions { cwd: None, cursor: None, reply: rtx }),
-            Err(mpsc::error::TrySendError::Full(_))
-        ));
-
-        // Cancel on independent channel still succeeds immediately.
-        cancel_tx.send("session-b".into()).unwrap();
-        assert_eq!(cancel_rx.try_recv().unwrap(), "session-b");
-    }
 }
