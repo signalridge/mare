@@ -498,6 +498,63 @@ class AcceptanceCounterProofTests(unittest.TestCase):
             self.assertIn("| generated options | FAIL |", stale.stdout)
             self.assertIn(": FAIL", stale.stdout)
 
+    @unittest.skipIf(WINDOWS, "coverage floors step is Linux only")
+    def test_coverage_floors_failure_is_advisory_warn(self):
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root)
+            scripts = root / "scripts"
+            scripts.mkdir()
+            shutil.copyfile(
+                Path(__file__).with_name("accept.sh"), scripts / "accept.sh"
+            )
+            (scripts / "check_test_flags.sh").write_text("exit 0\n")
+            commands = root / "bin"
+            commands.mkdir()
+            # every tool accept.sh requires (M11-R1/R2) and a cargo that reports a built mare (API3 docs step)
+            for name in ("cargo-nextest", "cargo-deny", "stylua", "lua-language-server", "ast-grep", "lua"):
+                command = commands / name
+                command.write_text("#!/bin/sh\nexit 0\n")
+                command.chmod(0o755)
+            cargo = commands / "cargo"
+            cargo.write_text(
+                "#!/bin/sh\n"
+                'case "$1" in build*) b="$CARGO_TARGET_DIR/debug/mare"; mkdir -p "${b%/*}"; '
+                'printf "#!/bin/sh\\nexit 0\\n" >"$b"; chmod +x "$b"; '
+                'printf \'{"reason":"compiler-artifact","target":{"kind":["bin"],"crate_types":["bin"],"name":"mare"},"executable":"%s"}\\n\' "$b";; esac\n'
+                "exit 0\n"
+            )
+            cargo.chmod(0o755)
+            py = commands / "python3"
+            py.write_text(
+                "#!/bin/sh\n"
+                'if [ "$1" = "scripts/check_coverage_floors.py" ] && [ "$2" = "--run" ]; then\n'
+                '  echo "coverage floors FAILED: simulated" >&2\n'
+                "  exit 1\n"
+                "fi\n"
+                "exit 0\n"
+            )
+            py.chmod(0o755)
+            env = dict(
+                os.environ,
+                HOME=shell_path(root / "home"),
+                PATH=os.pathsep.join((str(commands), os.environ["PATH"])),
+                MBX_DISABLE="1",
+                MARE_ACCEPT_MIN_FREE_GB="0",
+            )
+            result = subprocess.run(
+                ["sh", "scripts/accept.sh"],
+                cwd=root,
+                check=False,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("advisory only; not blocking", result.stderr)
+            self.assertIn("| coverage floors | warn |", result.stdout)
+            self.assertIn(": PASS", result.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()
