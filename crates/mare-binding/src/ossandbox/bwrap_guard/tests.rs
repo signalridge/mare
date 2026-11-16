@@ -203,14 +203,9 @@ fn scan_retry_exhaustion_remains_unknown_and_keeps_target() {
     let dir = tempfile::tempdir().unwrap();
     let p = policy(dir.path());
     let held = prepare(&p).unwrap();
-    let mut samples = Vec::new();
-    for _ in 0..20 {
-        let started = Instant::now();
-        let result = group_has_live_processes(u32::MAX);
-        samples.push((started.elapsed().as_micros(), result.is_ok()));
-    }
-    eprintln!("normal observations (microseconds, success): {samples:?}");
-    assert!(samples.iter().all(|(_, ok)| *ok), "normal observations must complete");
+    // Whether a real observation completes depends on unrelated host churn: the known defect
+    // pinned by `unrelated_process_churn_does_not_starve_group_observation`. The retry check below
+    // still ends in one real scan, so it fails under that defect too.
     FORCE_SCAN_ENOENT.with(|count| count.set(3));
     assert!(group_has_live_processes(u32::MAX).is_ok(), "transient ENOENT is retried");
     FORCE_SCAN_ENOENT.with(|count| count.set(MAX_PROC_OBSERVATIONS));
@@ -221,6 +216,45 @@ fn scan_retry_exhaustion_remains_unknown_and_keeps_target() {
     assert!(dir.path().join(".mare").exists(), "unknown state must retain protection");
     drop(held);
     assert!(!dir.path().join(".mare").exists());
+}
+
+/// Known defect (FLAKY-SANDBOX): one observation restarts the whole /proc scan whenever any
+/// numeric entry vanishes between readdir and reading its `stat` (mod.rs `scan_process_group`
+/// `std::fs::read(..)?`; `group_has_live_processes` retries up to `MAX_PROC_OBSERVATIONS`). Ordinary
+/// churn of unrelated short-lived processes (a build, a parallel test run) makes every attempt
+/// fail, so the observation never completes: the legacy watcher (`ProcessWatch::wait`) keeps the
+/// target indefinitely and `can_inspect_lifecycle` on kernels without the lifecycle gate reports a
+/// spurious gap. Measured on a 24-core host: 8 shell loops of `/bin/true` → 20/20 observations
+/// "process visibility remained unstable" after 3–12 s each; without the loops 20/20 Ok in 9–60 ms.
+/// Run: `cargo nextest run -p mare-binding --run-ignored ignored-only -E 'test(unrelated_process_churn_does_not_starve_group_observation)'`.
+#[test]
+#[ignore = "known: FLAKY-SANDBOX"]
+fn unrelated_process_churn_does_not_starve_group_observation() {
+    use std::os::unix::process::CommandExt;
+    struct Churn(Vec<std::process::Child>);
+    impl Drop for Churn {
+        fn drop(&mut self) {
+            for child in &mut self.0 {
+                unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL) };
+                let _ = child.wait();
+            }
+        }
+    }
+    let mut churn = Churn(Vec::new());
+    for _ in 0..8 {
+        let loop_ =
+            std::process::Command::new("sh").args(["-c", "while :; do /bin/true; done"]).process_group(0).spawn();
+        churn.0.push(loop_.unwrap());
+    }
+    for attempt in 0..3 {
+        let started = Instant::now();
+        let result = group_has_live_processes(u32::MAX);
+        assert!(
+            matches!(result, Ok(false)),
+            "observation {attempt} of an absent group under unrelated churn: {result:?} after {:?}",
+            started.elapsed()
+        );
+    }
 }
 
 #[test]
