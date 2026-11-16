@@ -1,7 +1,9 @@
 -- The `loader` host plugin (batch-10 §2.8; CK-2 interface §4): the plugin tree is cordis-lua's
--- loader. boot.lua uses it with `{ prims, rows, component }` as config (interface §6):
---   rows()            the ordered row list from Rust (plugins/rows.rs)
+-- loader. boot.lua uses it with `{ component, prims }` as config (interface §6):
 --   component(name)   the cordis component for a definition (registers its lua/ dir first)
+--   prims.refused()   the definitions refused by the static provide check, for dump()
+-- boot.lua passes `prims.rows()` (plugins/rows.rs) to apply_rows. Types and doc (SPEC 3.0 typed,
+-- documented primitives): types/mare/host/loader.lua, docs/en/extend/host-loader.md.
 -- It provides the service `loader` (a cordis Loader) with three methods for the kernel:
 --   loader:apply_rows(rows) -> Future   the whole tree follows the rows (create, remove, disable,
 --                                        reconfigure); start and `/reload config`
@@ -147,7 +149,8 @@ function MareLoader:replace(name, component)
 	end)
 end
 
--- the names of `fiber.inject` without an admitted impl (api-core "Diagnostics")
+-- the names of `fiber.inject` without an admitted impl: a read of `_store`, which cordis-lua's
+-- api-core.md lists under "Diagnostics" (CK-1 review S2: allowed for diagnostics only)
 local function missing(fiber)
 	local out = {}
 	for _, name in ipairs(proto.ownKeys(fiber.inject or proto.create(nil))) do

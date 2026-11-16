@@ -51,6 +51,7 @@ pub fn types_texts() -> Vec<(&'static str, std::borrow::Cow<'static, str>)> {
         ("mare/fs.lua", mare_macro::preset_text!("types/mare/fs.lua")),
         ("mare/keymap.lua", mare_macro::preset_text!("types/mare/keymap.lua")),
         ("mare/loader.lua", mare_macro::preset_text!("types/mare/loader.lua")),
+        ("mare/host/loader.lua", mare_macro::preset_text!("types/mare/host/loader.lua")),
         ("mare/mcp.lua", mare_macro::preset_text!("types/mare/mcp.lua")),
         ("mare/net.lua", mare_macro::preset_text!("types/mare/net.lua")),
         ("mare/pkg.lua", mare_macro::preset_text!("types/mare/pkg.lua")),
