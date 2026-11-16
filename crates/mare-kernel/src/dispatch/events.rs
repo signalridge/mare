@@ -373,7 +373,9 @@ impl Kernel {
             }
             self.consume(event, id);
             let span = if local_only { None } else { self.begin_hook(event, &plugin, "bail").await };
-            let (r, busy) = timed(REPLACING.scope(false, mare_shared::lua::call_async::<Value>(self.lua(), &f, args.clone()))).await;
+            let (r, busy) =
+                timed(REPLACING.scope(false, mare_shared::lua::call_async::<Value>(self.lua(), &f, args.clone())))
+                    .await;
             self.record_slow_callback(event, &plugin, busy);
             match r {
                 Ok(Value::Nil) => self.finish_hook(span, "completed", None).await,

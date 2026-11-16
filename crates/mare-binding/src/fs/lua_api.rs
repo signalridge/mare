@@ -203,7 +203,10 @@ fn install_read_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
 }
 
 #[cfg(test)]
-struct BeforeControlledWrite(Box<dyn Fn(&Path) -> std::io::Result<()>>);
+type ControlledWriteHook = Box<dyn Fn(&Path) -> std::io::Result<()>>;
+
+#[cfg(test)]
+struct BeforeControlledWrite(ControlledWriteHook);
 
 /// Test seam (unit tests only): runs after `exec_ctx::check` and before `spawn_blocking` writes.
 #[cfg(test)]

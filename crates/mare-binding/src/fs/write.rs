@@ -15,8 +15,11 @@ pub(super) enum WriteSeamPoint {
 }
 
 #[cfg(test)]
+type WriteSeamHook = Box<dyn FnMut() -> std::io::Result<()>>;
+
+#[cfg(test)]
 thread_local! {
-    static WRITE_SEAM: std::cell::RefCell<Option<(WriteSeamPoint, Box<dyn FnMut() -> std::io::Result<()>>)>> =
+    static WRITE_SEAM: std::cell::RefCell<Option<(WriteSeamPoint, WriteSeamHook)>> =
         std::cell::RefCell::new(None);
 }
 
