@@ -82,7 +82,7 @@ local function registering(name, method, call, live)
 	end
 end
 
-local function guarded(name, view, registrations, live)
+local function guarded(name, view, registrations, live, impl)
 	local wrap = {}
 	for _, method in ipairs(registrations) do
 		wrap[method] = true
@@ -106,6 +106,12 @@ local function guarded(name, view, registrations, live)
 			end
 			return f
 		end,
+		-- a write goes to the provider's table, as through the old caller proxy (a test or a
+		-- plugin replacing a method of a service it uses); the next read sees it
+		__newindex = function(_, k, v)
+			cache[k] = nil
+			impl[k] = v
+		end,
 		__tostring = function()
 			return "service: " .. name
 		end,
@@ -126,7 +132,7 @@ function ContractsService:provide(pctx, name, impl, opts)
 		local seq = contracts.export(handle, impl)
 		local value = full
 				and type(impl) == "table"
-				and guarded(name, contracts.view(name, impl, seq), registrations, live)
+				and guarded(name, contracts.view(name, impl, seq), registrations, live, impl)
 			or impl
 		local ok, provided = pcall(pctx.reflect.provide, pctx.reflect, name, value)
 		if not ok then

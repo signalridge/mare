@@ -177,8 +177,21 @@ return function(prims)
 		return root.reflect:get(name, false)
 	end
 
+	-- The built-in rows settle first, then the rest, as on the old path where user and project
+	-- plugins applied after the built-ins. A plugin that reads a service without declaring it
+	-- (the old Ctx allowed any name; counted in legacy.hits, declared by CK-3) then finds it up.
 	local function start()
-		loader():apply_rows(rows()):await()
+		local list = rows()
+		local builtins = {}
+		for _, row in ipairs(list) do
+			if row.origin == "builtin" then
+				builtins[#builtins + 1] = row
+			end
+		end
+		if #builtins < #list then
+			loader():apply_rows(builtins):await()
+		end
+		loader():apply_rows(list):await()
 		return { failures = failed() }
 	end
 
