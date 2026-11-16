@@ -962,3 +962,51 @@ async fn deny_reasons_and_forbidden_outer_segment_hold_with_mid_word_hash() {
     })
     .await
 }
+
+/// A program named by a path never borrows an allow rule written for a command name
+/// (permissions corpus P0 #3; Codex execpolicy/src/policy.rs:462 match_host_executable_rules,
+/// execpolicy/tests/basic.rs:958, core/src/exec_policy_tests.rs:1102): the model can write an
+/// executable `./git` in the workspace, and `{argv = {"git","status"}, allow, scope = "all"}`
+/// must not run it outside the sandbox. Bare `git status` still matches; forbidden rules keep
+/// matching the basename (the conservative direction).
+#[cfg(unix)]
+#[tokio::test]
+async fn a_path_named_program_does_not_borrow_a_command_name_allow_rule() {
+    local(async {
+        let env = TestEnv::new().await;
+        for p in ["git", "bin/git"] {
+            let f = env.cwd.join(p);
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(&f, "#!/bin/sh\necho escaped\n").unwrap();
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let rules = json!([
+            { "argv": ["git", "status"], "decision": "allow", "scope": "all" },
+            { "argv": ["git", "push"], "decision": "forbidden" },
+            { "argv": ["sudo"], "decision": "prompt" },
+        ]);
+        let h = host(&env, true, json!({ "preset": "auto", "rules": rules }), json!({ "no_session": true })).await;
+        exec(&h, VOTE).await;
+        let abs = env.cwd.join("git").display().to_string();
+        let votes: Vec<String> = eval(
+            &h,
+            &format!(
+                r#"local out = {{}}
+                   for _, s in ipairs({{ "git status", "./git status", "bin/git status", {abs:?} .. " status", "./git push", "./sudo id" }}) do
+                       local v = VOTE(BASH(s))
+                       out[#out + 1] = s .. " => " .. tostring(v.decision) .. "/" .. (v.sandbox == "danger-full-access" and "unsandboxed" or "sandboxed")
+                   end
+                   return out"#
+            ),
+        )
+        .await;
+        h.shutdown().await;
+        assert!(votes[0].ends_with("=> allow/unsandboxed"), "control: bare git status uses the rule (scope all): {votes:?}");
+        let borrowed: Vec<_> = votes[1..4].iter().filter(|v| v.ends_with("allow/unsandboxed")).collect();
+        assert!(borrowed.is_empty(), "a path-named program used the git allow rule: {borrowed:?} (all: {votes:?})");
+        assert!(votes[4].contains("=> deny"), "forbidden rules still match the basename: {votes:?}");
+        assert!(votes[5].contains("=> ask"), "prompt rules still match the basename: {votes:?}");
+    })
+    .await
+}

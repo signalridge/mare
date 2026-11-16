@@ -278,14 +278,18 @@ return function(D)
 		if not argv or #argv == 0 then
 			return nil
 		end
+		local key = exe_key(argv[1])
+		if not key or NEVER_RULE[key] then
+			return nil
+		end
 		argv = norm_argv(argv)
-		if not argv[1] or NEVER_RULE[argv[1]] then
+		if not argv[1] then
 			return nil
 		end
 		local out = { argv[1] }
 		if argv[2] and not tostring(argv[2]):match("^%-") then
 			out[2] = argv[2]
-		elseif NEEDS_SUBCOMMAND[argv[1]] then
+		elseif NEEDS_SUBCOMMAND[key] then
 			return nil -- `git -c x status`: no safe prefix
 		end
 		return out

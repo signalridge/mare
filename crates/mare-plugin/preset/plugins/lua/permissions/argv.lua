@@ -14,21 +14,28 @@ return function(D)
 		return here == p or string.sub(here, 1, #p + 1) == p .. "/"
 	end
 	-- Executable key (Codex execpolicy): basename and platform case normalization.
-	-- Only deny/prompt matching may use the core's unwrapped command.
+	-- Only deny/prompt matching may use the core's unwrapped command; allow rules and session
+	-- approvals keep path separators so a path-named program (`./git`) never borrows a bare-name
+	-- allow rule (`git`).
 	local FOLD = mare.os == "macos" or mare.os == "windows"
-	local function exe_key(w)
+	local function exe_norm(w, strip_dir)
 		w = tostring(w or ""):gsub("\\", "")
-		w = w:match("([^/]+)$") or w
+		if strip_dir then
+			w = w:match("([^/]+)$") or w
+		end
 		if mare.os == "windows" then
 			w = w:gsub("%.[eE][xX][eE]$", "")
 		end
 		return FOLD and w:lower() or w
 	end
+	local function exe_key(w)
+		return exe_norm(w, true)
+	end
 	-- Allow rules and session approvals keep the original execution argv.
-	local function norm_argv(argv)
+	local function norm_argv(argv, strip_dir)
 		local out = {}
 		for i, word in ipairs(argv) do
-			out[i] = i == 1 and exe_key(word) or word
+			out[i] = i == 1 and exe_norm(word, strip_dir) or word
 		end
 		return out
 	end
@@ -36,12 +43,13 @@ return function(D)
 		if type(rule.argv) ~= "table" or #rule.argv == 0 then
 			return false
 		end
-		argv = norm_argv(rule.decision ~= "allow" and unwrapped or argv)
+		local strip_dir = rule.decision ~= "allow"
+		argv = norm_argv(strip_dir and unwrapped or argv, strip_dir)
 		if #argv < #rule.argv then
 			return false
 		end
 		for i, w in ipairs(rule.argv) do
-			if argv[i] ~= (i == 1 and exe_key(w) or w) then
+			if argv[i] ~= (i == 1 and exe_norm(w, strip_dir) or w) then
 				return false
 			end
 		end
