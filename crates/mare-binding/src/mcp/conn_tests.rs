@@ -1045,7 +1045,8 @@ async fn initialize_failure_and_cancel_reclaim_progress_tokens() {
         let ct = CancellationToken::new();
         let ct_cancel = ct.clone();
         let cancel_task = tokio::spawn(async move {
-            if tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            let _cancel = ct_cancel.drop_guard();
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
                 for i in 0..3 {
                     let tok = recv_rx.recv().await.expect("transport must receive progress notification");
                     assert_eq!(
@@ -1055,12 +1056,7 @@ async fn initialize_failure_and_cancel_reclaim_progress_tokens() {
                 }
             })
             .await
-            .is_err()
-            {
-                ct_cancel.cancel();
-                panic!("timed out waiting for 3 progress notifications before initialize cancel");
-            }
-            ct_cancel.cancel();
+            .expect("timed out waiting for 3 progress notifications before initialize cancel");
         });
 
         let res = handler.serve_with_ct(tracked, ct).await;
