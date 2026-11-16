@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn rpc_approval_waits_and_abort_cancels_by_request_id() {
     use std::io::{BufRead, Write};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
     let home = tempfile::tempdir().unwrap();
     let script = home.path().join("script.json");
     std::fs::write(&script, json!([
@@ -50,7 +50,29 @@ fn rpc_approval_waits_and_abort_cancels_by_request_id() {
             break m;
         }
     };
-    std::thread::sleep(Duration::from_millis(150));
+    // The property is that the request outlives callbackTimeoutMs (30 ms) and ends only by the
+    // abort: watch the stream for 60 ms (sleep-ok: the window *is* the timeout under test), then
+    // round-trip state.get to prove the approval is still pending before aborting.
+    let past_callback_timeout = Instant::now() + Duration::from_millis(60);
+    while let Some(remaining) = past_callback_timeout.checked_duration_since(Instant::now()) {
+        match rx.recv_timeout(remaining) {
+            Ok(m) => {
+                assert_ne!(m["method"], "$/cancelRequest", "approval.request was cancelled at callbackTimeoutMs");
+                assert!(!(m["method"] == "event" && m["params"]["type"] == "agent/end"), "the turn ended before abort");
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => break,
+            Err(err) => panic!("RPC stream closed while the approval was pending: {err:?}"),
+        }
+    }
+    send(&mut input, json!({"jsonrpc":"2.0", "id":99, "method":"state.get", "params":{}}));
+    loop {
+        let m = next("state.get response while the approval is pending", Duration::from_secs(10));
+        assert_ne!(m["method"], "$/cancelRequest", "approval.request was cancelled before abort");
+        assert!(!(m["method"] == "event" && m["params"]["type"] == "agent/end"), "the turn ended before abort");
+        if m["id"] == 99 {
+            break;
+        }
+    }
     send(&mut input, json!({"jsonrpc":"2.0", "id":3, "method":"abort", "params":{}}));
     let mut cancelled = false;
     let mut aborted = false;
