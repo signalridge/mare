@@ -38,20 +38,20 @@ async fn layers_apply_in_precedence_order_and_record_sources() {
         let c = h.kernel.config();
         assert_eq!(c["model"], "faux/echo", "user init.lua beats state.json");
         assert_eq!(c["theme_name"], "x", "state.json fills unset keys");
-        assert_eq!(c["notify"], "never", "project beats user");
-        assert_eq!(c["scroll_lines"], 9, "env beats project");
+        assert_eq!(c["icons"], "never", "project beats user");
+        assert_eq!(c["slow_callback_table_rows"], 9, "env beats project");
         assert_eq!(c["editor"], "vim", "cli beats env");
         let (model, notify, scroll, editor, state): (String, String, String, String, String) = eval(
             &h,
             r#"local s = mare.config_sources()
-               return s.model.layer .. " " .. (s.model.where or "?"), s.notify.layer, s.scroll_lines.layer,
+               return s.model.layer .. " " .. (s.model.where or "?"), s.icons.layer, s.slow_callback_table_rows.layer,
                       s.editor.layer, s.theme_name.layer"#,
         )
         .await;
         assert!(model.starts_with("user ") && model.contains("init.lua:2"), "{model}");
         assert_eq!(
             (notify.as_str(), scroll.as_str(), editor.as_str(), state.as_str()),
-            ("project", "env MARE_SCROLL_LINES", "cli", "state")
+            ("project", "env MARE_SLOW_CALLBACK_TABLE_ROWS", "cli", "state")
         );
         h.shutdown().await;
     })
@@ -241,31 +241,6 @@ async fn perf_from_env_reaches_the_merged_config() {
         env.set_var("MARE_PERF", r#"{"wrap_cache":9}"#);
         let h = env.host().user_config(true).no_session().build().await;
         assert_eq!(h.kernel.config()["perf"]["wrap_cache"], 9);
-        h.shutdown().await;
-    })
-    .await
-}
-
-/// SPEC §9.1: `notify` / `scroll_lines` are registered but read by nothing; they are deprecated
-/// before removal (Codex `features/src/lib.rs` legacy notices, Claude Code's settings
-/// deprecations): setting one warns once however often it is set, and still applies.
-#[tokio::test]
-async fn a_deprecated_option_warns_once_and_still_applies() {
-    local(async {
-        let env = TestEnv::new().await;
-        std::fs::create_dir_all(env.config_dir()).unwrap();
-        std::fs::write(
-            env.config_dir().join("init.lua"),
-            "mare.setup { notify = 'never' }\nmare.o.notify = 'always'\nmare.o.scroll_lines = 4\n",
-        )
-        .unwrap();
-        let h = env.host().user_config(true).no_session().build().await;
-        let warnings = eval::<Vec<String>>(&h, "return mare.config_warnings()").await;
-        let joined = warnings.join("\n");
-        assert_eq!(joined.matches("option `notify` is unused and will be removed").count(), 1, "{joined}");
-        assert_eq!(joined.matches("option `scroll_lines` is unused and will be removed").count(), 1, "{joined}");
-        assert!(!joined.contains("unknown option"), "{joined}");
-        assert_eq!(h.kernel.config()["notify"], "always");
         h.shutdown().await;
     })
     .await

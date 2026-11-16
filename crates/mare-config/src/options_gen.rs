@@ -26,7 +26,6 @@ pub const CORE_OPTIONS: &[&str] = &[
     "model",
     "models",
     "news",
-    "notify",
     "paste_burst",
     "peer",
     "perf",
@@ -37,7 +36,6 @@ pub const CORE_OPTIONS: &[&str] = &[
     "providers",
     "public_events",
     "reduce_motion",
-    "scroll_lines",
     "slow_callback_ms",
     "slow_callback_record_ms",
     "slow_callback_table_rows",
@@ -54,4 +52,4 @@ pub const CORE_OPTIONS: &[&str] = &[
 /// Registered options nothing reads (`deprecated = true` in [`crate::CONFIG_API`];
 /// tests keep them in sync): setting one warns that it will be removed, and a later
 /// release drops it (SPEC §9.1).
-pub const DEPRECATED_OPTIONS: &[&str] = &["notify", "scroll_lines"];
+pub const DEPRECATED_OPTIONS: &[&str] = &[];

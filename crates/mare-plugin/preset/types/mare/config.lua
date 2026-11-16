@@ -29,7 +29,6 @@
 ---@field model? string model as provider/id
 ---@field models? table<string, table> per-model overrides
 ---@field news? boolean after mare or an enabled extra is upgraded, show its NEWS.md once in the scrollback
----@field notify? "always"|"unfocused"|"never" unused (deprecated): see plugins.notify
 ---@field paste_burst? boolean treat a fast stream of keys as a paste (an Enter inside it inserts a newline); default on Windows only, where pastes aren't bracketed
 ---@field peer? boolean|table peer socket + registry (SPEC §5.11): false disables; { name = "...", allow = { "prompt", "events", ... } } names the session and opens methods beyond the peer defaults; inbound messages always wait for the user
 ---@field perf? table cache sizes (entries, SPEC §6.7) { highlight_cache = 256, markdown_cache = 128, wrap_cache = 1024, preview_cache = 256 }
@@ -40,7 +39,6 @@
 ---@field providers? table<string, mare.ProviderOpts> providers (mare.provider): { base_url, api_key, headers, query_params, retries, stream_idle_timeout_ms, connect_timeout_ms, wire_api, login_hint, proxy, supports_web_search, web_search, web_search_config }
 ---@field public_events? table extra event names (or prefix*) added to the public headless/RPC event stream
 ---@field reduce_motion? boolean no spinner animation or other motion: static status text instead (SPEC §6.5)
----@field scroll_lines? integer unused (deprecated)
 ---@field slow_callback_ms? number Lua callback busy-time threshold in ms for slow-callback warnings and /profile callback timing aggregation
 ---@field slow_callback_record_ms? number Lua callback busy-time threshold in ms above which individual slow callbacks are recorded in /profile
 ---@field slow_callback_table_rows? integer maximum number of (plugin, event) rows shown in the /profile callback timing table

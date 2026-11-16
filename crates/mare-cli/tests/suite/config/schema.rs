@@ -685,3 +685,20 @@ async fn a_runtime_write_is_one_transaction_over_config_running_cfg_and_owners()
     })
     .await
 }
+
+/// SPEC 5.8.2 第 9 条 (no aliases): the deprecated `mare.o.notify` and `mare.o.scroll_lines` are
+/// deleted — setting one warns as an unknown option (with the close-name hint), not as "unused and
+/// will be removed". Reference: Codex `codex-rs/config/src/strict_config_tests.rs:296` (removed
+/// settings are reported, with a migration hint for the replaced ones).
+#[tokio::test]
+async fn the_deprecated_core_options_are_gone() {
+    local(async {
+        let (_env, h) = probe_host("mare.setup { notify = 'always', scroll_lines = 5 }").await;
+        let w: String = eval(&h, "return table.concat(mare.config_warnings(), '\\n')").await;
+        assert!(w.contains("unknown option `notify`"), "{w}");
+        assert!(w.contains("unknown option `scroll_lines`"), "{w}");
+        assert!(!w.contains("will be removed"), "{w}");
+        h.shutdown().await;
+    })
+    .await
+}

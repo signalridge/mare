@@ -44,22 +44,6 @@ mare.options = mare.options
 			luals_type = "table<mare.StyleName, string|mare.Style>",
 			desc = "named style overrides { MareX = spec }",
 		},
-		-- deprecated: registered but read by nothing (notifications are `plugins.notify.*`); setting
-		-- one warns once, and a later release removes them (SPEC §9.1)
-		notify = {
-			type = "string",
-			luals_type = '"always"|"unfocused"|"never"',
-			default = "unfocused",
-			desc = "unused (deprecated): see plugins.notify",
-			deprecated = true,
-		},
-		scroll_lines = {
-			type = "number",
-			luals_type = "integer",
-			default = 3,
-			desc = "unused (deprecated)",
-			deprecated = true,
-		},
 		editor = { type = "string", desc = "editor for Ctrl+G (default $VISUAL / $EDITOR)" },
 		keys = { type = "table", luals_type = "table<string, string|false>", desc = "key -> action shorthand" },
 		perf = {

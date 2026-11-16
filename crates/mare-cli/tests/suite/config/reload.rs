@@ -295,7 +295,7 @@ async fn failed_reload_preserves_managed_config_events_and_keymaps() {
         h.reload_config().await.unwrap();
         for bad in [
             "this is not valid Lua!",
-            r#"mare.setup { notify = 'always' }
+            r#"mare.setup { icons = 'always' }
                mare.on('probe/reload', function() mare._new_reload_event = true end)
                mare.keymap.set('editor', '<C-k>', function() return 'new' end)
                mare.ui.renderer('test/reload', { id = 'new' })
@@ -305,8 +305,8 @@ async fn failed_reload_preserves_managed_config_events_and_keymaps() {
             std::fs::write(env.config_dir().join("init.lua"), bad).unwrap();
             let err = h.reload_config().await.unwrap_err().to_string();
             assert!(err.contains("init.lua"), "missing config path: {err}");
-            assert_eq!(eval::<String>(&h, "return mare.o.notify").await, "never");
-            assert_eq!(eval::<String>(&h, "return mare.config_sources().notify.layer").await, "project");
+            assert_eq!(eval::<String>(&h, "return mare.o.icons").await, "never");
+            assert_eq!(eval::<String>(&h, "return mare.config_sources().icons.layer").await, "project");
             let key: String =
                 eval(&h, "local s = mare.keymap._maps['ctrl+k']; return mare.keymap.callback(s[#s].action)()").await;
             assert_eq!(key, "old");
@@ -319,9 +319,9 @@ async fn failed_reload_preserves_managed_config_events_and_keymaps() {
         assert_eq!(eval::<i64>(&h, "return mare._old_reload_event").await, 2);
         assert!(!eval::<bool>(&h, "return mare._new_reload_event == true").await);
         assert_eq!(eval::<i64>(&h, "return #mare.keymap._maps['ctrl+k']").await, 1);
-        exec(&h, "mare.prompt.remove('after-failure'); mare.o.notify = 'always'").await;
+        exec(&h, "mare.prompt.remove('after-failure'); mare.o.icons = 'always'").await;
         assert!(eval::<bool>(&h, "return mare.config.prompt_removed['after-failure']").await);
-        assert_eq!(h.kernel.config()["notify"], "always");
+        assert_eq!(h.kernel.config()["icons"], "always");
         std::fs::write(env.config_dir().join("init.lua"), &good).unwrap();
         h.reload_config().await.unwrap();
         h.kernel.emit_json("probe/reload", json!({})).await;
@@ -351,7 +351,7 @@ async fn cancelled_reload_restores_previous_configuration() {
         std::fs::write(
             env.config_dir().join("init.lua"),
             r#"
-            mare.setup { notify = 'always' }
+            mare.setup { icons = 'always' }
             mare.on('probe/cancel', function() mare._cancel_new = true end)
             mare.keymap.set('editor', '<C-k>', function() return 'new' end)
             mare.ui.renderer('test/cancel', { id = 'new' })
@@ -365,7 +365,7 @@ async fn cancelled_reload_restores_previous_configuration() {
             r = h.reload_config() => panic!("reload unexpectedly completed: {r:?}"),
             () = wait_flag(&h, "_cancel_parked") => {}
         }
-        assert_eq!(eval::<String>(&h, "return mare.o.notify").await, "never");
+        assert_eq!(eval::<String>(&h, "return mare.o.icons").await, "never");
         let key: String =
             eval(&h, "local s = mare.keymap._maps['ctrl+k']; return mare.keymap.callback(s[#s].action)()").await;
         assert_eq!(key, "old");
@@ -373,8 +373,8 @@ async fn cancelled_reload_restores_previous_configuration() {
         h.kernel.emit_json("probe/cancel", json!({})).await;
         assert_eq!(eval::<i64>(&h, "return mare._cancel_old").await, 1);
         assert!(!eval::<bool>(&h, "return mare._cancel_new == true").await);
-        exec(&h, "mare.o.notify = 'always'").await;
-        assert_eq!(h.kernel.config()["notify"], "always");
+        exec(&h, "mare.o.icons = 'always'").await;
+        assert_eq!(h.kernel.config()["icons"], "always");
         h.shutdown().await;
     })
     .await

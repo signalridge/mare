@@ -30,7 +30,6 @@ Plugin options are set with `mare.plugin("name", { ... })`; `/config` shows ever
 | `model` | string |  | model as provider/id |
 | `models` | table |  | per-model overrides |
 | `news` | boolean | `true` | after mare or an enabled extra is upgraded, show its NEWS.md once in the scrollback |
-| `notify` | string | `"unfocused"` | **Deprecated.** unused (deprecated): see plugins.notify |
 | `paste_burst` | boolean |  | treat a fast stream of keys as a paste (an Enter inside it inserts a newline); default on Windows only, where pastes aren't bracketed |
 | `peer` | boolean or table |  | peer socket + registry (SPEC §5.11): false disables; { name = "...", allow = { "prompt", "events", ... } } names the session and opens methods beyond the peer defaults; inbound messages always wait for the user |
 | `perf` | table |  | cache sizes (entries, SPEC §6.7) { highlight_cache = 256, markdown_cache = 128, wrap_cache = 1024, preview_cache = 256 } |
@@ -41,7 +40,6 @@ Plugin options are set with `mare.plugin("name", { ... })`; `/config` shows ever
 | `providers` | table |  | providers (mare.provider): { base_url, api_key, headers, query_params, retries, stream_idle_timeout_ms, connect_timeout_ms, wire_api, login_hint, proxy, supports_web_search, web_search, web_search_config } |
 | `public_events` | table |  | extra event names (or prefix*) added to the public headless/RPC event stream |
 | `reduce_motion` | boolean | `false` | no spinner animation or other motion: static status text instead (SPEC §6.5) |
-| `scroll_lines` | number | `3` | **Deprecated.** unused (deprecated) |
 | `slow_callback_ms` | number | `2` | Lua callback busy-time threshold in ms for slow-callback warnings and /profile callback timing aggregation |
 | `slow_callback_record_ms` | number | `1000` | Lua callback busy-time threshold in ms above which individual slow callbacks are recorded in /profile |
 | `slow_callback_table_rows` | number | `100` | maximum number of (plugin, event) rows shown in the /profile callback timing table |

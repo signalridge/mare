@@ -206,7 +206,7 @@ async fn concurrent_reload_is_rejected_and_cancellation_releases_guard() {
         std::fs::write(
             env.config_dir().join("init.lua"),
             r#"
-            mare.setup { notify = 'always' }
+            mare.setup { icons = 'always' }
             mare._reload_waiting = true
             mare.task.sleep(600000) -- only the cancellation ends it
         "#,
@@ -219,10 +219,10 @@ async fn concurrent_reload_is_rejected_and_cancellation_releases_guard() {
         assert!(err.contains("reload already in progress"), "{err}");
         task.abort();
         assert!(task.await.unwrap_err().is_cancelled());
-        assert_eq!(eval::<String>(&h, "return mare.o.notify").await, "never");
+        assert_eq!(eval::<String>(&h, "return mare.o.icons").await, "never");
         std::fs::write(env.config_dir().join("init.lua"), USER_INIT).unwrap();
         h.reload_config().await.unwrap();
-        assert_eq!(eval::<String>(&h, "return mare.o.notify").await, "never");
+        assert_eq!(eval::<String>(&h, "return mare.o.icons").await, "never");
         h.shutdown().await;
     })
     .await
