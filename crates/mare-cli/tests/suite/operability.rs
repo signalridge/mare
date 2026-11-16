@@ -111,7 +111,7 @@ fn doctor_identifies_a_replacement_permission_provider_without_claiming_its_guar
     std::fs::write(
         plugin.join("init.lua"),
         r#"return { name = 'custom-permissions', provide = { 'permissions' }, apply = function(ctx)
-             ctx:provide('permissions', { preset = function() return 'custom' end, set = function() end, presets = function() end, rules = function() end, check = function() end, rule_verdict = function() end, describe = function() end, add_rules = function() end })
+             ctx:provide('permissions', { preset = function() return 'custom' end, set = function() end, presets = function() end, rules = function() end, check = function() end, rule_verdict = function() end, describe = function() end, add_rules = function() end, request = function() end, grants = function() end, describe_request = function() end, resolve_request = function() end, commit_request = function() end, policy_revision = function() end, is_partial = function() end })
            end }"#,
     )
     .unwrap();
