@@ -640,6 +640,7 @@ def rpc_exchange(
                     if obj.get("id") == req_id:
                         break
         proc.stdin.close()
+        proc.stdin = None
         _, err = proc.communicate(timeout=15)
     except subprocess.TimeoutExpired:
         proc.kill()
@@ -700,6 +701,7 @@ def _probe_pipe_first_name(
             + "\n"
         )
         proc.stdin.close()
+        proc.stdin = None
         out, err = proc.communicate(timeout=15)
         if proc.returncode != 0:
             raise RuntimeError(
@@ -1617,6 +1619,36 @@ if "--rpc" in sys.argv:
                     os.environ.pop("MOCK_MODE", None)
                 else:
                     os.environ["MOCK_MODE"] = orig_mode
+
+    def test_rpc_exchange_and_probe_pipe_first_name_close_stdin_before_communicate(self):
+        if os.name == "nt":
+            self.skipTest("executable python shebang mock is POSIX-only")
+        stub_body = (
+            "import json, os, pathlib, sys\n"
+            'if "--peer" in sys.argv:\n'
+            '    peers = pathlib.Path(os.environ["MARE_HOME"]) / "state" / "peers"\n'
+            "    peers.mkdir(parents=True, exist_ok=True)\n"
+            '    sock = peers / f"{os.getpid()}.sock"\n'
+            '    sock.write_text(os.environ["MARE_TEST_PIPE_FIRST_NAME"], encoding="utf-8")\n'
+            "for line in sys.stdin:\n"
+            "    req = json.loads(line)\n"
+            '    print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": {"ok": True}}), flush=True)\n'
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = pathlib.Path(tmp)
+            stub = self._write_mock_bin(tmp_path / "rpc-stub", stub_body)
+            mare_home = tmp_path / "mare-home"
+            mare_home.mkdir()
+            env = dict(os.environ, MARE_HOME=str(mare_home))
+            resps = rpc_exchange(
+                stub,
+                [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}],
+                env=env,
+                cwd=tmp_path,
+            )
+            self.assertEqual(len(resps), 1)
+            self.assertEqual(resps[0]["id"], 1)
+            _probe_pipe_first_name(stub, mare_home, tmp_path, env, expect_active=True)
 
     def test_repo_real_seams_inventory_passes(self):
         repo_root = pathlib.Path(__file__).resolve().parent.parent
