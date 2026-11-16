@@ -228,6 +228,115 @@ return { ok = true }
 }
 
 #[tokio::test]
+async fn schema_sanitize_recursive_children_inference_and_edge_cases() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        let out = lua_call(
+            &h,
+            r#"
+local S = require("mare_lib.schema_sanitize")
+
+-- Non-table / non-string pass-throughs and dialect detection branches
+assert(S.sanitize("raw", "openai") == "raw")
+assert(S.unicode_null_escape(123) == 123)
+assert(S.unicode_null_escape("plain") == "plain")
+assert(S.ecma_class_for_rust(123) == 123)
+assert(S.ecma_class_for_rust("[]a]") == "[^\\s\\S]a]")
+assert(S.ecma_class_for_rust("[^]a]") == "[\\s\\S]a]")
+assert(S.ecma_class_for_rust("[\\]a]") == "[\\]a]")
+
+local d_sub = S.detect_dialect(nil, "https://sub.deepseek.com/v1", nil)
+assert(d_sub.deepseek == true and d_sub.kimi == false)
+local d_kimi = S.detect_dialect(nil, "https://api.moonshot.ai/v1", "moonshot-v1")
+assert(d_kimi.kimi == true)
+local d_grok = S.detect_dialect("xai", "https://api.x.ai/v1", "grok-3")
+assert(d_grok.grok == true)
+
+-- Recursive traversal across all schema-valued children + pre-detected dialect table
+local deep_in = {
+    type = "object",
+    patternProperties = { ["^x_"] = { const = "a" } },
+    definitions = { item = { enum = { 1, 2 } } },
+    properties = {
+        tup = { items = { { const = 1 }, { const = "s" } } },
+        pref = { prefixItems = { { const = true } } },
+        extra = { type = "object", additionalProperties = { const = "v" } },
+        inter = { allOf = { { type = "string" }, { minLength = 2 } } },
+        uni = { oneOf = { { type = "integer" }, { type = "integer" } } },
+        arr = { minItems = 1 },
+        str = { minLength = 2 },
+        nil_only = { enum = { mare.json.null } },
+        empty_enum = { enum = {} },
+        bad_enum = { enum = { function() end } },
+        nested_const = {
+            const = { k = { 1, 2 } },
+            enum = { { k = { 1, 2, 3 } }, { k = { 1, 2 } } },
+        },
+        cond = {
+            ["if"] = { const = "a" },
+            ["then"] = { const = "b" },
+            ["else"] = { const = "c" },
+            ["not"] = { const = "d" },
+            propertyNames = { pattern = "^a$" },
+            contains = { const = 1 },
+        },
+    },
+}
+local g_dialect = S.detect_dialect("google", "https://generativelanguage.googleapis.com/v1beta", "gemini-2.5-flash")
+local deep_out = S.sanitize(deep_in, g_dialect)
+assert(deep_out.patternProperties["^x_"].type == "string")
+assert(deep_out.definitions.item.type == "integer")
+assert(deep_out.properties.tup.items[1].type == "integer")
+assert(deep_out.properties.tup.items[2].type == "string")
+assert(deep_out.properties.pref.prefixItems[1].type == "boolean")
+assert(deep_out.properties.extra.additionalProperties.type == "string")
+assert(deep_out.properties.inter.type == "string")
+assert(deep_out.properties.uni.type == "integer")
+assert(deep_out.properties.arr.type == "array")
+assert(deep_out.properties.str.type == "string")
+assert(deep_out.properties.nil_only.type == "null")
+assert(deep_out.properties.empty_enum.type == nil)
+assert(deep_out.properties.bad_enum.type == nil)
+assert(deep_out.properties.nested_const.const == nil and #deep_out.properties.nested_const.enum == 1)
+assert(deep_out.properties.cond["if"].type == "string")
+assert(deep_out.properties.cond["then"].type == "string")
+assert(deep_out.properties.cond["else"].type == "string")
+assert(deep_out.properties.cond["not"].type == "string")
+assert(deep_out.properties.cond.contains.type == "integer")
+
+-- Anthropic output_schema: multipleOf, exclusive bounds, maxLength, backreference pattern, supported format
+local a_out = S.sanitize(
+    {
+        type = "object",
+        properties = {
+            num = { type = "integer", exclusiveMinimum = 0, exclusiveMaximum = 10, multipleOf = 2 },
+            txt = { type = "string", maxLength = 32, pattern = "^(a)\\1$", format = "uuid" },
+        },
+    },
+    "anthropic",
+    "https://api.anthropic.com",
+    "claude-sonnet-5-5",
+    { output_schema = true }
+)
+assert(a_out.properties.num.exclusiveMinimum == nil and a_out.properties.num.multipleOf == nil)
+assert(a_out.properties.num.description:find("multiple of: 2", 1, true))
+assert(a_out.properties.txt.maxLength == nil and a_out.properties.txt.pattern == nil)
+assert(a_out.properties.txt.format == "uuid")
+assert(a_out.properties.txt.description:find("max length: 32", 1, true))
+
+return { ok = true }
+"#,
+            json!([]),
+        )
+        .await;
+        assert_eq!(out["ok"], json!(true));
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn wire_sanitizes_tool_and_output_schemas_per_provider() {
     local(async {
         let mut env = TestEnv::new().await;

@@ -173,3 +173,117 @@ fn every_sent_error_has_a_vocabulary_code() {
     );
     assert_eq!(sent(RpcError::coded("Theme.NotFound", "x"))["data"]["code"], "internal");
 }
+
+#[test]
+fn time_patterns_queries_and_results_roundtrip_with_strict_validation() {
+    let patterns = [
+        serde_json::json!({"kind": "instant", "at_ms": 1_700_000_000_000_i64}),
+        serde_json::json!({"kind": "interval", "anchor_ms": 0.0, "every_ms": 60_000.0}),
+        serde_json::json!({"kind": "calendar", "time": "09:30:00.000", "timezone": "UTC"}),
+        serde_json::json!({"kind": "calendar", "time": "09:30:00.000", "timezone": "America/New_York", "weekdays": [1.0, 5.0, 7.0]}),
+        serde_json::json!({"kind": "cron", "expression": "0 9 * * 1-5", "timezone": "UTC"}),
+        serde_json::json!({"kind": "rrule", "rrule": "DTSTART:20260101T090000Z\nRRULE:FREQ=DAILY;COUNT=2"}),
+    ];
+    for raw in &patterns {
+        let parsed: TimePattern = serde_json::from_value(raw.clone()).unwrap();
+        let back = serde_json::to_value(&parsed).unwrap();
+        let reparsed: TimePattern = serde_json::from_value(back).unwrap();
+        assert_eq!(serde_json::to_value(&reparsed).unwrap(), serde_json::to_value(&parsed).unwrap());
+    }
+
+    // Safe-integer boundaries (both i64 and integral f64)
+    let max_safe = 9_007_199_254_740_991_i64;
+    let min_safe = -9_007_199_254_740_991_i64;
+    for ok_at in [serde_json::json!(max_safe), serde_json::json!(min_safe), serde_json::json!(-42.0)] {
+        assert!(
+            serde_json::from_value::<TimePattern>(serde_json::json!({"kind": "instant", "at_ms": ok_at})).is_ok(),
+            "rejected valid safe integer {ok_at}"
+        );
+    }
+    for bad_at in [
+        serde_json::json!(max_safe + 1),
+        serde_json::json!(min_safe - 1),
+        serde_json::json!(1.5),
+        serde_json::json!(9_007_199_254_740_992.0),
+        serde_json::json!("1000"),
+        serde_json::json!(true),
+        serde_json::json!(null),
+    ] {
+        assert!(
+            serde_json::from_value::<TimePattern>(serde_json::json!({"kind": "instant", "at_ms": bad_at})).is_err(),
+            "accepted invalid integer {bad_at}"
+        );
+    }
+
+    // Weekdays validation (null/absent -> None, invalid element -> error)
+    let cal_null: TimePattern = serde_json::from_value(
+        serde_json::json!({"kind": "calendar", "time": "09:00", "timezone": "UTC", "weekdays": null}),
+    )
+    .unwrap();
+    assert!(matches!(cal_null, TimePattern::Calendar { weekdays: None, .. }));
+    for bad_days in [
+        serde_json::json!([0]),
+        serde_json::json!([8]),
+        serde_json::json!([-1]),
+        serde_json::json!([1.5]),
+        serde_json::json!(["mon"]),
+        serde_json::json!(123),
+    ] {
+        assert!(
+            serde_json::from_value::<TimePattern>(
+                serde_json::json!({"kind": "calendar", "time": "09:00", "timezone": "UTC", "weekdays": bad_days}),
+            )
+            .is_err(),
+            "accepted invalid weekdays {bad_days}"
+        );
+    }
+
+    // TimeQuery variants + default UTC timezone + optional_integer + deny_unknown_fields
+    let queries = [
+        serde_json::json!({"action": "sample"}),
+        serde_json::json!({"action": "sample", "instant_ms": null}),
+        serde_json::json!({"action": "sample", "instant_ms": 1234.0}),
+        serde_json::json!({"action": "instant", "value": "2026-01-01T00:00:00Z"}),
+        serde_json::json!({"action": "instant", "date": "2026-01-01", "time": "09:00", "timezone": "UTC"}),
+        serde_json::json!({"action": "format", "instant_ms": 0}),
+        serde_json::json!({"action": "format", "instant_ms": 0, "timezone": "Asia/Tokyo", "format": "%Y-%m-%d"}),
+        serde_json::json!({"action": "normalize", "pattern": patterns[0], "after_ms": 0}),
+        serde_json::json!({"action": "next", "pattern": patterns[1], "after_ms": 0}),
+        serde_json::json!({"action": "resolve", "pattern": patterns[1], "scheduled_ms": 0, "accepted_ms": 60_000}),
+    ];
+    for raw in queries {
+        let q: TimeQuery = serde_json::from_value(raw.clone()).unwrap();
+        let back = serde_json::to_value(&q).unwrap();
+        let _: TimeQuery = serde_json::from_value(back).unwrap();
+    }
+    let fmt_default: TimeQuery =
+        serde_json::from_value(serde_json::json!({"action": "format", "instant_ms": 0})).unwrap();
+    assert!(matches!(fmt_default, TimeQuery::Format { timezone, format: None, .. } if timezone == "UTC"));
+    assert!(serde_json::from_value::<TimeQuery>(serde_json::json!({"action": "sample", "instant_ms": 1.5})).is_err());
+    assert!(serde_json::from_value::<TimeQuery>(serde_json::json!({"action": "sample", "extra": 1})).is_err());
+
+    // TimeQueryResult variants roundtrip + deny_unknown_fields
+    let results = [
+        TimeQueryResult::Sample {
+            instant_ms: 0,
+            local_date: "1970-01-01".into(),
+            timestamp: "1970-01-01T00:00:00+00:00".into(),
+            timezone: Some("UTC".into()),
+            offset: "+00:00".into(),
+        },
+        TimeQueryResult::Instant { instant_ms: 0, iso: "1970-01-01T00:00:00.000Z".into() },
+        TimeQueryResult::Format { text: "1970-01-01".into(), timezone: "UTC".into() },
+        TimeQueryResult::Normalize { pattern: TimePattern::Instant { at_ms: 1000 }, next_ms: Some(1000) },
+        TimeQueryResult::Next { next_ms: None },
+        TimeQueryResult::Resolve { occurrence_ms: 1000, next_ms: Some(2000) },
+    ];
+    for res in results {
+        let val = serde_json::to_value(&res).unwrap();
+        let back: TimeQueryResult = serde_json::from_value(val.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&back).unwrap(), val);
+    }
+    assert!(
+        serde_json::from_value::<TimeQueryResult>(serde_json::json!({"action": "next", "next_ms": null, "extra": 1}))
+            .is_err()
+    );
+}

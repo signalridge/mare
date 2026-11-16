@@ -5,6 +5,8 @@
 mod chrome;
 mod modals;
 mod surface;
+#[cfg(test)]
+mod tests;
 
 use std::sync::Arc;
 
