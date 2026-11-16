@@ -10,19 +10,7 @@ use crate::common::aimock::{self, Aimock, Spy, fx};
 const ANSWER: &str = "The note says: hello from the note.";
 
 async fn host(env: &mut TestEnv, mock: &Aimock, wire: &str, resume: bool) -> (Arc<Host>, Spy) {
-    for (k, v) in [
-        ("OPENAI_API_KEY", "test-openai"),
-        ("ANTHROPIC_API_KEY", "test-anthropic"),
-        ("DEEPSEEK_API_KEY", "test-deepseek"),
-        ("GEMINI_API_KEY", "test-google"),
-    ] {
-        env.set_var(k, v);
-    }
-    let b = env.host().config(mock.host_config(wire));
-    let h = if resume { b.resume() } else { b }.build().await;
-    expose(&h);
-    let spy = aimock::spy_requests(&h).await;
-    (h, spy)
+    aimock::agent_host(env, mock, wire, resume).await
 }
 
 /// SPEC §8.1 at the agent level (provider #2 / agent-loop #5 in review/test-corpus; Codex

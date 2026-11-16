@@ -338,6 +338,25 @@ pub async fn spy_requests(h: &Host) -> Spy {
     spy
 }
 
+/// A host whose model is `wire`'s, every provider pointed at `mock` (fake keys set in `env`),
+/// with the test globals exposed and a [`Spy`] on its requests. `resume` continues the last
+/// session.
+pub async fn agent_host(env: &mut super::TestEnv, mock: &Aimock, wire: &str, resume: bool) -> (Arc<Host>, Spy) {
+    for (k, v) in [
+        ("OPENAI_API_KEY", "test-openai"),
+        ("ANTHROPIC_API_KEY", "test-anthropic"),
+        ("DEEPSEEK_API_KEY", "test-deepseek"),
+        ("GEMINI_API_KEY", "test-google"),
+    ] {
+        env.set_var(k, v);
+    }
+    let b = env.host().config(mock.host_config(wire));
+    let h = if resume { b.resume() } else { b }.build().await;
+    super::expose(&h);
+    let spy = spy_requests(&h).await;
+    (h, spy)
+}
+
 /// The request went to `wire`'s endpoint and has that wire's body shape.
 pub fn assert_wire(wire: &str, req: &Value) {
     let (_, _, marker) = self::wire(wire);
