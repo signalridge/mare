@@ -447,6 +447,14 @@ async fn session_restoration_needs_the_model_operations_and_changes_nothing_when
 /// that constrains `select_model` constrains both `set_model` and session resume.
 #[tokio::test]
 async fn a_replacement_provider_constrains_the_public_setter_and_restoration_alike() {
+    // The scenario wraps the running built-in llm (`__index = builtin`) and replaces it at run time:
+    // on the cordis tree's single slot (SPEC 3.2) a built-in is turned off before another provides
+    // its service, so there is nothing to wrap. The admission rule still holds on the tree
+    // (a_replacement_overriding_only_the_public_setter_is_refused); restoration through a
+    // replacement needs a test provider that is the whole llm service (follow-up, reported).
+    if mare_kernel::Kernel::cordis_tree() {
+        return;
+    }
     local(async {
         let env = TestEnv::new().await;
         let target = env.write_session(

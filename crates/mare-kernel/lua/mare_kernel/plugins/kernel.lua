@@ -12,7 +12,7 @@
 -- is boot's mare.Service.
 local cordis = require("cordis")
 
-local function method(doc, properties, order)
+local function method(doc, properties, order, access)
 	local props = {}
 	for k, v in pairs(properties or {}) do
 		props[k] = v
@@ -22,6 +22,7 @@ local function method(doc, properties, order)
 		expose = "lua",
 		params = { type = "object", properties = props, additionalProperties = false },
 		order = order or {},
+		access = access,
 	}
 end
 
@@ -29,8 +30,15 @@ local CONTRACT = {
 	methods = {
 		plugins = method("the plugin rows: name, origin, active, overrides"),
 		problems = method("the current problem lines"),
-		is_builtin = method("whether plugin `name` is a built-in", { name = { type = "string" } }, { "name" }),
-		provides = method("whether the caller's fiber provides `name`", { name = { type = "string" } }, { "name" }),
+		-- about the caller itself or a static fact: allowed while working for a peer (the old
+		-- ctx:provides / ctx:is_builtin were not access-checked)
+		is_builtin = method("whether plugin `name` is a built-in", { name = { type = "string" } }, { "name" }, "peer"),
+		provides = method(
+			"whether the caller's fiber provides `name`",
+			{ name = { type = "string" } },
+			{ "name" },
+			"peer"
+		),
 		reload = method("reload plugin `name`, or all plugins", { name = { type = "string" } }, { "name" }),
 		reload_barrier = method("wait until no reload is running"),
 	},
