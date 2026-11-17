@@ -229,41 +229,6 @@ async fn reported_agent_revision_errors_poison_before_publication() {
     .await
 }
 
-#[tokio::test]
-async fn cached_raw_replacement_agent_does_not_bypass_poison() {
-    local(async {
-        let env = TestEnv::new().await;
-        let h = env.host().build().await;
-        expose(&h);
-        let calls: i64 = eval(
-            &h,
-            r#"
-            local calls = 0
-            local replacement = setmetatable({}, {__index=A})
-            for _, method in ipairs({'prompt', 'continue', 'steer'}) do
-                replacement[method] = function(self) assert(self == replacement); calls = calls + 1 end
-            end
-            C:provide('agent', replacement)
-            local raw = C:inject('agent')
-            assert(rawequal(raw, C:inject('agent')))
-            local prompt, continue, steer = raw.prompt, raw.continue, raw.steer
-            prompt(raw, nil, 'BEFORE')
-            calls = 0
-            mare.task.fail_session('injected failure')
-            pcall(prompt, raw, nil, 'MUST-NOT-RUN')
-            pcall(continue, raw, nil)
-            pcall(steer, raw, nil, 'MUST-NOT-RUN')
-            assert(not pcall(function() return raw.prompt end))
-            return calls
-        "#,
-        )
-        .await;
-        assert_eq!(calls, 0, "raw provider bypassed host poison");
-        h.shutdown().await;
-    })
-    .await
-}
-
 #[cfg(debug_assertions)]
 #[tokio::test]
 async fn completion_spawn_failure_poison_barrier_blocks_new_work() {

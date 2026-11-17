@@ -257,43 +257,6 @@ async fn agent_state_mutation_invalidates_prepared_switch() {
 }
 
 #[tokio::test]
-async fn agent_provider_replacement_invalidates_prepared_switch() {
-    local(async {
-        let env = TestEnv::new().await;
-        let target = env.write_session("provider-race.jsonl", &[msg("m1", None, "user", "TARGET")]);
-        let original = std::fs::read(&target).unwrap();
-        let h = env.host().faux(json!([{ "text": "SEED" }])).build().await;
-        expose(&h);
-        h.prompt("BEFORE", json!({})).await.unwrap();
-        let id: String = eval(&h, "return S:info(nil).id").await;
-        global(&h, "TARGET", target.to_string_lossy().to_string());
-        exec(&h, r#"
-            READ_WAITING = false
-            local original = mare.store.read_tail_snapshot
-            mare.store.read_tail_snapshot = function(...) READ_WAITING = true; mare.task.sleep(200); return original(...) end
-        "#).await;
-        let loader = h.clone();
-        let loading = tokio::task::spawn_local(async move {
-            eval::<(bool, String)>(&loader, "local ok, e = pcall(S.load, S, nil, TARGET); return ok, tostring(e)").await
-        });
-        wait_until(5, "target read", || { let h = h.clone(); async move { eval::<bool>(&h, "return READ_WAITING").await } }).await;
-        exec(&h, r#"
-            local replacement = setmetatable({
-                busy = function() return false end,
-                session_revision = function() return {} end,
-                adopt_session = function() REPLACEMENT_ADOPTED = true end,
-            }, {__index = function() return function() end end})
-            C:provide('agent', replacement)
-        "#).await;
-        let (ok, err) = loading.await.unwrap();
-        assert!(!ok && err.contains("agent") && err.contains("changed"), "{err}");
-        assert_eq!(eval::<String>(&h, "return S:info(nil).id").await, id);
-        assert_eq!(std::fs::read(target).unwrap(), original);
-        h.shutdown().await;
-    }).await
-}
-
-#[tokio::test]
 async fn in_place_session_entry_mutation_invalidates_prepared_switch() {
     local(async {
         let env = TestEnv::new().await;

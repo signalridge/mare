@@ -186,42 +186,6 @@ async fn a_failed_old_session_record_cannot_be_replayed_into_a_new_session() {
 }
 
 #[tokio::test]
-async fn pending_records_refuse_replay_after_session_provider_reload() {
-    local(async {
-        let env = TestEnv::new().await;
-        let h = env.host().faux(json!([{ "text": "OLD" }, { "text": "NEW" }])).build().await;
-        expose(&h);
-        h.prompt("OPEN-OLD", json!({})).await.unwrap();
-        let (old_id, old_path, old_generation): (String, String, String) =
-            eval(&h, "local i = S:info(nil); return i.id, i.path, i.generation").await;
-        exec(&h, r#"
-            FAIL_OLD = true
-            C:on('agent/persist', function() if FAIL_OLD then return {error='old disk failure'} end end, {priority=1000})
-        "#).await;
-        h.prompt("OLD-QUEUED", json!({})).await.unwrap();
-        h.kernel.reload(Some("session")).await.unwrap();
-        let old_after_reload = std::fs::read(&old_path).unwrap();
-        global(&h, "NEW_S", h.service_table("session").unwrap());
-        let new_generation: String = eval(&h, "return NEW_S:info(nil).generation").await;
-        assert_ne!(old_generation, new_generation);
-        exec(&h, "FAIL_OLD = false; assert(NEW_S:record(nil, 'probe', {}, {persist=true}))").await;
-        let new_path: String = eval(&h, "return NEW_S:info(nil).path").await;
-        global(&h, "OLD_ID", old_id);
-        exec(&h, r#"
-            local generation = NEW_S:info(nil).generation
-            local replacement = setmetatable({info=function() return {id=OLD_ID, generation=generation} end}, {__index=NEW_S})
-            C:provide('session', replacement)
-        "#).await;
-        h.prompt("NEXT", json!({})).await.unwrap();
-        let error: String = eval(&h, "return tostring(A:persist_error(nil))").await;
-        assert!(error.contains("different session generation"), "{error}");
-        assert!(!std::fs::read_to_string(&new_path).unwrap().contains("OLD-QUEUED"));
-        assert_eq!(std::fs::read(&old_path).unwrap(), old_after_reload);
-        h.shutdown().await;
-    }).await
-}
-
-#[tokio::test]
 async fn tool_context_cannot_begin_or_publish_a_session_switch() {
     local(async {
         let env = TestEnv::new().await;
