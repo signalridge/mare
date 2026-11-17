@@ -123,7 +123,7 @@ return function(D)
 			step_id = step_id,
 			output_schema = S.compiled_output_schema and S.compiled_output_schema:value() or nil,
 		}
-		req = ctx:waterfall_checked("request/build", req) or req
+		req = ctx.bus:waterfall_checked("request/build", req) or req
 		if req.model ~= model or not model_snapshot.equal(req.model, frozen_model) then
 			error("request/build changed the request model after tool declaration")
 		end
@@ -142,7 +142,7 @@ return function(D)
 			local frozen_fallback_model = model_snapshot.copy(fallback_model)
 			fallback_req.model = fallback_model
 			fallback_req.tools = ctx.tools:definitions(fallback_model, opts.tools)
-			fallback_req = ctx:waterfall_checked("request/build", fallback_req) or fallback_req
+			fallback_req = ctx.bus:waterfall_checked("request/build", fallback_req) or fallback_req
 			if
 				fallback_req.model ~= fallback_model
 				or not model_snapshot.equal(fallback_req.model, frozen_fallback_model)

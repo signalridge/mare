@@ -375,11 +375,16 @@ return function(D)
 			lib.save_state(ctx, "recent_models", recent, true)
 		end
 		local checked_restore = opts and opts.restoring and opts.checked
-		local emit = checked_restore and ctx.emit_checked or ctx.emit
 		emit_model_changed(self, caller, m, { checked = checked_restore }, false)
 		-- Public consumers get only the JSON model identity. Local listeners needing the executable
-		-- model data use the process-only `llm/model-changed` event above.
-		emit(ctx, "model/changed", { ref = m.ref, provider = m.provider, id = m.id })
+		-- model data use the process-only `llm/model-changed` event above. A checked emission goes
+		-- through the host's one entry (ctx.bus, ck2-interface §14.12).
+		local identity = { ref = m.ref, provider = m.provider, id = m.id }
+		if checked_restore then
+			ctx.bus:emit_checked("model/changed", identity)
+		else
+			ctx:emit("model/changed", identity)
+		end
 		return m
 	end
 
@@ -522,11 +527,10 @@ return function(D)
 			state.params[m.ref].effort = nil
 		end
 		apply_pinned(ref, m)
-		local emit = ctx.emit_checked
 		emit_model_changed(self, caller, m, { checked = true }, false)
 		-- Session restoration uses checked emission because this follows mutation in a committed
 		-- switch. A failing listener keeps the host's poison barrier intact.
-		emit(ctx, "model/changed", { ref = m.ref, provider = m.provider, id = m.id })
+		ctx.bus:emit_checked("model/changed", { ref = m.ref, provider = m.provider, id = m.id })
 		return m
 	end
 	--- select_effort(effort, opts?): provider plumbing (spi) behind set_effort; also takes
