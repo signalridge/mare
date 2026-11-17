@@ -542,9 +542,36 @@ impl Kernel {
     /// provider changes and falls back to the next provider when the current one is disposed.
     pub fn service_proxy(&self, name: &str, caller: Value) -> mlua::Result<Value> {
         match self.service(name) {
+            // a cordis Service (mare.Service, CK-3) is returned as it is: its methods take no
+            // caller argument (`self.ctx` is the caller), so the proxy must not insert one
+            // (coordinator-approved change to this frozen file)
+            Some(value) if self.is_cordis_service(&value) => Ok(value),
             Some(_) => self.0.make_proxy.call((name, caller)),
             None => Ok(Value::Nil),
         }
+    }
+
+    /// Is `value` a cordis Service instance (mare.Service included)? `cordis.Service.is`, compiled
+    /// once per VM; false while the cordis library is not loaded.
+    pub fn is_cordis_service(&self, value: &Value) -> bool {
+        const KEY: &str = "mare.is_cordis_service";
+        let Value::Table(_) = value else { return false };
+        let lua = self.lua();
+        let is = match lua.named_registry_value::<mlua::Function>(KEY) {
+            Ok(f) => f,
+            Err(_) => {
+                let Ok(f) = lua
+                    .load("local ok, cordis = pcall(require, 'cordis') return function(v) return ok and cordis.Service.is(v) or false end")
+                    .set_name("=cordis service kind")
+                    .call::<mlua::Function>(())
+                else {
+                    return false;
+                };
+                let _ = lua.set_named_registry_value(KEY, f.clone());
+                f
+            }
+        };
+        is.call::<bool>(value.clone()).unwrap_or(false)
     }
 
     /// A provider-specific, unbound service view. Agent methods retain the VM barrier even
