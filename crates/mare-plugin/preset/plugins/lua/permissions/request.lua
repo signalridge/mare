@@ -223,8 +223,9 @@ return function(D)
 		granted = clean(granted)
 		return granted, E.apply_inc(D.presets.base_spec(), E.inc_union(stores(), granted)), effective_scope
 	end
-	if D.ctx.tools then
-		D.ctx.tools:register("request_permissions", {
+	-- registered while the optional tools service is up (a follower fiber; withdrawn with it)
+	D.ctx:inject({ "tools" }, function(sub)
+		sub.tools:register("request_permissions", {
 			description = "Request additional read/write paths or network hosts, with a justification and turn/session scope. The user may grant only part. Returned permissions are newly approved or reused additional rights; access already in the baseline is omitted. Denied requests grant nothing. Subsequent calls can use these scopes without asking again.",
 			side_effect = "read",
 			idempotent = false,
@@ -265,6 +266,6 @@ return function(D)
 				}
 			end,
 		})
-	end
+	end)
 	return { normalize = normalize, clean = clean, vote = vote, resolve = resolve, stores = stores }
 end

@@ -9,7 +9,7 @@ return function(D)
 
 	local function images_supported()
 		local ok, model = pcall(function()
-			local llm = ctx:inject("llm")
+			local llm = D.svc.llm
 			return llm and llm:current()
 		end)
 		return not (ok and type(model) == "table" and lib.model_images(model) == false)

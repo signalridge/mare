@@ -24,7 +24,7 @@ function M.existing(ctx, list)
 			seen[abs] = true
 			local why = st and "is not a directory" or "does not exist"
 			local msg = ("Writable root %s %s — skipped"):format(abs, why)
-			ctx:log("warn", msg)
+			mare.log("warn", msg)
 			if is_ready and mare.ui.connected() then
 				mare.ui.notify(msg, "warning")
 			else

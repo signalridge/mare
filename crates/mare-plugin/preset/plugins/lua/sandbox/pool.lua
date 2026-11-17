@@ -1,5 +1,5 @@
 -- Optional owner-scoped retained VM memory. Capabilities are rebound on every run.
-return function(ctx, cfg)
+return function(ctx, cfg, svc)
 	local entries = {}
 	local lost = {}
 	local mode = cfg.execution_mode or "per-call"
@@ -13,7 +13,7 @@ return function(ctx, cfg)
 		owner = owner or "session"
 		assert(type(owner) == "string" and #owner > 0 and #owner <= 256, "invalid script state owner")
 		local context = mare.exec.current() or {}
-		local session = ctx:inject("session")
+		local session = svc.session
 		local authority = mare.crypto.sha256(mare.json.encode_strict({
 			sandbox = context.sandbox,
 			cwd = context.cwd,
@@ -76,7 +76,9 @@ return function(ctx, cfg)
 	ctx:on("session/changed", invalidate)
 	ctx:on("sandbox/changed", invalidate)
 	ctx:on("permission/changed", invalidate)
-	ctx:on_dispose(invalidate)
+	ctx:effect(function()
+		return invalidate
+	end, "cleanup")
 	return {
 		retained = retained,
 		acquire = acquire,

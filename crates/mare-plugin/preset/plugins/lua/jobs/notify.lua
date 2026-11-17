@@ -37,17 +37,17 @@ return function(D)
 
 	local function flush()
 		flushing = false
-		if #pending == 0 or not ctx.agent then
+		if #pending == 0 or not D.svc.agent then
 			return
 		end
 		local text = table.concat(pending, "\n\n")
 		pending = {}
-		local idle = not ctx.agent:busy()
+		local idle = not D.svc.agent:busy()
 		local wake = idle and (cfg.max_wakeups == nil or wakeups < cfg.max_wakeups)
 		if wake then
 			wakeups = wakeups + 1
 		end
-		ctx.agent:notify(text, { wake = wake })
+		D.svc.agent:notify(text, { wake = wake })
 	end
 
 	local function notify(job)

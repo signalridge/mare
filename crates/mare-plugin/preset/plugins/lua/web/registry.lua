@@ -1,5 +1,5 @@
 -- Provider selection and lifetime follow dsh's web registry (MIT), independently implemented.
-return function(ctx, cfg)
+return function(ctx, cfg, svc)
 	local registries = { search = {}, fetch = {} }
 	local service = {}
 	local function registry(kind)
@@ -119,7 +119,7 @@ return function(ctx, cfg)
 			end
 			assert(count == #request.queries, "queries must be a dense array")
 		end
-		local current_model = tctx.model or (ctx.llm and ctx.llm:current())
+		local current_model = tctx.model or (svc.llm and svc.llm:current())
 		local e, reason = selection(kind, current_model)
 		assert(e, "WEB_PROVIDER_" .. tostring(reason):upper())
 		assert(e.active, "WEB_PROVIDER_REMOVED: " .. e.id)
@@ -184,16 +184,18 @@ return function(ctx, cfg)
 	function service.fetch(_, _, request, tctx)
 		return run("fetch", request, tctx)
 	end
-	ctx:on_dispose(function()
-		local disposers = {}
-		for _, entries in pairs(registries) do
-			for _, entry in pairs(entries) do
-				disposers[#disposers + 1] = entry.dispose
+	ctx:effect(function()
+		return function()
+			local disposers = {}
+			for _, entries in pairs(registries) do
+				for _, entry in pairs(entries) do
+					disposers[#disposers + 1] = entry.dispose
+				end
+			end
+			for _, dispose in ipairs(disposers) do
+				dispose()
 			end
 		end
-		for _, dispose in ipairs(disposers) do
-			dispose()
-		end
-	end)
+	end, "cleanup")
 	return service
 end

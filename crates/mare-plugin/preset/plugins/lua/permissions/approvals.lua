@@ -126,7 +126,7 @@ return function(D)
 	end
 
 	local function invalidate_context()
-		local context = ctx:inject("context")
+		local context = D.svc.context
 		if context then
 			context:invalidate()
 		end

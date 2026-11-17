@@ -151,7 +151,7 @@ return function(D)
 				if #hits == 0 then
 					return { content = ("No MCP tools match %q (%d deferred tools known)."):format(q, #all) }
 				end
-				local llm_svc = ctx:inject("llm")
+				local llm_svc = D.svc.llm
 				local current_model = llm_svc and llm_svc:current() or nil
 				local native_defer = current_model and current_model.defer_loading == true
 				local lines, loaded, bumped = {}, {}, false

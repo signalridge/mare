@@ -182,8 +182,8 @@ return function(D)
 		end
 		P.applying = true
 		local result = table.pack(pcall(function()
-			if ctx.session and ctx.session.set_sandbox_mode then
-				return ctx.session:set_sandbox_mode(spec)
+			if D.svc.session and D.svc.session.set_sandbox_mode then
+				return D.svc.session:set_sandbox_mode(spec)
 			else
 				return host_set_current(spec)
 			end

@@ -19,6 +19,8 @@ return {
 		},
 	},
 	apply = function(ctx, cfg)
+		-- the optional permissions service, read on each call (ck2-interface §14.4)
+		local svc = require("mare_lib").followers(ctx, { "permissions" })
 		-- built on the first `@`, then kept current incrementally (mare.fs.index: one stat per
 		-- known directory, changed directories re-listed — SPEC §3.2.1), not rescanned
 		local indexes, files = nil, nil -- { {idx, prefix, gen} }, the combined list
@@ -127,7 +129,7 @@ return {
 			if verdict.decision ~= "allow" then
 				return false, verdict.reason or "denied by permissions policy"
 			end
-			if ctx:service("permissions") and not verdict.permissions_approved then
+			if svc.permissions and not verdict.permissions_approved then
 				return false, "permissions provider did not adjudicate read access"
 			end
 			local policies = {}
@@ -263,7 +265,7 @@ return {
 			local unescape_peer = { quot = '"', apos = "'", lt = "<", gt = ">", amp = "&" }
 			local mention_only = msg.source == "peer"
 				or msg.source == "untrusted"
-				or (msg.source ~= nil and not ctx:service("permissions"))
+				or (msg.source ~= nil and not svc.permissions)
 			if mention_only then
 				for _, block in ipairs(msg.content or {}) do
 					if block.type == "text" and type(block.text) == "string" then
@@ -308,5 +310,4 @@ return {
 			return msg
 		end)
 	end,
-	optional = { "tools" },
 }

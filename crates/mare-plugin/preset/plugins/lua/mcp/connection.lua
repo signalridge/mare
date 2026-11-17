@@ -318,7 +318,7 @@ return function(D)
 							return
 						end
 						mare.task.select(function()
-							elicit(e, client, ev, ctx)
+							elicit(e, client, ev, ctx, D.svc)
 						end, function()
 							ev.cancel:wait()
 						end)
@@ -415,9 +415,11 @@ return function(D)
 			fail(e, direct, quiet)
 			return false
 		end
-		ctx:on_dispose(function()
-			pcall(client.close, client)
-		end)
+		ctx:effect(function()
+			return function()
+				pcall(client.close, client)
+			end
+		end, "cleanup")
 		e.connecting, e.state, e.told = false, "connected", nil
 		ctx:emit("mcp/ready", { server = name, tools = direct })
 		return true

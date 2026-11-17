@@ -3,7 +3,6 @@ return {
 	name = "web",
 	provide = { "web" },
 	inject = { "tools" },
-	optional = { "llm", "commands" },
 	config_schema = {
 		web_search = {
 			type = "enum",
@@ -82,9 +81,11 @@ return {
 				"invalid context_size"
 			)
 		end
-		local service = require("web.registry")(ctx, cfg)
+		-- the optional llm service, read on each call (ck2-interface §14.4)
+		local svc = require("mare_lib").followers(ctx, { "llm" })
+		local service = require("web.registry")(ctx, cfg, svc)
 		require("mare_lib").service(ctx, "web", service)
-		require("web.tools")(ctx, cfg)
+		require("web.tools")(ctx, cfg, svc)
 		ctx:on("doctor", function(checks)
 			for _, kind in ipairs({ "search", "fetch" }) do
 				local rows = ctx.web:providers(kind)
@@ -102,19 +103,19 @@ return {
 					if valid_mode(ev.value) then
 						cfg.web_search = ev.value
 					else
-						ctx:log("warn", "mare.o.web_search: must be disabled, cached, indexed or live")
+						mare.log("warn", "mare.o.web_search: must be disabled, cached, indexed or live")
 					end
 				elseif ev.name == "web_search_provider" or ev.name == "search_provider" then
 					if ev.value == nil or (type(ev.value) == "string" and ev.value ~= "") then
 						cfg.search_provider = ev.value
 					else
-						ctx:log("warn", "mare.o." .. ev.name .. ": must be a non-empty string or nil")
+						mare.log("warn", "mare.o." .. ev.name .. ": must be a non-empty string or nil")
 					end
 				elseif ev.name == "web_fetch_provider" or ev.name == "fetch_provider" then
 					if ev.value == nil or (type(ev.value) == "string" and ev.value ~= "") then
 						cfg.fetch_provider = ev.value
 					else
-						ctx:log("warn", "mare.o." .. ev.name .. ": must be a non-empty string or nil")
+						mare.log("warn", "mare.o." .. ev.name .. ": must be a non-empty string or nil")
 					end
 				end
 			end)

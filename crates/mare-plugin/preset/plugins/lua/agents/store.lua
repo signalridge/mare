@@ -11,7 +11,7 @@
 --      matching live members are marked waiting, with their place in the (FIFO) order.
 -- Kimi subagent-activity-store.ts keeps the same separation (pure state, the views read it);
 -- the order is first-seen (Codex app/agent_navigation.rs:18-20), never re-sorted.
-return function(ctx)
+return function(ctx, svc)
 	local M = {}
 	-- a `running` marker older than this process (kept across /reload) never closed: crashed
 	local state = mare.g["agents"] or {}
@@ -73,7 +73,7 @@ return function(ctx)
 	end)
 	ctx:on("workflow/start", function(e)
 		-- Unscoped workflow events cannot safely name a run in the current session.
-		local info = ctx.session and ctx.session:info() or {}
+		local info = svc.session and svc.session:info() or {}
 		if
 			type(e) == "table"
 			and e.run_id
@@ -141,7 +141,7 @@ return function(ctx)
 	--- {members, runs, jobs, waiting}: members in first-seen order — runs oldest first, then
 	--- each run's members by seq; sub-agents without a file after them
 	function M.snapshot()
-		local info = ctx.session and ctx.session:info() or {}
+		local info = svc.session and svc.session:info() or {}
 		local sid, generation = info.id, info.generation
 		local function belongs(o)
 			return o.parent_session == nil or (o.parent_session == sid and o.parent_generation == generation)
@@ -149,7 +149,7 @@ return function(ctx)
 		local files = {}
 		if sid then
 			local ok, list = pcall(function()
-				return ctx.session:children()
+				return svc.session:children()
 			end)
 			for _, f in ipairs(ok and list or {}) do
 				local h = head(f.path)
@@ -270,8 +270,8 @@ return function(ctx)
 			end
 		end
 		local jobs = {}
-		if ctx.jobs then
-			for _, j in ipairs(ctx.jobs:list()) do
+		if svc.jobs then
+			for _, j in ipairs(svc.jobs:list()) do
 				-- sub-agents tracked as jobs are listed as members already
 				if not tostring(j.kind or ""):find("agent", 1, true) then
 					jobs[#jobs + 1] = j

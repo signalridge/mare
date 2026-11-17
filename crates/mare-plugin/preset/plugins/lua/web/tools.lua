@@ -1,6 +1,6 @@
-return function(ctx, cfg)
+return function(ctx, cfg, svc)
 	local function model()
-		return ctx.llm and ctx.llm:current()
+		return svc.llm and svc.llm:current()
 	end
 	-- Public ToolResult.content is string or canonical blocks; replay uses blocks.
 	local function result_text(result)

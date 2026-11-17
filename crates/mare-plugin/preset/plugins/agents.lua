@@ -14,7 +14,6 @@ return {
 	-- eager (SPEC 3.2.1): it keeps the sub-agent list from agent/child-* events, which the first
 	-- request can already raise; a deferred start would miss them
 	inject = { "ui" },
-	optional = { "session", "jobs", "commands" },
 	desc = "/agents: sub-agents, workflow members, jobs and other sessions (← on an empty input)",
 	config_schema = {
 		-- open: the editor, on an empty input only; back / prev / next: the agent views (the
@@ -53,9 +52,11 @@ return {
 		},
 	},
 	apply = function(ctx, cfg)
-		local store = require("agents.store")(ctx)
-		local peers = require("agents.peers")(ctx)
-		local list = require("agents.list")(ctx, cfg, store, peers)
+		-- the optional services, read on each call (ck2-interface §14.4)
+		local svc = require("mare_lib").followers(ctx, { "session", "jobs" })
+		local store = require("agents.store")(ctx, svc)
+		local peers = require("agents.peers")(ctx, svc)
+		local list = require("agents.list")(ctx, cfg, store, peers, svc)
 
 		ctx.ui:action("agents", function()
 			if not list.any() then
@@ -88,9 +89,11 @@ return {
 		}) do
 			if b[2] then
 				local h = mare.keymap.set(b[1], b[2], b[3], { when = b[4] })
-				ctx:on_dispose(function()
-					mare.keymap.remove(h)
-				end)
+				ctx:effect(function()
+					return function()
+						mare.keymap.remove(h)
+					end
+				end, "cleanup")
 			end
 		end
 

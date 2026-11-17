@@ -50,7 +50,6 @@ eof_line: "*** End of File" LF
 return {
 	name = "tools-apply-patch",
 	inject = { "tools" },
-	optional = { "context" },
 	apply = function(ctx)
 		local tools = ctx.tools
 

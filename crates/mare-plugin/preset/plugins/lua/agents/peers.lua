@@ -3,7 +3,7 @@
 -- busy or idle (the unified status, §5.10), messages held for that user's answer
 -- (`plugins.status.held`) and the session open there (`plugins.session`). Read-only here; Enter
 -- hands over to `/peers` (the peers plugin, mare-plugins) to message it.
-return function(ctx)
+return function(ctx, svc)
 	local M = {}
 
 	local STATE = {
@@ -81,7 +81,7 @@ return function(ctx)
 				"session",
 				(p.session.name and (p.session.name .. " ") or "")
 					.. "("
-					.. (ctx.session and ctx.session:short_id(p.session.id) or string.sub(p.session.id, 1, 8))
+					.. (svc.session and svc.session:short_id(p.session.id) or string.sub(p.session.id, 1, 8))
 					.. ")"
 			)
 		end

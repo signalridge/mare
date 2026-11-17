@@ -32,15 +32,17 @@ return {
 		script_persistence = { type = "boolean", default = false, desc = "Persist scripts across sessions." },
 	},
 	apply = function(ctx, cfg)
-		local mcp, session, active = nil, nil, {}
+		-- the optional session and mcp services, read on each call (ck2-interface §14.4)
+		local svc = require("mare_lib").followers(ctx, { "session", "mcp" })
+		local active = {}
 		local executions = {}
 		local execution_options = {}
 		local owners = {}
 		local cells
 		local function session_info()
-			return session and session:info() or { ephemeral = true }
+			return svc.session and svc.session:info() or { ephemeral = true }
 		end
-		local pool = require("sandbox.pool")(ctx, cfg)
+		local pool = require("sandbox.pool")(ctx, cfg, svc)
 		ctx:on("session/changed", function()
 			for _, token in pairs(active) do
 				token:cancel()
@@ -53,32 +55,18 @@ return {
 				owner.memory.generation = session_info().generation
 			end
 		end)
-		ctx:with_service("session", function(svc, scope)
-			session = svc
-			scope:on_dispose(function()
-				if session == svc then
-					session = nil
+		ctx:effect(function()
+			return function()
+				for _, token in pairs(active) do
+					token:cancel()
 				end
-			end)
-		end)
-		ctx:with_service("mcp", function(svc, scope)
-			mcp = svc
-			scope:on_dispose(function()
-				if mcp == svc then
-					mcp = nil
-				end
-			end)
-		end)
-		ctx:on_dispose(function()
-			for _, token in pairs(active) do
-				token:cancel()
 			end
-		end)
+		end, "cleanup")
 		local function catalog()
 			local defs = ctx.tools:definitions(ctx.llm:current())
-			if mcp then
+			if svc.mcp then
 				local names = {}
-				for _, d in ipairs(mcp:catalog("codemode")) do
+				for _, d in ipairs(svc.mcp:catalog("codemode")) do
 					names[#names + 1] = d.name
 				end
 				if #names > 0 then
@@ -120,10 +108,10 @@ return {
 			})
 			local args = table.copy(options or {})
 			args.code = code
-			if mcp and type(args.capabilities) == "table" then
+			if svc.mcp and type(args.capabilities) == "table" then
 				for _, name in ipairs(args.capabilities) do
 					if type(name) == "string" and not ctx.tools:get(name) then
-						mcp:catalog("codemode")
+						svc.mcp:catalog("codemode")
 						break
 					end
 				end
@@ -244,14 +232,14 @@ return {
 				},
 			}
 			local function state(c, phase, info)
-				if not session or session_info().ephemeral then
+				if not svc.session or session_info().ephemeral then
 					return true
 				end
-				if not session.tool_state then
+				if not svc.session.tool_state then
 					return nil, "session provider does not support tool_state"
 				end
 				-- Explicit cell lifetime, with the same facade/ACK and frozen owner.
-				local saved, err = session:tool_state(c, phase, {
+				local saved, err = svc.session:tool_state(c, phase, {
 					side_effect = info.side_effect,
 					idempotent = info.idempotent,
 					cancel = token,
@@ -268,8 +256,8 @@ return {
 				{ audience = "program", cancel = token, declarations = declarations, on_state = state }
 			)
 			local result = canonical or display
-			if session and not session_info().ephemeral then
-				local ok, err = session:record(
+			if svc.session and not session_info().ephemeral then
+				local ok, err = svc.session:record(
 					"sandbox/run-result",
 					{ id = id, result = result.details, error = result.is_error and result.content or nil },
 					{ persist = true }

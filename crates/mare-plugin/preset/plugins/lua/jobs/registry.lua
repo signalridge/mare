@@ -38,11 +38,11 @@ return function(D)
 	end
 
 	local function record(data)
-		if ctx.session and ctx.session.record then
-			local ok, saved, err = pcall(ctx.session.record, ctx.session, "job", data)
+		if D.svc.session and D.svc.session.record then
+			local ok, saved, err = pcall(D.svc.session.record, D.svc.session, "job", data)
 			if not ok or not saved then
 				local message = "Background job record was not saved: " .. tostring(ok and err or saved)
-				ctx:log("warn", message)
+				mare.log("warn", message)
 				if ui and ui.notify then
 					pcall(ui.notify, message, "warning")
 				end
@@ -344,16 +344,18 @@ return function(D)
 	require("mare_lib").service(ctx, "jobs", service)
 
 	-- the process group goes with the plugin (/reload, exit)
-	ctx:on_dispose(function()
-		if guarded then
-			pcall(ui.exit_guard, false)
-		end
-		for _, j in pairs(jobs) do
-			if j.status == "running" then
-				pcall(j.handle.kill, j.handle, "KILL")
+	ctx:effect(function()
+		return function()
+			if guarded then
+				pcall(ui.exit_guard, false)
+			end
+			for _, j in pairs(jobs) do
+				if j.status == "running" then
+					pcall(j.handle.kill, j.handle, "KILL")
+				end
 			end
 		end
-	end)
+	end, "cleanup")
 
 	-- a user's exit while jobs run: list them, leave only once confirmed. The jobs end with the
 	-- process group at exit and stay open in the session, so a resume reports them (below).
@@ -401,11 +403,11 @@ return function(D)
 
 	-- resumed sessions: jobs that were running when the previous process ended are gone
 	ctx:on("session/loaded", function()
-		if not (ctx.session and ctx.session.records) then
+		if not (D.svc.session and D.svc.session.records) then
 			return
 		end
 		local open = {}
-		for _, r in ipairs(ctx.session:records("job")) do
+		for _, r in ipairs(D.svc.session:records("job")) do
 			if r.event == "start" then
 				open[r.id] = r
 			elseif r.event == "end" then
@@ -444,9 +446,9 @@ return function(D)
 		end
 		-- tell the model with its next request, so it doesn't wait on or read them (SPEC §8.1:
 		-- "续接时告诉模型上次退出时这些任务被结束了")
-		if #lost > 0 and ctx.agent then
+		if #lost > 0 and D.svc.agent then
 			table.sort(lost)
-			ctx.agent:notify(
+			D.svc.agent:notify(
 				("[background jobs from the previous run were stopped when mare exited; their processes and any output not yet read are gone — start them again if still needed:\n%s]"):format(
 					table.concat(lost, "\n")
 				),

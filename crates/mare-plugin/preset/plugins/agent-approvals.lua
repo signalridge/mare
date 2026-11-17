@@ -14,7 +14,6 @@ return {
 	name = "agent-approvals",
 	-- in the minimal plugin set (`plugins.preset = "minimal"`, SPEC §5.8.2)
 	tags = { "minimal" },
-	optional = { "ui" },
 	desc = "the parent's dialog and waiting line for sub-agent approvals",
 	apply = function(ctx)
 		local dialog = require("agent-approvals.dialog")

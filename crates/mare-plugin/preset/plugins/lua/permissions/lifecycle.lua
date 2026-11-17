@@ -14,7 +14,7 @@ return function(D)
 	---------------------------------------------------------------------------
 	local augmented = {}
 	local function augment()
-		if not ctx.tools then
+		if not D.svc.tools then
 			return
 		end
 		for name in pairs(SHELL_TOOLS) do
@@ -22,7 +22,7 @@ return function(D)
 				goto continue
 			end
 			augmented[name] = nil
-			local def = ctx.tools:get(name)
+			local def = D.svc.tools:get(name)
 			if def and type(def.parameters) == "table" then
 				local props = def.parameters.properties or {}
 				def.parameters.properties = props
@@ -44,7 +44,7 @@ return function(D)
 						description = "Only together with sandbox_permissions: one short question for the user, "
 							.. 'e.g. "Allow downloading packages from pypi.org?". Omit otherwise.',
 					}
-				local remove, alive = ctx.tools:shadow(name, def)
+				local remove, alive = D.svc.tools:shadow(name, def)
 				augmented[name] = { remove = remove, alive = alive }
 			end
 			::continue::
@@ -93,14 +93,14 @@ return function(D)
 		if mare.args and mare.args.permission then
 			return false
 		end
-		if not ctx.session then
+		if not D.svc.session then
 			return false
 		end
-		local recs = ctx.session:records("permission/preset", { current = true }) or {}
+		local recs = D.svc.session:records("permission/preset", { current = true }) or {}
 		local last = recs[#recs]
 		if last and RANK[last.preset] then
 			if type(last.source) ~= "string" or not TRUSTED_PRESET_SOURCES[last.source] then
-				ctx:log("warn", "permissions: ignoring unverified permission/preset record on resume")
+				mare.log("warn", "permissions: ignoring unverified permission/preset record on resume")
 				return false
 			end
 			local ok, err = set_preset(last.preset, { source = "resume" })
@@ -115,7 +115,7 @@ return function(D)
 		P.sandbox_ready = false
 		P.sandbox_error = tostring(reason or "permission sandbox could not be restored")
 		pcall(ctx.emit, ctx, "permission/changed", { preset = "off", label = "OFF" })
-		ctx:log("warn", P.sandbox_error)
+		mare.log("warn", P.sandbox_error)
 		local connected_ok, connected = pcall(mare.ui.connected)
 		if connected_ok and connected then
 			pcall(mare.ui.notify, P.sandbox_error, "warning")
@@ -128,18 +128,22 @@ return function(D)
 			return
 		end
 		local spec = spec_for(default_name)
-		local watching, watch_err = pcall(ctx.with_service, ctx, "session", function(session)
+		local watching, watch_err = pcall(ctx.inject, ctx, { "session" }, function(sub)
+			local session = sub.session
 			if require("mare_lib").callable(session.set_default_sandbox_mode) then
 				local captured, capture_err = pcall(function()
 					return session:set_default_sandbox_mode(spec)
 				end)
 				if not captured then
-					ctx:log("warn", "permissions: default sandbox baseline was not captured: " .. tostring(capture_err))
+					mare.log(
+						"warn",
+						"permissions: default sandbox baseline was not captured: " .. tostring(capture_err)
+					)
 				end
 			end
 		end)
 		if not watching then
-			ctx:log("warn", "permissions: session sandbox baseline watcher failed: " .. tostring(watch_err))
+			mare.log("warn", "permissions: session sandbox baseline watcher failed: " .. tostring(watch_err))
 		end
 		local restored_ok, restored, restore_err = pcall(restore_from_session)
 		if not restored_ok then
@@ -154,7 +158,7 @@ return function(D)
 		local ok, err = set_preset(default_name, { source = default_source })
 		if not ok then
 			local warning = "permissions: " .. tostring(err) .. "; using read-only fallback"
-			ctx:log("warn", warning)
+			mare.log("warn", warning)
 			local connected_ok, connected = pcall(mare.ui.connected)
 			if connected_ok and connected then
 				pcall(mare.ui.notify, warning, "warning")
@@ -173,9 +177,11 @@ return function(D)
 	-- Restore this VM's previous sandbox policy when the plugin goes away (disable / reload /
 	-- host shutdown); an inherited child ceiling still applies.
 	local before = mare.proc.sandbox.current()
-	ctx:on_dispose(function()
-		pcall(mare.proc.sandbox.set_current, before or false)
-	end)
+	ctx:effect(function()
+		return function()
+			pcall(mare.proc.sandbox.set_current, before or false)
+		end
+	end, "cleanup")
 	local partial_notice_sent = false
 	local function notice_partial()
 		local current = mare.proc.sandbox.current()
@@ -191,7 +197,7 @@ return function(D)
 		end
 		partial_notice_sent = true
 		local msg = "Sandbox file protection is PARTIAL on this host; command results identify unavailable protections"
-		ctx:log("warn", msg)
+		mare.log("warn", msg)
 		if mare.ui.connected() then
 			mare.ui.notify(msg, "warning")
 		end
@@ -219,7 +225,7 @@ return function(D)
 			permission_failure(err)
 		elseif not restored then
 			local modes_ok, modes = pcall(function()
-				return ctx.session and ctx.session:records("sandbox/mode", { current = true }) or {}
+				return D.svc.session and D.svc.session:records("sandbox/mode", { current = true }) or {}
 			end)
 			if not modes_ok then
 				permission_failure("permission sandbox could not be restored from the session: " .. tostring(modes))

@@ -13,7 +13,6 @@
 return {
 	name = "jobs",
 	inject = { "tools" },
-	optional = { "agent", "session", "commands" },
 	provide = { "jobs" },
 	config_schema = {
 		buffer_bytes = { type = "integer", default = 1024 * 1024, desc = "Ring buffer per job." },
@@ -56,6 +55,8 @@ return {
 	apply = function(ctx, cfg)
 		-- structural submodules (plugins/lua/jobs/), loaded here in dependency order
 		local D = { ctx = ctx, cfg = cfg }
+		-- the optional services, read on each call (ck2-interface §14.4)
+		D.svc = require("mare_lib").followers(ctx, { "agent", "session" })
 		D.format = require("jobs.format")
 		D.notify = require("jobs.notify")(D)
 		D.registry = require("jobs.registry")(D)

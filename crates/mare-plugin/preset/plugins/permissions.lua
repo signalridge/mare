@@ -31,7 +31,6 @@ return {
 	-- in the minimal plugin set (`plugins.preset = "minimal"`, SPEC §5.8.2)
 	tags = { "minimal" },
 	provide = { "permissions" },
-	optional = { "session", "commands", "tools" },
 	config_schema = {
 		preset = {
 			type = "string",
@@ -179,6 +178,8 @@ return {
 		},
 	},
 	apply = function(ctx, cfg)
+		-- the optional services, read on each call (ck2-interface §14.4)
+		local svc = require("mare_lib").followers(ctx, { "session", "tools", "context" })
 		local rules_file = cfg.rules_file or (mare.paths.state .. "/permissions.json")
 		local child = mare.mode == "child"
 		local lib = require("mare_lib") -- helpers shared by the built-ins
@@ -213,7 +214,7 @@ return {
 			bump_policy_revision()
 			local ok, err = shared.add(rule)
 			if not ok then
-				ctx:log("warn", "permissions: could not save the rule: " .. tostring(err))
+				mare.log("warn", "permissions: could not save the rule: " .. tostring(err))
 			end
 		end
 		-- rule sources contributed by other plugins (service `add_rules`, removed on dispose)
@@ -234,8 +235,8 @@ return {
 		-- coroutines judging a sub-agent's call for the host (rule_verdict): nothing is logged
 		local quiet = setmetatable({}, { __mode = "k" })
 		local function record(kind, data)
-			if ctx.session and not quiet[coroutine.running()] then
-				pcall(ctx.session.record, ctx.session, "permission/" .. kind, data)
+			if svc.session and not quiet[coroutine.running()] then
+				pcall(svc.session.record, svc.session, "permission/" .. kind, data)
 			end
 		end
 		-- missing roots are skipped with a one-time notice (permissions.writable_roots)
@@ -269,6 +270,7 @@ return {
 
 		-- structural submodules (plugins/lua/permissions/), loaded here in dependency order
 		D = {
+			svc = svc,
 			ctx = ctx,
 			cfg = cfg,
 			lib = lib,

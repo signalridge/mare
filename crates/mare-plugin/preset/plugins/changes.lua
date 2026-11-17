@@ -15,7 +15,6 @@ return {
 	name = "changes",
 	provide = { "changes" },
 	inject = { "ui" },
-	optional = { "session", "commands", "tools", "agent" },
 	config_schema = {
 		cap_bytes = {
 			type = "integer",
@@ -24,6 +23,8 @@ return {
 		},
 	},
 	apply = function(ctx, cfg)
+		-- the optional services, read on each call (ck2-interface §14.4)
+		local svc = require("mare_lib").followers(ctx, { "session", "tools", "agent" })
 		local turns_meta = {} -- turn id -> {text, shell = bool, n}
 		local order = {} -- turn ids, oldest first
 		local current
@@ -32,7 +33,7 @@ return {
 		-- the run ends
 		local run_dir = ("%s/snapshots/run-%d-%s"):format(mare.paths.state, mare.pid or 0, mare.crypto.uuid())
 		local function journal_dir()
-			local info = ctx.session and ctx.session:info() or {}
+			local info = svc.session and svc.session:info() or {}
 			-- a new session has no file until its first message, but its path is already fixed:
 			-- the journal goes next to it from the start (deleted and resumed with it)
 			local p = info.path or info.planned
@@ -46,8 +47,8 @@ return {
 			current = nil
 			-- where each turn started in the conversation (for "files and conversation"),
 			-- recorded in the session so a resumed session still knows
-			if ctx.session and ctx.session.records then
-				for _, r in ipairs(ctx.session:records("changes/turn") or {}) do
+			if svc.session and svc.session.records then
+				for _, r in ipairs(svc.session:records("changes/turn") or {}) do
 					if type(r) == "table" and r.turn and not turns_meta[r.turn] then
 						turns_meta[r.turn] = { text = r.text, before = r.before, shell = r.shell or false, n = 0 }
 					end
@@ -62,12 +63,14 @@ return {
 		end)
 		ctx:on("session/changed", configure)
 		ctx:on("session/loaded", configure)
-		ctx:on_dispose(function()
-			mare.snapshot.configure(nil)
-			if mare.fs.exists(run_dir) then
-				pcall(mare.fs.remove, run_dir, true)
+		ctx:effect(function()
+			return function()
+				mare.snapshot.configure(nil)
+				if mare.fs.exists(run_dir) then
+					pcall(mare.fs.remove, run_dir, true)
+				end
 			end
-		end)
+		end, "cleanup")
 
 		ctx:on("agent/start", function(ev)
 			if ev and (ev.continue or ev.notification) and current then
@@ -78,11 +81,11 @@ return {
 			order[#order + 1] = id
 			-- the conversation point before this turn's prompt (agent/start comes before the
 			-- prompt is written): false = the start of the session
-			local before = ctx.session and ctx.session:leaf() or false
+			local before = svc.session and svc.session:leaf() or false
 			turns_meta[id] = { text = ev and ev.text or nil, shell = false, n = #order, before = before }
-			if ctx.session and ctx.session.record then
+			if svc.session and svc.session.record then
 				local text = ev and ev.text
-				pcall(ctx.session.record, ctx.session, "changes/turn", {
+				pcall(svc.session.record, svc.session, "changes/turn", {
 					turn = id,
 					before = before,
 					text = type(text) == "string" and mare.text.cut(text, 2000) or nil,
@@ -155,9 +158,9 @@ return {
 			local r = mare.snapshot.restore(turn, opts or {})
 			-- restored files changed under the agent: its read records are stale now (otherwise
 			-- read-before-edit would judge against content that no longer exists)
-			if ctx.tools and ctx.tools.observe then
+			if svc.tools and svc.tools.observe then
 				for _, p in ipairs(r.restored or {}) do
-					pcall(ctx.tools.observe, ctx.tools, p)
+					pcall(svc.tools.observe, svc.tools, p)
 				end
 			end
 			ctx:emit("changes/rewound", {
@@ -234,7 +237,7 @@ return {
 
 		--- the session position now: /rewind refuses when it moved while the picker was open
 		local function session_stamp()
-			local info = ctx.session and ctx.session:info() or {}
+			local info = svc.session and svc.session:info() or {}
 			return tostring(info.id) .. ":" .. tostring(info.leaf) .. ":" .. tostring(info.count)
 		end
 
@@ -282,7 +285,7 @@ return {
 			-- what to rewind (Claude Code's rewind menu): files only, files and the conversation,
 			-- or the conversation from here folded into a summary (files stay)
 			local meta = turns_meta[pick.turn] or {}
-			local can_talk = ctx.session and ctx.session.rewind_conversation and meta.before ~= nil
+			local can_talk = svc.session and svc.session.rewind_conversation and meta.before ~= nil
 			local mode = "files"
 			if can_talk then
 				local c = ui.select({
@@ -308,12 +311,12 @@ return {
 				ui.notify("The session changed while /rewind was open — open it again", "warning")
 				return
 			end
-			if mode ~= "files" and ctx.agent and ctx.agent:busy() then
+			if mode ~= "files" and svc.agent and svc.agent:busy() then
 				ui.notify("A turn is running — interrupt it first (Esc), then /rewind", "warning")
 				return
 			end
 			if mode == "summary" then
-				local ok, err, detail = ctx.session:rewind_conversation(meta.before, { summarize = true })
+				local ok, err, detail = svc.session:rewind_conversation(meta.before, { summarize = true })
 				if not ok and not (detail and detail.rewound) then
 					ui.notify("Not rewound: " .. tostring(err), "warning")
 				end
@@ -339,7 +342,7 @@ return {
 			end
 			report(r, pick.label)
 			if mode == "both" then
-				local ok, err = ctx.session:rewind_conversation(meta.before, { text = meta.text })
+				local ok, err = svc.session:rewind_conversation(meta.before, { text = meta.text })
 				if not ok then
 					ui.notify("Files restored, conversation not rewound: " .. tostring(err), "warning")
 				end

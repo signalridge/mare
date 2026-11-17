@@ -2,12 +2,12 @@
 -- part of the `mcp` plugin (plugins/mcp.lua), loaded at the start of its apply (SPEC §3.2.1).
 -- ---- elicitation: a form in the UI; headless always declines (Codex, Claude Code) --
 
-local function elicit(e, client, ev, ctx)
+local function elicit(e, client, ev, ctx, svc)
 	local p = type(ev.params) == "table" and ev.params or {}
 	local function answer(r)
 		pcall(client.respond, client, ev.id, r)
 	end
-	local approvals = ctx and ctx:inject("approvals")
+	local approvals = svc and svc.approvals
 	if approvals then
 		-- no mandatory policy of its own ("ask"): the approval policy's gates and reviewer
 		-- decide; answering lets the request through to the form below

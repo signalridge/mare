@@ -15,7 +15,7 @@ return function(D)
 	local function show_log()
 		local lines = {}
 		local recs = {}
-		if ctx.session then
+		if D.svc.session then
 			for _, kind in ipairs({
 				"permission/preset",
 				"permission/request",
@@ -23,7 +23,7 @@ return function(D)
 				"permission/auto",
 				"permission/grant",
 			}) do
-				for _, r in ipairs(ctx.session:records(kind) or {}) do
+				for _, r in ipairs(D.svc.session:records(kind) or {}) do
 					recs[#recs + 1] = { kind = kind, data = r }
 				end
 			end
@@ -147,8 +147,8 @@ return function(D)
 		end,
 		request = function(_, _, profile, opts)
 			opts = opts or {}
-			assert(ctx.tools, "permission requests require the tools service")
-			return ctx.tools:execute({
+			assert(D.svc.tools, "permission requests require the tools service")
+			return D.svc.tools:execute({
 				id = opts.id or ("permissions-" .. mare.crypto.random_hex(16)),
 				name = "request_permissions",
 				arguments = {

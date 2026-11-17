@@ -4,7 +4,7 @@
 -- conversation read-only and live (session:open_transcript), Esc there comes back here and
 -- Alt+←/→ steps to the previous / next sub-agent (Codex multi_agents.rs:105-111) — only in a
 -- view this plugin opened. Look: Codex structure, Kimi's marks, mare's colours.
-return function(ctx, cfg, store, peers)
+return function(ctx, cfg, store, peers, svc)
 	local M = {}
 	local views = {} -- transcript title -> member key (the views this plugin opened)
 
@@ -254,7 +254,7 @@ return function(ctx, cfg, store, peers)
 	local function watch(m)
 		local title = view_title(m)
 		views[title] = m.key
-		ctx.session:open_transcript(m.path, title, { keys = VIEW_KEYS })
+		svc.session:open_transcript(m.path, title, { keys = VIEW_KEYS })
 	end
 
 	--- the /agents screen; `focus` = the member key (or "peer/<pid>") to start on
@@ -322,7 +322,7 @@ return function(ctx, cfg, store, peers)
 			return
 		end
 		if a.member then
-			if a.member.path and ctx.session then
+			if a.member.path and svc.session then
 				return watch(a.member)
 			end
 			ui.notify(("%s left no transcript (its runner doesn't record one)"):format(a.member.label))

@@ -70,7 +70,6 @@ end
 return {
 	name = "mcp",
 	inject = { "tools" },
-	optional = { "commands", "context", "sandbox", "agent", "llm" },
 	provide = { "mcp" },
 	config_schema = {
 		-- name → { command, args?, env?, cwd? } | { url, headers?, bearer_token?, oauth? } plus
@@ -100,6 +99,8 @@ return {
 		},
 	},
 	apply = function(ctx, cfg)
+		-- the optional services, read on each call (ck2-interface §14.4)
+		local svc = require("mare_lib").followers(ctx, { "agent", "llm", "approvals" })
 		local servers = {} -- name → entry (see new_entry)
 		local owned = {} -- tool name → server, for every tool this plugin registered
 		local loaded_deferred = {} -- tool name → true once found by tool_search
@@ -146,7 +147,7 @@ return {
 
 		local function agent_notify(text)
 			pcall(function()
-				local agent = ctx:inject("agent")
+				local agent = svc.agent
 				if agent then
 					agent:notify(text)
 				end
@@ -158,6 +159,7 @@ return {
 		-- every apply-time registration keeps its place
 		local D = {
 			ctx = ctx,
+			svc = svc,
 			cfg = cfg,
 			servers = servers,
 			owned = owned,
@@ -211,7 +213,9 @@ return {
 				)
 			end
 		end
-		ctx:on_dispose(flush_cache)
+		ctx:effect(function()
+			return flush_cache
+		end, "cleanup")
 
 		D.load_cache, D.pending_cache = load_cache, pending_cache
 		D.elicit = require("mcp.elicit")

@@ -4,15 +4,17 @@ return {
 	name = "approval-review-model",
 	-- in the minimal plugin set (`plugins.preset = "minimal"`, SPEC §5.8.2)
 	tags = { "minimal" },
-	optional = { "approvals", "llm" },
 	config_schema = {
 		name = { type = "string", default = "model", desc = "Name the reviewer registers under." },
 		model = { type = "string", desc = "Model ref used to review approvals." },
 	},
 	apply = function(ctx, cfg)
-		ctx:with_service("approvals", function(approvals)
+		-- the optional llm service, read on each call; the reviewer follows approvals (ck2-interface §14.4)
+		local svc = require("mare_lib").followers(ctx, { "llm" })
+		ctx:inject({ "approvals" }, function(sub)
+			local approvals = sub.approvals
 			local function resolve(cancel)
-				local llm = ctx:inject("llm")
+				local llm = svc.llm
 				if not llm then
 					error("approval review requires an LLM service")
 				end

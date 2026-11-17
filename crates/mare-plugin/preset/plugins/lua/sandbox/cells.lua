@@ -238,8 +238,10 @@ return function(ctx, run)
 	ctx:on("session/changed", function()
 		clear()
 	end)
-	ctx:on_dispose(function()
-		clear()
-	end)
+	ctx:effect(function()
+		return function()
+			clear()
+		end
+	end, "cleanup")
 	return { start = start, wait = wait, list = list, clear = clear }
 end

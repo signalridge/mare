@@ -4,7 +4,6 @@ return {
 	-- in the minimal plugin set (`plugins.preset = "minimal"`, SPEC §5.8.2)
 	tags = { "minimal" },
 	provide = { "approvals" },
-	optional = { "session", "commands", "context" },
 	config_schema = {
 		policy = {
 			type = "union",
@@ -39,6 +38,8 @@ return {
 		review_all = { type = "boolean", default = false, desc = "Require review of every request." },
 	},
 	apply = function(ctx, cfg)
+		-- the optional services, read on each call (ck2-interface §14.4)
+		local svc = require("mare_lib").followers(ctx, { "session", "agent" })
 		local copy = require("mare_lib").copy_deep
 		local policy, revision, reviewers = nil, 0, {}
 		local incarnation = mare.crypto.random_hex(16)
@@ -88,7 +89,7 @@ return {
 			ctx:emit("approval/changed", { policy = copy(policy), revision = revision })
 		end
 		local function restore()
-			local records = ctx.session and ctx.session:records("approval/policy") or {}
+			local records = svc.session and svc.session:records("approval/policy") or {}
 			local last = records[#records]
 			policy = validate((mare.args and mare.args.approval_policy) or (last and last.policy) or default())
 			changed()
@@ -96,8 +97,8 @@ return {
 		local function set(value)
 			value = validate(value)
 			-- Commit before changing effective state. Failed writes cannot authorize anything.
-			if ctx.session then
-				local ok, err = ctx.session:record("approval/policy", { policy = value }, { persist = true })
+			if svc.session then
+				local ok, err = svc.session:record("approval/policy", { policy = value }, { persist = true })
 				if not ok then
 					error("approval policy could not be saved: " .. tostring(err))
 				end
@@ -408,7 +409,7 @@ return {
 			return result
 		end
 		local function current_turn()
-			local agent = ctx:inject("agent")
+			local agent = svc.agent
 			local state = agent and agent:state()
 			return state and state.turn_id or "manual"
 		end
@@ -419,8 +420,8 @@ return {
 			)
 			local captured = revision
 			local function record(kind, value)
-				if ctx.session then
-					local ok, err = ctx.session:record(kind, value)
+				if svc.session then
+					local ok, err = svc.session:record(kind, value)
 					if not ok then
 						error("approval audit could not be saved: " .. tostring(err))
 					end
@@ -584,7 +585,8 @@ return {
 					)
 			end,
 		})
-		ctx:with_service("commands", function(commands)
+		ctx:inject({ "commands" }, function(sub)
+			local commands = sub.commands
 			commands:register("approval", {
 				description = "Independent approval policy: ask / never / untrusted",
 				run = function(args)
