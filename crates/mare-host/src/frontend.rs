@@ -72,6 +72,13 @@ impl Host {
             mare_binding::exec_gate::check_unpoisoned(self.lua())?;
         }
         if self.kernel.listener_count(event) == 0 {
+            // requests are blocked (a core plugin failed) and the agent waits for what failed
+            // (PENDING on the tree): answer as the agent would have, not sent (SPEC §3.3)
+            if matches!(event, "frontend/prompt" | "frontend/continue")
+                && let Some(reason) = self.blocked_reason()
+            {
+                return Ok(serde_json::json!({ "text": "", "error": reason, "not_sent": true }));
+            }
             anyhow::bail!("no plugin implements `{event}` (is the agent plugin disabled?)");
         }
         let v = self.json(&payload)?;

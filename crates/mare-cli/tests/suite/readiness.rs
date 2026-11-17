@@ -178,7 +178,6 @@ async fn a_resumed_session_with_a_disabled_provider_keeps_its_model_and_refuses(
 /// `ctx.provide` runs) — its failure blocks requests like a declared replacement's. A runtime
 /// provide of a service that isn't core still only warns.
 #[tokio::test]
-#[ignore = "CK-2: with llm off the agent waits, and the prompt errors \"no plugin implements frontend/prompt\" before the readiness check answers not_sent (cordis-core, host-side) — owner removes this ignore"]
 async fn an_undeclared_replacement_of_a_core_service_blocks_when_it_fails() {
     local(async {
         let env = TestEnv::new().await;
