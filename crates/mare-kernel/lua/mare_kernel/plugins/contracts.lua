@@ -9,6 +9,7 @@
 -- guarded value. The guard wraps at provide time (A1): `inject`, `get` and property reads all reach
 -- the same value, nothing hooks `internal/get`. Unloading the provider withdraws all three.
 local cordis = require("cordis")
+local symbols = require("cordis.symbols")
 
 local UNLOADING, DISPOSED = 5, 4
 
@@ -92,8 +93,19 @@ local function guarded(name, view, registrations, live, impl)
 		__index = function(_, k)
 			-- cordis reads its own symbol keys (`cordis.tracker`, ...) off service values: they are
 			-- not part of any contract and must not reach the guard
-			if type(k) ~= "string" then
+			if symbols.isSymbol(k) then
 				return nil
+			end
+			-- a contract declares methods by name: any other key is refused, never read from the
+			-- provider (a peer must not reach `impl[1]` or `impl[true]`)
+			if type(k) ~= "string" then
+				error(
+					setmetatable({
+						code = "invalid_arguments",
+						message = ("service `%s`: a %s key is not a method of its contract"):format(name, type(k)),
+					}, ERROR),
+					0
+				)
 			end
 			local v = view[k]
 			if type(v) ~= "function" or not wrap[k] then
