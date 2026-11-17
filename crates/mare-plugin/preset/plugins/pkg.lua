@@ -29,7 +29,6 @@ return {
 	startup = "deferred",
 	provide = { "pkg" },
 	inject = { "ui" },
-	optional = { "commands" },
 	config_schema = {
 		watch_ms = { type = "integer", default = 2000, desc = "Poll interval of the package watcher." },
 	},
@@ -48,7 +47,8 @@ return {
 		function pkg.all_news(_)
 			return news.all_news()
 		end
-		ctx:provide("pkg", pkg)
+		-- a mare.Service (SPEC 3.2, CK-3)
+		require("mare_lib").service(ctx, "pkg", pkg)
 
 		-- registered while the optional `commands` service is up (a child fiber on the cordis tree)
 		ctx:inject({ "commands" }, function(ctx)

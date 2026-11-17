@@ -218,7 +218,7 @@ function M.parse(args)
 	return { kind = "custom", text = args }
 end
 
-function M.create(ctx, cfg)
+function M.create(ctx, cfg, svc)
 	local running = nil -- the reviewer's handle while it runs (one at a time)
 
 	-- Esc / Ctrl+C stop a running review (before the ui plugin's interrupt handling)
@@ -241,7 +241,8 @@ function M.create(ctx, cfg)
 		if not req then
 			return nil, err
 		end
-		local m = ctx.llm and ctx.llm:current()
+		local llm = svc.llm()
+		local m = llm and llm:current()
 		if not m then
 			return nil, "no model — /login, then /model"
 		end
@@ -251,7 +252,7 @@ function M.create(ctx, cfg)
 				prompt = req.prompt,
 				system = RUBRIC,
 				model = m.ref,
-				effort = ctx.llm:effort(),
+				effort = llm:effort(),
 				tools = cfg.tools,
 				label = "review",
 				-- read-only preset, with the permissions plugin on even when it's off here

@@ -88,7 +88,7 @@ async fn news_is_shown_once_after_an_upgrade_and_not_on_a_fresh_install() {
         let h = env.host().no_session().build().await;
         global(&h, "P", h.service_table("pkg").unwrap());
         // fresh install: versions recorded, nothing shown
-        let shown: Vec<String> = eval(&h, "return P:news(nil)").await;
+        let shown: Vec<String> = eval(&h, "return P:news()").await;
         assert!(shown.is_empty(), "{shown:?}");
         // pretend both were older: their sections show once
         let state = env.home.path().join("state/news.json");
@@ -96,10 +96,10 @@ async fn news_is_shown_once_after_an_upgrade_and_not_on_a_fresh_install() {
         seen["seen"]["mare"] = json!("0.0.1");
         seen["seen"]["extra:tools.docs"] = json!("1.0.0");
         std::fs::write(&state, seen.to_string()).unwrap();
-        let shown: Vec<String> = eval(&h, "return P:news(nil)").await;
+        let shown: Vec<String> = eval(&h, "return P:news()").await;
         assert!(shown.iter().any(|s| s.starts_with("What's new in mare ")), "{shown:?}");
         assert!(shown.iter().any(|s| s == "What's new in tools.docs 1.1.0"), "{shown:?}");
-        let again: Vec<String> = eval(&h, "return P:news(nil)").await;
+        let again: Vec<String> = eval(&h, "return P:news()").await;
         assert!(again.is_empty(), "shown once: {again:?}");
         h.shutdown().await;
     })

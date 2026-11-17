@@ -52,8 +52,8 @@ local function file_node(cfg, f, only)
 	return ui.Lines({ head, body, ui.Gap and ui.Gap(1) or ui.Line({}) })
 end
 
-local function journal_turns(ctx)
-	local ch = ctx.changes
+local function journal_turns(svc)
+	local ch = svc.changes()
 	if not ch then
 		return nil, "the changes plugin is off"
 	end
@@ -139,13 +139,13 @@ local function show_all_turns(cfg, list, only)
 	show_files(cfg, "this session, per turn", files, only, notes)
 end
 
-function M.create(ctx, cfg)
+function M.create(ctx, cfg, svc)
 	local last = nil
 	return function(only)
 		local items, acts = {}, {}
 		local list = {}
 		if table.find(cfg.scopes, "turns") or table.find(cfg.scopes, "session") then
-			list = journal_turns(ctx) or {}
+			list = journal_turns(svc) or {}
 			if #list > 0 then
 				items[#items + 1] = { label = "mare's edits, per turn", header = true }
 				for i = #list, 1, -1 do

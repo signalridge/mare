@@ -5,7 +5,6 @@
 return {
 	name = "shell-mode",
 	inject = { "tools" },
-	optional = { "agent" },
 	config_schema = {
 		timeout_ms = { type = "integer", default = 600000, desc = "Timeout of a `!cmd` command." },
 		-- what the model sees of the output (middle-truncated beyond this)
@@ -27,6 +26,8 @@ return {
 		},
 	},
 	apply = function(ctx, cfg)
+		-- the optional agent service, read on each call (ck2-interface §14.4)
+		local agent_svc = require("mare_lib").follow(ctx, "agent")
 		local U = mare.ui
 
 		-- `!` / `!!` on an empty input enter shell mode only while this plugin says so; the look
@@ -38,9 +39,11 @@ return {
 				border = "MareAccent",
 			},
 		})
-		ctx:on_dispose(function()
-			U.editor_config({ shell = false })
-		end)
+		ctx:effect(function()
+			return function()
+				U.editor_config({ shell = false })
+			end
+		end, "shell-mode editor")
 
 		-- the running `!cmd`s: Esc / Ctrl+C abort them (SPEC §6.8.1 row 8: pi abortBash) — SIGINT to
 		-- the process group, then SIGTERM, then SIGKILL; a second Ctrl+C forces the kill
@@ -88,7 +91,8 @@ return {
 					U.working(nil)
 				end
 				show(cmd, out, code, private)
-				if private or not ctx.agent then
+				local agent = agent_svc()
+				if private or not agent then
 					return
 				end
 				local body = mare.text.truncate(
@@ -100,11 +104,11 @@ return {
 					code,
 					body
 				)
-				if ctx.agent:busy() then
+				if agent:busy() then
 					-- mid-run: deliver after the current tool results, like a steer message
-					ctx.agent:steer(xml)
+					agent:steer(xml)
 				else
-					ctx.agent:append({ role = "user", shell = true, content = { { type = "text", text = xml } } })
+					agent:append({ role = "user", shell = true, content = { { type = "text", text = xml } } })
 				end
 			end)
 		end, { priority = 50 })

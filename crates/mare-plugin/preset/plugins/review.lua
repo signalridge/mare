@@ -23,7 +23,6 @@ return {
 	startup = "deferred",
 	provide = { "review" },
 	inject = { "ui" },
-	optional = { "session", "commands", "changes", "llm" },
 	config_schema = {
 		key = { type = "string", default = "<C-r>", desc = "Key that opens the review." },
 		collapse_lines = {
@@ -56,9 +55,12 @@ return {
 		},
 	},
 	apply = function(ctx, cfg)
-		local viewer = require("review.viewer").create(ctx, cfg)
+		-- the optional services, read on each call (ck2-interface §14.4); commands is a follower below
+		local follow = require("mare_lib").follow
+		local svc = { changes = follow(ctx, "changes"), llm = follow(ctx, "llm") }
+		local viewer = require("review.viewer").create(ctx, cfg, svc)
 		local runner = require("review.runner")
-		local run_review = runner.create(ctx, cfg)
+		local run_review = runner.create(ctx, cfg, svc)
 
 		local review = {}
 		--- run(target) -> findings | nil, err. target: {kind = "uncommitted"} | {kind = "commit",
@@ -69,7 +71,8 @@ return {
 		function review.viewer(_, _, only)
 			return viewer(only)
 		end
-		ctx:provide("review", review)
+		-- a mare.Service (SPEC 3.2, CK-3)
+		require("mare_lib").service(ctx, "review", review)
 
 		if cfg.key and cfg.key ~= "" then
 			ctx.ui:key(cfg.key, function()

@@ -445,7 +445,7 @@ async fn review_runs_a_read_only_session_over_uncommitted_changes_or_a_commit() 
         let h = env.host().faux(json!([])).build().await;
         expose(&h);
         global(&h, "R", h.service_table("review").unwrap());
-        let text: String = eval(&h, r#"return R:run(nil, { kind = "uncommitted" })"#).await;
+        let text: String = eval(&h, r#"return R:run({ kind = "uncommitted" })"#).await;
         assert!(text.contains("staged, unstaged, and untracked"), "{text}");
         assert!(
             text.contains("+two") && text.contains("brand-new.txt") && text.contains("+untracked content"),
@@ -456,10 +456,10 @@ async fn review_runs_a_read_only_session_over_uncommitted_changes_or_a_commit() 
         let head = fixture_git(&env.cwd).args(["rev-parse", "HEAD"]).output().unwrap();
         let sha = String::from_utf8_lossy(&head.stdout).trim().to_string();
         global(&h, "SHA", sha[..10].to_string());
-        let text: String = eval(&h, r#"return R:run(nil, { kind = "commit", sha = SHA })"#).await;
+        let text: String = eval(&h, r#"return R:run({ kind = "commit", sha = SHA })"#).await;
         assert!(text.contains(&sha) && text.contains("first commit") && text.contains("+one"), "{text}");
         // nothing to review / a bad commit: an error, no session
-        let err: String = eval(&h, r#"local _, e = R:run(nil, { kind = "commit", sha = "nope" }) return e"#).await;
+        let err: String = eval(&h, r#"local _, e = R:run({ kind = "commit", sha = "nope" }) return e"#).await;
         assert!(err.contains("no such commit"), "{err}");
         h.shutdown().await;
     })
