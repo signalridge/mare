@@ -191,8 +191,18 @@ pub(crate) fn start_failures(kernel: &Kernel) -> Vec<PluginFailure> {
         kernel.plugin_status().into_iter().filter(|(name, _, active)| !active && !kernel.deferred_waiting(name))
     {
         let prefix = format!("plugin {name} ");
-        let error = problems.iter().rev().find_map(|p| p.strip_prefix(&prefix)).unwrap_or("failed: unknown error");
-        let error = error.to_string();
+        let error = match problems.iter().rev().find_map(|p| p.strip_prefix(&prefix)) {
+            Some(recorded) => recorded.to_string(),
+            // a PENDING plugin waits for a service it injects (#8: not started, not failed) — also
+            // after a reload, which records no problem for it: name what it waits for, as startup does
+            None => match kernel.plugin_missing(&name).as_slice() {
+                [] => "failed: unknown error".to_string(),
+                missing => format!(
+                    "not started: required service {} is not available",
+                    missing.iter().map(|m| format!("`{m}`")).collect::<Vec<_>>().join(", ")
+                ),
+            },
+        };
         // "plugin <name> not started: …" (a missing dependency) or "… failed: …" (`apply`)
         let (phase, error) = match error.strip_prefix("not started: ") {
             Some(rest) => ("start", rest.to_string()),

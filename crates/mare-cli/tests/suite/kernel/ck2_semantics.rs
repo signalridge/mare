@@ -116,6 +116,43 @@ async fn a_taken_slot_refuses_a_second_provide_and_nothing_falls_back() {
     .await
 }
 
+/// #8 (cordis-core 60fc5c1c/f469739e, boot.lua reload): a plugin that was running and is
+/// reloaded onto a definition whose inject nobody provides is left PENDING, not failed and not put
+/// back on its old definition; the reload's notices name what it waits for (what `/reload` shows),
+/// and it starts on the new definition once a provider appears.
+#[tokio::test]
+async fn a_running_plugin_reloaded_onto_a_missing_inject_waits_and_resumes_with_its_provider() {
+    local(async {
+        let env = TestEnv::new().await;
+        write_plugin(&env, "needs", r#"return { name = "needs", apply = function(ctx) mare._needs = "v1" end }"#);
+        let h = host(&env).await;
+        assert_eq!(eval::<Option<String>>(&h, "return mare._needs").await.as_deref(), Some("v1"));
+
+        exec(&h, "mare._needs = nil").await;
+        write_plugin(
+            &env,
+            "needs",
+            r#"return { name = "needs", inject = { "echo" }, apply = function(ctx) mare._needs = "v2:" .. ctx.echo:who() end }"#,
+        );
+        let out = h.reload_all().await.unwrap();
+        let notices = out["notices"].to_string();
+        assert!(notices.contains("plugin needs is waiting for echo"), "the reload names what it waits for: {notices}");
+        assert!(!notices.contains("failed"), "waiting is not a failure: {notices}");
+        assert_eq!(
+            eval::<Option<String>>(&h, "return mare._needs").await,
+            None,
+            "neither the new definition (no provider) nor the old one (not a failure) runs"
+        );
+
+        write_plugin(&env, "echo-a", ECHO_A);
+        h.reload_all().await.unwrap();
+        let after: Option<String> = eval(&h, "return mare._needs").await;
+        h.shutdown().await;
+        assert_eq!(after.as_deref(), Some("v2:a"), "it starts on the new definition once the provider is there");
+    })
+    .await
+}
+
 const NEEDS_ECHO: &str = r#"return { name = "needs-echo", inject = { "echo" }, apply = function(ctx)
   mare._needs = ctx.echo:who()
 end }"#;
