@@ -124,12 +124,10 @@ return function(D)
 			end
 		end
 		local ev = verb == "edit" and "fs/edit-intent" or "fs/write-intent"
-		if ctx:has_listeners(ev) then
-			local v =
-				ctx:policy(ev, { path = path, tool = tool, exists = cur ~= nil, observation = observed[obs_key(path)] })
-			if v.decision ~= "allow" then
-				return nil, ("%s %s: %s"):format(tool, short_path(path), v.reason or "refused by policy")
-			end
+		local v =
+			ctx:policy(ev, { path = path, tool = tool, exists = cur ~= nil, observation = observed[obs_key(path)] })
+		if v.decision ~= "allow" then
+			return nil, ("%s %s: %s"):format(tool, short_path(path), v.reason or "refused by policy")
 		end
 		return { version = cur, data = data }
 	end
