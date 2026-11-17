@@ -153,6 +153,30 @@ pub(super) fn subscribe(conn: &Rc<Conn>, id: &str, hook: &proto::HookSpec) -> Re
     }
 }
 
+/// A remote policy hook on the tree: a voter registered with the policy service from the
+/// connection's fiber (`rpc:voter`); returns its dispose.
+pub(super) fn subscribe_policy(
+    conn: &Rc<Conn>,
+    id: &str,
+    hook: &proto::HookSpec,
+) -> Result<mlua::Value, (i64, String)> {
+    let rpc = rpc_service(conn).ok_or_else(|| (codes::INTERNAL_ERROR, "the rpc host plugin is not running".into()))?;
+    let call = invoker(conn).map_err(|e| (codes::INTERNAL_ERROR, e.to_string()))?;
+    let pcall: Function = conn.host.lua().globals().get("pcall").map_err(|e| (codes::INTERNAL_ERROR, e.to_string()))?;
+    let (ok, value): (bool, mlua::Value) = pcall
+        .call((call, rpc, "voter", conn.ctx_id, id, hook.event.as_str(), hook.prepend))
+        .map_err(|e| (codes::INTERNAL_ERROR, e.to_string()))?;
+    match (ok, value) {
+        (true, disposer @ (mlua::Value::Function(_) | mlua::Value::Table(_))) => Ok(disposer),
+        (false, mlua::Value::Table(error)) => {
+            let code: String = error.get("code").unwrap_or_default();
+            let message: String = error.get("message").unwrap_or_default();
+            Err((if code == "invalid_arguments" { codes::INVALID_PARAMS } else { codes::INTERNAL_ERROR }, message))
+        }
+        (_, other) => Err((codes::INTERNAL_ERROR, format!("rpc:voter returned {other:?}"))),
+    }
+}
+
 /// `hooks.next { next_id }`: the inner value of this connection's remote waterfall step.
 pub(super) async fn next(conn: &Rc<Conn>, params: proto::HooksNextParams) -> Result<J, (i64, String)> {
     if !mare_kernel::Kernel::cordis_tree() {

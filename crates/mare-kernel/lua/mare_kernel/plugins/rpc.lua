@@ -162,6 +162,28 @@ function RpcService:provide(id, name, impl, options)
 	end)
 end
 
+---A remote voter (`hooks.subscribe { mode = "policy" }`): registered with the policy service from the
+---connection's context (it goes with the connection); its vote is the answer to one `hook.call`.
+---A failed, timed-out or disconnected call is a deny, like any voter (the policy fold).
+function RpcService:voter(id, hook, point, prepend)
+	local ctx = self.contexts[id]
+	if not ctx then
+		fail("inactive_ctx", "the connection is closed")
+	end
+	local policy = ctx:get("policy")
+	if not policy then
+		fail("unavailable", "the policy host plugin is not running")
+	end
+	local rpc = self.prims.rpc
+	return self.prims.owner.enter(id, function()
+		return policy:voter(point, function(...)
+			local reply =
+				rpc.request(id, "hook.call", { hook = hook, event = point, mode = "policy", args = args(...) })
+			return reply and reply.value
+		end, { prepend = prepend == true })
+	end)
+end
+
 ---`hooks.next { next_id }`: run the inner part of a remote waterfall step once, return its value.
 function RpcService:next(id, next_id)
 	local slots = self.nexts[id]

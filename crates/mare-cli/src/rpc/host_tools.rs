@@ -318,7 +318,7 @@ pub(super) fn subscribe_hooks_batch(
     // Rust engine until the policy service replaces it)
     if mare_kernel::Kernel::cordis_tree() {
         let mut tree: Vec<(String, mlua::Value)> = vec![];
-        let mut engine: Vec<(String, u64)> = vec![];
+        let engine: Vec<(String, u64)> = vec![];
         let undo = |tree: Vec<(String, mlua::Value)>, engine: Vec<(String, u64)>| {
             for (_, disposer) in tree.into_iter().rev() {
                 super::tree_hooks::dispose(conn, disposer);
@@ -330,11 +330,12 @@ pub(super) fn subscribe_hooks_batch(
         for h in hooks {
             let id = alloc_reg_id(conn, "hook");
             if h.mode == proto::HookMode::Policy {
-                match subscribe_hook(conn, h) {
-                    Ok(listener_id) => engine.push((id, listener_id)),
+                // a voter of the policy service, from the connection's fiber (batch-10 §2.4.3)
+                match super::tree_hooks::subscribe_policy(conn, &id, &h) {
+                    Ok(dispose) => tree.push((id, dispose)),
                     Err(err) => {
                         undo(tree, engine);
-                        return Err((codes::INTERNAL_ERROR, err.to_string()));
+                        return Err(err);
                     }
                 }
             } else {
