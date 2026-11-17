@@ -58,9 +58,12 @@ async fn public_output_registry_routes_owned_backends_and_withdraws_disposed_one
             assert(not pcall(broken.read, "producer", invalid_ref.handle))
             withdraw()
             assert(table.concat(changes, "|") == "archive:registered|archive:removed|archive:registered|archive:removed|broken:registered|broken:removed")
+            -- a raw handle of the default spill store reads through output (flip batch: plugin
+            -- producers return raw handles); removing stays with its producer
             local bare = mare.spill.save("producer", "bare text")
-            assert(not pcall(output.read, output, "producer", bare.handle))
-            assert(not pcall(output.read_bytes, output, "producer", bare.handle))
+            assert(output:read("producer", bare.handle).content == "bare text")
+            assert(output:read_bytes("producer", bare.handle).bytes == "bare text")
+            assert(not pcall(output.read, output, "other", bare.handle))
             assert(not pcall(output.remove, output, "producer", bare.handle))
             mare.spill.remove("producer", bare.handle)
             return true
@@ -573,4 +576,95 @@ async fn rich_spill_metadata_and_retrieval_hint_preserve_owner_isolation() {
         h.shutdown().await;
     })
     .await
+}
+
+/// A raw `mare.spill` handle (what a producer gets from `mare.spill.save` / `save_bytes`) is read
+/// through the output service and the UI's output image resolver like an `output:v1:` locator;
+/// the handle stays opaque to the caller (flip batch: plugin producers return raw spill handles).
+#[tokio::test]
+async fn raw_spill_handles_read_through_the_output_service_and_ui_images() {
+    local(async {
+        let env = TestEnv::new().await;
+        // an ephemeral session: the image resolver below reads outside any tool call
+        let h = env.host().no_session().build().await;
+        expose(&h);
+        exec(
+            &h,
+            r#"
+            local info = S:info()
+            BYTES = "\0\255\137PNG raw spill bytes"
+            local text = mare.spill.save(info.id, "raw spill text")
+            local bin = mare.spill.save_bytes(info.id, BYTES)
+            local output = C:inject("output")
+            assert(output:read(info.id, text.handle).content == "raw spill text")
+            local page = output:read_bytes(info.id, bin.handle)
+            assert(page.bytes == BYTES and not page.more, "bytes differ")
+            -- the session owner is still enforced (by mare.spill)
+            assert(not pcall(output.read, output, "other-session", text.handle))
+            IMAGE = C.ui:artifact_image({ session_id = info.id, handle = bin.handle,
+                sha256 = mare.crypto.sha256(BYTES), width = 4, height = 2 }).resource
+            "#,
+        )
+        .await;
+        let value: mlua::Table = h.lua().globals().get("IMAGE").unwrap();
+        let reference = mare_shared::image_resource::Reference::new(
+            value.get("resolver_id").unwrap(),
+            value.get("key").unwrap(),
+            4,
+            2,
+        )
+        .unwrap();
+        let loaded = tokio::task::spawn_blocking(move || reference.load()).await.unwrap().unwrap();
+        assert_eq!(&loaded[..], b"\0\xff\x89PNG raw spill bytes");
+        h.shutdown().await;
+    })
+    .await;
+}
+
+/// `output.read` / `output.readBytes` over RPC accept a raw spill handle (Mermaid's artifact
+/// images, read_spill's large events).
+#[test]
+fn raw_spill_handles_read_over_rpc() {
+    use base64::Engine as _;
+    use serde_json::json;
+    use std::collections::BTreeMap;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let work = tmp.path().join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let script = tmp.path().join("faux.json");
+    std::fs::write(&script, serde_json::to_string(&json!([{ "text": "owner" }])).unwrap()).unwrap();
+    let home = tmp.path().join("home");
+    std::fs::create_dir_all(home.join("config/plugins")).unwrap();
+    // a producer that returns the raw handle of mare.spill.save_bytes, like the migrated plugins
+    std::fs::write(
+        home.join("config/plugins/raw-producer.lua"),
+        r#"return {name="raw-producer",inject={"session"},provide={"raw-producer"},contracts={["raw-producer"]={methods={save={doc="save",expose="both",
+    params={type="object",properties={data={type="string"}},required={"data"},additionalProperties=false},
+    order={"data"},result={type="string"}}}}},apply=function(ctx)
+    ctx:provide("raw-producer", {save=function(_, _, data)
+        return mare.spill.save_bytes(ctx.session:info().id, data).handle
+    end})
+end}
+"#,
+    )
+    .unwrap();
+    let env = BTreeMap::from([
+        ("MARE_HOME".to_string(), home.display().to_string()),
+        ("MARE_FAUX_SCRIPT".to_string(), script.display().to_string()),
+    ]);
+    let mut client = crate::common::rpc::RpcClient::spawn(&["--rpc", "--yolo", "--model", "faux/echo"], &env, &work);
+    client.call("initialize", json!({ "protocolVersion": "2.0", "capabilities": { "services": true } }));
+    client.call("prompt", json!({ "text": "create persistent session", "wait": true }));
+    let handle = client.call(
+        "services.call",
+        json!({ "service": "raw-producer", "method": "save", "arguments": { "data": "raw text" } }),
+    );
+    let handle = handle.as_str().expect("handle").to_owned();
+    let page = client.call("output.readBytes", json!({ "handle": handle }));
+    let bytes = base64::engine::general_purpose::STANDARD.decode(page["data"].as_str().unwrap()).unwrap();
+    assert_eq!(bytes, b"raw text", "{page}");
+    let text = client.call("output.read", json!({ "handle": handle }));
+    assert_eq!(text["content"], json!("raw text"), "{text}");
+    client.shutdown_and_wait();
 }

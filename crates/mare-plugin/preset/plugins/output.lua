@@ -134,11 +134,22 @@ return {
 		function service.save_bytes(_, _, owner, content, opts)
 			return save("save_bytes", owner, content, opts)
 		end
+		-- a raw mare.spill handle (what a producer gets from mare.spill.save / save_bytes): the default
+		-- spill store reads it and enforces its session owner
+		local function spilled(handle)
+			return type(handle) == "string" and handle:sub(1, #PREFIX) ~= PREFIX
+		end
 		function service.read(_, _, owner, handle, opts)
+			if spilled(handle) then
+				return mare.spill.read(owner, handle, strip_backend(opts))
+			end
 			local name, raw = unpack_handle(handle)
 			return backend(name).read(owner, raw, strip_backend(opts) or {})
 		end
 		function service.read_bytes(_, _, owner, handle, opts)
+			if spilled(handle) then
+				return mare.spill.read_bytes(owner, handle, strip_backend(opts))
+			end
 			local name, raw = unpack_handle(handle)
 			return backend(name).read_bytes(owner, raw, strip_backend(opts) or {})
 		end
