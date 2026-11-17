@@ -39,12 +39,12 @@ async fn vercel_ai_anthropic_refusal_and_fallback_fixtures() {
         let h = provider_host(&mut env, &server, json!({ "plugins": { "llm": { "retries": 0 } } })).await;
 
         let refusal = ask(&h, "anthropic/claude-sonnet-5-5").await;
-        // Note: mare maps Anthropic `stop_reason: "refusal"` to `stop_reason: "filtered"`
-        // with a generic refusal error message (upstream pi/vercel-ai preserve `stop_details.explanation`).
+        // mare maps Anthropic `stop_reason: "refusal"` to `stop_reason: "filtered"` and, like
+        // pi/vercel-ai, surfaces `stop_details.explanation` as the error text.
         assert_eq!(refusal["stop_reason"], "filtered", "{refusal}");
         assert!(
-            refusal["error"].as_str().is_some_and(|e| e.contains("refusal")),
-            "expected refusal in error: {refusal}"
+            refusal["error"].as_str().is_some_and(|e| e.contains("was blocked under Anthropic's Usage Policy")),
+            "expected stop_details.explanation in error: {refusal}"
         );
 
         let fallback = ask(&h, "anthropic/claude-sonnet-5-5").await;
@@ -309,7 +309,9 @@ async fn pi_mono_and_codex_openai_responses_error_fixtures() {
 
         let err_429 = ask(&h, "openai/gpt-6.1-terra").await;
         assert_eq!(err_429["stop_reason"], "error", "{err_429}");
-        assert_eq!(err_429["error_kind"], "rate_limit", "{err_429}");
+        // subscription_sharing_usage_limit_exceeded is a non-retryable quota (pi
+        // openai-responses-usage-limit.test.ts:40-49; Codex UsageLimitReached), not a rate limit.
+        assert_eq!(err_429["error_kind"], "quota", "{err_429}");
         assert!(err_429["error"].as_str().is_some_and(|e| e.contains("Usage limit reached.")), "{err_429}");
 
         let err_failed = ask(&h, "openai/gpt-6.1-terra").await;
