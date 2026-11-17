@@ -79,7 +79,9 @@ return function(D)
 		end
 		return true
 	end
-	ctx:on_dispose(close_file)
+	ctx:effect(function()
+		return close_file
+	end, "session file")
 
 	local sw = require("session.store_switch")({
 		D = D,
@@ -502,12 +504,14 @@ return function(D)
 	end
 	local writer_tx, writer_rx = mare.task.channel()
 	local pending, writer_closed = {}, false
-	ctx:on_dispose(function()
-		writer_closed = true
-		for req in pairs(pending) do
-			req.reply:send(table.pack(false, "session writer was disposed"))
+	ctx:effect(function()
+		return function()
+			writer_closed = true
+			for req in pairs(pending) do
+				req.reply:send(table.pack(false, "session writer was disposed"))
+			end
 		end
-	end)
+	end, "session writer queue")
 	local function host_valid(owner)
 		return not writer_closed
 			and not poison_reason()

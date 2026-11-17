@@ -283,7 +283,7 @@ return function(D)
 			else
 				local where = type(raw) == "table" and raw._where
 				problems["config:" .. i] = ("mare.params%s: %s"):format(where and (" (" .. where .. ")") or "", err)
-				ctx:log("warn", problems["config:" .. i])
+				mare.log("warn", problems["config:" .. i])
 			end
 		end
 		version = version + 1

@@ -15,7 +15,7 @@ return function(D)
 		end)
 	end
 	local function snapshot()
-		local session = ctx:inject("session")
+		local session = D.follow.session()
 		local records = session and session:records("agent/step-state") or {}
 		local record = records[#records]
 		return record and record.states or {}
@@ -197,7 +197,7 @@ return function(D)
 					if participant.failure == "required" then
 						return nil, tostring(value)
 					end
-					ctx:log("warn", "step participant " .. name .. " deferred: " .. tostring(value))
+					mare.log("warn", "step participant " .. name .. " deferred: " .. tostring(value))
 				elseif value ~= nil then
 					if participant.output == "transaction" then
 						local valid, candidate = pcall(function()
@@ -260,7 +260,7 @@ return function(D)
 							if participant.failure == "required" then
 								return nil, tostring(candidate)
 							end
-							ctx:log("warn", "step transaction deferred: " .. tostring(candidate))
+							mare.log("warn", "step transaction deferred: " .. tostring(candidate))
 						else
 							for _, message in ipairs(candidate) do
 								disclosures[#disclosures + 1] = message
@@ -279,7 +279,7 @@ return function(D)
 			return nil, "aborted"
 		end
 		if changed then
-			local session = ctx:inject("session")
+			local session = D.follow.session()
 			if not session then
 				return nil, "session service is unavailable for step state"
 			end
@@ -303,7 +303,7 @@ return function(D)
 				if required then
 					return nil, tostring(err)
 				end
-				ctx:log("warn", "step state deferred: " .. tostring(err))
+				mare.log("warn", "step state deferred: " .. tostring(err))
 				disclosures = {}
 			else
 				if on_commit then

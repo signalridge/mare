@@ -154,7 +154,7 @@ return function(D)
 					pcall(mare.fs.write, mdev_path, mare.json.encode(c), { atomic = true })
 				end
 			elseif not ok or not (r and r.ok) then
-				ctx:log("info", "models.dev: " .. tostring(ok and r.status or r))
+				mare.log("info", "models.dev: " .. tostring(ok and r.status or r))
 			end
 		end
 		mdev_mem = c
@@ -263,7 +263,7 @@ return function(D)
 				local ok, res = pcall(llm.refresh_models, llm, caller, name)
 				out[name] = ok and res or tostring(res)
 				if not ok then
-					ctx:log("info", ("model catalogue %s: %s"):format(name, tostring(res)))
+					mare.log("info", ("model catalogue %s: %s"):format(name, tostring(res)))
 				end
 			end
 		end

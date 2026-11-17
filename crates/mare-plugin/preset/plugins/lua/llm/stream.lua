@@ -24,7 +24,7 @@ return function(D)
 		for k, v in pairs(req) do
 			copy[k] = v
 		end
-		local session = ctx:inject("session")
+		local session = D.follow.session()
 		local info = session and session.info and session:info() or nil
 		copy._usage_owner = info and info.id or nil
 		copy._usage_at = info and info.leaf or nil
@@ -177,7 +177,7 @@ return function(D)
 			-- every request of a session carries its id, auxiliary ones (summaries, titles)
 			-- included: providers key per-session headers on it (opencode Go `x-opencode-session`)
 			if copy.session_id == nil then
-				local S = ctx:inject("session")
+				local S = D.follow.session()
 				local info = S and S.info and S:info()
 				copy.session_id = info and info.id or nil
 			end
@@ -293,7 +293,7 @@ return function(D)
 		-- a state directory that can't be written degrades the guard, not every request
 		local guarded, crashes = pcall(mare.crash.begin, fp)
 		if not guarded then
-			ctx:log("warn", "crash guard unavailable, request sent unguarded: " .. tostring(crashes))
+			mare.log("warn", "crash guard unavailable, request sent unguarded: " .. tostring(crashes))
 			crashes = 0
 		else
 			inflight[fp] = (inflight[fp] or 0) + 1
@@ -314,7 +314,7 @@ return function(D)
 			-- not sent: end the mark (evictable, no extra crash next time) but keep the count
 			local okr, rerr = pcall(mare.crash.release, fp)
 			if not okr then
-				ctx:log("warn", "crash guard: " .. tostring(rerr))
+				mare.log("warn", "crash guard: " .. tostring(rerr))
 			end
 			if guarded then
 				ended()
@@ -331,7 +331,7 @@ return function(D)
 			if req.on_attempt then
 				local okr, perr = pcall(req.on_attempt, next_attempt_num)
 				if not okr then
-					ctx:log("warn", "on_attempt failed before a retry: " .. err_text(perr))
+					mare.log("warn", "on_attempt failed before a retry: " .. err_text(perr))
 				end
 				if not okr or perr == false then
 					return failed({ message = "session write failed before a retry", kind = "persist" }, "persist")
@@ -559,7 +559,7 @@ return function(D)
 			-- written releases it (dispose above)
 			local okf, ferr = pcall(mare.crash.finish, fp)
 			if not okf then
-				ctx:log("warn", "crash guard: " .. tostring(ferr))
+				mare.log("warn", "crash guard: " .. tostring(ferr))
 			end
 			ended()
 		end
@@ -632,7 +632,7 @@ return function(D)
 				local why = res.error_kind or "error"
 				ctx:emit("llm/fallback", { from = first and first.ref, to = m.ref, reason = why, error = res.error })
 				local note = ("%s failed (%s) — answering with %s"):format(first and first.ref or "?", why, m.ref)
-				ctx:log("warn", note)
+				mare.log("warn", note)
 				if mare.ui.connected() then
 					mare.ui.notify(note, "warning")
 				end

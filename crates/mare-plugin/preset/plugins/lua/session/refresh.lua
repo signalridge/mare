@@ -33,7 +33,7 @@ return function(ctx, warn_unsupported)
 		repeat
 			ok, r = pcall(mare.store.index_reconcile)
 			if not ok then
-				ctx:log("warn", "session index not reconciled: " .. tostring(r))
+				mare.log("warn", "session index not reconciled: " .. tostring(r))
 				r = nil
 				break
 			end

@@ -178,10 +178,12 @@ return function(D)
 			end,
 		}
 	end
-	ctx:on_dispose(function()
-		for _, claim in pairs(claims) do
-			finish(claim, nil, "session operation owner was disposed")
+	ctx:effect(function()
+		return function()
+			for _, claim in pairs(claims) do
+				finish(claim, nil, "session operation owner was disposed")
+			end
 		end
-	end)
+	end, "session operation claims")
 	return { prepare = prepare }
 end

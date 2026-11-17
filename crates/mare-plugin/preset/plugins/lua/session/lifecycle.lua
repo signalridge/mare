@@ -557,7 +557,7 @@ return function(D)
 				add({ type = "model", model = ev.model.ref, effort = effort, at = S.leaf or false }, S.file ~= nil)
 			if not ok then
 				-- not fatal (the next resume picks the default model), but never silent
-				ctx:log("warn", "model switch not recorded in the session: " .. tostring(err))
+				mare.log("warn", "model switch not recorded in the session: " .. tostring(err))
 			end
 		end
 	end)

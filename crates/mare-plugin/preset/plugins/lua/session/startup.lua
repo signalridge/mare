@@ -180,7 +180,7 @@ return function(D)
 			if interactive and mare.mode ~= "tui" then
 				ui.notify(err, "warning")
 			else
-				ctx:log("warn", err)
+				mare.log("warn", err)
 			end
 			return
 		end

@@ -40,6 +40,8 @@ return function(D)
 		if not browser then
 			browser = require("session.browser")({
 				ctx = ctx,
+				-- the plugin's own implementation (called as (impl, caller, ...)), not its service
+				session = session,
 				cfg = D.cfg,
 				refresh = index_refresh(),
 				state = S,

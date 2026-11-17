@@ -277,7 +277,7 @@ return function(D)
 		-- compaction (SPEC §5.5.1) and retry — at most `max_overflow_compactions` rounds in
 		-- a row, then stop with an error
 		-- (compact injects agent, so it's looked up at call time, not declared as a dependency)
-		local K = msg.stop_reason == "error" and msg.error_kind == "context_overflow" and ctx:inject("compact")
+		local K = msg.stop_reason == "error" and msg.error_kind == "context_overflow" and D.follow.compact()
 		if K then
 			local max_rounds = cfg.max_overflow_compactions or 3
 			if S.overflow_rounds < max_rounds then
@@ -306,7 +306,7 @@ return function(D)
 		local KI = msg.stop_reason == "error"
 			and (msg.error_kind == "image_limit" or msg.error_kind == "payload_too_large")
 			and S.image_rounds < 2
-			and ctx:inject("compact")
+			and D.follow.compact()
 		if KI and KI.offload_images ~= nil and not require("mare_lib").callable(KI.offload_images) then
 			ctx:emit(
 				"agent/notice",

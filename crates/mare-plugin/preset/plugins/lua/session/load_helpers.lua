@@ -273,7 +273,7 @@ function M.run_finish_switch(D, ctx, S, critical_call, changed, lease, opts)
 	return D.store.finish_switch(lease, function(attempt)
 		attempt(function()
 			for _, note in ipairs(preparation_warnings) do
-				ctx:log("warn", note)
+				mare.log("warn", note)
 				if not mare.ui.connected() then
 					io.stderr:write("mare: " .. note .. "\n")
 				end

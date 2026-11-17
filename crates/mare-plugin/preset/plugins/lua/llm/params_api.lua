@@ -54,7 +54,7 @@ return function(D)
 			return st
 		end)
 		if not ok then
-			ctx:log("warn", "state.json: " .. tostring(err))
+			mare.log("warn", "state.json: " .. tostring(err))
 		end
 		state.remembered = type(state.remembered) == "table" and state.remembered or {}
 		state.remembered[ref] = state.remembered[ref] or {}
@@ -99,7 +99,7 @@ return function(D)
 				return st
 			end)
 			if not ok then
-				ctx:log("warn", "state.json: " .. tostring(err))
+				mare.log("warn", "state.json: " .. tostring(err))
 			end
 		end
 		state.scoped_remembered = type(state.scoped_remembered) == "table" and state.scoped_remembered or {}

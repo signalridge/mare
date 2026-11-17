@@ -123,7 +123,7 @@ return function(D)
 			return
 		end
 		if why == "resume" then
-			local session = ctx:inject("session")
+			local session = D.follow.session()
 			local ok, info = pcall(function()
 				return session and session:info()
 			end)

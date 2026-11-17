@@ -78,6 +78,11 @@ return {
 
 		-- structural submodules (plugins/lua/agent/), loaded here in dependency order
 		local D = { ctx = ctx, cfg = cfg, A = A }
+		-- optional services read on each call (SPEC 3.2, ck2-interface §14.4)
+		D.follow = {
+			session = require("mare_lib").follow(ctx, "session"),
+			compact = require("mare_lib").follow(ctx, "compact"),
+		}
 		D.persist = require("agent.persist")(D)
 		D.tool_exec = require("agent.tool_exec")(D)
 		D.inputs = require("agent.inputs")(D)

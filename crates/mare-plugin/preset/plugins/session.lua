@@ -97,6 +97,9 @@ return {
 			session = session,
 			warn_unsupported = warn_unsupported,
 		}
+		-- optional services read on each call (SPEC 3.2, ck2-interface §14.4)
+		D.follow =
+			{ llm = require("mare_lib").follow(ctx, "llm"), compact = require("mare_lib").follow(ctx, "compact") }
 		-- A resumed session may live under a different cwd's directory.
 		D.child_dir = function()
 			local path = S.path or S.planned

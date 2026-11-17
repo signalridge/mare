@@ -14,7 +14,7 @@ return function(D)
 			if seen[cur] then
 				-- a parent cycle (e.g. an id collision in an old 8-hex-char session): stop
 				-- here and say so instead of looping or silently cutting the path
-				ctx:log("warn", "session tree has a parent cycle at entry " .. tostring(cur.id))
+				mare.log("warn", "session tree has a parent cycle at entry " .. tostring(cur.id))
 				break
 			end
 			seen[cur] = true
@@ -145,7 +145,7 @@ return function(D)
 		ctx:spawn(function()
 			local ok, err = pcall(mare.store.index_append, e)
 			if not ok then
-				ctx:log("warn", "session index not updated: " .. tostring(err))
+				mare.log("warn", "session index not updated: " .. tostring(err))
 			end
 		end)
 	end

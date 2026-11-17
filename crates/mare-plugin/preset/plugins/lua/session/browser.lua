@@ -170,7 +170,7 @@ return function(deps)
 		end
 		local tok, terr = pcall(mare.store.index_append, { id = id, path = path, deleted = true })
 		if not tok then
-			ctx:log("warn", "session index row not removed: " .. tostring(terr))
+			mare.log("warn", "session index row not removed: " .. tostring(terr))
 		end
 		return true
 	end
@@ -208,7 +208,7 @@ return function(deps)
 		end
 		local iok, ierr = pcall(mare.store.index_append, { path = path })
 		if not iok then
-			ctx:log("warn", "session index not updated: " .. tostring(ierr))
+			mare.log("warn", "session index not updated: " .. tostring(ierr))
 		end
 		return true
 	end
@@ -388,7 +388,7 @@ return function(deps)
 		then
 			return false
 		end
-		local sess = deps.session or ctx:service("session")
+		local sess = deps.session
 		if not sess then
 			ui.notify("Not archived: session service unavailable", "warning")
 			return false
@@ -422,7 +422,7 @@ return function(deps)
 
 	--- unarchive: an archive entry {archived = false} in the session, then its row
 	local function unarchive(s)
-		local sess = deps.session or ctx:service("session")
+		local sess = deps.session
 		if not sess then
 			ui.notify("Not unarchived: session service unavailable", "warning")
 			return

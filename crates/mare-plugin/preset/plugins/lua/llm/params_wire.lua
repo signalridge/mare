@@ -183,7 +183,7 @@ return function(P, D)
 						wire.headers[k] = value
 					end
 					for k in pairs(changed) do
-						ctx:log(
+						mare.log(
 							"warn",
 							("params: %s refused writing header %s from project scope"):format(rule.where or "?", k)
 						)

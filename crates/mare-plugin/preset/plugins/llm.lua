@@ -206,6 +206,8 @@ return {
 			EFFORTS = EFFORTS,
 			IDLE_MULT = IDLE_MULT,
 		}
+		-- optional services read on each call (SPEC 3.2, ck2-interface §14.4)
+		D.follow = { session = require("mare_lib").follow(ctx, "session") }
 		D.errors = require("llm.errors")
 		D.history = require("llm.history")
 		D.catalog = require("llm.catalog")(D)
@@ -310,7 +312,7 @@ return {
 			if ev.name == "model" and type(ev.value) == "string" and ev.value ~= state.model then
 				local ok, err = pcall(llm.set_model, llm, ctx, ev.value)
 				if not ok then
-					ctx:log("warn", "mare.o.model: " .. tostring(err))
+					mare.log("warn", "mare.o.model: " .. tostring(err))
 				end
 			end
 		end)

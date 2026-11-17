@@ -67,7 +67,7 @@ return function(D)
 		end
 		local iok, ierr = pcall(mare.store.index_append, { path = path })
 		if not iok then
-			ctx:log("warn", "session index not updated: " .. tostring(ierr))
+			mare.log("warn", "session index not updated: " .. tostring(ierr))
 		end
 		return true
 	end
@@ -82,14 +82,14 @@ return function(D)
 			if not rok then
 				local msg = "session index reconcile failed: " .. tostring(rres)
 				failures[#failures + 1] = { id = parent_id, error = msg }
-				ctx:log("warn", msg)
+				mare.log("warn", msg)
 			elseif type(rres) == "table" and ((rres.failed or 0) > 0 or (rres.pending or 0) > 0) then
 				local msg = ("session index reconcile incomplete (failed=%d, pending=%d)"):format(
 					rres.failed or 0,
 					rres.pending or 0
 				)
 				failures[#failures + 1] = { id = parent_id, error = msg }
-				ctx:log("warn", msg)
+				mare.log("warn", msg)
 			end
 		end
 		local ok, rows = pcall(mare.store.index_read, {
@@ -103,7 +103,7 @@ return function(D)
 				id = parent_id,
 				error = type(rows) == "string" and rows or "failed to list child sessions",
 			}
-			ctx:log("warn", ("child session archive list (%s): %s"):format(tostring(parent_id), tostring(rows)))
+			mare.log("warn", ("child session archive list (%s): %s"):format(tostring(parent_id), tostring(rows)))
 			return failures
 		end
 		for _, row in ipairs(rows) do
@@ -115,7 +115,7 @@ return function(D)
 						path = row.path,
 						error = tostring(aerr),
 					}
-					ctx:log("warn", ("child session archive (%s): %s"):format(tostring(row.id), tostring(aerr)))
+					mare.log("warn", ("child session archive (%s): %s"):format(tostring(row.id), tostring(aerr)))
 				end
 				archive_children(row.id, archived, ts, failures, true)
 			end
@@ -143,7 +143,7 @@ return function(D)
 		end
 		local tok, terr = pcall(mare.store.index_append, { id = id, path = path, deleted = true })
 		if not tok then
-			ctx:log("warn", "session index row not removed: " .. tostring(terr))
+			mare.log("warn", "session index row not removed: " .. tostring(terr))
 		end
 		return true
 	end
@@ -251,7 +251,7 @@ return function(D)
 		end
 		local iok, ierr = pcall(mare.store.index_append, { path = prev_path })
 		if not iok then
-			ctx:log("warn", "session index not updated: " .. tostring(ierr))
+			mare.log("warn", "session index not updated: " .. tostring(ierr))
 		end
 		local failures = archive_children(prev_id, true, ts)
 		return with_child_failures({

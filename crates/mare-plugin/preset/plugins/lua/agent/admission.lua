@@ -51,7 +51,7 @@ return function(D)
 		if media_err then
 			return rejected(media_err)
 		end
-		local session = D.ctx:inject("session")
+		local session = D.follow.session()
 		local info = session and session:info()
 		if not info or info.id ~= expected.session_id or info.generation ~= expected.generation then
 			return { status = "stale" }

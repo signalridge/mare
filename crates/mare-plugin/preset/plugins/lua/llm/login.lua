@@ -128,7 +128,7 @@ return function(D)
 						local okr, rerr2 = pcall(p.revoke, key, v)
 						if not okr then
 							warnings[#warnings + 1] = ("could not revoke %s: %s"):format(key, tostring(rerr2))
-							ctx:log("warn", warnings[#warnings])
+							mare.log("warn", warnings[#warnings])
 						end
 					end
 					llm.auth_set(llm, caller, key, nil, { locked = true })

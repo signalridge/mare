@@ -27,12 +27,12 @@ local function enqueue(s, queue, text, opts)
 end
 
 local function switching(s)
-	local session = s.ctx:inject("session")
+	local session = s.D.follow.session()
 	return session and require("mare_lib").callable(session.switching) and session:switching()
 end
 
 local function compacting(s)
-	local compact = s.ctx:inject("compact")
+	local compact = s.D.follow.compact()
 	return compact and require("mare_lib").callable(compact.busy) and compact:busy()
 end
 
@@ -182,7 +182,7 @@ local function session_moved(s, expected)
 	if expected == nil then
 		return false
 	end
-	local session = s.ctx:inject("session")
+	local session = s.D.follow.session()
 	local info = session and session:info()
 	return type(expected) ~= "table"
 		or not info
@@ -440,7 +440,7 @@ local function agent_abort(s, _, _, opts)
 	if s.A.token then
 		s.A.token:cancel()
 	end
-	local compact = s.ctx:inject("compact")
+	local compact = s.D.follow.compact()
 	if
 		compact
 		and require("mare_lib").callable(compact.busy)
@@ -547,6 +547,7 @@ return function(D)
 	-- Public idle admission shares the normal prompt reservation and run lifecycle.
 	agent.try_prompt = require("agent.admission")({
 		ctx = s.ctx,
+		follow = s.D.follow,
 		A = s.A,
 		switching = function()
 			return switching(s)
@@ -633,7 +634,7 @@ return function(D)
 	end)
 	-- A disposed session can no longer publish switch-complete. Retry once a replacement
 	-- service is installed, after its own state is ready.
-	s.ctx:with_service("session", function()
+	s.ctx:inject({ "session" }, function()
 		wake_if_noted(s)
 	end)
 

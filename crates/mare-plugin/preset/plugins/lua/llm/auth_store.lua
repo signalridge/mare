@@ -27,7 +27,7 @@ return function(D)
 		):format(mare.paths.auth, bak)
 		if not warned_corrupt then
 			warned_corrupt = true
-			ctx:log("warn", err)
+			mare.log("warn", err)
 			if mare.ui.connected() then
 				mare.ui.notify(err, "error")
 			end

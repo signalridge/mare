@@ -64,7 +64,7 @@ return function(D)
 						expires = expires and math.min(expires, by) or by
 					end
 					if key == "" then
-						ctx:log("warn", ("api_key command for %s failed: %s"):format(name, r.stderr or ""))
+						mare.log("warn", ("api_key command for %s failed: %s"):format(name, r.stderr or ""))
 						c = { key = false, expires = now + 5000 } -- don't hammer a broken helper
 					else
 						c = { key = key, expires = expires }

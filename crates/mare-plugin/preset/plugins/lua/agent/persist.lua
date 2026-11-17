@@ -3,7 +3,7 @@
 return function(D)
 	local ctx, A = D.ctx, D.A
 	local function owner()
-		local session = ctx:inject("session")
+		local session = D.follow.session()
 		local info = session and session:info() or nil
 		return { id = info and info.id or A.session_id, generation = info and info.generation or nil }
 	end
@@ -290,7 +290,8 @@ return function(D)
 	-- calls left without a result (crash, kill, dispose mid-run): plugins/lua/agent/orphans.lua
 	local orphans_impl
 	local function orphans()
-		orphans_impl = orphans_impl or require("agent.orphans")({ ctx = ctx, A = A, append = append })
+		orphans_impl = orphans_impl
+			or require("agent.orphans")({ ctx = ctx, A = A, append = append, follow = D.follow })
 		return orphans_impl
 	end
 

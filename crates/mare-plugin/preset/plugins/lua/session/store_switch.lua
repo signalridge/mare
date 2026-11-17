@@ -104,15 +104,15 @@ end
 -- A switch must not close the writer while an auxiliary request can still
 -- report usage. Non-yieldable callers fail rather than switch unsafely.
 local function requests_pending(st, owner)
-	local llm = st.ctx.llm
-	local compact = st.ctx:inject("compact")
+	local llm = st.D.follow.llm()
+	local compact = st.D.follow.compact()
 	return (llm and require("mare_lib").callable(llm.side_requests_pending) and llm:side_requests_pending(owner))
 		or (compact and require("mare_lib").callable(compact.busy) and compact:busy())
 end
 
 local function drain_side(st, wait_turn, expected_owner)
-	local llm = st.ctx.llm
-	local compact = st.ctx:inject("compact")
+	local llm = st.D.follow.llm()
+	local compact = st.D.follow.compact()
 	local owner = expected_owner or st.S.id
 	if st.S.id ~= owner then
 		return nil, "Could not start a new session: the active session changed"
@@ -188,7 +188,7 @@ local function revision(st)
 		count = #st.S.list,
 		file = st.S.file,
 		state = table_revision.snapshot(st.S),
-		agent_provider = st.ctx:service("agent"),
+		agent_provider = st.ctx.agent,
 		agent = session_guard(function()
 			local token, err = st.ctx.agent:session_revision()
 			if (token == nil or token == false) and err ~= nil then
@@ -258,7 +258,7 @@ local function activate_and_adopt(st, lease, snapshot, rev, messages, agent)
 		if not require("mare_lib").callable(adopt) then
 			error("agent service does not support atomic session publication", 0)
 		end
-		if not rawequal(st.ctx:service("agent"), agent) or not table_revision.unchanged(rev.state) then
+		if not rawequal(st.ctx.agent, agent) or not table_revision.unchanged(rev.state) then
 			error("the active session or agent provider changed during publication", 0)
 		end
 		st.checked_call(adopt, agent, {
@@ -352,7 +352,7 @@ local function publish(st, lease, snapshot, rev, messages)
 				"Cannot switch sessions: the active session changed; agent context may also have changed"
 			)
 		end
-		local agent = st.ctx:service("agent")
+		local agent = st.ctx.agent
 		if not rawequal(agent, rev.agent_provider) then
 			error("Cannot switch sessions: agent provider changed", 0)
 		end
@@ -364,7 +364,7 @@ local function publish(st, lease, snapshot, rev, messages)
 			require("mare_lib").validate_inbox(snapshot.queue)
 		end
 		verify_agent_revision(st, agent, rev)
-		if not rawequal(st.ctx:service("agent"), agent) or not table_revision.unchanged(rev.state) then
+		if not rawequal(st.ctx.agent, agent) or not table_revision.unchanged(rev.state) then
 			error("Cannot switch sessions: the active session or agent provider changed", 0)
 		end
 		if not target_matches(lease, snapshot, target) or not source_matches(lease) then
@@ -504,20 +504,22 @@ return function(opts)
 	st.ctx:on("agent/settled", function()
 		st.turns_in_flight = math.max(0, st.turns_in_flight - 1)
 	end)
-	st.ctx:on_dispose(function()
-		st.disposed = true
-		poison_interrupted_completion(st)
-		if st.switch_lease and st.switch_lease.stage then
-			pcall(st.switch_lease.stage.close, st.switch_lease.stage)
+	st.ctx:effect(function()
+		return function()
+			st.disposed = true
+			poison_interrupted_completion(st)
+			if st.switch_lease and st.switch_lease.stage then
+				pcall(st.switch_lease.stage.close, st.switch_lease.stage)
+			end
+			if st.switch_lease and st.switch_lease.target then
+				pcall(
+					st.switch_lease.discard_target and st.switch_lease.target.discard or st.switch_lease.target.close,
+					st.switch_lease.target
+				)
+			end
+			st.switch_lease = nil
 		end
-		if st.switch_lease and st.switch_lease.target then
-			pcall(
-				st.switch_lease.discard_target and st.switch_lease.target.discard or st.switch_lease.target.close,
-				st.switch_lease.target
-			)
-		end
-		st.switch_lease = nil
-	end)
+	end, "session switch state")
 
 	return {
 		drain_side = function(wait_turn, expected_owner)
