@@ -1251,6 +1251,9 @@ end
 ---@param label? string
 ---@return fun()
 function M.owned(caller, cleanup, label)
+	-- MIGRATION SCAFFOLDING (CK-3): the `rawget(caller, "cordis")` lookup and the `on_dispose`
+	-- fallback below serve legacy compat ctxs only; both go with legacy.lua at the end of CK-3,
+	-- leaving `caller:effect(...)`.
 	local fiber = type(caller) == "table" and (rawget(caller, "cordis") or caller) or caller
 	if fiber ~= nil and fiber.effect then
 		local dispose = fiber:effect(function()
