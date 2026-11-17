@@ -1,7 +1,10 @@
 use super::tests::{HOST_LOCK, rpc_read, rpc_send};
 use super::*;
 
-/// The producer declares policy through ctx:policy; names and subscription modes cannot downgrade it.
+/// Remote voters on decision points (A3: a remote participant in a decision is a voter,
+/// `mode = "policy"`, of a point the policy service lists): without capabilities.hooks nothing
+/// subscribes; a deny, `false`, a malformed or a missing answer is a deny; a withdrawn capability
+/// turns an existing voter into a deny; a point the service does not list refuses a remote voter.
 #[tokio::test]
 async fn rpc_dispatch_category_enforces_all_policy_events() {
     tokio::task::LocalSet::new()
@@ -25,16 +28,7 @@ async fn rpc_dispatch_category_enforces_all_policy_events() {
             let server_task = tokio::task::spawn_local(serve(h, sr, sw, true, std::future::pending()));
             let (cr, mut cw) = tokio::io::split(client);
             let mut cr = BufReader::new(cr);
-            let events = [
-                "tool/before",
-                "tool/approval",
-                "net/approval",
-                "permission/verdict",
-                "request/ready",
-                "fs/edit-intent",
-                "fs/write-intent",
-                "third-party/new-policy",
-            ];
+            let events = ["tool/before", "tool/approval", "net/approval", "permission/verdict", "request/ready"];
             rpc_send(
                 &mut cw,
                 json!({"jsonrpc":"2.0","id":1,"method":"initialize",
@@ -47,11 +41,7 @@ async fn rpc_dispatch_category_enforces_all_policy_events() {
                 }
             }
             // No capability: even non-policy hook subscriptions are rejected (LZ261).
-            let hooks: Vec<_> = events
-                .iter()
-                .enumerate()
-                .map(|(i, event)| json!({"event":event,"mode":(["emit", "bail", "waterfall"][i % 3]),"priority":10000}))
-                .collect();
+            let hooks: Vec<_> = events.iter().map(|event| json!({"event":event,"mode":"policy"})).collect();
             rpc_send(
                 &mut cw,
                 json!({"jsonrpc":"2.0","id":2,"method":"hooks.subscribe","params":{"hooks":hooks.clone()}}),
@@ -161,8 +151,7 @@ async fn rpc_dispatch_category_enforces_all_policy_events() {
                 }
             }
             let f = run.clone();
-            let approved =
-                tokio::task::spawn_local(async move { f.call_async::<Table>("third-party/new-policy").await.unwrap() });
+            let approved = tokio::task::spawn_local(async move { f.call_async::<Table>("request/ready").await.unwrap() });
             loop {
                 let msg = rpc_read(&mut cr).await;
                 if msg["method"] == "hook.call" {
@@ -188,8 +177,26 @@ async fn rpc_dispatch_category_enforces_all_policy_events() {
                     break;
                 }
             }
-            // Same unknown name, same listener: observation stays a no-op without capability.
-            assert!(matches!(host.kernel.bail("third-party/new-policy", MultiValue::new()).await, Value::Nil));
+            // a point the policy service does not list has no remote voters (A3)
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":6,"method":"initialize","params":{"capabilities":{"hooks":true}}}),
+            )
+            .await;
+            while rpc_read(&mut cr).await["id"] != 6 {}
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":7,"method":"hooks.subscribe",
+                    "params":{"hooks":[{"event":"third-party/new-policy","mode":"policy"}]}}),
+            )
+            .await;
+            loop {
+                let msg = rpc_read(&mut cr).await;
+                if msg["id"] == 7 {
+                    assert_eq!(msg["error"]["code"], json!(codes::INVALID_PARAMS), "{msg}");
+                    break;
+                }
+            }
             drop(cw);
             server_task.abort();
             let _ = server_task.await;
@@ -300,8 +307,9 @@ async fn rpc_tools_and_hooks_support_atomic_batches_and_revocation() {
             assert!(!has_tool("rev_t1"), "rev_t1 must be removed");
             assert!(has_tool("rev_t2"), "rev_t2 must remain registered");
 
-            // Atomic hooks.subscribe: second hook is local -> first hook must not be registered.
-            let before_count = host.kernel.listener_count("custom/atomic_hook");
+            // Atomic hooks.subscribe: the second hook is refused (A3: no remote bail) -> the first
+            // must not be registered either.
+            let before_count = host.kernel.listener_count("agent/queue");
             rpc_send(
                 &mut cw,
                 json!({
@@ -310,7 +318,7 @@ async fn rpc_tools_and_hooks_support_atomic_batches_and_revocation() {
                     "method": "hooks.subscribe",
                     "params": {
                         "hooks": [
-                            {"event": "custom/atomic_hook", "mode": "emit"},
+                            {"event": "agent/queue", "mode": "emit"},
                             {"event": "provider/request", "mode": "bail"}
                         ]
                     }
@@ -324,7 +332,7 @@ async fn rpc_tools_and_hooks_support_atomic_batches_and_revocation() {
                 }
             };
             assert_eq!(h_err["error"]["code"], codes::INVALID_PARAMS, "{h_err}");
-            assert_eq!(host.kernel.listener_count("custom/atomic_hook"), before_count);
+            assert_eq!(host.kernel.listener_count("agent/queue"), before_count);
 
             // Valid hooks.subscribe returns revocable IDs, and hooks.unsubscribe removes them.
             rpc_send(
@@ -335,8 +343,8 @@ async fn rpc_tools_and_hooks_support_atomic_batches_and_revocation() {
                     "method": "hooks.subscribe",
                     "params": {
                         "hooks": [
-                            {"event": "custom/rev_hook_1", "mode": "emit"},
-                            {"event": "custom/rev_hook_2", "mode": "emit"}
+                            {"event": "agent/queue", "mode": "emit"},
+                            {"event": "status/changed", "mode": "emit"}
                         ]
                     }
                 }),
@@ -350,8 +358,8 @@ async fn rpc_tools_and_hooks_support_atomic_batches_and_revocation() {
             };
             let hook_ids = h_sub["result"]["ids"].as_array().unwrap().clone();
             assert_eq!(hook_ids.len(), 2, "{h_sub}");
-            assert_eq!(host.kernel.listener_count("custom/rev_hook_1"), 1);
-            assert_eq!(host.kernel.listener_count("custom/rev_hook_2"), 1);
+            let status_before = host.kernel.listener_count("status/changed") - 1;
+            assert_eq!(host.kernel.listener_count("agent/queue"), before_count + 1);
 
             rpc_send(
                 &mut cw,
@@ -365,8 +373,8 @@ async fn rpc_tools_and_hooks_support_atomic_batches_and_revocation() {
                 }
             };
             assert_eq!(h_unsub["result"]["removed"], json!([hook_ids[0]]), "{h_unsub}");
-            assert_eq!(host.kernel.listener_count("custom/rev_hook_1"), 0);
-            assert_eq!(host.kernel.listener_count("custom/rev_hook_2"), 1);
+            assert_eq!(host.kernel.listener_count("agent/queue"), before_count);
+            assert_eq!(host.kernel.listener_count("status/changed"), status_before + 1);
 
             drop(cw);
             server_task.abort();
@@ -418,8 +426,7 @@ async fn rpc_hook_argument_projection_rejects_non_json_and_denies_policy_fail_cl
                     "method":"hooks.subscribe",
                     "params":{"hooks":[
                         {"event":"tool/before","mode":"policy","priority":10000},
-                        {"event":"tool/approval","mode":"policy","priority":10000},
-                        {"event":"custom/observer","mode":"emit","priority":10000}
+                        {"event":"tool/approval","mode":"policy","priority":10000}
                     ]}
                 }),
             )
@@ -499,25 +506,7 @@ async fn rpc_hook_argument_projection_rejects_non_json_and_denies_policy_fail_cl
                 .unwrap();
             assert_eq!(bad_approval.get::<String>("decision").unwrap(), "deny");
 
-            // 5. Non-policy observer with non-JSON arg does not emit partial hook.call, then a clean emit succeeds.
-            lua.load(r#"proj_test_ctx:emit("custom/observer", { bad = function() end })"#)
-                .exec_async()
-                .await
-                .unwrap();
-            lua.load(r#"proj_test_ctx:emit("custom/observer", { ok = true })"#)
-                .exec_async()
-                .await
-                .unwrap();
-            let msg = loop {
-                let msg = rpc_read(&mut cr).await;
-                if msg["method"] == "hook.call" {
-                    break msg;
-                }
-            };
-            assert_eq!(msg["params"]["event"], "custom/observer");
-            assert_eq!(msg["params"]["args"], json!([{"ok": true}]), "{msg}");
-
-            // 6. `net/approval` abstaining with `null` does not hardcode-deny in RPC; kernel.policy
+            // 5. `net/approval` abstaining with `null` does not hardcode-deny in RPC; kernel.policy
             // still denies if nobody approves, and allows if a later listener explicitly approves.
             rpc_send(
                 &mut cw,

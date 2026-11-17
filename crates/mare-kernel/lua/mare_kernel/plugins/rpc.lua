@@ -96,7 +96,10 @@ function RpcService:hook(id, hook, event, mode, prepend)
 	elseif mode == "parallel" or mode == "serial" then
 		listener = function(...)
 			local reply = rpc.call_hook(id, { hook = hook, event = event, mode = mode }, ...)
-			return reply and reply.value
+			if type(reply) ~= "table" then
+				fail("invalid_result", ("remote hook on `%s` answered no { value } envelope"):format(event))
+			end
+			return reply.value
 		end
 	elseif mode == "waterfall" then
 		listener = function(...)
@@ -208,7 +211,11 @@ function RpcService:voter(id, hook, point, prepend)
 	return self.prims.owner.enter(id, function()
 		return policy:voter(point, function(...)
 			local reply = rpc.call_hook(id, { hook = hook, event = point, mode = "policy" }, ...)
-			return reply and reply.value
+			-- the answer is `{ value = vote }`; anything else is malformed (the fold denies)
+			if type(reply) ~= "table" then
+				fail("invalid_result", ("remote voter on `%s` answered no { value } envelope"):format(point))
+			end
+			return reply.value
 		end, { prepend = prepend == true })
 	end)
 end

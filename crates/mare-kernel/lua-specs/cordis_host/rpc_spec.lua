@@ -23,11 +23,17 @@ local function stub(answer)
 	function prims.rpc.remote_mode(event)
 		return modes[event]
 	end
-	function prims.rpc.notify(id, method, params)
-		sent[#sent + 1] = { id = id, method = method, params = params }
+	-- the hook prims carry the event's arguments as `args` (projected by Rust; as they are here)
+	local function with_args(params, ...)
+		params.args = table.pack(...)
+		params.args.n = nil
+		return params
 	end
-	function prims.rpc.request(id, method, params)
-		sent[#sent + 1] = { id = id, method = method, params = params }
+	function prims.rpc.notify_hook(id, params, ...)
+		sent[#sent + 1] = { id = id, method = "hook.notify", params = with_args(params, ...) }
+	end
+	function prims.rpc.call_hook(id, params, ...)
+		sent[#sent + 1] = { id = id, method = "hook.call", params = with_args(params, ...) }
 		return answer(params)
 	end
 	return prims, sent

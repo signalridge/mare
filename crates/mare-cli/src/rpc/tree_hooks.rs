@@ -36,11 +36,21 @@ impl mare_kernel::RemoteChannel for ConnRemote {
         let (conn, method) = (self.0.clone(), method.to_owned());
         Box::pin(async move {
             let Some(conn) = conn.upgrade() else { return Err(mare_kernel::ServiceCallError::CallbackDisconnected) };
+            // a hook registered while the client had capabilities.hooks is not asked once it
+            // withdrew them: a voter's call fails (a deny), a waterfall step fails closed
+            if method.starts_with("hook.") && !conn.caps.borrow().hooks {
+                return Err(mare_kernel::ServiceCallError::coded(
+                    "denied",
+                    "the client withdrew capabilities.hooks: its hooks are not asked",
+                ));
+            }
             conn.call_result(&method, params, Some(conn.timeout.get())).await
         })
     }
     fn notify(&self, method: &str, params: J) {
-        if let Some(conn) = self.0.upgrade() {
+        if let Some(conn) = self.0.upgrade()
+            && (!method.starts_with("hook.") || conn.caps.borrow().hooks)
+        {
             conn.notify(method, params);
         }
     }
