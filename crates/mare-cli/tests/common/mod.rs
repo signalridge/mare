@@ -367,6 +367,9 @@ impl HostBuilder {
     }
     pub async fn build(self) -> Arc<Host> {
         let h = Host::new(self.opts).await.unwrap();
+        // the `startup = "deferred"` plugins start in the background after app/ready (SPEC 3.2.1);
+        // wait for them here so they do not start in the middle of the test's first call
+        h.kernel.wait_deferred().await.unwrap();
         assert!(h.kernel.problems().is_empty(), "plugin problems: {:?}", h.kernel.problems());
         h
     }
