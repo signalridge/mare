@@ -1148,7 +1148,9 @@ function M.service(ctx, name, impl)
 			Class[k] = v
 		end
 	end
-	return construct(ctx.cordis or ctx)
+	-- a legacy ctx carries its fiber ctx as a raw field; a native (cordis) ctx raises on a missing
+	-- property, so it is not read through the ctx's own lookup (CK-3 scaffolding, goes with legacy)
+	return construct(rawget(ctx, "cordis") or ctx)
 end
 
 --- The plugin a caller ctx belongs to: an old-style ctx's `name`, a cordis ctx's fiber name, else
