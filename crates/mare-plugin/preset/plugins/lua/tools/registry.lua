@@ -13,10 +13,38 @@ return function(D)
 			return st and st[#st] or nil
 		end,
 	})
+	-- tool names in the order they are listed (prompt, request declarations): by the
+	-- registering plugin's row, then by registration within it, so the list (and the
+	-- provider's cached prompt prefix) does not depend on when each plugin's fiber activated
+	local def_seq = 0
 	local order = {}
+	local placed = {} -- name -> { row, seq }
+	local function row_of(caller)
+		local name = caller and caller.name
+		if name then
+			for i, p in ipairs(ctx:plugins()) do
+				if p.name == name then
+					return i
+				end
+			end
+		end
+		return math.huge -- not a row (a test or host ctx): after the rows, in arrival order
+	end
+	local function place(caller, name)
+		local key = { row_of(caller), def_seq }
+		placed[name] = key
+		local at = #order + 1
+		for i, other in ipairs(order) do
+			local k = placed[other]
+			if k[1] > key[1] or (k[1] == key[1] and k[2] > key[2]) then
+				at = i
+				break
+			end
+		end
+		table.insert(order, at, name)
+	end
 
 	local tools = {}
-	local def_seq = 0
 	local declarations = setmetatable({}, { __mode = "k" })
 	local bindings = setmetatable({}, { __mode = "k" })
 	-- bumped whenever a tool is added or removed: the agent re-reads the declarations between
@@ -107,7 +135,7 @@ return function(D)
 		if not st then
 			st = {}
 			stacks[name] = st
-			table.insert(order, name)
+			place(caller, name)
 		end
 		table.insert(st, def)
 		def_seq = def_seq + 1
@@ -146,6 +174,7 @@ return function(D)
 				if j then
 					table.remove(order, j)
 				end
+				placed[name] = nil
 			end
 			generation = generation + 1
 		end
