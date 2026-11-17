@@ -95,12 +95,26 @@ fn rpc_sigkill_at_the_production_inbox_commit_keeps_the_complete_input() {
     }
 }
 
-/// Wait until a latch plugin has written `file` (it then holds where it is until killed).
-fn wait_for_latch(file: &std::path::Path) {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    while !file.exists() {
-        assert!(std::time::Instant::now() < deadline, "the latch was never reached: {}", file.display());
-        std::thread::sleep(std::time::Duration::from_millis(10));
+/// A test plugin's latch: it marks that it got there (`<home>/latched`) and blocks, so the test
+/// can SIGKILL the process at that point (in process: a remote voter on a test-only point is
+/// refused, A3).
+const LATCH: &str = r#"
+local function latch(info)
+    local f = assert(io.open(mare.env("MARE_LATCH_MARK"), "w"))
+    f:write(mare.json.encode(info))
+    f:close()
+    while true do mare.task.sleep(60000) end
+end
+"#;
+
+fn wait_for_latch(mark: &std::path::Path, mut child_done: impl FnMut() -> Option<String>) {
+    let t0 = std::time::Instant::now();
+    while !mark.exists() {
+        if let Some(why) = child_done() {
+            panic!("finished before the latch: {why}");
+        }
+        assert!(t0.elapsed() < std::time::Duration::from_secs(60), "the latch was never reached");
+        std::thread::sleep(std::time::Duration::from_millis(20));
     }
 }
 
@@ -186,11 +200,12 @@ fn rpc_abort_with_request_id_replays_complete_cancelled_inputs_after_sigkill_and
             }
         }
     }
-    // Wait for `agent/queue` hook.call (emitted synchronously right after `session:commit` returns)
-    // so the receipt is guaranteed durable on disk, then SIGKILL before `abort` response leaves.
+    // Wait for the `agent/queue` notification (a protocol emit, emitted right after
+    // `session:commit` returns) so the receipt is guaranteed durable on disk, then SIGKILL before
+    // the `abort` response leaves.
     loop {
         let frame = rpc.read();
-        if frame["method"] == "hook.call" && frame["params"]["event"] == "agent/queue" {
+        if frame["method"] == "hook.notify" && frame["params"]["event"] == "agent/queue" {
             break;
         }
         if frame["method"] == "hook.call" {
@@ -229,10 +244,11 @@ fn rpc_sigkill_during_attachment_preparation_leaves_journal_intact() {
     let home = tempfile::tempdir().unwrap();
     let plugins = home.path().join("config/plugins");
     std::fs::create_dir_all(&plugins).unwrap();
-    let latch_file = home.path().join("latch-hit");
     std::fs::write(
         plugins.join("latch.lua"),
-        r#"return {
+        format!(
+            r#"{LATCH}
+return {{
     name = "latch",
     apply = function(ctx)
         if mare.env("MARE_LATCH_ATTACH") ~= "1" then
@@ -241,15 +257,14 @@ fn rpc_sigkill_during_attachment_preparation_leaves_journal_intact() {
         local original = mare.fs.write
         mare.fs.write = function(path, bytes, opts)
             if path:find("%.attachments/") then
-                -- the latch: tell the test (a file it waits for), then hold here until killed
-                original(mare.env("MARE_LATCH_FILE"), path)
-                while true do mare.task.sleep(1000) end
+                latch({{ path = path }})
             end
             return original(path, bytes, opts)
         end
     end,
-}
-"#,
+}}
+"#
+        ),
     )
     .unwrap();
     let spawn = |resume: Option<&str>, latch: bool| {
@@ -259,7 +274,7 @@ fn rpc_sigkill_during_attachment_preparation_leaves_journal_intact() {
             command.args(["--resume", path]);
         }
         if latch {
-            command.env("MARE_LATCH_ATTACH", "1").env("MARE_LATCH_FILE", &latch_file);
+            command.env("MARE_LATCH_ATTACH", "1").env("MARE_LATCH_MARK", home.path().join("latched"));
         }
         command
             .env("MARE_HOME", home.path())
@@ -284,8 +299,7 @@ fn rpc_sigkill_during_attachment_preparation_leaves_journal_intact() {
         json!({"text":"attachment crash","attachments":[{"mime":"image/png","data":"AQIDBA=="}],"wait":true}),
     );
     let _ = attach_req;
-    // the prompt cannot finish while the latch holds; a latch never reached times out here
-    wait_for_latch(&latch_file);
+    wait_for_latch(&home.path().join("latched"), || None);
     child.kill().unwrap();
     let _ = child.wait();
     drop(rpc);
@@ -310,6 +324,30 @@ fn rpc_sigkill_during_attachment_preparation_leaves_journal_intact() {
 #[test]
 fn rpc_sigkill_during_final_publish_callback_preserves_committed_queue_state() {
     let home = tempfile::tempdir().unwrap();
+    // the publish latch: an in-process agent/queue listener (emitted right after `session:commit`
+    // durability + publish, before the prompt's reply), armed by `<home>/arm`
+    let plugins = home.path().join("config/plugins");
+    std::fs::create_dir_all(&plugins).unwrap();
+    std::fs::write(
+        plugins.join("latch.lua"),
+        format!(
+            r#"{LATCH}
+return {{
+    name = "latch",
+    apply = function(ctx)
+        ctx:on("agent/queue", function()
+            local armed = io.open(mare.env("MARE_LATCH_ARM"), "r")
+            if armed then
+                armed:close()
+                latch({{}})
+            end
+        end)
+    end,
+}}
+"#
+        ),
+    )
+    .unwrap();
     let spawn = |resume: Option<&str>| {
         let mut command = mare_cmd();
         command.args(["--rpc", "--model", "faux/echo"]);
@@ -317,6 +355,8 @@ fn rpc_sigkill_during_final_publish_callback_preserves_committed_queue_state() {
             command.args(["--resume", path]);
         }
         command
+            .env("MARE_LATCH_ARM", home.path().join("arm"))
+            .env("MARE_LATCH_MARK", home.path().join("latched"))
             .env("MARE_HOME", home.path())
             .current_dir(home.path())
             .stdin(Stdio::piped())
@@ -331,10 +371,7 @@ fn rpc_sigkill_during_final_publish_callback_preserves_committed_queue_state() {
     rpc.call("initialize", json!({"capabilities":{"hooks":true},"callbackTimeoutMs":60000}), |_| json!(null));
     let sub = rpc.call(
         "hooks.subscribe",
-        json!({"hooks":[
-            {"event":"request/ready","mode":"policy"},
-            {"event":"agent/queue","mode":"emit"}
-        ]}),
+        json!({"hooks":[{"event":"request/ready","mode":"policy"}]}),
         |_| json!(null),
     );
     assert!(sub["error"].is_null(), "{sub}");
@@ -343,22 +380,19 @@ fn rpc_sigkill_during_final_publish_callback_preserves_committed_queue_state() {
     let sessions = rpc.call("session.list", json!({}), allow);
     let path = sessions["result"].as_array().unwrap()[0]["path"].as_str().unwrap().to_owned();
     let held = hold_turn_at_request_ready(&mut rpc, "hold turn", allow);
+    std::fs::write(home.path().join("arm"), "").unwrap();
     let queue_req = rpc.request(
         "prompt",
         json!({"text":"publish boundary image","attachments":[{"mime":"image/png","data":"AQIDBA=="}]}),
     );
-    // `agent/queue` fires synchronously right after `session:commit` durability + publish.
-    loop {
-        let frame = rpc.read();
-        assert!(frame["id"] != queue_req, "prompt returned before publish latch: {frame}");
-        if frame["method"] == "hook.call" && frame["params"]["event"] == "agent/queue" {
-            break;
-        }
-    }
+    let _ = queue_req;
+    wait_for_latch(&home.path().join("latched"), || None);
     child.kill().unwrap();
     let _ = child.wait();
     drop(rpc);
     let _ = held;
+    // disarmed: the restarted process must not latch on its own queue events
+    std::fs::remove_file(home.path().join("arm")).unwrap();
 
     let mut child = spawn(Some(&path));
     let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
@@ -380,10 +414,11 @@ fn rpc_sigkill_at_failure_rollback_point_preserves_queue_and_allows_request_id_r
     let home = tempfile::tempdir().unwrap();
     let plugins = home.path().join("config/plugins");
     std::fs::create_dir_all(&plugins).unwrap();
-    let latch_file = home.path().join("latch-hit");
     std::fs::write(
         plugins.join("latch.lua"),
-        r#"return {
+        format!(
+            r#"{LATCH}
+return {{
     name = "latch",
     apply = function(ctx)
         if mare.env("MARE_LATCH_ROLLBACK") ~= "1" then
@@ -391,14 +426,13 @@ fn rpc_sigkill_at_failure_rollback_point_preserves_queue_and_allows_request_id_r
         end
         local original = ctx.session.release_operation
         ctx.session.release_operation = function(self, value, reason)
-            -- the latch: tell the test (a file it waits for), then hold here until killed
-            mare.fs.write(mare.env("MARE_LATCH_FILE"), tostring(reason))
-            while true do mare.task.sleep(1000) end
+            latch({{ reason = reason }})
             return original(self, value, reason)
         end
     end,
-}
-"#,
+}}
+"#
+        ),
     )
     .unwrap();
     let spawn = |resume: Option<&str>, latch: bool| {
@@ -408,7 +442,7 @@ fn rpc_sigkill_at_failure_rollback_point_preserves_queue_and_allows_request_id_r
             command.args(["--resume", path]);
         }
         if latch {
-            command.env("MARE_LATCH_ROLLBACK", "1").env("MARE_LATCH_FILE", &latch_file);
+            command.env("MARE_LATCH_ROLLBACK", "1").env("MARE_LATCH_MARK", home.path().join("latched"));
         }
         command
             .env("MARE_HOME", home.path())
@@ -452,19 +486,16 @@ fn rpc_sigkill_at_failure_rollback_point_preserves_queue_and_allows_request_id_r
             let is_abort_commit = frame["params"]["event"] == "session/commit-ready"
                 && empty_table(&frame["params"]["args"][0]["inbox"]["follow"])
                 && empty_table(&frame["params"]["args"][0]["messages"]);
-            let reply = if is_abort_commit {
-                json!({"value":{"decision":"deny","reason":"injected rollback"}})
-            } else {
-                allow(&frame)
-            };
-            rpc.send(json!({"jsonrpc":"2.0","id":frame["id"],"result":reply}));
             if is_abort_commit {
+                // the injected rollback runs into the plugin's latch (release_operation)
+                rpc.send(json!({"jsonrpc":"2.0","id":frame["id"],
+                    "result":{"value":{"decision":"deny","reason":"injected rollback"}}}));
                 break;
             }
+            rpc.send(json!({"jsonrpc":"2.0","id":frame["id"],"result":allow(&frame)}));
         }
     }
-    // the denied commit rolls back; the abort cannot return while the latch holds release_operation
-    wait_for_latch(&latch_file);
+    wait_for_latch(&home.path().join("latched"), || None);
     child.kill().unwrap();
     let _ = child.wait();
     drop(rpc);
