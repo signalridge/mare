@@ -281,30 +281,35 @@ async fn reload_pre_apply_validation_failure_leaves_old_instance_untouched() {
             let v1 = r#"return {
                 name = "prov",
                 provide = { "svc" },
+                cordis = true,
                 apply = function(ctx)
                     mare._prov_applies = (mare._prov_applies or 0) + 1
                     local calls = 0
-                    ctx:provide("svc", {
-                        call = function()
-                            calls = calls + 1
-                            return "v1:" .. calls
-                        end,
-                    })
-                    ctx:on_dispose(function()
+                    local Svc = require("cordis").class("Svc", mare.Service)
+                    function Svc:constructor(c) Svc.super.constructor(self, c, "svc") end
+                    function Svc:call()
+                        calls = calls + 1
+                        return "v1:" .. calls
+                    end
+                    ctx:plugin(Svc)
+                    ctx:effect(function() return function()
                         mare._prov_disposes = (mare._prov_disposes or 0) + 1
-                    end)
+                    end end)
                 end,
             }"#;
             let dep_code = r#"return {
                 name = "dep",
                 inject = { "svc" },
                 provide = { "x" },
+                cordis = true,
                 apply = function(ctx)
                     mare._dep_applies = (mare._dep_applies or 0) + 1
-                    ctx:provide("x", {})
-                    ctx:on_dispose(function()
+                    local X = require("cordis").class("X", mare.Service)
+                    function X:constructor(c) X.super.constructor(self, c, "x") end
+                    ctx:plugin(X)
+                    ctx:effect(function() return function()
                         mare._dep_disposes = (mare._dep_disposes or 0) + 1
-                    end)
+                    end end)
                 end,
             }"#;
             let prov = file_src(dir.path(), "prov", v1);

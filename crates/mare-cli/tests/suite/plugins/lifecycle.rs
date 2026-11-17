@@ -239,9 +239,9 @@ async fn cancelled_reload_waits_for_disposal_before_retrying() {
         let plugin = pdir.join("dispose_probe.lua");
         std::fs::write(
             &plugin,
-            r#"return {name='dispose_probe', apply=function(ctx)
+            r#"return {name='dispose_probe', cordis=true, apply=function(ctx)
           mare._dispose_applied=(mare._dispose_applied or 0)+1
-          ctx:on_dispose(function() mare._dispose_started=true; for _ = 1, 12000 do if mare._dispose_release then break end mare.task.sleep(5) end; mare._dispose_done=true end)
+          ctx:effect(function() return function() mare._dispose_started=true; for _ = 1, 12000 do if mare._dispose_release then break end mare.task.sleep(5) end; mare._dispose_done=true end end)
         end}"#,
         )
         .unwrap();

@@ -25,16 +25,37 @@ fn problems(h: &mare_host::Host) -> String {
     h.kernel.problems().join("\n")
 }
 
+/// Lua defining `Echo`, a mare.Service class publishing `echo` with a `who` contract; the
+/// fragments of `$cleanup` are the Lua run when the service's fiber is disposed (not the outer
+/// plugin's: `ctx:plugin(Echo)` runs the service in a child fiber, which the dependents follow);
+/// `who` itself is written after it (`function Echo:who() ... end`).
+macro_rules! echo_class {
+    ($($cleanup:expr),+) => {
+        concat!(
+            r#"local Echo = require("cordis").class("Echo", mare.Service)
+  function Echo:constructor(c)
+    Echo.super.constructor(self, c, "echo", { contract = { methods = { who = { doc = "who", expose = "lua",
+      params = { type = "object", properties = {}, additionalProperties = false }, order = {} } } } })
+    c:effect(function() return function() "#,
+            $($cleanup),+,
+            r#" end end)
+  end
+  "#
+        )
+    };
+}
+
 macro_rules! echo_provider {
     ($who:literal) => {
         concat!(
-            r#"return { name = "echo", provide = { "echo" }, apply = function(ctx)
+            r#"return { name = "echo", provide = { "echo" }, cordis = true, apply = function(ctx)
   mare._seq = mare._seq or {}
-  ctx:provide("echo", { who = function() return ""#,
+  "#,
+            echo_class!(r#"table.insert(mare._seq, "provider")"#),
+            r#"function Echo:who() return ""#,
             $who,
-            r#"" end }, { contract = { methods = { who = { doc = "who", expose = "lua",
-    params = { type = "object", properties = {}, additionalProperties = false }, order = {} } } } })
-  ctx:on_dispose(function() table.insert(mare._seq, "provider") end)
+            r#"" end
+  ctx:plugin(Echo)
 end }"#
         )
     };
@@ -434,15 +455,14 @@ async fn a_plugin_turned_off_after_running_is_reported_inactive() {
 macro_rules! ev_provider {
     ($who:literal) => {
         concat!(
-            r#"return { name = "echo", provide = { "echo" }, apply = function(ctx)
+            r#"return { name = "echo", provide = { "echo" }, cordis = true, apply = function(ctx)
   mare._ev = mare._ev or {}
-  ctx:provide("echo", { who = function() return ""#,
+  "#,
+            echo_class!(r#"table.insert(mare._ev, "provider gone "#, $who, r#"")"#),
+            r#"function Echo:who() return ""#,
             $who,
-            r#"" end }, { contract = { methods = { who = { doc = "who", expose = "lua",
-    params = { type = "object", properties = {}, additionalProperties = false }, order = {} } } } })
-  ctx:on_dispose(function() table.insert(mare._ev, "provider gone "#,
-            $who,
-            r#"") end)
+            r#"" end
+  ctx:plugin(Echo)
 end }"#
         )
     };

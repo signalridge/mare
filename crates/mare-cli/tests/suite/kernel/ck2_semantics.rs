@@ -259,10 +259,15 @@ async fn cleanups_run_last_in_first_out_and_one_error_does_not_stop_the_rest() {
     .await
 }
 
-const FAILS: &str = r#"return { name = "fails", provide = { "half" }, apply = function(ctx)
-  ctx:provide("half", { x = function() return 1 end },
-    { contract = { methods = { x = { doc = "x", expose = "lua", params = { type = "object", properties = {}, additionalProperties = false }, order = {} } } } })
-  ctx:on_dispose(function() mare._rolled_back = true end)
+const FAILS: &str = r#"return { name = "fails", provide = { "half" }, cordis = true, apply = function(ctx)
+  local Half = require("cordis").class("Half", mare.Service)
+  function Half:constructor(c)
+    Half.super.constructor(self, c, "half",
+      { contract = { methods = { x = { doc = "x", expose = "lua", params = { type = "object", properties = {}, additionalProperties = false }, order = {} } } } })
+  end
+  function Half:x() return 1 end
+  ctx:plugin(Half)
+  ctx:effect(function() return function() mare._rolled_back = true end end)
   error("APPLY-BOOM")
 end }"#;
 
