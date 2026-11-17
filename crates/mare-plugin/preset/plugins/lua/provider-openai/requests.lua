@@ -783,7 +783,10 @@ return function(D)
 		tool_id_policy = { max = 64 },
 		default_reasoning = true,
 		is_configured = function()
-			return has_oauth() or has_key()
+			-- ask both: has_key also registers OPENAI_API_KEY as this provider's variable, which
+			-- the login status lists as an overridden source (not only when no ChatGPT login is set)
+			local oauth_set, key_set = has_oauth(), has_key()
+			return oauth_set or key_set
 		end,
 		-- before a prompt's first request (SPEC §3.6 part six): a ChatGPT token about to expire
 		-- is refreshed now. Only a failure that needs a new login refuses the prompt; any
