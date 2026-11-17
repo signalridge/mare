@@ -183,6 +183,33 @@ impl Kernel {
                 }
             }
         }
+        // an inject cycle the new definitions close never resolves (flip checklist R8, coordinator's
+        // ruling): a targeted reload of a member aborts with nothing changed; a full reload keeps
+        // the running definition of each member whose dependencies changed (its injects or the
+        // services it provides: what closed the cycle; a full reload reloads every definition, so
+        // an unchanged member is not named)
+        let cycles = {
+            let refs: Vec<&PluginDef> = new_defs.iter().collect();
+            super::provide_check::cycles(&refs)
+        };
+        if let Some(n) = name
+            && let Some(c) = cycles.iter().find(|c| c.path.iter().any(|p| p == n))
+        {
+            anyhow::bail!("reload of {n} aborted, nothing changed: {}", c.reason());
+        }
+        for c in &cycles {
+            let n = &c.plugin;
+            if let Some(i) = new_defs.iter().position(|d| &d.name == n)
+                && let Some(old) = old_defs.get(n)
+                && (old.inject != new_defs[i].inject || old.services() != new_defs[i].services())
+            {
+                let message = format!("plugin {n}: new definition can't start ({}); keeping the running one", c.reason());
+                self.st().problems.push(message.clone());
+                failures.push(message);
+                new_defs[i] = old.clone();
+                targets.retain(|t| t != n);
+            }
+        }
         // 2. switch: the cordis tree does it (boot.lua `booted.reload`): one plugin through
         //    `loader:replace` (dependents reload as cordis sees the provider change, a failed
         //    apply puts the old definition back), all of them by following the new row list
