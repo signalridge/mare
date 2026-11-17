@@ -1031,7 +1031,7 @@ Defined in `types/mare/task.lua`.
 |---|---|
 | `mare.task.spawn(fn, ...)` |  |
 | `mare.task.sleep(ms, cancel)` |  |
-| `mare.task.channel()` |  |
+| `mare.task.channel(capacity)` |  |
 | `mare.task.token()` |  |
 | `mare.task.select(...)` | Run functions concurrently; abort losing branches and wait for their Lua tasks to finish before returning the first branch's index and results. Cancelling select requests abort of every branch. A losing branch's cancellation or closing error does not replace the winner. Synchronous code and closing hooks can delay cleanup; separately spawned tasks, blocking work, processes and remote side effects may continue after the Lua task ends. |
 | `mare.task.timeout(ms, fn, ...)` | On timeout, closes the callback's Lua scope before returning false, including in a tool context. Independently spawned work and blocking operations can still outlive the callback. |
