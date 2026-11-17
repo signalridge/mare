@@ -138,6 +138,9 @@ return function(prims)
 	root:use(require("mare_kernel.plugins.contracts"), { prims = prims })
 	-- mare-api (CK-E): every RPC connection is a fiber; remote hooks are listeners on it
 	root:use(require("mare_kernel.plugins.rpc"), { prims = prims })
+	-- mare-api (§14.12 ①): `ctx.bus`, a native plugin's entry for mare events (the Rust entry: taps,
+	-- blocked turns, record)
+	root:use(require("mare_kernel.plugins.bus"), { prims = prims })
 	-- the `kernel` service (introspection and reload, the old Ctx methods); a mare.Service, so it
 	-- comes after `mare.Service` and the contracts host plugin
 	booted.kernelFiber = root:use(require("mare_kernel.plugins.kernel")(prims, booted.Service))

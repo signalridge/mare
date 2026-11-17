@@ -76,6 +76,7 @@ pub fn types_texts() -> Vec<(&'static str, std::borrow::Cow<'static, str>)> {
         ("mare/services/extras.lua", mare_macro::preset_text!("types/mare/services/extras.lua")),
         ("mare/services/llm.lua", mare_macro::preset_text!("types/mare/services/llm.lua")),
         ("mare/host/contracts.lua", mare_macro::preset_text!("types/mare/host/contracts.lua")),
+        ("mare/host/bus.lua", mare_macro::preset_text!("types/mare/host/bus.lua")),
         ("mare/host/policy.lua", mare_macro::preset_text!("types/mare/host/policy.lua")),
         ("mare/host/service.lua", mare_macro::preset_text!("types/mare/host/service.lua")),
         ("mare/services/llm.gen.lua", mare_macro::preset_text!("types/mare/services/llm.gen.lua")),

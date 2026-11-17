@@ -133,3 +133,34 @@ async fn only_policy_relevant_registrations_move_the_policy_epoch() {
     })
     .await
 }
+
+/// `ctx.policy:epoch()` reads the policy epoch; `ctx.policy:has_voters(point)` whether a point has
+/// voters now (ck2-interface §14.12 ④: what ctx:policy_epoch / ctx:has_listeners were for).
+#[tokio::test]
+async fn the_policy_service_reads_the_epoch_and_whether_a_point_has_voters() {
+    local(async {
+        let env = TestEnv::new().await;
+        write_plugin(
+            &env,
+            "nat",
+            r#"return { name = "nat", cordis = true, inject = { "policy" }, apply = function(ctx)
+  mare._epoch = function() return ctx.policy:epoch() end
+  mare._has = function(point) return ctx.policy:has_voters(point) end
+  mare._vote = function(point) return ctx.policy:voter(point, function() end) end
+end }"#,
+        );
+        let h = host(&env).await;
+        let epoch: i64 = eval(&h, "return mare._epoch()").await;
+        assert_eq!(epoch as u64, h.kernel.policy_epoch());
+        let before: bool = eval(&h, "return mare._has('session/before-fork')").await;
+        assert!(!before);
+        exec(&h, "mare._dispose = mare._vote('session/before-fork')").await;
+        let (has, moved): (bool, bool) =
+            eval(&h, &format!("return mare._has('session/before-fork'), mare._epoch() > {epoch}")).await;
+        assert!(has && moved, "has {has}, epoch moved {moved}");
+        exec(&h, "mare._dispose()").await;
+        assert!(!eval::<bool>(&h, "return mare._has('session/before-fork')").await);
+        h.shutdown().await;
+    })
+    .await
+}

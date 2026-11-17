@@ -650,10 +650,34 @@ def self_test_scanner_entry_points() -> None:
                     os.environ[k] = v
 
 
+def self_test_public_events(base_dir: Path | None = None) -> None:
+    """A bare dispatch of a public event is flagged; through ctx.bus, a comment, or an own
+    in-process event, it is not (§14.12 ①)."""
+    public = public_events()
+    assert "agent/start" in public, "PUBLIC_EVENTS not read"
+    with isolated_temp_dir("mare-public-events-test-", base_dir=base_dir) as directory:
+        probe = Path(directory) / "probe.lua"
+        probe.write_text(
+            'ctx:emit("agent/start", {})\n'
+            'ctx.bus:emit("agent/start", {})\n'
+            'ctx:emit("probe/own", 1)\n'
+            '-- ctx:emit("agent/end")\n'
+            'self.ctx:waterfall("agent/end", v)\n'
+        )
+        global ROOT
+        saved, ROOT = ROOT, Path(directory)
+        try:
+            lines = [error.split(":")[1] for error in public_event_violations([probe], public)]
+        finally:
+            ROOT = saved
+        assert lines == ["1", "5"], lines
+
+
 def self_test(base_dir: Path | None = None) -> None:
     """Prove that aliases cannot infer undocumented API from implementation files."""
     self_test_ast_grep_failures()
     self_test_scanner_entry_points()
+    self_test_public_events(base_dir)
     with isolated_temp_dir("mare-public-api-test-", base_dir=base_dir) as directory:
         workspace = Path(directory) / "workspace"
         workspace_at(workspace)
@@ -1017,6 +1041,42 @@ def self_test(base_dir: Path | None = None) -> None:
     print("public Lua type isolation: positive and negative fixtures passed")
 
 
+PROTOCOL_HEADLESS = ROOT / "crates/mare-protocol/src/headless.rs"
+# a bare cordis dispatch with a literal event name (a call through `ctx.bus` is the entry, §14.12 ①)
+BARE_DISPATCH = re.compile(
+    r"(?<![\w.])([\w.]+):(emit|emit_checked|serial|parallel|bail|waterfall|waterfall_checked)"
+    r"\(\s*\"([^\"]+)\""
+)
+
+
+def public_events() -> set[str]:
+    """The public event list (mare-protocol headless PUBLIC_EVENTS): the one source of publicity."""
+    text = PROTOCOL_HEADLESS.read_text()
+    block = re.search(r"PUBLIC_EVENTS: &\[&str\] = &\[(.*?)\];", text, re.S)
+    if block is None:
+        raise ValueError(f"cannot find PUBLIC_EVENTS in {PROTOCOL_HEADLESS}")
+    return set(re.findall(r'"([^"]+)"', block[1]))
+
+
+def public_event_violations(files: list[Path], public: set[str]) -> list[str]:
+    """ck2-interface §14.12 ①: a native plugin (`cordis = true`) emits a public mare event through
+    `ctx.bus` (the Rust entry: taps, blocked turns, the record), never with a bare cordis dispatch."""
+    errors = []
+    for path in files:
+        for number, line in enumerate(path.read_text().splitlines(), 1):
+            if line.lstrip().startswith("--"):
+                continue
+            for match in BARE_DISPATCH.finditer(line):
+                receiver, mode, event = match[1], match[2], match[3]
+                if receiver.split(".")[-1] != "bus" and event in public:
+                    errors.append(
+                        f"{path.relative_to(ROOT)}:{number}:{match.start() + 1}: public-event: "
+                        f"`{event}` is a public event: emit it through ctx.bus:{mode}, "
+                        f"not a bare cordis dispatch (it would miss the taps)"
+                    )
+    return errors
+
+
 def audit(name: str, base_dir: Path | None = None) -> int:
     entry = PRESET / "plugins" / f"{name}.lua"
     if not entry.is_file():
@@ -1048,6 +1108,15 @@ def audit(name: str, base_dir: Path | None = None) -> int:
         imports = module_violations(workspace, name)
         reports = diagnose(workspace)
         count = len(imports)
+        if re.search(r"(?m)^\s*cordis\s*=\s*true\b", entry.read_text()):
+            files = [entry]
+            if modules.is_dir():
+                files += sorted(modules.rglob("*.lua"))
+            if single_module.is_file():
+                files.append(single_module)
+            for error in public_event_violations(files, public_events()):
+                print(error)
+                count += 1
         for error in imports:
             relative = error["file"]
             line = error["line"] - int(

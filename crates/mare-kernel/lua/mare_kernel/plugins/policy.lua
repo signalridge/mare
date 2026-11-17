@@ -64,6 +64,22 @@ local function contract(prims)
 				{ "point", "args", "options" },
 				{ lua = { args = "any[]", options = "{require_explicit_approval?: boolean}?" } }
 			),
+			epoch = method("the policy epoch: it moves when what a decision would answer may change"),
+			has_voters = method("whether any voter (or rewriter) takes part in a point", {
+				point = {
+					type = "string",
+					enum = (function()
+						local all = {}
+						for _, p in ipairs(prims.policy.points) do
+							all[#all + 1] = p
+						end
+						for _, p in ipairs(prims.policy.rewrite_points) do
+							all[#all + 1] = p
+						end
+						return all
+					end)(),
+				},
+			}, { "point" }),
 			rewrite = method(
 				"run the point's rewriters over the call",
 				{ point = REWRITE_POINT },
@@ -193,6 +209,18 @@ return function(prims, Service, bus)
 				end
 			end
 		end, "policy lists")
+	end
+
+	-- what an approval is fingerprinted with (ck2-interface §14.12 ④; was ctx:policy_epoch)
+	function Policy:epoch()
+		return prims.events.policy_epoch()
+	end
+
+	-- a read: whether a point has voters (rewriters) now (§14.12 ④; was ctx:has_listeners on a
+	-- decision point)
+	function Policy:has_voters(point)
+		local list = self.voters[point] or self.rewriters[point]
+		return #snapshot(list) > 0
 	end
 
 	function Policy:decide(point, args, options)

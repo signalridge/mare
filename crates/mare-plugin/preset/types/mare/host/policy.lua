@@ -44,6 +44,15 @@ function PolicyService:decide(point, args, options) end
 ---@return {ok: boolean, arguments?: table, reason?: string}
 function PolicyService:rewrite(point, call) end
 
+--- The policy epoch: it moves when what a decision would answer may change (an approval's fingerprint).
+---@return integer
+function PolicyService:epoch() end
+
+--- Whether any voter (rewriter) takes part in `point` now.
+---@param point string
+---@return boolean
+function PolicyService:has_voters(point) end
+
 --- `config.prims.policy` of host plugins (never a global or a module).
 ---@class mare.host.Policy
 local Policy = {}
