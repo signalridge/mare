@@ -108,6 +108,21 @@ return function(prims)
 	booted.kernelFiber = root:use(require("mare_kernel.plugins.kernel")(prims, booted.Service))
 	local hooks = {}
 
+	-- Sticky one-shot lifecycle events (CK-2 §13, dsh appReady): once `app/ready` or `ui/ready`
+	-- fired, a listener registered later through the transition layer runs once at once with the
+	-- same arguments (a deferred plugin, or one loaded after startup). Recorded by a listener of
+	-- the boot fragment's own; the emitters stay where they are.
+	hooks.sticky = {}
+	if prims.events and prims.owner then
+		local owner = prims.owner.open("boot", "root")
+		for _, event in ipairs({ "app/ready", "ui/ready" }) do
+			-- the latest firing: a replay carries the arguments the event last had
+			prims.events.on(owner, event, function(...)
+				hooks.sticky[event] = table.pack(...)
+			end, {})
+		end
+	end
+
 	local legacy = require("mare_kernel.legacy")(prims, hooks)
 	booted.legacy = legacy
 

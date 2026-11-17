@@ -64,6 +64,18 @@ return function(prims, hooks)
 				end, opts)
 				return unsubscribe
 			end, "ctx:on(" .. tostring(event) .. ")")
+			-- a one-shot lifecycle event that already fired (`app/ready`, `ui/ready`: sticky, CK-2
+			-- §13; dsh appReady): the late listener runs once, now, with the same arguments
+			local fired = hooks.sticky and hooks.sticky[event]
+			if fired then
+				local ok, err = pcall(prims.owner.enter, owner, fn, table.unpack(fired, 1, fired.n))
+				if not ok and prims.handler_failed then
+					prims.handler_failed(def.name, "listener for `" .. tostring(event) .. "`", tostring(err))
+				end
+				if opts and opts.once then
+					dispose()
+				end
+			end
 			return function()
 				dispose()
 			end
