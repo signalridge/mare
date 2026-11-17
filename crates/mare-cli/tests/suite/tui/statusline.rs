@@ -179,7 +179,7 @@ async fn a_four_method_compact_replacement_preserves_the_statusline_after_a_repl
             std::fs::write(
                 plugin,
                 r#"
-                return { name = "compact-replacement", override = true, provide = { "compact" },
+                return { name = "compact", override = true, provide = { "compact" },
                   apply = function(ctx)
                     ctx:provide("compact", { run = function() return true end, abort = function() end,
                       register_stage = function() end, measure = function() return 0 end })
@@ -201,7 +201,9 @@ async fn a_four_method_compact_replacement_preserves_the_statusline_after_a_repl
         t.step().await;
         expose(&t.vt.host);
         global(&t.vt.host, "K", t.vt.host.service_table("compact").unwrap());
-        assert!(eval::<bool>(&t.vt.host, "return K.threshold == nil and type(K.measure) == 'function'").await);
+        assert!(
+            eval::<bool>(&t.vt.host, "return K.threshold == nil and require('mare_lib').callable(K.measure)").await
+        );
         t.submit("hello").await;
         t.until("reply and context with replacement compact", |s| s.contains("ACK") && s.contains("/100k")).await;
         assert!(!t.screen().contains("compacts soon"), "{}", t.screen());

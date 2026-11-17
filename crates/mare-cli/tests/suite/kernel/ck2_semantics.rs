@@ -88,11 +88,12 @@ const LATE_PROVIDER: &str = concat!(
     r#"
 return { name = "late", apply = function(ctx)
   local ok, err = pcall(ctx.provide, ctx, "echo", { who = function() return "late" end }, ECHO_CONTRACT)
-  mare._late = ok and "provided" or tostring(err)
+  mare._late = ok and "provided" or (type(err) == "table" and err.code) or tostring(err)
 end }"#
 );
 
-/// A provide at run time into a taken slot is an error (`has been registered`), the holder keeps
+/// A provide at run time into a taken slot is refused with the CK-1 error code `already_provided`
+/// (mare-api e2791d01; never cordis's wording), the holder keeps
 /// answering, and when the holder goes away nothing falls back: the name has no provider until a
 /// plugin provides it again (no stack, batch 10 §2.3).
 #[tokio::test]
@@ -104,7 +105,7 @@ async fn a_taken_slot_refuses_a_second_provide_and_nothing_falls_back() {
         write_plugin(&env, "late", LATE_PROVIDER);
         let h = host(&env).await;
         let (late, who): (String, String) = eval(&h, r#"return mare._late, C:inject("echo"):who()"#).await;
-        assert!(late.contains("has been registered"), "{late}");
+        assert_eq!(late, "already_provided", "the refusal is the structured CK-1 code");
         assert_eq!(who, "a");
         std::fs::remove_file(&a).unwrap();
         h.reload_all().await.unwrap();

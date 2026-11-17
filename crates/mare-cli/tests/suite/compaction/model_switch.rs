@@ -771,17 +771,16 @@ async fn committed_context_publication_failure_blocks_work_until_resume() {
                 EFFECTS = 0
                 T:register(C, "publication-effect", {description="must stay blocked", parameters={type="object"},
                     side_effect="external", execute=function() EFFECTS=EFFECTS+1; return {content="executed"} end})
+                -- the fault goes on the published service table its consumers call through: with one
+                -- service slot (CK-2) another provider cannot take `usage` / `agent` from the running
+                -- built-in (already_provided), and the root ctx's provide never reaches the registry
                 if FAULT == "usage_throw" then
-                    local replacement = table.copy(U)
-                    replacement.set_context = function() error("injected usage publication failure") end
-                    C:provide("usage", replacement)
+                    U.set_context = function() error("injected usage publication failure") end
                 else
-                    local replacement = table.copy(A)
-                    replacement.set_messages = function()
+                    A.set_messages = function()
                         if FAULT == "agent_yield" then mare.task.sleep(1000) end
                         error("injected agent publication failure")
                     end
-                    C:provide("agent", replacement)
                 end
                 local accepted, error = pcall(L.set_model, L, nil, "faux/echo2")
                 return accepted, tostring(error)
