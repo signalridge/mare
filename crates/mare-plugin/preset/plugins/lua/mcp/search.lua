@@ -170,7 +170,7 @@ return function(D)
 					loaded[#loaded + 1] = c.name
 					lines[#lines + 1] = ("- %s: %s"):format(c.name, c.tool.description or c.tool.name)
 				end
-				ctx:emit("mcp/loaded", { tools = loaded })
+				ctx.bus:emit("mcp/loaded", { tools = loaded })
 				return {
 					content = "Loaded these tools; call them from your next step:\n" .. table.concat(lines, "\n"),
 					details = { loaded_tools = loaded },

@@ -107,7 +107,7 @@ return function(D)
 									texts[#texts + 1] = role_prefix .. ("[%s content]"):format(tostring(c.type))
 								end
 							end
-							ctx:emit("input/submit", {
+							ctx.bus:emit("input/submit", {
 								text = table.concat(texts, "\n\n"),
 								images = #images > 0 and images or nil,
 							})

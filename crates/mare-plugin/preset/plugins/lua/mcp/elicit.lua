@@ -21,7 +21,7 @@ local function elicit(e, client, ev, ctx, svc)
 		end
 	end
 	if ctx then
-		local ok, handled = pcall(ctx.bail, ctx, "mcp/elicit", {
+		local ok, handled = pcall(ctx.bus.bail, ctx.bus, "mcp/elicit", {
 			server = e.name,
 			id = ev.id,
 			params = p,

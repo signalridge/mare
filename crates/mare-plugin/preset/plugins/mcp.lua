@@ -69,7 +69,7 @@ end
 
 return {
 	name = "mcp",
-	inject = { "tools" },
+	inject = { "tools", "bus" },
 	provide = { "mcp" },
 	config_schema = {
 		-- name → { command, args?, env?, cwd? } | { url, headers?, bearer_token?, oauth? } plus

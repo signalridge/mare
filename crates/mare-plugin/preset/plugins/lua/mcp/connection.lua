@@ -83,7 +83,7 @@ return function(D)
 				apply_tools(e, u.update.tools, u.update.generation)
 				-- the deferred tools are registered now: listeners that saw a server ready
 				-- with no tools (mcp/ready during a turn) learn about them
-				ctx:emit("mcp/changed", { server = u.name })
+				ctx.bus:emit("mcp/changed", { server = u.name })
 			end
 		end
 	end
@@ -104,7 +104,7 @@ return function(D)
 	local function fail(e, err, quiet)
 		e.error = mare.mcp.redact(tostring(err))
 		e.state = (e.error:find("not logged in", 1, true) or e.error:find("401", 1, true)) and "needs_login" or "error"
-		ctx:emit("mcp/error", { server = e.name, error = e.error })
+		ctx.bus:emit("mcp/error", { server = e.name, error = e.error })
 		mare.mcp.log(e.name, "error", e.error)
 		if not quiet and not e.told then
 			-- the model hears once that the server is gone (Claude Code changelog)
@@ -144,7 +144,7 @@ return function(D)
 		if t.schema_error then
 			local reason = ("MCP %s tool %s schema: %s"):format(e.name, tostring(t.name), t.schema_error)
 			mare.mcp.log(e.name, "warn", reason)
-			ctx:emit("mcp/error", { server = e.name, error = reason })
+			ctx.bus:emit("mcp/error", { server = e.name, error = reason })
 			return nil
 		end
 		local source = e.client
@@ -218,7 +218,7 @@ return function(D)
 		if not ok then
 			local reason = ("MCP %s tool %s: %s"):format(e.name, tostring(t.name), tostring(remove))
 			mare.mcp.log(e.name, "warn", reason)
-			ctx:emit("mcp/error", { server = e.name, error = reason })
+			ctx.bus:emit("mcp/error", { server = e.name, error = reason })
 			return nil
 		end
 		owned[tname] = e.name
@@ -292,7 +292,7 @@ return function(D)
 			end
 		end
 		if #cm > 0 then
-			ctx:emit("mcp/codemode", { server = e.name, tools = cm })
+			ctx.bus:emit("mcp/codemode", { server = e.name, tools = cm })
 		end
 		return direct
 	end
@@ -338,7 +338,7 @@ return function(D)
 						apply_prompts(e, client:prompts())
 						e.resources = client:resources()
 						e.templates = client:resource_templates()
-						ctx:emit("mcp/changed", { server = e.name })
+						ctx.bus:emit("mcp/changed", { server = e.name })
 					else
 						mare.mcp.log(e.name, "warn", "refresh after " .. ev.type .. ": " .. tostring(err))
 					end
@@ -421,7 +421,7 @@ return function(D)
 			end
 		end, "cleanup")
 		e.connecting, e.state, e.told = false, "connected", nil
-		ctx:emit("mcp/ready", { server = name, tools = direct })
+		ctx.bus:emit("mcp/ready", { server = name, tools = direct })
 		return true
 	end
 
