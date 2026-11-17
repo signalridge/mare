@@ -41,6 +41,8 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, params: &Option<J>) ->
             let registration = conn.command_registrations.borrow_mut().remove(&req.id);
             let removed = if let Some(registration) = registration {
                 registration.cancel.cancel();
+                // `removed` is whether this connection's registration existed (§14.x: the Lua release
+                // itself answers nothing)
                 mare_kernel::release_disposer(conn.host.lua(), registration.remove)
                     .await
                     .map_err(|e| (codes::INTERNAL_ERROR, e.to_string()))?;
@@ -163,16 +165,19 @@ async fn register(conn: &Rc<Conn>, def: proto::CommandRegisterParams) -> mlua::R
     // the connection is the caller (CK-3): on the cordis tree the service is read through the
     // connection fiber's ctx, so the registration is an effect of that fiber, withdrawn when the
     // connection ends
-    let remove: Function = match super::tree_hooks::connection_ctx(conn) {
+    // (without a connection ctx the service itself is called); the release is wrapped as a plain
+    // function: the effect disposer is a callable table
+    let target: Value = match super::tree_hooks::connection_ctx(conn) {
         Some(cctx) => {
-            let call: Function = lua
-                .load("local c, n, name, def = ... local r = c:get(n):register(name, def) return function() return r() end")
-                .set_name("=rpc/commands.register")
-                .into_function()?;
-            call.call_async((cctx, "commands", def.name.clone(), table)).await?
+            lua.load("local c, n = ... return c:get(n)").set_name("=rpc/commands.service").call((cctx, "commands"))?
         }
-        None => svc.get::<Function>("register")?.call_async((svc, def.name.clone(), table)).await?,
+        None => Value::Table(svc),
     };
+    let call: Function = lua
+        .load("local s, name, def = ... local r = s:register(name, def) return function() r() end")
+        .set_name("=rpc/commands.register")
+        .into_function()?;
+    let remove: Function = call.call_async((target, def.name.clone(), table)).await?;
     conn.command_registrations.borrow_mut().insert(id.clone(), Registration { remove, cancel });
     Ok(json!({ "id": id, "name": def.name }))
 }

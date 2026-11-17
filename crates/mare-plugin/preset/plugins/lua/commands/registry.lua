@@ -51,26 +51,18 @@ function M.create(ctx)
 		stacks[name] = stacks[name] or {}
 		local st = stacks[name]
 		table.insert(st, def)
-		local function remove()
-			local i = table.find(st, def)
-			if not i then
-				return false
+		-- the release is the effect's disposer (ck2-interface §14.x): idempotent, the removal runs once
+		return self.ctx:effect(function()
+			return function()
+				local i = table.find(st, def)
+				if i then
+					table.remove(st, i)
+				end
+				if #st == 0 and stacks[name] == st then
+					stacks[name] = nil
+				end
 			end
-			table.remove(st, i)
-			if #st == 0 and stacks[name] == st then
-				stacks[name] = nil
-			end
-			return true
-		end
-		local dispose = self.ctx:effect(function()
-			return remove
 		end, "command /" .. name)
-		-- the release answers whether this call withdrew it (true once, then false)
-		return function()
-			local live = table.find(st, def) ~= nil
-			dispose()
-			return live
-		end
 	end
 
 	--- alias(name, target): `/name` runs `/target` (hidden from listings)

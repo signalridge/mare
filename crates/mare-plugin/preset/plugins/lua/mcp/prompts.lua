@@ -118,7 +118,8 @@ return function(D)
 		end
 		for cmd, remove in pairs(e.prompt_cmds) do
 			if not seen[cmd] then
-				if type(remove) == "function" then
+				-- the release is the effect disposer, a callable table (ck2-interface §14.x)
+				if require("mare_lib").callable(remove) then
 					pcall(remove)
 				end
 				e.prompt_cmds[cmd] = nil
