@@ -12,6 +12,7 @@ mod contracts;
 mod cordis_contexts;
 mod deferred;
 mod events_and_timers;
+mod flip_diagnostics;
 mod lifecycle;
 mod lua_params;
 mod native_plugins;

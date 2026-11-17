@@ -23,6 +23,10 @@ impl Kernel {
             tracing::warn!("{msg}");
             self.st().problems.push(msg);
         }
+        // a plugin left PENDING on a missing required service is named with its service
+        if let Err(e) = self.report_pending().await {
+            tracing::warn!("reporting pending plugins: {e}");
+        }
         Ok(())
     }
 

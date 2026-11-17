@@ -170,6 +170,31 @@ impl Kernel {
             item.set("refused", reason)?;
             out.push(item)?;
         }
+        // a definition refused by the same-name rule (no `override = true`): declared but not the
+        // effective one while a same-name definition runs. The kernel's problem carries the full
+        // warning; `--dump` / `mare plugins` list it too (flip diagnostics, checklist §7.4)
+        let declared = self.st().declared.clone();
+        for d in declared.iter().filter(|d| !d.effective) {
+            let Some(kept) = defs.iter().find(|k| k.name == d.name) else { continue };
+            if kept.source.path.is_some() && kept.source.path == d.path {
+                continue;
+            }
+            let item = lua.create_table()?;
+            item.set("id", d.name.as_str())?;
+            item.set("origin", d.origin.as_str())?;
+            if let Some(p) = &d.path {
+                item.set("path", p.display().to_string())?;
+            }
+            item.set(
+                "refused",
+                format!(
+                    "name collides with the {} `{}`; add `override = true` to replace it, or rename it",
+                    if kept.source.origin.as_str() == "builtin" { "built-in" } else { kept.source.origin.as_str() },
+                    d.name
+                ),
+            )?;
+            out.push(item)?;
+        }
         Ok(out)
     }
 }
@@ -367,6 +392,9 @@ impl Kernel {
         mare_shared::profile::mark("deferred plugins");
         let result = self.loader_call("start_deferred").await;
         self.lua().set_named_registry_value(DEFERRED_STARTED, true)?;
+        if let Err(e) = self.report_pending().await {
+            tracing::warn!("reporting pending plugins: {e}");
+        }
         mare_shared::profile::mark("deferred plugins started");
         // a deferred plugin that failed: reported like a reload failure (the startup notices
         // were collected before it ran); never blocking, deferred plugins are not essential
@@ -444,6 +472,37 @@ impl Kernel {
     /// call it (or [`Self::start_deferred`]) first.
     pub async fn wait_deferred(&self) -> anyhow::Result<()> {
         self.loader_call("deferred").await
+    }
+
+    /// A plugin still PENDING on a required service no one provides is reported as the old path
+    /// reported it (`plugin <name> not started: required service `X` is not available`), so the
+    /// startup failures and notices name the missing service instead of "unknown error". Called
+    /// after start and after the deferred start; each message is recorded once.
+    pub(crate) async fn report_pending(&self) -> anyhow::Result<()> {
+        let booted = self.cordis_boot().map_err(|e| anyhow::anyhow!("cordis boot failed: {e}"))?;
+        let call: Function = self
+            .lua()
+            .load(
+                r#"local booted = ...
+                local out = {}
+                for _, item in ipairs(booted.loader():dump()) do
+                    if item.state == "PENDING" and item.missing and item.missing[1] then
+                        out[#out + 1] = "plugin " .. item.id .. " not started: required service `"
+                            .. item.missing[1] .. "` is not available"
+                    end
+                end
+                return out"#,
+            )
+            .set_name("=pending plugins")
+            .into_function()?;
+        let messages: Vec<String> = mare_shared::lua::call_async(self.lua(), &call, booted).await?;
+        for msg in messages {
+            if !self.problems().contains(&msg) {
+                tracing::warn!("{msg}");
+                self.add_problem(msg);
+            }
+        }
+        Ok(())
     }
 
     async fn loader_call(&self, method: &str) -> anyhow::Result<()> {
