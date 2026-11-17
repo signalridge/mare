@@ -62,8 +62,13 @@ return function(D)
 		local cont_msg
 		if (#calls == 0 or terminate) and #A.steer == 0 and #A.notes == 0 and #A.follow == 0 then
 			-- agent/turn-stopping (bail): a listener may keep the loop going (goal / Ralph loop)
-			-- by returning a message (string or {message=}) that is appended after step-ready admits
-			local cont = ctx:bail("agent/turn-stopping", { message = msg, turn = S.turns })
+			-- by returning a message (string or {message=}) that is appended after step-ready admits.
+			-- `turn_id` and `cancel` (the run's token) let a listener tie its state to this run and stop
+			-- when it is aborted (a Stop hook refuses to decide without them)
+			local cont = ctx:bail(
+				"agent/turn-stopping",
+				{ message = msg, turn = S.turns, turn_id = A.turn_id, cancel = S.token }
+			)
 			if S.token:is_cancelled() then
 				S.run_error = "aborted"
 				return false

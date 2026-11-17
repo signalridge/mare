@@ -44,7 +44,8 @@
 -- agent/request / agent/request-end / agent/request-aborted (bail {request_id, attempt, durable}:
 --   the request markers the session stores, SPEC §3.6 part four), agent/request-resumed
 --   {request_id, attempt, clean?}, repeat-guard/reminder {tool, count},
--- agent/turn-stopping (bail: return a message to keep the loop going),
+-- agent/turn-stopping (bail {message, turn, turn_id, cancel}: return a message to keep the loop going;
+--   `cancel` is the run's token, `turn_id` the run's id as in agent/turn-start),
 -- tool/before (policy: (call, {side_effect, idempotent, unconfined}) — vote deny/ask/allow;
 --   an allow/ask vote may carry `sandbox` = the per-call policy), tool/approval (policy, same
 ---   args + verdict: tri-state allow / deny / ask (abstain); all policy constraints survive review.

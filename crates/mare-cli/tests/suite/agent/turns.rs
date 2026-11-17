@@ -64,6 +64,39 @@ async fn readonly_calls_batch_and_turn_stopping_can_continue() {
     .await
 }
 
+/// agent/turn-stopping carries the run's identity and cancellation (a Stop hook keys its state by
+/// `turn_id` and refuses to decide without `cancel`, so without them it kept every run going to the
+/// turn limit): the same `turn_id` as agent/turn-start, and the run's live token.
+#[tokio::test]
+async fn turn_stopping_carries_the_runs_turn_id_and_cancel_token() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{ "text": "done" }])).no_session().build().await;
+        expose(&h);
+        exec(
+            &h,
+            r#"STARTED, STOPPING, CANCEL_TYPE, CANCELLED = nil, nil, nil, nil
+            C:on("agent/turn-start", function(ev) STARTED = ev.turn_id end)
+            C:on("agent/turn-stopping", function(ev)
+                STOPPING = ev.turn_id
+                CANCEL_TYPE = ev.cancel and type(ev.cancel.is_cancelled) or "missing"
+                CANCELLED = ev.cancel and ev.cancel:is_cancelled()
+            end)"#,
+        )
+        .await;
+        let res = h.prompt("go", json!({})).await.unwrap();
+        assert_eq!(res["text"], "done", "{res}");
+        let (started, stopping): (Option<String>, Option<String>) = eval(&h, "return STARTED, STOPPING").await;
+        assert!(stopping.is_some(), "agent/turn-stopping carried no turn_id");
+        assert_eq!(stopping, started, "turn-stopping's turn_id is the run's (agent/turn-start)");
+        let (cancel_type, cancelled): (String, bool) = eval(&h, "return CANCEL_TYPE, CANCELLED").await;
+        assert_eq!(cancel_type, "function", "agent/turn-stopping carried no cancel token");
+        assert!(!cancelled, "a live run's token is not cancelled");
+        h.shutdown().await;
+    })
+    .await
+}
+
 #[tokio::test]
 async fn transient_model_error_is_retried() {
     local(async {
