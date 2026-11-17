@@ -4,6 +4,7 @@ return {
 	-- in the minimal plugin set (`plugins.preset = "minimal"`, SPEC §5.8.2)
 	tags = { "minimal" },
 	provide = { "approvals" },
+	inject = { "bus" },
 	config_schema = {
 		policy = {
 			type = "union",
@@ -86,7 +87,7 @@ return {
 		end
 		local function changed()
 			revision = revision + 1
-			ctx:emit("approval/changed", { policy = copy(policy), revision = revision })
+			ctx.bus:emit("approval/changed", { policy = copy(policy), revision = revision })
 		end
 		local function restore()
 			local records = svc.session and svc.session:records("approval/policy") or {}
@@ -401,7 +402,7 @@ return {
 				source = result.source,
 				outcome = result.outcome,
 			})
-			ctx:emit("approval/review-result", { category = category, result = audit })
+			ctx.bus:emit("approval/review-result", { category = category, result = audit })
 			-- Fallback is only for reviewer unavailability, never for a rejection or timeout.
 			if result.decision == "unavailable" and cfg.fallback then
 				return human_answer()
