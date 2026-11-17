@@ -260,16 +260,13 @@ fn add_meta_methods<M: UserDataMethods<Ctx>>(m: &mut M) {
 
 /// Install a root ctx (not owned by a plugin) — used by Rust frontends that need to call into Lua
 /// with a ctx (e.g. tests).
-/// The tests' root ctx (`C`): on the cordis tree the transition layer's ctx over the cordis root
-/// (boot.lua `booted.test_ctx`), so service reads follow the tree's calling convention and events
-/// reach the engine the plugins listen on; on the old path [`root_ctx`]. Test support only.
+/// The tests' root ctx (`C`): the transition layer's ctx over the cordis root (boot.lua
+/// `booted.test_ctx`), so service reads follow the tree's calling convention and events reach the
+/// engine the plugins listen on. Test support only; it goes with the transition layer.
 pub fn test_ctx(k: &Kernel) -> mlua::Result<mlua::Value> {
-    if Kernel::cordis_tree() {
-        let booted = k.cordis_boot()?;
-        let f: mlua::Function = booted.get("test_ctx")?;
-        return f.call(());
-    }
-    Ok(mlua::Value::UserData(root_ctx(k)?))
+    let booted = k.cordis_boot()?;
+    let f: mlua::Function = booted.get("test_ctx")?;
+    f.call(())
 }
 
 pub fn root_ctx(k: &Kernel) -> mlua::Result<AnyUserData> {
