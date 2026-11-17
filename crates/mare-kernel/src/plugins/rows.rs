@@ -398,6 +398,16 @@ impl Kernel {
             .is_ok_and(|t| t.pairs::<mlua::Value, mlua::Value>().next().is_some())
     }
 
+    /// Whether the plugin `name` has `startup = "deferred"` and the deferred rows have not started
+    /// yet: not running, but not failed either.
+    pub fn deferred_waiting(&self, name: &str) -> bool {
+        self.deferred_pending()
+            && self
+                .lua()
+                .named_registry_value::<Table>(DEFERRED_PROVIDES)
+                .is_ok_and(|t| t.get::<Option<bool>>(format!("plugin:{name}")).ok().flatten() == Some(true))
+    }
+
     /// Wait for the deferred rows when they have not started yet (a command, a lookup that may
     /// belong to one of them).
     pub async fn await_deferred(&self) {

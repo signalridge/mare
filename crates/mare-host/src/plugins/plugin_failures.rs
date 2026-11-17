@@ -185,7 +185,11 @@ pub(crate) fn error_location(error: &str) -> (Option<&str>, Option<u32>, &str) {
 pub(crate) fn start_failures(kernel: &Kernel) -> Vec<PluginFailure> {
     let problems = kernel.problems();
     let mut out = vec![];
-    for (name, _, _) in kernel.plugin_status().into_iter().filter(|(_, _, active)| !active) {
+    // a plugin with `startup = "deferred"` waiting for the host to be ready is not running, but
+    // it has not failed (CK-2 §13)
+    for (name, _, _) in
+        kernel.plugin_status().into_iter().filter(|(name, _, active)| !active && !kernel.deferred_waiting(name))
+    {
         let prefix = format!("plugin {name} ");
         let error = problems.iter().rev().find_map(|p| p.strip_prefix(&prefix)).unwrap_or("failed: unknown error");
         let error = error.to_string();
