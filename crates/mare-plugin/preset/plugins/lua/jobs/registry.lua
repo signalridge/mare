@@ -341,7 +341,7 @@ return function(D)
 		return true
 	end
 
-	ctx:provide("jobs", service)
+	require("mare_lib").service(ctx, "jobs", service)
 
 	-- the process group goes with the plugin (/reload, exit)
 	ctx:on_dispose(function()

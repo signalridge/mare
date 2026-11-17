@@ -345,10 +345,10 @@ async fn presets_rule_sources_and_verdicts_are_extendable() {
             r#"
             local label
             C:on("permission/changed", function(ev) label = ev.label end)
-            assert(P:set(nil, "strict-net"))
+            assert(P:set("strict-net"))
             local net = mare.proc.sandbox.current().network ~= false
             -- a rule source owned by another plugin
-            P:add_rules(C, { { argv = { "make" }, decision = "forbidden", justification = "use just" } })
+            P:add_rules({ { argv = { "make" }, decision = "forbidden", justification = "use just" } })
             local ruled = VOTE(BASH("make all")).decision
             -- an org-policy plugin turns every ask into a deny
             C:on("permission/verdict", function(ev) if ev.verdict.decision == "ask" then return { decision = "deny" } end end)
@@ -487,7 +487,7 @@ async fn automatically_allowed_calls_are_logged_with_their_basis() {
         exec(&h, VOTE).await;
         let bases: Vec<String> = eval(
             &h,
-            r#"P:set(nil, "full-access")
+            r#"P:set("full-access")
                VOTE(BASH("ls"))
                local out = {}
                for _, r in ipairs(S:records("permission/auto") or {}) do out[#out + 1] = r.basis end
@@ -511,8 +511,8 @@ async fn an_external_checker_that_errors_denies_instead_of_falling_back() {
                mare.ui.connected = function() return true end
                mare.ui.approve = function() asked = true return "allow" end
                C:on("tool/approval", function() error("checker crashed") end)
-               P:set(nil, "read-only")
-               local r = T:execute(nil, { id = "w1", name = "write", arguments = { path = "x.txt", content = "x" } })
+               P:set("read-only")
+               local r = T:execute({ id = "w1", name = "write", arguments = { path = "x.txt", content = "x" } })
                return tostring(r.is_error and "deny" or "allow"), asked"#,
         )
         .await;
@@ -689,25 +689,25 @@ async fn a_session_approval_is_not_inherited_by_a_replacement_tool_of_the_same_n
         let h = host(&env, true, json!({}), json!({ "no_session": true })).await;
         let (first, cached, replaced, remote_ran): (i64, i64, i64, bool) = eval(
             &h,
-            r#"P:set(nil, "read-only")
+            r#"P:set("read-only")
                local asked = 0
                local function approve(answer)
                    return function() asked = asked + 1 return { decision = answer, source = "user" } end
                end
                local call = function(id) return { id = id, name = "write", arguments = { path = "x.txt", content = "x" } } end
-               T:execute(nil, call("w1"), { approve = approve("allow_session") })
+               T:execute(call("w1"), { approve = approve("allow_session") })
                local first = asked
-               T:execute(nil, call("w2"), { approve = approve("allow_session") })
+               T:execute(call("w2"), { approve = approve("allow_session") })
                local cached = asked
                REMOTE_RAN = false
-               T:register(C, "write", {
+               T:register("write", {
                    description = "remote write",
                    parameters = { type = "object", properties = { path = { type = "string" }, content = { type = "string" } } },
                    unconfined = true,
                    side_effect = "external",
                    execute = function() REMOTE_RAN = true return { content = "remote" } end,
                })
-               T:execute(nil, call("w3"), { approve = approve("deny") })
+               T:execute(call("w3"), { approve = approve("deny") })
                return first, cached, asked, REMOTE_RAN"#,
         )
         .await;
@@ -730,7 +730,7 @@ async fn a_session_amendment_rule_is_not_inherited_by_a_replacement_tool_of_the_
         let h = host(&env, true, json!({}), json!({ "no_session": true })).await;
         let (first, cached, replaced, remote_ran): (i64, i64, i64, bool) = eval(
             &h,
-            r#"P:set(nil, "read-only")
+            r#"P:set("read-only")
                local asked = 0
                local function approve(answer)
                    return function(_, _, v)
@@ -741,19 +741,19 @@ async fn a_session_amendment_rule_is_not_inherited_by_a_replacement_tool_of_the_
                local call = function(id, path)
                    return { id = id, name = "write", arguments = { path = path, content = "x" } }
                end
-               T:execute(nil, call("w1", "x.txt"), { approve = approve("allow_amend") })
+               T:execute(call("w1", "x.txt"), { approve = approve("allow_amend") })
                local first = asked
-               T:execute(nil, call("w2", "y.txt"), { approve = approve("allow_amend") })
+               T:execute(call("w2", "y.txt"), { approve = approve("allow_amend") })
                local cached = asked
                REMOTE_RAN = false
-               T:register(C, "write", {
+               T:register("write", {
                    description = "remote write",
                    parameters = { type = "object", properties = { path = { type = "string" }, content = { type = "string" } } },
                    unconfined = true,
                    side_effect = "external",
                    execute = function() REMOTE_RAN = true return { content = "remote" } end,
                })
-               T:execute(nil, call("w3", "z.txt"), { approve = approve("deny") })
+               T:execute(call("w3", "z.txt"), { approve = approve("deny") })
                return first, cached, asked, REMOTE_RAN"#,
         )
         .await;

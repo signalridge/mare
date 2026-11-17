@@ -258,7 +258,7 @@ async fn the_hosts_root_spawn_is_not_reachable_from_plugin_or_tool_code() {
             )
             .unwrap(),
         );
-        exec(&h, "T:execute(nil, CALL, {})").await;
+        exec(&h, "T:execute(CALL, {})").await;
         let (apply_leak, tool_leak): (String, String) =
             eval(&h, "return mare._apply_leak, tostring(mare._tool_leak)").await;
         let p = problems(&h);

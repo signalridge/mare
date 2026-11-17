@@ -24,10 +24,10 @@ fn builtin_rank(name: &str) -> Option<u8> {
 fn parent_permissions(lua: &Lua) -> Option<(String, impl Fn(&str) -> Option<u8>)> {
     let host = lua.app_data_ref::<ParentHost>().and_then(|p| p.0.upgrade())?;
     let svc = host.service_table("permissions")?;
-    let preset: String = svc.get::<Function>("preset").ok()?.call((svc.clone(), Value::Nil)).ok()?;
+    let preset: String = svc.get::<Function>("preset").ok()?.call(svc.clone()).ok()?;
     let describe: Function = svc.get("describe").ok()?;
     let rank = move |name: &str| -> Option<u8> {
-        let d: Option<Table> = describe.call((svc.clone(), Value::Nil, name)).ok()?;
+        let d: Option<Table> = describe.call((svc.clone(), name)).ok()?;
         let level: String = d?.get("level").ok()?;
         LEVEL_RANK.iter().find(|(l, _)| *l == level).map(|(_, r)| *r)
     };
@@ -101,12 +101,12 @@ pub(super) fn inherit_approval_gates(lua: &Lua, spec: &mut serde_json::Value) ->
         && let Some(approvals) = host.service_table("approvals")
     {
         let policy: Function = approvals.get("inheritance")?;
-        let inherited: Value = policy.call((approvals.clone(), Value::Nil))?;
+        let inherited: Value = policy.call(approvals.clone())?;
         spec["approval_policy_ceilings"] = lua_to_json(lua, inherited)?;
         let required: Function = approvals.get("review_required")?;
-        spec["approval_review_required"] = required.call::<bool>((approvals.clone(), Value::Nil))?.into();
+        spec["approval_review_required"] = required.call::<bool>(approvals.clone())?.into();
         let requirements: Function = approvals.get("delegation_services")?;
-        let names: Vec<String> = requirements.call((approvals, Value::Nil))?;
+        let names: Vec<String> = requirements.call(approvals)?;
         let mut inherited = lua
             .globals()
             .get::<Table>("mare")?

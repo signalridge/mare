@@ -496,7 +496,7 @@ return {
 			end
 			return result, receipt
 		end
-		ctx:provide("approvals", {
+		require("mare_lib").service(ctx, "approvals", {
 			delegation_services = function()
 				return { "approvals" }
 			end,
@@ -545,8 +545,7 @@ return {
 						changed()
 					end
 				end
-				caller:on_dispose(remove)
-				return remove
+				return require("mare_lib").owned(caller, remove, "approval reviewer " .. name)
 			end,
 		})
 		-- Untrusted is conservative: only declared read operations bypass an extra ask.

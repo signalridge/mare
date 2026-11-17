@@ -125,7 +125,7 @@ async fn exit_with_running_background_jobs_asks_first() {
         t.vt.host.lua().globals().set("J", jobs).unwrap();
         t.vt.host
             .lua()
-            .load(r#"JOB = J:start(nil, { kind = "bash", description = "sleep 30", cmd = "sleep", args = { "30" }, background = true })"#)
+            .load(r#"JOB = J:start({ kind = "bash", description = "sleep 30", cmd = "sleep", args = { "30" }, background = true })"#)
             .exec_async()
             .await
             .unwrap();

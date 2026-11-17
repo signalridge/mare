@@ -71,8 +71,8 @@ return function(ctx, cfg)
 			end
 			ctx:emit("web/providers-changed", { kind = kind, id = entry.id, action = "removed" })
 		end
+		dispose = require("mare_lib").owned(caller, dispose, "web " .. kind .. " " .. entry.id)
 		entry.dispose = dispose
-		caller:on_dispose(dispose)
 		ctx:emit("web/providers-changed", { kind = kind, id = entry.id, action = "added" })
 		return dispose
 	end

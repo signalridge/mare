@@ -25,7 +25,7 @@ async fn command_tools_are_not_readonly_by_default() {
         let env = TestEnv::new().await;
         let h = host(&env).await;
         let readonly: bool =
-            eval(&h, r#"T:command(C, { name = "fmt", description = "format", command = { "true" } }) return T:readonly(nil, "fmt")"#)
+            eval(&h, r#"T:command({ name = "fmt", description = "format", command = { "true" } }) return T:readonly("fmt")"#)
                 .await;
         assert!(!readonly);
         h.shutdown().await;
@@ -97,7 +97,7 @@ async fn an_interrupted_persistent_shell_command_gets_sigint_and_the_next_call_k
         exec(
             &h,
             r#"TOK = mare.task.token(); RESULT = nil
-               mare.task.spawn(function() RESULT = T:execute(nil, CALL, { cancel = TOK }) end)"#,
+               mare.task.spawn(function() RESULT = T:execute(CALL, { cancel = TOK }) end)"#,
         )
         .await;
         let started = env.cwd.join("sub/started");
@@ -309,7 +309,7 @@ async fn commands_get_a_utf8_locale_only_when_none_is_set() {
         }
         let locale = |h: std::sync::Arc<mare_host::Host>| async move {
             let v: (Option<String>, Option<String>) =
-                eval(&h, "local e = T:process_env(nil); return e.LANG, e.LC_CTYPE").await;
+                eval(&h, "local e = T:process_env(); return e.LANG, e.LC_CTYPE").await;
             h.shutdown().await;
             v
         };
@@ -380,13 +380,13 @@ async fn command_tools_apply_tools_env_include_and_exclude() {
         let (content, is_error): (String, bool) = eval(
             &h,
             r#"
-            T:command(C, {
+            T:command({
                 name = "dump_env",
                 description = "print env vars",
                 readonly = true,
                 command = { "env" },
             })
-            local r = T:execute(nil, { id = "cmd-env-1", name = "dump_env", arguments = {} }, {})
+            local r = T:execute({ id = "cmd-env-1", name = "dump_env", arguments = {} }, {})
             return tostring(r.content), r.is_error == true
             "#,
         )

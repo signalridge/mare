@@ -24,14 +24,14 @@ async fn mcp_codemode_tier_isolates_top_level_and_obeys_disabled_list() {
 
         wait_until(15, "direct tool from codemode server registered", || {
             let h = h.clone();
-            async move { eval::<bool>(&h, "return T:get(nil, 'mcp__cm__direct_one') ~= nil").await }
+            async move { eval::<bool>(&h, "return T:get('mcp__cm__direct_one') ~= nil").await }
         })
         .await;
 
         let (before_direct, before_cm, before_blocked): (bool, bool, bool) = eval(
             &h,
             r#"local top = {}
-               for _, d in ipairs(T:definitions(nil)) do top[d.name] = true end
+               for _, d in ipairs(T:definitions()) do top[d.name] = true end
                return top.mcp__cm__direct_one == true, top.mcp__cm__echo == true, top.mcp__cm__blocked_one == true"#,
         )
         .await;
@@ -58,9 +58,9 @@ async fn mcp_codemode_tier_isolates_top_level_and_obeys_disabled_list() {
         let (after_top_cm, explicit_cm, prompt_has_cm): (bool, bool, bool) = eval(
             &h,
             r#"local top = {}
-               for _, d in ipairs(T:definitions(nil)) do top[d.name] = true end
+               for _, d in ipairs(T:definitions()) do top[d.name] = true end
                local explicit = false
-               for _, d in ipairs(T:definitions(nil, nil, { "mcp__cm__echo" })) do
+               for _, d in ipairs(T:definitions(nil, { "mcp__cm__echo" })) do
                  if d.name == "mcp__cm__echo" then explicit = true end
                end
                local ctx_svc = C:inject("context")
@@ -101,7 +101,7 @@ async fn mcp_codemode_tier_falls_back_to_deferred_without_executor() {
             r#"local cat = M:catalog("codemode")
                local ctx_svc = C:inject("context")
                local sp = ctx_svc:system_prompt(C:inject("llm"):current())
-               return #cat, T:get(nil, "tool_search") ~= nil, sp:find("find its tools with tool_search", 1, true) ~= nil"#,
+               return #cat, T:get("tool_search") ~= nil, sp:find("find its tools with tool_search", 1, true) ~= nil"#,
         )
         .await;
         assert_eq!(cat_len, 0);
@@ -111,7 +111,7 @@ async fn mcp_codemode_tier_falls_back_to_deferred_without_executor() {
 
         let loaded: String = eval(
             &h,
-            r#"local r = T:execute(C, { id = "s1", name = "tool_search", arguments = { query = "echo" } })
+            r#"local r = T:execute({ id = "s1", name = "tool_search", arguments = { query = "echo" } })
                return tostring(r.content)"#,
         )
         .await;

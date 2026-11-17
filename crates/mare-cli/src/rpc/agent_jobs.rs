@@ -85,8 +85,7 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
                 Some(o) => Value::String(lua.create_string(&o).map_err(|e| internal(e.into()))?),
                 None => Value::Nil,
             };
-            let list: Table =
-                f.call_async((svc.clone(), Value::Nil, owner_val)).await.map_err(|e| internal(e.into()))?;
+            let list: Table = f.call_async((svc.clone(), owner_val)).await.map_err(|e| internal(e.into()))?;
             let mut jobs = Vec::new();
             for pair in list.sequence_values::<Table>() {
                 let job_t = pair.map_err(|e| internal(e.into()))?;
@@ -107,7 +106,7 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
                 Value::Nil
             };
             let res: MultiValue =
-                f.call_async((svc.clone(), Value::Nil, rp.id.clone(), opts)).await.map_err(|e| internal(e.into()))?;
+                f.call_async((svc.clone(), rp.id.clone(), opts)).await.map_err(|e| internal(e.into()))?;
             let mut it = res.into_iter();
             let Some(Value::String(text)) = it.next() else {
                 return Err(invalid(format!("unknown job: {}", rp.id)));
@@ -125,13 +124,12 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             let bp: proto::JobsBackgroundParams = params_req(p).map_err(invalid)?;
             let svc = jobs_service(host)?;
             let get_fn: Function = svc.get("get").map_err(|e| internal(e.into()))?;
-            let found: Value =
-                get_fn.call_async((svc.clone(), Value::Nil, bp.id.clone())).await.map_err(|e| internal(e.into()))?;
+            let found: Value = get_fn.call_async((svc.clone(), bp.id.clone())).await.map_err(|e| internal(e.into()))?;
             if found.is_nil() {
                 return Err(invalid(format!("unknown job: {}", bp.id)));
             }
             let bg_fn: Function = svc.get("background").map_err(|e| internal(e.into()))?;
-            bg_fn.call_async::<Value>((svc.clone(), Value::Nil, bp.id)).await.map_err(|e| internal(e.into()))?;
+            bg_fn.call_async::<Value>((svc.clone(), bp.id)).await.map_err(|e| internal(e.into()))?;
             Ok(ok())
         }
         methods::JOBS_KILL => {
@@ -146,10 +144,8 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             } else {
                 Value::Nil
             };
-            let killed: bool = f
-                .call_async((svc.clone(), Value::Nil, kp.id, kp.reason, opts))
-                .await
-                .map_err(|e| internal(e.into()))?;
+            let killed: bool =
+                f.call_async((svc.clone(), kp.id, kp.reason, opts)).await.map_err(|e| internal(e.into()))?;
             Ok(json!({ "killed": killed }))
         }
         other => Err(rpc_err(codes::METHOD_NOT_FOUND, format!("unknown method `{other}`"))),

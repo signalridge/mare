@@ -140,7 +140,7 @@ return function(ctx, run)
 			end,
 		})
 		local cell = {
-			owner = caller and caller.id or ctx.id,
+			owner = require("mare_lib").caller_id(caller) or require("mare_lib").caller_id(ctx),
 			id = id,
 			cancel = token,
 			items = {},
@@ -208,7 +208,7 @@ return function(ctx, run)
 		end)
 		local waiting = table.copy(options)
 		waiting.cancel = wait_cancel or options.cancel
-		local result = wait(id, waiting, caller and caller.id or ctx.id)
+		local result = wait(id, waiting, require("mare_lib").caller_id(caller) or require("mare_lib").caller_id(ctx))
 		initial_done = not (wait_cancel and wait_cancel:is_cancelled())
 		return result
 	end

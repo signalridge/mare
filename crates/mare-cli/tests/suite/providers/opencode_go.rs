@@ -65,7 +65,7 @@ async fn opencode_go_declares_freeform_tools_as_function_tools() {
         exec(
             &h,
             r#"local m = assert(LLM:resolve("opencode-go/crouton-alpha-free"))
-               local def = assert(T:get(nil, "apply_patch"), "apply_patch is registered")
+               local def = assert(T:get("apply_patch"), "apply_patch is registered")
                local msgs = { { role = "user", content = { { type = "text", text = "hi" } } } }
                LLM:stream({ model = m, system = "S", messages = msgs,
                  tools = { { name = "apply_patch", description = def.description, parameters = def.parameters } } }, function() end)"#,

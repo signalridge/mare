@@ -12,14 +12,14 @@ async fn structured_results_share_one_truncation_budget() {
         let (total, truncated): (usize, bool) = eval(
             &h,
             r#"
-            T:register(C, "big", {
+            T:register("big", {
                 description = "x", parameters = { type = "object", properties = {} },
                 execute = function()
                     return { content = { { type = "text", text = string.rep("line\n", 10000) },
                                          { type = "text", text = string.rep("more\n", 10000) } } }
                 end,
             })
-            local r = T:execute(nil, { id = "1", name = "big", arguments = {} }, {})
+            local r = T:execute({ id = "1", name = "big", arguments = {} }, {})
             local n = 0
             for _, b in ipairs(r.content) do n = n + #b.text end
             return n, r.truncated == true
@@ -48,7 +48,7 @@ async fn disposing_a_tools_owner_cancels_its_calls_in_flight() {
                 side_effect = "read", idempotent = true,
                 execute = function() STARTED = true; while true do mare.task.sleep(50) end end })
             STARTED, RESULT = false, nil
-            mare.task.spawn(function() RESULT = T:execute(nil, { id = "s1", name = "stubborn", arguments = {} }, {}) end)
+            mare.task.spawn(function() RESULT = T:execute({ id = "s1", name = "stubborn", arguments = {} }, {}) end)
         "#,
         )
         .await;
@@ -80,10 +80,10 @@ async fn tool_timeout_cancels_the_call_and_reports_tool_timeout() {
         exec(
             &h,
             r#"local params = { type = "object", properties = {} }
-               T:register(C, "polite", { description = "x", parameters = params, timeout_ms = 100,
+               T:register("polite", { description = "x", parameters = params, timeout_ms = 100,
                  side_effect = "read", idempotent = true,
                  execute = function(_, t) t.cancel:wait(); POLITE_SAW_CANCEL = true; return "stopped" end })
-               T:register(C, "stubborn", { description = "x", parameters = params, timeout_ms = 100,
+               T:register("stubborn", { description = "x", parameters = params, timeout_ms = 100,
                  side_effect = "read", idempotent = true,
                  execute = function() while true do mare.task.sleep(20) end end })"#,
         )
@@ -108,11 +108,11 @@ async fn tools_get_the_call_id_as_an_idempotency_key() {
         let (id, key): (String, String) = eval(
             &h,
             r#"
-            T:register(C, "keyed", {
+            T:register("keyed", {
                 description = "x", parameters = { type = "object", properties = {} },
                 execute = function(_, tctx) return tctx.call_id .. "|" .. tctx.idempotency_key end,
             })
-            local r = T:execute(nil, { id = "call-42", name = "keyed", arguments = {} }, {})
+            local r = T:execute({ id = "call-42", name = "keyed", arguments = {} }, {})
             local text = type(r.content) == "string" and r.content or r.content[1].text
             return text:match("^(.-)|"), text:match("|(.*)$")
         "#,
@@ -142,7 +142,7 @@ async fn managed_tool_timeout_preserves_forced_cancellation() {
             &h,
             r#"
             TOKEN = mare.task.token()
-            T:register(C, "managed", {
+            T:register("managed", {
                 description = "owns its timeout", parameters = { type = "object" },
                 side_effect = "read", timeout_policy = "managed",
                 execute = function()
@@ -151,7 +151,7 @@ async fn managed_tool_timeout_preserves_forced_cancellation() {
                 end,
             })
             CALL = mare.task.spawn(function()
-                RESULT = T:execute(nil, {id="managed-call",name="managed",arguments={}}, {cancel=TOKEN})
+                RESULT = T:execute({id="managed-call",name="managed",arguments={}}, {cancel=TOKEN})
             end)
         "#,
         )

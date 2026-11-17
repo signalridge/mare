@@ -247,7 +247,7 @@ async fn aborting_agent_releases_registered_tool_input_before_next_turn() {
         expose(&h);
         wait_until(WAIT_SECS, "registered tools", || {
             let h = h.clone();
-            async move { eval::<bool>(&h, "return T:get(nil, 'mcp__human__elicit') ~= nil").await }
+            async move { eval::<bool>(&h, "return T:get('mcp__human__elicit') ~= nil").await }
         })
         .await;
         let host = h.clone();

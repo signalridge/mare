@@ -175,15 +175,15 @@ async fn finished_jobs_beyond_the_cap_are_pruned_least_recently_used_first() {
         let (kept, first_gone, recent_kept): (i64, bool, bool) = eval(
             &h,
             r#"local function run(i)
-                 local j = assert(J:start(C, { kind = "bash", description = "j" .. i, cmd = "true" }))
+                 local j = assert(J:start({ kind = "bash", description = "j" .. i, cmd = "true" }))
                  j.handle:wait({ timeout_ms = 5000 })
                  mare.task.sleep(20) -- let the job's finish bookkeeping run
                  return j
                end
                local a, b = run(1), run(2)
-               J:get(C, a.id) -- a used more recently than b
+               J:get(a.id) -- a used more recently than b
                local c = run(3)
-               return #J:list(C), J:get(C, b.id) == nil, J:get(C, a.id) ~= nil"#,
+               return #J:list(), J:get(b.id) == nil, J:get(a.id) ~= nil"#,
         )
         .await;
         assert_eq!(kept, 2);
@@ -294,14 +294,14 @@ async fn a_backgrounded_persistent_command_ends_with_the_command() {
         global(&h, "ID", job_id(&t));
         wait_until(10, "the job to end with its command", || {
             let h = h.clone();
-            async move { eval::<String>(&h, "return J:get(C, ID).status").await != "running" }
+            async move { eval::<String>(&h, "return J:get(ID).status").await != "running" }
         })
         .await;
         let (status, running): (String, i64) = eval(
             &h,
             r#"local n = 0
-               for _, j in ipairs(J:list(C)) do if j.status == "running" then n = n + 1 end end
-               return J:get(C, ID).status, n"#,
+               for _, j in ipairs(J:list()) do if j.status == "running" then n = n + 1 end end
+               return J:get(ID).status, n"#,
         )
         .await;
         assert_eq!(status, "failed", "the command's own exit code (false → 1)");
@@ -348,7 +348,7 @@ async fn silent_or_ctrl_b_commands_move_to_the_background() {
             let v: mlua::Value = eval(
                 &h,
                 r#"mare.task.spawn(function() mare.task.sleep(300); C:emit("key/background", {}) end)
-                   return T:execute(nil, CALL, {})"#,
+                   return T:execute(CALL, {})"#,
             )
             .await;
             let t = content(&mare_shared::lua::lua_to_json(h.lua(), v).unwrap());
@@ -378,7 +378,7 @@ async fn peer_prompts_do_not_reset_the_wakeup_limit() {
         let count = r#"local n = 0
                        for _, m in ipairs(A:messages()) do if m.role == "assistant" then n = n + 1 end end
                        return n"#;
-        exec(&h, r#"assert(J:start(C, { kind = "bash", description = "one", cmd = "true", background = true }))"#)
+        exec(&h, r#"assert(J:start({ kind = "bash", description = "one", cmd = "true", background = true }))"#)
             .await;
         wait_until(WAIT_SECS, "the first wake-up turn", || {
             let h = h.clone();
@@ -387,7 +387,7 @@ async fn peer_prompts_do_not_reset_the_wakeup_limit() {
         .await;
         // what a delivered peer message looks like to listeners
         exec(&h, r#"C:emit("agent/start", { text = "from a peer", source = "peer" })"#).await;
-        exec(&h, r#"assert(J:start(C, { kind = "bash", description = "two", cmd = "true", background = true }))"#)
+        exec(&h, r#"assert(J:start({ kind = "bash", description = "two", cmd = "true", background = true }))"#)
             .await;
         tokio::time::sleep(std::time::Duration::from_millis(600)).await;
         assert_eq!(eval::<i64>(&h, count).await, 1, "the limit still holds: no second wake-up");
@@ -410,9 +410,9 @@ async fn a_timed_out_shell_keeps_running_as_a_job_beyond_the_cap() {
         let max: i64 = eval(
             &h,
             r#"for i = 1, 8 do
-                 assert(J:start(C, { kind = "bash", description = "filler" .. i, cmd = "sleep", args = { "60" } }))
+                 assert(J:start({ kind = "bash", description = "filler" .. i, cmd = "sleep", args = { "60" } }))
                end
-               local _, err = J:start(C, { kind = "bash", description = "ninth", cmd = "true" })
+               local _, err = J:start({ kind = "bash", description = "ninth", cmd = "true" })
                return err and 8 or 0"#,
         )
         .await;
@@ -425,8 +425,8 @@ async fn a_timed_out_shell_keeps_running_as_a_job_beyond_the_cap() {
         let (status, running): (String, i64) = eval(
             &h,
             r#"local n = 0
-               for _, j in ipairs(J:list(C)) do if j.status == "running" then n = n + 1 end end
-               return J:get(C, ID).status, n"#,
+               for _, j in ipairs(J:list()) do if j.status == "running" then n = n + 1 end end
+               return J:get(ID).status, n"#,
         )
         .await;
         assert_eq!(status, "running", "tracked and still running, not stopped");

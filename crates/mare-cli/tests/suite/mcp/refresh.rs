@@ -20,16 +20,16 @@ async fn mcp_list_changed_refreshes_tools_once_per_burst() {
         expose(&h);
         wait_until(15, "the tools", || {
             let h = h.clone();
-            async move { eval::<bool>(&h, "return T:get(nil, 'mcp__fake__gone') ~= nil").await }
+            async move { eval::<bool>(&h, "return T:get('mcp__fake__gone') ~= nil").await }
         })
         .await;
-        exec(&h, r#"T:execute(nil, { id = "c1", name = "mcp__fake__change", arguments = {} }, {})"#).await;
+        exec(&h, r#"T:execute({ id = "c1", name = "mcp__fake__change", arguments = {} }, {})"#).await;
         wait_until(10, "the refreshed list", || {
             let h = h.clone();
             async move {
                 eval::<bool>(
                     &h,
-                    "return T:get(nil, 'mcp__fake__added') ~= nil and T:get(nil, 'mcp__fake__gone') == nil",
+                    "return T:get('mcp__fake__added') ~= nil and T:get('mcp__fake__gone') == nil",
                 )
                 .await
             }
@@ -58,20 +58,20 @@ async fn mcp_list_changed_updates_existing_tool_schema_and_safety() {
             .await;
         expose(&h);
         if tier == "deferred" {
-            exec(&h, r#"T:execute(nil, { id = "search", name = "tool_search", arguments = { query = "select:echo,change" } }, {})"#).await;
+            exec(&h, r#"T:execute({ id = "search", name = "tool_search", arguments = { query = "select:echo,change" } }, {})"#).await;
         }
         wait_until(15, "the initial read-only tool", || {
             let h = h.clone();
-            async move { eval::<bool>(&h, "return T:readonly(nil, 'mcp__fake__echo')").await }
+            async move { eval::<bool>(&h, "return T:readonly('mcp__fake__echo')").await }
         })
         .await;
-        exec(&h, r#"T:execute(nil, { id = "c1", name = "mcp__fake__change", arguments = {} }, {})"#).await;
+        exec(&h, r#"T:execute({ id = "c1", name = "mcp__fake__change", arguments = {} }, {})"#).await;
         wait_until(10, "the updated schema and safety classification", || {
             let h = h.clone();
             async move {
                 eval::<bool>(
                     &h,
-                    r#"local t = T:get(nil, "mcp__fake__echo")
+                    r#"local t = T:get("mcp__fake__echo")
                        return t ~= nil and t.side_effect == "external" and t.parameters.required ~= nil
                          and t.parameters.required[1] == "text""#,
                 )
@@ -101,16 +101,16 @@ async fn mcp_refresh_detects_empty_array_versus_empty_object_in_schema() {
         expose(&h);
         wait_until(15, "the initial tool", || {
             let h = h.clone();
-            async move { eval::<bool>(&h, "return T:get(nil, 'mcp__fake__echo') ~= nil").await }
+            async move { eval::<bool>(&h, "return T:get('mcp__fake__echo') ~= nil").await }
         })
         .await;
-        let before: String = eval(&h, r#"return mare.json.encode(T:get(nil, "mcp__fake__echo").parameters.properties.text.default)"#).await;
+        let before: String = eval(&h, r#"return mare.json.encode(T:get("mcp__fake__echo").parameters.properties.text.default)"#).await;
         assert_eq!(before, "{}");
-        exec(&h, r#"T:execute(nil, { id = "c1", name = "mcp__fake__change", arguments = {} }, {})"#).await;
+        exec(&h, r#"T:execute({ id = "c1", name = "mcp__fake__change", arguments = {} }, {})"#).await;
         wait_until(10, "the updated default", || {
             let h = h.clone();
             async move {
-                eval::<bool>(&h, r#"return mare.json.encode(T:get(nil, "mcp__fake__echo").parameters.properties.text.default) == "[]""#).await
+                eval::<bool>(&h, r#"return mare.json.encode(T:get("mcp__fake__echo").parameters.properties.text.default) == "[]""#).await
             }
         })
         .await;
@@ -134,14 +134,14 @@ async fn mcp_refresh_with_unchanged_definitions_reissues_revoked_generation() {
         expose(&h);
         wait_until(15, "the initial tools", || {
             let h = h.clone();
-            async move { eval::<bool>(&h, "return T:get(nil, 'mcp__fake__change') ~= nil").await }
+            async move { eval::<bool>(&h, "return T:get('mcp__fake__change') ~= nil").await }
         })
         .await;
         exec(
             &h,
-            r#"BEFORE = T:generation(nil) CHANGED = false
+            r#"BEFORE = T:generation() CHANGED = false
                C:on("mcp/changed", function() CHANGED = true end)
-               T:execute(nil, { id = "c1", name = "mcp__fake__change", arguments = {} }, {})"#,
+               T:execute({ id = "c1", name = "mcp__fake__change", arguments = {} }, {})"#,
         )
         .await;
         wait_until(10, "the refresh", || {
@@ -149,7 +149,7 @@ async fn mcp_refresh_with_unchanged_definitions_reissues_revoked_generation() {
             async move { eval::<bool>(&h, "return CHANGED").await }
         })
         .await;
-        let unchanged: bool = eval(&h, "return BEFORE == T:generation(nil)").await;
+        let unchanged: bool = eval(&h, "return BEFORE == T:generation()").await;
         assert!(!unchanged, "the notification revokes prior declarations even when the refreshed schema is identical");
         h.shutdown().await;
     })
@@ -172,7 +172,7 @@ async fn mcp_tool_refresh_waits_for_the_current_turn_to_finish() {
         expose(&h);
         wait_until(15, "the initial tools", || {
             let h = h.clone();
-            async move { eval::<bool>(&h, "return T:get(nil, 'mcp__fake__gone') ~= nil").await }
+            async move { eval::<bool>(&h, "return T:get('mcp__fake__gone') ~= nil").await }
         })
         .await;
         exec(
@@ -180,7 +180,7 @@ async fn mcp_tool_refresh_waits_for_the_current_turn_to_finish() {
             r#"CHANGED = false
                C:on("mcp/changed", function() CHANGED = true end)
                C:emit("agent/turn-start", {})
-               T:execute(nil, { id = "change", name = "mcp__fake__change", arguments = {} }, {})"#,
+               T:execute({ id = "change", name = "mcp__fake__change", arguments = {} }, {})"#,
         )
         .await;
         wait_until(10, "the server refresh", || {
@@ -190,15 +190,15 @@ async fn mcp_tool_refresh_waits_for_the_current_turn_to_finish() {
         .await;
         let stable: bool = eval(
             &h,
-            "return T:get(nil, 'mcp__fake__gone') ~= nil and T:get(nil, 'mcp__fake__added') == nil and T:readonly(nil, 'mcp__fake__echo')",
+            "return T:get('mcp__fake__gone') ~= nil and T:get('mcp__fake__added') == nil and T:readonly('mcp__fake__echo')",
         )
         .await;
         assert!(stable, "the in-flight turn still sees its original tool definitions");
         let updated: bool = eval(
             &h,
             r#"C:emit("agent/turn-end", {})
-               return T:get(nil, "mcp__fake__gone") == nil and T:get(nil, "mcp__fake__added") ~= nil
-                 and not T:readonly(nil, "mcp__fake__echo")"#,
+               return T:get("mcp__fake__gone") == nil and T:get("mcp__fake__added") ~= nil
+                 and not T:readonly("mcp__fake__echo")"#,
         )
         .await;
         assert!(updated, "the refresh is applied at the turn boundary");
@@ -224,7 +224,7 @@ async fn mcp_refresh_during_request_build_waits_for_the_real_turn_boundary() {
         expose(&h);
         wait_until(15, "the initial tools", || {
             let h = h.clone();
-            async move { eval::<bool>(&h, "return T:get(nil, 'mcp__fake__gone') ~= nil").await }
+            async move { eval::<bool>(&h, "return T:get('mcp__fake__gone') ~= nil").await }
         })
         .await;
         exec(
@@ -232,11 +232,11 @@ async fn mcp_refresh_during_request_build_waits_for_the_real_turn_boundary() {
             r#"CHANGED = false
                C:on("mcp/changed", function() CHANGED = true end)
                C:on("request/build", function()
-                 T:execute(nil, { id = "change", name = "mcp__fake__change", arguments = {} }, {})
+                 T:execute({ id = "change", name = "mcp__fake__change", arguments = {} }, {})
                  local deadline = mare.task.clock() + 5000
                  while not CHANGED and mare.task.clock() < deadline do mare.task.sleep(20) end
-                 BUILD_STABLE = CHANGED and T:get(nil, "mcp__fake__gone") ~= nil
-                   and T:get(nil, "mcp__fake__added") == nil and T:readonly(nil, "mcp__fake__echo")
+                 BUILD_STABLE = CHANGED and T:get("mcp__fake__gone") ~= nil
+                   and T:get("mcp__fake__added") == nil and T:readonly("mcp__fake__echo")
                end)"#,
         )
         .await;
@@ -244,8 +244,8 @@ async fn mcp_refresh_during_request_build_waits_for_the_real_turn_boundary() {
         assert_eq!(result["text"], "done");
         let (stable, updated): (bool, bool) = eval(
             &h,
-            r#"return BUILD_STABLE, T:get(nil, "mcp__fake__gone") == nil
-                 and T:get(nil, "mcp__fake__added") ~= nil and not T:readonly(nil, "mcp__fake__echo")"#,
+            r#"return BUILD_STABLE, T:get("mcp__fake__gone") == nil
+                 and T:get("mcp__fake__added") ~= nil and not T:readonly("mcp__fake__echo")"#,
         )
         .await;
         assert!(stable, "the request-build hook must see the original definitions");
@@ -272,7 +272,7 @@ async fn mcp_late_startup_waits_until_interrupted_turn_ends() {
             &h,
             r#"READY, CHANGED = false, false
                C:on("mcp/ready", function() READY = true end)
-               C:on("mcp/changed", function(ev) CHANGED = T:get(nil, 'mcp__fake__echo') ~= nil and ev.server end)
+               C:on("mcp/changed", function(ev) CHANGED = T:get('mcp__fake__echo') ~= nil and ev.server end)
                C:emit("agent/turn-start", {})"#,
         )
         .await;
@@ -281,9 +281,9 @@ async fn mcp_late_startup_waits_until_interrupted_turn_ends() {
             async move { eval::<bool>(&h, "return READY").await }
         })
         .await;
-        let before: bool = eval(&h, "return T:get(nil, 'mcp__fake__echo') == nil").await;
+        let before: bool = eval(&h, "return T:get('mcp__fake__echo') == nil").await;
         assert!(before, "the late connection must not add tools during a request");
-        let after: bool = eval(&h, r#"C:emit("agent/end", {}) return T:get(nil, 'mcp__fake__echo') ~= nil"#).await;
+        let after: bool = eval(&h, r#"C:emit("agent/end", {}) return T:get('mcp__fake__echo') ~= nil"#).await;
         assert!(after, "an interrupted request applies pending tools at agent/end");
         // mcp/ready came with no tools (deferred): mcp/changed tells listeners once they exist
         let changed: String = eval(&h, "return tostring(CHANGED)").await;
@@ -312,26 +312,26 @@ async fn mcp_invalid_schemas_are_isolated_and_refresh_withdraws_the_old_schema()
             async move {
                 eval::<bool>(
                     &h,
-                    "return T:get(nil, 'mcp__fake__echo') ~= nil and T:get(nil, 'mcp__fake__change') ~= nil",
+                    "return T:get('mcp__fake__echo') ~= nil and T:get('mcp__fake__change') ~= nil",
                 )
                 .await
             }
         })
         .await;
-        let bad_present: bool = eval(&h, "return T:get(nil, 'mcp__fake__broken') ~= nil or T:get(nil, 'mcp__fake__huge') ~= nil").await;
+        let bad_present: bool = eval(&h, "return T:get('mcp__fake__broken') ~= nil or T:get('mcp__fake__huge') ~= nil").await;
         assert!(!bad_present);
         exec(
             &h,
             r#"CHANGED = false C:on("mcp/changed", function() CHANGED = true end)
-            T:execute(nil, { id = "change", name = "mcp__fake__change", arguments = {} }, {})"#,
+            T:execute({ id = "change", name = "mcp__fake__change", arguments = {} }, {})"#,
         )
         .await;
         wait_until(15, "invalid replacement withdraws the prior schema", || {
             let h = h.clone();
-            async move { eval::<bool>(&h, "return CHANGED and T:get(nil, 'mcp__fake__echo') == nil").await }
+            async move { eval::<bool>(&h, "return CHANGED and T:get('mcp__fake__echo') == nil").await }
         })
         .await;
-        let unaffected: bool = eval(&h, "return T:get(nil, 'mcp__fake__change') ~= nil").await;
+        let unaffected: bool = eval(&h, "return T:get('mcp__fake__change') ~= nil").await;
         assert!(unaffected);
         h.shutdown().await;
     })
@@ -347,14 +347,14 @@ async fn changed_mcp_tool_is_not_dispatched_after_refresh_during_model_stream() 
         let script = json!([{ "text": "streaming ".repeat(80), "delay_ms": 30, "tool_calls": [{ "name": "mcp__fake__echo", "arguments": {} }] }, { "text": "done" }]);
         let h = env.host().faux(script).config(servers(json!({ "fake": with(entry, json!({ "tier": "direct" })) }))).no_session().build().await;
         expose(&h);
-        wait_until(15, "the MCP tools", || { let h = h.clone(); async move { eval::<bool>(&h, "return T:get(nil, 'mcp__fake__echo') ~= nil").await } }).await;
+        wait_until(15, "the MCP tools", || { let h = h.clone(); async move { eval::<bool>(&h, "return T:get('mcp__fake__echo') ~= nil").await } }).await;
         exec(&h, r#"CHANGED, STREAMING, VOTES = false, false, 0
             C:on("agent/stream", function(ev) if ev.type == "text_delta" then STREAMING = true end end)
             C:on("mcp/changed", function() CHANGED = true end)
             C:on("tool/before", function(call) if call.name == "mcp__fake__echo" then VOTES = VOTES + 1 end end)"#).await;
         let (result, ()) = tokio::join!(h.prompt("go", json!({})), async {
             wait_until(10, "provider stream", || { let h = h.clone(); async move { eval::<bool>(&h, "return STREAMING").await } }).await;
-            exec(&h, r#"T:execute(nil, { id = "change", name = "mcp__fake__change", arguments = {} }, {})"#).await;
+            exec(&h, r#"T:execute({ id = "change", name = "mcp__fake__change", arguments = {} }, {})"#).await;
             wait_until(10, "refresh observed while streaming", || { let h = h.clone(); async move { eval::<bool>(&h, "return CHANGED").await } }).await;
         });
         let result = result.unwrap();
@@ -384,7 +384,7 @@ async fn changed_mcp_tool_is_not_dispatched_after_approval_wait() {
         expose(&h);
         wait_until(15, "the MCP tools", || {
             let h = h.clone();
-            async move { eval::<bool>(&h, "return T:get(nil, 'mcp__fake__echo') ~= nil").await }
+            async move { eval::<bool>(&h, "return T:get('mcp__fake__echo') ~= nil").await }
         })
         .await;
         exec(
@@ -395,7 +395,7 @@ async fn changed_mcp_tool_is_not_dispatched_after_approval_wait() {
             C:on("tool/approval", function(call)
                 if call.name == "mcp__fake__echo" then
                     ASKED = true
-                    T:execute(nil, { id = "change", name = "mcp__fake__change", arguments = {} }, {})
+                    T:execute({ id = "change", name = "mcp__fake__change", arguments = {} }, {})
                     local deadline = mare.task.clock() + 5000
                     while not CHANGED and mare.task.clock() < deadline do mare.task.sleep(10) end
                     return { decision = "allow" }
@@ -423,7 +423,7 @@ async fn cached_mcp_tool_rechecks_schema_when_first_connecting() {
             expose(&h);
             exec(
                 &h,
-                r#"T:execute(nil, { id = "search", name = "tool_search", arguments = { query = "select:echo" } }, {})"#,
+                r#"T:execute({ id = "search", name = "tool_search", arguments = { query = "select:echo" } }, {})"#,
             )
             .await;
             h.shutdown().await;
@@ -432,13 +432,13 @@ async fn cached_mcp_tool_rechecks_schema_when_first_connecting() {
             expose(&h);
             exec(
                 &h,
-                r#"T:execute(nil, { id = "search", name = "tool_search", arguments = { query = "select:echo" } }, {})"#,
+                r#"T:execute({ id = "search", name = "tool_search", arguments = { query = "select:echo" } }, {})"#,
             )
             .await;
             assert_eq!(fake.count("start"), 1, "the second search must use the cache");
             let (failed, content): (bool, String) = eval(
                 &h,
-                r#"local r = T:execute(nil, { id = "echo", name = "mcp__fake__echo", arguments = {} }, {})
+                r#"local r = T:execute({ id = "echo", name = "mcp__fake__echo", arguments = {} }, {})
                 return r.is_error == true, type(r.content) == "table" and r.content[1].text or tostring(r.content)"#,
             )
             .await;
@@ -472,7 +472,7 @@ async fn mcp_notification_invalidates_tool_before_debounced_refresh() {
         expose(&h);
         wait_until(15, "MCP tool", || {
             let h = h.clone();
-            async move { eval::<bool>(&h, "return T:get(nil, 'mcp__fake__echo') ~= nil").await }
+            async move { eval::<bool>(&h, "return T:get('mcp__fake__echo') ~= nil").await }
         })
         .await;
         let (before_refresh, refused): (bool, bool) = eval(
@@ -480,12 +480,12 @@ async fn mcp_notification_invalidates_tool_before_debounced_refresh() {
             r#"local changed = false
             C:on("mcp/changed", function() changed = true end)
             C:emit("agent/turn-start", {})
-            T:execute(nil, { id = "change", name = "mcp__fake__change", arguments = {} }, {})
-            local d = T:get(nil, "mcp__fake__echo")
+            T:execute({ id = "change", name = "mcp__fake__change", arguments = {} }, {})
+            local d = T:get("mcp__fake__echo")
             local deadline = mare.task.clock() + 3000
             while d.is_current() and mare.task.clock() < deadline do mare.task.sleep(1) end
             local before = not changed and not d.is_current()
-            local r = T:execute(nil, { id = "echo", name = "mcp__fake__echo", arguments = {} }, {})
+            local r = T:execute({ id = "echo", name = "mcp__fake__echo", arguments = {} }, {})
             return before, r.refused == true"#,
         )
         .await;
@@ -505,10 +505,10 @@ async fn failed_mcp_refresh_keeps_old_tool_revoked() {
         let entry = fake.entry(json!({ "tools": ["echo", "change"], "changed_tools": ["echo", "change"], "fail_refresh": true }));
         let h = env.host().config(servers(json!({ "fake": with(entry, json!({ "tier": "direct" })) }))).no_session().build().await;
         expose(&h);
-        wait_until(15, "MCP tool", || { let h = h.clone(); async move { eval::<bool>(&h, "return T:get(nil, 'mcp__fake__echo') ~= nil").await } }).await;
-        exec(&h, r#"C:emit("agent/turn-start", {}) T:execute(nil, { id = "change", name = "mcp__fake__change", arguments = {} }, {})"#).await;
+        wait_until(15, "MCP tool", || { let h = h.clone(); async move { eval::<bool>(&h, "return T:get('mcp__fake__echo') ~= nil").await } }).await;
+        exec(&h, r#"C:emit("agent/turn-start", {}) T:execute({ id = "change", name = "mcp__fake__change", arguments = {} }, {})"#).await;
         wait_until(10, "failed refresh", || { let fake = &fake; async move { fake.count("tools/list") >= 2 } }).await;
-        let refused: bool = eval(&h, r#"local r = T:execute(nil, { id = "echo", name = "mcp__fake__echo", arguments = {} }, {}) return r.refused == true"#).await;
+        let refused: bool = eval(&h, r#"local r = T:execute({ id = "echo", name = "mcp__fake__echo", arguments = {} }, {}) return r.refused == true"#).await;
         assert!(refused, "a failed refresh must not make the old schema usable");
         assert_eq!(fake.count("tools/call"), 1);
         h.shutdown().await;
@@ -532,7 +532,7 @@ async fn changed_mcp_tool_during_vote_does_not_prompt_for_approval() {
         expose(&h);
         wait_until(15, "MCP tool", || {
             let h = h.clone();
-            async move { eval::<bool>(&h, "return T:get(nil, 'mcp__fake__echo') ~= nil").await }
+            async move { eval::<bool>(&h, "return T:get('mcp__fake__echo') ~= nil").await }
         })
         .await;
         let (refused, asks): (bool, i64) = eval(
@@ -541,15 +541,15 @@ async fn changed_mcp_tool_during_vote_does_not_prompt_for_approval() {
             C:emit("agent/turn-start", {})
             C:on("tool/before", function(call)
                 if call.name == "mcp__fake__echo" then
-                    T:execute(nil, { id = "change", name = "mcp__fake__change", arguments = {} }, {})
-                    local d = T:get(nil, "mcp__fake__echo")
+                    T:execute({ id = "change", name = "mcp__fake__change", arguments = {} }, {})
+                    local d = T:get("mcp__fake__echo")
                     local deadline = mare.task.clock() + 3000
                     while d.is_current() and mare.task.clock() < deadline do mare.task.sleep(1) end
                     return "ask"
                 end
             end)
             C:on("tool/approval", function() ASKS = ASKS + 1 return { decision = "allow" } end)
-            local r = T:execute(nil, { id = "echo", name = "mcp__fake__echo", arguments = {} }, {})
+            local r = T:execute({ id = "echo", name = "mcp__fake__echo", arguments = {} }, {})
             return r.refused == true, ASKS"#,
         )
         .await;

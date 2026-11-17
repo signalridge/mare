@@ -69,16 +69,15 @@ impl Host {
                     })
                     .unwrap_or_default();
                 let revision = match h.service_table("approvals") {
-                    Some(service) => match service
-                        .get::<mlua::Function>("version")
-                        .and_then(|f| f.call::<String>((service, Value::Nil)))
-                    {
-                        Ok(version) => version,
-                        Err(_) => {
-                            let _ = ask.reply.send(false);
-                            continue;
+                    Some(service) => {
+                        match service.get::<mlua::Function>("version").and_then(|f| f.call::<String>(service)) {
+                            Ok(version) => version,
+                            Err(_) => {
+                                let _ = ask.reply.send(false);
+                                continue;
+                            }
                         }
-                    },
+                    }
                     None => "disabled".into(),
                 };
                 let mut epoch = h.kernel.policy_epoch();
@@ -219,9 +218,8 @@ impl Host {
         review_action.set("history", history)?;
         let v = if let Some(service) = self.service_table("approvals") {
             let request: mlua::Function = service.get("request")?;
-            let (result, receipt): (mlua::Table, Value) = request
-                .call_async((service, self.root.clone(), "network", review_action, check_policy, answer))
-                .await?;
+            let (result, receipt): (mlua::Table, Value) =
+                request.call_async((service, "network", review_action, check_policy, answer)).await?;
             if !receipt.is_nil() {
                 let receipt = mare_shared::lua::lua_to_json(lua, receipt)?;
                 if !mare_binding::approval::consume_receipt(lua, &receipt, None, None) {

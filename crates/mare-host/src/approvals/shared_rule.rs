@@ -55,7 +55,7 @@ pub(crate) async fn evaluate(host: &Host, call: &J, info: &J) -> Result<Option<J
     let f: Function = svc.get("rule_verdict").map_err(|e| format!("missing rule_verdict: {e}"))?;
     let call_lua = json_to_lua_lossless(lua, call).map_err(|e| e.to_string())?;
     let info_lua = json_to_lua_lossless(lua, info).map_err(|e| e.to_string())?;
-    let v: Value = f.call_async((svc, Value::Nil, call_lua, info_lua)).await.map_err(|e| e.to_string())?;
+    let v: Value = f.call_async((svc, call_lua, info_lua)).await.map_err(|e| e.to_string())?;
     if v.is_nil() {
         return Ok(None);
     }

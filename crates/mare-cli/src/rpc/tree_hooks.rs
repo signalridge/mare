@@ -115,6 +115,32 @@ pub(super) fn connection_ctx(conn: &Rc<Conn>) -> Option<mlua::Value> {
     }
 }
 
+/// Call `service:method(...)` with the connection as the caller (CK-3): the service is read
+/// through the connection fiber's ctx, so the mare.Service method's `self.ctx` is that fiber and
+/// what it registers is an effect of the connection, withdrawn when the connection ends.
+/// Off the tree, or once the connection is closed, there is no such ctx: an error.
+pub(super) async fn call_as(
+    conn: &Rc<Conn>,
+    service: &str,
+    method: &str,
+    args: mlua::MultiValue,
+) -> mlua::Result<mlua::MultiValue> {
+    let ctx =
+        connection_ctx(conn).ok_or_else(|| mlua::Error::runtime("the connection has no fiber on the plugin tree"))?;
+    let call: Function = conn
+        .host
+        .lua()
+        .load("local ctx, name, m = ...; local svc = ctx[name]; return svc[m](svc, select(4, ...))")
+        .set_name("=rpc-call-as")
+        .into_function()?;
+    let mut all = mlua::MultiValue::new();
+    all.push_back(ctx);
+    all.push_back(mlua::Value::String(conn.host.lua().create_string(service)?));
+    all.push_back(mlua::Value::String(conn.host.lua().create_string(method)?));
+    all.extend(args);
+    call.call_async(all).await
+}
+
 /// `services.register` on the tree: `rpc:provide(...)` from the connection's fiber, returning the
 /// provision's disposer (released with [`mare_kernel::release_disposer`]).
 pub(super) fn provide(

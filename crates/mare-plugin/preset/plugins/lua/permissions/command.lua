@@ -141,7 +141,7 @@ return function(D)
 	---------------------------------------------------------------------------
 	-- service
 	---------------------------------------------------------------------------
-	ctx:provide("permissions", {
+	require("mare_lib").service(ctx, "permissions", {
 		grants = function()
 			return D.request.stores()
 		end,
@@ -197,7 +197,7 @@ return function(D)
 			-- Invalidate approvals before the rule table changes, including in child VMs.
 			D.bump_policy_revision()
 			plugin_rules[#plugin_rules + 1] = src
-			caller:on_dispose(function()
+			require("mare_lib").owned(caller, function()
 				D.bump_policy_revision()
 				for i, x in ipairs(plugin_rules) do
 					if x == src then
@@ -205,7 +205,7 @@ return function(D)
 						break
 					end
 				end
-			end)
+			end, "permission rules")
 		end,
 		rules = function()
 			shared.refresh()

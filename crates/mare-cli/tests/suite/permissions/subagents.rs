@@ -14,7 +14,7 @@ async fn sub_agent_cannot_widen_the_inherited_preset() {
         b.opts.project_trusted = true;
         let h = b.build().await;
         global(&h, "P", h.service_table("permissions").unwrap());
-        let (preset, err): (String, String) = eval(&h, r#"local _, e = P:set(nil, "auto") return P:preset(), e"#).await;
+        let (preset, err): (String, String) = eval(&h, r#"local _, e = P:set("auto") return P:preset(), e"#).await;
         assert_eq!(preset, "read-only");
         assert!(err.contains("can't widen"), "{err}");
         h.shutdown().await;
@@ -37,7 +37,7 @@ async fn concurrent_child_policies_do_not_change_parent_or_siblings() {
         exec(&h, SHELL_WRITE).await;
         let (parent, child1, child2, parent_file_denied, parent_process): (String, String, String, bool, String) = eval(
             &h,
-            r#"assert(P:set(nil, "auto"))
+            r#"assert(P:set("auto"))
                local script = {
                  { text = string.rep("waiting ", 20), delay_ms = 20,
                    tool_calls = {
@@ -52,7 +52,7 @@ async fn concurrent_child_policies_do_not_change_parent_or_siblings() {
                  permission_ceiling = "full-access",
                  config = { model = "faux/echo", plugins = { ["provider-faux"] = { script_json = mare.json.encode_strict(script) }, permissions = { enabled = false } } } })
                mare.task.sleep(100)
-               assert(P:set(nil, "read-only"))
+               assert(P:set("read-only"))
                -- Exercise both the parent's file primitive and a sandboxed child process while
                -- the two child VMs are still running with their own policies.
                local file_ok = pcall(function() return mare.exec.run({ cwd = mare.cwd }, function()
@@ -106,7 +106,7 @@ async fn child_cannot_remove_parent_sandbox_by_disabling_permissions() {
         exec(&h, SHELL_WRITE).await;
         let (parent, child): (String, String) = eval(
             &h,
-            r#"assert(P:set(nil, "read-only"))
+            r#"assert(P:set("read-only"))
                local script = {
                  { tool_calls = {
                      { name = "write", arguments = { path = "direct.txt", content = "direct" } },

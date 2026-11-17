@@ -4,7 +4,7 @@ use super::*;
 const SETUP: &str = r#"
     Q = C:inject("approvals")
     ran, answered, reviewed = 0, 0, 0
-    T:register(C, "effect", {description = "test effect", parameters = {type="object"},
+    T:register("effect", {description = "test effect", parameters = {type="object"},
         side_effect = "external", execute = function() ran = ran + 1; return {content="ran"} end})
     C:on("tool/before", function(call)
         if call.name == "effect" then return {decision="ask", reason="test approval"} end
@@ -20,7 +20,7 @@ const SETUP: &str = r#"
             if type(result) == "table" and result.error then return nil, result.error end
             return result == true
         end
-        return T:execute(nil,call,opts)
+        return T:execute(call,opts)
     end
     function RUN()
         return EXECUTE({id="policy-call", name="effect", arguments={}}, {
@@ -280,7 +280,7 @@ async fn untrusted_requires_approval_for_effects_but_keeps_reads() {
         let (safe, effect, answered): (String, bool, i64) = eval(
             &h,
             r#"
-            T:register(C,"safe_read",{description="read",side_effect="read",parameters={type="object"},
+            T:register("safe_read",{description="read",side_effect="read",parameters={type="object"},
                 execute=function() return {content="read"} end})
             local safe=EXECUTE({id="read",name="safe_read",arguments={}}, {})
             local effect=EXECUTE({id="effect",name="effect",arguments={}}, {})
@@ -377,7 +377,7 @@ async fn sandbox_category_and_permission_request_metadata_are_enforced() {
             Q:set({mode="granular",categories={tool=true,sandbox=true}})
             local allowed=EXECUTE(call,{approve=function() return {decision="allow"} end})
             assert(not allowed.is_error,allowed.content)
-            T:register(C,"effect",{description="permission request",permission_request=true,
+            T:register("effect",{description="permission request",permission_request=true,
                 parameters={type="object"},execute=function() error("permission category disabled") end})
             local permissions=RUN()
             return blocked.refused == true,mare.fs.read("category.txt"),permissions.refused == true
@@ -410,7 +410,7 @@ async fn review_all_admission_and_read_operations_use_same_reviewer() {
             local ready=false
             Q:register_reviewer("fixture",function() reviewed=reviewed+1;return {decision="allow"} end,
                 {admit=function() return ready,"review not ready" end})
-            T:register(C,"safe_read",{description="read",side_effect="read",parameters={type="object"},
+            T:register("safe_read",{description="read",side_effect="read",parameters={type="object"},
                 execute=function() return {content="read"} end})
             local function read() return EXECUTE({id="read",name="safe_read",arguments={}}, {}) end
             local blocked=read()
@@ -853,7 +853,7 @@ async fn protected_arguments_require_host_answer_without_contacting_reviewer() {
             Q:register_reviewer("fixture", function() reviewed=reviewed+1; return {decision="allow"} end)
             SECRET="ACTUAL_HIDDEN_VALUE_974"
             KEEP=mare.projection.register(SECRET)
-            T:register(C,"hidden_effect",{description="hidden test effect",sensitive_inputs={"token"},side_effect="external",
+            T:register("hidden_effect",{description="hidden test effect",sensitive_inputs={"token"},side_effect="external",
                 parameters={type="object",properties={token={type="string",enum={SECRET}}},required={"token"}},
                 execute=function(args) assert(args.token==SECRET);ran=ran+1;return {content="restored"} end})
             local function H(opts) return EXECUTE({id="protected-host",name="hidden_effect",arguments={token=KEEP.reference}},opts or {}) end

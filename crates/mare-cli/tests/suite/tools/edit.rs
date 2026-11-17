@@ -150,7 +150,7 @@ async fn concurrent_edits_of_one_file_are_queued() {
             r#"local res = {}
                local function go(i, old, new)
                  return mare.task.spawn(function()
-                   res[i] = T:execute(nil, { id = "c" .. i, name = "edit",
+                   res[i] = T:execute({ id = "c" .. i, name = "edit",
                      arguments = { path = "q.txt", old_string = old, new_string = new } }, {})
                  end)
                end
@@ -233,7 +233,7 @@ async fn edits_refuse_non_text_and_oversized_files_and_big_reads_stream() {
         // the streamed window still recorded the whole file's version (what an edit checks)
         let same: bool = eval(
             &h,
-            r#"local o = T:observation(nil, "big.txt")
+            r#"local o = T:observation("big.txt")
                return o.hash == mare.crypto.sha256(mare.fs.read("big.txt")) and o.size == #mare.fs.read("big.txt")"#,
         )
         .await;
@@ -256,7 +256,7 @@ async fn the_file_lock_holds_across_an_atomic_rewrite() {
             &h,
             r#"local log, tx, rx = {}, mare.task.channel()
                local a = mare.task.spawn(function()
-                 T:with_file_lock(nil, { "r.txt" }, function()
+                 T:with_file_lock({ "r.txt" }, function()
                    mare.fs.write("r.txt", "two\n", { atomic = true })
                    log[#log + 1] = "a-wrote"
                    rx:recv()
@@ -265,7 +265,7 @@ async fn the_file_lock_holds_across_an_atomic_rewrite() {
                end)
                for _ = 1, 6000 do if #log > 0 then break end mare.task.sleep(10) end
                local b = mare.task.spawn(function()
-                 T:with_file_lock(nil, { "r.txt" }, function() log[#log + 1] = "b" end)
+                 T:with_file_lock({ "r.txt" }, function() log[#log + 1] = "b" end)
                end)
                mare.task.sleep(100)
                tx:send(true)

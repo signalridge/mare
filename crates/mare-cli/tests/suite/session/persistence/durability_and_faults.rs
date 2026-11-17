@@ -106,7 +106,7 @@ async fn the_host_refuses_a_tool_whose_start_was_never_made_durable() {
         expose(&h);
         let (code, text, raw, other_ok, other_err, still, runs, again): (String, String, String, bool, String, String, i64, String) = eval(
             &h,
-            r#"local res = T:execute(nil, { id = "rogue-1", name = "write",
+            r#"local res = T:execute({ id = "rogue-1", name = "write",
                    arguments = { path = "rogue.txt", content = "x" } },
                  { on_state = function() return true end }) -- claims durable, writes nothing
                local runs = 0

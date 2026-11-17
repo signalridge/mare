@@ -284,7 +284,7 @@ async fn mcp_client_exposes_public_schema_error_and_is_current() {
                        legacy_field = t.__mare_schema_error ~= nil
                    end
                end
-               local d = T:get(nil, "mcp__fake__echo")
+               local d = T:get("mcp__fake__echo")
                return err_field, legacy_field, type(d.is_current) == "function" and d.is_current() == true"#,
         )
         .await;

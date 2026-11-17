@@ -38,10 +38,7 @@ pub(super) fn bridge_approvals(
     let host_review_required = host
         .service_table("approvals")
         .map(|approvals| {
-            approvals
-                .get::<Function>("review_required")
-                .and_then(|f| f.call::<bool>((approvals, Value::Nil)))
-                .unwrap_or(true)
+            approvals.get::<Function>("review_required").and_then(|f| f.call::<bool>(approvals)).unwrap_or(true)
         })
         .unwrap_or(false);
     let permission_grants = crate::approvals::permission_grants::install(lua, &host.root)?;

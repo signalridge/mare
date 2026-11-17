@@ -199,11 +199,11 @@ async fn apply_patch_and_edit_of_one_file_are_queued_not_stale() {
             &h,
             r#"local res = {}
                local e = mare.task.spawn(function()
-                 res.e = T:execute(nil, { id = "e", name = "edit",
+                 res.e = T:execute({ id = "e", name = "edit",
                    arguments = { path = "r.txt", old_string = "one", new_string = "ONE" } }, {})
                end)
                local p = mare.task.spawn(function()
-                 res.p = T:execute(nil, { id = "p", name = "apply_patch", arguments = { input =
+                 res.p = T:execute({ id = "p", name = "apply_patch", arguments = { input =
                    "*** Begin Patch\n*** Update File: r.txt\n@@\n-three\n+THREE\n*** End Patch" } }, {})
                end)
                e:wait(); p:wait()
@@ -231,7 +231,7 @@ async fn apply_patch_checks_reads_against_the_sandbox() {
         let msg: String = eval(
             &h,
             r#"mare.proc.sandbox.set_current({ level = "read-only", restrict_read = true })
-               local r = T:execute(nil, { id = "s", name = "apply_patch", arguments = { input =
+               local r = T:execute({ id = "s", name = "apply_patch", arguments = { input =
                  "*** Begin Patch\n*** Update File: " .. SECRET .. "\n@@\n-nope\n+x\n*** End Patch" } }, {})
                mare.proc.sandbox.set_current(nil)
                return type(r.content) == "string" and r.content or r.content[1].text"#,

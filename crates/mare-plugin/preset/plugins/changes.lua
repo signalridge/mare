@@ -170,7 +170,7 @@ return {
 			})
 			return r
 		end
-		ctx:provide("changes", changes)
+		require("mare_lib").service(ctx, "changes", changes)
 
 		--- one file's change within its turn (from diffs())
 		local function file_node(f)

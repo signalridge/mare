@@ -426,7 +426,7 @@ impl Host {
             self.service_table("approvals").ok_or_else(|| mlua::Error::runtime("approval service disappeared"))?;
         let parent_review_required = service
             .get::<mlua::Function>("review_required")
-            .and_then(|f| f.call::<bool>((service.clone(), Value::Nil)))
+            .and_then(|f| f.call::<bool>(service.clone()))
             .unwrap_or(true);
         let effective_review_required = child_review_required || parent_review_required;
         let policy = std::rc::Rc::new(std::cell::RefCell::new(None));
@@ -542,7 +542,7 @@ impl Host {
         )?;
         let request: mlua::Function = service.get("request")?;
         let (result, receipt): (Value, Value) =
-            request.call_async((service, self.root.clone(), "tool", action, check_policy, answer)).await?;
+            request.call_async((service, "tool", action, check_policy, answer)).await?;
         let mut vote = mare_shared::lua::lua_to_json(lua, result)?;
         if let Some(d @ ("allow_session" | "allow_amend")) =
             vote.get("decision").and_then(|v| v.as_str()).map(str::to_owned).as_deref()

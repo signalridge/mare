@@ -443,7 +443,7 @@ async fn openai_custom_grammar_is_preserved_and_wrapped_input_is_validated() {
         let h = provider_host(&mut env, &server, json!({ "model":"openai/gpt-6.1-terra" })).await;
         expose(&h);
         exec(&h, r#"RAN, VOTED = 0, 0
-            T:register(C, "grammar_probe", { description = "probe", freeform = { syntax = "lark", definition = "start: /.+/" },
+            T:register("grammar_probe", { description = "probe", freeform = { syntax = "lark", definition = "start: /.+/" },
               parameters = { type = "object", properties = { input = { const = "good" } }, required = { "input" } },
               execute = function() RAN = RAN + 1 return "ran" end })
             C:on("tool/before", function(call) if call.name == "grammar_probe" then VOTED = VOTED + 1 end end)"#).await;
@@ -502,7 +502,7 @@ async fn openai_custom_grammar_missing_input_is_not_defaulted_to_empty_string() 
         let h = provider_host(&mut env, &server, json!({"model":"openai/gpt-6.1-terra"})).await;
         expose(&h);
         exec(&h, r#"RAN, VOTES = 0, 0
-            T:register(C, "grammar_missing", { description = "probe", freeform = { syntax = "lark", definition = "start: /.*/" },
+            T:register("grammar_missing", { description = "probe", freeform = { syntax = "lark", definition = "start: /.*/" },
               parameters = { type = "object", properties = { input = { type = "string" } }, required = { "input" } },
               execute = function() RAN = RAN + 1 return "ran" end })
             C:on("tool/before", function(call) if call.name == "grammar_missing" then VOTES = VOTES + 1 end end)"#).await;

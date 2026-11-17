@@ -258,7 +258,7 @@ async fn tool_schema_wrappers_follow_their_owners_across_reload() {
                 assert!(report.failures.is_empty(), "{name}: {:?}", report.failures);
             }
             expose(&h);
-            let (description, fields): (String, bool) = eval(&h, r#"local d = T:get(nil, "bash")
+            let (description, fields): (String, bool) = eval(&h, r#"local d = T:get("bash")
                 return d.description, d.parameters.properties.sandbox_permissions ~= nil and d.parameters.properties.justification ~= nil"#).await;
             assert_eq!(description, "custom shell description", "{name}");
             assert!(fields, "permissions schema disappeared after {name}");

@@ -19,7 +19,7 @@ pub(super) async fn call(h: &mare_host::Host, name: &str, args: serde_json::Valu
         "CALL",
         mare_shared::lua::json_to_lua(h.lua(), &json!({ "id": "t1", "name": name, "arguments": args })).unwrap(),
     );
-    let v: mlua::Value = eval(h, "return T:execute(nil, CALL, {})").await;
+    let v: mlua::Value = eval(h, "return T:execute(CALL, {})").await;
     mare_shared::lua::lua_to_json(h.lua(), v).unwrap()
 }
 

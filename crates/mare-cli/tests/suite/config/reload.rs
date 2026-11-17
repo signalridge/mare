@@ -54,7 +54,7 @@ async fn failed_plugin_reload_of_an_optional_plugin_only_warns_and_is_retried() 
         let mut env = TestEnv::new().await;
         let h = setup(&mut env).await;
         expose(&h);
-        exec(&h, r#"mare._guard_runs=0; mare._guard_builds=0; C:on('request/build', function(req) mare._guard_builds=mare._guard_builds+1; return req end); T:register(C, 'reload_guard_probe', {
+        exec(&h, r#"mare._guard_runs=0; mare._guard_builds=0; C:on('request/build', function(req) mare._guard_builds=mare._guard_builds+1; return req end); T:register('reload_guard_probe', {
           description='probe', parameters={type='object'}, execute=function() mare._guard_runs=mare._guard_runs+1; return 'ok' end })"#).await;
         let plugin = env.config_dir().join("plugins/probe2/init.lua");
         std::fs::write(&plugin, "invalid Lua source!").unwrap();
@@ -65,7 +65,7 @@ async fn failed_plugin_reload_of_an_optional_plugin_only_warns_and_is_retried() 
         let prompt = h.prompt("hello", json!({})).await.unwrap();
         assert!(prompt["error"].is_null(), "{prompt}");
         assert_eq!(eval::<i64>(&h, "return mare._guard_builds").await, 1);
-        let (ok, runs): (bool, i64) = eval(&h, r#"local r=T:execute(nil, {id='x', name='reload_guard_probe', arguments={}}, {}); return not r.is_error, mare._guard_runs"#).await;
+        let (ok, runs): (bool, i64) = eval(&h, r#"local r=T:execute({id='x', name='reload_guard_probe', arguments={}}, {}); return not r.is_error, mare._guard_runs"#).await;
         assert!(ok);
         assert_eq!(runs, 1);
         std::fs::write(plugin, PROBE.replace("NAME", "probe2")).unwrap();
@@ -155,10 +155,10 @@ async fn reload_during_started_persistence_invalidates_tool_approval() {
         let mut env = TestEnv::new().await;
         let h = setup(&mut env).await;
         expose(&h);
-        exec(&h, r#"mare._guard_runs=0; T:register(C, 'reload_race_probe', {
+        exec(&h, r#"mare._guard_runs=0; T:register('reload_race_probe', {
           description='probe', parameters={type='object'}, execute=function() mare._guard_runs=mare._guard_runs+1; return 'ok' end })"#).await;
         let (result, ()) = tokio::join!(eval::<(bool, String)>(&h, r#"
-          local r=T:execute(nil, {id='x', name='reload_race_probe', arguments={}}, {
+          local r=T:execute({id='x', name='reload_race_probe', arguments={}}, {
             on_state=function(_, state) if state == 'started' then mare._guard_started=true; for _ = 1, 12000 do if mare._reload_release then break end mare.task.sleep(5) end end; return true end,
           }); return r.refused == true, tostring(r.content)
         "#), async {

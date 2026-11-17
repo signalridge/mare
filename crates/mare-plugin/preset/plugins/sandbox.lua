@@ -176,7 +176,7 @@ return {
 			end,
 		})
 		local function owned(caller)
-			local id = caller and caller.id or ctx.id
+			local id = require("mare_lib").caller_id(caller) or require("mare_lib").caller_id(ctx)
 			local owner = owners[id]
 			if not owner then
 				owner = {
@@ -187,8 +187,8 @@ return {
 					keys = {},
 					memory = { values = {}, generation = session_info().generation },
 				}
-				local scope = caller or ctx
-				scope:on_dispose(function()
+				-- the owner's state ends with the caller's fiber (CK-3)
+				require("mare_lib").owned(caller or ctx, function()
 					for _, token in pairs(owner.runs) do
 						token:cancel()
 					end
@@ -331,15 +331,19 @@ return {
 			owner.memory.generation = session_info().generation
 			return { ok = true }
 		end
-		ctx:provide("sandbox", {
+		require("mare_lib").service(ctx, "sandbox", {
 			start = function(_, caller, code, options)
 				return cells.start(code, options, caller)
 			end,
 			wait = function(_, caller, id, options)
-				return cells.wait(id, options, caller and caller.id or ctx.id)
+				return cells.wait(
+					id,
+					options,
+					require("mare_lib").caller_id(caller) or require("mare_lib").caller_id(ctx)
+				)
 			end,
 			list = function(_, caller)
-				return cells.list(caller and caller.id or ctx.id)
+				return cells.list(require("mare_lib").caller_id(caller) or require("mare_lib").caller_id(ctx))
 			end,
 			reset = function(_, caller)
 				return reset(caller)

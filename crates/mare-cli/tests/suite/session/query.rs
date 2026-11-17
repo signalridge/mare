@@ -90,7 +90,7 @@ async fn lua_store_query_honors_exec_ctx_deny_read_live_snapshot_and_omits_spill
                 accept_partial = {{ "fs_deny_read" }},
             }})
             QUERY_REPORT = nil
-            T:register(C, "probe_history", {{
+            T:register("probe_history", {{
                 side_effect = "read",
                 description = "probe mare.store query APIs inside frozen exec context",
                 parameters = {{ type = "object" }},

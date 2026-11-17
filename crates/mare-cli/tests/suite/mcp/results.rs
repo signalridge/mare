@@ -19,13 +19,13 @@ async fn mcp_resources_prompts_instructions_and_result_shaping() {
         expose(&h);
         wait_until(15, "the tools", || {
             let h = h.clone();
-            async move { eval::<bool>(&h, "return T:get(nil, 'mcp__fake__big') ~= nil").await }
+            async move { eval::<bool>(&h, "return T:get('mcp__fake__big') ~= nil").await }
         })
         .await;
         let (list, read): (String, String) = eval(
             &h,
-            r#"local l = T:execute(nil, { id = "r1", name = "list_mcp_resources", arguments = {} }, {})
-               local r = T:execute(nil, { id = "r2", name = "read_mcp_resource", arguments = { server = "fake", uri = "mem://a" } }, {})
+            r#"local l = T:execute({ id = "r1", name = "list_mcp_resources", arguments = {} }, {})
+               local r = T:execute({ id = "r2", name = "read_mcp_resource", arguments = { server = "fake", uri = "mem://a" } }, {})
                local function text(x) return type(x.content) == "table" and x.content[1].text or tostring(x.content) end
                return text(l), text(r)"#,
         )
@@ -34,7 +34,7 @@ async fn mcp_resources_prompts_instructions_and_result_shaping() {
         assert_eq!(read, "body of mem://a");
         let texts: Vec<String> = eval(
             &h,
-            r#"local r = T:execute(nil, { id = "b1", name = "mcp__fake__big", arguments = {} }, {})
+            r#"local r = T:execute({ id = "b1", name = "mcp__fake__big", arguments = {} }, {})
                local out = {} for _, c in ipairs(r.content) do out[#out + 1] = c.text or c.type end return out"#,
         )
         .await;
@@ -70,13 +70,13 @@ async fn mcp_large_result_spill_failure_is_a_tool_error() {
         expose(&h);
         wait_until(15, "the tool", || {
             let h = h.clone();
-            async move { eval::<bool>(&h, "return T:get(nil, 'mcp__fake__big') ~= nil").await }
+            async move { eval::<bool>(&h, "return T:get('mcp__fake__big') ~= nil").await }
         })
         .await;
         let (is_error, output): (bool, String) = eval(
             &h,
             r#"mare.mcp.spill = function() error("disk full") end
-               local r = T:execute(nil, { id = "b1", name = "mcp__fake__big", arguments = {} }, {})
+               local r = T:execute({ id = "b1", name = "mcp__fake__big", arguments = {} }, {})
                return r.is_error == true, mare.json.encode(r.content)"#,
         )
         .await;

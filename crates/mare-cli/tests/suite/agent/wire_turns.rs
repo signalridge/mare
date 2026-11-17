@@ -17,9 +17,9 @@ async fn register_probes(h: &mare_host::Host) {
     exec(
         h,
         r#"STARTED, RAN = false, {}
-           T:register(C, "slow_probe", { description = "slow", parameters = { type = "object" },
+           T:register("slow_probe", { description = "slow", parameters = { type = "object" },
              execute = function() STARTED = true; mare.task.sleep(60000); return "slow done" end })
-           T:register(C, "mark_probe", { description = "mark",
+           T:register("mark_probe", { description = "mark",
              parameters = { type = "object", properties = { n = { type = "number" } } },
              execute = function(args) RAN[#RAN + 1] = args.n or "no n"; return "marked" end })"#,
     )
@@ -113,7 +113,7 @@ async fn two_steers_during_a_tool_follow_its_result_in_order(wire: Wire) {
         exec(
             &h,
             r#"STARTED, RELEASE = false, false
-               T:register(C, "gate_probe", { description = "gate", parameters = { type = "object" },
+               T:register("gate_probe", { description = "gate", parameters = { type = "object" },
                  execute = function()
                    STARTED = true
                    while not RELEASE do mare.task.sleep(5) end

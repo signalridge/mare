@@ -80,7 +80,7 @@ async fn job_output_until_tail_and_max_bytes() {
         global(&h, "ID", id.clone());
         wait_until(10, "the output", || {
             let h = h.clone();
-            async move { eval::<i64>(&h, "return J:get(C, ID).handle:status().unread").await >= 10 }
+            async move { eval::<i64>(&h, "return J:get(ID).handle:status().unread").await >= 10 }
         })
         .await;
         let first = content(&call_tool(&h, "job_output", json!({ "job_id": id, "max_bytes": 4 })).await);
@@ -301,7 +301,7 @@ async fn job_write_enforces_ownership_and_supports_cancellation() {
             &h,
             r#"local tok = mare.task.token()
                mare.task.spawn(function() mare.task.sleep(50); tok:cancel() end)
-               return T:execute(nil, CANCEL_CALL, { cancel = tok })"#,
+               return T:execute(CANCEL_CALL, { cancel = tok })"#,
         )
         .await;
         let cancel_json = mare_shared::lua::lua_to_json(h.lua(), cancelled).unwrap();
@@ -359,7 +359,7 @@ async fn job_write_does_not_lose_output_when_background_watcher_finishes_first()
                    end,
                    kill = function() end,
                }
-               local job = J:track(nil, {
+               local job = J:track({
                    kind = "bash",
                    description = "barrier-repro",
                    handle = hdl,
@@ -370,7 +370,7 @@ async fn job_write_does_not_lose_output_when_background_watcher_finishes_first()
                        tool_tx:send(true)
                    end
                end)
-               local out = T:execute(nil, {
+               local out = T:execute({
                    id = "t-repro",
                    name = "job_write",
                    arguments = { job_id = job.id, input = "bye\n", eof = true, timeout_ms = 2000 },
@@ -421,7 +421,7 @@ async fn force_cancelled_blocking_job_write_releases_reader_guard_and_delivers_c
             r#"local payload = string.rep("x", 2 * 1024 * 1024)
                local winner = mare.task.select(
                    function()
-                       T:execute(nil, {
+                       T:execute({
                            id = "t-block-write",
                            name = "job_write",
                            arguments = { job_id = ID, input = payload },
@@ -429,7 +429,7 @@ async fn force_cancelled_blocking_job_write_releases_reader_guard_and_delivers_c
                        return "write"
                    end,
                    function()
-                       local j = J:get(C, ID)
+                       local j = J:get(ID)
                        while (j.reading or 0) == 0 do
                            mare.task.sleep(5)
                        end
@@ -437,7 +437,7 @@ async fn force_cancelled_blocking_job_write_releases_reader_guard_and_delivers_c
                        return "cancelled"
                    end
                )
-               return winner, J:get(C, ID).reading or 0"#,
+               return winner, J:get(ID).reading or 0"#,
         )
         .await;
         assert_eq!(winner, 2, "expected cancellation branch to win");
@@ -514,7 +514,7 @@ async fn deferred_notify_runs_in_host_context_and_wakes_idle_agent() {
                    end,
                    kill = function() end,
                }
-               local job = J:track(nil, {
+               local job = J:track({
                    kind = "bash",
                    description = "deferred-notify-host-ctx",
                    handle = hdl,
@@ -541,7 +541,7 @@ async fn deferred_notify_runs_in_host_context_and_wakes_idle_agent() {
                        tool = "job_output",
                        sandbox = { level = "read-only", network = false },
                    }, function()
-                       return T:execute(nil, {
+                       return T:execute({
                            id = "t-partial",
                            name = "job_output",
                            arguments = { job_id = job.id, wait = true, timeout_ms = 2000, max_bytes = 5 },

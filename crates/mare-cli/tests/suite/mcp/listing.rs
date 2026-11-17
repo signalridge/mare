@@ -50,13 +50,13 @@ async fn mcp_tool_names_are_hashed_and_colliding_servers_rejected() {
         expose(&h);
         wait_until(15, "the a-b tools", || {
             let h = h.clone();
-            async move { eval::<bool>(&h, "return T:get(nil, 'mcp__a-b__echo') ~= nil").await }
+            async move { eval::<bool>(&h, "return T:get('mcp__a-b__echo') ~= nil").await }
         })
         .await;
         let names: Vec<String> = eval(
             &h,
             r#"local out = {}
-               for _, d in ipairs(T:list(nil)) do if d.name:match("^mcp__") then out[#out + 1] = d.name end end
+               for _, d in ipairs(T:list()) do if d.name:match("^mcp__") then out[#out + 1] = d.name end end
                table.sort(out) return out"#,
         )
         .await;
@@ -154,8 +154,8 @@ async fn mcp_direct_tools_of_a_deferred_server_are_declared_at_startup() {
             &h,
             r#"C:emit("request/prepare", {})
                local deadline = mare.task.clock() + 10000
-               while not T:get(nil, 'mcp__fake__echo') and mare.task.clock() < deadline do mare.task.sleep(25) end
-               return T:get(nil, 'mcp__fake__echo') ~= nil, T:get(nil, 'mcp__fake__other') ~= nil"#,
+               while not T:get('mcp__fake__echo') and mare.task.clock() < deadline do mare.task.sleep(25) end
+               return T:get('mcp__fake__echo') ~= nil, T:get('mcp__fake__other') ~= nil"#,
         )
         .await;
         assert!(echo && !other, "echo declared, other deferred");

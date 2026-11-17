@@ -96,7 +96,9 @@ pub(super) fn handle_tool_update(conn: &Conn, params: proto::ToolUpdateParams) {
 pub(super) async fn register_tool(conn: &Rc<Conn>, t: proto::ToolSpec) -> mlua::Result<Function> {
     let host = &conn.host;
     let lua = host.lua();
-    let tools = host.service_table("tools").ok_or_else(|| mlua::Error::runtime("tools service not available"))?;
+    if host.service_table("tools").is_none() {
+        return Err(mlua::Error::runtime("tools service not available"));
+    }
     let def = lua.create_table()?;
     def.set("description", t.description.clone())?;
     let schema = mare_shared::lua::json_to_lua_lossless(lua, &t.parameters)
@@ -210,8 +212,13 @@ pub(super) async fn register_tool(conn: &Rc<Conn>, t: proto::ToolSpec) -> mlua::
     // the permissions layer requires approval under safe/auto and says so
     def.set("unconfined", true)?;
     def.set("side_effect", if t.readonly { "read" } else { "external" })?;
-    let register: Function = tools.get("register")?;
-    register.call_async::<Function>((tools, conn.ctx.clone(), t.name, def)).await
+    // the connection is the caller: the tool is an effect of its fiber (CK-3)
+    let args = mlua::IntoLuaMulti::into_lua_multi((t.name, def), lua)?;
+    let out = tree_hooks::call_as(conn, "tools", "register", args).await?;
+    match out.into_iter().next() {
+        Some(mlua::Value::Function(remove)) => Ok(remove),
+        other => Err(mlua::Error::runtime(format!("tools.register returned {other:?}"))),
+    }
 }
 
 fn alloc_reg_id(conn: &Conn, prefix: &str) -> String {

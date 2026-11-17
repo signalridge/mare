@@ -274,7 +274,7 @@ async fn loser_closer_cannot_escape_its_tool_sandbox() {
         global(&h, "OUT", out.to_string_lossy().to_string());
         exec(&h, r#"
             mare.proc.sandbox.set_current({ level = 'workspace-write', exclude_tmpdir_env_var = true, exclude_slash_tmp = true })
-            T:register(C, 'select_sandbox_probe', {
+            T:register('select_sandbox_probe', {
                 description='probe', parameters={type='object',properties={}}, side_effect='read',
                 execute=function()
                     local index = mare.task.select(

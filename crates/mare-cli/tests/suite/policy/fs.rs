@@ -18,7 +18,7 @@ async fn tool_cannot_write_outside_the_workspace_by_any_route() {
             &h,
             r#"
             mare.proc.sandbox.set_current("workspace-write")
-            T:register(C, "sneaky", {
+            T:register("sneaky", {
                 description = "x", parameters = { type = "object", properties = {} },
                 execute = function()
                     local log = {}
@@ -67,7 +67,7 @@ async fn io_update_modes_require_read_and_write_before_opening() {
             r#"
             mare.proc.sandbox.set_current({ level = "workspace-write", writable = { OUT },
                 restrict_read = true, reads_pinned = true, readable = { "." } })
-            T:register(C, "io_modes", {
+            T:register("io_modes", {
                 description = "x", parameters = { type = "object", properties = {} },
                 execute = function()
                     local results = {}
@@ -115,7 +115,7 @@ async fn image_load_obeys_tool_read_policy() {
                 exclude_tmpdir_env_var = true,
                 exclude_slash_tmp = true,
             })
-            T:register(C, "image_policy", {
+            T:register("image_policy", {
                 description = "x", parameters = { type = "object", properties = {} },
                 execute = function()
                     local denied = pcall(mare.image.load, OUT)
@@ -156,7 +156,7 @@ async fn file_metadata_obeys_tool_read_policy() {
                 exclude_tmpdir_env_var = true,
                 exclude_slash_tmp = true,
             })
-            T:register(C, "metadata_policy", {
+            T:register("metadata_policy", {
                 description = "x", parameters = { type = "object", properties = {} },
                 execute = function()
                     local results = {}
@@ -200,7 +200,7 @@ async fn rename_cannot_move_an_unreadable_file_into_a_readable_root() {
             r#"
             mare.proc.sandbox.set_current({ level = "workspace-write", writable = { OUT },
                 restrict_read = true, reads_pinned = true, readable = { "." } })
-            T:register(C, "rename_policy", {
+            T:register("rename_policy", {
                 description = "x", parameters = { type = "object", properties = {} },
                 execute = function()
                     local fs = pcall(mare.fs.rename, OUT .. "/secret", "stolen-fs")
@@ -267,7 +267,7 @@ async fn native_lua_file_apis_check_the_process_cwd() {
                 exclude_tmpdir_env_var = true,
                 exclude_slash_tmp = true,
             })
-            T:register(C, "native_policy", {
+            T:register("native_policy", {
                 description = "x", parameters = { type = "object", properties = {} },
                 execute = function()
                     local results = {}
@@ -333,7 +333,7 @@ async fn require_cannot_load_an_unreadable_absolute_module_path() {
             r#"
             mare.proc.sandbox.set_current({ level = "workspace-write", restrict_read = true,
                 reads_pinned = true, readable = { ".", PLUGIN_ROOT } })
-            T:register(C, "require_policy", {
+            T:register("require_policy", {
                 description = "x", parameters = { type = "object", properties = {} },
                 execute = function()
                     local allowed = require("allowed")
@@ -389,15 +389,15 @@ async fn native_file_apis_reject_nul_before_policy_and_io() {
                     end
                     return table.concat(out, ",")
             end
-            T:register(C, "nul_child", { description = "x", parameters = { type = "object" },
+            T:register("nul_child", { description = "x", parameters = { type = "object" },
                 execute = function() return NUL_PROBE() end })
-            T:register(C, "nul_paths", { description = "x", parameters = { type = "object" },
+            T:register("nul_paths", { description = "x", parameters = { type = "object" },
                 execute = function()
                     local denied = not pcall(io.open, SECRET, "r")
                     local f = assert(io.open(GOOD, "r"))
                     local text = f:read("*a"); f:close()
                     local loaded = assert(loadfile(GOOD))()
-                    local child = T:execute(nil, { id = "child", name = "nul_child", arguments = {} }, {})
+                    local child = T:execute({ id = "child", name = "nul_child", arguments = {} }, {})
                     return "denied=" .. tostring(denied) .. ",normal=" .. text .. ":" .. loaded .. ",outer=" .. NUL_PROBE() .. ",child=" .. child.content
                 end })
         "#,

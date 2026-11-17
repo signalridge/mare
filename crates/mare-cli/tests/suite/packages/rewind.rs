@@ -20,12 +20,12 @@ async fn rewind_restores_files_to_before_a_turn_whatever_tool_wrote_them() {
         };
         exec(&h, r#"mare.snapshot.begin_turn("t1")"#).await;
         global(&h, "R", call("read", json!({ "path": "a.txt" })));
-        exec(&h, "T:execute(nil, R, {})").await;
+        exec(&h, "T:execute(R, {})").await;
         global(&h, "W", call("write", json!({ "path": "a.txt", "content": "v2\n" })));
-        exec(&h, "T:execute(nil, W, {})").await;
+        exec(&h, "T:execute(W, {})").await;
         exec(&h, r#"mare.snapshot.begin_turn("t2")"#).await;
         global(&h, "W2", call("write", json!({ "path": "new.txt", "content": "made\n" })));
-        exec(&h, "T:execute(nil, W2, {})").await;
+        exec(&h, "T:execute(W2, {})").await;
         assert_eq!(std::fs::read_to_string(&f).unwrap(), "v2\n");
         let turns: usize = eval(&h, "return #C:turns(nil)").await;
         assert_eq!(turns, 2);
@@ -104,9 +104,9 @@ async fn parent_and_child_subagent_snapshots_stay_isolated() {
 
         exec(&h, r#"mare.snapshot.begin_turn("parent-t1")"#).await;
         global(&h, "PR", call("read", json!({ "path": "parent.txt" })));
-        exec(&h, "local r = T:execute(nil, PR, {}); assert(not r.is_error, mare.json.encode(r))").await;
+        exec(&h, "local r = T:execute(PR, {}); assert(not r.is_error, mare.json.encode(r))").await;
         global(&h, "PW", call("write", json!({ "path": "parent.txt", "content": "parent-v2\n" })));
-        exec(&h, "local r = T:execute(nil, PW, {}); assert(not r.is_error, mare.json.encode(r))").await;
+        exec(&h, "local r = T:execute(PW, {}); assert(not r.is_error, mare.json.encode(r))").await;
 
         // Spawn a child subagent concurrently while the parent's snapshot turn is active.
         let child_ok: bool = eval(

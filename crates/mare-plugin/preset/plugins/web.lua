@@ -83,7 +83,7 @@ return {
 			)
 		end
 		local service = require("web.registry")(ctx, cfg)
-		ctx:provide("web", service)
+		require("mare_lib").service(ctx, "web", service)
 		require("web.tools")(ctx, cfg)
 		ctx:on("doctor", function(checks)
 			for _, kind in ipairs({ "search", "fetch" }) do

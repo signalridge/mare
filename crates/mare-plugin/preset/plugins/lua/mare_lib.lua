@@ -1242,4 +1242,28 @@ function M.caller_id(caller)
 	return ok and type(id) == "number" and id or nil
 end
 
+--- Tie `cleanup` to the caller's fiber (batch-10 CK-3): a mare.Service method receives the caller's
+--- cordis ctx; a plugin's own calls pass its legacy ctx, whose fiber ctx is `cordis`. Returns the
+--- disposer to call for an early withdrawal (it ends the effect too). Without a fiber (the legacy
+--- engine) the old `on_dispose` is used.
+---@param caller table|userdata|nil
+---@param cleanup fun()
+---@param label? string
+---@return fun()
+function M.owned(caller, cleanup, label)
+	local fiber = type(caller) == "table" and (rawget(caller, "cordis") or caller) or caller
+	if fiber ~= nil and fiber.effect then
+		local dispose = fiber:effect(function()
+			return cleanup
+		end, label)
+		return function()
+			dispose()
+		end
+	end
+	if caller ~= nil and caller.on_dispose then
+		caller:on_dispose(cleanup)
+	end
+	return cleanup
+end
+
 return M

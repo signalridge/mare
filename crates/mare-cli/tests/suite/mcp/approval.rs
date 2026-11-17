@@ -40,7 +40,7 @@ async fn mcp_project_servers_need_approval_keyed_by_config_hash() {
         expose(&h);
         wait_until(15, "the approved server", || {
             let h = h.clone();
-            async move { eval::<bool>(&h, "return T:get(nil, 'mcp__proj__echo') ~= nil").await }
+            async move { eval::<bool>(&h, "return T:get('mcp__proj__echo') ~= nil").await }
         })
         .await;
         h.shutdown().await;
@@ -50,7 +50,7 @@ async fn mcp_project_servers_need_approval_keyed_by_config_hash() {
         expose(&h);
         wait_until(15, "the remembered approval", || {
             let h = h.clone();
-            async move { eval::<bool>(&h, "return T:get(nil, 'mcp__proj__echo') ~= nil").await }
+            async move { eval::<bool>(&h, "return T:get('mcp__proj__echo') ~= nil").await }
         })
         .await;
         h.shutdown().await;
@@ -89,11 +89,11 @@ async fn mcp_disabled_state_lives_in_the_state_dir_not_the_config() {
         expose(&h);
         wait_until(15, "the user server", || {
             let h = h.clone();
-            async move { eval::<bool>(&h, "return T:get(nil, 'mcp__usr__echo') ~= nil").await }
+            async move { eval::<bool>(&h, "return T:get('mcp__usr__echo') ~= nil").await }
         })
         .await;
         let _: String = eval(&h, &cli("disable")).await;
-        assert!(eval::<bool>(&h, "return T:get(nil, 'mcp__usr__echo') == nil").await, "tools withdrawn");
+        assert!(eval::<bool>(&h, "return T:get('mcp__usr__echo') == nil").await, "tools withdrawn");
         h.shutdown().await;
         assert_eq!(std::fs::read_to_string(&cfg_path).unwrap(), text, "config untouched");
         let state = std::fs::read_to_string(env.home.path().join("state/mcp-disabled.json")).unwrap();
@@ -106,7 +106,7 @@ async fn mcp_disabled_state_lives_in_the_state_dir_not_the_config() {
         let _: String = eval(&h, &cli("enable")).await;
         wait_until(15, "the re-enabled server", || {
             let h = h.clone();
-            async move { eval::<bool>(&h, "return T:get(nil, 'mcp__usr__echo') ~= nil").await }
+            async move { eval::<bool>(&h, "return T:get('mcp__usr__echo') ~= nil").await }
         })
         .await;
         h.shutdown().await;
@@ -220,7 +220,7 @@ async fn mcp_changing_env_include_invalidates_approval() {
         expose(&h);
         wait_until(15, "the approved server", || {
             let h = h.clone();
-            async move { eval::<bool>(&h, "return T:get(nil, 'mcp__proj__echo') ~= nil").await }
+            async move { eval::<bool>(&h, "return T:get('mcp__proj__echo') ~= nil").await }
         })
         .await;
         h.shutdown().await;
@@ -271,7 +271,7 @@ async fn mcp_changing_tool_exposure_fields_invalidates_approval() {
             expose(&h);
             wait_until(15, &format!("approved server before {label}"), || {
                 let h = h.clone();
-                async move { eval::<bool>(&h, "return T:get(nil, 'mcp__proj__echo') ~= nil").await }
+                async move { eval::<bool>(&h, "return T:get('mcp__proj__echo') ~= nil").await }
             })
             .await;
             h.shutdown().await;
@@ -320,7 +320,7 @@ async fn mcp_corrupt_disabled_and_approval_files_fail_closed() {
         assert!(out.starts_with("1\n"), "corrupt mcp-disabled.json must fail list: {out}");
         assert!(out.contains("invalid JSON") || out.contains("error"), "{out}");
         assert_eq!(fake.count("start"), 0, "corrupt mcp-disabled.json must not start servers");
-        assert!(eval::<bool>(&h, "return T:get(nil, 'mcp__usr__echo') == nil").await);
+        assert!(eval::<bool>(&h, "return T:get('mcp__usr__echo') == nil").await);
 
         let dout: String = eval(
             &h,
@@ -352,7 +352,7 @@ async fn mcp_corrupt_disabled_and_approval_files_fail_closed() {
         assert!(aout.contains("invalid JSON") || aout.contains("error"), "{aout}");
         let _: () = eval(&h, r#"C:inject("commands"):run("/mcp approve proj")"#).await;
         assert_eq!(std::fs::read_to_string(&approvals_path).unwrap(), "{corrupt");
-        assert!(eval::<bool>(&h, "return T:get(nil, 'mcp__proj__echo') == nil").await);
+        assert!(eval::<bool>(&h, "return T:get('mcp__proj__echo') == nil").await);
         h.shutdown().await;
     })
     .await
@@ -438,7 +438,7 @@ async fn mcp_false_approval_record_does_not_grant_approval() {
         expose(&h);
         wait_until(15, "the approved server", || {
             let h = h.clone();
-            async move { eval::<bool>(&h, "return T:get(nil, 'mcp__proj__echo') ~= nil").await }
+            async move { eval::<bool>(&h, "return T:get('mcp__proj__echo') ~= nil").await }
         })
         .await;
         h.shutdown().await;
@@ -464,7 +464,7 @@ async fn mcp_false_approval_record_does_not_grant_approval() {
         .await;
         assert!(listing.contains("needs_approval"), "{listing}");
         assert_eq!(fake.count("start"), starts, "false approval record must not start server");
-        assert!(eval::<bool>(&h, "return T:get(nil, 'mcp__proj__echo') == nil").await);
+        assert!(eval::<bool>(&h, "return T:get('mcp__proj__echo') == nil").await);
         h.shutdown().await;
     })
     .await
@@ -529,7 +529,7 @@ async fn mcp_project_partial_override_on_user_server_requires_approval_and_trust
         expose(&h);
         wait_until(15, "the approved partially-overridden server", || {
             let h = h.clone();
-            async move { eval::<bool>(&h, "return T:get(nil, 'mcp__usr__echo') ~= nil").await }
+            async move { eval::<bool>(&h, "return T:get('mcp__usr__echo') ~= nil").await }
         })
         .await;
         let approvals = std::fs::read_to_string(&approvals_path).unwrap();
@@ -576,7 +576,7 @@ async fn mcp_overlay_of_enabled_or_required_invalidates_existing_approval() {
         expose(&h);
         wait_until(15, "the approved server", || {
             let h = h.clone();
-            async move { eval::<bool>(&h, "return T:get(nil, 'mcp__proj__echo') ~= nil").await }
+            async move { eval::<bool>(&h, "return T:get('mcp__proj__echo') ~= nil").await }
         })
         .await;
         h.shutdown().await;
@@ -630,7 +630,7 @@ async fn mcp_same_overlay_field_mutations_invalidate_existing_approval() {
         expose(&h);
         wait_until(15, "the approved overlaid server", || {
             let h = h.clone();
-            async move { eval::<bool>(&h, "return T:get(nil, 'mcp__proj__echo') ~= nil").await }
+            async move { eval::<bool>(&h, "return T:get('mcp__proj__echo') ~= nil").await }
         })
         .await;
         h.shutdown().await;

@@ -72,7 +72,7 @@ async fn child_session_from_tool_uses_the_host_writer_without_escaping_sandbox()
             &h,
             r#"
             mare.proc.sandbox.set_current("read-only")
-            T:register(C, "child_probe", { description = "test", parameters = { type = "object", properties = {} },
+            T:register("child_probe", { description = "test", parameters = { type = "object", properties = {} },
               execute = function()
                 local child = assert(S:child({ run_id = "safe", seq = 1, label = "test" }))
                 CHILD_PATH = child.path

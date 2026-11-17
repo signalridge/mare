@@ -317,7 +317,7 @@ async fn runtime_replacement_setter_mutation_restores_the_host_policy_and_blocks
                 host_set(false)
                 return nil
             end
-            local ok, err = P:set(nil, 'read-only')
+            local ok, err = P:set('read-only')
             local current = mare.proc.sandbox.current()
             return ok ~= nil, tostring(err), current and current.level or '', P:preset()
         "#,

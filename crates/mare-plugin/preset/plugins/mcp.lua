@@ -431,7 +431,7 @@ return {
 			end
 		end)
 		local public_catalog = require("mcp.catalog")(D)
-		ctx:provide("mcp", {
+		require("mare_lib").service(ctx, "mcp", {
 			catalog = function(_, _, tier)
 				return public_catalog.catalog(tier)
 			end,

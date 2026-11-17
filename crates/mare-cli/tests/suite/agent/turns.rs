@@ -449,7 +449,7 @@ async fn parallel_safe_calls_respect_max_parallel_and_keep_model_order() {
         exec(
             &h,
             r#"RUNNING, PEAK, ORDER = 0, 0, {}
-            T:register(C, "probe", { description = "x", parameters = { type = "object", properties = {} },
+            T:register("probe", { description = "x", parameters = { type = "object", properties = {} },
                 concurrency_safe = function(args) return args.i ~= 99 end,
                 execute = function(args)
                     RUNNING = RUNNING + 1; PEAK = math.max(PEAK, RUNNING)
@@ -495,7 +495,7 @@ async fn abort_mid_parallel_batch_answers_every_call_once_and_never_starts_the_q
         exec(
             &h,
             r#"RUNNING, STARTED, RESULTS = 0, {}, {}
-            T:register(C, "probe", { description = "x", parameters = { type = "object", properties = {} },
+            T:register("probe", { description = "x", parameters = { type = "object", properties = {} },
                 concurrency_safe = function(args) return args.i ~= 3 end,
                 execute = function(args)
                     STARTED[#STARTED + 1] = args.i

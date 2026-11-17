@@ -13,9 +13,9 @@ async fn presets_map_to_sandbox_levels_and_badges() {
             local labels = {}
             C:on("permission/changed", function(ev) labels[#labels + 1] = ev.label end)
             local p0, l0 = P:preset(), mare.proc.sandbox.current().level
-            P:set(nil, "read-only")
+            P:set("read-only")
             local p1, l1 = P:preset(), mare.proc.sandbox.current().level
-            P:set(nil, "full-access")
+            P:set("full-access")
             assert(mare.proc.sandbox.current() == nil, "full access has no sandbox")
             return p0, l0, p1, l1, labels
             "#,
@@ -48,7 +48,7 @@ async fn explicit_deny_read_reaches_builtin_and_custom_presets() {
         let (default, custom): (Vec<String>, Vec<String>) = eval(
             &h,
             r#"local default = mare.proc.sandbox.current().deny_read
-               assert(P:set(nil, "custom-deny"))
+               assert(P:set("custom-deny"))
                return default, mare.proc.sandbox.current().deny_read"#,
         )
         .await;
@@ -84,9 +84,9 @@ async fn first_switch_to_full_access_is_confirmed_once() {
             local n = 0
             mare.ui.connected = function() return true end
             mare.ui.confirm = function() n = n + 1 return true end
-            assert(P:set(nil, "full-access", { confirm = true }))
-            P:set(nil, "auto")
-            assert(P:set(nil, "full-access", { confirm = true }))
+            assert(P:set("full-access", { confirm = true }))
+            P:set("auto")
+            assert(P:set("full-access", { confirm = true }))
             return n
             "#,
         )

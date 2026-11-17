@@ -353,7 +353,7 @@ async fn tool_table_changes_are_recorded_for_profile() {
         expose(&h);
         exec(&h, r#"CHANGES = {} C:on("profile/tools-changed", function(r) CHANGES[#CHANGES + 1] = r end)"#).await;
         h.prompt("one", json!({})).await.unwrap();
-        exec(&h, r#"T:command(C, { name = "fmtcheck", description = "format check", command = { "true" } })"#).await;
+        exec(&h, r#"T:command({ name = "fmtcheck", description = "format check", command = { "true" } })"#).await;
         h.prompt("two", json!({})).await.unwrap();
         let added: Vec<String> = eval(&h, "return CHANGES[1] and CHANGES[1].added or {}").await;
         assert_eq!(added, ["fmtcheck"]);

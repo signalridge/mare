@@ -83,7 +83,7 @@ async fn escalate(h: &mare_host::Host, cmd: &str, restrict: bool) -> (String, i6
     eval(
         h,
         r#"local asks = 0
-           local r = T:execute(nil, { id = "e" .. math.random(1e9), name = "bash", arguments = {
+           local r = T:execute({ id = "e" .. math.random(1e9), name = "bash", arguments = {
                command = CMD, sandbox_permissions = "all", justification = "needs the file" } }, {
              approve = function() asks = asks + 1 return { decision = "allow", source = "user" } end,
            })
@@ -179,7 +179,7 @@ async fn an_approved_increment_keeps_the_denied_reads() {
         exec(&h, RESTRICT).await;
         let content: String = eval(
             &h,
-            r#"local r = T:execute(nil, { id = "n1", name = "bash", arguments = {
+            r#"local r = T:execute({ id = "n1", name = "bash", arguments = {
                    command = CMD, sandbox_permissions = "network", justification = "fetch" } }, {
                  approve = function() return { decision = "allow", source = "user" } end,
                })
@@ -226,7 +226,7 @@ async fn kept_call(h: &mare_host::Host, shared: &Shared, perm: &str, cmd: &str) 
     .await;
     eval(
         h,
-        r#"local r = T:execute(nil, { id = "k" .. math.random(1e9), name = "bash", arguments = {
+        r#"local r = T:execute({ id = "k" .. math.random(1e9), name = "bash", arguments = {
                command = CMD, sandbox_permissions = PERM, justification = "needs it" } }, {
              approve = function() return { decision = "allow", source = "user" } end,
            })

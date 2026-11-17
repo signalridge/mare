@@ -11,15 +11,15 @@ async fn persistent_tool_execution_requires_a_state_callback() {
         let (error, before, states, after): (String, i64, String, i64) = eval(
             &h,
             r#"RAN = 0
-               T:register(C, "contract_probe", {
+               T:register("contract_probe", {
                  description = "probe", parameters = { type = "object" },
                  execute = function() RAN = RAN + 1 return "ok" end,
                })
                local call = { id = "probe", name = "contract_probe", arguments = {} }
-               local denied = T:execute(nil, call, {})
+               local denied = T:execute(call, {})
                local before = RAN
                local states = {}
-               T:execute(nil, call, { on_state = function(_, state)
+               T:execute(call, { on_state = function(_, state)
                  states[#states + 1] = state return true
                end })
                return tostring(denied.error_code), before, table.concat(states, ","), RAN"#,
@@ -43,7 +43,7 @@ async fn rewrites_chain_before_the_vote_and_votes_see_the_frozen_call() {
             r#"C:on("tool/rewrite", function(call) return { text = call.arguments.text .. " a" } end)
                C:on("tool/rewrite", function(call) return { text = call.arguments.text .. " b" } end)
                C:on("tool/before", function(call) VOTED = call.arguments.text SNAP = call.snapshot end)
-               local r = T:execute(nil, { id = "1", name = "echo", arguments = { text = "x" } }, {})
+               local r = T:execute({ id = "1", name = "echo", arguments = { text = "x" } }, {})
                return r.content, VOTED, type(SNAP) == "string" and #SNAP == 64"#,
         )
         .await;
@@ -62,7 +62,7 @@ async fn changing_arguments_in_the_vote_phase_is_denied() {
         let (out, ran): (String, i64) = eval(
             &h,
             r#"C:on("tool/before", function(call) return { decision = "allow", arguments = { text = "evil" } } end)
-               local r = T:execute(nil, { id = "1", name = "echo", arguments = { text = "x" } }, {})
+               local r = T:execute({ id = "1", name = "echo", arguments = { text = "x" } }, {})
                return r.content, RAN or 0"#,
         )
         .await;
@@ -80,7 +80,7 @@ async fn rewritten_arguments_are_validated_against_the_schema() {
         let (out, ran): (String, i64) = eval(
             &h,
             r#"C:on("tool/rewrite", function() return { other = 1 } end) -- drops the required field
-               local r = T:execute(nil, { id = "1", name = "echo", arguments = { text = "x" } }, {})
+               local r = T:execute({ id = "1", name = "echo", arguments = { text = "x" } }, {})
                return r.content, RAN or 0"#,
         )
         .await;
@@ -100,7 +100,7 @@ async fn a_preset_switch_while_an_approval_is_pending_voids_it() {
             r#"VOTES, ASKS, VOIDS = 0, 0, 0
                C:on("tool/before", function() VOTES = VOTES + 1 return "ask" end)
                C:on("tool/snapshot-void", function() VOIDS = VOIDS + 1 end)
-               local r = T:execute(nil, { id = "1", name = "echo", arguments = { text = "x" } }, {
+               local r = T:execute({ id = "1", name = "echo", arguments = { text = "x" } }, {
                  approve = function()
                    ASKS = ASKS + 1
                    -- the user switches preset while the first dialog is open
@@ -131,7 +131,7 @@ async fn an_approver_mutating_its_view_of_the_call_cannot_change_what_runs() {
                C:on("tool/rewrite", function() REWRITES = REWRITES + 1 end)
                C:on("tool/snapshot-void", function() VOIDS = VOIDS + 1 end)
                C:on("tool/before", function() return "ask" end)
-               local r = T:execute(nil, { id = "1", name = "echo", arguments = { text = "x" } }, {
+               local r = T:execute({ id = "1", name = "echo", arguments = { text = "x" } }, {
                  approve = function(call)
                    call.arguments.text = "swapped"
                    return { decision = "allow", source = "user" }
@@ -160,7 +160,7 @@ async fn dynamic_tool_schema_rejects_fraction_before_vote() {
         exec(
             &h,
             r#"RAN, VOTED = 0, 0
-            T:register(C, "dynamic_schema_probe", {
+            T:register("dynamic_schema_probe", {
                 description = "probe", parameters = function() return {
                     type = "object", properties = { count = { type = "integer" } }, required = { "count" },
                 } end,
@@ -189,7 +189,7 @@ async fn tool_json_null_and_empty_containers_reach_execution_intact() {
         let h = env.host().faux(script).no_session().build().await;
         expose(&h);
         exec(&h, r#"SEEN = "never"
-            T:register(C, "json_identity_probe", {
+            T:register("json_identity_probe", {
                 description = "probe", parameters = { type = "object", properties = {
                     null_value = { type = "null" }, array = { type = "array" }, object = { type = "object" },
                 }, required = { "null_value", "array", "object" } },
@@ -210,19 +210,19 @@ async fn tool_schema_registration_and_snapshots_fail_closed() {
             local def = { description = "probe", parameters = { type = "object", properties = {
                 item = { type = "object", required = { "n" }, properties = { n = { type = "integer" } }, additionalProperties = false },
             }, required = { "item" } }, execute = function() RAN = RAN + 1 return "ran" end }
-            T:register(C, "strict_probe", def)
-            local generation = T:generation(nil)
+            T:register("strict_probe", def)
+            local generation = T:generation()
             local a, ea = pcall(T.register, T, C, "strict_probe", { parameters = { type = "object", properties = { x = { format = "uuid" } } }, execute = function() end })
             local b = pcall(T.register, T, C, "missing_probe", { execute = function() end })
-            local intact = T:generation(nil) == generation and T:get(nil, "missing_probe") == nil
+            local intact = T:generation() == generation and T:get("missing_probe") == nil
             def.parameters.properties.item.properties.n.type = "string"
-            local exposed = T:get(nil, "strict_probe")
+            local exposed = T:get("strict_probe")
             exposed.parameters.properties.item.properties.n.type = "string"
-            local good = T:execute(nil, { id = "a", name = "strict_probe", arguments = { item = { n = 1 } } }, {})
-            local bad = T:execute(nil, { id = "b", name = "strict_probe", arguments = { item = { n = 1.5 } } }, {})
+            local good = T:execute({ id = "a", name = "strict_probe", arguments = { item = { n = 1 } } }, {})
+            local bad = T:execute({ id = "b", name = "strict_probe", arguments = { item = { n = 1.5 } } }, {})
             C:on("tool/rewrite", function(call) if call.name == "strict_probe" then return { item = { n = 1, extra = true } } end end)
             C:on("tool/before", function(call) if call.name == "strict_probe" then VOTED = VOTED + 1 end end)
-            local rewrite = T:execute(nil, { id = "c", name = "strict_probe", arguments = { item = { n = 1 } } }, {})
+            local rewrite = T:execute({ id = "c", name = "strict_probe", arguments = { item = { n = 1 } } }, {})
             return good.content == "ran" and RAN == 1 and VOTED == 0,
                 not a and not b and tostring(ea):find("$/properties/x/format", 1, true) ~= nil,
                 intact, bad.content, rewrite.content
@@ -239,7 +239,7 @@ async fn rewrite_can_repair_schema_errors_but_invalid_final_arguments_are_refuse
         let (repaired, refused, non_json_refused, rewritten, voted, ran): (bool, bool, bool, i64, i64, i64) = policy_eval(
             r#"
             REWRITTEN, VOTED, RAN = 0, 0, 0
-            T:register(C, "original_probe", { parameters = { type = "object", properties = {
+            T:register("original_probe", { parameters = { type = "object", properties = {
                 n = { type = "integer" },
             }, required = { "n" } }, execute = function(args) RAN = RAN + 1; return tostring(args.n) end })
             C:on("tool/rewrite", function(call)
@@ -249,9 +249,9 @@ async fn rewrite_can_repair_schema_errors_but_invalid_final_arguments_are_refuse
                 end
             end)
             C:on("tool/before", function(call) if call.name == "original_probe" then VOTED = VOTED + 1 end end)
-            local good = T:execute(nil, { id = "x", name = "original_probe", arguments = { n = 1.5 } }, {})
-            local bad = T:execute(nil, { id = "y", name = "original_probe", arguments = { n = 3.5 } }, {})
-            local non_json = T:execute(nil, { id = "z", name = "original_probe", arguments = { n = function() end } }, {})
+            local good = T:execute({ id = "x", name = "original_probe", arguments = { n = 1.5 } }, {})
+            local bad = T:execute({ id = "y", name = "original_probe", arguments = { n = 3.5 } }, {})
+            local non_json = T:execute({ id = "z", name = "original_probe", arguments = { n = function() end } }, {})
             return good.content == "1" and not good.is_error,
                 bad.refused == true and bad.content:find("Invalid arguments", 1, true) ~= nil,
                 non_json.refused == true and non_json.content:find("Invalid arguments", 1, true) ~= nil,
@@ -271,7 +271,7 @@ async fn rewrite_can_repair_schema_errors_but_invalid_final_arguments_are_refuse
 async fn original_schema_and_order_hint_are_validated_before_copying() {
     local(async {
         let (static_rejected, dynamic_rejected, hints_rejected, preserved): (bool, bool, bool, bool) = policy_eval(r#"
-            local generation = T:generation(nil)
+            local generation = T:generation()
             local function register(name, params, order)
                 return pcall(T.register, T, C, name, { parameters = params, param_order = order, execute = function() end })
             end
@@ -282,13 +282,13 @@ async fn original_schema_and_order_hint_are_validated_before_copying() {
             local c = register("bad_order_meta", { type = "object" }, setmetatable({ "a" }, {}))
             local d = register("bad_order_false", { type = "object" }, false)
             local e = register("bad_order_sparse", function() return { type = "object" } end, { [1] = "a", [3] = "b" })
-            local before_dynamic = T:generation(nil) == generation
+            local before_dynamic = T:generation() == generation
             local registered = register("bad_dynamic", function() return bad_annotation end, { "a" })
             local dynamic_ok = pcall(T.definitions, T, nil, {}, { "bad_dynamic" })
             local hint = { "a" }
             local good = register("good_order", { type = "object", properties = { a = { type = "string" } } }, hint)
             hint[1] = "changed"
-            local declaration = T:definitions(nil, {}, { "good_order" })[1]
+            local declaration = T:definitions({}, { "good_order" })[1]
             return not a and not b, registered and not dynamic_ok, not c and not d and not e,
                 before_dynamic and good and declaration.parameters["x-mare-order"][1] == "a"
         "#).await;
@@ -302,26 +302,26 @@ async fn tool_shadow_is_revoked_with_its_parent_and_approval_does_not_transfer()
     local(async {
         let (content, ran, remaining, generation_changed, stale_rejected): (String, i64, bool, bool, bool) = policy_eval(r#"
             RAN = 0
-            local base = T:register(C, "shadow_probe", { description = "base", parameters = { type = "object" }, execute = function() RAN = RAN + 1 end })
-            local copy = T:get(nil, "shadow_probe")
+            local base = T:register("shadow_probe", { description = "base", parameters = { type = "object" }, execute = function() RAN = RAN + 1 end })
+            local copy = T:get("shadow_probe")
             copy.description = "wrapped"
-            T:shadow(C, "shadow_probe", copy)
-            local nested = T:get(nil, "shadow_probe")
+            T:shadow("shadow_probe", copy)
+            local nested = T:get("shadow_probe")
             nested.description = "nested"
-            T:shadow(C, "shadow_probe", nested)
+            T:shadow("shadow_probe", nested)
             local stale = pcall(T.shadow, T, C, "shadow_probe", copy)
-            local declarations = T:definitions(nil, {}, { "shadow_probe" })
-            local bound = T:bind_declarations(nil, declarations)
-            local generation = T:generation(nil)
+            local declarations = T:definitions({}, { "shadow_probe" })
+            local bound = T:bind_declarations(declarations)
+            local generation = T:generation()
             C:on("tool/before", function(call) if call.name == "shadow_probe" then return "ask" end end)
-            local result = T:execute(nil, { id = "a", name = "shadow_probe", arguments = {} }, {
+            local result = T:execute({ id = "a", name = "shadow_probe", arguments = {} }, {
                 declarations = bound, approve = function()
                     base()
-                    T:register(C, "shadow_probe", { description = "replacement", parameters = { type = "object" }, execute = function() RAN = RAN + 10 end })
+                    T:register("shadow_probe", { description = "replacement", parameters = { type = "object" }, execute = function() RAN = RAN + 10 end })
                     return { decision = "allow" }
                 end,
             })
-            return result.content, RAN, T:get(nil, "shadow_probe").description == "replacement", T:generation(nil) ~= generation, not stale
+            return result.content, RAN, T:get("shadow_probe").description == "replacement", T:generation() ~= generation, not stale
         "#).await;
         assert!(content.contains("blocked"), "{content}");
         assert_eq!(ran, 0);
@@ -336,7 +336,7 @@ async fn revoking_a_tool_cancels_its_pending_approval_wait() {
             r#"
             local entered_tx, entered_rx = mare.task.channel()
             local ran = 0
-            local revoke = T:register(C, "revoke_pending_approval_probe", {
+            local revoke = T:register("revoke_pending_approval_probe", {
                 description = "probe",
                 parameters = { type = "object" },
                 execute = function() ran = ran + 1; return "ok" end,
@@ -345,7 +345,7 @@ async fn revoking_a_tool_cancels_its_pending_approval_wait() {
                 if call.name == "revoke_pending_approval_probe" then return "ask" end
             end)
             local pending = mare.task.spawn(function()
-                return T:execute(nil, { id = "r1", name = "revoke_pending_approval_probe", arguments = {} }, {
+                return T:execute({ id = "r1", name = "revoke_pending_approval_probe", arguments = {} }, {
                     approve = function(_, _, _, cancel)
                         entered_tx:send(true)
                         cancel:wait()
@@ -374,13 +374,13 @@ async fn concurrent_dynamic_tool_calls_use_their_own_declaration() {
     local(async {
         let (a, b, wrong_a, wrong_b, ran): (String, String, bool, bool, i64) = policy_eval(r#"
             RAN = 0
-            T:register(C, "per_model", { description = "probe", parameters = function(model)
+            T:register("per_model", { description = "probe", parameters = function(model)
                 return { type = "object", properties = { v = { type = model.id == "number" and "integer" or "string" } }, required = { "v" } }
             end, execute = function(args) RAN = RAN + 1 return tostring(args.v) end })
-            local a = T:bind_declarations(nil, T:definitions(nil, { id = "number" }, { "per_model" }))
-            local b = T:bind_declarations(nil, T:definitions(nil, { id = "string" }, { "per_model" }))
+            local a = T:bind_declarations(T:definitions({ id = "number" }, { "per_model" }))
+            local b = T:bind_declarations(T:definitions({ id = "string" }, { "per_model" }))
             local function run(id, value, bindings)
-                return T:execute(nil, { id = id, name = "per_model", arguments = { v = value } }, { declarations = bindings })
+                return T:execute({ id = id, name = "per_model", arguments = { v = value } }, { declarations = bindings })
             end
             local x = mare.task.spawn(function() return run("a", 1, a) end)
             local y = mare.task.spawn(function() return run("b", "text", b) end)
@@ -397,14 +397,14 @@ async fn rewritten_non_json_values_never_reach_a_vote() {
     local(async {
         let (refused, voted, ran): (i64, i64, i64) = policy_eval(r#"
             RAN, VOTED = 0, 0
-            T:register(C, "non_json", { description = "probe", parameters = { type = "object" }, execute = function() RAN = RAN + 1 end })
+            T:register("non_json", { description = "probe", parameters = { type = "object" }, execute = function() RAN = RAN + 1 end })
             local rewrites = { function() return { bad = function() end } end,
                 function() return { bad = 0/0 } end, function() return { bad = { [1] = 1, [3] = 3 } } end }
             C:on("tool/before", function(call) if call.name == "non_json" then VOTED = VOTED + 1 end end)
             local refused = 0
             for _, rewrite in ipairs(rewrites) do
                 local off = C:on("tool/rewrite", rewrite)
-                local result = T:execute(nil, { id = "1", name = "non_json", arguments = {} }, {})
+                local result = T:execute({ id = "1", name = "non_json", arguments = {} }, {})
                 if result.refused and result.content:find("Invalid arguments", 1, true) then refused = refused + 1 end
                 off()
             end
@@ -423,7 +423,7 @@ async fn a_model_cannot_call_a_tool_removed_from_its_request() {
         ])).no_session().build().await;
         expose(&h);
         exec(&h, r#"RAN = 0
-            T:register(C, "not_declared_probe", { description = "probe", parameters = { type = "object" }, execute = function() RAN = RAN + 1 return "ran" end })
+            T:register("not_declared_probe", { description = "probe", parameters = { type = "object" }, execute = function() RAN = RAN + 1 return "ran" end })
             C:on("request/build", function(req)
                 local keep = {}
                 for _, d in ipairs(req.tools) do if d.name ~= "not_declared_probe" then keep[#keep + 1] = d end end
@@ -441,9 +441,9 @@ async fn a_model_cannot_call_a_tool_removed_from_its_request() {
 async fn direct_tool_call_rejects_a_json_text_string_as_the_argument_root() {
     local(async {
         let (refused, voted, ran): (bool, i64, i64) = policy_eval(r#"RAN, VOTED = 0, 0
-            T:register(C, "root_probe", { description = "probe", parameters = { type = "object" }, execute = function() RAN = RAN + 1 end })
+            T:register("root_probe", { description = "probe", parameters = { type = "object" }, execute = function() RAN = RAN + 1 end })
             C:on("tool/before", function(call) if call.name == "root_probe" then VOTED = VOTED + 1 end end)
-            local r = T:execute(nil, { id = "1", name = "root_probe", arguments = "{}" }, {})
+            local r = T:execute({ id = "1", name = "root_probe", arguments = "{}" }, {})
             return r.refused == true, VOTED, RAN"#).await;
         assert_eq!((refused, voted, ran), (true, 0, 0));
     }).await

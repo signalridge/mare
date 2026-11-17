@@ -373,15 +373,15 @@ async fn cancellation_leaves_the_approval_queue_without_waiting_for_others() {
                 wait:recv()
                 return { decision = "deny" }
             end, { timeout_ms = false })
-            T:register(C, "approval_queue_probe", { description = "probe", parameters = { type = "object" },
+            T:register("approval_queue_probe", { description = "probe", parameters = { type = "object" },
                 execute = function() ran = ran + 1; return "ok" end })
             local first = mare.task.spawn(function()
-                return T:execute(nil, { id = "one", name = "approval_queue_probe", arguments = {} }, {})
+                return T:execute({ id = "one", name = "approval_queue_probe", arguments = {} }, {})
             end)
             while not entered do mare.task.sleep(5) end
             local token = mare.task.token()
             local second = mare.task.spawn(function()
-                return T:execute(nil, { id = "two", name = "approval_queue_probe", arguments = {} }, { cancel = token })
+                return T:execute({ id = "two", name = "approval_queue_probe", arguments = {} }, { cancel = token })
             end)
             mare.task.sleep(20)
             token:cancel()
@@ -458,11 +458,11 @@ async fn revoked_shadow_tool_is_blocked_before_entering_approval() {
         ) = policy_eval(
             r#"
             RAN, ASKED = 0, 0
-            local base = T:register(C, "shadow_pre_revoke", { description = "base", parameters = { type = "object" }, execute = function() RAN = RAN + 1 end })
-            local copy = T:get(nil, "shadow_pre_revoke")
+            local base = T:register("shadow_pre_revoke", { description = "base", parameters = { type = "object" }, execute = function() RAN = RAN + 1 end })
+            local copy = T:get("shadow_pre_revoke")
             copy.description = "wrapped"
-            T:shadow(C, "shadow_pre_revoke", copy)
-            local bound = T:bind_declarations(nil, T:definitions(nil, {}, { "shadow_pre_revoke" }))
+            T:shadow("shadow_pre_revoke", copy)
+            local bound = T:bind_declarations(T:definitions({}, { "shadow_pre_revoke" }))
             C:on("tool/approval", function() ASKED = ASKED + 1 return { decision = "allow" } end)
             local approve_cb = function() ASKED = ASKED + 1 return { decision = "allow" } end
             -- Case 1: revoked during tool/before after returning "ask"
@@ -472,14 +472,14 @@ async fn revoked_shadow_tool_is_blocked_before_entering_approval() {
                     return "ask"
                 end
             end)
-            local r_before = T:execute(nil, { id = "b", name = "shadow_pre_revoke", arguments = {} }, {
+            local r_before = T:execute({ id = "b", name = "shadow_pre_revoke", arguments = {} }, {
                 declarations = bound,
                 approve = approve_cb,
             })
             off_before()
             -- Case 2: revoked and replaced before T:execute is even called
-            T:register(C, "shadow_pre_revoke", { description = "replacement", parameters = { type = "object" }, execute = function() RAN = RAN + 10 end })
-            local r_pre = T:execute(nil, { id = "p", name = "shadow_pre_revoke", arguments = {} }, {
+            T:register("shadow_pre_revoke", { description = "replacement", parameters = { type = "object" }, execute = function() RAN = RAN + 10 end })
+            local r_pre = T:execute({ id = "p", name = "shadow_pre_revoke", arguments = {} }, {
                 declarations = bound,
                 approve = approve_cb,
             })

@@ -100,6 +100,8 @@ return function(D)
 		return schema
 	end
 
+	local owned = require("mare_lib").owned
+
 	function tools.register(_, caller, name, def, parent)
 		-- Compile before changing the stack or generation; isolate the caller's table.
 		def = table.copy(def)
@@ -173,8 +175,8 @@ return function(D)
 			end
 			generation = generation + 1
 		end
+		remove = owned(caller, remove, "tool " .. name)
 		def._remove = remove
-		caller:on_dispose(remove)
 		return remove, function()
 			return not def._removed
 		end

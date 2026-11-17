@@ -46,13 +46,13 @@ async fn nested_denial_evidence_reaches_both_tool_contexts() {
             local grand_copy = (inner.denials or {})[1] and inner.denials[1].path ~= "altered-grand"
             inner.denials[1].path = "altered"
             local direct_copy = (outer.denials or {})[1] and outer.denials[1].path ~= "altered"
-            T:register(C, "nested_evidence", {description = "x", parameters = {type = "object"},
+            T:register("nested_evidence", {description = "x", parameters = {type = "object"},
                 execute = function()
                     INNER_CTX = {}
                     mare.exec.run(INNER_CTX, function() pcall(mare.fs.read, "secret") end)
                     return "done"
                 end })
-            local result = T:execute(nil, {id = "evidence", name = "nested_evidence", arguments = {}}, {sandbox = policy})
+            local result = T:execute({id = "evidence", name = "nested_evidence", arguments = {}}, {sandbox = policy})
             INNER_CTX.denials[1].path = "altered"
             local pipeline_copy = (result.sandbox_denials or {})[1] and result.sandbox_denials[1].path ~= "altered"
             return #(grand.denials or {}), #(inner.denials or {}), #(outer.denials or {}), #(INNER_CTX.denials or {}), #(result.sandbox_denials or {}), grand_copy and direct_copy and pipeline_copy or false
@@ -74,19 +74,19 @@ async fn nested_narrowing_retains_session_deny_acceptance() {
         let (ordinary, strict, same, accepted): (String, String, String, String) = eval(&h, r#"
             local p = {level = "workspace-write", network = true, deny_read = {"secret-a"}, accept_partial = {"fs_deny_read"}}
             mare.proc.sandbox.set_current(p)
-            T:register(C, "narrow_inner", {description = "x", parameters = {type = "object"},
+            T:register("narrow_inner", {description = "x", parameters = {type = "object"},
                 execute = function() return "inner ran" end})
-            T:register(C, "narrow_outer", {description = "x", parameters = {type = "object", properties = {kind = {type = "string"}}},
+            T:register("narrow_outer", {description = "x", parameters = {type = "object", properties = {kind = {type = "string"}}},
                 execute = function(args)
                     local spec = {level = "read-only", network = true}
                     if args.kind == "strict" or args.kind == "accepted" then spec.deny_read = {"secret-b"} end
                     if args.kind == "same" then spec.deny_read = {"secret-a"} end
                     if args.kind == "accepted" then spec.accept_partial = {"fs_deny_read"} end
-                    local result = T:execute(nil, {id = "inner", name = "narrow_inner", arguments = {}}, {sandbox = spec})
+                    local result = T:execute({id = "inner", name = "narrow_inner", arguments = {}}, {sandbox = spec})
                     return tostring(result.content)
                 end})
             local function run(kind)
-                return tostring(T:execute(nil, {id = kind, name = "narrow_outer", arguments = {kind = kind}}, {}).content)
+                return tostring(T:execute({id = kind, name = "narrow_outer", arguments = {kind = kind}}, {}).content)
             end
             local a, b, c, d = run("ordinary"), run("strict"), run("same"), run("accepted")
             mare.proc.sandbox.set_current(nil)
@@ -109,18 +109,18 @@ async fn partial_deny_read_is_visible_for_each_tool_call() {
         let h = env.host().no_session().build().await;
         expose(&h);
         let (single, normal, session, structured, builtin): (String, String, String, String, String) = eval(&h, r#"
-            T:register(C, "partial_probe", { description = "x", parameters = { type = "object" },
+            T:register("partial_probe", { description = "x", parameters = { type = "object" },
                 execute = function() return mare.fs.read("public") end })
-            T:register(C, "partial_structured", { description = "x", parameters = { type = "object" },
+            T:register("partial_structured", { description = "x", parameters = { type = "object" },
                 execute = function() return {content = {{type = "text", text = "visible"}}} end })
             local call = {id = "partial", name = "partial_probe", arguments = {}}
             local p = {level = "workspace-write", network = true, deny_read = {"secret"}, accept_partial = {"fs_deny_read"}}
-            local a = T:execute(nil, call, {sandbox = p})
-            local b = T:execute(nil, {id = "normal", name = "partial_probe", arguments = {}}, {})
+            local a = T:execute(call, {sandbox = p})
+            local b = T:execute({id = "normal", name = "partial_probe", arguments = {}}, {})
             mare.proc.sandbox.set_current(p)
-            local c = T:execute(nil, {id = "session", name = "partial_probe", arguments = {}}, {})
-            local d = T:execute(nil, {id = "structured", name = "partial_structured", arguments = {}}, {})
-            local e = T:execute(nil, {id = "builtin", name = "read", arguments = {path = "public"}}, {})
+            local c = T:execute({id = "session", name = "partial_probe", arguments = {}}, {})
+            local d = T:execute({id = "structured", name = "partial_structured", arguments = {}}, {})
+            local e = T:execute({id = "builtin", name = "read", arguments = {path = "public"}}, {})
             mare.proc.sandbox.set_current(nil)
             local blocks = {}
             for _, block in ipairs(d.content) do blocks[#blocks + 1] = block.text or "" end
@@ -145,15 +145,15 @@ async fn nested_strict_deny_does_not_inherit_outer_acceptance() {
         let h = env.host().no_session().build().await;
         expose(&h);
         let result: String = eval(&h, r#"
-            T:register(C, "strict_inner", { description = "x", parameters = {type = "object"},
+            T:register("strict_inner", { description = "x", parameters = {type = "object"},
                 execute = function() return "incorrectly ran" end })
-            T:register(C, "strict_outer", { description = "x", parameters = {type = "object"},
+            T:register("strict_outer", { description = "x", parameters = {type = "object"},
                 execute = function()
-                    local r = T:execute(nil, {id = "inner", name = "strict_inner", arguments = {}},
+                    local r = T:execute({id = "inner", name = "strict_inner", arguments = {}},
                         {sandbox = {level = "read-only", network = true, deny_read = {"inner-secret"}}})
                     return tostring(r.content)
                 end })
-            local r = T:execute(nil, {id = "outer", name = "strict_outer", arguments = {}},
+            local r = T:execute({id = "outer", name = "strict_outer", arguments = {}},
                 {sandbox = {level = "read-only", network = true, deny_read = {"outer-secret"}, accept_partial = {"fs_deny_read"}}})
             return tostring(r.content)
         "#).await;
@@ -170,15 +170,15 @@ async fn nested_tool_deny_read_narrows_the_outer_tool() {
         let h = env.host().no_session().build().await;
         expose(&h);
         let result: String = eval(&h, r#"
-            T:register(C, "inner_deny_probe", { description = "x", parameters = { type = "object" },
+            T:register("inner_deny_probe", { description = "x", parameters = { type = "object" },
                 execute = function() return tostring(pcall(mare.fs.read, "secret")) end })
-            T:register(C, "outer_deny_probe", { description = "x", parameters = { type = "object" },
+            T:register("outer_deny_probe", { description = "x", parameters = { type = "object" },
                 execute = function()
-                    local inner = T:execute(nil, {id = "inner", name = "inner_deny_probe", arguments = {}},
+                    local inner = T:execute({id = "inner", name = "inner_deny_probe", arguments = {}},
                         { sandbox = {level = "read-only", network = true, deny_read = {"secret"}, accept_partial = {"fs_deny_read"}} })
                     return tostring(inner.content)
                 end })
-            return T:execute(nil, {id = "outer", name = "outer_deny_probe", arguments = {}},
+            return T:execute({id = "outer", name = "outer_deny_probe", arguments = {}},
                 { sandbox = {level = "read-only", network = true} }).content
         "#).await;
         assert!(result.contains("false") && result.contains("PARTIAL") && result.contains("fs_deny_read"), "{result}");
@@ -203,7 +203,7 @@ async fn deny_read_applies_to_tool_entries_and_preserves_trusted_calls() {
             r#"
             INDEX = mare.fs.index(".")
             mare.proc.sandbox.set_current({ level = "workspace-write", deny_read = { "private" }, accept_partial = { "fs_deny_read" } })
-            T:register(C, "deny_entries", {
+            T:register("deny_entries", {
                 description = "x", parameters = { type = "object", properties = {} },
                 execute = function()
                     local out = {}

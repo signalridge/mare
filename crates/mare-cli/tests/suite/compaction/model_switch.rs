@@ -765,7 +765,7 @@ async fn committed_context_publication_failure_blocks_work_until_resume() {
                 &h,
                 r#"
                 EFFECTS = 0
-                T:register(C, "publication-effect", {description="must stay blocked", parameters={type="object"},
+                T:register("publication-effect", {description="must stay blocked", parameters={type="object"},
                     side_effect="external", execute=function() EFFECTS=EFFECTS+1; return {content="executed"} end})
                 -- the fault goes on the published service table its consumers call through: with one
                 -- service slot (CK-2) another provider cannot take `usage` / `agent` from the running

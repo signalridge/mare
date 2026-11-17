@@ -246,7 +246,7 @@ async fn google_rejects_missing_and_non_object_tool_arguments_in_sse_and_json() 
                 let h = provider_host(&mut env, &server, json!({ "model":"google/gemini-2.5-pro" })).await;
                 expose(&h);
                 exec(&h, r#"RAN, VOTES = 0, 0
-                    T:register(C, "root_args_probe", { description = "probe", parameters = { type = "object" }, execute = function() RAN = RAN + 1 return "ran" end })
+                    T:register("root_args_probe", { description = "probe", parameters = { type = "object" }, execute = function() RAN = RAN + 1 return "ran" end })
                     C:on("tool/before", function(call) if call.name == "root_args_probe" then VOTES = VOTES + 1 end end)"#).await;
                 let result = h.prompt("go", json!({})).await.unwrap();
                 let (ran, votes): (i64, i64) = eval(&h, "return RAN, VOTES").await;
@@ -329,7 +329,7 @@ async fn streamed_function_calls_handle_empty_and_missing_json_arguments() {
             let h = provider_host(&mut env, &server, json!({"model":model})).await;
             expose(&h);
             exec(&h, &format!(r#"RAN, VOTES = 0, 0
-                T:register(C, "root_args_probe", {{ description = "probe", parameters = {{ type = "object", required = {} }}, execute = function(args) RAN = RAN + 1 ARG_X = args.x ARG_JSON = mare.json.encode_strict(args) return "ran" end }})
+                T:register("root_args_probe", {{ description = "probe", parameters = {{ type = "object", required = {} }}, execute = function(args) RAN = RAN + 1 ARG_X = args.x ARG_JSON = mare.json.encode_strict(args) return "ran" end }})
                 C:on("tool/before", function(call) if call.name == "root_args_probe" then VOTES = VOTES + 1 end end)"#, if kind == "required" { "{\"x\"}" } else { "mare.json.array()" })).await;
             let result = h.prompt("go", json!({})).await.unwrap();
             let (ran, votes): (i64, i64) = eval(&h, "return RAN, VOTES").await;

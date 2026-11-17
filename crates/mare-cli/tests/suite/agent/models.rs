@@ -36,12 +36,12 @@ async fn fallback_rebuilds_dynamic_tool_declarations_for_the_actual_model() {
                     end
                     return { role = "assistant", stop_reason = "stop", content = { { type = "text", text = "done" } } }
                 end })
-            T:register(C, "dynamic_fallback", { description = "probe", parameters = function(model)
+            T:register("dynamic_fallback", { description = "probe", parameters = function(model)
                 return { type = "object", properties = { v = { type = model.provider == "r7-primary" and "integer" or model.provider == "r7-middle" and "boolean" or "string" } }, required = { "v" } }
             end, execute = function(a) RAN = RAN + 1 return "ran:" .. a.v end })
-            T:register(C, "fallback_only", { description = "probe", enabled = function(m) return m.provider == "r7-fallback" end,
+            T:register("fallback_only", { description = "probe", enabled = function(m) return m.provider == "r7-fallback" end,
                 parameters = { type = "object" }, execute = function() return "ok" end })
-            T:register(C, "primary_only", { description = "probe", enabled = function(m) return m.provider == "r7-primary" end,
+            T:register("primary_only", { description = "probe", enabled = function(m) return m.provider == "r7-primary" end,
                 parameters = { type = "object" }, execute = function() return "ok" end })
             L:set_model("r7-primary/m", { save = false })"#).await;
         let result = h.prompt("go", json!({})).await.unwrap();
@@ -76,11 +76,11 @@ async fn dynamic_declarations_follow_same_ref_model_changes_between_turns() {
                     end
                     return { role = "assistant", stop_reason = "stop", content = { { type = "text", text = "done" } } }
                 end })
-            T:register(C, "change_model", { parameters = { type = "object" }, execute = function()
+            T:register("change_model", { parameters = { type = "object" }, execute = function()
                 L:current().choice.kind = "string"
                 return "changed"
             end })
-            T:register(C, "same_ref_probe", { parameters = function(model)
+            T:register("same_ref_probe", { parameters = function(model)
                 return { type = "object", properties = { v = { type = model.choice.kind } }, required = { "v" } }
             end, execute = function(a) RAN = RAN + 1 return a.v end })
             C:on("request/build", function(req) REQUEST_DEFS[#REQUEST_DEFS + 1] = req.tools return req end)
@@ -131,7 +131,7 @@ async fn faux_provider_rejects_missing_and_non_object_tool_arguments() {
             let h = env.host().config(json!({ "model":"faux/echo", "plugins": { "provider-faux": { "script_json": script.to_string() } } })).no_session().build().await;
             expose(&h);
             exec(&h, r#"RAN, VOTES = 0, 0
-                T:register(C, "root_args_probe", { description = "probe", parameters = { type = "object" }, execute = function() RAN = RAN + 1 return "ran" end })
+                T:register("root_args_probe", { description = "probe", parameters = { type = "object" }, execute = function() RAN = RAN + 1 return "ran" end })
                 C:on("tool/before", function(call) if call.name == "root_args_probe" then VOTES = VOTES + 1 end end)"#).await;
             let result = h.prompt("go", json!({})).await.unwrap();
             let (ran, votes): (i64, i64) = eval(&h, "return RAN, VOTES").await;

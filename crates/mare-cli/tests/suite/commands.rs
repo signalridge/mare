@@ -481,15 +481,15 @@ async fn per_turn_diffs_show_each_turns_own_change() {
         };
         exec(&h, r#"mare.snapshot.begin_turn("t1")"#).await;
         global(&h, "R", call("r", "read", json!({ "path": "a.txt" })));
-        exec(&h, "T:execute(nil, R, {})").await;
+        exec(&h, "T:execute(R, {})").await;
         global(&h, "W", call("w1", "write", json!({ "path": "a.txt", "content": "v2\n" })));
-        exec(&h, "T:execute(nil, W, {})").await;
+        exec(&h, "T:execute(W, {})").await;
         exec(&h, r#"mare.snapshot.begin_turn("t2")"#).await;
         global(&h, "W", call("w2", "write", json!({ "path": "a.txt", "content": "v3\n" })));
-        exec(&h, "T:execute(nil, W, {})").await;
+        exec(&h, "T:execute(W, {})").await;
         let (o1, n1, o2, n2): (String, String, String, String) = eval(
             &h,
-            r#"local d = CH:diffs(nil)
+            r#"local d = CH:diffs()
                return d[1].files[1].old, d[1].files[1].new, d[2].files[1].old, d[2].files[1].new"#,
         )
         .await;

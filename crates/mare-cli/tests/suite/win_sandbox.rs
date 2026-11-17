@@ -125,7 +125,7 @@ async fn default_tier_runs_restricted_network_as_partial_via_permissions() {
             &h,
             r#"local label
                C:on("permission/changed", function(ev) label = ev.label end)
-               P:set(nil, "read-only")
+               P:set("read-only")
                local r = mare.proc.run({ cmd = "cmd.exe", args = { "/c", "exit 0" }, sandbox = "current", timeout_ms = 60000 })
                return r.code, r.sandbox.enforcement, tostring(label)"#,
         )
@@ -163,7 +163,7 @@ async fn an_approved_write_lands_in_a_project_under_temp() {
         let (content, asks): (String, i64) = eval(
             &h,
             r#"local asks = 0
-               local r = T:execute(nil, { id = "1", name = "write", arguments = { path = "a.txt", content = "A" } }, {
+               local r = T:execute({ id = "1", name = "write", arguments = { path = "a.txt", content = "A" } }, {
                  approve = function() asks = asks + 1 return { decision = "allow", source = "user" } end,
                })
                return tostring(r.content), asks"#,
@@ -206,7 +206,7 @@ async fn an_approved_bash_write_lands_in_a_second_directory_under_temp() {
         let (content, asks): (String, i64) = eval(
             &h,
             r#"local asks = 0
-               local r = T:execute(nil, { id = "2", name = "bash", arguments = {
+               local r = T:execute({ id = "2", name = "bash", arguments = {
                  command = 'echo B> "' .. OTHER:gsub("\\", "/") .. '/b.txt"',
                  sandbox_permissions = "write:" .. OTHER,
                  justification = "test: write the second directory",
@@ -262,7 +262,7 @@ async fn an_approved_write_lands_in_a_workspace_containing_temp() {
         let (content, asks): (String, i64) = eval(
             &h,
             r#"local asks = 0
-               local r = T:execute(nil, { id = "1", name = "write", arguments = { path = "a.txt", content = "A" } }, {
+               local r = T:execute({ id = "1", name = "write", arguments = { path = "a.txt", content = "A" } }, {
                  approve = function() asks = asks + 1 return { decision = "allow", source = "user" } end,
                })
                return tostring(r.content), asks"#,
@@ -319,7 +319,7 @@ async fn git_bash_under_the_sandbox_works_or_reports_msys_unsupported() {
         expose(&h);
         let (content, is_error, code): (String, bool, Option<String>) = eval(
             &h,
-            r#"local r = T:execute(nil, { id = "1", name = "bash", arguments = { command = "echo msys-ok" } }, {
+            r#"local r = T:execute({ id = "1", name = "bash", arguments = { command = "echo msys-ok" } }, {
                  approve = function() return { decision = "allow", source = "user" } end,
                })
                return tostring(r.content), r.is_error == true, r.error_code"#,
@@ -344,7 +344,7 @@ async fn git_bash_under_the_sandbox_works_or_reports_msys_unsupported() {
         let (sandboxed, blocked, unsandboxed): (String, bool, String) = eval(
             &h,
             r#"local a = T:shell()
-               P:set(nil, "full-access")
+               P:set("full-access")
                local b = T:shell()
                return a.kind, a.msys_blocked == true, b.kind"#,
         )

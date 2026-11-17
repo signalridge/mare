@@ -115,9 +115,17 @@ pub(super) async fn register(conn: &Rc<Conn>, params: proto::WebBackendParams) -
             }
         })?,
     )?;
-    let service = conn.host.service_table("web").ok_or_else(|| anyhow::anyhow!("web service is unavailable"))?;
-    let register: Function = service.get(format!("register_{}", kind_name(&params.kind)))?;
-    let dispose: Function = register.call_async((service, conn.ctx.clone(), definition)).await?;
+    if conn.host.service_table("web").is_none() {
+        anyhow::bail!("web service is unavailable");
+    }
+    // the connection is the caller: the backend is an effect of its fiber (CK-3)
+    let method = format!("register_{}", kind_name(&params.kind));
+    let out =
+        tree_hooks::call_as(conn, "web", &method, mlua::IntoLuaMulti::into_lua_multi(definition, conn.host.lua())?)
+            .await?;
+    let Some(mlua::Value::Function(dispose)) = out.into_iter().next() else {
+        anyhow::bail!("web.{method} returned no disposer");
+    };
     conn.owned_disposers.borrow_mut().insert(key, dispose);
     Ok(())
 }

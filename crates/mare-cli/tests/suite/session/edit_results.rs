@@ -9,7 +9,7 @@ fn text(changed: Option<usize>) -> String {
 }
 
 /// the edit tool's own view of a result `{ details = D }` (live and in the replayed transcript)
-const VIEW: &str = r#"return mare.ui.render_text(T:get(nil, "edit").render({ path = "a.txt" }, { details = D }), 80)"#;
+const VIEW: &str = r#"return mare.ui.render_text(T:get("edit").render({ path = "a.txt" }, { details = D }), 80)"#;
 
 fn lua_value(h: &mare_host::Host, v: &Value) -> mlua::Value {
     mare_shared::lua::json_to_lua(h.lua(), v).unwrap()
@@ -59,10 +59,10 @@ async fn an_edit_stores_a_diff_that_views_and_rewinds_like_the_texts() {
         // Ctrl+R (the change journal) and /rewind read the snapshots, not the result: unchanged
         global(&h, "CH", h.service_table("changes").unwrap());
         let (before, after, turn): (String, String, String) =
-            eval(&h, "local t = CH:diffs(nil)[1]; return t.files[1].old, t.files[1].new, t.turn").await;
+            eval(&h, "local t = CH:diffs()[1]; return t.files[1].old, t.files[1].new, t.turn").await;
         assert_eq!((before.as_str(), after.as_str()), (old.as_str(), new.as_str()));
         global(&h, "TURN", turn);
-        let restored: usize = eval(&h, "return #CH:rewind(nil, TURN, {}).restored").await;
+        let restored: usize = eval(&h, "return #CH:rewind(TURN, {}).restored").await;
         assert_eq!(restored, 1);
         assert_eq!(std::fs::read_to_string(&file).unwrap(), old);
         h.shutdown().await;
@@ -112,7 +112,7 @@ async fn an_older_session_with_full_texts_still_loads_views_and_undoes() {
             &h,
             r#"local diff, _, _, lines = mare.text.diff(D.old, D.new, { path = "a.txt" })
                D = { version = 2, path = D.path, diff = diff, lines = lines }
-               return mare.ui.render_text(T:get(nil, "edit").render({ path = "a.txt" }, { details = D }), 80)"#,
+               return mare.ui.render_text(T:get("edit").render({ path = "a.txt" }, { details = D }), 80)"#,
         )
         .await;
         assert_eq!(texts, stored);

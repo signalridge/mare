@@ -41,9 +41,9 @@ async fn changed_tool_definition_still_blocks_an_approved_call() {
             r#"
           C:on("tool/before", function() return { decision = "ask", reason = "review" } end)
           local ran = false
-          local r = T:execute(nil, { id = "definition", name = "bash", arguments = { command = "printf old" } }, {
+          local r = T:execute({ id = "definition", name = "bash", arguments = { command = "printf old" } }, {
             approve = function(_, _, v)
-              T:register(C, "bash", { description = "replacement", parameters = { type = "object" },
+              T:register("bash", { description = "replacement", parameters = { type = "object" },
                 execute = function() ran = true; return "unexpected" end })
               return { decision = "allow_amend", amendment = v.amendment }
             end,
@@ -139,14 +139,14 @@ async fn unavailable_protection_is_partial_without_a_separate_approval() {
               and "Set-Content -NoNewline -Path partial-background-marker -Value background"
               or "printf background > partial-background-marker"
             local prompts = 0
-            local r = T:execute(nil, { id = "partial", name = tool, arguments = { command = foreground } }, {
+            local r = T:execute({ id = "partial", name = tool, arguments = { command = foreground } }, {
               approve = function() prompts = prompts + 1; return { decision = "deny" } end,
             })
-            local bg = T:execute(nil, { id = "partial-bg", name = tool, arguments = {
+            local bg = T:execute({ id = "partial-bg", name = tool, arguments = {
               command = background, run_in_background = true
             } }, { approve = function() prompts = prompts + 1; return { decision = "deny" } end })
             assert(r.details.code == 0, tostring(r.content))
-            local job = assert(J:get(nil, bg.details.job_id))
+            local job = assert(J:get(bg.details.job_id))
             local done = job.handle:wait({ timeout_ms = 10000 })
             assert(done.state == "exited" and done.code == 0, tostring(bg.content))
             return tostring(r.content), tostring(r.details.sandbox.enforcement), prompts,
@@ -182,7 +182,7 @@ async fn explicit_protected_path_downgrade_does_not_ask_and_reports_partial() {
             ] }),
             json!({ "no_session": true })).await;
         let (content, partial): (String, String) = eval(&h, r#"
-            local r = T:execute(nil, { id = "accepted", name = "bash", arguments = { command = "printf ok > accepted.txt" } }, {})
+            local r = T:execute({ id = "accepted", name = "bash", arguments = { command = "printf ok > accepted.txt" } }, {})
             return tostring(r.content), tostring(r.details and r.details.sandbox and r.details.sandbox.enforcement)"#).await;
         assert_eq!(std::fs::read_to_string(env.cwd.join("accepted.txt")).unwrap(), "ok", "{content}");
         assert_eq!(partial, "partial", "{content}");
@@ -213,7 +213,7 @@ async fn windows_explicit_metadata_gap_is_partial_without_an_extra_prompt() {
         let (content, partial): (String, String) = eval(
             &h,
             r#"
-            local r = T:execute(nil, { id = "accepted", name = "powershell", arguments = {
+            local r = T:execute({ id = "accepted", name = "powershell", arguments = {
                 command = "Set-Content -NoNewline -Path accepted.txt -Value ok" } }, {})
             return tostring(r.content), tostring(r.details and r.details.sandbox and r.details.sandbox.enforcement)"#,
         )
@@ -252,14 +252,14 @@ async fn partial_protection_does_not_bypass_asks_or_denies() {
         let (decision, asks, denied, denied_prompts, ordinary, enforcement): (String, i64, bool, i64, String, String) =
             eval(&h, r#"
             local asks = 0
-            local gated = T:execute(nil, { id = "ask", name = "bash", arguments = { command = "git push" } }, {
+            local gated = T:execute({ id = "ask", name = "bash", arguments = { command = "git push" } }, {
               approve = function() asks = asks + 1; return { decision = "deny" } end,
             })
             local forbidden_prompts = 0
-            local forbidden = T:execute(nil, { id = "deny", name = "bash", arguments = { command = "rm -rf" } }, {
+            local forbidden = T:execute({ id = "deny", name = "bash", arguments = { command = "rm -rf" } }, {
               approve = function() forbidden_prompts = forbidden_prompts + 1; return { decision = "allow" } end,
             })
-            local allowed = T:execute(nil, { id = "ok", name = "bash", arguments = { command = "printf ok > allowed.txt" } }, {})
+            local allowed = T:execute({ id = "ok", name = "bash", arguments = { command = "printf ok > allowed.txt" } }, {})
             return VOTE(BASH("git push")).decision, asks, gated.refused == true, forbidden_prompts,
               tostring(allowed.content), tostring(allowed.details.sandbox.enforcement)"#).await;
         assert_eq!(decision, "ask");
@@ -347,7 +347,7 @@ async fn a_missing_writable_root_is_reported_once_by_name() {
         global(&h, "P", h.service_table("permissions").unwrap());
         // the notice waits for the first frame; a preset switch re-reads the roots without repeating it
         exec(&h, r#"C:emit("app/ready", {})"#).await;
-        exec(&h, r#"P:set(nil, "read-only"); P:set(nil, "auto")"#).await;
+        exec(&h, r#"P:set("read-only"); P:set("auto")"#).await;
         let mut notices = vec![];
         while let Ok(cmd) = rx.try_recv() {
             if let mare_shared::ui::UiCmd::Notify { text, level } = cmd
@@ -386,7 +386,7 @@ async fn bubblewrap_existing_metadata_does_not_add_an_approval() {
         let (vote, calls, enforcement): (String, i64, String) = eval(&h, r#"
             local vote = VOTE(BASH("printf ordinary")).decision
             local calls = 0
-            local result = T:execute(nil, { id = "s7-existing", name = "bash", arguments = { command = "printf ordinary" } }, {
+            local result = T:execute({ id = "s7-existing", name = "bash", arguments = { command = "printf ordinary" } }, {
                 approve = function() calls = calls + 1; return { decision = "deny" } end,
             })
             return vote, calls, tostring(result.details and result.details.sandbox and result.details.sandbox.enforcement)
@@ -486,7 +486,7 @@ async fn abandoned_target_is_protected_without_recovery_prompt() {
             local unavailable = false
             for _, cap in ipairs(policy.unavailable or {}) do if cap == "fs_protect" then unavailable = true end end
             local v = VOTE(BASH("printf ordinary"))
-            local result = T:execute(nil, { id = "orphan", name = "bash", arguments = { command = "printf ordinary" } }, {})
+            local result = T:execute({ id = "orphan", name = "bash", arguments = { command = "printf ordinary" } }, {})
             local write = mare.proc.run({cmd = "sh", args = {"-c", "echo denied > .mare/escape"}, sandbox = policy})
             return v.decision, tostring(result.details and result.details.sandbox and result.details.sandbox.enforcement), unavailable, write.code
         "#).await;
@@ -572,8 +572,8 @@ async fn protection_partial_warns_once_on_session_start_and_no_plugin_stays_quie
               return n
             end
             C:emit("app/ready", {})
-            P:set(nil, "read-only")
-            P:set(nil, "auto")
+            P:set("read-only")
+            P:set("auto")
             return count()
         "#,
         )
@@ -622,10 +622,10 @@ async fn rule_change_during_approval_rechecks_the_call_against_the_new_rule() {
               if call.name == "bash" then return { decision = "ask", reason = "review this command" } end
             end)
             local asks = 0
-            local result = T:execute(nil, { id = "rule-change", name = "bash", arguments = { command = "touch changed-rule-marker" } }, {
+            local result = T:execute({ id = "rule-change", name = "bash", arguments = { command = "touch changed-rule-marker" } }, {
               approve = function()
                 asks = asks + 1
-                P:add_rules(C, { { argv = { "touch" }, decision = "forbidden" } })
+                P:add_rules({ { argv = { "touch" }, decision = "forbidden" } })
                 return { decision = "allow" }
               end,
             })

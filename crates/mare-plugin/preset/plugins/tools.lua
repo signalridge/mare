@@ -167,7 +167,8 @@ return {
 			tools.invalidate(tools, ctx)
 		end)
 
-		ctx:provide("tools", tools)
+		-- a mare.Service (SPEC 3.2, CK-3): methods receive the traced caller ctx
+		require("mare_lib").service(ctx, "tools", tools)
 		require("tools.prompt")(D)
 	end,
 }

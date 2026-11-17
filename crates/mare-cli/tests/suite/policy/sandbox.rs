@@ -15,13 +15,13 @@ async fn any_caller_of_tools_execute_is_voted_and_sandboxed() {
         let (blocked, wrote): (String, String) = eval(
             &h,
             r#"mare.proc.sandbox.set_current({ level = "workspace-write", exclude_tmpdir_env_var = true, exclude_slash_tmp = true })
-               T:register(C, "w", { description = "x", parameters = { type = "object", properties = {} },
+               T:register("w", { description = "x", parameters = { type = "object", properties = {} },
                  execute = function() local ok, e = pcall(mare.fs.write, OUT .. "/x", "1") return tostring(ok) .. ":" .. tostring(e) end })
                local off = C:on("tool/before", function(call) if call.name == "w" then return { decision = "deny", reason = "org" } end end)
-               local a = T:execute(nil, { id = "1", name = "w", arguments = {} }, {})
+               local a = T:execute({ id = "1", name = "w", arguments = {} }, {})
                off()
                -- a caller-supplied sandbox can only narrow the voted one, never switch it off
-               local b = T:execute(nil, { id = "2", name = "w", arguments = {} }, { sandbox = "danger-full-access" })
+               local b = T:execute({ id = "2", name = "w", arguments = {} }, { sandbox = "danger-full-access" })
                mare.proc.sandbox.set_current(nil)
                return a.content, b.content"#,
         )
@@ -45,12 +45,12 @@ async fn sandbox_votes_cannot_widen_each_other() {
         let (forward, reverse): (String, String) = eval(
             &h,
             r#"
-            T:register(C, "write_probe", { description = "test", parameters = { type = "object", properties = {} },
+            T:register("write_probe", { description = "test", parameters = { type = "object", properties = {} },
               execute = function() local ok = pcall(mare.fs.write, CWD .. "/probe", "x") return tostring(ok) end })
             local function run(first, second, id)
               local a = C:on("tool/before", function() return { decision = "allow", sandbox = first } end)
               local b = C:on("tool/before", function() return { decision = "allow", sandbox = second } end)
-              local result = T:execute(nil, { id = id, name = "write_probe", arguments = {} }, {})
+              local result = T:execute({ id = id, name = "write_probe", arguments = {} }, {})
               a(); b(); return result.content
             end
             return run("read-only", "danger-full-access", "one"),
@@ -74,12 +74,12 @@ async fn explicit_grants_never_override_restrictions_and_need_approval() {
         global(&h, "CWD", env.cwd.to_string_lossy().to_string());
         let (approved, constrained, denied, conflict, approval_vote): (String, String, String, String, String) = eval(&h, r#"
             mare.proc.sandbox.set_current("read-only")
-            T:register(C, "grant_probe", { description = "test", parameters = { type = "object", properties = {} },
+            T:register("grant_probe", { description = "test", parameters = { type = "object", properties = {} },
               execute = function() local ok = pcall(mare.fs.write, CWD .. "/grant", "x") return tostring(ok) end })
             local n = 0
             local function run(opts)
               n = n + 1
-              local r = T:execute(nil, { id = tostring(n), name = "grant_probe", arguments = {} }, opts or {})
+              local r = T:execute({ id = tostring(n), name = "grant_probe", arguments = {} }, opts or {})
               return tostring(r.content)
             end
             local grant = C:on("tool/before", function() return { decision = "ask", sandbox_grant = "danger-full-access" } end)
@@ -117,9 +117,9 @@ async fn a_later_listener_cannot_mutate_an_earlier_sandbox_vote() {
             local earlier = { level = "read-only" }
             C:on("tool/before", function() return { decision = "allow", sandbox = earlier } end)
             C:on("tool/before", function() earlier.level = "danger-full-access" end)
-            T:register(C, "mutation_probe", { description = "test", parameters = { type = "object", properties = {} },
+            T:register("mutation_probe", { description = "test", parameters = { type = "object", properties = {} },
               execute = function() return tostring(pcall(mare.fs.write, CWD .. "/mutated", "x")) end })
-            return T:execute(nil, { id = "m", name = "mutation_probe", arguments = {} }, {}).content"#,
+            return T:execute({ id = "m", name = "mutation_probe", arguments = {} }, {}).content"#,
         )
         .await;
         assert_eq!(result, "false");
@@ -146,9 +146,9 @@ async fn nested_permission_verdict_constraints_reach_the_tool() {
             &h,
             r#"
             C:on("permission/verdict", function() return { decision = "allow", sandbox = "read-only" } end)
-            T:register(C, "nested_probe", { description = "test", parameters = { type = "object", properties = {} },
+            T:register("nested_probe", { description = "test", parameters = { type = "object", properties = {} },
               execute = function() return tostring(pcall(mare.fs.write, CWD .. "/nested", "x")) end })
-            return T:execute(nil, { id = "nested", name = "nested_probe", arguments = {} }, {}).content"#,
+            return T:execute({ id = "nested", name = "nested_probe", arguments = {} }, {}).content"#,
         )
         .await;
         assert_eq!(result, "false");
@@ -167,9 +167,9 @@ async fn approval_callback_cannot_mutate_the_proposed_sandbox_grant() {
         global(&h, "CWD", env.cwd.to_string_lossy().to_string());
         let result: String = eval(&h, r#"
             C:on("tool/before", function() return { decision = "ask", sandbox_grant = { level = "read-only" } } end)
-            T:register(C, "approval_mutation", { description = "test", parameters = { type = "object", properties = {} },
+            T:register("approval_mutation", { description = "test", parameters = { type = "object", properties = {} },
               execute = function() return tostring(pcall(mare.fs.write, CWD .. "/approval-mutation", "x")) end })
-            local r = T:execute(nil, { id = "approval-mutation", name = "approval_mutation", arguments = {} }, {
+            local r = T:execute({ id = "approval-mutation", name = "approval_mutation", arguments = {} }, {
               approve = function(_, _, verdict) verdict.sandbox_grant.level = "danger-full-access"; return { decision = "allow" } end,
             })
             return r.content"#).await;
@@ -215,9 +215,9 @@ async fn persistent_shell_is_not_reused_across_different_call_sandboxes() {
               if call.id:match("^wide") then return { decision = "allow", sandbox_grant = "danger-full-access" } end
               return { decision = "allow", sandbox = "read-only" }
             end)
-            local a = T:execute(nil, { id = "wide", name = "bash", arguments = { command = "printf first" } }, {})
-            local b = T:execute(nil, { id = "narrow", name = "bash", arguments = { command = "printf escaped > restricted.txt" } }, {})
-            local c = T:execute(nil, { id = "wide-again", name = "bash", arguments = { command = "printf allowed > allowed.txt" } }, {})
+            local a = T:execute({ id = "wide", name = "bash", arguments = { command = "printf first" } }, {})
+            local b = T:execute({ id = "narrow", name = "bash", arguments = { command = "printf escaped > restricted.txt" } }, {})
+            local c = T:execute({ id = "wide-again", name = "bash", arguments = { command = "printf allowed > allowed.txt" } }, {})
             return a.content, b.content, c.content"#).await;
         assert!(first.contains("first"), "{first}");
         assert!(!env.cwd.join("restricted.txt").exists(), "a wider persistent shell was reused: {second}");
@@ -239,15 +239,15 @@ async fn coded_sandbox_refusals_are_short_tool_errors() {
         global(&h, "GONE", gone.to_string_lossy().to_string());
         let (content, code, plain): (String, String, String) = eval(
             &h,
-            r#"T:register(C, "w", { description = "x", parameters = { type = "object", properties = {} },
+            r#"T:register("w", { description = "x", parameters = { type = "object", properties = {} },
                  execute = function()
                    mare.proc.run({ cmd = "git", args = { "--version" }, sandbox = { level = "workspace-write", writable = { GONE }, network = false } })
                    return "ran"
                  end })
-               T:register(C, "boom", { description = "x", parameters = { type = "object", properties = {} },
+               T:register("boom", { description = "x", parameters = { type = "object", properties = {} },
                  execute = function() error("kaput") end })
-               local r = T:execute(nil, { id = "1", name = "w", arguments = {} }, {})
-               local b = T:execute(nil, { id = "2", name = "boom", arguments = {} }, {})
+               local r = T:execute({ id = "1", name = "w", arguments = {} }, {})
+               local b = T:execute({ id = "2", name = "boom", arguments = {} }, {})
                return r.content, tostring(r.error_code), b.content"#,
         )
         .await;
@@ -268,12 +268,12 @@ async fn unix_sockets_outside_the_allowed_list_are_refused_inside_tool_calls() {
         let out: String = eval(
             &h,
             r#"mare.proc.sandbox.set_current({ level = "workspace-write", network = false })
-               T:register(C, "sock", { description = "x", parameters = { type = "object", properties = {} },
+               T:register("sock", { description = "x", parameters = { type = "object", properties = {} },
                  execute = function()
                    local conn, err = mare.net.unix.connect("/tmp/mare-r3a-nonexistent.sock")
                    return tostring(conn) .. ":" .. tostring(err)
                  end })
-               local r = T:execute(nil, { id = "1", name = "sock", arguments = {} }, {})
+               local r = T:execute({ id = "1", name = "sock", arguments = {} }, {})
                mare.proc.sandbox.set_current(nil)
                return r.content"#,
         )

@@ -185,11 +185,11 @@ async fn web_configured_selection_and_backend_reload_are_explicit() {
             .build()
             .await;
         global(&h, "W", h.service_table("web").unwrap());
-        let id: String = eval(&h, "return assert(W:selection(nil, 'fetch').id)").await;
+        let id: String = eval(&h, "return assert(W:selection('fetch').id)").await;
         assert_eq!(id, "chosen");
         h.kernel.reload(Some("web-choice")).await.unwrap();
         let (count, search): (usize, String) =
-            eval(&h, "return #W:providers(nil, 'fetch'), W:selection(nil, 'search').reason").await;
+            eval(&h, "return #W:providers('fetch'), W:selection('search').reason").await;
         assert_eq!(count, 3);
         assert_eq!(search, "disabled");
         h.shutdown().await;

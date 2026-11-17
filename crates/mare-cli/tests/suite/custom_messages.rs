@@ -91,7 +91,7 @@ async fn custom_message_validate_render_display_and_model_context() {
         exec(
             &h,
             r#"
-            M:register_type(C, "audit/note", {
+            M:register_type("audit/note", {
                 validate = function(msg)
                     if type(msg.details) ~= "table" or not msg.details.tag then
                         return false, "details.tag is required"
@@ -112,7 +112,7 @@ async fn custom_message_validate_render_display_and_model_context() {
             &h,
             r#"
             local ok, e = pcall(function()
-                M:append(C, { type = "audit/note", content = "bad" })
+                M:append({ type = "audit/note", content = "bad" })
             end)
             assert(not ok, "validation must reject missing details.tag")
             return tostring(e)
@@ -127,7 +127,7 @@ async fn custom_message_validate_render_display_and_model_context() {
         let res1 = eval_json(
             &h,
             r#"
-            return M:append(C, {
+            return M:append({
                 type = "audit/note",
                 content = "visible-custom",
                 display = true,
@@ -149,7 +149,7 @@ async fn custom_message_validate_render_display_and_model_context() {
         let res2 = eval_json(
             &h,
             r#"
-            return M:append(C, {
+            return M:append({
                 type = "audit/note",
                 content = "hidden-context-only",
                 display = false,
@@ -183,7 +183,7 @@ async fn custom_message_validate_render_display_and_model_context() {
             &h,
             r#"
             -- Append another hidden custom message and continue to verify faux sees its converted text
-            M:append(C, {
+            M:append({
                 type = "audit/note",
                 content = "model-sees-hidden",
                 display = false,
@@ -298,7 +298,7 @@ async fn custom_message_delivery_modes_and_tool_pairing_safety() {
             local rtx, rrx = mare.task.channel()
             GATE_START_RX = rx
             GATE_RELEASE_TX = rtx
-            T:register(C, "slow_gate", {
+            T:register("slow_gate", {
                 description = "blocks until released",
                 parameters = { type = "object", properties = {} },
                 readonly = true,
@@ -311,7 +311,7 @@ async fn custom_message_delivery_modes_and_tool_pairing_safety() {
             })
 
             -- 1. next_turn waits until the next prompt starts
-            local q = M:append(C, { type = "ctx/pre", content = "queued-next-turn", display = false }, { deliver_as = "next_turn" })
+            local q = M:append({ type = "ctx/pre", content = "queued-next-turn", display = false }, { deliver_as = "next_turn" })
             assert(q.status == "queued", q.status)
             assert(#A:messages() == 0, "next_turn must wait until prompt starts")
             "#,
@@ -328,10 +328,10 @@ async fn custom_message_delivery_modes_and_tool_pairing_safety() {
                     GATE_START_RX:recv()
                     -- While busy inside tool execution:
                     -- a) trigger_turn=false defers until after tool_result & run finish
-                    local def = M:append(C, { type = "ctx/def", content = "deferred-after-run", display = true }, { trigger_turn = false })
+                    local def = M:append({ type = "ctx/def", content = "deferred-after-run", display = true }, { trigger_turn = false })
                     assert(def.status == "deferred", def.status)
                     -- b) follow_up queues a follow-up turn
-                    local fu = M:append(C, { type = "ctx/fu", content = "followup-custom" }, { deliver_as = "follow_up" })
+                    local fu = M:append({ type = "ctx/fu", content = "followup-custom" }, { deliver_as = "follow_up" })
                     assert(fu.status == "queued", fu.status)
                     GATE_RELEASE_TX:send(true)
                 end)
@@ -406,7 +406,7 @@ async fn markdown_transforms_filter_surfaces_and_clean_up_on_dispose() {
             r#"
             local r = A:prompt("USER_TAG hello")
             assert(not r.error, tostring(r.error))
-            M:append(C, { type = "fallback/card", content = "CUSTOM_TAG body", display = true })
+            M:append({ type = "fallback/card", content = "CUSTOM_TAG body", display = true })
             "#,
         )
         .await;

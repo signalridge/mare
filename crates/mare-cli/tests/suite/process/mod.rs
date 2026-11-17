@@ -56,7 +56,7 @@ pub(super) async fn assert_trees_die(snippet: &str, names: &[&str]) {
 pub(super) async fn call_tool(h: &mare_host::Host, name: &str, args: serde_json::Value) -> serde_json::Value {
     let call = json!({ "id": "t1", "name": name, "arguments": args });
     global(h, "CALL", mare_shared::lua::json_to_lua(h.lua(), &call).unwrap());
-    let v: mlua::Value = eval(h, "return T:execute(nil, CALL, {})").await;
+    let v: mlua::Value = eval(h, "return T:execute(CALL, {})").await;
     mare_shared::lua::lua_to_json(h.lua(), v).unwrap()
 }
 

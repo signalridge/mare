@@ -389,7 +389,7 @@ async fn real_agent_tool_can_spawn_with_saved_and_ephemeral_parent_sessions() {
                 C:on("agent/tool-start", function(ev)
                   if ev.call.name == "delegate_probe" then START_PATH = S:info().path end
                 end)
-                T:register(C, "delegate_probe", {description="delegate", side_effect="read", idempotent=true,
+                T:register("delegate_probe", {description="delegate", side_effect="read", idempotent=true,
                   parameters={type="object", properties={}}, execute=function()
                     TOOL_ACTIVE = mare.exec.current() ~= nil
                     TOOL_PATH = S:info().path
@@ -454,7 +454,7 @@ async fn real_agent_tool_spawn_in_read_only_parent_does_not_create_a_transcript(
             S:load(PARENT_PATH)
             assert(S:info().readonly)
             TOOL_ACTIVE, TOOL_DONE = false, nil
-            T:register(C, "delegate_probe", {description="delegate", side_effect="read", idempotent=true,
+            T:register("delegate_probe", {description="delegate", side_effect="read", idempotent=true,
               parameters={type="object", properties={}}, execute=function()
                 TOOL_ACTIVE = mare.exec.current() ~= nil
                 local a = mare.agent.spawn({prompt="child", label="same", cwd=CWD, no_session=true,
@@ -489,13 +489,13 @@ async fn direct_tool_without_saved_parent_rejects_recorded_spawn_without_creatin
         let (result, children, path): (String, usize, Option<String>) = eval(
             &h,
             r#"
-            T:register(C, "direct_probe", {description="delegate", side_effect="read", idempotent=true,
+            T:register("direct_probe", {description="delegate", side_effect="read", idempotent=true,
               parameters={type="object", properties={}}, execute=function()
                 assert(mare.exec.current() ~= nil)
                 local ok, err = pcall(mare.agent.spawn, {prompt="child", cwd=CWD, no_session=true})
                 return ok and "unexpected success" or tostring(err)
               end})
-            local r = T:execute(nil, {id="direct", name="direct_probe", arguments={}}, {on_state=function() return true end})
+            local r = T:execute({id="direct", name="direct_probe", arguments={}}, {on_state=function() return true end})
             local text = type(r.content) == "string" and r.content or r.content[1].text
             return text, #S:children(), S:info().path
         "#,

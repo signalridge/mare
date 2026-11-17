@@ -25,7 +25,7 @@ async fn default_fs_protect_gap_updates_the_partial_badge_with_the_preset() {
             "{}",
             t.screen()
         );
-        exec(&t.vt.host, r#"P:set(nil, "read-only")"#).await;
+        exec(&t.vt.host, r#"P:set("read-only")"#).await;
         assert!(
             tokio::time::timeout(
                 Duration::from_secs(5),
@@ -38,7 +38,7 @@ async fn default_fs_protect_gap_updates_the_partial_badge_with_the_preset() {
             "{}",
             t.screen()
         );
-        exec(&t.vt.host, r#"P:set(nil, "auto")"#).await;
+        exec(&t.vt.host, r#"P:set("auto")"#).await;
         assert!(
             tokio::time::timeout(
                 Duration::from_secs(5),

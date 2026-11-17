@@ -86,7 +86,7 @@ async fn a_shared_allow_escalates_a_second_child() {
         let (dialogs, messages, parent_vote): (usize, String, String) = eval(
             &h,
             r#"local a = mare.agent.spawn({ prompt = "touch", label = "two", cwd = CWD, no_session = true })
-               local v = P:check(nil, { name = "bash", arguments = { command = "touch made.txt",
+               local v = P:check({ name = "bash", arguments = { command = "touch made.txt",
                    sandbox_permissions = "all", justification = "x" } }, { side_effect = "external" })
                return N, mare.json.encode(a:wait().messages), v.decision"#,
         )
@@ -233,7 +233,7 @@ async fn a_child_session_grant_and_a_forged_rule_stay_out_of_the_shared_table() 
             r#"mare.ui.connected = function() return true end
                mare.ui.approve = function() return "allow_amend" end -- "allow all write calls this session"
                SPAWN({ prompt = "write l", label = "one" })
-               return P:check(nil, { name = "write", arguments = { path = "l.txt", content = "x" } },
+               return P:check({ name = "write", arguments = { path = "l.txt", content = "x" } },
                    { side_effect = "write" }).decision"#,
         )
         .await;

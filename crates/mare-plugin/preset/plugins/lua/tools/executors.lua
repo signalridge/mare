@@ -35,7 +35,7 @@ return function(D)
 			tools:invalidate(ctx)
 			ctx:emit("tools/executors-changed", { id = id, kind = "removed", api_version = 1 })
 		end
-		caller:on_dispose(remove)
+		remove = require("mare_lib").owned(caller, remove, "executor " .. id)
 		tools:invalidate(ctx)
 		ctx:emit("tools/executors-changed", { id = id, kind = "registered", api_version = 1 })
 		return remove

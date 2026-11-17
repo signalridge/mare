@@ -17,7 +17,7 @@ async fn refused_tool_still_reports_a_model_visible_terminal_result() {
         exec(
             &h,
             r#"RAN = false
-            T:register(C, "probe_refusal", { parameters = { type = "object" },
+            T:register("probe_refusal", { parameters = { type = "object" },
               execute = function() RAN = true; return "ran" end })
             C:on("tool/before", function(call)
               if call.name == "probe_refusal" then return {decision = "deny", reason = "test refusal"} end
@@ -53,7 +53,7 @@ async fn cancelled_tool_result_does_not_claim_execution_state() {
         exec(
             &h,
             r#"STARTED = false
-            T:register(C, "slow_result_probe", { parameters = { type = "object" },
+            T:register("slow_result_probe", { parameters = { type = "object" },
               execute = function() STARTED = true; mare.task.sleep(60000); return "done" end })"#,
         )
         .await;
@@ -257,7 +257,7 @@ async fn background_job_uses_private_handle_and_public_json_events() {
             65536,
 			std::sync::Arc::new(|event| matches!(event, "jobs/changed" | "jobs/internal-changed").then_some(true)),
         );
-        exec(&h, r#"JOBS:start(nil, {cmd = "true", kind = "test"})"#).await;
+        exec(&h, r#"JOBS:start({cmd = "true", kind = "test"})"#).await;
         assert!(failure.borrow().is_none(), "{:?}", *failure.borrow());
         let event = rx.recv().await.unwrap().event;
         assert_eq!(event.name, "jobs/changed");

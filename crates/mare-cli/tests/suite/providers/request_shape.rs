@@ -99,7 +99,7 @@ async fn wire_schema_preserves_order_key_inside_const_and_property_names() {
         expose(&h);
         exec(
             &h,
-            r#"T:register(C, "identity_schema_probe", {
+            r#"T:register("identity_schema_probe", {
             description = "probe", parameters = mare.json.decode_lossless([=[
                 {"type":"object", "properties":{"x-mare-order":{"const":{"x-mare-order":["keep"],"properties":{}}}}}
             ]=]), execute = function() return "ok" end,
@@ -243,7 +243,7 @@ async fn anthropic_deferred_mcp_tool_search_preserves_tools_array_and_cache() {
         expose(&warm);
         exec(
             &warm,
-            r#"T:execute(nil, { id = "w1", name = "tool_search", arguments = { query = "echo" } }, {})
+            r#"T:execute({ id = "w1", name = "tool_search", arguments = { query = "echo" } }, {})
                C:emit("request/prepare", {})"#,
         )
         .await;

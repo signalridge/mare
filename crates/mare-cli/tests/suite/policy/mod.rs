@@ -25,7 +25,7 @@ pub(super) async fn echo_host() -> (TestEnv, std::sync::Arc<mare_host::Host>) {
     expose(&h);
     exec(
         &h,
-        r#"T:register(C, "echo", {
+        r#"T:register("echo", {
                description = "x",
                parameters = { type = "object", properties = { text = { type = "string" } }, required = { "text" } },
                execute = function(a) RAN = (RAN or 0) + 1 return "ran:" .. a.text end,

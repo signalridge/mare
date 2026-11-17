@@ -52,9 +52,9 @@ async fn a_denied_write_in_the_persistent_shell_names_the_path() {
         global(&h, "OUTSIDE", outside.to_string_lossy().to_string());
         let content: String = eval(
             &h,
-            r#"assert(P:set(nil, "auto"))
+            r#"assert(P:set("auto"))
                local call = { id = "1", name = "bash", arguments = { command = "touch '" .. OUTSIDE .. "'" } }
-               local r = T:execute(nil, call, {
+               local r = T:execute(call, {
                  approve = function() return { decision = "allow", source = "user" } end,
                })
                -- what the agent loop does with every result
@@ -86,7 +86,7 @@ async fn a_tier_without_network_control_runs_partial_unless_strict_is_configured
             &h,
             r#"local label
                C:on("permission/changed", function(ev) label = ev.label end)
-               P:set(nil, "read-only")
+               P:set("read-only")
                local r = mare.proc.run(TRUE({ sandbox = "current" }))
                return r.code, r.sandbox.enforcement, tostring(label)"#,
         )
@@ -101,7 +101,7 @@ async fn a_tier_without_network_control_runs_partial_unless_strict_is_configured
             &h,
             r#"local label
                C:on("permission/changed", function(ev) label = ev.label end)
-               P:set(nil, "read-only")
+               P:set("read-only")
                local _, e = pcall(mare.proc.run, TRUE({ sandbox = "current" }))
                return tostring(e), tostring(label)"#,
         )
@@ -132,7 +132,7 @@ async fn accepted_protected_path_gap_is_badged_partial() {
             r#"
             local label
             C:on("permission/changed", function(ev) label = ev.label end)
-            P:set(nil, "auto")
+            P:set("auto")
             local cur, missing = mare.proc.sandbox.current(), false
             for _, name in ipairs(cur.unavailable or {}) do if name == "fs_protect" then missing = true end end
             return missing, tostring(label)"#,
@@ -163,7 +163,7 @@ async fn read_only_without_network_control_asks_before_every_shell_command() {
             &h,
             &format!(
                 r#"{VOTE}
-                P:set(nil, "read-only")
+                P:set("read-only")
                 local current = mare.proc.sandbox.current()
                 local accepted = {{}}
                 for _, cap in ipairs(current.accept_partial or {{}}) do accepted[cap] = true end
@@ -297,8 +297,8 @@ async fn read_only_without_network_control_is_not_bypassed_by_rules_session_cach
             &h,
             &format!(
                 r#"{VOTE}
-                P:set(nil, "read-only")
-                T:command(C, {{
+                P:set("read-only")
+                T:command({{
                     name = "cmd_probe",
                     description = "probe command tool",
                     readonly = true,
@@ -308,7 +308,7 @@ async fn read_only_without_network_control_is_not_bypassed_by_rules_session_cach
                 }})
 
                 local rule_prompts, rule_reason = 0, ""
-                local rule_res = T:execute(nil, BASH("ls"), {{
+                local rule_res = T:execute(BASH("ls"), {{
                     approve = function(_, _, verdict)
                         rule_prompts = rule_prompts + 1
                         rule_reason = tostring(verdict and verdict.reason or "")
@@ -321,12 +321,12 @@ async fn read_only_without_network_control_is_not_bypassed_by_rules_session_cach
                     sess_prompts = sess_prompts + 1
                     return {{ decision = "allow_session", source = "user" }}
                 end
-                T:execute(nil, BASH("echo hi"), {{ approve = sess_approve }})
-                local sess_res = T:execute(nil, BASH("echo hi"), {{ approve = sess_approve }})
+                T:execute(BASH("echo hi"), {{ approve = sess_approve }})
+                local sess_res = T:execute(BASH("echo hi"), {{ approve = sess_approve }})
 
                 local cmd_prompts, cmd_info_flag, cmd_reason = 0, false, ""
                 local cmd_call = {{ id = "cmd-1", name = "cmd_probe", arguments = {{}} }}
-                local cmd_res = T:execute(nil, cmd_call, {{
+                local cmd_res = T:execute(cmd_call, {{
                     approve = function(_, info, verdict)
                         cmd_prompts = cmd_prompts + 1
                         cmd_info_flag = info and info.command_tool == true
@@ -335,7 +335,7 @@ async fn read_only_without_network_control_is_not_bypassed_by_rules_session_cach
                     end,
                 }})
                 local cmd_call_2 = {{ id = "cmd-2", name = "cmd_probe", arguments = {{}} }}
-                local cmd_denied = T:execute(nil, cmd_call_2, {{
+                local cmd_denied = T:execute(cmd_call_2, {{
                     approve = function()
                         cmd_prompts = cmd_prompts + 1
                         return {{ decision = "deny", reason = "blocked" }}
@@ -377,13 +377,13 @@ async fn bash_erofs_populates_details_sandbox_denials() {
         global(&h, "OUTSIDE", outside.to_string_lossy().to_string());
         let (pr_denied, r1_json, r2_json, r3_json): (String, String, String, String) = eval(
             &h,
-            r#"assert(P:set(nil, "auto"))
+            r#"assert(P:set("auto"))
                local pr = mare.proc.run({ cmd = "sh", args = { "-c", "echo x > '" .. OUTSIDE .. "'" }, sandbox = "workspace-write" })
                local approve = function() return { decision = "allow", source = "user" } end
-               local r1 = T:execute(nil, { id = "1", name = "bash", arguments = { command = "echo x > '" .. OUTSIDE .. "'" } }, { approve = approve })
-               local r2 = T:execute(nil, { id = "2", name = "bash", arguments = { command = "echo x > '" .. OUTSIDE .. "'", workdir = mare.cwd } }, { approve = approve })
-               assert(P:set(nil, "read-only"))
-               local r3 = T:execute(nil, { id = "3", name = "bash", arguments = { command = "echo x > rel.txt" } }, { approve = approve })
+               local r1 = T:execute({ id = "1", name = "bash", arguments = { command = "echo x > '" .. OUTSIDE .. "'" } }, { approve = approve })
+               local r2 = T:execute({ id = "2", name = "bash", arguments = { command = "echo x > '" .. OUTSIDE .. "'", workdir = mare.cwd } }, { approve = approve })
+               assert(P:set("read-only"))
+               local r3 = T:execute({ id = "3", name = "bash", arguments = { command = "echo x > rel.txt" } }, { approve = approve })
                return tostring(pr.sandbox_denied), mare.json.encode(r1.details), mare.json.encode(r2.details), mare.json.encode(r3.details)"#,
         )
         .await;
