@@ -36,6 +36,7 @@ BOUNDARY_DIAGNOSTICS = {
     "redundant-parameter",
     "luadoc-miss-symbol",
 }
+CTX_RECEIVER = re.compile(r"(?:ctx|caller|scope|owner|sub|self\.ctx|D\.ctx)")
 BOUNDARY_IDENTS = (
     "require",
     "rawget",
@@ -251,6 +252,22 @@ def module_violations(workspace: Path, owner: str) -> list[dict]:
                 match["range"]["start"],
                 "dynamic loader access via package is forbidden",
             )
+
+    # Plugin Lua never reads the root context (dsh's rule, docs/defensive-patterns/general.md):
+    # a plugin that needs to see every scope registers with `{ global = true }`. Only ctx-like
+    # receivers are checked; kernel Lua (crates/mare-kernel/lua) is outside this audit.
+    for pattern, selector in [("$TABLE.root", "dot_index_expression"), ("$TABLE[$KEY]", "bracket_index_expression")]:
+        for match in parsed(pattern, selector):
+            variables = match["metaVariables"]["single"]
+            table = _unwrap_parens(variables.get("TABLE", {}).get("text", ""))
+            if selector == "bracket_index_expression" and variables.get("KEY", {}).get("text") not in {'"root"', "'root'"}:
+                continue
+            if CTX_RECEIVER.fullmatch(table):
+                add_error(
+                    match["file"],
+                    match["range"]["start"],
+                    "plugin code must not read the root context (ctx.root); observe every scope with { global = true }",
+                )
 
     for name in BOUNDARY_IDENTS:
         fields: set[tuple[str, int]] = set()
@@ -677,6 +694,9 @@ def self_test(base_dir: Path | None = None) -> None:
             "local function load() return {} end; assert(load())",  # 34: ok (local load)
             "local own = {require = true, rawget = true, rawset = true, load = true, loadstring = true, package = true}; assert(own.require and own.rawget and own.load and own.package)",  # 35: ok
             "local object = {}; function object:require() return true end; assert(object:require())",  # 36: ok
+            "local function rooted(ctx) return ctx.root end",  # 37: import (ctx.root)
+            'local function rooted2(ctx) return ctx["root"] end',  # 38: import (ctx["root"])
+            "local opts = {root = '/tmp'}; assert(opts.root)",  # 39: ok (not a ctx)
         ]
         (workspace / "probe.lua").write_text("\n".join(probe_lines) + "\n")
         owned = workspace / "lua/probe/private.lua"
@@ -692,7 +712,7 @@ def self_test(base_dir: Path | None = None) -> None:
         probe_import_lines = {
             error["line"] for error in imports if error["file"] == Path("probe.lua")
         }
-        expected_probe_imports = {18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33}
+        expected_probe_imports = {18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 37, 38}
         if probe_import_lines != expected_probe_imports:
             raise RuntimeError(
                 f"import boundary regression: expected {sorted(expected_probe_imports)}, got {sorted(probe_import_lines)} ({imports})"
