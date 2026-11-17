@@ -138,10 +138,13 @@ return function(prims)
 	if prims.events and prims.owner then
 		local owner = prims.owner.open("boot", "root")
 		for _, event in ipairs({ "app/ready", "ui/ready" }) do
-			-- the latest firing: a replay carries the arguments the event last had
-			prims.events.on(owner, event, function(...)
-				hooks.sticky[event] = table.pack(...)
-			end, {})
+			-- the latest firing: a replay carries the arguments the event last had. An effect of
+			-- the root, so closing the tree (shutdown) removes the listener too.
+			root:effect(function()
+				return prims.events.on(owner, event, function(...)
+					hooks.sticky[event] = table.pack(...)
+				end, {})
+			end, "sticky " .. event)
 		end
 	end
 
