@@ -190,6 +190,55 @@ return function(prims)
 
 	-- interim (until the kernel's Rust readers move to cordis): a service by name from the root,
 	-- for Kernel::service when the tree runs on cordis
+	-- Bounded shutdown (R7, Kernel::shutdown_until): `booted.close()` closes the tree for good
+	-- (cordis-lua X2 `root:close()`) and returns its Future (the same one when called again);
+	-- `booted.unsettled()` lists, by plugin name, what has not finished unloading, for Rust to
+	-- report as unconfirmed when its deadline passes. A fiber leaves its runtime's list when its
+	-- disposal starts, so `close()` takes a snapshot of every fiber first.
+	local function nameOf(fiber)
+		while fiber and fiber ~= root.fiber do
+			local rt = fiber.runtime
+			local name = rt and (rt.name or (type(rt.callback) == "table" and rawget(rt.callback, "name")))
+			if type(name) == "string" then
+				return name
+			end
+			-- an anonymous fiber (an inject follower, a with_service scope) is its plugin's
+			fiber = fiber.parent and fiber.parent.fiber
+		end
+		return nil
+	end
+	local function snapshot()
+		local out = {}
+		for _, rt in root.registry._internal:pairs() do
+			for _, fiber in ipairs(rt.fibers:values()) do
+				out[#out + 1] = fiber
+			end
+		end
+		return out
+	end
+	local closing, closeSnapshot
+	function booted.close()
+		if not closing then
+			closeSnapshot = snapshot()
+			closing = root:close()
+		end
+		return closing
+	end
+	function booted.unsettled()
+		local seen, out = {}, {}
+		for _, fiber in ipairs(closeSnapshot or snapshot()) do
+			if fiber.state ~= cordis.FiberState.DISPOSED then
+				local name = nameOf(fiber) or "?"
+				if not seen[name] then
+					seen[name] = true
+					out[#out + 1] = name
+				end
+			end
+		end
+		table.sort(out)
+		return out
+	end
+
 	function booted.service(name)
 		return root.reflect:get(name, false)
 	end

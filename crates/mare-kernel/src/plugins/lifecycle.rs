@@ -296,7 +296,7 @@ impl Kernel {
         let Ok(booted) = self.cordis_boot() else { return };
         let close: mlua::Result<Function> = self
             .lua()
-            .load("local booted = ... return function() booted.root:close():await() end")
+            .load("local booted = ... return function() booted.close():await() end")
             .set_name("=kernel shutdown")
             .call(booted);
         let result = match close {
