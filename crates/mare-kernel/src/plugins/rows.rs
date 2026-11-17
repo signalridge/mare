@@ -26,11 +26,11 @@ impl Kernel {
             let st = self.st();
             (st.defs.clone(), st.declared.clone())
         };
-        let conflicts = provide_check::check(&defs);
-        for c in &conflicts {
-            let msg = c.message();
-            if !self.problems().contains(&msg) {
-                self.add_problem(msg);
+        // refused statically: a second provider of a service, a member of an inject cycle
+        let refused = provide_check::refusals(&defs);
+        for (_, msg, _) in &refused {
+            if !self.problems().contains(msg) {
+                self.add_problem(msg.clone());
             }
         }
         // `plugins.<name>.enabled = false` turns a definition off; at startup the host leaves it
@@ -44,7 +44,7 @@ impl Kernel {
         // CK-2 §13: the startup phase of each definition (`startup = "deferred"`, overridable by
         // `plugins.<name>.startup`; promotion keeps the eager part self-sufficient)
         let kept: Vec<&crate::PluginDef> =
-            defs.iter().filter(|d| !conflicts.iter().any(|c| c.refused == d.name)).collect();
+            defs.iter().filter(|d| !refused.iter().any(|(name, _, _)| *name == d.name)).collect();
         let asked = |d: &crate::PluginDef| -> bool {
             let configured = config
                 .get("plugins")
@@ -159,15 +159,15 @@ impl Kernel {
         let lua = self.lua();
         let defs = self.st().defs.clone();
         let out = lua.create_table()?;
-        for c in provide_check::check(&defs) {
-            let Some(d) = defs.iter().find(|d| d.name == c.refused) else { continue };
+        for (name, _, reason) in provide_check::refusals(&defs) {
+            let Some(d) = defs.iter().find(|d| d.name == name) else { continue };
             let item = lua.create_table()?;
             item.set("id", d.name.as_str())?;
             item.set("origin", d.source.origin.as_str())?;
             if let Some(p) = &d.source.path {
                 item.set("path", p.display().to_string())?;
             }
-            item.set("refused", c.reason())?;
+            item.set("refused", reason)?;
             out.push(item)?;
         }
         Ok(out)

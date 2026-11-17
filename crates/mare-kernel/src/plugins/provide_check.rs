@@ -68,6 +68,83 @@ fn check_by<'a>(defs: impl Iterator<Item = (&'a str, String, Vec<String>)>) -> V
     out
 }
 
+/// A definition on a cycle of required injects (flip checklist R8, coordinator's ruling): `plugin`
+/// injects a service whose provider, following injects, leads back to it (a definition that
+/// injects its own service included). Cordis would leave every member PENDING for good, so the
+/// host refuses them statically, as it refuses a second provider.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct InjectCycle {
+    pub plugin: String,
+    pub file: String,
+    /// the cycle as plugin names, starting and ending with `plugin`
+    pub path: Vec<String>,
+}
+
+impl InjectCycle {
+    pub fn message(&self) -> String {
+        format!("plugin {} ({}) not loaded: dependency cycle {}", self.plugin, self.file, self.path.join(" -> "))
+    }
+
+    pub fn reason(&self) -> String {
+        format!("dependency cycle {}", self.path.join(" -> "))
+    }
+}
+
+/// The definitions of `defs` that sit on a cycle of required injects (each inject goes to the
+/// definition providing that service; a service nobody provides is no edge).
+pub(crate) fn cycles(defs: &[&PluginDef]) -> Vec<InjectCycle> {
+    cycles_by(defs.iter().map(|d| (d.name.as_str(), file(d), d.services(), d.inject.clone())))
+}
+
+fn cycles_by<'a>(
+    defs: impl Iterator<Item = (&'a str, String, Vec<String>, Vec<String>)>,
+) -> Vec<InjectCycle> {
+    let defs: Vec<_> = defs.collect();
+    let provider = |service: &str| defs.iter().position(|(_, _, services, _)| services.iter().any(|s| s == service));
+    let edges: Vec<Vec<usize>> =
+        defs.iter().map(|(_, _, _, inject)| inject.iter().filter_map(|s| provider(s)).collect()).collect();
+    let mut out = Vec::new();
+    for start in 0..defs.len() {
+        // a path from `start` back to itself (depth-first, each node once per search)
+        let mut stack: Vec<(usize, usize)> = vec![(start, 0)];
+        let mut seen = vec![false; defs.len()];
+        let mut found = None;
+        while let Some(&(node, next)) = stack.last() {
+            if next >= edges[node].len() {
+                stack.pop();
+                continue;
+            }
+            stack.last_mut().expect("non-empty").1 += 1;
+            let to = edges[node][next];
+            if to == start {
+                found = Some(stack.iter().map(|(n, _)| *n).collect::<Vec<_>>());
+                break;
+            }
+            if !seen[to] {
+                seen[to] = true;
+                stack.push((to, 0));
+            }
+        }
+        if let Some(path) = found {
+            let mut names: Vec<String> = path.iter().map(|&n| defs[n].0.to_string()).collect();
+            names.push(defs[start].0.to_string());
+            out.push(InjectCycle { plugin: defs[start].0.to_string(), file: defs[start].1.clone(), path: names });
+        }
+    }
+    out
+}
+
+/// Every definition the host refuses before the tree is built: a second provider of a service,
+/// then (among the rest) the members of an inject cycle. `(name, problem message, short reason)`.
+pub(crate) fn refusals(defs: &[PluginDef]) -> Vec<(String, String, String)> {
+    let conflicts = check(defs);
+    let mut out: Vec<(String, String, String)> =
+        conflicts.iter().map(|c| (c.refused.clone(), c.message(), c.reason())).collect();
+    let rest: Vec<&PluginDef> = defs.iter().filter(|d| !conflicts.iter().any(|c| c.refused == d.name)).collect();
+    out.extend(cycles(&rest).into_iter().map(|c| (c.plugin.clone(), c.message(), c.reason())));
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -109,5 +186,18 @@ mod tests {
         let c = check_by(d.into_iter());
         let pairs: Vec<(String, String, String)> = c.into_iter().map(|c| (c.refused, c.service, c.kept)).collect();
         assert_eq!(pairs, vec![("b".into(), "x".into(), "a".into()), ("d".into(), "x".into(), "a".into())]);
+    }
+
+    #[test]
+    fn plugins_on_an_inject_cycle_are_found_with_their_path() {
+        let d = |n: &'static str, provide: &[&str], inject: &[&str]| {
+            (n, format!("<{n}>"), provide.iter().map(|s| s.to_string()).collect(), inject.iter().map(|s| s.to_string()).collect())
+        };
+        let found = cycles_by(
+            vec![d("a", &["x"], &["y"]), d("b", &["y"], &["x"]), d("c", &["z"], &["x"]), d("self", &["s"], &["s"])].into_iter(),
+        );
+        let names: Vec<_> = found.iter().map(|c| (c.plugin.as_str(), c.path.join(">"))).collect();
+        assert_eq!(names, [("a", "a>b>a".to_string()), ("b", "b>a>b".to_string()), ("self", "self>self".to_string())]);
+        assert!(cycles_by(vec![d("a", &["x"], &["missing"]), d("b", &["y"], &["x"])].into_iter()).is_empty());
     }
 }
