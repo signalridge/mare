@@ -1200,11 +1200,8 @@ fn a_withdrawn_grant_stops_an_already_registered_peer_notification() {
     let mut s = session(turns, r#"allow = { "hooks.subscribe" }"#);
     let _wd = watchdog(s.child.id(), 90);
     let mut peer = s.peer_with(json!({ "hooks": true }));
-    let sub = peer.call(
-        "hooks.subscribe",
-        json!({ "hooks": [{ "event": "status/changed", "mode": "emit" }] }),
-        |_| json!(null),
-    );
+    let sub = peer
+        .call("hooks.subscribe", json!({ "hooks": [{ "event": "status/changed", "mode": "emit" }] }), |_| json!(null));
     assert!(sub["error"].is_null(), "{sub}");
     // the peer counts the notifications on its own thread
     let notified = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
