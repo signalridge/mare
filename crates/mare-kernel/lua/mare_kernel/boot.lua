@@ -279,6 +279,12 @@ return function(prims)
 		for id, n in pairs(legacy.applies) do
 			before[id] = n
 		end
+		-- rows already in the tree before this reload; one of them that never applied (a deferred
+		-- plugin not started yet, CK-2 §13) and starts now is not reported as reloaded
+		local existed = {}
+		for _, row in ipairs(loader().root.data) do
+			existed[row.id] = true
+		end
 		local targeted = {}
 		for _, t in ipairs(targets or {}) do
 			targeted[t] = true
@@ -413,8 +419,10 @@ return function(prims)
 		local applied = {}
 		for _, row in ipairs(list) do
 			local id = row.id
+			local firstStart = existed[id] and before[id] == nil
 			if
 				not keptSet[id]
+				and not firstStart
 				and (legacy.applies[id] or 0) > (before[id] or 0)
 				and stateOf(id) == "ACTIVE"
 			then
