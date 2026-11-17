@@ -215,3 +215,59 @@ async fn docker_agent_mistral_single_chunk_tool_call() {
     })
     .await
 }
+
+/// Real Gemini-over-OpenAI-compat recording (`openai-compatible-chat/gemini-parallel-tool-signatures.json`):
+/// upstream `interactions[1].request.body` replays `extra_content.google.thought_signature` on the
+/// first call (the only one that carried it). Turn-1 parsing of the same recording is covered by
+/// `third_party_recordings::opencode_recorded_provider_responses`; this checks the replay, which
+/// Gemini 3 requires on function calls.
+#[tokio::test]
+#[ignore = "BUG: provider-openai-compat.lua drops tool_calls[].extra_content.google.thought_signature, so the follow-up request cannot replay it (ref opencode gemini-parallel-tool-signatures.json interactions[1].request)"]
+async fn opencode_gemini_compat_thought_signature_is_replayed() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        server.route(
+            "/compat",
+            vec![
+                Resp::sse(third_party_fixture("opencode/gemini-parallel-tool-signatures.sse")),
+                Resp::sse(compat_events(&[compat_text("sunny in Paris"), compat_stop()])),
+            ],
+        );
+        let h = provider_host(&mut env, &server, json!({ "plugins": { "llm": { "retries": 0 } } })).await;
+
+        let _: mlua::Value = eval(
+            &h,
+            r#"
+local m = assert(LLM:resolve(nil, "deepseek/deepseek-chat"))
+local tools = { { name = "get_weather", description = "Get weather", parameters = { type = "object", properties = { city = { type = "string" } } } } }
+local user = { role = "user", content = { { type = "text", text = "What is the weather in Paris and in Tokyo?" } } }
+local m1 = LLM:stream(nil, { model = m, tools = tools, messages = { user } }, function() end)
+local history = { user, m1 }
+for _, b in ipairs(m1.content) do
+  if b.type == "tool_call" then
+    history[#history + 1] = { role = "tool_result", tool_call_id = b.id, tool_name = b.name, content = { { type = "text", text = "{}" } } }
+  end
+end
+return LLM:stream(nil, { model = m, tools = tools, messages = history }, function() end)
+"#,
+        )
+        .await;
+
+        let reqs = server.requests();
+        assert_eq!(reqs.len(), 2);
+        let turn2: Value = serde_json::from_str(&reqs[1].body).unwrap();
+        let assistant = turn2["messages"].as_array().unwrap().iter().find(|m| m["role"] == "assistant").unwrap();
+        let calls = assistant["tool_calls"].as_array().unwrap();
+        assert_eq!(calls.len(), 2, "{assistant}");
+        assert_eq!(calls[0]["id"], "call_723181");
+        assert!(
+            calls[0]["extra_content"]["google"]["thought_signature"].as_str().is_some_and(|s| s.starts_with("ErYCCrMCA")),
+            "recorded thought_signature must be replayed on call_723181: {}",
+            calls[0]
+        );
+        assert!(calls[1]["extra_content"].is_null(), "call_723184 had no signature: {}", calls[1]);
+        h.shutdown().await;
+    })
+    .await
+}

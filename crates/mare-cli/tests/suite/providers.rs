@@ -41,6 +41,7 @@ mod third_party_anomalies;
 mod third_party_recordings;
 mod tool_result_images;
 mod transport;
+mod vercel_opencode_port;
 mod wires;
 
 /// Replays one request through `llm:stream` with a tool-call history (exercises tool results).
