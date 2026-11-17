@@ -272,7 +272,7 @@ function M.save_state(ctx, key, value, notify)
 	end
 	local ok, err = pcall(mare.state.set, key, value)
 	if not ok then
-		ctx:log("warn", "state.json: " .. tostring(err))
+		mare.log("warn", "state.json: " .. tostring(err))
 		if notify and mare.ui.connected() then
 			mare.ui.notify("Not saved: " .. tostring(err), "warning")
 		end
@@ -947,9 +947,7 @@ end
 
 --- Emit a caller-visible warning when a requested cache_retention tier cannot be guaranteed.
 function M.warn_cache_limitation(ctx, msg)
-	if ctx and ctx.log then
-		ctx:log("warn", msg)
-	end
+	mare.log("warn", msg)
 	if mare and mare.ui and mare.ui.notify then
 		pcall(mare.ui.notify, msg, "warning")
 	end
