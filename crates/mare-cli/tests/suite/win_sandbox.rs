@@ -290,7 +290,7 @@ async fn an_approved_write_lands_in_a_workspace_containing_temp() {
         assert!(note.contains("temp directory not separately isolated"), "{note}");
 
         global(&h, "CM", h.service_table("commands").unwrap());
-        exec(&h, r#"CM:run(nil, "/permission caps")"#).await;
+        exec(&h, r#"CM:run("/permission caps")"#).await;
         let shown: String = eval(&h, "return table.concat(N, '\\n')").await;
         assert!(shown.contains("temp directory not separately isolated"), "{shown}");
         h.shutdown().await;

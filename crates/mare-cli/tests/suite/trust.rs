@@ -41,7 +41,7 @@ async fn untrusted_projects_skip_project_skills_templates_and_system_prompt() {
                 &h,
                 r#"local skill = false
                    for _, s in ipairs(X:skills()) do skill = skill or s.name == "proj-skill" end
-                   return (X:system_prompt()), skill, CMD:get(nil, "proj-tpl") ~= nil, CMD:get(nil, "user-tpl") ~= nil,
+                   return (X:system_prompt()), skill, CMD:get("proj-tpl") ~= nil, CMD:get("user-tpl") ~= nil,
                           X:expand_template("A ${1:-none} B ${@:2} C $ARGUMENTS", 'one "two three" four')"#,
             )
             .await;

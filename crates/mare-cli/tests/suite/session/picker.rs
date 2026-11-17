@@ -9,8 +9,8 @@ async fn session_browser_loads_on_use_and_is_cleared_on_reload() {
         let h = env.host().build().await;
         global(&h, "CM", h.service_table("commands").unwrap());
         assert!(!eval::<bool>(&h, "return package.loaded['session.browser'] ~= nil").await);
-        assert!(eval::<bool>(&h, "return CM:get(nil, 'resume') ~= nil").await);
-        exec(&h, "CM:run(nil, '/resume')").await;
+        assert!(eval::<bool>(&h, "return CM:get('resume') ~= nil").await);
+        exec(&h, "CM:run('/resume')").await;
         wait_until(WAIT_SECS, "the session browser to load", || {
             let h = h.clone();
             async move { eval::<bool>(&h, "return package.loaded['session.browser'] ~= nil").await }
@@ -61,7 +61,7 @@ async fn the_picker_lists_the_project_and_shows_the_git_branch() {
                  for _, it in ipairs(t.items) do rows[#rows + 1] = (it.label or "") .. " | " .. (it.detail or "") end
                  SEEN, TAB = table.concat(rows, "\n"), t.name
                end
-               CM:run(nil, "/resume")"#,
+               CM:run("/resume")"#,
         )
         .await;
         wait_until(WAIT_SECS, "the picker", || {
@@ -152,7 +152,7 @@ async fn open_picker_refreshes_when_reconcile_removes_a_duplicate_id_row() {
         .await;
 
         let picker_host = h.clone();
-        let picker = tokio::task::spawn_local(async move { exec(&picker_host, "CM:run(nil, '/resume')").await });
+        let picker = tokio::task::spawn_local(async move { exec(&picker_host, "CM:run('/resume')").await });
         // Wait for the refresher's actual call into the store before replacing the source, so the
         // watcher must account for the new row removal in its returned updated/removed counts.
         wait_until(5, "the picker reconcile to start", || {
@@ -227,7 +227,7 @@ async fn the_tree_shows_all_nodes_with_filters_and_fork_lists_every_branch() {
                  VIEWS[#VIEWS + 1] = table.concat(labels, "\n")
                  if #VIEWS < 5 then return 1, 1, "ctrl+f", "" end
                end
-               CM:run(nil, "/tree")"#,
+               CM:run("/tree")"#,
         )
         .await;
         wait_until(WAIT_SECS, "five views", || {
@@ -244,7 +244,7 @@ async fn the_tree_shows_all_nodes_with_filters_and_fork_lists_every_branch() {
         assert!(views[3].contains("LBL") && !views[3].contains("question"), "labeled only:\n{}", views[3]);
         assert!(views[4].contains("bash command"), "everything:\n{}", views[4]);
         // /fork pick: every message of yours, on this branch or not
-        exec(&h, r#"mare.ui.select = function(o) FORK = o.items return nil end CM:run(nil, "/fork pick")"#).await;
+        exec(&h, r#"mare.ui.select = function(o) FORK = o.items return nil end CM:run("/fork pick")"#).await;
         wait_until(WAIT_SECS, "the fork list", || {
             let h = h.clone();
             async move { eval::<Option<i64>>(&h, "return FORK and #FORK").await.is_some() }
@@ -314,7 +314,7 @@ async fn the_resume_picker_nests_forks_filters_names_and_renames() {
                    return 2, 1, "ctrl+r", ""         -- rename the parent
                  end
                end
-               CM:run(nil, "/resume")"#,
+               CM:run("/resume")"#,
         )
         .await;
         wait_until(WAIT_SECS, "three picker views", || {

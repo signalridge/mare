@@ -214,7 +214,7 @@ async fn context_breakdown_counts_each_source() {
             .map(|k| b[k].as_i64().unwrap())
             .sum();
         assert_eq!(b["total"].as_i64().unwrap(), sum, "{b}");
-        exec(&h, r#"CM:run(nil, "/context")"#).await;
+        exec(&h, r#"CM:run("/context")"#).await;
         wait_until(WAIT_SECS, "the /context report", || {
             let h = h.clone();
             async move { eval::<bool>(&h, "return REPORT ~= nil").await }

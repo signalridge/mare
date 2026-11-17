@@ -235,7 +235,7 @@ async fn resuming_a_missing_file_or_a_stale_index_line_creates_nothing() {
         assert!(index_rows().iter().any(|r| r["id"] == "dead0000-1111"));
         std::fs::remove_file(&dead).unwrap();
         global(&h, "CM", h.service_table("commands").unwrap());
-        exec(&h, r#"CM:run(nil, "/resume dead0000")"#).await;
+        exec(&h, r#"CM:run("/resume dead0000")"#).await;
         wait_until(WAIT_SECS, "the notice", || {
             let h = h.clone();
             async move { !notices(&h).await.is_empty() }
@@ -269,14 +269,14 @@ async fn resume_matches_an_id_prefix_or_a_name_and_refuses_ambiguity() {
         expose(&h);
         fake_ui(&h).await;
         global(&h, "CM", h.service_table("commands").unwrap());
-        exec(&h, r#"CM:run(nil, "/resume abc")"#).await;
+        exec(&h, r#"CM:run("/resume abc")"#).await;
         wait_until(WAIT_SECS, "the ambiguity", || {
             let h = h.clone();
             async move { notices(&h).await.contains("matches 2 sessions") }
         })
         .await;
         for (arg, want) in [("ALPHA", "abc11111-x"), ("abc2", "abc22222-y")] {
-            exec(&h, &format!(r#"CM:run(nil, "/resume {arg}")"#)).await;
+            exec(&h, &format!(r#"CM:run("/resume {arg}")"#)).await;
             let want = want.to_string();
             // The new id is published before the switch finishes (store_switch.lua `publish`
             // vs `finish_switch`); a /resume issued inside that window is refused ("another
@@ -465,7 +465,7 @@ async fn unsupported_session_warns_in_resume_and_can_be_deleted_by_path() {
                  -- Even a host that returns a disabled row cannot resume it; it reopens the picker.
                  return RESUME_CALLS == 1 and unsupported or nil
                end
-               CM:run(nil, "/resume")"#,
+               CM:run("/resume")"#,
         )
         .await;
         wait_until(WAIT_SECS, "the /resume picker", || {
@@ -491,14 +491,14 @@ async fn unsupported_session_warns_in_resume_and_can_be_deleted_by_path() {
         assert!(message.contains("unsupported version") && message.contains("/delete <path>"), "{message}");
         assert_eq!(message.matches("future.jsonl").count(), 1, "the warning stays deduplicated in this Host: {message}");
         assert!(good.exists() && bad.exists(), "listing must leave session files intact");
-        exec(&h, r#"CONFIRM_SEEN = false; mare.ui.confirm = function() CONFIRM_SEEN = true; return false end; CM:run(nil, "/delete " .. BAD)"#).await;
+        exec(&h, r#"CONFIRM_SEEN = false; mare.ui.confirm = function() CONFIRM_SEEN = true; return false end; CM:run("/delete " .. BAD)"#).await;
         wait_until(WAIT_SECS, "the delete confirmation", || {
             let h = h.clone();
             async move { eval::<bool>(&h, "return CONFIRM_SEEN").await }
         }).await;
         assert!(bad.exists(), "declining deletion must preserve the file");
         exec(&h, "mare.ui.confirm = function() return true end").await;
-        exec(&h, r#"CM:run(nil, "/delete " .. BAD)"#).await;
+        exec(&h, r#"CM:run("/delete " .. BAD)"#).await;
         wait_until(WAIT_SECS, "delete unsupported session", || {
             let bad = bad.clone();
             async move { !bad.exists() }

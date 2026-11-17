@@ -1441,7 +1441,7 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             // TUI-only commands (e.g. /lua runs code in mare's Lua state) are never reachable
             // over RPC or a peer connection (SPEC §5.2 lua-console)
             let local_res = mare_shared::cancel::or_cancel_both(
-                call_service(host, "commands", "local_only", vec![J::String(cp.text.clone())]),
+                commands_local_only(host, &cp.text),
                 &cancel,
                 Some(&session_cancel),
             )
@@ -2744,4 +2744,12 @@ mod tests {
         cache.insert("s1".into(), "reused".into(), fp("reused"), answer.clone());
         assert!(cache.get("s1", "reused").is_some(), "reused rid must not be prematurely evicted");
     }
+}
+
+/// `commands:local_only(text)`: commands is a mare.Service (CK-3), so it is called on the
+/// service itself, without the legacy proxy's explicit caller.
+async fn commands_local_only(host: &Host, text: &str) -> Result<J> {
+    let svc = host.service_table("commands").ok_or_else(|| anyhow::anyhow!("service `commands` is not available"))?;
+    let f: mlua::Function = svc.get("local_only")?;
+    Ok(J::Bool(f.call_async::<Option<bool>>((svc, text.to_string())).await?.unwrap_or(false)))
 }

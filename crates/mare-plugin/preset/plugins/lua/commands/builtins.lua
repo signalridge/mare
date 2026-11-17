@@ -16,7 +16,7 @@ end
 
 local function browse(ctx, commands, title, filter)
 	local list = {}
-	for _, d in ipairs(commands.list(commands, ctx)) do
+	for _, d in ipairs(commands:list()) do
 		if filter(d.name) then
 			list[#list + 1] = d
 		end
@@ -31,16 +31,16 @@ local function browse(ctx, commands, title, filter)
 	end
 	local i = ui.select({ title = title .. " (type to filter, Enter runs)", items = items })
 	if i then
-		commands.run(commands, ctx, "/" .. list[i].name)
+		commands:run("/" .. list[i].name)
 	end
 end
 
 local function register_core(ctx, commands, stacks, registry)
 	local function reg(n, d)
-		commands.register(commands, ctx, n, d)
+		commands:register(n, d)
 	end
 	local function alias(n, target)
-		commands.alias(commands, ctx, n, target)
+		commands:alias(n, target)
 	end
 
 	reg("help", {
@@ -48,7 +48,7 @@ local function register_core(ctx, commands, stacks, registry)
 		run = function()
 			---@type mare.Node[]
 			local lines = { ui.Line({ ui.Span("Commands"):hl("MareHeading") }) }
-			for _, d in ipairs(commands.list(commands, ctx)) do
+			for _, d in ipairs(commands:list()) do
 				local al = aliases_of(stacks, d.name)
 				lines[#lines + 1] = ui.Line({
 					ui.Span(("/%-14s"):format(d.name)):hl("MareAccent"),
@@ -141,7 +141,7 @@ end
 
 local function register_browse_and_thinking(ctx, commands)
 	local function reg(n, d)
-		commands.register(commands, ctx, n, d)
+		commands:register(n, d)
 	end
 
 	reg("commands", {
@@ -198,14 +198,14 @@ local function register_browse_and_thinking(ctx, commands)
 	})
 	-- local helper keeps the `alias("x", "y")` form that scripts/gen_docs.py scans for alias names
 	local function alias(n, target)
-		commands.alias(commands, ctx, n, target)
+		commands:alias(n, target)
 	end
 	alias("effort", "thinking")
 end
 
 local function register_ops(ctx, commands)
 	local function reg(n, d)
-		commands.register(commands, ctx, n, d)
+		commands:register(n, d)
 	end
 
 	reg("doctor", {

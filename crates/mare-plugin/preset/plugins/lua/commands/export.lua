@@ -1,13 +1,13 @@
 -- /export: implementation of the command registered by plugins/commands.lua (the entry
 -- layer); loaded on the first /export (SPEC §3.2.1). Runs in the commands plugin's env.
 return function(ctx, args)
-	local agent = ctx:service("agent")
+	local agent = ctx:get("agent")
 	if not agent then
 		return
 	end
 	ctx:spawn(function()
 		local out = { "# mare session", "" }
-		for _, m in ipairs(agent.messages(agent, ctx)) do
+		for _, m in ipairs(agent:messages()) do
 			local text = {}
 			for _, b in ipairs(m.content or {}) do
 				if b.type == "text" then

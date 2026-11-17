@@ -11,7 +11,7 @@ local function complete_commands(ctx, commands, ev)
 	end
 	local items = {}
 	local running = avail.busy(ctx)
-	for _, d in ipairs(commands.list(commands, ctx)) do
+	for _, d in ipairs(commands:list()) do
 		if string.find("/" .. d.name, tok, 1, true) == 1 then
 			-- `args` = grey hint ("[model]"); `auto_execute` defaults to true for commands
 			-- without arguments: Enter runs them, otherwise Enter just completes
@@ -80,7 +80,7 @@ function M.register(ctx, commands)
 	ctx:on("input/submit", function(ev)
 		local text = ev.text or ""
 		if string.sub(text, 1, 1) == "/" and not string.find(string.sub(text, 1, 40), "^/%S*/") then
-			local handled, res = commands.run(commands, ctx, text)
+			local handled, res = commands:run(text)
 			ev.handled = handled
 			if res ~= nil then
 				ev.result = res

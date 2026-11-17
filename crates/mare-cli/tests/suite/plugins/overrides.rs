@@ -76,7 +76,7 @@ async fn a_user_plugin_with_override_replaces_the_builtin_and_is_listed() {
         assert_eq!(overrides.as_deref(), Some("builtin"));
         // the /plugins command renders the "overrides built-in review" note without error
         global(&h, "CMD", h.service_table("commands").unwrap());
-        exec(&h, "CMD:run(nil, '/plugins')").await;
+        exec(&h, "CMD:run('/plugins')").await;
         h.shutdown().await;
     })
     .await

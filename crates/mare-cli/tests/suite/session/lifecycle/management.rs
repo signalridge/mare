@@ -12,7 +12,7 @@ async fn deleting_a_session_takes_its_lock_and_writes_a_tombstone() {
         global(&h, "CM", h.service_table("commands").unwrap());
         h.prompt("keep me", json!({})).await.unwrap();
         let (keep_path, keep_id): (String, String) = eval(&h, "return S:info().path, S:info().id").await;
-        exec(&h, r#"CM:run(nil, "/new")"#).await;
+        exec(&h, r#"CM:run("/new")"#).await;
         h.prompt("delete me", json!({})).await.unwrap();
         let (path, id): (String, String) = eval(&h, "return S:info().path, S:info().id").await;
         // things that belong to it: attachments, the snapshot journal, a sub-agent's session
@@ -27,7 +27,7 @@ async fn deleting_a_session_takes_its_lock_and_writes_a_tombstone() {
         )
         .unwrap();
         // the kept session is open in "another process": the picker's delete is refused
-        exec(&h, r#"CM:run(nil, "/new")"#).await;
+        exec(&h, r#"CM:run("/new")"#).await;
         let lock = std::fs::OpenOptions::new()
             .create(true)
             .truncate(false)
@@ -46,7 +46,7 @@ async fn deleting_a_session_takes_its_lock_and_writes_a_tombstone() {
                    if (it.label or ""):find("keep me", 1, true) then return i, 1, "ctrl+d", "" end
                  end
                end
-               CM:run(nil, "/resume")"#,
+               CM:run("/resume")"#,
         )
         .await;
         wait_until(WAIT_SECS, "the refusal", || {
@@ -59,7 +59,7 @@ async fn deleting_a_session_takes_its_lock_and_writes_a_tombstone() {
         // /delete of the current session: everything goes, and its index row
         global(&h, "P", path.clone());
         exec(&h, "S.load(S, P)").await;
-        exec(&h, r#"CM:run(nil, "/delete")"#).await;
+        exec(&h, r#"CM:run("/delete")"#).await;
         wait_until(WAIT_SECS, "the delete", || {
             let p = path.clone();
             async move { !std::path::Path::new(&p).exists() }
@@ -96,7 +96,7 @@ async fn archive_unarchive_and_rename_go_through_the_session_file() {
         global(&h, "CM", h.service_table("commands").unwrap());
         h.prompt("archive me", json!({})).await.unwrap();
         let (apath, aid): (String, String) = eval(&h, "return S:info().path, S:info().id").await;
-        exec(&h, r#"CM:run(nil, "/archive")"#).await;
+        exec(&h, r#"CM:run("/archive")"#).await;
         let row = |id: String| async move { index_rows().into_iter().find(|r| r["id"] == id.as_str()) };
         wait_until(WAIT_SECS, "the archived row", || {
             let aid = aid.clone();
@@ -107,7 +107,7 @@ async fn archive_unarchive_and_rename_go_through_the_session_file() {
         assert!(file(&apath).contains(r#""type":"archive""#), "the archive is an entry in the session");
         h.prompt("keep me", json!({})).await.unwrap();
         let (bpath, bid): (String, String) = eval(&h, "return S:info().path, S:info().id").await;
-        exec(&h, r#"CM:run(nil, "/new")"#).await;
+        exec(&h, r#"CM:run("/new")"#).await;
         // the picker: the archived session isn't listed; B is open in "another process" → its
         // rename is refused; then Ctrl+A lists the archive and Enter unarchives
         let lock =
@@ -134,7 +134,7 @@ async fn archive_unarchive_and_rename_go_through_the_session_file() {
                    end
                  end
                end
-               CM:run(nil, "/resume")"#,
+               CM:run("/resume")"#,
         )
         .await;
         wait_until(WAIT_SECS, "the unarchive", || {
@@ -178,7 +178,7 @@ async fn resuming_an_archived_session_by_id_is_refused_with_a_hint() {
         let before: String = eval(&h, "return S:info().id").await;
         for arg in ["arch1111-x", "oldwork", "arch1"] {
             exec(&h, "N = {}").await;
-            exec(&h, &format!(r#"CM:run(nil, "/resume {arg}")"#)).await;
+            exec(&h, &format!(r#"CM:run("/resume {arg}")"#)).await;
             wait_until(WAIT_SECS, "the refusal", || {
                 let h = h.clone();
                 async move { notices(&h).await.contains("is archived") }
@@ -215,7 +215,7 @@ async fn commands_that_move_the_session_refuse_while_a_turn_runs() {
         let leaf: String = eval(&h, "return S:leaf()").await;
         for cmd in ["/tree", "/fork", "/clone", "/label here", "/resume", "/undo", "/retry"] {
             exec(&h, "N = {}").await;
-            exec(&h, &format!(r#"CM:run(nil, "{cmd}")"#)).await;
+            exec(&h, &format!(r#"CM:run("{cmd}")"#)).await;
             let h3 = h.clone();
             wait_until(WAIT_SECS, cmd, move || {
                 let h = h3.clone();

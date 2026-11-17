@@ -805,7 +805,7 @@ async fn resume_rejected_during_active_session_switch_emits_ui_notice() {
             &h,
             r#"
             N = {}
-            CM:run(nil, "/resume " .. TARGET_B)
+            CM:run("/resume " .. TARGET_B)
             mare.task.yield()
         "#,
         )
@@ -820,7 +820,7 @@ async fn resume_rejected_during_active_session_switch_emits_ui_notice() {
             &h,
             r#"
             N = {}
-            CM:run(nil, "/resume")
+            CM:run("/resume")
             mare.task.yield()
         "#,
         )
@@ -1081,7 +1081,7 @@ async fn resume_late_switch_race_after_entry_check_emits_ui_notice() {
             r#"
             N = {}
             HOLD_B_GATE = true
-            CM:run(nil, "/resume " .. TARGET_B)
+            CM:run("/resume " .. TARGET_B)
             assert(mare.task.timeout(2000, function() return B_GATE_RX:recv() end), "direct /resume did not reach gate")
             LOAD_A = mare.task.spawn(function() S:load(TARGET_A) end)
             assert(mare.task.timeout(2000, function() return A_CHANGED_RX:recv() end), "TARGET_A did not enter switch")
@@ -1120,7 +1120,7 @@ async fn resume_late_switch_race_after_entry_check_emits_ui_notice() {
                 end
                 return nil
             end
-            CM:run(nil, "/resume")
+            CM:run("/resume")
             assert(mare.task.timeout(2000, function() return B_GATE_RX:recv() end), "picker /resume did not reach gate: " .. SELECT_DBG .. " N=" .. table.concat(N, ";") .. " sw=" .. tostring(S:switching()))
             LOAD_A2 = mare.task.spawn(function() S:load(TARGET_A) end)
             assert(mare.task.timeout(2000, function() return A_CHANGED_RX:recv() end), "TARGET_A did not enter switch (2)")

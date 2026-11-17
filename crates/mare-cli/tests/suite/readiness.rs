@@ -164,7 +164,7 @@ async fn a_resumed_session_with_a_disabled_provider_keeps_its_model_and_refuses(
         );
         let messages: String = eval(&h, "return mare.json.encode(A:messages())").await;
         assert!(messages.contains("earlier") && !messages.contains("go on"), "{messages}");
-        exec(&h, r#"CM:run(nil, "/model faux/echo")"#).await;
+        exec(&h, r#"CM:run("/model faux/echo")"#).await;
         let switched = h.prompt("retry", json!({})).await.unwrap();
         assert!(switched["error"].is_null(), "the user can switch to a usable provider: {switched}");
         assert_eq!(switched["text"], "switched provider");

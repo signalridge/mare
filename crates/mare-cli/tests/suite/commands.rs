@@ -49,16 +49,18 @@ async fn arguments_are_trimmed_and_idle_only_commands_wait_for_the_turn() {
         exec(
             &h,
             r#"GOT = {}
-               CM:register(C, "probe", { availability = "idle", run = function(a) GOT[#GOT + 1] = "[" .. a .. "]" end })"#,
+               CM:register("probe", { availability = "idle", run = function(a) GOT[#GOT + 1] = "[" .. a .. "]" end })"#,
         )
         .await;
-        exec(&h, r#"CM:run(nil, "/probe   two words  \n")"#).await;
+        exec(&h, r#"CM:run("/probe   two words  \n")"#).await;
         let got: String = eval(&h, "return table.concat(GOT, ',')").await;
         assert_eq!(got, "[two words]", "surrounding blanks are gone, inner ones stay");
         // a bad availability is refused at registration
-        let err: String =
-            eval(&h, r#"local ok, e = pcall(CM.register, CM, C, "bad", { availability = "x", run = print }) return tostring(e)"#)
-                .await;
+        let err: String = eval(
+            &h,
+            r#"local ok, e = pcall(CM.register, CM, "bad", { availability = "x", run = print }) return tostring(e)"#,
+        )
+        .await;
         assert!(err.contains("availability"), "{err}");
         // while a turn runs: refused with a notice; afterwards it runs
         exec(&h, r#"mare.task.spawn(function() A:prompt("hi") end)"#).await;
@@ -67,16 +69,16 @@ async fn arguments_are_trimmed_and_idle_only_commands_wait_for_the_turn() {
             async move { eval::<bool>(&h, "return A:busy()").await }
         })
         .await;
-        exec(&h, r#"CM:run(nil, "/probe now")"#).await;
+        exec(&h, r#"CM:run("/probe now")"#).await;
         assert!(notices(&h).await.contains("isn't available while a turn is running"));
         let n: usize = eval(&h, "return #GOT").await;
         assert_eq!(n, 1, "not run during the turn");
         // /effort is an alias now: hidden from the list, runs /thinking
         let listed: bool =
-            eval(&h, r#"for _, d in ipairs(CM:list(nil)) do if d.name == "effort" then return true end end return false"#)
+            eval(&h, r#"for _, d in ipairs(CM:list()) do if d.name == "effort" then return true end end return false"#)
                 .await;
         assert!(!listed, "/effort is an alias, not a listed command");
-        let alias: String = eval(&h, r#"return CM:get(nil, "effort").alias_of"#).await;
+        let alias: String = eval(&h, r#"return CM:get("effort").alias_of"#).await;
         assert_eq!(alias, "thinking");
         h.shutdown().await;
     })
@@ -98,7 +100,7 @@ async fn session_commands_need_the_session_store_and_no_session_never_writes_a_s
         fake_ui(&h).await;
         global(&h, "CM", h.service_table("commands").unwrap());
         for cmd in ["/resume s1", "/sessions", "/continue", "/tree", "/undo", "/fork", "/clone", "/label x", "/retry"] {
-            exec(&h, &format!("N = {{}} CM:run(nil, {cmd:?})")).await;
+            exec(&h, &format!("N = {{}} CM:run({cmd:?})")).await;
             let name = cmd.trim_start_matches('/').split(' ').next().unwrap();
             assert_eq!(
                 notices(&h).await,
@@ -119,12 +121,12 @@ async fn session_commands_need_the_session_store_and_no_session_never_writes_a_s
         exec(
             &h,
             r#"GOT = 0
-               CM:register(C, "mainonly", { availability = "main", run = function() GOT = GOT + 1 end })
-               CM:register(C, "both", { availability = { "idle", "main" }, run = function() GOT = GOT + 1 end })
-               N = {} CM:run(nil, "/mainonly") CM:run(nil, "/both")
+               CM:register("mainonly", { availability = "main", run = function() GOT = GOT + 1 end })
+               CM:register("both", { availability = { "idle", "main" }, run = function() GOT = GOT + 1 end })
+               N = {} CM:run("/mainonly") CM:run("/both")
                local mode = mare.mode
                mare.mode = "child"
-               CM:run(nil, "/mainonly") CM:run(nil, "/both") CM:run(nil, "/resume")
+               CM:run("/mainonly") CM:run("/both") CM:run("/resume")
                mare.mode = mode"#,
         )
         .await;
@@ -133,7 +135,7 @@ async fn session_commands_need_the_session_store_and_no_session_never_writes_a_s
         assert!(n.contains("/mainonly isn't available in a child agent") && n.contains("/resume isn't available in a child agent"), "{n}");
         // a bad list entry is refused at registration
         let err: String =
-            eval(&h, r#"local ok, e = pcall(CM.register, CM, C, "bad", { availability = { "idle", "x" }, run = print }) return tostring(e)"#)
+            eval(&h, r#"local ok, e = pcall(CM.register, CM, "bad", { availability = { "idle", "x" }, run = print }) return tostring(e)"#)
                 .await;
         assert!(err.contains("availability"), "{err}");
         h.shutdown().await;
@@ -153,7 +155,7 @@ async fn session_commands_need_the_session_store_and_no_session_never_writes_a_s
         expose(&h);
         fake_ui(&h).await;
         global(&h, "CM", h.service_table("commands").unwrap());
-        exec(&h, r#"A.persist_error = function() return "disk full" end N = {} CM:run(nil, "/label x")"#).await;
+        exec(&h, r#"A.persist_error = function() return "disk full" end N = {} CM:run("/label x")"#).await;
         assert_eq!(notices(&h).await, "/label isn't available while session writes are failing");
         h.shutdown().await;
     })
@@ -170,15 +172,15 @@ async fn thinking_adjusts_unsupported_levels_out_loud_and_remembers_one_per_mode
         global(&h, "CM", h.service_table("commands").unwrap());
         global(&h, "L", h.service_table("llm").unwrap());
         // faux/echo supports low|medium|high: xhigh becomes high, and says so
-        exec(&h, r#"CM:run(nil, "/effort  XHIGH ")"#).await;
+        exec(&h, r#"CM:run("/effort  XHIGH ")"#).await;
         let eff: String = eval(&h, "return L:raw_effort()").await;
         assert_eq!(eff, "high");
         let n = notices(&h).await;
         assert!(n.contains("doesn't support effort xhigh") && n.contains("using high"), "{n}");
-        exec(&h, r#"CM:run(nil, "/thinking banana")"#).await;
+        exec(&h, r#"CM:run("/thinking banana")"#).await;
         assert!(notices(&h).await.contains("unknown effort \"banana\""));
         // remembered for faux/echo; another model without reasoning; back on echo it returns
-        exec(&h, r#"CM:run(nil, "/thinking low")"#).await;
+        exec(&h, r#"CM:run("/thinking low")"#).await;
         let saved: String = eval(&h, r#"return mare.state.read().model_params["faux/echo"].effort"#).await;
         assert_eq!(saved, "low");
         exec(&h, r#"L:set_effort("medium", { save = false }) L:set_model("faux/echo2") L:set_model("faux/echo")"#)
@@ -186,10 +188,10 @@ async fn thinking_adjusts_unsupported_levels_out_loud_and_remembers_one_per_mode
         let eff: String = eval(&h, "return L:raw_effort()").await;
         assert_eq!(eff, "medium", "the session selection stays with faux/echo");
         // a model without reasoning effort: /thinking says so instead of setting anything
-        exec(&h, r#"L:set_model("faux/echo2") CM:run(nil, "/thinking high")"#).await;
+        exec(&h, r#"L:set_model("faux/echo2") CM:run("/thinking high")"#).await;
         assert!(notices(&h).await.contains("has no reasoning effort"));
         // --session doesn't touch state.json
-        exec(&h, r#"L:set_model("faux/echo") CM:run(nil, "/thinking --session high")"#).await;
+        exec(&h, r#"L:set_model("faux/echo") CM:run("/thinking --session high")"#).await;
         let (eff, saved): (String, String) =
             eval(&h, r#"return L:raw_effort(), mare.state.read().model_params["faux/echo"].effort"#).await;
         assert_eq!((eff.as_str(), saved.as_str()), ("high", "low"));
@@ -211,7 +213,7 @@ async fn model_preview_effort_and_profile_show_the_parameters() {
         fake_ui(&h).await;
         global(&h, "CM", h.service_table("commands").unwrap());
         global(&h, "L", h.service_table("llm").unwrap());
-        exec(&h, r#"mare.ui.select = function(o) SEL = o return nil end CM:run(nil, "/model")"#).await;
+        exec(&h, r#"mare.ui.select = function(o) SEL = o return nil end CM:run("/model")"#).await;
         let preview: String = eval(
             &h,
             r#"for _, it in ipairs(SEL.items) do
@@ -226,10 +228,10 @@ async fn model_preview_effort_and_profile_show_the_parameters() {
             "the effort row names its source layer: {preview}"
         );
         assert!(preview.contains("options low medium high"), "{preview}");
-        exec(&h, r#"CM:run(nil, "/effort high")"#).await;
+        exec(&h, r#"CM:run("/effort high")"#).await;
         let saved: String = eval(&h, r#"return mare.state.read().model_params["faux/echo"].effort"#).await;
         assert_eq!(saved, "high");
-        exec(&h, r#"L:set_model("faux/echo2") CM:run(nil, "/effort high") CM:run(nil, "/thinking")"#).await;
+        exec(&h, r#"L:set_model("faux/echo2") CM:run("/effort high") CM:run("/thinking")"#).await;
         let n = notices(&h).await;
         assert_eq!(n.matches("faux/echo2 has no effort parameter; its parameters: thinking").count(), 2, "{n}");
         // a session effort the model doesn't offer: clamped per request, and /profile says so
@@ -237,7 +239,7 @@ async fn model_preview_effort_and_profile_show_the_parameters() {
             &h,
             r#"L:set_model("faux/echo") L:set_effort("xhigh", { save = false })
                L:complete({ messages = { { role = "user", content = { { type = "text", text = "hi" } } } } })
-               CM:run(nil, "/profile")"#,
+               CM:run("/profile")"#,
         )
         .await;
         let ov = last_overlay(&h).await;
@@ -339,7 +341,7 @@ async fn context_shows_the_summary_free_space_and_warns_over_the_window() {
         )
         .await;
         let (summary, free, total): (i64, i64, i64) =
-            eval(&h, r#"local b = CM:get(nil, "context").run("") return b.summary, b.free, b.total"#).await;
+            eval(&h, r#"local b = CM:get("context").run("") return b.summary, b.free, b.total"#).await;
         assert!(summary >= 900, "the summary has its own row: {summary}");
         assert_eq!(free, 100_000 - total, "faux/echo's window is 100k");
         let ov = last_overlay(&h).await;
@@ -347,7 +349,7 @@ async fn context_shows_the_summary_free_space_and_warns_over_the_window() {
             assert!(ov.contains(row), "{row}: {ov}");
         }
         // /context all: per tool definition and instruction file
-        exec(&h, r#"CM:run(nil, "/context all")"#).await;
+        exec(&h, r#"CM:run("/context all")"#).await;
         let ov = last_overlay(&h).await;
         assert!(ov.contains("Tool definitions") && ov.contains("Largest messages") && ov.contains("read"), "{ov}");
         // over the window: a warning row
@@ -356,7 +358,7 @@ async fn context_shows_the_summary_free_space_and_warns_over_the_window() {
             r#"A:set_messages({ { role = "user", content = { { type = "text", text = string.rep("x", 480000) } } } })"#,
         )
         .await;
-        let over: i64 = eval(&h, r#"return CM:get(nil, "context").run("").over"#).await;
+        let over: i64 = eval(&h, r#"return CM:get("context").run("").over"#).await;
         assert!(over > 0);
         assert!(last_overlay(&h).await.contains("Over the context window"));
         h.shutdown().await;
@@ -376,7 +378,7 @@ async fn status_lists_tokens_context_permissions_and_quota() {
         exec(
             &h,
             r#"C:emit("llm/rate-limits", { provider = "openai", limits = { primary = { used_percent = 10, window_minutes = 300 } } })
-               CM:run(nil, "/status")"#,
+               CM:run("/status")"#,
         )
         .await;
         let ov = last_overlay(&h).await;
@@ -401,14 +403,14 @@ async fn status_works_before_and_after_a_provider_reports_quota() {
         global(&h, "CM", h.service_table("commands").unwrap());
         let empty: String = eval(&h, r#"return mare.json.encode(C:inject("usage"):quota_lines())"#).await;
         assert_eq!(empty, "[]");
-        exec(&h, r#"CM:run(nil, "/status")"#).await;
+        exec(&h, r#"CM:run("/status")"#).await;
         let ov = last_overlay(&h).await;
         assert!(ov.contains("tokens") && !ov.contains("rate limits"), "{ov}");
         assert!(!notices(&h).await.contains("invalid_result"));
         exec(
             &h,
             r#"C:emit("llm/rate-limits", { provider = "openai", limits = { primary = { used_percent = 10, window_minutes = 300 } } })
-               CM:run(nil, "/status")"#,
+               CM:run("/status")"#,
         )
         .await;
         let ov = last_overlay(&h).await;
@@ -508,7 +510,7 @@ async fn memory_add_appends_to_the_project_agents_md() {
         expose(&h);
         fake_ui(&h).await;
         global(&h, "CM", h.service_table("commands").unwrap());
-        exec(&h, r#"CM:run(nil, "/memory add   use tabs \n")"#).await;
+        exec(&h, r#"CM:run("/memory add   use tabs \n")"#).await;
         wait_until(WAIT_SECS, "the note to be written", || async {
             std::fs::read_to_string(env.cwd.join("AGENTS.md")).unwrap().contains("- use tabs")
         })

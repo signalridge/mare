@@ -118,7 +118,7 @@ async fn logout_without_a_provider_opens_a_picker_of_the_logged_in_ones() {
                  PICKED = table.concat(labels, ",")
                  for i, it in ipairs(t.items) do if it.label == "anthropic" then return i end end
                end
-               CM:run(nil, "/logout")"#,
+               CM:run("/logout")"#,
         )
         .await;
         wait_until(WAIT_SECS, "the anthropic logout", || {
@@ -286,7 +286,7 @@ async fn model_picker_groups_by_credentials() {
             r#"mare.ui.connected = function() return true end
                local items
                mare.ui.select = function(t) items = t.items end
-               CM:run(nil, "/model")
+               CM:run("/model")
                local first_needs, gd, di, gi
                for i, it in ipairs(items) do
                  local needs = it.detail:find("needs login", 1, true) ~= nil or it.detail == "not configured"

@@ -177,9 +177,9 @@ async fn builtin_implementation_modules_load_on_first_use() {
             let h = h.clone();
             async move { eval::<bool>(&h, &format!("return package.loaded[{m:?}] ~= nil")).await }
         };
-        assert!(eval::<bool>(&h, "return CMD:get(nil, 'plugins') ~= nil").await, "registered at startup");
+        assert!(eval::<bool>(&h, "return CMD:get('plugins') ~= nil").await, "registered at startup");
         assert!(!loaded("commands.plugins").await, "not loaded before the first /plugins");
-        exec(&h, "CMD:run(nil, '/plugins')").await;
+        exec(&h, "CMD:run('/plugins')").await;
         assert!(loaded("commands.plugins").await, "loaded by the first /plugins");
         h.kernel.reload(Some("commands")).await.unwrap();
         assert!(!loaded("commands.plugins").await, "a reload drops the plugin's modules");
@@ -189,11 +189,11 @@ async fn builtin_implementation_modules_load_on_first_use() {
         global(&h, "K", h.service_table("compact").unwrap());
         // the reload above replaced the commands service: fetch it again
         global(&h, "CMD", h.service_table("commands").unwrap());
-        assert!(eval::<bool>(&h, "return CMD:get(nil, 'context') ~= nil and CMD:get(nil, 'compact') ~= nil").await);
+        assert!(eval::<bool>(&h, "return CMD:get('context') ~= nil and CMD:get('compact') ~= nil").await);
         assert!(eval::<bool>(&h, "return K:measure() > 0").await, "measuring needs neither module");
         assert!(!loaded("compact.stages").await, "not loaded before the first compaction");
         assert!(!loaded("compact.context").await, "not loaded before the first /context");
-        exec(&h, "CMD:run(nil, '/context')").await;
+        exec(&h, "CMD:run('/context')").await;
         assert!(loaded("compact.context").await, "loaded by the first /context");
         assert!(eval::<bool>(&h, "return K:measure({ by_source = true }).total > 0").await);
         assert!(!loaded("compact.stages").await, "/context doesn't load the stages");

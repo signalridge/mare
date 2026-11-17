@@ -162,7 +162,7 @@ async fn tree_branch_summary_carries_files_from_an_abandoned_summary() {
                  end
                  return 2
                end
-               CM:run(nil, "/tree")"#,
+               CM:run("/tree")"#,
         )
         .await;
         wait_until(WAIT_SECS, "the branch summary", || {
@@ -240,7 +240,7 @@ async fn retry_branches_at_the_last_user_message_and_sends_it_again() {
         h.prompt("hello", json!({})).await.unwrap();
         expose(&h);
         global(&h, "CM", h.service_table("commands").unwrap());
-        exec(&h, r#"CM:run(nil, "/retry")"#).await;
+        exec(&h, r#"CM:run("/retry")"#).await;
         wait_until(WAIT_SECS, "the retried answer", || {
             let h = h.clone();
             async move {
@@ -361,7 +361,7 @@ async fn fork_without_an_argument_forks_from_the_latest_message() {
         for p in ["one", "two"] {
             h.prompt(p, json!({})).await.unwrap();
         }
-        exec(&h, "OLD = S:info().id; CM:run(nil, '/fork')").await;
+        exec(&h, "OLD = S:info().id; CM:run('/fork')").await;
         let (ed, keep, same, users): (String, bool, bool, String) = eval(
             &h,
             r#"local users = {}
@@ -393,7 +393,7 @@ async fn undo_asks_to_keep_a_draft_and_without_a_count_opens_a_picker() {
             h.prompt(p, json!({})).await.unwrap();
         }
         // the picker lists your prompts newest first; pick the second → back to before "two"
-        exec(&h, r#"mare.ui.select = function(o) ITEMS = o.items return 2 end CM:run(nil, "/undo")"#).await;
+        exec(&h, r#"mare.ui.select = function(o) ITEMS = o.items return 2 end CM:run("/undo")"#).await;
         wait_until(WAIT_SECS, "the rewind", || {
             let h = h.clone();
             async move { eval::<Option<String>>(&h, "return ED").await.is_some() }
@@ -538,7 +538,7 @@ async fn undo_across_compactions_restores_branch_settings_for_requests_forks_and
         global(&h, "P", path.to_string_lossy().to_string());
         exec(&h, "S:load(P)").await;
         assert_eq!(eval::<String>(&h, "return L:current().ref").await, "faux/echo2");
-        exec(&h, "CM:run(nil, '/undo 2')").await;
+        exec(&h, "CM:run('/undo 2')").await;
         wait_until(WAIT_SECS, "undo across both compactions", || {
             let h = h.clone();
             async move { eval::<Option<String>>(&h, "return ED").await.as_deref() == Some("second") }
@@ -791,7 +791,7 @@ async fn first_input_persists_initial_model_and_effort_on_root_for_undo_and_bran
         assert_eq!(h.prompt("second", json!({})).await.unwrap()["text"], "second answer");
         let second_leaf: String = eval(&h, "return S:info().leaf").await;
 
-        exec(&h, "CM:run(nil, '/undo 2')").await;
+        exec(&h, "CM:run('/undo 2')").await;
         wait_until(WAIT_SECS, "undo all back to root", || {
             let h = h.clone();
             async move { eval::<Option<String>>(&h, "return ED").await.as_deref() == Some("first") }

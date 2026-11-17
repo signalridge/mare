@@ -593,7 +593,7 @@ async fn reload_config_that_closes_the_commands_slot_finishes_the_slot_sync() {
             "mare.setup { model = 'faux/echo', plugins = { commands = { enabled = false }, query = { enabled = false } } }\n",
         )
         .unwrap();
-        exec(&h, "CM:run(nil, '/reload config')").await;
+        exec(&h, "CM:run('/reload config')").await;
         wait_until(WAIT_SECS, "the slot sync", || {
             let h = h.clone();
             async move { !active(&h, "commands") && !active(&h, "query") }

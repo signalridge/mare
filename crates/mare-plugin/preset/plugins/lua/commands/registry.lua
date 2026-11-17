@@ -26,6 +26,7 @@ local function validate_availability(name, def)
 end
 
 function M.create(ctx)
+	local cordis = require("cordis")
 	-- name -> stack of definitions; disposing an override restores the previous command
 	local stacks = {}
 	local registry = setmetatable({}, {
@@ -35,11 +36,16 @@ function M.create(ctx)
 		end,
 	})
 
-	local commands = {}
+	-- a mare.Service (SPEC 3.2, CK-3): inside a method `self.ctx` is the caller, so a command
+	-- registration is an effect of the registering plugin's fiber
+	local Commands = cordis.class("Commands", mare.Service)
+	function Commands:constructor(owner)
+		Commands.super.constructor(self, owner, "commands")
+	end
 
 	--- register(name, {description, run=function(args_string), complete=function(prefix) -> items,
 	---   availability = "always"|"idle"|"session"|"main" or a list of them})
-	function commands.register(_, caller, name, def)
+	function Commands:register(name, def)
 		validate_availability(name, def)
 		def.name = name
 		stacks[name] = stacks[name] or {}
@@ -56,13 +62,20 @@ function M.create(ctx)
 			end
 			return true
 		end
-		caller:on_dispose(remove)
-		return remove
+		local dispose = self.ctx:effect(function()
+			return remove
+		end, "command /" .. name)
+		-- the release answers whether this call withdrew it (true once, then false)
+		return function()
+			local live = table.find(st, def) ~= nil
+			dispose()
+			return live
+		end
 	end
 
 	--- alias(name, target): `/name` runs `/target` (hidden from listings)
-	function commands.alias(self, caller, name, target)
-		self.register(self, caller, name, {
+	function Commands:alias(name, target)
+		return self:register(name, {
 			alias_of = target,
 			description = "alias of /" .. target,
 			-- the target's availability applies (checked when the target runs)
@@ -80,11 +93,11 @@ function M.create(ctx)
 		})
 	end
 
-	function commands.get(_, _, name)
+	function Commands:get(name)
 		return registry[name]
 	end
 
-	function commands.list(_, _)
+	function Commands:list()
 		local out = {}
 		for _, st in pairs(stacks) do
 			local d = st[#st]
@@ -107,7 +120,7 @@ function M.create(ctx)
 	end
 
 	--- run("/name args") -> true if handled, plus settled result table when handled
-	function commands.run(_, _, line)
+	function Commands:run(line)
 		local name, args = parse_command_line(line)
 		if not name or not args then
 			return false
@@ -141,13 +154,13 @@ function M.create(ctx)
 
 	--- local_only(line) -> true when the command must only run from the TUI's own input
 	--- (`def.local_only`, e.g. /lua): RPC `command.run` and peer connections refuse it
-	function commands.local_only(_, _, line)
+	function Commands:local_only(line)
 		local name = parse_command_line(line)
 		local def = name and registry[name]
 		return def ~= nil and def.local_only == true
 	end
 
-	ctx:provide("commands", commands)
+	local commands = Commands.new(ctx.cordis or ctx)
 	return { commands = commands, stacks = stacks, registry = registry }
 end
 

@@ -97,7 +97,7 @@ async fn skills_follow_the_agent_skills_spec_leniently() {
         let item = menu.and_then(|m| m.as_array().and_then(|a| a.first().cloned())).expect("a menu item");
         assert_eq!((&item["label"], &item["hint"]), (&json!("/skill:full-spec"), &json!("[pr-number] [--draft]")));
         // /skill:<name> sends the body without the frontmatter
-        exec(&h, r#"CMD:run(nil, "/skill:full-spec 42")"#).await;
+        exec(&h, r#"CMD:run("/skill:full-spec 42")"#).await;
         wait_until(WAIT_SECS, "the skill prompt", || {
             let h = h.clone();
             async move {
@@ -223,12 +223,12 @@ async fn prompt_templates_read_yaml_frontmatter_and_show_the_argument_hint() {
         let cfg = json!({ "plugins": { "context": { "prompt_dirs": [dir.display().to_string()] } } });
         let h = context_host(&env, cfg).await;
         let (desc, args): (String, String) =
-            eval(&h, r#"local c = CMD:get(nil, "explain") return c.description, c.args"#).await;
+            eval(&h, r#"local c = CMD:get("explain") return c.description, c.args"#).await;
         assert_eq!((desc.as_str(), args.as_str()), ("Review a file carefully", "<file> [focus]"));
         let menu = h.bail_json("input/complete", json!({ "token": "/expl", "start": 0, "line_index": 0 })).await;
         let item = menu.and_then(|m| m.as_array().and_then(|a| a.first().cloned())).expect("a menu item");
         assert_eq!(item["hint"], "<file> [focus]");
-        exec(&h, r#"CMD:run(nil, "/explain src/a.rs")"#).await;
+        exec(&h, r#"CMD:run("/explain src/a.rs")"#).await;
         wait_until(WAIT_SECS, "the template prompt", || {
             let h = h.clone();
             async move { eval::<bool>(&h, "return #A:messages() > 0").await }

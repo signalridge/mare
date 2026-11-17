@@ -1,6 +1,6 @@
 -- Codex-style live preview/cancel/commit, backed by the public theme service.
 return function(ctx, args)
-	local theme = ctx:inject("theme")
+	local theme = ctx:get("theme")
 	if not theme then
 		ui.notify("Theme service unavailable", "warning")
 		return

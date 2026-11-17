@@ -28,7 +28,7 @@ async fn new_during_stream_keeps_the_aborted_turn_in_the_old_session() {
         })
         .await;
         let (old_id, old_path): (String, String) = eval(&h, "return S:info().id, S:info().path").await;
-        exec(&h, r#"CM:run(nil, "/new")"#).await;
+        exec(&h, r#"CM:run("/new")"#).await;
         run.await.unwrap();
         global(&h, "OLD_ID", old_id.clone());
         wait_until(10, "new session after old turn ends", || {
@@ -206,8 +206,8 @@ async fn new_refuses_to_switch_if_the_aborted_turn_never_finishes() {
             BUSY, ABORTS = true, 0
             A.busy = function() return BUSY end
             A.abort = function() ABORTS = ABORTS + 1; BUSY = false end
-            CM:run(nil, "/new")
-            CM:run(nil, "/new")"#,
+            CM:run("/new")
+            CM:run("/new")"#,
         )
         .await;
         wait_until(5, "the cancellation timeout warning", || {
@@ -239,7 +239,7 @@ async fn new_does_not_reset_a_different_session_while_waiting() {
             BUSY = true
             A.busy = function() return BUSY end
             A.abort = function() BUSY = false end
-            CM:run(nil, "/new")
+            CM:run("/new")
             S:new()
             CHANGED_ID = S:info().id
             C:emit("agent/end", {})"#,
@@ -290,7 +290,7 @@ async fn new_cancels_and_drains_a_running_side_request_before_switching() {
             let h = h.clone();
             async move { eval::<bool>(&h, "return SIDE_STARTED").await }
         }).await;
-        exec(&h, r#"CM:run(nil, "/new")"#).await;
+        exec(&h, r#"CM:run("/new")"#).await;
         let id_during: String = eval(&h, "return S:info().id").await;
         assert_eq!(id_during, old_id, "the old session must remain until the side request is drained");
         global(&h, "OLD_ID", old_id);
@@ -385,13 +385,13 @@ async fn new_cancels_running_compaction_before_switching() {
         h.prompt("second question", json!({})).await.unwrap();
         let (old_id, old_path): (String, String) = eval(&h, "return S:info().id, S:info().path").await;
         global(&h, "OLD_ID", old_id.clone());
-        exec(&h, r#"CM:run(nil, "/compact")"#).await;
+        exec(&h, r#"CM:run("/compact")"#).await;
         wait_until(5, "compaction side request", || {
             let h = h.clone();
             async move { eval::<bool>(&h, "return K:busy() and L:side_requests_pending(OLD_ID)").await }
         })
         .await;
-        exec(&h, r#"CM:run(nil, "/new")"#).await;
+        exec(&h, r#"CM:run("/new")"#).await;
         wait_until(5, "compaction stops before the session switch", || {
             let h = h.clone();
             async move { eval::<bool>(&h, "return not K:busy() and S:info().id ~= OLD_ID").await }
@@ -426,8 +426,8 @@ async fn queued_side_commands_do_not_start_in_a_replaced_session() {
                     CALLS = CALLS + 1
                     return { stop_reason = "stop", content = { { type = "text", text = "answer" } } }
                 end
-                CM:run(nil, COMMAND)
-                CM:run(nil, "/new")"#,
+                CM:run(COMMAND)
+                CM:run("/new")"#,
             )
             .await;
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
@@ -471,7 +471,7 @@ async fn new_refuses_to_switch_when_a_side_request_ignores_cancellation() {
             let h = h.clone();
             async move { eval::<bool>(&h, "return SIDE_STARTED").await }
         }).await;
-        exec(&h, r#"CM:run(nil, "/new")"#).await;
+        exec(&h, r#"CM:run("/new")"#).await;
         wait_until(5, "side cancellation timeout", || {
             let h = h.clone();
             async move { notices(&h).await.contains("side requests did not stop in time") }

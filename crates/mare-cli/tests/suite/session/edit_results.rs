@@ -121,7 +121,7 @@ async fn an_older_session_with_full_texts_still_loads_views_and_undoes() {
         // /undo rewinds the conversation over it
         exec(&h, "mare.ui.set_editor = function(t) mare.g.editor = t end").await;
         global(&h, "CMD", h.service_table("commands").unwrap());
-        exec(&h, r#"CMD:run(nil, "/undo 1")"#).await;
+        exec(&h, r#"CMD:run("/undo 1")"#).await;
         wait_until(WAIT_SECS, "/undo to put the prompt back", || {
             let h = h.clone();
             async move { eval::<Option<String>>(&h, "return mare.g.editor").await.as_deref() == Some("edit it") }

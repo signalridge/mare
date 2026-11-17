@@ -98,7 +98,7 @@ async fn register(conn: &Rc<Conn>, def: proto::CommandRegisterParams) -> mlua::R
         conn.host.service_table("commands").ok_or_else(|| mlua::Error::runtime("commands service is not available"))?;
     if !def.replace {
         let get_fn: Function = svc.get("get")?;
-        let existing: Value = get_fn.call_async((svc.clone(), conn.ctx.clone(), def.name.clone())).await?;
+        let existing: Value = get_fn.call_async((svc.clone(), def.name.clone())).await?;
         if !existing.is_nil() {
             return Err(mlua::Error::runtime("command already registered; replacement must be explicit"));
         }
@@ -160,8 +160,19 @@ async fn register(conn: &Rc<Conn>, def: proto::CommandRegisterParams) -> mlua::R
     })?;
     table.set("run", run_fn)?;
 
-    let register_fn: Function = svc.get("register")?;
-    let remove: Function = register_fn.call_async((svc, conn.ctx.clone(), def.name.clone(), table)).await?;
+    // the connection is the caller (CK-3): on the cordis tree the service is read through the
+    // connection fiber's ctx, so the registration is an effect of that fiber, withdrawn when the
+    // connection ends
+    let remove: Function = match super::tree_hooks::connection_ctx(conn) {
+        Some(cctx) => {
+            let call: Function = lua
+                .load("local c, n, name, def = ... local r = c:get(n):register(name, def) return function() return r() end")
+                .set_name("=rpc/commands.register")
+                .into_function()?;
+            call.call_async((cctx, "commands", def.name.clone(), table)).await?
+        }
+        None => svc.get::<Function>("register")?.call_async((svc, def.name.clone(), table)).await?,
+    };
     conn.command_registrations.borrow_mut().insert(id.clone(), Registration { remove, cancel });
     Ok(json!({ "id": id, "name": def.name }))
 }

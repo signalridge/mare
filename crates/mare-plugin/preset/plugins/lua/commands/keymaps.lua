@@ -24,8 +24,10 @@ end
 
 local function bind_editor_key(ctx, key, fn, desc)
 	local h = mare.keymap.set("editor", key, fn, { desc = desc })
-	ctx:on_dispose(function()
-		mare.keymap.remove(h)
+	ctx:effect(function()
+		return function()
+			mare.keymap.remove(h)
+		end
 	end)
 end
 
@@ -38,7 +40,7 @@ function M.register(ctx, cfg, commands)
 	if cfg.model_picker_key and cfg.model_picker_key ~= "" then
 		bind_editor_key(ctx, cfg.model_picker_key, function()
 			ctx:spawn(function()
-				commands.run(commands, ctx, "/model")
+				commands:run("/model")
 			end)
 		end, "select model (keeps the input)")
 	end

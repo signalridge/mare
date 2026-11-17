@@ -270,14 +270,14 @@ fn rpc_stdin_eof_cancels_pre_start_command_without_side_effects() {
     apply = function(ctx)
         local commands = {{
             register = function() end,
-            local_only = function(_, _, line)
+            local_only = function(_, line)
                 if line == "/sideeffect" then
                     mare.http.request({{ url = "{url}", timeout_ms = 10000 }})
                 end
                 return false
             end,
             alias = function() end,
-            run = function(_, _, line)
+            run = function(_, line)
                 if line == "/sideeffect" then
                     mare.fs.write(mare.cwd .. "/command-ran", "ran")
                 end
@@ -289,7 +289,7 @@ fn rpc_stdin_eof_cancels_pre_start_command_without_side_effects() {
         ctx:provide("commands", commands)
         ctx:on("input/submit", function(ev)
             if ev.text == "/sideeffect" then
-                ev.handled = commands.run(commands, ctx, ev.text)
+                ev.handled = commands.run(commands, ev.text)
             end
         end, {{ priority = 100 }})
     end,
