@@ -237,10 +237,13 @@ return {
 					end
 				end
 			end
-			-- the context from the last assistant usage in the restored history (unless it
-			-- predates the latest compaction or projection in the session log)
+			-- the context from the last assistant usage in the restored history; when that usage
+			-- predates the latest compaction or projection in the session log, a local estimate of
+			-- the restored messages (a context-size owner such as compact refines it afterwards)
 			U.last_context, U.last_cache_read = 0, 0
-			if not mare_lib.session_usage_stale(ctx.session, ev) then
+			if mare_lib.session_usage_stale(ctx.session, ev) then
+				U.last_context = mare_lib.estimate_messages(ev.messages)
+			else
 				for i = #(ev.messages or {}), 1, -1 do
 					local m = ev.messages[i]
 					if m.role == "assistant" and m.usage then

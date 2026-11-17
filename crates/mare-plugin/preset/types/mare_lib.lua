@@ -239,6 +239,16 @@ function M.anthropic_cache_control(retention, supports_long, read_only) end
 ---@return boolean
 function M.path_usage_stale(path, entries, compacted) end
 
+--- Local token estimate of one message.
+---@param m table
+---@return integer
+function M.message_tokens(m) end
+
+--- Local token estimate of a message list (fallback context size when provider usage is stale).
+---@param msgs table[]|nil
+---@return integer
+function M.estimate_messages(msgs) end
+
 --- True when the last assistant message's usage in a loaded session is stale (before the last compaction/prune).
 ---@param session table|nil
 ---@param ev table|nil

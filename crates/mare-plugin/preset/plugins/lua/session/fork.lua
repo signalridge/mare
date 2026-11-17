@@ -110,7 +110,33 @@ return function(D)
 		snapshot.restore_cwd = source.restore_cwd
 		snapshot.resume_cwd = source.resume_cwd
 		snapshot.shell_cwd = source.shell_cwd
+		-- Prune entries keep their log position relative to the copied path entries: usage
+		-- staleness (mare_lib.path_usage_stale) asks whether a prune came after the last reply.
+		local prunes_after, covered, anchor = { [false] = {} }, {}, false
+		for _, e in ipairs(source.list) do
+			if e.id and on_path[e.id] then
+				anchor = e.id
+			elseif e.type == "prune" and type(e.targets) == "table" then
+				local targets
+				for id, value in pairs(e.targets) do
+					if on_path[id] then
+						targets = targets or {}
+						targets[id] = value
+						covered[id] = true
+					end
+				end
+				if targets then
+					local bucket = prunes_after[anchor] or {}
+					prunes_after[anchor] = bucket
+					bucket[#bucket + 1] =
+						{ type = "prune", targets = targets, timestamp = e.timestamp or mare.task.now() }
+				end
+			end
+		end
 		local entries, count, preview = {}, 0, nil
+		for _, p in ipairs(prunes_after[false]) do
+			entries[#entries + 1] = p
+		end
 		for _, e in ipairs(path) do
 			local source_content = e.message and e.message.content
 			if type(source_content) == "table" then
@@ -122,6 +148,9 @@ return function(D)
 			end
 			local c = table.copy(e)
 			entries[#entries + 1] = c
+			for _, p in ipairs(prunes_after[e.id] or {}) do
+				entries[#entries + 1] = p
+			end
 			local m = c.type == "message" and c.message
 			if m then
 				count = count + 1
@@ -149,9 +178,19 @@ return function(D)
 				entries[#entries + 1] = { type = "label", target = id, label = label, timestamp = now }
 			end
 		end
+		-- live prune state with no prune entry behind it (compaction projections travel with
+		-- their copied compaction entry) keeps the old single trailing record
+		local projected = {}
+		for _, e in ipairs(path) do
+			if e.type == "compaction" then
+				for id in pairs(e.projections or {}) do
+					projected[id] = true
+				end
+			end
+		end
 		local prunes = {}
 		for id, value in pairs(source.prunes) do
-			if on_path[id] then
+			if on_path[id] and not covered[id] and not projected[id] then
 				prunes[id] = value
 			end
 		end

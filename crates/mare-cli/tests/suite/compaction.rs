@@ -11,6 +11,7 @@ mod model_switch;
 mod remote;
 mod stages;
 mod summary;
+mod usage_resume;
 
 /// Record every summary request (llm:complete) as JSON in the global SENT (a list).
 const RECORD_REQUESTS: &str = r#"local orig = L.complete

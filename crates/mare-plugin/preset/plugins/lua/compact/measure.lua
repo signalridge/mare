@@ -6,20 +6,8 @@ local function tokens(s)
 	return mare.text.tokens(s)
 end
 
-local function msg_tokens(m)
-	if m.remote and m.remote.items then
-		return tokens(m.remote.items)
-	end
-	return tokens(m.content or {})
-end
-
-local function estimate(msgs)
-	local n = 0
-	for _, m in ipairs(msgs) do
-		n = n + msg_tokens(m)
-	end
-	return n
-end
+local mare_lib = require("mare_lib")
+local msg_tokens, estimate = mare_lib.message_tokens, mare_lib.estimate_messages
 
 function M.create(ctx, cfg, S)
 	local m = {

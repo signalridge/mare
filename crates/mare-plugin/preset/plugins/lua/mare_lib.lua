@@ -1077,6 +1077,24 @@ function M.path_usage_stale(path, entries, compacted)
 	return false
 end
 
+--- Local token estimate of one message (remote/opaque items count as their serialized form).
+function M.message_tokens(m)
+	if m.remote and m.remote.items then
+		return mare.text.tokens(m.remote.items)
+	end
+	return mare.text.tokens(m.content or {})
+end
+
+--- Local token estimate of a message list: the fallback context size when provider usage is
+--- unknown or stale (e.g. resumed after a compaction/prune with no compact plugin loaded).
+function M.estimate_messages(msgs)
+	local n = 0
+	for _, m in ipairs(msgs or {}) do
+		n = n + M.message_tokens(m)
+	end
+	return n
+end
+
 --- True when the last assistant message's provider-reported usage in a loaded session is
 --- stale (predates the latest compaction on the branch, a projection/prune of its active
 --- context, or an in-memory compaction during load). Prefers precomputed `ev.usage_stale`
