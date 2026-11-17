@@ -1,7 +1,8 @@
 -- General controlled script service shared by Lua orchestrators and RPC clients.
 return {
 	name = "sandbox",
-	inject = { "tools", "llm" },
+	cordis = true,
+	inject = { "tools", "llm", "task" },
 	provide = { "sandbox" },
 	config_schema = {
 		timeout_ms = { type = "integer", default = 60000, desc = "Script timeout in milliseconds." },
