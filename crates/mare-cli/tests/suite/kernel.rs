@@ -16,6 +16,7 @@ mod flip_diagnostics;
 mod lifecycle;
 mod lua_params;
 mod native_plugins;
+mod one_bus;
 mod policy_service;
 mod services;
 mod sticky_events;

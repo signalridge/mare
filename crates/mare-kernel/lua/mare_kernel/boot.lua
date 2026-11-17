@@ -89,6 +89,8 @@ return function(prims)
 
 	local root = cordis.Context.new({ host = host })
 	local booted = { cordis = cordis, host = host, root = root }
+	-- mare-api (one bus): mare's event dispatch on the root's events service; the Rust emitters call it
+	booted.bus = require("mare_kernel.bus")(root, prims)
 	if not prims.rows then
 		return booted -- CK-0: the host alone
 	end
@@ -140,7 +142,7 @@ return function(prims)
 	-- comes after `mare.Service` and the contracts host plugin
 	booted.kernelFiber = root:use(require("mare_kernel.plugins.kernel")(prims, booted.Service))
 	-- mare-api (CK-E): security decision points as a registration service (batch-10 §2.4.3)
-	booted.policyFiber = root:use(require("mare_kernel.plugins.policy")(prims, booted.Service))
+	booted.policyFiber = root:use(require("mare_kernel.plugins.policy")(prims, booted.Service, booted.bus))
 	local hooks = {}
 
 	-- Sticky one-shot lifecycle events (CK-2 §13, dsh appReady): once `app/ready` or `ui/ready`
@@ -148,19 +150,19 @@ return function(prims)
 	-- same arguments (a deferred plugin, or one loaded after startup). Recorded by a listener of
 	-- the boot fragment's own; the emitters stay where they are.
 	hooks.sticky = {}
-	if prims.events and prims.owner then
-		local owner = prims.owner.open("boot", "root")
-		for _, event in ipairs({ "app/ready", "ui/ready" }) do
-			-- the latest firing: a replay carries the arguments the event last had. An effect of
-			-- the root, so closing the tree (shutdown) removes the listener too.
-			root:effect(function()
-				return prims.events.on(owner, event, function(...)
-					hooks.sticky[event] = table.pack(...)
-				end, {})
-			end, "sticky " .. event)
-		end
+	for _, event in ipairs({ "app/ready", "ui/ready" }) do
+		-- the latest firing: a replay carries the arguments the event last had. On the bus
+		-- directly (Kernel::listen would boot the tree, which is booting now), as an effect of the
+		-- root, so closing the tree (shutdown) removes the listener too.
+		root:effect(function()
+			return booted.bus.on(event, function(...)
+				hooks.sticky[event] = table.pack(...)
+			end, { owner = "boot" })
+		end, "sticky " .. event)
 	end
 
+	-- legacy adapts its value-passing waterfall listeners to the bus's around form
+	hooks.bus = booted.bus
 	local legacy = require("mare_kernel.legacy")(prims, hooks)
 	booted.legacy = legacy
 
@@ -200,10 +202,13 @@ return function(prims)
 		cordis.await(loaderFiber)
 		local service = root.reflect:get("loader", false)
 		if not service then
-			error(("the loader host plugin is not running (%s): %s"):format(
-				tostring(loaderFiber.state),
-				tostring(loaderFiber._error)
-			), 0)
+			error(
+				("the loader host plugin is not running (%s): %s"):format(
+					tostring(loaderFiber.state),
+					tostring(loaderFiber._error)
+				),
+				0
+			)
 		end
 		return service
 	end

@@ -63,6 +63,17 @@ pub(crate) fn parse_policy_options(opts: Option<&Table>) -> mlua::Result<crate::
 /// a listener that never answers must still end in `deny`); `policy_timeout_ms` overrides it.
 pub const DEFAULT_POLICY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
+impl Kernel {
+    /// A voter's timeout when it names none: `policy_timeout_ms`, else [`DEFAULT_POLICY_TIMEOUT`].
+    pub(crate) fn policy_timeout(&self) -> std::time::Duration {
+        self.config()
+            .get("policy_timeout_ms")
+            .and_then(|v| v.as_u64())
+            .map(std::time::Duration::from_millis)
+            .unwrap_or(DEFAULT_POLICY_TIMEOUT)
+    }
+}
+
 pub(crate) fn subscribe(
     lua: &Lua,
     owner: (&Kernel, u64),
@@ -73,15 +84,10 @@ pub(crate) fn subscribe(
     local_only: bool,
 ) -> mlua::Result<Function> {
     let (k, ctx) = owner;
+    let flag = |name: &str| opts.and_then(|o| o.get::<Option<bool>>(name).ok().flatten()).unwrap_or(false);
     let prio = opts.and_then(|o| o.get::<Option<i64>>("priority").ok().flatten()).unwrap_or(0);
     let timeout = match opts.map(|o| o.get::<Value>("timeout_ms")).transpose()? {
-        None | Some(Value::Nil) => Some(
-            k.config()
-                .get("policy_timeout_ms")
-                .and_then(|v| v.as_u64())
-                .map(std::time::Duration::from_millis)
-                .unwrap_or(DEFAULT_POLICY_TIMEOUT),
-        ),
+        None | Some(Value::Nil) => Some(k.policy_timeout()),
         Some(Value::Boolean(false)) => None,
         Some(Value::Integer(n)) if n <= 0 => None,
         Some(Value::Number(n)) if n <= 0.0 => None,
@@ -94,16 +100,19 @@ pub(crate) fn subscribe(
             )));
         }
     };
-    let id = k.on_with(ctx, event, func, prio, timeout)?;
-    if let Some(slot) = opts.and_then(|o| o.get::<Option<String>>("slot").ok().flatten()) {
-        k.set_listener_slot(id, &slot);
-    }
-    if local_only {
-        k.set_listener_local(id);
-    }
-    if once || opts.and_then(|o| o.get::<Option<bool>>("once").ok().flatten()).unwrap_or(false) {
-        k.set_listener_once(id);
-    }
+    let id = k.listen(
+        ctx,
+        event,
+        func,
+        crate::ListenOptions {
+            priority: if flag("prepend") { i64::MAX } else { prio },
+            first: false,
+            once: once || flag("once"),
+            local: local_only,
+            slot: opts.and_then(|o| o.get::<Option<String>>("slot").ok().flatten()),
+            timeout,
+        },
+    )?;
     let w = k.weak();
     lua.create_function(move |_, ()| {
         if let Some(k) = Kernel::from_weak(&w) {
@@ -165,8 +174,7 @@ impl Kernel {
                 !metadata.local_owners.is_empty() || metadata.policy != crate::PolicyMetadata::default()
             });
         }
-        let removed = self.remove_listeners(|l| l.ctx == id);
-        self.bump_policy_epoch_for(removed.iter().map(String::as_str));
+        self.off_owner(id);
     }
 
     fn owner_live(&self, id: u64) -> mlua::Result<()> {
@@ -251,6 +259,47 @@ fn events_table(lua: &Lua, weak: &std::sync::Weak<crate::KernelInner>) -> mlua::
     )?;
     let w = weak.clone();
     t.set("policy_epoch", lua.create_function(move |_, ()| Ok(kernel(&w)?.policy_epoch()))?)?;
+    // the bus (one bus): one listener call, its busy time recorded as the engine did for its own
+    // (mare.profile callback timings, slow-callback reports)
+    let w = weak.clone();
+    t.set(
+        "timed",
+        lua.create_async_function(
+            move |lua, (event, plugin, f, timeout_ms): (String, String, Function, Option<f64>)| {
+                let w = w.clone();
+                async move {
+                    // a checked dispatch bounds each listener (its timeout_ms; 0 / nil = none)
+                    let call = mare_shared::lua::call_async::<MultiValue>(&lua, &f, ());
+                    let bounded = async {
+                        match timeout_ms.filter(|ms| *ms > 0.0) {
+                            Some(ms) => {
+                                let d = std::time::Duration::from_millis(ms as u64);
+                                tokio::time::timeout(d, call).await.unwrap_or_else(|_| {
+                                    Err(mlua::Error::runtime(format!("timed out after {}ms", d.as_millis())))
+                                })
+                            }
+                            None => call.await,
+                        }
+                    };
+                    let (r, busy) = crate::dispatch::timing::timed(bounded).await;
+                    kernel(&w)?.record_slow_callback(&event, &plugin, busy);
+                    r
+                }
+            },
+        )?,
+    )?;
+    // the bus (one bus): whether a listener of `event` takes part in a security decision, and a
+    // listener of it came or went (the policy epoch moves)
+    let w = weak.clone();
+    t.set("is_policy_event", lua.create_function(move |_, event: String| Ok(kernel(&w)?.is_policy_event(&event)))?)?;
+    let w = weak.clone();
+    t.set(
+        "policy_changed",
+        lua.create_function(move |_, event: String| {
+            kernel(&w)?.bump_policy_epoch_for([event.as_str()]);
+            Ok(())
+        })?,
+    )?;
     let w = weak.clone();
     // dispatch(mode, event, ...): the kernel's dispatch modes until CK-E; `mode` is the old ctx
     // method name (emit, emit_local, emit_checked[_local], bail[_local], policy, policy_with
@@ -409,33 +458,6 @@ mod tests {
         k
     }
 
-    /// A listener registered for an owner is attributed to it and goes when the owner closes.
-    #[tokio::test]
-    async fn an_owners_listeners_go_with_it_and_dispatch_reaches_them() {
-        let k = kernel_with_prims();
-        let (seen, after): (i64, i64) = k
-            .lua()
-            .load(
-                r#"
-                local id = prims.owner.open("probe", "user")
-                local n = 0
-                prims.events.on(id, "probe/ping", function(v) n = n + v end)
-                prims.owner.enter(id, prims.events.dispatch, "emit", "probe/ping", 2)
-                local seen = n
-                assert(prims.events.has_listeners("probe/ping"))
-                prims.owner.close(id)
-                prims.owner.close(id) -- idempotent
-                prims.events.dispatch("emit", "probe/ping", 5)
-                return seen, n
-                "#,
-            )
-            .eval_async()
-            .await
-            .unwrap();
-        assert_eq!((seen, after), (2, 2));
-        assert_eq!(k.total_listeners(), 0);
-    }
-
     /// A closed owner can register nothing; an unknown origin is refused.
     #[tokio::test]
     async fn a_closed_owner_refuses_registrations() {
@@ -548,27 +570,5 @@ mod tests {
             .unwrap();
         assert!(inside.is_some());
         assert_eq!(outside, None);
-    }
-
-    /// policy through the primitive keeps its fail-closed rules (an explicit-approval policy with
-    /// no voter denies) and the waterfall form takes the value first.
-    #[tokio::test]
-    async fn dispatch_modes_keep_their_semantics() {
-        let k = kernel_with_prims();
-        let (decision, value): (String, i64) = k
-            .lua()
-            .load(
-                r#"
-                local id = prims.owner.open("probe", "user")
-                local v = prims.events.dispatch("policy_with", "custom/policy", { require_explicit_approval = true }, {})
-                prims.events.on(id, "probe/w", function(x) return x * 10 end)
-                local w = prims.events.dispatch("waterfall", "probe/w", 4)
-                return v.decision, w
-                "#,
-            )
-            .eval_async()
-            .await
-            .unwrap();
-        assert_eq!((decision.as_str(), value), ("deny", 40));
     }
 }

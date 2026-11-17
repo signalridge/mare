@@ -1,27 +1,35 @@
 //! `prims.policy` (batch-10 §2.4.3; cke-interface.md "policy as a service"): the fail-closed fold
 //! over the voters the `policy` host plugin keeps (mare_kernel/plugins/policy.lua).
 //!
-//!   prims.policy.decide(point, voters, options, ...) -> decision table
-//!   prims.policy.rewrite(point, rewriters, call) -> true, arguments | false, reason
+//!   prims.policy.decide(point, options, ...) -> decision table    (Kernel::policy_with)
+//!   prims.policy.rewrite(point, call) -> true, arguments | false, reason    (Kernel::rewrite)
 //!   prims.policy.changed()      a voter or rewriter came or went: the policy epoch moves
+//!   prims.policy.attach(lists)  the service's `lists(kind, point)` -> its live voters/rewriters of a
+//!                               point; `Kernel::policy_with` / `rewrite` fold them after the engine's
+//!                               listeners (one bus, until the engine's policy dispatch goes)
 //!   prims.policy.points / prims.policy.rewrite_points   the service's points (dispatch/policy.rs)
 //!
-//! `voters` / `rewriters` = `{ {fn = f, owner = name, timeout_ms = n?}, ... }` in the order to run;
-//! `options` = `{ require_explicit_approval = bool }` (or nil).
+//! A list from `lists` = `{ {fn = f, owner = name, timeout_ms = n?}, ... }` in the order to run
+//! (`timeout_ms`: nil = the default policy timeout, 0 = none); `options` =
+//! `{ require_explicit_approval = bool }` (or nil). One decision path: the service's `decide` /
+//! `rewrite` and the Rust emitters' `Kernel::policy_with` / `rewrite` are the same fold.
 
 use mlua::{Lua, MultiValue, Table, Value};
 
 use super::policy::{PolicyOptions, Voter};
 use crate::{Kernel, KernelInner};
 
-fn voters(list: Table) -> mlua::Result<Vec<Voter>> {
+/// `timeout_ms`: nil = the default policy timeout (a voter that never answers still ends in a
+/// deny), `0` = none (one that waits for a person), else milliseconds.
+fn voters(kernel: &Kernel, list: Table) -> mlua::Result<Vec<Voter>> {
     let mut out = vec![];
     for entry in list.sequence_values::<Table>() {
         let entry = entry?;
-        let timeout = entry
-            .get::<Option<f64>>("timeout_ms")?
-            .filter(|ms| *ms > 0.0)
-            .map(|ms| std::time::Duration::from_millis(ms as u64));
+        let timeout = match entry.get::<Option<f64>>("timeout_ms")? {
+            None => Some(kernel.policy_timeout()),
+            Some(ms) if ms > 0.0 => Some(std::time::Duration::from_millis(ms as u64)),
+            Some(_) => None,
+        };
         out.push(Voter {
             f: entry.get("fn")?,
             owner: entry.get::<Option<String>>("owner")?.unwrap_or_default(),
@@ -31,8 +39,38 @@ fn voters(list: Table) -> mlua::Result<Vec<Voter>> {
     Ok(out)
 }
 
+const LISTS: &str = "mare.policy.lists";
+
+/// The policy service's live `kind` ("voters" / "rewriters") of `point`, in the order to run;
+/// empty before the service is up.
+pub(crate) fn service_list(kernel: &Kernel, kind: &str, point: &str) -> mlua::Result<Vec<Voter>> {
+    let listed = match kind {
+        "voters" => super::policy::POLICY_POINTS.contains(&point),
+        _ => super::policy::REWRITE_POINTS.contains(&point),
+    };
+    // a point the service does not list: the bus's ordinary listeners of it take part
+    if !listed {
+        return match kernel.bus("voters") {
+            Some(f) => voters(kernel, f.call::<Table>(point)?),
+            None => Ok(vec![]),
+        };
+    }
+    let Ok(lists) = kernel.lua().named_registry_value::<mlua::Function>(LISTS) else { return Ok(vec![]) };
+    match lists.call::<Option<Table>>((kind, point))? {
+        Some(list) => voters(kernel, list),
+        None => Ok(vec![]),
+    }
+}
+
 pub(crate) fn policy_prim(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> mlua::Result<Table> {
     let t = lua.create_table()?;
+    t.set(
+        "attach",
+        lua.create_function(|lua, lists: Option<mlua::Function>| match lists {
+            Some(f) => lua.set_named_registry_value(LISTS, f),
+            None => lua.unset_named_registry_value(LISTS),
+        })?,
+    )?;
     t.set("points", lua.create_sequence_from(super::policy::POLICY_POINTS.iter().copied())?)?;
     t.set("rewrite_points", lua.create_sequence_from(super::policy::REWRITE_POINTS.iter().copied())?)?;
     let k = kernel.clone();
@@ -48,30 +86,30 @@ pub(crate) fn policy_prim(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> ml
     let k = kernel.clone();
     t.set(
         "decide",
-        lua.create_async_function(
-            move |_, (point, list, options, args): (String, Table, Option<Table>, MultiValue)| {
-                let k = k.clone();
-                async move {
-                    let kernel = Kernel::from_weak(&k).ok_or_else(|| mlua::Error::runtime("kernel is gone"))?;
-                    let options = PolicyOptions {
-                        require_explicit_approval: options
-                            .map(|o| o.get::<Option<bool>>("require_explicit_approval"))
-                            .transpose()?
-                            .flatten()
-                            .unwrap_or(false),
-                    };
-                    kernel.decide_over(&point, voters(list)?, args, options).await
-                }
-            },
-        )?,
+        lua.create_async_function(move |_, (point, options, args): (String, Option<Table>, MultiValue)| {
+            let k = k.clone();
+            async move {
+                let kernel = Kernel::from_weak(&k).ok_or_else(|| mlua::Error::runtime("kernel is gone"))?;
+                let options = PolicyOptions {
+                    require_explicit_approval: options
+                        .map(|o| o.get::<Option<bool>>("require_explicit_approval"))
+                        .transpose()?
+                        .flatten()
+                        .unwrap_or(false),
+                };
+                // the one decision path: the point's engine listeners until the legacy half
+                // lands, then this service's voters (or an unlisted point's bus listeners)
+                kernel.policy_with(&point, args, options).await
+            }
+        })?,
     )?;
     t.set(
         "rewrite",
-        lua.create_async_function(move |_, (point, list, call): (String, Table, Table)| {
+        lua.create_async_function(move |_, (point, call): (String, Table)| {
             let k = kernel.clone();
             async move {
                 let kernel = Kernel::from_weak(&k).ok_or_else(|| mlua::Error::runtime("kernel is gone"))?;
-                Ok(match kernel.rewrite_over(&point, voters(list)?, call).await? {
+                Ok(match kernel.rewrite(&point, call).await? {
                     Ok(args) => (true, args),
                     Err(reason) => (false, Value::String(kernel.lua().create_string(reason)?)),
                 })

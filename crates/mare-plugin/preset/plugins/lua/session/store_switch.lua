@@ -499,9 +499,11 @@ return function(opts)
 	st.ctx:on("agent/start", function()
 		st.turns_in_flight = st.turns_in_flight + 1
 	end, { priority = math.maxinteger })
-	st.ctx:on("agent/end", function()
+	-- a run is over once every agent/end listener returned: the agent's agent/settled (listener
+	-- order is registration order on the bus, no numeric priority, A9)
+	st.ctx:on("agent/settled", function()
 		st.turns_in_flight = math.max(0, st.turns_in_flight - 1)
-	end, { priority = math.mininteger })
+	end)
 	st.ctx:on_dispose(function()
 		st.disposed = true
 		poison_interrupted_completion(st)

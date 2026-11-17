@@ -1,0 +1,351 @@
+-- The mare event bus on the cordis tree (cke-interface.md "One bus on the tree"): the dispatch
+-- semantics of mare's events over the root's one events service, the same bus native plugins
+-- listen on. The Rust emitters (Kernel::emit*, bail*, waterfall*, and legacy `c:emit` through
+-- them) check a blocked turn, record the event and feed the taps (headless/RPC event stream), then
+-- dispatch here; nothing else dispatches mare events.
+--
+--   bus.emit(event, ...)                 -> failures   every listener in order, awaited; one failing
+--                                                       does not stop the rest (returned, reported by Rust)
+--   bus.emit_checked(event, ...)         -> nil | plugin, err   the first failure stops the rest
+--   bus.bail(event, ...)                 -> value, failures   the first non-nil result; a failing
+--                                                       listener is reported and the next asked
+--   bus.waterfall(event, value, ...)     -> value | nil, failures   each listener is
+--                                                       `function(value, ..., next)` and passes on with
+--                                                       `next(value, ...)`; a failure keeps `value`
+--   bus.waterfall_checked(event, value, ...) -> value | nil, plugin, err
+--
+-- A listener's result is ignored by `emit` (a notification, never a bail). Policy points do not go
+-- through the bus: they are the policy service's (mare_kernel/plugins/policy.lua).
+local cordis = require("cordis")
+local future = require("cordis.future")
+
+-- the plugin a hook belongs to: the owner a Rust-side registration named, else its registrant's fiber
+local function owner(hook)
+	if hook and hook.owner then
+		return hook.owner
+	end
+	local ctx = hook and hook.ctx
+	local fiber = ctx and ctx.fiber
+	return fiber and fiber.name or "?"
+end
+
+local function message(err)
+	return tostring(err)
+end
+
+-- one listener. A native one (ctx:on from a cordis ctx) runs in the context it was registered in
+-- (cordis-lua X1: a listener registered under a restricted grant or a tool's sandbox stays
+-- restricted, whoever emits; fidelity B2-1). A legacy / Rust-side one (bus.on: prims.events.on,
+-- Kernel::listen) runs in the emitter's context, as on the old engine: one dispatched on behalf of a
+-- tool call runs under the call's frozen sandbox (a result waterfall must not read what the call
+-- may not). Transitional with legacy.
+local function invoke(host, hook, args, ...)
+	local all = table.pack(table.unpack(args, 1, args.n))
+	for i = 1, select("#", ...) do
+		all.n = all.n + 1
+		all[all.n] = (select(i, ...))
+	end
+	return future.runSync(
+		host,
+		not hook.emitter_context and hook.scope or nil,
+		hook.callback,
+		table.unpack(all, 1, all.n)
+	)
+end
+
+return function(root, prims)
+	local bus = {}
+	local events = root.events
+	local host = root.host
+
+	-- the policy epoch (an approval's fingerprint): a listener coming or going on an event that takes
+	-- part in a security decision voids approvals taken before (an ordinary one does not)
+	local policy = prims and prims.events and prims.events.is_policy_event and prims.events
+	local timed = prims and prims.events and prims.events.timed
+
+	-- one listener call on `event` (a channel name), awaited and timed like the engine's
+	-- (mare.profile callback timings under the event's own name); `limit` = its answer time in a
+	-- checked dispatch (the hook's timeout_ms)
+	local function bounded_call(event, hook, limit, args, ...)
+		local extra = table.pack(...)
+		local function run()
+			return cordis.await(invoke(host, hook, args, table.unpack(extra, 1, extra.n)))
+		end
+		if not timed then
+			return run()
+		end
+		local name = event:sub(1, 6) == "local:" and event:sub(7) or event
+		return timed(name, owner(hook), run, limit)
+	end
+
+	local function call(event, hook, args, ...)
+		return bounded_call(event, hook, nil, args, ...)
+	end
+	if policy then
+		events:on("internal/listener", function(ctx, name, listener, options)
+			if type(name) ~= "string" or name:sub(1, 9) == "internal/" or not policy.is_policy_event(name) then
+				return nil
+			end
+			local dispose = ctx.events:register(("ctx.on(%q)"):format(name), name, listener, options)
+			policy.policy_changed(name)
+			return setmetatable({}, {
+				__call = function()
+					local result = dispose()
+					policy.policy_changed(name)
+					return result
+				end,
+			})
+		end)
+	end
+
+	-- every listener in order, each awaited, its result ignored (a notification, never a bail).
+	-- A failure goes to `onError(err, hook)`: true goes on with the rest, false stops and raises.
+	-- `checked`: each listener within its answer time (hook.timeout_ms), as the old emit_checked
+	local function sequence(onError, checked, event, ...)
+		local _, hooks, _, args = events:_resolve("serial", event, ...)
+		for _, hook in ipairs(hooks) do
+			if not hook.removed then
+				local ok, err = pcall(function()
+					bounded_call(event, hook, checked and hook.timeout_ms or nil, args)
+				end)
+				if not ok and not onError(err, hook) then
+					error(err, 0)
+				end
+			end
+		end
+	end
+
+	-- the decision points: a listener there is a voter (rewriter) of the policy service
+	local points, rewrite_points = {}, {}
+	for _, p in ipairs(prims and prims.policy and prims.policy.points or {}) do
+		points[p] = true
+	end
+	for _, p in ipairs(prims and prims.policy and prims.policy.rewrite_points or {}) do
+		rewrite_points[p] = true
+	end
+	local policyRegister
+	-- the policy service hands its registration in when it starts (and nil when it stops)
+	function bus.attach_policy(register)
+		policyRegister = register
+	end
+
+	-- One registration for every Rust-side registrant (Kernel::listen; legacy `c:on` through
+	-- prims.events.on): `opts` = { priority, first, once, local, slot, timeout_ms, owner }
+	-- (`first`: ahead of every listener, the host's persistence writer). `priority`
+	-- keeps the old engine's order for these registrants only (higher first, equal in registration
+	-- order, a native listener counting as 0) until CK-3 moves the ordered sites to their owners'
+	-- ordered registrations (cke-interface.md "Ordered chains"); it goes with legacy. On a decision
+	-- point it is a voter / rewriter of the policy service; otherwise a listener of the event's
+	-- channel (the local one with `local`). Returns the function that withdraws it.
+	function bus.on(event, fn, opts)
+		opts = opts or {}
+		local kind = not opts["local"] and (points[event] and "voters" or rewrite_points[event] and "rewriters")
+		if kind then
+			if not policyRegister then
+				error(("the policy service is not running: no voter for `%s`"):format(event), 2)
+			end
+			return policyRegister(
+				kind,
+				event,
+				fn,
+				{ slot = opts.slot, timeout_ms = opts.timeout_ms, priority = opts.priority },
+				opts.owner
+			)
+		end
+		local name = opts["local"] and bus.local_event(event) or event
+		local dispose
+		local listener = fn
+		if opts.once then
+			-- removed before its first call, so it never runs twice even when the call re-enters
+			listener = function(...)
+				dispose()
+				return fn(...)
+			end
+		end
+		local withdraw = events:register(("bus.on(%q)"):format(name), name, listener, {})
+		local list = events._hooks[name]
+		local hook = table.remove(list)
+		hook.owner = opts.owner
+		hook.emitter_context = true
+		hook.priority = opts.priority or 0
+		table.insert(list, opts.first and 1 or bus.position(list, hook.priority), hook)
+		hook.timeout_ms = opts.timeout_ms
+		local gone = false
+		dispose = function()
+			if gone then
+				return
+			end
+			gone = true
+			withdraw()
+			if policy then
+				policy.policy_changed(name)
+			end
+		end
+		if policy then
+			policy.policy_changed(name)
+		end
+		return dispose
+	end
+
+	-- where an entry of `priority` goes in `list`: after every entry of the same or a higher one
+	-- (an entry without one counts as 0)
+	function bus.position(list, priority)
+		for i, entry in ipairs(list) do
+			if (entry.priority or 0) < priority then
+				return i
+			end
+		end
+		return #list + 1
+	end
+
+	-- the process-local channel of `event` (the old `on_local` / `emit_local` pair): values that
+	-- never leave the process (functions, handles) go to listeners that asked for them, and the
+	-- public channel's listeners never see them
+	function bus.local_event(event)
+		return "local:" .. event
+	end
+
+	-- the plugins listening to `event`, in dispatch order (diagnostics, order tests)
+	function bus.owners(event)
+		local out = {}
+		for _, hook in ipairs(events._hooks[event] or {}) do
+			if not hook.removed then
+				out[#out + 1] = owner(hook)
+			end
+		end
+		return out
+	end
+
+	-- how many live listeners an event has on the tree (the one count: legacy `has_listeners` and
+	-- the Rust `listener_count` read it)
+	function bus.listener_count(event)
+		local n = 0
+		for _, hook in ipairs(events._hooks[event] or {}) do
+			if not hook.removed then
+				n = n + 1
+			end
+		end
+		return n
+	end
+
+	-- an event used as a decision point the policy service does not list (a plugin's or a test's
+	-- own point): its ordinary listeners vote, each in the context it was registered in
+	function bus.voters(event)
+		local out = {}
+		for _, hook in ipairs(events._hooks[event] or {}) do
+			if not hook.removed then
+				out[#out + 1] = {
+					fn = function(...)
+						-- timed by the Rust fold (one record per voter call)
+						return cordis.await(invoke(host, hook, table.pack(...)))
+					end,
+					owner = owner(hook),
+				}
+			end
+		end
+		return out
+	end
+
+	function bus.emit(event, ...)
+		local failures = {}
+		sequence(function(err, hook)
+			failures[#failures + 1] = { owner(hook), message(err) }
+			return true
+		end, false, event, ...)
+		return failures
+	end
+
+	function bus.emit_checked(event, ...)
+		local plugin = "?"
+		local ok, err = pcall(sequence, function(_, hook)
+			plugin = owner(hook)
+			return false
+		end, true, event, ...)
+		if ok then
+			return nil
+		end
+		return plugin, message(err)
+	end
+
+	-- the first answer that is not nil (or null) wins, `false` included (a refusal); a failing listener is reported (in the
+	-- returned failures) and the next one asked, as on the old engine
+	function bus.bail(event, ...)
+		return bus.bail_each(nil, event, ...)
+	end
+
+	-- `before()` runs ahead of every listener (Rust: re-binding a persistence record to its
+	-- session, so an earlier listener cannot strip it from a later one)
+	function bus.bail_each(before, event, ...)
+		local _, hooks, _, args = events:_resolve("bail", event, ...)
+		local failures = {}
+		for _, hook in ipairs(hooks) do
+			if not hook.removed then
+				if before then
+					before()
+				end
+				local ok, result = pcall(call, event, hook, args)
+				if not ok then
+					failures[#failures + 1] = { owner(hook), message(result) }
+				elseif result ~= nil and result ~= cordis.null then
+					return result, failures
+				end
+			end
+		end
+		return nil, failures
+	end
+
+	-- around form: `function(value, ..., next)`; the first registered is outermost; `next(...)`
+	-- with arguments passes them on in place of the current ones, `next()` keeps them; past the
+	-- last listener the value is the result
+	-- the `next` functions this bus hands to waterfall listeners, so a listener can tell a waterfall
+	-- call from an emit (legacy.lua adapts its value-passing listeners on that)
+	local nexts = setmetatable({}, { __mode = "k" })
+	function bus.is_next(f)
+		return nexts[f] == true
+	end
+
+	local function waterfall(event, ...)
+		local _, hooks, _, args = events:_resolve("waterfall", event, ...)
+		local index = 0
+		local dispatch
+		dispatch = function(current)
+			index = index + 1
+			while hooks[index] and hooks[index].removed do
+				index = index + 1
+			end
+			local hook = hooks[index]
+			if not hook then
+				return current[1]
+			end
+			local called = false
+			local function nextFn(...)
+				if called then
+					error("next() called multiple times", 2)
+				end
+				called = true
+				return dispatch(select("#", ...) > 0 and table.pack(...) or current)
+			end
+			nexts[nextFn] = true
+			return call(event, hook, current, nextFn)
+		end
+		return dispatch(args)
+	end
+
+	function bus.waterfall(event, value, ...)
+		local ok, result = pcall(waterfall, event, value, ...)
+		if ok then
+			return result
+		end
+		return nil, { { "?", message(result) } }
+	end
+
+	function bus.waterfall_checked(event, value, ...)
+		local ok, result = pcall(waterfall, event, value, ...)
+		if ok then
+			return result
+		end
+		return nil, "?", message(result)
+	end
+
+	return bus
+end

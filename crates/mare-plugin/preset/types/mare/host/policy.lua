@@ -48,21 +48,24 @@ function PolicyService:rewrite(point, call) end
 ---@class mare.host.Policy
 local Policy = {}
 
---- The fail-closed fold over `voters` (`{ {fn, owner, timeout_ms?}, ... }` in the order to run).
+--- The fail-closed fold of `point` (Kernel::policy_with: the service's voters through `attach`).
 ---@param point string
----@param voters {fn: function, owner: string, timeout_ms?: number}[]
 ---@param options? {require_explicit_approval?: boolean}
 ---@param ... any the decision's arguments
 ---@return table
-function Policy.decide(point, voters, options, ...) end
+function Policy.decide(point, options, ...) end
 
---- The strict rewrite chain over `rewriters`.
+--- The strict rewrite chain of `point` (Kernel::rewrite).
 ---@param point string
----@param rewriters {fn: function, owner: string, timeout_ms?: number}[]
 ---@param call table
 ---@return boolean ok
 ---@return any arguments_or_reason
-function Policy.rewrite(point, rewriters, call) end
+function Policy.rewrite(point, call) end
+
+--- Hand Rust the service's live lists: `lists(kind, point)` -> `{ {fn, owner, timeout_ms?}, ... }`
+--- (`kind` = "voters" | "rewriters"); nil detaches.
+---@param lists? fun(kind: string, point: string): table?
+function Policy.attach(lists) end
 
 --- A voter or rewriter came or went: the policy epoch (an approval's fingerprint) moves.
 function Policy.changed() end

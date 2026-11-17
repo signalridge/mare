@@ -1,7 +1,5 @@
 //! Fail-closed policy dispatch and strict vote validation (SPEC §3.2).
 
-use std::collections::{HashMap, HashSet};
-
 use mlua::{Function, Lua, MultiValue, Table, Value};
 
 use crate::dispatch::events::record_event;
@@ -35,95 +33,6 @@ pub struct PolicyOptions {
 }
 
 impl Kernel {
-    /// Listener ids that lose their decision slot to an earlier registered listener.
-    fn slot_losers(&self, event: &str) -> HashSet<u64> {
-        let st = self.st();
-        let mut first: HashMap<&str, u64> = HashMap::new();
-        let Some(v) = st.listeners.get(event) else { return HashSet::new() };
-        for l in v {
-            if let Some(s) = &l.slot {
-                let e = first.entry(s.as_str()).or_insert(l.id);
-                *e = (*e).min(l.id);
-            }
-        }
-        v.iter().filter(|l| l.slot.as_deref().is_some_and(|s| first[s] != l.id)).map(|l| l.id).collect()
-    }
-
-    async fn call_with_listener_timeout<F>(
-        &self,
-        event: &str,
-        id: u64,
-        plugin: &str,
-        call: F,
-    ) -> (mlua::Result<Value>, bool)
-    where
-        F: std::future::Future<Output = mlua::Result<Value>>,
-    {
-        let mut timed_out = false;
-        let checked = async {
-            match self.listener_timeout(event, id) {
-                Some(d) => match tokio::time::timeout(d, call).await {
-                    Ok(r) => r,
-                    Err(_) => {
-                        timed_out = true;
-                        Err(mlua::Error::runtime(format!("timed out after {}ms", d.as_millis())))
-                    }
-                },
-                None => call.await,
-            }
-        };
-        let (r, busy) = crate::dispatch::timing::timed(checked).await;
-        self.record_slow_callback(event, plugin, busy);
-        (r, timed_out)
-    }
-
-    async fn eval_policy_listener(
-        &self,
-        event: &str,
-        id: u64,
-        f: Function,
-        plugin: &str,
-        args: &[Value],
-        fold: &mut PolicyFoldState<'_>,
-    ) -> Vote {
-        let fold_kind = fold.metadata.fold;
-        let f = self.policy_function(event, id, f);
-        self.consume(event, id);
-        let span = self.begin_hook(event, plugin, "policy").await;
-        let cloned_args = args
-            .iter()
-            .map(|v| mare_shared::lua::deep_clone_value(self.lua(), v.clone()))
-            .collect::<mlua::Result<Vec<_>>>()
-            .unwrap_or_else(|_| args.to_vec());
-        let call = super::events::scoped_answer(mare_shared::lua::call_async::<Value>(
-            self.lua(),
-            &f,
-            MultiValue::from_vec(cloned_args),
-        ));
-        let (r, timed_out) = self.call_with_listener_timeout(event, id, plugin, call).await;
-        match r {
-            Ok(v) => {
-                let vote = parse_vote(&v)
-                    .unwrap_or_else(|why| Vote::deny(format!("invalid policy result from {plugin}: {why}")));
-                let abstained = v.is_nil() || (fold_kind == PolicyFold::Approval && vote.decision == "ask");
-                if !abstained && vote.decision == "allow" {
-                    fold.explicitly_approved = true;
-                    fold.approved_by.push(plugin.to_string());
-                }
-                let status = if vote.decision == "deny" { "denied" } else { "completed" };
-                let err = if vote.decision == "deny" { vote.reason.as_deref() } else { None };
-                self.finish_hook(span, status, err).await;
-                vote
-            }
-            Err(e) => {
-                self.report(event, plugin, &e);
-                let msg = format!("policy check by {plugin} failed: {e}");
-                self.finish_hook(span, if timed_out { "timeout" } else { "error" }, Some(&msg)).await;
-                Vote::deny(msg)
-            }
-        }
-    }
-
     /// Security dispatch (SPEC §3.2 `policy`, §3.6 part three). Rules (oh-my-pi `runner.ts`,
     /// Codex `permission_request.rs`, pi `tool_call`):
     /// * listeners run in order (priority, then registration); the **first `deny` stops** the
@@ -163,13 +72,10 @@ impl Kernel {
         let args: Vec<Value> =
             args.into_iter().map(|v| mare_shared::lua::deep_clone_value(&lua, v)).collect::<mlua::Result<_>>()?;
         let mut fold = PolicyFoldState::new(lua, event, metadata)?;
-        let losers = self.slot_losers(event);
-        for (id, f, plugin) in self.listeners(event) {
-            if losers.contains(&id) || !self.alive(event, id) {
-                continue;
-            }
-            let vote = self.eval_policy_listener(event, id, f, &plugin, &args, &mut fold).await;
-            if fold.apply_vote(&plugin, vote)? {
+        // the policy service's voters of this point (an unlisted point: its bus listeners)
+        for voter in super::policy_prims::service_list(self, "voters", event)? {
+            let vote = self.eval_voter(event, &voter, &args, &mut fold).await;
+            if fold.apply_vote(&voter.owner, vote)? {
                 break;
             }
         }
@@ -185,47 +91,11 @@ impl Kernel {
     pub async fn rewrite(&self, event: &str, call: Table) -> mlua::Result<std::result::Result<Value, String>> {
         record_event(event);
         self.mark_policy_event(event);
-        let lua = self.lua().clone();
-        let mut args: Value = call.get("arguments")?;
         let mut tapped = MultiValue::new();
         tapped.push_back(Value::Table(call.clone()));
         self.tap_wait(event, &tapped).await;
-        for (id, f, plugin) in self.listeners(event) {
-            if !self.alive(event, id) {
-                continue;
-            }
-            let f = self.checked_function(event, id, f);
-            self.consume(event, id);
-            let copy = lua.create_table()?;
-            for pair in call.pairs::<Value, Value>() {
-                let (k, v) = pair?;
-                copy.raw_set(k, v)?;
-            }
-            copy.raw_set("arguments", args.clone())?;
-            let span = self.begin_hook(event, &plugin, "rewrite").await;
-            let fut = super::events::scoped_answer(f.call_async::<Value>(copy));
-            let (r, timed_out) = self.call_with_listener_timeout(event, id, &plugin, fut).await;
-            match r {
-                Ok(Value::Nil) => self.finish_hook(span, "completed", None).await,
-                Ok(t @ Value::Table(_)) => {
-                    args = t;
-                    self.finish_hook(span, "completed", None).await;
-                }
-                Ok(other) => {
-                    let msg =
-                        format!("rewrite by {plugin} returned a {} (nil or an arguments table)", other.type_name());
-                    self.finish_hook(span, "error", Some(&msg)).await;
-                    return Ok(Err(msg));
-                }
-                Err(e) => {
-                    self.report(event, &plugin, &e);
-                    let msg = format!("rewrite by {plugin} failed: {e}");
-                    self.finish_hook(span, if timed_out { "timeout" } else { "error" }, Some(&msg)).await;
-                    return Ok(Err(msg));
-                }
-            }
-        }
-        Ok(Ok(args))
+        let rewriters = super::policy_prims::service_list(self, "rewriters", event)?;
+        self.rewrite_chain(event, rewriters, call).await
     }
 }
 
@@ -763,31 +633,23 @@ pub(crate) struct Voter {
 }
 
 impl Kernel {
-    /// The policy fold over an explicit voter list (`ctx.policy:decide`): the same rules as
-    /// [`Kernel::policy_with`] (first deny stops; error, timeout, cancellation or an invalid vote is
-    /// a deny; strict vote parsing; arguments frozen before voting; explicit approval where the
-    /// point requires it; the permissions provider check), without the listener table.
-    pub(crate) async fn decide_over(
-        &self,
-        point: &str,
-        voters: Vec<Voter>,
-        args: MultiValue,
-        options: PolicyOptions,
-    ) -> mlua::Result<Table> {
-        record_event(point);
-        let metadata = self.policy_metadata(point);
-        let lua = self.lua().clone();
-        let args: Vec<Value> =
-            args.into_iter().map(|v| mare_shared::lua::deep_clone_value(&lua, v)).collect::<mlua::Result<_>>()?;
-        let mut fold = PolicyFoldState::new(lua, point, metadata)?;
-        for voter in voters {
-            let vote = self.eval_voter(point, &voter, &args, &mut fold).await;
-            if fold.apply_vote(&voter.owner, vote)? {
-                break;
+    /// One voter's (or rewriter's) call: within its timeout, its busy time recorded like any
+    /// listener call (mare.profile callback timings).
+    async fn call_voter<F>(&self, point: &str, voter: &Voter, call: F) -> mlua::Result<Value>
+    where
+        F: std::future::Future<Output = mlua::Result<Value>>,
+    {
+        let bounded = async {
+            match voter.timeout {
+                Some(d) => tokio::time::timeout(d, call)
+                    .await
+                    .unwrap_or_else(|_| Err(mlua::Error::runtime(format!("timed out after {}ms", d.as_millis())))),
+                None => call.await,
             }
-        }
-        let permissions_provider = self.service_provider("permissions").map(|(p, _)| p);
-        fold.finalize(options.require_explicit_approval, permissions_provider.as_deref())
+        };
+        let (r, busy) = crate::dispatch::timing::timed(bounded).await;
+        self.record_slow_callback(point, &voter.owner, busy);
+        r
     }
 
     async fn eval_voter(&self, point: &str, voter: &Voter, args: &[Value], fold: &mut PolicyFoldState<'_>) -> Vote {
@@ -797,18 +659,8 @@ impl Kernel {
             .map(|v| mare_shared::lua::deep_clone_value(self.lua(), v.clone()))
             .collect::<mlua::Result<Vec<_>>>()
             .unwrap_or_else(|_| args.to_vec());
-        let call = super::events::scoped_answer(mare_shared::lua::call_async::<Value>(
-            self.lua(),
-            &voter.f,
-            MultiValue::from_vec(cloned),
-        ));
-        let r = match voter.timeout {
-            Some(d) => tokio::time::timeout(d, call)
-                .await
-                .unwrap_or_else(|_| Err(mlua::Error::runtime(format!("timed out after {}ms", d.as_millis())))),
-            None => call.await,
-        };
-        match r {
+        let call = mare_shared::lua::call_async::<Value>(self.lua(), &voter.f, MultiValue::from_vec(cloned));
+        match self.call_voter(point, voter, call).await {
             Ok(v) => {
                 let vote = parse_vote(&v)
                     .unwrap_or_else(|why| Vote::deny(format!("invalid policy result from {}: {why}", voter.owner)));
@@ -826,16 +678,15 @@ impl Kernel {
         }
     }
 
-    /// The strict rewrite chain over an explicit rewriter list (`ctx.policy:rewrite`): each gets a
-    /// copy of the call with the arguments so far and returns nil (keep) or a table of new
-    /// arguments; an error, timeout or non-table result fails the whole rewrite (`Err`).
-    pub(crate) async fn rewrite_over(
+    /// The strict rewrite chain over the policy service's rewriters: each gets a copy of the call
+    /// with the arguments so far and returns nil (keep) or a table of new arguments; an error,
+    /// timeout or non-table result fails the whole rewrite (`Err`).
+    async fn rewrite_chain(
         &self,
         point: &str,
         rewriters: Vec<Voter>,
         call: Table,
     ) -> mlua::Result<std::result::Result<Value, String>> {
-        record_event(point);
         let lua = self.lua().clone();
         let mut args: Value = call.get("arguments")?;
         for rewriter in rewriters {
@@ -845,14 +696,8 @@ impl Kernel {
                 copy.raw_set(k, v)?;
             }
             copy.raw_set("arguments", args.clone())?;
-            let fut = super::events::scoped_answer(rewriter.f.call_async::<Value>(copy));
-            let r = match rewriter.timeout {
-                Some(d) => tokio::time::timeout(d, fut)
-                    .await
-                    .unwrap_or_else(|_| Err(mlua::Error::runtime(format!("timed out after {}ms", d.as_millis())))),
-                None => fut.await,
-            };
-            match r {
+            let fut = rewriter.f.call_async::<Value>(copy);
+            match self.call_voter(point, &rewriter, fut).await {
                 Ok(Value::Nil) => {}
                 Ok(t @ Value::Table(_)) => args = t,
                 Ok(other) => {

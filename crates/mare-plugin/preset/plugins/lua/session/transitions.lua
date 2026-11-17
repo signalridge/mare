@@ -433,10 +433,9 @@ return function(D)
 				end
 			end
 		end
-		if #deferred > 0 and not (ctx.agent and ctx.agent:busy()) then
-			run_deferred()
-		end
-	end, { priority = math.mininteger })
+		-- what remains runs on agent/settled, once every end listener returned (no numeric
+		-- priority on the bus to run last here, A9)
+	end)
 
 	ctx:on("agent/settled", function(ev)
 		if (ev and ev.busy) or #deferred == 0 then

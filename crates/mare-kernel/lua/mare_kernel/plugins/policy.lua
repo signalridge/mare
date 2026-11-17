@@ -74,7 +74,7 @@ local function contract(prims)
 	}
 end
 
-return function(prims, Service)
+return function(prims, Service, bus)
 	local Policy = cordis.class("PolicyService", Service)
 
 	function Policy:constructor(ctx)
@@ -88,24 +88,32 @@ return function(prims, Service)
 		self.rewriters = {}
 		self.seq = 0
 		prims.owner.enter(owner, Policy.super.constructor, self, ctx, "policy", { contract = contract(prims) })
+		self:_attach(ctx, bus)
 	end
 
 	-- an entry in a point's list, as an effect of the caller's fiber (`self.ctx` is the caller,
-	-- ck2-interface §11): it goes with the registrant
-	local function register(self, lists, point, fn, opts)
+	-- ck2-interface §11): it goes with the registrant. `by` = { ctx, owner } for a registration
+	-- the bus makes for a Rust-side registrant (an effect of this service, disposed by its owner)
+	local function register(self, lists, point, fn, opts, by)
 		opts = opts or {}
-		local caller = self.ctx
+		local caller = by and by.ctx or self.ctx
 		local owner = prims.owner.current()
-		local scope = caller.host.capture and caller.host.capture() or nil
+		-- A native voter runs in the context it was registered in (cordis-lua X1: registered under a
+		-- restricted grant, it stays restricted). A legacy / Rust-side one (`by`, through the bus)
+		-- runs in the decider's context inside the decider's future, as on the old engine: it has
+		-- the tool call's sandbox, and cancelling the decision closes what it is waiting on.
+		local scope = not by and caller.host.capture and caller.host.capture() or nil
 		self.seq = self.seq + 1
 		local entry = {
 			seq = self.seq,
 			fn = scope and function(...)
 				return scope.run(fn, ...)
 			end or fn,
-			owner = caller.fiber and caller.fiber.name or "?",
+			-- the bus's transitional order for legacy / Rust-side registrants (bus.position)
+			priority = by and (opts.priority or 0) or nil,
+			owner = by and by.owner or caller.fiber and caller.fiber.name or "?",
 			owner_id = owner,
-			timeout_ms = opts.timeout_ms,
+			timeout_ms = opts.timeout_ms == false and 0 or opts.timeout_ms,
 			slot = opts.slot,
 		}
 		local dispose = caller:effect(function()
@@ -114,7 +122,9 @@ return function(prims, Service)
 				list = {}
 				lists[point] = list
 			end
-			if opts.prepend then
+			if entry.priority then
+				table.insert(list, bus.position(list, entry.priority), entry)
+			elseif opts.prepend then
 				table.insert(list, 1, entry)
 			else
 				list[#list + 1] = entry
@@ -163,15 +173,37 @@ return function(prims, Service)
 		return out
 	end
 
+	-- Rust's view of the service (one bus): the live lists for Kernel::policy_with / rewrite, and
+	-- the bus's way in for a Rust-side registrant (`Kernel::listen` on a decision point)
+	function Policy:_attach(ctx, bus)
+		local this = self
+		prims.policy.attach(function(kind, point)
+			return snapshot(this[kind] and this[kind][point])
+		end)
+		if bus then
+			bus.attach_policy(function(kind, point, fn, opts, owner)
+				return register(this, this[kind], point, fn, opts, { ctx = ctx, owner = owner })
+			end)
+		end
+		ctx:effect(function()
+			return function()
+				prims.policy.attach(nil)
+				if bus then
+					bus.attach_policy(nil)
+				end
+			end
+		end, "policy lists")
+	end
+
 	function Policy:decide(point, args, options)
 		args = args or {}
-		return prims.policy.decide(point, snapshot(self.voters[point]), options, table.unpack(args, 1, args.n or #args))
+		return prims.policy.decide(point, options, table.unpack(args, 1, args.n or #args))
 	end
 
 	-- one result (a contract method settles to one value): a failed rewrite is not an error of the
 	-- call, it tells the owner of the point to refuse what it was about to run
 	function Policy:rewrite(point, call)
-		local ok, value = prims.policy.rewrite(point, snapshot(self.rewriters[point]), call)
+		local ok, value = prims.policy.rewrite(point, call)
 		if ok then
 			return { ok = true, arguments = value }
 		end

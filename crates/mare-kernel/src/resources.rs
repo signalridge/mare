@@ -38,13 +38,13 @@ impl Kernel {
         let Some(&id) = st.active.get(plugin) else {
             return 0;
         };
-        let l: usize = st.listeners.values().map(|v| v.iter().filter(|x| x.ctx == id).count()).sum();
+        let l = st.bus_registrations.values().filter(|owner| **owner == id).count();
         let s: usize = st.services.values().map(|v| v.iter().filter(|x| x.ctx == id).count()).sum();
         let c = st.ctxs.get(&id).map(|c| c.disposers.len() + c.tasks.iter().filter(|t| !t.is_finished()).count());
         l + s + c.unwrap_or(0)
     }
 
     pub fn total_listeners(&self) -> usize {
-        self.st().listeners.values().map(|v| v.len()).sum()
+        self.st().bus_registrations.len()
     }
 }

@@ -26,8 +26,8 @@ mod resources;
 mod source;
 
 pub use bytecode::{compile_cached, loader_prune, loader_prune_if_due, loader_prune_if_due_at, loader_reset};
+pub use dispatch::bus::ListenOptions;
 pub use dispatch::contracts;
-pub use dispatch::events::dispatch_replaces;
 pub use dispatch::events::recent_events;
 pub use dispatch::policy::PolicyOptions;
 pub use dispatch::remote::RemoteChannel;
@@ -78,26 +78,6 @@ fn builtin_event_metadata() -> HashMap<String, EventMetadata> {
     .collect()
 }
 
-struct Listener {
-    local_only: bool,
-    id: u64,
-    ctx: u64,
-    priority: i64,
-    func: Function,
-    /// A transport may need stricter behavior when called by checked/rewrite dispatch.
-    checked_func: Option<Function>,
-    /// A transport may need stricter behavior when called by policy dispatch.
-    policy_func: Option<Function>,
-    /// policy dispatch: a listener that hasn't answered within this counts as `deny`
-    timeout: Option<std::time::Duration>,
-    /// policy dispatch: stateful checks hold one decision slot; only the first registered
-    /// listener of a slot decides (`ctx:on(ev, f, {slot = "fs-observation"})`, SPEC §3.2)
-    slot: Option<String>,
-    /// `ctx:on(ev, f, {once = true})` / `ctx:once(ev, f)`: removed before its first call
-    /// (Cordis `events.ts` `once`)
-    once: bool,
-}
-
 struct ServiceEntry {
     ctx: u64,
     /// unique per `provide` call: a watcher ([`Watcher`]) reruns when the top entry changes
@@ -145,7 +125,8 @@ struct State {
     cfgs: HashMap<String, mlua::Table>,
     /// activation order (names)
     order: Vec<String>,
-    listeners: HashMap<String, Vec<Listener>>,
+    /// Rust-side registrations on the bus (`Kernel::listen`): id -> owner
+    bus_registrations: HashMap<u64, u64>,
     services: HashMap<String, Vec<ServiceEntry>>,
     /// Built-in service contracts loaded independently of provider implementations.
     contracts: std::collections::BTreeMap<String, ServiceContract>,

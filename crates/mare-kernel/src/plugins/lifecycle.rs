@@ -135,7 +135,7 @@ impl Kernel {
         for t in tasks {
             t.abort();
         }
-        let removed_listeners = self.remove_listeners(|l| l.ctx == id);
+        self.off_owner(id);
         let mut st = self.st();
         for v in st.services.values_mut() {
             v.retain(|s| s.ctx != id);
@@ -147,7 +147,6 @@ impl Kernel {
         st.ctxs.remove(&id);
         let unload = st.active.get(&plugin) == Some(&id);
         drop(st);
-        self.bump_policy_epoch_for(removed_listeners.iter().map(String::as_str));
         if unload {
             self.unload_modules(&plugin);
         }

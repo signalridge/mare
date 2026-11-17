@@ -65,16 +65,29 @@ return function(prims, hooks)
 			optional[name] = true
 		end
 
-		-- events through the Rust engine until CK-E; a registration is an effect of the fiber
+		-- events on the tree's one bus (CK-E): the registration is Rust's (Kernel::listen through
+		-- prims.events.on: a decision point's voter, `priority > 0` first, the local channel, the
+		-- answer time), made in an effect of this fiber so it goes with it. Here: the owner switch,
+		-- the sticky replay and the value-passing waterfall form.
 		local function listen(event, fn, opts)
-			local unsubscribe
+			opts = opts or {}
+			-- the listener runs as its registrant (owner): what it provides, emits or registers is
+			-- attributed to that plugin, as on the old path (A2/M2 owner switch)
+			local function run(...)
+				-- a waterfall call on the bus passes `next` last (around form): an old listener passes
+				-- values (`fn(value, ...) -> value`, nil keeps it), so it is adapted here
+				local n = select("#", ...)
+				local last = n > 0 and select(n, ...) or nil
+				if hooks.bus and type(last) == "function" and hooks.bus.is_next(last) then
+					local args = table.pack(...)
+					local value = args[1]
+					local r = prims.owner.enter(owner, fn, table.unpack(args, 1, n - 1))
+					return last(r == nil and value or r, table.unpack(args, 2, n - 1))
+				end
+				return prims.owner.enter(owner, fn, ...)
+			end
 			local dispose = ctx:effect(function()
-				-- the listener runs as its registrant (owner): what it provides, emits or registers is
-				-- attributed to that plugin, as on the old path (A2/M2 owner switch)
-				unsubscribe = prims.events.on(owner, event, function(...)
-					return prims.owner.enter(owner, fn, ...)
-				end, opts)
-				return unsubscribe
+				return prims.events.on(owner, event, run, opts)
 			end, "ctx:on(" .. tostring(event) .. ")")
 			-- a one-shot lifecycle event that already fired (`app/ready`, `ui/ready`: sticky, CK-2
 			-- §13; dsh appReady): the late listener runs once, now, with the same arguments
@@ -84,7 +97,7 @@ return function(prims, hooks)
 				if not ok and prims.handler_failed then
 					prims.handler_failed(def.name, "listener for `" .. tostring(event) .. "`", tostring(err))
 				end
-				if opts and opts.once then
+				if opts.once then
 					dispose()
 				end
 			end
@@ -118,6 +131,17 @@ return function(prims, hooks)
 			hit("declare_local")
 			return prims.events.declare_local(owner, event)
 		end
+		-- decisions: the one Rust fold (Kernel::policy_with / rewrite: engine listeners, then the
+		-- policy service's voters; an unlisted point's listeners on the bus vote), the same path the
+		-- policy service's decide takes, without the contract's enum of points (custom points stay)
+		for _, mode in ipairs({ "policy", "policy_with", "rewrite" }) do
+			c[mode] = function(_, ...)
+				hit(mode)
+				return prims.events.dispatch(mode, ...)
+			end
+		end
+		-- emit / bail / waterfall and their _local / _checked forms: the shared bus (mare-api,
+		-- mare_kernel/bus.lua) once it lands; until then the Rust engine
 		for _, mode in ipairs({
 			"emit",
 			"emit_local",
@@ -129,9 +153,6 @@ return function(prims, hooks)
 			"waterfall_local",
 			"waterfall_checked",
 			"waterfall_checked_local",
-			"policy",
-			"policy_with",
-			"rewrite",
 		}) do
 			c[mode] = function(_, ...)
 				hit(mode)
@@ -139,6 +160,8 @@ return function(prims, hooks)
 				return prims.events.dispatch(mode, ...)
 			end
 		end
+		-- listeners are on the tree's bus; the local channel is its own event name there
+		-- one count with the Rust side: the bus's channel plus a decision point's policy voters
 		function c:has_listeners(event)
 			return prims.events.has_listeners(event, false)
 		end
