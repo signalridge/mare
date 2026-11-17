@@ -152,15 +152,29 @@ pub(super) fn trusted_directory(path: &Path, private: bool) -> io::Result<()> {
 /// (`~/.local`, `$XDG_STATE_HOME`, ...) are group-writable by a group nobody else is in. Such a
 /// group is accepted when it is the user's primary group and no other account is a member, the
 /// rule of Debian's OpenSSH `secure_permissions` (debian/patches/user-group-modes.patch).
-/// Lookup failures, including entries too large for the buffer, are treated as shared.
+/// Lookup failures, including entries too large for the buffer, are treated as shared. The
+/// answer is cached per process: save/read walk the ancestors on every call, and enumerating
+/// accounts can be slow under NSS directories (sssd/LDAP).
 #[cfg(unix)]
 fn private_group(gid: libc::gid_t, uid: libc::uid_t) -> bool {
+    static CACHE: std::sync::Mutex<Vec<(libc::uid_t, libc::gid_t, bool)>> = std::sync::Mutex::new(Vec::new());
+    // The lock also serializes getpwent's process-global cursor.
+    let mut cache = CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(&(.., private)) = cache.iter().find(|&&(u, g, _)| (u, g) == (uid, gid)) {
+        return private;
+    }
+    let private = lookup_private_group(gid, uid);
+    cache.push((uid, gid, private));
+    private
+}
+
+#[cfg(unix)]
+fn lookup_private_group(gid: libc::gid_t, uid: libc::uid_t) -> bool {
     use std::ffi::{CStr, CString};
-    static PWENT: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let mut buf = vec![0u8; 64 * 1024];
     // SAFETY: zeroed passwd/group are valid out-parameters; the reentrant lookups write only
     // into `buf`, which outlives every pointer read from their results. getpwent's static
-    // state is serialized by PWENT and each entry is copied before the next call.
+    // state is serialized by private_group's lock and each entry is copied before the next call.
     unsafe {
         let mut pw: libc::passwd = std::mem::zeroed();
         let mut found = std::ptr::null_mut();
@@ -180,7 +194,6 @@ fn private_group(gid: libc::gid_t, uid: libc::uid_t) -> bool {
             member = member.add(1);
         }
         let mut primaries = Vec::new();
-        let _guard = PWENT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         libc::setpwent();
         loop {
             let entry = libc::getpwent();
