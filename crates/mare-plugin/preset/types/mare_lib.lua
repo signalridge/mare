@@ -83,6 +83,28 @@ function M.callable(v) end
 ---@return integer|nil
 function M.caller_id(caller) end
 
+--- Follow the optional service `name` (handoff ck2-interface §14.4): set up in `apply`; the getter
+--- answers the service while it is up and nil otherwise (a follower fiber holds it).
+---@param ctx table
+---@param name string
+---@return fun(): table|nil
+function M.follow(ctx, name) end
+
+--- Follow several optional services at once: a read-only table whose field `<name>` is the
+--- service while it is up, nil otherwise. Read it on each call (`svc.session`).
+---@param ctx table
+---@param names string[]
+---@return table<string, table|nil>
+function M.followers(ctx, names) end
+
+--- A registration owned by `caller`: `cleanup` runs when the caller's fiber ends or when the
+--- returned release is called (CK-3 migration scaffolding for legacy callers inside).
+---@param caller any
+---@param cleanup fun()
+---@param label? string
+---@return fun()
+function M.owned(caller, cleanup, label) end
+
 --- `try again in 1.5s` / `in 20ms` / `in 2 seconds` in a rate-limit message → milliseconds.
 ---@param message any
 ---@return integer|nil
