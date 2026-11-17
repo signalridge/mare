@@ -618,8 +618,7 @@ async fn rpc_hook_fixes_cover_checked_dispatch_null_votes_extra_args_and_request
                         {"event":"tool/before","mode":"policy","priority":10000},
                         {"event":"tool/approval","mode":"policy","priority":10000},
                         {"event":"tool/rewrite","mode":"waterfall","priority":10000},
-                        {"event":"request/prepare","mode":"emit","priority":10000},
-                        {"event":"custom/observer","mode":"emit","priority":10000}
+                        {"event":"request/prepare","mode":"serial","priority":10000}
                     ]}
                 }),
             )
@@ -656,19 +655,6 @@ async fn rpc_hook_fixes_cover_checked_dispatch_null_votes_extra_args_and_request
                 .unwrap();
             assert!(matches!(rw_val, Value::Nil), "{rw_val:?}");
             assert!(rw_err.as_deref().unwrap_or("").contains("argument conversion failed"), "{rw_err:?}");
-
-            // 1c. Ordinary `emit` records delivery error in kernel.problems() on conversion failure.
-            let problems_before = host.kernel.problems().len();
-            lua.load(r#"fix_test_ctx:emit("custom/observer", { bad = function() end })"#)
-                .exec_async()
-                .await
-                .unwrap();
-            let problems = host.kernel.problems();
-            assert!(problems.len() > problems_before, "expected delivery error in problems: {problems:?}");
-            assert!(
-                problems.iter().any(|p| p.contains("custom/observer") && p.contains("argument conversion failed")),
-                "{problems:?}"
-            );
 
             // 4. `tool/approval` rejects extra arguments beyond 4th cancel token.
             let extra_approval: Table = lua

@@ -27,8 +27,14 @@ function RpcService:constructor(ctx, config)
 	self.serial = 0
 end
 
+-- a coded error value ({ code, message }); it reads as "<code>: <message>" wherever it is shown
+local CODED = {
+	__tostring = function(e)
+		return e.code .. ": " .. tostring(e.message)
+	end,
+}
 local function fail(code, message)
-	error({ code = code, message = message }, 0)
+	error(setmetatable({ code = code, message = message }, CODED), 0)
 end
 
 function RpcService:connect(id)
