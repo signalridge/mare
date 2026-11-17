@@ -1,0 +1,65 @@
+---@meta _
+-- LuaLS types for security decisions as a service (batch-10 §2.4.3; mare_kernel/plugins/policy.lua) and its
+-- host primitive. The service is reached by name (`ctx:inject("policy")`; on the legacy ctx `ctx:policy` is
+-- still the old dispatch method).
+
+--- A voter or rewriter's options.
+---@class mare.PolicyRegisterOptions
+---@field timeout_ms? number a vote not given in time is a deny
+---@field slot? string one decision slot: only the earliest registered voter of a slot runs
+---@field prepend? boolean run before the ones registered earlier
+
+---@class mare.PolicyService
+local PolicyService = {}
+
+--- Register a voter for decision point `point`; an effect of the caller's fiber (it goes with it).
+--- The voter gets the decision's arguments (frozen) and returns nil (no objection), "allow", "deny",
+--- "ask" or a vote table (SPEC 3.2).
+---@param point string
+---@param fn fun(...): any
+---@param opts? mare.PolicyRegisterOptions
+---@return fun() dispose
+function PolicyService:voter(point, fn, opts) end
+
+--- Register a rewriter for rewrite point `point` (`tool/rewrite`): it gets a copy of the call with the
+--- arguments so far and returns nil (keep) or a table of new arguments.
+---@param point string
+---@param fn fun(call: table): table?
+---@param opts? mare.PolicyRegisterOptions
+---@return fun() dispose
+function PolicyService:rewriter(point, fn, opts) end
+
+--- Decide `point` over `args`: the voters in order, the first deny stops, an error, timeout or invalid
+--- vote is a deny. Returns the folded decision `{decision, reason?, reasons, grant?, ...}`.
+---@param point string
+---@param args any[]
+---@param options? {require_explicit_approval?: boolean}
+---@return table
+function PolicyService:decide(point, args, options) end
+
+--- Rewrite `call` through `point`'s rewriters: `{ok = true, arguments}`, or `{ok = false, reason}` (the
+--- owner of the point refuses what it was about to run).
+---@param point string
+---@param call table
+---@return {ok: boolean, arguments?: table, reason?: string}
+function PolicyService:rewrite(point, call) end
+
+--- `config.prims.policy` of host plugins (never a global or a module).
+---@class mare.host.Policy
+local Policy = {}
+
+--- The fail-closed fold over `voters` (`{ {fn, owner, timeout_ms?}, ... }` in the order to run).
+---@param point string
+---@param voters {fn: function, owner: string, timeout_ms?: number}[]
+---@param options? {require_explicit_approval?: boolean}
+---@param ... any the decision's arguments
+---@return table
+function Policy.decide(point, voters, options, ...) end
+
+--- The strict rewrite chain over `rewriters`.
+---@param point string
+---@param rewriters {fn: function, owner: string, timeout_ms?: number}[]
+---@param call table
+---@return boolean ok
+---@return any arguments_or_reason
+function Policy.rewrite(point, rewriters, call) end

@@ -106,6 +106,8 @@ return function(prims)
 	-- the `kernel` service (introspection and reload, the old Ctx methods); a mare.Service, so it
 	-- comes after `mare.Service` and the contracts host plugin
 	booted.kernelFiber = root:use(require("mare_kernel.plugins.kernel")(prims, booted.Service))
+	-- mare-api (CK-E): security decision points as a registration service (batch-10 §2.4.3)
+	booted.policyFiber = root:use(require("mare_kernel.plugins.policy")(prims, booted.Service))
 	local hooks = {}
 
 	-- Sticky one-shot lifecycle events (CK-2 §13, dsh appReady): once `app/ready` or `ui/ready`

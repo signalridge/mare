@@ -731,3 +731,122 @@ fn validate_permissions(profile: &Table) -> Result<(), String> {
     }
     Ok(())
 }
+
+/// One voter or rewriter of the `policy` service (batch-10 §2.4.3), in the order the service keeps
+/// them (registration order, `prepend` first; one per decision slot, chosen by the service).
+pub(crate) struct Voter {
+    pub(crate) f: Function,
+    /// the registrant's name, for reasons and reports
+    pub(crate) owner: String,
+    pub(crate) timeout: Option<std::time::Duration>,
+}
+
+impl Kernel {
+    /// The policy fold over an explicit voter list (`ctx.policy:decide`): the same rules as
+    /// [`Kernel::policy_with`] (first deny stops; error, timeout, cancellation or an invalid vote is
+    /// a deny; strict vote parsing; arguments frozen before voting; explicit approval where the
+    /// point requires it; the permissions provider check), without the listener table.
+    pub(crate) async fn decide_over(
+        &self,
+        point: &str,
+        voters: Vec<Voter>,
+        args: MultiValue,
+        options: PolicyOptions,
+    ) -> mlua::Result<Table> {
+        record_event(point);
+        let metadata = self.policy_metadata(point);
+        let lua = self.lua().clone();
+        let args: Vec<Value> =
+            args.into_iter().map(|v| mare_shared::lua::deep_clone_value(&lua, v)).collect::<mlua::Result<_>>()?;
+        let mut fold = PolicyFoldState::new(lua, point, metadata)?;
+        for voter in voters {
+            let vote = self.eval_voter(point, &voter, &args, &mut fold).await;
+            if fold.apply_vote(&voter.owner, vote)? {
+                break;
+            }
+        }
+        let permissions_provider = self.service_provider("permissions").map(|(p, _)| p);
+        fold.finalize(options.require_explicit_approval, permissions_provider.as_deref())
+    }
+
+    async fn eval_voter(&self, point: &str, voter: &Voter, args: &[Value], fold: &mut PolicyFoldState<'_>) -> Vote {
+        let fold_kind = fold.metadata.fold;
+        let cloned = args
+            .iter()
+            .map(|v| mare_shared::lua::deep_clone_value(self.lua(), v.clone()))
+            .collect::<mlua::Result<Vec<_>>>()
+            .unwrap_or_else(|_| args.to_vec());
+        let call = super::events::scoped_answer(mare_shared::lua::call_async::<Value>(
+            self.lua(),
+            &voter.f,
+            MultiValue::from_vec(cloned),
+        ));
+        let r = match voter.timeout {
+            Some(d) => tokio::time::timeout(d, call)
+                .await
+                .unwrap_or_else(|_| Err(mlua::Error::runtime(format!("timed out after {}ms", d.as_millis())))),
+            None => call.await,
+        };
+        match r {
+            Ok(v) => {
+                let vote = parse_vote(&v)
+                    .unwrap_or_else(|why| Vote::deny(format!("invalid policy result from {}: {why}", voter.owner)));
+                let abstained = v.is_nil() || (fold_kind == PolicyFold::Approval && vote.decision == "ask");
+                if !abstained && vote.decision == "allow" {
+                    fold.explicitly_approved = true;
+                    fold.approved_by.push(voter.owner.clone());
+                }
+                vote
+            }
+            Err(e) => {
+                self.report(point, &voter.owner, &e);
+                Vote::deny(format!("policy check by {} failed: {e}", voter.owner))
+            }
+        }
+    }
+
+    /// The strict rewrite chain over an explicit rewriter list (`ctx.policy:rewrite`): each gets a
+    /// copy of the call with the arguments so far and returns nil (keep) or a table of new
+    /// arguments; an error, timeout or non-table result fails the whole rewrite (`Err`).
+    pub(crate) async fn rewrite_over(
+        &self,
+        point: &str,
+        rewriters: Vec<Voter>,
+        call: Table,
+    ) -> mlua::Result<std::result::Result<Value, String>> {
+        record_event(point);
+        let lua = self.lua().clone();
+        let mut args: Value = call.get("arguments")?;
+        for rewriter in rewriters {
+            let copy = lua.create_table()?;
+            for pair in call.pairs::<Value, Value>() {
+                let (k, v) = pair?;
+                copy.raw_set(k, v)?;
+            }
+            copy.raw_set("arguments", args.clone())?;
+            let fut = super::events::scoped_answer(rewriter.f.call_async::<Value>(copy));
+            let r = match rewriter.timeout {
+                Some(d) => tokio::time::timeout(d, fut)
+                    .await
+                    .unwrap_or_else(|_| Err(mlua::Error::runtime(format!("timed out after {}ms", d.as_millis())))),
+                None => fut.await,
+            };
+            match r {
+                Ok(Value::Nil) => {}
+                Ok(t @ Value::Table(_)) => args = t,
+                Ok(other) => {
+                    return Ok(Err(format!(
+                        "rewrite by {} returned a {} (nil or an arguments table)",
+                        rewriter.owner,
+                        other.type_name()
+                    )));
+                }
+                Err(e) => {
+                    self.report(point, &rewriter.owner, &e);
+                    return Ok(Err(format!("rewrite by {} failed: {e}", rewriter.owner)));
+                }
+            }
+        }
+        Ok(Ok(args))
+    }
+}

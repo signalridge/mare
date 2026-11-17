@@ -1,0 +1,192 @@
+-- Host plugin `policy` (batch-10 §2.4.3; handoff/cke-interface.md "policy as a service"): security
+-- decisions are not events. A decision point's voters and rewriters register with the service (an
+-- effect of the registrant's fiber: they go with it), and the service that owns the point decides:
+--
+--   policy:voter(point, fn, opts?)      -> dispose   opts: { timeout_ms?, slot?, prepend? }
+--   policy:rewriter(point, fn, opts?)   -> dispose   opts: { timeout_ms?, prepend? }
+--   policy:decide(point, args, opts?)  -> decision  args: the decision's arguments (a list);
+--                                                   opts: { require_explicit_approval? }
+--   policy:rewrite(point, call)         -> { ok = true, arguments } | { ok = false, reason }
+--
+-- The fold is Rust's (dispatch/policy.rs, `prims.policy`): first deny stops; an error, timeout,
+-- cancellation or invalid vote is a deny; votes are parsed strictly; arguments are frozen before
+-- voting. Order is registration order with `prepend`; one voter per decision slot (the first
+-- registered of a slot decides). A voter runs as its registrant (owner and execution context).
+local cordis = require("cordis")
+
+local POINTS = {
+	"agent/step-ready",
+	"net/approval",
+	"permission/verdict",
+	"request/ready",
+	"session/before-fork",
+	"session/before-switch",
+	"session/before-tree",
+	"session/commit-ready",
+	"session/mutation-ready",
+	"tool/approval",
+	"tool/approval-host",
+	"tool/before",
+}
+local REWRITE_POINTS = { "tool/rewrite" }
+
+local function method(doc, properties, order, extra)
+	local m = {
+		doc = doc,
+		expose = "lua",
+		params = { type = "object", properties = properties or {}, additionalProperties = false },
+		order = order or {},
+	}
+	for k, v in pairs(extra or {}) do
+		m[k] = v
+	end
+	return m
+end
+
+local POINT = { type = "string", enum = POINTS }
+local REWRITE_POINT = { type = "string", enum = REWRITE_POINTS }
+local REGISTER_OPTS = {
+	timeout_ms = { type = "number" },
+	slot = { type = "string" },
+	prepend = { type = "boolean" },
+}
+
+local CONTRACT = {
+	doc = "Security decision points: registered voters and rewriters, and the fail-closed decision.",
+	methods = {
+		voter = method(
+			"register a voter for a decision point; returns its dispose",
+			(function()
+				local p = { point = POINT }
+				for k, v in pairs(REGISTER_OPTS) do
+					p[k] = v
+				end
+				return p
+			end)(),
+			{ "point", "fn", "..." },
+			{ lua = { fn = "fun(...): any" }, registration = true }
+		),
+		rewriter = method(
+			"register a rewriter for a rewrite point; returns its dispose",
+			{ point = REWRITE_POINT, timeout_ms = { type = "number" }, prepend = { type = "boolean" } },
+			{ "point", "fn", "..." },
+			{ lua = { fn = "fun(call: table): table?" }, registration = true }
+		),
+		decide = method(
+			"run the point's voters over the arguments and fold their votes",
+			{ point = POINT },
+			{ "point", "args", "options" },
+			{ lua = { args = "any[]", options = "{require_explicit_approval?: boolean}?" } }
+		),
+		rewrite = method(
+			"run the point's rewriters over the call",
+			{ point = REWRITE_POINT },
+			{ "point", "call" },
+			{ lua = { call = "table" } }
+		),
+	},
+}
+
+return function(prims, Service)
+	local Policy = cordis.class("PolicyService", Service)
+
+	function Policy:constructor(ctx)
+		local owner = prims.owner.open("policy", "root")
+		ctx:effect(function()
+			return function()
+				prims.owner.close(owner)
+			end
+		end, "owner")
+		self.voters = {} -- [point] = { entry, ... }
+		self.rewriters = {}
+		self.seq = 0
+		prims.owner.enter(owner, Policy.super.constructor, self, ctx, "policy", { contract = CONTRACT })
+	end
+
+	-- an entry in a point's list, as an effect of the caller's fiber (`self.ctx` is the caller,
+	-- ck2-interface §11): it goes with the registrant
+	local function register(self, lists, point, fn, opts)
+		opts = opts or {}
+		local caller = self.ctx
+		local owner = prims.owner.current()
+		local scope = caller.host.capture and caller.host.capture() or nil
+		self.seq = self.seq + 1
+		local entry = {
+			seq = self.seq,
+			fn = scope and function(...)
+				return scope.run(fn, ...)
+			end or fn,
+			owner = caller.fiber and caller.fiber.name or "?",
+			owner_id = owner,
+			timeout_ms = opts.timeout_ms,
+			slot = opts.slot,
+		}
+		local dispose = caller:effect(function()
+			local list = lists[point]
+			if not list then
+				list = {}
+				lists[point] = list
+			end
+			if opts.prepend then
+				table.insert(list, 1, entry)
+			else
+				list[#list + 1] = entry
+			end
+			return function()
+				for i, e in ipairs(list) do
+					if e == entry then
+						table.remove(list, i)
+						break
+					end
+				end
+			end
+		end, ("policy %s"):format(point))
+		-- a registration's disposer is a function (the effect's disposer is a callable table)
+		return function()
+			return dispose()
+		end
+	end
+
+	function Policy:voter(point, fn, opts)
+		return register(self, self.voters, point, fn, opts)
+	end
+
+	function Policy:rewriter(point, fn, opts)
+		return register(self, self.rewriters, point, fn, opts)
+	end
+
+	-- the live list in order; one voter per decision slot: the earliest registered of a slot
+	-- (registration order, whatever `prepend` did to the running order)
+	local function snapshot(list)
+		local first = {}
+		for _, e in ipairs(list or {}) do
+			if e.slot and (not first[e.slot] or e.seq < first[e.slot]) then
+				first[e.slot] = e.seq
+			end
+		end
+		local out = {}
+		for _, e in ipairs(list or {}) do
+			if not e.slot or first[e.slot] == e.seq then
+				out[#out + 1] = e
+			end
+		end
+		return out
+	end
+
+	function Policy:decide(point, args, options)
+		args = args or {}
+		return prims.policy.decide(point, snapshot(self.voters[point]), options, table.unpack(args, 1, args.n or #args))
+	end
+
+	-- one result (a contract method settles to one value): a failed rewrite is not an error of the
+	-- call, it tells the owner of the point to refuse what it was about to run
+	function Policy:rewrite(point, call)
+		local ok, value = prims.policy.rewrite(point, snapshot(self.rewriters[point]), call)
+		if ok then
+			return { ok = true, arguments = value }
+		end
+		return { ok = false, reason = value }
+	end
+
+	return Policy
+end

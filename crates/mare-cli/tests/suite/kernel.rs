@@ -14,6 +14,7 @@ mod deferred;
 mod events_and_timers;
 mod lifecycle;
 mod lua_params;
+mod policy_service;
 mod services;
 mod sticky_events;
 mod taps;
