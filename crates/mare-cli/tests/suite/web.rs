@@ -741,7 +741,10 @@ async fn web_fetch_model_tool_enforces_readonly_approvals_ssrf_and_redirects() {
             // Redirect to an allowlisted domain (`rebind.test`) that resolves to 127.0.0.1 must be
             // rejected by the non-public IP check (not masked by whitelist), and never hit /steal.
             {
-                let env2 = TestEnv::new().await;
+                let mut env2 = TestEnv::new().await;
+                // Loopback mock CONNECT proxy routes the non-loopback test host (resolver override); the offline
+                // guard on the selected proxy route (NET1 8a974e0f) needs the same opt-in as suite::net.
+                env2.set_var("MARE_TEST_ALLOW_LIVE", "1");
                 let _guard2 = ResolverGuard;
                 mare_binding::netauth::set_resolver_override(Some(std::collections::HashMap::from([
                     ("public.test".to_string(), vec![pub_ip]),
@@ -992,7 +995,10 @@ async fn web_fetch_rpc_blocks_allowlisted_redirect_to_private_ip_via_proxy() {
         server.route("/to-rebind", vec![redirect_resp(&format!("http://rebind.test:{port}/steal"))]);
         server.route("/steal", vec![resp_with(200, "text/plain", "stolen")]);
 
-        let env = TestEnv::new().await;
+        let mut env = TestEnv::new().await;
+        // Loopback mock CONNECT proxy routes the non-loopback test host (resolver override); the offline
+        // guard on the selected proxy route (NET1 8a974e0f) needs the same opt-in as suite::net.
+        env.set_var("MARE_TEST_ALLOW_LIVE", "1");
         let _guard = ResolverGuard;
         let pub_ip: std::net::IpAddr = "93.184.216.34".parse().unwrap();
         let priv_ip: std::net::IpAddr = "127.0.0.1".parse().unwrap();
@@ -1084,7 +1090,10 @@ async fn web_fetch_proxy_pins_ip_across_http_https_redirects_and_fake_ip() {
             }
         });
 
-        let env = TestEnv::new().await;
+        let mut env = TestEnv::new().await;
+        // Loopback mock CONNECT proxy routes the non-loopback test host (resolver override); the offline
+        // guard on the selected proxy route (NET1 8a974e0f) needs the same opt-in as suite::net.
+        env.set_var("MARE_TEST_ALLOW_LIVE", "1");
         let _guard = ResolverGuard;
         let pub_ip: std::net::IpAddr = "93.184.216.34".parse().unwrap();
         let fake_ip: std::net::IpAddr = "198.18.0.5".parse().unwrap();
