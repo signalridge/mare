@@ -71,5 +71,6 @@ function Reload.generation() end
 ---@field owner mare.host.Owners
 ---@field events mare.host.Events
 ---@field reload mare.host.Reload
+---@field barrier fun(service: string, method: string) the poisoned-session check for a service method (raises; diagnostics allowed)
 ---@field definition fun(name: string): table|nil the evaluated definition table
 ---@field module_dir fun(name: string) register the plugin's `lua/` modules for require (idempotent)

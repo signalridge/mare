@@ -21,9 +21,12 @@ return function(prims)
 
 	local Service = cordis.class("mare.Service", cordis.Service)
 
-	-- the wrapper of one declared method: guard, owner switch, implementation, result
-	local function guarded(guard, owner, impl, method)
+	-- the wrapper of one declared method: session barrier, guard, owner switch, implementation,
+	-- result. A poisoned session refuses the method before anything runs (prims.barrier, the check
+	-- the kernel's proxies run: agent / session / tools, diagnostics allowed)
+	local function guarded(guard, owner, impl, method, name)
 		return function(svc, ...)
+			prims.barrier(name, method)
 			if guard.enter then
 				local err = guard.enter(...)
 				if err ~= nil then
@@ -66,7 +69,11 @@ return function(prims)
 		for _, method in ipairs(prims.contracts.methods(handle)) do
 			local impl = self[method]
 			if type(impl) == "function" then
-				rawset(self, method, (guarded(prims.contracts.method_guard(handle, method) or {}, owner, impl, method)))
+				rawset(
+					self,
+					method,
+					(guarded(prims.contracts.method_guard(handle, method) or {}, owner, impl, method, name))
+				)
 			end
 		end
 		Service.super.constructor(self, ctx, name)
