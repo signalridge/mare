@@ -91,7 +91,14 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
         return conn
             .host
             .kernel
-            .call_service_export(conn.ctx.clone(), service, method, arguments, request_cancel())
+            .call_service_export(
+                conn.ctx.clone(),
+                super::tree_hooks::connection_ctx(conn),
+                service,
+                method,
+                arguments,
+                request_cancel(),
+            )
             .await
             .map_err(error);
     }
@@ -108,7 +115,14 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
         return Err(unknown());
     }
     let session_cancel = conn.host.session_cancel_token();
-    let call = conn.host.kernel.call_service_export(conn.ctx.clone(), service, method, arguments, request_cancel());
+    let call = conn.host.kernel.call_service_export(
+        conn.ctx.clone(),
+        super::tree_hooks::connection_ctx(conn),
+        service,
+        method,
+        arguments,
+        request_cancel(),
+    );
     let value =
         match mare_shared::cancel::OrCancelExt::or_cancel(CALL_SESSION.scope(named.clone(), call), &session_cancel)
             .await

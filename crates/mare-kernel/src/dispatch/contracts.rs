@@ -754,6 +754,8 @@ pub(crate) const ADAPTER: &str = r#"
 local name, order, rest, settle = ...
 local n, member = #order, {}
 for i = 1, n do member[order[i]] = true end
+-- `caller` is nil for a mare.Service (CK-3): its methods take their arguments after self, and the
+-- caller is the ctx the service was read through (`self.ctx`)
 return function(impl, caller, args)
   local values, count = {}, n
   for i = 1, n do values[i] = args[order[i]] end
@@ -767,6 +769,11 @@ return function(impl, caller, args)
   end
   while count > 0 and values[count] == nil do count = count - 1 end
   local f = impl[name]
+  if caller == nil then
+    -- a traced method is a callable table
+    if f == nil then error(("service method `%s` is not implemented"):format(name), 0) end
+    return settle(name, table.pack(f(impl, table.unpack(values, 1, count))))
+  end
   if type(f) ~= "function" then error(("service method `%s` is not implemented"):format(name), 0) end
   return settle(name, table.pack(f(impl, caller, table.unpack(values, 1, count))))
 end

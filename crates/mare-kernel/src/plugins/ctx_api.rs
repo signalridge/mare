@@ -50,7 +50,7 @@ async fn call_service_raw(
                 }
             }
         };
-        match kernel.call_service_export(caller, &name, &method, arguments, cancel).await {
+        match kernel.call_service_export(caller, None, &name, &method, arguments, cancel).await {
             Ok(value) => Ok((true, mare_shared::lua::json_to_lua_lossless(&lua, &value)?)),
             Err(error) => Ok((false, crate::dispatch::service_rpc::error_value(&lua, &error)?)),
         }

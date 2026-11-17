@@ -665,3 +665,44 @@ end}
     drop(peer);
     client.shutdown_and_wait();
 }
+
+/// `services.call` on a mare.Service's typed JSON method: the bridge calls the method with its
+/// arguments after self (no caller argument), on the service as the connection reads it, so
+/// `self.ctx` is the connection's fiber, not the provider (CK-3).
+#[test]
+fn services_call_reaches_a_mare_service_method_as_the_connection() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    std::fs::create_dir_all(home.join("config/plugins")).unwrap();
+    std::fs::write(
+        home.join("config/plugins/svc-probe.lua"),
+        r#"return {name="svc-probe",provide={"svc-probe"},contracts={["svc-probe"]={methods={echo={doc="echo",expose="both",
+    params={type="object",properties={text={type="string"}},required={"text"},additionalProperties=false},
+    order={"text"},result={type="object"}}}}},apply=function(ctx)
+    local lib = require("mare_lib")
+    lib.service(ctx, "svc-probe", {echo=function(_, caller, text)
+        return {text=text, caller=lib.caller_name(caller) or "", }
+    end})
+end}
+"#,
+    )
+    .unwrap();
+    let faux = root.path().join("faux.json");
+    std::fs::write(&faux, "[]").unwrap();
+    let env = std::collections::BTreeMap::from([
+        ("MARE_HOME".to_string(), home.display().to_string()),
+        ("MARE_FAUX_SCRIPT".to_string(), faux.display().to_string()),
+        ("MARE_CORDIS_TREE".to_string(), "1".to_string()),
+    ]);
+    let mut client = crate::common::rpc::RpcClient::spawn(
+        &["--rpc", "--yolo", "--model", "faux/echo", "--no-session"],
+        &env,
+        root.path(),
+    );
+    client.call("initialize", json!({ "capabilities": { "services": true } }));
+    let value = client
+        .call("services.call", json!({ "service": "svc-probe", "method": "echo", "arguments": { "text": "hi" } }));
+    assert_eq!(value["text"], json!("hi"), "{value}");
+    assert_ne!(value["caller"], json!("svc-probe"), "the method ran as the provider: {value}");
+    client.shutdown_and_wait();
+}

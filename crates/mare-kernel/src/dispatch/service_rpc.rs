@@ -73,6 +73,15 @@ pub(crate) fn parse_options(lua: &mlua::Lua, name: &str, options: Option<Table>)
     Ok(ProvideOptions { contract, unconfined })
 }
 
+/// `(implementation, name, reader) -> is_service, receiver`: see `export_receiver`.
+const EXPORT_RECEIVER: &str = r#"
+local impl, name, reader = ...
+local ok, cordis = pcall(require, "cordis")
+if not (ok and cordis.Service.is(impl)) then return false, nil end
+if reader == nil then return true, impl end
+return true, reader:get(name)
+"#;
+
 impl ServiceExports {
     /// Derive one JSON adapter per remote contract method. The schemas were validated when the
     /// contract was parsed; nothing here reads the provider implementation.
@@ -335,9 +344,14 @@ impl Kernel {
 
     /// Invoke one JSON export with the same caller identity for Lua and RPC.
     /// Dropping/cancelling the call closes its Lua thread with the inherited execution context.
+    /// `reader` is the caller's cordis ctx on the tree: a mare.Service provider is called on the
+    /// service as `reader:get(name)` returns it, so `self.ctx` in the method is the caller (CK-3).
+    /// Without one (a Ctx userdata caller), a mare.Service method runs on the published instance,
+    /// `self.ctx` being the provider.
     pub async fn call_service_export(
         &self,
         caller: AnyUserData,
+        reader: Option<Value>,
         name: &str,
         method: &str,
         arguments: Json,
@@ -372,6 +386,7 @@ impl Kernel {
         }
         // checked as it was sent: a Lua caller (ctx:call_service) shaped its empty tables already
         definition.arguments.validate(&arguments).map_err(ServiceCallError::Arguments)?;
+        let (implementation, caller_argument) = self.export_receiver(name, implementation, reader, &caller)?;
         let arguments = mare_shared::lua::json_to_lua_lossless(self.lua(), &arguments)?;
         let context = mare_shared::exec_ctx::current(self.lua());
         let thread = Rc::new(RefCell::new(None));
@@ -387,7 +402,7 @@ impl Kernel {
             _ = cancel.cancelled() => return Err(ServiceCallError::Cancelled),
             _ = caller_cancel.cancelled() => return Err(ServiceCallError::CallerDisposed),
             _ = provider_cancel.cancelled() => return Err(ServiceCallError::Unavailable),
-            result = mare_shared::lua::call_async::<(bool, Value)>(self.lua(), &definition.invoke, (bind,definition.handler,implementation,caller.clone(),arguments)) => result?,
+            result = mare_shared::lua::call_async::<(bool, Value)>(self.lua(), &definition.invoke, (bind,definition.handler,implementation,caller_argument,arguments)) => result?,
         };
         let result = match result {
             (true, value) => value,
@@ -408,6 +423,29 @@ impl Kernel {
         };
         definition.response.validate(&json!({"value":result})).map_err(ServiceCallError::Result)?;
         Ok(result)
+    }
+
+    /// The receiver of an export call and the caller argument its adapter passes: a mare.Service
+    /// is read through `reader` (traced, `self.ctx` = the caller) and takes no caller argument;
+    /// any other provider keeps `impl.method(impl, caller, ...)`.
+    fn export_receiver(
+        &self,
+        name: &str,
+        implementation: Value,
+        reader: Option<Value>,
+        caller: &AnyUserData,
+    ) -> Result<(Value, Value), ServiceCallError> {
+        let receiver: Function =
+            self.lua().load(EXPORT_RECEIVER).set_name("=service-export-receiver").into_function()?;
+        let (service, traced): (bool, Value) = receiver.call((implementation.clone(), name, reader))?;
+        if !service {
+            return Ok((implementation, Value::UserData(caller.clone())));
+        }
+        match traced {
+            // the provider is no longer visible from the caller's ctx
+            Value::Nil => Err(ServiceCallError::Unavailable),
+            traced => Ok((traced, Value::Nil)),
+        }
     }
 
     /// The contract entry of a method the selected provider exports to JSON callers.
