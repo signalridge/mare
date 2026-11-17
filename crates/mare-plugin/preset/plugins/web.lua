@@ -2,7 +2,7 @@
 return {
 	name = "web",
 	provide = { "web" },
-	inject = { "tools" },
+	inject = { "tools", "bus" },
 	config_schema = {
 		web_search = {
 			type = "enum",

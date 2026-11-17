@@ -69,11 +69,11 @@ return function(ctx, cfg, svc)
 			for token in pairs(entry.calls) do
 				token:cancel()
 			end
-			ctx:emit("web/providers-changed", { kind = kind, id = entry.id, action = "removed" })
+			ctx.bus:emit("web/providers-changed", { kind = kind, id = entry.id, action = "removed" })
 		end
 		dispose = require("mare_lib").owned(caller, dispose, "web " .. kind .. " " .. entry.id)
 		entry.dispose = dispose
-		ctx:emit("web/providers-changed", { kind = kind, id = entry.id, action = "added" })
+		ctx.bus:emit("web/providers-changed", { kind = kind, id = entry.id, action = "added" })
 		return dispose
 	end
 	function service.register_search(_, caller, backend)
