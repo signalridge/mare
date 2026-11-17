@@ -13,7 +13,7 @@ function M.observe(ctx)
 			if revision == nil then
 				return
 			end
-			ctx:emit("projection/changed", { revision = revision })
+			ctx.bus:emit("projection/changed", { revision = revision })
 		end
 	end)
 end

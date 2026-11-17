@@ -84,7 +84,7 @@ return function(D)
 		local function evidence()
 			return raw.sandbox_denials and clone_json(raw.sandbox_denials) or nil
 		end
-		program = ctx:waterfall("tool/program-result", program, clone_json(call), table.copy(operation)) or program
+		program = ctx.bus:waterfall("tool/program-result", program, clone_json(call), table.copy(operation)) or program
 		program = validate(detach(program), definition)
 		program.sandbox_denials = evidence()
 		local display = detach(program)
@@ -127,7 +127,7 @@ return function(D)
 		end
 		display.value = nil -- canonical data is not a model/log payload
 		local previous = display
-		display = ctx:waterfall("tool/after", display, clone_json(call), table.copy(operation)) or display
+		display = ctx.bus:waterfall("tool/after", display, clone_json(call), table.copy(operation)) or display
 		if type(display) == "string" then
 			previous.content = display
 			display = previous
@@ -138,7 +138,8 @@ return function(D)
 		retention.audience = opts.audience or "model"
 		retention.max_bytes = math.min(cfg.max_bytes, operation.max_bytes or cfg.max_bytes)
 		retention.max_lines = cfg.max_lines
-		local wf_ok, wf_res = pcall(ctx.waterfall_checked, ctx, "tool/result", display, clone_json(call), retention)
+		local wf_ok, wf_res =
+			pcall(ctx.bus.waterfall_checked, ctx.bus, "tool/result", display, clone_json(call), retention)
 		if not wf_ok then
 			pcall(ctx.log, ctx, "warn", ("tool/result post-processing failed: %s"):format(tostring(wf_res)))
 			display = {

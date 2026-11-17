@@ -33,11 +33,11 @@ return function(D)
 			entry.active = false
 			entries[entry.sequence] = nil
 			tools:invalidate(ctx)
-			ctx:emit("tools/executors-changed", { id = id, kind = "removed", api_version = 1 })
+			ctx.bus:emit("tools/executors-changed", { id = id, kind = "removed", api_version = 1 })
 		end
 		remove = require("mare_lib").owned(caller, remove, "executor " .. id)
 		tools:invalidate(ctx)
-		ctx:emit("tools/executors-changed", { id = id, kind = "registered", api_version = 1 })
+		ctx.bus:emit("tools/executors-changed", { id = id, kind = "registered", api_version = 1 })
 		return remove
 	end
 	function tools.executor(_, caller, exposure)

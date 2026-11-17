@@ -31,6 +31,7 @@ return {
 		end,
 	},
 	provide = { "tools" },
+	inject = { "bus" },
 	config_schema = {
 		edit_mode = {
 			type = "enum",

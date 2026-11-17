@@ -309,7 +309,7 @@ return function(D)
 				end
 			end
 		end
-		ctx:emit("working-directory/change", { from = from, to = dir, reason = reason })
+		ctx.bus:emit("working-directory/change", { from = from, to = dir, reason = reason })
 	end
 	--- cwd() -> the directory the next bash command starts in
 	function tools.cwd(_, _)

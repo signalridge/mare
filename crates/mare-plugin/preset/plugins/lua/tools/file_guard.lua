@@ -56,7 +56,7 @@ return function(D)
 	end
 	local function record(path, obs)
 		observed[obs_key(path)] = obs
-		ctx:emit("fs/observed", { path = path, observation = obs })
+		ctx.bus:emit("fs/observed", { path = path, observation = obs })
 	end
 
 	--- observe(path, data?) — record that the agent has seen `path` now (data = its content
