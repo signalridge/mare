@@ -212,8 +212,8 @@ async fn tool_schema_registration_and_snapshots_fail_closed() {
             }, required = { "item" } }, execute = function() RAN = RAN + 1 return "ran" end }
             T:register("strict_probe", def)
             local generation = T:generation()
-            local a, ea = pcall(T.register, T, C, "strict_probe", { parameters = { type = "object", properties = { x = { format = "uuid" } } }, execute = function() end })
-            local b = pcall(T.register, T, C, "missing_probe", { execute = function() end })
+            local a, ea = pcall(T.register, T, "strict_probe", { parameters = { type = "object", properties = { x = { format = "uuid" } } }, execute = function() end })
+            local b = pcall(T.register, T, "missing_probe", { execute = function() end })
             local intact = T:generation() == generation and T:get("missing_probe") == nil
             def.parameters.properties.item.properties.n.type = "string"
             local exposed = T:get("strict_probe")
@@ -273,7 +273,7 @@ async fn original_schema_and_order_hint_are_validated_before_copying() {
         let (static_rejected, dynamic_rejected, hints_rejected, preserved): (bool, bool, bool, bool) = policy_eval(r#"
             local generation = T:generation()
             local function register(name, params, order)
-                return pcall(T.register, T, C, name, { parameters = params, param_order = order, execute = function() end })
+                return pcall(T.register, T, name, { parameters = params, param_order = order, execute = function() end })
             end
             local bad_annotation = { type = "object", ["x-mare-order"] = false }
             local bad_meta = setmetatable({ type = "object" }, {})
@@ -284,7 +284,7 @@ async fn original_schema_and_order_hint_are_validated_before_copying() {
             local e = register("bad_order_sparse", function() return { type = "object" } end, { [1] = "a", [3] = "b" })
             local before_dynamic = T:generation() == generation
             local registered = register("bad_dynamic", function() return bad_annotation end, { "a" })
-            local dynamic_ok = pcall(T.definitions, T, nil, {}, { "bad_dynamic" })
+            local dynamic_ok = pcall(T.definitions, T, {}, { "bad_dynamic" })
             local hint = { "a" }
             local good = register("good_order", { type = "object", properties = { a = { type = "string" } } }, hint)
             hint[1] = "changed"
@@ -309,7 +309,7 @@ async fn tool_shadow_is_revoked_with_its_parent_and_approval_does_not_transfer()
             local nested = T:get("shadow_probe")
             nested.description = "nested"
             T:shadow("shadow_probe", nested)
-            local stale = pcall(T.shadow, T, C, "shadow_probe", copy)
+            local stale = pcall(T.shadow, T, "shadow_probe", copy)
             local declarations = T:definitions({}, { "shadow_probe" })
             local bound = T:bind_declarations(declarations)
             local generation = T:generation()

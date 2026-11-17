@@ -1201,6 +1201,28 @@ function M.follow(ctx, name)
 	end
 end
 
+--- Follow several optional services at once (`M.follow` for each): returns a table whose field
+--- `<name>` reads the service while it is up and nil otherwise. Set up once in `apply`; reads on
+--- each call (`svc.session`, not a cached local) so a service that goes or is replaced is seen.
+---@param ctx table the plugin's ctx (in `apply`)
+---@param names string[]
+---@return table<string, table|nil>
+function M.followers(ctx, names)
+	local get = {}
+	for _, name in ipairs(names) do
+		get[name] = M.follow(ctx, name)
+	end
+	return setmetatable({}, {
+		__index = function(_, name)
+			local g = get[name]
+			return g and g() or nil
+		end,
+		__newindex = function()
+			error("followed services are read-only", 2)
+		end,
+	})
+end
+
 --- Whether `v` can be called: a function, or a callable table. A service's method read through
 --- the tracking proxy of a cordis Service (batch-10 CK-3) is a callable table, not a function, so
 --- an optional-method check on a service uses this instead of `type(v) == "function"`.

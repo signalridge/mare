@@ -15,7 +15,7 @@ async fn partial_protection_does_not_accept_deny_read() {
             let content: String = eval(&h, r#"
               local spec = { level = "workspace-write", network = true, deny_read = { "secret" },
                 accept_partial = ACCEPT_READ and { "fs_protect", "fs_deny_read" } or { "fs_protect" } }
-              local ok, r = pcall(T.execute, T, nil, { id = "combined", name = "bash", arguments = { command = "printf ok > combined-marker" } }, { sandbox = spec })
+              local ok, r = pcall(T.execute, T, { id = "combined", name = "bash", arguments = { command = "printf ok > combined-marker" } }, { sandbox = spec })
               return tostring(ok and r.content or r)
             "#).await;
             assert!(content.contains("fs_deny_read"), "{content}");

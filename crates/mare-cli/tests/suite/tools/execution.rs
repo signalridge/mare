@@ -37,14 +37,14 @@ async fn disposing_a_tools_owner_cancels_its_calls_in_flight() {
     local(async {
         let env = TestEnv::new().await;
         let h = host(&env).await;
-        let owner = mare_kernel::root_ctx(&h.kernel).unwrap();
-        let owner_id = owner.borrow::<mare_kernel::Ctx>().unwrap().id;
-        global(&h, "O", owner);
         exec(
             &h,
             r#"
+            -- the owner is a child fiber of the test ctx: the tool is an effect of it
+            OWNER = C:plugin({ name = "stubborn-owner", apply = function(ctx) OWNER_CTX = ctx end })
+            while not OWNER_CTX do mare.task.sleep(5) end
             -- ignores its cancel token: cut off after the grace period
-            T:register(O, "stubborn", { description = "x", parameters = { type = "object", properties = {} },
+            OWNER_CTX:get("tools"):register("stubborn", { description = "x", parameters = { type = "object", properties = {} },
                 side_effect = "read", idempotent = true,
                 execute = function() STARTED = true; while true do mare.task.sleep(50) end end })
             STARTED, RESULT = false, nil
@@ -57,7 +57,7 @@ async fn disposing_a_tools_owner_cancels_its_calls_in_flight() {
             async move { eval::<bool>(&h, "return STARTED").await }
         })
         .await;
-        h.kernel.dispose_ctx(owner_id).await;
+        exec(&h, "OWNER:dispose()").await;
         wait_until(WAIT_SECS, "in-flight call to be cancelled", || {
             let h = h.clone();
             async move { eval::<bool>(&h, "return RESULT ~= nil and RESULT.cancelled == true").await }

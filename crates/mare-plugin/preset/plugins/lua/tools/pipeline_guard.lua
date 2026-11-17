@@ -224,7 +224,7 @@ return function(D, projection)
 				end
 				local permission_constraints, permission_scope, effective_permissions, approval_constraints, approval_sandbox, projection_authorization
 				if verdict.decision == "ask" then
-					local service = ctx:inject("permissions")
+					local service = D.svc.permissions
 					if service and service.describe_request then
 						verdict.requested_permissions, verdict.permission_scope =
 							service:describe_request(frozen, expected_binding)
@@ -350,7 +350,7 @@ return function(D, projection)
 								and "turn"
 							or nil
 						)
-					local permission_service = ctx:inject("permissions")
+					local permission_service = D.svc.permissions
 					local constrained_permissions = a.permissions ~= nil
 						or (
 							a.permission_constraints ~= nil
@@ -405,7 +405,7 @@ return function(D, projection)
 					ctx:emit_local("tool/approval-result", approval_event)
 					ctx:emit("tool/approval-result", mare.approvals.public_result(approval_event))
 					if a.decision == "unavailable" then
-						local session = ctx:inject("session")
+						local session = D.svc.session
 						if session then
 							pcall(session.record, session, "approval/unavailable", {
 								call_id = call.id,
@@ -448,7 +448,7 @@ return function(D, projection)
 					-- ceiling, like the main agent's (decided host-side, SPEC §5.9 part six)
 					mare.agent.rule_lift(frozen, info)
 				end
-				local permissions = ctx:inject("permissions")
+				local permissions = D.svc.permissions
 				if info.permission_request then
 					assert(
 						permissions and permissions.resolve_request,

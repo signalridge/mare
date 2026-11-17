@@ -2,9 +2,11 @@
 local M = {}
 function M.observe(ctx)
 	local changes = mare.projection.subscribe()
-	ctx:on_dispose(function()
-		changes:close()
-	end)
+	ctx:effect(function()
+		return function()
+			changes:close()
+		end
+	end, "projection subscription")
 	ctx:spawn(function()
 		while true do
 			local revision = changes:recv()

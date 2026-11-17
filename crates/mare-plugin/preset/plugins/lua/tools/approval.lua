@@ -17,9 +17,9 @@ return function(D)
 	--- the policy version: policy, sandbox, and host config/plugin reload state
 	local function policy_version()
 		local reload = mare.reload_version and mare.reload_version() or ""
-		local permissions = ctx:inject("permissions")
+		local permissions = D.svc.permissions
 		local revision = permissions and permissions.policy_revision and permissions:policy_revision() or 0
-		local approvals = ctx:inject("approvals")
+		local approvals = D.svc.approvals
 		local approval_version = approvals and approvals:version() or "disabled"
 		return tostring(policy_gen)
 			.. ":"
@@ -261,7 +261,7 @@ return function(D)
 			-- receive their own call.schema copy and cannot rewrite what the reviewer sees.
 			local review_call = copy(call)
 			review_call.schema = mare.projection.project(copy(declaration))
-			local service = ctx:inject("approvals")
+			local service = D.svc.approvals
 			local policy
 			local function check_policy()
 				policy = ctx:policy("tool/approval", copy(review_call), copy(info), copy(verdict), cancel)
@@ -303,7 +303,7 @@ return function(D)
 				info = info,
 				verdict = verdict,
 				schema = mare.projection.project(copy(declaration)),
-				history = ctx:inject("agent") and ctx:inject("agent"):messages() or {},
+				history = D.svc.agent and D.svc.agent:messages() or {},
 			}, check_policy, answer, cancel)
 		end)
 		if cancel and cancel:is_cancelled() then

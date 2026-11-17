@@ -298,7 +298,7 @@ async fn pi_anthropic_preserves_initial_content_from_content_block_start() {
             vec![Step::Raw(Resp::sse(sse)), Step::Reply(vec![Part::Text("done".into())])],
             json!({}),
             Some(
-                r#"T:register(C, "ping", {
+                r#"T:register("ping", {
                        description = "ping",
                        parameters = { type = "object" },
                        execute = function() return "pong" end,
@@ -438,7 +438,7 @@ async fn pi_responses_malformed_final_tool_arguments_discards_prefix_and_reports
             json!({}),
             Some(
                 r#"RAN = 0
-                   T:register(C, "edit_doc", {
+                   T:register("edit_doc", {
                        description = "edit",
                        parameters = { type = "object", properties = { path = { type = "string" }, content = { type = "string" } } },
                        execute = function() RAN = RAN + 1 return "edited" end,
@@ -494,7 +494,7 @@ async fn pi_streaming_tool_arguments_large_escaped_payload_across_deltas() {
             vec![Step::Raw(Resp::sse(sse)), Step::Reply(vec![Part::Text("written".into())])],
             json!({}),
             Some(
-                r#"T:register(C, "write_doc", {
+                r#"T:register("write_doc", {
                        description = "write",
                        parameters = { type = "object", properties = { path = { type = "string" }, content = { type = "string" } } },
                        execute = function(args) return args.path .. ":" .. tostring(#args.content) end,

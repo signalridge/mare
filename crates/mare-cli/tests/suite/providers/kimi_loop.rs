@@ -137,7 +137,7 @@ async fn parallel_batch_fast_sibling_does_not_abort_slow_sibling() {
             FAST_DONE, SLOW_STARTED, SLOW_CANCELLED = false, false, nil
             local gate_tx, gate_rx = mare.task.channel()
             RELEASE_SLOW = gate_tx
-            T:register(C, "fast_tool", {
+            T:register("fast_tool", {
                 description = "fast",
                 parameters = { type = "object", properties = {} },
                 readonly = true,
@@ -146,7 +146,7 @@ async fn parallel_batch_fast_sibling_does_not_abort_slow_sibling() {
                     return "fast result"
                 end,
             })
-            T:register(C, "slow_tool", {
+            T:register("slow_tool", {
                 description = "slow",
                 parameters = { type = "object", properties = {} },
                 readonly = true,
@@ -251,7 +251,7 @@ async fn steer_mid_tool_batch_skips_remaining_tools_and_injects_before_next_requ
             T1_STARTED, T2_RUNS = false, 0
             local tx, rx = mare.task.channel()
             RELEASE_T1 = tx
-            T:register(C, "t1", {
+            T:register("t1", {
                 description = "t1",
                 parameters = { type = "object", properties = {} },
                 execute = function()
@@ -260,7 +260,7 @@ async fn steer_mid_tool_batch_skips_remaining_tools_and_injects_before_next_requ
                     return "t1 ok"
                 end,
             })
-            T:register(C, "t2", {
+            T:register("t2", {
                 description = "t2",
                 parameters = { type = "object", properties = {} },
                 execute = function()
@@ -323,7 +323,7 @@ async fn steer_and_follow_up_queued_together_respect_insertion_points() {
             WORK_STARTED = false
             local tx, rx = mare.task.channel()
             RELEASE_WORK = tx
-            T:register(C, "work", {
+            T:register("work", {
                 description = "work",
                 parameters = { type = "object", properties = {} },
                 execute = function()
@@ -492,7 +492,7 @@ async fn post_abort_during_tool_execution_records_results_once_and_resumes_clean
             &h,
             r#"
             WORK_CALLS, SECOND_STARTED = 0, false
-            T:register(C, "work", {
+            T:register("work", {
                 description = "work",
                 parameters = { type = "object", properties = {} },
                 execute = function(_, tctx)
@@ -537,7 +537,7 @@ async fn post_abort_during_tool_execution_records_results_once_and_resumes_clean
         let h = scripted_host(&mut env, &mock, json!({ "retry_base_ms": 1 }), true).await;
         exec(
             &h,
-            r#"T:register(C, "work", {
+            r#"T:register("work", {
                 description = "work",
                 parameters = { type = "object", properties = {} },
                 execute = function() return "ok" end,
@@ -685,7 +685,7 @@ async fn tool_stopping_turn_with_terminate_skips_further_steps() {
             &h,
             r#"
             STOPPER_RUNS = 0
-            T:register(C, "stopper", {
+            T:register("stopper", {
                 description = "stopper",
                 parameters = { type = "object", properties = {} },
                 execute = function()

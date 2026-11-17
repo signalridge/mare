@@ -141,7 +141,7 @@ return function(D)
 		if not desc or desc == "" then
 			desc = mare.text.trunc_width((string.gsub(a.command or "", "%s+", " ")), 60)
 		end
-		local job, err = J.start(J, ctx, {
+		local job, err = J:start({
 			kind = "bash",
 			description = desc,
 			cmd = prog,
@@ -206,7 +206,7 @@ return function(D)
 		fg_commands = fg_commands - 1
 		if st and st.cancelled and st.state ~= "exited" then
 			-- the tool call itself was cancelled (Esc): the command goes with it
-			J.kill(J, ctx, job.id, "cancelled")
+			J:kill(job.id, "cancelled")
 			local r = h:read({ max_bytes = cfg.bash_read_bytes })
 			local out, binary = clean_output(r.text or "")
 			return bash_result(a, {
@@ -221,7 +221,7 @@ return function(D)
 		if not st or st.state ~= "exited" then
 			-- outlived the timeout, went silent or was sent away: keep it running as a
 			-- background job
-			J.background(J, ctx, job.id)
+			J:background(job.id)
 			local r = h:read({ max_bytes = cfg.bash_read_bytes })
 			local out = clean_output(r.text or "")
 			local head
@@ -303,7 +303,7 @@ return function(D)
 			)
 			if not ok or not saved then
 				local message = "Working directory change was not saved: " .. tostring(ok and err or saved)
-				ctx:log("warn", message)
+				mare.log("warn", message)
 				if ui and ui.notify then
 					pcall(ui.notify, message, "warning")
 				end

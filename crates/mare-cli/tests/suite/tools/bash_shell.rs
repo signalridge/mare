@@ -416,15 +416,15 @@ async fn bash_validates_timeout_and_hides_jobs_when_jobs_disabled() {
         let (desc, has_bg_prop, err_bg, err_zero, err_huge): (String, bool, bool, bool, bool) = eval(
             &h,
             r#"
-            local defs = T:definitions(nil, { name = "m" })
+            local defs = T:definitions({ name = "m" })
             local bash_def
             for _, d in ipairs(defs) do
                 if d.name == "bash" then bash_def = d break end
             end
             local has_bg = bash_def.parameters.properties.run_in_background ~= nil
-            local r_bg = T:execute(nil, { id = "b1", name = "bash", arguments = { command = "echo hi", run_in_background = true } }, {})
-            local r_zero = T:execute(nil, { id = "b2", name = "bash", arguments = { command = "echo hi", timeout_ms = 0 } }, {})
-            local r_huge = T:execute(nil, { id = "b3", name = "bash", arguments = { command = "echo hi", timeout_ms = 999999999 } }, {})
+            local r_bg = T:execute({ id = "b1", name = "bash", arguments = { command = "echo hi", run_in_background = true } }, {})
+            local r_zero = T:execute({ id = "b2", name = "bash", arguments = { command = "echo hi", timeout_ms = 0 } }, {})
+            local r_huge = T:execute({ id = "b3", name = "bash", arguments = { command = "echo hi", timeout_ms = 999999999 } }, {})
             return bash_def.description, has_bg, r_bg.is_error == true, r_zero.is_error == true, r_huge.is_error == true
             "#,
         )

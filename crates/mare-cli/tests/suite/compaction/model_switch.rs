@@ -810,7 +810,7 @@ async fn committed_context_publication_failure_blocks_work_until_resume() {
 
             exec(
                 &h,
-                r#"pcall(T.execute, T, nil, {id="blocked-publication", name="publication-effect", arguments={}}, {
+                r#"pcall(T.execute, T, {id="blocked-publication", name="publication-effect", arguments={}}, {
                 approve=function() return {decision="allow"} end})"#,
             )
             .await;

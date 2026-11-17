@@ -455,7 +455,7 @@ async fn terminate_tool_preserves_stopping_and_follow_up_across_step_ready() {
         let result_json: String = eval(
             &h,
             r#"
-            T:register(C, "term_probe", {
+            T:register("term_probe", {
                 description = "terminating probe",
                 parameters = { type = "object", properties = {} },
                 execute = function()

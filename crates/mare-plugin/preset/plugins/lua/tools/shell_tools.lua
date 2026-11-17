@@ -79,7 +79,7 @@ return function(D)
 	if want_ps then
 		ps_cfg, ps_err = mare.proc.powershell()
 		if not ps_cfg and cfg.powershell ~= "auto" then
-			ctx:log("warn", "powershell tool unavailable: " .. tostring(ps_err))
+			mare.log("warn", "powershell tool unavailable: " .. tostring(ps_err))
 		end
 	end
 	local function ps_command(cmd)
@@ -100,7 +100,7 @@ return function(D)
 				snippet = "Execute PowerShell commands (Get-ChildItem, Select-String, etc.)",
 				guidelines = function()
 					local g = { "Use PowerShell syntax and cmdlets in the powershell tool." }
-					if ctx:service("jobs") ~= nil then
+					if D.svc.jobs ~= nil then
 						g[#g + 1] =
 							"Use run_in_background for long-running commands; you are notified when they finish."
 					end
@@ -108,7 +108,7 @@ return function(D)
 				end,
 				description = function()
 					local base = "Execute a PowerShell command in the working directory (" .. ps_cfg.path .. "). "
-					if ctx:service("jobs") ~= nil then
+					if D.svc.jobs ~= nil then
 						return base .. "Same output limits, timeout_ms and run_in_background behaviour as bash."
 					end
 					return base .. "Same output limits and timeout_ms behaviour as bash."
@@ -125,7 +125,7 @@ return function(D)
 				end,
 				execute = function(a, t)
 					local a2 = with_workdir(a, t and t.cwd)
-					local J = ctx:service("jobs")
+					local J = D.svc.jobs
 					if J then
 						return bash_job(J, a2, t, ps_command)
 					end
@@ -135,8 +135,8 @@ return function(D)
 		end
 		local remove_ps = tools.register(tools, ctx, "powershell", ps_def(true))
 		ctx:on("app/ready", function()
-			if ctx:service("jobs") == nil then
-				if type(remove_ps) == "function" then
+			if D.svc.jobs == nil then
+				if require("mare_lib").callable(remove_ps) then
 					pcall(remove_ps)
 				end
 				remove_ps = tools.register(tools, ctx, "powershell", ps_def(false))
@@ -153,7 +153,7 @@ return function(D)
 				snippet = "Execute bash commands (ls, rg, fd, etc.)",
 				guidelines = function()
 					local g = { "Use bash for file operations like ls, rg, fd." }
-					if ctx:service("jobs") ~= nil then
+					if D.svc.jobs ~= nil then
 						g[#g + 1] =
 							"Use run_in_background for long-running commands (servers, watchers, long builds); you are notified when they finish."
 					end
@@ -167,7 +167,7 @@ return function(D)
 						.. ", max "
 						.. cfg.bash_max_timeout_ms
 						.. "); "
-					if ctx:service("jobs") ~= nil then
+					if D.svc.jobs ~= nil then
 						return head
 							.. "a command still running then keeps running as a background job. "
 							.. "run_in_background = true returns a job id at once (read output with job_output, write input with job_write). "
@@ -189,7 +189,7 @@ return function(D)
 				end,
 				execute = function(a, t)
 					return bash_with_cwd(a, t, function(a2, t2)
-						local J = ctx:service("jobs")
+						local J = D.svc.jobs
 						if J then
 							return bash_job(J, a2, t2)
 						end
@@ -214,8 +214,8 @@ return function(D)
 		end
 		local remove_bash = tools.register(tools, ctx, "bash", bash_def(true))
 		ctx:on("app/ready", function()
-			if ctx:service("jobs") == nil then
-				if type(remove_bash) == "function" then
+			if D.svc.jobs == nil then
+				if require("mare_lib").callable(remove_bash) then
 					pcall(remove_bash)
 				end
 				remove_bash = tools.register(tools, ctx, "bash", bash_def(false))

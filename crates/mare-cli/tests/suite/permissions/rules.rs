@@ -1176,7 +1176,7 @@ async fn powershell_and_bash_workdir_enter_permission_rules_and_approval_cache()
             r#"
             -- Test `bash` with `workdir` through T:execute (which runs tools/pipeline.lua).
             local asked_a2 = false
-            T:execute(nil, { id = "b-a2", name = "bash", arguments = {
+            T:execute({ id = "b-a2", name = "bash", arguments = {
                 command = "mytool run", workdir = DIR_A, sandbox_permissions = "all", justification = "test"
             } }, {
                 approve = function()
@@ -1187,7 +1187,7 @@ async fn powershell_and_bash_workdir_enter_permission_rules_and_approval_cache()
 
             local asked_b = false
             local seen_cwd_b
-            T:execute(nil, { id = "b-b", name = "bash", arguments = {
+            T:execute({ id = "b-b", name = "bash", arguments = {
                 command = "mytool run", workdir = DIR_B, sandbox_permissions = "all", justification = "test"
             } }, {
                 approve = function(ev)
@@ -1197,23 +1197,23 @@ async fn powershell_and_bash_workdir_enter_permission_rules_and_approval_cache()
                 end,
             })
 
-            assert(T:get(nil, "powershell") ~= nil, "powershell tool must be enabled in test")
+            assert(T:get("powershell") ~= nil, "powershell tool must be enabled in test")
             local ps_asked_a = false
-            T:execute(nil, { id = "ps-a", name = "powershell", arguments = { command = "mytool run", workdir = DIR_A } }, {
+            T:execute({ id = "ps-a", name = "powershell", arguments = { command = "mytool run", workdir = DIR_A } }, {
                 approve = function() ps_asked_a = true; return { decision = "deny", source = "user" } end,
             })
             local ps_a_first = ps_asked_a and "ask" or "allow"
 
             -- Approve `mytool check; pwd` in DIR_A for session, assert it actually ran in DIR_A and cached the approval.
             local ps_c1_asked = false
-            local ps_c1_res = T:execute(nil, { id = "ps-c1", name = "powershell", arguments = { command = "mytool check; pwd", workdir = DIR_A } }, {
+            local ps_c1_res = T:execute({ id = "ps-c1", name = "powershell", arguments = { command = "mytool check; pwd", workdir = DIR_A } }, {
                 approve = function()
                     ps_c1_asked = true
                     return { decision = "allow_session", source = "user" }
                 end,
             })
             local ps_c1_again_asked = false
-            T:execute(nil, { id = "ps-c1-again", name = "powershell", arguments = { command = "mytool check; pwd", workdir = DIR_A } }, {
+            T:execute({ id = "ps-c1-again", name = "powershell", arguments = { command = "mytool check; pwd", workdir = DIR_A } }, {
                 approve = function()
                     ps_c1_again_asked = true
                     return { decision = "deny", source = "user" }
@@ -1223,7 +1223,7 @@ async fn powershell_and_bash_workdir_enter_permission_rules_and_approval_cache()
             -- Verify DIR_B still asks and sees DIR_B as ev.cwd.
             local ps_asked_b = false
             local ps_b_cwd = ""
-            T:execute(nil, { id = "ps-c2", name = "powershell", arguments = { command = "mytool check; pwd", workdir = DIR_B } }, {
+            T:execute({ id = "ps-c2", name = "powershell", arguments = { command = "mytool check; pwd", workdir = DIR_B } }, {
                 approve = function(ev)
                     ps_asked_b = true
                     ps_b_cwd = tostring(ev.cwd)
@@ -1271,7 +1271,7 @@ async fn bash_workdir_launches_shell_in_frozen_cwd_not_mare_cwd() {
             &h,
             r#"
             local asked_a = false
-            local res_a = T:execute(nil, { id = "pwd-a", name = "bash", arguments = {
+            local res_a = T:execute({ id = "pwd-a", name = "bash", arguments = {
                 command = "pwd", workdir = DIR_A, sandbox_permissions = "all", justification = "test"
             } }, {
                 approve = function()
@@ -1282,7 +1282,7 @@ async fn bash_workdir_launches_shell_in_frozen_cwd_not_mare_cwd() {
 
             local asked_b = false
             local seen_cwd_b = ""
-            T:execute(nil, { id = "pwd-b", name = "bash", arguments = {
+            T:execute({ id = "pwd-b", name = "bash", arguments = {
                 command = "pwd", workdir = DIR_B, sandbox_permissions = "all", justification = "test"
             } }, {
                 approve = function(ev)
@@ -1328,7 +1328,7 @@ async fn persistent_bash_refuses_when_shell_cwd_changes_while_waiting_for_lock()
             local res1
             local done1, done2 = false, false
             mare.task.spawn(function()
-                res1 = T:execute(nil, {
+                res1 = T:execute({
                     id = "c1",
                     name = "bash",
                     arguments = {
@@ -1349,7 +1349,7 @@ async fn persistent_bash_refuses_when_shell_cwd_changes_while_waiting_for_lock()
             local prepared2 = false
             local res2
             mare.task.spawn(function()
-                res2 = T:execute(nil, {
+                res2 = T:execute({
                     id = "c2",
                     name = "bash",
                     arguments = { command = "printf 'RAN_IN:%s' \"$(pwd -P)\"" },

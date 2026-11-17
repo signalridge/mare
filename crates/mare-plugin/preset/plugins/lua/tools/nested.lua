@@ -13,7 +13,7 @@ return function(D)
 			or nil
 		local alive, sequence, fault = true, 0, nil
 		local parent_route_snapshot = parent_opts and parent_opts.route_snapshot or nil
-		local session = ctx:inject("session")
+		local session = D.svc.session
 		---@type {id: string, generation: string, ephemeral?: boolean}|nil
 		local owner = session and session:info() or nil
 		local ephemeral = (session and session:info().ephemeral) or (mare.args and mare.args.no_session)

@@ -29,10 +29,10 @@ return function(D)
 			return route_or_err, call
 		end
 		local route_desc = route_or_err
-		local session_svc = ctx:inject("session")
+		local session_svc = D.svc.session
 		local session = session_svc and session_svc:info() or {}
 		local retention_max_bytes = cfg.max_bytes
-		local llm_svc = ctx:inject("llm")
+		local llm_svc = D.svc.llm
 		local model = llm_svc and llm_svc:current()
 		local model_policy = model and model.truncation
 		if model_policy and model_policy.limit then
@@ -184,7 +184,7 @@ return function(D)
 		if timeout == nil then
 			timeout = cfg.timeout_ms
 		end
-		local permissions = ctx:inject("permissions")
+		local permissions = D.svc.permissions
 		local scope_grants = permissions and permissions.grants and permissions:grants() or {}
 		local ectx = {
 			session_id = session.id,

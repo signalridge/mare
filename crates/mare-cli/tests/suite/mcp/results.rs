@@ -98,15 +98,15 @@ async fn mcp_resource_errors_and_prompt_unregistration() {
         expose(&h);
         wait_until(15, "fake ready", || {
             let h = h.clone();
-            async move { eval::<bool>(&h, "return T:get(nil, 'mcp__fake__echo') ~= nil").await }
+            async move { eval::<bool>(&h, "return T:get('mcp__fake__echo') ~= nil").await }
         })
         .await;
 
         let (list_err, list_msg, tmpl_err, has_cmd_before, has_cmd_after): (bool, String, bool, bool, bool) = eval(
             &h,
             r#"
-            local l = T:execute(nil, { id = "r1", name = "list_mcp_resources", arguments = { server = "broken" } }, {})
-            local lt = T:execute(nil, { id = "r2", name = "list_mcp_resource_templates", arguments = { server = "broken" } }, {})
+            local l = T:execute({ id = "r1", name = "list_mcp_resources", arguments = { server = "broken" } }, {})
+            local lt = T:execute({ id = "r2", name = "list_mcp_resource_templates", arguments = { server = "broken" } }, {})
             local cmd = C:inject("commands")
             local before = cmd:get("mcp__fake__greet") ~= nil
             C:inject("commands"):run("/mcp disable fake")
@@ -138,7 +138,7 @@ async fn mcp_progress_notification_forwards_through_progress_option_and_tool_upd
         expose(&h);
         wait_until(15, "the progress tool", || {
             let h = h.clone();
-            async move { eval::<bool>(&h, "return T:get(nil, 'mcp__fake__progress') ~= nil").await }
+            async move { eval::<bool>(&h, "return T:get('mcp__fake__progress') ~= nil").await }
         })
         .await;
 
@@ -157,7 +157,7 @@ async fn mcp_progress_notification_forwards_through_progress_option_and_tool_upd
             assert(cres and cres.content and cres.content[1].text == "progress-done", "unexpected direct result")
 
             local updates = {{}}
-            local tres = T:execute(nil, {{ id = "p1", name = "mcp__fake__progress", arguments = {{}} }}, {{
+            local tres = T:execute({{ id = "p1", name = "mcp__fake__progress", arguments = {{}} }}, {{
                 on_update = function(u)
                     updates[#updates + 1] = u
                 end,
@@ -232,7 +232,7 @@ async fn mcp_prompt_image_preserves_type_and_reaches_provider_request() {
         expose(&h);
         wait_until(15, "img_prompt command", || {
             let h = h.clone();
-            async move { eval::<bool>(&h, "return T:get(nil, 'mcp__fake__echo') ~= nil").await }
+            async move { eval::<bool>(&h, "return T:get('mcp__fake__echo') ~= nil").await }
         })
         .await;
         let seen_block_type: String = eval(
@@ -281,7 +281,7 @@ async fn mcp_progress_burst_delivers_all_notifications() {
         expose(&h);
         wait_until(15, "progress_burst tool", || {
             let h = h.clone();
-            async move { eval::<bool>(&h, "return T:get(nil, 'mcp__fake__progress_burst') ~= nil").await }
+            async move { eval::<bool>(&h, "return T:get('mcp__fake__progress_burst') ~= nil").await }
         })
         .await;
         let script = format!(
@@ -324,8 +324,8 @@ async fn list_mcp_resources_and_templates_without_server_surface_connection_fail
             let (res_err, res_msg, tpl_err, tpl_msg): (bool, String, bool, String) = eval(
                 &h,
                 r#"
-                local r = T:execute(nil, { id = "r1", name = "list_mcp_resources", arguments = {} }, {})
-                local t = T:execute(nil, { id = "t1", name = "list_mcp_resource_templates", arguments = {} }, {})
+                local r = T:execute({ id = "r1", name = "list_mcp_resources", arguments = {} }, {})
+                local t = T:execute({ id = "t1", name = "list_mcp_resource_templates", arguments = {} }, {})
                 return r.is_error == true, tostring(r.content), t.is_error == true, tostring(t.content)
                 "#,
             )
@@ -345,14 +345,14 @@ async fn list_mcp_resources_and_templates_without_server_surface_connection_fail
         expose(&h2);
         wait_until(15, "live mcp tool", || {
             let h2 = h2.clone();
-            async move { eval::<bool>(&h2, "return T:get(nil, 'mcp__live__echo') ~= nil").await }
+            async move { eval::<bool>(&h2, "return T:get('mcp__live__echo') ~= nil").await }
         })
         .await;
         let (r_json, t_json): (String, String) = eval(
             &h2,
             r#"
-            local r = T:execute(nil, { id = "r2", name = "list_mcp_resources", arguments = {} }, {})
-            local t = T:execute(nil, { id = "t2", name = "list_mcp_resource_templates", arguments = {} }, {})
+            local r = T:execute({ id = "r2", name = "list_mcp_resources", arguments = {} }, {})
+            local t = T:execute({ id = "t2", name = "list_mcp_resource_templates", arguments = {} }, {})
             assert(not r.is_error, tostring(r.content))
             assert(not t.is_error, tostring(t.content))
             return tostring(r.content), tostring(t.content)

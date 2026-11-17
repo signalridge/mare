@@ -6,7 +6,10 @@ end
 -- jobs belong to the agent that started them (SPEC §5.7): a child agent's VM carries its
 -- id in mare.agent_id (set by mare.agent.spawn), the main session is "main"
 local function owner_of(tctx)
-	return (tctx and tctx.agent_id) or mare.agent_id or "main"
+	-- a tool context is a plain table; a caller ctx (a cordis ctx: reading an undeclared
+	-- property raises) never carries agent_id, so it is read raw
+	local id = type(tctx) == "table" and rawget(tctx, "agent_id") or nil
+	return id or mare.agent_id or "main"
 end
 
 local function status_text(job)

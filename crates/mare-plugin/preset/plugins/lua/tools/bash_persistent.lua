@@ -335,13 +335,13 @@ local function promote_to_background(s, a, h, sc, notes, limit, now, t0, stalled
 	-- this command keeps running as a background job (SPEC §5.7 / §8.1) that ends
 	-- with the command, and the next call gets a fresh shell
 	reset_shell(s, false)
-	local J = s.ctx:service("jobs")
+	local J = s.svc.jobs
 	local id
 	local job_over_limit
 	local res
 	if J then
 		res = sc.so_far(true)
-		local job = J.track(J, s.ctx, {
+		local job = J:track({
 			kind = "bash",
 			description = mare.text.trunc_width((string.gsub(a.command, "%s+", " ")), 60),
 			handle = new_command_handle(s, h, sc),
@@ -466,6 +466,7 @@ return function(D, opts)
 	local s = {
 		ctx = D.ctx,
 		cfg = D.cfg,
+		svc = D.svc,
 		tools = D.registry.tools,
 		policy_version = D.approval.policy_version,
 		shell_config = D.shell_env.shell_config,
@@ -482,9 +483,11 @@ return function(D, opts)
 	-- the shell ends with the plugin (reload, shutdown): `ctx:on("dispose")` was an event
 	-- nobody emits, so the shell outlived both — on Windows its open output pipes kept a
 	-- blocking reader, and mare, from exiting
-	s.ctx:on_dispose(function()
-		reset_shell(s)
-	end)
+	s.ctx:effect(function()
+		return function()
+			reset_shell(s)
+		end
+	end, "persistent shell")
 
 	return {
 		reset_shell = function(stop)

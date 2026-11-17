@@ -111,7 +111,7 @@ async fn partial_disconnect_with_tool_call_discards_attempt_and_never_executes_t
             r#"RAN = 0
                RESET_COUNT = 0
                C:on("llm/retry", function(e) if e.reset then RESET_COUNT = RESET_COUNT + 1 end end)
-               T:register(C, "danger", {
+               T:register("danger", {
                    description = "must not run on failed attempt",
                    parameters = { type = "object" },
                    execute = function() RAN = RAN + 1 return "unexpected" end,
@@ -239,7 +239,7 @@ async fn truncated_mid_partial_tool_call_never_executes_and_recovers() {
             r#"RAN = 0
                RETRY_COUNT = 0
                C:on("llm/retry", function() RETRY_COUNT = RETRY_COUNT + 1 end)
-               T:register(C, "danger", {
+               T:register("danger", {
                    description = "must not run",
                    parameters = { type = "object" },
                    execute = function() RAN = RAN + 1 return "ran" end,
@@ -377,7 +377,7 @@ async fn retry_budget_resets_for_next_step_after_tool_call() {
             ],
             json!({ "retries": 1, "retry_base_ms": 1 }),
             Some(
-                r#"T:register(C, "ping", {
+                r#"T:register("ping", {
                        description = "ping",
                        parameters = { type = "object" },
                        execute = function() return "pong" end,
@@ -444,12 +444,12 @@ async fn pre_execute_tool_denial_skips_execution_and_reports_to_model() {
         exec(
             &h,
             r#"DENIED_RAN, ALLOWED_RAN = 0, 0
-               T:register(C, "denied_tool", {
+               T:register("denied_tool", {
                    description = "denied",
                    parameters = { type = "object" },
                    execute = function() DENIED_RAN = DENIED_RAN + 1 return "should not run" end,
                })
-               T:register(C, "allowed_tool", {
+               T:register("allowed_tool", {
                    description = "allowed",
                    parameters = { type = "object" },
                    execute = function() ALLOWED_RAN = ALLOWED_RAN + 1 return "allowed ok" end,

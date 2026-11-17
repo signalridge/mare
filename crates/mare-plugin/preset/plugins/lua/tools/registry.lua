@@ -232,7 +232,7 @@ return function(D)
 	function tools.get(_, _, name)
 		local d = registry[name]
 		if d and d.exposure == "deferred" and not (d.is_loaded and d.is_loaded()) then
-			local llm_svc = ctx:inject("llm")
+			local llm_svc = D.svc.llm
 			local current = llm_svc and llm_svc:current() or nil
 			if not (current and current.defer_loading == true) then
 				return nil
@@ -306,7 +306,7 @@ return function(D)
 	end
 
 	local function admission_context(model, mode, opts)
-		local session_svc = ctx:inject("session")
+		local session_svc = D.svc.session
 		---@type {id: string, generation: string}|nil
 		local session_info = session_svc and session_svc:info() or nil
 		return {
@@ -430,7 +430,7 @@ return function(D)
 	-- Bind the exact request declarations after request/build hooks. A hook may select or
 	-- reorder declarations, but cannot replace or mutate a schema behind the validator.
 	function tools.bind_declarations(_, _, list, opts)
-		local llm_svc = ctx:inject("llm")
+		local llm_svc = D.svc.llm
 		local default_model = (opts and opts.model) or (llm_svc and llm_svc:current()) or nil
 		local bound, wire = {}, {}
 		for _, declaration in ipairs(list or {}) do

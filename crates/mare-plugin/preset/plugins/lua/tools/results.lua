@@ -189,7 +189,7 @@ return function(D)
 	local function validate_route_and_state(opts, call)
 		local route_desc, route_snapshot
 		if opts.route_snapshot ~= nil then
-			local llm = ctx:inject("llm")
+			local llm = D.svc.llm
 			if not llm or not llm.validate_route_snapshot then
 				return false,
 					{

@@ -266,7 +266,7 @@ async fn job_write_enforces_ownership_and_supports_cancellation() {
             &h,
             r#"local prev = rawget(mare, "agent_id")
                rawset(mare, "agent_id", "sub-1")
-               local ok, res = pcall(T.execute, T, nil, OTHER_CALL, {})
+               local ok, res = pcall(T.execute, T, OTHER_CALL, {})
                rawset(mare, "agent_id", prev)
                assert(ok, res)
                return res"#,

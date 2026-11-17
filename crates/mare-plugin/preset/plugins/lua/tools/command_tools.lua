@@ -98,7 +98,7 @@ return function(D)
 	for _, def in ipairs(mare.config.tool_commands or {}) do
 		local ok, err = pcall(tools.command, tools, ctx, def)
 		if not ok then
-			ctx:log("warn", "tool.command " .. tostring(def.name) .. ": " .. tostring(err))
+			mare.log("warn", "tool.command " .. tostring(def.name) .. ": " .. tostring(err))
 		end
 	end
 

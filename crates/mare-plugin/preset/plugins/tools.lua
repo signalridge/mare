@@ -31,7 +31,6 @@ return {
 		end,
 	},
 	provide = { "tools" },
-	optional = { "llm" },
 	config_schema = {
 		edit_mode = {
 			type = "enum",
@@ -146,6 +145,8 @@ return {
 		MAX_LINES, MAX_BYTES = cfg.max_lines, cfg.max_bytes
 		-- structural submodules (plugins/lua/tools/), loaded here in dependency order
 		local D = { ctx = ctx, cfg = cfg }
+		-- services this plugin reads when they are up (ck2-interface §14.4): D.svc.<name> or nil
+		D.svc = require("mare_lib").followers(ctx, { "llm", "session", "permissions", "approvals", "agent", "jobs" })
 		D.registry = require("tools.registry")(D)
 		D.approval = require("tools.approval")(D)
 		D.results = require("tools.results")(D)
