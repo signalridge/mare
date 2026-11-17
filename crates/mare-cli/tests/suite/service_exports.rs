@@ -3,7 +3,6 @@ use crate::common::*;
 use serde_json::json;
 
 #[tokio::test]
-#[ignore = "CK-2: on the tree the disposer ctx:provide returns gives back a cordis.Future (the same one on every call) instead of true then false — mare-api (contract decision, Fable batch 11)"]
 async fn service_exports_validate_arguments_results_and_exact_registration_disposal() {
     local(async {
         let env=TestEnv::new().await;
@@ -31,9 +30,14 @@ async fn service_exports_validate_arguments_results_and_exact_registration_dispo
             local cancelled=mare.task.token();cancelled:cancel()
             assert(not pcall(C.call_service,C,'export-probe','echo',{text='cancelled'},{cancel=cancelled}))
             assert(CALLS==1,'invalid or cancelled input reached the handler')
-            assert(REMOVE_OLD() and not REMOVE_OLD())
+            -- the remover is the registration's effect disposer (SPEC 5.8.1, ck2-interface §14.x):
+            -- idempotent — calling it again is no error and does nothing more — and the provider is
+            -- gone after the first call
+            REMOVE_OLD(); REMOVE_OLD()
+            assert(not pcall(C.call_service,C,'export-probe','echo',{text='gone'}),'a removed provider still answers')
             REMOVE_NEW=provide('new:')
-            assert(not REMOVE_OLD() and C:call_service('export-probe','echo',{text='two'})=='new:two')
+            REMOVE_OLD()
+            assert(C:call_service('export-probe','echo',{text='two'})=='new:two','an old remover touched the new provider')
             assert(not pcall(C.provide,C,'bad-export',{echo=function()end},{contract={methods={
                 echo={doc='bad',expose='both',params={type='object',unknownKeyword=true},result={}}}}}))
             assert(C:inject('bad-export')==nil,'failed declaration published a provider')
@@ -460,75 +464,65 @@ async fn session_restoration_needs_the_model_operations_and_changes_nothing_when
     .await
 }
 
-/// One validation point for the public setter and restoration: a local replacement provider
-/// that constrains `select_model` constrains both `set_model` and session resume.
-#[ignore = "CK-2 D1: the cordis tree has one slot per service, so there is no running built-in llm to wrap (see the comment); needs a test provider that is the whole llm service (mare-test)"]
+/// One validation point: the public set_model, session restoration and tree navigation all select
+/// a model through llm's select_model, so a model it refuses (an unknown provider: `nope/x`) is
+/// refused on all three with the same code (`llm.unknown_model`) and the current model stays.
+/// (Coordinator ruling: the built-in llm is the subject; the old wrapped-replacement version went
+/// with the provider stack, and the replacement admission rule is
+/// a_replacement_overriding_only_the_public_setter_is_refused.)
 #[tokio::test]
-async fn a_replacement_provider_constrains_the_public_setter_and_restoration_alike() {
-    // The scenario wraps the running built-in llm (`__index = builtin`) and replaces it at run time:
-    // on the cordis tree's single slot (SPEC 3.2) a built-in is turned off before another provides
-    // its service, so there is nothing to wrap. The admission rule still holds on the tree
-    // (a_replacement_overriding_only_the_public_setter_is_refused); restoration through a
-    // replacement needs a test provider that is the whole llm service (follow-up, reported).
+async fn one_validation_point_refuses_a_model_on_the_setter_restoration_and_tree_navigation() {
     local(async {
         let env = TestEnv::new().await;
         let target = env.write_session(
-            "constrained.jsonl",
-            &[msg("m1", None, "user", "TARGET"), json!({"type":"model", "model":"faux/echo2", "at":"m1"})],
+            "unknown.jsonl",
+            &[msg("m1", None, "user", "TARGET"), json!({"type":"model", "model":"nope/x", "at":"m1"})],
         );
-        // a tree: the m2 branch records faux/echo2, the m3 branch does not
+        // a tree: the m2 branch records the refused model, the m3 branch does not
         let tree = env.write_session(
             "tree.jsonl",
             &[
                 msg("m1", None, "user", "ROOT"),
                 msg("m2", Some("m1"), "user", "TWO"),
-                json!({"type":"model", "model":"faux/echo2", "at":"m2"}),
+                json!({"type":"model", "model":"nope/x", "at":"m2"}),
                 msg("m3", Some("m1"), "user", "THREE"),
             ],
         );
         let host = env.host().faux(json!([])).build().await;
         expose(&host);
-        global(&host, "L", host.service_table("llm").unwrap());
         global(&host, "TARGET", target.to_string_lossy().to_string());
         global(&host, "TREE", tree.to_string_lossy().to_string());
         exec(
             &host,
             r#"
-            local builtin = L
-            local replacement = setmetatable({
-                select_model = function(self, caller, ref, opts)
-                    -- record every selection that reaches the constraint, and the refusals
-                    TRIED[#TRIED + 1] = ref
-                    if ref == 'faux/echo2' then
-                        REFUSED[#REFUSED + 1] = ref
-                        error({ code = 'llm.model_unavailable', message = 'faux/echo2 is not offered here' }, 0)
-                    end
-                    return builtin.select_model(self, caller, ref, opts)
-                end,
-            }, { __index = builtin })
-            TRIED, REFUSED = {}, {}
-            REMOVE = C:provide('llm', replacement)
+            -- restoration and navigation report a refused model as a warning (store.lua warn)
+            NOTES = {}
+            mare.ui.connected = function() return true end
+            mare.ui.notify = function(t) NOTES[#NOTES + 1] = tostring(t) end
+            local function refused_notes()
+                local n = 0
+                for _, t in ipairs(NOTES) do
+                    if t:find('session model not restored: llm.unknown_model', 1, true) then n = n + 1 end
+                end
+                return n
+            end
             local P = C:inject('llm')
-            local ok, err = pcall(P.set_model, P, 'faux/echo2', { save = false })
-            assert(not ok and tostring(err):find('not offered here', 1, true), tostring(err))
             assert(P:set_model('faux/echo', { save = false }).ref == 'faux/echo')
-            local refused_load = #REFUSED
+            -- the public setter
+            local ok, err = pcall(P.set_model, P, 'nope/x', { save = false })
+            assert(not ok and type(err) == 'table' and err.code == 'llm.unknown_model', tostring(err))
+            assert(P:current().ref == 'faux/echo', 'the setter changed the model')
+            -- session restoration
             assert(S:load(nil, TARGET))
-            assert(#REFUSED == refused_load + 1, 'restoration did not go through select_model')
-            assert(P:current().ref == 'faux/echo', 'restoration went around the provider constraint')
-            -- tree navigation restores the branch's model through the same select_model
+            assert(refused_notes() == 1, 'restoration did not refuse through select_model: ' .. table.concat(NOTES, ' ; '))
+            assert(P:current().ref == 'faux/echo', 'restoration went around the check')
+            -- tree navigation: the leaf moves, the refused model does not come with it
             assert(S:load(nil, TREE))
-            local refused_before = #REFUSED
-            local ok, err = pcall(S.set_leaf, S, nil, 'm2')
-            -- the navigation reached the replacement's select_model with the branch's model, and
-            -- that refusal is what kept the model (not some other failure of set_leaf)
-            assert(#REFUSED == refused_before + 1 and REFUSED[#REFUSED] == 'faux/echo2',
-                'tree navigation did not go through select_model: ' .. tostring(ok) .. ' ' .. tostring(err))
-            assert(P:current().ref == 'faux/echo', 'tree navigation went around the provider constraint')
-            -- the navigation itself went through: the leaf is on the target branch (terra b43 #10)
-            assert(ok and err ~= nil, 'set_leaf failed: ' .. tostring(err))
+            local ok3, err3 = pcall(S.set_leaf, S, nil, 'm2')
+            assert(ok3, 'set_leaf failed: ' .. tostring(err3))
+            assert(refused_notes() == 2, 'tree navigation did not refuse through select_model: ' .. table.concat(NOTES, ' ; '))
+            assert(P:current().ref == 'faux/echo', 'tree navigation went around the check')
             assert(S:leaf(nil) == 'm2', 'the leaf did not reach the target branch: ' .. tostring(S:leaf(nil)))
-            assert(REMOVE())
         "#,
         )
         .await;
@@ -576,7 +570,6 @@ async fn metatable_providers_expose_the_same_methods_to_lua_and_json() {
 /// For work done for a peer, a method a full contract does not declare is refused, and the
 /// refusal happens before the provider is read (its `__index` runs no code).
 #[tokio::test]
-#[ignore = "CK-2: on the tree a peer's non-string key (PROBE[1], PROBE[true]) reaches the provider through the contract view instead of being refused — mare-api (must-fix, coordinator)"]
 async fn a_peer_cannot_reach_undeclared_methods_and_is_refused_before_the_provider_runs() {
     local(async {
         let env = TestEnv::new().await;
