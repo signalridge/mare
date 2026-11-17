@@ -215,10 +215,7 @@ pub(super) async fn register_tool(conn: &Rc<Conn>, t: proto::ToolSpec) -> mlua::
     // the connection is the caller: the tool is an effect of its fiber (CK-3)
     let args = mlua::IntoLuaMulti::into_lua_multi((t.name, def), lua)?;
     let out = tree_hooks::call_as(conn, "tools", "register", args).await?;
-    match out.into_iter().next() {
-        Some(mlua::Value::Function(remove)) => Ok(remove),
-        other => Err(mlua::Error::runtime(format!("tools.register returned {other:?}"))),
-    }
+    tree_hooks::release_fn(conn.host.lua(), out.into_iter().next().unwrap_or(mlua::Value::Nil))
 }
 
 fn alloc_reg_id(conn: &Conn, prefix: &str) -> String {

@@ -31,8 +31,10 @@ async fn provider_request_partial_grant_is_used_and_does_not_open_other_paths_or
             &h,
             r#"
             local P = C:inject("permissions")
-            assert(type(P.describe_request) == "function" and type(P.resolve_request) == "function")
-            assert(type(P.commit_request) == "function" and type(P.grants) == "function")
+            -- methods read through the service's tracking proxy are callable tables
+            local callable = require("mare_lib").callable
+            assert(callable(P.describe_request) and callable(P.resolve_request))
+            assert(callable(P.commit_request) and callable(P.grants))
             assert(P._request == nil and P._resolve == nil and P._commit == nil and P._grants == nil)
             asks = 0
             local seen = {}

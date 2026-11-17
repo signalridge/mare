@@ -123,9 +123,7 @@ pub(super) async fn register(conn: &Rc<Conn>, params: proto::WebBackendParams) -
     let out =
         tree_hooks::call_as(conn, "web", &method, mlua::IntoLuaMulti::into_lua_multi(definition, conn.host.lua())?)
             .await?;
-    let Some(mlua::Value::Function(dispose)) = out.into_iter().next() else {
-        anyhow::bail!("web.{method} returned no disposer");
-    };
+    let dispose = tree_hooks::release_fn(conn.host.lua(), out.into_iter().next().unwrap_or(mlua::Value::Nil))?;
     conn.owned_disposers.borrow_mut().insert(key, dispose);
     Ok(())
 }

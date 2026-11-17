@@ -27,11 +27,7 @@ async fn mcp_list_changed_refreshes_tools_once_per_burst() {
         wait_until(10, "the refreshed list", || {
             let h = h.clone();
             async move {
-                eval::<bool>(
-                    &h,
-                    "return T:get('mcp__fake__added') ~= nil and T:get('mcp__fake__gone') == nil",
-                )
-                .await
+                eval::<bool>(&h, "return T:get('mcp__fake__added') ~= nil and T:get('mcp__fake__gone') == nil").await
             }
         })
         .await;
@@ -104,13 +100,18 @@ async fn mcp_refresh_detects_empty_array_versus_empty_object_in_schema() {
             async move { eval::<bool>(&h, "return T:get('mcp__fake__echo') ~= nil").await }
         })
         .await;
-        let before: String = eval(&h, r#"return mare.json.encode(T:get("mcp__fake__echo").parameters.properties.text.default)"#).await;
+        let before: String =
+            eval(&h, r#"return mare.json.encode(T:get("mcp__fake__echo").parameters.properties.text.default)"#).await;
         assert_eq!(before, "{}");
         exec(&h, r#"T:execute({ id = "c1", name = "mcp__fake__change", arguments = {} }, {})"#).await;
         wait_until(10, "the updated default", || {
             let h = h.clone();
             async move {
-                eval::<bool>(&h, r#"return mare.json.encode(T:get("mcp__fake__echo").parameters.properties.text.default) == "[]""#).await
+                eval::<bool>(
+                    &h,
+                    r#"return mare.json.encode(T:get("mcp__fake__echo").parameters.properties.text.default) == "[]""#,
+                )
+                .await
             }
         })
         .await;

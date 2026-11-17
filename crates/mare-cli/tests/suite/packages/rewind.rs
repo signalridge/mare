@@ -27,10 +27,10 @@ async fn rewind_restores_files_to_before_a_turn_whatever_tool_wrote_them() {
         global(&h, "W2", call("write", json!({ "path": "new.txt", "content": "made\n" })));
         exec(&h, "T:execute(W2, {})").await;
         assert_eq!(std::fs::read_to_string(&f).unwrap(), "v2\n");
-        let turns: usize = eval(&h, "return #C:turns(nil)").await;
+        let turns: usize = eval(&h, "return #C:turns()").await;
         assert_eq!(turns, 2);
         // back to before t1: a.txt restored, the file created later removed
-        let restored: usize = eval(&h, r#"return #C:rewind(nil, "t1", {}).restored"#).await;
+        let restored: usize = eval(&h, r#"return #C:rewind("t1", {}).restored"#).await;
         assert_eq!(restored, 2);
         assert_eq!(std::fs::read_to_string(&f).unwrap(), "v1\n");
         assert!(!env.cwd.join("new.txt").exists());
@@ -123,13 +123,13 @@ async fn parent_and_child_subagent_snapshots_stay_isolated() {
         // Parent's journal must only contain parent-t1 with parent.txt, and restore cleanly.
         let (turn_count, file_count): (usize, usize) = eval(
             &h,
-            r#"local turns = C:turns(nil)
+            r#"local turns = C:turns()
                return #turns, #turns[1].files"#,
         )
         .await;
         assert_eq!(turn_count, 1);
         assert_eq!(file_count, 1);
-        let restored: usize = eval(&h, r#"return #C:rewind(nil, "parent-t1", {}).restored"#).await;
+        let restored: usize = eval(&h, r#"return #C:rewind("parent-t1", {}).restored"#).await;
         assert_eq!(restored, 1);
         assert_eq!(std::fs::read_to_string(&parent_file).unwrap(), "parent-v1\n");
         h.shutdown().await;

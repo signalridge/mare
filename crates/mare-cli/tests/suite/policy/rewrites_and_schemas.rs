@@ -236,8 +236,9 @@ async fn tool_schema_registration_and_snapshots_fail_closed() {
 #[tokio::test]
 async fn rewrite_can_repair_schema_errors_but_invalid_final_arguments_are_refused() {
     local(async {
-        let (repaired, refused, non_json_refused, rewritten, voted, ran): (bool, bool, bool, i64, i64, i64) = policy_eval(
-            r#"
+        let (repaired, refused, non_json_refused, rewritten, voted, ran): (bool, bool, bool, i64, i64, i64) =
+            policy_eval(
+                r#"
             REWRITTEN, VOTED, RAN = 0, 0, 0
             T:register("original_probe", { parameters = { type = "object", properties = {
                 n = { type = "integer" },
@@ -257,8 +258,8 @@ async fn rewrite_can_repair_schema_errors_but_invalid_final_arguments_are_refuse
                 non_json.refused == true and non_json.content:find("Invalid arguments", 1, true) ~= nil,
                 REWRITTEN, VOTED, RAN
         "#,
-        )
-        .await;
+            )
+            .await;
         assert!(
             repaired && refused && non_json_refused && rewritten == 2 && voted == 1 && ran == 1,
             "{repaired} {refused} {non_json_refused} {rewritten} {voted} {ran}"

@@ -378,8 +378,7 @@ async fn peer_prompts_do_not_reset_the_wakeup_limit() {
         let count = r#"local n = 0
                        for _, m in ipairs(A:messages()) do if m.role == "assistant" then n = n + 1 end end
                        return n"#;
-        exec(&h, r#"assert(J:start({ kind = "bash", description = "one", cmd = "true", background = true }))"#)
-            .await;
+        exec(&h, r#"assert(J:start({ kind = "bash", description = "one", cmd = "true", background = true }))"#).await;
         wait_until(WAIT_SECS, "the first wake-up turn", || {
             let h = h.clone();
             async move { eval::<i64>(&h, count).await == 1 && !eval::<bool>(&h, "return A:busy()").await }
@@ -387,8 +386,7 @@ async fn peer_prompts_do_not_reset_the_wakeup_limit() {
         .await;
         // what a delivered peer message looks like to listeners
         exec(&h, r#"C:emit("agent/start", { text = "from a peer", source = "peer" })"#).await;
-        exec(&h, r#"assert(J:start({ kind = "bash", description = "two", cmd = "true", background = true }))"#)
-            .await;
+        exec(&h, r#"assert(J:start({ kind = "bash", description = "two", cmd = "true", background = true }))"#).await;
         tokio::time::sleep(std::time::Duration::from_millis(600)).await;
         assert_eq!(eval::<i64>(&h, count).await, 1, "the limit still holds: no second wake-up");
         h.shutdown().await;

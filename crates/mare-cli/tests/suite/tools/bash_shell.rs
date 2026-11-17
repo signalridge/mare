@@ -24,9 +24,11 @@ async fn command_tools_are_not_readonly_by_default() {
     local(async {
         let env = TestEnv::new().await;
         let h = host(&env).await;
-        let readonly: bool =
-            eval(&h, r#"T:command({ name = "fmt", description = "format", command = { "true" } }) return T:readonly("fmt")"#)
-                .await;
+        let readonly: bool = eval(
+            &h,
+            r#"T:command({ name = "fmt", description = "format", command = { "true" } }) return T:readonly("fmt")"#,
+        )
+        .await;
         assert!(!readonly);
         h.shutdown().await;
     })

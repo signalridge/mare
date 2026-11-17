@@ -115,6 +115,16 @@ pub(super) fn connection_ctx(conn: &Rc<Conn>) -> Option<mlua::Value> {
     }
 }
 
+/// A registration's release as a plain function: the Lua release of a tree registration is the
+/// effect's disposer, a callable table (ck2-interface §14.x), which Rust keeps and calls later.
+pub(super) fn release_fn(lua: &mlua::Lua, release: mlua::Value) -> mlua::Result<Function> {
+    match release {
+        mlua::Value::Function(f) => Ok(f),
+        mlua::Value::Nil => Err(mlua::Error::runtime("the registration returned no release")),
+        other => lua.load("local r = ... return function() r() end").set_name("=release").call(other),
+    }
+}
+
 /// Call `service:method(...)` with the connection as the caller (CK-3): the service is read
 /// through the connection fiber's ctx, so the mare.Service method's `self.ctx` is that fiber and
 /// what it registers is an effect of the connection, withdrawn when the connection ends.
@@ -130,7 +140,7 @@ pub(super) async fn call_as(
     let call: Function = conn
         .host
         .lua()
-        .load("local ctx, name, m = ...; local svc = ctx[name]; return svc[m](svc, select(4, ...))")
+        .load("local ctx, name, m = ...; local svc = ctx:get(name); return svc[m](svc, select(4, ...))")
         .set_name("=rpc-call-as")
         .into_function()?;
     let mut all = mlua::MultiValue::new();
