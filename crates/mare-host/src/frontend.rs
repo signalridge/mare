@@ -7,6 +7,18 @@ use crate::Host;
 
 impl Host {
     fn resolve_service_call(&self, service: &str, method: &str, args: MultiValue) -> Result<(Function, MultiValue)> {
+        // a mare.Service (CK-3) takes its arguments after self and its caller from the traced
+        // ctx: the host calls it on the service itself, with no explicit caller (ck2-interface
+        // §14.4); the root-ctx proxy would put the caller in the first argument's place
+        if let Some(svc) = self.service_table(service)
+            && self.is_cordis_service(&svc)?
+        {
+            let f: Function = svc.get(method).with_context(|| format!("{service}:{method}"))?;
+            let mut a = MultiValue::new();
+            a.push_back(Value::Table(svc));
+            a.extend(args);
+            return Ok((f, a));
+        }
         let proxy = self.kernel.service_proxy(service, Value::UserData(self.root.clone()))?;
         let Value::Table(t) = proxy else {
             anyhow::bail!("service `{service}` is not available");
@@ -16,6 +28,15 @@ impl Host {
         a.push_back(Value::Table(t));
         a.extend(args);
         Ok((f, a))
+    }
+
+    fn is_cordis_service(&self, value: &mlua::Table) -> Result<bool> {
+        let is: Function = self
+            .lua()
+            .load("local v = ... return require('cordis').Service.is(v)")
+            .set_name("=host service kind")
+            .into_function()?;
+        Ok(is.call::<bool>(value.clone())?)
     }
 
     /// Call `service:method(...)` with the root ctx as caller.
