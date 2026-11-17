@@ -6,13 +6,19 @@
 //!   prims.rpc.remote_mode(event) -> mode | nil
 //!   prims.rpc.request(conn, method, params) -> result      a reverse request; waits for the answer
 //!   prims.rpc.notify(conn, method, params)                  one-way, nothing awaited
+//!   prims.rpc.call_hook(conn, params, ...) -> reply          `hook.call` with the event's arguments
+//!                                                           projected as for every remote hook
+//!                                                           (runtime-only fields out, SPEC 5.8.1);
+//!                                                           a waterfall answer's `value` restored
+//!                                                           onto the original (functions kept)
+//!   prims.rpc.notify_hook(conn, params, ...)                `hook.notify`, the arguments projected
 
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::pin::Pin;
 use std::rc::Rc;
 
-use mlua::{Lua, Table, Value};
+use mlua::{Lua, MultiValue, Table, Value};
 use serde_json::Value as Json;
 
 use crate::{Kernel, KernelInner, ServiceCallError};
@@ -80,8 +86,53 @@ fn params_json(lua: &Lua, params: Value) -> mlua::Result<Json> {
     mare_shared::lua::strict_lua_to_json(lua, params)
 }
 
+/// `params` (hook, event, mode, next_id) with `args` = the projected event arguments.
+fn hook_params(
+    lua: &Lua,
+    params: Table,
+    args: MultiValue,
+) -> mlua::Result<(Json, crate::dispatch::runtime_fields::ProjectedEventArgs)> {
+    let event: String = params.get("event")?;
+    let projected = crate::project_event_args(lua, &event, args)?;
+    let mut json = params_json(lua, Value::Table(params))?;
+    json["args"] = Json::Array(projected.json_args.clone());
+    Ok((json, projected))
+}
+
 pub(crate) fn rpc_prim(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> mlua::Result<Table> {
     let t = lua.create_table()?;
+    let k = kernel.clone();
+    t.set(
+        "notify_hook",
+        lua.create_function(move |lua, (conn, params, args): (u64, Table, MultiValue)| {
+            let (json, _) = hook_params(lua, params, args)?;
+            if let Some(channel) = channel(&k, conn) {
+                channel.notify("hook.notify", json);
+            }
+            Ok(())
+        })?,
+    )?;
+    let k = kernel.clone();
+    t.set(
+        "call_hook",
+        lua.create_async_function(move |lua, (conn, params, args): (u64, Table, MultiValue)| {
+            let k = k.clone();
+            async move {
+                let waterfall = params.get::<Option<String>>("mode")?.as_deref() == Some("waterfall");
+                let (json, projected) = hook_params(&lua, params, args)?;
+                let channel =
+                    channel(&k, conn).ok_or_else(|| mlua::Error::external(ServiceCallError::CallbackDisconnected))?;
+                let reply = channel.request("hook.call", json).await.map_err(mlua::Error::external)?;
+                let out = mare_shared::lua::json_to_lua_lossless(&lua, &reply)?;
+                if waterfall
+                    && let (Value::Table(t), Some(value)) = (&out, reply.get("value"))
+                {
+                    t.set("value", crate::restore_event_result(&lua, &projected, value)?)?;
+                }
+                Ok(out)
+            }
+        })?,
+    )?;
     let k = kernel.clone();
     t.set(
         "remote_mode",

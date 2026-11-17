@@ -495,6 +495,103 @@ async fn rpc_policy_vote_allows_a_request_whose_model_rules_hold_functions() {
         .await;
 }
 
+/// An out-of-process policy voter on request/ready is asked before the provider request and its
+/// deny stops the turn (it was registered but never asked when the host's decision folded only the
+/// engine's listeners — the remote voter was bypassed).
+#[tokio::test]
+async fn rpc_policy_voter_on_request_ready_is_asked_and_its_deny_stops_the_turn() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let Rig { host, server, mut cr, mut cw, _dir } = rig(None).await;
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":9,"method":"hooks.subscribe",
+                       "params":{"hooks":[{"event":"request/ready","mode":"policy"}]}}),
+            )
+            .await;
+            while rpc_read(&mut cr).await["id"] != 9 {}
+            let streamed = std::rc::Rc::new(std::cell::Cell::new(false));
+            let flag = streamed.clone();
+            let streamed_fn = host
+                .lua()
+                .create_function(move |_, ()| {
+                    flag.set(true);
+                    Ok(())
+                })
+                .unwrap();
+            host.lua().globals().set("STREAMED", streamed_fn).unwrap();
+            host.lua()
+                .load(
+                    r#"
+                    rb_llm:register_provider(rb_ctx, {
+                        name = "primary",
+                        is_configured = function() return true end,
+                        models = { { id = "m", context_window = 100000, max_output = 4096 } },
+                        stream = function()
+                            STREAMED()
+                            return { role = "assistant", stop_reason = "stop", content = { { type = "text", text = "sent" } } }
+                        end,
+                    })
+                    rb_llm:set_model(nil, "primary/m", { save = false })
+                    "#,
+                )
+                .exec()
+                .unwrap();
+            let votes = std::rc::Rc::new(std::cell::Cell::new(0));
+            let counted = votes.clone();
+            let client = tokio::task::spawn_local(async move {
+                while let Some(msg) = read_until_eof(&mut cr).await {
+                    if msg["method"] == methods::HOOK_CALL {
+                        let answer = if msg["params"]["event"] == "request/ready" {
+                            assert_eq!(msg["params"]["mode"], "policy", "{msg}");
+                            counted.set(counted.get() + 1);
+                            json!({"decision":"deny","reason":"remote says no"})
+                        } else {
+                            msg["params"]["args"][0].clone()
+                        };
+                        rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":msg["id"],"result":{"value":answer}})).await;
+                    }
+                }
+            });
+            let result = host.prompt("hello", json!({})).await.unwrap();
+            assert!(votes.get() > 0, "the remote voter on request/ready was not asked: {result}");
+            assert!(!streamed.get(), "the provider request went out despite the deny: {result}");
+            assert!(result["error"].to_string().contains("remote says no"), "{result}");
+            client.abort();
+            finish(host, server).await;
+        })
+        .await;
+}
+
+/// A policy subscription to something that is not a decision point is a parameter error naming
+/// the points (not an internal error).
+#[tokio::test]
+async fn rpc_policy_subscription_to_an_unknown_point_is_invalid_params() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let Rig { host, server, mut cr, mut cw, _dir } = rig(None).await;
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":9,"method":"hooks.subscribe",
+                       "params":{"hooks":[{"event":"custom/not-a-point","mode":"policy"}]}}),
+            )
+            .await;
+            let reply = loop {
+                let msg = rpc_read(&mut cr).await;
+                if msg["id"] == 9 {
+                    break msg;
+                }
+            };
+            assert_eq!(reply["error"]["code"], json!(codes::INVALID_PARAMS), "{reply}");
+            let message = reply["error"]["message"].as_str().unwrap_or_default();
+            assert!(message.contains("not a policy decision point") && message.contains("request/ready"), "{reply}");
+            finish(host, server).await;
+        })
+        .await;
+}
+
 /// api1c-r2: a bail result is its own value, not a replacement of the argument. A plugin's
 /// `ctx:bail("probe/check", { model = <rules with functions> })` with an RPC hook answering `true`
 /// gets `true` back; the model-restoration check applies only to what the producer dispatched as a

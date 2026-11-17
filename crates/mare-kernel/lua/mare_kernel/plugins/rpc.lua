@@ -67,15 +67,9 @@ function RpcService:disconnect(id)
 	end
 end
 
--- the event's arguments as the request's `args`: strictly encodable (SPEC 5.8.1 "转换严格": a
--- value that cannot be encoded fails the dispatch, never becomes null)
-local function args(...)
-	local out = mare.json.array()
-	for i = 1, select("#", ...) do
-		out[i] = select(i, ...)
-	end
-	return out
-end
+-- The event's arguments travel as the request's `args`, projected by prims.rpc.call_hook /
+-- notify_hook as for every remote participant: runtime-only fields stay in the process, the rest
+-- is strictly encodable (SPEC 5.8.1 "转换严格": a value that cannot be encoded fails the dispatch).
 
 function RpcService:hook(id, hook, event, mode, prepend)
 	local ctx = self.contexts[id]
@@ -97,30 +91,28 @@ function RpcService:hook(id, hook, event, mode, prepend)
 	local listener
 	if mode == "emit" then
 		listener = function(...)
-			rpc.notify(id, "hook.notify", { hook = hook, event = event, args = args(...) })
+			rpc.notify_hook(id, { hook = hook, event = event }, ...)
 		end
 	elseif mode == "parallel" or mode == "serial" then
 		listener = function(...)
-			local reply = rpc.request(id, "hook.call", { hook = hook, event = event, mode = mode, args = args(...) })
+			local reply = rpc.call_hook(id, { hook = hook, event = event, mode = mode }, ...)
 			return reply and reply.value
 		end
 	elseif mode == "waterfall" then
 		listener = function(...)
 			local n = select("#", ...)
 			local next = select(n, ...)
-			local packed = args(...)
-			packed[n] = nil
+			local packed = table.pack(...)
 			this.serial = this.serial + 1
 			local next_id = ("%s:%d"):format(tostring(hook), this.serial)
 			local slots = this.nexts[id]
 			slots[next_id] = { next = next }
-			local ok, reply = pcall(rpc.request, id, "hook.call", {
-				hook = hook,
-				event = event,
-				mode = mode,
-				args = packed,
-				next_id = next_id,
-			})
+			local ok, reply = pcall(
+				rpc.call_hook,
+				id,
+				{ hook = hook, event = event, mode = mode, next_id = next_id },
+				table.unpack(packed, 1, n - 1)
+			)
 			local slot = slots[next_id]
 			slots[next_id] = nil
 			if not ok then
@@ -170,6 +162,19 @@ function RpcService:voter(id, hook, point, prepend)
 	if not ctx then
 		fail("inactive_ctx", "the connection is closed")
 	end
+	-- a decision point the policy service lists, refused with a code (the contract guard's own
+	-- refusal reaches here uncoded, through the trace)
+	local points = self.prims.policy and self.prims.policy.points or {}
+	local listed = false
+	for _, p in ipairs(points) do
+		listed = listed or p == point
+	end
+	if not listed then
+		fail(
+			"invalid_arguments",
+			("`%s` is not a policy decision point (one of: %s)"):format(tostring(point), table.concat(points, ", "))
+		)
+	end
 	local policy = ctx:get("policy")
 	if not policy then
 		fail("unavailable", "the policy host plugin is not running")
@@ -177,8 +182,7 @@ function RpcService:voter(id, hook, point, prepend)
 	local rpc = self.prims.rpc
 	return self.prims.owner.enter(id, function()
 		return policy:voter(point, function(...)
-			local reply =
-				rpc.request(id, "hook.call", { hook = hook, event = point, mode = "policy", args = args(...) })
+			local reply = rpc.call_hook(id, { hook = hook, event = point, mode = "policy" }, ...)
 			return reply and reply.value
 		end, { prepend = prepend == true })
 	end)
