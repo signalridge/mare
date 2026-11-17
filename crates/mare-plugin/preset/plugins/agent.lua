@@ -25,7 +25,7 @@ return {
 	name = "agent",
 	-- in the minimal plugin set (`plugins.preset = "minimal"`, SPEC §5.8.2)
 	tags = { "minimal" },
-	inject = { "llm", "tools" },
+	inject = { "llm", "tools", "kernel" },
 	optional = { "context" },
 	provide = { "agent" },
 	config_schema = {

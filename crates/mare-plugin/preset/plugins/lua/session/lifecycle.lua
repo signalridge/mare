@@ -55,7 +55,7 @@ return function(D)
 			return
 		end
 		for _, operation in ipairs({ "set_model", "set_effort" }) do
-			if not ctx:permitted("llm", operation) then
+			if not mare.contracts.permitted("llm", operation) then
 				error(
 					setmetatable({
 						code = "denied",

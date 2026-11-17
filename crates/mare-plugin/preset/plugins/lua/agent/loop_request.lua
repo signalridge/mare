@@ -57,7 +57,7 @@ return function(D)
 			end
 			local sig = table.concat(names, ",")
 			if A.tools_sig and A.tools_sig ~= sig then
-				ctx:profile_mark("prompt cache invalidated: tool list changed")
+				mare.profile.mark("prompt cache invalidated: tool list changed")
 			end
 			A.tools_sig = sig
 		end

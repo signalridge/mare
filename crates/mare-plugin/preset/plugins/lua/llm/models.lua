@@ -395,7 +395,7 @@ return function(D)
 			lib.fail("llm.model_unavailable", tostring(err))
 		end
 		-- the result is encoded and checked against the contract before anything changes
-		ctx:validate("llm", "set_model", descriptor)
+		mare.contracts.validate("llm", "set_model", descriptor)
 		self:select_model(caller, ref, opts and { scope = opts.scope, save = opts.save })
 		return descriptor
 	end

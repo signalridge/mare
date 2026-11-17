@@ -139,7 +139,7 @@ end
 local function run_notes(s)
 	-- A replacement provider can appear before reload completes; wait before
 	-- consuming notifications or the request readiness check can reject them.
-	s.ctx:reload_barrier()
+	s.ctx.kernel:reload_barrier()
 	if switching(s) or compacting(s) then
 		s.A.wake = true
 		return

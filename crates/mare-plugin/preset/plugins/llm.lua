@@ -252,8 +252,9 @@ return {
 		local function readiness()
 			ready_state = ready_state
 				or require("llm.readiness").new({
+					-- single slot (SPEC 3.2): while this plugin runs, the llm service is its own
 					active = function()
-						return ctx:provides("llm")
+						return true
 					end,
 					current = function()
 						return llm.current(llm, ctx)
