@@ -41,6 +41,7 @@ pub fn news_text() -> std::borrow::Cow<'static, str> {
 pub fn types_texts() -> Vec<(&'static str, std::borrow::Cow<'static, str>)> {
     vec![
         ("mare.lua", mare_macro::preset_text!("types/mare.lua")),
+        ("cordis.lua", mare_macro::preset_text!("types/cordis.lua")),
         ("mare_lib.lua", mare_macro::preset_text!("types/mare_lib.lua")),
         ("mare_lib/schema_sanitize.lua", mare_macro::preset_text!("types/mare_lib/schema_sanitize.lua")),
         ("mare_lib/table_revision.lua", mare_macro::preset_text!("types/mare_lib/table_revision.lua")),

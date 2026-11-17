@@ -21,7 +21,18 @@ macro_rules! register_spec_dirs {
     };
 }
 
-register_spec_dirs!(cordis_host, lib, test_harness, text);
+register_spec_dirs!(lib, test_harness, text);
+
+/// The kernel's own Lua specs (crates/mare-kernel/lua-specs/cordis_host): the cordis host,
+/// boot.lua and the host plugins, with the kernel libraries enabled. They test kernel internals,
+/// so they live with the kernel, outside the plugin public-API audit of preset/tests.
+#[tokio::test]
+async fn cordis_host() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../mare-kernel/lua-specs/cordis_host");
+    if let Err(report) = local(try_run_spec_dir(&dir)).await {
+        panic!("{report}");
+    }
+}
 
 fn preset_tests_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../mare-plugin/preset/tests")
@@ -45,7 +56,7 @@ async fn try_run_spec_dir(dir: &Path) -> Result<usize, String> {
 
     let env = TestEnv::new().await;
     let host = env.host().build().await;
-    // cordis_host/: the cordis host on mare.task (batch-10 CK-0), a kernel library
+    // the kernel's cordis_host specs (crates/mare-kernel/lua-specs): kernel libraries on
     if dir.file_name().is_some_and(|n| n == "cordis_host") {
         host.kernel.enable_kernel_libs();
     }
