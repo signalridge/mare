@@ -1016,7 +1016,9 @@ async fn ui_input_submit_during_compaction_notifies_and_restores_draft() {
             async move { eval::<bool>(&h, "return COMPACT_STARTED and K:busy(nil)").await }
         })
         .await;
-        exec(&h, r#"C:emit("input/submit", { text = "do not drop me" })"#).await;
+        // only the notices the submit causes: a reloaded ui plugin may repeat its startup notices
+        // (on the cordis tree the reload re-applies it, permissions-off warning included)
+        exec(&h, r#"NOTIFIED = {}; C:emit("input/submit", { text = "do not drop me" })"#).await;
         wait_until(10, "input rejection notified and draft restored", || {
             let h = h.clone();
             async move { eval::<bool>(&h, "return #NOTIFIED >= 1 and #RESTORED >= 1").await }
