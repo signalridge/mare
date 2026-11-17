@@ -97,6 +97,26 @@ async fn turn_stopping_carries_the_runs_turn_id_and_cancel_token() {
     .await
 }
 
+/// A run aborted while an agent/turn-stopping listener decides (a Stop hook that stops it, or the
+/// user) ends interrupted, like an abort anywhere else in the turn: termination `interrupted` and
+/// the `turn_aborted` marker, not an error.
+#[tokio::test]
+async fn an_abort_during_turn_stopping_ends_the_run_interrupted() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{ "text": "done" }])).no_session().build().await;
+        expose(&h);
+        exec(&h, r#"C:on("agent/turn-stopping", function() A:abort({ cause = "hook" }) end)"#).await;
+        let res = h.prompt("go", json!({})).await.unwrap();
+        assert_eq!(res["error"], "aborted", "{res}");
+        assert_eq!(res["termination_reason"], "interrupted", "{res}");
+        let msgs = res["messages"].as_array().unwrap();
+        assert_eq!(msgs.last().unwrap()["turn_aborted"], true, "{res}");
+        h.shutdown().await;
+    })
+    .await
+}
+
 #[tokio::test]
 async fn transient_model_error_is_retried() {
     local(async {

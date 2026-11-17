@@ -69,8 +69,10 @@ return function(D)
 				"agent/turn-stopping",
 				{ message = msg, turn = S.turns, turn_id = A.turn_id, cancel = S.token }
 			)
+			-- aborted while a listener decided (a Stop hook that stops the run, or the user):
+			-- interrupted, as an abort anywhere else in the turn (turn_aborted marker, not an error)
 			if S.token:is_cancelled() then
-				S.run_error = "aborted"
+				S.interrupt()
 				return false
 			end
 			if type(cont) == "table" then
