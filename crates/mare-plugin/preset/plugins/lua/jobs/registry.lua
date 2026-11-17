@@ -34,7 +34,7 @@ return function(D)
 				public_job[key] = value
 			end
 		end
-		ctx:emit("jobs/changed", { job = public_job })
+		ctx.bus:emit("jobs/changed", { job = public_job })
 	end
 
 	local function record(data)

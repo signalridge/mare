@@ -12,7 +12,7 @@
 
 return {
 	name = "jobs",
-	inject = { "tools" },
+	inject = { "tools", "bus" },
 	provide = { "jobs" },
 	config_schema = {
 		buffer_bytes = { type = "integer", default = 1024 * 1024, desc = "Ring buffer per job." },
