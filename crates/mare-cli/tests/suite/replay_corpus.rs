@@ -1188,6 +1188,7 @@ async fn replay_rpc_reply_deadline_bounds_hung_and_chatty_streams() {
                 if writer.write_all(b"{\"jsonrpc\":\"2.0\",\"method\":\"event\",\"params\":{}}\n").await.is_err() {
                     break;
                 }
+                // sleep-ok: paces an endless event trickle so the read must hit its deadline, not EOF
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
         });
