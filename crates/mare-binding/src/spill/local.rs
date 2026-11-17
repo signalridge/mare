@@ -203,20 +203,23 @@ fn lookup_private_group(gid: libc::gid_t, uid: libc::uid_t) -> bool {
             primaries.push(((*entry).pw_uid, (*entry).pw_gid));
         }
         libc::endpwent();
-        sole_member(gid, &me, &members, &primaries)
+        sole_member((gid, CStr::from_ptr(gr.gr_name)), &me, &members, &primaries)
     }
 }
 
-/// `gid` is `me`'s primary group, no other account has it as primary group, and its
-/// supplementary member list names nobody but `me`.
+/// The group is `me`'s primary group and carries `me`'s name (the user-private-group
+/// convention; it also covers NSS directories that do not enumerate their accounts, where
+/// another account using this group as primary would be invisible), no other listed account
+/// has it as primary group, and its supplementary member list names nobody but `me`.
 #[cfg(unix)]
 fn sole_member(
-    gid: libc::gid_t,
+    (gid, name): (libc::gid_t, &std::ffi::CStr),
     me: &(libc::uid_t, libc::gid_t, std::ffi::CString),
     members: &[std::ffi::CString],
     primaries: &[(libc::uid_t, libc::gid_t)],
 ) -> bool {
     gid == me.1
+        && name == me.2.as_c_str()
         && members.iter().all(|name| *name == me.2)
         && primaries.iter().all(|&(uid, primary)| primary != gid || uid == me.0)
 }
@@ -451,13 +454,17 @@ mod tests {
         let me = (1000, 1000, CString::new("me").unwrap());
         let other = CString::new("other").unwrap();
         // user private group: primary group of me only, no or self-only supplementary list
-        assert!(sole_member(1000, &me, &[], &[(1000, 1000), (1001, 1001)]));
-        assert!(sole_member(1000, &me, std::slice::from_ref(&me.2), &[(1000, 1000)]));
+        let mine = (1000, me.2.as_c_str());
+        assert!(sole_member(mine, &me, &[], &[(1000, 1000), (1001, 1001)]));
+        assert!(sole_member(mine, &me, std::slice::from_ref(&me.2), &[(1000, 1000)]));
+        // my primary group under another name: a member that cannot be enumerated (sssd/LDAP
+        // without enumeration) may share it, so it is not assumed private
+        assert!(!sole_member((1000, c"staff"), &me, &[], &[(1000, 1000)]));
         // another account shares it as primary group, or lists it as supplementary
-        assert!(!sole_member(1000, &me, &[], &[(1000, 1000), (1001, 1000)]));
-        assert!(!sole_member(1000, &me, &[me.2.clone(), other], &[(1000, 1000)]));
+        assert!(!sole_member(mine, &me, &[], &[(1000, 1000), (1001, 1000)]));
+        assert!(!sole_member(mine, &me, &[me.2.clone(), other], &[(1000, 1000)]));
         // a group that is not my primary group (e.g. a shared project group I belong to)
-        assert!(!sole_member(27, &me, std::slice::from_ref(&me.2), &[(1000, 1000)]));
+        assert!(!sole_member((27, me.2.as_c_str()), &me, std::slice::from_ref(&me.2), &[(1000, 1000)]));
     }
 
     /// umask 002 under a user private group leaves ancestors 0775: accepted. World-writable
