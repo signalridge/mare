@@ -68,7 +68,8 @@ async fn rpc_hook_return_numbers_are_exact_or_refused() {
                             r#"
                             local v, err = num_hook_ctx:rewrite("tool/rewrite", { name = "bash", arguments = { n = 0 } })
                             if v == nil then return nil, tostring(err) end
-                            local n = v.arguments.n
+                            -- the remote rewriter answered the call; its arguments replace the call's
+                            local n = v.n
                             if type(n) ~= "number" then return nil, "not a number: " .. type(n) end
                             return ("%s:%s"):format(math.type(n), math.type(n) == "integer" and tostring(n) or ("%.17g"):format(n)), nil
                             "#,

@@ -93,7 +93,8 @@ fn hook_params(
     args: MultiValue,
 ) -> mlua::Result<(Json, crate::dispatch::runtime_fields::ProjectedEventArgs)> {
     let event: String = params.get("event")?;
-    let projected = crate::project_event_args(lua, &event, args)?;
+    let projected = crate::project_event_args(lua, &event, args)
+        .map_err(|e| mlua::Error::runtime(format!("`{event}` remote hook: argument conversion failed: {e}")))?;
     let mut json = params_json(lua, Value::Table(params))?;
     json["args"] = Json::Array(projected.json_args.clone());
     Ok((json, projected))

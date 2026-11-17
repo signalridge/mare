@@ -133,6 +133,31 @@ function RpcService:hook(id, hook, event, mode, prepend)
 	else
 		fail("invalid_arguments", ("unknown hook mode `%s`"):format(tostring(mode)))
 	end
+	-- a rewrite point (tool/rewrite) is the policy service's: the remote waterfall over the call is
+	-- one of its rewriters — passing on keeps the arguments, an answered call's arguments replace them
+	for _, p in ipairs(self.prims.policy and self.prims.policy.rewrite_points or {}) do
+		if p == event then
+			local policy = ctx:get("policy")
+			if not policy then
+				fail("unavailable", "the policy host plugin is not running")
+			end
+			return self.prims.owner.enter(id, function()
+				return policy:rewriter(event, function(call)
+					local kept = {}
+					local rewritten = listener(call, function()
+						return kept
+					end)
+					if rewritten == kept or rewritten == nil then
+						return nil
+					end
+					if type(rewritten) ~= "table" or type(rewritten.arguments) ~= "table" then
+						fail("invalid_result", ("remote rewrite on `%s` answered no call with arguments"):format(event))
+					end
+					return rewritten.arguments
+				end, { prepend = prepend == true })
+			end)
+		end
+	end
 	return ctx:on(event, listener, prepend == true)
 end
 

@@ -123,6 +123,12 @@ return function(root, prims)
 	for _, p in ipairs(prims and prims.policy and prims.policy.rewrite_points or {}) do
 		rewrite_points[p] = true
 	end
+	-- the `next` functions the bus's waterfall hands its listeners
+	local nexts = setmetatable({}, { __mode = "k" })
+	function bus.is_next(f)
+		return nexts[f] == true
+	end
+
 	local policyRegister
 	-- the policy service hands its registration in when it starts (and nil when it stops)
 	function bus.attach_policy(register)
@@ -154,12 +160,26 @@ return function(root, prims)
 		end
 		local name = opts["local"] and bus.local_event(event) or event
 		local dispose
-		local listener = fn
+		-- a bus.on registrant passes values (the old engine's waterfall: `fn(value, ...) -> value`,
+		-- nil keeps it); in the bus's waterfall (around form) it is adapted here, once for all of
+		-- them, so it never cuts the chain short
+		local listener = function(...)
+			local n = select("#", ...)
+			local last = n > 0 and select(n, ...) or nil
+			if type(last) == "function" and nexts[last] then
+				local args = table.pack(...)
+				local value = args[1]
+				local r = fn(table.unpack(args, 1, n - 1))
+				return last(r == nil and value or r, table.unpack(args, 2, n - 1))
+			end
+			return fn(...)
+		end
 		if opts.once then
 			-- removed before its first call, so it never runs twice even when the call re-enters
+			local adapted = listener
 			listener = function(...)
 				dispose()
-				return fn(...)
+				return adapted(...)
 			end
 		end
 		local withdraw = events:register(("bus.on(%q)"):format(name), name, listener, {})
@@ -299,12 +319,10 @@ return function(root, prims)
 	-- last listener the value is the result
 	-- the `next` functions this bus hands to waterfall listeners, so a listener can tell a waterfall
 	-- call from an emit (legacy.lua adapts its value-passing listeners on that)
-	local nexts = setmetatable({}, { __mode = "k" })
-	function bus.is_next(f)
-		return nexts[f] == true
-	end
 
-	local function waterfall(event, ...)
+	-- `failed.owner`: the plugin of the listener that raised (the innermost one, as the error
+	-- passes out through the outer listeners' `next` calls)
+	local function waterfall(failed, event, ...)
 		local _, hooks, _, args = events:_resolve("waterfall", event, ...)
 		local index = 0
 		local dispatch
@@ -326,25 +344,32 @@ return function(root, prims)
 				return dispatch(select("#", ...) > 0 and table.pack(...) or current)
 			end
 			nexts[nextFn] = true
-			return call(event, hook, current, nextFn)
+			local ok, result = pcall(call, event, hook, current, nextFn)
+			if not ok then
+				failed.owner = failed.owner or owner(hook)
+				error(result, 0)
+			end
+			return result
 		end
 		return dispatch(args)
 	end
 
 	function bus.waterfall(event, value, ...)
-		local ok, result = pcall(waterfall, event, value, ...)
+		local failed = {}
+		local ok, result = pcall(waterfall, failed, event, value, ...)
 		if ok then
 			return result
 		end
-		return nil, { { "?", message(result) } }
+		return nil, { { failed.owner or "?", message(result) } }
 	end
 
 	function bus.waterfall_checked(event, value, ...)
-		local ok, result = pcall(waterfall, event, value, ...)
+		local failed = {}
+		local ok, result = pcall(waterfall, failed, event, value, ...)
 		if ok then
 			return result
 		end
-		return nil, "?", message(result)
+		return nil, failed.owner or "?", message(result)
 	end
 
 	return bus
