@@ -1,7 +1,6 @@
 use super::{CONSUMER, Origin, PluginSource, REGISTRY, kernel, src};
 
 #[tokio::test]
-#[ignore = "CK-2: 2 Rust-engine listeners remain after shutdown on the tree — compat on_dispose not run with the fiber on the unload path (cordis-core #7) — owner removes this ignore"]
 async fn dispose_reclaims_everything() {
     // Lua is !Send: everything touching the VM runs on a LocalSet (actor model)
     tokio::task::LocalSet::new().run_until(dispose_reclaims_everything_inner()).await
@@ -80,7 +79,6 @@ fn write_bumped(path: &std::path::Path, code: &str, secs: u64) {
 }
 
 #[tokio::test]
-#[ignore = "CK-2: a new definition closing a cycle is still reported \"can't start (pending)\"; static refusal of the row list (cordis-core #8) — owner removes this ignore"]
 async fn a_full_reload_keeps_a_plugin_whose_new_definition_cannot_start() {
     tokio::task::LocalSet::new().run_until(reload_keeps_old_inner()).await
 }
@@ -275,7 +273,6 @@ async fn shutdown_drains_spawned_coroutine_close_before_releasing_its_scope() {
 /// instance is untouched (never disposed or re-applied), its in-memory state is preserved, and a
 /// service call returns the exact same result — both for targeted reload and full reload.
 #[tokio::test]
-#[ignore = "CK-2: a targeted reload closing a cycle returns Ok instead of being refused by the host row list's static check (cordis-core #8; the running instance is kept, \"keeping the running one\") — owner removes this ignore"]
 async fn reload_pre_apply_validation_failure_leaves_old_instance_untouched() {
     tokio::task::LocalSet::new()
         .run_until(async {
