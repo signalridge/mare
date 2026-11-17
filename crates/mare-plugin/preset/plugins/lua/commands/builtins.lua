@@ -99,7 +99,7 @@ local function register_core(ctx, commands, stacks, registry)
 				.. "understand); code style and conventions actually used in the repo. Be concise; don't list every "
 				.. "file or repeat obvious instructions. If AGENTS.md or CLAUDE.md exists, improve it instead."
 			ctx:spawn(function()
-				ctx:emit("input/submit", { text = prompt })
+				ctx.bus:emit("input/submit", { text = prompt })
 			end)
 		end,
 	})

@@ -23,6 +23,6 @@ return function(ctx, args)
 		error("not a directory: " .. args)
 	end
 	mare.workspace.add(p)
-	ctx:emit("workspace/changed", { dirs = mare.workspace.dirs() })
+	ctx.bus:emit("workspace/changed", { dirs = mare.workspace.dirs() })
 	ui.notify("Added to workspace: " .. p, "success")
 end

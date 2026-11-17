@@ -7,6 +7,7 @@ return {
 	-- in the minimal plugin set (`plugins.preset = "minimal"`, SPEC §5.8.2)
 	tags = { "minimal" },
 	provide = { "commands" },
+	inject = { "bus" },
 	optional = { "llm", "theme" },
 	config_schema = {
 		model_picker_key = {

@@ -35,7 +35,9 @@ return function(ctx)
 	end
 	mare.ui.working("Running checks")
 	local plugin_checks = {}
-	local ok, err = pcall(ctx.emit, ctx, "doctor", plugin_checks)
+	local ok, err = pcall(function()
+		ctx.bus:emit("doctor", plugin_checks)
+	end)
 	mare.ui.working(nil)
 	if not ok then
 		add(false, "plugin checks", tostring(err))
