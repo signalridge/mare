@@ -342,7 +342,7 @@ return function(prims, hooks)
 		local inject
 		if def.cordis == true then
 			-- a native definition (`cordis = true`) declares what it reads, `task`/`kernel`
-			-- included, in Cordis' own form (`{ name = { required = false } }` for optional)
+			-- included; every name is required, as upstream (optional services: ctx:inject({ name }, fn))
 			inject = def.inject
 		else
 			inject = { "task", "kernel" }
