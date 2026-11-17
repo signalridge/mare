@@ -424,13 +424,17 @@ async fn unsupported_session_warns_in_resume_and_can_be_deleted_by_path() {
     local(async {
         let env = TestEnv::new().await;
         let good = env.write_session("2026-01-01T00-00-00_good.jsonl", &[msg("m1", None, "user", "valid")]);
-        let bad = env.write_session("2026-01-02T00-00-00_future.jsonl", &[msg("m2", None, "user", "future")]);
-        let body = std::fs::read_to_string(&bad).unwrap().replacen("\"version\":2", "\"version\":99", 1);
-        std::fs::write(&bad, &body).unwrap();
 
         let h = env.host().build().await;
         expose(&h);
         fake_ui(&h).await;
+        // the unsupported session appears only now: the startup index reconcile (session/startup.lua
+        // on app/ready, done before build() returns once it waits for the deferred plugins) would
+        // otherwise give its once-per-path warning to the real, unconnected UI before this test
+        // listens; the plain listing below has to be the one that warns
+        let bad = env.write_session("2026-01-02T00-00-00_future.jsonl", &[msg("m2", None, "user", "future")]);
+        let body = std::fs::read_to_string(&bad).unwrap().replacen("\"version\":2", "\"version\":99", 1);
+        std::fs::write(&bad, &body).unwrap();
         global(&h, "CM", h.service_table("commands").unwrap());
         global(&h, "BAD", bad.to_string_lossy().to_string());
         let listed: String = eval(&h, r#"return mare.json.encode(S:list(nil, false))"#).await;
@@ -441,6 +445,8 @@ async fn unsupported_session_warns_in_resume_and_can_be_deleted_by_path() {
         eval::<String>(&h, "return mare.json.encode(S:list(nil, false))").await;
         let repeated_list_notices = notices(&h).await;
         assert_eq!(repeated_list_notices.matches("future.jsonl").count(), 1, "{repeated_list_notices}");
+        // pickers open on the index as it is; it was reconciled at startup, before the file existed
+        exec(&h, "mare.store.index_reconcile()").await;
         exec(
             &h,
             r#"RESUME_OPEN = false
