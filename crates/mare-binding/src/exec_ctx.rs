@@ -196,6 +196,34 @@ pub async fn run_host_ephemeral_query(
     th.into_async::<mlua::MultiValue>(args)?.await
 }
 
+/// The documented exception to journal admission (types/mare/proc.lua, `mare.exec.run`): a
+/// `lifetime = "ephemeral-read-only"` run whose own sandbox is an explicit read-only policy with
+/// every network blocked (and no raw profile) needs no durable start — it can change nothing a
+/// journal would have to record. Anything else is admitted only on its acked start.
+fn exempt_from_journal(lua: &Lua, ctx: &Table) -> mlua::Result<bool> {
+    if !matches!(exec_ctx::field(ctx, "lifetime"), Value::String(s) if s.as_bytes().as_ref() == b"ephemeral-read-only") {
+        return Ok(false);
+    }
+    let sandbox = exec_ctx::field(ctx, "sandbox");
+    if matches!(sandbox, Value::Nil | Value::Boolean(false)) {
+        return Ok(false);
+    }
+    let cwd = ctx_cwd(lua, ctx);
+    Ok(Policy::from_lua(lua, &sandbox, &cwd)?.is_some_and(|p| {
+        p.level == crate::ossandbox::Level::ReadOnly
+            && p.profile.is_none()
+            && matches!(&p.network, crate::ossandbox::Network::Proxy(n) if n.is_deny_all())
+    }))
+}
+
+/// Journal admission for a run that starts a new call (not one nested in an admitted call).
+fn admit(lua: &Lua, ctx: &Table) -> mlua::Result<()> {
+    if exempt_from_journal(lua, ctx)? {
+        return crate::exec_gate::check_unpoisoned(lua);
+    }
+    crate::exec_gate::admit(lua, ctx)
+}
+
 /// A nested call can narrow the already frozen outer policy; it cannot use its own context or
 /// approval key to widen it. In particular, each side that adds deny-read paths must satisfy the
 /// in-process `fs_deny_read` check for its own paths.
@@ -211,7 +239,7 @@ fn freeze_nested(lua: &Lua, ctx: Table, outer: Table) -> mlua::Result<Table> {
             ));
         }
     } else if !requested_lifetime.is_nil() {
-        crate::exec_gate::admit(lua, &ctx)?;
+        admit(lua, &ctx)?;
     }
     let cwd = ctx_cwd(lua, &ctx);
     let outer_policy = match outer.raw_get::<Option<mlua::AnyUserData>>(FROZEN_KEY)? {
@@ -520,7 +548,7 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
         let unpoisoned = crate::exec_gate::check_unpoisoned(&lua);
         let ctx = match exec_ctx::current(&lua) {
             Some(outer) => freeze_nested(&lua, ctx, outer),
-            None => crate::exec_gate::admit(&lua, &ctx).and_then(|()| freeze(&lua, ctx)),
+            None => admit(&lua, &ctx).and_then(|()| freeze(&lua, ctx)),
         };
         let th = lua.create_thread(f);
         async move {

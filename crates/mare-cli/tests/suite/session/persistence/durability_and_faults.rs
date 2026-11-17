@@ -141,6 +141,42 @@ async fn the_host_refuses_a_tool_whose_start_was_never_made_durable() {
     .await
 }
 
+/// types/mare/proc.lua `mare.exec.run`: `lifetime = "ephemeral-read-only"` with an explicit
+/// read-only sandbox that blocks every network skips journal admission — top-level and nested in
+/// an admitted call alike — while anything short of that still needs its durable start.
+#[tokio::test]
+async fn an_ephemeral_read_only_run_needs_no_durable_start() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().build().await;
+        h.prompt("open the session journal", json!({})).await.unwrap();
+        expose(&h);
+        let (top, nested, no_sandbox, open_net, no_lifetime): (bool, bool, String, String, String) = eval(
+            &h,
+            r#"local ro = { level = "read-only" }
+               local function read() return true end
+               local top = mare.exec.run({ tool = "inspect", lifetime = "ephemeral-read-only", sandbox = ro }, read)
+               assert(C:bail("agent/tool-state", { call_id = "outer-1", name = "probe", state = "started" }) == true)
+               local nested = mare.exec.run({ tool = "probe", call_id = "outer-1" }, function()
+                 return mare.exec.run({ tool = "inspect", lifetime = "ephemeral-read-only", sandbox = ro }, read)
+               end)
+               local _, no_sandbox = pcall(mare.exec.run, { tool = "inspect", lifetime = "ephemeral-read-only" }, read)
+               local _, open_net = pcall(mare.exec.run,
+                 { tool = "inspect", lifetime = "ephemeral-read-only", sandbox = { level = "read-only", network = true } }, read)
+               local _, no_lifetime = pcall(mare.exec.run, { tool = "inspect", sandbox = ro }, read)
+               return top, nested, tostring(no_sandbox), tostring(open_net), tostring(no_lifetime)"#,
+        )
+        .await;
+        assert!(top, "a top-level ephemeral read-only run");
+        assert!(nested, "an ephemeral read-only run nested in an admitted call");
+        for (what, err) in [("no sandbox", no_sandbox), ("an open network", open_net), ("no lifetime", no_lifetime)] {
+            assert!(err.contains("EXEC_NOT_DURABLE"), "{what} still needs a durable start: {err}");
+        }
+        h.shutdown().await;
+    })
+    .await
+}
+
 /// Acks belong to one active journal and cannot survive switching or closing it.
 #[tokio::test]
 async fn acknowledgements_do_not_cross_journals_or_session_switches() {
