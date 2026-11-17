@@ -75,8 +75,9 @@ fn builtin_may_require(name: &str, plugin: &str) -> bool {
 /// ([`Kernel::cordis_boot`]).
 const KERNEL_LIBS: &[&str] = &["cordis", "mare_kernel"];
 
-/// `(module name, source)` of every embedded kernel library module.
-static KERNEL_LUA: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/kernel_lua.rs"));
+/// `(module name, bytecode)` of every embedded kernel library module, compiled by build.rs under
+/// the chunk name `@kernel/lua/<path>` with debug info kept.
+static KERNEL_LUA: &[(&str, &[u8])] = include!(concat!(env!("OUT_DIR"), "/kernel_lua.rs"));
 
 fn kernel_lib(name: &str) -> bool {
     KERNEL_LIBS.iter().any(|lib| owned_by(name, lib))
@@ -119,13 +120,14 @@ impl Kernel {
             // a kernel library: one copy per VM (package.loaded), owned by no plugin, in a
             // fresh isolated env like the shared built-in module
             if kernel_lib(&name) && k.0.modules.lock().unwrap().kernel_libs {
-                let Some((_, src)) = KERNEL_LUA.iter().find(|(n, _)| *n == name) else {
+                let Some((_, code)) = KERNEL_LUA.iter().find(|(n, _)| *n == name) else {
                     let msg = format!("\n\tno kernel library module '{name}'");
                     return Ok(mlua::MultiValue::from_vec(vec![Value::String(lua.create_string(&msg)?)]));
                 };
                 let chunk_name = format!("@kernel/lua/{rel}.lua");
                 let f = lua
-                    .load(*src)
+                    .load(*code)
+                    .set_mode(mlua::chunk::ChunkMode::Binary)
                     .set_name(chunk_name.clone())
                     .set_environment(mare_shared::lua::isolated_env(lua)?)
                     .into_function()?;
@@ -315,5 +317,44 @@ impl Kernel {
                 let _ = loaded.set(n, Value::Nil);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod kernel_bytecode_tests {
+    use super::KERNEL_LUA;
+
+    /// The embedded kernel bytecode is exactly what the vendored source compiles to under the
+    /// searcher's chunk name, and keeps its debug info (CK-2 startup, ck2-interface §12): loading
+    /// the bytecode instead of compiling the source changes nothing but the startup cost.
+    #[test]
+    fn embedded_bytecode_is_the_source_compiled_with_the_same_chunk_name() {
+        let lua = mlua::Lua::new();
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("lua");
+        assert!(KERNEL_LUA.len() > 20, "the kernel libraries are embedded");
+        for (module, code) in KERNEL_LUA {
+            let rel = module.replace('.', "/");
+            let file = [root.join(format!("{rel}.lua")), root.join(rel.clone()).join("init.lua")]
+                .into_iter()
+                .find(|p| p.is_file())
+                .unwrap_or_else(|| panic!("no source for {module}"));
+            let chunk = format!("@kernel/lua/{rel}.lua");
+            let src = std::fs::read_to_string(&file).unwrap();
+            let compiled = lua.load(&src).set_name(chunk.clone()).into_function().unwrap();
+            assert!(compiled.dump(false) == *code, "{module}: the embedded bytecode is not its source compiled");
+            let loaded = lua.load(*code).set_mode(mlua::chunk::ChunkMode::Binary).into_function().unwrap();
+            assert_eq!(loaded.info().source.as_deref(), Some(chunk.as_str()), "{module}: chunk name");
+        }
+    }
+
+    /// An error raised in a kernel module still names its file and line (debug info kept).
+    #[test]
+    fn an_error_in_kernel_bytecode_reports_file_and_line() {
+        let lua = mlua::Lua::new();
+        let (_, code) = KERNEL_LUA.iter().find(|(n, _)| *n == "cordis.fiber").expect("cordis.fiber");
+        let loaded = lua.load(*code).set_mode(mlua::chunk::ChunkMode::Binary).into_function().unwrap();
+        // the module needs its requires; calling it without them fails inside the chunk, at a line
+        let err = loaded.call::<mlua::Value>(()).unwrap_err().to_string();
+        assert!(err.contains("kernel/lua/cordis/fiber.lua:"), "{err}");
     }
 }

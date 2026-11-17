@@ -20,3 +20,6 @@ tracing.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true
 
+
+[build-dependencies]
+mlua.workspace = true
