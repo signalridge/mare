@@ -799,3 +799,78 @@ async fn openai_responses_compact_omits_12h_ttl_with_long_retention() {
     })
     .await
 }
+
+/// On an api.openai.com Chat Completions endpoint, `prompt_cache_key` is decided once: retention
+/// "none" and an explicit `supports_prompt_cache_key = false` both omit it, otherwise the session
+/// id is sent clamped to 64 chars (pi `openai-completions.ts:808-821`). The request goes through a
+/// `provider/transport` hook because the mock URL would bypass the OpenAI host branch.
+#[tokio::test]
+async fn openai_host_compat_prompt_cache_key_honors_none_and_explicit_false() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        env.set_var("CUSTOM_OAI_KEY", "test-custom-oai");
+        let server = MockServer::start().await;
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({ "plugins": { "provider-openai-compat": { "endpoints": {
+                "custom_oai": {
+                    "base_url": "https://api.openai.com/v1",
+                    "api_key_env": "CUSTOM_OAI_KEY",
+                    "models": [{ "id": "gpt-4o", "context_window": 128000, "max_output": 16384 }]
+                },
+                "nokey_oai": {
+                    "base_url": "https://api.openai.com/v1",
+                    "api_key_env": "CUSTOM_OAI_KEY",
+                    "supports_prompt_cache_key": false,
+                    "models": [{ "id": "gpt-4o", "context_window": 128000, "max_output": 16384 }]
+                }
+            } } } }),
+        )
+        .await;
+        expose(&h);
+        global(&h, "SSE", fixture("openai-compat.sse"));
+
+        let out: String = eval(
+            &h,
+            r#"
+            local bodies = {}
+            C:on_local("provider/transport", function(t)
+                bodies[#bodies + 1] = t.request.body
+                local evs = {}
+                for block in (SSE .. "\n\n"):gmatch("(.-)\n\n") do
+                    local data = block:match("data: ([^\n]*)")
+                    if data then evs[#evs + 1] = { data = data } end
+                end
+                local i = 0
+                return { ok = true, status = 200, headers = {}, next_event = function() i = i + 1; return evs[i] end }
+            end)
+            local function go(ref, extra)
+                local req = {
+                    model = assert(LLM:resolve(nil, ref)),
+                    system = "S",
+                    session_id = "sess-oai",
+                    messages = { { role = "user", content = { { type = "text", text = "hi" } } } },
+                }
+                for k, v in pairs(extra or {}) do req[k] = v end
+                LLM:stream(nil, req, function() end)
+            end
+            go("custom_oai/gpt-4o")
+            go("custom_oai/gpt-4o", { cache_retention = "none" })
+            go("nokey_oai/gpt-4o")
+            go("custom_oai/gpt-4o", { cache = false })
+            local keys = {}
+            for i, b in ipairs(bodies) do
+                local body = type(b) == "string" and mare.json.decode(b) or b
+                keys[i] = tostring(body.prompt_cache_key)
+            end
+            return table.concat(keys, "|")
+            "#,
+        )
+        .await;
+        assert_eq!(out, "sess-oai|nil|nil|nil");
+
+        h.shutdown().await;
+    })
+    .await
+}

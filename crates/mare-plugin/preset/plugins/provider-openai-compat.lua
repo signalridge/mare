@@ -727,7 +727,7 @@ return {
 					stream_options = { include_usage = true },
 				}
 				local base_url = llm:base_url(name, ep.base_url)
-				local is_openai_url = type(base_url) == "string" and base_url:find("api.openai.com", 1, true) ~= nil
+				local is_openai_url = is_openai_host(wire_url)
 				local explicit_long =
 					lib.resolve_cache_cap("supports_long_cache_retention", nil, model, prov_cfg, ep, cfg)
 				local allow_long = supports_long and (is_openai_url or explicit_long == true)
@@ -738,8 +738,10 @@ return {
 				else
 					allow_key = is_openai_url or (retention == "long" and allow_long)
 				end
-				if req.session_id and retention ~= "none" and allow_key then
-					body.prompt_cache_key = req.session_id
+				-- the one prompt_cache_key decision (pi openai-completions.ts:808-821): retention "none"
+				-- (req.cache = false included) and an explicit supports_prompt_cache_key = false omit it
+				if retention ~= "none" and allow_key then
+					body.prompt_cache_key = clamp_prompt_cache_key(req.session_id)
 				end
 				if retention == "long" and not read_only and allow_long then
 					body.prompt_cache_retention = "24h"
@@ -768,13 +770,6 @@ return {
 					if cc ~= nil then
 						apply_anthropic_cache_control(body.messages, body.tools, cc)
 					end
-				end
-				local cache_key = type(req.prompt_cache_key) == "string"
-						and req.prompt_cache_key ~= ""
-						and req.prompt_cache_key
-					or (is_openai_host(wire_url) and req.session_id or nil)
-				if cache_key and req.cache ~= false then
-					body.prompt_cache_key = clamp_prompt_cache_key(cache_key)
 				end
 				local guard_tools = require("mare_lib").guard_tool_declarations(body)
 				if req.max_tokens then
