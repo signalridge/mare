@@ -23,7 +23,7 @@ local function fmt_k(n)
 end
 
 local function mcp_connecting(ctx)
-	local mcp = ctx.mcp
+	local mcp = ctx:get("mcp")
 	if not (mcp and mcp.status) then
 		return 0
 	end
@@ -100,7 +100,8 @@ local function setup_left(ctx, S)
 			if S.mode and S.shown("mode") then
 				segs[#segs + 1] = S.partial and { text = "PARTIAL", style = "MareModeCustom" }
 					or {
-						text = ctx.permissions and (MODE_TEXT[S.mode] or string.upper(S.mode)) or "PERMISSIONS OFF",
+						text = ctx:get("permissions") and (MODE_TEXT[S.mode] or string.upper(S.mode))
+							or "PERMISSIONS OFF",
 						style = MODE_STYLE[S.mode] or "MareModeCustom",
 					}
 			end
@@ -152,7 +153,8 @@ local function setup_right(ctx, cfg, S)
 				if text ~= "" then
 					segs[#segs + 1] = { text = text, style = "MareMuted" }
 				end
-				local used = ctx.usage and ctx.usage:context_tokens() or 0
+				local usage_service = ctx:get("usage")
+				local used = usage_service and usage_service:context_tokens() or 0
 				if m.context_window and used > 0 and S.shown("context") then
 					local frac = used / m.context_window
 					local pct = math.floor(frac * 100 + 0.5)
@@ -163,7 +165,7 @@ local function setup_right(ctx, cfg, S)
 						fmt_k(m.context_window),
 						pct
 					)
-					local limit = compact_threshold(ctx.compact, m)
+					local limit = compact_threshold(ctx:get("compact"), m)
 					if limit and used > limit * 0.9 then
 						gtext = gtext .. " · compacts soon"
 						color = "MareWarning"
@@ -215,7 +217,8 @@ local function setup_aux_bars(ctx, S)
 		align = "right",
 		order = 10,
 		render = function()
-			local t = ctx.usage and ctx.usage:totals()
+			local usage_service = ctx:get("usage")
+			local t = usage_service and usage_service:totals()
 			if not t or t.cost <= 0 or not S.shown("cost") then
 				return nil
 			end
@@ -237,7 +240,8 @@ end
 
 local function setup_events(ctx, S)
 	ctx:on("session/changed", function()
-		local info = ctx.session and ctx.session:info() or {}
+		local session_service = ctx:get("session")
+		local info = session_service and session_service:info() or {}
 		S.readonly_view = info.readonly == true
 	end)
 	for _, ev in ipairs({ "mcp/changed", "mcp/ready", "mcp/error", "mcp/loaded" }) do
@@ -248,7 +252,7 @@ local function setup_events(ctx, S)
 	ctx:on("permission/changed", function(ev)
 		S.mode = type(ev) == "table" and (ev.preset or ev.mode) or ev
 		S.partial = type(ev) == "table" and ev.partial == true
-		local permissions = ctx:inject("permissions")
+		local permissions = ctx:get("permissions")
 		if permissions and permissions.is_partial then
 			local ok, current = pcall(function()
 				return permissions:is_partial()
@@ -262,7 +266,7 @@ local function setup_events(ctx, S)
 	-- checked when the app is ready: on the cordis tree the optional permissions service may
 	-- start after this plugin
 	ctx:on("app/ready", function()
-		if ctx.permissions then
+		if ctx:get("permissions") then
 			return
 		end
 		do

@@ -140,7 +140,8 @@ return function(D)
 	end
 
 	local function tool_def(name)
-		return ctx.tools and ctx.tools:get(name)
+		local tools_service = ctx:get("tools")
+		return tools_service and tools_service:get(name)
 	end
 
 	local function summary_of(call)

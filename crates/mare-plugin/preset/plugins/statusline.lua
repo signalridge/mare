@@ -12,8 +12,10 @@ return {
 	name = "statusline",
 	-- in the minimal plugin set (`plugins.preset = "minimal"`, SPEC §5.8.2)
 	tags = { "minimal" },
+	-- stays in the transition layer until ck3/commands lands: its /statusline command registers on
+	-- the commands service, which is not a mare.Service on this base yet (a native caller would not
+	-- pass the old explicit caller)
 	inject = { "ui", "llm" },
-	optional = { "usage", "session", "status", "permissions", "commands", "mcp", "compact" },
 	config_schema = {
 		command = {
 			type = { "string", "table" },
@@ -106,7 +108,7 @@ return {
 			end
 			run_external()
 		end
-		ctx:on_local("llm/model-changed", refresh)
+		ctx:on("llm/model-changed", refresh)
 		ctx:on("llm/providers-changed", refresh)
 		ctx:on("usage/changed", refresh)
 		ctx:on("agent/end", function()
@@ -127,7 +129,7 @@ return {
 				MODE_TEXT = helpers.MODE_TEXT,
 				MODE_STYLE = helpers.MODE_STYLE,
 				mode = function()
-					return ctx.permissions and S.mode or "full-access", S.partial
+					return ctx:get("permissions") and S.mode or "full-access", S.partial
 				end,
 				ephemeral = function()
 					return S.ephemeral

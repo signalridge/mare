@@ -4,10 +4,13 @@ local M = {}
 
 local function build_payload(ctx, S)
 	local m = ctx.llm:current()
-	local used = ctx.usage and ctx.usage:context_tokens() or 0
+	local usage_service = ctx:get("usage")
+	local used = usage_service and usage_service:context_tokens() or 0
 	local window = m and m.context_window or nil
-	local info = ctx.session and ctx.session:info() or {}
-	local totals = ctx.usage and ctx.usage:totals() or {}
+	local session_service = ctx:get("session")
+	local info = session_service and session_service:info() or {}
+	local totals = usage_service and usage_service:totals() or {}
+	local status_service = ctx:get("status")
 	return mare.json.encode({
 		session_id = info.id,
 		transcript_path = info.path,
@@ -22,7 +25,7 @@ local function build_payload(ctx, S)
 		cost = totals.cost,
 		git_branch = S.branch,
 		-- the unified agent state (SPEC §5.10): state, message, session, seq
-		status = ctx.status and ctx.status:get() or nil,
+		status = status_service and status_service:get() or nil,
 	})
 end
 

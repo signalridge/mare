@@ -120,10 +120,8 @@ pub(super) async fn register(conn: &Rc<Conn>, params: proto::WebBackendParams) -
     }
     // the connection is the caller: the backend is an effect of its fiber (CK-3)
     let method = format!("register_{}", kind_name(&params.kind));
-    let out =
-        tree_hooks::call_as(conn, "web", &method, mlua::IntoLuaMulti::into_lua_multi(definition, conn.host.lua())?)
-            .await?;
-    let dispose = tree_hooks::release_fn(conn.host.lua(), out.into_iter().next().unwrap_or(mlua::Value::Nil))?;
+    let out: mlua::Value = tree_hooks::connection_call(conn, "web", &method, definition).await?;
+    let dispose = tree_hooks::release_fn(conn.host.lua(), out)?;
     conn.owned_disposers.borrow_mut().insert(key, dispose);
     Ok(())
 }

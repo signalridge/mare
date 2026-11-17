@@ -5,7 +5,7 @@ return function(D, service)
 	local function load(key)
 		local ref = mare.json.decode(key)
 		assert(type(ref) == "table", "invalid output image reference")
-		local session, output = ctx:inject("session"), ctx:inject("output")
+		local session, output = ctx:get("session"), ctx:get("output")
 		assert(session and output, "output image services unavailable")
 		local function owned()
 			local owner = session:info()
@@ -30,13 +30,15 @@ return function(D, service)
 	end
 	rotate()
 	for _, event in ipairs({ "session/changed", "session/loaded", "session/new" }) do
-		ctx:on(event, rotate, { priority = 1000 })
+		ctx:on(event, rotate, { prepend = true })
 	end
-	ctx:on_dispose(function()
-		if revoke then
-			revoke()
+	ctx:effect(function()
+		return function()
+			if revoke then
+				revoke()
+			end
 		end
-	end)
+	end, "ui output image resolver")
 	function service.artifact_image(_, _, artifact, opts)
 		assert(
 			type(artifact) == "table" and type(artifact.handle) == "string" and #artifact.handle <= 65536,
@@ -46,7 +48,7 @@ return function(D, service)
 			type(artifact.sha256) == "string" and artifact.sha256:match("^%x+$") and #artifact.sha256 == 64,
 			"invalid image digest"
 		)
-		local session = ctx:inject("session")
+		local session = ctx:get("session")
 		assert(session, "output image session unavailable")
 		local owner = session:info()
 		assert(owner.id == artifact.session_id and not session:switching(), "output image belongs to another session")

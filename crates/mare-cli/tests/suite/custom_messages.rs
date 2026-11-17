@@ -217,7 +217,7 @@ async fn custom_entry_stays_out_of_model_context_and_replays_via_entry_renderer(
             C:on("session/entry", function(ev)
                 table.insert(ENTRY_EVENTS, ev.entry)
             end)
-            U:entry_renderer(C, "milestone/v1", {
+            U:entry_renderer("milestone/v1", {
                 compact = function(entry)
                     return ui.Line({ ui.Span("★ " .. tostring(entry.data.label)):hl("MareAccent") })
                 end,
@@ -225,10 +225,10 @@ async fn custom_entry_stays_out_of_model_context_and_replays_via_entry_renderer(
                     return ui.Line({ ui.Span("★ FULL " .. tostring(entry.data.label)):hl("MareAccent") })
                 end,
             })
-            U:entry_renderer(C, "state/hidden", function()
+            U:entry_renderer("state/hidden", function()
                 return nil
             end)
-            U:entry_renderer(C, "broken/entry", function()
+            U:entry_renderer("broken/entry", function()
                 error("boom-entry-render")
             end)
             assert(S:record("milestone/v1", { label = "phase-1" }, { persist = true }))
@@ -376,7 +376,7 @@ async fn markdown_transforms_filter_surfaces_and_clean_up_on_dispose() {
             &h,
             r#"
             local ok, e = pcall(function()
-                U:markdown_transform(C, function(s) return s end, { message_types = { "bogus" } })
+                U:markdown_transform(function(s) return s end, { message_types = { "bogus" } })
             end)
             assert(not ok, "unknown message_type must fail")
             return tostring(e)
@@ -389,11 +389,11 @@ async fn markdown_transforms_filter_surfaces_and_clean_up_on_dispose() {
             &h,
             r#"
             SEEN_CTX = {}
-            REM1 = U:markdown_transform(C, function(md, ctx)
+            REM1 = U:markdown_transform(function(md, ctx)
                 SEEN_CTX[#SEEN_CTX + 1] = ctx
                 return (md:gsub("ANS_TAG", "ANS_OK"):gsub("THINK_TAG", "THINK_OK"):gsub("USER_TAG", "USER_OK"))
             end) -- default: user, assistant, assistant-thinking
-            REM2 = U:markdown_transform(C, function(md)
+            REM2 = U:markdown_transform(function(md)
                 return (md:gsub("CUSTOM_TAG", "CUSTOM_OK"))
             end, { message_types = { "custom", "summary", "changelog" } })
             "#,
@@ -419,9 +419,9 @@ async fn markdown_transforms_filter_surfaces_and_clean_up_on_dispose() {
         exec(
             &h,
             r#"
-            assert(U:transform_markdown(nil, "CUSTOM_TAG", { message_type = "summary" }) == "CUSTOM_OK")
-            assert(U:transform_markdown(nil, "CUSTOM_TAG", { message_type = "changelog" }) == "CUSTOM_OK")
-            assert(U:transform_markdown(nil, "CUSTOM_TAG", { message_type = "assistant" }) == "CUSTOM_TAG")
+            assert(U:transform_markdown("CUSTOM_TAG", { message_type = "summary" }) == "CUSTOM_OK")
+            assert(U:transform_markdown("CUSTOM_TAG", { message_type = "changelog" }) == "CUSTOM_OK")
+            assert(U:transform_markdown("CUSTOM_TAG", { message_type = "assistant" }) == "CUSTOM_TAG")
             -- Thinking text was transformed at finish_thinking: check recorded contexts
             local saw_thinking, saw_streaming = false, false
             for _, c in ipairs(SEEN_CTX) do
@@ -432,7 +432,7 @@ async fn markdown_transforms_filter_surfaces_and_clean_up_on_dispose() {
             assert(saw_streaming, "streaming assistant text must trigger transformer with is_streaming=true")
             REM1()
             REM2()
-            assert(U:transform_markdown(nil, "ANS_TAG", { message_type = "assistant" }) == "ANS_TAG")
+            assert(U:transform_markdown("ANS_TAG", { message_type = "assistant" }) == "ANS_TAG")
             "#,
         )
         .await;

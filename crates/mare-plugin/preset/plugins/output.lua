@@ -4,6 +4,9 @@ local PREFIX = "output:v1:"
 return {
 	name = "output",
 	provide = { "output" },
+	-- a native Cordis plugin (CK-3, §14)
+	cordis = true,
+	inject = { "bus" },
 	config_schema = {
 		root = { type = "string", desc = "Directory of the local output store." },
 		backend = { type = "string", default = "local", desc = "Name of the output store backend." },
@@ -13,11 +16,13 @@ return {
 		local backends, service = {}, {}
 		local local_store = mare.spill.new_local({ root = cfg.root, cleanup_period_days = cfg.cleanup_period_days })
 		backends["local"] = local_store
-		ctx:on_dispose(function()
-			local_store.dispose()
-		end)
+		ctx:effect(function()
+			return function()
+				local_store.dispose()
+			end
+		end, "output local store")
 		local function changed(name, kind)
-			ctx:emit("output/backends-changed", { name = name, kind = kind })
+			ctx.bus:emit("output/backends-changed", { name = name, kind = kind })
 		end
 		local function backend(name)
 			assert(type(name) == "string" and backends[name], "output backend unavailable: " .. tostring(name))
@@ -67,7 +72,10 @@ return {
 				end
 				captured.dispose()
 			end
-			caller:on_dispose(remove)
+			-- the backend is withdrawn with the registering plugin's fiber (SPEC 3.2, CK-3)
+			caller:effect(function()
+				return remove
+			end, "output backend " .. name)
 			changed(name, "registered")
 			return remove
 		end
@@ -157,6 +165,7 @@ return {
 			local name, raw = unpack_handle(handle)
 			return backend(name).remove(owner, raw)
 		end
-		ctx:provide("output", service)
+		-- a mare.Service (SPEC 3.2, CK-3): `caller` in a method is the calling plugin's ctx
+		require("mare_lib").service(ctx, "output", service)
 	end,
 }

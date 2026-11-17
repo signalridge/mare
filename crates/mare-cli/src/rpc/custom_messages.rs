@@ -4,6 +4,7 @@
 
 use mlua::MultiValue;
 
+use super::tree_hooks::connection_call;
 use super::*;
 
 fn internal_err(e: mlua::Error) -> (i64, String) {
@@ -44,7 +45,7 @@ async fn invoke_render_callback(
     }
 }
 
-/// Register a custom message type through the `message` service, owned by `conn.ctx`.
+/// Register a custom message type through the `message` service, owned by the connection's fiber (CK-3).
 pub(super) async fn register_message_type(
     conn: &Rc<Conn>,
     p: proto::MessageRegisterTypeParams,
@@ -54,8 +55,6 @@ pub(super) async fn register_message_type(
     }
     let host = &conn.host;
     let lua = host.lua();
-    let msg_svc =
-        host.service_table("message").ok_or_else(|| (codes::INTERNAL_ERROR, "message service not available".into()))?;
     let spec = lua.create_table().map_err(internal_err)?;
 
     if p.has_validate {
@@ -130,12 +129,11 @@ pub(super) async fn register_message_type(
         spec.set("render", render_fn).map_err(internal_err)?;
     }
 
-    let register: Function = msg_svc.get("register_type").map_err(internal_err)?;
-    register.call_async::<Value>((msg_svc, conn.ctx.clone(), p.r#type, spec)).await.map_err(internal_err)?;
+    connection_call::<Value>(conn, "message", "register_type", (p.r#type, spec)).await.map_err(internal_err)?;
     Ok(())
 }
 
-/// Register a display-only custom entry renderer through the `ui` service, owned by `conn.ctx`.
+/// Register a display-only custom entry renderer through the `ui` service, owned by the connection's fiber (CK-3).
 pub(super) async fn register_entry_renderer(
     conn: &Rc<Conn>,
     p: proto::EntryRendererParams,
@@ -145,7 +143,6 @@ pub(super) async fn register_entry_renderer(
     }
     let host = &conn.host;
     let lua = host.lua();
-    let ui_svc = host.service_table("ui").ok_or_else(|| (codes::INTERNAL_ERROR, "ui service not available".into()))?;
     let kind = p.kind.clone();
     let weak = Rc::downgrade(conn);
     let render_fn = lua
@@ -163,19 +160,17 @@ pub(super) async fn register_entry_renderer(
         })
         .map_err(internal_err)?;
 
-    let register: Function = ui_svc.get("entry_renderer").map_err(internal_err)?;
-    register.call_async::<Value>((ui_svc, conn.ctx.clone(), p.kind, render_fn)).await.map_err(internal_err)?;
+    connection_call::<Value>(conn, "ui", "entry_renderer", (p.kind, render_fn)).await.map_err(internal_err)?;
     Ok(())
 }
 
-/// Register a Markdown transformer through the `ui` service, owned by `conn.ctx`.
+/// Register a Markdown transformer through the `ui` service, owned by the connection's fiber (CK-3).
 pub(super) async fn register_markdown_transform(
     conn: &Rc<Conn>,
     p: proto::MarkdownRegisterTransformParams,
 ) -> Result<String, (i64, String)> {
     let host = &conn.host;
     let lua = host.lua();
-    let ui_svc = host.service_table("ui").ok_or_else(|| (codes::INTERNAL_ERROR, "ui service not available".into()))?;
 
     let n = conn.next_id.get();
     conn.next_id.set(n + 1);
@@ -241,7 +236,6 @@ pub(super) async fn register_markdown_transform(
         })
         .map_err(internal_err)?;
 
-    let register: Function = ui_svc.get("markdown_transform").map_err(internal_err)?;
-    register.call_async::<Value>((ui_svc, conn.ctx.clone(), xform_fn, opts_val)).await.map_err(internal_err)?;
+    connection_call::<Value>(conn, "ui", "markdown_transform", (xform_fn, opts_val)).await.map_err(internal_err)?;
     Ok(id)
 }

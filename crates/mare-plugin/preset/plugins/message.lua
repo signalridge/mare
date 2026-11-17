@@ -2,8 +2,9 @@
 -- context while respecting display=true/false, distinct from display-only session entries.
 return {
 	name = "message",
-	inject = { "agent" },
-	optional = { "session" },
+	-- a native Cordis plugin (CK-3): `task` gives ctx:spawn
+	cordis = true,
+	inject = { "agent", "task" },
 	provide = { "message" },
 	apply = function(ctx)
 		local stacks = {} -- custom_type -> list of spec entries
@@ -127,9 +128,10 @@ return {
 					stacks[custom_type] = nil
 				end
 			end
-			if caller and caller.on_dispose then
-				caller:on_dispose(remove)
-			end
+			-- withdrawn with the registering plugin's fiber (SPEC 3.2, CK-3)
+			caller:effect(function()
+				return remove
+			end, "message type " .. custom_type)
 			return remove
 		end
 
@@ -237,6 +239,7 @@ return {
 			return { ok = true, status = "appended", message = canonical }
 		end
 
-		ctx:provide("message", service)
+		-- a mare.Service (SPEC 3.2, CK-3): `caller` in a method is the calling plugin's ctx
+		require("mare_lib").service(ctx, "message", service)
 	end,
 }

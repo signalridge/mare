@@ -125,31 +125,42 @@ pub(super) fn release_fn(lua: &mlua::Lua, release: mlua::Value) -> mlua::Result<
     }
 }
 
-/// Call `service:method(...)` with the connection as the caller (CK-3): the service is read
-/// through the connection fiber's ctx, so the mare.Service method's `self.ctx` is that fiber and
-/// what it registers is an effect of the connection, withdrawn when the connection ends.
-/// Off the tree, or once the connection is closed, there is no such ctx: an error.
-pub(super) async fn call_as(
+/// `name:method(...)` as the connection: the service is read through the connection's fiber
+/// (`ctx:get(name)`), so a mare.Service method's caller (`self.ctx`) is the connection and what it
+/// registers is withdrawn with the connection (CK-3). An error off the tree, after the connection
+/// closed, or while the service is down.
+pub(super) async fn connection_call<R: mlua::FromLuaMulti>(
     conn: &Rc<Conn>,
-    service: &str,
+    name: &str,
     method: &str,
-    args: mlua::MultiValue,
-) -> mlua::Result<mlua::MultiValue> {
-    let ctx =
-        connection_ctx(conn).ok_or_else(|| mlua::Error::runtime("the connection has no fiber on the plugin tree"))?;
-    let call: Function = conn
-        .host
-        .lua()
-        .load("local ctx, name, m = ...; local svc = ctx:get(name); return svc[m](svc, select(4, ...))")
-        .set_name("=rpc-call-as")
-        .into_function()?;
-    let mut all = mlua::MultiValue::new();
-    all.push_back(ctx);
-    all.push_back(mlua::Value::String(conn.host.lua().create_string(service)?));
-    all.push_back(mlua::Value::String(conn.host.lua().create_string(method)?));
-    all.extend(args);
-    call.call_async(all).await
+    args: impl mlua::IntoLuaMulti,
+) -> mlua::Result<R> {
+    let unavailable = || mlua::Error::runtime(format!("service `{name}` is not available"));
+    let ctx = connection_ctx(conn).ok_or_else(unavailable)?;
+    // compiled once per VM; a traced method is a callable table, so the call is made in Lua
+    const KEY: &str = "mare.rpc_connection_call";
+    let lua = conn.host.lua();
+    let call: Function = match lua.named_registry_value::<Function>(KEY) {
+        Ok(f) => f,
+        Err(_) => {
+            let f = lua.load(CONNECTION_CALL).set_name("=rpc-connection-call").into_function()?;
+            lua.set_named_registry_value(KEY, f.clone())?;
+            f
+        }
+    };
+    let mut call_args = args.into_lua_multi(lua)?;
+    call_args.push_front(mlua::Value::String(lua.create_string(method)?));
+    call_args.push_front(mlua::Value::String(lua.create_string(name)?));
+    call_args.push_front(ctx);
+    call.call_async(call_args).await
 }
+
+const CONNECTION_CALL: &str = r#"
+local ctx, name, method = ...
+local service = ctx:get(name)
+if service == nil then error(("service `%s` is not available"):format(name), 0) end
+return service[method](service, select(4, ...))
+"#;
 
 /// `services.register` on the tree: `rpc:provide(...)` from the connection's fiber, returning the
 /// provision's disposer (released with [`mare_kernel::release_disposer`]).

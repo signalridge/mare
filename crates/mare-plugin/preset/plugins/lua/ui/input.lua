@@ -5,7 +5,8 @@ return function(D)
 	local service, redraw_status = D.service.service, D.service.redraw_status
 
 	---------------------------------------------------------------------------
-	-- input routing (runs after commands, priority -100)
+	-- input routing: the fallback after the ui:handler chains (§14 ordered chains, run by
+	-- ui.service on every frontend); a handled event is left alone
 	---------------------------------------------------------------------------
 	-- Queued messages (Claude Code / Kimi): Enter while the agent works queues the message; it is
 	-- shown above the input until the agent takes it, then appears in the transcript as a
@@ -34,20 +35,20 @@ return function(D)
 					{ label = "Keep queued", detail = "send when the turn finishes" },
 				},
 			})
-			if not i or i == 3 or not ctx.agent then
+			if not i or i == 3 or not ctx:get("agent") then
 				return
 			end
 			local ok, err = pcall(function()
 				if i == 1 then
-					ctx.agent:move_queued("steer")
+					ctx:get("agent"):move_queued("steer")
 				else
 					-- Keep every stable identity durably queued while the current turn stops.
-					ctx.agent:move_queued("follow")
-					ctx.agent:abort({ keep_inbox = true })
-					while ctx.agent:busy() do
+					ctx:get("agent"):move_queued("follow")
+					ctx:get("agent"):abort({ keep_inbox = true })
+					while ctx:get("agent"):busy() do
 						mare.task.sleep(20)
 					end
-					ctx.agent:prompt("", { queued = true })
+					ctx:get("agent"):prompt("", { queued = true })
 				end
 			end)
 			if not ok then
@@ -64,8 +65,12 @@ return function(D)
 	-- Submission transfers editor ownership only after durable acceptance. Merge a rejected
 	-- attempt ahead of any text/images typed while persistence was waiting.
 	local function queue_input(method, ev)
-		local ok, err =
-			pcall(ctx.agent[method], ctx.agent, ev.text, { images = ev.images, image_markers = ev.image_markers })
+		local ok, err = pcall(
+			ctx:get("agent")[method],
+			ctx:get("agent"),
+			ev.text,
+			{ images = ev.images, image_markers = ev.image_markers }
+		)
 		if not ok or err ~= true then
 			if ok then
 				err = "input acceptance was not acknowledged"
@@ -79,7 +84,7 @@ return function(D)
 
 	local function submit_prompt(text, ev)
 		ctx:spawn(function()
-			local res = ctx.agent:prompt(text, { images = ev.images, image_markers = ev.image_markers })
+			local res = ctx:get("agent"):prompt(text, { images = ev.images, image_markers = ev.image_markers })
 			if type(res) == "table" and res.rejected and res.error then
 				ui.notify(res.error, "warning")
 				if mare.ui.connected() and type(text) == "string" and text ~= "" then
@@ -90,7 +95,7 @@ return function(D)
 	end
 
 	ctx:on("input/submit", function(ev)
-		if ev.handled or not ctx.agent then
+		if ev.handled or not ctx:get("agent") then
 			return
 		end
 		local text = ev.text
@@ -100,19 +105,19 @@ return function(D)
 		if string.match(text, "^%s*$") and not (ev.images and #ev.images > 0) then
 			return
 		end
-		if ctx.agent:busy() then
+		if ctx:get("agent"):busy() then
 			queue_input("follow_up", ev)
 			return
 		end
 		submit_prompt(text, ev)
-	end, { priority = -100 })
+	end)
 
 	-- steer: inject into the running turn (delivered after the current tool calls)
 	ctx:on("input/steer", function(ev)
-		if not ctx.agent or not ev.text or string.match(ev.text, "^%s*$") then
+		if not ctx:get("agent") or not ev.text or string.match(ev.text, "^%s*$") then
 			return
 		end
-		if ctx.agent:busy() then
+		if ctx:get("agent"):busy() then
 			queue_input("steer", ev)
 		else
 			submit_prompt(ev.text, ev)
@@ -121,10 +126,10 @@ return function(D)
 
 	-- kept for compatibility (Alt+Enter): same as Enter while busy — queue
 	ctx:on("input/follow-up", function(ev)
-		if not ctx.agent then
+		if not ctx:get("agent") then
 			return
 		end
-		if ctx.agent:busy() then
+		if ctx:get("agent"):busy() then
 			queue_input("follow_up", ev)
 		else
 			submit_prompt(ev.text, ev)
@@ -141,8 +146,9 @@ return function(D)
 			last_esc = 0
 			return
 		end
-		if ctx.agent and ctx.agent:busy() then
-			ctx.agent:abort()
+		local agent_service = ctx:get("agent")
+		if agent_service and agent_service:busy() then
+			agent_service:abort()
 			last_esc = 0
 			return
 		end
@@ -155,13 +161,13 @@ return function(D)
 		local now = mare.task.clock()
 		if now - last_esc < cfg.double_esc_ms then
 			last_esc = 0
-			if ctx.commands then
-				ctx.commands:run("/undo") -- the picker; `/undo N` steps back without asking
+			if ctx:get("commands") then
+				ctx:get("commands"):run("/undo") -- the picker; `/undo N` steps back without asking
 			end
 		else
 			last_esc = now
 		end
-	end, { priority = -100 })
+	end)
 
 	-- welcome line: local data only, so it goes into the very first frame when the UI is
 	-- already attached (SPEC §6.7: nothing visible should arrive after the first frame). It is
@@ -173,7 +179,8 @@ return function(D)
 	local WELCOMED = "ui.welcomed" -- mare.g: committed already, a later reload shows none
 	local welcome_id
 	local function welcome_node()
-		local m = ctx.llm and ctx.llm:current()
+		local llm_service = ctx:get("llm")
+		local m = llm_service and llm_service:current()
 		-- `~` and middle elision (`…/uxlab/repo`): the rule shared with the status bar and the
 		-- trust question; what's left of the line after `mare <version>  ` and the model
 		local cwd = U.display_path(mare.cwd, math.max(16, math.min(48, U.width() - 40)))
@@ -214,7 +221,7 @@ return function(D)
 		welcome()
 	end
 	ctx:on("llm/providers-changed", welcome)
-	ctx:on_local("llm/model-changed", welcome)
+	ctx:on("llm/model-changed", welcome)
 	ctx:on("app/ready", function()
 		welcome()
 		if welcome_id then
@@ -222,10 +229,12 @@ return function(D)
 		end
 		mare.g[WELCOMED] = true
 		welcome_id = nil
-	end, { priority = 50 })
-	ctx:on_dispose(function()
-		if welcome_id then
-			U.remove(welcome_id)
+	end, { prepend = true })
+	ctx:effect(function()
+		return function()
+			if welcome_id then
+				U.remove(welcome_id)
+			end
 		end
-	end)
+	end, "ui welcome")
 end

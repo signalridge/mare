@@ -566,7 +566,7 @@ async fn durable_ui_card_rewraps_on_resize_and_replays_in_causal_order_on_resume
 
         exec(
             &t.vt.host,
-            r#"UI:card(nil, {
+            r#"UI:card({
                 title = "Proposed Plan",
                 persist = true,
                 markdown = "bravo charlie delta echo foxtrot golf hotel india juliett kilo lima mike november oscar papa quebec romeo sierra tango uniform victor whiskey xray yankee zulu"
@@ -622,7 +622,7 @@ async fn persistent_ui_card_record_failure_does_not_publish_or_succeed() {
             mare.on("ui/card", function() CARD_EVENTS = CARD_EVENTS + 1 end)
             local orig_record = S.record
             S.record = function() return nil, "ENOSPC" end
-            local res, err = UI:card(nil, {
+            local res, err = UI:card({
                 title = "Should Not Appear",
                 persist = true,
                 markdown = "secret failure body",

@@ -15,7 +15,8 @@ return function(deps)
 
 	--- Detached entries in display order; stable IDs survive edits and snapshot refreshes.
 	local function items()
-		local q = ctx.agent and ctx.agent:queued() or { steer = {}, follow = {} }
+		local agent_service = ctx:get("agent")
+		local q = agent_service and agent_service:queued() or { steer = {}, follow = {} }
 		local out = {}
 		for _, kind in ipairs({ "steer", "follow" }) do
 			local list = q[kind] or {}
@@ -36,7 +37,8 @@ return function(deps)
 	end
 
 	local function change(id, text, images, image_markers)
-		local ok, result = pcall(ctx.agent.edit_queued, ctx.agent, id, text, images, image_markers)
+		local agent_service = ctx:get("agent")
+		local ok, result = pcall(agent_service.edit_queued, agent_service, id, text, images, image_markers)
 		if not ok then
 			U.notify("Queued input was not changed: " .. tostring(result), "error")
 		end

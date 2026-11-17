@@ -23,16 +23,18 @@ return function(D)
 			if ok then
 				U.set_widget(id, def.slot, node, def.order)
 			else
-				ctx:log("warn", "widget " .. id .. ": " .. tostring(node))
+				ctx.logger:warn("widget " .. id .. ": " .. tostring(node))
 			end
 		end
 		def.draw()
-		caller:on_dispose(function()
-			if widgets[id] == def then
-				widgets[id] = nil
-				U.set_widget(id, def.slot, nil)
+		caller:effect(function()
+			return function()
+				if widgets[id] == def then
+					widgets[id] = nil
+					U.set_widget(id, def.slot, nil)
+				end
 			end
-		end)
+		end, "ui widget " .. tostring(id))
 	end
 
 	-- status bar = mare.ui.Status (children_add / children_remove); redraw pushes it to the core
@@ -57,12 +59,14 @@ return function(D)
 			return def.render(U.width())
 		end, def.order or 1000, side)
 		status_ids[id] = { cid = cid, def = def }
-		caller:on_dispose(function()
-			if status_ids[id] and status_ids[id].cid == cid then
-				U.Status:children_remove(cid)
-				status_ids[id] = nil
+		caller:effect(function()
+			return function()
+				if status_ids[id] and status_ids[id].cid == cid then
+					U.Status:children_remove(cid)
+					status_ids[id] = nil
+				end
 			end
-		end)
+		end, "ui status " .. tostring(id))
 	end
 
 	--- invalidate(id): re-run render() once and cache the result in the core
@@ -78,36 +82,46 @@ return function(D)
 	--- whatever the key was bound to before (e.g. the user's init.lua binding)
 	function service.key(_, caller, key, fn, desc)
 		local h = mare.keymap.set("editor", key, fn, { desc = desc })
-		caller:on_dispose(function()
-			mare.keymap.remove(h)
-		end)
+		caller:effect(function()
+			return function()
+				mare.keymap.remove(h)
+			end
+		end, "ui key " .. tostring(key))
 	end
 
 	--- action(name, fn, opts) — a plugin-scoped named action (mare.keymap.action), gone when
 	--- the plugin is disposed; the keys bound to it stay with whoever bound them
 	function service.action(_, caller, name, fn, opts)
 		local h = mare.keymap.action(name, fn, opts)
-		caller:on_dispose(h.remove)
+		caller:effect(function()
+			return h.remove
+		end, "ui action " .. tostring(name))
 		return h
 	end
 
 	--- renderer(kind, r) — plugin-scoped mare.ui.renderer
 	function service.renderer(_, caller, kind, r)
 		local remove = U.renderer(kind, r)
-		caller:on_dispose(remove)
+		caller:effect(function()
+			return remove
+		end, "ui renderer " .. tostring(kind))
 	end
 
 	--- entry_renderer(kind, r) — plugin-scoped mare.ui.entry_renderer
 	function service.entry_renderer(_, caller, kind, r)
 		local remove = U.entry_renderer(kind, r)
-		caller:on_dispose(remove)
+		caller:effect(function()
+			return remove
+		end, "ui entry renderer " .. tostring(kind))
 		return remove
 	end
 
 	--- markdown_transform(fn, opts?) — plugin-scoped mare.ui.markdown_transform
 	function service.markdown_transform(_, caller, fn, opts)
 		local remove = U.markdown_transform(fn, opts)
-		caller:on_dispose(remove)
+		caller:effect(function()
+			return remove
+		end, "ui markdown transform")
 		return remove
 	end
 
@@ -120,9 +134,11 @@ return function(D)
 	function service.style(_, caller, name, spec)
 		local prev = U.style(name)
 		U.style(name, spec)
-		caller:on_dispose(function()
-			U.reset_style(name, prev)
-		end)
+		caller:effect(function()
+			return function()
+				U.reset_style(name, prev)
+			end
+		end, "ui style " .. tostring(name))
 	end
 
 	-- passthrough helpers (dynamic lookup: replaced mare.ui.select etc. are honoured)
@@ -169,7 +185,7 @@ return function(D)
 		local kind = type(spec.kind) == "string" and spec.kind or "info"
 		local after_entry_id = spec.after_entry_id
 		if spec.persist then
-			local sess = ctx.session or (ctx.inject and ctx:inject("session"))
+			local sess = ctx:get("session")
 			if
 				not sess
 				or not require("mare_lib").callable(sess.record)
@@ -210,7 +226,7 @@ return function(D)
 			block_id = U.push(kind, { title = title, markdown = markdown })
 			U.finish(block_id)
 		end
-		ctx:emit("ui/card", {
+		ctx.bus:emit("ui/card", {
 			id = spec.id,
 			block_id = block_id,
 			title = title,
@@ -222,10 +238,68 @@ return function(D)
 		return block_id or true
 	end
 
+	--- handler(kind, name, {order}, fn) — an ordered handler of `input/submit` ("submit") or
+	--- `key/interrupt` ("interrupt") (§14, ordered chains): ui runs a kind's handlers in ascending
+	--- `order` (equal orders in registration order) and stops at the first that returns true;
+	--- none handling, ui's own routing runs. An effect of the caller; returns its removal.
+	local handlers = { submit = {}, interrupt = {} }
+	local handler_seq = 0
+	function service.handler(_, caller, kind, name, opts, fn)
+		local list = handlers[kind]
+		assert(list, 'ui.handler: kind must be "submit" or "interrupt"')
+		assert(type(name) == "string" and name ~= "", "ui.handler: name must be a non-empty string")
+		assert(type(opts) == "table" and type(opts.order) == "number", "ui.handler: opts.order must be a number")
+		assert(type(fn) == "function", "ui.handler: fn must be a function")
+		handler_seq = handler_seq + 1
+		local entry = { name = name, order = opts.order, seq = handler_seq, fn = fn }
+		list[#list + 1] = entry
+		table.sort(list, function(a, b)
+			if a.order ~= b.order then
+				return a.order < b.order
+			end
+			return a.seq < b.seq
+		end)
+		local function remove()
+			local i = table.find(list, entry)
+			if i then
+				table.remove(list, i)
+			end
+		end
+		caller:effect(function()
+			return remove
+		end, ("ui handler %s %s"):format(kind, name))
+		return remove
+	end
+	--- whether a registered handler of `kind` handled `ev` (a failing handler is logged and skipped)
+	local function run_handlers(kind, ev)
+		-- a copy: a handler may register or remove handlers while the chain runs
+		for _, entry in ipairs(table.move(handlers[kind], 1, #handlers[kind], 1, {})) do
+			local ok, result = pcall(entry.fn, ev)
+			if not ok then
+				ctx.logger:warn(("ui.handler %s %s: %s"):format(kind, entry.name, tostring(result)))
+			elseif result == true then
+				return true
+			end
+		end
+		return false
+	end
+	-- the chains run on every frontend, with or without a UI attached (RPC `command.run` and
+	-- headless go through input/submit too); ui's own routing (ui.input, attached UIs only) is
+	-- registered after these and sees `ev.handled`
+	for kind, event in pairs({ submit = "input/submit", interrupt = "key/interrupt" }) do
+		ctx:on(event, function(ev)
+			if type(ev) == "table" and not ev.handled and run_handlers(kind, ev) then
+				ev.handled = true
+			end
+		end)
+	end
+
 	require("ui.images")(D, service)
 	require("ui.presentations")(D, service)
 
-	ctx:provide("ui", service)
+	-- a mare.Service (SPEC 3.2, CK-3): `caller` in a method is the calling plugin's ctx, so a
+	-- registration is an effect of the caller's fiber
+	require("mare_lib").service(ctx, "ui", service)
 
 	local function redraw_all()
 		for _, d in pairs(widgets) do
@@ -272,7 +346,7 @@ return function(D)
 		local layout = type(o.ui) == "table" and plain_copy(o.ui.layout) or nil
 		local ok, err = pcall(U._apply_layout, layout)
 		if not ok then
-			ctx:log("error", "ui.layout: " .. tostring(err))
+			ctx.logger:error("ui.layout: " .. tostring(err))
 			U.notify("ui.layout: " .. tostring(err), "error")
 		end
 		redraw_all()
@@ -296,7 +370,12 @@ return function(D)
 	ctx:on("kernel/reloaded", redraw_all)
 	-- the capability table arrives after the first frame: a terminal that draws emoji one
 	-- cell wide (`emoji_wide = false`) gets the ASCII icons when icons = "auto"
-	ctx:on("ui/caps", function(caps)
+	-- ui/caps is a waterfall: a native listener takes part in its around form (`next` last) and
+	-- passes the value on; ui reads the table as the later listeners leave it
+	ctx:on("ui/caps", function(caps, next)
+		if type(next) == "function" then
+			caps = next()
+		end
 		local o = mare.o or mare.config or {}
 		if (o.icons == nil or o.icons == "auto") and type(caps) == "table" then
 			local icons = U.detect_icons(caps)
@@ -305,6 +384,7 @@ return function(D)
 				redraw_all()
 			end
 		end
+		return caps
 	end)
 
 	-- mare.setup { keys = { ["<C-o>"] = "transcript" } } shorthand. Two spellings of one key
@@ -335,7 +415,7 @@ return function(D)
 			local msg = ("ambiguous key binding in `keys`: %s are the same key — neither is bound"):format(
 				table.concat(spell, ", ")
 			)
-			ctx:log("error", msg)
+			ctx.logger:error(msg)
 			U.notify(msg, "error")
 		else
 			local action = list[1].action

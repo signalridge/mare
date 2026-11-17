@@ -154,7 +154,7 @@ async fn sub_session_is_a_normal_session_readable_while_written() {
             local roles = {}
             for _, e in ipairs(entries) do if e.type == "message" then roles[#roles + 1] = e.message.role end end
             local got
-            U:widget(C, "probe", { render = function(w, max_h) got = max_h; return ui.Line({}) end })
+            U:widget("probe", { render = function(w, max_h) got = max_h; return ui.Line({}) end })
             return c.path, #S:children("run1"), table.concat(roles, ","), entries[1].parent_session, got
         "#,
         )

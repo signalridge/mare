@@ -4,6 +4,7 @@
 --- The transition layer's ctx (CK-2..CK-3): the old methods, and the cordis context's own
 --- (`effect`, `get`, `inject({...}, fn)`, ...) forwarded.
 ---@class mare.Ctx : cordis.Context
+---@field bus mare.BusService mare events from a plugin (`inject = { "bus" }`, §14.12 ①)
 ---@field name string
 ---@field id integer
 ---@field config table

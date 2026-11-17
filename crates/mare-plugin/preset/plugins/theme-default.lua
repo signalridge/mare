@@ -4,6 +4,9 @@ return {
 	-- in the minimal plugin set (`plugins.preset = "minimal"`, SPEC §5.8.2)
 	tags = { "minimal" },
 	provide = { "theme" },
+	-- a native Cordis plugin (CK-3, §14); mare events go through ctx.bus (§14.12 ①)
+	cordis = true,
+	inject = { "bus" },
 	config_schema = {
 		dirs = {
 			type = "list",

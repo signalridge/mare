@@ -17,44 +17,48 @@ return function(D)
 	end
 
 	local view_job -- (job) live output view (/jobs)
-	local ui_svc = cfg.widget and ctx:service("ui")
-	if ui_svc then
-		ui_svc.widget(ui_svc, ctx, "jobs", {
-			slot = "above-editor",
-			order = -20,
-			render = function(width)
-				local list = running_jobs()
-				if #list == 0 then
-					return nil
-				end
-				local names = {}
-				for _, j in ipairs(list) do
-					names[#names + 1] = ("%s (%s)"):format(j.description or j.id, elapsed(j))
-				end
-				return ui.Line({
-					ui.Span(("  ⏵ %d background job%s: "):format(#list, #list == 1 and "" or "s")):hl("MareAccent"),
-					ui.Span(mare.text.trunc_width(table.concat(names, " · "), math.max(10, width - 30)))
-						:hl("MareMuted"),
-					ui.Span("  /jobs"):hl("MareDim"),
-				})
-			end,
-		})
-		local ticking = false
-		local function refresh()
-			ui_svc.invalidate(ui_svc, ctx, "jobs")
-			-- elapsed times tick only while something runs in the background
-			if not ticking and #running_jobs() > 0 then
-				ticking = true
-				ctx:spawn(function()
-					while #running_jobs() > 0 do
-						mare.task.sleep(1000)
-						ui_svc.invalidate(ui_svc, ctx, "jobs")
+	-- the widget lives while the ui service is up (a child fiber on the cordis tree, CK-3)
+	if cfg.widget then
+		ctx:inject({ "ui" }, function(c)
+			local ui_svc = c.ui
+			ui_svc:widget("jobs", {
+				slot = "above-editor",
+				order = -20,
+				render = function(width)
+					local list = running_jobs()
+					if #list == 0 then
+						return nil
 					end
-					ticking = false
-				end)
+					local names = {}
+					for _, j in ipairs(list) do
+						names[#names + 1] = ("%s (%s)"):format(j.description or j.id, elapsed(j))
+					end
+					return ui.Line({
+						ui.Span(("  ⏵ %d background job%s: "):format(#list, #list == 1 and "" or "s"))
+							:hl("MareAccent"),
+						ui.Span(mare.text.trunc_width(table.concat(names, " · "), math.max(10, width - 30)))
+							:hl("MareMuted"),
+						ui.Span("  /jobs"):hl("MareDim"),
+					})
+				end,
+			})
+			local ticking = false
+			local function refresh()
+				ui_svc:invalidate("jobs")
+				-- elapsed times tick only while something runs in the background
+				if not ticking and #running_jobs() > 0 then
+					ticking = true
+					ctx:spawn(function()
+						while #running_jobs() > 0 do
+							mare.task.sleep(1000)
+							ui_svc:invalidate("jobs")
+						end
+						ticking = false
+					end)
+				end
 			end
-		end
-		ctx:on("jobs/changed", refresh)
+			c:on("jobs/changed", refresh)
+		end)
 	end
 
 	--- live view of one job's output (non-consuming tail): the transcript view refreshes in

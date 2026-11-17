@@ -93,7 +93,7 @@ async fn output_resource_pressure_evicts_and_rematerializes_without_history_byte
             plugins.join("test-output.lua"),
             r#"return { name = "test-output", provide = { "output" }, apply = function(ctx)
   -- a lightweight output reader so artifact_image exercises its output resolver
-  ctx:provide("output", {
+  require("mare_lib").service(ctx, "output", {
     register = function() return function() end end,
     list = function() return {} end,
     save = function() error("unused") end,

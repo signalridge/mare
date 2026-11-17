@@ -178,7 +178,8 @@ return function(ctx, P, L)
 	end
 
 	S.cost = function()
-		local t = ctx.usage and ctx.usage:totals()
+		local usage_service = ctx:get("usage")
+		local t = usage_service and usage_service:totals()
 		if not t or (t.cost or 0) <= 0 or not P.shown("cost") then
 			return nil
 		end
@@ -195,7 +196,8 @@ return function(ctx, P, L)
 
 	S.context = function()
 		local m = ctx.llm:current()
-		local used = ctx.usage and ctx.usage:context_tokens() or 0
+		local usage_service = ctx:get("usage")
+		local used = usage_service and usage_service:context_tokens() or 0
 		if not (m and m.context_window) or not P.shown("context") then
 			return nil
 		end
@@ -206,7 +208,7 @@ return function(ctx, P, L)
 			style = pct >= 85 and "MareError" or (pct >= 65 and "MareWarning" or style)
 		end
 		-- within 10% of the auto-compaction threshold (SPEC §5.5.1): say so, in the warning colour
-		local limit = compact_threshold(ctx.compact, m)
+		local limit = compact_threshold(ctx:get("compact"), m)
 		local soon = limit and used > limit * 0.9
 		local tail = soon and { { " · compacts soon", "MareWarning" } } or {}
 		local function with(text)

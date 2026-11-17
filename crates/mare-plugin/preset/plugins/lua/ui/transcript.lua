@@ -50,7 +50,7 @@ return function(D)
 			})
 		if not ok then
 			if not view.warned then
-				ctx:log("warn", "Markdown presentation unavailable: " .. tostring(node))
+				ctx.logger:warn("Markdown presentation unavailable: " .. tostring(node))
 				view.warned = true
 			end
 			if view.projected then
@@ -281,7 +281,7 @@ return function(D)
 		if m.display == false then
 			return
 		end
-		local msg_svc = ctx.message
+		local msg_svc = ctx:get("message")
 		local spec = msg_svc and msg_svc:get_type(m.custom_type)
 		local compact_fn = spec and (spec.compact or spec.render)
 		local expanded_fn = spec and (spec.expanded or spec.render or compact_fn)
@@ -439,7 +439,7 @@ return function(D)
 		end
 	end)
 
-	ctx:on_local("agent/tool-start", function(ev)
+	ctx:on("agent/tool-start", function(ev)
 		local call = ev.call
 		local kind, label = classify(call)
 		if kind ~= "Unknown" then
@@ -635,10 +635,11 @@ return function(D)
 		local cards_after = {}
 		local tail_cards = {}
 		local anchor_ids = {}
-		if ctx.session and ctx.session.records then
-			local cards = ctx.session:records("ui/card") or {}
+		local session_service = ctx:get("session")
+		if session_service and session_service.records then
+			local cards = session_service:records("ui/card") or {}
 			if #cards > 0 then
-				local entries = (ctx.session.entries and ctx.session:entries({ expand = false })) or {}
+				local entries = (session_service.entries and session_service:entries({ expand = false })) or {}
 				local start_idx = 1
 				for i, e in ipairs(entries) do
 					if e.type == "compaction" then
@@ -682,9 +683,9 @@ return function(D)
 			end
 		end
 		local custom_entries, ce_idx = {}, 1
-		if ctx.session and ctx.session.entries then
+		if session_service and session_service.entries then
 			local min_ts = first > 1 and all_msgs[first] and all_msgs[first].timestamp or nil
-			for _, e in ipairs(ctx.session:entries({ expand = false }) or {}) do
+			for _, e in ipairs(session_service:entries({ expand = false }) or {}) do
 				if e.type == "custom" and U.get_entry_renderer(e.kind) then
 					if not min_ts or not e.timestamp or e.timestamp >= min_ts then
 						custom_entries[#custom_entries + 1] = e

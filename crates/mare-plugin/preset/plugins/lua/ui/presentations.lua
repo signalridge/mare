@@ -98,7 +98,7 @@ return function(D, service)
 		if doc.update then
 			local ok, err = pcall(doc.update, state.node, state.revision, state)
 			if not ok then
-				ctx:log("warn", "Markdown presentation update: " .. tostring(err))
+				ctx.logger:warn("Markdown presentation update: " .. tostring(err))
 			end
 		end
 	end
@@ -109,7 +109,7 @@ return function(D, service)
 		end
 		local viewport = doc.viewport or {}
 		local width, height = viewport.width or U.width(), viewport.height or U.height()
-		local theme_service = ctx:inject("theme")
+		local theme_service = ctx:get("theme")
 		local theme = theme_service and theme_service:get() or {}
 		local theme_info = {
 			active = theme.active,
@@ -238,7 +238,7 @@ return function(D, service)
 							pending.done = true
 							deliver(doc)
 						end
-						ctx:emit("ui/presentation-render-done", {
+						ctx.bus:emit("ui/presentation-render-done", {
 							document_id = doc.id,
 							block_id = request.block_id,
 							revision = revision,
@@ -306,7 +306,7 @@ return function(D, service)
 					end
 					pending.done = true
 					deliver(doc)
-					ctx:emit("ui/presentation-render-done", {
+					ctx.bus:emit("ui/presentation-render-done", {
 						document_id = doc.id,
 						block_id = request.block_id,
 						revision = revision,
@@ -322,6 +322,13 @@ return function(D, service)
 			pending.token:cancel()
 		end
 		return true
+	end
+
+	-- documents are kept per calling plugin: an old ctx's id or a cordis fiber's uid (CK-3)
+	local function owner_id(caller)
+		local id = require("mare_lib").caller_id(caller)
+		assert(id ~= nil, "a Markdown document needs a calling plugin")
+		return id
 	end
 
 	function service.markdown_presenter(_, caller, language, def)
@@ -381,14 +388,19 @@ return function(D, service)
 				stacks[language] = nil
 			end
 			redraw()
-			ctx:emit(
+			ctx.bus:emit(
 				"ui/presenter-changed",
 				{ language = language, registration = registration.id, action = "removed" }
 			)
 		end
-		caller:on_dispose(remove)
+		caller:effect(function()
+			return remove
+		end, "ui markdown presenter " .. language)
 		redraw()
-		ctx:emit("ui/presenter-changed", { language = language, registration = registration.id, action = "registered" })
+		ctx.bus:emit(
+			"ui/presenter-changed",
+			{ language = language, registration = registration.id, action = "registered" }
+		)
 		return remove
 	end
 
@@ -426,23 +438,29 @@ return function(D, service)
 		local base = opts.base_node ~= nil and U.snapshot_node(opts.base_node) or nil
 		assert(base == nil or U.validate_node(base), "invalid base node")
 		local viewport = opts.viewport and U.snapshot_node(opts.viewport) or nil
-		local owned = owners[caller.id]
+		local owner = owner_id(caller)
+		local owned = owners[owner]
 		if not owned then
 			owned = {}
-			owners[caller.id] = owned
-			caller:on_dispose(function()
-				for _, doc in pairs(owned) do
-					cancel(doc)
-					documents[doc] = nil
+			owners[owner] = owned
+			-- the caller's documents go with its fiber (SPEC 3.2, CK-3)
+			caller:effect(function()
+				return function()
+					for _, doc in pairs(owned) do
+						cancel(doc)
+						documents[doc] = nil
+					end
+					if owners[owner] == owned then
+						owners[owner] = nil
+					end
 				end
-				owners[caller.id] = nil
-			end)
+			end, "ui markdown documents")
 		end
 		local doc = owned[id]
 		if not doc then
 			doc = {
 				id = id,
-				owner = caller.id,
+				owner = owner,
 				revision = 0,
 				requests = {},
 				blocks = {},
@@ -451,7 +469,7 @@ return function(D, service)
 			documents[doc], owned[id] = doc, doc
 		end
 		doc.cancelled = false
-		local session_service = ctx:inject("session")
+		local session_service = ctx:get("session")
 		local info = session_service and session_service:info() or {}
 		doc.session = { id = info.id, generation = info.generation }
 		doc.source, doc.replay, doc.update = source, opts.replay == true, opts.on_update
@@ -462,18 +480,20 @@ return function(D, service)
 	end
 
 	function service.markdown_forget(_, caller, id)
-		local doc = owners[caller.id] and owners[caller.id][id]
+		local owner = owner_id(caller)
+		local doc = owners[owner] and owners[owner][id]
 		if not doc then
 			return false
 		end
-		assert(doc.owner == caller.id, "document belongs to another plugin")
+		assert(doc.owner == owner, "document belongs to another plugin")
 		cancel(doc)
-		documents[doc], owners[caller.id][id] = nil, nil
+		documents[doc], owners[owner][id] = nil, nil
 		return true
 	end
 
 	function service.markdown_snapshot(_, caller, id)
-		local doc = owners[caller.id] and owners[caller.id][id]
+		local owner = owner_id(caller)
+		local doc = owners[owner] and owners[owner][id]
 		return doc and snapshot(doc) or nil
 	end
 
@@ -495,7 +515,8 @@ return function(D, service)
 	end
 
 	function service.markdown_cancel(_, caller, id)
-		local doc = owners[caller.id] and owners[caller.id][id]
+		local owner = owner_id(caller)
+		local doc = owners[owner] and owners[owner][id]
 		if not doc then
 			return false
 		end
@@ -520,10 +541,12 @@ return function(D, service)
 		end
 		documents = {}
 	end
-	ctx:on("session/changed", reset, { priority = 1000 })
-	ctx:on("session/loaded", reset, { priority = 1000 })
-	ctx:on("session/new", reset, { priority = 1000 })
-	ctx:on_dispose(reset)
+	ctx:on("session/changed", reset, { prepend = true })
+	ctx:on("session/loaded", reset, { prepend = true })
+	ctx:on("session/new", reset, { prepend = true })
+	ctx:effect(function()
+		return reset
+	end, "ui markdown presentations")
 	for _, event in ipairs({
 		"ui/resize",
 		"ui/background",

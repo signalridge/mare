@@ -25,7 +25,10 @@ return function(ctx, cfg, defaults)
 	local valid_options = {}
 	local pending_preference
 	local pending_pairs = {}
-	local preview_owner, preview_owners = nil, setmetatable({}, { __mode = "k" })
+	-- owners are calling plugins by identity (mare_lib.caller_id: an old ctx's id or a cordis
+	-- fiber's uid), since a mare.Service method's caller is a traced ctx, not one stable table
+	local preview_owner, preview_owners = nil, {}
+	local caller_id = require("mare_lib").caller_id
 	local appearance, background, preview = "dark", nil, nil
 	local service = {}
 	local function copy(v)
@@ -198,14 +201,13 @@ return function(ctx, cfg, defaults)
 				if ok then
 					local prev = registry[name]
 					if prev and prev.origin ~= "builtin" then
-						ctx:log(
-							"warn",
+						ctx.logger:warn(
 							"theme " .. name .. " (" .. d.name .. ") overrides earlier definition from " .. prev.origin
 						)
 					end
 					registry[name] = result
 				else
-					ctx:log("warn", "theme " .. name .. " not loaded: " .. tostring(result))
+					ctx.logger:warn("theme " .. name .. " not loaded: " .. tostring(result))
 				end
 			end
 		end
@@ -317,7 +319,7 @@ return function(ctx, cfg, defaults)
 			if background and cfg.blend_background then
 				p = defaults.blend(p, background, v.base, merge(defaults.ratios, cfg.ratios))
 			end
-			p = ctx:waterfall("theme/palette", p, { flavor = def.name, background = background }) or p
+			p = ctx.bus:waterfall("theme/palette", p, { flavor = def.name, background = background }) or p
 			combined = merge(combined, defaults.palette(p))
 		else
 			combined = merge(combined, v.styles)
@@ -350,7 +352,7 @@ return function(ctx, cfg, defaults)
 			valid_options[key] = mare.o[key]
 		end
 		revision = revision + 1
-		ctx:emit("theme/changed", snapshot())
+		ctx.bus:emit("theme/changed", snapshot())
 	end
 	function service.list()
 		local out = {}
@@ -414,17 +416,20 @@ return function(ctx, cfg, defaults)
 	end
 	function service.preview(_, caller, name)
 		resolved(name)
-		preview_owner = caller
-		if not preview_owners[caller] then
-			preview_owners[caller] = true
-			caller:on_dispose(function()
-				preview_owners[caller] = nil
-				if preview_owner == caller then
-					preview_owner = nil
-					preview = nil
-					apply()
+		local owner = caller_id(caller) or caller
+		preview_owner = owner
+		if not preview_owners[owner] then
+			preview_owners[owner] = true
+			caller:effect(function()
+				return function()
+					preview_owners[owner] = nil
+					if preview_owner == owner then
+						preview_owner = nil
+						preview = nil
+						apply()
+					end
 				end
-			end)
+			end, "theme preview")
 		end
 		preview = name
 		apply()
@@ -437,7 +442,7 @@ return function(ctx, cfg, defaults)
 		return snapshot()
 	end
 	function service.register(_, caller, def)
-		local d = definition(def, caller)
+		local d = definition(def, caller_id(caller))
 		assert(not registry[d.name], "theme already registered: " .. d.name)
 		registry[d.name] = d
 		for mode, name in pairs(pending_pairs) do
@@ -470,15 +475,18 @@ return function(ctx, cfg, defaults)
 			end
 			apply()
 		end
-		caller:on_dispose(remove)
+		caller:effect(function()
+			return remove
+		end, "theme " .. d.name)
 		return remove
 	end
 	function service.override(_, caller, id, value)
 		valid_name(id)
+		local owner = caller_id(caller) or caller
 		local old = layers[id]
-		assert(not old or old.owner == caller, "override owned by another caller")
+		assert(not old or old.owner == owner, "override owned by another caller")
 		seq = seq + 1
-		local layer = { owner = caller, seq = seq, styles = styles(value) }
+		local layer = { owner = owner, seq = seq, styles = styles(value) }
 		layers[id] = layer
 		apply()
 		local function remove()
@@ -487,20 +495,25 @@ return function(ctx, cfg, defaults)
 				apply()
 			end
 		end
-		caller:on_dispose(remove)
+		caller:effect(function()
+			return remove
+		end, "theme override " .. id)
 		return remove
 	end
-	ctx:on_dispose(function()
-		withdraw_icons()
-		for name in pairs(applied) do
-			mare.ui.theme_style(name, original_styles[name] or {})
+	ctx:effect(function()
+		return function()
+			withdraw_icons()
+			for name in pairs(applied) do
+				mare.ui.theme_style(name, original_styles[name] or {})
+			end
+			for name, style in pairs(mare.ui.style_overrides()) do
+				mare.ui.theme_style(name, style)
+			end
+			mare.ui.syntax_theme(nil)
 		end
-		for name, style in pairs(mare.ui.style_overrides()) do
-			mare.ui.theme_style(name, style)
-		end
-		mare.ui.syntax_theme(nil)
-	end)
-	ctx:provide("theme", service)
+	end, "theme styles")
+	-- a mare.Service (SPEC 3.2, CK-3): `caller` in a method is the calling plugin's ctx
+	require("mare_lib").service(ctx, "theme", service)
 	-- Invalid startup config is reported, not silently represented as a successful choice.
 	local ok = pcall(resolved, preference())
 	if not ok then
@@ -517,11 +530,11 @@ return function(ctx, cfg, defaults)
 	apply()
 	local function report_pending()
 		for mode, name in pairs(pending_pairs) do
-			ctx:log("warn", "unknown " .. mode .. " theme: " .. name)
+			ctx.logger:warn("unknown " .. mode .. " theme: " .. name)
 		end
 		pending_pairs = {}
 		if pending_preference then
-			ctx:log("warn", "unknown theme: " .. pending_preference .. "; using auto")
+			ctx.logger:warn("unknown theme: " .. pending_preference .. "; using auto")
 			pending_preference = nil
 		end
 	end
@@ -543,7 +556,7 @@ return function(ctx, cfg, defaults)
 		end
 		if ev.name == "flavor" or ev.name == "flavor_dark" or ev.name == "flavor_light" then
 			if not (ev.name == "flavor" and ev.value == "auto") and not lookup(ev.value) then
-				ctx:log("warn", "unknown theme: " .. tostring(ev.value))
+				ctx.logger:warn("unknown theme: " .. tostring(ev.value))
 				mare.o[ev.name] = valid_options[ev.name] or (ev.name == "flavor" and "auto" or ev.name:sub(8))
 				return
 			end

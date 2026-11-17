@@ -606,3 +606,79 @@ async fn queue_menu_moves_and_sends_original_identities_through_the_durable_inbo
         }
     }).await
 }
+
+/// §14 ordered chains: `ui:handler(kind, name, {order}, fn)` runs the handlers of `submit` /
+/// `interrupt` in ascending order (equal orders in registration order), stops at the first that
+/// returns true, and a disposed handler leaves the chain; with none handling, ui's own routing runs.
+#[tokio::test]
+async fn ui_handlers_run_in_order_and_the_first_that_handles_stops_the_chain() {
+    local(async {
+        let mut t = Term::new(json!([{ "text": "routed by ui" }]), 60, 16).await;
+        global(&t.vt.host, "UI", t.vt.host.service_table("ui").unwrap());
+        exec(
+            &t.vt.host,
+            r#"ORDER = {}
+            local function probe(label, handles)
+              return function(ev)
+                ORDER[#ORDER + 1] = label .. ":" .. tostring(ev.text or "")
+                return handles
+              end
+            end
+            UI:handler("interrupt", "a", { order = 20 }, probe("a", false))
+            UI:handler("interrupt", "b", { order = 10 }, probe("b", false))
+            STOP = UI:handler("interrupt", "c", { order = 20 }, probe("c", true))
+            UI:handler("interrupt", "d", { order = 30 }, probe("d", false))
+            UI:handler("submit", "claim", { order = 10 }, function(ev)
+              ORDER[#ORDER + 1] = "claim:" .. ev.text
+              return ev.text == "mine"
+            end)"#,
+        )
+        .await;
+        let host = t.vt.host.clone();
+        let recorded = async |n: i64| {
+            wait_until(WAIT_SECS, "handlers ran", async || eval::<i64>(&host, "return #ORDER").await >= n).await;
+            eval::<Vec<String>>(&host, "return ORDER").await
+        };
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        let order = recorded(3).await;
+        assert_eq!(order, vec!["b:", "a:", "c:"], "ascending order, ties in registration order, c stops it");
+        exec(&t.vt.host, "ORDER = {}; STOP()").await;
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        let order = recorded(3).await;
+        assert_eq!(order, vec!["b:", "a:", "d:"], "a disposed handler leaves the chain");
+        // submit: the claimed line stops at the handler (ui's routing never sends it)
+        exec(&t.vt.host, "ORDER = {}").await;
+        t.vt.type_str("mine");
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        let order = recorded(1).await;
+        assert_eq!(order, vec!["claim:mine"]);
+        assert!(!t.screen().contains("routed by ui"), "a claimed line reached the model");
+    })
+    .await
+}
+
+/// The ui:handler chains run without an attached UI too (RPC `command.run`, headless): the host
+/// emits input/submit and reads `ev.handled` (mare-api1: commands moved to ui:handler answered
+/// "unhandled command" over RPC when only the attached-UI routing ran the chain).
+#[tokio::test]
+async fn ui_handlers_run_without_an_attached_ui() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        expose(&h);
+        global(&h, "UI", h.service_table("ui").unwrap());
+        exec(
+            &h,
+            r#"SEEN = {}
+            local seen = SEEN
+            UI:handler("submit", "probe", { order = 10 }, function(ev) seen[#seen + 1] = ev.text; return true end)"#,
+        )
+        .await;
+        // the RPC `command.run` path: the host emits input/submit and reads ev.handled
+        let reply = h.submit_command("probe line").await;
+        assert!(reply.get("message").and_then(|m| m.as_str()).is_none_or(|m| !m.contains("unhandled")), "{reply}");
+        assert_eq!(eval::<Vec<String>>(&h, "return SEEN").await, vec!["probe line"]);
+        h.shutdown().await;
+    })
+    .await
+}

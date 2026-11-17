@@ -333,6 +333,15 @@ function UiService:entry_renderer(kind, r) end
 ---@param opts? {message_types?: mare.MarkdownMessageType[]}
 ---@return fun() remove
 function UiService:markdown_transform(fn, opts) end
+--- An ordered handler of `input/submit` ("submit") or `key/interrupt` ("interrupt"): run in ascending
+--- `order` (ties in registration order) before ui's own routing; the first returning true handles
+--- the event (§14 ordered chains). Withdrawn with the caller.
+---@param kind "submit"|"interrupt"
+---@param name string
+---@param opts {order: number}
+---@param fn fun(ev: table): boolean?
+---@return fun() remove
+function UiService:handler(kind, name, opts, fn) end
 ---@param text string
 ---@param context? mare.MarkdownTransformContext
 ---@return string

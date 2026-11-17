@@ -204,6 +204,7 @@ return {
 			"entry_renderer",
 			"markdown_transform",
 			"transform_markdown",
+			"handler",
 		},
 		optional = {
 			"card",

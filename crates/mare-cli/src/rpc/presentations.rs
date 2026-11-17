@@ -52,11 +52,11 @@ fn valid_id(id: &str) -> Result<()> {
 }
 pub(super) async fn handle(conn: &Rc<Conn>, method: &str, params: &Option<J>) -> Result<J> {
     let lua = conn.host.lua();
-    let service = conn.host.service_table("ui").ok_or_else(|| anyhow::anyhow!("UI service unavailable"))?;
+    // called as the connection (CK-3): documents and presenters belong to the connection's fiber
+    use super::tree_hooks::connection_call;
     if method == methods::MARKDOWN_PRESENTERS {
         let _: proto::EmptyParams = params_req(params).map_err(anyhow::Error::msg)?;
-        let f: Function = service.get("markdown_presenters")?;
-        let entries: Table = f.call_async((service.clone(), conn.ctx.clone())).await?;
+        let entries: Table = connection_call(conn, "ui", "markdown_presenters", ()).await?;
         let mut result = Vec::new();
         for value in entries.sequence_values::<Table>() {
             let value = value?;
@@ -100,8 +100,7 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, params: &Option<J>) ->
                 Ok(())
             })?,
         )?;
-        let f: Function = service.get("markdown_document")?;
-        let _: MultiValue = f.call_async((service.clone(), conn.ctx.clone(), p.id.clone(), p.source, opts)).await?;
+        let _: MultiValue = connection_call(conn, "ui", "markdown_document", (p.id.clone(), p.source, opts)).await?;
         p.id
     } else {
         let p: proto::MarkdownIdParams = params_req(params).map_err(anyhow::Error::msg)?;
@@ -109,15 +108,13 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, params: &Option<J>) ->
         match method {
             methods::MARKDOWN_CANCEL | methods::MARKDOWN_RELEASE => {
                 let name = if method == methods::MARKDOWN_CANCEL { "markdown_cancel" } else { "markdown_forget" };
-                let f: Function = service.get(name)?;
-                let changed: bool = f.call_async((service, conn.ctx.clone(), p.id)).await?;
+                let changed: bool = connection_call(conn, "ui", name, p.id).await?;
                 return Ok(json!({"ok": changed}));
             }
             methods::MARKDOWN_SNAPSHOT => p.id,
             _ => anyhow::bail!("unknown Markdown operation"),
         }
     };
-    let f: Function = service.get("markdown_snapshot")?;
-    let current: Option<Table> = f.call_async((service, conn.ctx.clone(), id)).await?;
+    let current: Option<Table> = connection_call(conn, "ui", "markdown_snapshot", id).await?;
     current.map(|value| snapshot(lua, value)).transpose().map(|value| value.unwrap_or(J::Null)).map_err(Into::into)
 }
