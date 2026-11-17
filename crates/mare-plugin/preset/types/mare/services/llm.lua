@@ -355,6 +355,35 @@ function LlmService:constrain_tools(fn) end
 ---@param req mare.LlmRequest
 ---@return mare.LlmRequest
 function LlmService:constrain_request(req) end
+--- Register a request-readiness step (SPEC §3.6 part six): `order` ascending (llm 10, mcp 20,
+--- context 30: mare_lib.READY_ORDER), equal orders in registration order. `prepare(args)` runs
+--- before a prompt's first request (awaited, under `timeout_ms` when it is positive; an error stops
+--- the request); `ready(args)` votes like a policy voter (the first non-allow decision refuses).
+--- The step ends with the registering plugin, or with the returned dispose.
+---@param name string
+---@param def mare.ReadinessStep
+---@return fun() dispose
+function LlmService:readiness(name, def) end
+--- Run every readiness step's `prepare` in order (agent's preflight); the first error is raised.
+---@param args mare.ReadinessArgs
+function LlmService:prepare_request(args) end
+--- Run every readiness step's `ready` in order; the first non-allow vote, or nil.
+---@param args mare.ReadinessArgs
+---@return table|nil
+function LlmService:request_ready(args) end
+
+--- What a readiness step receives: the model the request will use and, for `prepare`, the run's
+--- cancellation.
+---@class mare.ReadinessArgs
+---@field model? mare.Model
+---@field cancel? mare.Token
+
+--- One request-readiness step (`llm:readiness`).
+---@class mare.ReadinessStep
+---@field order number ascending; llm 10, mcp 20, context 30 (mare_lib.READY_ORDER)
+---@field prepare? fun(args: mare.ReadinessArgs)
+---@field ready? fun(args: mare.ReadinessArgs): table|nil
+---@field timeout_ms? integer a positive cap on `prepare`; absent or 0: none
 --- The shared error classifier (SPEC §8.1, after pi utils/retry.ts): user cancel → non-retryable
 --- limits → retryable → context overflow.
 ---@param err any provider error table or message

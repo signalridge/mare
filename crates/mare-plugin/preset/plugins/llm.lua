@@ -299,14 +299,35 @@ return {
 			end)
 			return ready, reason
 		end
-		local band = lib.READY_PRIORITY.llm
-		-- a token refresh waits up to 30 s for the shared auth lock, then 15 s for the server
-		ctx:on("request/prepare", function(event)
-			readiness().prepare(event)
-		end, { priority = band, timeout_ms = 60000 })
+		-- the ordered readiness steps (handoff cke-interface "Ordered chains"): llm owns the list;
+		-- agent's preflight runs prepare_request, the one request/ready voter below runs the
+		-- ready steps. llm's own step is the first (a token refresh waits up to 30 s for the shared
+		-- auth lock, then 15 s for the server).
+		local chain = require("llm.readiness_chain").new()
+		function llm.readiness(_, caller, name, def)
+			return chain.register(caller, name, def)
+		end
+		function llm.prepare_request(_, _, args)
+			chain.prepare(args)
+		end
+		function llm.request_ready(_, _, args)
+			return chain.ready(args)
+		end
+		chain.register(ctx, "llm", {
+			order = lib.READY_ORDER.llm,
+			timeout_ms = 60000,
+			prepare = function(args)
+				readiness().prepare(args)
+			end,
+			ready = function(args)
+				return readiness().ready(args)
+			end,
+		})
+		-- the one voter for the whole chain; its band keeps it ahead of the steps still on the
+		-- event (mcp, context) until they register here (mare-api1, CK-3)
 		ctx:on("request/ready", function(req)
-			return readiness().ready(req)
-		end, { priority = band })
+			return chain.ready(req)
+		end, { priority = lib.READY_PRIORITY.llm })
 
 		-- mare.o.model = ... takes effect immediately (SPEC §9.1)
 		ctx:on("option/changed", function(ev)

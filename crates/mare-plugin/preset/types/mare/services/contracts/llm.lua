@@ -218,6 +218,9 @@ return {
 			auth_status = { optional = true, access = "peer" },
 			constrain_tools = {},
 			constrain_request = {},
+			readiness = {},
+			prepare_request = {},
+			request_ready = {},
 		},
 	},
 }

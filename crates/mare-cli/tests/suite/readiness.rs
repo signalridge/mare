@@ -274,3 +274,45 @@ async fn the_minimal_profile_keeps_every_builtin_provider() {
     })
     .await
 }
+
+const STEP_LATE: &str = r#"return { name = "step-late", inject = { "llm" }, apply = function(ctx)
+  ctx.llm:readiness("step-late", { order = 25,
+    prepare = function() table.insert(mare._steps, "late") end,
+    ready = function() return { decision = "deny", reason = "late step refuses" } end })
+end }"#;
+const STEP_EARLY: &str = r#"return { name = "step-early", inject = { "llm" }, apply = function(ctx)
+  ctx.llm:readiness("step-early", { order = 15,
+    prepare = function() table.insert(mare._steps, "early") end,
+    ready = function() return { decision = "allow" } end })
+end }"#;
+
+/// handoff cke-interface "Ordered chains": readiness steps registered with `llm:readiness` run in
+/// ascending `order` whatever the registration order, the first non-allow vote refuses the prompt
+/// with its reason, and a step ends with the plugin that registered it.
+#[tokio::test]
+async fn readiness_steps_run_in_order_and_go_with_their_plugin() {
+    local(async {
+        let env = TestEnv::new().await;
+        let dir = env.home.path().join("config/plugins");
+        std::fs::create_dir_all(&dir).unwrap();
+        // the later-ordered step's plugin is written (and registers) first
+        std::fs::write(dir.join("step-late.lua"), STEP_LATE).unwrap();
+        std::fs::write(dir.join("step-early.lua"), STEP_EARLY).unwrap();
+        let h = env.host().user_plugins().faux(json!([{ "text": "ok" }])).no_session().build().await;
+        exec(&h, "mare._steps = {}").await;
+        let refused = h.prompt("hello", json!({})).await.unwrap();
+        assert!(refused["error"].as_str().unwrap_or_default().contains("late step refuses"), "{refused}");
+        let order: Vec<String> = eval(&h, "return mare._steps").await;
+        assert_eq!(order, ["early", "late"], "ascending order, not registration order");
+
+        std::fs::remove_file(dir.join("step-late.lua")).unwrap();
+        h.reload_all().await.unwrap();
+        exec(&h, "mare._steps = {}").await;
+        let sent = h.prompt("hello", json!({})).await.unwrap();
+        assert!(sent["error"].is_null(), "the refusing step went with its plugin: {sent}");
+        let order: Vec<String> = eval(&h, "return mare._steps").await;
+        assert_eq!(order, ["early"]);
+        h.shutdown().await;
+    })
+    .await
+}

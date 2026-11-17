@@ -111,6 +111,9 @@ function M.prompt_section(ctx, def) end
 --- higher first (SPEC §3.6 part six); the host runs before all, plugins without a priority after.
 ---@type {llm: integer, mcp: integer, context: integer}
 M.READY_PRIORITY = {}
+--- The steps' order in llm's readiness chain (`llm:readiness`, ascending): llm 10, mcp 20, context 30.
+---@type {llm: integer, mcp: integer, context: integer}
+M.READY_ORDER = {}
 
 --- Canonical call/metadata binding for a frozen policy evaluation (not an authorization token).
 ---@param call table

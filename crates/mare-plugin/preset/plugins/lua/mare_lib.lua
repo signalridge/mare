@@ -294,6 +294,9 @@ end
 --- whatever the load order and across reloads. The host's vote (failed plugins, packages,
 --- config, reloads) runs before them all (`i64::MAX`); plugins without a priority (0) after.
 M.READY_PRIORITY = { llm = 300, mcp = 200, context = 100 }
+--- The steps' order in llm's readiness chain (`llm:readiness(name, { order = ... })`, ascending):
+--- the same contract order as READY_PRIORITY, which goes once mcp and context register there.
+M.READY_ORDER = { llm = 10, mcp = 20, context = 30 }
 
 -- The durable inbox uses complete identified entries; earlier text-only logs are unsupported.
 function M.validate_inbox(q)

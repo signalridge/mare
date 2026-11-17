@@ -57,7 +57,10 @@ return function(D)
 		-- are waited for without a cap, `direct` ones are not waited for). Later updates wait
 		-- for the next prompt.
 		local prepared, prepare_error = pcall(function()
-			ctx:emit_checked("request/prepare", { model = ctx.llm:current(), cancel = token })
+			local args = { model = ctx.llm:current(), cancel = token }
+			-- llm's ordered readiness steps first, then the public event for everyone else
+			ctx.llm:prepare_request(args)
+			ctx:emit_checked("request/prepare", args)
 		end)
 		-- Both preparation failures and readiness denials stop before request/build,
 		-- persistence or provider I/O. The readiness vote is repeated for every prompt.
