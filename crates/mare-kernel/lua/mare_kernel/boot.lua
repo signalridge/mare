@@ -313,7 +313,7 @@ return function(prims)
 	local function reload(name, targets)
 		local list = rows()
 		local failures = {}
-		local restored, kept = {}, {}
+		local restored, kept, pending = {}, {}, {}
 		local before = {}
 		for id, n in pairs(legacy.applies) do
 			before[id] = n
@@ -411,37 +411,35 @@ return function(prims)
 				return restart[id]
 			end)
 			loader():apply_rows(list):await()
-			-- a restarted plugin whose new definition does not start runs on its previous one
-			-- again (SPEC §3.6: the last good definition keeps running). FAILED: reported as a
-			-- failure, then re-enabled (`restored`). PENDING (e.g. the new definitions form a
-			-- dependency cycle): the new definition can't start, the running one is kept
-			-- (`kept`, the old path's resolve_partial wording). Rows are taken in order: putting
-			-- one back can let a later one start on its own.
+			-- a restarted plugin whose new definition fails (FAILED) runs on its previous one again
+			-- (SPEC §3.6: the last good definition keeps running; `restored`). One left PENDING
+			-- waits for a service nobody provides: Cordis semantics, not a failure; it stays and is
+			-- reported in `pending` with what it waits for (an inject cycle never gets here: the
+			-- host refuses it before the switch). Rows are taken in order: putting one back can let
+			-- a later one start on its own.
+			local missingOf = {}
+			for _, item in ipairs(loader():dump()) do
+				missingOf[item.id] = item.missing
+			end
 			for _, row in ipairs(list) do
 				local id = row.id
-				local state = restart[id] and prev[id] and stateOf(id)
-				if state and state ~= "ACTIVE" and not row.disabled then
+				local state = restart[id] and stateOf(id)
+				if state == "FAILED" and prev[id] and not row.disabled then
 					local err = legacy.errors[id]
-					if state == "FAILED" then
-						failures[#failures + 1] = "plugin " .. id .. " failed" .. (err and (": " .. err) or "")
-					else
-						failures[#failures + 1] = "plugin "
-							.. id
-							.. ": new definition can't start ("
-							.. string.lower(state)
-							.. "); keeping the running one"
-					end
+					failures[#failures + 1] = "plugin " .. id .. " failed" .. (err and (": " .. err) or "")
 					pcall(function()
 						loader():replace(id, prev[id]):await()
 					end)
 					if stateOf(id) == "ACTIVE" then
 						components[id] = prev[id]
-						if state == "FAILED" then
-							restored[#restored + 1] = id
-						else
-							kept[#kept + 1] = id
-						end
+						restored[#restored + 1] = id
 					end
+				elseif state == "PENDING" and not row.disabled then
+					local waits = missingOf[id]
+					pending[#pending + 1] = "plugin "
+						.. id
+						.. " is waiting for "
+						.. ((waits and #waits > 0) and table.concat(waits, ", ") or "a service")
 				end
 			end
 		end
@@ -468,7 +466,7 @@ return function(prims)
 				applied[#applied + 1] = id
 			end
 		end
-		return { applied = applied, failures = failures, restored = restored, kept = kept }
+		return { applied = applied, failures = failures, restored = restored, kept = kept, pending = pending }
 	end
 	-- CK-1 M3: start and reload run in the host's own context (prims.run_root), so the fibers they
 	-- build capture the root scope, never the grant of whoever triggered the reload

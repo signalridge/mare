@@ -180,6 +180,8 @@ impl Host {
             self.reload_retry.borrow_mut().extend(self.kernel.def_names());
         }
         notices.extend(plugin_failures::reload_notices(&self.kernel, &report.failures));
+        // waiting for a service nobody provides: shown, not a failure
+        notices.extend(report.pending.iter().cloned());
         if self.reload.load_init {
             let problems = package_hooks(&self.kernel, "config", &config).await;
             incomplete |= !problems.is_empty();

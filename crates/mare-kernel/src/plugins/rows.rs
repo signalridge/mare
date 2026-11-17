@@ -209,7 +209,7 @@ impl Kernel {
             self.add_problem(msg.clone());
             failures.push(msg);
         }
-        Ok(crate::ReloadReport { applied, failures })
+        Ok(crate::ReloadReport { applied, failures, pending: Vec::new() })
     }
 }
 

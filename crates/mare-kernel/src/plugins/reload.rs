@@ -13,6 +13,9 @@ use crate::{Kernel, OverrideRefusal, PluginDef};
 pub struct ReloadReport {
     pub applied: Vec<String>,
     pub failures: Vec<String>,
+    /// plugins left waiting for a service nobody provides (Cordis PENDING; not a failure), with
+    /// the services they wait for
+    pub pending: Vec<String>,
 }
 
 impl Kernel {
@@ -219,6 +222,7 @@ impl Kernel {
         let reload: mlua::Function = booted.get("reload")?;
         let report: mlua::Table = mare_shared::lua::call_async(self.lua(), &reload, (name, targets)).await?;
         let applied = report.get::<Option<Vec<String>>>("applied")?.unwrap_or_default();
+        let pending = report.get::<Option<Vec<String>>>("pending")?.unwrap_or_default();
         // plugins whose new definition failed and that run on their previous one again
         for n in report.get::<Option<Vec<String>>>("restored")?.unwrap_or_default() {
             if let Some(old) = old_defs.get(&n)
@@ -242,6 +246,6 @@ impl Kernel {
         }
         self.sync_plugin_flags();
         self.emit("kernel/reloaded", MultiValue::new()).await;
-        Ok(ReloadReport { applied, failures })
+        Ok(ReloadReport { applied, failures, pending })
     }
 }
