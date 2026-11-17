@@ -760,15 +760,27 @@ def record_session(args: argparse.Namespace) -> pathlib.Path:
     }
     validate_replay_corpus(corpus, expected_turns=3)
     payload = json.dumps(corpus, indent=2, ensure_ascii=False) + "\n"
-    if getattr(args, "verify_replay", True):
-        with tempfile.TemporaryDirectory(prefix="mare-replay-verify-") as verify_tmp:
-            tmp_corpus = pathlib.Path(verify_tmp) / f"opencode-go-{args.model}.json"
-            tmp_corpus.write_text(payload, encoding="utf-8")
-            verify_replay_corpus_artifact(tmp_corpus)
+    name = f"opencode-go-{args.model}.json"
+    if not getattr(args, "verify_replay", True):
+        # An unverified corpus never replaces the committed fixture: it lands in a fresh
+        # scratch directory only (the formal out_dir is only written after a real replay passes).
+        scratch = pathlib.Path(tempfile.mkdtemp(prefix="mare-record-unverified-"))
+        scratch_path = scratch / name
+        _atomic_write_text(scratch_path, payload)
+        print(
+            f"replay verification skipped; unverified corpus written to {scratch_path} "
+            f"(fixture in {args.out_dir} left unchanged)",
+            file=sys.stderr,
+        )
+        return scratch_path
+    with tempfile.TemporaryDirectory(prefix="mare-replay-verify-") as verify_tmp:
+        tmp_corpus = pathlib.Path(verify_tmp) / name
+        tmp_corpus.write_text(payload, encoding="utf-8")
+        verify_replay_corpus_artifact(tmp_corpus)
 
     out_dir = pathlib.Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    out_path = out_dir / f"opencode-go-{args.model}.json"
+    out_path = out_dir / name
     _atomic_write_text(out_path, payload)
     return out_path
 
@@ -1139,6 +1151,49 @@ class RecordSelfTests(unittest.TestCase):
                     upstream.shutdown()
                     upstream.server_close()
 
+    def test_no_verify_replay_never_replaces_fixture(self) -> None:
+        secret = "sk-live-secret-token-no-verify"
+        raw_sid = "019abcde-1234-7000-8000-0000000000cc"
+        sentinel = '{"sentinel":"unverified-corpus-must-not-replace-fixture"}\n'
+        upstream, _ = self._start_mock_anthropic_upstream(secret, raw_sid)
+        try:
+            with tempfile.TemporaryDirectory(prefix="mare-no-verify-") as tmp:
+                tmp_path = pathlib.Path(tmp)
+                mock_bin = tmp_path / "mock-mare"
+                mock_bin.write_text(self._build_mock_rpc_script(raw_sid, compact_mode="ok"), encoding="utf-8")
+                mock_bin.chmod(0o755)
+                out_dir = tmp_path / "replay"
+                out_dir.mkdir(parents=True, exist_ok=True)
+                existing = out_dir / "opencode-go-glm-5.3-flash.json"
+                existing.write_text(sentinel, encoding="utf-8")
+                old_key = os.environ.get("OPENCODE_API_KEY")
+                os.environ["OPENCODE_API_KEY"] = secret
+                try:
+                    ns = argparse.Namespace(
+                        model="glm-5.3-flash",
+                        route="anthropic",
+                        upstream=f"http://127.0.0.1:{upstream.server_address[1]}",
+                        out_dir=str(out_dir),
+                        mare_bin=str(mock_bin),
+                        verify_replay=False,
+                    )
+                    out_path = record_session(ns)
+                finally:
+                    if old_key is None:
+                        os.environ.pop("OPENCODE_API_KEY", None)
+                    else:
+                        os.environ["OPENCODE_API_KEY"] = old_key
+                try:
+                    self.assertEqual(existing.read_text(encoding="utf-8"), sentinel)
+                    self.assertEqual([p.name for p in out_dir.iterdir()], [existing.name])
+                    self.assertNotEqual(out_path.parent.resolve(), out_dir.resolve())
+                    validate_replay_corpus(json.loads(out_path.read_text(encoding="utf-8")))
+                finally:
+                    shutil.rmtree(out_path.parent, ignore_errors=True)
+        finally:
+            upstream.shutdown()
+            upstream.server_close()
+
     def test_rpc_session_readline_and_close_deadlines(self) -> None:
         hung_script = (
             "import signal, sys, time\n"
@@ -1357,7 +1412,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--no-verify-replay",
         dest="verify_replay",
         action="store_false",
-        help="Skip replay_corpus.rs verification before replacing fixture",
+        help="Skip replay_corpus.rs verification; the corpus then goes to a scratch directory and never replaces the fixture",
     )
     p.add_argument("--self-test", action="store_true")
     return p.parse_args(argv)
