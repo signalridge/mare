@@ -416,7 +416,7 @@ pub fn expose(h: &Host) {
     for (name, svc) in [("S", "session"), ("A", "agent"), ("T", "tools")] {
         global(h, name, h.service_table(svc).unwrap());
     }
-    global(h, "C", mare_kernel::root_ctx(&h.kernel).unwrap());
+    global(h, "C", mare_kernel::test_ctx(&h.kernel).unwrap());
 }
 
 /// Ceiling, in seconds, for an "eventually" wait: it exists only to catch a hang, so it is

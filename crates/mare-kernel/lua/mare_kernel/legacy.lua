@@ -187,7 +187,11 @@ return function(prims, hooks)
 			hit("provide")
 			local contracts = ctx.reflect:get("contracts", false)
 			if contracts then
-				return contracts:provide(ctx, name, impl, opts)
+				-- admission runs for this ctx's owner, also when the call comes from outside an
+				-- apply (the test harness's root `C`)
+				return prims.owner.enter(owner, function()
+					return contracts:provide(ctx, name, impl, opts)
+				end)
 			end
 			return ctx:provide(name, impl)
 		end
@@ -406,5 +410,6 @@ return function(prims, hooks)
 		}
 	end
 
-	return { component = component, hits = hits, errors = errors, applies = applies }
+	-- `compat` is exported for the test harness only (booted.test_ctx): the tests' root `C`
+	return { component = component, compat = compat, hits = hits, errors = errors, applies = applies }
 end

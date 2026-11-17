@@ -458,6 +458,18 @@ fn timer(lua: &Lua, this: &Ctx, ms: f64, f: Function, repeat: bool) -> mlua::Res
 
 /// Install a root ctx (not owned by a plugin) — used by Rust frontends that need to call into Lua
 /// with a ctx (e.g. tests).
+/// The tests' root ctx (`C`): on the cordis tree the transition layer's ctx over the cordis root
+/// (boot.lua `booted.test_ctx`), so service reads follow the tree's calling convention and events
+/// reach the engine the plugins listen on; on the old path [`root_ctx`]. Test support only.
+pub fn test_ctx(k: &Kernel) -> mlua::Result<mlua::Value> {
+    if Kernel::cordis_tree() {
+        let booted = k.cordis_boot()?;
+        let f: mlua::Function = booted.get("test_ctx")?;
+        return f.call(());
+    }
+    Ok(mlua::Value::UserData(root_ctx(k)?))
+}
+
 pub fn root_ctx(k: &Kernel) -> mlua::Result<AnyUserData> {
     let id = {
         let mut st = k.st();

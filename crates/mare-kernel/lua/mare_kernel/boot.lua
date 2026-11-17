@@ -241,6 +241,20 @@ return function(prims)
 		return out
 	end
 
+	-- Test harness (tests/common `expose`, global `C`), tree mode: an old-style ctx over the root
+	-- context, under an owner `<root>` like the old root Ctx. Events go to the engine the plugins'
+	-- listeners are on; services are read as the transition layer reads them (a mare.Service
+	-- unchanged, a plain-table provider with the caller); `C.cordis` is the native root ctx.
+	-- Goes with the transition layer at the end of CK-3.
+	local testCtx
+	function booted.test_ctx()
+		if not testCtx then
+			local owner = prims.owner.open("<root>", "root")
+			testCtx = legacy.compat(root, { name = "<root>" }, owner, {})
+		end
+		return testCtx
+	end
+
 	function booted.service(name)
 		return root.reflect:get(name, false)
 	end
