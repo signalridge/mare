@@ -114,7 +114,7 @@ return function(D)
 	local function permission_failure(reason)
 		P.sandbox_ready = false
 		P.sandbox_error = tostring(reason or "permission sandbox could not be restored")
-		pcall(ctx.emit, ctx, "permission/changed", { preset = "off", label = "OFF" })
+		pcall(ctx.bus.emit, ctx.bus, "permission/changed", { preset = "off", label = "OFF" })
 		mare.log("warn", P.sandbox_error)
 		local connected_ok, connected = pcall(mare.ui.connected)
 		if connected_ok and connected then

@@ -240,7 +240,7 @@ return function(D)
 	end
 	local function emit()
 		local partial = is_partial()
-		ctx:emit("permission/changed", {
+		ctx.bus:emit("permission/changed", {
 			preset = P.preset,
 			label = partial and "PARTIAL" or LABEL[P.preset],
 			partial = partial or nil,
@@ -282,7 +282,7 @@ return function(D)
 		if not ok then
 			P.sandbox_ready = false
 			P.sandbox_error = "permission sandbox could not be restored: " .. tostring(err)
-			pcall(ctx.emit, ctx, "permission/changed", { preset = "off", label = "OFF" })
+			pcall(ctx.bus.emit, ctx.bus, "permission/changed", { preset = "off", label = "OFF" })
 			return nil, P.sandbox_error
 		end
 		P.sandbox_ready = true

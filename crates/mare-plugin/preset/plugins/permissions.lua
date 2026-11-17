@@ -31,6 +31,7 @@ return {
 	-- in the minimal plugin set (`plugins.preset = "minimal"`, SPEC §5.8.2)
 	tags = { "minimal" },
 	provide = { "permissions" },
+	inject = { "bus" },
 	config_schema = {
 		preset = {
 			type = "string",

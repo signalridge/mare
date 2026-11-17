@@ -41,7 +41,8 @@ return function(D)
 	--- permission/parse: listeners see a copy of the authoritative parse; only tightening
 	--- survives (analyzable → not, a segment → unanalyzable, deny reasons, notes)
 	function tighten_parse(parsed, command, tool, shell)
-		local got = ctx:waterfall("permission/parse", copy(parsed), { command = command, tool = tool, shell = shell })
+		local got =
+			ctx.bus:waterfall("permission/parse", copy(parsed), { command = command, tool = tool, shell = shell })
 		if type(got) ~= "table" then
 			return parsed
 		end
