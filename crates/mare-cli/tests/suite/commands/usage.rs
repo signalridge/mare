@@ -17,7 +17,7 @@ async fn side_request_usage_is_restored_from_the_session_log() {
             local result = L:complete(nil, { purpose = "btw", messages = {
                 { role = "user", content = { { type = "text", text = "side request" } } } }, tools = {} })
             assert(result.stop_reason == "stop")
-            return S:info(nil).path, mare.json.encode(U:totals(nil))"#,
+            return S:info(nil).path, mare.json.encode(U:totals())"#,
         )
         .await;
         h.shutdown().await;
@@ -40,7 +40,7 @@ async fn side_request_usage_is_restored_from_the_session_log() {
         assert!(records[0].get("id").is_none(), "a side record must not become a tree node");
         let h = env.host().faux(json!([])).resume().build().await;
         global(&h, "U", h.service_table("usage").unwrap());
-        let after: String = eval(&h, "return mare.json.encode(U:totals(nil))").await;
+        let after: String = eval(&h, "return mare.json.encode(U:totals())").await;
         let before: Value = serde_json::from_str(&before).unwrap();
         let after: Value = serde_json::from_str(&after).unwrap();
         for field in ["input", "output", "cache_read", "cache_write", "requests", "side_requests", "cost"] {
@@ -81,7 +81,7 @@ async fn side_usage_follows_its_anchor_when_forking_and_survives_resume() {
             local info = S:info(nil)
             C:emit("llm/usage", { session_id = info.id, at = info.leaf, purpose = "compact",
                 provider = "faux", model = "faux/echo", usage = { input = 222, output = 2 } })
-            local before = U:totals(nil).side_requests
+            local before = U:totals().side_requests
             local before_id, first_answer
             for _, e in ipairs(S:entries(nil)) do
                 local m = e.message
@@ -90,10 +90,10 @@ async fn side_usage_follows_its_anchor_when_forking_and_survives_resume() {
             end
             assert(before_id and first_answer)
             S:set_leaf(nil, first_answer)
-            local navigated = U:totals(nil).side_requests
+            local navigated = U:totals().side_requests
             S:set_leaf(nil, info.leaf)
             S:fork(nil, before_id)
-            return info.path, S:info(nil).path, before, navigated, U:totals(nil).side_requests"#,
+            return info.path, S:info(nil).path, before, navigated, U:totals().side_requests"#,
         )
         .await;
         assert_eq!((before, navigated, after), (3, 3, 2));
@@ -117,7 +117,7 @@ async fn side_usage_follows_its_anchor_when_forking_and_survives_resume() {
         global(&h, "U", h.service_table("usage").unwrap());
         global(&h, "FORK_PATH", fork_path);
         exec(&h, "S:load(nil, FORK_PATH)").await;
-        assert_eq!(eval::<i64>(&h, "return U:totals(nil).side_requests").await, 2);
+        assert_eq!(eval::<i64>(&h, "return U:totals().side_requests").await, 2);
         h.shutdown().await;
     })
     .await
@@ -144,7 +144,7 @@ async fn a_late_side_usage_event_is_not_attributed_to_the_new_session() {
         let (requests, side, path, warning): (i64, i64, String, String) = eval(
             &h,
             r#"
-            local info, totals = S:info(nil), U:totals(nil)
+            local info, totals = S:info(nil), U:totals()
             return totals.requests, totals.side_requests, tostring(info.path), table.concat(N, "\n")"#,
         )
         .await;
@@ -189,7 +189,7 @@ async fn failed_side_usage_write_retries_warns_and_allows_session_exit() {
         )
         .await;
         let (side, warning, id): (i64, String, String) =
-            eval(&h, "return U:totals(nil).side_requests, table.concat(N, '\\n'), S:info(nil).id").await;
+            eval(&h, "return U:totals().side_requests, table.concat(N, '\\n'), S:info(nil).id").await;
         assert_eq!(side, 1, "usage remains visible in memory");
         assert!(warning.contains("Usage was not saved and will be lost"), "{warning}");
         assert_eq!(eval::<i64>(&h, "return CALLS").await, 2, "one retry follows the failed append");
@@ -223,7 +223,7 @@ async fn transient_side_usage_write_failure_retries_once_without_duplicate() {
             local info = S:info(nil)
             C:emit("llm/usage", { session_id = info.id, purpose = "btw", provider = "faux", model = "faux/echo",
                 usage = { input = 77, output = 3 } })
-            return CALLS, U:totals(nil).side_requests, S:info(nil).path, table.concat(N, "\n")"#,
+            return CALLS, U:totals().side_requests, S:info(nil).path, table.concat(N, "\n")"#,
         )
         .await;
         assert_eq!((calls, side), (2, 1));
@@ -253,7 +253,7 @@ async fn ephemeral_side_usage_stays_in_memory_without_a_session_file() {
         let (side, path, records): (i64, String, i64) = eval(
             &h,
             r#"
-            return U:totals(nil).side_requests, tostring(S:info(nil).path), #S:records(nil, "usage/side-v1")"#,
+            return U:totals().side_requests, tostring(S:info(nil).path), #S:records(nil, "usage/side-v1")"#,
         )
         .await;
         assert_eq!((side, path.as_str(), records), (1, "nil", 0));
@@ -306,7 +306,7 @@ async fn read_only_side_usage_does_not_write_to_the_locked_session() {
                 usage = { input = 77, output = 3 } })"#,
         )
         .await;
-        assert_eq!(eval::<i64>(&h, "return U:totals(nil).side_requests").await, 1);
+        assert_eq!(eval::<i64>(&h, "return U:totals().side_requests").await, 1);
         assert_eq!(std::fs::read(&path).unwrap(), before);
         drop(lock);
         h.shutdown().await;
@@ -339,11 +339,11 @@ async fn side_usage_counts_returned_failed_attempt_and_fallback_once_each() {
                     return { role = "assistant", stop_reason = "stop", content = { { type = "text", text = "done" } },
                         usage = { input = 202, output = 2, cache_read = 0, cache_write = 0 } }
                 end })
-            local before = U:totals(nil).input
+            local before = U:totals().input
             local result = L:complete(nil, { model = L:resolve(nil, "side-first/m"), purpose = "btw",
                 messages = { { role = "user", content = { { type = "text", text = "question" } } } }, tools = {} })
             assert(result.stop_reason == "stop")
-            return S:info(nil).path, U:totals(nil).side_requests, U:totals(nil).input - before"#,
+            return S:info(nil).path, U:totals().side_requests, U:totals().input - before"#,
         )
         .await;
         assert_eq!((side, input), (2, 303));
@@ -382,11 +382,11 @@ async fn side_usage_keeps_reported_usage_from_an_empty_response_retry() {
                     return { role = "assistant", stop_reason = "stop", content = { { type = "text", text = "done" } },
                         usage = { input = 22, output = 2, cache_read = 0, cache_write = 0 } }
                 end })
-            local before = U:totals(nil).input
+            local before = U:totals().input
             local result = L:complete(nil, { model = L:resolve(nil, "retry-side/m"), purpose = "btw",
                 messages = { { role = "user", content = { { type = "text", text = "question" } } } }, tools = {} })
             assert(result.stop_reason == "stop")
-            return CALLS, U:totals(nil).side_requests, U:totals(nil).input - before"#,
+            return CALLS, U:totals().side_requests, U:totals().input - before"#,
         )
         .await;
         assert_eq!((calls, side, input), (2, 2, 33));

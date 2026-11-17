@@ -100,7 +100,7 @@ async fn wake_notification_deferred_by_summarize_only_runs_after_it_releases() {
                 }}
                 SUMMARY_DONE = false
                 SUMMARIZER = mare.task.spawn(function()
-                    SUMMARY = K:run(nil, nil, {{ summarize_only = true, messages = msgs }})
+                    SUMMARY = K:run(nil, {{ summarize_only = true, messages = msgs }})
                     SUMMARY_DONE = true
                 end)
             "###
@@ -115,7 +115,7 @@ async fn wake_notification_deferred_by_summarize_only_runs_after_it_releases() {
             let (busy_at_notify, started_during): (bool, usize) = eval(
                 &h,
                 r#"
-                local busy = K:busy(nil)
+                local busy = K:busy()
                 A:notify(nil, "background job finished", { wake = true })
                 return busy, #STARTS
             "#,
@@ -129,7 +129,7 @@ async fn wake_notification_deferred_by_summarize_only_runs_after_it_releases() {
                 async move { eval::<bool>(&h, "return SUMMARY_DONE").await }
             })
             .await;
-            let summarized: bool = eval(&h, "return type(SUMMARY) == 'string' and not K:busy(nil)").await;
+            let summarized: bool = eval(&h, "return type(SUMMARY) == 'string' and not K:busy()").await;
             assert_eq!(summarized, !fail, "fail={fail}");
             wait_until(10, "deferred notification turn to run", || {
                 let h = h.clone();

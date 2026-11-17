@@ -147,7 +147,7 @@ async fn assembled(env: &TestEnv, trust: &str, cfg: Value, model_lua: &str) -> S
     b.opts.project_trusted = trust == "trusted";
     let h = b.build().await;
     global(&h, "X", h.service_table("context").unwrap());
-    let text: String = eval(&h, &format!("return (X:system_prompt(nil, {model_lua}))")).await;
+    let text: String = eval(&h, &format!("return (X:system_prompt({model_lua}))")).await;
     h.shutdown().await;
     normalize(env, &text)
 }

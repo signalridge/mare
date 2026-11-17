@@ -509,7 +509,7 @@ async fn silent_overflow_is_detected_by_agent_loop_and_triggers_compaction() {
             expose(&h);
             exec(&h, r#"COMPACTED = 0
                 K = C:inject("compact")
-                K.run = function(_, _, opts) COMPACTED = COMPACTED + 1 return true end"#).await;
+                K.run = function(_, opts) COMPACTED = COMPACTED + 1 return true end"#).await;
             let result = h.prompt("go", json!({})).await.unwrap();
             let compacted: i64 = eval(&h, "return COMPACTED").await;
             assert_eq!(compacted, 1, "{case_name}: silent overflow must trigger compaction: {result}");
@@ -686,12 +686,12 @@ async fn payload_too_large_413_offloads_images_and_retries() {
             r#"OFFLOAD_CALLS = 0
             COMPACT_CALLS = 0
             K = C:inject("compact")
-            K.offload_images = function(_, _, opts)
+            K.offload_images = function(_, opts)
                 OFFLOAD_CALLS = OFFLOAD_CALLS + 1
                 if OFFLOAD_CALLS == 1 then return 2 end
                 return 0
             end
-            K.run = function(_, _, opts)
+            K.run = function(_, opts)
                 COMPACT_CALLS = COMPACT_CALLS + 1
                 return true
             end"#,
@@ -808,7 +808,7 @@ async fn minute_rate_limit_429_retries_without_compaction() {
             &h,
             r#"COMPACTED = 0
             K = C:inject("compact")
-            K.run = function(_, _, opts) COMPACTED = COMPACTED + 1 return true end"#,
+            K.run = function(_, opts) COMPACTED = COMPACTED + 1 return true end"#,
         )
         .await;
 

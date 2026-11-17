@@ -29,10 +29,10 @@ async fn resume_after_compaction_invalidates_stale_pre_compaction_usage() {
 
         h.prompt("turn 1", json!({})).await.unwrap();
         h.prompt("turn 2", json!({})).await.unwrap();
-        let pre_compact_context: i64 = eval(&h, "return U:get(nil).context_tokens").await;
+        let pre_compact_context: i64 = eval(&h, "return U:get().context_tokens").await;
 
         let (ok, err): (bool, String) =
-            eval(&h, "local ok, err = K:run(nil, nil, { reason = 'manual' }); return ok == true, tostring(err)").await;
+            eval(&h, "local ok, err = K:run(nil, { reason = 'manual' }); return ok == true, tostring(err)").await;
         assert!(ok, "manual compaction failed: {err}");
 
         let (post_compact_usage, post_compact_measure, has_kept_assistant): (i64, i64, bool) = eval(
@@ -43,7 +43,7 @@ async fn resume_after_compaction_invalidates_stale_pre_compaction_usage() {
                        kept = true
                    end
                end
-               return U:get(nil).context_tokens, K:measure(nil), kept"#,
+               return U:get().context_tokens, K:measure(), kept"#,
         )
         .await;
         assert!(has_kept_assistant, "test requires a kept recent assistant message with pre-compaction usage");
@@ -61,7 +61,7 @@ async fn resume_after_compaction_invalidates_stale_pre_compaction_usage() {
         global(&h, "U", h.service_table("usage").unwrap());
 
         let (resumed_usage, resumed_measure): (i64, i64) =
-            eval(&h, "return U:get(nil).context_tokens, K:measure(nil)").await;
+            eval(&h, "return U:get().context_tokens, K:measure()").await;
         assert_eq!(
             resumed_usage, resumed_measure,
             "resumed usage.get().context_tokens must report post-compaction estimate, not stale pre-compaction usage ({pre_compact_context})"
@@ -79,7 +79,7 @@ async fn resume_after_compaction_invalidates_stale_pre_compaction_usage() {
             r#"local msgs = A:messages(nil)
                local last = msgs[#msgs]
                local u = last.usage
-               return U:get(nil).context_tokens, (u.input or 0) + (u.cache_read or 0) + (u.cache_write or 0) + (u.output or 0)"#,
+               return U:get().context_tokens, (u.input or 0) + (u.cache_read or 0) + (u.cache_write or 0) + (u.output or 0)"#,
         )
         .await;
         assert_eq!(after_prompt_usage, fresh_last_usage);
@@ -105,13 +105,13 @@ async fn resume_after_prune_invalidates_stale_pre_prune_usage() {
         global(&h, "U", h.service_table("usage").unwrap());
 
         h.prompt("read the big file", json!({})).await.unwrap();
-        let pre_prune_context: i64 = eval(&h, "return U:get(nil).context_tokens").await;
+        let pre_prune_context: i64 = eval(&h, "return U:get().context_tokens").await;
         let (ok, err): (bool, String) =
-            eval(&h, "local ok, err = K:run(nil, nil, { reason = 'overflow' }); return ok == true, tostring(err)")
+            eval(&h, "local ok, err = K:run(nil, { reason = 'overflow' }); return ok == true, tostring(err)")
                 .await;
         assert!(ok, "prune compaction failed: {err}");
         let (post_prune_usage, post_prune_measure): (i64, i64) =
-            eval(&h, "return U:get(nil).context_tokens, K:measure(nil)").await;
+            eval(&h, "return U:get().context_tokens, K:measure()").await;
         assert_eq!(post_prune_usage, post_prune_measure);
         assert!(post_prune_usage < pre_prune_context, "{post_prune_usage} < {pre_prune_context}");
         h.shutdown().await;
@@ -122,7 +122,7 @@ async fn resume_after_prune_invalidates_stale_pre_prune_usage() {
         global(&h, "U", h.service_table("usage").unwrap());
 
         let (resumed_usage, resumed_measure): (i64, i64) =
-            eval(&h, "return U:get(nil).context_tokens, K:measure(nil)").await;
+            eval(&h, "return U:get().context_tokens, K:measure()").await;
         assert_eq!(resumed_usage, resumed_measure);
         assert!(
             resumed_usage < pre_prune_context,
@@ -155,7 +155,7 @@ async fn fork_after_prune_then_reply_keeps_the_reply_usage() {
 
         h.prompt("read the big file", json!({})).await.unwrap();
         let (ok, err): (bool, String) =
-            eval(&h, "local ok, err = K:run(nil, nil, { reason = 'overflow' }); return ok == true, tostring(err)")
+            eval(&h, "local ok, err = K:run(nil, { reason = 'overflow' }); return ok == true, tostring(err)")
                 .await;
         assert!(ok, "prune failed: {err}");
         h.prompt("one more turn", json!({})).await.unwrap();
@@ -163,19 +163,19 @@ async fn fork_after_prune_then_reply_keeps_the_reply_usage() {
             &h,
             r#"local msgs = A:messages(nil)
                local u = msgs[#msgs].usage
-               return U:get(nil).context_tokens, (u.input or 0) + (u.cache_read or 0) + (u.cache_write or 0) + (u.output or 0)"#,
+               return U:get().context_tokens, (u.input or 0) + (u.cache_read or 0) + (u.cache_write or 0) + (u.output or 0)"#,
         )
         .await;
         assert_eq!(reply_context, reply_usage, "precondition: the new reply's provider usage is current");
-        assert_ne!(reply_usage, eval::<i64>(&h, "return K:measure(nil)").await, "the estimate must be distinguishable");
+        assert_ne!(reply_usage, eval::<i64>(&h, "return K:measure()").await, "the estimate must be distinguishable");
 
-        let forked: i64 = eval(&h, "S:fork(nil, nil, true); return U:get(nil).context_tokens").await;
+        let forked: i64 = eval(&h, "S:fork(nil, nil, true); return U:get().context_tokens").await;
         assert_eq!(forked, reply_usage, "fork must keep the post-prune reply's provider usage");
         h.shutdown().await;
 
         let h = env.host().faux(json!([])).config(cfg).resume().build().await;
         global(&h, "U", h.service_table("usage").unwrap());
-        let resumed: i64 = eval(&h, "return U:get(nil).context_tokens").await;
+        let resumed: i64 = eval(&h, "return U:get().context_tokens").await;
         assert_eq!(resumed, reply_usage, "resumed fork must keep the post-prune reply's provider usage");
         h.shutdown().await;
     })
@@ -203,9 +203,9 @@ async fn resume_after_compaction_without_compact_plugin_estimates_context() {
         global(&h, "U", h.service_table("usage").unwrap());
         h.prompt("turn 1", json!({})).await.unwrap();
         h.prompt("turn 2", json!({})).await.unwrap();
-        let pre_compact_context: i64 = eval(&h, "return U:get(nil).context_tokens").await;
+        let pre_compact_context: i64 = eval(&h, "return U:get().context_tokens").await;
         let (ok, err): (bool, String) =
-            eval(&h, "local ok, err = K:run(nil, nil, { reason = 'manual' }); return ok == true, tostring(err)").await;
+            eval(&h, "local ok, err = K:run(nil, { reason = 'manual' }); return ok == true, tostring(err)").await;
         assert!(ok, "manual compaction failed: {err}");
         h.shutdown().await;
 
@@ -214,7 +214,7 @@ async fn resume_after_compaction_without_compact_plugin_estimates_context() {
         expose(&h);
         global(&h, "U", h.service_table("usage").unwrap());
         assert!(h.service_table("compact").is_none(), "precondition: compact plugin is off");
-        let (resumed, n_msgs): (i64, i64) = eval(&h, "return U:get(nil).context_tokens, #A:messages(nil)").await;
+        let (resumed, n_msgs): (i64, i64) = eval(&h, "return U:get().context_tokens, #A:messages(nil)").await;
         assert!(n_msgs > 0, "precondition: the resumed context is not empty");
         assert!(resumed > 0, "non-empty resumed context must not report 0 context tokens");
         assert!(

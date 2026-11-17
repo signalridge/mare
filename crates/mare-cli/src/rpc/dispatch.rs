@@ -1634,7 +1634,7 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             if host.is_busy().await {
                 return Err(rpc_err(codes::INTERNAL_ERROR, "agent is busy; cannot compact"));
             }
-            let r = call_service(host, "compact", "run", vec![cp.instructions.map(J::String).unwrap_or(J::Null)])
+            let r = super::call_native(host, "compact", "run", vec![cp.instructions.map(J::String).unwrap_or(J::Null)])
                 .await
                 .map_err(internal)?;
             Ok(json!({ "ok": !r.is_null() && r != J::Bool(false) }))

@@ -76,7 +76,7 @@ async fn manual_compact_command_rewrites_history() {
         let before: i64 = eval(&h, "return #A:messages(nil)").await;
         global(&h, "K", h.service_table("compact").unwrap());
         let (ok, after, text): (bool, i64, String) =
-            eval(&h, "local ok = K:run(nil); return ok == true, #A:messages(nil), mare.json.encode(A:messages(nil))")
+            eval(&h, "local ok = K:run(); return ok == true, #A:messages(nil), mare.json.encode(A:messages(nil))")
                 .await;
         assert!(ok);
         assert!(after < before, "{before} → {after}");
@@ -134,7 +134,7 @@ async fn overflow_compacts_at_most_three_times_in_a_row_then_stops() {
         exec(
             &h,
             r#"ROUNDS = 0
-               K:register_stage(nil, "local", function() ROUNDS = ROUNDS + 1 return true end, { summary = true })"#,
+               K:register_stage("local", function() ROUNDS = ROUNDS + 1 return true end, { summary = true })"#,
         )
         .await;
         let res = h.prompt("hello", json!({})).await.unwrap();
@@ -235,7 +235,7 @@ async fn no_summary_is_requested_when_even_minimal_user_retention_cannot_fit() {
                 { role = "user", content = { { type = "text", text = "LATEST " .. string.rep("last ", 1000) } } },
             })
             local before = mare.json.encode(A:messages(nil))
-            local ok = K:run(nil, nil, { reason = "auto" })
+            local ok = K:run(nil, { reason = "auto" })
             return ok == true, REQUESTS, STALLED, before == mare.json.encode(A:messages(nil))"#).await;
         assert!(!ok && stalled && unchanged, "unreachable budget must fail without changing the history");
         assert_eq!(requests, 0, "even the minimum retained user message cannot fit");
@@ -273,7 +273,7 @@ async fn a_nonshrinking_mid_turn_summary_stops_without_repeated_requests() {
             })
             A.busy = function() return true end
             local before = mare.json.encode(A:messages(nil))
-            local ok = K:run(nil, nil, { reason = "auto" })
+            local ok = K:run(nil, { reason = "auto" })
             return ok == true, REQUESTS, STALLED ~= nil, STALLED and STALLED.compactions or -1,
                 before == mare.json.encode(A:messages(nil))"#,
         )
@@ -298,7 +298,7 @@ async fn provider_usage_is_void_after_compaction() {
         exec(&h, r#"C:emit("agent/message", { message = { role = "assistant", usage = { input = 90000, output = 0, cache_read = 0, cache_write = 0 } } })"#).await;
         let stale: i64 = eval(&h, "return K:measure()").await;
         assert!(stale >= 90000, "usage of the current context counts: {stale}");
-        let (ok, fresh): (bool, i64) = eval(&h, "local ok = K:run(nil); return ok == true, K:measure()").await;
+        let (ok, fresh): (bool, i64) = eval(&h, "local ok = K:run(); return ok == true, K:measure()").await;
         assert!(ok);
         assert!(fresh < 90000, "the old high-water mark no longer applies (new context version): {fresh}");
         h.shutdown().await;
@@ -325,7 +325,7 @@ async fn a_prune_stays_persisted_when_the_later_summary_fails() {
         h.prompt("read big.txt", json!({})).await.unwrap();
         global(&h, "K", h.service_table("compact").unwrap());
         let (ok, text, path): (bool, String, String) =
-            eval(&h, "local ok = K:run(nil); return ok == true, mare.json.encode(A:messages(nil)), S:info(nil).path")
+            eval(&h, "local ok = K:run(); return ok == true, mare.json.encode(A:messages(nil)), S:info(nil).path")
                 .await;
         assert!(!ok, "the summary failed");
         assert!(
@@ -353,7 +353,7 @@ async fn a_model_without_a_pressure_budget_is_a_configuration_error() {
         global(&h, "L", h.service_table("llm").unwrap());
         exec(&h, &long_history(3)).await;
         global(&h, "K", h.service_table("compact").unwrap());
-        let (ok, err): (bool, String) = eval(&h, "local ok, err = K:run(nil); return ok == true, tostring(err)").await;
+        let (ok, err): (bool, String) = eval(&h, "local ok, err = K:run(); return ok == true, tostring(err)").await;
         assert!(!ok);
         assert!(err.contains("no pressure budget") && err.contains("headroom"), "{err}");
         // selecting the model reports it right away
@@ -396,15 +396,15 @@ async fn failed_cancelled_or_concurrent_compactions_replace_nothing() {
         global(&h, "K", h.service_table("compact").unwrap());
         for want in ["empty", "token cap"] {
             let (ok, err, n): (bool, String, i64) =
-                eval(&h, "local ok, e = K:run(nil) return ok == true, tostring(e), #A:messages(nil)").await;
+                eval(&h, "local ok, e = K:run() return ok == true, tostring(e), #A:messages(nil)").await;
             assert!(!ok && err.contains(want), "{want}: {err}");
             assert_eq!(n, 7, "{want}: history untouched");
         }
         let (ok, concurrent, n): (bool, String, i64) = eval(
             &h,
             r#"local second
-               local t = mare.task.spawn(function() mare.task.sleep(20) local _, e = K:run(nil) second = e K:abort() end)
-               local ok = K:run(nil)
+               local t = mare.task.spawn(function() mare.task.sleep(20) local _, e = K:run() second = e K:abort() end)
+               local ok = K:run()
                t:wait()
                return ok == true, tostring(second), #A:messages(nil)"#,
         )
@@ -412,7 +412,7 @@ async fn failed_cancelled_or_concurrent_compactions_replace_nothing() {
         assert!(!ok, "the cancelled compaction failed");
         assert!(concurrent.contains("already compacting"), "{concurrent}");
         assert_eq!(n, 7, "cancelled: history untouched");
-        let (ok, text): (bool, String) = eval(&h, "local ok = K:run(nil) return ok == true, mare.json.encode(A:messages(nil))").await;
+        let (ok, text): (bool, String) = eval(&h, "local ok = K:run() return ok == true, mare.json.encode(A:messages(nil))").await;
         assert!(ok && text.contains("AFTER-TOOL-RETRY"), "{text}");
         h.shutdown().await;
     })
@@ -438,7 +438,7 @@ async fn oversized_candidates_are_not_persisted() {
             &h,
             r#"
             local before = mare.json.encode(A:messages(nil))
-            local ok = K:run(nil)
+            local ok = K:run()
             return ok == true, before, mare.json.encode(A:messages(nil)), S:info(nil).path"#,
         )
         .await;
@@ -471,7 +471,7 @@ async fn auto_compaction_waits_for_context_growth() {
         global(&h, "L", h.service_table("llm").unwrap());
         let (initial, unchanged, grown): (i64, i64, i64) = eval(&h, r#"
             COUNT = 0
-            K:register_stage(nil, "local", function() COUNT = COUNT + 1 return true end, { summary = true })
+            K:register_stage("local", function() COUNT = COUNT + 1 return true end, { summary = true })
             A:set_messages(nil, { { role = "user", content = { { type = "text", text = string.rep("x", 400) } } } })
             local m = L:current(nil)
             C:waterfall("context/transform", A:messages(nil), m)
@@ -550,7 +550,7 @@ async fn oversized_retention_converges_before_the_persisted_summary() {
         let (ok, attempts, used, path): (bool, i64, i64, String) = eval(
             &h,
             r#"
-            local ok = K:run(nil)
+            local ok = K:run()
             return ok == true, ATTEMPTS, K:measure(), S:info(nil).path"#,
         )
         .await;
@@ -601,7 +601,7 @@ async fn last_compaction_tier_keeps_the_latest_user_message_truncated() {
                 { role = "assistant", content = { { type = "text", text = string.rep("answer ", 1000) } } },
                 { role = "user", content = { { type = "text", text = "LATEST-USER-START " .. string.rep("latest ", 15000) } } },
             })
-            local ok, err = K:run(nil, nil, { reason = "auto" })
+            local ok, err = K:run(nil, { reason = "auto" })
             local kept = ""
             for _, m in ipairs(A:messages(nil)) do
                 if m.preserved and m.role == "user" then
@@ -652,7 +652,7 @@ async fn mid_turn_reuses_a_summary_when_only_user_retention_changes() {
             C:on("context/transform", function(msgs)
                 if msgs[#msgs].role ~= "tool_result" or DONE then return msgs end
                 DONE = true
-                COMPACT_OK, COMPACT_ERROR = K:run(nil, nil, { reason = "overflow" })
+                COMPACT_OK, COMPACT_ERROR = K:run(nil, { reason = "overflow" })
                 for _, m in ipairs(A:messages(nil)) do
                     if m.preserved and m.role == "user" then KEPT = m.content[1].text end
                 end
@@ -712,7 +712,7 @@ async fn in_place_history_change_discards_the_stale_summary() {
             C:on("context/transform", function(msgs)
                 if msgs[#msgs].role ~= "tool_result" or DONE then return msgs end
                 DONE = true
-                COMPACT_OK, COMPACT_ERROR = K:run(nil, nil, { reason = "overflow" })
+                COMPACT_OK, COMPACT_ERROR = K:run(nil, { reason = "overflow" })
                 return COMPACT_OK and table.copy(A:messages(nil)) or msgs
             end, { priority = -10 })"#,
         )
@@ -754,7 +754,7 @@ async fn tier_preflight_does_not_reject_an_image_that_can_be_offloaded() {
                 { role = "assistant", content = { { type = "text", text = string.rep("work ", 1200) } } },
                 { role = "user", content = { { type = "text", text = "tail request" } } },
             })
-            local ok, err = K:run(nil)
+            local ok, err = K:run()
             return ok == true, tostring(err), mare.json.encode(A:messages(nil))"#,
         )
         .await;
@@ -789,7 +789,7 @@ async fn a_previous_summary_can_be_recompressed_with_a_durable_recovery_range() 
         let (first, first_error, second, second_error, path, replies): (bool, String, bool, String, String, String) = eval(
             &h,
             r#"
-            local first, first_error = K:run(nil)
+            local first, first_error = K:run()
             local replies, complete = {}, L.complete
             L.complete = function(self, caller, req)
                 local res = complete(self, caller, req)
@@ -850,7 +850,7 @@ async fn a_later_custom_stage_can_recover_after_local_candidates_fail() {
             end
             C:on("compact/start", function() ATTEMPTS = ATTEMPTS + 1 end)
             C:on("compact/stalled", function() STALLED = true end)
-            K:register_stage(nil, "rescue", function()
+            K:register_stage("rescue", function()
                 RESCUED = true
                 A:set_messages(nil, {})
                 return true
@@ -860,7 +860,7 @@ async fn a_later_custom_stage_can_recover_after_local_candidates_fail() {
                 { role = "assistant", content = { { type = "text", text = string.rep("answer ", 3000) } } },
                 { role = "user", content = { { type = "text", text = string.rep("last ", 300) } } },
             })
-            local ok = K:run(nil, nil, { reason = "auto" })
+            local ok = K:run(nil, { reason = "auto" })
             return ok == true, ATTEMPTS, RESCUED, STALLED, #requests,
                 #requests == 2 and requests[1] ~= requests[2]"#,
         )
@@ -896,13 +896,13 @@ async fn register_stage_out_of_order_disposal_does_not_resurrect_or_leak_summary
                     end,
                 }
             end
-            K:register_stage(nil, "tail", function()
+            K:register_stage("tail", function()
                 calls[#calls + 1] = "tail"
                 return true
             end)
             local function run_once()
                 calls = {}
-                K:run(nil)
+                K:run()
                 return table.concat(calls, ",")
             end
 
@@ -1027,7 +1027,7 @@ async fn overflow_reports_a_stage_exception_even_after_persisted_progress() {
                    return stream(self, caller, req, sink)
                end
                C:on("compact/after", function(e) AFTER[#AFTER + 1] = e end)
-               K:register_stage(nil, "boom", function() error("mkdir: permission denied", 0) end)"#,
+               K:register_stage("boom", function() error("mkdir: permission denied", 0) end)"#,
         )
         .await;
         let res = h.prompt("continue", json!({})).await.unwrap();
@@ -1078,8 +1078,8 @@ async fn overflow_does_not_loop_when_no_progress_is_persisted() {
                    if req.purpose ~= "compact" then AGENT_CALLS = AGENT_CALLS + 1 end
                    return stream(self, caller, req, sink)
                end
-               K:register_stage(nil, "noop", function() return true end)
-               K:register_stage(nil, "local", function() return false, "no summary" end, { summary = true })"#,
+               K:register_stage("noop", function() return true end)
+               K:register_stage("local", function() return false, "no summary" end, { summary = true })"#,
         )
         .await;
         let res = h.prompt("hello", json!({})).await.unwrap();
@@ -1150,7 +1150,7 @@ async fn compaction_clears_busy_when_post_stage_measure_throws_and_allows_retry(
                    end
                    return orig_sp(self, caller, model)
                end
-               K:register_stage(nil, "prune", function()
+               K:register_stage("prune", function()
                    if fail_once then
                        fail_once = false
                        fail_measure = true
@@ -1159,7 +1159,7 @@ async fn compaction_clears_busy_when_post_stage_measure_throws_and_allows_retry(
                end)
                local ok1, err1 = pcall(K.run, K, nil)
                fail_measure = false
-               local ok2, err2 = K:run(nil)
+               local ok2, err2 = K:run()
                return ok1, tostring(err1), ok2 == true, tostring(err2), mare.json.encode(A:messages(nil))"#,
         )
         .await;
@@ -1209,10 +1209,10 @@ async fn overflow_progressed_compares_local_estimate_consistently_across_grew_sa
                    { role = "user", content = { { type = "text", text = "next" } } },
                    { role = "assistant", content = { { type = "text", text = "ok" } } }
                })
-               local before_est = K:measure(nil)
-               U:set_context(nil, 50000)
-               local ok, err = K:run(nil, nil, { reason = "overflow" })
-               local after_est = K:measure(nil)
+               local before_est = K:measure()
+               U:set_context(50000)
+               local ok, err = K:run(nil, { reason = "overflow" })
+               local after_est = K:measure()
                return ok == true, tostring(err), before_est, after_est"#,
         )
         .await;
@@ -1241,14 +1241,14 @@ async fn overflow_progressed_compares_local_estimate_consistently_across_grew_sa
                    { role = "user", content = { { type = "text", text = "hello world" } } },
                    { role = "assistant", content = { { type = "text", text = "reply world" } } }
                })
-               K:register_stage(nil, "same_proj", function()
+               K:register_stage("same_proj", function()
                    local msgs = A:messages(nil)
                    A:set_messages(nil, msgs)
-                   U:set_context(nil, 1000)
+                   U:set_context(1000)
                    return true
                end)
-               U:set_context(nil, 50000)
-               local ok, err = K:run(nil, nil, { reason = "overflow" })
+               U:set_context(50000)
+               local ok, err = K:run(nil, { reason = "overflow" })
                return ok == true, tostring(err)"#,
         )
         .await;
@@ -1281,10 +1281,10 @@ async fn overflow_progressed_compares_local_estimate_consistently_across_grew_sa
                    { role = "user", content = { { type = "text", text = "next" } } },
                    { role = "assistant", content = { { type = "text", text = "ok" } } }
                })
-               local b = K:measure(nil)
-               U:set_context(nil, 50000)
-               local ok, err = K:run(nil, nil, { reason = "overflow" })
-               local a = K:measure(nil)
+               local b = K:measure()
+               U:set_context(50000)
+               local ok, err = K:run(nil, { reason = "overflow" })
+               local a = K:measure()
                return ok == true, tostring(err), b, a"#,
         )
         .await;

@@ -45,7 +45,7 @@ async fn check(start: Value, deltas: &[Value], cache_write: i64, cache_write_1h:
     global(&h, "USAGE", h.service_table("usage").unwrap());
     let msg = ask(&h, "anthropic/claude-sonnet-5-5").await;
     let (total_cost, unknown): (f64, bool) =
-        eval(&h, "local t = USAGE:totals(nil) return t.cost, t.cost_unknown == true").await;
+        eval(&h, "local t = USAGE:totals() return t.cost, t.cost_unknown == true").await;
     h.shutdown().await;
     assert_eq!(msg["usage"]["cache_write"].as_i64(), Some(cache_write), "{msg}");
     assert_eq!(msg["usage"]["cache_write_1h"].as_i64(), cache_write_1h, "{msg}");

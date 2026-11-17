@@ -298,7 +298,7 @@ async fn new_cancels_and_drains_a_running_side_request_before_switching() {
             let h = h.clone();
             async move { eval::<bool>(&h, "return SIDE_DONE and S:info(nil).id ~= OLD_ID").await }
         }).await;
-        let (cancelled, side): (bool, i64) = eval(&h, "return SIDE_CANCELLED, U:totals(nil).side_requests").await;
+        let (cancelled, side): (bool, i64) = eval(&h, "return SIDE_CANCELLED, U:totals().side_requests").await;
         assert!(cancelled, "the old session's side request must receive cancellation");
         assert_eq!(side, 0, "late old-session usage must not enter new session totals");
         h.prompt("new session", json!({})).await.unwrap();
@@ -354,7 +354,7 @@ async fn direct_session_switches_drain_side_requests_before_closing_the_old_log(
             };
             exec(&h, command).await;
             let (id, done, cancelled, side): (String, bool, bool, i64) =
-                eval(&h, "return S:info(nil).id, SIDE_DONE, SIDE_CANCELLED, U:totals(nil).side_requests").await;
+                eval(&h, "return S:info(nil).id, SIDE_DONE, SIDE_CANCELLED, U:totals().side_requests").await;
             assert_ne!(id, old_id, "{action}");
             assert!(done && cancelled, "{action}: side request must be cancelled and drained");
             assert_eq!(side, if action == "fork" { 1 } else { 0 }, "{action}");
@@ -388,13 +388,13 @@ async fn new_cancels_running_compaction_before_switching() {
         exec(&h, r#"CM:run(nil, "/compact")"#).await;
         wait_until(5, "compaction side request", || {
             let h = h.clone();
-            async move { eval::<bool>(&h, "return K:busy(nil) and L:side_requests_pending(nil, OLD_ID)").await }
+            async move { eval::<bool>(&h, "return K:busy() and L:side_requests_pending(nil, OLD_ID)").await }
         })
         .await;
         exec(&h, r#"CM:run(nil, "/new")"#).await;
         wait_until(5, "compaction stops before the session switch", || {
             let h = h.clone();
-            async move { eval::<bool>(&h, "return not K:busy(nil) and S:info(nil).id ~= OLD_ID").await }
+            async move { eval::<bool>(&h, "return not K:busy() and S:info(nil).id ~= OLD_ID").await }
         })
         .await;
         let old_log = std::fs::read_to_string(old_path).unwrap();
@@ -481,7 +481,7 @@ async fn new_refuses_to_switch_when_a_side_request_ignores_cancellation() {
             let h = h.clone();
             async move { eval::<bool>(&h, "return SIDE_DONE").await }
         }).await;
-        assert_eq!(eval::<i64>(&h, "return U:totals(nil).side_requests").await, 1);
+        assert_eq!(eval::<i64>(&h, "return U:totals().side_requests").await, 1);
         assert_eq!(eval::<String>(&h, "return S:info(nil).id").await, old_id);
         h.shutdown().await;
     }).await

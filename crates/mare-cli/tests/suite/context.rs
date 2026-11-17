@@ -36,7 +36,7 @@ async fn skills_follow_the_agent_skills_spec_leniently() {
         let env = TestEnv::new().await;
         let cfg = json!({ "plugins": { "context": { "skill_dirs": [fixtures("skills"), fixtures("skills-extra")] } } });
         let h = context_host(&env, cfg).await;
-        let skills: mlua::Value = eval(&h, "return X:skills(nil)").await;
+        let skills: mlua::Value = eval(&h, "return X:skills()").await;
         let skills = to_json(&h, skills);
         let by_name = |n: &str| skills.as_array().unwrap().iter().find(|s| s["name"] == n).cloned();
         let mut names: Vec<&str> = skills.as_array().unwrap().iter().map(|s| s["name"].as_str().unwrap()).collect();
@@ -68,7 +68,7 @@ async fn skills_follow_the_agent_skills_spec_leniently() {
             "Use when: the value has an unquoted colon (not valid YAML)"
         );
 
-        let probs: mlua::Value = eval(&h, "return X:skill_problems(nil)").await;
+        let probs: mlua::Value = eval(&h, "return X:skill_problems()").await;
         let probs = to_json(&h, probs);
         let about = |dir: &str| -> Vec<(String, bool)> {
             probs
@@ -91,7 +91,7 @@ async fn skills_follow_the_agent_skills_spec_leniently() {
         assert!(dup[0]["path"].as_str().unwrap().contains("skills-extra"), "the later one is reported: {probs}");
 
         // the system prompt lists them; the `/` menu shows argument-hint dim after the name
-        let prompt: String = eval(&h, "return (X:system_prompt(nil))").await;
+        let prompt: String = eval(&h, "return (X:system_prompt())").await;
         assert!(prompt.contains("FOLDED-PARA") && !prompt.contains("empty-description"), "{prompt}");
         let menu = h.bail_json("input/complete", json!({ "token": "/skill:full", "start": 0, "line_index": 0 })).await;
         let item = menu.and_then(|m| m.as_array().and_then(|a| a.first().cloned())).expect("a menu item");
@@ -160,9 +160,9 @@ async fn skill_corpus_parses_without_drops() {
         dirs.dedup();
         let env = TestEnv::new().await;
         let h = context_host(&env, json!({ "plugins": { "context": { "skill_dirs": dirs } } })).await;
-        let skills: mlua::Value = eval(&h, "return X:skills(nil)").await;
+        let skills: mlua::Value = eval(&h, "return X:skills()").await;
         let skills = to_json(&h, skills);
-        let probs: mlua::Value = eval(&h, "return X:skill_problems(nil)").await;
+        let probs: mlua::Value = eval(&h, "return X:skill_problems()").await;
         let probs = to_json(&h, probs);
         let probs = probs.as_array().cloned().unwrap_or_default();
         let count = |f: &dyn Fn(&str) -> bool| probs.iter().filter(|p| f(p["message"].as_str().unwrap_or(""))).count();
@@ -274,7 +274,7 @@ async fn agents_md_budget_keeps_the_nearest_file_and_skips_blank_bom_duplicate_a
         b.opts.project_trusted = true;
         let h = b.build().await;
         global(&h, "X", h.service_table("context").unwrap());
-        let raw: mlua::LuaString = eval(&h, "return (X:system_prompt(nil))").await;
+        let raw: mlua::LuaString = eval(&h, "return (X:system_prompt())").await;
         let prompt = std::str::from_utf8(&raw.as_bytes()).expect("valid UTF-8 after the cut").to_string();
         let at = |s: &str| prompt.find(s).unwrap_or_else(|| panic!("{s} missing: {prompt}"));
         // reading order: the user file, then root → cwd; the symlinked A-DOC counts once, at the
@@ -285,7 +285,7 @@ async fn agents_md_budget_keeps_the_nearest_file_and_skips_blank_bom_duplicate_a
         assert_eq!(prompt.matches("A-DOC").count(), 1, "the symlinked copy counts once");
         assert!(!prompt.contains('\u{feff}'), "BOM stripped");
         let files: Vec<String> =
-            eval(&h, "local o = {} for _, f in ipairs(X:files(nil)) do o[#o + 1] = f.path end return o").await;
+            eval(&h, "local o = {} for _, f in ipairs(X:files()) do o[#o + 1] = f.path end return o").await;
         assert!(
             files.iter().any(|f| f.ends_with("a/b/CLAUDE.md")) && !files.iter().any(|f| f.ends_with("a/b/AGENTS.md"))
         );
@@ -300,7 +300,7 @@ async fn agents_md_budget_keeps_the_nearest_file_and_skips_blank_bom_duplicate_a
         b.opts.project_trusted = true;
         let h = b.build().await;
         global(&h, "X", h.service_table("context").unwrap());
-        let prompt: String = eval(&h, "return (X:system_prompt(nil))").await;
+        let prompt: String = eval(&h, "return (X:system_prompt())").await;
         assert!(!prompt.contains("ROOT-DOC") && prompt.contains("D-CLAUDE"), "{prompt}");
         assert!(prompt.contains("[omitted: ") && prompt.contains(&format!("{}/AGENTS.md", root.display())), "{prompt}");
         h.shutdown().await;
@@ -310,7 +310,7 @@ async fn agents_md_budget_keeps_the_nearest_file_and_skips_blank_bom_duplicate_a
         b.opts.cwd = cwd;
         let h = b.build().await;
         global(&h, "X", h.service_table("context").unwrap());
-        let prompt: String = eval(&h, "return (X:system_prompt(nil))").await;
+        let prompt: String = eval(&h, "return (X:system_prompt())").await;
         assert!(!prompt.contains("project_instructions"), "{prompt}");
         h.shutdown().await;
     })

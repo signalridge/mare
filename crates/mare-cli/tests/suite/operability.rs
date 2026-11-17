@@ -204,7 +204,7 @@ async fn context_breakdown_counts_each_source() {
         .await;
         global(&h, "K", h.service_table("compact").unwrap());
         global(&h, "CM", h.service_table("commands").unwrap());
-        let v: mlua::Value = eval(&h, r#"return K:measure(nil, { by_source = true })"#).await;
+        let v: mlua::Value = eval(&h, r#"return K:measure({ by_source = true })"#).await;
         let b = mare_shared::lua::lua_to_json(h.lua(), v).unwrap();
         assert_eq!(b["images"], 1200, "one image = mare.text.image_tokens (pi ESTIMATED_IMAGE_CHARS / 4): {b}");
         assert!(b["tool_results"].as_i64().unwrap() > 50 && b["messages"].as_i64().unwrap() > 0, "{b}");
@@ -243,7 +243,7 @@ async fn branch_summaries_drop_the_oldest_units_on_overflow() {
                  { role = "user", content = { { type = "text", text = "NEW question" } } },
                  { role = "assistant", content = { { type = "text", text = "new answer" } } },
                }
-               local s, info = K:run(nil, "summarize the branch", { summarize_only = true, messages = msgs })
+               local s, info = K:run("summarize the branch", { summarize_only = true, messages = msgs })
                return s, info.dropped, #A:messages(nil)"#,
         )
         .await;
@@ -271,7 +271,7 @@ async fn branch_summary_rejects_a_tool_call_without_its_result() {
                local msgs = {
                  { role = "assistant", content = {{ type = "tool_call", id = "missing-result", name = "read", arguments = {} }} },
                }
-               local s, err, kind = K:run(nil, "summarize", { summarize_only = true, messages = msgs })
+               local s, err, kind = K:run("summarize", { summarize_only = true, messages = msgs })
                return s ~= nil, tostring(err), tostring(kind), n, #A:messages(nil)"#,
         )
         .await;
@@ -301,9 +301,9 @@ async fn branch_summary_interrupt_cancels_the_request_and_allows_another_run() {
             r#"local msgs = {{ role = "user", content = {{ type = "text", text = "branch history" }} }}
                local event = {}
                local t = mare.task.spawn(function() mare.task.sleep(20) C:emit("key/interrupt", event) end)
-               local s, _, kind = K:run(nil, "summarize", { summarize_only = true, messages = msgs })
+               local s, _, kind = K:run("summarize", { summarize_only = true, messages = msgs })
                t:wait()
-               local next_summary = K:run(nil, "summarize", { summarize_only = true, messages = msgs })
+               local next_summary = K:run("summarize", { summarize_only = true, messages = msgs })
                return s ~= nil, tostring(kind), event.handled == true, tostring(next_summary), #A:messages(nil)"#,
         )
         .await;
@@ -380,7 +380,7 @@ async fn runtime_info_lists_what_is_already_allowed() {
         global(&h, "X", h.service_table("context").unwrap());
         let (open, filtered, blocked): (String, String, String) = eval(
             &h,
-            r#"local function sp(p) mare.proc.sandbox.set_current(p) X:invalidate(nil) return X:system_prompt(nil) end
+            r#"local function sp(p) mare.proc.sandbox.set_current(p) X:invalidate() return X:system_prompt() end
                local a = sp({ level = "workspace-write", network = true })
                local b = sp({ level = "workspace-write", network = { allow = { "pypi.org" }, deny = {}, default = "deny" } })
                local c = sp({ level = "read-only", network = false })

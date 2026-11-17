@@ -190,14 +190,14 @@ async fn builtin_implementation_modules_load_on_first_use() {
         // the reload above replaced the commands service: fetch it again
         global(&h, "CMD", h.service_table("commands").unwrap());
         assert!(eval::<bool>(&h, "return CMD:get(nil, 'context') ~= nil and CMD:get(nil, 'compact') ~= nil").await);
-        assert!(eval::<bool>(&h, "return K:measure(nil) > 0").await, "measuring needs neither module");
+        assert!(eval::<bool>(&h, "return K:measure() > 0").await, "measuring needs neither module");
         assert!(!loaded("compact.stages").await, "not loaded before the first compaction");
         assert!(!loaded("compact.context").await, "not loaded before the first /context");
         exec(&h, "CMD:run(nil, '/context')").await;
         assert!(loaded("compact.context").await, "loaded by the first /context");
-        assert!(eval::<bool>(&h, "return K:measure(nil, { by_source = true }).total > 0").await);
+        assert!(eval::<bool>(&h, "return K:measure({ by_source = true }).total > 0").await);
         assert!(!loaded("compact.stages").await, "/context doesn't load the stages");
-        let err: String = eval(&h, "local ok, e = K:run(nil, nil, { summarize_only = true }); return e").await;
+        let err: String = eval(&h, "local ok, e = K:run(nil, { summarize_only = true }); return e").await;
         assert_eq!(err, "nothing to summarize");
         assert!(loaded("compact.stages").await, "loaded by the first run");
         h.kernel.reload(Some("compact")).await.unwrap();

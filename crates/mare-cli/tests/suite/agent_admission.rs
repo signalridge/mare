@@ -369,7 +369,7 @@ async fn compaction_and_agent_turn_are_mutually_exclusive() {
         let (compact_ok, compact_err): (bool, String) = eval(
             &h,
             r#"
-            local ok, err = K:run(nil)
+            local ok, err = K:run()
             return ok == true, tostring(err)
         "#,
         )
@@ -412,13 +412,13 @@ async fn compaction_and_agent_turn_are_mutually_exclusive() {
             COMPACT_ENDS = {}
             C:on("compact/start", function() COMPACT_STARTED = true end)
             C:on("compact/end", function(e) COMPACT_ENDS[#COMPACT_ENDS + 1] = e end)
-            mare.task.spawn(function() K:run(nil) end)
+            mare.task.spawn(function() K:run() end)
         "#,
         )
         .await;
         wait_until(10, "compaction started", || {
             let h2 = h2.clone();
-            async move { eval::<bool>(&h2, "return COMPACT_STARTED and K:busy(nil)").await }
+            async move { eval::<bool>(&h2, "return COMPACT_STARTED and K:busy()").await }
         })
         .await;
         let blocked_json: String = eval(
@@ -491,20 +491,20 @@ async fn agent_abort_cancels_in_progress_compaction() {
             C:on("compact/start", function() COMPACT_STARTED = true end)
             C:on("compact/end", function(e) COMPACT_ENDS[#COMPACT_ENDS + 1] = e end)
             mare.task.spawn(function()
-                COMPACT_OK, COMPACT_ERR, COMPACT_KIND = K:run(nil)
+                COMPACT_OK, COMPACT_ERR, COMPACT_KIND = K:run()
             end)
         "#,
         )
         .await;
         wait_until(10, "compaction started", || {
             let h = h.clone();
-            async move { eval::<bool>(&h, "return COMPACT_STARTED and K:busy(nil)").await }
+            async move { eval::<bool>(&h, "return COMPACT_STARTED and K:busy()").await }
         })
         .await;
         exec(&h, "A:abort(nil)").await;
         wait_until(10, "compaction cancelled", || {
             let h = h.clone();
-            async move { eval::<bool>(&h, "return #COMPACT_ENDS == 1 and not K:busy(nil)").await }
+            async move { eval::<bool>(&h, "return #COMPACT_ENDS == 1 and not K:busy()").await }
         })
         .await;
         let (ok, kind, cancelled): (bool, Option<String>, bool) = eval(
@@ -857,7 +857,7 @@ async fn overlapping_compaction_in_end_listener_is_not_clobbered_by_old_cleanup(
                 if seen == 1 then
                     seed_msgs()
                     mare.task.spawn(function()
-                        SECOND_OK, SECOND_ERR, SECOND_KIND = K:run(nil)
+                        SECOND_OK, SECOND_ERR, SECOND_KIND = K:run()
                         SECOND_DONE = true
                     end)
                     -- Yield so the second compaction starts and sets S.busy / S.token
@@ -865,7 +865,7 @@ async fn overlapping_compaction_in_end_listener_is_not_clobbered_by_old_cleanup(
                     while not SECOND_STARTED do
                         mare.task.sleep(5)
                     end
-                    SECOND_BUSY_IN_LISTENER = K:busy(nil)
+                    SECOND_BUSY_IN_LISTENER = K:busy()
                 end
             end)
             C:on("compact/start", function()
@@ -873,7 +873,7 @@ async fn overlapping_compaction_in_end_listener_is_not_clobbered_by_old_cleanup(
                     SECOND_STARTED = true
                 end
             end)
-            FIRST_OK = K:run(nil)
+            FIRST_OK = K:run()
         "#,
         )
         .await;
@@ -881,7 +881,7 @@ async fn overlapping_compaction_in_end_listener_is_not_clobbered_by_old_cleanup(
         // the second compaction must still be busy and cancellable via A:abort().
         let (first_ok, busy_in_listener, still_busy, second_done): (bool, bool, bool, bool) = eval(
             &h,
-            "return FIRST_OK == true, SECOND_BUSY_IN_LISTENER == true, K:busy(nil) == true, SECOND_DONE == true",
+            "return FIRST_OK == true, SECOND_BUSY_IN_LISTENER == true, K:busy() == true, SECOND_DONE == true",
         )
         .await;
         assert!(first_ok, "first compaction should succeed");
@@ -892,7 +892,7 @@ async fn overlapping_compaction_in_end_listener_is_not_clobbered_by_old_cleanup(
         exec(&h, "A:abort(nil)").await;
         wait_until(10, "second compaction cancelled", || {
             let h = h.clone();
-            async move { eval::<bool>(&h, "return SECOND_DONE and not K:busy(nil)").await }
+            async move { eval::<bool>(&h, "return SECOND_DONE and not K:busy()").await }
         })
         .await;
         assert_eq!(eval::<Option<String>>(&h, "return SECOND_KIND").await.as_deref(), Some("cancelled"));
@@ -939,7 +939,7 @@ async fn cancel_during_compact_before_hook_skips_pruning_and_stages() {
             STAGES_RAN = 0
             ENDS = {}
             C:on("compact/before", function()
-                K:abort(nil)
+                K:abort()
             end)
             C:on("compact/stage", function()
                 STAGES_RAN = STAGES_RAN + 1
@@ -947,7 +947,7 @@ async fn cancel_during_compact_before_hook_skips_pruning_and_stages() {
             C:on("compact/end", function(e)
                 ENDS[#ENDS + 1] = e
             end)
-            OK, ERR, KIND = K:run(nil)
+            OK, ERR, KIND = K:run()
         "#,
         )
         .await;
@@ -1007,13 +1007,13 @@ async fn ui_input_submit_during_compaction_notifies_and_restores_draft() {
             COMPACT_ENDS = {}
             C:on("compact/start", function() COMPACT_STARTED = true end)
             C:on("compact/end", function(e) COMPACT_ENDS[#COMPACT_ENDS + 1] = e end)
-            mare.task.spawn(function() K:run(nil) end)
+            mare.task.spawn(function() K:run() end)
         "#,
         )
         .await;
         wait_until(10, "compaction started", || {
             let h = h.clone();
-            async move { eval::<bool>(&h, "return COMPACT_STARTED and K:busy(nil)").await }
+            async move { eval::<bool>(&h, "return COMPACT_STARTED and K:busy()").await }
         })
         .await;
         // only the notices the submit causes: a reloaded ui plugin may repeat its startup notices
@@ -1031,7 +1031,7 @@ async fn ui_input_submit_during_compaction_notifies_and_restores_draft() {
         exec(&h, "A:abort(nil)").await;
         wait_until(10, "compaction cancelled", || {
             let h = h.clone();
-            async move { eval::<bool>(&h, "return #COMPACT_ENDS == 1 and not K:busy(nil)").await }
+            async move { eval::<bool>(&h, "return #COMPACT_ENDS == 1 and not K:busy()").await }
         })
         .await;
         h.shutdown().await;

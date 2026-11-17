@@ -314,12 +314,12 @@ async fn package_skills_prompts_themes_and_types_are_loaded() {
         let (skill, shadowed, prompt, border): (bool, String, bool, String) = eval(
             &h,
             r#"local skill, shadowed = false, nil
-               for _, s in ipairs(X:skills(nil)) do
+               for _, s in ipairs(X:skills()) do
                  if s.name == "pkg-skill" then skill = true end
                  if s.name == "shadowed" then shadowed = s.description end
                end
                local prompt = false
-               for _, t in ipairs(X:templates(nil)) do prompt = prompt or t.name == "pkgprompt" end
+               for _, t in ipairs(X:templates()) do prompt = prompt or t.name == "pkgprompt" end
                return skill, shadowed, prompt, tostring((mare.ui.style("MareBorderSearch") or {}).fg)"#,
         )
         .await;
@@ -364,8 +364,8 @@ async fn no_user_plugins_loads_no_package_content() {
         let (flag, dirs, skill, prompt): (bool, i64, bool, bool) = eval(
             &h,
             r#"local skill, prompt = false, false
-               for _, s in ipairs(X:skills(nil)) do skill = skill or s.name == "pkg-skill" end
-               for _, t in ipairs(X:templates(nil)) do prompt = prompt or t.name == "pkgprompt" end
+               for _, s in ipairs(X:skills()) do skill = skill or s.name == "pkg-skill" end
+               for _, t in ipairs(X:templates()) do prompt = prompt or t.name == "pkgprompt" end
                return mare.no_user_plugins, #mare.pkg.dirs("skills") + #mare.pkg.dirs("prompts")
                  + #mare.pkg.dirs("themes") + #mare.pkg.dirs("types"), skill, prompt"#,
         )

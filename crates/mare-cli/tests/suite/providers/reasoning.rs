@@ -139,7 +139,7 @@ async fn anthropic_1h_cache_write_usage_and_cost() {
         // m3: 1M*3.75 = 3.75
         // total = 11.40
         let (total_cost, total_1h): (f64, i64) =
-            eval(&h, "local t = USAGE:totals(nil); return t.cost, t.cache_write_1h or 0").await;
+            eval(&h, "local t = USAGE:totals(); return t.cost, t.cache_write_1h or 0").await;
         assert!((total_cost - 11.40).abs() < 1e-6, "expected 11.40, got {total_cost}");
         assert_eq!(total_1h, 900_000);
         h.shutdown().await;
@@ -225,13 +225,13 @@ async fn openrouter_reported_cost_overrides_catalog_estimate() {
         assert!(m5["usage"]["cost"].is_null(), "incomplete accounting leaves cost unset: {m5}");
 
         // 0 + 0.0123 + 1.0 + 1.0 + 3.0 (catalog fallback for m5) = 5.0123
-        let or_cost: f64 = eval(&h, "return USAGE:totals(nil).cost").await;
+        let or_cost: f64 = eval(&h, "return USAGE:totals().cost").await;
         assert!((or_cost - 5.0123).abs() < 1e-6, "expected 5.0123, got {or_cost}");
 
         let m_ds = ask(&h, "deepseek/deepseek-chat").await;
         assert!(m_ds["usage"]["cost"].is_null(), "non-OpenRouter ignores OpenRouter accounting: {m_ds}");
         // DeepSeek falls back to catalog pricing (1M * $0.28/M = $0.28).
-        let total_cost: f64 = eval(&h, "return USAGE:totals(nil).cost").await;
+        let total_cost: f64 = eval(&h, "return USAGE:totals().cost").await;
         assert!((total_cost - 5.2923).abs() < 1e-6, "expected 5.2923, got {total_cost}");
         h.shutdown().await;
     })
@@ -319,7 +319,7 @@ async fn missing_input_price_for_1h_cache_write_uses_cache_write_fallback_or_unk
                     usage = { input = 0, output = 0, cache_read = 0, cache_write = 1000000, cache_write_1h = 1000000 }
                 }
             })
-            local after_first = USAGE:totals(nil).cost
+            local after_first = USAGE:totals().cost
             C:emit("agent/message", {
                 message = {
                     role = "assistant",
@@ -328,7 +328,7 @@ async fn missing_input_price_for_1h_cache_write_uses_cache_write_fallback_or_unk
                     usage = { input = 0, output = 0, cache_read = 0, cache_write = 1000000, cache_write_1h = 1000000 }
                 }
             })
-            return after_first, USAGE:cost_text(nil)
+            return after_first, USAGE:cost_text()
             "#,
         )
         .await;
@@ -393,7 +393,7 @@ async fn agent_end_usage_cost_handles_mixed_reported_and_estimated_requests() {
             local captured
             C:on("agent/end", function(ev) captured = ev end)
             AGENT:prompt(nil, "hi", {})
-            return captured and captured.usage and captured.usage.cost or nil, USAGE:totals(nil).cost
+            return captured and captured.usage and captured.usage.cost or nil, USAGE:totals().cost
             "#,
         )
         .await;
@@ -670,7 +670,7 @@ async fn anthropic_partial_message_delta_1h_only_and_inconsistent_totals() {
             local lib = require("mare_lib")
             local m = assert(LLM:resolve(nil, "anthropic/claude-sonnet-5-5"))
             local inc = lib.usage_cost(m, { input = 0, output = 0, cache_read = 0, cache_write = 0, cache_write_1h = 1000000 }, false)
-            return USAGE:totals(nil).cost, inc
+            return USAGE:totals().cost, inc
             "#,
         )
         .await;
@@ -864,9 +864,9 @@ async fn usage_service_exposes_cost_unknown_in_structured_totals_and_events() {
                 provider = "anthropic",
                 purpose = "chat",
             })
-            local t_unk, g_unk, e_unk = USAGE:totals(nil).cost_unknown, USAGE:get(nil).totals.cost_unknown, ev_flag
+            local t_unk, g_unk, e_unk = USAGE:totals().cost_unknown, USAGE:get().totals.cost_unknown, ev_flag
             C:emit("session/new", {})
-            local r_unk = USAGE:totals(nil).cost_unknown
+            local r_unk = USAGE:totals().cost_unknown
             return { t_unk, g_unk, e_unk, ev_flag, r_unk }
             "#,
         )

@@ -51,7 +51,7 @@ async fn remote_with_image(supported: bool) -> (bool, String, String) {
              called, sent = true, mare.json.encode(req.messages)
              return nil, "server down", "server"
            end
-           K:run(nil)
+           K:run()
            return called, tostring(sent), mare.json.encode(A:messages(nil))"#,
     )
     .await;
@@ -105,12 +105,12 @@ async fn remote_compaction_is_used_when_the_provider_has_it() {
         let h = openai_host(&mut env, &server).await;
         global(&h, "U", h.service_table("usage").unwrap());
         let (ok, method): (bool, String) =
-            eval(&h, "local ok = K:run(nil); return ok == true, tostring(A:messages(nil)[1].method)").await;
+            eval(&h, "local ok = K:run(); return ok == true, tostring(A:messages(nil)[1].method)").await;
         assert!(ok);
         assert_eq!(method, "remote");
         assert_eq!(server.count("/openai/responses/compact"), 1);
         let (side, input, output, read, write): (i64, i64, i64, i64, i64) = eval(&h,
-            "local u = U:totals(nil); return u.side_requests, u.input, u.output, u.cache_read, u.cache_write").await;
+            "local u = U:totals(); return u.side_requests, u.input, u.output, u.cache_read, u.cache_write").await;
         assert_eq!((side, input, output, read, write), (1, 70, 7, 20, 10), "reported remote compaction usage");
         // the next request replays the server's compacted history
         h.prompt("third", json!({})).await.unwrap();
@@ -142,7 +142,7 @@ async fn invalid_remote_compaction_still_counts_reported_usage() {
             r#"
             local result, _, kind = L:compact_remote(nil, { model = L:current(nil), system = "",
                 messages = A:messages(nil), tools = {} })
-            local u = U:totals(nil)
+            local u = U:totals()
             return result ~= nil, tostring(kind), u.side_requests, u.input, u.output, u.cache_read"#,
         )
         .await;
@@ -163,7 +163,7 @@ async fn local_summary_is_the_fallback_when_remote_compaction_fails() {
         let h = openai_host(&mut env, &server).await;
         let (ok, method, text): (bool, String, String) = eval(
             &h,
-            "local ok = K:run(nil); local m = A:messages(nil); return ok == true, tostring(m[1].method), mare.json.encode(m)",
+            "local ok = K:run(); local m = A:messages(nil); return ok == true, tostring(m[1].method), mare.json.encode(m)",
         )
         .await;
         assert!(ok, "the local summary took over");
@@ -184,7 +184,7 @@ async fn a_compact_focus_skips_remote_compaction() {
         server.route("/openai/responses/compact", vec![Resp::status(200, r#"{"output":[]}"#)]);
         server.route("/openai/responses", vec![Resp::sse(TEXT_SSE), Resp::sse(TEXT_SSE)]);
         let h = openai_host(&mut env, &server).await;
-        assert!(eval::<bool>(&h, r#"return K:run(nil, "FOCUS") == true"#).await);
+        assert!(eval::<bool>(&h, r#"return K:run("FOCUS") == true"#).await);
         assert_eq!(server.count("/openai/responses/compact"), 0, "remote never sees a focus it would ignore");
         h.shutdown().await;
     })
@@ -228,7 +228,7 @@ async fn remote_compaction_discards_an_async_in_place_history_change() {
                 expected = mare.json.encode(A:messages(nil))
                 changed = true
             end)
-            local ok, err = K:run(nil)
+            local ok, err = K:run()
             editor:wait()
             return ok == true, tostring(err), expected, mare.json.encode(A:messages(nil)), calls
         "#,
@@ -269,7 +269,7 @@ async fn remote_compaction_rejects_unverifiable_input_before_requesting() {
             local hash = mare.crypto.sha256
             mare.crypto.sha256 = function() error("fingerprint unavailable") end
             local original = A:messages(nil)[1]
-            local ok, err = K:run(nil)
+            local ok, err = K:run()
             local same = A:messages(nil)[1] == original
             mare.crypto.sha256 = hash
             local after = mare.json.encode(A:messages(nil))
@@ -318,7 +318,7 @@ async fn remote_compaction_revalidates_after_the_session_commit_call_yields() {
                 return original(...)
             end
             local result_tx,result_rx=mare.task.channel()
-            local task=mare.task.spawn(function() result_tx:send(table.pack(K:run(nil))) end)
+            local task=mare.task.spawn(function() result_tx:send(table.pack(K:run())) end)
             entered_rx:recv()
             A:messages(nil)[2].content[1].text='EDITED-AFTER-INITIAL-VALIDATION'
             release_tx:send(true)

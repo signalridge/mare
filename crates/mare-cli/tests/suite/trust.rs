@@ -40,9 +40,9 @@ async fn untrusted_projects_skip_project_skills_templates_and_system_prompt() {
             let (prompt, skill, proj, user, expanded): (String, bool, bool, bool, String) = eval(
                 &h,
                 r#"local skill = false
-                   for _, s in ipairs(X:skills(nil)) do skill = skill or s.name == "proj-skill" end
-                   return (X:system_prompt(nil)), skill, CMD:get(nil, "proj-tpl") ~= nil, CMD:get(nil, "user-tpl") ~= nil,
-                          X:expand_template(nil, "A ${1:-none} B ${@:2} C $ARGUMENTS", 'one "two three" four')"#,
+                   for _, s in ipairs(X:skills()) do skill = skill or s.name == "proj-skill" end
+                   return (X:system_prompt()), skill, CMD:get(nil, "proj-tpl") ~= nil, CMD:get(nil, "user-tpl") ~= nil,
+                          X:expand_template("A ${1:-none} B ${@:2} C $ARGUMENTS", 'one "two three" four')"#,
             )
             .await;
             assert_eq!(skill, expect, "{trust}: project skill");
@@ -71,7 +71,7 @@ async fn agents_md_loads_root_to_cwd_with_the_user_file_capped_and_labelled_when
         b.opts.cwd = root.join("app");
         let h = b.build().await;
         global(&h, "X", h.service_table("context").unwrap());
-        let prompt: String = eval(&h, "return (X:system_prompt(nil))").await;
+        let prompt: String = eval(&h, "return (X:system_prompt())").await;
         let (u, r, a) = (prompt.find("USER-DOC"), prompt.find("ROOT-DOC"), prompt.find("APP-DOC"));
         assert!(u.is_some() && r.is_some() && a.is_some(), "{prompt}");
         assert!(u < r && r < a, "user file, then root → cwd");
@@ -87,7 +87,7 @@ async fn agents_md_loads_root_to_cwd_with_the_user_file_capped_and_labelled_when
         b.opts.project_trusted = true;
         let h = b.build().await;
         global(&h, "X", h.service_table("context").unwrap());
-        let prompt: String = eval(&h, "return (X:system_prompt(nil))").await;
+        let prompt: String = eval(&h, "return (X:system_prompt())").await;
         assert!(prompt.contains("[truncated: instruction files exceed the size limit]"));
         assert!(prompt.contains("APP-DOC") && prompt.contains("USER-DOC"), "the nearest file is kept whole");
         assert!(!prompt.contains(&"x".repeat(32 * 1024)), "the root file is cut to what is left");
@@ -110,7 +110,7 @@ async fn subdirectory_instructions_join_once_when_the_model_reads_there() {
             { "text": "done" }
         ]);
         let h = host(&env, "none", script).await;
-        let prompt: String = eval(&h, "return (X:system_prompt(nil))").await;
+        let prompt: String = eval(&h, "return (X:system_prompt())").await;
         assert!(!prompt.contains("SUB-DOC"), "subdirectory files aren't in the system prompt");
         let res = h.prompt("read both", json!({})).await.unwrap();
         let results: Vec<String> = res["messages"]

@@ -54,7 +54,7 @@ async fn run_responses(steps: Vec<Step>, llm_cfg: Value) -> Outcome {
         .into_iter()
         .map(|r| (r[0].to_string().unwrap_or_default(), r[1].as_i64().unwrap_or(-1)))
         .collect();
-    let usage_totals: (i64, i64) = eval(&h, "local u = U:totals(nil); return u.input or 0, u.output or 0").await;
+    let usage_totals: (i64, i64) = eval(&h, "local u = U:totals(); return u.input or 0, u.output or 0").await;
     h.shutdown().await;
     let requests = mock.requests().len();
     mock.finish();
@@ -322,7 +322,7 @@ async fn remote_compact_trims_trailing_tool_outputs_to_window() {
             })"#,
         )
         .await;
-        let (ok, err): (bool, String) = eval(&h, "local ok, err = K:run(nil); return ok == true, tostring(err)").await;
+        let (ok, err): (bool, String) = eval(&h, "local ok, err = K:run(); return ok == true, tostring(err)").await;
         assert!(ok, "remote compaction should succeed after trimming trailing tool outputs: {err}");
         let reqs = server.requests();
         assert_eq!(reqs.len(), 1);
@@ -397,7 +397,7 @@ async fn manual_compact_retries_after_server_context_window_error() {
         )
         .await;
         let (ok, err, summary): (bool, String, String) =
-            eval(&h, "local ok, err = K:run(nil); return ok == true, tostring(err), mare.json.encode(A:messages(nil))").await;
+            eval(&h, "local ok, err = K:run(); return ok == true, tostring(err), mare.json.encode(A:messages(nil))").await;
         assert!(ok, "compaction should recover after dropping oldest unit: {err}");
         assert!(summary.contains("COMPACT_OK"), "{summary}");
         h.shutdown().await;
@@ -446,7 +446,7 @@ async fn manual_compact_server_error_retries_then_preserves_history() {
         )
         .await;
         let (ok, msgs): (bool, String) =
-            eval(&h, "local ok = K:run(nil); return ok == true, mare.json.encode(A:messages(nil))").await;
+            eval(&h, "local ok = K:run(); return ok == true, mare.json.encode(A:messages(nil))").await;
         assert!(!ok, "compaction should fail after retries are exhausted");
         assert!(msgs.contains("KEEP-ME-USER") && msgs.contains("KEEP-ME-ASSISTANT"), "history must be preserved: {msgs}");
         h.shutdown().await;
@@ -498,7 +498,7 @@ async fn manual_compact_non_retryable_invalid_request_does_not_retry() {
         )
         .await;
         let (ok, msgs): (bool, String) =
-            eval(&h, "local ok = K:run(nil); return ok == true, mare.json.encode(A:messages(nil))").await;
+            eval(&h, "local ok = K:run(); return ok == true, mare.json.encode(A:messages(nil))").await;
         assert!(!ok);
         assert!(msgs.contains("USER-1") && msgs.contains("ASSISTANT-1"), "{msgs}");
         h.shutdown().await;

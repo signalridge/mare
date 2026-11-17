@@ -268,7 +268,7 @@ async fn usage_is_recounted_per_session_and_subscriptions_are_not_billed() {
         let h = env.host().faux(json!([])).resume().build().await;
         global(&h, "U", h.service_table("usage").unwrap());
         let (input, output, req): (u64, u64, u64) =
-            eval(&h, "local t = U:totals(nil) return t.input, t.output, t.requests").await;
+            eval(&h, "local t = U:totals() return t.input, t.output, t.requests").await;
         assert_eq!((input, output, req), (4000, 500, 2), "-c recounts the session");
         h.shutdown().await;
 
@@ -276,21 +276,21 @@ async fn usage_is_recounted_per_session_and_subscriptions_are_not_billed() {
         expose(&h);
         global(&h, "U", h.service_table("usage").unwrap());
         h.prompt("hello", json!({})).await.unwrap();
-        let before: u64 = eval(&h, "return U:totals(nil).requests").await;
+        let before: u64 = eval(&h, "return U:totals().requests").await;
         assert_eq!(before, 1);
         // in-process resume: the other session's numbers, without this one's
         global(&h, "P", path.to_string_lossy().to_string());
         exec(&h, "S:load(nil, P)").await;
-        let (input, req): (u64, u64) = eval(&h, "local t = U:totals(nil) return t.input, t.requests").await;
+        let (input, req): (u64, u64) = eval(&h, "local t = U:totals() return t.input, t.requests").await;
         assert_eq!((input, req), (4000, 2), "nothing carried over from the session before");
         // a compaction summary request reported by llm counts (outside the conversation)
         exec(&h, r#"C:emit("llm/usage", { usage = { input = 50, output = 5 }, model = "faux/echo", purpose = "compact" })"#)
             .await;
-        let (input, side): (u64, u64) = eval(&h, "local t = U:totals(nil) return t.input, t.side_requests").await;
+        let (input, side): (u64, u64) = eval(&h, "local t = U:totals() return t.input, t.side_requests").await;
         assert_eq!((input, side), (4050, 1));
         // a new session starts at 0
         exec(&h, "S:new(nil)").await;
-        let req: u64 = eval(&h, "return U:totals(nil).requests").await;
+        let req: u64 = eval(&h, "return U:totals().requests").await;
         assert_eq!(req, 0);
         // subscription-only: not "$0.0000"
         exec(
@@ -299,7 +299,7 @@ async fn usage_is_recounted_per_session_and_subscriptions_are_not_billed() {
                  subscription = true, usage = { input = 10, output = 1 } } })"#,
         )
         .await;
-        let text: String = eval(&h, "return U:cost_text(nil)").await;
+        let text: String = eval(&h, "return U:cost_text()").await;
         assert_eq!(text, "subscription, not billed");
         // quota windows from the rate-limit headers
         exec(
@@ -311,7 +311,7 @@ async fn usage_is_recounted_per_session_and_subscriptions_are_not_billed() {
         .await;
         let q: String = eval(
             &h,
-            r#"local out = {} for _, l in ipairs(U:quota_lines(nil)) do out[#out + 1] = l.text .. (l.warning and " !" or "") end
+            r#"local out = {} for _, l in ipairs(U:quota_lines()) do out[#out + 1] = l.text .. (l.warning and " !" or "") end
                return table.concat(out, "\n")"#,
         )
         .await;

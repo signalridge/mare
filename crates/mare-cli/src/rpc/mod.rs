@@ -493,6 +493,24 @@ pub(crate) async fn call_service(host: &Host, service: &str, method: &str, args:
     })
 }
 
+/// `service:method(args...)` on a mare.Service (CK-3): called on the service itself, without the
+/// legacy proxy's explicit caller (ck2-interface §14.4: the host calls `service_table` directly).
+pub(crate) async fn call_native(host: &Host, service: &str, method: &str, args: Vec<J>) -> Result<J> {
+    let lua = host.lua();
+    let svc = host.service_table(service).ok_or_else(|| anyhow::anyhow!("service `{service}` is not available"))?;
+    let f: mlua::Function = svc.get(method)?;
+    let mut mv = MultiValue::new();
+    mv.push_back(Value::Table(svc));
+    for a in args {
+        mv.push_back(json_to_lua(lua, &a)?);
+    }
+    let r = f.call_async::<MultiValue>(mv).await.map_err(|error| coded(lua, error.into()))?;
+    Ok(match r.into_iter().next() {
+        Some(Value::Nil) | None => J::Null,
+        Some(v) => lua_to_json(lua, v)?,
+    })
+}
+
 pub(crate) async fn call_service_scoped(
     host: &Host,
     service: &str,
