@@ -18,6 +18,7 @@ Commands:
   session     Sessions: `mare session new` creates an empty session and prints its id (for scripts: `mare -p --resume <id> …`)
   runtime     Print the runtime directory (read-only copies of builtin plugins and types)
   init        Create a default ~/.config/mare/init.lua and .luarc.json
+  plugins     Print the composed plugin tree: each plugin's source, state, and what it waits for
   doctor      Check config, credentials, connectivity and plugins
   login       Log in to a provider (default openai: ChatGPT); `mare login status` lists every provider
   logout      Remove a provider's stored credentials (all of them; tokens are revoked first)
@@ -416,6 +417,34 @@ Create a default ~/.config/mare/init.lua and .luarc.json
 Usage: mare init [OPTIONS]
 
 Options:
+  -m, --model <MODEL>                Model, e.g. openai/gpt-6.1-terra
+  -e, --effort <EFFORT>              Reasoning effort (off, minimal, low, medium, high, xhigh, max) [alias: --thinking]
+      --tools <TOOLS>                Only enable these tools (comma separated), e.g. --tools read,bash
+      --append-system-prompt <TEXT>  Append text to the system prompt
+      --name <NAME>                  Name the session (also `mare session new --name …`)
+      --set <KEY=VALUE>              Override config values: --set plugins.tools.edit_mode=replace
+      --strict-config                In headless (`-p`/`--json`) and `--rpc` modes, refuse to start when the configuration has warnings (unknown options, type errors, unparseable MARE_* values) instead of printing them
+      --no-plugins                   Skip user/project config, user plugins, and packages (builtins only; same as `--clean`)
+      --approve                      Trust this project for this run (load its plugins, skills, prompts, system prompt); overrides the saved decision, saves nothing (pi `--approve`)
+      --no-approve                   Don't trust this project for this run, whatever was saved (pi `--no-approve`)
+      --approve-mcps                 Approve the project's and $MARE_MCP_CONFIG's MCP servers (remembered by name and configuration hash) without asking — for headless runs (SPEC §5.2.1)
+      --clean                        Like `nvim --clean`: no user/project config, no user plugins, no packages (same as `--no-plugins`)
+      --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
+      --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took (jcode startup_profile.rs)
+  -C, --cwd <CWD>                    Working directory
+  -h, --help                         Print help
+```
+
+## mare plugins
+
+```text
+Print the composed plugin tree: each plugin's source, state, and what it waits for
+
+Usage: mare plugins [OPTIONS]
+
+Options:
+      --dump                         The whole tree, refused definitions included (the default; kept for scripts)
+      --json                         Print it as JSON
   -m, --model <MODEL>                Model, e.g. openai/gpt-6.1-terra
   -e, --effort <EFFORT>              Reasoning effort (off, minimal, low, medium, high, xhigh, max) [alias: --thinking]
       --tools <TOOLS>                Only enable these tools (comma separated), e.g. --tools read,bash

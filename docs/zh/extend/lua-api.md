@@ -39,7 +39,7 @@
 | `ctx:waterfall_checked(event, value, ...)` | Like `waterfall`, but stops and raises when any listener fails instead of keeping the pre-hook value. |
 | `ctx:provide(name, impl, opts)` | Provide a service. Methods are called as impl.method(impl, caller_ctx, ...). The service contract (built in, declared by the plugin, or `opts.contract` for a new runtime service) is the interface: JSON callers reach its `both`/`remote` methods through adapters the kernel derives from it. A runtime contract must match an already declared one. |
 | `ctx:call_service(service, method, arguments, opts)` | Invoke a remote (`both`/`remote`) contract method of the selected provider with JSON arguments. Same schema, caller ownership and cancellation as RPC services.call. The inherited execution context is preserved; no grant is created. Provider/caller disposal cancels the call and closes its Lua coroutine. |
-| `ctx:inject(name)` |  |
+| `ctx:inject(name)` | `inject({ names }, fn)` (Cordis): run `fn(ctx)` while the named optional services are up — a child fiber on the cordis tree, undone when one goes away or is replaced; the plugin itself does not restart. Use it for registrations into an optional service made at apply time. |
 | `ctx:service(name)` | Return the current provider without binding a caller (methods take the caller first: `view:method(caller, ...)`). For `agent`, this is a provider-specific host view: its identity is stable for that provider, its methods enforce the transaction barrier even when cached, and it is not the raw provider table. For a service with a full contract, only the provider's own code (outside work done for a peer) gets its implementation; anyone else gets a view pinned to that provider whose methods run under the contract guard, refused once the provider is withdrawn. |
 | `ctx:permitted(service, method)` | Whether the work running now (its caller: the host, or a peer connection's request) may call `service.method` under the service contract. Lets code check before it changes state. |
 | `ctx:validate(service, method, value)` | Check `value` against the result contract of `service.method` without calling it, so a provider can validate its result before committing a change. Raises `invalid_result: ...`. |
@@ -535,7 +535,7 @@
 
 ## mare
 
-定义于 `types/mare.lua`, `types/mare/config.lua`, `types/mare/loader.lua`, `types/mare/services/extras.lua`.
+定义于 `types/mare.lua`, `types/mare/config.lua`, `types/mare/loader.lua`, `types/mare/profile.lua`, `types/mare/services/extras.lua`.
 
 | | |
 |---|---|
@@ -562,10 +562,20 @@
 | `mare.request_lease()` | The request gate (SPEC §3.6 part five): a model request holds this lease from assembly through streaming, so no `/reload` or `/reload config` replaces plugins under it. Refused while a reload is running or incomplete, while startup blocks requests, or while another request holds it — returns nil and the reason. Hold it in a `<close>` variable: `local lease <close> = assert(mare.request_lease())`. Tools run after it is released. |
 | `mare.reload_version()` | The host's reload state as an opaque string: it changes with every config or plugin reload (and while one is running or incomplete). Compare it with an earlier value to tell whether a cached decision (e.g. a tool approval) predates a reload. `"closed"` once the host is gone. |
 | `mare.deprecate(old, new, version)` | Mark an API deprecated (Neovim `vim.deprecate`): call it from the old function; warns once per call site, naming the caller. Returns the message, or nil when already shown. |
+| `mare.log(level, msg)` | Write a log line attributed to the running plugin. |
 | `mare.error(code, message, data)` | A mare.Error value to raise with `error(value, 0)`: a core code or one the service declares (`<service>.<name>`), with data its declaration describes. It keeps its fields through service proxies, ctx:call_service and mare.exec.run. |
 | `mare.shared(name)` | One table per name for the life of the Lua VM, the same for every plugin and kept across plugin reloads and provider replacement: state the providers of one contract share (the session holds: `mare.shared("session.holds")`). |
-| `mare.log(level, msg)` |  |
 | `mare.date(fmt, ms)` |  |
+
+## mare.Service
+
+定义于 `types/mare/host/service.lua`.
+
+| | |
+|---|---|
+| `mare.Service.constructor(self, ctx, name, options)` | Construct and provide service `name` from `ctx` under its contract (admitted before anything is published; a refusal fails the providing fiber). |
+| `mare.Service.new(ctx, ...)` | A new instance (`cordis.class` constructor form). |
+| `mare.Service.is(value)` | Whether `value` is an instance of this class. |
 
 ## mare.activity
 
@@ -620,6 +630,15 @@
 | | |
 |---|---|
 | `mare.command.alias(short, target)` | `/short` runs `/target ...`. |
+
+## mare.contracts
+
+定义于 `types/mare/host/contracts.lua`.
+
+| | |
+|---|---|
+| `mare.contracts.permitted(service, method)` | Whether work done now (a peer's grant included) may call `service.method`. |
+| `mare.contracts.validate(service, method, value)` | Check `value` against `service.method`'s result contract without calling anything. |
 
 ## mare.crash
 
@@ -836,6 +855,8 @@
 | `mare.plugins.list()` | Every defined plugin, in definition order. |
 | `mare.plugins.failures()` | What failed at startup or in the latest full /reload: plugins (also those whose definition could not be read) and config files. |
 | `mare.plugins.declaring(field, value)` | The plugins whose definition declares `value` in `field` ("tags" or "wires"): the defined ones in definition order, then the ones turned off by the config (`enabled = false`, `plugins.preset`). Read from the definitions, so a plugin that is off or failed still counts. |
+| `mare.plugins.deferred()` | Whether plugins with `startup = "deferred"` have not started yet (they start after the TUI's first frame, in the background after `app/ready` in `-p`; never pending under RPC/ACP). |
+| `mare.plugins.wait_deferred()` | Wait until the plugins with `startup = "deferred"` have started (at once when none is pending), e.g. before reporting a command or a service of theirs as missing. |
 
 ## mare.proc
 
@@ -879,6 +900,17 @@
 | `mare.proc.sandbox.marker(level)` | "[sandbox: file access denied under &lt;level&gt; mode]" |
 | `mare.proc.sandbox.msys_failure(o)` | SPEC §5.9: a sandboxed command that is an MSYS2/Cygwin program (Git Bash) and died with 0xC0000142 under a Windows mechanism: "SANDBOX_MSYS_UNSUPPORTED: …"; nil otherwise. |
 | `mare.proc.sandbox.capabilities(cwd)` |  |
+
+## mare.profile
+
+定义于 `types/mare/profile.lua`.
+
+| | |
+|---|---|
+| `mare.profile.mark(label)` | Add a point to the /profile timeline (e.g. a cache invalidation). |
+| `mare.profile.report()` | The startup timeline and plugin load times. |
+| `mare.profile.slow_callbacks()` | Callbacks over `slow_callback_record_ms`, newest last (128 kept). |
+| `mare.profile.callback_timings(limit)` | Callback time per plugin and event, largest first. |
 
 ## mare.projection
 

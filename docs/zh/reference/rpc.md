@@ -240,6 +240,17 @@
 
 ### hooks
 
+#### `hooks.next`
+
+`hooks.next` (host → mare, the cordis tree): run the inner part of a remote waterfall step
+once and return its value; the host then answers its `hook.call` with `{ value }`.
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `nextId` | `string` | 是 |  |
+
+结果: `HooksNextResult`
+
 #### `hooks.subscribe`
 
 | 字段 | 类型 | 必填 | 说明 |
@@ -1573,6 +1584,18 @@ Cancels an outstanding mare-to-host request. Late replies to this ID are ignored
 | `changedPaths` | `string[]` | 是 |  |
 | `truncated` | `boolean` |  |  |
 
+### `hook.notify`
+
+`hook.call` (mare → host)
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `event` | `string` | 是 |  |
+| `mode` | `HookMode` | 是 |  |
+| `args` | `any[]` | 是 | the event arguments (for waterfall: the current value first) |
+| `hook` | `string \| null` |  | the cordis tree: the hook's id (from `hooks.subscribe`) |
+| `nextId` | `string \| null` |  | the cordis tree, an asynchronous waterfall: a one-time id for `hooks.next` |
+
 ### `peer.idle`
 
 `peer.idle` notification (mare → peer).
@@ -1794,6 +1817,8 @@ No answer (timeout, disconnect, error, invalid result) counts as `deny`.
 | `event` | `string` | 是 |  |
 | `mode` | `HookMode` | 是 |  |
 | `args` | `any[]` | 是 | the event arguments (for waterfall: the current value first) |
+| `hook` | `string \| null` |  | the cordis tree: the hook's id (from `hooks.subscribe`) |
+| `nextId` | `string \| null` |  | the cordis tree, an asynchronous waterfall: a one-time id for `hooks.next` |
 
 结果: `HookCallResult`
 
