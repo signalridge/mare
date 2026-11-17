@@ -1173,6 +1173,29 @@ function M.caller_name(caller)
 	return ok and type(n) == "string" and n or nil
 end
 
+--- Follow the optional service `name` (SPEC 3.2, handoff ck2-interface §14.4): set up in `apply`,
+--- returns a getter for the service while it is up, nil otherwise. A follower fiber
+--- (`ctx:inject({ name }, fn)`) holds it; it clears when the service goes or is replaced, and the
+--- plugin itself does not depend on it. For reads made on each call; a registration into an
+--- optional service goes in its own `ctx:inject({ name }, fn)` follower instead.
+---@param ctx table the plugin's ctx (in `apply`)
+---@param name string
+---@return fun(): table|nil
+function M.follow(ctx, name)
+	local current
+	ctx:inject({ name }, function(sub)
+		current = sub[name]
+		sub:effect(function()
+			return function()
+				current = nil
+			end
+		end, "follow " .. name)
+	end)
+	return function()
+		return current
+	end
+end
+
 --- Whether `v` can be called: a function, or a callable table. A service's method read through
 --- the tracking proxy of a cordis Service (batch-10 CK-3) is a callable table, not a function, so
 --- an optional-method check on a service uses this instead of `type(v) == "function"`.
