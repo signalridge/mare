@@ -362,7 +362,7 @@ async fn short_ids_are_the_shortest_unique_prefix_of_eight_or_more() {
         exec(&h, "mare.store.index_reconcile()").await;
         let got: (String, String, String) = eval(
             &h,
-            "return S:short_id(C, '01a1cc17-abf6-74ce'), S:short_id(C, '01a1cc17-b03f-76f5'), S:short_id(C, '77aa0000-0000-0000')",
+            "return S:short_id('01a1cc17-abf6-74ce'), S:short_id('01a1cc17-b03f-76f5'), S:short_id('77aa0000-0000-0000')",
         )
         .await;
         assert_eq!(got, ("01a1cc17-a".into(), "01a1cc17-b".into(), "77aa0000".into()));

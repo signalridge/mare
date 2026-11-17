@@ -15,12 +15,12 @@ async fn initial_handoff_settled_and_failed_require_sync_and_recover_after_resta
             assert(#C.session:records('sync-probe') == 1)
 
             local orig_record = S.record
-            S.record = function(self, caller_ctx, kind, data, opts)
+            S.record = function(self, kind, data, opts)
                 if kind == 'session/transition-initial' and type(data) == 'table' and data.status == 'settled' then
                     assert(type(opts) == 'table' and opts.sync == true, 'settled must request sync=true')
                     return nil, 'injected settled sync failure'
                 end
-                return orig_record(self, caller_ctx, kind, data, opts)
+                return orig_record(self, kind, data, opts)
             end
 
             local info = C.session:info()
@@ -107,12 +107,12 @@ async fn initial_handoff_settled_and_failed_require_sync_and_recover_after_resta
             &h3,
             r#"
             local orig_record = S.record
-            S.record = function(self, caller_ctx, kind, data, opts)
+            S.record = function(self, kind, data, opts)
                 if kind == 'session/transition-initial' and type(data) == 'table' and data.status == 'failed' then
                     assert(type(opts) == 'table' and opts.sync == true, 'failed must request sync=true')
                     return nil, 'injected failed sync failure'
                 end
-                return orig_record(self, caller_ctx, kind, data, opts)
+                return orig_record(self, kind, data, opts)
             end
 
             local info = C.session:info()

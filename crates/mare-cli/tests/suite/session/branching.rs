@@ -12,23 +12,23 @@ async fn set_leaf_branches_in_place_and_fork_copies_the_path() {
         expose(&h);
         // branch from before "two": move the leaf to the first answer
         let n: i64 =
-            eval(&h, "local path = S:path_to(nil, nil); S:set_leaf(nil, path[2].id); return #A:messages(nil)").await;
+            eval(&h, "local path = S:path_to(); S:set_leaf(path[2].id); return #A:messages()").await;
         assert_eq!(n, 2, "context rebuilt from the chosen branch point");
         h.prompt("three", json!({})).await.unwrap();
         let (users, path_len, file): (i64, i64, String) = eval(
             &h,
             r#"local users = 0
-               for _, e in ipairs(S:entries(nil)) do
+               for _, e in ipairs(S:entries()) do
                  if e.type == "message" and e.message.role == "user" then users = users + 1 end
                end
-               return users, #S:path_to(nil, nil), S:info(nil).path"#,
+               return users, #S:path_to(), S:info().path"#,
         )
         .await;
         assert_eq!(users, 3, "both branches are kept in the tree");
         assert_eq!(path_len, 4, "current path: one, answer, three, answer");
         let (forked, msgs): (String, i64) = eval(
             &h,
-            "local path = S:path_to(nil, nil); S:fork(nil, path[3].id); return S:info(nil).path, #A:messages(nil)",
+            "local path = S:path_to(); S:fork(path[3].id); return S:info().path, #A:messages()",
         )
         .await;
         assert_ne!(forked, file);
@@ -74,7 +74,7 @@ async fn fork_header_records_the_parent_session() {
         h.prompt("one", json!({})).await.unwrap();
         h.prompt("two", json!({})).await.unwrap();
         let (parent, child_path): (String, String) =
-            eval(&h, "local id = S:info(nil).id S:fork(nil, nil, true) return id, S:info(nil).path").await;
+            eval(&h, "local id = S:info().id S:fork(nil, true) return id, S:info().path").await;
         h.shutdown().await;
         let header: serde_json::Value =
             serde_json::from_str(std::fs::read_to_string(&child_path).unwrap().lines().next().unwrap()).unwrap();
@@ -126,7 +126,7 @@ async fn branch_summary_preserves_earlier_files_and_reports_dropped_history() {
         let h = env.host().faux(json!([overflow, { "text": "new summary" }])).resume().build().await;
         expose(&h);
         fake_ui(&h).await;
-        let ok: bool = eval(&h, r#"return S:rewind_conversation(nil, "a1", { summarize = true }) == true"#).await;
+        let ok: bool = eval(&h, r#"return S:rewind_conversation("a1", { summarize = true }) == true"#).await;
         assert!(ok);
         let entries: Vec<serde_json::Value> =
             std::fs::read_to_string(path).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
@@ -172,7 +172,7 @@ async fn tree_branch_summary_carries_files_from_an_abandoned_summary() {
         wait_until(WAIT_SECS, "the branch summary", || {
             let h = h.clone();
             async move {
-                eval::<bool>(&h, r#"local p = S:path_to(nil, nil) return p[#p] and p[#p].type == "branch_summary" and p[#p].id ~= "bs1""#).await
+                eval::<bool>(&h, r#"local p = S:path_to() return p[#p] and p[#p].type == "branch_summary" and p[#p].id ~= "bs1""#).await
             }
         })
         .await;
@@ -211,7 +211,7 @@ async fn forking_a_session_that_is_still_being_written_is_refused() {
             &h,
             r#"mare.ui.connected = function() return true end
                mare.ui.select = function() return 1 end
-               local ok, e = pcall(S.load, S, nil, PATH); return ok, tostring(e)"#,
+               local ok, e = pcall(S.load, S, PATH); return ok, tostring(e)"#,
         )
         .await;
         assert!(!ok && err.contains("no recorded completed turn"), "{err}");
@@ -219,8 +219,8 @@ async fn forking_a_session_that_is_still_being_written_is_refused() {
         let (ok, err, readonly): (bool, String, bool) = eval(
             &h,
             r#"mare.ui.select = function() return 2 end
-               local ok, e = pcall(S.load, S, nil, PATH)
-               local info = S:info(nil)
+               local ok, e = pcall(S.load, S, PATH)
+               local info = S:info()
                return ok, tostring(e), info.readonly == true"#,
         )
         .await;
@@ -247,7 +247,7 @@ async fn retry_branches_at_the_last_user_message_and_sends_it_again() {
                 let n: i64 = eval(
                     &h,
                     r#"local n = 0
-                       for _, e in ipairs(S:entries(nil)) do
+                       for _, e in ipairs(S:entries()) do
                          if e.type == "message" and e.message.role == "assistant" then n = n + 1 end
                        end
                        return n"#,
@@ -259,12 +259,12 @@ async fn retry_branches_at_the_last_user_message_and_sends_it_again() {
         .await;
         let (path_users, last, tree_users): (i64, String, i64) = eval(
             &h,
-            r#"local path, users = S:path_to(nil, nil), 0
+            r#"local path, users = S:path_to(), 0
                for _, e in ipairs(path) do
                  if e.type == "message" and e.message.role == "user" then users = users + 1 end
                end
                local tree = 0
-               for _, e in ipairs(S:entries(nil)) do
+               for _, e in ipairs(S:entries()) do
                  if e.type == "message" and e.message.role == "user" then tree = tree + 1 end
                end
                local m = path[#path].message
@@ -299,7 +299,7 @@ async fn a_fork_keeps_labels_prunes_the_model_and_the_message_count() {
         let h = env.host().build().await;
         expose(&h);
         global(&h, "P", path.to_string_lossy().to_string());
-        let fork: String = eval(&h, "S.load(S, nil, P) S:fork(nil, nil, true) return S:info(nil).path").await;
+        let fork: String = eval(&h, "S.load(S, nil, P) S:fork(nil, true) return S:info().path").await;
         h.shutdown().await;
         let entries: Vec<Value> =
             std::fs::read_to_string(&fork).unwrap().lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
@@ -328,19 +328,19 @@ async fn set_leaf_checks_its_target_and_ids_resist_collisions_and_cycles() {
         let h = env.host().faux(json!([{ "text": "x" }])).build().await;
         expose(&h);
         global(&h, "P", path.to_string_lossy().to_string());
-        let n: i64 = eval(&h, "S.load(S, nil, P) return #S:path_to(nil, nil)").await;
+        let n: i64 = eval(&h, "S.load(S, nil, P) return #S:path_to()").await;
         assert!(n <= 2, "a parent cycle ends the walk");
         let (ok, err, leaf): (Option<bool>, String, String) = eval(
             &h,
-            r#"local before = S:leaf(nil)
-               local ok, err = S:set_leaf(nil, "no-such-entry")
-               return ok, tostring(err), tostring(S:leaf(nil) == before)"#,
+            r#"local before = S:leaf()
+               local ok, err = S:set_leaf("no-such-entry")
+               return ok, tostring(err), tostring(S:leaf() == before)"#,
         )
         .await;
         assert_eq!((ok, leaf.as_str()), (None, "true"), "{err}");
         assert!(err.contains("no such session entry"));
         h.prompt("next", json!({})).await.unwrap();
-        let id: String = eval(&h, "return S:leaf(nil)").await;
+        let id: String = eval(&h, "return S:leaf()").await;
         assert_eq!(id.len(), 16, "new ids are 16 hex chars: {id}");
         h.shutdown().await;
     })
@@ -365,7 +365,7 @@ async fn fork_without_an_argument_forks_from_the_latest_message() {
         let (ed, keep, same, users): (String, bool, bool, String) = eval(
             &h,
             r#"local users = {}
-               for _, e in ipairs(S:path_to(nil, nil)) do
+               for _, e in ipairs(S:path_to()) do
                  if e.type == "message" and e.message.role == "user" then
                    users[#users + 1] = e.message.content[1].text
                  end
@@ -402,7 +402,7 @@ async fn undo_asks_to_keep_a_draft_and_without_a_count_opens_a_picker() {
         let (first, ed, keep, users): (String, String, bool, i64) = eval(
             &h,
             r#"local users = 0
-               for _, e in ipairs(S:path_to(nil, nil)) do
+               for _, e in ipairs(S:path_to()) do
                  if e.type == "message" and e.message.role == "user" then users = users + 1 end
                end
                return ITEMS[1].label, ED, ED_KEEP == true, users"#,
@@ -444,7 +444,7 @@ async fn locked_fork_copies_last_recorded_completed_turn() {
             &h,
             r#"mare.ui.connected = function() return true end
             mare.ui.select = function() return 1 end
-            S:load(nil, PATH); return S:info(nil).path"#,
+            S:load(PATH); return S:info().path"#,
         )
         .await;
         let contents = std::fs::read_to_string(fork).unwrap();
@@ -466,12 +466,12 @@ async fn fork_rejects_corruption_added_after_open_and_does_not_skip_later_lines(
         let h = env.host().faux(json!([{ "text": "done" }])).build().await;
         h.prompt("original", json!({})).await.unwrap();
         expose(&h);
-        let path: String = eval(&h, "return S:info(nil).path").await;
+        let path: String = eval(&h, "return S:info().path").await;
         let mut file = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
         writeln!(file, "invalid json").unwrap();
         writeln!(file, "{{\"type\":\"name\",\"name\":\"after bad line\"}}").unwrap();
         let (ok, err): (bool, String) =
-            eval(&h, "local ok, e = pcall(S.fork, S, nil, nil, true); return ok, tostring(e)").await;
+            eval(&h, "local ok, e = pcall(S.fork, S, nil, true); return ok, tostring(e)").await;
         assert!(!ok && err.contains("session file is corrupt") && err.contains(&path), "{err}");
         h.shutdown().await;
     })
@@ -491,7 +491,7 @@ async fn fork_rejects_a_completion_marker_owned_by_another_session() {
         expose(&h);
         global(&h, "PATH", path.to_string_lossy().to_string());
         let (ok, err): (bool, String) =
-            eval(&h, "S:load(nil, PATH); local ok, e = pcall(S.fork, S, nil, nil, true); return ok, tostring(e)").await;
+            eval(&h, "S:load(PATH); local ok, e = pcall(S.fork, S, nil, true); return ok, tostring(e)").await;
         assert!(!ok && err.contains("invalid completed turn") && err.contains("wrong-owner.jsonl"), "{err}");
         h.shutdown().await;
     })
@@ -536,7 +536,7 @@ async fn undo_across_compactions_restores_branch_settings_for_requests_forks_and
         global(&h, "T", h.service_table("tools").unwrap());
         global(&h, "CM", h.service_table("commands").unwrap());
         global(&h, "P", path.to_string_lossy().to_string());
-        exec(&h, "S:load(nil, P)").await;
+        exec(&h, "S:load(P)").await;
         assert_eq!(eval::<String>(&h, "return L:current().ref").await, "faux/echo2");
         exec(&h, "CM:run(nil, '/undo 2')").await;
         wait_until(WAIT_SECS, "undo across both compactions", || {
@@ -544,14 +544,14 @@ async fn undo_across_compactions_restores_branch_settings_for_requests_forks_and
             async move { eval::<Option<String>>(&h, "return ED").await.as_deref() == Some("second") }
         }).await;
         let state: (String, String, String, String, i64) = eval(&h,
-            "return L:current().ref, L:raw_effort(), mare.proc.sandbox.current().level, T:cwd(), #A:messages(nil)").await;
+            "return L:current().ref, L:raw_effort(), mare.proc.sandbox.current().level, T:cwd(), #A:messages()").await;
         assert_eq!(state, ("faux/echo".into(), "high".into(), "read-only".into(), branch_dir.to_string_lossy().into_owned(), 2));
         // Fork the completed selected point, then prove its older root settings survived.
-        let fork: String = eval(&h, "S:fork(nil, nil, true); return S:info(nil).path").await;
+        let fork: String = eval(&h, "S:fork(nil, true); return S:info().path").await;
         let root: (String, String, String, i64) = eval(&h,
-            "S:set_leaf(nil, nil); return L:current().ref, L:raw_effort(), mare.proc.sandbox.current().level, #A:messages(nil)").await;
+            "S:set_leaf(); return L:current().ref, L:raw_effort(), mare.proc.sandbox.current().level, #A:messages()").await;
         assert_eq!(root, ("faux/echo".into(), "low".into(), "workspace-write".into(), 0));
-        exec(&h, "S:set_leaf(nil, 'a1')").await;
+        exec(&h, "S:set_leaf('a1')").await;
         h.shutdown().await;
         let mut host = env.host().config(cfg);
         host.opts.config.as_object_mut().unwrap().remove("model");
@@ -560,7 +560,7 @@ async fn undo_across_compactions_restores_branch_settings_for_requests_forks_and
         global(&h, "L", h.service_table("llm").unwrap());
         global(&h, "T", h.service_table("tools").unwrap());
         global(&h, "P", fork);
-        exec(&h, r#"S:load(nil, P)
+        exec(&h, r#"S:load(P)
             local p = L:provider('faux')
             p.stream = function(req)
                 OBSERVED = { req.model.ref, req.effort, mare.proc.sandbox.current().level, T:cwd(), #req.messages }
@@ -585,29 +585,29 @@ async fn navigating_to_an_invalid_or_unpreparable_leaf_keeps_live_state_and_jour
         let unchanged: (bool, bool, bool) = eval(
             &h,
             r#"
-            local before = S:info(nil).leaf
-            local messages = A:messages(nil)
-            local count = #S:entries(nil)
-            local ok = S:set_leaf(nil, 'missing')
-            return ok == nil, S:info(nil).leaf == before and A:messages(nil) == messages, #S:entries(nil) == count
+            local before = S:info().leaf
+            local messages = A:messages()
+            local count = #S:entries()
+            local ok = S:set_leaf('missing')
+            return ok == nil, S:info().leaf == before and A:messages() == messages, #S:entries() == count
         "#,
         )
         .await;
         assert_eq!(unchanged, (true, true, true));
-        let path: String = eval(&h, "return S:info(nil).path").await;
+        let path: String = eval(&h, "return S:info().path").await;
         let journal = std::fs::read(&path).unwrap();
         let preparation: (bool, String, bool) = eval(
             &h,
             r#"
-            local before, messages = S:info(nil).leaf, A:messages(nil)
+            local before, messages = S:info().leaf, A:messages()
             local copy = table.copy
             table.copy = function(value)
                 if value.type == 'model' then error('injected settings projection failure') end
                 return copy(value)
             end
-            local ok, err = pcall(S.set_leaf, S, nil, S:path_to(nil, nil)[2].id)
+            local ok, err = pcall(S.set_leaf, S, S:path_to()[2].id)
             table.copy = copy
-            return ok, tostring(err), S:info(nil).leaf == before and A:messages(nil) == messages
+            return ok, tostring(err), S:info().leaf == before and A:messages() == messages
         "#,
         )
         .await;
@@ -628,7 +628,7 @@ async fn cancelled_leaf_navigation_finishes_settings_before_admitting_another_re
         expose(&h);
         global(&h, "L", h.service_table("llm").unwrap());
         h.prompt("first", json!({})).await.unwrap();
-        exec(&h, "L:set_effort('high', {save=false}); TARGET = S:info(nil).leaf").await;
+        exec(&h, "L:set_effort('high', {save=false}); TARGET = S:info().leaf").await;
         h.prompt("second", json!({})).await.unwrap();
         exec(&h, "L:set_effort('low', {save=false})").await;
         let finished: bool = eval(
@@ -637,7 +637,7 @@ async fn cancelled_leaf_navigation_finishes_settings_before_admitting_another_re
             C:on_local('llm/model-changed', function()
                 if not PAUSED then PAUSED = true; mare.task.sleep(200) end
             end)
-            return mare.task.timeout(30, function() S:set_leaf(nil, TARGET) end)
+            return mare.task.timeout(30, function() S:set_leaf(TARGET) end)
         "#,
         )
         .await;
@@ -646,7 +646,7 @@ async fn cancelled_leaf_navigation_finishes_settings_before_admitting_another_re
         assert!(blocked["error"].as_str().is_some_and(|e| e.contains("switch")), "{blocked}");
         wait_until(WAIT_SECS, "owned navigation restoration", || {
             let h = h.clone();
-            async move { !eval::<bool>(&h, "return S:switching(nil)").await }
+            async move { !eval::<bool>(&h, "return S:switching()").await }
         })
         .await;
         assert_eq!(eval::<String>(&h, "return L:raw_effort()").await, "high");
@@ -667,7 +667,7 @@ async fn leaf_navigation_failure_after_model_mutation_blocks_future_requests() {
         expose(&h);
         global(&h, "L", h.service_table("llm").unwrap());
         h.prompt("first", json!({})).await.unwrap();
-        exec(&h, "L:set_effort('high', {save=false}); TARGET = S:info(nil).leaf").await;
+        exec(&h, "L:set_effort('high', {save=false}); TARGET = S:info().leaf").await;
         h.prompt("second", json!({})).await.unwrap();
         exec(&h, "L:set_effort('low', {save=false})").await;
         let (ok, error, blocked): (bool, String, bool) = eval(
@@ -679,9 +679,9 @@ async fn leaf_navigation_failure_after_model_mutation_blocks_future_requests() {
                 error('injected error after effort changed')
                 return table.unpack(result, 1, result.n)
             end
-            local ok, err = pcall(S.set_leaf, S, nil, TARGET)
+            local ok, err = pcall(S.set_leaf, S, TARGET)
             L.select_effort = setter
-            return ok, tostring(err), S:switching(nil)
+            return ok, tostring(err), S:switching()
         "#,
         )
         .await;
@@ -721,10 +721,10 @@ async fn navigation_retains_cli_model_precedence_and_filters_metadata_to_the_sel
         let state: (String, String, i64) = eval(
             &h,
             r#"
-            S:load(nil, P)
-            S:set_leaf(nil, 'a1')
-            local selected = S:records(nil, 'permission/preset', {current=true})
-            return L:current().ref, selected[#selected].preset, #S:records(nil, 'permission/preset')
+            S:load(P)
+            S:set_leaf('a1')
+            local selected = S:records('permission/preset', {current=true})
+            return L:current().ref, selected[#selected].preset, #S:records('permission/preset')
         "#,
         )
         .await;
@@ -753,7 +753,7 @@ async fn first_input_persists_initial_model_and_effort_on_root_for_undo_and_bran
         fake_ui(&h).await;
         global(&h, "L", h.service_table("llm").unwrap());
         global(&h, "CM", h.service_table("commands").unwrap());
-        assert_eq!(eval::<i64>(&h, "return #S:entries(nil)").await, 0);
+        assert_eq!(eval::<i64>(&h, "return #S:entries()").await, 0);
 
         assert_eq!(h.prompt("first", json!({})).await.unwrap()["text"], "first answer");
 
@@ -761,14 +761,14 @@ async fn first_input_persists_initial_model_and_effort_on_root_for_undo_and_bran
             &h,
             r#"
             local model_entry, user_id
-            for _, e in ipairs(S:entries(nil)) do
+            for _, e in ipairs(S:entries()) do
                 if e.type == 'model' and not model_entry then
                     model_entry = e
                 elseif e.type == 'message' and e.message.role == 'user' and not user_id then
                     user_id = e.id
                 end
             end
-            return S:info(nil).path, model_entry.at == false, tostring(model_entry.at), model_entry.model, model_entry.effort, user_id
+            return S:info().path, model_entry.at == false, tostring(model_entry.at), model_entry.model, model_entry.effort, user_id
         "#,
         )
         .await;
@@ -789,7 +789,7 @@ async fn first_input_persists_initial_model_and_effort_on_root_for_undo_and_bran
 
         exec(&h, "L:set_effort('high'); L:set_model('faux/echo2')").await;
         assert_eq!(h.prompt("second", json!({})).await.unwrap()["text"], "second answer");
-        let second_leaf: String = eval(&h, "return S:info(nil).leaf").await;
+        let second_leaf: String = eval(&h, "return S:info().leaf").await;
 
         exec(&h, "CM:run(nil, '/undo 2')").await;
         wait_until(WAIT_SECS, "undo all back to root", || {
@@ -799,16 +799,16 @@ async fn first_input_persists_initial_model_and_effort_on_root_for_undo_and_bran
         .await;
         let root_state: (Option<String>, String, String, i64) = eval(
             &h,
-            "return S:info(nil).leaf, L:current().ref, L:raw_effort(), #A:messages(nil)",
+            "return S:info().leaf, L:current().ref, L:raw_effort(), #A:messages()",
         )
         .await;
         assert_eq!(root_state, (None, "faux/echo".into(), "medium".into(), 0));
 
-        exec(&h, &format!("S:set_leaf(nil, '{second_leaf}')")).await;
+        exec(&h, &format!("S:set_leaf('{second_leaf}')")).await;
         let branch_model: String = eval(&h, "return L:current().ref").await;
         assert_eq!(branch_model, "faux/echo2");
 
-        exec(&h, "S:set_leaf(nil, nil)").await;
+        exec(&h, "S:set_leaf()").await;
         let replay_root: (String, String) = eval(&h, "return L:current().ref, L:raw_effort()").await;
         assert_eq!(replay_root, ("faux/echo".into(), "medium".into()));
         h.shutdown().await;
@@ -825,7 +825,7 @@ async fn first_input_persists_initial_model_and_effort_on_root_for_undo_and_bran
         expose(&h2);
         global(&h2, "L", h2.service_table("llm").unwrap());
         global(&h2, "P", session_path);
-        exec(&h2, "S:load(nil, P); S:set_leaf(nil, nil)").await;
+        exec(&h2, "S:load(P); S:set_leaf()").await;
         let restarted_root: (String, String) = eval(&h2, "return L:current().ref, L:raw_effort()").await;
         assert_eq!(restarted_root, ("faux/echo".into(), "medium".into()));
         h2.shutdown().await;

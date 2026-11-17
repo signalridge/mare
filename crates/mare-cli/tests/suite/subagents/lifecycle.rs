@@ -59,7 +59,7 @@ async fn child_transcript_disk_failure_after_tool_start_is_reported_without_clai
         )
         .await;
         wait_until(20, "child approval", || async { eval::<bool>(&h, "return ASKED").await }).await;
-        let path: String = eval(&h, "return S:children(C)[1].path").await;
+        let path: String = eval(&h, "return S:children()[1].path").await;
         let path = std::path::PathBuf::from(path);
         let transcript_fd = std::fs::read_dir("/proc/self/fd")
             .unwrap()
@@ -145,7 +145,7 @@ async fn killed_child_host_leaves_no_false_tool_recovery_evidence() {
                 no_session=true, permission="full-access"})"#,
             )
             .await;
-            let path: String = eval(&h, "return S:children(C)[1].path").await;
+            let path: String = eval(&h, "return S:children()[1].path").await;
             std::fs::write(control.join("transcript-path"), path).unwrap();
             tokio::time::sleep(std::time::Duration::from_secs(40)).await;
             panic!("crash fixture should have been killed");

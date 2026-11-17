@@ -59,7 +59,7 @@ async fn undo_forks_before_the_nth_last_prompt_and_puts_it_back_in_the_editor() 
         let last_user: String = eval(
             &h,
             r#"local last
-               for _, m in ipairs(A:messages(nil)) do
+               for _, m in ipairs(A:messages()) do
                  if m.role == "user" then last = m.content[1].text end
                end
                return last"#,

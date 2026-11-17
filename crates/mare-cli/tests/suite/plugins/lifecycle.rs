@@ -35,7 +35,7 @@ async fn third_party_tool_uses_the_guarded_entry_and_persistent_agent_contract()
         assert_eq!(result["text"], "done");
         assert_eq!(std::fs::read_to_string(env.cwd.join("allowed.txt")).unwrap(), "plugin result");
         assert!(!env.cwd.join("blocked.txt").exists());
-        let path: String = eval(&h, "return S:info(nil).path").await;
+        let path: String = eval(&h, "return S:info().path").await;
         h.shutdown().await;
         let records: Vec<serde_json::Value> =
             std::fs::read_to_string(path).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();

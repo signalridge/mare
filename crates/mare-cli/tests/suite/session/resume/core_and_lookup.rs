@@ -13,7 +13,7 @@ async fn resume_restores_the_sessions_model_effort_and_queued_inputs() {
         exec(
             &h,
             r#"L:set_model("faux/echo2") L:set_model("faux/echo")
-          L:set_effort("high") A:follow_up(nil, "queued while busy")"#,
+          L:set_effort("high") A:follow_up("queued while busy")"#,
         )
         .await;
         h.shutdown().await;
@@ -27,7 +27,7 @@ async fn resume_restores_the_sessions_model_effort_and_queued_inputs() {
         expose(&h);
         global(&h, "L", h.service_table("llm").unwrap());
         let (model, effort, queued): (String, String, String) =
-            eval(&h, "return L:current().ref, L:raw_effort(), (A:queued(nil).follow[1] or {}).text or ''").await;
+            eval(&h, "return L:current().ref, L:raw_effort(), (A:queued().follow[1] or {}).text or ''").await;
         assert_eq!((model.as_str(), effort.as_str()), ("faux/echo", "high"));
         assert_eq!(queued, "queued while busy", "queued input restored after the restart");
         h.shutdown().await;
@@ -52,7 +52,7 @@ async fn damaged_session_is_not_resumed_writable_and_left_untouched() {
         expose(&h);
         global(&h, "PATH", path.to_string_lossy().to_string());
         let (ok, err): (bool, String) =
-            eval(&h, "local ok, e = pcall(S.load, S, nil, PATH); return ok, tostring(e)").await;
+            eval(&h, "local ok, e = pcall(S.load, S, PATH); return ok, tostring(e)").await;
         assert!(!ok);
         assert!(err.contains("damaged") && err.contains("read-only") && err.contains("back up or repair"), "{err}");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), body, "file bytes unchanged");
@@ -79,7 +79,7 @@ async fn session_locked_by_another_holder_is_not_resumed_writable() {
         expose(&h);
         global(&h, "PATH", path.to_string_lossy().to_string());
         let (ok, err): (bool, String) =
-            eval(&h, "local ok, e = pcall(S.load, S, nil, PATH); return ok, tostring(e)").await;
+            eval(&h, "local ok, e = pcall(S.load, S, PATH); return ok, tostring(e)").await;
         assert!(!ok && err.contains("another mare process"), "{err}");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), body);
         drop(lock);
@@ -121,7 +121,7 @@ async fn a_read_only_view_runs_turns_in_memory_and_refuses_side_effects() {
         let (ok, err): (bool, String) = eval(
             &h,
             r#"mare.ui.select = function() return 2 end
-               local ok, e = pcall(S.load, S, nil, PATH) return ok, tostring(e)"#,
+               local ok, e = pcall(S.load, S, PATH) return ok, tostring(e)"#,
         )
         .await;
         assert!(ok, "{err}");
@@ -145,7 +145,7 @@ async fn a_read_only_view_runs_turns_in_memory_and_refuses_side_effects() {
             &eval::<String>(
                 &h,
                 r#"local out = {}
-                   for _, m in ipairs(A:messages(nil)) do
+                   for _, m in ipairs(A:messages()) do
                      if m.role == "tool_result" then
                        out[#out + 1] = { m.tool_name, m.content[1] and m.content[1].text or "" }
                      end
@@ -169,7 +169,7 @@ async fn a_read_only_view_runs_turns_in_memory_and_refuses_side_effects() {
         assert!(!quiet.contains("write failed") && !quiet.contains("can't be saved"), "{quiet}");
         let n = notices(&h).await;
         assert!(!n.contains("write failed") && !n.contains("can't be saved"), "{n}");
-        assert!(eval::<bool>(&h, "return S:info(nil).readonly == true").await);
+        assert!(eval::<bool>(&h, "return S:info().readonly == true").await);
         assert_eq!(std::fs::read(&path).unwrap(), before, "nothing reached the file");
         let rows_after: String =
             eval(&h, r#"return mare.json.encode((mare.store.index_read({ scope = "all", archived = "any" })))"#).await;
@@ -189,13 +189,13 @@ async fn a_session_is_open_at_most_once_per_process() {
         expose(&h);
         let (second, reload, writes): (String, String, bool) = eval(
             &h,
-            r#"local path = S:info(nil).path
+            r#"local path = S:info().path
                -- a second open of the session this process holds is refused (in-process registry)
                local ok, e = pcall(mare.store.open, path)
                local second = ok and "opened" or tostring(e)
                -- resuming the session that is open right now releases it first, then reopens
-               local rok, re = pcall(S.load, S, nil, path)
-               return second, rok and "ok" or tostring(re), S:info(nil).readonly ~= true"#,
+               local rok, re = pcall(S.load, S, path)
+               return second, rok and "ok" or tostring(re), S:info().readonly ~= true"#,
         )
         .await;
         assert!(second.contains("already open in this process"), "{second}");
@@ -217,7 +217,7 @@ async fn resuming_a_missing_file_or_a_stale_index_line_creates_nothing() {
         let gone = env.home.path().join("state/sessions/nowhere/gone.jsonl");
         global(&h, "GONE", gone.to_string_lossy().to_string());
         let (ok, err): (bool, String) =
-            eval(&h, "local ok, e = pcall(S.load, S, nil, GONE) return ok, tostring(e)").await;
+            eval(&h, "local ok, e = pcall(S.load, S, GONE) return ok, tostring(e)").await;
         assert!(!ok && err.contains("not found"), "{err}");
         assert!(!gone.exists() && !gone.with_extension("jsonl.lock").exists());
         // an index row whose file is gone (deleted behind the index's back): never listed,
@@ -287,7 +287,7 @@ async fn resume_matches_an_id_prefix_or_a_name_and_refuses_ambiguity() {
             wait_until(WAIT_SECS, "the resume", || {
                 let (h, want) = (h.clone(), want.clone());
                 async move {
-                    eval::<(String, bool)>(&h, "return S:info(nil).id, S:switching(nil)").await == (want, false)
+                    eval::<(String, bool)>(&h, "return S:info().id, S:switching()").await == (want, false)
                 }
             })
             .await;
@@ -378,9 +378,9 @@ async fn unsupported_session_is_rejected_without_switching_or_modifying_it() {
             let (ok, err, before, after): (bool, String, String, String) = eval(
                 &h,
                 r#"
-                local before = S:info(nil).id
-                local ok, e = pcall(S.load, S, nil, PATH)
-                return ok, tostring(e), before, S:info(nil).id
+                local before = S:info().id
+                local ok, e = pcall(S.load, S, PATH)
+                return ok, tostring(e), before, S:info().id
             "#,
             )
             .await;
@@ -437,12 +437,12 @@ async fn unsupported_session_warns_in_resume_and_can_be_deleted_by_path() {
         std::fs::write(&bad, &body).unwrap();
         global(&h, "CM", h.service_table("commands").unwrap());
         global(&h, "BAD", bad.to_string_lossy().to_string());
-        let listed: String = eval(&h, r#"return mare.json.encode(S:list(nil, false))"#).await;
+        let listed: String = eval(&h, r#"return mare.json.encode(S:list(false))"#).await;
         assert!(listed.contains("good.jsonl") && !listed.contains("future.jsonl"), "{listed}");
         let listed_notices = notices(&h).await;
         assert!(listed_notices.contains("future.jsonl"), "the plain list must warn");
         assert_eq!(listed_notices.matches("future.jsonl").count(), 1, "{listed_notices}");
-        eval::<String>(&h, "return mare.json.encode(S:list(nil, false))").await;
+        eval::<String>(&h, "return mare.json.encode(S:list(false))").await;
         let repeated_list_notices = notices(&h).await;
         assert_eq!(repeated_list_notices.matches("future.jsonl").count(), 1, "{repeated_list_notices}");
         // pickers open on the index as it is; it was reconciled at startup, before the file existed
@@ -525,7 +525,7 @@ async fn continue_skips_a_newer_unsupported_session() {
         std::fs::write(&bad, &body).unwrap();
         let h = env.host().resume().build().await;
         expose(&h);
-        let resumed: String = eval(&h, "return S:info(nil).path").await;
+        let resumed: String = eval(&h, "return S:info().path").await;
         assert_eq!(std::path::Path::new(&resumed), good);
         assert_eq!(std::fs::read_to_string(&bad).unwrap(), body);
         h.shutdown().await;

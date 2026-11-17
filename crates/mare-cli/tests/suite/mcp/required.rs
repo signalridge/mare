@@ -176,7 +176,7 @@ async fn cancelling_while_required_mcp_connects_stops_before_provider() {
         exec(&h, "REQUEST_BUILDS = 0; C:on('request/build', function(req) REQUEST_BUILDS = REQUEST_BUILDS + 1; return req end)").await;
         let worker = h.clone();
         let prompt = tokio::task::spawn_local(async move { worker.prompt("cancel me", json!({})).await });
-        wait_until(WAIT_SECS, "required MCP to start", || { let h = h.clone(); async move { eval::<bool>(&h, "return mare._mcp_waiting == true and A:busy(nil)").await } }).await;
+        wait_until(WAIT_SECS, "required MCP to start", || { let h = h.clone(); async move { eval::<bool>(&h, "return mare._mcp_waiting == true and A:busy()").await } }).await;
         // the ceiling only guards a hang; the stop itself must be prompt even under load
         let aborted_at = std::time::Instant::now();
         h.abort().await.unwrap();

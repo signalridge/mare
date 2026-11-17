@@ -40,7 +40,7 @@ async fn an_image_limit_error_offloads_images_and_sends_again() {
                        { type = "image", mime = "image/png", data = mare.crypto.base64_encode("PNG-" .. i) } } }
                    msgs[#msgs + 1] = { role = "assistant", content = { { type = "text", text = "seen" } } }
                end
-               A:set_messages(nil, msgs)"#,
+               A:set_messages(msgs)"#,
         )
         .await;
         let res = h.prompt("and now?", json!({})).await.unwrap();
@@ -48,7 +48,7 @@ async fn an_image_limit_error_offloads_images_and_sends_again() {
         let (inline, refs, errors): (i64, i64, i64) = eval(
             &h,
             r#"local inline, refs, errors = 0, 0, 0
-               for _, m in ipairs(A:messages(nil)) do
+               for _, m in ipairs(A:messages()) do
                    if m.stop_reason == "error" then errors = errors + 1 end
                    for _, b in ipairs(m.content) do
                        if b.type == "image" then inline = inline + 1 end
@@ -82,7 +82,7 @@ async fn older_images_are_offloaded_to_files_not_dropped() {
                        { type = "image", mime = "image/png", data = mare.crypto.base64_encode("PNG-" .. i) } } }
                    msgs[#msgs + 1] = { role = "assistant", content = { { type = "text", text = "seen" } } }
                end
-               A:set_messages(nil, msgs)"#,
+               A:set_messages(msgs)"#,
         )
         .await;
         global(&h, "K", h.service_table("compact").unwrap());
@@ -90,7 +90,7 @@ async fn older_images_are_offloaded_to_files_not_dropped() {
             &h,
             r#"local ok = K:run(nil, { reason = "auto" })
                local inline, refs = 0, {}
-               for _, m in ipairs(A:messages(nil)) do
+               for _, m in ipairs(A:messages()) do
                    for _, b in ipairs(m.content) do
                        if b.type == "image" then inline = inline + 1 end
                        if b.type == "text" then
@@ -127,11 +127,11 @@ async fn offloaded_images_from_reused_positions_keep_their_own_contents() {
         let (first_path, second_path, first, second): (String, String, String, String) = eval(
             &h,
             r#"local function offload(bytes)
-                 A:set_messages(nil, {{ role = "user", content = {
+                 A:set_messages({{ role = "user", content = {
                    { type = "image", mime = "image/png", data = mare.crypto.base64_encode(bytes) }
                  } }})
                  K:run(nil, { reason = "auto" })
-                 return A:messages(nil)[1].content[1].text:match("%[Attachment: (.-) %(read%-only")
+                 return A:messages()[1].content[1].text:match("%[Attachment: (.-) %(read%-only")
                end
                local a = offload("FIRST-IMAGE")
                local b = offload("SECOND-IMAGE")
@@ -160,21 +160,21 @@ async fn image_offload_failures_stop_before_summary_and_leave_context_intact() {
         let (first, second, requests, intact): (String, String, i64, bool) = eval(
             &h,
             r#"local function history(data)
-                 A:set_messages(nil, {
+                 A:set_messages({
                    { role = "user", content = {{ type = "text", text = "look" }, { type = "image", mime = "image/png", data = data }} },
                    { role = "assistant", content = {{ type = "text", text = "seen" }} },
                    { role = "user", content = {{ type = "text", text = "latest" }} },
                  })
                end
                history("")
-               local before = mare.json.encode(A:messages(nil))
+               local before = mare.json.encode(A:messages())
                local _, first = K:run()
-               local intact1 = before == mare.json.encode(A:messages(nil))
+               local intact1 = before == mare.json.encode(A:messages())
                history(mare.crypto.base64_encode("PNG"))
-               before = mare.json.encode(A:messages(nil))
+               before = mare.json.encode(A:messages())
                S.append_prune = function() return nil, "disk full" end
                local _, second = K:run()
-               return tostring(first), tostring(second), #SENT, intact1 and before == mare.json.encode(A:messages(nil))"#,
+               return tostring(first), tostring(second), #SENT, intact1 and before == mare.json.encode(A:messages())"#,
         )
         .await;
         assert!(first.contains("failed to offload"), "{first}");
@@ -198,7 +198,7 @@ async fn the_estimate_counts_images_as_a_constant_cjk_by_bytes_and_matches_the_c
         let (empty, with_image, cjk, total, measured): (i64, i64, i64, i64, i64) = eval(
             &h,
             r#"local empty = K:measure()
-               A:set_messages(nil, { { role = "user", content = {
+               A:set_messages({ { role = "user", content = {
                    { type = "text", text = "screenshot" },
                    { type = "image", mime = "image/png", data = string.rep("A", 2000000) } } } })
                local with_image = K:measure()
@@ -256,7 +256,7 @@ async fn pruning_keeps_images_and_still_prunes_results_whose_images_were_offload
         exec(
             &h,
             r#"local big = "HEAD-ü " .. string.rep("ünïcödé ", 2000) .. " TAIL"
-               A:set_messages(nil, {
+               A:set_messages({
                  { role = "user", content = { { type = "text", text = "go" } } },
                  { role = "assistant", content = { { type = "tool_call", id = "a", name = "x", arguments = {} },
                                                    { type = "tool_call", id = "b", name = "x", arguments = {} } } },
@@ -274,7 +274,7 @@ async fn pruning_keeps_images_and_still_prunes_results_whose_images_were_offload
         let (ok, a, b): (bool, String, String) = eval(
             &h,
             r#"local ok = K:run(nil, { reason = "auto" })
-               local m = A:messages(nil)
+               local m = A:messages()
                return ok ~= nil, mare.json.encode(m[3].content), mare.json.encode(m[4].content)"#,
         )
         .await;
@@ -283,7 +283,7 @@ async fn pruning_keeps_images_and_still_prunes_results_whose_images_were_offload
         assert!(a.contains("tool result middle pruned") && a.contains("HEAD-ü") && a.contains("TAIL"), "{a}");
         assert!(b.contains("tool result middle pruned") && b.contains("[Attachment:"), "offloaded, then pruned: {b}");
         // a second prune leaves already pruned text alone
-        let again: String = eval(&h, r#"K:run(nil, { reason = "auto" }) return mare.json.encode(A:messages(nil)[3].content)"#).await;
+        let again: String = eval(&h, r#"K:run(nil, { reason = "auto" }) return mare.json.encode(A:messages()[3].content)"#).await;
         assert_eq!(again.matches("tool result middle pruned").count(), 1, "{again}");
         h.shutdown().await;
     })

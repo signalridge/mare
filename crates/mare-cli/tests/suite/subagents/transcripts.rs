@@ -10,7 +10,7 @@ async fn an_ephemeral_parent_does_not_create_a_child_transcript() {
             r#"
             local a = mare.agent.spawn({prompt="ephemeral", label="same", cwd=CWD, no_session=true})
             a:wait()
-            return #S:children(C), S:info(C).path
+            return #S:children(), S:info().path
         "#,
         )
         .await;
@@ -37,13 +37,13 @@ async fn resumed_session_in_another_directory_keeps_its_children_with_the_parent
         let paths: Vec<String> = eval(
             &h,
             r#"
-            S:load(C, PARENT_PATH)
-            local manual = S:child(C, {run_id="manual", seq=1, label="manual"})
+            S:load(PARENT_PATH)
+            local manual = S:child({run_id="manual", seq=1, label="manual"})
             manual.close()
             local a = mare.agent.spawn({prompt="go", label="auto", cwd=CWD, no_session=true})
             a:wait()
             local out = {}
-            for _, f in ipairs(S:children(C)) do out[#out+1] = f.path end
+            for _, f in ipairs(S:children()) do out[#out+1] = f.path end
             return out
         "#,
         )
@@ -102,7 +102,7 @@ async fn host_child_writer_precedes_even_a_max_priority_plugin() {
             r#"
             local a = mare.agent.spawn({prompt="recorded", cwd=CWD, no_session=true})
             local r = a:wait()
-            local files = S:children(C)
+            local files = S:children()
             local entries = mare.store.read(files[1].path)
             return r.messages[1].probe_intercepted == true, #entries
         "#,
@@ -153,7 +153,7 @@ async fn same_named_children_finish_in_reverse_order_without_swapping_transcript
             local names, identities, ended = {}, {}, {}
             C:on("agent/child-start", function(ev)
               identities[ev.id] = ev.child_session_id
-              for _, f in ipairs(S:children(C)) do
+              for _, f in ipairs(S:children()) do
                 local head = mare.store.read(f.path)[1]
                 if head.id == ev.child_session_id then names[ev.id] = head.meta.task end
               end
@@ -184,7 +184,7 @@ async fn same_named_children_finish_in_reverse_order_without_swapping_transcript
             a:wait() b:wait()
             for _=1,100 do if #ended == 2 then break end mare.task.sleep(10) end
             local results = {}
-            for _, f in ipairs(S:children(C)) do
+            for _, f in ipairs(S:children()) do
               local entries = mare.store.read(f.path)
               local task = entries[1].meta.task
               for _, e in ipairs(entries) do
@@ -221,7 +221,7 @@ async fn failed_same_named_child_status_survives_session_reload() {
             a:cancel()
             assert(not pcall(a.wait, a))
             b:wait()
-            return S:info(C).path
+            return S:info().path
         "#,
         )
         .await;
@@ -233,9 +233,9 @@ async fn failed_same_named_child_status_survives_session_reload() {
         let states: String = eval(
             &resumed,
             r#"
-            S:load(C, PARENT_PATH)
-            local ctx = {session={info=function() return S:info(C) end,
-                                  children=function() return S:children(C) end}}
+            S:load(PARENT_PATH)
+            local ctx = {session={info=function() return S:info() end,
+                                  children=function() return S:children() end}}
             function ctx:on(n, f) C:on(n, f) end
             function ctx:on_local(n, f) C:on_local(n, f) end
             local members = require("agents.store")(ctx).snapshot().members
@@ -261,13 +261,13 @@ async fn child_creation_holds_the_parent_lock_until_the_child_exists() {
         exec(
             &h,
             r#"
-            assert(S:info(C).path == nil)
-            local child = S:child(C, {run_id="run", seq=1, label="child"})
-            local old = S:info(C).path
+            assert(S:info().path == nil)
+            local child = S:child({run_id="run", seq=1, label="child"})
+            local old = S:info().path
             assert(old and mare.fs.stat(old))
             local ok, err = mare.store.delete(old)
             assert(not ok and err:find("already open")) -- parent's writer holds the lock
-            S:new(C)
+            S:new()
             ok, err = mare.store.delete(old)
             assert(not ok and err:find("already open")) -- now the child writer holds its lock
             child.close() -- closing an old child is safe after switching sessions
@@ -304,10 +304,10 @@ async fn a_locked_parent_cannot_gain_a_child_from_its_read_only_view() {
             r#"
             mare.ui.connected = function() return true end
             mare.ui.select = function() return 2 end -- view the locked parent read-only
-            S:load(C, PARENT_PATH)
-            assert(S:info(C).readonly)
-            local ok = pcall(S.child, S, C, {run_id="run", seq=1, label="child"})
-            assert(not ok and #S:children(C) == 0)
+            S:load(PARENT_PATH)
+            assert(S:info().readonly)
+            local ok = pcall(S.child, S, {run_id="run", seq=1, label="child"})
+            assert(not ok and #S:children() == 0)
         "#,
         )
         .await;
@@ -328,14 +328,14 @@ async fn duplicate_child_session_identity_never_selects_a_transcript() {
         exec(
             &h,
             r#"
-            local ctx = {session={info=function() return S:info(C) end,
-                                  children=function() return S:children(C) end}}
+            local ctx = {session={info=function() return S:info() end,
+                                  children=function() return S:children() end}}
             function ctx:on(n, f) C:on(n, f) end
             function ctx:on_local(n, f) C:on_local(n, f) end
             local store = require("agents.store")(ctx)
             local copied = false
             C:on("agent/child-start", function(ev)
-              for _, f in ipairs(S:children(C)) do
+              for _, f in ipairs(S:children()) do
                 local head = mare.store.read(f.path)[1]
                 if head.id == ev.child_session_id then
                   local path = f.path:gsub("[^/\\]+$", "999-duplicate.jsonl")
@@ -381,18 +381,18 @@ async fn real_agent_tool_can_spawn_with_saved_and_ephemeral_parent_sessions() {
             let h = builder.build().await;
             expose(&h);
             global(&h, "CWD", env.cwd.to_string_lossy().to_string());
-            assert!(eval::<bool>(&h, "return S:info(C).path == nil").await);
+            assert!(eval::<bool>(&h, "return S:info().path == nil").await);
             exec(
                 &h,
                 r#"
                 TOOL_ACTIVE, TOOL_PATH, TOOL_DONE, START_PATH = false, nil, nil, nil
                 C:on("agent/tool-start", function(ev)
-                  if ev.call.name == "delegate_probe" then START_PATH = S:info(C).path end
+                  if ev.call.name == "delegate_probe" then START_PATH = S:info().path end
                 end)
                 T:register(C, "delegate_probe", {description="delegate", side_effect="read", idempotent=true,
                   parameters={type="object", properties={}}, execute=function()
                     TOOL_ACTIVE = mare.exec.current() ~= nil
-                    TOOL_PATH = S:info(C).path
+                    TOOL_PATH = S:info().path
                     local a = mare.agent.spawn({prompt="child", label="same", cwd=CWD, no_session=true,
                       config={plugins={["provider-faux"]={script_json='[{"text":"child done"}]'}}}})
                     TOOL_DONE = a:wait().text
@@ -404,7 +404,7 @@ async fn real_agent_tool_can_spawn_with_saved_and_ephemeral_parent_sessions() {
             let result = h.prompt("delegate", json!({})).await.unwrap();
             assert!(result.get("error").is_none_or(serde_json::Value::is_null), "{result}");
             let (active, path, start_path, done, children): (bool, Option<String>, Option<String>, String, usize) =
-                eval(&h, "return TOOL_ACTIVE, TOOL_PATH, START_PATH, TOOL_DONE, #S:children(C)").await;
+                eval(&h, "return TOOL_ACTIVE, TOOL_PATH, START_PATH, TOOL_DONE, #S:children()").await;
             assert!(active, "spawn ran inside a real tool execution context");
             assert_eq!(done, "child done");
             if ephemeral {
@@ -451,8 +451,8 @@ async fn real_agent_tool_spawn_in_read_only_parent_does_not_create_a_transcript(
             r#"
             mare.ui.connected = function() return true end
             mare.ui.select = function() return 2 end
-            S:load(C, PARENT_PATH)
-            assert(S:info(C).readonly)
+            S:load(PARENT_PATH)
+            assert(S:info().readonly)
             TOOL_ACTIVE, TOOL_DONE = false, nil
             T:register(C, "delegate_probe", {description="delegate", side_effect="read", idempotent=true,
               parameters={type="object", properties={}}, execute=function()
@@ -468,7 +468,7 @@ async fn real_agent_tool_spawn_in_read_only_parent_does_not_create_a_transcript(
         let result = h.prompt("delegate", json!({})).await.unwrap();
         assert!(result.get("error").is_none_or(serde_json::Value::is_null), "{result}");
         let (active, done, children): (bool, String, usize) =
-            eval(&h, "return TOOL_ACTIVE, TOOL_DONE, #S:children(C)").await;
+            eval(&h, "return TOOL_ACTIVE, TOOL_DONE, #S:children()").await;
         assert!(active);
         assert_eq!(done, "child done");
         assert_eq!(children, 0);
@@ -497,7 +497,7 @@ async fn direct_tool_without_saved_parent_rejects_recorded_spawn_without_creatin
               end})
             local r = T:execute(nil, {id="direct", name="direct_probe", arguments={}}, {on_state=function() return true end})
             local text = type(r.content) == "string" and r.content or r.content[1].text
-            return text, #S:children(C), S:info(C).path
+            return text, #S:children(), S:info().path
         "#,
         )
         .await;

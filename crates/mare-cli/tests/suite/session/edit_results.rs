@@ -34,7 +34,7 @@ async fn an_edit_stores_a_diff_that_views_and_rewinds_like_the_texts() {
         assert_eq!(std::fs::read_to_string(&file).unwrap(), new);
 
         // the record: the diff and the line count, not the texts; the model's text as before
-        let path: String = eval(&h, "return S:info(nil).path").await;
+        let path: String = eval(&h, "return S:info().path").await;
         let body = std::fs::read_to_string(&path).unwrap();
         let rec: Value = body
             .lines()
@@ -98,7 +98,7 @@ async fn an_older_session_with_full_texts_still_loads_views_and_undoes() {
         // loads: the result comes back with its texts, the file is not rewritten
         let (o, n): (String, String) = eval(
             &h,
-            r#"for _, m in ipairs(A:messages(nil)) do
+            r#"for _, m in ipairs(A:messages()) do
                  if m.role == "tool_result" then D = m.details return D.old, D.new end
                end"#,
         )

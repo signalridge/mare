@@ -97,7 +97,7 @@ async fn cancelling_during_the_prepare_backoff_stops_at_once() {
         let prompt = tokio::task::spawn_local(async move { worker.prompt("cancel me", json!({})).await });
         wait_until(WAIT_SECS, "the first prepare", || {
             let h = h.clone();
-            async move { eval::<bool>(&h, "return PREPARES == 1 and A:busy(nil)").await }
+            async move { eval::<bool>(&h, "return PREPARES == 1 and A:busy()").await }
         })
         .await;
         // the ceiling only guards a hang; "at once" is the separate latency bound below
@@ -162,7 +162,7 @@ async fn a_resumed_session_with_a_disabled_provider_keeps_its_model_and_refuses(
                 && error.contains("/model"),
             "{error}"
         );
-        let messages: String = eval(&h, "return mare.json.encode(A:messages(nil))").await;
+        let messages: String = eval(&h, "return mare.json.encode(A:messages())").await;
         assert!(messages.contains("earlier") && !messages.contains("go on"), "{messages}");
         exec(&h, r#"CM:run(nil, "/model faux/echo")"#).await;
         let switched = h.prompt("retry", json!({})).await.unwrap();

@@ -11,7 +11,7 @@ async fn image_reference_repairs_partial_objects_and_refuses_real_attachment_wri
         let image=json!({"type":"image","mime":"image/png","data":"AQIDBA=="});
         let first=h.prompt("first",json!({"images":[image.clone()]})).await.unwrap();
         assert!(first["error"].is_null(),"{first}");
-        let path: String=eval(&h,"return S:info(nil).path").await;
+        let path: String=eval(&h,"return S:info().path").await;
         let directory=std::path::PathBuf::from(path.trim_end_matches(".jsonl").to_owned()+".attachments");
         let name: String=eval(&h,"return mare.crypto.sha256(string.char(1,2,3,4))..'.png'").await;
         let object=directory.join(name);
@@ -24,7 +24,7 @@ async fn image_reference_repairs_partial_objects_and_refuses_real_attachment_wri
         std::fs::write(&directory,b"not a directory").unwrap();
         let failed=h.prompt("refused image",json!({"images":[image]})).await.unwrap();
         assert!(failed["error"].is_string(),"real attachment write failure must refuse the turn: {failed}");
-        let persisted:i64=eval(&h,"local n=0;for _,e in ipairs(S:entries(nil)) do if e.type=='message' and e.message.role=='user' then n=n+1 end end;return n").await;
+        let persisted:i64=eval(&h,"local n=0;for _,e in ipairs(S:entries()) do if e.type=='message' and e.message.role=='user' then n=n+1 end end;return n").await;
         assert_eq!(persisted,2,"a failed attachment reference must not enter the durable journal");
         h.shutdown().await;
         std::fs::remove_file(&directory).unwrap();
@@ -55,7 +55,7 @@ async fn full_attachment_digest_keeps_colliding_short_prefixes_as_distinct_objec
             let result=h.prompt(bytes,json!({"images":[{"type":"image","mime":"image/png","data":image}]})).await.unwrap();
             assert!(result["error"].is_null(),"{result}");
         }
-        let path:String=eval(&h,"return S:info(nil).path").await;
+        let path:String=eval(&h,"return S:info().path").await;
         let objects=std::path::PathBuf::from(path.trim_end_matches(".jsonl").to_owned()+".attachments");
         let first=format!("{FIRST_SHA}.png");
         let second=format!("{SECOND_SHA}.png");
@@ -70,7 +70,7 @@ async fn full_attachment_digest_keeps_colliding_short_prefixes_as_distinct_objec
         h.shutdown().await;
         let h=env.host().resume().build().await;
         expose(&h);
-        let data:Vec<String>=eval(&h,"local out={};for _,m in ipairs(A:messages(nil)) do for _,b in ipairs(m.content or {}) do if b.type=='image' then out[#out+1]=mare.crypto.base64_decode(b.data) end end end;return out").await;
+        let data:Vec<String>=eval(&h,"local out={};for _,m in ipairs(A:messages()) do for _,b in ipairs(m.content or {}) do if b.type=='image' then out[#out+1]=mare.crypto.base64_decode(b.data) end end end;return out").await;
         assert_eq!(data,vec![FIRST.to_owned(),SECOND.to_owned()],"both image references survive the short-prefix collision and restart with their own bytes");
         h.shutdown().await;
     }).await
@@ -102,22 +102,22 @@ async fn failed_image_staging_cannot_remove_a_concurrent_committed_message() {
             entered_rx:recv()
             local accepted=C:bail('agent/persist',{message=b,durable=true})
             assert(accepted==true,'concurrent B must really commit')
-            local b_id=S:entry_id(nil,b)
+            local b_id=S:entry_id(b)
             release_tx:send(true)
             local rejected=done_rx:recv()
             preparing:wait()
             mare.fs.write=original
             local a_count,b_count=0,0
             -- session entries hold detached copies: identify them by id and text, not identity
-            for _,entry in ipairs(S:entries(nil)) do
+            for _,entry in ipairs(S:entries()) do
                 if entry.type=='message' then
                     local text=entry.message.content[1].text
                     if text=='failed A' then a_count=a_count+1 end
                     if entry.id==b_id and text=='committed B' then b_count=b_count+1 end
                 end
             end
-            return mare.json.encode({a_count=a_count,b_count=b_count,a_id=S:entry_id(nil,a) or false,
-                b_id=b_id,leaf=S:leaf(nil),error=rejected and rejected.error})
+            return mare.json.encode({a_count=a_count,b_count=b_count,a_id=S:entry_id(a) or false,
+                b_id=b_id,leaf=S:leaf(),error=rejected and rejected.error})
         "#).await;
         let state:serde_json::Value=serde_json::from_str(&state).unwrap();
         assert_eq!(state["a_count"],0,"failed image A must leave no session-list entry: {state}");
@@ -128,7 +128,7 @@ async fn failed_image_staging_cannot_remove_a_concurrent_committed_message() {
         h.shutdown().await;
         let h=env.host().resume().build().await;
         expose(&h);
-        let history:String=eval(&h,"return mare.json.encode(A:messages(nil))").await;
+        let history:String=eval(&h,"return mare.json.encode(A:messages())").await;
         assert!(history.contains("committed B") && !history.contains("failed A"),"journal and in-memory commit must agree after restart: {history}");
         h.shutdown().await;
     }).await
@@ -141,24 +141,24 @@ async fn generic_operation_receipt_is_atomic_detached_and_restored_before_a_comp
         let h=env.host().build().await;
         expose(&h);
         let (replayed,queued,path):(bool,i64,String)=eval(&h,r#"
-            A:follow_up(nil,'cancelled image',{images={{type='image',mime='image/png',data='AQIDBA=='}}})
+            A:follow_up('cancelled image',{images={{type='image',mime='image/png',data='AQIDBA=='}}})
             local identity={request_id='operation-1',kind='test/clear',fingerprint=mare.crypto.sha256('{}')}
-            local claim=assert(S:claim_operation(nil,identity,mare.task.token()))
+            local claim=assert(S:claim_operation(identity,mare.task.token()))
             assert(claim.status=='claimed')
-            local input=A:queued(nil).follow
+            local input=A:queued().follow
             local result={ok=true,cancelled=mare.json.array(input)}
             local operation={request_id=identity.request_id,kind=identity.kind,fingerprint=identity.fingerprint,claim_id=claim.claim_id,result=result}
-            assert(S:commit(nil,{version=1,messages={},inbox={steer={},follow={}},operation=operation},{}))
-            local first=assert(S:claim_operation(nil,identity,mare.task.token()))
+            assert(S:commit({version=1,messages={},inbox={steer={},follow={}},operation=operation},{}))
+            local first=assert(S:claim_operation(identity,mare.task.token()))
             assert(first.status=='replayed' and first.receipt.result.cancelled[1].images[1].data=='AQIDBA==')
             first.receipt.result.cancelled[1].text='mutated receipt snapshot'
-            local second=assert(S:claim_operation(nil,identity,mare.task.token()))
+            local second=assert(S:claim_operation(identity,mare.task.token()))
             assert(second.receipt.result.cancelled[1].text=='cancelled image')
-            A:follow_up(nil,'newer pending input')
-            local conflict,err=S:claim_operation(nil,{request_id=identity.request_id,kind='different',fingerprint=identity.fingerprint},mare.task.token())
+            A:follow_up('newer pending input')
+            local conflict,err=S:claim_operation({request_id=identity.request_id,kind='different',fingerprint=identity.fingerprint},mare.task.token())
             assert(not conflict and err:find('conflict',1,true))
-            assert(S:append_compaction(nil,'receipt recovery summary',nil,1,{}, {method='local'}))
-            return second.status=='replayed',#A:queued(nil).follow,S:info(nil).path
+            assert(S:append_compaction('receipt recovery summary',nil,1,{}, {method='local'}))
+            return second.status=='replayed',#A:queued().follow,S:info().path
         "#).await;
         assert!(replayed);
         assert_eq!(queued,1,"replaying a result cannot clear a newer input");
@@ -177,10 +177,10 @@ async fn generic_operation_receipt_is_atomic_detached_and_restored_before_a_comp
         let h=env.host().resume().build().await;
         expose(&h);
         let (text,data,queued):(String,String,i64)=eval(&h,r#"
-            local replay=assert(S:claim_operation(nil,{request_id='operation-1',kind='test/clear',fingerprint=mare.crypto.sha256('{}')},mare.task.token()))
+            local replay=assert(S:claim_operation({request_id='operation-1',kind='test/clear',fingerprint=mare.crypto.sha256('{}')},mare.task.token()))
             assert(replay.status=='replayed')
             local input=replay.receipt.result.cancelled[1]
-            return input.text,input.images[1].data,#A:queued(nil).follow
+            return input.text,input.images[1].data,#A:queued().follow
         "#).await;
         assert_eq!((text,data,queued),("cancelled image".into(),"AQIDBA==".into(),1));
         h.shutdown().await;
@@ -196,31 +196,31 @@ async fn generic_operation_claim_coordinates_duplicates_and_caller_cancellation(
         let (waited,retried):(bool,bool)=eval(&h,r#"
             local identity={request_id='duplicate-1',kind='test/operation',fingerprint=mare.crypto.sha256('input')}
             local leader_cancel=mare.task.token()
-            local leader=assert(S:claim_operation(nil,identity,leader_cancel))
+            local leader=assert(S:claim_operation(identity,leader_cancel))
             local started_tx,started_rx=mare.task.channel()
             local result_tx,result_rx=mare.task.channel()
             local duplicate=mare.task.spawn(function()
                 started_tx:send(true)
-                result_tx:send(table.pack(S:claim_operation(nil,identity,mare.task.token())))
+                result_tx:send(table.pack(S:claim_operation(identity,mare.task.token())))
             end)
             started_rx:recv()
             local result={value='one committed result'}
-            assert(S:commit(nil,{version=1,messages={},inbox={steer={},follow={}},operation={
+            assert(S:commit({version=1,messages={},inbox={steer={},follow={}},operation={
                 request_id=identity.request_id,kind=identity.kind,fingerprint=identity.fingerprint,claim_id=leader.claim_id,result=result,
             }},{}))
             local answer=result_rx:recv();duplicate:wait()
             assert(answer[1] and answer[1].status=='replayed')
             local failed={request_id='cancelled-claim',kind='test/operation',fingerprint=identity.fingerprint}
             local cancelled=mare.task.token()
-            local pending=assert(S:claim_operation(nil,failed,cancelled))
+            local pending=assert(S:claim_operation(failed,cancelled))
             cancelled:cancel()
-            local accepted=S:commit(nil,{version=1,messages={},inbox={steer={},follow={}},operation={
+            local accepted=S:commit({version=1,messages={},inbox={steer={},follow={}},operation={
                 request_id=failed.request_id,kind=failed.kind,fingerprint=failed.fingerprint,claim_id=pending.claim_id,result={should_not_commit=true},
             }},{})
             assert(not accepted)
-            S:release_operation(nil,pending,'cancelled')
-            local retry=assert(S:claim_operation(nil,failed,mare.task.token()))
-            S:release_operation(nil,retry,'test complete')
+            S:release_operation(pending,'cancelled')
+            local retry=assert(S:claim_operation(failed,mare.task.token()))
+            S:release_operation(retry,'test complete')
             return answer[1].receipt.result.value=='one committed result',retry.status=='claimed'
         "#).await;
         assert!(waited && retried);

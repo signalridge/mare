@@ -358,14 +358,14 @@ async fn follow_up_runs_after_the_current_turn() {
         wait_until(WAIT_SECS, "follow-up turn", || {
             let h = h.clone();
             async move {
-                let last: String = eval(&h, "local m = A:messages(nil); local l = m[#m]; return l.role .. ':' .. ((l.content[1] or {}).text or '')").await;
+                let last: String = eval(&h, "local m = A:messages(); local l = m[#m]; return l.role .. ':' .. ((l.content[1] or {}).text or '')").await;
                 last == "assistant:follow answer" && !h.is_busy().await
             }
         })
         .await;
         let order: String = eval(
             &h,
-            r#"local t = {} for _, m in ipairs(A:messages(nil)) do if m.role == "user" then t[#t + 1] = m.content[1].text end end
+            r#"local t = {} for _, m in ipairs(A:messages()) do if m.role == "user" then t[#t + 1] = m.content[1].text end end
                return table.concat(t, "|")"#,
         )
         .await;
@@ -636,14 +636,14 @@ async fn a_request_interrupted_by_a_crash_is_retried_with_the_same_id_and_counte
                mare.crash.begin = function(fp) local n = orig(fp) FP, CRASHES = fp, n return n end"#,
         )
         .await;
-        let pending: String = eval(&h, "local p = A:pending_request(nil) return p and p.id or ''").await;
+        let pending: String = eval(&h, "local p = A:pending_request() return p and p.id or ''").await;
         assert_eq!(pending, id, "resume picks up the interrupted request");
-        let res: String = eval(&h, "local r = A:continue(nil) return tostring(r.error)").await;
+        let res: String = eval(&h, "local r = A:continue() return tostring(r.error)").await;
         assert_eq!(res, "nil", "the retry succeeded");
         let (fp, crashes): (String, i64) = eval(&h, "return FP, CRASHES").await;
         assert_eq!(fp, format!("req:{id}"), "the retry reuses the request id");
         assert_eq!(crashes, 1, "the crash counts toward the limit");
-        let path: String = eval(&h, "return S:info(nil).path").await;
+        let path: String = eval(&h, "return S:info().path").await;
         h.shutdown().await;
         let raw = std::fs::read_to_string(path).unwrap();
         assert!(raw.contains(r#""kind":"agent/request-aborted""#), "the interrupted attempt is recorded");

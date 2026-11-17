@@ -397,7 +397,7 @@ async fn lua_agent_prompt_and_llm_request_validate_and_forward_to_all_providers(
                     count = { type = "integer", minimum = 1 },
                 },
             }
-            local bad_agent = A:prompt(nil, "hi", { output_schema = { type = "bogus" } })
+            local bad_agent = A:prompt("hi", { output_schema = { type = "bogus" } })
             local bad_llm = LLM:stream({
                 model = assert(LLM:resolve("openai/gpt-6.1-terra")),
                 messages = { { role = "user", content = { { type = "text", text = "hi" } } } },
@@ -405,7 +405,7 @@ async fn lua_agent_prompt_and_llm_request_validate_and_forward_to_all_providers(
             }, function() end)
 
             LLM:set_model("openai/gpt-6.1-terra", { save = false })
-            local ok_openai = A:prompt(nil, "hi", { output_schema = schema })
+            local ok_openai = A:prompt("hi", { output_schema = schema })
 
             local function stream_one(ref)
                 return LLM:stream({

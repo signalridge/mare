@@ -318,7 +318,7 @@ async fn refused_image_submission_restores_text_and_attachment_for_retry() {
         t.idle().await;
         t.until("the image refusal", |s| s.contains("not sent: image veto")).await;
         assert_eq!(t.vt.editor_text(), "[Image #99] inspect [Image #1]\n\nnew draft [Image #2]");
-        let messages: String = eval(&t.vt.host, "return mare.json.encode(A:messages(nil))").await;
+        let messages: String = eval(&t.vt.host, "return mare.json.encode(A:messages())").await;
         assert!(!messages.contains("inspect"), "a refused draft must not enter conversation: {messages}");
         exec(&t.vt.host, "mare._veto = false").await;
         tokio::time::sleep(Duration::from_millis(200)).await;
@@ -330,7 +330,7 @@ async fn refused_image_submission_restores_text_and_attachment_for_retry() {
         let count: i64 = eval(
             &t.vt.host,
             r#"local n = 0
-            for _, m in ipairs(A:messages(nil)) do
+            for _, m in ipairs(A:messages()) do
                 for _, b in ipairs(type(m.content) == "table" and m.content or {}) do
                     if b.type == "image" then n = n + 1; assert(b.data and #b.data > 0) end
                 end
@@ -356,7 +356,7 @@ async fn failed_queued_image_submission_restores_old_and_new_drafts_for_every_se
             let mut t=Term::new(json!([{"text":"accepted retry"}]),100,32).await;
             expose(&t.vt.host);
             exec(&t.vt.host,r#"
-                A:append(nil,{role='user',content={{type='text',text='session seed'}}})
+                A:append({role='user',content={{type='text',text='session seed'}}})
                 local initial_tx,initial_rx=mare.task.channel()
                 local initial_release,initial_wait=mare.task.channel()
                 local queue_tx,queue_rx=mare.task.channel()
@@ -373,7 +373,7 @@ async fn failed_queued_image_submission_restores_old_and_new_drafts_for_every_se
             "#).await;
             t.submit("held initial turn").await;
             exec(&t.vt.host,"INITIAL_RX:recv()").await;
-            let path:String=eval(&t.vt.host,"return S:info(nil).path").await;
+            let path:String=eval(&t.vt.host,"return S:info().path").await;
             let image=t._env.cwd.join("draft.png");
             std::fs::write(&image,TINY_PNG).unwrap();
             t.vt.type_str("[Image #99] old draft ");
@@ -388,7 +388,7 @@ async fn failed_queued_image_submission_restores_old_and_new_drafts_for_every_se
             std::fs::write(&path,b"replacement journal").unwrap();
             exec(&t.vt.host,"QUEUE_RELEASE:send(true)").await;
             t.until_vt("both draft owners restored",|t|t.vt.editor_text()=="[Image #99] old draft [Image #1]\n\nnew draft [Image #2]").await;
-            let queued:i64=eval(&t.vt.host,"return #A:queued(nil).follow+#A:queued(nil).steer").await;
+            let queued:i64=eval(&t.vt.host,"return #A:queued().follow+#A:queued().steer").await;
             assert_eq!(queued,0,"failed queue write must not create hidden accepted input");
             std::fs::remove_file(&path).unwrap();
             std::fs::rename(&backup,&path).unwrap();
@@ -399,7 +399,7 @@ async fn failed_queued_image_submission_restores_old_and_new_drafts_for_every_se
             t.key(KeyCode::End,Modifiers::NONE);
             t.key(KeyCode::Enter,Modifiers::NONE);
             t.idle().await;
-            let count:i64=eval(&t.vt.host,"local n=0;for _,m in ipairs(A:messages(nil)) do for _,b in ipairs(m.content or {}) do if b.type=='image' then n=n+1 end end end;return n").await;
+            let count:i64=eval(&t.vt.host,"local n=0;for _,m in ipairs(A:messages()) do for _,b in ipairs(m.content or {}) do if b.type=='image' then n=n+1 end end end;return n").await;
             assert_eq!(count,2,"the original and newer attachment both survive refusal and retry");
         }
     }).await
@@ -430,7 +430,7 @@ async fn deleting_the_actual_restored_image_marker_does_not_bind_to_lookalike_pr
         t.ended=t.vt.turns_ended();
         t.key(KeyCode::Enter,Modifiers::NONE);
         t.idle().await;
-        let count:i64=eval(&t.vt.host,"local n=0;for _,m in ipairs(A:messages(nil)) do for _,b in ipairs(m.content or {}) do if b.type=='image' then n=n+1 end end end;return n").await;
+        let count:i64=eval(&t.vt.host,"local n=0;for _,m in ipairs(A:messages()) do for _,b in ipairs(m.content or {}) do if b.type=='image' then n=n+1 end end end;return n").await;
         assert_eq!(count,0,"ordinary image-like prose must never inherit a deleted attachment");
     }).await
 }
@@ -459,7 +459,7 @@ async fn restored_image_uses_a_fresh_marker_when_the_editor_counter_is_still_zer
         t.ended=t.vt.turns_ended();
         t.key(KeyCode::Enter,Modifiers::NONE);
         t.idle().await;
-        let count:i64=eval(&t.vt.host,"local n=0;for _,m in ipairs(A:messages(nil)) do for _,b in ipairs(m.content or {}) do if b.type=='image' then n=n+1 end end end;return n").await;
+        let count:i64=eval(&t.vt.host,"local n=0;for _,m in ipairs(A:messages()) do for _,b in ipairs(m.content or {}) do if b.type=='image' then n=n+1 end end end;return n").await;
         assert_eq!(count,0,"restored attachment identity must never bind either existing literal marker");
     }).await
 }
@@ -493,7 +493,7 @@ async fn deleting_real_image_element_after_inserting_same_literal_sends_no_image
             r#"
             local n=0
             local txt=""
-            for _,m in ipairs(A:messages(nil)) do
+            for _,m in ipairs(A:messages()) do
                 for _,b in ipairs(m.content or {}) do
                     if b.type=='image' then n=n+1 end
                     if b.type=='text' and m.role=='user' then txt=b.text end
@@ -536,7 +536,7 @@ async fn kill_and_yank_preserves_image_attachment_across_submit_and_undo_does_no
         t.key(KeyCode::Enter, Modifiers::NONE);
         t.idle().await;
 
-        let encoded: String = eval(&t.vt.host, "return mare.json.encode(A:messages(nil))").await;
+        let encoded: String = eval(&t.vt.host, "return mare.json.encode(A:messages())").await;
         let msgs: Value = serde_json::from_str(&encoded).unwrap();
         let user_images = |idx: usize| -> Vec<Value> {
             msgs.as_array().unwrap().iter().filter(|m| m["role"] == "user").nth(idx).unwrap()["content"]
@@ -561,7 +561,7 @@ async fn kill_and_yank_preserves_image_attachment_across_submit_and_undo_does_no
             t.key(KeyCode::Enter, Modifiers::NONE);
             t.idle().await;
 
-            let encoded: String = eval(&t.vt.host, "return mare.json.encode(A:messages(nil))").await;
+            let encoded: String = eval(&t.vt.host, "return mare.json.encode(A:messages())").await;
             let msgs: Value = serde_json::from_str(&encoded).unwrap();
             let imgs: Vec<Value> =
                 msgs.as_array().unwrap().iter().filter(|m| m["role"] == "user").nth(turn).unwrap()["content"]
@@ -613,7 +613,7 @@ async fn repeated_yank_and_cross_submit_yank_preserve_full_image_data() {
         t.key(KeyCode::Enter, Modifiers::NONE);
         t.idle().await;
 
-        let encoded: String = eval(&t.vt.host, "return mare.json.encode(A:messages(nil))").await;
+        let encoded: String = eval(&t.vt.host, "return mare.json.encode(A:messages())").await;
         let msgs: Value = serde_json::from_str(&encoded).unwrap();
         let user_msgs: Vec<&Value> = msgs.as_array().unwrap().iter().filter(|m| m["role"] == "user").collect();
         assert_eq!(user_msgs.len(), 3, "{encoded}");

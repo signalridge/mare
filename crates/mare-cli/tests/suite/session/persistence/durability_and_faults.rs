@@ -291,7 +291,7 @@ async fn every_entry_is_written_exactly_once() {
         h.prompt("one", json!({})).await.unwrap();
         h.prompt("two", json!({})).await.unwrap();
         expose(&h);
-        let path: String = eval(&h, "return S:info(nil).path").await;
+        let path: String = eval(&h, "return S:info().path").await;
         h.shutdown().await;
         let ids: Vec<String> = std::fs::read_to_string(&path)
             .unwrap()
@@ -393,7 +393,7 @@ async fn persistence_fault_stops_all_tools_until_missing_records_are_rewritten()
         exec(&h, "FAIL = false").await;
         let res = h.prompt("second", json!({})).await.unwrap();
         assert!(res["error"].is_null(), "{res}");
-        let path: String = eval(&h, "return S:info(nil).path").await;
+        let path: String = eval(&h, "return S:info().path").await;
         h.shutdown().await;
         let msgs: Vec<Value> = std::fs::read_to_string(&path)
             .unwrap()
@@ -460,7 +460,7 @@ async fn multibyte_prompt_crossing_changes_turn_cap_persists_cleanly() {
         let res = h.prompt(&prompt, json!({})).await.unwrap();
         assert!(res["error"].is_null(), "unexpected error: {res}");
         assert_eq!(res["text"], "done", "{res}");
-        let path: String = eval(&h, "return S:info(nil).path").await;
+        let path: String = eval(&h, "return S:info().path").await;
         h.shutdown().await;
         let entries: Vec<serde_json::Value> =
             std::fs::read_to_string(&path).unwrap().lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
@@ -518,7 +518,7 @@ async fn non_utf8_object_key_is_rejected_and_lossy_value_persists_with_warning()
                local ok1, err1 = sess:record("test/bytes", { raw = "ab\228\184" }, { sync = true })
                local ok2, err2 = sess:record("test/bad_key", { ["k\228\184"] = "v" }, { sync = true })
                local ok3, err3 = sess:record("test/nan", { n = 0/0 }, { sync = true })
-               return ok1 == true, err1 and tostring(err1) or nil, ok2 == true, err2 and tostring(err2) or nil, ok3 == true, err3 and tostring(err3) or nil, S:info(nil).path"#,
+               return ok1 == true, err1 and tostring(err1) or nil, ok2 == true, err2 and tostring(err2) or nil, ok3 == true, err3 and tostring(err3) or nil, S:info().path"#,
         )
         .await;
         assert!(bad_val_ok, "non-UTF-8 value must persist lossily instead of failing: {bad_val_err:?}");
@@ -583,7 +583,7 @@ async fn valid_complete_session_records_roundtrip_entry_by_entry() {
                }
                local ok1, err1 = sess:record("test/full-1", payload1, { sync = true })
                local ok2, err2 = sess:record("test/full-2", payload2, { sync = true })
-               return ok1 == true, err1, ok2 == true, err2, S:info(nil).path"#,
+               return ok1 == true, err1, ok2 == true, err2, S:info().path"#,
         )
         .await;
         assert!(ok1, "record 1 failed: {err1:?}");
@@ -685,7 +685,7 @@ async fn tool_result_with_non_utf8_bytes_saves_resumes_and_emits_warning() {
         assert!(res["error"].is_null(), "unexpected error: {res}");
         assert_eq!(res["text"], "turn 1 done", "{res}");
 
-        let path: String = eval(&h, "return S:info(nil).path").await;
+        let path: String = eval(&h, "return S:info().path").await;
         h.shutdown().await;
 
         let entries = mare_store::read_entries(std::path::Path::new(&path)).unwrap();
@@ -735,7 +735,7 @@ async fn oversized_session_record_exceeding_node_budget_is_rejected_without_pers
                    big[i] = 1
                end
                local ok, err = sess:record("test/oversized", { items = big }, { sync = true })
-               return ok == true, err and tostring(err) or nil, S:info(nil).path"#,
+               return ok == true, err and tostring(err) or nil, S:info().path"#,
         )
         .await;
         assert!(!ok, "oversized session write exceeding HISTORY_LOSSLESS_MAX_NODES must fail");

@@ -22,7 +22,7 @@ async fn custom_sync_record_is_durable_and_disabled_sessions_refuse_it() {
         expose(&h);
         let path: String = eval(
             &h,
-            "assert(S:record(nil, 'sync-probe', { revision = 1 }, { sync = true })); assert(#S:records(nil, 'sync-probe') == 1); return S:info(nil).path",
+            "assert(S:record('sync-probe', { revision = 1 }, { sync = true })); assert(#S:records('sync-probe') == 1); return S:info().path",
         )
         .await;
         assert!(std::fs::read_to_string(path).unwrap().contains("sync-probe"));
@@ -32,7 +32,7 @@ async fn custom_sync_record_is_durable_and_disabled_sessions_refuse_it() {
         expose(&h);
         let (ok, count): (bool, usize) = eval(
             &h,
-            "local ok, err = S:record(nil, 'sync-probe', {}, { sync = true }); assert(err); return ok == true, #S:records(nil, 'sync-probe')",
+            "local ok, err = S:record('sync-probe', {}, { sync = true }); assert(err); return ok == true, #S:records('sync-probe')",
         )
         .await;
         assert!(!ok);
@@ -52,7 +52,7 @@ async fn failed_custom_sync_record_is_not_published() {
         expose(&h);
         let (ok, count): (bool, usize) = eval(
             &h,
-            "local ok, err = S:record(nil, 'failed-sync', {}, { sync = true }); assert(err); return ok == true, #S:records(nil, 'failed-sync')",
+            "local ok, err = S:record('failed-sync', {}, { sync = true }); assert(err); return ok == true, #S:records('failed-sync')",
         )
         .await;
         assert!(!ok);
@@ -85,14 +85,14 @@ async fn readonly_custom_sync_record_never_acknowledges_or_publishes() {
             mare.ui.notify = function() end
             mare.ui.confirm = function() return true end
             mare.ui.select = function() return 2 end
-            assert(S:load(nil, PATH))
-            assert(S:info(nil).readonly)
+            assert(S:load(PATH))
+            assert(S:info().readonly)
             "#,
         )
         .await;
         let (ok, count): (bool, usize) = eval(
             &h,
-            "local ok, err = S:record(nil, 'readonly-sync', {}, { sync = true }); assert(err); return ok == true, #S:records(nil, 'readonly-sync')",
+            "local ok, err = S:record('readonly-sync', {}, { sync = true }); assert(err); return ok == true, #S:records('readonly-sync')",
         )
         .await;
         assert!(!ok);
@@ -112,12 +112,12 @@ async fn custom_record_owner_options_reject_stale_session_or_generation() {
         let (wrote_ok, read_len, stale_write, stale_read): (bool, usize, bool, bool) = eval(
             &h,
             r#"
-            local info = S:info(nil)
+            local info = S:info()
             local owner = { session_id = info.id, generation = info.generation }
-            assert(S:record(nil, 'owned', { step = 1 }, { persist = true, sync = true, session_id = owner.session_id, generation = owner.generation }))
-            local rows = assert(S:records(nil, 'owned', owner))
-            local w_ok, w_err = S:record(nil, 'owned', { step = 2 }, { sync = true, session_id = owner.session_id, generation = 'stale' })
-            local r_rows, r_err = S:records(nil, 'owned', { session_id = owner.session_id, generation = 'stale' })
+            assert(S:record('owned', { step = 1 }, { persist = true, sync = true, session_id = owner.session_id, generation = owner.generation }))
+            local rows = assert(S:records('owned', owner))
+            local w_ok, w_err = S:record('owned', { step = 2 }, { sync = true, session_id = owner.session_id, generation = 'stale' })
+            local r_rows, r_err = S:records('owned', { session_id = owner.session_id, generation = 'stale' })
             return true, #rows, (w_ok == nil and type(w_err) == 'string'), (r_rows == nil and type(r_err) == 'string')
             "#,
         )

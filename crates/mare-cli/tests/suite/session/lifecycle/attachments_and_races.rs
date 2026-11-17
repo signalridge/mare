@@ -16,7 +16,7 @@ async fn cancelled_fork_does_not_mutate_original_images() {
         let (finished, entered, image_type): (bool, bool, String) = eval(
             &h,
             r#"
-            local entries = S:entries(nil)
+            local entries = S:entries()
             local message
             for _, e in ipairs(entries) do
                 if e.type == 'message' and e.message.role == 'user' then message = e.message; break end
@@ -31,7 +31,7 @@ async fn cancelled_fork_does_not_mutate_original_images() {
                 return { write = function(_, ...) WRITE_WAITING = true; mare.task.sleep(500); return stage:write(...) end,
                          close = function() return stage:close() end }
             end
-            local finished = mare.task.timeout(80, function() S:fork(nil, nil, true) end)
+            local finished = mare.task.timeout(80, function() S:fork(nil, true) end)
             mare.store.reserve_staging_attachments = reserve
             return finished, WRITE_WAITING, images[1].type
         "#,
@@ -52,7 +52,7 @@ async fn fork_path_collision_never_changes_existing_session_attachments() {
         expose(&h);
         let image = json!([{ "type":"image", "mime":"image/png", "data":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC" }]);
         h.prompt("IMAGE", json!({"images":image})).await.unwrap();
-        let old: String = eval(&h, "return S:info(nil).path").await;
+        let old: String = eval(&h, "return S:info().path").await;
         let dir = std::path::Path::new(&old).parent().unwrap();
         let collision = dir.join("collision_known123.jsonl");
         let body = "{\"type\":\"session\",\"version\":2,\"id\":\"existing\"}\n";
@@ -65,7 +65,7 @@ async fn fork_path_collision_never_changes_existing_session_attachments() {
             r#"
             local date = mare.date
             mare.date = function() return 'collision' end
-            local ok, err = pcall(S.fork, S, nil, nil, true, {id='known123'})
+            local ok, err = pcall(S.fork, S, nil, true, {id='known123'})
             mare.date = date
             return ok, tostring(err)
         "#,
@@ -88,7 +88,7 @@ async fn fork_moves_staged_image_attachments_and_can_resume_them() {
         let h = env.host().faux(json!([{ "text": "SEED" }])).build().await;
         expose(&h);
         h.prompt("IMAGE", json!({"images":[{"type":"image", "mime":"image/png", "data":data}]})).await.unwrap();
-        let fork_path: String = eval(&h, "S:fork(nil, nil, true); return S:info(nil).path").await;
+        let fork_path: String = eval(&h, "S:fork(nil, true); return S:info().path").await;
         h.shutdown().await;
         let body = std::fs::read_to_string(&fork_path).unwrap();
         assert!(!body.contains(data) && body.contains("attachment"), "{body}");
@@ -102,8 +102,8 @@ async fn fork_moves_staged_image_attachments_and_can_resume_them() {
         let restored: String = eval(
             &h,
             r#"
-            S:load(nil, FORK_PATH)
-            for _, m in ipairs(A:messages(nil)) do
+            S:load(FORK_PATH)
+            for _, m in ipairs(A:messages()) do
                 for _, b in ipairs(m.content or {}) do if b.type == 'image' then return b.data end end
             end
             return 'missing'
@@ -123,7 +123,7 @@ async fn aborting_fork_task_releases_its_staging_directory() {
         let h = env.host().faux(json!([{ "text": "SEED" }, { "text": "NEXT" }])).build().await;
         expose(&h);
         h.prompt("IMAGE", json!({"images":[{"type":"image", "mime":"image/png", "data":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC"}]})).await.unwrap();
-        let (id, path): (String, String) = eval(&h, "return S:info(nil).id, S:info(nil).path").await;
+        let (id, path): (String, String) = eval(&h, "return S:info().id, S:info().path").await;
         let (entered, switching, after): (bool, bool, String) = eval(&h, r#"
             WRITE_WAITING = false
             local reserve = mare.store.reserve_staging_attachments
@@ -132,12 +132,12 @@ async fn aborting_fork_task_releases_its_staging_directory() {
                 return { write = function(_, ...) WRITE_WAITING = true; mare.task.sleep(500); return stage:write(...) end,
                          close = function() return stage:close() end }
             end
-            local task = mare.task.spawn(function() S:fork(nil, nil, true) end)
+            local task = mare.task.spawn(function() S:fork(nil, true) end)
             while not WRITE_WAITING do mare.task.sleep(5) end
             task:abort()
             pcall(task.wait, task)
             mare.store.reserve_staging_attachments = reserve
-            return WRITE_WAITING, S:switching(nil), S:info(nil).id
+            return WRITE_WAITING, S:switching(), S:info().id
         "#).await;
         assert!(entered && !switching);
         assert_eq!(after, id);
@@ -157,7 +157,7 @@ async fn fork_rejects_an_existing_orphan_attachment_directory() {
         h.prompt("IMAGE", json!({"images":[{"type":"image", "mime":"image/png", "data":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC"}]}))
             .await
             .unwrap();
-        let old: String = eval(&h, "return S:info(nil).path").await;
+        let old: String = eval(&h, "return S:info().path").await;
         let dir = std::path::Path::new(&old).parent().unwrap();
         let collision = dir.join("orphan_known123.jsonl");
         let attachments = dir.join("orphan_known123.attachments");
@@ -168,7 +168,7 @@ async fn fork_rejects_an_existing_orphan_attachment_directory() {
             r#"
             local date = mare.date
             mare.date = function() return 'orphan' end
-            local ok, err = pcall(S.fork, S, nil, nil, true, {id='known123'})
+            local ok, err = pcall(S.fork, S, nil, true, {id='known123'})
             mare.date = date
             return ok, tostring(err)
         "#,
@@ -192,7 +192,7 @@ async fn concurrent_agent_context_replacement_invalidates_prepared_switch() {
         let h = env.host().faux(json!([{ "text": "SEED" }, { "text": "AFTER" }])).build().await;
         expose(&h);
         h.prompt("BEFORE", json!({})).await.unwrap();
-        let old_id: String = eval(&h, "return S:info(nil).id").await;
+        let old_id: String = eval(&h, "return S:info().id").await;
         global(&h, "TARGET", target.to_string_lossy().to_string());
         exec(&h, r#"
             READ_WAITING = false
@@ -201,13 +201,13 @@ async fn concurrent_agent_context_replacement_invalidates_prepared_switch() {
         "#).await;
         let loader = h.clone();
         let loading = tokio::task::spawn_local(async move {
-            eval::<(bool, String)>(&loader, "local ok, e = pcall(S.load, S, nil, TARGET); return ok, tostring(e)").await
+            eval::<(bool, String)>(&loader, "local ok, e = pcall(S.load, S, TARGET); return ok, tostring(e)").await
         });
         wait_until(5, "target read", || { let h = h.clone(); async move { eval::<bool>(&h, "return READ_WAITING").await } }).await;
-        exec(&h, "A:set_messages(nil, {{role='user', content={{type='text', text='REPLACEMENT'}}}})").await;
+        exec(&h, "A:set_messages({{role='user', content={{type='text', text='REPLACEMENT'}}}})").await;
         let (ok, err) = loading.await.unwrap();
         assert!(!ok && err.contains("agent") && err.contains("changed"), "{err}");
-        let (id, messages): (String, String) = eval(&h, "return S:info(nil).id, mare.json.encode(A:messages(nil))").await;
+        let (id, messages): (String, String) = eval(&h, "return S:info().id, mare.json.encode(A:messages())").await;
         assert_eq!(id, old_id);
         assert!(messages.contains("REPLACEMENT") && !messages.contains("TARGET"), "{messages}");
         assert_eq!(std::fs::read_to_string(target).unwrap(), target_before);
@@ -219,8 +219,8 @@ async fn concurrent_agent_context_replacement_invalidates_prepared_switch() {
 async fn agent_state_mutation_invalidates_prepared_switch() {
     local(async {
         for (field, mutation) in [
-            ("messages", "A:messages(nil)[1].content[1].text = 'MUTATED'"),
-            ("queue", "A:edit_queued(nil, A:queued(nil).follow[1].id, 'MUTATED')"),
+            ("messages", "A:messages()[1].content[1].text = 'MUTATED'"),
+            ("queue", "A:edit_queued(A:queued().follow[1].id, 'MUTATED')"),
         ] {
             let env = TestEnv::new().await;
             let target = env.write_session("in-place-race.jsonl", &[msg("m1", None, "user", "TARGET")]);
@@ -228,8 +228,8 @@ async fn agent_state_mutation_invalidates_prepared_switch() {
             let h = env.host().faux(json!([{ "text": "SEED" }])).build().await;
             expose(&h);
             h.prompt("BEFORE", json!({})).await.unwrap();
-            exec(&h, "A:set_queued(nil, {follow={{id='queued-id',text='QUEUED'}}})").await;
-            let id: String = eval(&h, "return S:info(nil).id").await;
+            exec(&h, "A:set_queued({follow={{id='queued-id',text='QUEUED'}}})").await;
+            let id: String = eval(&h, "return S:info().id").await;
             global(&h, "TARGET", target.to_string_lossy().to_string());
             exec(&h, r#"
                 local entered_tx,entered_rx=mare.task.channel()
@@ -240,15 +240,15 @@ async fn agent_state_mutation_invalidates_prepared_switch() {
             "#).await;
             let loader = h.clone();
             let loading = tokio::task::spawn_local(async move {
-                eval::<(bool, String)>(&loader, "local ok, e = pcall(S.load, S, nil, TARGET); return ok, tostring(e)").await
+                eval::<(bool, String)>(&loader, "local ok, e = pcall(S.load, S, TARGET); return ok, tostring(e)").await
             });
             exec(&h,"READ_READY:recv()").await;
             exec(&h, mutation).await;
             exec(&h,"READ_RELEASE:send(true)").await;
             let (ok, err) = loading.await.unwrap();
             assert!(!ok && err.contains("agent") && err.contains("changed"), "{field}: {err}");
-            assert_eq!(eval::<String>(&h, "return S:info(nil).id").await, id);
-            let state: String = eval(&h, if field == "messages" { "return mare.json.encode(A:messages(nil))" } else { "return mare.json.encode(A:queued(nil))" }).await;
+            assert_eq!(eval::<String>(&h, "return S:info().id").await, id);
+            let state: String = eval(&h, if field == "messages" { "return mare.json.encode(A:messages())" } else { "return mare.json.encode(A:queued())" }).await;
             assert!(state.contains("MUTATED"), "{field}: {state}");
             assert_eq!(std::fs::read(target).unwrap(), original);
             h.shutdown().await;
@@ -265,8 +265,8 @@ async fn in_place_session_entry_mutation_invalidates_prepared_switch() {
         let h = env.host().faux(json!([{ "text": "SEED" }])).build().await;
         expose(&h);
         h.prompt("BEFORE", json!({})).await.unwrap();
-        exec(&h, "ENTRIES = S:entries(nil); ENTRIES[1].race_marker = {value='ORIGINAL'}").await;
-        let id: String = eval(&h, "return S:info(nil).id").await;
+        exec(&h, "ENTRIES = S:entries(); ENTRIES[1].race_marker = {value='ORIGINAL'}").await;
+        let id: String = eval(&h, "return S:info().id").await;
         global(&h, "TARGET", target.to_string_lossy().to_string());
         exec(&h, r#"
             READ_WAITING = false
@@ -275,14 +275,14 @@ async fn in_place_session_entry_mutation_invalidates_prepared_switch() {
         "#).await;
         let loader = h.clone();
         let loading = tokio::task::spawn_local(async move {
-            eval::<(bool, String)>(&loader, "local ok, e = pcall(S.load, S, nil, TARGET); return ok, tostring(e)").await
+            eval::<(bool, String)>(&loader, "local ok, e = pcall(S.load, S, TARGET); return ok, tostring(e)").await
         });
         wait_until(5, "target read", || { let h = h.clone(); async move { eval::<bool>(&h, "return READ_WAITING").await } }).await;
         exec(&h, "ENTRIES[1].race_marker.value = 'MUTATED'").await;
         let (ok, err) = loading.await.unwrap();
         assert!(!ok && err.contains("active session changed"), "{err}");
-        assert_eq!(eval::<String>(&h, "return S:info(nil).id").await, id);
-        assert_eq!(eval::<String>(&h, "return S:entries(nil)[1].race_marker.value").await, "MUTATED");
+        assert_eq!(eval::<String>(&h, "return S:info().id").await, id);
+        assert_eq!(eval::<String>(&h, "return S:entries()[1].race_marker.value").await, "MUTATED");
         assert_eq!(std::fs::read(target).unwrap(), original);
         h.shutdown().await;
     }).await
@@ -297,7 +297,7 @@ async fn yielding_agent_method_lookup_cannot_cross_publication_boundary() {
         let h = env.host().faux(json!([{ "text": "SEED" }, { "text": "AFTER" }])).build().await;
         expose(&h);
         h.prompt("BEFORE", json!({})).await.unwrap();
-        let (id, old_path): (String, String) = eval(&h, "return S:info(nil).id, S:info(nil).path").await;
+        let (id, old_path): (String, String) = eval(&h, "return S:info().id, S:info().path").await;
         global(&h, "TARGET", target.to_string_lossy().to_string());
         exec(&h, r#"
             READ_WAITING = false
@@ -306,7 +306,7 @@ async fn yielding_agent_method_lookup_cannot_cross_publication_boundary() {
         "#).await;
         let loader = h.clone();
         let loading = tokio::task::spawn_local(async move {
-            eval::<(bool, String)>(&loader, "local ok, e = pcall(S.load, S, nil, TARGET); return ok, tostring(e)").await
+            eval::<(bool, String)>(&loader, "local ok, e = pcall(S.load, S, TARGET); return ok, tostring(e)").await
         });
         wait_until(5, "target read", || { let h = h.clone(); async move { eval::<bool>(&h, "return READ_WAITING").await } }).await;
         exec(&h, r#"
@@ -319,10 +319,10 @@ async fn yielding_agent_method_lookup_cannot_cross_publication_boundary() {
         let (ok, err) = loading.await.unwrap();
         exec(&h, "setmetatable(A, nil); A.adopt_session = ORIGINAL_ADOPT").await;
         assert!(!ok && err.contains("yield"), "{err}");
-        assert_eq!(eval::<String>(&h, "return S:info(nil).id").await, id);
+        assert_eq!(eval::<String>(&h, "return S:info().id").await, id);
         assert_eq!(std::fs::read(target).unwrap(), original);
         assert!(h.prompt("CONTINUED", json!({})).await.is_err());
-        assert!(eval::<bool>(&h, "return S:switching(nil)").await);
+        assert!(eval::<bool>(&h, "return S:switching()").await);
         h.shutdown().await;
         assert!(!std::fs::read_to_string(old_path).unwrap().contains("CONTINUED"));
     }).await
@@ -336,7 +336,7 @@ async fn reloading_current_session_rejects_path_replaced_during_read() {
         let h = env.host().faux(json!([{ "text": "OLD" }])).build().await;
         expose(&h);
         h.prompt("BEFORE", json!({})).await.unwrap();
-        let (id, path, messages): (String, String, String) = eval(&h, "return S:info(nil).id, S:info(nil).path, mare.json.encode(A:messages(nil))").await;
+        let (id, path, messages): (String, String, String) = eval(&h, "return S:info().id, S:info().path, mare.json.encode(A:messages())").await;
         global(&h, "TARGET", path.clone());
         exec(&h, r#"
             READ_WAITING = false
@@ -345,7 +345,7 @@ async fn reloading_current_session_rejects_path_replaced_during_read() {
         "#).await;
         let loader = h.clone();
         let loading = tokio::task::spawn_local(async move {
-            eval::<(bool, String)>(&loader, "local ok, e = pcall(S.load, S, nil, TARGET); return ok, tostring(e)").await
+            eval::<(bool, String)>(&loader, "local ok, e = pcall(S.load, S, TARGET); return ok, tostring(e)").await
         });
         wait_until(5, "target read", || { let h = h.clone(); async move { eval::<bool>(&h, "return READ_WAITING").await } }).await;
         let moved = format!("{path}.moved");
@@ -354,8 +354,8 @@ async fn reloading_current_session_rejects_path_replaced_during_read() {
         std::fs::write(&path, replacement).unwrap();
         let (ok, err) = loading.await.unwrap();
         assert!(!ok && err.contains("file changed"), "{err}");
-        assert_eq!(eval::<String>(&h, "return S:info(nil).id").await, id);
-        assert_eq!(eval::<String>(&h, "return mare.json.encode(A:messages(nil))").await, messages);
+        assert_eq!(eval::<String>(&h, "return S:info().id").await, id);
+        assert_eq!(eval::<String>(&h, "return mare.json.encode(A:messages())").await, messages);
         assert_eq!(std::fs::read(&path).unwrap(), replacement);
         h.shutdown().await;
     }).await
@@ -371,7 +371,7 @@ async fn loading_another_session_rejects_replaced_target_or_lock() {
             let h = env.host().faux(json!([{ "text": "OLD" }])).build().await;
             expose(&h);
             h.prompt("BEFORE", json!({})).await.unwrap();
-            let old_id: String = eval(&h, "return S:info(nil).id").await;
+            let old_id: String = eval(&h, "return S:info().id").await;
             global(&h, "TARGET", target.to_string_lossy().to_string());
             exec(
                 &h,
@@ -389,7 +389,7 @@ async fn loading_another_session_rejects_replaced_target_or_lock() {
             .await;
             let loader = h.clone();
             let loading = tokio::task::spawn_local(async move {
-                eval::<(bool, String)>(&loader, "local ok, e = pcall(S.load, S, nil, TARGET); return ok, tostring(e)")
+                eval::<(bool, String)>(&loader, "local ok, e = pcall(S.load, S, TARGET); return ok, tostring(e)")
                     .await
             });
             wait_until(5, "target read", || {
@@ -403,7 +403,7 @@ async fn loading_another_session_rejects_replaced_target_or_lock() {
             std::fs::write(&path, b"replacement").unwrap();
             let (ok, err) = loading.await.unwrap();
             assert!(!ok && err.contains("file changed"), "lock={replace_lock}: {err}");
-            assert_eq!(eval::<String>(&h, "return S:info(nil).id").await, old_id);
+            assert_eq!(eval::<String>(&h, "return S:info().id").await, old_id);
             assert_eq!(std::fs::read(&path).unwrap(), b"replacement");
             h.shutdown().await;
         }
@@ -422,7 +422,7 @@ async fn fork_rejects_target_or_lock_replaced_during_revision_check() {
             let h = env.host().faux(json!([{ "text": "OLD" }])).build().await;
             expose(&h);
             h.prompt("BEFORE", json!({})).await.unwrap();
-            let (id, old_path): (String, String) = eval(&h, "return S:info(nil).id, S:info(nil).path").await;
+            let (id, old_path): (String, String) = eval(&h, "return S:info().id, S:info().path").await;
             global(&h, "REPLACE_LOCK", replace_lock);
             global(&h, "REPLACEMENT", replacement_path.to_string_lossy().to_string());
             let (ok, error, replaced): (bool, String, String) = eval(
@@ -445,7 +445,7 @@ async fn fork_rejects_target_or_lock_replaced_during_revision_check() {
                     end
                     return original(...)
                 end
-                local ok, err = pcall(S.fork, S, nil, nil, true)
+                local ok, err = pcall(S.fork, S, nil, true)
                 A.check_session_revision = original
                 mare.store.open = open
                 return ok, tostring(err), replaced or ''
@@ -455,7 +455,7 @@ async fn fork_rejects_target_or_lock_replaced_during_revision_check() {
             assert!(!ok && error.contains("file changed"), "lock={replace_lock}: {error}");
             assert!(!replaced.is_empty());
             assert_eq!(std::fs::read(replaced).unwrap(), b"replacement");
-            assert_eq!(eval::<String>(&h, "return S:info(nil).id").await, id);
+            assert_eq!(eval::<String>(&h, "return S:info().id").await, id);
             assert!(h.prompt("AFTER", json!({})).await.is_ok());
             assert!(std::fs::read_to_string(old_path).unwrap().contains("AFTER"));
             h.shutdown().await;
@@ -491,10 +491,10 @@ async fn fork_target_replaced_during_adoption_poison_barrier_blocks_turns() {
                 mare.fs.rename(target, target .. '.moved')
                 mare.fs.rename(REPLACEMENT, target)
             end
-            local ok, err = pcall(S.fork, S, nil, nil, true)
+            local ok, err = pcall(S.fork, S, nil, true)
             A.adopt_session = original
             mare.store.open = open
-            return ok, tostring(err), S:switching(nil), target
+            return ok, tostring(err), S:switching(), target
         "#,
         )
         .await;
@@ -516,9 +516,9 @@ async fn fork_of_reloaded_persisted_image_refuses_a_path_hydrated_attachment() {
         let (source, ok, error): (String, bool, String) = eval(
             &h,
             r#"
-            local source = S:info(nil).path
-            S:load(nil, source)
-            local ok, err = pcall(S.fork, S, nil, nil, true)
+            local source = S:info().path
+            S:load(source)
+            local ok, err = pcall(S.fork, S, nil, true)
             return source, ok, tostring(err)
         "#,
         ).await;

@@ -10,7 +10,7 @@ async fn cancelled_fork_during_attachment_preparation_keeps_old_session() {
         expose(&h);
         let img = json!([{ "type": "image", "mime": "image/png", "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC" }]);
         h.prompt("IMAGE", json!({"images":img})).await.unwrap();
-        let (id, path): (String, String) = eval(&h, "return S:info(nil).id, S:info(nil).path").await;
+        let (id, path): (String, String) = eval(&h, "return S:info().id, S:info().path").await;
         let dir = std::path::Path::new(&path).parent().unwrap();
         let count = || {
             std::fs::read_dir(dir)
@@ -47,10 +47,10 @@ async fn cancelled_fork_during_attachment_preparation_keeps_old_session() {
                          close = function() return stage:close() end }
             end
             local winner = mare.task.select(
-                function() S:fork(nil, nil, true) end,
+                function() S:fork(nil, true) end,
                 function()
                     assert(read_rx:recv())
-                    assert(not WRITE_WAITING and S:switching(nil))
+                    assert(not WRITE_WAITING and S:switching())
                     assert(entered_rx:try_recv() == nil)
                     assert(release_tx:send(true))
                     assert(entered_rx:recv())
@@ -61,7 +61,7 @@ async fn cancelled_fork_during_attachment_preparation_keeps_old_session() {
             local finished = winner == 1
             mare.store.read_fork_snapshot = read
             mare.store.reserve_staging_attachments = reserve
-            return finished, WRITE_WAITING, S:switching(nil), S:info(nil).id
+            return finished, WRITE_WAITING, S:switching(), S:info().id
         "#,
         )
         .await;
@@ -98,24 +98,24 @@ async fn cancelled_fork_during_full_history_read_preserves_loaded_session() {
             .await;
         expose(&h);
         global(&h, "TARGET", path.to_string_lossy().to_string());
-        exec(&h, "S:load(nil, TARGET)").await;
+        exec(&h, "S:load(TARGET)").await;
         let (id, old_messages): (String, String) =
-            eval(&h, "return S:info(nil).id, mare.json.encode(A:messages(nil))").await;
+            eval(&h, "return S:info().id, mare.json.encode(A:messages())").await;
         let (finished, entered, switching): (bool, bool, bool) = eval(
             &h,
             r#"
             READ_WAITING = false
             local read = mare.store.read_fork_snapshot
             mare.store.read_fork_snapshot = function(...) READ_WAITING = true; mare.task.sleep(500); return read(...) end
-            local finished = mare.task.timeout(40, function() S:fork(nil, nil, true) end)
+            local finished = mare.task.timeout(40, function() S:fork(nil, true) end)
             mare.store.read_fork_snapshot = read
-            return finished, READ_WAITING, S:switching(nil)
+            return finished, READ_WAITING, S:switching()
         "#,
         )
         .await;
         assert!(!finished && entered && !switching, "finished={finished}, entered={entered}, switching={switching}");
         let (after_id, messages): (String, String) =
-            eval(&h, "return S:info(nil).id, mare.json.encode(A:messages(nil))").await;
+            eval(&h, "return S:info().id, mare.json.encode(A:messages())").await;
         assert_eq!((after_id, messages), (id, old_messages));
         assert_eq!(h.prompt("NEXT", json!({})).await.unwrap()["text"], "AFTER");
         h.shutdown().await;
@@ -146,7 +146,7 @@ async fn fork_uses_its_observed_snapshot_after_source_path_replacement() {
             expose(&h);
             global(&h, "TARGET", path.to_string_lossy().to_string());
             global(&h, "REPLACEMENT", replacement.to_string_lossy().to_string());
-            exec(&h, "S:load(nil, TARGET)").await;
+            exec(&h, "S:load(TARGET)").await;
             if stage == "before" {
                 std::fs::rename(&path, path.with_extension("moved")).unwrap();
                 std::fs::rename(&replacement, &path).unwrap();
@@ -172,7 +172,7 @@ async fn fork_uses_its_observed_snapshot_after_source_path_replacement() {
             "#,
             )
             .await;
-            let fork_path: String = eval(&h, "S:fork(nil, nil, true); return S:info(nil).path").await;
+            let fork_path: String = eval(&h, "S:fork(nil, true); return S:info().path").await;
             let forked = std::fs::read_to_string(fork_path).unwrap();
             if stage == "before" {
                 assert!(forked.contains("REPLACED") && !forked.contains("ORIGINAL"), "{forked}");
@@ -214,7 +214,7 @@ async fn partial_fork_rechecks_source_at_publication() {
                 if replace_lock { mare_store::lock_path(&path) } else { path.clone() }.to_string_lossy().to_string(),
             );
             global(&h, "REPLACEMENT", replacement.to_string_lossy().to_string());
-            exec(&h, "S:load(nil, TARGET)").await;
+            exec(&h, "S:load(TARGET)").await;
             let (ok, error, fork_path): (bool, String, String) = eval(
                 &h,
                 r#"
@@ -228,9 +228,9 @@ async fn partial_fork_rechecks_source_at_publication() {
                     end
                     return check(...)
                 end
-                local ok, err = pcall(S.fork, S, nil, nil, true)
+                local ok, err = pcall(S.fork, S, nil, true)
                 A.check_session_revision = check
-                return ok, tostring(err), S:info(nil).path
+                return ok, tostring(err), S:info().path
             "#,
             )
             .await;
@@ -268,7 +268,7 @@ async fn expanding_partial_history_cannot_overwrite_a_new_session() {
         exec(
             &h,
             r#"
-            S:load(nil, TARGET)
+            S:load(TARGET)
             WAITING = false
             local read = mare.store.read_snapshot
             mare.store.read_snapshot = function(...)
@@ -282,7 +282,7 @@ async fn expanding_partial_history_cannot_overwrite_a_new_session() {
         .await;
         let worker = h.clone();
         let expanding = tokio::task::spawn_local(async move {
-            eval::<(bool, String)>(&worker, "local ok, e = pcall(S.entries, S, nil); return ok, tostring(e)").await
+            eval::<(bool, String)>(&worker, "local ok, e = pcall(S.entries, S); return ok, tostring(e)").await
         });
         wait_until(5, "partial history read", || {
             let h = h.clone();
@@ -290,9 +290,9 @@ async fn expanding_partial_history_cannot_overwrite_a_new_session() {
         })
         .await;
         let (switched, new_id): (bool, String) =
-            eval(&h, "local ok = pcall(S.new, S, nil); return ok, S:info(nil).id").await;
+            eval(&h, "local ok = pcall(S.new, S); return ok, S:info().id").await;
         let (expanded, _) = expanding.await.unwrap();
-        let after: String = eval(&h, "return S:info(nil).id").await;
+        let after: String = eval(&h, "return S:info().id").await;
         assert!(!switched || !expanded || after == new_id, "history expansion overwrote the new session");
         h.shutdown().await;
     })
@@ -320,7 +320,7 @@ async fn partial_fork_uses_the_snapshot_if_source_changes_after_read() {
         exec(
             &h,
             r#"
-            S:load(nil, TARGET)
+            S:load(TARGET)
             WAITING = false
             local release, wait = mare.task.channel()
             FORK_RELEASE = release
@@ -334,10 +334,10 @@ async fn partial_fork_uses_the_snapshot_if_source_changes_after_read() {
         "#,
         )
         .await;
-        let id: String = eval(&h, "return S:info(nil).id").await;
+        let id: String = eval(&h, "return S:info().id").await;
         let worker = h.clone();
         let forking = tokio::task::spawn_local(async move {
-            eval::<(bool, String)>(&worker, "local ok, e = pcall(S.fork, S, nil, nil, true); return ok, tostring(e)")
+            eval::<(bool, String)>(&worker, "local ok, e = pcall(S.fork, S, nil, true); return ok, tostring(e)")
                 .await
         });
         wait_until(5, "fork source read", || {
@@ -350,7 +350,7 @@ async fn partial_fork_uses_the_snapshot_if_source_changes_after_read() {
         exec(&h, "FORK_RELEASE:send(true)").await;
         let (ok, error) = forking.await.unwrap();
         assert!(ok, "{error}");
-        let (fork_id, fork_path): (String, String) = eval(&h, "return S:info(nil).id, S:info(nil).path").await;
+        let (fork_id, fork_path): (String, String) = eval(&h, "return S:info().id, S:info().path").await;
         assert_ne!(fork_id, id);
         let forked = std::fs::read_to_string(fork_path).unwrap();
         assert!(forked.contains("ORIGINAL") && forked.contains("ANSWER"), "{forked}");
@@ -384,7 +384,7 @@ async fn partial_fork_retires_source_and_contains_retirement_failures() {
                 .await;
             expose(&h);
             global(&h, "TARGET", path.to_string_lossy().to_string());
-            exec(&h, "S:load(nil, TARGET)").await;
+            exec(&h, "S:load(TARGET)").await;
             let append = mode == "append";
             let close = mode == "close" || mode == "both";
             let fail_discard = mode == "both";
@@ -404,9 +404,9 @@ async fn partial_fork_retires_source_and_contains_retirement_failures() {
                 r#"
                 local check = A.check_session_revision
                 A.check_session_revision = function(...) FAIL_RETIRE(); return check(...) end
-                local ok, err = pcall(S.fork, S, nil, nil, true)
+                local ok, err = pcall(S.fork, S, nil, true)
                 A.check_session_revision = check
-                return ok, tostring(err), S:switching(nil), S:info(nil).path or '', tostring(mare.task.session_error())
+                return ok, tostring(err), S:switching(), S:info().path or '', tostring(mare.task.session_error())
             "#,
             )
             .await;
@@ -455,9 +455,9 @@ async fn cancelling_partial_history_expansion_keeps_the_live_session() {
         let h = env.host().config(json!({"plugins":{"usage":{"enabled":false}}})).build().await;
         expose(&h);
         global(&h, "TARGET", path.to_string_lossy().to_string());
-        exec(&h, "S:load(nil, TARGET)").await;
+        exec(&h, "S:load(TARGET)").await;
         let (id, messages): (String, String) =
-            eval(&h, "return S:info(nil).id, mare.json.encode(A:messages(nil))").await;
+            eval(&h, "return S:info().id, mare.json.encode(A:messages())").await;
         let (finished, count): (bool, i64) = eval(
             &h,
             r#"
@@ -467,14 +467,14 @@ async fn cancelling_partial_history_expansion_keeps_the_live_session() {
                 mare.task.sleep(200)
                 return table.unpack(result, 1, result.n)
             end
-            local finished = mare.task.timeout(40, function() S:entries(nil) end)
+            local finished = mare.task.timeout(40, function() S:entries() end)
             mare.store.read_snapshot = read
-            return finished, #S:entries(nil)
+            return finished, #S:entries()
         "#,
         )
         .await;
         assert!(!finished && count >= 4);
-        let after: (String, String) = eval(&h, "return S:info(nil).id, mare.json.encode(A:messages(nil))").await;
+        let after: (String, String) = eval(&h, "return S:info().id, mare.json.encode(A:messages())").await;
         assert_eq!(after, (id, messages));
         h.shutdown().await;
     })
@@ -506,18 +506,18 @@ async fn partial_readonly_fork_expands_history_but_copies_only_its_completed_sna
         expose(&h);
         fake_ui(&h).await;
         global(&h, "TARGET", path.to_string_lossy().to_string());
-        exec(&h, "mare.ui.select = function() return 2 end; S:load(nil, TARGET)").await;
+        exec(&h, "mare.ui.select = function() return 2 end; S:load(TARGET)").await;
         let (before, expanded, has_m1, forked, fork_path): (String, String, bool, String, String) = eval(
             &h,
             r#"
-            local before = mare.json.encode(A:messages(nil))
-            local entries = S:entries(nil)
+            local before = mare.json.encode(A:messages())
+            local entries = S:entries()
             local has_m1 = false
             for _, entry in ipairs(entries) do if entry.id == 'm1' then has_m1 = true end end
-            local expanded = mare.json.encode(A:messages(nil))
-            local ok, err = pcall(S.fork, S, nil, nil, true)
+            local expanded = mare.json.encode(A:messages())
+            local ok, err = pcall(S.fork, S, nil, true)
             assert(ok, tostring(err))
-            return before, expanded, has_m1, mare.json.encode(A:messages(nil)), S:info(nil).path
+            return before, expanded, has_m1, mare.json.encode(A:messages()), S:info().path
         "#,
         )
         .await;
@@ -553,15 +553,15 @@ async fn readonly_history_uses_bound_snapshot_after_source_replacement() {
         expose(&h);
         fake_ui(&h).await;
         global(&h, "TARGET", path.to_string_lossy().to_string());
-        exec(&h, "mare.ui.select = function() return 2 end; S:load(nil, TARGET)").await;
+        exec(&h, "mare.ui.select = function() return 2 end; S:load(TARGET)").await;
         h.prompt("MEMORY PROMPT", json!({})).await.unwrap();
-        let before: (String, String, String) = eval(&h, "return S:info(nil).id, S:leaf(nil), mare.json.encode(A:messages(nil))").await;
+        let before: (String, String, String) = eval(&h, "return S:info().id, S:leaf(), mare.json.encode(A:messages())").await;
         let replacement = std::fs::read_to_string(&path).unwrap().replace("ORIGINAL", "FORGED").replace("LATEST", "FORGED LATEST");
         std::fs::rename(&path, path.with_extension("moved")).unwrap();
         std::fs::write(&path, replacement).unwrap();
         let (ok, history, id, leaf, messages): (bool, String, String, String, String) = eval(&h, r#"
-            local ok, err = pcall(S.entries, S, nil)
-            return ok, ok and mare.json.encode(err) or tostring(err), S:info(nil).id, S:leaf(nil), mare.json.encode(A:messages(nil))
+            local ok, err = pcall(S.entries, S)
+            return ok, ok and mare.json.encode(err) or tostring(err), S:info().id, S:leaf(), mare.json.encode(A:messages())
         "#).await;
         assert!(ok && history.contains("ORIGINAL") && !history.contains("FORGED"), "{history}");
         assert_eq!((id, leaf, messages), before);
@@ -597,10 +597,10 @@ async fn readonly_partial_fork_uses_a_fresh_snapshot_after_source_replacement() 
         expose(&h);
         fake_ui(&h).await;
         global(&h, "TARGET", path.to_string_lossy().to_string());
-        exec(&h, "mare.ui.select = function() return 2 end; S:load(nil, TARGET)").await;
-        assert!(eval::<bool>(&h, "return S:info(nil).readonly == true").await);
+        exec(&h, "mare.ui.select = function() return 2 end; S:load(TARGET)").await;
+        assert!(eval::<bool>(&h, "return S:info().readonly == true").await);
         // Expanding the view does not replace the source observation used by the fork.
-        exec(&h, "S:entries(nil)").await;
+        exec(&h, "S:entries()").await;
         exec(
             &h,
             r#"
@@ -623,8 +623,8 @@ async fn readonly_partial_fork_uses_a_fresh_snapshot_after_source_replacement() 
         let (ok, error, reads, fork_path): (bool, String, i64, String) = eval(
             &h,
             r#"
-            local ok, result = pcall(S.fork, S, nil, nil, true)
-            return ok, tostring(result), FORK_READS, S:info(nil).path
+            local ok, result = pcall(S.fork, S, nil, true)
+            return ok, tostring(result), FORK_READS, S:info().path
         "#,
         )
         .await;
@@ -676,7 +676,7 @@ async fn initial_locked_fork_reads_a_fresh_snapshot_without_the_writer_lock() {
             format!("{}.commit", mare_store::lock_path(&path).display()),
         )
         .unwrap();
-        let fork_path: String = eval(&h, "S:load(nil, TARGET); return S:info(nil).path").await;
+        let fork_path: String = eval(&h, "S:load(TARGET); return S:info().path").await;
         let forked = std::fs::read_to_string(fork_path).unwrap();
         assert!(forked.contains("FORGED") && forked.contains("m2"), "{forked}");
         assert!(!forked.contains("LATEST"), "the incomplete tail must not be copied: {forked}");
@@ -722,13 +722,13 @@ async fn locked_damaged_source_hides_fork_and_refuses_to_fork() {
         "#,
         )
         .await;
-        eval::<()>(&h, "S:load(nil, TARGET)").await;
+        eval::<()>(&h, "S:load(TARGET)").await;
         let (items, readonly): (String, bool) =
-            eval(&h, "return table.concat(MENU_ITEMS, ', '), S:info(nil).readonly").await;
+            eval(&h, "return table.concat(MENU_ITEMS, ', '), S:info().readonly").await;
         assert_eq!(items, "View read-only");
         assert!(readonly);
         let (ok, error): (bool, String) =
-            eval(&h, "local ok, err = pcall(S.fork, S, nil, nil, true); return ok, tostring(err)").await;
+            eval(&h, "local ok, err = pcall(S.fork, S, nil, true); return ok, tostring(err)").await;
         assert!(!ok && error.contains("damaged"), "{error}");
         assert!(std::fs::read_to_string(&path).unwrap().contains("invalid json"));
         h.shutdown().await;
@@ -776,9 +776,9 @@ async fn partial_fork_does_not_carry_shell_directory_from_the_incomplete_tail() 
             r#"
             local last = ''
             C:on('session/loaded', function(e) last = e.shell_cwd or '' end)
-            S:load(nil, TARGET)
+            S:load(TARGET)
             local loaded = last
-            S:fork(nil, nil, true)
+            S:fork(nil, true)
             return loaded, last
         "#,
         )
@@ -786,7 +786,7 @@ async fn partial_fork_does_not_carry_shell_directory_from_the_incomplete_tail() 
         assert_eq!(load_cwd, shell.to_string_lossy());
         assert_eq!(fork_cwd, other.to_string_lossy());
         h.prompt("check the shell directory", json!({})).await.unwrap();
-        let messages: String = eval(&h, "return mare.json.encode(A:messages(nil))").await;
+        let messages: String = eval(&h, "return mare.json.encode(A:messages())").await;
         let messages: serde_json::Value = serde_json::from_str(&messages).unwrap();
         let result = messages.as_array().unwrap().iter().find(|m| m["role"] == "tool_result").unwrap();
         assert_eq!(result["is_error"], false, "{result}");

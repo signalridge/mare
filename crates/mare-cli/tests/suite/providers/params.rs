@@ -777,7 +777,7 @@ async fn explicit_plan_and_global_effort_persist_across_restart_resume_and_model
             -- Activating plan scope must affect active effort without leaking into S.model_recs.
             LLM:set_active_scope("plan")
             assert(LLM:effort() == "high" and LLM:global_effort() == "low")
-            local turn = A:prompt(nil, "create session file while plan active")
+            local turn = A:prompt("create session file while plan active")
             assert(not turn.error, tostring(turn.error))
 
             -- Switch to Model B: explicit "all modes" selection persists both plan and global.
@@ -796,7 +796,7 @@ async fn explicit_plan_and_global_effort_persist_across_restart_resume_and_model
                 and st.scoped_model_params.plan["openai/gpt-6.1-terra"].effort == "high"
                 and st.model_params["anthropic/claude-sonnet-5-5"].effort == "high"
                 and st.scoped_model_params.plan["anthropic/claude-sonnet-5-5"].effort == "high"
-            return S:info(nil).path, ok
+            return S:info().path, ok
             "#,
         )
         .await;

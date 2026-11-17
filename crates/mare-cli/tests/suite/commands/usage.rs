@@ -17,7 +17,7 @@ async fn side_request_usage_is_restored_from_the_session_log() {
             local result = L:complete(nil, { purpose = "btw", messages = {
                 { role = "user", content = { { type = "text", text = "side request" } } } }, tools = {} })
             assert(result.stop_reason == "stop")
-            return S:info(nil).path, mare.json.encode(U:totals())"#,
+            return S:info().path, mare.json.encode(U:totals())"#,
         )
         .await;
         h.shutdown().await;
@@ -60,7 +60,7 @@ async fn side_usage_follows_its_anchor_when_forking_and_survives_resume() {
         global(&h, "U", h.service_table("usage").unwrap());
         exec(
             &h,
-            r#"local info = S:info(nil)
+            r#"local info = S:info()
             assert(info.leaf == nil)
             C:emit("llm/usage", { session_id = info.id, purpose = "btw", provider = "faux", model = "faux/echo",
                 usage = { input = 77, output = 3 } })"#,
@@ -69,7 +69,7 @@ async fn side_usage_follows_its_anchor_when_forking_and_survives_resume() {
         h.prompt("first question", json!({})).await.unwrap();
         exec(
             &h,
-            r#"local info = S:info(nil)
+            r#"local info = S:info()
             C:emit("llm/usage", { session_id = info.id, at = info.leaf, purpose = "btw",
                 provider = "faux", model = "faux/echo", usage = { input = 111, output = 1 } })"#,
         )
@@ -78,22 +78,22 @@ async fn side_usage_follows_its_anchor_when_forking_and_survives_resume() {
         let (original_path, fork_path, before, navigated, after): (String, String, i64, i64, i64) = eval(
             &h,
             r#"
-            local info = S:info(nil)
+            local info = S:info()
             C:emit("llm/usage", { session_id = info.id, at = info.leaf, purpose = "compact",
                 provider = "faux", model = "faux/echo", usage = { input = 222, output = 2 } })
             local before = U:totals().side_requests
             local before_id, first_answer
-            for _, e in ipairs(S:entries(nil)) do
+            for _, e in ipairs(S:entries()) do
                 local m = e.message
                 if m and m.role == "user" and m.content[1].text == "second question" then before_id = e.id end
                 if m and m.role == "assistant" and m.content[1].text == "first answer" then first_answer = e.id end
             end
             assert(before_id and first_answer)
-            S:set_leaf(nil, first_answer)
+            S:set_leaf(first_answer)
             local navigated = U:totals().side_requests
-            S:set_leaf(nil, info.leaf)
-            S:fork(nil, before_id)
-            return info.path, S:info(nil).path, before, navigated, U:totals().side_requests"#,
+            S:set_leaf(info.leaf)
+            S:fork(before_id)
+            return info.path, S:info().path, before, navigated, U:totals().side_requests"#,
         )
         .await;
         assert_eq!((before, navigated, after), (3, 3, 2));
@@ -116,7 +116,7 @@ async fn side_usage_follows_its_anchor_when_forking_and_survives_resume() {
         expose(&h);
         global(&h, "U", h.service_table("usage").unwrap());
         global(&h, "FORK_PATH", fork_path);
-        exec(&h, "S:load(nil, FORK_PATH)").await;
+        exec(&h, "S:load(FORK_PATH)").await;
         assert_eq!(eval::<i64>(&h, "return U:totals().side_requests").await, 2);
         h.shutdown().await;
     })
@@ -135,8 +135,8 @@ async fn a_late_side_usage_event_is_not_attributed_to_the_new_session() {
         exec(
             &h,
             r#"
-            local old_id = S:info(nil).id
-            S:new(nil)
+            local old_id = S:info().id
+            S:new()
             C:emit("llm/usage", { session_id = old_id, purpose = "btw", provider = "faux", model = "faux/echo",
                 usage = { input = 123, output = 4 } })"#,
         )
@@ -144,7 +144,7 @@ async fn a_late_side_usage_event_is_not_attributed_to_the_new_session() {
         let (requests, side, path, warning): (i64, i64, String, String) = eval(
             &h,
             r#"
-            local info, totals = S:info(nil), U:totals()
+            local info, totals = S:info(), U:totals()
             return totals.requests, totals.side_requests, tostring(info.path), table.concat(N, "\n")"#,
         )
         .await;
@@ -171,7 +171,7 @@ async fn failed_side_usage_write_retries_warns_and_allows_session_exit() {
             S.record = function(...) CALLS = CALLS + 1; return record(...) end"#,
         )
         .await;
-        let planned: String = eval(&h, "return S:info(nil).planned").await;
+        let planned: String = eval(&h, "return S:info().planned").await;
         let path = std::path::Path::new(&planned);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let lock = std::fs::OpenOptions::new()
@@ -183,19 +183,19 @@ async fn failed_side_usage_write_retries_warns_and_allows_session_exit() {
         lock.try_lock().unwrap();
         exec(
             &h,
-            r#"local info = S:info(nil)
+            r#"local info = S:info()
             C:emit("llm/usage", { session_id = info.id, purpose = "btw", provider = "faux", model = "faux/echo",
                 usage = { input = 77, output = 3 } })"#,
         )
         .await;
         let (side, warning, id): (i64, String, String) =
-            eval(&h, "return U:totals().side_requests, table.concat(N, '\\n'), S:info(nil).id").await;
+            eval(&h, "return U:totals().side_requests, table.concat(N, '\\n'), S:info().id").await;
         assert_eq!(side, 1, "usage remains visible in memory");
         assert!(warning.contains("Usage was not saved and will be lost"), "{warning}");
         assert_eq!(eval::<i64>(&h, "return CALLS").await, 2, "one retry follows the failed append");
         assert!(!path.exists(), "a failed write must not create a session file");
-        exec(&h, "S:new(nil)").await;
-        assert_ne!(eval::<String>(&h, "return S:info(nil).id").await, id, "the warning must not block exit");
+        exec(&h, "S:new()").await;
+        assert_ne!(eval::<String>(&h, "return S:info().id").await, id, "the warning must not block exit");
         drop(lock);
         h.shutdown().await;
     })
@@ -220,10 +220,10 @@ async fn transient_side_usage_write_failure_retries_once_without_duplicate() {
                 if CALLS == 1 then return nil, "temporary write failure" end
                 return record(...)
             end
-            local info = S:info(nil)
+            local info = S:info()
             C:emit("llm/usage", { session_id = info.id, purpose = "btw", provider = "faux", model = "faux/echo",
                 usage = { input = 77, output = 3 } })
-            return CALLS, U:totals().side_requests, S:info(nil).path, table.concat(N, "\n")"#,
+            return CALLS, U:totals().side_requests, S:info().path, table.concat(N, "\n")"#,
         )
         .await;
         assert_eq!((calls, side), (2, 1));
@@ -245,7 +245,7 @@ async fn ephemeral_side_usage_stays_in_memory_without_a_session_file() {
         global(&h, "U", h.service_table("usage").unwrap());
         exec(
             &h,
-            r#"local info = S:info(nil)
+            r#"local info = S:info()
             C:emit("llm/usage", { session_id = info.id, purpose = "btw", provider = "faux", model = "faux/echo",
                 usage = { input = 77, output = 3 } })"#,
         )
@@ -253,7 +253,7 @@ async fn ephemeral_side_usage_stays_in_memory_without_a_session_file() {
         let (side, path, records): (i64, String, i64) = eval(
             &h,
             r#"
-            return U:totals().side_requests, tostring(S:info(nil).path), #S:records(nil, "usage/side-v1")"#,
+            return U:totals().side_requests, tostring(S:info().path), #S:records("usage/side-v1")"#,
         )
         .await;
         assert_eq!((side, path.as_str(), records), (1, "nil", 0));
@@ -299,8 +299,8 @@ async fn read_only_side_usage_does_not_write_to_the_locked_session() {
         exec(
             &h,
             r#"mare.ui.select = function() return 2 end
-            S:load(nil, PATH)
-            local info = S:info(nil)
+            S:load(PATH)
+            local info = S:info()
             assert(info.readonly)
             C:emit("llm/usage", { session_id = info.id, purpose = "btw", provider = "faux", model = "faux/echo",
                 usage = { input = 77, output = 3 } })"#,
@@ -343,7 +343,7 @@ async fn side_usage_counts_returned_failed_attempt_and_fallback_once_each() {
             local result = L:complete(nil, { model = L:resolve(nil, "side-first/m"), purpose = "btw",
                 messages = { { role = "user", content = { { type = "text", text = "question" } } } }, tools = {} })
             assert(result.stop_reason == "stop")
-            return S:info(nil).path, U:totals().side_requests, U:totals().input - before"#,
+            return S:info().path, U:totals().side_requests, U:totals().input - before"#,
         )
         .await;
         assert_eq!((side, input), (2, 303));

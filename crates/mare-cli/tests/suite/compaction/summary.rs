@@ -24,14 +24,14 @@ async fn the_most_recent_user_message_is_kept_and_truncated_to_the_budget() {
                for i = 1, 6 do
                    msgs[#msgs + 1] = { role = "assistant", content = { { type = "text", text = "step " .. i } } }
                end
-               A:set_messages(nil, msgs)"#,
+               A:set_messages(msgs)"#,
         )
         .await;
         global(&h, "K", h.service_table("compact").unwrap());
         let (ok, kept, tokens): (bool, String, i64) = eval(
             &h,
             r#"local ok = K:run()
-               for _, m in ipairs(A:messages(nil)) do
+               for _, m in ipairs(A:messages()) do
                    if m.role == "user" and not m.compaction then
                        local t = m.content[1].text
                        return ok == true, t, mare.text.tokens(t)
@@ -79,11 +79,11 @@ async fn mid_turn_compaction_puts_the_summary_last() {
                    DONE = true
                    assert(K:run(nil, { reason = "overflow" }))
                    local roles = {}
-                   for _, m in ipairs(A:messages(nil)) do
+                   for _, m in ipairs(A:messages()) do
                        roles[#roles + 1] = m.compaction and "summary" or m.role
                    end
                    ORDER = table.concat(roles, ",")
-                   return table.copy(A:messages(nil))
+                   return table.copy(A:messages())
                end, { priority = -10 })"#,
         )
         .await;
@@ -92,7 +92,7 @@ async fn mid_turn_compaction_puts_the_summary_last() {
         let (order, purposes): (String, String) = eval(&h, "return ORDER, table.concat(PURPOSES, ',')").await;
         assert_eq!(order, "user,summary", "the turn's prompt kept before the summary, nothing after it");
         assert_eq!(purposes, "agent,compact,agent");
-        let kept: String = eval(&h, "return A:messages(nil)[1].content[1].text").await;
+        let kept: String = eval(&h, "return A:messages()[1].content[1].text").await;
         assert_eq!(kept, "go");
         h.shutdown().await;
         // the persisted compaction rebuilds the same context
@@ -101,7 +101,7 @@ async fn mid_turn_compaction_puts_the_summary_last() {
         let roles: String = eval(
             &h,
             r#"local roles = {}
-               for _, m in ipairs(A:messages(nil)) do roles[#roles + 1] = m.compaction and "summary" or m.role end
+               for _, m in ipairs(A:messages()) do roles[#roles + 1] = m.compaction and "summary" or m.role end
                return table.concat(roles, ",")"#,
         )
         .await;
@@ -121,7 +121,7 @@ async fn the_local_summary_merges_the_previous_summary_with_newer_messages() {
         expose(&h);
         exec(&h, &long_history(3)).await;
         // a trailing user message: the cut lands on it (no split turn, one request per run)
-        exec(&h, r#"local m = A:messages(nil) m[#m + 1] = { role = "user", content = { { type = "text", text = "TAIL-1" } } } A:set_messages(nil, m)"#).await;
+        exec(&h, r#"local m = A:messages() m[#m + 1] = { role = "user", content = { { type = "text", text = "TAIL-1" } } } A:set_messages(m)"#).await;
         global(&h, "L", h.service_table("llm").unwrap());
         exec(&h, RECORD_REQUESTS).await;
         global(&h, "K", h.service_table("compact").unwrap());
@@ -129,13 +129,13 @@ async fn the_local_summary_merges_the_previous_summary_with_newer_messages() {
         // newer messages after the first summary, then a second compaction
         exec(
             &h,
-            r#"local m = A:messages(nil)
+            r#"local m = A:messages()
                for i = 1, 3 do
                    m[#m + 1] = { role = "user", content = { { type = "text", text = ("NEW-%d "):format(i) .. string.rep("words ", 50) } } }
                    m[#m + 1] = { role = "assistant", content = { { type = "text", text = "ack" } } }
                end
                m[#m + 1] = { role = "user", content = { { type = "text", text = "TAIL-2" } } }
-               A:set_messages(nil, m)"#,
+               A:set_messages(m)"#,
         )
         .await;
         assert!(eval::<bool>(&h, "return K:run() == true").await);
@@ -145,7 +145,7 @@ async fn the_local_summary_merges_the_previous_summary_with_newer_messages() {
         assert!(second.contains("<previous-summary>") && second.contains("FIRST-SUMMARY"), "{second}");
         assert!(second.contains("NEW-1 "), "the newer messages are merged in");
         assert!(!second.contains("OLD-1 "), "what the previous summary covers is not resent: {second}");
-        let text: String = eval(&h, "return mare.json.encode(A:messages(nil))").await;
+        let text: String = eval(&h, "return mare.json.encode(A:messages())").await;
         assert!(text.contains("SECOND-SUMMARY"), "{text}");
         h.shutdown().await;
     })
@@ -153,7 +153,7 @@ async fn the_local_summary_merges_the_previous_summary_with_newer_messages() {
 }
 
 /// History: an earlier summary, then a tool call with a big result, then more turns.
-const TOOL_HISTORY: &str = r#"A:set_messages(nil, {
+const TOOL_HISTORY: &str = r#"A:set_messages({
     { role = "user", compaction = true, summary = "PREV-SUMMARY", content = { { type = "text", text = "<summary>PREV-SUMMARY</summary>" } } },
     { role = "user", content = { { type = "text", text = "list files" } } },
     { role = "assistant", content = { { type = "tool_call", id = "c1", name = "ls", arguments = { path = "OLD-ARGS" } } } },
@@ -178,7 +178,7 @@ async fn an_overlong_summary_request_drops_the_oldest_tool_call_together_with_it
         exec(&h, RECORD_REQUESTS).await;
         global(&h, "K", h.service_table("compact").unwrap());
         let (ok, text): (bool, String) =
-            eval(&h, "local ok = K:run(); return ok == true, mare.json.encode(A:messages(nil))").await;
+            eval(&h, "local ok = K:run(); return ok == true, mare.json.encode(A:messages())").await;
         assert!(ok, "the lossy summary still commits");
         let sent: Vec<String> = eval(&h, "return SENT").await;
         assert_eq!(sent.len(), 3);
@@ -231,7 +231,7 @@ async fn a_single_message_larger_than_the_window_fails_without_replacing() {
         expose(&h);
         exec(
             &h,
-            r#"A:set_messages(nil, {
+            r#"A:set_messages({
                 { role = "user", content = { { type = "text", text = "huge paste " .. string.rep("x", 420000) } } },
                 { role = "assistant", content = { { type = "text", text = "ok" } } },
                 { role = "user", content = { { type = "text", text = "next" } } },
@@ -241,7 +241,7 @@ async fn a_single_message_larger_than_the_window_fails_without_replacing() {
         .await;
         global(&h, "K", h.service_table("compact").unwrap());
         let (ok, err, n): (bool, String, i64) =
-            eval(&h, "local ok, err = K:run(); return ok == true, tostring(err), #A:messages(nil)").await;
+            eval(&h, "local ok, err = K:run(); return ok == true, tostring(err), #A:messages()").await;
         assert!(!ok);
         assert!(err.contains("tokens") && err.contains("window allows") && err.contains("nothing replaced"), "{err}");
         assert_eq!(n, 4, "history untouched");
@@ -264,7 +264,7 @@ async fn manual_compaction_with_no_cut_keeps_history_and_sends_no_request() {
         let (ok, err, before, after, requests): (bool, String, String, String, i64) = eval(
             &h,
             r#"
-            A:set_messages(nil, {
+            A:set_messages({
               { role = "user", content = { { type = "text", text = string.rep("hello ", 200) } } },
               { role = "assistant", content = { { type = "text", text = string.rep("answer ", 200) } } },
             })
@@ -294,14 +294,14 @@ async fn compacting_again_reuses_the_kept_messages_and_sends_the_previous_summar
         expose(&h);
         exec(&h, &long_history(3)).await;
         // Retained users stay verbatim; enough assistant content must be removed to pay for the summary.
-        exec(&h, r#"local m = A:messages(nil)
+        exec(&h, r#"local m = A:messages()
             for _, item in ipairs(m) do if item.role == "assistant" then item.content[1].text = string.rep("work ", 400) end end
-            A:set_messages(nil, m)"#).await;
-        exec(&h, r#"local m = A:messages(nil) m[#m + 1] = { role = "user", content = { { type = "text", text = "TAIL-1" } } } A:set_messages(nil, m)"#).await;
+            A:set_messages(m)"#).await;
+        exec(&h, r#"local m = A:messages() m[#m + 1] = { role = "user", content = { { type = "text", text = "TAIL-1" } } } A:set_messages(m)"#).await;
         global(&h, "L", h.service_table("llm").unwrap());
         exec(&h, RECORD_REQUESTS).await;
         global(&h, "K", h.service_table("compact").unwrap());
-        let kept = r#"local out = {} for _, m in ipairs(A:messages(nil)) do if m.preserved then out[#out + 1] = m.content[1].text:sub(1, 6) end end return table.concat(out, ",")"#;
+        let kept = r#"local out = {} for _, m in ipairs(A:messages()) do if m.preserved then out[#out + 1] = m.content[1].text:sub(1, 6) end end return table.concat(out, ",")"#;
         assert!(eval::<bool>(&h, "return K:run() == true").await);
         let first_kept: String = eval(&h, kept).await;
         assert_eq!(first_kept, "OLD-1 ,OLD-2 ,OLD-3 ", "recent user messages are kept verbatim");
@@ -309,10 +309,10 @@ async fn compacting_again_reuses_the_kept_messages_and_sends_the_previous_summar
         assert!(!again && err.contains("nothing to compact"), "{err}");
         assert_eq!(eval::<i64>(&h, "return #SENT").await, 1, "no model call for nothing new");
         assert_eq!(eval::<String>(&h, kept).await, first_kept, "the kept messages survive");
-        exec(&h, r#"local m = A:messages(nil)
+        exec(&h, r#"local m = A:messages()
             m[#m + 1] = { role = "assistant", content = { { type = "text", text = string.rep("work ", 400) } } }
             m[#m + 1] = { role = "user", content = { { type = "text", text = "TAIL-2" } } }
-            A:set_messages(nil, m)"#).await;
+            A:set_messages(m)"#).await;
         assert!(eval::<bool>(&h, "return K:run() == true").await);
         let second_kept: String = eval(&h, kept).await;
         assert_eq!(second_kept, "OLD-1 ,OLD-2 ,OLD-3 ,TAIL-1", "earlier kept messages compete again");
@@ -342,10 +342,10 @@ async fn a_compact_focus_reaches_the_turn_prefix_summary() {
         exec(&h, &long_history(2)).await;
         exec(
             &h,
-            r#"local m = A:messages(nil)
+            r#"local m = A:messages()
             m[#m + 1] = { role = "user", content = { { type = "text", text = "do the work" } } }
             for i = 1, 3 do m[#m + 1] = { role = "assistant", content = { { type = "text", text = "step " .. i } } } end
-            A:set_messages(nil, m)"#,
+            A:set_messages(m)"#,
         )
         .await;
         global(&h, "L", h.service_table("llm").unwrap());
@@ -372,7 +372,7 @@ async fn an_overlong_summary_request_trims_tool_results_before_dropping_anything
         let overflow = json!({ "error": "context length exceeded", "kind": "context_overflow", "retryable": false });
         let h = env.host().faux(json!([overflow, { "text": "## Summary\nS" }])).config(cfg).no_session().build().await;
         expose(&h);
-        exec(&h, r#"A:set_messages(nil, {
+        exec(&h, r#"A:set_messages({
             { role = "user", content = { { type = "text", text = "FIRST-REQUEST" } } },
             { role = "assistant", content = { { type = "tool_call", id = "c1", name = "ls", arguments = { path = "CALL-ARGS" } } } },
             { role = "tool_result", tool_call_id = "c1", content = { { type = "text", text = "RESULT-HEAD " .. string.rep("z", 9000) .. " RESULT-END" } } },
@@ -383,7 +383,7 @@ async fn an_overlong_summary_request_trims_tool_results_before_dropping_anything
         exec(&h, RECORD_REQUESTS).await;
         global(&h, "K", h.service_table("compact").unwrap());
         let (ok, text): (bool, String) =
-            eval(&h, "local ok = K:run() return ok == true, mare.json.encode(A:messages(nil))").await;
+            eval(&h, "local ok = K:run() return ok == true, mare.json.encode(A:messages())").await;
         assert!(ok);
         let sent: Vec<String> = eval(&h, "return SENT").await;
         assert_eq!(sent.len(), 2);
@@ -421,9 +421,9 @@ async fn summary_model_window_or_limit_failure_falls_back_to_current_model_and_r
         exec(&h, &long_history(3)).await;
         exec(
             &h,
-            r###"local m = A:messages(nil)
+            r###"local m = A:messages()
                m[#m + 1] = { role = "user", content = { { type = "text", text = "TAIL" } } }
-               A:set_messages(nil, m)
+               A:set_messages(m)
                MODELS, USAGES, MODE = {}, {}, "rate_limit"
                C:on("llm/usage", function(ev)
                    USAGES[#USAGES + 1] = { model = ev.model, purpose = ev.purpose, input = ev.usage and ev.usage.input }
@@ -452,7 +452,7 @@ async fn summary_model_window_or_limit_failure_falls_back_to_current_model_and_r
             &h,
             r#"local ok, err = K:run()
                local tot = U:totals()
-               return ok == true, tostring(err), MODELS, mare.json.encode(USAGES), tot and tot.input or 0, mare.json.encode(A:messages(nil))"#,
+               return ok == true, tostring(err), MODELS, mare.json.encode(USAGES), tot and tot.input or 0, mare.json.encode(A:messages())"#,
         )
         .await;
         assert!(ok, "fallback to current model must succeed: {err}");
@@ -472,9 +472,9 @@ async fn summary_model_window_or_limit_failure_falls_back_to_current_model_and_r
         exec(&h, &long_history(3)).await;
         let (ok2, err2, models2): (bool, String, Vec<String>) = eval(
             &h,
-            r#"local m = A:messages(nil)
+            r#"local m = A:messages()
                m[#m + 1] = { role = "user", content = { { type = "text", text = "TAIL2" } } }
-               A:set_messages(nil, m)
+               A:set_messages(m)
                MODELS, MODE = {}, "context_overflow"
                local ok, err = K:run()
                return ok == true, tostring(err), MODELS"#,
@@ -541,12 +541,12 @@ async fn summary_model_overload_or_missing_model_tries_current_then_global_fallb
                 eval::<(bool, String, Vec<String>, String)>(
                     &h,
                     &format!(
-                        r#"local m = A:messages(nil)
+                        r#"local m = A:messages()
                            m[#m + 1] = {{ role = "user", content = {{ {{ type = "text", text = "TAIL" }} }} }}
-                           A:set_messages(nil, m)
+                           A:set_messages(m)
                            MODELS, FAIL = {{}}, {fail}
                            local ok, err = K:run()
-                           return ok == true, tostring(err), MODELS, mare.json.encode(A:messages(nil))"#
+                           return ok == true, tostring(err), MODELS, mare.json.encode(A:messages())"#
                     ),
                 )
                 .await
@@ -624,11 +624,11 @@ async fn summary_model_overloaded_with_a_too_long_retry_after_still_hands_over()
         exec(&h, &long_history(3)).await;
         let (ok, err, models, text): (bool, String, Vec<String>, String) = eval(
             &h,
-            r#"local m = A:messages(nil)
+            r#"local m = A:messages()
                m[#m + 1] = { role = "user", content = { { type = "text", text = "TAIL" } } }
-               A:set_messages(nil, m)
+               A:set_messages(m)
                local ok, err = K:run()
-               return ok == true, tostring(err), MODELS, mare.json.encode(A:messages(nil))"#,
+               return ok == true, tostring(err), MODELS, mare.json.encode(A:messages())"#,
         )
         .await;
         assert!(ok, "a long Retry-After on an overloaded model must still fall back: {err}");
@@ -657,9 +657,9 @@ async fn filtered_summary_text_is_not_a_summary() {
         exec(&h, &long_history(3)).await;
         let (ok, err, models, text): (bool, String, Vec<String>, String) = eval(
             &h,
-            r#"local m = A:messages(nil)
+            r#"local m = A:messages()
                m[#m + 1] = { role = "user", content = { { type = "text", text = "TAIL" } } }
-               A:set_messages(nil, m)
+               A:set_messages(m)
                MODELS = {}
                L.complete = function(self, caller, req)
                    MODELS[#MODELS + 1] = req.model and req.model.ref or "nil"
@@ -667,7 +667,7 @@ async fn filtered_summary_text_is_not_a_summary() {
                        content = { { type = "text", text = "REFUSAL TEXT" } } }
                end
                local ok, err = K:run()
-               return ok == true, tostring(err), MODELS, mare.json.encode(A:messages(nil))"#,
+               return ok == true, tostring(err), MODELS, mare.json.encode(A:messages())"#,
         )
         .await;
         assert!(!ok && err.contains("filtered"), "a filtered answer must fail compaction: {err}");
@@ -698,9 +698,9 @@ async fn summary_model_policy_refusal_and_cancellation_do_not_fall_back() {
         exec(&h, &long_history(3)).await;
         exec(
             &h,
-            r#"local m = A:messages(nil)
+            r#"local m = A:messages()
                m[#m + 1] = { role = "user", content = { { type = "text", text = "TAIL" } } }
-               A:set_messages(nil, m)
+               A:set_messages(m)
                MODELS, KIND = {}, "policy"
                L.complete = function(self, caller, req)
                    MODELS[#MODELS + 1] = req.model and req.model.ref or "nil"
@@ -755,9 +755,9 @@ async fn summary_model_budget_failure_falls_back_to_current_model() {
         exec(&h, &long_history(3)).await;
         exec(
             &h,
-            r##"local m = A:messages(nil)
+            r##"local m = A:messages()
                m[#m + 1] = { role = "user", content = { { type = "text", text = "TAIL" } } }
-               A:set_messages(nil, m)
+               A:set_messages(m)
                MODELS = {}
                L.complete = function(self, caller, req)
                    MODELS[#MODELS + 1] = req.model and req.model.ref or "nil"
@@ -772,7 +772,7 @@ async fn summary_model_budget_failure_falls_back_to_current_model() {
         let (ok, err, models, text): (bool, String, Vec<String>, String) = eval(
             &h,
             r#"local ok, err = K:run()
-               return ok == true, tostring(err), MODELS, mare.json.encode(A:messages(nil))"#,
+               return ok == true, tostring(err), MODELS, mare.json.encode(A:messages())"#,
         )
         .await;
         assert!(ok, "budget failure on summary_model must fall back to current model: {err}");
@@ -807,9 +807,9 @@ async fn summary_model_quota_falls_back_to_current_model_despite_global_fallback
         exec(&h, &long_history(3)).await;
         exec(
             &h,
-            r###"local m = A:messages(nil)
+            r###"local m = A:messages()
                m[#m + 1] = { role = "user", content = { { type = "text", text = "TAIL" } } }
-               A:set_messages(nil, m)
+               A:set_messages(m)
                MODELS = {}
                L:register_provider(C, {
                    name = "testfb",
@@ -840,7 +840,7 @@ async fn summary_model_quota_falls_back_to_current_model_despite_global_fallback
         let (ok, err, models, text): (bool, String, Vec<String>, String) = eval(
             &h,
             r#"local ok, err = K:run()
-               return ok == true, tostring(err), MODELS, mare.json.encode(A:messages(nil))"#,
+               return ok == true, tostring(err), MODELS, mare.json.encode(A:messages())"#,
         )
         .await;
         assert!(ok, "quota on summary_model must fall back to current model, not global fallback: {err}");
@@ -876,9 +876,9 @@ async fn summary_model_long_retry_after_falls_back_to_current_model_via_real_llm
         exec(&h, &long_history(3)).await;
         exec(
             &h,
-            r###"local m = A:messages(nil)
+            r###"local m = A:messages()
                m[#m + 1] = { role = "user", content = { { type = "text", text = "TAIL" } } }
-               A:set_messages(nil, m)
+               A:set_messages(m)
                MODELS = {}
                local fp = L:provider(nil, "faux")
                fp.stream = function(req, sink)
@@ -902,7 +902,7 @@ async fn summary_model_long_retry_after_falls_back_to_current_model_via_real_llm
         let (ok, err, models, text): (bool, String, Vec<String>, String) = eval(
             &h,
             r#"local ok, err = K:run()
-               return ok == true, tostring(err), MODELS, mare.json.encode(A:messages(nil))"#,
+               return ok == true, tostring(err), MODELS, mare.json.encode(A:messages())"#,
         )
         .await;
         assert!(ok, "long Retry-After rate_limit must still fall back to current model: {err}");

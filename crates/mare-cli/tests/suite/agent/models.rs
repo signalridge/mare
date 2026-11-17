@@ -230,23 +230,23 @@ async fn media_support_checks_all_fields_across_nil_holes_and_video_flag() {
             &h,
             r#"
             -- `attachments` is nil here; content/images/videos must still be inspected (no ipairs nil-hole skip).
-            local r_content = A:prompt(nil, 'watch', {
+            local r_content = A:prompt('watch', {
                 content = { { type = 'video', url = 'https://example.com/clip.mp4' } },
             })
-            local r_images = A:prompt(nil, 'watch', {
+            local r_images = A:prompt('watch', {
                 images = { { kind = 'video', mime = 'video/mp4', data = 'AAAA' } },
             })
-            local r_videos = A:prompt(nil, 'watch', {
+            local r_videos = A:prompt('watch', {
                 videos = { { path = 'clip.mp4' } },
             })
-            local r_audio = A:prompt(nil, 'listen', {
+            local r_audio = A:prompt('listen', {
                 content = { { type = 'audio', mime = 'audio/pcm', data = 'AAAA' } },
             })
-            local ok_steer, r_steer = pcall(A.steer, A, nil, 'watch', {
+            local ok_steer, r_steer = pcall(A.steer, A, 'watch', {
                 content = { { type = 'video', url = 'https://example.com/clip.mp4' } },
             })
             assert(not ok_steer, 'steer with video must fail')
-            local ok_follow, r_follow = pcall(A.follow_up, A, nil, 'watch', {
+            local ok_follow, r_follow = pcall(A.follow_up, A, 'watch', {
                 images = { { mime = 'video/webm', data = 'AAAA' } },
             })
             assert(not ok_follow, 'follow_up with video must fail')
@@ -259,7 +259,7 @@ async fn media_support_checks_all_fields_across_nil_holes_and_video_flag() {
                 m.video = true
                 return m
             end
-            local r_flagged = A:prompt(nil, 'watch', {
+            local r_flagged = A:prompt('watch', {
                 content = { { type = 'video', url = 'https://example.com/clip.mp4' } },
             })
             llm.current = orig_current

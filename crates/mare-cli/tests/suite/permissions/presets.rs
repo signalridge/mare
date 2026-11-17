@@ -266,7 +266,7 @@ async fn explicit_cli_permission_overrides_resumed_session_preset_on_startup_and
         let (ok, err, preset, level): (bool, String, String, String) = eval(
             &h,
             r#"
-            local ok, err = pcall(S.load, S, nil, TARGET)
+            local ok, err = pcall(S.load, S, TARGET)
             return ok, tostring(err), P:preset(), mare.proc.sandbox.current().level
             "#,
         )
@@ -377,7 +377,7 @@ async fn invalid_preset_config_is_not_reopened_by_resumed_or_loaded_session() {
         global(&h, "S", h.service_table("session").unwrap());
         global(&h, "TARGET", path.to_string_lossy().to_string());
         let (ok, err): (bool, String) =
-            eval(&h, "local ok, err = pcall(S.load, S, nil, TARGET) return ok, tostring(err)").await;
+            eval(&h, "local ok, err = pcall(S.load, S, TARGET) return ok, tostring(err)").await;
         assert!(ok, "session load failed: {err}");
         assert_safe(h.clone(), "runtime load").await;
         h.shutdown().await;

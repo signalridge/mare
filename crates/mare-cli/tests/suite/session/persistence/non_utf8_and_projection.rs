@@ -51,7 +51,7 @@ async fn recorded_table_is_detached_from_the_callers_later_mutation() {
                data.nested.value = "after"
                data.list[1] = "changed"
                local rows = sess:records("test/detached")
-               return mare.json.encode(rows[1]), S:info(nil).path"#,
+               return mare.json.encode(rows[1]), S:info().path"#,
         )
         .await;
         h.shutdown().await;
@@ -82,7 +82,7 @@ async fn buffered_non_utf8_value_keeps_bytes_in_memory_until_the_file_is_written
             r#"local sess = C:inject("session")
                local ok = sess:record("test/buffered", { raw = "ab\228\184" })
                local raw = sess:records("test/buffered")[1].raw
-               return ok == true, (raw:gsub(".", function(c) return ("%02x"):format(c:byte()) end)), S:info(nil).path"#,
+               return ok == true, (raw:gsub(".", function(c) return ("%02x"):format(c:byte()) end)), S:info().path"#,
         )
         .await;
         assert!(buffered_ok);
@@ -98,7 +98,7 @@ async fn buffered_non_utf8_value_keeps_bytes_in_memory_until_the_file_is_written
             r#"local sess = C:inject("session")
                assert(sess:record("test/materialize", { x = 1 }, { sync = true }))
                local raw = sess:records("test/buffered")[1].raw
-               return (raw:gsub(".", function(c) return ("%02x"):format(c:byte()) end)), S:info(nil).path"#,
+               return (raw:gsub(".", function(c) return ("%02x"):format(c:byte()) end)), S:info().path"#,
         )
         .await;
         assert_eq!(raw_hex_after, "6162e4b8", "writing the file does not rewrite the in-memory record");
@@ -159,7 +159,7 @@ async fn nested_tool_returning_non_utf8_bytes_is_recorded_before_the_next_nested
         .await;
         let res = h.prompt("run nested", json!({})).await.unwrap();
         assert!(res["error"].is_null(), "unexpected error: {res}");
-        let path: String = eval(&h, "return S:info(nil).path").await;
+        let path: String = eval(&h, "return S:info().path").await;
         h.shutdown().await;
         let entries = mare_store::read_entries(std::path::Path::new(&path)).unwrap();
         let nested: Vec<_> =

@@ -29,7 +29,7 @@ async fn aborting_the_prompt_caller_before_agent_start_finishes_the_turn() {
                 end
             end)
             C:on("agent/end", function(e) ENDS[#ENDS + 1] = e end)
-            CALLER = mare.task.spawn(function() RES = A:prompt(nil, "first") end)
+            CALLER = mare.task.spawn(function() RES = A:prompt("first") end)
         "#,
         )
         .await;
@@ -41,15 +41,15 @@ async fn aborting_the_prompt_caller_before_agent_start_finishes_the_turn() {
         // The caller is gone before the turn leaves agent/start.
         exec(&h, "CALLER:abort(); pcall(CALLER.wait, CALLER)").await;
         assert!(eval::<bool>(&h, "return CALLER:done() and RES == nil").await, "caller must have been aborted");
-        assert!(eval::<bool>(&h, "return A:busy(nil)").await, "the turn is still owned while parked");
+        assert!(eval::<bool>(&h, "return A:busy()").await, "the turn is still owned while parked");
         exec(&h, "GATE_TX:send(true)").await;
         wait_until(10, "abandoned turn to end and release busy", || {
             let h = h.clone();
-            async move { eval::<bool>(&h, "return #ENDS == 1 and not A:busy(nil)").await }
+            async move { eval::<bool>(&h, "return #ENDS == 1 and not A:busy()").await }
         })
         .await;
         assert_eq!(eval::<String>(&h, "return ENDS[1].text").await, "first");
-        let next: String = eval(&h, r#"local r = A:prompt(nil, "second"); return tostring(r.error or r.text)"#).await;
+        let next: String = eval(&h, r#"local r = A:prompt("second"); return tostring(r.error or r.text)"#).await;
         assert_eq!(next, "second");
         h.shutdown().await;
     })
@@ -116,7 +116,7 @@ async fn wake_notification_deferred_by_summarize_only_runs_after_it_releases() {
                 &h,
                 r#"
                 local busy = K:busy()
-                A:notify(nil, "background job finished", { wake = true })
+                A:notify("background job finished", { wake = true })
                 return busy, #STARTS
             "#,
             )
@@ -172,7 +172,7 @@ async fn wake_notification_deferred_by_a_replacement_compact_service_runs_on_com
             -- stand-in takes the slot (only `busy` matters here; the required methods are inert)
             C:provide("compact", { busy = function() return FAKE_BUSY end, run = function() return true end,
               abort = function() end, register_stage = function() end, measure = function() return 0 end })
-            A:notify(nil, "background job finished", { wake = true })
+            A:notify("background job finished", { wake = true })
             -- a run would start right away (asynchronously): give it the time to show
             mare.task.sleep(100)
             DEFERRED = #STARTS

@@ -130,8 +130,8 @@ async fn approval_records_are_redacted_in_the_session_file() {
         expose(&h);
         let path: String = eval(
             &h,
-            r#"S:record(nil, "permission/request", { command = "curl -H 'Authorization: Bearer sk-ABCDEFGHIJKLMNOPQRSTUVWX'" })
-               return S:info(nil).path"#,
+            r#"S:record("permission/request", { command = "curl -H 'Authorization: Bearer sk-ABCDEFGHIJKLMNOPQRSTUVWX'" })
+               return S:info().path"#,
         )
         .await;
         h.shutdown().await;
@@ -155,7 +155,7 @@ async fn pasted_images_are_stored_as_session_attachments() {
         assert!(res["error"].is_null(), "{res}");
         expose(&h);
         let (path, files): (String, Vec<String>) =
-            eval(&h, "local p = S:info(nil).path return p, mare.store.files(p)").await;
+            eval(&h, "local p = S:info().path return p, mare.store.files(p)").await;
         h.shutdown().await;
 
         let jsonl = std::fs::read_to_string(&path).unwrap();
@@ -171,7 +171,7 @@ async fn pasted_images_are_stored_as_session_attachments() {
         expose(&h);
         let back: String = eval(
             &h,
-            r#"for _, m in ipairs(A:messages(nil)) do
+            r#"for _, m in ipairs(A:messages()) do
                  for _, b in ipairs(m.content) do if b.type == "image" then return b.data end end
                end
                return "none""#,
@@ -192,7 +192,7 @@ async fn context_breakdown_counts_each_source() {
         expose(&h);
         exec(
             &h,
-            r#"A:set_messages(nil, {
+            r#"A:set_messages({
                  { role = "user", content = { { type = "text", text = "hello there" },
                    { type = "image", mime = "image/png", data = mare.crypto.base64_encode("x") } } },
                  { role = "assistant", content = { { type = "tool_call", id = "1", name = "bash", arguments = { command = "ls" } } } },
@@ -244,7 +244,7 @@ async fn branch_summaries_drop_the_oldest_units_on_overflow() {
                  { role = "assistant", content = { { type = "text", text = "new answer" } } },
                }
                local s, info = K:run("summarize the branch", { summarize_only = true, messages = msgs })
-               return s, info.dropped, #A:messages(nil)"#,
+               return s, info.dropped, #A:messages()"#,
         )
         .await;
         assert!(summary.contains("BRANCH-SUMMARY"), "{summary}");
@@ -272,7 +272,7 @@ async fn branch_summary_rejects_a_tool_call_without_its_result() {
                  { role = "assistant", content = {{ type = "tool_call", id = "missing-result", name = "read", arguments = {} }} },
                }
                local s, err, kind = K:run("summarize", { summarize_only = true, messages = msgs })
-               return s ~= nil, tostring(err), tostring(kind), n, #A:messages(nil)"#,
+               return s ~= nil, tostring(err), tostring(kind), n, #A:messages()"#,
         )
         .await;
         assert!(!summary && error.contains("missing-result") && kind == "invalid_history", "{error}: {kind}");
@@ -304,7 +304,7 @@ async fn branch_summary_interrupt_cancels_the_request_and_allows_another_run() {
                local s, _, kind = K:run("summarize", { summarize_only = true, messages = msgs })
                t:wait()
                local next_summary = K:run("summarize", { summarize_only = true, messages = msgs })
-               return s ~= nil, tostring(kind), event.handled == true, tostring(next_summary), #A:messages(nil)"#,
+               return s ~= nil, tostring(kind), event.handled == true, tostring(next_summary), #A:messages()"#,
         )
         .await;
         assert!(!first && kind == "cancelled" && handled, "{first} {kind} {handled}");

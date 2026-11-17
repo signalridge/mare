@@ -101,12 +101,12 @@ async fn skills_follow_the_agent_skills_spec_leniently() {
         wait_until(WAIT_SECS, "the skill prompt", || {
             let h = h.clone();
             async move {
-                eval::<bool>(&h, r#"return mare.json.encode(A:messages(nil)):find("FULL-SPEC-BODY", 1, true) ~= nil"#)
+                eval::<bool>(&h, r#"return mare.json.encode(A:messages()):find("FULL-SPEC-BODY", 1, true) ~= nil"#)
                     .await
             }
         })
         .await;
-        let sent: String = eval(&h, "return A:messages(nil)[1].content[1].text").await;
+        let sent: String = eval(&h, "return A:messages()[1].content[1].text").await;
         assert!(!sent.contains("argument-hint") && sent.ends_with("42"), "{sent}");
 
         // `mare doctor` lists the problems and fails because skills were dropped
@@ -231,10 +231,10 @@ async fn prompt_templates_read_yaml_frontmatter_and_show_the_argument_hint() {
         exec(&h, r#"CMD:run(nil, "/explain src/a.rs")"#).await;
         wait_until(WAIT_SECS, "the template prompt", || {
             let h = h.clone();
-            async move { eval::<bool>(&h, "return #A:messages(nil) > 0").await }
+            async move { eval::<bool>(&h, "return #A:messages() > 0").await }
         })
         .await;
-        let sent: String = eval(&h, "return A:messages(nil)[1].content[1].text").await;
+        let sent: String = eval(&h, "return A:messages()[1].content[1].text").await;
         assert_eq!(sent.trim(), "REVIEW src/a.rs now");
         h.shutdown().await;
     })
@@ -335,7 +335,7 @@ async fn context_file_refs_attach_quoted_paths_and_say_why_others_were_not() {
             h.bail_json("input/complete", json!({ "token": "@my", "start": 0, "line_index": 0 })).await.unwrap();
         assert!(items.to_string().contains(r#"@\"my notes.txt\" "#), "{items}");
         h.prompt(r#"see @"my notes.txt", @missing.txt @bin.dat @huge.txt @second.txt"#, json!({})).await.unwrap();
-        let text: String = eval(&h, "return mare.json.encode(A:messages(nil)[1].content)").await;
+        let text: String = eval(&h, "return mare.json.encode(A:messages()[1].content)").await;
         assert!(text.contains(r#"<file path=\"my notes.txt\">\nNOTES-CONTENT"#), "{text}");
         assert!(text.contains("[@missing.txt not attached: no such file"), "{text}");
         assert!(text.contains("[@bin.dat not attached: binary file"), "{text}");
@@ -416,7 +416,7 @@ async fn context_file_refs_obey_tool_before_when_permissions_disabled() {
         )
         .await;
         h.prompt(r#"check @denied.txt @asked.txt @errored.txt @sandboxed.txt @allowed.txt"#, json!({})).await.unwrap();
-        let text: String = eval(&h, "return mare.json.encode(A:messages(nil)[1].content)").await;
+        let text: String = eval(&h, "return mare.json.encode(A:messages()[1].content)").await;
         assert!(!text.contains("DENIED-SECRET"), "deny hook leaked content: {text}");
         assert!(!text.contains("ASKED-SECRET"), "ask hook leaked content: {text}");
         assert!(!text.contains("ERRORED-SECRET"), "erroring hook leaked content: {text}");

@@ -31,17 +31,17 @@ async fn probe_cancelled_tool_writer_requests(nested: bool) {
                 end)
               end)
             end
-            local running = launch('run', function() return S:child(C, {run_id='cancel', seq=1, label='running'}) end)
+            local running = launch('run', function() return S:child({run_id='cancel', seq=1, label='running'}) end)
             assert(mare.task.timeout(2000, function() entered_rx:recv() end), 'worker did not enter open')
-            local record = launch('record', function() return S:record(nil, 'cancel-queued', {}, {persist=true}) end)
-            local child = launch('child', function() return S:child(C, {run_id='cancel', seq=2, label='queued'}) end)
+            local record = launch('record', function() return S:record('cancel-queued', {}, {persist=true}) end)
+            local child = launch('child', function() return S:child({run_id='cancel', seq=2, label='queued'}) end)
             mare.task.sleep(30)
             record:abort(); child:abort(); running:abort()
             pcall(record.wait, record); pcall(child.wait, child); pcall(running.wait, running)
             release_tx:send(true)
             mare.task.sleep(50)
             mare.store.open = open
-            local list = S:children(nil, 'cancel')
+            local list = S:children('cancel')
             local running_closed, queued_child = true, 0
             for _, c in ipairs(list) do
               if c.path:find('001%-running') then
@@ -69,12 +69,12 @@ async fn probe_cancelled_tool_writer_requests(nested: bool) {
               end
               return tx, rx
             end
-            local delivered = launch('delivered', function() return S:child(C, {run_id='cancel', seq=3, label='delivered'}) end)
+            local delivered = launch('delivered', function() return S:child({run_id='cancel', seq=3, label='delivered'}) end)
             assert(mare.task.timeout(2000, function() ready_rx:recv() end), 'worker did not deliver')
             delivered:abort(); pcall(delivered.wait, delivered)
             mare.task.sleep(50)
             local delivered_closed = false
-            for _, c in ipairs(S:children(nil, 'cancel')) do
+            for _, c in ipairs(S:children('cancel')) do
               if c.path:find('003%-delivered') then
                 for _, e in ipairs(mare.store.read(c.path)) do
                   if e.type == 'state' and e.state == 'closed' then delivered_closed = true end
@@ -90,14 +90,14 @@ async fn probe_cancelled_tool_writer_requests(nested: bool) {
             attaching:abort(); pcall(attaching.wait, attaching)
             mare.task.sleep(50)
             local attaching_closed = false
-            for _, c in ipairs(S:children(nil, 'cancel')) do
+            for _, c in ipairs(S:children('cancel')) do
               if c.path:find('004%-attaching') then
                 for _, e in ipairs(mare.store.read(c.path)) do
                   if e.type == 'state' and e.state == 'closed' then attaching_closed = true end
                 end
               end
             end
-            return #S:records(nil, 'cancel-queued'), queued_child, running_closed, delivered_closed, attaching_closed
+            return #S:records('cancel-queued'), queued_child, running_closed, delivered_closed, attaching_closed
         "#).await;
         assert_eq!((queued_record, queued_child, running_closed, delivered_closed, attaching_closed), (0, 0, true, true, true));
         h.shutdown().await;

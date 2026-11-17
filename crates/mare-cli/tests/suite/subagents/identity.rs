@@ -19,19 +19,19 @@ async fn same_named_children_keep_their_transcript_and_approval_identity() {
             &h,
             r#"
             local ctx = { session = {
-              info = function() return S:info(C) end,
-              children = function() return S:children(C) end,
+              info = function() return S:info() end,
+              children = function() return S:children() end,
             } }
             function ctx:on(n, f) C:on(n, f) end
             function ctx:on_local(n, f) C:on_local(n, f) end
             local store = require("agents.store")(ctx)
-            local one = S:child(C, {run_id="r1", seq=1, label="same"})
-            local two = S:child(C, {run_id="r1", seq=2, label="same"})
+            local one = S:child({run_id="r1", seq=1, label="same"})
+            local two = S:child({run_id="r1", seq=2, label="same"})
             local seen = {}
             C:on("tool/approval", function(call)
               local snap = store.snapshot()
               local origin = call.origin
-              assert(origin.parent_session == S:info(C).id)
+              assert(origin.parent_session == S:info().id)
               for _, m in ipairs(snap.members) do
                 if m.waiting == 0 then
                   assert(m.live_id == origin.id and m.path and not m.unassociated)
@@ -98,18 +98,18 @@ async fn duplicate_workflow_coordinates_do_not_merge_or_assign_outcomes() {
             &h,
             r#"
             local ctx = {session = {
-              info = function() return S:info(C) end,
-              children = function() return S:children(C) end,
+              info = function() return S:info() end,
+              children = function() return S:children() end,
             }}
             function ctx:on(n, f) C:on(n, f) end
             function ctx:on_local(n, f) C:on_local(n, f) end
             local store = require("agents.store")(ctx)
-            local one = S:child(C, {run_id="r1", seq=1, label="one"})
-            local two = S:child(C, {run_id="r1", seq=1, label="two"})
-            local three = S:child(C, {run_id="r2", seq=1, label="one"})
+            local one = S:child({run_id="r1", seq=1, label="one"})
+            local two = S:child({run_id="r1", seq=1, label="two"})
+            local three = S:child({run_id="r2", seq=1, label="one"})
             one.close() two.close() three.close()
             C:emit("workflow/agent-end", {run_id="r1", seq=1, ok=false})
-            local parent = S:info(C)
+            local parent = S:info()
             C:emit("agent/child-start", {id=20, label="one", run_id="r1", seq=1,
                 child_session_id=one.id, parent_session=parent.id, parent_generation=parent.generation})
             C:emit("agent/child-end", {id=20, ok=false,
@@ -184,13 +184,13 @@ async fn host_records_and_binds_same_named_concurrent_children() {
         let count: usize = eval(
             &h,
             r#"
-            local ctx = {session = {info=function() return S:info(C) end,
-                                    children=function() return S:children(C) end}}
+            local ctx = {session = {info=function() return S:info() end,
+                                    children=function() return S:children() end}}
             function ctx:on(n, f) C:on(n, f) end
             function ctx:on_local(n, f) C:on_local(n, f) end
             local store = require("agents.store")(ctx)
             local seen = {}
-            assert(S:info(C).path == nil)
+            assert(S:info().path == nil)
             C:on("tool/approval", function(call)
               local origin = call.origin
               assert(origin.child_session_id and origin.child_session_id ~= "forged")
@@ -207,7 +207,7 @@ async fn host_records_and_binds_same_named_concurrent_children() {
                 child_session_id="forged", cwd=CWD, no_session=true, permission="read-only"})
             local b = mare.agent.spawn({prompt="second", label="same", run_id="repeat", seq=1,
                 child_session_id="forged", cwd=CWD, no_session=true, permission="read-only"})
-            assert(S:info(C).path ~= nil)
+            assert(S:info().path ~= nil)
             a:wait() b:wait()
             local snap = store.snapshot()
             assert(#snap.members == 2)
@@ -244,8 +244,8 @@ async fn real_child_approval_and_end_do_not_cross_a_session_switch() {
         exec(
             &h,
             r#"
-            local ctx = {session = {info=function() return S:info(C) end,
-                                    children=function() return S:children(C) end}}
+            local ctx = {session = {info=function() return S:info() end,
+                                    children=function() return S:children() end}}
             function ctx:on(n, f) C:on(n, f) end
             function ctx:on_local(n, f) C:on_local(n, f) end
             local store = require("agents.store")(ctx)
@@ -257,17 +257,17 @@ async fn real_child_approval_and_end_do_not_cross_a_session_switch() {
             end)
             local a = mare.agent.spawn({prompt="old", label="same", cwd=CWD,
                 no_session=true, permission="read-only"})
-            local old = S:info(C)
+            local old = S:info()
             for _ = 1, 500 do if awaiting then break end mare.task.sleep(10) end
             assert(awaiting and store.snapshot().waiting == 1)
-            S:new(C)
-            local new = S:info(C)
+            S:new()
+            local new = S:info()
             assert(new.id ~= old.id and new.generation ~= old.generation)
             assert(#store.snapshot().members == 0 and store.snapshot().waiting == 0)
             local deleted, err = mare.store.delete(old.path)
             assert(not deleted and err:find("already open"))
-            S:load(C, old.path)
-            local resumed = S:info(C)
+            S:load(old.path)
+            local resumed = S:info()
             assert(resumed.id == old.id and resumed.generation ~= old.generation)
             local snap = store.snapshot()
             assert(#snap.members == 1 and snap.members[1].unassociated and snap.waiting == 0)

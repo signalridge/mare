@@ -15,9 +15,9 @@ async fn idle_admission_reserves_before_spawn_and_never_queues_busy_work() {
             OWNER = { session_id = info.id, generation = info.generation }
             STARTS = {}; C:on("agent/start", function(e) STARTS[#STARTS+1] = e end)
             ENDS = {}; C:on("agent/end", function(e) ENDS[#ENDS+1] = e end)
-            FIRST = A:try_prompt(nil, "automatic", OWNER, {source="test"})
-            SECOND = A:try_prompt(nil, "must never queue", OWNER)
-            return mare.json.encode({ first=FIRST, second=SECOND, busy=A:busy(nil) })
+            FIRST = A:try_prompt("automatic", OWNER, {source="test"})
+            SECOND = A:try_prompt("must never queue", OWNER)
+            return mare.json.encode({ first=FIRST, second=SECOND, busy=A:busy() })
         "#,
         )
         .await;
@@ -31,7 +31,7 @@ async fn idle_admission_reserves_before_spawn_and_never_queues_busy_work() {
         })
         .await;
         let (start_turn, end_turn, text, count): (String, String, String, usize) =
-            eval(&h, "return STARTS[1].turn_id, ENDS[1].turn_id, ENDS[1].text, #A:messages(nil)").await;
+            eval(&h, "return STARTS[1].turn_id, ENDS[1].turn_id, ENDS[1].text, #A:messages()").await;
         assert_eq!(Some(start_turn.as_str()), result["first"]["turn_id"].as_str());
         assert_eq!(Some(end_turn.as_str()), result["first"]["turn_id"].as_str());
         assert_eq!(text, "accepted");
@@ -51,19 +51,19 @@ async fn idle_admission_fences_generation_and_validates_options_without_side_eff
             &h,
             r#"
             local info = S:info(); local owner = {session_id=info.id,generation=info.generation}
-            local a = A:try_prompt(nil,"old",{session_id=info.id,generation="old"})
-            local b = A:try_prompt(nil," ",owner)
-            local c = A:try_prompt(nil,"x",owner,{turn_id="forged"})
-            local d = A:try_prompt(nil,"x",owner,"bad")
-            local e = A:try_prompt(nil,"x",owner,{tools={42}})
-            local f = A:try_prompt(nil,"x",{session_id="wrong",generation=info.generation})
+            local a = A:try_prompt("old",{session_id=info.id,generation="old"})
+            local b = A:try_prompt(" ",owner)
+            local c = A:try_prompt("x",owner,{turn_id="forged"})
+            local d = A:try_prompt("x",owner,"bad")
+            local e = A:try_prompt("x",owner,{tools={42}})
+            local f = A:try_prompt("x",{session_id="wrong",generation=info.generation})
             return {a.status,b.status,c.status,d.status,e.status,f.status}
         "#,
         )
         .await;
         assert_eq!(statuses, ["stale", "rejected", "rejected", "rejected", "rejected", "stale"]);
-        assert!(!eval::<bool>(&h, "return A:busy(nil)").await);
-        assert_eq!(eval::<usize>(&h, "return #A:messages(nil)").await, 0);
+        assert!(!eval::<bool>(&h, "return A:busy()").await);
+        assert_eq!(eval::<usize>(&h, "return #A:messages()").await, 0);
         h.shutdown().await;
     })
     .await
@@ -89,11 +89,11 @@ async fn idle_admission_owned_turn_can_be_cancelled_and_re_admitted_after_settle
                 ENDS[#ENDS + 1] = e
                 if #ENDS == 1 then
                     local i = S:info()
-                    CANCELLED_ADMISSION = A:try_prompt(nil, 'cancelled successor', {session_id=i.id, generation=i.generation}).status
+                    CANCELLED_ADMISSION = A:try_prompt('cancelled successor', {session_id=i.id, generation=i.generation}).status
                 end
             end)
             local info = S:info()
-            START = A:try_prompt(nil, "run", {session_id=info.id, generation=info.generation})
+            START = A:try_prompt("run", {session_id=info.id, generation=info.generation})
         "#,
         )
         .await;
@@ -103,7 +103,7 @@ async fn idle_admission_owned_turn_can_be_cancelled_and_re_admitted_after_settle
         })
         .await;
         exec(&h, r#"C:emit("frontend/abort-turn", {turn_id="wrong"})"#).await;
-        assert!(eval::<bool>(&h, "return A:busy(nil)").await);
+        assert!(eval::<bool>(&h, "return A:busy()").await);
         exec(&h, r#"C:emit("frontend/abort-turn", {turn_id=START.turn_id})"#).await;
         wait_until(10, "cancelled run", || {
             let h = h.clone();
@@ -117,7 +117,7 @@ async fn idle_admission_owned_turn_can_be_cancelled_and_re_admitted_after_settle
             &h,
             r#"
             local i = S:info()
-            NEXT = A:try_prompt(nil, "after cancel", {session_id=i.id, generation=i.generation})
+            NEXT = A:try_prompt("after cancel", {session_id=i.id, generation=i.generation})
             return NEXT.status
         "#,
         )
@@ -140,10 +140,10 @@ async fn idle_admission_rejects_identity_after_session_replacement() {
         let env = TestEnv::new().await;
         let h = env.host().faux(json!([{ "text": "unused" }])).no_session().build().await;
         expose(&h);
-        exec(&h, "local i=S:info(); OLD={session_id=i.id,generation=i.generation}; S:new(nil)").await;
-        let status: String = eval(&h, "return A:try_prompt(nil,'old work',OLD).status").await;
+        exec(&h, "local i=S:info(); OLD={session_id=i.id,generation=i.generation}; S:new()").await;
+        let status: String = eval(&h, "return A:try_prompt('old work',OLD).status").await;
         assert_eq!(status, "stale");
-        assert!(!eval::<bool>(&h, "return A:busy(nil)").await);
+        assert!(!eval::<bool>(&h, "return A:busy()").await);
         h.shutdown().await;
     })
     .await
@@ -214,7 +214,7 @@ async fn idle_admission_freezes_images_before_async_execution() {
             IMAGE_END=nil; C:on("agent/end",function(e) IMAGE_END=e end)
             local i=S:info()
             local images={{type="image",data="original",mime="image/png"}}
-            local result=A:try_prompt(nil,"image input",{session_id=i.id,generation=i.generation},{images=images})
+            local result=A:try_prompt("image input",{session_id=i.id,generation=i.generation},{images=images})
             assert(result.status == "started")
             images[1].data="mutated"
         "#,
@@ -255,23 +255,23 @@ async fn idle_admission_refuses_readonly_and_poisoned_sessions() {
             mare.ui.set_editor=function() end
             mare.ui.confirm=function() return true end
             mare.ui.select=function() return 2 end
-            S:load(nil,LOCKED_PATH)
+            S:load(LOCKED_PATH)
             local i=S:info(); assert(i.readonly)
-            return A:try_prompt(nil,"should reject",{session_id=i.id,generation=i.generation}).status
+            return A:try_prompt("should reject",{session_id=i.id,generation=i.generation}).status
         "#,
         )
         .await;
         assert_eq!(status, "rejected");
-        assert!(!eval::<bool>(&h, "return A:busy(nil)").await);
+        assert!(!eval::<bool>(&h, "return A:busy()").await);
         drop(lock);
 
         let poisoned_json: String = eval(
             &h,
             r#"
-            S:new(nil)
+            S:new()
             local i = S:info()
             mare.task.fail_session("disk full")
-            return mare.json.encode(A:try_prompt(nil, "after poison", {session_id=i.id, generation=i.generation}))
+            return mare.json.encode(A:try_prompt("after poison", {session_id=i.id, generation=i.generation}))
         "#,
         )
         .await;
@@ -294,13 +294,13 @@ async fn idle_admission_rejects_unsupported_media_in_images_and_content() {
             r#"
             local i = S:info()
             local owner = { session_id = i.id, generation = i.generation }
-            local vid_img = A:try_prompt(nil, "watch", owner, {
+            local vid_img = A:try_prompt("watch", owner, {
                 images = { { type = "video", mime = "video/mp4", data = "AAAA" } },
             })
-            local vid_content = A:try_prompt(nil, "watch", owner, {
+            local vid_content = A:try_prompt("watch", owner, {
                 content = { { type = "video", mime = "video/mp4", data = "AAAA" } },
             })
-            local aud_img = A:try_prompt(nil, "listen", owner, {
+            local aud_img = A:try_prompt("listen", owner, {
                 images = { { type = "audio", mime = "audio/wav", data = "AAAA" } },
             })
             return mare.json.encode({ vid_img = vid_img, vid_content = vid_content, aud_img = aud_img })
@@ -349,14 +349,14 @@ async fn compaction_and_agent_turn_are_mutually_exclusive() {
                 msgs[#msgs + 1] = { role = "user", content = { { type = "text", text = ("OLD-%d "):format(i) .. string.rep("words ", 200) } } }
                 msgs[#msgs + 1] = { role = "assistant", content = { { type = "text", text = "ack" } } }
             end
-            A:set_messages(nil, msgs)
+            A:set_messages(msgs)
             STREAM = false
             ENDS = {}
             C:on("agent/stream", function() STREAM = true end)
             C:on("agent/end", function(e) ENDS[#ENDS + 1] = e end)
             local info = S:info()
             OWNER = { session_id = info.id, generation = info.generation }
-            START = A:try_prompt(nil, "busy turn", OWNER)
+            START = A:try_prompt("busy turn", OWNER)
             assert(START.status == "started")
         "#,
         )
@@ -376,7 +376,7 @@ async fn compaction_and_agent_turn_are_mutually_exclusive() {
         .await;
         assert!(!compact_ok, "compaction must be rejected while agent turn is busy, got ok=true");
         assert!(!compact_err.is_empty(), "expected rejection reason, got: {compact_err}");
-        exec(&h, "A:abort(nil)").await;
+        exec(&h, "A:abort()").await;
         wait_until(10, "aborted turn end", || {
             let h = h.clone();
             async move { eval::<bool>(&h, "return #ENDS >= 1").await }
@@ -407,7 +407,7 @@ async fn compaction_and_agent_turn_are_mutually_exclusive() {
                 msgs[#msgs + 1] = { role = "user", content = { { type = "text", text = ("OLD-%d "):format(i) .. string.rep("words ", 200) } } }
                 msgs[#msgs + 1] = { role = "assistant", content = { { type = "text", text = "ack" } } }
             end
-            A:set_messages(nil, msgs)
+            A:set_messages(msgs)
             COMPACT_STARTED = false
             COMPACT_ENDS = {}
             C:on("compact/start", function() COMPACT_STARTED = true end)
@@ -426,14 +426,14 @@ async fn compaction_and_agent_turn_are_mutually_exclusive() {
             r#"
             local info = S:info()
             local owner = { session_id = info.id, generation = info.generation }
-            local try_res = A:try_prompt(nil, "during compact", owner)
-            local prompt_res = A:prompt(nil, "during compact")
-            local cont_res = A:continue(nil)
+            local try_res = A:try_prompt("during compact", owner)
+            local prompt_res = A:prompt("during compact")
+            local cont_res = A:continue()
             return mare.json.encode({
                 try_res = try_res,
                 prompt_res = prompt_res,
                 cont_res = cont_res,
-                agent_busy = A:busy(nil),
+                agent_busy = A:busy(),
             })
         "#,
         )
@@ -485,7 +485,7 @@ async fn agent_abort_cancels_in_progress_compaction() {
                 msgs[#msgs + 1] = { role = "user", content = { { type = "text", text = ("OLD-%d "):format(i) .. string.rep("words ", 200) } } }
                 msgs[#msgs + 1] = { role = "assistant", content = { { type = "text", text = "ack" } } }
             end
-            A:set_messages(nil, msgs)
+            A:set_messages(msgs)
             COMPACT_STARTED = false
             COMPACT_ENDS = {}
             C:on("compact/start", function() COMPACT_STARTED = true end)
@@ -501,7 +501,7 @@ async fn agent_abort_cancels_in_progress_compaction() {
             async move { eval::<bool>(&h, "return COMPACT_STARTED and K:busy()").await }
         })
         .await;
-        exec(&h, "A:abort(nil)").await;
+        exec(&h, "A:abort()").await;
         wait_until(10, "compaction cancelled", || {
             let h = h.clone();
             async move { eval::<bool>(&h, "return #COMPACT_ENDS == 1 and not K:busy()").await }
@@ -845,7 +845,7 @@ async fn overlapping_compaction_in_end_listener_is_not_clobbered_by_old_cleanup(
                     msgs[#msgs + 1] = { role = "user", content = { { type = "text", text = ("OLD-%d "):format(i) .. string.rep("words ", 200) } } }
                     msgs[#msgs + 1] = { role = "assistant", content = { { type = "text", text = "ack" } } }
                 end
-                A:set_messages(nil, msgs)
+                A:set_messages(msgs)
             end
             seed_msgs()
             SECOND_STARTED = false
@@ -889,7 +889,7 @@ async fn overlapping_compaction_in_end_listener_is_not_clobbered_by_old_cleanup(
         assert!(!second_done, "second compaction should still be running");
         assert!(still_busy, "old compaction cleanup must not clear new compaction's busy()");
 
-        exec(&h, "A:abort(nil)").await;
+        exec(&h, "A:abort()").await;
         wait_until(10, "second compaction cancelled", || {
             let h = h.clone();
             async move { eval::<bool>(&h, "return SECOND_DONE and not K:busy()").await }
@@ -928,7 +928,7 @@ async fn cancel_during_compact_before_hook_skips_pruning_and_stages() {
             &h,
             r#"
             local big = string.rep("PRUNABLE ", 300)
-            A:set_messages(nil, {
+            A:set_messages({
                 { role = "user", content = { { type = "text", text = "read" } } },
                 { role = "assistant", content = { { type = "tool_call", id = "c1", name = "read", arguments = { path = "x" } } } },
                 { role = "tool_result", tool_call_id = "c1", tool_name = "read", content = { { type = "text", text = big } } },
@@ -953,7 +953,7 @@ async fn cancel_during_compact_before_hook_skips_pruning_and_stages() {
         .await;
         let (ok, kind, stages_ran, cancelled, encoded): (bool, Option<String>, i64, bool, String) = eval(
             &h,
-            "return OK == true, KIND, STAGES_RAN, #ENDS == 1 and ENDS[1].cancelled == true, mare.json.encode(A:messages(nil))",
+            "return OK == true, KIND, STAGES_RAN, #ENDS == 1 and ENDS[1].cancelled == true, mare.json.encode(A:messages())",
         )
         .await;
         assert!(!ok);
@@ -990,7 +990,7 @@ async fn ui_input_submit_during_compaction_notifies_and_restores_draft() {
                 msgs[#msgs + 1] = { role = "user", content = { { type = "text", text = ("OLD-%d "):format(i) .. string.rep("words ", 200) } } }
                 msgs[#msgs + 1] = { role = "assistant", content = { { type = "text", text = "ack" } } }
             end
-            A:set_messages(nil, msgs)
+            A:set_messages(msgs)
             NOTIFIED = {}
             RESTORED = {}
             mare.ui.connected = function() return true end
@@ -1028,7 +1028,7 @@ async fn ui_input_submit_during_compaction_notifies_and_restores_draft() {
         assert!(notice.contains("compaction in progress"), "expected compaction rejection notice, got: {notice}");
         assert_eq!(draft, "do not drop me");
 
-        exec(&h, "A:abort(nil)").await;
+        exec(&h, "A:abort()").await;
         wait_until(10, "compaction cancelled", || {
             let h = h.clone();
             async move { eval::<bool>(&h, "return #COMPACT_ENDS == 1 and not K:busy()").await }

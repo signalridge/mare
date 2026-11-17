@@ -66,7 +66,7 @@ async fn tool_round_with_a_cut_answer_is_retried_saved_and_resumed(wire: Wire) {
             pre_retry_streamed.contains(PARTIAL_CUT_FRAG),
             "{wire}: host/stream did not observe partial text fragment before retry: {pre_retry_streamed:?}"
         );
-        let path: String = eval(&h, "return S:info(nil).path").await;
+        let path: String = eval(&h, "return S:info().path").await;
         h.shutdown().await;
 
         let sent = mock.requests();

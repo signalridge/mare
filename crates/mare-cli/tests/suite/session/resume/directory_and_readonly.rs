@@ -68,8 +68,8 @@ async fn readonly_choice_for_other_directory_keeps_complete_bound_history() {
                 &h,
                 r#"
                 mare.ui.select = function() return 3 end
-                S:load(nil, TARGET)
-                local ok, e = pcall(S.entries, S, nil)
+                S:load(TARGET)
+                local ok, e = pcall(S.entries, S)
                 return ok, ok and mare.json.encode(e) or tostring(e)
             "#,
             )
@@ -78,7 +78,7 @@ async fn readonly_choice_for_other_directory_keeps_complete_bound_history() {
                 ok && entries.contains("ORIGINAL") && entries.contains("LATEST"),
                 "covers={covers_leaf}: {entries}"
             );
-            assert!(eval::<bool>(&h, "return S:info(nil).readonly == true").await);
+            assert!(eval::<bool>(&h, "return S:info().readonly == true").await);
             assert_eq!(index_rows(), rows_before, "read-only conversion must not write the index");
             assert_eq!(ix.lock().unwrap().checkpoint(&path).unwrap(), checkpoint_before);
             h.shutdown().await;
@@ -107,17 +107,17 @@ async fn cancelling_directory_choice_discards_unactivated_target_without_checkpo
         let rows_before = index_rows();
         let ix = mare_store::index::ready(&mare_shared::paths::sessions_dir()).unwrap();
         let checkpoint_before = ix.lock().unwrap().checkpoint(&path).unwrap();
-        let before: String = eval(&h, "return S:info(nil).id").await;
+        let before: String = eval(&h, "return S:info().id").await;
         let finished: bool = eval(
             &h,
             r#"
             mare.ui.select = function() mare.task.sleep(200); return 3 end
-            return mare.task.timeout(40, function() S:load(nil, TARGET) end)
+            return mare.task.timeout(40, function() S:load(TARGET) end)
         "#,
         )
         .await;
         assert!(!finished);
-        assert_eq!(eval::<String>(&h, "return S:info(nil).id").await, before);
+        assert_eq!(eval::<String>(&h, "return S:info().id").await, before);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), body);
         assert_eq!(index_rows(), rows_before);
         assert_eq!(ix.lock().unwrap().checkpoint(&path).unwrap(), checkpoint_before);
@@ -127,7 +127,7 @@ async fn cancelling_directory_choice_discards_unactivated_target_without_checkpo
             r#"
             local read = mare.store.read_tail_snapshot
             mare.store.read_tail_snapshot = function() error('injected tail failure') end
-            local ok, err = pcall(S.load, S, nil, TARGET)
+            local ok, err = pcall(S.load, S, TARGET)
             mare.store.read_tail_snapshot = read
             return ok, tostring(err)
         "#,
@@ -173,7 +173,7 @@ async fn readonly_target_is_discarded_before_completion_can_fail() {
                 &h,
                 r#"
                 mare.ui.select = function() return 3 end
-                local ok, err = pcall(S.load, S, nil, TARGET)
+                local ok, err = pcall(S.load, S, TARGET)
                 collectgarbage('collect')
                 return ok, tostring(err)
             "#,
@@ -216,8 +216,8 @@ async fn readonly_target_discard_failure_poison_barrier_preserves_index_and_unlo
             &h,
             r#"
             mare.ui.select = function() return 3 end
-            local ok, err = pcall(S.load, S, nil, TARGET)
-            return ok, tostring(err), S:switching(nil)
+            local ok, err = pcall(S.load, S, TARGET)
+            return ok, tostring(err), S:switching()
         "#,
         )
         .await;
@@ -267,9 +267,9 @@ async fn readonly_source_lock_survives_old_session_close_until_publication() {
             release_tx.send(()).unwrap();
             blocked
         });
-        exec(&h, "mare.ui.select = function() return 3 end; S:load(nil, TARGET)").await;
+        exec(&h, "mare.ui.select = function() return 3 end; S:load(TARGET)").await;
         assert!(observer.join().unwrap(), "the source lock was released before state installation");
-        assert!(eval::<bool>(&h, "return S:info(nil).readonly == true").await);
+        assert!(eval::<bool>(&h, "return S:info().readonly == true").await);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), body);
         h.shutdown().await;
     })
@@ -318,8 +318,8 @@ async fn readonly_source_change_during_old_close_poison_barrier() {
             &h,
             r#"
             mare.ui.select = function() return 3 end
-            local ok, err = pcall(S.load, S, nil, TARGET)
-            return ok, tostring(err), S:switching(nil)
+            local ok, err = pcall(S.load, S, TARGET)
+            return ok, tostring(err), S:switching()
         "#,
         )
         .await;
@@ -360,10 +360,10 @@ async fn readonly_choice_can_retire_reused_current_writer() {
             &h,
             r#"
             mare.ui.select = function() return 2 end
-            S:load(nil, TARGET)
+            S:load(TARGET)
             mare.ui.select = function() return 3 end
-            local ok, err = pcall(S.load, S, nil, TARGET)
-            return ok, tostring(err), S:info(nil).readonly == true, mare.json.encode(S:entries(nil))
+            local ok, err = pcall(S.load, S, TARGET)
+            return ok, tostring(err), S:info().readonly == true, mare.json.encode(S:entries())
         "#,
         )
         .await;
@@ -433,7 +433,7 @@ async fn readonly_choice_rejects_source_replacement_during_full_read() {
             let rows_before = index_rows();
             let ix = mare_store::index::ready(&mare_shared::paths::sessions_dir()).unwrap();
             let checkpoint_before = ix.lock().unwrap().checkpoint(&path).unwrap();
-            let before: String = eval(&h, "return S:info(nil).id").await;
+            let before: String = eval(&h, "return S:info().id").await;
             let (ok, error, after, index_appends): (bool, String, String, i64) = eval(
                 &h,
                 r#"
@@ -450,10 +450,10 @@ async fn readonly_choice_rejects_source_replacement_during_full_read() {
                     mare.fs.rename(REPLACEMENT, TARGET)
                     return read(...)
                 end
-                local ok, err = pcall(S.load, S, nil, TARGET)
+                local ok, err = pcall(S.load, S, TARGET)
                 mare.store.read_snapshot = read
                 mare.store.index_append = append
-                return ok, tostring(err), S:info(nil).id, INDEX_APPENDS
+                return ok, tostring(err), S:info().id, INDEX_APPENDS
             "#,
             )
             .await;

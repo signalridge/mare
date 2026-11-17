@@ -95,7 +95,7 @@ async fn lua_store_query_honors_exec_ctx_deny_read_live_snapshot_and_omits_spill
                 description = "probe mare.store query APIs inside frozen exec context",
                 parameters = {{ type = "object" }},
                 execute = function()
-                    local live = S:live_snapshot(nil)
+                    local live = S:live_snapshot()
                     assert(type(live) == "table" and live.step_boundary ~= nil, "live_snapshot should expose step_boundary during turn")
                     local sessions = mare.store.search_sessions({{
                         query = "needle",

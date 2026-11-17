@@ -23,11 +23,11 @@ async fn background_job_completion_wakes_the_idle_agent() {
                 eval::<bool>(
                     &h,
                     r#"local seen = false
-                       local m = A:messages(nil)
+                       local m = A:messages()
                        for _, x in ipairs(m) do
                          if x.notification and x.content[1].text:find("hello-from-job", 1, true) then seen = true end
                        end
-                       return seen and not A:busy(nil) and m[#m].role == "assistant""#,
+                       return seen and not A:busy() and m[#m].role == "assistant""#,
                 )
                 .await
             }
@@ -115,7 +115,7 @@ async fn sandboxed_background_acceptance(timeout_ms: Option<u64>) {
         assert!(res["error"].is_null(), "{res}");
         // Faux assigns the first call this id. Its result reports the sandbox applied to the
         // long-running bash, rather than the sandbox of a separate process.
-        let result: String = eval(&h, r#"for _, m in ipairs(A:messages(nil)) do
+        let result: String = eval(&h, r#"for _, m in ipairs(A:messages()) do
             if m.role == "tool_result" and m.tool_call_id == "call_1_1" then return mare.json.encode(m) end
         end
         return "null""#).await;
@@ -146,14 +146,14 @@ async fn sandboxed_background_acceptance(timeout_ms: Option<u64>) {
                 eval::<bool>(
                     &h,
                     r#"local notice, answer, count = nil, nil, 0
-                       local m = A:messages(nil)
+                       local m = A:messages()
                        for i, x in ipairs(m) do
                          local text = x.content and x.content[1] and x.content[1].text or ""
                          if x.notification and text:find("[background job " .. LONG_JOB .. " finished:", 1, true) and text:find("long-job-finished", 1, true)
                             and text:find("completed (exit 0)", 1, true) then notice = i count = count + 1 end
                          if x.role == "assistant" and text == "background job completion received" then answer = i end
                        end
-                       return count == 1 and notice and answer and notice < answer and not A:busy(nil)
+                       return count == 1 and notice and answer and notice < answer and not A:busy()
                           and m[#m].role == "assistant" and m[#m].content[1].text == "background job completion received""#,
                 )
                 .await
@@ -259,12 +259,12 @@ async fn a_resume_tells_the_model_which_background_jobs_were_lost() {
         let h = env.host().faux(json!([{ "text": "ok" }, { "text": "ok" }])).resume().build().await;
         expose(&h);
         h.prompt("are they up?", json!({})).await.unwrap();
-        let ctx_text: String = eval(&h, "return mare.json.encode(A:messages(nil))").await;
+        let ctx_text: String = eval(&h, "return mare.json.encode(A:messages())").await;
         assert!(ctx_text.contains("were stopped when mare exited"), "{ctx_text}");
         assert!(ctx_text.contains("bash-lost1: cmd bash-lost1"), "{ctx_text}");
         assert!(!ctx_text.contains("bash-done1:"), "a finished job is not reported: {ctx_text}");
         h.prompt("and now?", json!({})).await.unwrap();
-        let again: String = eval(&h, "return mare.json.encode(A:messages(nil))").await;
+        let again: String = eval(&h, "return mare.json.encode(A:messages())").await;
         assert_eq!(again.matches("were stopped when mare exited").count(), 1, "told once");
         h.shutdown().await;
     })
@@ -376,13 +376,13 @@ async fn peer_prompts_do_not_reset_the_wakeup_limit() {
         expose(&h);
         global(&h, "J", h.service_table("jobs").unwrap());
         let count = r#"local n = 0
-                       for _, m in ipairs(A:messages(nil)) do if m.role == "assistant" then n = n + 1 end end
+                       for _, m in ipairs(A:messages()) do if m.role == "assistant" then n = n + 1 end end
                        return n"#;
         exec(&h, r#"assert(J:start(C, { kind = "bash", description = "one", cmd = "true", background = true }))"#)
             .await;
         wait_until(WAIT_SECS, "the first wake-up turn", || {
             let h = h.clone();
-            async move { eval::<i64>(&h, count).await == 1 && !eval::<bool>(&h, "return A:busy(nil)").await }
+            async move { eval::<i64>(&h, count).await == 1 && !eval::<bool>(&h, "return A:busy()").await }
         })
         .await;
         // what a delivered peer message looks like to listeners

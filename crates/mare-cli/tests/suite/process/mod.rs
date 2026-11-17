@@ -78,7 +78,7 @@ pub(super) async fn notifications(h: &mare_host::Host) -> String {
     eval(
         h,
         r#"local out = {}
-           for _, m in ipairs(A:messages(nil)) do
+           for _, m in ipairs(A:messages()) do
              if m.notification then out[#out + 1] = m.content[1].text end
            end
            return table.concat(out, "\n---\n")"#,

@@ -587,14 +587,14 @@ async fn durable_ui_card_rewraps_on_resize_and_replays_in_causal_order_on_resume
         t.submit("second").await;
         t.idle().await;
 
-        let path: String = eval(&t.vt.host, "return S:info(nil).path").await;
+        let path: String = eval(&t.vt.host, "return S:info().path").await;
         let VtResources { mut vt, _env } = t.owned.0.take().unwrap();
         vt.shutdown().await;
         drop(vt);
 
         let mut rt = Term::in_env(_env, json!([]), json!({}), json!({}), 90, 24).await;
         global(&rt.vt.host, "S", rt.vt.host.service_table("session").unwrap());
-        exec(&rt.vt.host, &format!("S:load(nil, {path:?})")).await;
+        exec(&rt.vt.host, &format!("S:load({path:?})")).await;
         rt.until("resumed", |s| s.contains("omega")).await;
 
         let hist = rt.history();

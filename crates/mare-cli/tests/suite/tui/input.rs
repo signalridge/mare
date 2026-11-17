@@ -263,12 +263,12 @@ async fn a_refused_prompt_goes_back_into_the_input_box() {
         t.idle().await;
         t.until("the refusal", |s| s.contains("not sent: held by the test hook")).await;
         assert_eq!(t.vt.editor_text(), "please refactor");
-        let messages: String = eval(&t.vt.host, "return mare.json.encode(A:messages(nil))").await;
+        let messages: String = eval(&t.vt.host, "return mare.json.encode(A:messages())").await;
         assert!(!messages.contains("please refactor"), "a refused prompt is not in the conversation: {messages}");
         // typed meanwhile: the refused text goes in front of it
         t.key(KeyCode::Char('c'), Modifiers::CONTROL);
         t.ended = t.vt.turns_ended();
-        exec(&t.vt.host, r#"A:prompt(nil, "from a plugin")"#).await;
+        exec(&t.vt.host, r#"A:prompt("from a plugin")"#).await;
         t.vt.type_str("new draft");
         t.idle().await;
         assert_eq!(t.vt.editor_text(), "from a plugin\n\nnew draft");

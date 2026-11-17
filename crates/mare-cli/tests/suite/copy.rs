@@ -20,7 +20,7 @@ async fn host_with_responses(env: &TestEnv) -> std::sync::Arc<mare_host::Host> {
            C:on("copy/done", function(ev) DONE[#DONE + 1] = ev end)
            local function a(text) return { role = "assistant", content = { { type = "text", text = text } } } end
            local function u(text) return { role = "user", content = { { type = "text", text = text } } } end
-           A:set_messages(nil, {
+           A:set_messages({
              u("one"), a("first answer"),
              u("two"), a("Here:\n\n```lua\nprint(1)\n```\n\nand\n\n~~~sh\necho hi\n~~~\n\n| a | bb |\n|---|--:|\n| ccc | d |"),
            })"#,

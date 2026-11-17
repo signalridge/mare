@@ -268,7 +268,7 @@ async fn quarantine_handles_non_utf8_bytes_with_safe_fallback() {
         expose(&h);
         let ok: bool = eval(
             &h,
-            r#"local ok, err = S:record(nil, "bad_bytes", { raw = "\xff\xfe\x00abc" }, { persist = true })
+            r#"local ok, err = S:record("bad_bytes", { raw = "\xff\xfe\x00abc" }, { persist = true })
                return ok == nil and err ~= nil"#,
         )
         .await;
@@ -369,8 +369,8 @@ async fn save_failure_after_open_file_and_initial_model_failure_quarantine_relia
         .await;
         let opened: String = eval(
             &h,
-            r#"local ok, err = S:record(nil, "pre_open", { ok = true }, { persist = true })
-               local info = S:info(nil)
+            r#"local ok, err = S:record("pre_open", { ok = true }, { persist = true })
+               local info = S:info()
                if ok and info and info.path then return "ok" end
                return "ok=" .. tostring(ok) .. " err=" .. tostring(err) .. " path=" .. tostring(info and info.path)"#,
         )
@@ -501,8 +501,8 @@ async fn partial_quarantine_failure_initial_model_fails_then_recovers_on_retry()
         .await;
         let opened: String = eval(
             &h,
-            r#"local ok, err = S:record(nil, "pre_open", { ok = true }, { persist = true })
-               local info = S:info(nil)
+            r#"local ok, err = S:record("pre_open", { ok = true }, { persist = true })
+               local info = S:info()
                if ok and info and info.path then return "ok" end
                return "ok=" .. tostring(ok) .. " err=" .. tostring(err)"#,
         )
@@ -577,8 +577,8 @@ async fn partial_quarantine_failure_current_message_fails_then_recovers_on_retry
         .await;
         let opened: String = eval(
             &h,
-            r#"local ok, err = S:record(nil, "pre_open", { ok = true }, { persist = true })
-               local info = S:info(nil)
+            r#"local ok, err = S:record("pre_open", { ok = true }, { persist = true })
+               local info = S:info()
                if ok and info and info.path then return "ok" end
                return "ok=" .. tostring(ok) .. " err=" .. tostring(err)"#,
         )
@@ -653,8 +653,8 @@ async fn retry_initial_model_does_not_overwrite_earlier_quarantine_path() {
         .await;
         let opened: String = eval(
             &h,
-            r#"local ok, err = S:record(nil, "pre_open", { ok = true }, { persist = true })
-               local info = S:info(nil)
+            r#"local ok, err = S:record("pre_open", { ok = true }, { persist = true })
+               local info = S:info()
                if ok and info and info.path then return "ok" end
                return "ok=" .. tostring(ok) .. " err=" .. tostring(err)"#,
         )

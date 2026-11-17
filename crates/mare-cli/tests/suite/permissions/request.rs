@@ -70,12 +70,12 @@ async fn provider_request_partial_grant_is_used_and_does_not_open_other_paths_or
             &h,
             r#"
             local requested, granted = false, false
-            for _, r in ipairs(S:records(nil, "permission/request")) do
+            for _, r in ipairs(S:records("permission/request")) do
                 if r.tool == "request_permissions" then
                     requested = r.scope == "session" and r.permissions.network == true and #r.permissions.write == 2
                 end
             end
-            for _, r in ipairs(S:records(nil, "permission/grant")) do
+            for _, r in ipairs(S:records("permission/grant")) do
                 if r.tool == "request_permissions" then
                     granted = r.scope == "session" and #r.permissions.write == 1 and r.permissions.network == nil
                         and mare.proc.sandbox.within(ALLOWED, r.permissions.write)

@@ -17,21 +17,21 @@ async fn cancelled_resume_keeps_the_old_session_writable_and_its_context() {
         expose(&h);
         h.prompt("ORIGINAL-PROMPT", json!({})).await.unwrap();
         let (old_id, old_path, old_messages): (String, String, String) =
-            eval(&h, "return S:info(nil).id, S:info(nil).path, mare.json.encode(A:messages(nil))").await;
+            eval(&h, "return S:info().id, S:info().path, mare.json.encode(A:messages())").await;
         global(&h, "TARGET", target.to_string_lossy().to_string());
         let finished: bool = eval(
             &h,
             r#"
             mare.ui.connected = function() return true end
             mare.ui.select = function() mare.task.sleep(500); return 1 end
-            local ok = mare.task.timeout(50, function() S:load(nil, TARGET) end)
+            local ok = mare.task.timeout(50, function() S:load(TARGET) end)
             return ok
         "#,
         )
         .await;
         assert!(!finished, "the load should time out before the cwd selection");
         let (after_id, after_path, messages): (String, String, String) =
-            eval(&h, "return S:info(nil).id, S:info(nil).path, mare.json.encode(A:messages(nil))").await;
+            eval(&h, "return S:info().id, S:info().path, mare.json.encode(A:messages())").await;
         assert_eq!((after_id, after_path, messages), (old_id, old_path.clone(), old_messages));
         let reply = h.prompt("AFTER-CANCEL-PROMPT", json!({})).await.unwrap();
         assert_eq!(reply["text"], "AFTER-CANCEL-REPLY", "{reply}");
@@ -124,7 +124,7 @@ async fn prompt_during_interactive_resume_is_rejected_and_can_be_retried() {
         let loading = tokio::task::spawn_local(async move {
             eval::<(bool, String)>(
                 &loader,
-                r#"local ok, err = pcall(S.load, S, nil, TARGET); return ok, tostring(err)"#,
+                r#"local ok, err = pcall(S.load, S, TARGET); return ok, tostring(err)"#,
             )
             .await
         });
@@ -135,9 +135,9 @@ async fn prompt_during_interactive_resume_is_rejected_and_can_be_retried() {
         .await;
         let reply = h.prompt("DURING-LOAD-PROMPT", json!({})).await.unwrap();
         let (other_switch, switch_error): (bool, String) =
-            eval(&h, "local ok, err = pcall(S.new, S, nil); return ok, tostring(err)").await;
+            eval(&h, "local ok, err = pcall(S.new, S); return ok, tostring(err)").await;
         assert!(!other_switch && switch_error.contains("switch") && switch_error.contains("retry"), "{switch_error}");
-        let continuing: String = eval(&h, "return mare.json.encode(A:continue(nil))").await;
+        let continuing: String = eval(&h, "return mare.json.encode(A:continue())").await;
         let continuing: serde_json::Value = serde_json::from_str(&continuing).unwrap();
         let (loaded, why) = loading.await.unwrap();
         let active: String = eval(&h, "return mare.json.encode(A:messages())").await;
@@ -184,16 +184,16 @@ async fn notification_wake_waits_until_session_resume_finishes() {
         .await;
         let loader = h.clone();
         let loading = tokio::task::spawn_local(async move {
-            eval::<bool>(&loader, "local ok = pcall(S.load, S, nil, TARGET); return ok").await
+            eval::<bool>(&loader, "local ok = pcall(S.load, S, TARGET); return ok").await
         });
         wait_until(5, "interactive session selection", || {
             let h = h.clone();
             async move { eval::<bool>(&h, "return SELECT_WAITING").await }
         })
         .await;
-        exec(&h, r#"A:notify(nil, "DEFERRED-NOTE", {wake=true})"#).await;
+        exec(&h, r#"A:notify("DEFERRED-NOTE", {wake=true})"#).await;
         tokio::time::sleep(std::time::Duration::from_millis(80)).await;
-        let busy: bool = eval(&h, "return A:busy(nil)").await;
+        let busy: bool = eval(&h, "return A:busy()").await;
         assert!(!busy, "notification must not start a turn during a switch");
         assert!(loading.await.unwrap());
         wait_until(5, "deferred notification", || {
@@ -216,23 +216,23 @@ async fn cancelling_during_target_read_releases_its_handle_and_keeps_old_writer(
         let h = env.host().faux(json!([{ "text": "SEED" }, { "text": "RETRY" }])).build().await;
         expose(&h);
         h.prompt("OLD", json!({})).await.unwrap();
-        let (old_id, old_path): (String, String) = eval(&h, "return S:info(nil).id, S:info(nil).path").await;
+        let (old_id, old_path): (String, String) = eval(&h, "return S:info().id, S:info().path").await;
         global(&h, "TARGET", path.to_string_lossy().to_string());
         let (finished, switching, opened, err): (bool, bool, bool, String) = eval(
             &h,
             r#"
             local original = mare.store.read_tail_snapshot
             mare.store.read_tail_snapshot = function(...) mare.task.sleep(500); return original(...) end
-            local finished = mare.task.timeout(40, function() S:load(nil, TARGET) end)
+            local finished = mare.task.timeout(40, function() S:load(TARGET) end)
             mare.store.read_tail_snapshot = original
             local ok, f = pcall(mare.store.open, TARGET, {existing=true, defer_activation=true})
             if ok then f:close() end
-            return finished, S:switching(nil), ok, tostring(f)
+            return finished, S:switching(), ok, tostring(f)
         "#,
         )
         .await;
         assert!(!finished && !switching && opened, "finished={finished} switching={switching} opened={opened} {err}");
-        let (id, current): (String, String) = eval(&h, "return S:info(nil).id, S:info(nil).path").await;
+        let (id, current): (String, String) = eval(&h, "return S:info().id, S:info().path").await;
         assert_eq!((id, current), (old_id, old_path.clone()));
         assert_eq!(h.prompt("RETRY-PROMPT", json!({})).await.unwrap()["text"], "RETRY");
         h.shutdown().await;
@@ -270,18 +270,18 @@ async fn cancellation_after_publication_finishes_events_and_keeps_new_session() 
         let (finished, waiting, switching, active): (bool, bool, bool, String) = eval(
             &h,
             r#"
-            local load = mare.task.spawn(function() S:load(nil, TARGET) end)
+            local load = mare.task.spawn(function() S:load(TARGET) end)
             local ready = mare.task.timeout(2000, function() CHANGED_RX:recv() end)
             if not ready then
                 RELEASE_TX:send(true)
                 load:abort()
                 pcall(load.wait, load)
-                return false, CHANGED_WAITING, S:switching(nil), S:info(nil).path
+                return false, CHANGED_WAITING, S:switching(), S:info().path
             end
             local finished = load:done()
             load:abort()
             pcall(load.wait, load)
-            local waiting, switching, active = CHANGED_WAITING, S:switching(nil), S:info(nil).path
+            local waiting, switching, active = CHANGED_WAITING, S:switching(), S:info().path
             RELEASE_TX:send(true)
             return finished, waiting, switching, active
         "#,
@@ -293,7 +293,7 @@ async fn cancellation_after_publication_finishes_events_and_keeps_new_session() 
         assert!(blocked["error"].as_str().is_some_and(|e| e.contains("switch")), "{blocked}");
         wait_until(5, "post-commit notifications", || {
             let h = h.clone();
-            async move { eval::<bool>(&h, "return not S:switching(nil) and LOADED_COUNT == 1").await }
+            async move { eval::<bool>(&h, "return not S:switching() and LOADED_COUNT == 1").await }
         })
         .await;
         let (changed, loaded): (i64, i64) = eval(&h, "return CHANGED_COUNT, LOADED_COUNT").await;
@@ -361,10 +361,10 @@ async fn locked_sources_offer_fork_and_damaged_sources_hide_it() {
                     for _, item in ipairs(opts.items) do MENU_ITEMS[#MENU_ITEMS + 1] = item.label end
                     return 1
                 end
-                local ok, err = pcall(S.load, S, nil, TARGET)
+                local ok, err = pcall(S.load, S, TARGET)
                 local fork_ok, fork_err = true, ''
-                if DAMAGED then fork_ok, fork_err = pcall(S.fork, S, nil, nil, true) end
-                local info = S:info(nil)
+                if DAMAGED then fork_ok, fork_err = pcall(S.fork, S, nil, true) end
+                local info = S:info()
                 return ok, tostring(err), info.path or '', DAMAGED_PATH,
                     table.concat(MENU_ITEMS, ', '), info.readonly == true, fork_ok, tostring(fork_err)
             "#,
@@ -401,16 +401,16 @@ async fn yielding_agent_publication_is_refused_before_session_handover() {
         let h = env.host().faux(json!([{ "text": "OLD" }, { "text": "AFTER" }])).build().await;
         expose(&h);
         h.prompt("OLD-PROMPT", json!({})).await.unwrap();
-        let (id, old_path): (String, String) = eval(&h, "return S:info(nil).id, S:info(nil).path").await;
+        let (id, old_path): (String, String) = eval(&h, "return S:info().id, S:info().path").await;
         global(&h, "TARGET", path.to_string_lossy().to_string());
         let (ok, err, still_id, switching): (bool, String, String, bool) = eval(
             &h,
             r#"
             local original = A.adopt_session
             A.adopt_session = function() mare.task.sleep(1000) end
-            local ok, err = pcall(S.load, S, nil, TARGET)
+            local ok, err = pcall(S.load, S, TARGET)
             A.adopt_session = original
-            return ok, tostring(err), S:info(nil).id, S:switching(nil)
+            return ok, tostring(err), S:info().id, S:switching()
         "#,
         )
         .await;
@@ -445,9 +445,9 @@ async fn request_recovery_failure_still_delivers_commit_events() {
             C:on("session/loaded", function() LOADED = LOADED + 1 end)
             local original = A.set_pending_request
             A.set_pending_request = function() error("injected recovery failure") end
-            local ok, err = pcall(S.load, S, nil, TARGET)
+            local ok, err = pcall(S.load, S, TARGET)
             A.set_pending_request = original
-            return ok, tostring(err), S:info(nil).path, S:switching(nil), CHANGED, LOADED
+            return ok, tostring(err), S:info().path, S:switching(), CHANGED, LOADED
         "#,
         )
         .await;
@@ -493,8 +493,8 @@ async fn failed_request_recovery_journal_write_poison_barrier_blocks_turns() {
                 C:on('session/changed', function(e) if e.reason == 'resume' then changed = changed + 1 end end)
                 C:on('session/loaded', function() loaded = loaded + 1 end)
                 C:on(FAIL_EVENT, function() FAIL_NEXT_APPEND() end, {priority=1000, once=true})
-                local ok, err = pcall(S.load, S, nil, TARGET)
-                return ok, tostring(err), S:switching(nil), changed, loaded
+                local ok, err = pcall(S.load, S, TARGET)
+                return ok, tostring(err), S:switching(), changed, loaded
             "#,
             )
             .await;
@@ -538,15 +538,15 @@ async fn cancelling_resume_picker_or_directory_choice_keeps_current_session() {
             let h = env.host().faux(json!([{ "text": "SEED" }, { "text": "CONTINUED" }])).build().await;
             expose(&h);
             h.prompt("BEFORE", json!({})).await.unwrap();
-            let (id, old_path): (String, String) = eval(&h, "return S:info(nil).id, S:info(nil).path").await;
+            let (id, old_path): (String, String) = eval(&h, "return S:info().id, S:info().path").await;
             global(&h, "TARGET", path.to_string_lossy().to_string());
             let (ok, err, after, switching): (bool, String, String, bool) = eval(
                 &h,
                 r#"
                 mare.ui.connected = function() return true end
                 mare.ui.select = function() return nil end
-                local ok, err = pcall(S.load, S, nil, TARGET)
-                return ok, tostring(err), S:info(nil).id, S:switching(nil)
+                local ok, err = pcall(S.load, S, TARGET)
+                return ok, tostring(err), S:info().id, S:switching()
             "#,
             )
             .await;
@@ -576,12 +576,12 @@ async fn select_cancellation_releases_target_before_returning() {
             local read = mare.store.read_tail_snapshot
             mare.store.read_tail_snapshot = function(...) mare.task.sleep(500); return read(...) end
             local selected = mare.task.select(
-                function() S:load(nil, TARGET) end,
+                function() S:load(TARGET) end,
                 function() mare.task.sleep(40); return true end)
             mare.store.read_tail_snapshot = read
             local ok, file = pcall(mare.store.open, TARGET, {existing=true, defer_activation=true})
             if ok then file:close() end
-            return selected, S:switching(nil), ok, tostring(file)
+            return selected, S:switching(), ok, tostring(file)
         "#,
         )
         .await;
@@ -608,7 +608,7 @@ async fn cancelling_an_outer_select_cannot_leave_a_background_session_switch() {
         let h = env.host().faux(json!([{ "text": "SEED" }, { "text": "AFTER" }])).build().await;
         expose(&h);
         h.prompt("BEFORE", json!({})).await.unwrap();
-        let (id, old_path): (String, String) = eval(&h, "return S:info(nil).id, S:info(nil).path").await;
+        let (id, old_path): (String, String) = eval(&h, "return S:info().id, S:info().path").await;
         global(&h, "TARGET", path.to_string_lossy().to_string());
         let (finished, after, switching): (bool, String, bool) = eval(
             &h,
@@ -616,10 +616,10 @@ async fn cancelling_an_outer_select_cannot_leave_a_background_session_switch() {
             mare.ui.connected = function() return true end
             mare.ui.select = function() mare.task.sleep(180); return 1 end
             local finished = mare.task.timeout(40, function()
-                return mare.task.select(function() return S:load(nil, TARGET) end, function() mare.task.sleep(1000) end)
+                return mare.task.select(function() return S:load(TARGET) end, function() mare.task.sleep(1000) end)
             end)
             mare.task.sleep(250)
-            return finished, S:info(nil).id, S:switching(nil)
+            return finished, S:info().id, S:switching()
         "#,
         )
         .await;
@@ -655,13 +655,13 @@ async fn malformed_queued_inputs_cannot_partially_adopt_a_session() {
             expose(&h);
             h.prompt("ORIGINAL", json!({})).await.unwrap();
             let (id, before): (String, String) =
-                eval(&h, "return S:info(nil).id, mare.json.encode(A:messages(nil))").await;
+                eval(&h, "return S:info().id, mare.json.encode(A:messages())").await;
             global(&h, "TARGET", target.to_string_lossy().to_string());
             let (ok, err, after_id, after): (bool, String, String, String) = eval(
                 &h,
                 r#"
-            local ok, e = pcall(S.load, S, nil, TARGET)
-            return ok, tostring(e), S:info(nil).id, mare.json.encode(A:messages(nil))
+            local ok, e = pcall(S.load, S, TARGET)
+            return ok, tostring(e), S:info().id, mare.json.encode(A:messages())
         "#,
             )
             .await;
@@ -702,7 +702,7 @@ async fn cancelled_resume_does_not_print_preparation_warnings() {
                 return tail
             end
             mare.store.read_snapshot = function(...) mare.task.sleep(500); return original_read(...) end
-            local finished = mare.task.timeout(50, function() S:load(nil, TARGET) end)
+            local finished = mare.task.timeout(50, function() S:load(TARGET) end)
             io.stderr, mare.store.read_snapshot, mare.store.read_tail_snapshot = stderr, original_read, original_tail
             return finished, printed
         "#,
@@ -754,8 +754,8 @@ async fn locked_fork_keeps_the_selected_working_directory() {
             LOADED_CWD = ''
             C:on('session/loaded', function(e) LOADED_CWD = e.shell_cwd or '' end)
             mare.ui.select = function() return 1 end
-            local ok, err = pcall(S.load, S, nil, TARGET)
-            return ok, tostring(err), S:info(nil).path or '', LOADED_CWD
+            local ok, err = pcall(S.load, S, TARGET)
+            return ok, tostring(err), S:info().path or '', LOADED_CWD
         "#,
         )
         .await;
@@ -797,10 +797,10 @@ async fn resume_rejected_during_active_session_switch_emits_ui_notice() {
                 LOADED_COUNT = LOADED_COUNT + 1
             end)
             LOAD_TASK = mare.task.spawn(function()
-                S:load(nil, TARGET_A)
+                S:load(TARGET_A)
             end)
             assert(mare.task.timeout(2000, function() return CHANGED_RX:recv() end), "switch did not reach barrier")
-            assert(S:switching(nil), "expected session switch to be active")
+            assert(S:switching(), "expected session switch to be active")
         "#,
         )
         .await;
@@ -838,10 +838,10 @@ async fn resume_rejected_during_active_session_switch_emits_ui_notice() {
         exec(&h, "RELEASE_TX:send(true); LOAD_TASK:wait()").await;
         wait_until(WAIT_SECS, "first switch completes", || {
             let h = h.clone();
-            async move { eval::<bool>(&h, "return not S:switching(nil) and LOADED_COUNT == 1").await }
+            async move { eval::<bool>(&h, "return not S:switching() and LOADED_COUNT == 1").await }
         })
         .await;
-        let active: String = eval(&h, "return S:info(nil).path").await;
+        let active: String = eval(&h, "return S:info().path").await;
         assert_eq!(active, target_a.to_string_lossy());
         h.shutdown().await;
     })
@@ -904,7 +904,7 @@ return {{
         ) = eval(
             &h,
             r#"
-                local info = S:info(nil)
+                local info = S:info()
                 local starts = #(mare.g.SESSION_START_EVENTS or {})
                 local resumed_starts = 0
                 for _, e in ipairs(mare.g.SESSION_START_EVENTS or {}) do
@@ -1004,7 +1004,7 @@ return {
         ) = eval(
             &h,
             r#"
-                local info = S:info(nil)
+                local info = S:info()
                 local starts = #(mare.g.SESSION_START_EVENTS or {})
                 local resumed_starts = 0
                 for _, e in ipairs(mare.g.SESSION_START_EVENTS or {}) do
@@ -1068,7 +1068,7 @@ async fn resume_late_switch_race_after_entry_check_emits_ui_notice() {
                 return { decision = "allow" }
             end)
             C:on("session/changed", function(e)
-                local p = S:info(nil).path or ""
+                local p = S:info().path or ""
                 if e.reason == "resume" and p:find("race%-a%.jsonl$") then
                     A_CHANGED_TX:send(true)
                     A_RELEASE_RX:recv()
@@ -1087,7 +1087,7 @@ async fn resume_late_switch_race_after_entry_check_emits_ui_notice() {
             HOLD_B_GATE = true
             CM:run(nil, "/resume " .. TARGET_B)
             assert(mare.task.timeout(2000, function() return B_GATE_RX:recv() end), "direct /resume did not reach gate")
-            LOAD_A = mare.task.spawn(function() S:load(nil, TARGET_A) end)
+            LOAD_A = mare.task.spawn(function() S:load(TARGET_A) end)
             assert(mare.task.timeout(2000, function() return A_CHANGED_RX:recv() end), "TARGET_A did not enter switch")
             B_RELEASE_TX:send(true)
         "#,
@@ -1125,8 +1125,8 @@ async fn resume_late_switch_race_after_entry_check_emits_ui_notice() {
                 return nil
             end
             CM:run(nil, "/resume")
-            assert(mare.task.timeout(2000, function() return B_GATE_RX:recv() end), "picker /resume did not reach gate: " .. SELECT_DBG .. " N=" .. table.concat(N, ";") .. " sw=" .. tostring(S:switching(nil)))
-            LOAD_A2 = mare.task.spawn(function() S:load(nil, TARGET_A) end)
+            assert(mare.task.timeout(2000, function() return B_GATE_RX:recv() end), "picker /resume did not reach gate: " .. SELECT_DBG .. " N=" .. table.concat(N, ";") .. " sw=" .. tostring(S:switching()))
+            LOAD_A2 = mare.task.spawn(function() S:load(TARGET_A) end)
             assert(mare.task.timeout(2000, function() return A_CHANGED_RX:recv() end), "TARGET_A did not enter switch (2)")
             B_RELEASE_TX:send(true)
         "#,

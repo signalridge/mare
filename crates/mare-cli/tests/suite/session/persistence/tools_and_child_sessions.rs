@@ -74,11 +74,11 @@ async fn child_session_from_tool_uses_the_host_writer_without_escaping_sandbox()
             mare.proc.sandbox.set_current("read-only")
             T:register(C, "child_probe", { description = "test", parameters = { type = "object", properties = {} },
               execute = function()
-                local child = assert(S:child(C, { run_id = "safe", seq = 1, label = "test" }))
+                local child = assert(S:child({ run_id = "safe", seq = 1, label = "test" }))
                 CHILD_PATH = child.path
                 child.append({ type = "message", message = { role = "assistant", content = "child record" } })
                 child.close()
-                local traversal = pcall(S.child, S, C, { run_id = "../escape" })
+                local traversal = pcall(S.child, S, { run_id = "../escape" })
                 local bad_kind = setmetatable({}, { __tostring = function()
                   pcall(mare.fs.write, CWD .. "/escaped-kind", "bad"); return "bad"
                 end })
@@ -98,7 +98,7 @@ async fn child_session_from_tool_uses_the_host_writer_without_escaping_sandbox()
         )
         .await;
         h.prompt("create a child record", json!({})).await.unwrap();
-        let (path, results): (String, String) = eval(&h, "return CHILD_PATH, mare.json.encode(A:messages(nil))").await;
+        let (path, results): (String, String) = eval(&h, "return CHILD_PATH, mare.json.encode(A:messages())").await;
         let contents = std::fs::read_to_string(path).unwrap();
         assert!(contents.contains("child record") && contents.contains("closed"), "{contents}");
         assert!(results.contains("false"), "traversal should be refused: {results}");
@@ -122,7 +122,7 @@ async fn an_ephemeral_session_refuses_a_child_transcript_without_blocking_tools(
         expose(&h);
         let (ok, err): (bool, String) = eval(
             &h,
-            r#"local ok, err = pcall(S.child, S, C, { run_id = "ephemeral", seq = 1, label = "probe" })
+            r#"local ok, err = pcall(S.child, S, { run_id = "ephemeral", seq = 1, label = "probe" })
                return ok, tostring(err)"#,
         )
         .await;
@@ -146,22 +146,22 @@ async fn sub_session_is_a_normal_session_readable_while_written() {
         let (path, listed, roles, parent, mh): (String, usize, String, String, i64) = eval(
             &h,
             r#"
-            local c = S:child(C, { run_id = "run1", seq = 2, label = "review api" })
+            local c = S:child({ run_id = "run1", seq = 2, label = "review api" })
             c.append({ type = "message", message = { role = "user", content = { { type = "text", text = "check it" } } } })
             c.append({ type = "message", message = { role = "assistant", content = { { type = "text", text = "ok" } } } })
             local entries = mare.store.read(c.path)       -- still open for writing
-            S:open_transcript(C, c.path)
+            S:open_transcript(c.path)
             local roles = {}
             for _, e in ipairs(entries) do if e.type == "message" then roles[#roles + 1] = e.message.role end end
             local got
             U:widget(C, "probe", { render = function(w, max_h) got = max_h; return ui.Line({}) end })
-            return c.path, #S:children(C, "run1"), table.concat(roles, ","), entries[1].parent_session, got
+            return c.path, #S:children("run1"), table.concat(roles, ","), entries[1].parent_session, got
         "#,
         )
         .await;
         assert!(path.replace('\\', "/").contains("/agents/run1/002-review-api.jsonl"), "{path}");
         assert_eq!((listed, roles.as_str()), (1, "user,assistant"));
-        let sid: String = eval(&h, "return S:info(nil).id").await;
+        let sid: String = eval(&h, "return S:info().id").await;
         assert_eq!(parent, sid);
         assert!(mh >= 1, "widget render(width, max_height) got {mh}");
         h.shutdown().await;

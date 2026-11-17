@@ -231,9 +231,9 @@ async fn custom_entry_stays_out_of_model_context_and_replays_via_entry_renderer(
             U:entry_renderer(C, "broken/entry", function()
                 error("boom-entry-render")
             end)
-            assert(S:record(C, "milestone/v1", { label = "phase-1" }, { persist = true }))
-            assert(S:record(C, "state/hidden", { secret = 42 }, { persist = true }))
-            assert(S:record(C, "broken/entry", { x = 1 }, { persist = true }))
+            assert(S:record("milestone/v1", { label = "phase-1" }, { persist = true }))
+            assert(S:record("state/hidden", { secret = 42 }, { persist = true }))
+            assert(S:record("broken/entry", { x = 1 }, { persist = true }))
             "#,
         )
         .await;
@@ -253,7 +253,7 @@ async fn custom_entry_stays_out_of_model_context_and_replays_via_entry_renderer(
             r#"
             assert(#A:messages() == 0, "custom entries must never enter model context")
             assert(#ENTRY_EVENTS == 3, "expected 3 session/entry events")
-            local r = A:prompt(C, "only-user-prompt")
+            local r = A:prompt("only-user-prompt")
             assert(not r.error, tostring(r.error))
             return S:info().path, r.text
             "#,
@@ -263,7 +263,7 @@ async fn custom_entry_stays_out_of_model_context_and_replays_via_entry_renderer(
 
         // Reload the session in the same TUI host and verify entry_renderer replays milestone/v1!
         let _ = drain_cmds(&mut rx);
-        exec(&h, &format!(r#"assert(S:load(C, {session_path:?}))"#)).await;
+        exec(&h, &format!(r#"assert(S:load({session_path:?}))"#)).await;
         let replay_cmds = drain_cmds(&mut rx);
         let replay_blocks = collect_pushed_text(&replay_cmds);
         assert!(
@@ -335,7 +335,7 @@ async fn custom_message_delivery_modes_and_tool_pairing_safety() {
                     assert(fu.status == "queued", fu.status)
                     GATE_RELEASE_TX:send(true)
                 end)
-                local res = A:prompt(C, "start")
+                local res = A:prompt("start")
                 assert(not res.error, tostring(res.error))
                 return res
                 "#,
@@ -404,7 +404,7 @@ async fn markdown_transforms_filter_surfaces_and_clean_up_on_dispose() {
         exec(
             &h,
             r#"
-            local r = A:prompt(C, "USER_TAG hello")
+            local r = A:prompt("USER_TAG hello")
             assert(not r.error, tostring(r.error))
             M:append(C, { type = "fallback/card", content = "CUSTOM_TAG body", display = true })
             "#,

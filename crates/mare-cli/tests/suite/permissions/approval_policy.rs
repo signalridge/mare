@@ -42,7 +42,7 @@ async fn never_precedes_custom_answerers_and_ask_still_executes() {
             Q:set("ask")
             local allowed = RUN()
             assert(allowed.content == "ran")
-            return blocked.refused == true, before, ran, answered, #S:records(nil, "approval/decided")
+            return blocked.refused == true, before, ran, answered, #S:records("approval/decided")
         "#,
         )
         .await;
@@ -110,7 +110,7 @@ async fn reviewer_timeout_invalid_result_unload_and_cancel_fail_closed() {
             local token = mare.task.token(); token:cancel()
             local result = Q:request("tool", {}, function() return {decision="ask"} end, function() error("must not ask") end, token)
             assert(result.decision == "deny" and reviewed == 0)
-            return ran, answered, #S:records(nil, "approval/decided")
+            return ran, answered, #S:records("approval/decided")
         "#).await;
         assert_eq!((ran, answered, outcomes), (0, 0, 4));
         h.shutdown().await;
@@ -229,7 +229,7 @@ async fn durable_policy_survives_restart_and_new_session_resets_default() {
             r#"
             local restored = Q:policy()
             local denied = RUN().refused == true
-            S:new(nil)
+            S:new()
             return restored,denied,Q:policy()
         "#,
         )
@@ -1685,7 +1685,7 @@ async fn custom_opts_approve_allow_still_runs_tool_approval_voters_and_denies() 
                     return { decision = "allow", source = "user" }
                 end,
             })
-            local decided = S:records(nil, "approval/decided")
+            local decided = S:records("approval/decided")
             local last_decided = decided[#decided]
             return res.refused == true,
                 res.is_error == true,
@@ -2561,10 +2561,10 @@ async fn parent_tool_approval_allow_does_not_bypass_shared_deny_rule_for_child()
             end
             -- the parent's approval audit for the child's tool call: asked (call id) -> decided
             local asked, decided = {}, {}
-            for _, r in ipairs(S:records(nil, "approval/asked")) do
+            for _, r in ipairs(S:records("approval/asked")) do
                 if r.category == "tool" then asked[r.id] = r.call_id end
             end
-            for _, r in ipairs(S:records(nil, "approval/decided")) do
+            for _, r in ipairs(S:records("approval/decided")) do
                 if asked[r.id] then decided[#decided + 1] = r.result.decision end
             end
             return mare.json.encode({ gate_calls = gate_calls, results = results, tool_result = tool_result, decided = decided })

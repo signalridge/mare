@@ -8,7 +8,7 @@ async fn child(t: &Term) {
     expose(&t.vt.host);
     exec(
         &t.vt.host,
-        r#"CH = S:child(C, { run_id = "r1", seq = 1, label = "explorer" })
+        r#"CH = S:child({ run_id = "r1", seq = 1, label = "explorer" })
            function SAY(text)
              CH.append({ type = "message", message = { role = "assistant", content = { { type = "text", text = text } } } })
            end
@@ -38,7 +38,7 @@ async fn agents_lists_a_sub_agent_and_enter_opens_its_live_view() {
         // Alt+→ steps to the next sub-agent of the list, Alt+← back
         exec(
             &t.vt.host,
-            r#"local c = S:child(C, { run_id = "r1", seq = 2, label = "reviewer" })
+            r#"local c = S:child({ run_id = "r1", seq = 2, label = "reviewer" })
                c.append({ type = "message", message = { role = "assistant", content = { { type = "text", text = "reviewing it" } } } })"#,
         )
         .await;

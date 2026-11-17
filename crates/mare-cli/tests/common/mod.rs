@@ -467,7 +467,7 @@ pub async fn tool_results(h: &Host) -> String {
     eval(
         h,
         r#"local out = {}
-           for _, m in ipairs(A:messages(nil)) do
+           for _, m in ipairs(A:messages()) do
              if m.role == "tool_result" then
                for _, b in ipairs(m.content) do out[#out + 1] = b.text or "" end
              end

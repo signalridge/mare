@@ -490,7 +490,7 @@ async fn automatically_allowed_calls_are_logged_with_their_basis() {
             r#"P:set(nil, "full-access")
                VOTE(BASH("ls"))
                local out = {}
-               for _, r in ipairs(S:records(nil, "permission/auto") or {}) do out[#out + 1] = r.basis end
+               for _, r in ipairs(S:records("permission/auto") or {}) do out[#out + 1] = r.basis end
                return out"#,
         )
         .await;
@@ -578,7 +578,7 @@ async fn early_denials_are_recorded() {
                VOTE(BASH("ls"))
                off()
                local out = {}
-               for _, r in ipairs(S:records(nil, "permission/result") or {}) do
+               for _, r in ipairs(S:records("permission/result") or {}) do
                    if r.decision == "deny" then out[#out + 1] = r.reason end
                end
                return out"#,

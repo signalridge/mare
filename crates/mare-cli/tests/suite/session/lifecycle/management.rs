@@ -11,10 +11,10 @@ async fn deleting_a_session_takes_its_lock_and_writes_a_tombstone() {
         fake_ui(&h).await;
         global(&h, "CM", h.service_table("commands").unwrap());
         h.prompt("keep me", json!({})).await.unwrap();
-        let (keep_path, keep_id): (String, String) = eval(&h, "return S:info(nil).path, S:info(nil).id").await;
+        let (keep_path, keep_id): (String, String) = eval(&h, "return S:info().path, S:info().id").await;
         exec(&h, r#"CM:run(nil, "/new")"#).await;
         h.prompt("delete me", json!({})).await.unwrap();
-        let (path, id): (String, String) = eval(&h, "return S:info(nil).path, S:info(nil).id").await;
+        let (path, id): (String, String) = eval(&h, "return S:info().path, S:info().id").await;
         // things that belong to it: attachments, the snapshot journal, a sub-agent's session
         let base = path.trim_end_matches(".jsonl").to_string();
         std::fs::create_dir_all(format!("{base}.attachments")).unwrap();
@@ -95,7 +95,7 @@ async fn archive_unarchive_and_rename_go_through_the_session_file() {
         fake_ui(&h).await;
         global(&h, "CM", h.service_table("commands").unwrap());
         h.prompt("archive me", json!({})).await.unwrap();
-        let (apath, aid): (String, String) = eval(&h, "return S:info(nil).path, S:info(nil).id").await;
+        let (apath, aid): (String, String) = eval(&h, "return S:info().path, S:info().id").await;
         exec(&h, r#"CM:run(nil, "/archive")"#).await;
         let row = |id: String| async move { index_rows().into_iter().find(|r| r["id"] == id.as_str()) };
         wait_until(WAIT_SECS, "the archived row", || {
@@ -106,7 +106,7 @@ async fn archive_unarchive_and_rename_go_through_the_session_file() {
         let file = |p: &str| std::fs::read_to_string(p).unwrap();
         assert!(file(&apath).contains(r#""type":"archive""#), "the archive is an entry in the session");
         h.prompt("keep me", json!({})).await.unwrap();
-        let (bpath, bid): (String, String) = eval(&h, "return S:info(nil).path, S:info(nil).id").await;
+        let (bpath, bid): (String, String) = eval(&h, "return S:info().path, S:info().id").await;
         exec(&h, r#"CM:run(nil, "/new")"#).await;
         // the picker: the archived session isn't listed; B is open in "another process" → its
         // rename is refused; then Ctrl+A lists the archive and Enter unarchives
@@ -175,7 +175,7 @@ async fn resuming_an_archived_session_by_id_is_refused_with_a_hint() {
         expose(&h);
         fake_ui(&h).await;
         global(&h, "CM", h.service_table("commands").unwrap());
-        let before: String = eval(&h, "return S:info(nil).id").await;
+        let before: String = eval(&h, "return S:info().id").await;
         for arg in ["arch1111-x", "oldwork", "arch1"] {
             exec(&h, "N = {}").await;
             exec(&h, &format!(r#"CM:run(nil, "/resume {arg}")"#)).await;
@@ -187,7 +187,7 @@ async fn resuming_an_archived_session_by_id_is_refused_with_a_hint() {
             let n = notices(&h).await;
             assert!(n.contains("unarchive it first") && n.contains("Ctrl+A"), "{arg}: {n}");
         }
-        assert_eq!(eval::<String>(&h, "return S:info(nil).id").await, before, "nothing was resumed");
+        assert_eq!(eval::<String>(&h, "return S:info().id").await, before, "nothing was resumed");
         h.shutdown().await;
     })
     .await
@@ -212,7 +212,7 @@ async fn commands_that_move_the_session_refuse_while_a_turn_runs() {
             async move { h.is_busy().await }
         })
         .await;
-        let leaf: String = eval(&h, "return S:leaf(nil)").await;
+        let leaf: String = eval(&h, "return S:leaf()").await;
         for cmd in ["/tree", "/fork", "/clone", "/label here", "/resume", "/undo", "/retry"] {
             exec(&h, "N = {}").await;
             exec(&h, &format!(r#"CM:run(nil, "{cmd}")"#)).await;
@@ -227,14 +227,14 @@ async fn commands_that_move_the_session_refuse_while_a_turn_runs() {
             })
             .await;
         }
-        let path: String = eval(&h, "return S:info(nil).path").await;
+        let path: String = eval(&h, "return S:info().path").await;
         h.abort().await.unwrap();
         let _ = run.await;
         // nothing moved: the turn's messages hang under the leaf it started from
         global(&h, "LEAF", leaf);
         let on_path: bool = eval(
             &h,
-            "for _, e in ipairs(S:path_to(nil, nil)) do if e.id == LEAF then return true end end return false",
+            "for _, e in ipairs(S:path_to()) do if e.id == LEAF then return true end end return false",
         )
         .await;
         assert!(on_path, "the leaf moved during the turn");
@@ -257,7 +257,7 @@ async fn a_new_sessions_snapshot_journal_is_kept_next_to_it() {
         let h = env.host().faux(script).build().await;
         expose(&h);
         h.prompt("write a file", json!({})).await.unwrap();
-        let path: String = eval(&h, "return S:info(nil).path").await;
+        let path: String = eval(&h, "return S:info().path").await;
         h.shutdown().await;
         let idx =
             std::fs::read_to_string(format!("{path}.snapshots/index.jsonl")).expect("journal next to the session");
@@ -295,7 +295,7 @@ async fn disposed_session_cannot_publish_a_previously_prepared_load() {
         .await;
         let loader = h.clone();
         let loading = tokio::task::spawn_local(async move {
-            eval::<(bool, String)>(&loader, "local ok, e = pcall(S.load, S, nil, TARGET); return ok, tostring(e)").await
+            eval::<(bool, String)>(&loader, "local ok, e = pcall(S.load, S, TARGET); return ok, tostring(e)").await
         });
         wait_until(5, "cwd selection", || {
             let h = h.clone();
@@ -306,11 +306,11 @@ async fn disposed_session_cannot_publish_a_previously_prepared_load() {
         let new_session = h.service_table("session").unwrap();
         global(&h, "NEW_S", new_session);
         let (new_id, new_agent): (String, String) =
-            eval(&h, "return NEW_S:info(nil).id, A:state(nil).session_id").await;
+            eval(&h, "return NEW_S:info(nil).id, A:state().session_id").await;
         let (ok, err) = loading.await.unwrap();
         assert!(!ok && err.contains("disposed"), "{err}");
         let (after_id, after_agent): (String, String) =
-            eval(&h, "return NEW_S:info(nil).id, A:state(nil).session_id").await;
+            eval(&h, "return NEW_S:info(nil).id, A:state().session_id").await;
         assert_eq!((after_id, after_agent), (new_id, new_agent));
         assert_eq!(std::fs::read_to_string(target).unwrap(), body);
         h.shutdown().await;
@@ -346,18 +346,18 @@ async fn deferred_notification_wakes_after_session_provider_is_replaced() {
         .await;
         let loader = h.clone();
         let loading = tokio::task::spawn_local(async move {
-            eval::<bool>(&loader, "local ok = pcall(S.load, S, nil, TARGET); return ok").await
+            eval::<bool>(&loader, "local ok = pcall(S.load, S, TARGET); return ok").await
         });
         wait_until(5, "cwd selection", || {
             let h = h.clone();
             async move { eval::<bool>(&h, "return SELECT_WAITING").await }
         })
         .await;
-        exec(&h, "A:notify(nil, 'WAKE-ON-RELOAD', {wake=true})").await;
-        assert!(!eval::<bool>(&h, "return A:busy(nil)").await);
+        exec(&h, "A:notify('WAKE-ON-RELOAD', {wake=true})").await;
+        assert!(!eval::<bool>(&h, "return A:busy()").await);
         h.kernel.reload(Some("session")).await.unwrap();
         wait_until(5, "wake on replacement", || { let h = h.clone(); async move {
-            eval::<String>(&h, "return mare.json.encode(A:messages(nil))").await.contains("WAKE-AFTER-RELOAD")
+            eval::<String>(&h, "return mare.json.encode(A:messages())").await.contains("WAKE-AFTER-RELOAD")
         }}).await;
         exec(&h, "SELECT_TX:send(true)").await;
         assert!(!loading.await.unwrap());

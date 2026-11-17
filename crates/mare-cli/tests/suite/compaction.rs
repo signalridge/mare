@@ -26,6 +26,6 @@ fn long_history(n: usize) -> String {
             msgs[#msgs + 1] = {{ role = "user", content = {{ {{ type = "text", text = ("OLD-%d "):format(i) .. string.rep("words ", 200) }} }} }}
             msgs[#msgs + 1] = {{ role = "assistant", content = {{ {{ type = "text", text = "ack" }} }} }}
         end
-        A:set_messages(nil, msgs)"#
+        A:set_messages(msgs)"#
     )
 }

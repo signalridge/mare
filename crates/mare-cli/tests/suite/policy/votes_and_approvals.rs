@@ -318,7 +318,7 @@ async fn nobody_to_answer_is_unavailable_and_recorded() {
         assert!(!marker.exists(), "unavailable counts as deny");
         let results: Vec<String> = eval(&h, "return RESULTS").await;
         assert_eq!(results, ["unavailable"]);
-        let recorded: i64 = eval(&h, r#"return #S:records(C, "approval/unavailable")"#).await;
+        let recorded: i64 = eval(&h, r#"return #S:records("approval/unavailable")"#).await;
         assert_eq!(recorded, 1, "what was asked and the outcome are recorded in the session");
         h.shutdown().await;
     })

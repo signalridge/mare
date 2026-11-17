@@ -20,10 +20,10 @@ async fn step_participants_preview_and_commit_atomically() {
             &h,
             r#"
             PREVIEWS, STARTS, REQUESTS = {}, {}, {}
-            local rm_state = A:step_participant(C, "demo.state", function(prev, step)
+            local rm_state = A:step_participant("demo.state", function(prev, step)
                 return { count = (prev and prev.count or 0) + 1, turn = step.turn_id }
             end)
-            local rm_tx = A:step_participant(C, "demo.tx", function(prev, step)
+            local rm_tx = A:step_participant("demo.tx", function(prev, step)
                 return {
                     state = { disclosed = (prev and prev.disclosed or 0) + 1 },
                     disclosures = { { source = "demo.tx", text = "step disclosure " .. tostring(step.step) } },
@@ -31,8 +31,8 @@ async fn step_participants_preview_and_commit_atomically() {
             end, { output = "transaction" })
             C:on("agent/turn-start", function(ev)
                 STARTS[#STARTS + 1] = { step_id = ev.step_id, turn_id = ev.turn_id, turn = ev.turn }
-                local p, err = A:step_preview(C, "demo.state", ev.step_id)
-                local bad, bad_err = A:step_preview(C, "demo.state", "wrong-step-id")
+                local p, err = A:step_preview("demo.state", ev.step_id)
+                local bad, bad_err = A:step_preview("demo.state", "wrong-step-id")
                 PREVIEWS[#PREVIEWS + 1] = { preview = p, err = err, bad = bad, bad_err = bad_err }
             end)
             C:on("request/build", function(req)
@@ -44,14 +44,14 @@ async fn step_participants_preview_and_commit_atomically() {
                 end
                 REQUESTS[#REQUESTS + 1] = { step_id = req.step_id, disclosures = seen }
             end)
-            local res = A:prompt(C, "hello step")
-            local st = A:step_state(C, "demo.state")
-            local tx_st = A:step_state(C, "demo.tx")
+            local res = A:prompt("hello step")
+            local st = A:step_state("demo.state")
+            local tx_st = A:step_state("demo.tx")
             rm_state()
             rm_tx()
-            local records = S:records(C, "agent/step-state")
+            local records = S:records("agent/step-state")
             local disclosed_entries = 0
-            for _, e in ipairs(S:entries(C)) do
+            for _, e in ipairs(S:entries()) do
                 if e.type == "message" and e.message.context_disclosure then
                     disclosed_entries = disclosed_entries + 1
                 end
@@ -64,7 +64,7 @@ async fn step_participants_preview_and_commit_atomically() {
                 requests = REQUESTS,
                 state = st,
                 tx_state = tx_st,
-                msg_count = #A:messages(C),
+                msg_count = #A:messages(),
                 records = records,
                 disclosed_entries = disclosed_entries,
             })
@@ -112,9 +112,9 @@ async fn step_ready_denial_stops_the_run_before_any_request() {
                 return { decision = "deny", reason = "STEP_POLICY_REFUSAL" }
             end)
             C:on("request/build", function() BUILT = BUILT + 1 end)
-            local res = A:prompt(C, "hello")
+            local res = A:prompt("hello")
             return mare.json.encode({ error = res.error, built = BUILT,
-                records = #S:records(C, "agent/step-state") })
+                records = #S:records("agent/step-state") })
         "#,
         )
         .await;
@@ -138,18 +138,18 @@ async fn required_participant_failure_fails_the_step_and_defer_failure_does_not(
             r#"
             BUILT = 0
             C:on("request/build", function() BUILT = BUILT + 1 end)
-            local rm = A:step_participant(C, "demo.required", function() error("PREPARE_BROKE") end)
-            local failed = A:prompt(C, "first")
+            local rm = A:step_participant("demo.required", function() error("PREPARE_BROKE") end)
+            local failed = A:prompt("first")
             rm()
-            local rm_defer = A:step_participant(C, "demo.defer", function() error("DEFER_BROKE") end,
+            local rm_defer = A:step_participant("demo.defer", function() error("DEFER_BROKE") end,
                 { failure_policy = "defer" })
-            local rm_ok = A:step_participant(C, "demo.ok", function(prev) return { n = 1 } end)
-            local ok = A:prompt(C, "second")
+            local rm_ok = A:step_participant("demo.ok", function(prev) return { n = 1 } end)
+            local ok = A:prompt("second")
             rm_defer()
             rm_ok()
             return mare.json.encode({
                 failed_error = failed.error, ok_text = ok.text, ok_error = ok.error, built = BUILT,
-                ok_state = A:step_state(C, "demo.ok"), defer_state = A:step_state(C, "demo.defer"),
+                ok_state = A:step_state("demo.ok"), defer_state = A:step_state("demo.defer"),
             })
         "#,
         )
@@ -176,10 +176,10 @@ async fn invalid_participant_registration_is_rejected() {
             &h,
             r#"
             local function rejects(...)
-                local ok = pcall(A.step_participant, A, C, ...)
+                local ok = pcall(A.step_participant, A, ...)
                 return not ok
             end
-            local rm = A:step_participant(C, "dup", function() end)
+            local rm = A:step_participant("dup", function() end)
             local result = rejects("dup", function() end)
                 and rejects("", function() end)
                 and rejects("x", "not a function")
@@ -188,7 +188,7 @@ async fn invalid_participant_registration_is_rejected() {
                 and rejects("w", function() end, { unknown = true })
             rm()
             -- after removal the name is free again
-            local rm2 = A:step_participant(C, "dup", function() end)
+            local rm2 = A:step_participant("dup", function() end)
             rm2()
             return result
         "#,
@@ -216,20 +216,20 @@ async fn disclosure_and_step_state_project_registered_secrets() {
                 C:on("agent/message", function(ev)
                     emitted[#emitted + 1] = ev.message
                 end)
-                local rm = A:step_participant(C, "demo.secret", function()
+                local rm = A:step_participant("demo.secret", function()
                     return {{
                         state = {{ token = "{raw_secret}" }},
                         disclosures = {{ {{ source = "ctx", text = "diff: {raw_secret}" }} }},
                     }}
                 end, {{ output = "transaction" }})
-                local res = A:prompt(C, "hello")
+                local res = A:prompt("hello")
                 rm()
-                local msgs = A:messages(C)
+                local msgs = A:messages()
                 return mare.json.encode({{
                     err = res.error,
                     emitted = emitted,
                     msgs = msgs,
-                    state = A:step_state(C, "demo.secret"),
+                    state = A:step_state("demo.secret"),
                 }})
             "#
             ),
@@ -269,10 +269,10 @@ async fn step_ready_denial_keeps_rejected_prompt_and_queue_out_of_history() {
                 end
                 return { decision = "allow" }
             end)
-            local denied = A:prompt(C, "rejected-first-prompt")
-            local after_deny_len = #A:messages(C)
+            local denied = A:prompt("rejected-first-prompt")
+            local after_deny_len = #A:messages()
             allow = true
-            local ok = A:prompt(C, "accepted-second-prompt")
+            local ok = A:prompt("accepted-second-prompt")
             return mare.json.encode({
                 denied_error = denied.error,
                 after_deny_len = after_deny_len,
@@ -306,23 +306,23 @@ async fn step_committed_sees_disclosure_state_and_fires_for_pure_state_tx() {
             C:on("agent/step-committed", function(ev)
                 seen_in_committed[#seen_in_committed + 1] = {
                     step = ev.step,
-                    tx = A:step_state(C, "demo.tx"),
-                    st = A:step_state(C, "demo.state"),
+                    tx = A:step_state("demo.tx"),
+                    st = A:step_state("demo.state"),
                 }
             end)
-            local rm_tx = A:step_participant(C, "demo.tx", function()
+            local rm_tx = A:step_participant("demo.tx", function()
                 return {
                     state = { last_id = "d1" },
                     disclosures = { { source = "hooks", text = "ctx" } },
                 }
             end, { output = "transaction" })
-            local r1 = A:prompt(C, "first")
+            local r1 = A:prompt("first")
             rm_tx()
 
-            local rm_st = A:step_participant(C, "demo.state", function()
+            local rm_st = A:step_participant("demo.state", function()
                 return { count = 7 }
             end)
-            local r2 = A:prompt(C, "second")
+            local r2 = A:prompt("second")
             rm_st()
 
             return mare.json.encode({
@@ -350,8 +350,8 @@ async fn readonly_session_commits_required_disclosure_in_memory() {
         let env = TestEnv::new().await;
         let h_owner = env.host().faux(json!([{ "text": "seeded" }])).build().await;
         expose(&h_owner);
-        exec(&h_owner, r#"A:prompt(C, "seed")"#).await;
-        let path: String = eval(&h_owner, "return S:info(nil).path").await;
+        exec(&h_owner, r#"A:prompt("seed")"#).await;
+        let path: String = eval(&h_owner, "return S:info().path").await;
         h_owner.shutdown().await;
 
         let lock = std::fs::OpenOptions::new()
@@ -368,16 +368,16 @@ async fn readonly_session_commits_required_disclosure_in_memory() {
             r#"
             mare.ui.connected = function() return true end
             mare.ui.select = function() return 2 end
-            S:load(nil, PATH)
-            local info = S:info(nil)
+            S:load(PATH)
+            local info = S:info()
             assert(info.readonly, "expected readonly session")
-            local rm = A:step_participant(C, "demo.required_ro", function()
+            local rm = A:step_participant("demo.required_ro", function()
                 return {
                     state = { ok = true },
                     disclosures = { { source = "time", text = "now" } },
                 }
             end, { output = "transaction", failure_policy = "required" })
-            local res = A:prompt(C, "hi")
+            local res = A:prompt("hi")
             rm()
             return mare.json.encode({ text = res.text, err = res.error })
         "#,
@@ -406,7 +406,7 @@ async fn step_ready_denial_on_second_step_preserves_follow_up_in_queue() {
             C:on("request/build", function(req)
                 if not queued_once then
                     queued_once = true
-                    A:follow_up(nil, "queued-follow-up")
+                    A:follow_up("queued-follow-up")
                 end
                 return req
             end)
@@ -416,9 +416,9 @@ async fn step_ready_denial_on_second_step_preserves_follow_up_in_queue() {
                 end
                 return { decision = "allow" }
             end)
-            local res = A:prompt(C, "first-step")
-            local q = A:queued(nil).follow
-            local msgs = A:messages(C)
+            local res = A:prompt("first-step")
+            local q = A:queued().follow
+            local msgs = A:messages()
             return mare.json.encode({
                 err = res.error,
                 follow_len = #q,

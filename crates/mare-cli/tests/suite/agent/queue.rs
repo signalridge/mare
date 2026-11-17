@@ -10,19 +10,19 @@ async fn durable_queue_atomic_consume_survives_restart_and_append_failure() {
         let h = env.host().faux(json!([{ "text": "done" }])).build().await;
         expose(&h);
         exec(&h, r#"
-            A:follow_up(nil, 'queued', {images={{type='image',data='AQID',mime_type='image/png'}}})
-            local q = A:queued(nil)
+            A:follow_up('queued', {images={{type='image',data='AQID',mime_type='image/png'}}})
+            local q = A:queued()
             QUEUE_ID = q.follow[1].id
             assert(type(QUEUE_ID)=='string')
             -- The actual loop now commits consumption with its user message atomically.
             -- Before that boundary, the accepted complete entry remains pending.
-            assert(#A:queued(nil).follow==1)
-            for _,message in ipairs(A:messages(nil)) do assert(message._queue_id~=QUEUE_ID) end
+            assert(#A:queued().follow==1)
+            for _,message in ipairs(A:messages()) do assert(message._queue_id~=QUEUE_ID) end
         "#).await;
         h.shutdown().await;
         let h = env.host().faux(json!([{ "text": "done" }])).resume().build().await;
         expose(&h);
-        let (count, text, image): (i64, String, String) = eval(&h, "local q=A:queued(nil).follow; return #q,q[1].text,q[1].images[1].data").await;
+        let (count, text, image): (i64, String, String) = eval(&h, "local q=A:queued().follow; return #q,q[1].text,q[1].images[1].data").await;
         assert_eq!((count,text,image),(1,"queued".into(),"AQID".into()));
         exec(&h, r#"
             FAIL_QUEUE_APPEND=true
@@ -33,14 +33,14 @@ async fn durable_queue_atomic_consume_survives_restart_and_append_failure() {
         h.shutdown().await;
         let h = env.host().faux(json!([{ "text": "done" }])).resume().build().await;
         expose(&h);
-        let count: i64 = eval(&h,"return #A:queued(nil).follow").await;
+        let count: i64 = eval(&h,"return #A:queued().follow").await;
         assert_eq!(count,1,"failed message append must retain durable input");
         let result = h.prompt("retry",json!({})).await.unwrap();
         assert!(result["error"].is_null(),"{result}");
         h.shutdown().await;
         let h = env.host().faux(json!([])).resume().build().await;
         expose(&h);
-        let (queued, delivered): (i64,i64) = eval(&h,"local n=0; for _,m in ipairs(A:messages(nil)) do if m._queue_id then n=n+1 end end; return #A:queued(nil).follow,n").await;
+        let (queued, delivered): (i64,i64) = eval(&h,"local n=0; for _,m in ipairs(A:messages()) do if m._queue_id then n=n+1 end end; return #A:queued().follow,n").await;
         assert_eq!((queued,delivered),(0,1),"committed input must not reappear after restart");
         h.shutdown().await;
     }).await
@@ -53,10 +53,10 @@ async fn durable_queue_rejects_unacknowledged_enqueue() {
         let h = env.host().build().await;
         expose(&h);
         exec(&h,"C:on('session/commit-ready',function() return {decision='deny',reason='injected queue failure'} end,{priority=1000})").await;
-        let (ok,error,count): (bool,String,i64) = eval(&h,"local ok,err=pcall(function() A:follow_up(nil,'must reject') end); return ok,tostring(err),#A:queued(nil).follow").await;
+        let (ok,error,count): (bool,String,i64) = eval(&h,"local ok,err=pcall(function() A:follow_up('must reject') end); return ok,tostring(err),#A:queued().follow").await;
         assert!(!ok && error.contains("injected queue failure"),"{error}");
         assert_eq!(count,0);
-        exec(&h, "C:on('agent/start',function() REJECTED=A:prompt(nil,'busy reject') end)").await;
+        exec(&h, "C:on('agent/start',function() REJECTED=A:prompt('busy reject') end)").await;
         let _ = h.prompt("start",json!({})).await.unwrap();
         let (queued,error): (bool,String) = eval(&h,"return REJECTED.queued==true,tostring(REJECTED.error)").await;
         assert!(!queued && error.contains("injected queue failure"),"{error}");
@@ -80,7 +80,7 @@ async fn frontend_queue_acknowledges_errors_and_returns_cancelled_inputs() {
         let err = h.follow_up("must reject").await.unwrap_err();
         assert!(err.to_string().contains("frontend disk failure"), "{err}");
         assert!(h.steer("must reject too").await.is_err());
-        let pending: i64 = eval(&h, "return #A:queued(nil).follow + #A:queued(nil).steer").await;
+        let pending: i64 = eval(&h, "return #A:queued().follow + #A:queued().steer").await;
         assert_eq!(pending, 0);
         h.shutdown().await;
     })
@@ -132,7 +132,7 @@ async fn durable_queue_recovery_reads_claims_before_compaction_tail() {
         ]);
         let h = env.host().faux(json!([])).resume().build().await;
         expose(&h);
-        let (count,text): (i64,String) = eval(&h,"local q=A:queued(nil).follow; return #q,q[1] and q[1].text or ''").await;
+        let (count,text): (i64,String) = eval(&h,"local q=A:queued().follow; return #q,q[1] and q[1].text or ''").await;
         assert_eq!((count,text),(1,"still pending".into()),"replay must retain pending input and suppress committed input across compaction");
         h.shutdown().await;
     }).await
@@ -148,9 +148,9 @@ async fn abort_queue_write_failure_retains_full_inputs() {
         expose(&h);
         h.prompt("initial", json!({})).await.unwrap();
         exec(&h, r#"
-            A:steer(nil, "one [Image #1]", {images={{type="image",mime="image/png",data="first",metadata={source="one"}}},image_markers={{text="[Image #1]",offset=4}}})
-            A:follow_up(nil, "two [Image #1]", {images={{type="image",mime="image/gif",data="second",metadata={source="two"}}},image_markers={{text="[Image #1]",offset=4}}})
-            BEFORE_ABORT = mare.json.encode(A:queued(nil))
+            A:steer("one [Image #1]", {images={{type="image",mime="image/png",data="first",metadata={source="one"}}},image_markers={{text="[Image #1]",offset=4}}})
+            A:follow_up("two [Image #1]", {images={{type="image",mime="image/gif",data="second",metadata={source="two"}}},image_markers={{text="[Image #1]",offset=4}}})
+            BEFORE_ABORT = mare.json.encode(A:queued())
             REJECT_QUEUE = true
             C:on("session/commit-ready", function() if REJECT_QUEUE then return {decision="deny",reason="queue clear refused"} end end, {priority=1000})
             EDITOR_CALLS = 0
@@ -158,8 +158,8 @@ async fn abort_queue_write_failure_retains_full_inputs() {
             mare.ui.set_editor = function(text, opts) EDITOR_CALLS=EDITOR_CALLS+1; EDITOR_TEXT=text; EDITOR_IMAGES=opts.images end
         "#).await;
         let (ok, error, unchanged, calls): (bool, String, bool, i64) = eval(&h, r#"
-            local ok, err = pcall(A.abort, A, nil)
-            return ok, tostring(err), BEFORE_ABORT == mare.json.encode(A:queued(nil)), EDITOR_CALLS
+            local ok, err = pcall(A.abort, A)
+            return ok, tostring(err), BEFORE_ABORT == mare.json.encode(A:queued()), EDITOR_CALLS
         "#).await;
         assert!(!ok);
         assert!(error.contains("queue clear refused"), "{error}");
@@ -167,8 +167,8 @@ async fn abort_queue_write_failure_retains_full_inputs() {
         assert_eq!(calls, 0, "no editor transfer before durable clear succeeds");
         let encoded: String = eval(&h, r#"
             REJECT_QUEUE = false
-            local entries = A:abort(nil)
-            return mare.json.encode({entries=entries, images=EDITOR_IMAGES, text=EDITOR_TEXT, calls=EDITOR_CALLS, pending=#A:queued(nil).steer + #A:queued(nil).follow})
+            local entries = A:abort()
+            return mare.json.encode({entries=entries, images=EDITOR_IMAGES, text=EDITOR_TEXT, calls=EDITOR_CALLS, pending=#A:queued().steer + #A:queued().follow})
         "#).await;
         let result: serde_json::Value = serde_json::from_str(&encoded).unwrap();
         assert_eq!(result["entries"].as_array().unwrap().len(), 2);
@@ -234,10 +234,10 @@ async fn concurrent_inbox_acceptance_is_ordered_and_broadcast_to_all_observers()
             release_tx:send(true)
             local first,second=done_rx:recv(),done_rx:recv()
             a:wait();b:wait()
-            local q=A:queued(nil)
+            local q=A:queued()
             q.follow[1].text='mutated external snapshot'
             table.remove(q.follow,2)
-            local real=A:queued(nil)
+            local real=A:queued()
             return first,second,#real.follow==2 and real.follow[1].text=='A' and real.follow[2].text=='B',notifications
         "#,
         )
@@ -248,7 +248,7 @@ async fn concurrent_inbox_acceptance_is_ordered_and_broadcast_to_all_observers()
         h.shutdown().await;
         let h = env.host().resume().build().await;
         expose(&h);
-        let texts: String = eval(&h, "local q=A:queued(nil).follow; return q[1].text..','..q[2].text").await;
+        let texts: String = eval(&h, "local q=A:queued().follow; return q[1].text..','..q[2].text").await;
         assert_eq!(texts, "A,B", "both confirmed inputs survive restart in order");
         h.shutdown().await;
     })
@@ -262,24 +262,24 @@ async fn abort_during_input_commit_returns_the_uncommitted_image_once() {
         let h=env.host().faux(json!([{"text":"done"}])).build().await;
         expose(&h);
         let result: String=eval(&h,r#"
-            A:follow_up(nil,'image waiting',{images={{type='image',mime='image/png',data='AQID'}}})
+            A:follow_up('image waiting',{images={{type='image',mime='image/png',data='AQID'}}})
             local blocked_tx,blocked_rx=mare.task.channel()
             local release_tx,release_rx=mare.task.channel()
             C:on('session/commit-ready',function(event)
                 if #event.messages>0 then blocked_tx:send(true);release_rx:recv() end
             end)
-            local run=mare.task.spawn(function() A:prompt(nil,'trigger') end)
+            local run=mare.task.spawn(function() A:prompt('trigger') end)
             blocked_rx:recv()
             local started_tx,started_rx=mare.task.channel()
             local reply_tx,reply_rx=mare.task.channel()
-            local abort=mare.task.spawn(function() started_tx:send(true);reply_tx:send(A:abort(nil)) end)
+            local abort=mare.task.spawn(function() started_tx:send(true);reply_tx:send(A:abort()) end)
             started_rx:recv()
             release_tx:send(true)
             local entries=reply_rx:recv()
             abort:wait();run:wait()
             local delivered=0
-            for _,message in ipairs(A:messages(nil)) do if message._queue_id then delivered=delivered+1 end end
-            return mare.json.encode({entries=entries,delivered=delivered,pending=#A:queued(nil).follow})
+            for _,message in ipairs(A:messages()) do if message._queue_id then delivered=delivered+1 end end
+            return mare.json.encode({entries=entries,delivered=delivered,pending=#A:queued().follow})
         "#).await;
         let result: serde_json::Value=serde_json::from_str(&result).unwrap();
         assert_eq!(result["entries"].as_array().unwrap().len(),1);
@@ -289,7 +289,7 @@ async fn abort_during_input_commit_returns_the_uncommitted_image_once() {
         h.shutdown().await;
         let h=env.host().resume().build().await;
         expose(&h);
-        let (queued,delivered):(i64,i64)=eval(&h,"local n=0;for _,m in ipairs(A:messages(nil)) do if m._queue_id then n=n+1 end end;return #A:queued(nil).follow,n").await;
+        let (queued,delivered):(i64,i64)=eval(&h,"local n=0;for _,m in ipairs(A:messages()) do if m._queue_id then n=n+1 end end;return #A:queued().follow,n").await;
         assert_eq!((queued,delivered),(0,0),"the returned input has a single owner after restart");
         h.shutdown().await;
     }).await
@@ -303,7 +303,7 @@ async fn queued_image_reference_repairs_existing_bytes_and_rejects_real_write_fa
         expose(&h);
         let image = json!({"type":"image","mime":"image/png","data":"AQIDBA=="});
         h.prompt("first", json!({"images":[image.clone()]})).await.unwrap();
-        let path: String = eval(&h, "return S:info(nil).path").await;
+        let path: String = eval(&h, "return S:info().path").await;
         let attachment_dir = std::path::PathBuf::from(path.trim_end_matches(".jsonl").to_owned() + ".attachments");
         let name: String = eval(&h, "return mare.crypto.sha256(string.char(1,2,3,4))..'.png'").await;
         let object = attachment_dir.join(&name);
@@ -321,14 +321,14 @@ async fn queued_image_reference_repairs_existing_bytes_and_rejects_real_write_fa
         std::fs::write(&attachment_dir, b"not a directory").unwrap();
         let rejected = h.prompt("trigger failed consume", json!({})).await.unwrap();
         assert!(rejected["error"].is_string(), "{rejected}");
-        let queued: i64 = eval(&h, "return #A:queued(nil).follow").await;
+        let queued: i64 = eval(&h, "return #A:queued().follow").await;
         assert_eq!(queued, 1, "failed reference preparation retains the accepted complete input");
         std::fs::remove_file(&attachment_dir).unwrap();
         std::fs::rename(&backup, &attachment_dir).unwrap();
         h.shutdown().await;
         let h = env.host().resume().build().await;
         expose(&h);
-        let (count, data): (i64, String) = eval(&h, "local q=A:queued(nil).follow;return #q,q[1].images[1].data").await;
+        let (count, data): (i64, String) = eval(&h, "local q=A:queued().follow;return #q,q[1].images[1].data").await;
         assert_eq!((count, data), (1, "AQIDBA==".into()), "failed image consumption remains recoverable after restart");
         h.shutdown().await;
     })
@@ -344,9 +344,9 @@ async fn inbox_commit_from_a_tool_reuses_the_session_owned_writer() {
         let text:String=eval(&h,r#"
             assert(C:bail('agent/tool-state',{call_id='queue-from-tool',name='probe',state='started',durable=true})==true)
             mare.exec.run({tool='probe',call_id='queue-from-tool'},function()
-                A:follow_up(nil,'accepted from protected tool context')
+                A:follow_up('accepted from protected tool context')
             end)
-            return A:queued(nil).follow[1].text
+            return A:queued().follow[1].text
         "#).await;
         assert_eq!(text,"accepted from protected tool context");
         h.shutdown().await;
@@ -375,21 +375,21 @@ async fn steering_waiting_at_commit_cannot_cross_into_a_new_turn() {
             C:on('session/commit-ready',function(batch)
                 if #batch.inbox.steer>0 then queue_tx:send(true);wait_queue:recv() end
             end)
-            local old=mare.task.spawn(function() A:prompt(nil,'old turn') end)
+            local old=mare.task.spawn(function() A:prompt('old turn') end)
             first_rx:recv()
             local reply_tx,reply_rx=mare.task.channel()
             local steering=mare.task.spawn(function() reply_tx:send(table.pack(pcall(A.steer,A,nil,'old-turn-only input'))) end)
             queue_rx:recv()
-            A:abort(nil,{keep_inbox=true})
+            A:abort({keep_inbox=true})
             release1:send(true)
             old:wait()
-            local fresh=mare.task.spawn(function() A:prompt(nil,'new turn') end)
+            local fresh=mare.task.spawn(function() A:prompt('new turn') end)
             second_rx:recv()
             release_queue:send(true)
             local result=reply_rx:recv()
             steering:wait()
-            local pending=#A:queued(nil).steer+#A:queued(nil).follow
-            A:abort(nil,{keep_inbox=true})
+            local pending=#A:queued().steer+#A:queued().follow
+            A:abort({keep_inbox=true})
             release2:send(true)
             fresh:wait()
             return result[1],tostring(result[2]),pending
@@ -419,9 +419,9 @@ async fn malformed_attachment_marker_identity_is_rejected_before_queue_acceptanc
                 assert(not ok,'malformed marker identity must not be accepted')
                 rejected=rejected+1
             end
-            assert(#A:queued(nil).follow==0)
-            assert(S:info(nil).path==nil,'rejected queue data must not create a session file')
-            A:follow_up(nil,'empty image collection',{images={},image_markers={}})
+            assert(#A:queued().follow==0)
+            assert(S:info().path==nil,'rejected queue data must not create a session file')
+            A:follow_up('empty image collection',{images={},image_markers={}})
             return rejected
         "#).await;
         assert_eq!(rejected,4);
@@ -465,9 +465,9 @@ async fn abort_keep_inbox_during_consume_retains_queued_followup_across_restart(
                     end
                 end
             end)
-            assert(A:follow_up(nil, "keep me"))
+            assert(A:follow_up("keep me"))
             local run_task = mare.task.spawn(function()
-                done_tx:send(A:prompt(nil, "go"))
+                done_tx:send(A:prompt("go"))
             end)
             assert(at_commit_rx:recv())
             local abort_task = mare.task.spawn(function()
@@ -480,7 +480,7 @@ async fn abort_keep_inbox_during_consume_retains_queued_followup_across_restart(
             run_task:wait()
             local res = done_rx:recv()
             assert(res.error == "aborted", tostring(res.error))
-            local q = A:queued(nil)
+            local q = A:queued()
             return delivered, #(q.follow or {}), q.follow and q.follow[1] and q.follow[1].text or ""
         "#,
         )
@@ -495,7 +495,7 @@ async fn abort_keep_inbox_during_consume_retains_queued_followup_across_restart(
         let (follow_len2, follow_text2): (usize, String) = eval(
             &h2,
             r#"
-            local q = A:queued(nil)
+            local q = A:queued()
             return #(q.follow or {}), q.follow and q.follow[1] and q.follow[1].text or ""
         "#,
         )
@@ -537,7 +537,7 @@ async fn abort_keep_inbox_during_turn_stopping_stops_before_next_turn() {
                 return "continue"
             end)
             local run_task = mare.task.spawn(function()
-                done_tx:send(A:prompt(nil, "go"))
+                done_tx:send(A:prompt("go"))
             end)
             assert(stopping_rx:recv())
             local abort_task = mare.task.spawn(function()
@@ -551,7 +551,7 @@ async fn abort_keep_inbox_during_turn_stopping_stops_before_next_turn() {
             local res = done_rx:recv()
             assert(res.error == "aborted", tostring(res.error))
             local has_continue = false
-            for _, m in ipairs(A:messages(nil)) do
+            for _, m in ipairs(A:messages()) do
                 for _, block in ipairs(m.content or {}) do
                     if block.text == "continue" then
                         has_continue = true
@@ -602,15 +602,15 @@ async fn frontend_abort_turn_retains_queued_followup_across_restart() {
                     end
                 end
             end)
-            assert(A:follow_up(nil, "keep on pause"))
+            assert(A:follow_up("keep on pause"))
             local run_task = mare.task.spawn(function()
-                done_tx:send(A:prompt(nil, "go"))
+                done_tx:send(A:prompt("go"))
             end)
             assert(at_commit_rx:recv())
             local abort_task = mare.task.spawn(function()
                 started_tx:send(true)
                 assert(C:bail("frontend/abort-turn", {
-                    turn_id = A:state(nil).turn_id,
+                    turn_id = A:state().turn_id,
                     cause = "user",
                     keep_inbox = true,
                 }))
@@ -621,7 +621,7 @@ async fn frontend_abort_turn_retains_queued_followup_across_restart() {
             run_task:wait()
             local res = done_rx:recv()
             assert(res.error == "aborted", tostring(res.error))
-            local q = A:queued(nil)
+            local q = A:queued()
             return delivered, #(q.follow or {}), q.follow and q.follow[1] and q.follow[1].text or ""
         "#,
         )
@@ -636,7 +636,7 @@ async fn frontend_abort_turn_retains_queued_followup_across_restart() {
         let (follow_len2, follow_text2): (usize, String) = eval(
             &h2,
             r#"
-            local q = A:queued(nil)
+            local q = A:queued()
             return #(q.follow or {}), q.follow and q.follow[1] and q.follow[1].text or ""
         "#,
         )
@@ -663,22 +663,22 @@ async fn queued_prompt_refused_by_readiness_preserves_queue_without_persisting()
                     return { decision = 'deny', reason = 'not ready yet' }
                 end
             end)
-            assert(A:follow_up(nil, 'queued before ready'))
-            local queued_before = A:queued(nil).follow
+            assert(A:follow_up('queued before ready'))
+            local queued_before = A:queued().follow
             assert(#queued_before == 1)
             local id_before = queued_before[1].id
 
-            local res = A:prompt(nil, '', { queued = true })
+            local res = A:prompt('', { queued = true })
             assert(res.not_sent == true, 'refused queued prompt must return not_sent')
-            local queued_after = A:queued(nil).follow
+            local queued_after = A:queued().follow
             assert(#queued_after == 1 and queued_after[1].id == id_before, 'queued item and its identity must stay in queue')
-            local msgs_after = #A:messages(nil)
+            local msgs_after = #A:messages()
             assert(msgs_after == 0, 'refused queued prompt must not persist queued items to history')
 
             refuse = false
-            local ok_res = A:prompt(nil, '', { queued = true })
+            local ok_res = A:prompt('', { queued = true })
             assert(not ok_res.not_sent and not ok_res.error, tostring(ok_res.error))
-            return res.not_sent == true, #A:queued(nil).follow, msgs_after, ok_res.text
+            return res.not_sent == true, #A:queued().follow, msgs_after, ok_res.text
             "#,
         )
         .await;
@@ -707,35 +707,35 @@ async fn queued_prompt_refused_by_request_lease_preserves_queue_and_attachments(
         ) = eval(
             &h,
             r#"
-            assert(A:follow_up(nil, 'queued [Image #1]', {
+            assert(A:follow_up('queued [Image #1]', {
                 images = { { type = 'image', mime = 'image/png', data = 'AQID' } },
                 image_markers = { { text = '[Image #1]', offset = 7 } },
             }))
-            local queued_before = A:queued(nil).follow
+            local queued_before = A:queued().follow
             assert(#queued_before == 1)
             local id_before = queued_before[1].id
 
             local held_lease = assert(mare.request_lease())
-            local res = A:prompt(nil, '', { queued = true })
+            local res = A:prompt('', { queued = true })
             assert(res.not_sent == true, 'lease-refused queued prompt must return not_sent')
-            local queued_after = A:queued(nil).follow
+            local queued_after = A:queued().follow
             assert(#queued_after == 1 and queued_after[1].id == id_before, string.format('queued item and identity must stay in queue on lease failure: len=%d id=%s expected=%s err=%s', #queued_after, tostring(queued_after[1] and queued_after[1].id), tostring(id_before), tostring(res.error)))
             assert(#(queued_after[1].images or {}) == 1, 'queued image attachment must stay in queue on lease failure')
-            local msgs_after = #A:messages(nil)
+            local msgs_after = #A:messages()
             assert(msgs_after == 0, 'lease-refused queued prompt must not persist queued items to history')
 
             held_lease:release()
-            local ok_res = A:prompt(nil, '', { queued = true })
+            local ok_res = A:prompt('', { queued = true })
             assert(not ok_res.not_sent and not ok_res.error, tostring(ok_res.error))
             local img_n = 0
-            for _, m in ipairs(A:messages(nil)) do
+            for _, m in ipairs(A:messages()) do
                 if m.role == 'user' then
                     for _, b in ipairs(m.content or {}) do
                         if b.type == 'image' then img_n = img_n + 1 end
                     end
                 end
             end
-            return res.not_sent == true, tostring(res.error or ''), #A:queued(nil).follow, msgs_after, ok_res.text, img_n
+            return res.not_sent == true, tostring(res.error or ''), #A:queued().follow, msgs_after, ok_res.text, img_n
             "#,
         )
         .await;
@@ -774,13 +774,13 @@ async fn concurrent_queue_observer_notifications_arrive_in_commit_order() {
                 order[#order + 1] = tostring(#(ev.follow or {}))
             end, { priority = -1000 })
 
-            local t1 = mare.task.spawn(function() assert(A:follow_up(nil, 'first')) end)
+            local t1 = mare.task.spawn(function() assert(A:follow_up('first')) end)
             entered_rx:recv()
-            local t2 = mare.task.spawn(function() assert(A:follow_up(nil, 'second')) end)
+            local t2 = mare.task.spawn(function() assert(A:follow_up('second')) end)
             t2:wait()
             release_tx:send(true)
             t1:wait()
-            return table.concat(order, ','), #A:queued(nil).follow
+            return table.concat(order, ','), #A:queued().follow
             "#,
         )
         .await;
