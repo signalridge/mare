@@ -14,7 +14,7 @@
 return {
 	name = "changes",
 	provide = { "changes" },
-	inject = { "ui" },
+	inject = { "ui", "bus" },
 	config_schema = {
 		cap_bytes = {
 			type = "integer",
@@ -163,7 +163,7 @@ return {
 					pcall(svc.tools.observe, svc.tools, p)
 				end
 			end
-			ctx:emit("changes/rewound", {
+			ctx.bus:emit("changes/rewound", {
 				turn = turn,
 				restored = r.restored,
 				conflicts = r.conflicts,
