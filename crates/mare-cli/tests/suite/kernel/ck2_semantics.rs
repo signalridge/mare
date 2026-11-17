@@ -62,7 +62,6 @@ end }"#
 /// Two enabled definitions provide the same name: the loader refuses the later one before it runs
 /// and names both files; the first keeps the slot (batch 10 §2.3 "加载前的静态检查").
 #[tokio::test]
-#[ignore = "CK-2: static provide check (cordis-ext provide_check.rs)"]
 async fn a_second_provider_of_a_name_is_refused_naming_both_files() {
     local(async {
         let env = TestEnv::new().await;
@@ -87,6 +86,9 @@ const LATE_PROVIDER: &str = concat!(
     echo_contract!(),
     r#"
 return { name = "late", apply = function(ctx)
+  -- one attempt: a full reload restarts every plugin (520e66ea), and a second apply taking the
+  -- freed slot is a new provide, not the fallback this test rules out
+  if mare._late ~= nil then return end
   local ok, err = pcall(ctx.provide, ctx, "echo", { who = function() return "late" end }, ECHO_CONTRACT)
   mare._late = ok and "provided" or (type(err) == "table" and err.code) or tostring(err)
 end }"#
@@ -97,7 +99,6 @@ end }"#
 /// answering, and when the holder goes away nothing falls back: the name has no provider until a
 /// plugin provides it again (no stack, batch 10 §2.3).
 #[tokio::test]
-#[ignore = "CK-2: single service slot (Cordis provide)"]
 async fn a_taken_slot_refuses_a_second_provide_and_nothing_falls_back() {
     local(async {
         let env = TestEnv::new().await;
@@ -160,7 +161,6 @@ end }"#;
 /// A plugin whose `inject` has no provider is not a failure: it waits, the host reports what it
 /// waits for, and it starts as soon as a provider appears (batch 10 §2.6, PENDING).
 #[tokio::test]
-#[ignore = "CK-2: missing inject is PENDING (loader + fiber state)"]
 async fn a_plugin_missing_its_inject_waits_and_starts_when_the_provider_appears() {
     local(async {
         let env = TestEnv::new().await;
@@ -203,7 +203,6 @@ end }"#;
 /// tied it to the caller; an explicit release is not released again; a proxy kept past its
 /// owner's end is refused (`inactive_ctx`) before the provider runs.
 #[tokio::test]
-#[ignore = "CK-2: runs on the cordis tree (MARE_CORDIS_TREE=1) until it is the default; passes there (contracts host plugin)"]
 async fn a_callers_registrations_are_its_own_and_end_with_it() {
     local(async {
         let env = TestEnv::new().await;
@@ -241,7 +240,6 @@ end }"#;
 /// M7-1 B7 (Cordis TS tests/service.spec.ts:190/202/216): the provider goes away first; the
 /// release its former caller holds does nothing and never calls into the unloaded provider.
 #[tokio::test]
-#[ignore = "CK-2: runs on the cordis tree (MARE_CORDIS_TREE=1) until it is the default; passes there (contracts host plugin)"]
 async fn a_release_after_its_provider_is_gone_does_nothing() {
     local(async {
         let env = TestEnv::new().await;
@@ -365,7 +363,6 @@ async fn turning_a_builtin_off_lets_a_plugin_provide_its_service() {
 /// before it runs, naming both, and the built-in keeps the slot. (Today the user plugin shadows
 /// the built-in.)
 #[tokio::test]
-#[ignore = "CK-2: static provide check (cordis-ext provide_check.rs)"]
 async fn a_plugin_cannot_take_a_builtins_service_without_turning_it_off() {
     local(async {
         let env = TestEnv::new().await;
@@ -390,7 +387,6 @@ const INDEPENDENT: &str = r#"return { name = "indep", apply = function() mare._i
 /// fiber 一直 PENDING"): neither runs, neither is a failure, and an independent plugin still
 /// starts. (Was kernel/lifecycle.rs cycles_only_fail_their_members: "circular" problem.)
 #[tokio::test]
-#[ignore = "CK-2: missing inject is PENDING (loader + fiber state)"]
 async fn a_dependency_cycle_waits_and_the_rest_starts() {
     local(async {
         let env = TestEnv::new().await;

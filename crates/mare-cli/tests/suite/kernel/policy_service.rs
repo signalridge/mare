@@ -1,6 +1,6 @@
 //! The `policy` host plugin (batch-10 §2.4.3; SPEC 3.2 security decisions): voters register with
 //! the service as effects of their plugin's fiber, the owning service decides, and Rust folds the
-//! votes fail-closed. Runs on the cordis tree (MARE_CORDIS_TREE=1) until it is the default.
+//! votes fail-closed.
 
 use crate::common::*;
 use std::sync::Arc;
@@ -51,7 +51,6 @@ const DECIDER: &str = r#"return { name = "decider", inject = { "policy" }, cordi
 end }"#;
 
 #[tokio::test]
-#[ignore = "CK-E: runs on the cordis tree (MARE_CORDIS_TREE=1) until it is the default; passes there"]
 async fn voters_are_registrations_and_the_fold_is_fail_closed() {
     local(async {
         let env = TestEnv::new().await;

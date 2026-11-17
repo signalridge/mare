@@ -681,12 +681,6 @@ const NOT_IN_PLUGIN_RUNTIME: &[(&str, &str)] = &[
     ("ui.input", "installed with a frontend"),
     ("ui.questions", "installed with a frontend"),
     ("ui.select", "installed with a frontend"),
-    // installed by the cordis tree's host plugins: tree mode only until it is the default (CK-2)
-    ("mare.contracts.permitted", "contracts host plugin (tree mode)"),
-    ("mare.contracts.validate", "contracts host plugin (tree mode)"),
-    ("mare.Service.constructor", "built by boot.lua (tree mode)"),
-    ("mare.Service.new", "built by boot.lua (tree mode)"),
-    ("mare.Service.is", "built by boot.lua (tree mode)"),
 ];
 
 /// Declared primitives that exist only while init.lua runs (checked there below).

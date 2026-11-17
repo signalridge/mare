@@ -15,7 +15,6 @@ fn remote_hooks_attach_to_asynchronous_events_only() {
     let mut child = mare_cmd()
         .args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
-        .env("MARE_CORDIS_TREE", "1")
         .current_dir(home.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

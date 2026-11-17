@@ -488,32 +488,6 @@ async fn readiness_reports_the_host_before_the_model() {
     .await
 }
 
-/// A replacement `llm` service owns its readiness: the built-in llm doesn't judge while it isn't
-/// the active service (it would refuse with its own model, providers and credentials).
-#[tokio::test]
-#[ignore = "CK-2 D5: shadowing the built-in llm from the root ctx (C:provide over it, C:service) is the provider stack; under the single slot a replacement is an `override = true` plugin or a disabled built-in — to be rewritten that way (CK-3 llm domain)"]
-async fn a_replaced_llm_service_is_judged_by_the_replacement_only() {
-    local(async {
-        let env = TestEnv::new().await;
-        let h = env.host().no_session().build().await;
-        expose(&h);
-        global(&h, "L", h.service_table("llm").unwrap());
-        exec(&h, "L:set_model(nil, 'anthropic/claude-sonnet-5-5', { save = false })").await;
-        assert!(blocked_reason(&h).await.is_some_and(|r| r.contains("Anthropic is not configured")));
-        let replaced: bool = eval(
-            &h,
-            "local base = C:service('llm')
-             C:provide('llm', setmetatable({}, { __index = base }))
-             return C:service('llm') ~= base",
-        )
-        .await;
-        assert!(replaced);
-        assert_eq!(blocked_reason(&h).await, None, "the built-in llm steps aside");
-        h.shutdown().await;
-    })
-    .await
-}
-
 /// A system prompt that can't be built (a section raising) is "not sent" with the reason, not a
 /// failed turn after the prompt was taken; once it builds, the prompt goes out.
 #[tokio::test]

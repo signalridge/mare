@@ -623,7 +623,6 @@ end}
     let env = std::collections::BTreeMap::from([
         ("MARE_HOME".to_string(), home.display().to_string()),
         ("MARE_FAUX_SCRIPT".to_string(), faux.display().to_string()),
-        ("MARE_CORDIS_TREE".to_string(), "1".to_string()),
     ]);
     let mut client = crate::common::rpc::RpcClient::spawn(
         &["--rpc", "--yolo", "--model", "faux/echo", "--no-session"],

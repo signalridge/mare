@@ -517,7 +517,7 @@ impl Kernel {
         found.or_else(|| self.cordis_service(name))
     }
 
-    /// Interim (CK-2, MARE_CORDIS_TREE): a service the cordis tree provides, once boot.lua ran.
+    /// A service the cordis tree provides, once boot.lua ran.
     fn cordis_service(&self, name: &str) -> Option<Value> {
         let booted = self.lua().named_registry_value::<mlua::Table>("mare.cordis_boot").ok()?;
         let lookup: mlua::Function = booted.get("service").ok()?;

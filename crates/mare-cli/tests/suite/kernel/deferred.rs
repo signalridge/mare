@@ -1,8 +1,7 @@
 //! CK-2 §13: plugins with `startup = "deferred"` start after the host is ready (the TUI after its
 //! first frame; `-p` / `--json` in the background after `app/ready`; RPC/ACP at once). The first
 //! request is not held up by them, and a lookup of one of their services or commands waits for
-//! them instead of failing. Only the cordis tree has the phase (the old path starts everything
-//! before the host is handed out), so these return at once without `MARE_CORDIS_TREE=1`.
+//! them instead of failing.
 
 use crate::common::*;
 use serde_json::json;

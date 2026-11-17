@@ -1,6 +1,6 @@
 //! A definition with `cordis = true` is a native Cordis component (CK-3 migration switch): its
 //! `apply` gets the cordis ctx itself, not the compat layer, while the host wiring (owner, module
-//! dir, active set) stays. Tree mode only (`MARE_CORDIS_TREE=1`, `just ck2-tests`).
+//! dir, active set) stays.
 
 use crate::common::*;
 use std::sync::Arc;
@@ -64,7 +64,6 @@ const USER: &str = r#"return { name = "user", cordis = true, inject = { "counter
   end }"#;
 
 #[tokio::test]
-#[ignore = "tree mode: MARE_CORDIS_TREE=1 (just ck2-tests)"]
 async fn a_native_definition_gets_the_cordis_ctx_and_its_registrations_are_its_own_effects() {
     local(async {
         let env = TestEnv::new().await;
@@ -108,7 +107,6 @@ const WATCHER: &str = r#"return { name = "watcher", cordis = true,
   end }"#;
 
 #[tokio::test]
-#[ignore = "tree mode: MARE_CORDIS_TREE=1 (just ck2-tests)"]
 async fn a_native_follower_fiber_runs_when_an_optional_service_appears() {
     local(async {
         let env = TestEnv::new().await;
@@ -151,7 +149,6 @@ const EARS: &str = r#"return { name = "ears", cordis = true,
   end }"#;
 
 #[tokio::test]
-#[ignore = "tree mode: MARE_CORDIS_TREE=1 (just ck2-tests)"]
 async fn a_native_listener_hears_a_cordis_side_emit() {
     local(async {
         let env = TestEnv::new().await;

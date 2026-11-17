@@ -205,10 +205,15 @@ return function(prims, hooks)
 			local contracts = ctx.reflect:get("contracts", false)
 			if contracts then
 				-- admission runs for this ctx's owner, also when the call comes from outside an
-				-- apply (the test harness's root `C`)
-				return prims.owner.enter(owner, function()
-					return contracts:provide(ctx, name, impl, opts)
+				-- apply (the test harness's root `C`); a refusal keeps its structured value
+				-- (`{ code = "already_provided" }`), which the async enter would turn into text
+				local ok, result = prims.owner.enter(owner, function()
+					return pcall(contracts.provide, contracts, ctx, name, impl, opts)
 				end)
+				if not ok then
+					error(result, 0)
+				end
+				return result
 			end
 			return ctx:provide(name, impl)
 		end

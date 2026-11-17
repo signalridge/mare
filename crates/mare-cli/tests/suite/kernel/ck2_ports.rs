@@ -96,7 +96,6 @@ async fn a_replaced_provider_disposes_its_dependents_first_and_restarts_them_on_
 /// it starts again when a provider comes back. Cordis service.spec.ts:7 "pending inject"
 /// (cordis-lua service_spec.lua:11); dsh V6 "drain effects attached while pending".
 #[tokio::test]
-#[ignore = "CK-2: missing inject is PENDING (loader + fiber state)"]
 async fn a_dependent_waits_when_its_provider_goes_and_returns_with_it() {
     local(async {
         let env = TestEnv::new().await;
@@ -397,7 +396,6 @@ async fn a_wrong_typed_plugin_config_falls_back_to_its_default_and_a_corrected_e
 /// 状态", SPEC 5.8.2 #3); a corrected edit applies. dsh config-reload.spec.ts:232 ("keeps the
 /// previous fiber config after schema rejection and retries a valid edit").
 #[tokio::test]
-#[ignore = "BUG: on_invalid = \"error\" on a config reload reports the error but still marks plugins.<p> changed and restarts the plugin on the declared default, instead of keeping the running value (SPEC 5.8.2 #3 生效前报错，保持原状态)"]
 async fn a_rejected_strict_plugin_config_keeps_the_previous_one_and_a_corrected_edit_applies() {
     local(async {
         let (kept, fixed, w) = reject_then_fix(CFG_STRICT).await;
@@ -513,7 +511,6 @@ end }"#;
 /// alive — and it ends on the latest service. Cordis service.spec.ts:190 (cordis-lua
 /// service_spec.lua:186); old mare kernel/services.rs with_service_serializes_rapid_replacements.
 #[tokio::test]
-#[ignore = "CK-2: tree-only until the default flip (Cordis semantics; just ck2-tests runs it with --run-ignored on the tree)"]
 async fn rapid_service_replacements_never_overlap_two_dependent_instances() {
     local(async {
         let env = TestEnv::new().await;
@@ -553,7 +550,6 @@ async fn rapid_service_replacements_never_overlap_two_dependent_instances() {
 /// V25 (disposal awaits in-flight cleanup); old mare kernel/services.rs
 /// with_service_disposal_joins_in_flight_cleanup (mode 0: "cleanup end A" before "provider disposed").
 #[tokio::test]
-#[ignore = "CK-2: tree-only until the default flip (Cordis semantics; just ck2-tests runs it with --run-ignored on the tree)"]
 async fn a_provider_outlives_its_dependents_in_flight_cleanup() {
     local(async {
         let env = TestEnv::new().await;

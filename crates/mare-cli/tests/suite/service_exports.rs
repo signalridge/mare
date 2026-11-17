@@ -271,67 +271,6 @@ async fn a_peer_scope_follows_spawned_work_into_contract_operations() {
     .await
 }
 
-/// A method reference kept across a provider replacement runs under the new provider's
-/// contract; `ctx:service` gives others (and the provider itself when it works for a peer) a
-/// guarded view called like the implementation; a withdrawn provider's view is refused.
-#[tokio::test]
-#[ignore = "CK-2 D5: per-provider service views (ctx:service, OTHER:service) go with the stack (batch 10 §2.3); the guarded-view-for-a-peer part is mare-api's provide-time contract guard (fidelity A1) and is to be rewritten on it"]
-async fn kept_references_and_service_views_follow_the_current_contract() {
-    local(async {
-        let env = TestEnv::new().await;
-        let host = env.host().faux(json!([])).build().await;
-        expose(&host);
-        global(&host, "OTHER", mare_kernel::root_ctx(&host.kernel).unwrap());
-        exec(&host, r#"
-            local function provide(schema)
-                return C:provide('swap-probe', {f = function(_, _, v) return {v = v} end, g = function() return {} end}, {contract = {methods = {
-                    f = {doc = 'f', expose = 'both', order = {'v'}, result = {type = 'object'},
-                        params = {type = 'object', properties = {v = schema}, additionalProperties = false}},
-                    g = {doc = 'g', expose = 'both', access = 'primary', result = {type = 'object'}},
-                }}})
-            end
-            local remove = provide({type = 'string'})
-            local f = C:inject('swap-probe').f
-            assert(f(nil, 'text').v == 'text')
-            assert(remove())
-            remove = provide({type = 'integer'})
-            -- the kept reference now meets the new contract: the old argument type is refused
-            local ok, err = pcall(f, nil, 'text')
-            assert(not ok and type(err) == 'table' and err.code == 'invalid_arguments', tostring(err))
-            assert(f(nil, 7).v == 7)
-            assert(remove())
-            REMOVE_VIEW = C:provide('view-probe', {g = function() return {} end, h = function() return {} end}, {contract = {methods = {
-                g = {doc = 'g', expose = 'both', access = 'primary', result = {type = 'object'}},
-                h = {doc = 'h', expose = 'remote', result = {type = 'object'}},
-            }}})
-            local view = OTHER:inject('view-probe')
-            assert(view ~= nil and rawequal(view, OTHER:inject('view-probe')), 'views are stable per provider')
-            local ok2, err2 = pcall(view.h, view, OTHER)
-            assert(not ok2 and err2.code == 'method_not_found', tostring(err2))
-            assert(view:g(OTHER) ~= nil, 'a view is called like the implementation: caller first')
-            VIEW = view
-            OWN = C:service('view-probe')
-        "#).await;
-        let deny: mare_shared::authority::Grant = std::rc::Rc::new(|_, _, access| access == "peer");
-        let run = host
-            .lua()
-            .load("local own = C:service('view-probe'); return pcall(VIEW.g, VIEW, OTHER), pcall(own.g, own, C), rawequal(own, OWN)")
-            .into_function()
-            .unwrap();
-        let (view_ok, own_ok, own_raw): (bool, bool, bool) =
-            mare_shared::authority::scope(deny, run.call_async(())).await.unwrap();
-        assert!(!view_ok, "a view cannot reach a primary-only operation for a peer");
-        assert!(!own_ok && !own_raw, "for a peer even the provider's own code gets the guarded view");
-        exec(&host, r#"
-            assert(REMOVE_VIEW())
-            local ok, err = pcall(VIEW.g, VIEW, OTHER)
-            assert(not ok and err.code == 'unavailable', tostring(err))
-        "#).await;
-        host.shutdown().await;
-    })
-    .await
-}
-
 /// Provider plumbing that performs a public operation needs that operation's authorization
 /// (session restoration switches the model through `select_model`, which authorizes
 /// `set_model`), and the public setter and restoration share the provider's constraints.
