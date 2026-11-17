@@ -14,8 +14,10 @@ return function(D)
 				end
 			end
 		end
-		if caller and caller.on_dispose then
-			caller:on_dispose(remove)
+		if caller then
+			caller:effect(function()
+				return remove
+			end, "llm tool constraint")
 		end
 		return remove
 	end

@@ -52,7 +52,9 @@ return function(D)
 				participants[name] = nil
 			end
 		end
-		caller:on_dispose(remove)
+		caller:effect(function()
+			return remove
+		end, "agent step participant " .. name)
 		return remove
 	end
 	-- Disclosure content: a non-empty list of text blocks (copied).
