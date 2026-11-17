@@ -65,7 +65,15 @@ return function(prims, hooks)
 
 	local compat
 	function compat(ctx, def, owner, config)
-		local c = { name = def.name, config = config, id = owner, cordis = ctx, __proxies = {} }
+		-- a reader's proxy per provided value, weak-keyed (an ephemeron: the proxy refers to its
+		-- value): a withdrawn registration's value is collected, not kept one per provide
+		local c = {
+			name = def.name,
+			config = config,
+			id = owner,
+			cordis = ctx,
+			__proxies = setmetatable({}, { __mode = "k" }),
+		}
 		local optional = {}
 		for _, name in ipairs(def.optional or {}) do
 			optional[name] = true
