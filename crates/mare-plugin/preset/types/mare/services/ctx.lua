@@ -1,7 +1,9 @@
 ---@meta _
 -- LuaLS definitions: ctx itself, tool definitions, rate limits and the plugin definition (split out of the former types/mare/services.lua; entry: types/mare.lua)
 
----@class mare.Ctx
+--- The transition layer's ctx (CK-2..CK-3): the old methods, and the cordis context's own
+--- (`effect`, `get`, `inject({...}, fn)`, ...) forwarded.
+---@class mare.Ctx : cordis.Context
 ---@field name string
 ---@field id integer
 ---@field config table

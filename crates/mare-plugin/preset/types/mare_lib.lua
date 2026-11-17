@@ -62,6 +62,27 @@ function M.with_response(llm, resp, fn) end
 ---@param data? any JSON data the code's declaration describes
 function M.fail(code, message, data) end
 
+--- Publish `impl` (methods `function(impl, caller, ...)`) as the mare.Service `name` from `ctx`:
+--- each method gets the traced caller ctx (`self.ctx`) as `caller`, so `caller:effect(...)` in a
+--- method is an effect of the caller's fiber. Every method must be on `impl` when this runs.
+--- Returns the published instance.
+---@param ctx table the plugin's ctx (the transition layer's or a cordis ctx)
+---@param name string
+---@param impl table
+---@return table
+function M.service(ctx, name, impl) end
+
+--- Whether `v` can be called: a function or a callable table (a traced service method is one).
+---@param v any
+---@return boolean
+function M.callable(v) end
+
+--- A stable identity of the plugin a caller ctx belongs to (an old ctx's id, a cordis fiber's
+--- uid), for per-owner bookkeeping; nil for no plugin (init.lua, the host).
+---@param caller table|userdata|nil
+---@return integer|nil
+function M.caller_id(caller) end
+
 --- `try again in 1.5s` / `in 20ms` / `in 2 seconds` in a rate-limit message → milliseconds.
 ---@param message any
 ---@return integer|nil

@@ -70,6 +70,12 @@ function Context:waterfall(name, value, ...) end
 ---@return any fiber
 function Context:inject(names, apply) end
 
+--- The service `name` as this context reads it (traced: a method's `self.ctx` is this context),
+--- or nil when it is not up. For a service not declared in `inject` (an optional one, §14).
+---@param name string
+---@return any|nil
+function Context:get(name) end
+
 --- Use a component (a `cordis.class` such as a `mare.Service` subclass, or a definition table) as
 --- a child of this context; returns its fiber.
 ---@param component any
