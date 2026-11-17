@@ -685,10 +685,11 @@ pub(super) mod tests {
             let approver = mare_binding::netauth::approver(host.lua());
             assert_eq!(host.kernel.listener_count("net/approval"), 0);
             assert!(mare_binding::netauth::NetPolicy::deny_all().authorize("8.8.8.8", 4000, approver.as_ref()).await.is_err());
-            // A client may reinitialize capabilities; the server must still enforce policy mode.
+            // A client may reinitialize capabilities; a remote participant in the decision is a voter
+            // (A3: `mode = "policy"` on the decision point).
             rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":3,"method":"initialize","params":{"capabilities":{"hooks":true},"callbackTimeoutMs":100}})).await;
             loop { if rpc_read(&mut cr).await["id"] == 3 { break; } }
-            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":4,"method":"hooks.subscribe","params":{"hooks":[{"event":"net/approval","mode":"emit"}]}})).await;
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":4,"method":"hooks.subscribe","params":{"hooks":[{"event":"net/approval","mode":"policy"}]}})).await;
             loop {
                 let msg = rpc_read(&mut cr).await;
                 if msg["id"] == 4 { assert!(msg.get("error").is_none(), "{msg}"); break; }
@@ -777,8 +778,7 @@ pub(super) mod tests {
                 }
                 let tool_before_listeners = host.kernel.listener_count("tool/before");
 
-                // Explicit policy subscriptions fail registration without the capability.
-                // Other modes are classified by the actual dispatch at execution.
+                // Policy subscriptions fail registration without the capability.
                 rpc_send(
                     &mut cw,
                     json!({
@@ -832,7 +832,7 @@ pub(super) mod tests {
                     &mut cw,
                     json!({
                         "jsonrpc":"2.0","id":5,"method":"hooks.subscribe",
-                        "params":{"hooks":[{"event":"tool/before","mode":"emit"}]}
+                        "params":{"hooks":[{"event":"tool/before","mode":"policy"}]}
                     }),
                 )
                 .await;
