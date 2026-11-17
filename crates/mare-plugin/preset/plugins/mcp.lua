@@ -155,7 +155,7 @@ return {
 		end
 
 		-- structural submodules (plugins/lua/mcp/), loaded in dependency order; the tool list cache,
-		-- request/prepare + request/ready and the system prompt section stay here between them, so
+		-- the readiness step and the system prompt section stay here between them, so
 		-- every apply-time registration keeps its place
 		local D = {
 			ctx = ctx,
@@ -225,71 +225,78 @@ return {
 		local connect = D.connection.connect
 
 		-- send-time wait (SPEC §3.2.1): only `required` servers are waited for — until they connect
-		-- or fail, no time cap — and a failed one stops the request in request/ready below. Other
+		-- or fail, no time cap — and a failed one stops the request in the ready step below. Other
 		-- servers (`direct` included) never delay a prompt: one still connecting contributes its
 		-- tools from the next turn on (a connect that finishes mid-turn is queued by in_turn) and
 		-- /mcp shows it as "connecting" (Claude Code does the same)
-		ctx:on("request/prepare", function(event)
-			flush_cache()
-			local cancel = event and event.cancel
-			local function pending()
-				local names, awaiting_approval = {}, false
-				for _, n in ipairs(order) do
-					local e = servers[n]
-					if e.srv.required then
-						local approval = e.approval_pending and mare.ui.connected() and enabled(e)
-						if (e.connecting and eager(e)) or approval then
-							names[#names + 1] = n
-							awaiting_approval = awaiting_approval or approval
+		ctx:inject({ "llm" }, function(sub)
+			-- send-time readiness, one step of llm's ordered chain (handoff cke-interface "Ordered
+			-- chains"): withdrawn with llm, registered again for a new provider. No time cap
+			-- (approvals may need a human; connection I/O has its own timeout)
+			sub.llm:readiness("mcp", {
+				order = require("mare_lib").READY_ORDER.mcp,
+				prepare = function(event)
+					flush_cache()
+					local cancel = event and event.cancel
+					local function pending()
+						local names, awaiting_approval = {}, false
+						for _, n in ipairs(order) do
+							local e = servers[n]
+							if e.srv.required then
+								local approval = e.approval_pending and mare.ui.connected() and enabled(e)
+								if (e.connecting and eager(e)) or approval then
+									names[#names + 1] = n
+									awaiting_approval = awaiting_approval or approval
+								end
+							end
+						end
+						return names, awaiting_approval
+					end
+					local names, awaiting_approval = pending()
+					local shown = false
+					while #names > 0 do
+						shown = true
+						local label = awaiting_approval and "Waiting for MCP approval: " or "Connecting MCP: "
+						pcall(mare.ui.working, label .. table.concat(names, ", "))
+						if not mare.task.sleep(25, cancel) then
+							return
+						end
+						names, awaiting_approval = pending()
+					end
+					-- the turn is running (the ui plugin showed "Thinking" on agent/start): put that back
+					-- after our own label, never clear it
+					if shown then
+						pcall(mare.ui.working, "Thinking")
+					end
+				end,
+				-- recheck on every prompt, including after a failed or cancelled attempt: a denial
+				-- stops the request before provider I/O
+				ready = function()
+					for _, n in ipairs(order) do
+						local e = servers[n]
+						if e.srv.required and enabled(e) then
+							local reason = e.error or e.state
+							local ready = e.client and not e.connecting and e.state == "connected"
+							if ready then
+								local ok, status = pcall(function()
+									return e.client:status()
+								end)
+								ready = ok and status == "connected"
+								if not ready then
+									reason = ok and tostring(status) or mare.mcp.redact(tostring(status))
+								end
+							end
+							if not ready then
+								return {
+									decision = "deny",
+									reason = ("required MCP server %s is not available: %s"):format(n, reason),
+								}
+							end
 						end
 					end
-				end
-				return names, awaiting_approval
-			end
-			local names, awaiting_approval = pending()
-			local shown = false
-			while #names > 0 do
-				shown = true
-				local label = awaiting_approval and "Waiting for MCP approval: " or "Connecting MCP: "
-				pcall(mare.ui.working, label .. table.concat(names, ", "))
-				if not mare.task.sleep(25, cancel) then
-					return
-				end
-				names, awaiting_approval = pending()
-			end
-			-- the turn is running (the ui plugin showed "Thinking" on agent/start): put that back
-			-- after our own label, never clear it
-			if shown then
-				pcall(mare.ui.working, "Thinking")
-			end
-		end, { timeout_ms = false, priority = require("mare_lib").READY_PRIORITY.mcp }) -- approvals may require human input; connection I/O has its own timeout
-
-		-- Recheck on every prompt, including after the first failed or cancelled attempt.
-		-- Unlike a normal event, a denial or listener error is propagated before provider I/O.
-		ctx:on("request/ready", function()
-			for _, n in ipairs(order) do
-				local e = servers[n]
-				if e.srv.required and enabled(e) then
-					local reason = e.error or e.state
-					local ready = e.client and not e.connecting and e.state == "connected"
-					if ready then
-						local ok, status = pcall(function()
-							return e.client:status()
-						end)
-						ready = ok and status == "connected"
-						if not ready then
-							reason = ok and tostring(status) or mare.mcp.redact(tostring(status))
-						end
-					end
-					if not ready then
-						return {
-							decision = "deny",
-							reason = ("required MCP server %s is not available: %s"):format(n, reason),
-						}
-					end
-				end
-			end
-		end, { priority = require("mare_lib").READY_PRIORITY.mcp })
+				end,
+			})
+		end)
 
 		D.search = require("mcp.search")(D)
 		require("mcp.resources")(D)

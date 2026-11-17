@@ -251,13 +251,19 @@ return {
 				})
 			return ready_state
 		end
-		local band = require("mare_lib").READY_PRIORITY.context
-		ctx:on("request/prepare", function(event)
-			readiness().prepare(event)
-		end, { priority = band })
-		ctx:on("request/ready", function()
-			return readiness().ready()
-		end, { priority = band })
+		-- one step of llm's ordered readiness chain (handoff cke-interface "Ordered chains"), from a
+		-- follower of llm: withdrawn with it, registered again for a new provider
+		ctx:inject({ "llm" }, function(sub)
+			sub.llm:readiness("context", {
+				order = require("mare_lib").READY_ORDER.context,
+				prepare = function(args)
+					readiness().prepare(args)
+				end,
+				ready = function()
+					return readiness().ready()
+				end,
+			})
+		end)
 		ctx:on("session/changed", function()
 			cache = nil
 		end)
