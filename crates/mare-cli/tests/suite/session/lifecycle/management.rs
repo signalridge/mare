@@ -58,7 +58,7 @@ async fn deleting_a_session_takes_its_lock_and_writes_a_tombstone() {
         drop(lock);
         // /delete of the current session: everything goes, and its index row
         global(&h, "P", path.clone());
-        exec(&h, "S.load(S, nil, P)").await;
+        exec(&h, "S.load(S, P)").await;
         exec(&h, r#"CM:run(nil, "/delete")"#).await;
         wait_until(WAIT_SECS, "the delete", || {
             let p = path.clone();

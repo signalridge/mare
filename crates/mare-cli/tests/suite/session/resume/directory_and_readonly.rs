@@ -23,7 +23,7 @@ async fn resuming_a_session_from_another_directory_asks_and_never_switches_silen
             r#"mare.ui.connected = function() return true end
                local seen
                mare.ui.select = function(o) seen = o.title; return 1 end
-               S.load(S, nil, PATH)
+               S.load(S, PATH)
                return seen, T:cwd()"#,
         )
         .await;

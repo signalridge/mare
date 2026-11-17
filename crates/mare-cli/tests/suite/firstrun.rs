@@ -57,7 +57,7 @@ async fn login_takes_the_key_masked_and_stores_it_0600() {
                mare.ui.input = function(o) secret = o.secret return "sk-ant-test-123" end
                -- the public operation (providers() gives data, not the provider's functions)
                for _, p in ipairs(LLM:providers()) do
-                 if p.name == "anthropic" and p.login then LLM.login(LLM, nil, "anthropic") end
+                 if p.name == "anthropic" and p.login then LLM.login(LLM, "anthropic") end
                end
                return secret == true"#,
         )

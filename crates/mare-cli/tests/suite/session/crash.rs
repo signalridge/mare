@@ -383,7 +383,7 @@ async fn resuming_a_crash_mid_tool_persists_the_missing_results_once() {
         let h = env.host().build().await;
         expose(&h);
         global(&h, "P", path.to_string_lossy().to_string());
-        let interrupted: bool = eval(&h, "S.load(S, nil, P) return A:interrupted()").await;
+        let interrupted: bool = eval(&h, "S.load(S, P) return A:interrupted()").await;
         assert!(interrupted, "the turn can be continued from the written results");
         h.shutdown().await;
         let r = results(&path);
@@ -398,7 +398,7 @@ async fn resuming_a_crash_mid_tool_persists_the_missing_results_once() {
         let h = env.host().build().await;
         expose(&h);
         global(&h, "P", path.to_string_lossy().to_string());
-        let _: bool = eval(&h, "S.load(S, nil, P) return true").await;
+        let _: bool = eval(&h, "S.load(S, P) return true").await;
         assert_eq!(results(&path).len(), 2, "a second resume adds nothing: {:?}", results(&path));
         let (ok, err): (bool, String) =
             eval(&h, "local ok, err = pcall(S.fork, S, nil, true) return ok, tostring(err)").await;

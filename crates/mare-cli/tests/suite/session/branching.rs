@@ -299,7 +299,7 @@ async fn a_fork_keeps_labels_prunes_the_model_and_the_message_count() {
         let h = env.host().build().await;
         expose(&h);
         global(&h, "P", path.to_string_lossy().to_string());
-        let fork: String = eval(&h, "S.load(S, nil, P) S:fork(nil, true) return S:info().path").await;
+        let fork: String = eval(&h, "S.load(S, P) S:fork(nil, true) return S:info().path").await;
         h.shutdown().await;
         let entries: Vec<Value> =
             std::fs::read_to_string(&fork).unwrap().lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
@@ -328,7 +328,7 @@ async fn set_leaf_checks_its_target_and_ids_resist_collisions_and_cycles() {
         let h = env.host().faux(json!([{ "text": "x" }])).build().await;
         expose(&h);
         global(&h, "P", path.to_string_lossy().to_string());
-        let n: i64 = eval(&h, "S.load(S, nil, P) return #S:path_to()").await;
+        let n: i64 = eval(&h, "S.load(S, P) return #S:path_to()").await;
         assert!(n <= 2, "a parent cycle ends the walk");
         let (ok, err, leaf): (Option<bool>, String, String) = eval(
             &h,
