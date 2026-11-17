@@ -74,7 +74,18 @@ async fn public_lua_clients_reject_without_ui_and_close_on_session_replacement()
         let directory = mare_binding::peers::dir();
         std::fs::create_dir_all(&directory).unwrap();
         std::fs::copy(&receiver.json_path, directory.join(receiver.json_path.file_name().unwrap())).unwrap();
-        let host = env.host().build().await;
+        // a plugin that opens a client with its own ctx: disposing the plugin closes it
+        let plugins = env.home.path().join("config/plugins");
+        std::fs::create_dir_all(&plugins).unwrap();
+        let probe = plugins.join("owner_probe.lua");
+        std::fs::write(
+            &probe,
+            r#"return { name = "owner_probe", apply = function(ctx)
+  mare._owner_probe_connect = function() return mare.peers.connect(ctx, "lua-receiver") end
+end }"#,
+        )
+        .unwrap();
+        let host = env.host().user_plugins().build().await;
         expose(&host);
         let (initial, terminal, repeated, idle): (String, String, String, String) = eval(
             &host,
@@ -105,12 +116,12 @@ async fn public_lua_clients_reject_without_ui_and_close_on_session_replacement()
             eval(&host, "local value, err = CLIENT:status(); assert(value == nil); return err.code").await;
         assert_eq!(code, "closed");
         exec(&host, "CLIENT:close(); CLIENT:close()").await;
-        let owned: mlua::AnyUserData = eval(&host, "return assert(mare.peers.connect(C, 'lua-receiver'))").await;
+        let owned: mlua::AnyUserData = eval(&host, "return assert(mare._owner_probe_connect())").await;
         let owned = owned.borrow::<mare_binding::peer_client::PeerClient>().unwrap().clone();
-        let ctx: mlua::AnyUserData = host.lua().globals().get("C").unwrap();
-        let owner_id = ctx.borrow::<mare_kernel::Ctx>().unwrap().id;
-        host.kernel.dispose_ctx(owner_id).await;
-        assert!(owned.is_closed(), "Ctx disposal must finish closing its native clients");
+        // the plugin goes (its fiber is disposed): its native clients are closed with it
+        std::fs::remove_file(&probe).unwrap();
+        host.reload_all().await.unwrap();
+        assert!(owned.is_closed(), "disposing the owner must finish closing its native clients");
         host.shutdown().await;
         receiver.shutdown();
     })
