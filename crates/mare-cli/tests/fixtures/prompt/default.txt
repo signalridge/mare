@@ -19,11 +19,11 @@ You are a coding agent running in mare.
 - edit: Make precise file edits
 - bash: Execute bash commands (ls, rg, fd, etc.)
 - ls: List directory contents
-- web_fetch: Fetch the content of a specific HTTP(S) URL
 - job_output: Read new output of a background job
 - job_list: List background jobs
 - job_write: Write to a running job's stdin
 - job_kill: Stop a background job
+- web_fetch: Fetch the content of a specific HTTP(S) URL
 - subagent: Delegate a task to an independent subagent
 - subagent_wait: Wait for a subagent to finish
 - subagent_steer: Send steering input to a running subagent
