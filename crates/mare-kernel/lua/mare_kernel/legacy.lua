@@ -5,6 +5,7 @@
 -- cordis fiber, so they go when it unloads. Every old name used is counted
 -- (`legacy.hits`), the count CK-3 and CK-5 drive to zero.
 local cordis = require("cordis")
+local classOf = require("cordis.class").classOf
 
 return function(prims, hooks)
 	hooks = hooks or {}
@@ -21,7 +22,10 @@ return function(prims, hooks)
 	-- a service value that is not a cordis.Service keeps the old calling convention
 	-- `impl.method(impl, caller, ...)`; the caller is the consumer's compat ctx
 	local function bind(value, caller)
-		if type(value) ~= "table" or cordis.Service.is(value) then
+		-- cordis' own services (the logger, events, reflect, …) and mare.Service values take no
+		-- caller argument: returned as they are. A cordis built-in service is a class instance
+		-- (`cordis.class`), which a plain provider table is not.
+		if type(value) ~= "table" or cordis.Service.is(value) or classOf(value) ~= nil then
 			return value
 		end
 		return setmetatable({}, {
