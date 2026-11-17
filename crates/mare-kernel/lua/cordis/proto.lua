@@ -43,17 +43,21 @@ local get, set, has, defineOwn
 
 function get(o, k, receiver)
   local s = state[o]
-  if s then
-    if s.kind == "plain" then
-      local node = s.own._index[k]
-      if node then
-        return node.v
-      end
-      if s.proto ~= nil then
-        return get(s.proto, k, receiver)
-      end
+  -- P5: the plain prototype chain is walked in a loop (the same lookups in the same order as
+  -- the recursive form: own, then the prototype's), without a call per level
+  while s and s.kind == "plain" do
+    local node = s.own._index[k]
+    if node then
+      return node.v
+    end
+    o = s.proto
+    if o == nil then
       return nil
-    else -- proxy
+    end
+    s = state[o]
+  end
+  if s then
+    do -- proxy
       local trap = s.handler.get
       if trap then
         return trap(s.target, k, receiver)

@@ -39,8 +39,14 @@ local function isSpecialProperty(prop)
   if type(prop) ~= "string" then
     return true
   end
-  if prop:sub(1, 1) == "_" then
+  -- P5: the first byte decides without building a substring; only a property that can start a
+  -- number (a digit, a sign, a dot or a space, which tonumber skips) is converted
+  local b = string.byte(prop, 1)
+  if b == 95 then -- "_"
     return true
+  end
+  if b == nil or not ((b >= 48 and b <= 57) or b == 45 or b == 43 or b == 46 or b == 32 or (b >= 9 and b <= 13)) then
+    return false
   end
   local n = math.tointeger(tonumber(prop))
   return n ~= nil and tostring(n) == prop
