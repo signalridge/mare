@@ -1118,6 +1118,7 @@ function M.session_usage_stale(session, ev)
 		return false
 	end
 	return M.path_usage_stale(path, entries, false)
+end
 
 --- Publish `impl` as the mare.Service `name` (batch-10 CK-3): `impl` is a table of methods
 --- written `function(impl, caller, ...)`; the service's methods call them with the caller's ctx
