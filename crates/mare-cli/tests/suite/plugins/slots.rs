@@ -194,6 +194,8 @@ async fn two_same_name_definitions_from_one_source_both_stay_out() {
         .unwrap();
         let opts = env.host().user_plugins().no_session().opts;
         let h = mare_host::Host::new(opts).await.expect("a duplicate must not stop startup");
+        // `review` is a deferred built-in (CK-2 §13): the status is read after it has started
+        h.kernel.wait_deferred().await.unwrap();
         assert!(!eval::<bool>(&h, "return mare.g.dup_a or mare.g.dup_b or false").await, "neither definition ran");
         assert_eq!(slot(&h, "review"), Some(("builtin".to_string(), true)), "the built-in stays");
         let warnings = h.plugin_warnings();

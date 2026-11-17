@@ -27,6 +27,8 @@ async fn a_user_plugin_colliding_with_a_builtin_is_refused_without_override() {
         user_review(&env, "");
         let opts = env.host().user_plugins().no_session().opts;
         let h = mare_host::Host::new(opts).await.expect("a refused definition must not stop startup");
+        // `review` is a deferred built-in (CK-2 §13): the status is read after it has started
+        h.kernel.wait_deferred().await.unwrap();
         assert_eq!(status_of(&h, "review"), ("builtin".to_string(), true), "the built-in stays active");
         assert!(!eval::<bool>(&h, "return mare.g.user_review == true").await, "the user plugin didn't run");
         let warnings = h.plugin_warnings();
