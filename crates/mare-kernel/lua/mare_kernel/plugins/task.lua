@@ -10,11 +10,12 @@ function TaskService:constructor(ctx)
 	ctx:mixin("task", { "after", "every", "spawn" })
 end
 
--- a timer or task callback that raises is reported through the caller fiber's own logger (named
--- after its plugin; boot.lua turns it into `kernel/error`) and, for `every`, does not stop the
--- timer (as the Ctx methods did)
+-- a timer or task callback that raises is reported through a logger named after the caller's
+-- fiber (its plugin; boot.lua turns it into `kernel/error`) and, for `every`, does not stop the
+-- timer (as the Ctx methods did). The name is given: `ctx.logger` read here would name the logger
+-- after its caller, this service
 local function report(ctx, err)
-	ctx.logger:error(err)
+	ctx.logger(ctx.fiber.name):error(err)
 end
 
 -- a task owned by `ctx`'s fiber: aborted when the fiber unloads, unregistered when it ends
