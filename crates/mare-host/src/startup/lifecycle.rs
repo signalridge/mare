@@ -310,9 +310,10 @@ impl Host {
                     }
                 }
                 _ => {
-                    let h = host.clone();
+                    // the kernel, not the Host: a Host dropped meanwhile is not kept alive by it
+                    let kernel = host.kernel.clone();
                     mare_shared::authority::spawn_local(async move {
-                        if let Err(e) = h.kernel.start_deferred().await {
+                        if let Err(e) = kernel.start_deferred().await {
                             tracing::warn!("starting the deferred plugins: {e}");
                         }
                     });
