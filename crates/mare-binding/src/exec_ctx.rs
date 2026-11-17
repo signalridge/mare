@@ -201,7 +201,8 @@ pub async fn run_host_ephemeral_query(
 /// every network blocked (and no raw profile) needs no durable start — it can change nothing a
 /// journal would have to record. Anything else is admitted only on its acked start.
 fn exempt_from_journal(lua: &Lua, ctx: &Table) -> mlua::Result<bool> {
-    if !matches!(exec_ctx::field(ctx, "lifetime"), Value::String(s) if s.as_bytes().as_ref() == b"ephemeral-read-only") {
+    if !matches!(exec_ctx::field(ctx, "lifetime"), Value::String(s) if s.as_bytes().as_ref() == b"ephemeral-read-only")
+    {
         return Ok(false);
     }
     let sandbox = exec_ctx::field(ctx, "sandbox");
