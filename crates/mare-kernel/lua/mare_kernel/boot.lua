@@ -81,11 +81,31 @@ return function(prims)
 	end
 
 	-- the library's logger (load failures, cleanup errors) goes to mare's log
+	-- the error a fiber's apply failed with is reported as "plugin X failed", not again here
+	local function applyError(err)
+		for _, rt in root.registry._internal:pairs() do
+			for _, fiber in ipairs(rt.fibers:values()) do
+				if fiber._error ~= nil and rawequal(fiber._error, err) then
+					return true
+				end
+			end
+		end
+		return false
+	end
 	root.logger:exporter({
 		levels = { default = cordis.LoggerLevel.WARN },
 		export = function(message)
 			local text = cordis.Logger.format({}, message)
 			pcall(mare.log, message.type == "error" and "error" or "warn", "[" .. message.name .. "] " .. text)
+			-- a plugin's error that cordis only logs (an effect cleanup that raised, a task or timer
+			-- callback through the task host plugin) is shown like the kernel's own callbacks':
+			-- problems, log and `kernel/error` (SPEC 3.6 part five)
+			if message.type == "error" and prims.handler_failed then
+				local err = message.args and message.args[1]
+				if not applyError(err) then
+					pcall(prims.handler_failed, message.name, "callback", text)
+				end
+			end
 		end,
 	})
 

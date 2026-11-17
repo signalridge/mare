@@ -10,10 +10,11 @@ function TaskService:constructor(ctx)
 	ctx:mixin("task", { "after", "every", "spawn" })
 end
 
--- a timer or task callback that raises is reported through the caller's logger and, for `every`,
--- does not stop the timer (as the Ctx methods did)
+-- a timer or task callback that raises is reported through the caller fiber's own logger (named
+-- after its plugin; boot.lua turns it into `kernel/error`) and, for `every`, does not stop the
+-- timer (as the Ctx methods did)
 local function report(ctx, err)
-	ctx.logger("task"):error(err)
+	ctx.logger:error(err)
 end
 
 -- a task owned by `ctx`'s fiber: aborted when the fiber unloads, unregistered when it ends
@@ -65,8 +66,14 @@ end
 ---Start `fn(...)` as a task owned by the caller's fiber; returns the mare.Task.
 function TaskService:spawn(fn, ...)
 	local args = table.pack(...)
-	return owned(self.ctx, function()
-		fn(table.unpack(args, 1, args.n))
+	local ctx = self.ctx
+	return owned(ctx, function()
+		local r = table.pack(pcall(fn, table.unpack(args, 1, args.n)))
+		if not r[1] then
+			report(ctx, r[2])
+			error(r[2], 0) -- the task's own handle still sees it fail
+		end
+		return table.unpack(r, 2, r.n)
 	end)
 end
 
