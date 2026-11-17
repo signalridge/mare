@@ -161,8 +161,6 @@ return function(prims)
 		end, "sticky " .. event)
 	end
 
-	-- legacy adapts its value-passing waterfall listeners to the bus's around form
-	hooks.bus = booted.bus
 	local legacy = require("mare_kernel.legacy")(prims, hooks)
 	booted.legacy = legacy
 

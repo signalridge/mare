@@ -67,23 +67,13 @@ return function(prims, hooks)
 
 		-- events on the tree's one bus (CK-E): the registration is Rust's (Kernel::listen through
 		-- prims.events.on: a decision point's voter, `priority > 0` first, the local channel, the
-		-- answer time), made in an effect of this fiber so it goes with it. Here: the owner switch,
-		-- the sticky replay and the value-passing waterfall form.
+		-- answer time), made in an effect of this fiber so it goes with it. Here: the owner switch
+		-- and the sticky replay (bus.on adapts value-passing listeners to its waterfall).
 		local function listen(event, fn, opts)
 			opts = opts or {}
 			-- the listener runs as its registrant (owner): what it provides, emits or registers is
 			-- attributed to that plugin, as on the old path (A2/M2 owner switch)
 			local function run(...)
-				-- a waterfall call on the bus passes `next` last (around form): an old listener passes
-				-- values (`fn(value, ...) -> value`, nil keeps it), so it is adapted here
-				local n = select("#", ...)
-				local last = n > 0 and select(n, ...) or nil
-				if hooks.bus and type(last) == "function" and hooks.bus.is_next(last) then
-					local args = table.pack(...)
-					local value = args[1]
-					local r = prims.owner.enter(owner, fn, table.unpack(args, 1, n - 1))
-					return last(r == nil and value or r, table.unpack(args, 2, n - 1))
-				end
 				return prims.owner.enter(owner, fn, ...)
 			end
 			local dispose = ctx:effect(function()

@@ -125,9 +125,6 @@ return function(root, prims)
 	end
 	-- the `next` functions the bus's waterfall hands its listeners
 	local nexts = setmetatable({}, { __mode = "k" })
-	function bus.is_next(f)
-		return nexts[f] == true
-	end
 
 	local policyRegister
 	-- the policy service hands its registration in when it starts (and nil when it stops)
@@ -318,7 +315,7 @@ return function(root, prims)
 	-- with arguments passes them on in place of the current ones, `next()` keeps them; past the
 	-- last listener the value is the result
 	-- the `next` functions this bus hands to waterfall listeners, so a listener can tell a waterfall
-	-- call from an emit (legacy.lua adapts its value-passing listeners on that)
+	-- call from an emit (bus.on adapts its value-passing registrants on that)
 
 	-- `failed.owner`: the plugin of the listener that raised (the innermost one, as the error
 	-- passes out through the outer listeners' `next` calls)
