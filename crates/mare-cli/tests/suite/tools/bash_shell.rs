@@ -447,16 +447,16 @@ async fn command_parser_accepts_question_dot_and_non_ascii_names_but_ignores_pat
         let (q_res, dot_res, cjk_res, path_handled, slash_handled): (String, String, String, bool, bool) = eval(
             &h,
             r#"
-            local cmd = C:service("commands")
+            local cmd = C:inject("commands")
             local log = {}
-            cmd:register(C, "?", { description = "q", run = function(a) log.q = a end })
-            cmd:register(C, "foo.bar", { description = "d", run = function(a) log.dot = a end })
-            cmd:register(C, "帮助", { description = "cjk", run = function(a) log.cjk = a end })
-            local h1 = cmd:run(nil, "/? topic")
-            local h2 = cmd:run(nil, "/foo.bar arg1")
-            local h3 = cmd:run(nil, "/帮助 测试")
-            local h_path = cmd:run(nil, "/usr/bin/foo")
-            local h_slash = cmd:run(nil, "//comment")
+            cmd:register("?", { description = "q", run = function(a) log.q = a end })
+            cmd:register("foo.bar", { description = "d", run = function(a) log.dot = a end })
+            cmd:register("帮助", { description = "cjk", run = function(a) log.cjk = a end })
+            local h1 = cmd:run("/? topic")
+            local h2 = cmd:run("/foo.bar arg1")
+            local h3 = cmd:run("/帮助 测试")
+            local h_path = cmd:run("/usr/bin/foo")
+            local h_slash = cmd:run("//comment")
             assert(h1 and h2 and h3)
             return log.q, log.dot, log.cjk, h_path, h_slash
             "#,

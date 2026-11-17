@@ -126,7 +126,7 @@ async fn bounded_task_channel_enforces_capacity_and_rejects_invalid() {
 
             local started_tx, started_rx = mare.task.channel()
             local sent_after_drain = false
-            local waiter = C:spawn(function()
+            local waiter = mare.task.spawn(function()
                 started_tx:send(true)
                 assert(tx:send("third") == true)
                 sent_after_drain = true

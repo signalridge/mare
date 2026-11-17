@@ -107,10 +107,10 @@ async fn mcp_resource_errors_and_prompt_unregistration() {
             r#"
             local l = T:execute(nil, { id = "r1", name = "list_mcp_resources", arguments = { server = "broken" } }, {})
             local lt = T:execute(nil, { id = "r2", name = "list_mcp_resource_templates", arguments = { server = "broken" } }, {})
-            local cmd = C:service("commands")
-            local before = cmd:get(nil, "mcp__fake__greet") ~= nil
-            C:service("commands"):run(nil, "/mcp disable fake")
-            local after = cmd:get(nil, "mcp__fake__greet") ~= nil
+            local cmd = C:inject("commands")
+            local before = cmd:get("mcp__fake__greet") ~= nil
+            C:inject("commands"):run("/mcp disable fake")
+            local after = cmd:get("mcp__fake__greet") ~= nil
             return l.is_error == true, tostring(l.content), lt.is_error == true, before, after
             "#,
         )
@@ -248,9 +248,9 @@ async fn mcp_prompt_image_preserves_type_and_reaches_provider_request() {
                     seen_type = tostring(ev.images[1].type)
                 end
                 ev.handled = true
-                C:service("agent"):prompt(nil, ev.text, { images = ev.images })
+                C:inject("agent"):prompt(ev.text, { images = ev.images })
             end)
-            assert(C:service("commands"):run(nil, "/mcp__fake__img_prompt"))
+            assert(C:inject("commands"):run("/mcp__fake__img_prompt"))
             off()
             off_err()
             return seen_type .. "|" .. agent_err
