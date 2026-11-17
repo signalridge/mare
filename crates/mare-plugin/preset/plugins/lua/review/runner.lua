@@ -273,7 +273,7 @@ function M.create(ctx, cfg, svc)
 		end
 		local text = res and res.text or ""
 		local rerr = res and res.error or (res == nil and "no result" or nil)
-		ctx:emit("review/done", { target = target, hint = req.hint, text = text, error = rerr })
+		ctx.bus:emit("review/done", { target = target, hint = req.hint, text = text, error = rerr })
 		if rerr and not text:find("%S") then
 			return nil, rerr
 		end

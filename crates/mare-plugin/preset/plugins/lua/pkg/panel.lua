@@ -216,7 +216,7 @@ function M.create(ctx)
 		if not ok then
 			r = { ok = false, log = {}, error = tostring(r) }
 		end
-		ctx:emit("pkg/done", { action = action, name = name, ok = r.ok })
+		ctx.bus:emit("pkg/done", { action = action, name = name, ok = r.ok })
 		show_log(("pkg %s — %s"):format(what, r.ok and "done" or "failed"), r)
 		if action == "sync" or action == "upgrade" or action == "restore" or action == "clean" then
 			ui.notify("Package changes load on /reload (new packages are installed and loaded, removed ones unloaded)")
@@ -224,12 +224,13 @@ function M.create(ctx)
 		return r
 	end
 
-	-- Esc / Ctrl-C (interrupt) also stops a package operation; nil keeps the dispatch going
+	-- Esc / Ctrl-C (interrupt) also stops a package operation; nil keeps the dispatch going (its
+	-- place among the listeners doesn't matter: it only cancels its own operation)
 	ctx:on("frontend/abort", function()
 		if running then
 			running:cancel()
 		end
-	end, { priority = 100 })
+	end)
 
 	local function panel(tab)
 		local pkgs, extras = packages_items(), extras_items()
@@ -264,7 +265,7 @@ function M.create(ctx)
 				ui.notify(tostring(err), "warning")
 				return panel(2)
 			end
-			ctx:emit("pkg/extra", { name = e.name, enabled = on })
+			ctx.bus:emit("pkg/extra", { name = e.name, enabled = on })
 			if on then
 				run("sync")
 			else
