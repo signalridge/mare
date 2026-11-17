@@ -107,6 +107,35 @@ async fn write_creates_parent_directories() {
     .await
 }
 
+/// `fs/write-intent` is a decision point (dispatch/policy.rs POLICY_POINTS): with no voter the
+/// write goes through (decide = allow); a deny voter refuses it with its reason.
+#[tokio::test]
+async fn write_intent_is_decided_by_its_voters() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(&env).await;
+        let r = call(&h, "write", json!({ "path": "free.txt", "content": "hi\n" })).await;
+        assert!(r["is_error"] != true, "{r}");
+        assert_eq!(std::fs::read_to_string(env.cwd.join("free.txt")).unwrap(), "hi\n");
+        exec(
+            &h,
+            r#"OFF = C:on("fs/write-intent", function(ev)
+                return { decision = "deny", reason = "org policy: no writes to " .. ev.path }
+            end)"#,
+        )
+        .await;
+        let r = call(&h, "write", json!({ "path": "blocked.txt", "content": "no\n" })).await;
+        assert!(r["is_error"] == true, "{r}");
+        assert!(text(&r).contains("org policy: no writes to"), "{r}");
+        assert!(!env.cwd.join("blocked.txt").exists());
+        exec(&h, "OFF()").await;
+        let r = call(&h, "write", json!({ "path": "again.txt", "content": "ok\n" })).await;
+        assert!(r["is_error"] != true, "{r}");
+        h.shutdown().await;
+    })
+    .await
+}
+
 #[tokio::test]
 async fn ls_limit_notes_the_remaining_entries() {
     local(async {

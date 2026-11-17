@@ -9,6 +9,8 @@ use crate::{Kernel, PolicyFold, PolicyMetadata};
 /// `prims.policy.points`): one list for the service's contract and the policy epoch.
 pub(crate) const POLICY_POINTS: &[&str] = &[
     "agent/step-ready",
+    "fs/edit-intent",
+    "fs/write-intent",
     "net/approval",
     "net/approval-host",
     "permission/verdict",
