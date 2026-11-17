@@ -31,10 +31,10 @@ pub(super) fn parent_session_identity(lua: &Lua) -> mlua::Result<Option<ParentSe
         if mare_binding::exec_ctx::active(lua)?.is_some() {
             return Err(rt_err("parent session must be saved before starting a recorded child from a tool"));
         }
-        let (ok, reason): (Option<bool>, Option<String>) = svc
-            .get::<Function>("prepare_children")?
-            .call(svc.clone())
-            .map_err(|e| rt_err(format!("parent session must be saved before starting a recorded child: {e}")))?;
+        let (ok, reason): (Option<bool>, Option<String>) =
+            svc.get::<Function>("prepare_children")?
+                .call(svc.clone())
+                .map_err(|e| rt_err(format!("parent session must be saved before starting a recorded child: {e}")))?;
         if ok != Some(true) {
             return Err(rt_err(format!(
                 "parent session must be saved before starting a recorded child: {}",
@@ -293,9 +293,9 @@ async fn run_child_host(mut args: ChildHostArgs) -> Result<serde_json::Value, su
         r = host.prompt(&args.prompt, opts) => r.map_err(|e| super::ChildError::Failed(e.to_string())),
     };
     steer_task.abort();
-    let persist_error = host.service_table("agent").and_then(|svc| {
-        svc.get::<Function>("persist_error").ok()?.call::<Option<String>>(svc.clone()).ok().flatten()
-    });
+    let persist_error = host
+        .service_table("agent")
+        .and_then(|svc| svc.get::<Function>("persist_error").ok()?.call::<Option<String>>(svc.clone()).ok().flatten());
     host.shutdown().await;
     if let Some(error) = persist_error {
         return Err(super::ChildError::Failed(format!("child transcript persistence failed: {error}")));
