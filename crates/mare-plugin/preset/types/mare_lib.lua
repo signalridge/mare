@@ -83,6 +83,11 @@ function M.callable(v) end
 ---@return integer|nil
 function M.caller_id(caller) end
 
+--- The plugin a caller ctx belongs to (an old-style ctx's `name`, a cordis ctx's fiber name), or nil.
+---@param caller any
+---@return string|nil
+function M.caller_name(caller) end
+
 --- Follow the optional service `name` (handoff ck2-interface §14.4): set up in `apply`; the getter
 --- answers the service while it is up and nil otherwise (a follower fiber holds it).
 ---@param ctx table
