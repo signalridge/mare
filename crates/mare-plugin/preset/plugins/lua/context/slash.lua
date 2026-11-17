@@ -94,13 +94,13 @@ return function(D)
 		for _, tp in ipairs(load_templates()) do
 			-- never shadow an existing command (built-in or another plugin's)
 			if commands:get(tp.name) then
-				ctx:log("warn", ("prompt template /%s skipped: a command with that name exists"):format(tp.name))
+				mare.log("warn", ("prompt template /%s skipped: a command with that name exists"):format(tp.name))
 				goto continue
 			end
 			local text = mare.fs.read(tp.path) or ""
 			local fm, body, warn = frontmatter(text)
 			if warn then
-				ctx:log("warn", ("prompt template %s: %s"):format(tp.path, warn))
+				mare.log("warn", ("prompt template %s: %s"):format(tp.path, warn))
 			end
 			local desc = type(fm.description) == "string" and fm.description ~= "" and fm.description
 				or (body:match("^%s*([^\n]+)") or tp.name)
@@ -172,12 +172,9 @@ return function(D)
 			})
 		end
 	end
-	-- registered now when the commands service is up; otherwise when it comes up: on the cordis
-	-- tree loading follows service availability, so it may start after this plugin (the follower
-	-- runs in its own task there, where reading the template files may yield)
-	if ctx.commands then
-		register_commands(ctx.commands)
-	else
-		ctx:with_service("commands", register_commands)
-	end
+	-- registered while the optional commands service is up, from a follower fiber (it may start
+	-- after this plugin; reading the template files may yield there) — withdrawn with it
+	ctx:inject({ "commands" }, function(sub)
+		register_commands(sub.commands)
+	end)
 end

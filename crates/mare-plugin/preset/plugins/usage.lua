@@ -35,7 +35,7 @@ return {
 
 		local function warn_unsaved(detail)
 			local text = "Usage was not saved and will be lost" .. (detail and (": " .. tostring(detail)) or "")
-			ctx:log("warn", text)
+			mare.log("warn", text)
 			if mare.ui.connected() then
 				ui.notify(text, "warning")
 			end

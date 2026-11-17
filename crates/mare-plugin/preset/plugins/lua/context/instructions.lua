@@ -34,7 +34,7 @@ return function(D)
 		if not s then
 			if mare.fs.exists(p) and not warned_docs[p] then
 				warned_docs[p] = true
-				ctx:log("warn", ("cannot read instruction file %s: %s"):format(p, tostring(err)))
+				mare.log("warn", ("cannot read instruction file %s: %s"):format(p, tostring(err)))
 				if mare.ui.connected() then
 					mare.ui.notify(("Instruction file %s not loaded: %s"):format(p, tostring(err)), "warning")
 				end

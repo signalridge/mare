@@ -85,7 +85,7 @@ return function(D)
 		local key = path .. "\0" .. message
 		if not warned[key] then
 			warned[key] = true
-			ctx:log("warn", ("skill %s: %s"):format(path, message))
+			mare.log("warn", ("skill %s: %s"):format(path, message))
 		end
 	end
 

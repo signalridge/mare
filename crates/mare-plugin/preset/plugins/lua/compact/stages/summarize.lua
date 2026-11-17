@@ -295,7 +295,7 @@ return function(D)
 			return s, dropped
 		end
 		if can_fallback and (FALLBACK_KINDS[kind] or handoff) and not (S.token and S.token:is_cancelled()) then
-			ctx:log(
+			mare.log(
 				"warn",
 				("summary model %s failed (%s); retrying with current model %s"):format(
 					primary.ref,

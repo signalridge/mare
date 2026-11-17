@@ -221,7 +221,7 @@ local function setup_ui_and_command(ctx, S, metrics, compact)
 					ui.notify("Wait for the current run to finish", "warning")
 					return false, "Wait for the current run to finish"
 				end
-				local session = ctx:inject("session")
+				local session = S.session()
 				local owner = session and session.info and session:info().id or nil
 				ctx:spawn(function()
 					if owner and (not session or session:info().id ~= owner) then
@@ -247,6 +247,8 @@ local function setup_ui_and_command(ctx, S, metrics, compact)
 end
 
 function M.setup(ctx, cfg, S, metrics, compact)
+	-- the optional session service, read on each call (ck2-interface §14.4)
+	S.session = require("mare_lib").follow(ctx, "session")
 	setup_model_admission(ctx, S, metrics, compact)
 	setup_auto_compaction(ctx, cfg, S, metrics, compact)
 	setup_ui_and_command(ctx, S, metrics, compact)
