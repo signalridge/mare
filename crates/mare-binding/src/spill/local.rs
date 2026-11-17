@@ -130,14 +130,11 @@ pub(super) fn trusted_directory(path: &Path, private: bool) -> io::Result<()> {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
         // SAFETY: geteuid has no pointer arguments or preconditions.
         let uid = unsafe { libc::geteuid() };
-        let mode = metadata.permissions().mode();
         if private {
-            if metadata.uid() != uid || mode & 0o077 != 0 {
+            if metadata.uid() != uid || metadata.permissions().mode() & 0o077 != 0 {
                 return Err(io::Error::other("spill directory must be private and user owned"));
             }
-        } else if (metadata.uid() != uid && metadata.uid() != 0)
-            || (mode & 0o1000 == 0 && (mode & 0o002 != 0 || (mode & 0o020 != 0 && !private_group(metadata.gid(), uid))))
-        {
+        } else if !safe_ancestor(&metadata, uid, Identity::lookup) {
             return Err(io::Error::other("spill directory has an unsafe ancestor"));
         }
     }
@@ -148,80 +145,71 @@ pub(super) fn trusted_directory(path: &Path, private: bool) -> io::Result<()> {
     Ok(())
 }
 
-/// Debian/Ubuntu default to user private groups with umask 002, so the user's own directories
-/// (`~/.local`, `$XDG_STATE_HOME`, ...) are group-writable by a group nobody else is in. Such a
-/// group is accepted when it is the user's primary group and no other account is a member, the
-/// rule of Debian's OpenSSH `secure_permissions` (debian/patches/user-group-modes.patch).
-/// Lookup failures, including entries too large for the buffer, are treated as shared. The
-/// answer is cached per process: save/read walk the ancestors on every call, and enumerating
-/// accounts can be slow under NSS directories (sssd/LDAP).
+/// An ancestor is owned by the user or root, and nobody else can replace its entries: not
+/// writable by others unless sticky, and group-writable only by the user's private group.
 #[cfg(unix)]
-fn private_group(gid: libc::gid_t, uid: libc::uid_t) -> bool {
-    static CACHE: std::sync::Mutex<Vec<(libc::uid_t, libc::gid_t, bool)>> = std::sync::Mutex::new(Vec::new());
-    // The lock also serializes getpwent's process-global cursor.
-    let mut cache = CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(&(.., private)) = cache.iter().find(|&&(u, g, _)| (u, g) == (uid, gid)) {
-        return private;
-    }
-    let private = lookup_private_group(gid, uid);
-    cache.push((uid, gid, private));
-    private
-}
-
-#[cfg(unix)]
-fn lookup_private_group(gid: libc::gid_t, uid: libc::uid_t) -> bool {
-    use std::ffi::{CStr, CString};
-    let mut buf = vec![0u8; 64 * 1024];
-    // SAFETY: zeroed passwd/group are valid out-parameters; the reentrant lookups write only
-    // into `buf`, which outlives every pointer read from their results. getpwent's static
-    // state is serialized by private_group's lock and each entry is copied before the next call.
-    unsafe {
-        let mut pw: libc::passwd = std::mem::zeroed();
-        let mut found = std::ptr::null_mut();
-        if libc::getpwuid_r(uid, &mut pw, buf.as_mut_ptr().cast(), buf.len(), &mut found) != 0 || found.is_null() {
-            return false;
-        }
-        let me = (uid, pw.pw_gid, CString::from(CStr::from_ptr(pw.pw_name)));
-        let mut gr: libc::group = std::mem::zeroed();
-        let mut found = std::ptr::null_mut();
-        if libc::getgrgid_r(gid, &mut gr, buf.as_mut_ptr().cast(), buf.len(), &mut found) != 0 || found.is_null() {
-            return false;
-        }
-        let mut members = Vec::new();
-        let mut member = gr.gr_mem;
-        while !member.is_null() && !(*member).is_null() {
-            members.push(CString::from(CStr::from_ptr(*member)));
-            member = member.add(1);
-        }
-        let mut primaries = Vec::new();
-        libc::setpwent();
-        loop {
-            let entry = libc::getpwent();
-            if entry.is_null() {
-                break;
-            }
-            primaries.push(((*entry).pw_uid, (*entry).pw_gid));
-        }
-        libc::endpwent();
-        sole_member((gid, CStr::from_ptr(gr.gr_name)), &me, &members, &primaries)
-    }
-}
-
-/// The group is `me`'s primary group and carries `me`'s name (the user-private-group
-/// convention; it also covers NSS directories that do not enumerate their accounts, where
-/// another account using this group as primary would be invisible), no other listed account
-/// has it as primary group, and its supplementary member list names nobody but `me`.
-#[cfg(unix)]
-fn sole_member(
-    (gid, name): (libc::gid_t, &std::ffi::CStr),
-    me: &(libc::uid_t, libc::gid_t, std::ffi::CString),
-    members: &[std::ffi::CString],
-    primaries: &[(libc::uid_t, libc::gid_t)],
+fn safe_ancestor(
+    metadata: &fs::Metadata,
+    uid: libc::uid_t,
+    identity: impl FnOnce(libc::uid_t, libc::gid_t) -> Option<Identity>,
 ) -> bool {
-    gid == me.1
-        && name == me.2.as_c_str()
-        && members.iter().all(|name| *name == me.2)
-        && primaries.iter().all(|&(uid, primary)| primary != gid || uid == me.0)
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let mode = metadata.permissions().mode();
+    (metadata.uid() == uid || metadata.uid() == 0)
+        && (mode & 0o1000 != 0
+            || (mode & 0o002 == 0
+                && (mode & 0o020 == 0 || identity(uid, metadata.gid()).is_some_and(|id| id.private(metadata.gid())))))
+}
+
+/// The user and a group, as the account database reports them.
+#[cfg(unix)]
+struct Identity {
+    user_gid: libc::gid_t,
+    user_name: std::ffi::CString,
+    group_name: std::ffi::CString,
+    members: Vec<std::ffi::CString>,
+}
+
+#[cfg(unix)]
+impl Identity {
+    /// Debian/Ubuntu default to user private groups with umask 002, so the user's own
+    /// directories (`~/.local`, `$XDG_STATE_HOME`, ...) are group-writable by a group nobody
+    /// else is in. Accepted: the user's primary group, named after the user, listing no other
+    /// member (Debian OpenSSH `secure_permissions`, debian/patches/user-group-modes.patch,
+    /// without its account enumeration, which NSS directories such as sssd do not answer
+    /// completely). Another account given this group as its primary group is an administrator's
+    /// misconfiguration, outside the trust boundary.
+    fn private(&self, gid: libc::gid_t) -> bool {
+        gid == self.user_gid && self.group_name == self.user_name && self.members.iter().all(|m| *m == self.user_name)
+    }
+
+    /// `None` when either lookup fails or does not fit the buffer: treated as shared.
+    fn lookup(uid: libc::uid_t, gid: libc::gid_t) -> Option<Self> {
+        use std::ffi::{CStr, CString};
+        let mut buf = vec![0u8; 64 * 1024];
+        // SAFETY: zeroed passwd/group are valid out-parameters; the reentrant lookups write
+        // only into `buf`, and every string is copied out before `buf` is reused or dropped.
+        unsafe {
+            let mut pw: libc::passwd = std::mem::zeroed();
+            let mut found = std::ptr::null_mut();
+            if libc::getpwuid_r(uid, &mut pw, buf.as_mut_ptr().cast(), buf.len(), &mut found) != 0 || found.is_null() {
+                return None;
+            }
+            let (user_gid, user_name) = (pw.pw_gid, CString::from(CStr::from_ptr(pw.pw_name)));
+            let mut gr: libc::group = std::mem::zeroed();
+            let mut found = std::ptr::null_mut();
+            if libc::getgrgid_r(gid, &mut gr, buf.as_mut_ptr().cast(), buf.len(), &mut found) != 0 || found.is_null() {
+                return None;
+            }
+            let mut members = Vec::new();
+            let mut member = gr.gr_mem;
+            while !member.is_null() && !(*member).is_null() {
+                members.push(CString::from(CStr::from_ptr(*member)));
+                member = member.add(1);
+            }
+            Some(Self { user_gid, user_name, group_name: CString::from(CStr::from_ptr(gr.gr_name)), members })
+        }
+    }
 }
 
 pub(super) fn trusted_root(root: &Path) -> io::Result<()> {
@@ -446,60 +434,55 @@ mod tests {
     }
 
     /// Ref: Debian openssh `debian/patches/user-group-modes.patch` (`secure_permissions`): a
-    /// group-writable directory is safe only when its group has exactly one member, the owner.
+    /// group-writable directory is safe only when its group is private to its owner. The real
+    /// ancestor check on a real directory, with the account database's answer controlled.
     #[cfg(unix)]
     #[test]
-    fn group_writable_ancestor_needs_a_private_group() {
+    fn group_writable_ancestor_needs_the_users_private_group() {
         use std::ffi::CString;
-        let me = (1000, 1000, CString::new("me").unwrap());
-        let other = CString::new("other").unwrap();
-        // user private group: primary group of me only, no or self-only supplementary list
-        let mine = (1000, me.2.as_c_str());
-        assert!(sole_member(mine, &me, &[], &[(1000, 1000), (1001, 1001)]));
-        assert!(sole_member(mine, &me, std::slice::from_ref(&me.2), &[(1000, 1000)]));
-        // my primary group under another name: a member that cannot be enumerated (sssd/LDAP
-        // without enumeration) may share it, so it is not assumed private
-        assert!(!sole_member((1000, c"staff"), &me, &[], &[(1000, 1000)]));
-        // another account shares it as primary group, or lists it as supplementary
-        assert!(!sole_member(mine, &me, &[], &[(1000, 1000), (1001, 1000)]));
-        assert!(!sole_member(mine, &me, &[me.2.clone(), other], &[(1000, 1000)]));
-        // a group that is not my primary group (e.g. a shared project group I belong to)
-        assert!(!sole_member((27, me.2.as_c_str()), &me, std::slice::from_ref(&me.2), &[(1000, 1000)]));
-    }
-
-    /// umask 002 under a user private group leaves ancestors 0775: accepted. World-writable
-    /// stays refused unless sticky, and a group-writable directory of a group other users are in
-    /// is refused.
-    #[cfg(unix)]
-    #[test]
-    fn umask_002_ancestor_is_trusted_but_writable_by_others_is_not() {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
         let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path().join("ancestor");
-        fs::create_dir(&dir).unwrap();
-        let mode = |m| fs::set_permissions(&dir, fs::Permissions::from_mode(m)).unwrap();
-        // SAFETY: geteuid has no preconditions.
-        let uid = unsafe { libc::geteuid() };
-        let gid = fs::metadata(&dir).unwrap().gid();
-        mode(0o775);
-        assert_eq!(trusted_directory(&dir, false).is_ok(), private_group(gid, uid));
-        mode(0o757);
-        assert!(trusted_directory(&dir, false).is_err());
-        mode(0o1777);
-        assert!(trusted_directory(&dir, false).is_ok());
-        // a supplementary group I belong to that is not private to me (e.g. a shared project
-        // group) must not unlock 0775; hosts without one only check the cases above
-        let mut groups = vec![0; 256];
-        // SAFETY: the buffer holds `groups.len()` gids.
-        let n = unsafe { libc::getgroups(groups.len() as i32, groups.as_mut_ptr()) };
-        groups.truncate(usize::try_from(n).unwrap_or(0));
-        if let Some(&shared) = groups.iter().find(|&&g| g != gid && !private_group(g, uid)) {
-            std::os::unix::fs::chown(&dir, None, Some(shared)).unwrap();
-            mode(0o775);
-            assert!(trusted_directory(&dir, false).is_err());
-            mode(0o755);
-            assert!(trusted_directory(&dir, false).is_ok());
+        let check = |mode: u32, identity: Option<Identity>| {
+            fs::set_permissions(tmp.path(), fs::Permissions::from_mode(mode)).unwrap();
+            let metadata = fs::metadata(tmp.path()).unwrap();
+            safe_ancestor(&metadata, metadata.uid(), |_, _| identity)
+        };
+        let gid = fs::metadata(tmp.path()).unwrap().gid();
+        let name = |n: &str| CString::new(n).unwrap();
+        let upg = || Identity { user_gid: gid, user_name: name("me"), group_name: name("me"), members: vec![] };
+        // umask 002 under a user private group (an explicit self-membership is fine too)
+        assert!(check(0o775, Some(upg())));
+        assert!(check(0o775, Some(Identity { members: vec![name("me")], ..upg() })));
+        // my primary group under another name: possibly a shared (directory) primary group
+        assert!(!check(0o775, Some(Identity { group_name: name("staff"), ..upg() })));
+        // another member listed
+        assert!(!check(0o775, Some(Identity { members: vec![name("me"), name("bob")], ..upg() })));
+        // not my primary group
+        assert!(!check(0o775, Some(Identity { user_gid: gid.wrapping_add(1), ..upg() })));
+        // the lookup failed
+        assert!(!check(0o775, None));
+        // world-writable stays refused whatever the group, unless sticky
+        assert!(!check(0o757, Some(upg())));
+        assert!(check(0o1777, None));
+        assert!(check(0o755, None));
+    }
+
+    /// The same through the real account database: on a host whose primary group is a user
+    /// private group (Debian/Ubuntu defaults), a 0775 ancestor of that group is trusted; without
+    /// the relaxation it was refused. Hosts without one have nothing to check here.
+    #[cfg(unix)]
+    #[test]
+    fn umask_002_ancestor_of_a_real_user_private_group_is_trusted() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let tmp = tempfile::tempdir().unwrap();
+        let metadata = fs::metadata(tmp.path()).unwrap();
+        let (uid, gid) = (metadata.uid(), metadata.gid());
+        if !Identity::lookup(uid, gid).is_some_and(|id| id.private(gid)) {
+            eprintln!("skipped: the test directory's group is not this user's private group");
+            return;
         }
+        fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o775)).unwrap();
+        trusted_directory(tmp.path(), false).unwrap();
     }
 
     #[cfg(unix)]
