@@ -19,9 +19,8 @@ async fn host(env: &TestEnv) -> Arc<mare_host::Host> {
     h
 }
 
-const VOTERS: &str = r#"return { name = "voters", inject = { "policy" }, apply = function(ctx)
-  -- the legacy ctx keeps its old `policy` dispatch method: reach the service by name
-  local policy = ctx:inject("policy")
+const VOTERS: &str = r#"return { name = "voters", inject = { "policy" }, cordis = true, apply = function(ctx)
+  local policy = ctx.policy
   mare._log = {}
   -- allow unless the call is "bad"; then deny (the first deny stops the rest)
   policy:voter("tool/before", function(call)
@@ -45,8 +44,8 @@ const VOTERS: &str = r#"return { name = "voters", inject = { "policy" }, apply =
   end)
 end }"#;
 
-const DECIDER: &str = r#"return { name = "decider", inject = { "policy" }, apply = function(ctx)
-  local policy = ctx:inject("policy")
+const DECIDER: &str = r#"return { name = "decider", inject = { "policy" }, cordis = true, apply = function(ctx)
+  local policy = ctx.policy
   mare._decide = function(point, call) return policy:decide(point, { call }) end
   mare._rewrite = function(call) return policy:rewrite("tool/rewrite", call) end
 end }"#;

@@ -231,11 +231,11 @@ const WATCHER: &str = r#"return { name = "watcher", apply = function(ctx)
   ctx:on("kernel/error", function(ev) table.insert(mare._errors, tostring(ev.message)) end)
 end }"#;
 
-const CLEANUP: &str = r#"return { name = "cleanup", apply = function(ctx)
+const CLEANUP: &str = r#"return { name = "cleanup", cordis = true, apply = function(ctx)
   mare._order = {}
-  ctx:on_dispose(function() mare._order[#mare._order + 1] = "first" end)
-  ctx:on_dispose(function() error("CLEANUP-BOOM") end)
-  ctx:on_dispose(function() mare._order[#mare._order + 1] = "third" end)
+  ctx:effect(function() return function() mare._order[#mare._order + 1] = "first" end end)
+  ctx:effect(function() return function() error("CLEANUP-BOOM") end end)
+  ctx:effect(function() return function() mare._order[#mare._order + 1] = "third" end end)
 end }"#;
 
 /// M7-1 B9 (Cordis TS tests/dispose.spec.ts:205/217/230/242; rutis tests/cleanup_errors.rs:9/20):

@@ -30,11 +30,11 @@ async fn a_listener_added_after_app_ready_runs_once_with_its_arguments() {
     .await
 }
 
-const STUCK: &str = r#"return { name = "stuck", apply = function(ctx)
-  ctx:on_dispose(function() mare.task.sleep(1500) end)
+const STUCK: &str = r#"return { name = "stuck", cordis = true, apply = function(ctx)
+  ctx:effect(function() return function() mare.task.sleep(1500) end end)
 end }"#;
-const QUICK: &str = r#"return { name = "quick", apply = function(ctx)
-  ctx:on_dispose(function() end)
+const QUICK: &str = r#"return { name = "quick", cordis = true, apply = function(ctx)
+  ctx:effect(function() return function() end end)
 end }"#;
 
 /// Bounded shutdown, boot side (R7): `booted.close()` returns the tree's close Future and
@@ -75,11 +75,11 @@ async fn close_lists_the_plugins_whose_cleanup_has_not_finished() {
     .await
 }
 
-const NEVER: &str = r#"return { name = "never", apply = function(ctx)
-  ctx:on_dispose(function() local _, rx = mare.task.channel() rx:recv() end)
+const NEVER: &str = r#"return { name = "never", cordis = true, apply = function(ctx)
+  ctx:effect(function() return function() local _, rx = mare.task.channel() rx:recv() end end)
 end }"#;
-const DONE: &str = r#"return { name = "done", apply = function(ctx)
-  ctx:on_dispose(function() mare._done_cleanup = true end)
+const DONE: &str = r#"return { name = "done", cordis = true, apply = function(ctx)
+  ctx:effect(function() return function() mare._done_cleanup = true end end)
 end }"#;
 
 /// Bounded shutdown, kernel side (R7): `shutdown_until` closes the tree, stops waiting at its

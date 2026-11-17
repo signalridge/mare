@@ -40,11 +40,11 @@ end }"#
     };
 }
 
-const DEPENDENT: &str = r#"return { name = "dependent", inject = { "echo" }, apply = function(ctx)
+const DEPENDENT: &str = r#"return { name = "dependent", inject = { "echo" }, cordis = true, apply = function(ctx)
   mare._seq = mare._seq or {}
   mare._applied = (mare._applied or 0) + 1
   mare._saw = ctx.echo:who()
-  ctx:on_dispose(function() table.insert(mare._seq, "dependent") end)
+  ctx:effect(function() return function() table.insert(mare._seq, "dependent") end end)
 end }"#;
 
 /// The provider is replaced (its file changes): the dependent is disposed before the provider,
@@ -122,8 +122,8 @@ async fn a_registration_made_during_unload_does_not_outlive_the_plugin() {
     .await
 }
 
-const SLOW_CLEANUP: &str = r#"return { name = "slow-cleanup", apply = function(ctx)
-  ctx:on_dispose(function() mare.task.sleep(50); mare._cleaned = true end)
+const SLOW_CLEANUP: &str = r#"return { name = "slow-cleanup", cordis = true, apply = function(ctx)
+  ctx:effect(function() return function() mare.task.sleep(50); mare._cleaned = true end end)
 end }"#;
 
 /// Turning a plugin off waits for its (asynchronous) cleanup before the reload reports done.
@@ -170,15 +170,15 @@ async fn a_zero_interval_yields_between_runs() {
     .await
 }
 
-const SHARED_A: &str = r#"return { name = "shared-a", apply = function(ctx)
+const SHARED_A: &str = r#"return { name = "shared-a", cordis = true, apply = function(ctx)
   mare._shared_runs = mare._shared_runs or 0
   mare._shared = mare._shared or function() mare._shared_runs = mare._shared_runs + 1 end
-  ctx:on_dispose(mare._shared)
+  ctx:effect(function() return mare._shared end)
 end }"#;
-const SHARED_B: &str = r#"return { name = "shared-b", apply = function(ctx)
+const SHARED_B: &str = r#"return { name = "shared-b", cordis = true, apply = function(ctx)
   mare._shared_runs = mare._shared_runs or 0
   mare._shared = mare._shared or function() mare._shared_runs = mare._shared_runs + 1 end
-  ctx:on_dispose(mare._shared)
+  ctx:effect(function() return mare._shared end)
 end }"#;
 
 /// One cleanup function registered by two plugins is two registrations: disposing one runs it
@@ -448,17 +448,17 @@ end }"#
     };
 }
 
-const CHURN_DEPENDENT: &str = r#"return { name = "dependent", inject = { "echo" }, apply = function(ctx)
+const CHURN_DEPENDENT: &str = r#"return { name = "dependent", inject = { "echo" }, cordis = true, apply = function(ctx)
   mare._ev = mare._ev or {}
   local who = ctx.echo:who()
   table.insert(mare._ev, "start " .. who)
-  ctx:on_dispose(function()
+  ctx:effect(function() return function()
     table.insert(mare._ev, "cleanup begin " .. who)
     while mare._release == false do mare.task.sleep(5) end
     mare.task.sleep(20)
     local ok, now = pcall(function() return ctx.echo:who() end)
     table.insert(mare._ev, "cleanup end " .. who .. " sees " .. (ok and tostring(now) or "error"))
-  end)
+  end end)
   if who == mare._fail_on then error("dependent refuses " .. who) end
 end }"#;
 
