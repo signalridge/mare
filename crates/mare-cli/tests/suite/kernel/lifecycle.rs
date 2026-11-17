@@ -338,8 +338,8 @@ async fn reload_pre_apply_validation_failure_leaves_old_instance_untouched() {
             ];
 
             let mut expected_calls = 1;
-            let expected_dep_applies = 1;
-            let expected_dep_disposes = 0;
+            let mut expected_dep_applies = 1;
+            let mut expected_dep_disposes = 0;
             for (idx, (kind, bad_code)) in invalid_defs.into_iter().enumerate() {
                 write_bumped(prov.path.as_ref().unwrap(), bad_code, (idx as u64 + 1) * 2);
                 let err = k
@@ -370,9 +370,11 @@ async fn reload_pre_apply_validation_failure_leaves_old_instance_untouched() {
                 let report = k.reload_report(None).await.unwrap();
                 assert!(!report.failures.is_empty(), "{kind}: full reload must report failure");
                 assert!(!report.applied.contains(&"prov".to_string()), "{kind}: must not re-apply prov");
-                // A full reload restarts only rows whose definition (or modules) changed and the
-                // dependents cordis brings up with them (coordinator ruling, fingerprint semantics):
-                // `dep` is unchanged and `prov` was never restarted, so `dep` is not touched either.
+                // A user's full reload restarts every plugin it prepared, as on the old path (a
+                // built-in reading files in `apply` picks up edits); `prov` failed to prepare and
+                // keeps its old instance, `dep` restarts once.
+                expected_dep_applies += 1;
+                expected_dep_disposes += 1;
                 let counts_after_full: (i64, i64, i64, i64) = lua
                     .load("return mare._prov_applies, mare._prov_disposes or 0, mare._dep_applies, mare._dep_disposes or 0")
                     .eval()

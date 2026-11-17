@@ -430,3 +430,37 @@ async fn context_file_refs_obey_tool_before_when_permissions_disabled() {
     })
     .await
 }
+
+/// A user's full `/reload` restarts every plugin, so a skill file added on disk is listed after it
+/// (flip checklist: built-ins that read files in `apply` pick up edits on reload, as on the old
+/// path).
+#[tokio::test]
+async fn a_full_reload_picks_up_a_skill_added_on_disk() {
+    local(async {
+        let env = TestEnv::new().await;
+        let dir = env.home.path().join("reload-skills");
+        write(&dir.join("first/SKILL.md"), "---\nname: first\ndescription: the first skill\n---\nbody\n");
+        let cfg = json!({ "plugins": { "context": { "skill_dirs": [dir.display().to_string()] } } });
+        let h = context_host(&env, cfg).await;
+        let names = |h: &mare_host::Host, v: mlua::Value| -> Vec<String> {
+            let mut n: Vec<String> = to_json(h, v)
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|s| s["name"].as_str().unwrap().to_string())
+                .collect();
+            n.sort();
+            n
+        };
+        let before: mlua::Value = eval(&h, "return X:skills(nil)").await;
+        assert_eq!(names(&h, before), ["first"]);
+        write(&dir.join("second/SKILL.md"), "---\nname: second\ndescription: added later\n---\nbody\n");
+        h.reload_all().await.unwrap();
+        global(&h, "X", h.service_table("context").unwrap());
+        let after: mlua::Value = eval(&h, "return X:skills(nil)").await;
+        let after = names(&h, after);
+        h.shutdown().await;
+        assert_eq!(after, ["first", "second"], "the reload read the skill directory again");
+    })
+    .await
+}

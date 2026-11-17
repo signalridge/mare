@@ -368,35 +368,25 @@ return function(prims)
 				end
 			end
 		else
-			-- which rows restart. With definition fingerprints on the rows (`row.fingerprint`:
-			-- the definition source and its lua/ modules, rows.rs), a full reload restarts only
-			-- the rows whose fingerprint changed, as Cordis' HMR does, and only among Rust's
-			-- targets (a definition that failed to prepare is kept, not restarted); their
-			-- dependents follow through cordis' dependency tracking. Rows without fingerprints
-			-- fall back to Rust's target list.
+			-- which rows restart. A user's `/reload` (Rust passes `targets`) restarts every target,
+			-- as on the old path: a built-in that reads files in `apply` (themes, prompts, skills,
+			-- agent definitions) picks up edited files. A rows-driven reload (config change,
+			-- Kernel::apply_rows_report: no targets) restarts only the rows whose definition
+			-- fingerprint changed (`row.fingerprint`: the definition source and its lua/ modules,
+			-- rows.rs), as Cordis' HMR does; config changes are applied by the loader itself.
 			local restart = {}
-			local old = {}
-			for _, row in ipairs(loader().root.data) do
-				old[row.id] = row
-			end
-			local fingerprinted = false
-			for _, row in ipairs(list) do
-				if row.fingerprint ~= nil then
-					fingerprinted = true
+			if targets ~= nil then
+				restart = targeted
+			else
+				local old = {}
+				for _, row in ipairs(loader().root.data) do
+					old[row.id] = row
+				end
+				for _, row in ipairs(list) do
 					local prior = old[row.id]
-					if
-						prior
-						and prior.fingerprint ~= nil
-						and prior.fingerprint ~= row.fingerprint
-						and (targets == nil or targeted[row.id])
-					then
+					if prior and prior.fingerprint ~= row.fingerprint then
 						restart[row.id] = true
 					end
-				end
-			end
-			if not fingerprinted then
-				for t in pairs(targeted) do
-					restart[t] = true
 				end
 			end
 			-- one at a time, last row first: first the rows that are gone (the old path unloaded

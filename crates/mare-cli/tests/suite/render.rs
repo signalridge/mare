@@ -530,3 +530,36 @@ async fn codex_model_themes_accents_terminal_default_diff_and_custom_override() 
         h2.shutdown().await;
     }).await
 }
+
+/// A full reload reads the theme files again: a user theme whose file was deleted is no longer
+/// listed and stops being the active choice, even though theme-default itself (definition and
+/// config unchanged) keeps running on the plugin tree (flip e2e-themes regression).
+#[tokio::test]
+async fn a_reload_drops_a_deleted_theme_file_and_its_choice() {
+    local(async {
+        let env = TestEnv::new().await;
+        let themes = env.home.path().join("config/themes");
+        std::fs::create_dir_all(&themes).unwrap();
+        let file = themes.join("temporary-user.lua");
+        std::fs::write(&file, r##"return { styles = { TemporaryToken = { fg = "#abcdef" } } }"##).unwrap();
+        let h = env.host().user_plugins().no_session().build().await;
+        expose(&h);
+        let listed = r#"local names = {}
+            for _, d in ipairs(C:inject("theme"):list().data) do names[d.name] = true end
+            return names["temporary-user"] == true"#;
+        assert!(eval::<bool>(&h, listed).await, "the user theme is listed before the reload");
+        exec(&h, r#"C:inject("theme"):select("temporary-user")"#).await;
+        std::fs::remove_file(&file).unwrap();
+        h.kernel.reload(None).await.unwrap();
+        assert!(!eval::<bool>(&h, listed).await, "the deleted theme is still listed after the reload");
+        let after: (String, bool) = eval(
+            &h,
+            r#"local t = C:inject("theme"):get()
+            return t.active, t.styles.TemporaryToken ~= nil"#,
+        )
+        .await;
+        assert!(after.0 != "temporary-user" && !after.1, "the deleted theme is still applied: {after:?}");
+        h.shutdown().await;
+    })
+    .await;
+}
