@@ -95,6 +95,15 @@ fn rpc_sigkill_at_the_production_inbox_commit_keeps_the_complete_input() {
     }
 }
 
+/// Wait until a latch plugin has written `file` (it then holds where it is until killed).
+fn wait_for_latch(file: &std::path::Path) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !file.exists() {
+        assert!(std::time::Instant::now() < deadline, "the latch was never reached: {}", file.display());
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
 fn hold_turn_at_request_ready<R: std::io::BufRead, W: std::io::Write>(
     rpc: &mut LineRpc<R, W>,
     text: &str,
@@ -220,6 +229,7 @@ fn rpc_sigkill_during_attachment_preparation_leaves_journal_intact() {
     let home = tempfile::tempdir().unwrap();
     let plugins = home.path().join("config/plugins");
     std::fs::create_dir_all(&plugins).unwrap();
+    let latch_file = home.path().join("latch-hit");
     std::fs::write(
         plugins.join("latch.lua"),
         r#"return {
@@ -231,7 +241,9 @@ fn rpc_sigkill_during_attachment_preparation_leaves_journal_intact() {
         local original = mare.fs.write
         mare.fs.write = function(path, bytes, opts)
             if path:find("%.attachments/") then
-                ctx:policy("test/latch-attachment-prepare", { path = path })
+                -- the latch: tell the test (a file it waits for), then hold here until killed
+                original(mare.env("MARE_LATCH_FILE"), path)
+                while true do mare.task.sleep(1000) end
             end
             return original(path, bytes, opts)
         end
@@ -247,7 +259,7 @@ fn rpc_sigkill_during_attachment_preparation_leaves_journal_intact() {
             command.args(["--resume", path]);
         }
         if latch {
-            command.env("MARE_LATCH_ATTACH", "1");
+            command.env("MARE_LATCH_ATTACH", "1").env("MARE_LATCH_FILE", &latch_file);
         }
         command
             .env("MARE_HOME", home.path())
@@ -262,12 +274,6 @@ fn rpc_sigkill_during_attachment_preparation_leaves_journal_intact() {
     let mut child = spawn(None, true);
     let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     rpc.call("initialize", json!({"capabilities":{"hooks":true},"callbackTimeoutMs":60000}), |_| json!(null));
-    let sub = rpc.call(
-        "hooks.subscribe",
-        json!({"hooks":[{"event":"test/latch-attachment-prepare","mode":"policy"}]}),
-        |_| json!(null),
-    );
-    assert!(sub["error"].is_null(), "{sub}");
     let seed = rpc.call("prompt", json!({"text":"seed session","wait":true}), allow);
     assert!(seed["error"].is_null(), "{seed}");
     let sessions = rpc.call("session.list", json!({}), allow);
@@ -277,13 +283,9 @@ fn rpc_sigkill_during_attachment_preparation_leaves_journal_intact() {
         "prompt",
         json!({"text":"attachment crash","attachments":[{"mime":"image/png","data":"AQIDBA=="}],"wait":true}),
     );
-    loop {
-        let frame = rpc.read();
-        assert!(frame["id"] != attach_req, "prompt finished before attachment latch: {frame}");
-        if frame["method"] == "hook.call" && frame["params"]["event"] == "test/latch-attachment-prepare" {
-            break;
-        }
-    }
+    let _ = attach_req;
+    // the prompt cannot finish while the latch holds; a latch never reached times out here
+    wait_for_latch(&latch_file);
     child.kill().unwrap();
     let _ = child.wait();
     drop(rpc);
@@ -378,6 +380,7 @@ fn rpc_sigkill_at_failure_rollback_point_preserves_queue_and_allows_request_id_r
     let home = tempfile::tempdir().unwrap();
     let plugins = home.path().join("config/plugins");
     std::fs::create_dir_all(&plugins).unwrap();
+    let latch_file = home.path().join("latch-hit");
     std::fs::write(
         plugins.join("latch.lua"),
         r#"return {
@@ -388,7 +391,9 @@ fn rpc_sigkill_at_failure_rollback_point_preserves_queue_and_allows_request_id_r
         end
         local original = ctx.session.release_operation
         ctx.session.release_operation = function(self, value, reason)
-            ctx:policy("test/latch-rollback", { reason = reason })
+            -- the latch: tell the test (a file it waits for), then hold here until killed
+            mare.fs.write(mare.env("MARE_LATCH_FILE"), tostring(reason))
+            while true do mare.task.sleep(1000) end
             return original(self, value, reason)
         end
     end,
@@ -403,7 +408,7 @@ fn rpc_sigkill_at_failure_rollback_point_preserves_queue_and_allows_request_id_r
             command.args(["--resume", path]);
         }
         if latch {
-            command.env("MARE_LATCH_ROLLBACK", "1");
+            command.env("MARE_LATCH_ROLLBACK", "1").env("MARE_LATCH_FILE", &latch_file);
         }
         command
             .env("MARE_HOME", home.path())
@@ -422,8 +427,7 @@ fn rpc_sigkill_at_failure_rollback_point_preserves_queue_and_allows_request_id_r
         "hooks.subscribe",
         json!({"hooks":[
             {"event":"request/ready","mode":"policy"},
-            {"event":"session/commit-ready","mode":"policy"},
-            {"event":"test/latch-rollback","mode":"policy"}
+            {"event":"session/commit-ready","mode":"policy"}
         ]}),
         |_| json!(null),
     );
@@ -445,9 +449,6 @@ fn rpc_sigkill_at_failure_rollback_point_preserves_queue_and_allows_request_id_r
         let frame = rpc.read();
         assert!(frame["id"] != abort_req, "abort returned before rollback SIGKILL latch: {frame}");
         if frame["method"] == "hook.call" {
-            if frame["params"]["event"] == "test/latch-rollback" {
-                break;
-            }
             let is_abort_commit = frame["params"]["event"] == "session/commit-ready"
                 && empty_table(&frame["params"]["args"][0]["inbox"]["follow"])
                 && empty_table(&frame["params"]["args"][0]["messages"]);
@@ -457,8 +458,13 @@ fn rpc_sigkill_at_failure_rollback_point_preserves_queue_and_allows_request_id_r
                 allow(&frame)
             };
             rpc.send(json!({"jsonrpc":"2.0","id":frame["id"],"result":reply}));
+            if is_abort_commit {
+                break;
+            }
         }
     }
+    // the denied commit rolls back; the abort cannot return while the latch holds release_operation
+    wait_for_latch(&latch_file);
     child.kill().unwrap();
     let _ = child.wait();
     drop(rpc);
