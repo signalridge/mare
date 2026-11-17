@@ -102,12 +102,12 @@ async fn shutdown_until_stops_at_the_deadline_and_names_the_cleanup_that_never_r
 }
 
 const LOGS: &str = r#"return { name = "logs", apply = function(ctx)
-  ctx.logger:warn("through the cordis logger")
+  ctx.logger("logs"):warn("through the cordis logger")
   mare._logged = true
 end }"#;
 
 /// A cordis built-in service read through the transition layer (here the logger) is not bound to
-/// the caller: `ctx.logger:warn(...)` takes no extra ctx argument (render::theme_auto broke on it).
+/// the caller: `ctx.logger(name)` (the callable LoggerService) works as in cordis (render::theme_auto broke on it).
 #[tokio::test]
 async fn a_legacy_plugin_calls_cordis_built_in_services_without_a_caller() {
     local(async {
