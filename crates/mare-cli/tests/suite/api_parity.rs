@@ -329,9 +329,12 @@ async fn builtin_providers_implement_every_contract() {
 async fn a_provider_missing_a_required_method_fails_the_provider_check() {
     local(async {
         let env = TestEnv::new().await;
-        let host = env.host().faux(json!([])).build().await;
+        // the built-in usage provider is off: one provider per service, so a second one would be
+        // refused as already provided before its contract is checked
+        let host =
+            env.host().faux(json!([])).config(json!({ "plugins": { "usage": { "enabled": false } } })).build().await;
         expose(&host);
-        assert!(provider_problems(&host).iter().all(|p| !p.contains("usage")));
+        assert!(provider_problems(&host).iter().all(|p| !(p.contains("usage") && p.contains("requires method"))));
         // a usage provider without `get` (required) is refused and reported
         let refused: bool = eval(&host, "return not pcall(C.provide, C, 'usage', { totals = function() end })").await;
         assert!(refused);
@@ -350,7 +353,10 @@ async fn a_provider_missing_a_required_method_fails_the_provider_check() {
 async fn a_full_contract_refuses_methods_it_does_not_declare() {
     local(async {
         let env = TestEnv::new().await;
-        let host = env.host().faux(json!([])).build().await;
+        // the built-in usage provider is off: one provider per service, so a second one would be
+        // refused as already provided before its contract is checked
+        let host =
+            env.host().faux(json!([])).config(json!({ "plugins": { "usage": { "enabled": false } } })).build().await;
         expose(&host);
         let refused: String = eval(
             &host,
@@ -393,6 +399,16 @@ async fn a_full_contract_refuses_methods_it_does_not_declare() {
         assert!(empty.contains("method `reset` is not in its contract"), "{empty}");
         let problems = provider_problems(&host);
         assert!(problems.iter().any(|p| p.contains("`reset` is not in its contract")), "{problems:?}");
+        // a usage provider with exactly the contract's methods is accepted and then checked below
+        exec(
+            &host,
+            r#"local impl = {}
+               for _, m in ipairs({ "get", "totals", "context_tokens", "set_context", "cost_text", "rate_limits", "quota_lines" }) do
+                 impl[m] = function() end
+               end
+               C:provide("usage", impl)"#,
+        )
+        .await;
         let read: String = eval(
             &host,
             r#"local ok, e = pcall(function() return C:inject("usage").cost_of end)
