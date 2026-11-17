@@ -22,6 +22,7 @@ mod kimi_loop;
 mod models;
 mod openai;
 mod opencode_go;
+mod opencode_recordings;
 mod openrouter_cache;
 mod params;
 mod protocol_quirks;
@@ -171,6 +172,12 @@ return LLM:stream(nil, { model = m, messages = { { role = "user", content = { { 
         .await
         .unwrap_or_else(|e| panic!("{model}: {e}"));
     mare_shared::lua::lua_to_json(h.lua(), v).unwrap()
+}
+
+/// A third-party recording under `tests/fixtures/third_party/` (provenance: each directory's `SOURCES.md`).
+fn third_party_fixture(rel: &str) -> String {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/third_party").join(rel);
+    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
 }
 
 fn text_of(msg: &Value) -> String {
