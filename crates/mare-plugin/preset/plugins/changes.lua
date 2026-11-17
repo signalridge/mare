@@ -55,6 +55,11 @@ return {
 			end
 		end
 		configure()
+		-- the optional session service may come up after this plugin (cordis tree): point the
+		-- journal at its file then
+		ctx:inject({ "session" }, function()
+			configure()
+		end)
 		ctx:on("session/changed", configure)
 		ctx:on("session/loaded", configure)
 		ctx:on_dispose(function()
