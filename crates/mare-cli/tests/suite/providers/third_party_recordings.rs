@@ -3,11 +3,6 @@
 
 use super::*;
 
-fn third_party_fixture(rel: &str) -> String {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/third_party").join(rel);
-    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
-}
-
 /// Ref: `anomalyco/opencode` `packages/ai/test/fixtures/recordings/`:
 /// - `moonshot-responses/k3-rejects-unsupported-tool-choice-none.json`
 /// - `openai-compatible-chat/gemini-parallel-tool-signatures.json`

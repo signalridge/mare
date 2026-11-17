@@ -908,10 +908,6 @@ async fn empty_tool_result_uses_placeholder_across_all_wires() {
     .await
 }
 
-fn third_party_fixture(rel: &str) -> String {
-    std::fs::read_to_string(format!("{}/tests/fixtures/third_party/{rel}", env!("CARGO_MANIFEST_DIR"))).unwrap()
-}
-
 fn chunks_to_sse(chunks_txt: &str) -> String {
     let mut sse = String::new();
     for line in chunks_txt.lines() {

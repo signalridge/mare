@@ -6,11 +6,6 @@
 
 use super::*;
 
-fn third_party_fixture(rel: &str) -> String {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/third_party").join(rel);
-    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
-}
-
 fn chunks_to_sse(raw: &str, with_done: bool) -> String {
     let mut out = String::new();
     for line in raw.lines() {
