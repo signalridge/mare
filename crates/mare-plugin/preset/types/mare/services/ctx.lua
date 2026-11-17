@@ -288,6 +288,13 @@ function Ctx:provides(name) end
 function Ctx:with_service(name, fn) end
 ---@param fn fun()
 function Ctx:on_dispose(fn) end
+--- The Cordis form of a cleanup (ck2-interface §14.5): run `execute` now; the function it returns
+--- is called when this plugin unloads (cleanups run in reverse registration order), or earlier
+--- through the returned dispose, once.
+---@param execute fun(): fun()|nil
+---@param label? string names it in diagnostics
+---@return fun() dispose
+function Ctx:effect(execute, label) end
 ---@param fn async fun(...)
 ---@return mare.Task
 function Ctx:spawn(fn, ...) end
