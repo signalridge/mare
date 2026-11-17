@@ -55,8 +55,15 @@ async fn close_lists_the_plugins_whose_cleanup_has_not_finished() {
             r#"local booted = require("mare_kernel.test").boot()
                local before = booted.unsettled()
                local f = booted.close()
-               mare.task.sleep(100)
-               return before, booted.unsettled(), rawequal(f, booted.close())"#,
+               -- the quick cleanup finishes within a second even under load; the stuck one sleeps 1.5 s
+               local function has(list, name) for _, n in ipairs(list) do if n == name then return true end end end
+               local now = booted.unsettled()
+               for _ = 1, 100 do
+                 if not has(now, "quick") then break end
+                 mare.task.sleep(10)
+                 now = booted.unsettled()
+               end
+               return before, now, rawequal(f, booted.close())"#,
         )
         .await;
         assert!(before.contains(&"stuck".to_string()) && before.contains(&"quick".to_string()), "{before:?}");
