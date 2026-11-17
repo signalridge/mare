@@ -47,6 +47,19 @@ impl mare_kernel::RemoteChannel for ConnRemote {
             conn.call_result(&method, params, Some(conn.timeout.get())).await
         })
     }
+    fn revoked(&self, event: &str) -> Option<String> {
+        let conn = self.0.upgrade()?;
+        if conn.primary {
+            return None;
+        }
+        if !conn.allowed(methods::HOOKS_SUBSCRIBE) {
+            return Some("hooks.subscribe is no longer granted to this peer".into());
+        }
+        if !proto::headless::is_public_with(event, &crate::headless::public_extra(&conn.host)) {
+            return Some("the event is no longer public".into());
+        }
+        None
+    }
     fn notify(&self, method: &str, params: J) {
         if let Some(conn) = self.0.upgrade()
             && (!method.starts_with("hook.") || conn.caps.borrow().hooks)

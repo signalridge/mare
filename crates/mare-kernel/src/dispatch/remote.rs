@@ -12,6 +12,7 @@
 //!                                                           a waterfall answer's `value` restored
 //!                                                           onto the original (functions kept)
 //!   prims.rpc.notify_hook(conn, params, ...)                `hook.notify`, the arguments projected
+//!   prims.rpc.revoked(conn, event) -> reason | nil          the grant this delivery needs is gone
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -31,6 +32,12 @@ pub trait RemoteChannel {
         params: Json,
     ) -> Pin<Box<dyn std::future::Future<Output = Result<Json, ServiceCallError>>>>;
     fn notify(&self, method: &str, params: Json);
+    /// Why the connection's hooks on `event` are no longer delivered to (what the session granted
+    /// is checked again on every delivery: a peer's grant or the event's publicity withdrawn), or
+    /// None.
+    fn revoked(&self, _event: &str) -> Option<String> {
+        None
+    }
 }
 
 #[derive(Default)]
@@ -102,6 +109,11 @@ fn hook_params(
 
 pub(crate) fn rpc_prim(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> mlua::Result<Table> {
     let t = lua.create_table()?;
+    let k = kernel.clone();
+    t.set(
+        "revoked",
+        lua.create_function(move |_, (conn, event): (u64, String)| Ok(channel(&k, conn).and_then(|c| c.revoked(&event))))?,
+    )?;
     let k = kernel.clone();
     t.set(
         "notify_hook",

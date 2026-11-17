@@ -97,10 +97,16 @@ function RpcService:hook(id, hook, event, mode, prepend)
 	local listener
 	if mode == "emit" then
 		listener = function(...)
-			rpc.notify_hook(id, { hook = hook, event = event }, ...)
+			if not rpc.revoked(id, event) then
+				rpc.notify_hook(id, { hook = hook, event = event }, ...)
+			end
 		end
 	elseif mode == "parallel" or mode == "serial" then
 		listener = function(...)
+			-- a withdrawn grant: as if the hook were not there
+			if rpc.revoked(id, event) then
+				return nil
+			end
 			local reply = rpc.call_hook(id, { hook = hook, event = event, mode = mode }, ...)
 			if type(reply) ~= "table" then
 				fail("invalid_result", ("remote hook on `%s` answered no { value } envelope"):format(event))
@@ -111,6 +117,9 @@ function RpcService:hook(id, hook, event, mode, prepend)
 		listener = function(...)
 			local n = select("#", ...)
 			local next = select(n, ...)
+			if rpc.revoked(id, event) then
+				return next()
+			end
 			local packed = table.pack(...)
 			this.serial = this.serial + 1
 			local next_id = ("%s:%d"):format(tostring(hook), this.serial)
@@ -216,6 +225,10 @@ function RpcService:voter(id, hook, point, prepend)
 	local rpc = self.prims.rpc
 	return self.prims.owner.enter(id, function()
 		return policy:voter(point, function(...)
+			local why = rpc.revoked(id, point)
+			if why then
+				return { decision = "deny", reason = "RPC host hook: " .. why }
+			end
 			local reply = rpc.call_hook(id, { hook = hook, event = point, mode = "policy" }, ...)
 			-- the answer is `{ value = vote }`; anything else is malformed (the fold denies)
 			if type(reply) ~= "table" then

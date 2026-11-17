@@ -29,6 +29,9 @@ local function stub(answer)
 		params.args.n = nil
 		return params
 	end
+	function prims.rpc.revoked()
+		return nil
+	end
 	function prims.rpc.notify_hook(id, params, ...)
 		sent[#sent + 1] = { id = id, method = "hook.notify", params = with_args(params, ...) }
 	end

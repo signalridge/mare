@@ -538,15 +538,22 @@ fn inbound_message_is_held_until_confirmed_and_claims_are_display_only() {
 
 #[test]
 fn a_plugin_can_take_over_inbound_messages() {
-    let mut s = session(json!([]), "");
+    // a `peers`-style plugin takes over inbound messages with a bail listener (in process: a
+    // remote client cannot bail, A3); it records what it got
+    let record = tempfile::NamedTempFile::new().unwrap();
+    let record_path = record.path().to_string_lossy().to_string();
+    let takeover = r#"return { name = "takeover", apply = function(ctx)
+  ctx:on("peer/inbound", function(m)
+    local f = assert(io.open(os.getenv("MARE_TEST_INBOUND"), "w"))
+    f:write(mare.json.encode(m))
+    f:close()
+    return true
+  end)
+end }"#;
+    let s =
+        session_env(json!([]), "", false, &[("MARE_TEST_INBOUND", record_path.as_str())], &[("takeover.lua", takeover)]);
     let _wd = watchdog(s.child.id(), 45);
     let name = s.name();
-    // the primary stands in for a `peers` plugin: a bail listener on peer/inbound
-    let sub =
-        s.primary.call("hooks.subscribe", json!({ "hooks": [{ "event": "peer/inbound", "mode": "bail" }] }), |_| {
-            json!(null)
-        });
-    assert!(sub.get("error").is_none(), "{sub}");
     // a registered name belonging to this (connecting) process: shown as is
     let me = std::process::id();
     let peers_dir = s.sock.parent().unwrap().to_path_buf();
@@ -557,23 +564,22 @@ fn a_plugin_can_take_over_inbound_messages() {
     assert_eq!(err_code(&c.call("peer.message", message(&name), |_| json!(null))), -32602);
     let id = c.request("peer.message", message("test-peer"));
     let t0 = Instant::now();
-    let inbound = loop {
-        assert!(t0.elapsed() < Duration::from_secs(30), "peer/inbound never reached the listener");
-        let m = s.primary.read();
-        if m["method"] == "hook.call" {
-            s.primary.send(json!({ "jsonrpc": "2.0", "id": m["id"], "result": { "value": true } }));
-            break m["params"]["args"][0].clone();
-        }
-    };
-    assert_eq!(inbound["from"]["name"], "test-peer", "{inbound}");
-    assert_eq!(inbound["from"]["pid"], json!(me), "the credential's pid: {inbound}");
-    assert_eq!(inbound["policy_verified"], false);
     let reply = loop {
         let m = c.read();
         if m["id"] == id {
             break m;
         }
     };
+    let inbound: Value = loop {
+        assert!(t0.elapsed() < Duration::from_secs(30), "peer/inbound never reached the listener");
+        match std::fs::read_to_string(&record_path) {
+            Ok(text) if !text.is_empty() => break serde_json::from_str(&text).unwrap(),
+            _ => std::thread::sleep(Duration::from_millis(50)),
+        }
+    };
+    assert_eq!(inbound["from"]["name"], "test-peer", "{inbound}");
+    assert_eq!(inbound["from"]["pid"], json!(me), "the credential's pid: {inbound}");
+    assert_eq!(inbound["policy_verified"], false);
     assert_eq!(reply["result"]["status"], "handled", "{reply}");
     let _ = std::fs::remove_file(own);
     s.shutdown();
@@ -984,7 +990,7 @@ fn a_peer_include_or_hook_never_reaches_non_public_events() {
         });
     assert_eq!(err_code(&refused), -32602, "{refused}");
     let accepted =
-        peer.call("hooks.subscribe", json!({ "hooks": [{ "event": "agent/turn-end", "mode": "emit" }] }), |_| {
+        peer.call("hooks.subscribe", json!({ "hooks": [{ "event": "status/changed", "mode": "emit" }] }), |_| {
             json!(null)
         });
     assert!(accepted["error"].is_null(), "{accepted}");
@@ -995,9 +1001,9 @@ fn a_peer_include_or_hook_never_reaches_non_public_events() {
     let mut barrier = None;
     loop {
         let m = peer.read();
-        if m["method"] == "hook.call" {
+        if m["method"] == "hook.notify" {
+            // a protocol emit (status/changed): a notification, nothing answered
             hooked += 1;
-            peer.send(json!({ "jsonrpc": "2.0", "id": m["id"], "result": {} }));
         } else if m["method"] == "event" {
             let kind = m["params"]["type"].as_str().unwrap().to_string();
             if kind == "agent/end" && barrier.is_none() {
@@ -1126,18 +1132,19 @@ fn a_peer_relay_keeps_its_authority_on_every_task_path() {
 }
 
 /// API2b r1: what the session grants is checked again on every delivery. A peer registers a hook
-/// on an event the owner made public (`context/transform`, the whole history); once the owner
+/// on an event the owner made public (`request/build`, the whole request; a protocol waterfall,
+/// A3); once the owner
 /// withdraws its publicity, or withdraws `hooks.subscribe`, the still-registered hook receives
 /// nothing; granting again restores it.
 #[test]
 fn a_withdrawn_grant_stops_an_already_registered_peer_hook() {
     let turns = json!([{ "text": "1" }, { "text": "2" }, { "text": "3" }, { "text": "4" }]);
-    let mut s = session(turns, r#"allow = { "hooks.subscribe" } }, public_events = { "context/transform""#);
+    let mut s = session(turns, r#"allow = { "hooks.subscribe" } }, public_events = { "request/build""#);
     let _wd = watchdog(s.child.id(), 90);
     let mut peer = s.peer_with(json!({ "hooks": true }));
     let sub = peer.call(
         "hooks.subscribe",
-        json!({ "hooks": [{ "event": "context/transform", "mode": "waterfall" }] }),
+        json!({ "hooks": [{ "event": "request/build", "mode": "waterfall" }] }),
         |_| json!(null),
     );
     assert!(sub["error"].is_null(), "{sub}");
@@ -1154,7 +1161,8 @@ fn a_withdrawn_grant_stops_an_already_registered_peer_hook() {
             let m: Value = serde_json::from_str(&line).unwrap();
             if m["method"] == "hook.call" {
                 counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                peer.send(json!({ "jsonrpc": "2.0", "id": m["id"], "result": {} }));
+                // pass on: the request goes ahead unchanged
+                peer.send(json!({ "jsonrpc": "2.0", "id": m["id"], "result": { "next": true } }));
             }
         }
     });
@@ -1171,7 +1179,7 @@ fn a_withdrawn_grant_stops_an_already_registered_peer_hook() {
     assert!(turn(&mut s) > 0, "the granted hook is called");
     set(&mut s, json!({ "public_events": [] }));
     assert_eq!(turn(&mut s), 0, "a hook on an event no longer public");
-    set(&mut s, json!({ "public_events": ["context/transform"] }));
+    set(&mut s, json!({ "public_events": ["request/build"] }));
     assert!(turn(&mut s) > 0, "public again");
     set(&mut s, json!({ "peer": { "allow": [] } }));
     assert_eq!(turn(&mut s), 0, "a hook after hooks.subscribe was withdrawn");
