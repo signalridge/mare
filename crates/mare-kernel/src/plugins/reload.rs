@@ -150,7 +150,8 @@ impl Kernel {
         // 1. prepare: new definitions are loaded and validated before anything changes; in a full
         //    reload a plugin whose new definition fails keeps running on its old one
         let defs = self.st().defs.clone();
-        let old_defs: std::collections::HashMap<String, PluginDef> = defs.iter().map(|d| (d.name.clone(), d.clone())).collect();
+        let old_defs: std::collections::HashMap<String, PluginDef> =
+            defs.iter().map(|d| (d.name.clone(), d.clone())).collect();
         let mut new_defs: Vec<PluginDef> = Vec::with_capacity(defs.len());
         // the plugins whose new definition was prepared: boot.lua's fallback restart set (rows
         // without fingerprints)
@@ -206,7 +207,8 @@ impl Kernel {
                 && let Some(old) = old_defs.get(n)
                 && (old.inject != new_defs[i].inject || old.services() != new_defs[i].services())
             {
-                let message = format!("plugin {n}: new definition can't start ({}); keeping the running one", c.reason());
+                let message =
+                    format!("plugin {n}: new definition can't start ({}); keeping the running one", c.reason());
                 self.st().problems.push(message.clone());
                 failures.push(message);
                 new_defs[i] = old.clone();

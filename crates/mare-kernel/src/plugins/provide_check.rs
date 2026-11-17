@@ -96,9 +96,7 @@ pub(crate) fn cycles(defs: &[&PluginDef]) -> Vec<InjectCycle> {
     cycles_by(defs.iter().map(|d| (d.name.as_str(), file(d), d.services(), d.inject.clone())))
 }
 
-fn cycles_by<'a>(
-    defs: impl Iterator<Item = (&'a str, String, Vec<String>, Vec<String>)>,
-) -> Vec<InjectCycle> {
+fn cycles_by<'a>(defs: impl Iterator<Item = (&'a str, String, Vec<String>, Vec<String>)>) -> Vec<InjectCycle> {
     let defs: Vec<_> = defs.collect();
     let provider = |service: &str| defs.iter().position(|(_, _, services, _)| services.iter().any(|s| s == service));
     let edges: Vec<Vec<usize>> =
@@ -191,10 +189,16 @@ mod tests {
     #[test]
     fn plugins_on_an_inject_cycle_are_found_with_their_path() {
         let d = |n: &'static str, provide: &[&str], inject: &[&str]| {
-            (n, format!("<{n}>"), provide.iter().map(|s| s.to_string()).collect(), inject.iter().map(|s| s.to_string()).collect())
+            (
+                n,
+                format!("<{n}>"),
+                provide.iter().map(|s| s.to_string()).collect(),
+                inject.iter().map(|s| s.to_string()).collect(),
+            )
         };
         let found = cycles_by(
-            vec![d("a", &["x"], &["y"]), d("b", &["y"], &["x"]), d("c", &["z"], &["x"]), d("self", &["s"], &["s"])].into_iter(),
+            vec![d("a", &["x"], &["y"]), d("b", &["y"], &["x"]), d("c", &["z"], &["x"]), d("self", &["s"], &["s"])]
+                .into_iter(),
         );
         let names: Vec<_> = found.iter().map(|c| (c.plugin.as_str(), c.path.join(">"))).collect();
         assert_eq!(names, [("a", "a>b>a".to_string()), ("b", "b>a>b".to_string()), ("self", "self>self".to_string())]);

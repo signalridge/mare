@@ -585,4 +585,3 @@ async fn rpc_policy_subscription_to_an_unknown_point_is_invalid_params() {
         })
         .await;
 }
-

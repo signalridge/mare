@@ -112,7 +112,9 @@ pub(crate) fn rpc_prim(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> mlua:
     let k = kernel.clone();
     t.set(
         "revoked",
-        lua.create_function(move |_, (conn, event): (u64, String)| Ok(channel(&k, conn).and_then(|c| c.revoked(&event))))?,
+        lua.create_function(move |_, (conn, event): (u64, String)| {
+            Ok(channel(&k, conn).and_then(|c| c.revoked(&event)))
+        })?,
     )?;
     let k = kernel.clone();
     t.set(

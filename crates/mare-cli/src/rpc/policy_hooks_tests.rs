@@ -151,7 +151,8 @@ async fn rpc_dispatch_category_enforces_all_policy_events() {
                 }
             }
             let f = run.clone();
-            let approved = tokio::task::spawn_local(async move { f.call_async::<Table>("request/ready").await.unwrap() });
+            let approved =
+                tokio::task::spawn_local(async move { f.call_async::<Table>("request/ready").await.unwrap() });
             loop {
                 let msg = rpc_read(&mut cr).await;
                 if msg["method"] == "hook.call" {

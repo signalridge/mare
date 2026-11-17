@@ -550,8 +550,13 @@ fn a_plugin_can_take_over_inbound_messages() {
     return true
   end)
 end }"#;
-    let s =
-        session_env(json!([]), "", false, &[("MARE_TEST_INBOUND", record_path.as_str())], &[("takeover.lua", takeover)]);
+    let s = session_env(
+        json!([]),
+        "",
+        false,
+        &[("MARE_TEST_INBOUND", record_path.as_str())],
+        &[("takeover.lua", takeover)],
+    );
     let _wd = watchdog(s.child.id(), 45);
     let name = s.name();
     // a registered name belonging to this (connecting) process: shown as is
@@ -1142,11 +1147,10 @@ fn a_withdrawn_grant_stops_an_already_registered_peer_hook() {
     let mut s = session(turns, r#"allow = { "hooks.subscribe" } }, public_events = { "request/build""#);
     let _wd = watchdog(s.child.id(), 90);
     let mut peer = s.peer_with(json!({ "hooks": true }));
-    let sub = peer.call(
-        "hooks.subscribe",
-        json!({ "hooks": [{ "event": "request/build", "mode": "waterfall" }] }),
-        |_| json!(null),
-    );
+    let sub =
+        peer.call("hooks.subscribe", json!({ "hooks": [{ "event": "request/build", "mode": "waterfall" }] }), |_| {
+            json!(null)
+        });
     assert!(sub["error"].is_null(), "{sub}");
     // the peer answers every hook call on its own thread and counts them
     let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));

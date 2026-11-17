@@ -443,12 +443,8 @@ async fn a_full_reload_picks_up_a_skill_added_on_disk() {
         let cfg = json!({ "plugins": { "context": { "skill_dirs": [dir.display().to_string()] } } });
         let h = context_host(&env, cfg).await;
         let names = |h: &mare_host::Host, v: mlua::Value| -> Vec<String> {
-            let mut n: Vec<String> = to_json(h, v)
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|s| s["name"].as_str().unwrap().to_string())
-                .collect();
+            let mut n: Vec<String> =
+                to_json(h, v).as_array().unwrap().iter().map(|s| s["name"].as_str().unwrap().to_string()).collect();
             n.sort();
             n
         };

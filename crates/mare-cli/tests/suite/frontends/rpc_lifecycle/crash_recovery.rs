@@ -369,11 +369,8 @@ return {{
     let mut child = spawn(None);
     let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     rpc.call("initialize", json!({"capabilities":{"hooks":true},"callbackTimeoutMs":60000}), |_| json!(null));
-    let sub = rpc.call(
-        "hooks.subscribe",
-        json!({"hooks":[{"event":"request/ready","mode":"policy"}]}),
-        |_| json!(null),
-    );
+    let sub =
+        rpc.call("hooks.subscribe", json!({"hooks":[{"event":"request/ready","mode":"policy"}]}), |_| json!(null));
     assert!(sub["error"].is_null(), "{sub}");
     let seed = rpc.call("prompt", json!({"text":"seed session","wait":true}), allow);
     assert!(seed["error"].is_null(), "{seed}");

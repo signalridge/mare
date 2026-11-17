@@ -362,4 +362,3 @@ pub(super) fn unsubscribe_hooks(conn: &Conn, ids: Vec<String>) -> Vec<String> {
     }
     removed
 }
-
