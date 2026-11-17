@@ -94,3 +94,43 @@ async fn voters_are_registrations_and_the_fold_is_fail_closed() {
     })
     .await
 }
+
+/// The policy epoch (an approval's fingerprint, rechecked before an approved call runs) moves only
+/// when what a decision would answer may change: a voter or rewriter of the policy service, or a
+/// listener on a policy point or on an event dispatched as policy. An ordinary listener — a deferred
+/// plugin starting in the background, a reload — leaves an approval valid (flip F2: the first tool
+/// call of `-p` was refused with "approval changed before execution").
+#[tokio::test]
+async fn only_policy_relevant_registrations_move_the_policy_epoch() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(&env).await;
+        let epoch = || h.kernel.policy_epoch();
+        let e0 = epoch();
+        exec(&h, "local d = C:on('custom/ordinary', function() end) d()").await;
+        assert_eq!(epoch(), e0, "an ordinary listener came and went");
+
+        exec(&h, "mare._d = C:on('tool/before', function() end)").await;
+        let e1 = epoch();
+        assert!(e1 > e0, "a listener on a policy point");
+        exec(&h, "mare._d()").await;
+        assert!(epoch() > e1, "its removal");
+
+        let e2 = epoch();
+        exec(&h, "mare._v = C:inject('policy'):voter('tool/approval', function() end)").await;
+        let e3 = epoch();
+        assert!(e3 > e2, "a policy service voter");
+        exec(&h, "mare._v()").await;
+        assert!(epoch() > e3, "its disposal");
+
+        // an event becomes policy-relevant once it is dispatched as policy
+        let e4 = epoch();
+        exec(&h, "local d = C:on('custom/gate', function() end) d()").await;
+        assert_eq!(epoch(), e4, "not dispatched as policy yet");
+        exec(&h, "C:policy('custom/gate', {})").await;
+        exec(&h, "C:on('custom/gate', function() end)").await;
+        assert!(epoch() > e4, "a listener on an event dispatched as policy");
+        h.shutdown().await;
+    })
+    .await
+}

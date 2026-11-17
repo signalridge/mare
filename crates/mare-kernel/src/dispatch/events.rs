@@ -123,7 +123,7 @@ impl Kernel {
         // higher priority first; stable for equal priorities (registration order)
         v.sort_by_key(|l| std::cmp::Reverse(l.priority));
         drop(st);
-        self.bump_policy_epoch();
+        self.bump_policy_epoch_for([event]);
         Ok(id)
     }
 
@@ -200,25 +200,27 @@ impl Kernel {
             }
         }
         if removed {
-            self.bump_policy_epoch();
+            self.bump_policy_epoch_for([event]);
         }
     }
 
     pub fn off(&self, id: u64) {
-        let mut removed = false;
-        {
-            let mut st = self.st();
-            for v in st.listeners.values_mut() {
-                let before = v.len();
-                v.retain(|l| l.id != id);
-                if v.len() != before {
-                    removed = true;
-                }
+        let removed = self.remove_listeners(|l| l.id == id);
+        self.bump_policy_epoch_for(removed.iter().map(String::as_str));
+    }
+
+    /// Remove the listeners `which` selects; returns the events they were on.
+    pub(crate) fn remove_listeners(&self, which: impl Fn(&Listener) -> bool) -> Vec<String> {
+        let mut st = self.st();
+        let mut events = vec![];
+        for (event, v) in st.listeners.iter_mut() {
+            let before = v.len();
+            v.retain(|l| !which(l));
+            if v.len() != before {
+                events.push(event.clone());
             }
         }
-        if removed {
-            self.bump_policy_epoch();
-        }
+        events
     }
 
     pub fn policy_epoch(&self) -> u64 {
@@ -227,6 +229,27 @@ impl Kernel {
 
     pub(crate) fn bump_policy_epoch(&self) {
         self.0.policy_epoch.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// An event is dispatched as policy or rewrite: its listeners now count for the policy epoch.
+    pub(crate) fn mark_policy_event(&self, event: &str) {
+        let mut st = self.st();
+        if !st.policy_events.contains(event) {
+            st.policy_events.insert(event.to_owned());
+        }
+    }
+
+    /// Listeners came or went on `events`: the policy epoch moves only if one of them takes part
+    /// in a security decision (a policy point or an event dispatched as policy/rewrite). An
+    /// ordinary listener (a deferred plugin starting, a reload) leaves an approval valid.
+    pub(crate) fn bump_policy_epoch_for<'a>(&self, events: impl IntoIterator<Item = &'a str>) {
+        let policy = {
+            let st = self.st();
+            events.into_iter().any(|event| st.policy_events.contains(event))
+        };
+        if policy {
+            self.bump_policy_epoch();
+        }
     }
 
     /// Snapshot of listeners (id, fn, plugin). Dispatch re-checks `alive(id)` before each call

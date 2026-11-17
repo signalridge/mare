@@ -14,22 +14,6 @@
 -- registered of a slot decides). A voter runs as its registrant (owner and execution context).
 local cordis = require("cordis")
 
-local POINTS = {
-	"agent/step-ready",
-	"net/approval",
-	"permission/verdict",
-	"request/ready",
-	"session/before-fork",
-	"session/before-switch",
-	"session/before-tree",
-	"session/commit-ready",
-	"session/mutation-ready",
-	"tool/approval",
-	"tool/approval-host",
-	"tool/before",
-}
-local REWRITE_POINTS = { "tool/rewrite" }
-
 local function method(doc, properties, order, extra)
 	local m = {
 		doc = doc,
@@ -43,49 +27,52 @@ local function method(doc, properties, order, extra)
 	return m
 end
 
-local POINT = { type = "string", enum = POINTS }
-local REWRITE_POINT = { type = "string", enum = REWRITE_POINTS }
 local REGISTER_OPTS = {
 	timeout_ms = { type = "number" },
 	slot = { type = "string" },
 	prepend = { type = "boolean" },
 }
 
-local CONTRACT = {
-	doc = "Security decision points: registered voters and rewriters, and the fail-closed decision.",
-	methods = {
-		voter = method(
-			"register a voter for a decision point; returns its dispose",
-			(function()
-				local p = { point = POINT }
-				for k, v in pairs(REGISTER_OPTS) do
-					p[k] = v
-				end
-				return p
-			end)(),
-			{ "point", "fn", "..." },
-			{ lua = { fn = "fun(...): any" }, registration = true }
-		),
-		rewriter = method(
-			"register a rewriter for a rewrite point; returns its dispose",
-			{ point = REWRITE_POINT, timeout_ms = { type = "number" }, prepend = { type = "boolean" } },
-			{ "point", "fn", "..." },
-			{ lua = { fn = "fun(call: table): table?" }, registration = true }
-		),
-		decide = method(
-			"run the point's voters over the arguments and fold their votes",
-			{ point = POINT },
-			{ "point", "args", "options" },
-			{ lua = { args = "any[]", options = "{require_explicit_approval?: boolean}?" } }
-		),
-		rewrite = method(
-			"run the point's rewriters over the call",
-			{ point = REWRITE_POINT },
-			{ "point", "call" },
-			{ lua = { call = "table" } }
-		),
-	},
-}
+local function contract(prims)
+	-- the points are Rust's (dispatch/policy.rs): one list for the contract and the policy epoch
+	local POINT = { type = "string", enum = prims.policy.points }
+	local REWRITE_POINT = { type = "string", enum = prims.policy.rewrite_points }
+	return {
+		doc = "Security decision points: registered voters and rewriters, and the fail-closed decision.",
+		methods = {
+			voter = method(
+				"register a voter for a decision point; returns its dispose",
+				(function()
+					local p = { point = POINT }
+					for k, v in pairs(REGISTER_OPTS) do
+						p[k] = v
+					end
+					return p
+				end)(),
+				{ "point", "fn", "..." },
+				{ lua = { fn = "fun(...): any" }, registration = true }
+			),
+			rewriter = method(
+				"register a rewriter for a rewrite point; returns its dispose",
+				{ point = REWRITE_POINT, timeout_ms = { type = "number" }, prepend = { type = "boolean" } },
+				{ "point", "fn", "..." },
+				{ lua = { fn = "fun(call: table): table?" }, registration = true }
+			),
+			decide = method(
+				"run the point's voters over the arguments and fold their votes",
+				{ point = POINT },
+				{ "point", "args", "options" },
+				{ lua = { args = "any[]", options = "{require_explicit_approval?: boolean}?" } }
+			),
+			rewrite = method(
+				"run the point's rewriters over the call",
+				{ point = REWRITE_POINT },
+				{ "point", "call" },
+				{ lua = { call = "table" } }
+			),
+		},
+	}
+end
 
 return function(prims, Service)
 	local Policy = cordis.class("PolicyService", Service)
@@ -100,7 +87,7 @@ return function(prims, Service)
 		self.voters = {} -- [point] = { entry, ... }
 		self.rewriters = {}
 		self.seq = 0
-		prims.owner.enter(owner, Policy.super.constructor, self, ctx, "policy", { contract = CONTRACT })
+		prims.owner.enter(owner, Policy.super.constructor, self, ctx, "policy", { contract = contract(prims) })
 	end
 
 	-- an entry in a point's list, as an effect of the caller's fiber (`self.ctx` is the caller,
@@ -132,10 +119,13 @@ return function(prims, Service)
 			else
 				list[#list + 1] = entry
 			end
+			-- a voter or rewriter changes what a decision answers: an approval taken before is stale
+			prims.policy.changed()
 			return function()
 				for i, e in ipairs(list) do
 					if e == entry then
 						table.remove(list, i)
+						prims.policy.changed()
 						break
 					end
 				end

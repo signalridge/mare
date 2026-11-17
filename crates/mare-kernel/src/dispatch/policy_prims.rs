@@ -3,6 +3,8 @@
 //!
 //!   prims.policy.decide(point, voters, options, ...) -> decision table
 //!   prims.policy.rewrite(point, rewriters, call) -> true, arguments | false, reason
+//!   prims.policy.changed()      a voter or rewriter came or went: the policy epoch moves
+//!   prims.policy.points / prims.policy.rewrite_points   the service's points (dispatch/policy.rs)
 //!
 //! `voters` / `rewriters` = `{ {fn = f, owner = name, timeout_ms = n?}, ... }` in the order to run;
 //! `options` = `{ require_explicit_approval = bool }` (or nil).
@@ -31,6 +33,18 @@ fn voters(list: Table) -> mlua::Result<Vec<Voter>> {
 
 pub(crate) fn policy_prim(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> mlua::Result<Table> {
     let t = lua.create_table()?;
+    t.set("points", lua.create_sequence_from(super::policy::POLICY_POINTS.iter().copied())?)?;
+    t.set("rewrite_points", lua.create_sequence_from(super::policy::REWRITE_POINTS.iter().copied())?)?;
+    let k = kernel.clone();
+    t.set(
+        "changed",
+        lua.create_function(move |_, ()| {
+            if let Some(kernel) = Kernel::from_weak(&k) {
+                kernel.bump_policy_epoch();
+            }
+            Ok(())
+        })?,
+    )?;
     let k = kernel.clone();
     t.set(
         "decide",

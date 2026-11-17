@@ -156,25 +156,17 @@ impl Kernel {
     /// `prims.owner.close(id)`: drop the record and whatever is still attributed to it in the
     /// kernel's tables (listeners, local-event declarations). Idempotent.
     pub(crate) fn owner_close(&self, id: u64) {
-        let removed = {
+        {
             let mut st = self.st();
             let Some(c) = st.ctxs.remove(&id) else { return };
             c.cancel.cancel();
-            let mut removed = false;
-            for v in st.listeners.values_mut() {
-                let before = v.len();
-                v.retain(|l| l.ctx != id);
-                removed |= v.len() != before;
-            }
             st.event_metadata.retain(|_, metadata| {
                 metadata.local_owners.remove(&id);
                 !metadata.local_owners.is_empty() || metadata.policy != crate::PolicyMetadata::default()
             });
-            removed
-        };
-        if removed {
-            self.bump_policy_epoch();
         }
+        let removed = self.remove_listeners(|l| l.ctx == id);
+        self.bump_policy_epoch_for(removed.iter().map(String::as_str));
     }
 
     fn owner_live(&self, id: u64) -> mlua::Result<()> {

@@ -7,6 +7,25 @@ use mlua::{Function, Lua, MultiValue, Table, Value};
 use crate::dispatch::events::record_event;
 use crate::{Kernel, PolicyFold, PolicyMetadata};
 
+/// The decision points of the `policy` service (mare_kernel/plugins/policy.lua reads them as
+/// `prims.policy.points`): one list for the service's contract and the policy epoch.
+pub(crate) const POLICY_POINTS: &[&str] = &[
+    "agent/step-ready",
+    "net/approval",
+    "permission/verdict",
+    "request/ready",
+    "session/before-fork",
+    "session/before-switch",
+    "session/before-tree",
+    "session/commit-ready",
+    "session/mutation-ready",
+    "tool/approval",
+    "tool/approval-host",
+    "tool/before",
+];
+/// The `policy` service's rewrite points (`prims.policy.rewrite_points`).
+pub(crate) const REWRITE_POINTS: &[&str] = &["tool/rewrite"];
+
 /// Producer-declared options for [`Kernel::policy_with`].
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PolicyOptions {
@@ -132,6 +151,7 @@ impl Kernel {
     /// Like [`Kernel::policy`], with producer-declared [`PolicyOptions`].
     pub async fn policy_with(&self, event: &str, args: MultiValue, options: PolicyOptions) -> mlua::Result<Table> {
         record_event(event);
+        self.mark_policy_event(event);
         let metadata = self.policy_metadata(event);
         // a security vote is never dropped from a tap: the producer waits for room
         // Policy callback inputs are a decision capability, not an observer event payload.
@@ -164,6 +184,7 @@ impl Kernel {
     /// the caller refuses the call) — a broken rewriter must not silently let the original run.
     pub async fn rewrite(&self, event: &str, call: Table) -> mlua::Result<std::result::Result<Value, String>> {
         record_event(event);
+        self.mark_policy_event(event);
         let lua = self.lua().clone();
         let mut args: Value = call.get("arguments")?;
         let mut tapped = MultiValue::new();

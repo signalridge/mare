@@ -131,15 +131,8 @@ impl Kernel {
         for t in tasks {
             t.abort();
         }
+        let removed_listeners = self.remove_listeners(|l| l.ctx == id);
         let mut st = self.st();
-        let mut removed_listener = false;
-        for v in st.listeners.values_mut() {
-            let before = v.len();
-            v.retain(|l| l.ctx != id);
-            if v.len() != before {
-                removed_listener = true;
-            }
-        }
         for v in st.services.values_mut() {
             v.retain(|s| s.ctx != id);
         }
@@ -150,9 +143,7 @@ impl Kernel {
         st.ctxs.remove(&id);
         let unload = st.active.get(&plugin) == Some(&id);
         drop(st);
-        if removed_listener {
-            self.bump_policy_epoch();
-        }
+        self.bump_policy_epoch_for(removed_listeners.iter().map(String::as_str));
         if unload {
             self.unload_modules(&plugin);
         }

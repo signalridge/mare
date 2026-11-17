@@ -158,6 +158,10 @@ struct State {
     reliable_taps: Vec<ReliableTap>,
     headless_taps: Vec<HeadlessTap>,
     event_metadata: HashMap<String, EventMetadata>,
+    /// events whose listeners take part in a security decision: the policy service's points and
+    /// every event dispatched as policy or rewrite. Only a listener change on one of these moves
+    /// the policy epoch (an approval's fingerprint), see [`Kernel::bump_policy_epoch_for`]
+    policy_events: std::collections::HashSet<String>,
     /// failures / skips for diagnostics
     problems: Vec<String>,
     /// (plugin, what failed) with a problem line: every handler error is notified (SPEC §3.6
@@ -238,7 +242,16 @@ impl Kernel {
         let k = Self(Arc::new(KernelInner {
             lua,
             modules: Mutex::new(Modules::default()),
-            state: Mutex::new(State { next_id: 1, event_metadata: builtin_event_metadata(), ..Default::default() }),
+            state: Mutex::new(State {
+                next_id: 1,
+                policy_events: builtin_event_metadata()
+                    .into_keys()
+                    .chain(dispatch::policy::POLICY_POINTS.iter().map(|p| (*p).to_owned()))
+                    .chain(dispatch::policy::REWRITE_POINTS.iter().map(|p| (*p).to_owned()))
+                    .collect(),
+                event_metadata: builtin_event_metadata(),
+                ..Default::default()
+            }),
             config: Mutex::new(config),
             make_proxy,
             agent_view,

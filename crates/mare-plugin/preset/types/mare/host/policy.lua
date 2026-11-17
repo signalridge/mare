@@ -63,3 +63,12 @@ function Policy.decide(point, voters, options, ...) end
 ---@return boolean ok
 ---@return any arguments_or_reason
 function Policy.rewrite(point, rewriters, call) end
+
+--- A voter or rewriter came or went: the policy epoch (an approval's fingerprint) moves.
+function Policy.changed() end
+
+--- The service's decision points and rewrite points (one list with Rust's policy epoch).
+---@type string[]
+Policy.points = {}
+---@type string[]
+Policy.rewrite_points = {}
