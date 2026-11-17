@@ -52,9 +52,11 @@ return function(prims)
 		return mare.task.clock()
 	end
 
-	-- extension X1: user callbacks run in the context they were registered in
-	function host.capture()
-		local scope = prims.capture()
+	-- extension X1: user callbacks run in the context they were registered in. prims.capture()
+	-- returns one shared scope for the host's own context, so its wrapper is built once too
+	-- (startup opt); every other capture gets its own
+	local rootScope, rootWrapper
+	local function wrap(scope)
 		return {
 			run = function(fn, ...)
 				if scope:is_current() then
@@ -72,6 +74,17 @@ return function(prims)
 				}
 			end,
 		}
+	end
+	function host.capture()
+		local scope = prims.capture()
+		if rawequal(scope, rootScope) then
+			return rootWrapper
+		end
+		local wrapper = wrap(scope)
+		if rootScope == nil and scope:is_root() then
+			rootScope, rootWrapper = scope, wrapper
+		end
+		return wrapper
 	end
 
 	local root = cordis.Context.new({ host = host })

@@ -49,6 +49,11 @@ impl Scope {
         Self { grant: None, exec: None, owner: None, kernel }
     }
 
+    /// The host's own context: no peer grant, no tool context, no plugin owner.
+    fn is_root(&self) -> bool {
+        self.grant.is_none() && self.exec.is_none() && self.owner.is_none()
+    }
+
     /// Is the code running now in this scope's context? Then `run` may call directly.
     fn is_current(&self, lua: &Lua) -> bool {
         let grant = match (&self.grant, authority::current()) {
@@ -134,6 +139,7 @@ impl UserData for TaskHandle {
 impl UserData for Scope {
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
         m.add_method("is_current", |lua, this, ()| Ok(this.is_current(lua)));
+        m.add_method("is_root", |_, this, ()| Ok(this.is_root()));
         m.add_async_method("run", |lua, this, (f, args): (Function, MultiValue)| {
             let scope = this.clone();
             async move { scope.run(lua, f, args).await }
@@ -146,7 +152,26 @@ impl UserData for Scope {
 pub(crate) fn prims(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> mlua::Result<Table> {
     let t = lua.create_table()?;
     let k = kernel.clone();
-    t.set("capture", lua.create_function(move |lua, ()| Ok(Scope::capture(lua, k.clone())))?)?;
+    // startup opt: a capture in the host's own context (no grant, no tool context, no owner: the
+    // fibers, effects and futures boot builds) returns one shared root scope instead of a new one
+    // each time. A scope is immutable and every root capture is equal, so sharing it changes
+    // nothing; any other capture stays its own (never shared across grants or owners).
+    let root_scope: std::cell::RefCell<Option<mlua::AnyUserData>> = std::cell::RefCell::new(None);
+    t.set(
+        "capture",
+        lua.create_function(move |lua, ()| {
+            let scope = Scope::capture(lua, k.clone());
+            if !scope.is_root() {
+                return Ok(mlua::Value::UserData(lua.create_userdata(scope)?));
+            }
+            if let Some(ud) = root_scope.borrow().as_ref() {
+                return Ok(mlua::Value::UserData(ud.clone()));
+            }
+            let ud = lua.create_userdata(scope)?;
+            *root_scope.borrow_mut() = Some(ud.clone());
+            Ok(mlua::Value::UserData(ud))
+        })?,
+    )?;
     // CK-2 interface §7: the row list (cordis-ext) and the owner / events / definition / reload
     // primitives (mare-fix)
     t.set("rows", crate::plugins::rows::rows_prim(lua, kernel.clone())?)?;
@@ -314,6 +339,40 @@ mod tests {
         lua.globals().set("probe", probe).unwrap();
         lua.globals().set("prims", prims(&lua, std::sync::Weak::new()).unwrap()).unwrap();
         lua
+    }
+
+    /// Startup opt: captures in the host's own context share one scope object; a capture under a
+    /// peer grant or in a tool context is its own (never the shared one) and keeps its context.
+    #[tokio::test]
+    async fn host_context_captures_share_one_scope_and_others_stay_their_own() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let seen = Rc::new(std::cell::RefCell::new(Vec::new()));
+                let lua = lua_with_probe(seen.clone());
+                let same: bool = lua
+                    .load("a = prims.capture() b = prims.capture() return rawequal(a, b) and a:is_root()")
+                    .eval()
+                    .unwrap();
+                assert!(same, "two host-context captures are the same root scope");
+                let capture: Function = lua
+                    .load("return function() c = prims.capture() return rawequal(c, a), c:is_root() end")
+                    .eval()
+                    .unwrap();
+                let grant: authority::Grant = Rc::new(|_, _, _| false);
+                let (shared, root): (bool, bool) =
+                    authority::scope(grant, async { capture.call_async(()).await.unwrap() }).await;
+                assert_eq!((shared, root), (false, false), "a capture under a grant is its own");
+                let tool_ctx = lua.create_table().unwrap();
+                let out = exec_ctx::run_in(&lua, tool_ctx, capture, MultiValue::new()).await.unwrap();
+                let (shared, root): (bool, bool) = mlua::FromLuaMulti::from_lua_multi(out, &lua).unwrap();
+                assert_eq!((shared, root), (false, false), "a capture in a tool context is its own");
+                // the shared root scope still runs with neither grant nor tool context
+                let call: Function = lua.load("return function() a:run(probe) end").eval().unwrap();
+                let grant: authority::Grant = Rc::new(|_, _, _| false);
+                authority::scope(grant, async { call.call_async::<()>(()).await.unwrap() }).await;
+                assert_eq!(*seen.borrow(), vec![(false, false)]);
+            })
+            .await;
     }
 
     /// T3: a scope carries the peer grant and tool context of the code that captured it, into
