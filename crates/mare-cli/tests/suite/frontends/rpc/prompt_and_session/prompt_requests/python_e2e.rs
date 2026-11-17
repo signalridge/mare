@@ -167,7 +167,8 @@ fn rpc_python_client_end_to_end() {
             ]
         }),
     );
-    c.call("hooks.subscribe", json!({ "hooks": [{ "event": "tool/before", "mode": "bail" }] }));
+    // tool/before is a decision point: a remote participant is a voter of it (A3: no remote bail)
+    c.call("hooks.subscribe", json!({ "hooks": [{ "event": "tool/before", "mode": "policy" }] }));
 
     // 1. prompt: valid host tool, malformed host responses, hook-blocked bash, final answer.
     let mut malformed_iter = malformed_results().into_iter();

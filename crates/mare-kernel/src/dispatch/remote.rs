@@ -124,10 +124,14 @@ pub(crate) fn rpc_prim(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> mlua:
                     channel(&k, conn).ok_or_else(|| mlua::Error::external(ServiceCallError::CallbackDisconnected))?;
                 let reply = channel.request("hook.call", json).await.map_err(mlua::Error::external)?;
                 let out = mare_shared::lua::json_to_lua_lossless(&lua, &reply)?;
-                if waterfall
-                    && let (Value::Table(t), Some(value)) = (&out, reply.get("value"))
-                {
-                    t.set("value", crate::restore_event_result(&lua, &projected, value)?)?;
+                if let (Value::Table(t), Some(value)) = (&out, reply.get("value")) {
+                    if value.is_null() {
+                        // a null answer is no answer (no objection, keep the value), never the
+                        // JSON-null sentinel
+                        t.raw_set("value", Value::Nil)?;
+                    } else if waterfall {
+                        t.set("value", crate::restore_event_result(&lua, &projected, value)?)?;
+                    }
                 }
                 Ok(out)
             }
