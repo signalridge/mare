@@ -9,6 +9,7 @@ mod bash_shell;
 mod edit;
 mod execution;
 mod read_write_ls;
+mod reload;
 mod result_sanitization;
 mod shell_lifecycle;
 
