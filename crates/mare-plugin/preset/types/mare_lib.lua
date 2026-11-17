@@ -186,9 +186,8 @@ function M.callable(v) end
 ---@return fun(): table|nil
 function M.follow(ctx, name) end
 
---- The readiness contract's priority bands for `request/prepare` / `request/ready` listeners,
---- higher first (SPEC §3.6 part six); the host runs before all, plugins without a priority after.
----@type {llm: integer, mcp: integer, context: integer}
+--- The band of llm's request/ready voter (ahead of listeners without a priority).
+---@type {llm: integer}
 M.READY_PRIORITY = {}
 --- The steps' order in llm's readiness chain (`llm:readiness`, ascending): llm 10, mcp 20, context 30.
 ---@type {llm: integer, mcp: integer, context: integer}

@@ -246,8 +246,8 @@ return {
 
 		-- the selected model's readiness (SPEC §3.6 part six; the checks and their order are in
 		-- llm/readiness): request/prepare lets its provider refresh credentials, request/ready
-		-- refuses a prompt the model can't take. Fixed priorities keep the contract's order
-		-- across reloads (mare_lib.READY_PRIORITY).
+		-- refuses a prompt the model can't take. The steps' order is the readiness chain's
+		-- (mare_lib.READY_ORDER).
 		local ready_state
 		local function readiness()
 			ready_state = ready_state
@@ -323,8 +323,8 @@ return {
 				return readiness().ready(args)
 			end,
 		})
-		-- the one voter for the whole chain; its band keeps it ahead of the steps still on the
-		-- event (mcp, context) until they register here (mare-api1, CK-3)
+		-- the one voter for the whole chain, ahead of request/ready listeners without a priority
+		-- (and across reloads); a band until llm is native and can prepend instead (§14.12)
 		ctx:on("request/ready", function(req)
 			return chain.ready(req)
 		end, { priority = lib.READY_PRIORITY.llm })

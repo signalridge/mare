@@ -291,13 +291,11 @@ function M.prompt_section(ctx, def)
 	end)
 end
 
---- The readiness contract's order (SPEC §3.6 part six): the built-in listeners of request/prepare
---- and request/ready run in these priority bands, higher first, so the order stays the same
---- whatever the load order and across reloads. The host's vote (failed plugins, packages,
---- config, reloads) runs before them all (`i64::MAX`); plugins without a priority (0) after.
-M.READY_PRIORITY = { llm = 300, mcp = 200, context = 100 }
---- The steps' order in llm's readiness chain (`llm:readiness(name, { order = ... })`, ascending):
---- the same contract order as READY_PRIORITY, which goes once mcp and context register there.
+--- llm's readiness voter runs in this band of request/ready, ahead of the listeners without a
+--- priority and across reloads (SPEC §3.6 part six); it goes once llm is native and prepends.
+M.READY_PRIORITY = { llm = 300 }
+--- The steps' order in llm's readiness chain (`llm:readiness(name, { order = ... })`, ascending;
+--- SPEC §3.6 part six): the same order whatever the load order and across reloads.
 M.READY_ORDER = { llm = 10, mcp = 20, context = 30 }
 
 -- The durable inbox uses complete identified entries; earlier text-only logs are unsupported.

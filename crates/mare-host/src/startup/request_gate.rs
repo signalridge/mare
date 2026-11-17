@@ -33,8 +33,9 @@ impl UserData for RequestLease {
 }
 
 /// The host's place in the readiness contract (SPEC §3.6 part six): its vote runs first in
-/// `request/ready` (and `tool/before`), before the built-in bands (llm 300, mcp 200, context
-/// 100: `mare_lib.READY_PRIORITY`) and the listeners without a priority.
+/// `request/ready` (and `tool/before`), before llm's one readiness voter (band 300,
+/// `mare_lib.READY_PRIORITY.llm`; its ordered chain runs llm, mcp and context by
+/// `mare_lib.READY_ORDER`) and the listeners without a priority.
 pub(crate) const HOST_VOTE_PRIORITY: i64 = i64::MAX;
 
 /// Register `mare.request_lease`, `mare.reload_version` and their deprecated aliases, and the
