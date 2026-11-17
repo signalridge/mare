@@ -156,11 +156,11 @@ async fn wake_notification_deferred_by_a_replacement_compact_service_runs_on_com
         let h = env
             .host()
             .faux(json!([{ "text": "noted" }, { "text": "unexpected second run" }]))
+            .config(json!({ "plugins": { "compact": { "enabled": false } } }))
             .no_session()
             .build()
             .await;
         expose(&h);
-        global(&h, "K", h.service_table("compact").unwrap());
         exec(
             &h,
             r#"
@@ -168,8 +168,13 @@ async fn wake_notification_deferred_by_a_replacement_compact_service_runs_on_com
             C:on("agent/start", function(e) STARTS[#STARTS + 1] = e end)
             C:on("agent/end", function(e) ENDS[#ENDS + 1] = e end)
             FAKE_BUSY = true
-            C:provide("compact", setmetatable({ busy = function() return FAKE_BUSY end }, { __index = K }))
+            -- one provider per service: the built-in compact is off (host config), the busy
+            -- stand-in takes the slot (only `busy` matters here; the required methods are inert)
+            C:provide("compact", { busy = function() return FAKE_BUSY end, run = function() return true end,
+              abort = function() end, register_stage = function() end, measure = function() return 0 end })
             A:notify(nil, "background job finished", { wake = true })
+            -- a run would start right away (asynchronously): give it the time to show
+            mare.task.sleep(100)
             DEFERRED = #STARTS
         "#,
         )
