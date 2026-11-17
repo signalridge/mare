@@ -108,6 +108,18 @@ Defined in `types/mare/services/approvals.lua`.
 | `ctx.approvals:request(category, action, policy, answer, cancel)` | Apply the independent gate, selected reviewer, cancellation and audit lifecycle. |
 | `ctx.approvals:register_reviewer(name, review, opts)` | Register a reviewer owned by the calling ctx; automatically withdrawn on dispose. |
 
+## ctx.bus
+
+Defined in `types/mare/host/bus.lua`.
+
+| | |
+|---|---|
+| `ctx.bus:emit(event, ...)` | Notify every listener in order; a failing one is reported and the rest still run. |
+| `ctx.bus:emit_checked(event, ...)` | Like `emit`, but the first failing listener (or one past its timeout_ms) raises. |
+| `ctx.bus:bail(event, ...)` | The first listener's non-nil answer (`false` included), or nil. |
+| `ctx.bus:waterfall(event, value, ...)` | `value` through the listeners in order (each may pass on a replacement); a failure keeps `value`. |
+| `ctx.bus:waterfall_checked(event, value, ...)` | Like `waterfall`, but a failing listener raises instead of keeping `value`. |
+
 ## ctx.changes
 
 Defined in `types/mare/services/extras.lua`.
