@@ -890,6 +890,7 @@ fn non_utf8_cwd_args_do_not_panic_in_startup_or_parse_error() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(!stderr.contains("panicked"), "panic on --json parse error: {stderr}");
     assert_eq!(out.status.code(), Some(2), "expected usage error exit 2, got {:?}: {stderr}", out.status.code());
+}
 
 /// `mare plugins` lists the tree a run with the same flags would start: a user plugin is listed,
 /// and with `--no-plugins` it is not (lazy#51 #4: it used to ignore the global flags).
