@@ -50,9 +50,27 @@ async fn herdr_example_reports_and_releases_the_correct_pane() {
     // these with std::env::set_var after startup is not enough for os.getenv. Start the test
     // process with the same inherited variables a real Herdr-launched mare receives.
     if std::env::var_os("MARE_TEST_HERDR_EXAMPLE_CHILD").is_none() {
+        // the example's status hooks really run `herdr-owner` (at startup too): a stand-in that
+        // exits 0, first on the child's PATH, so no hook fails for want of a Herdr install
+        let bin = tempfile::tempdir().unwrap();
+        #[cfg(windows)]
+        std::fs::write(bin.path().join("herdr-owner.cmd"), "@exit /b 0\r\n").unwrap();
+        #[cfg(not(windows))]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let fake = bin.path().join("herdr-owner");
+            std::fs::write(&fake, "#!/bin/sh\nexit 0\n").unwrap();
+            std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let path = std::env::join_paths(
+            std::iter::once(bin.path().to_path_buf())
+                .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())),
+        )
+        .unwrap();
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "suite::status::herdr_example_reports_and_releases_the_correct_pane", "--nocapture"])
             .env("MARE_TEST_HERDR_EXAMPLE_CHILD", "1")
+            .env("PATH", path)
             .env("HERDR_ENV", "1")
             .env("HERDR_PANE_ID", "w9:p3")
             .env("HERDR_BIN_PATH", "herdr-owner")
