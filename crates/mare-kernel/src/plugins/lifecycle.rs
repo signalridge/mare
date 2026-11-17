@@ -272,9 +272,12 @@ impl Kernel {
         let left = || deadline.saturating_duration_since(tokio::time::Instant::now());
         let mut unconfirmed = Vec::new();
         // on the cordis tree: close it for good (cordis-lua X2 root:close()), every fiber unloading
-        // and its asynchronous cleanup awaited — session writers, jobs and the rest release here
-        if Self::cordis_tree() {
-            self.close_cordis_tree().await;
+        // — session writers, jobs and the rest release here — and its asynchronous cleanup awaited
+        // until the deadline; past it, the plugins whose
+        // fibers have not unloaded are reported (booted.unsettled()) and their cleanup goes on
+        // without us waiting
+        if Self::cordis_tree() && tokio::time::timeout(left(), self.close_cordis_tree()).await.is_err() {
+            unconfirmed.extend(self.cordis_unsettled());
         }
         let order = self.st().order.clone();
         for name in order.iter().rev() {
@@ -305,6 +308,19 @@ impl Kernel {
         };
         if let Err(e) = result {
             tracing::warn!("closing the plugin tree failed: {e}");
+        }
+    }
+
+    /// The plugins whose fibers have not finished unloading since the tree began closing
+    /// (`booted.unsettled()`, plugin row names, host plugins included); empty off the tree.
+    fn cordis_unsettled(&self) -> Vec<String> {
+        let Ok(booted) = self.cordis_boot() else { return vec![] };
+        match booted.get::<Function>("unsettled").and_then(|f| f.call::<Vec<String>>(())) {
+            Ok(names) => names,
+            Err(e) => {
+                tracing::warn!("listing the plugins still unloading failed: {e}");
+                vec!["plugin tree".into()]
+            }
         }
     }
 

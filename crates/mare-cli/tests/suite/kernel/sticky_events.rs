@@ -73,3 +73,39 @@ async fn close_lists_the_plugins_whose_cleanup_has_not_finished() {
     })
     .await
 }
+
+const NEVER: &str = r#"return { name = "never", apply = function(ctx)
+  ctx:on_dispose(function() local _, rx = mare.task.channel() rx:recv() end)
+end }"#;
+const DONE: &str = r#"return { name = "done", apply = function(ctx)
+  ctx:on_dispose(function() mare._done_cleanup = true end)
+end }"#;
+
+/// Bounded shutdown, kernel side (R7): `shutdown_until` closes the tree, stops waiting at its
+/// deadline although one plugin's cleanup never returns, and reports that plugin (and only it)
+/// as unconfirmed; the others have unloaded.
+#[tokio::test]
+async fn shutdown_until_stops_at_the_deadline_and_names_the_cleanup_that_never_returns() {
+    if !mare_kernel::Kernel::cordis_tree() {
+        return;
+    }
+    local(async {
+        let env = TestEnv::new().await;
+        let dir = env.home.path().join("config/plugins");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("never.lua"), NEVER).unwrap();
+        std::fs::write(dir.join("done.lua"), DONE).unwrap();
+        let b = env.host().user_plugins().no_session();
+        let h = mare_host::Host::new(b.opts).await.unwrap();
+        let started = std::time::Instant::now();
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(500);
+        let unconfirmed = h.kernel.shutdown_until(deadline).await;
+        let took = started.elapsed();
+        assert!(took < std::time::Duration::from_secs(5), "returned at the deadline, not after: {took:?}");
+        assert!(unconfirmed.contains(&"never".to_string()), "{unconfirmed:?}");
+        assert!(!unconfirmed.contains(&"done".to_string()), "{unconfirmed:?}");
+        let done: bool = eval(&h, "return mare._done_cleanup == true").await;
+        assert!(done, "the other plugins unloaded");
+    })
+    .await
+}
