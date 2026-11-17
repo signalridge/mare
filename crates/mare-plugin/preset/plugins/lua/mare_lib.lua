@@ -284,8 +284,10 @@ end
 --- registered now if the `context` service is up and again for each new provider of it;
 --- withdrawn with that provider and when the calling plugin is disposed.
 function M.prompt_section(ctx, def)
-	ctx:with_service("context", function(context)
-		context:section(def)
+	-- registered while the context service is up, from a follower fiber (ck2-interface §14.4):
+	-- withdrawn with it and registered again for a new provider
+	ctx:inject({ "context" }, function(sub)
+		sub.context:section(def)
 	end)
 end
 
