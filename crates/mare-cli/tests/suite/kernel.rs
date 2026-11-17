@@ -27,25 +27,31 @@ const REGISTRY: &str = r#"
 return {
   name = "registry",
   provide = { "test-registry" },
+  cordis = true,
   apply = function(ctx)
     local items = {}
-    ctx:provide("test-registry", {
-      items = items,
-      add = function(self, caller, name)
+    local Registry = require("cordis").class("Registry", mare.Service)
+    function Registry:constructor(c)
+      Registry.super.constructor(self, c, "test-registry", { contract = { methods = {
+        -- a plugin's service declares what other plugins may call (CK-2 contracts); `registry`
+        -- itself is a built-in contract name
+        add = { doc = "add", expose = "lua", params = { type = "object", properties = { name = { type = "string" } }, additionalProperties = false }, order = { "name" } },
+        count = { doc = "count", expose = "lua", params = { type = "object", properties = {}, additionalProperties = false }, order = {} },
+      } } })
+    end
+    -- an item is an effect of the caller (self.ctx): it goes when the caller does
+    function Registry:add(name)
+      self.ctx:effect(function()
         items[name] = true
-        caller:on_dispose(function() items[name] = nil end)
-      end,
-      count = function(self, caller)
-        local n = 0
-        for _ in pairs(items) do n = n + 1 end
-        return n
-      end,
-    }, { contract = { methods = {
-      -- a plugin's service declares what other plugins may call (CK-2 contracts); `registry`
-      -- itself is a built-in contract name
-      add = { doc = "add", expose = "lua", params = { type = "object", properties = { name = { type = "string" } }, additionalProperties = false }, order = { "name" } },
-      count = { doc = "count", expose = "lua", params = { type = "object", properties = {}, additionalProperties = false }, order = {} },
-    } } })
+        return function() items[name] = nil end
+      end, "test-registry item")
+    end
+    function Registry:count()
+      local n = 0
+      for _ in pairs(items) do n = n + 1 end
+      return n
+    end
+    ctx:plugin(Registry)
   end,
 }
 "#;
@@ -53,7 +59,8 @@ return {
 const CONSUMER: &str = r#"
 return {
   name = "consumer",
-  inject = { "test-registry" },
+  inject = { "test-registry", "task" },
+  cordis = true,
   apply = function(ctx)
     ctx["test-registry"]:add("a")
     ctx["test-registry"]:add("b")
@@ -63,7 +70,7 @@ return {
     ctx:on("ask", function() return "consumer" end)
     ctx:on("rewrite", function(v) return v .. "+c" end)
     ctx:spawn(function() mare.task.sleep(1e9) end)
-    ctx:on_dispose(function() mare._disposed = (mare._disposed or 0) + 1 end)
+    ctx:effect(function() return function() mare._disposed = (mare._disposed or 0) + 1 end end)
   end,
 }
 "#;

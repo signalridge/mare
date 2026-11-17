@@ -19,7 +19,7 @@ async fn dispose_reclaims_everything_inner() {
         k.problems()
     );
     let lua = k.lua().clone();
-    let count = || -> i64 { lua.load("return _G.__reg:count(nil)").eval().unwrap() };
+    let count = || -> i64 { lua.load("return _G.__reg:count()").eval().unwrap() };
     lua.globals().set("__reg", k.service("test-registry").unwrap()).unwrap();
     assert_eq!(count(), 2);
 
@@ -34,13 +34,18 @@ async fn dispose_reclaims_everything_inner() {
     let v = k.waterfall("rewrite", mlua::Value::String(lua.create_string("x").unwrap()), mlua::MultiValue::new()).await;
     assert_eq!(v.as_string().unwrap().to_str().unwrap(), "x+c");
 
-    let listeners_before = k.total_listeners();
+    // the consumer's three listeners, counted on the bus per event (total_listeners counts only
+    // what the transition layer put there; a native ctx:on registers with the bus directly)
+    let consumer_events = ["ping", "ask", "rewrite"];
+    let listeners = || consumer_events.iter().map(|e| k.listener_count(e)).sum::<usize>();
+    let listeners_before = listeners();
+    assert!(listeners_before >= 3, "{listeners_before}");
     // (the old engine's per-ctx resource_count has no tree counterpart: reclamation is checked
     // directly below — items, listeners, the cleanup)
     crate::common::unload_plugin(&k, "consumer").await;
     assert!(!crate::common::plugin_active(&k, "consumer"));
     assert_eq!(count(), 0, "items registered through ctx are removed");
-    assert_eq!(k.total_listeners(), listeners_before - 3, "listeners removed");
+    assert_eq!(listeners(), listeners_before - 3, "listeners removed");
     assert_eq!(m.get::<i64>("_disposed").unwrap(), 1);
     assert_eq!(k.bail("ask", mlua::MultiValue::new()).await, mlua::Value::Nil);
 
@@ -55,6 +60,7 @@ async fn dispose_reclaims_everything_inner() {
     lua.globals().set("__reg", k.service("test-registry").unwrap()).unwrap();
     assert_eq!(count(), 2);
     k.shutdown().await;
+    assert_eq!(listeners(), 0);
     assert_eq!(k.total_listeners(), 0);
 }
 
@@ -407,6 +413,7 @@ async fn reload_apply_failure_reenables_old_def_as_fresh_instance_and_reports_er
             let v1 = r#"return {
                 name = "prov",
                 provide = { "svc" },
+                cordis = true,
                 apply = function(ctx)
                     mare._events = mare._events or {}
                     mare._prov_applies = (mare._prov_applies or 0) + 1
@@ -414,35 +421,41 @@ async fn reload_apply_failure_reenables_old_def_as_fresh_instance_and_reports_er
                     mare._old_stopped = false
                     table.insert(mare._events, "old_apply:" .. n)
                     local calls = 0
-                    ctx:provide("svc", {
-                        call = function()
-                            calls = calls + 1
-                            return "v1:" .. calls
-                        end,
-                    })
+                    local Svc = require("cordis").class("Svc", mare.Service)
+                    function Svc:constructor(c)
+                        Svc.super.constructor(self, c, "svc")
+                        -- in the service's own fiber (ctx:plugin runs it as a child): the dependents
+                        -- follow that fiber and go before this runs
+                        c:effect(function() return function()
+                            mare._prov_disposes = (mare._prov_disposes or 0) + 1
+                            mare._old_stopped = true
+                            table.insert(mare._events, "old_dispose:" .. n)
+                        end end)
+                    end
+                    function Svc:call()
+                        calls = calls + 1
+                        return "v1:" .. calls
+                    end
+                    ctx:plugin(Svc)
                     ctx:on("probe/ping", function()
                         mare._old_pings = (mare._old_pings or 0) + 1
-                    end)
-                    ctx:on_dispose(function()
-                        mare._prov_disposes = (mare._prov_disposes or 0) + 1
-                        mare._old_stopped = true
-                        table.insert(mare._events, "old_dispose:" .. n)
                     end)
                 end,
             }"#;
             let dep_code = r#"return {
                 name = "dep",
                 inject = { "svc" },
+                cordis = true,
                 apply = function(ctx)
                     mare._events = mare._events or {}
                     mare._dep_applies = (mare._dep_applies or 0) + 1
                     local n = mare._dep_applies
                     table.insert(mare._events, "dep_apply:" .. n)
-                    mare._dep_saw = ctx.svc.call()
-                    ctx:on_dispose(function()
+                    mare._dep_saw = ctx.svc:call()
+                    ctx:effect(function() return function()
                         mare._dep_disposes = (mare._dep_disposes or 0) + 1
                         table.insert(mare._events, "dep_dispose:" .. n)
-                    end)
+                    end end)
                 end,
             }"#;
             let prov = file_src(dir.path(), "prov", v1);
@@ -460,14 +473,15 @@ async fn reload_apply_failure_reenables_old_def_as_fresh_instance_and_reports_er
             let v2_failing = r#"return {
                 name = "prov",
                 provide = { "svc" },
+                cordis = true,
                 apply = function(ctx)
                     table.insert(mare._events, "new_apply:old_stopped=" .. tostring(mare._old_stopped))
                     ctx:on("probe/ping", function()
                         mare._new_pings = (mare._new_pings or 0) + 1
                     end)
-                    ctx:on_dispose(function()
+                    ctx:effect(function() return function()
                         table.insert(mare._events, "new_dispose")
-                    end)
+                    end end)
                     mare._external_side_effect = "mutated-before-fail"
                     error("new apply boom")
                 end,

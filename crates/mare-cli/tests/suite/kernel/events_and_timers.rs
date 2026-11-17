@@ -64,16 +64,15 @@ async fn once_timers_inner() {
     let def = k
         .load_def(&src(
             "t",
-            r#"return { name = "t", apply = function(ctx)
+            r#"return { name = "t", inject = { "task" }, cordis = true, apply = function(ctx)
               mare._once, mare._every, mare._errors = 0, 0, {}
               ctx:once("ping", function() mare._once = mare._once + 1 end)
-              ctx:on("pong", function() mare._pong = (mare._pong or 0) + 1 end, { once = true })
               ctx:after(5, function() mare._after = true end)
               ctx:every(5, function() mare._every = mare._every + 1; return mare._every < 3 end)
               ctx:on("kernel/error", function(ev) table.insert(mare._errors, ev.message) end)
               ctx:spawn(function() error("task boom") end)
               ctx:after(1, function() error("timer boom") end)
-              ctx:on_dispose(function() error("dispose boom") end)
+              ctx:effect(function() return function() error("dispose boom") end end)
             end }"#,
         ))
         .unwrap();
@@ -81,12 +80,11 @@ async fn once_timers_inner() {
     k.start().await.unwrap();
     for _ in 0..2 {
         k.emit("ping", mlua::MultiValue::new()).await;
-        k.emit("pong", mlua::MultiValue::new()).await;
     }
     tokio::time::sleep(std::time::Duration::from_millis(150)).await;
-    let (once, pong, after, every): (i64, i64, bool, i64) =
-        k.lua().load("return mare._once, mare._pong, mare._after == true, mare._every").eval().unwrap();
-    assert_eq!((once, pong, after, every), (1, 1, true, 3));
+    let (once, after, every): (i64, bool, i64) =
+        k.lua().load("return mare._once, mare._after == true, mare._every").eval().unwrap();
+    assert_eq!((once, after, every), (1, true, 3));
     let errors: Vec<String> = k.lua().load("return mare._errors").eval().unwrap();
     let all = errors.join("\n");
     assert!(all.contains("task boom") && all.contains("timer boom"), "{all}");

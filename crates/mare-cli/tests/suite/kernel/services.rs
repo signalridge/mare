@@ -1,7 +1,7 @@
 use super::{kernel, lua, src};
 
-// The `with_service` tests went with ctx:with_service (CK-2 D3; the legacy layer maps it to
-// ctx:inject, batch 10 §6.1). Stack-only cases (moves to a shadowing provider and back, returns to
+// The old "follow a service by name" tests went with that ctx method (CK-2 D3; its native form is
+// ctx:inject({ name }, fn), batch 10 §6.1). Stack-only cases (moves to a shadowing provider and back, returns to
 // the original provider, rebinds without restarting, a rejected replacement before watchers) have
 // no single-slot counterpart. Following the provider is covered by
 // ck2_ports.rs a_replaced_provider_disposes_its_dependents_first_and_restarts_them_on_the_new_one;

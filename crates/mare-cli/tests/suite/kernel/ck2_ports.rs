@@ -117,10 +117,10 @@ async fn a_dependent_waits_when_its_provider_goes_and_returns_with_it() {
     .await
 }
 
-const LATE_REGISTRAR: &str = r#"return { name = "late-reg", apply = function(ctx)
-  ctx:on_dispose(function()
+const LATE_REGISTRAR: &str = r#"return { name = "late-reg", cordis = true, apply = function(ctx)
+  ctx:effect(function() return function()
     pcall(ctx.on, ctx, "probe/late", function() mare._late_ran = true end)
-  end)
+  end end)
 end }"#;
 
 /// A registration made from a cleanup, while the plugin unloads, must not escape the unload: the
