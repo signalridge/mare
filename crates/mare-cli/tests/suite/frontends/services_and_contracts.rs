@@ -676,12 +676,14 @@ fn services_call_reaches_a_mare_service_method_as_the_connection() {
     std::fs::create_dir_all(home.join("config/plugins")).unwrap();
     std::fs::write(
         home.join("config/plugins/svc-probe.lua"),
-        r#"return {name="svc-probe",provide={"svc-probe"},contracts={["svc-probe"]={methods={echo={doc="echo",expose="both",
+        r#"return {name="svc-probe",provide={"svc-probe"},contracts={["svc-probe"]={errors={refused={doc="refused"}},
+    methods={echo={doc="echo",expose="both",errors={"refused"},
     params={type="object",properties={text={type="string"}},required={"text"},additionalProperties=false},
     order={"text"},result={type="object"}}}}},apply=function(ctx)
     local lib = require("mare_lib")
     lib.service(ctx, "svc-probe", {echo=function(_, caller, text)
-        return {text=text, caller=lib.caller_name(caller) or "", }
+        if text == "refuse" then lib.fail("svc-probe.refused", "refused on purpose") end
+        return {text=text, caller=lib.caller_name(caller) or ""}
     end})
 end}
 "#,
@@ -704,5 +706,11 @@ end}
         .call("services.call", json!({ "service": "svc-probe", "method": "echo", "arguments": { "text": "hi" } }));
     assert_eq!(value["text"], json!("hi"), "{value}");
     assert_ne!(value["caller"], json!("svc-probe"), "the method ran as the provider: {value}");
+    // a declared code raised inside the method keeps its code through the service's guard
+    let err = client.call_err(
+        "services.call",
+        json!({ "service": "svc-probe", "method": "echo", "arguments": { "text": "refuse" } }),
+    );
+    assert_eq!(err["data"]["code"], json!("svc-probe.refused"), "{err}");
     client.shutdown_and_wait();
 }

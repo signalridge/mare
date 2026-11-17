@@ -32,7 +32,12 @@ return function(prims)
 			end
 			local results
 			if owner ~= nil then
-				results = table.pack(pcall(prims.owner.enter, owner, impl, svc, ...))
+				-- caught inside the owner switch: a raised value (a coded table) crossing the Rust
+				-- call would arrive as its string
+				local ok, inner = pcall(prims.owner.enter, owner, function(...)
+					return table.pack(pcall(impl, ...))
+				end, svc, ...)
+				results = ok and inner or table.pack(false, inner)
 			else
 				results = table.pack(pcall(impl, svc, ...))
 			end
