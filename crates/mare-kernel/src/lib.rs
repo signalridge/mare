@@ -161,6 +161,10 @@ pub struct KernelInner {
     state: Mutex<State>,
     config: Mutex<serde_json::Value>,
     make_proxy: Function,
+    /// the poisoned-session admission barrier for service methods, `(service, method)`: raises
+    /// unless the session is healthy or the method is one a poisoned session still allows
+    /// (diagnostics, abort); the kernel's proxies call it, and the tree's through `prims.barrier`
+    barrier_check: Function,
     agent_view: Function,
     pinned_view: Function,
     /// number of reloads in progress: tool calls wait until it drops to 0 (SPEC §3.6)
@@ -217,7 +221,7 @@ impl Kernel {
             Ok(())
         })?;
         let (make_proxy, set_resolver, agent_view, pinned_view): (Function, Function, Function, Function) =
-            lua.load(PRELUDE).set_name("@kernel/prelude").call(check)?;
+            lua.load(PRELUDE).set_name("@kernel/prelude").call(check.clone())?;
         // !Send by design (actor model: one thread owns the VM); Arc for Weak back-references.
         #[allow(clippy::arc_with_non_send_sync)]
         let k = Self(Arc::new(KernelInner {
@@ -235,6 +239,7 @@ impl Kernel {
             }),
             config: Mutex::new(config),
             make_proxy,
+            barrier_check: check,
             agent_view,
             pinned_view,
             reloading: tokio::sync::watch::channel(0).0,

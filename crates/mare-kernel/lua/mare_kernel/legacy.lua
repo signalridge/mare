@@ -32,17 +32,23 @@ return function(prims, hooks)
 
 	-- a service value that is not a cordis.Service keeps the old calling convention
 	-- `impl.method(impl, caller, ...)`; the caller is the consumer's compat ctx
-	local function bind(value, caller)
+	-- `name`: the service; a poisoned session refuses its methods before the provider is looked at
+	-- (prims.barrier, the kernel proxies' check), on lookup and again on the call
+	local function bind(value, caller, name)
 		if type(value) ~= "table" or cordis.Service.is(value) then
 			return value
 		end
 		return setmetatable({}, {
 			__index = function(_, k)
+				if type(k) == "string" then
+					prims.barrier(name, k)
+				end
 				local v = value[k]
 				if type(v) ~= "function" then
 					return v
 				end
 				return function(self, ...)
+					prims.barrier(name, k)
 					if rawequal(self, caller.__proxies[value]) then
 						return v(value, caller, ...)
 					end
@@ -213,7 +219,7 @@ return function(prims, hooks)
 			end
 			local proxy = c.__proxies[value]
 			if not proxy then
-				proxy = bind(value, c)
+				proxy = bind(value, c, name)
 				c.__proxies[value] = proxy
 			end
 			return proxy
@@ -351,7 +357,7 @@ return function(prims, hooks)
 				if ok and value ~= nil then
 					local proxy = c.__proxies[value]
 					if not proxy then
-						proxy = bind(value, c)
+						proxy = bind(value, c, k)
 						c.__proxies[value] = proxy
 					end
 					return proxy

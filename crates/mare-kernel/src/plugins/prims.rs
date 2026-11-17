@@ -399,6 +399,9 @@ fn kernel(w: &std::sync::Weak<crate::KernelInner>) -> mlua::Result<Kernel> {
 pub(crate) fn add_prims(lua: &Lua, t: &Table, weak: std::sync::Weak<crate::KernelInner>) -> mlua::Result<()> {
     t.set("owner", owner_table(lua, &weak)?)?;
     t.set("events", events_table(lua, &weak)?)?;
+    // barrier(service, method): the kernel's poisoned-session admission check for a service method,
+    // the same one its own proxies run (agent, session, tools; diagnostics stay allowed)
+    t.set("barrier", kernel(&weak)?.0.barrier_check.clone())?;
     let w = weak.clone();
     // definition(name) -> the evaluated definition table | nil
     t.set("definition", lua.create_function(move |_, name: String| Ok(kernel(&w)?.def(&name).map(|d| d.table)))?)?;
