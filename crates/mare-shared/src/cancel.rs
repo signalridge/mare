@@ -189,4 +189,149 @@ mod tests {
         let res = std::future::pending::<()>().or_expire(&exp).await;
         assert_eq!(res, Err(Stop::TimedOut));
     }
+
+    #[test]
+    fn stop_as_str_returns_expected_labels() {
+        assert_eq!(Stop::Cancelled.as_str(), "cancelled");
+        assert_eq!(Stop::TimedOut.as_str(), "timed_out");
+    }
+
+    #[test]
+    fn expiration_constructors_and_remaining() {
+        let never = Expiration::never();
+        assert!(!never.is_cancelled());
+        assert_eq!(never.remaining(), None);
+
+        let token = CancellationToken::new();
+        let from_cancel = Expiration::from_cancel(token.clone());
+        assert!(!from_cancel.is_cancelled());
+        assert_eq!(from_cancel.remaining(), None);
+        token.cancel();
+        assert!(from_cancel.is_cancelled());
+
+        let future_deadline = Instant::now() + Duration::from_secs(60);
+        let from_deadline = Expiration::from_deadline(future_deadline);
+        assert!(!from_deadline.is_cancelled());
+        assert!(from_deadline.remaining().is_some_and(|d| d > Duration::ZERO));
+
+        let past_deadline = Instant::now() - Duration::from_secs(1);
+        let expired = Expiration::from_deadline(past_deadline);
+        assert_eq!(expired.remaining(), Some(Duration::ZERO));
+
+        let from_timeout = Expiration::from_timeout(Duration::from_secs(30));
+        assert!(!from_timeout.is_cancelled());
+        assert!(from_timeout.remaining().is_some_and(|d| d > Duration::ZERO));
+    }
+
+    #[tokio::test]
+    async fn expiration_wait_and_run_cover_all_arms() {
+        // (None, None): fut completes before never() expires.
+        let res = Expiration::never().run(async { 99 }).await;
+        assert_eq!(res, Ok(99));
+
+        // (None, Some(deadline)): deadline-only expiration returns TimedOut.
+        let deadline_only = Expiration::from_deadline(Instant::now());
+        assert_eq!(deadline_only.wait().await, Stop::TimedOut);
+
+        // (Some(cancel), None): cancel-only expiration waits until token fires.
+        let token = CancellationToken::new();
+        let cancel_only = Expiration::from_cancel(token.clone());
+        let trigger = async {
+            tokio::task::yield_now().await;
+            token.cancel();
+        };
+        let (stop, ()) = tokio::join!(cancel_only.wait(), trigger);
+        assert_eq!(stop, Stop::Cancelled);
+
+        // (Some(cancel), Some(deadline)): in-flight cancel wins over future deadline.
+        let token2 = CancellationToken::new();
+        let both = Expiration::both(Some(Instant::now() + Duration::from_secs(60)), Some(token2.clone()));
+        let trigger2 = async {
+            tokio::task::yield_now().await;
+            token2.cancel();
+        };
+        let (stop2, ()) = tokio::join!(both.wait(), trigger2);
+        assert_eq!(stop2, Stop::Cancelled);
+    }
+
+    #[tokio::test]
+    async fn or_cancel_short_circuits_when_pre_cancelled_and_drops_in_flight() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let token = CancellationToken::new();
+        token.cancel();
+        let polled = Arc::new(AtomicBool::new(false));
+        let polled_clone = polled.clone();
+        let res = async move {
+            polled_clone.store(true, Ordering::SeqCst);
+            123
+        }
+        .or_cancel(&token)
+        .await;
+        assert_eq!(res, Err(Stop::Cancelled));
+        assert!(!polled.load(Ordering::SeqCst), "pre-cancelled future must not be polled");
+
+        struct DropFlag(Arc<AtomicBool>);
+        impl Drop for DropFlag {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+
+        let live_token = CancellationToken::new();
+        let dropped = Arc::new(AtomicBool::new(false));
+        let guard = DropFlag(dropped.clone());
+        let fut = async move {
+            let _guard = guard;
+            std::future::pending::<()>().await;
+        };
+        let cancel_later = async {
+            tokio::task::yield_now().await;
+            live_token.cancel();
+        };
+        let (res2, ()) = tokio::join!(fut.or_cancel(&live_token), cancel_later);
+        assert_eq!(res2, Err(Stop::Cancelled));
+        assert!(dropped.load(Ordering::SeqCst), "cancelled future must be dropped");
+    }
+
+    #[tokio::test]
+    async fn or_cancel_both_handles_pre_cancelled_and_in_flight_tokens() {
+        let primary = CancellationToken::new();
+        let secondary = CancellationToken::new();
+
+        // Secondary None delegates to primary.
+        assert_eq!(or_cancel_both(async { 7 }, &primary, None).await, Ok(7));
+
+        // Secondary Some completes when neither is cancelled.
+        assert_eq!(or_cancel_both(async { 8 }, &primary, Some(&secondary)).await, Ok(8));
+
+        // Pre-cancelled primary short-circuits.
+        let p_done = CancellationToken::new();
+        p_done.cancel();
+        assert_eq!(or_cancel_both(std::future::pending::<()>(), &p_done, Some(&secondary)).await, Err(Stop::Cancelled));
+
+        // Pre-cancelled secondary short-circuits.
+        let s_done = CancellationToken::new();
+        s_done.cancel();
+        assert_eq!(or_cancel_both(std::future::pending::<()>(), &primary, Some(&s_done)).await, Err(Stop::Cancelled));
+
+        // In-flight primary cancellation.
+        let p_live = CancellationToken::new();
+        let s_live = CancellationToken::new();
+        let (res_p, ()) = tokio::join!(or_cancel_both(std::future::pending::<()>(), &p_live, Some(&s_live)), async {
+            tokio::task::yield_now().await;
+            p_live.cancel();
+        });
+        assert_eq!(res_p, Err(Stop::Cancelled));
+
+        // In-flight secondary cancellation.
+        let p_live2 = CancellationToken::new();
+        let s_live2 = CancellationToken::new();
+        let (res_s, ()) = tokio::join!(or_cancel_both(std::future::pending::<()>(), &p_live2, Some(&s_live2)), async {
+            tokio::task::yield_now().await;
+            s_live2.cancel();
+        });
+        assert_eq!(res_s, Err(Stop::Cancelled));
+    }
 }
