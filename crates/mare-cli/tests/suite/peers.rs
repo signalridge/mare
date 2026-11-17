@@ -1191,6 +1191,53 @@ fn a_withdrawn_grant_stops_an_already_registered_peer_hook() {
     answering.join().unwrap();
 }
 
+/// The same per-delivery check for a peer's notification (a protocol emit): a registered
+/// `status/changed` hook is told while hooks.subscribe is granted, and nothing once the owner
+/// withdraws it.
+#[test]
+fn a_withdrawn_grant_stops_an_already_registered_peer_notification() {
+    let turns = json!([{ "text": "1" }, { "text": "2" }]);
+    let mut s = session(turns, r#"allow = { "hooks.subscribe" }"#);
+    let _wd = watchdog(s.child.id(), 90);
+    let mut peer = s.peer_with(json!({ "hooks": true }));
+    let sub = peer.call(
+        "hooks.subscribe",
+        json!({ "hooks": [{ "event": "status/changed", "mode": "emit" }] }),
+        |_| json!(null),
+    );
+    assert!(sub["error"].is_null(), "{sub}");
+    // the peer counts the notifications on its own thread
+    let notified = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = notified.clone();
+    let reading = std::thread::spawn(move || {
+        use std::io::BufRead;
+        let mut line = String::new();
+        while {
+            line.clear();
+            peer.r.read_line(&mut line).map(|n| n > 0).unwrap_or(false)
+        } {
+            let m: Value = serde_json::from_str(&line).unwrap();
+            if m["method"] == "hook.notify" {
+                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+    });
+    let turn = |s: &mut Session| {
+        let before = notified.load(std::sync::atomic::Ordering::SeqCst);
+        let r = s.primary.call("prompt", json!({ "text": "go", "wait": true }), |_| json!(null));
+        assert!(r["error"].is_null() && r["result"]["result"]["error"].is_null(), "{r}");
+        // notifications are one-way: give the last ones time to arrive
+        std::thread::sleep(Duration::from_millis(300));
+        notified.load(std::sync::atomic::Ordering::SeqCst) - before
+    };
+    assert!(turn(&mut s) > 0, "the granted notification is sent");
+    let r = s.primary.call("options.set", json!({ "values": { "peer": { "allow": [] } } }), |_| json!(null));
+    assert!(r["error"].is_null(), "{r}");
+    assert_eq!(turn(&mut s), 0, "a notification after hooks.subscribe was withdrawn");
+    s.shutdown();
+    reading.join().unwrap();
+}
+
 /// Seed two sessions whose ids share the prefix `abcd` and a third, `Secret Gamma`, to archive.
 fn seed_ambiguous_sessions(s: &Session) {
     let dir = s._home.path().join("state/sessions/seeded");
