@@ -887,15 +887,6 @@ async fn register_stage_out_of_order_disposal_does_not_resurrect_or_leak_summary
             &h,
             r#"
             local calls = {}
-            local function make_caller()
-                local cbs = {}
-                return {
-                    on_dispose = function(_, fn) cbs[#cbs + 1] = fn end,
-                    dispose = function()
-                        for i = #cbs, 1, -1 do cbs[i]() end
-                    end,
-                }
-            end
             K:register_stage("tail", function()
                 calls[#calls + 1] = "tail"
                 return true
@@ -907,34 +898,32 @@ async fn register_stage_out_of_order_disposal_does_not_resurrect_or_leak_summary
             end
 
             -- Case 1: out-of-order disposal (register A, register B, dispose A, dispose B)
-            local callerA, callerB = make_caller(), make_caller()
-            K:register_stage(callerA, "custom", function()
+            local offA = K:register_stage("custom", function()
                 calls[#calls + 1] = "A"
                 return true
             end, { summary = true })
-            K:register_stage(callerB, "custom", function()
+            local offB = K:register_stage("custom", function()
                 calls[#calls + 1] = "B"
                 return true
             end, { summary = false })
             local r1 = run_once() -- B active (not summary) -> B,tail
-            callerA.dispose()
+            offA()
             local r2 = run_once() -- A disposed, B still active -> B,tail
-            callerB.dispose()
+            offB()
             local r3 = run_once() -- B disposed, A must NOT resurrect -> tail
 
             -- Case 2: in-order disposal restores A and its SUMMARY_STAGES flag, then clears both
-            local callerA2, callerB2 = make_caller(), make_caller()
-            K:register_stage(callerA2, "custom", function()
+            local offA2 = K:register_stage("custom", function()
                 calls[#calls + 1] = "A2"
                 return true
             end, { summary = true })
-            K:register_stage(callerB2, "custom", function()
+            local offB2 = K:register_stage("custom", function()
                 calls[#calls + 1] = "B2"
                 return true
             end, { summary = false })
-            callerB2.dispose()
+            offB2()
             local r4 = run_once() -- A2 restored with summary=true -> stops before tail -> A2
-            callerA2.dispose()
+            offA2()
             local r5 = run_once() -- both disposed -> tail
 
             return r1, r2, r3, r4, r5"#,

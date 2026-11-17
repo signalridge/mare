@@ -9,11 +9,11 @@ use serde_json::json;
 
 const MODEL: &str = r#"{ id = "echo", provider = "faux", ref = "faux/echo", name = "Faux Echo" }"#;
 
-/// A host with `CX` (the raw context service) and `RC` (a root ctx) exposed.
+/// A host with `CX` (the context service as the test ctx `C` reaches it) and `RC` (a root ctx) exposed.
 async fn host(env: &TestEnv) -> std::sync::Arc<mare_host::Host> {
     let h = env.host().faux(json!([{ "text": "answered" }])).no_session().build().await;
     expose(&h);
-    global(&h, "CX", h.service_table("context").unwrap());
+    exec(&h, "CX = C:inject('context')").await;
     global(&h, "RC", mare_kernel::root_ctx(&h.kernel).unwrap());
     h
 }
@@ -24,8 +24,8 @@ async fn try_prompt(h: &mare_host::Host, setup: &str) -> (bool, String) {
         h,
         &format!(
             r#"{setup}
-               CX:invalidate(RC)
-               local ok, r = pcall(CX.system_prompt, CX, RC, {MODEL})
+               CX:invalidate()
+               local ok, r = pcall(CX.system_prompt, CX, {MODEL})
                return ok, tostring(r)"#
         ),
     )
@@ -40,25 +40,25 @@ async fn a_name_registered_twice_in_one_layer_is_an_error() {
         // `tools` is the tools plugin's section (global layer)
         let err: String = eval(
             &h,
-            r#"local ok, e = pcall(CX.section, CX, RC, { name = "tools", text = "MINE" }) return tostring(e)"#,
+            r#"local ok, e = pcall(CX.section, CX, { name = "tools", text = "MINE" }) return tostring(e)"#,
         )
         .await;
         assert!(err.contains(r#"prompt section "tools" is registered twice in the global layer (by tools and"#), "{err}");
         // the legacy name reaches the same section: `preamble` is `persona`
         let err: String = eval(
             &h,
-            r#"local ok, e = pcall(CX.section, CX, RC, { name = "preamble", text = "MINE" }) return tostring(e)"#,
+            r#"local ok, e = pcall(CX.section, CX, { name = "preamble", text = "MINE" }) return tostring(e)"#,
         )
         .await;
         assert!(err.contains(r#"prompt section "persona" is registered twice"#), "{err}");
         // reverse: the user layer shadows the plugin's section instead of failing
-        let (ok, text) = try_prompt(&h, r#"CX:section(RC, { name = "tools", order = 100, text = "USER TOOLS", scope = "user" })"#).await;
+        let (ok, text) = try_prompt(&h, r#"CX:section({ name = "tools", order = 100, text = "USER TOOLS", scope = "user" })"#).await;
         assert!(ok, "{text}");
         assert!(text.contains("<tools>\nUSER TOOLS\n</tools>") && !text.contains("- read: Read file contents"), "{text}");
         // and twice in the user layer is an error again
         let err: String = eval(
             &h,
-            r#"local ok, e = pcall(CX.section, CX, RC, { name = "tools", text = "AGAIN", scope = "user" }) return tostring(e)"#,
+            r#"local ok, e = pcall(CX.section, CX, { name = "tools", text = "AGAIN", scope = "user" }) return tostring(e)"#,
         )
         .await;
         assert!(err.contains("registered twice in the user layer"), "{err}");
@@ -72,7 +72,7 @@ async fn interpolation_is_strict() {
     local(async {
         let env = TestEnv::new().await;
         let h = host(&env).await;
-        let (ok, err) = try_prompt(&h, r#"CX:section(RC, { name = "probe", text = "x {{nope}} y" })"#).await;
+        let (ok, err) = try_prompt(&h, r#"CX:section({ name = "probe", text = "x {{nope}} y" })"#).await;
         assert!(!ok && err.contains(r#"unknown prompt variable {{nope}} in section "probe""#), "{err}");
         // the request is refused before it is sent, naming the section and the variable
         let res = h.prompt("hello", json!({})).await.unwrap();
@@ -82,12 +82,12 @@ async fn interpolation_is_strict() {
         h.shutdown().await;
 
         let h = host(&env).await;
-        let (ok, err) = try_prompt(&h, r#"CX:section(RC, { name = "probe", text = "{{Bad-Name}}" })"#).await;
+        let (ok, err) = try_prompt(&h, r#"CX:section({ name = "probe", text = "{{Bad-Name}}" })"#).await;
         assert!(!ok && err.contains(r#"malformed prompt variable {{Bad-Name}} in section "probe""#), "{err}");
         h.shutdown().await;
 
         let h = host(&env).await;
-        let (ok, err) = try_prompt(&h, r#"CX:section(RC, { name = "probe", text = "{{}}" })"#).await;
+        let (ok, err) = try_prompt(&h, r#"CX:section({ name = "probe", text = "{{}}" })"#).await;
         assert!(!ok && err.contains("malformed prompt variable {{}}"), "{err}");
         h.shutdown().await;
 
@@ -96,9 +96,9 @@ async fn interpolation_is_strict() {
         let h = host(&env).await;
         let (ok, text) = try_prompt(
             &h,
-            r#"CX:variable(RC, "probe_value", function() return "{{model}}" end)
-               CX:section(RC, { name = "probe", text = "M={{model}} P={{provider}} V={{probe_value}} open {{ end" })
-               CX:section(RC, { name = "verbatim", text = "{{nope}}", interpolate = false })"#,
+            r#"CX:variable("probe_value", function() return "{{model}}" end)
+               CX:section({ name = "probe", text = "M={{model}} P={{provider}} V={{probe_value}} open {{ end" })
+               CX:section({ name = "verbatim", text = "{{nope}}", interpolate = false })"#,
         )
         .await;
         assert!(ok, "{text}");
@@ -107,7 +107,7 @@ async fn interpolation_is_strict() {
         // a variable registered twice is an error too
         let err: String = eval(
             &h,
-            r#"local ok, e = pcall(CX.variable, CX, RC, "model", function() return "x" end) return tostring(e)"#,
+            r#"local ok, e = pcall(CX.variable, CX, "model", function() return "x" end) return tostring(e)"#,
         )
         .await;
         assert!(err.contains(r#"prompt variable "model" is registered twice"#), "{err}");
@@ -123,20 +123,20 @@ async fn complete_sections_are_deterministic() {
         let h = host(&env).await;
         // one complete section is the whole prompt
         let (ok, text) =
-            try_prompt(&h, r#"CX:section(RC, { name = "whole", text = "ONLY THIS", complete = true })"#).await;
+            try_prompt(&h, r#"CX:section({ name = "whole", text = "ONLY THIS", complete = true })"#).await;
         assert!(ok && text == "ONLY THIS", "{text}");
         // a second active one fails the assembly, whatever the table order
         let (ok, err) =
-            try_prompt(&h, r#"CX:section(RC, { name = "whole2", text = "OR THIS", complete = true })"#).await;
+            try_prompt(&h, r#"CX:section({ name = "whole2", text = "OR THIS", complete = true })"#).await;
         assert!(!ok && err.contains(r#"two complete prompt sections are active: "whole" and "whole2""#), "{err}");
         // reverse: an inactive (`when` false or empty) complete section doesn't count
-        let (ok, text) = try_prompt(&h, r#"CX:remove(RC, "whole2")"#).await;
+        let (ok, text) = try_prompt(&h, r#"CX:remove("whole2")"#).await;
         assert!(ok && text == "ONLY THIS", "{text}");
         let (ok, text) = try_prompt(
             &h,
-            r#"CX:remove(RC, "whole")
-               CX:section(RC, { name = "off", text = "OFF", complete = true, when = function() return false end })
-               CX:section(RC, { name = "empty", text = "", complete = true })"#,
+            r#"CX:remove("whole")
+               CX:section({ name = "off", text = "OFF", complete = true, when = function() return false end })
+               CX:section({ name = "empty", text = "", complete = true })"#,
         )
         .await;
         assert!(ok && text.contains("<tools>") && !text.contains("OFF"), "{text}");
@@ -171,7 +171,8 @@ async fn a_sub_agent_has_its_own_scoped_sections() {
         }))
         .build()
         .await;
-        global(&h, "CX", h.service_table("context").unwrap());
+        global(&h, "C", mare_kernel::test_ctx(&h.kernel).unwrap());
+        exec(&h, "CX = C:inject('context')").await;
         global(&h, "RC", mare_kernel::root_ctx(&h.kernel).unwrap());
         let (ok, text) = try_prompt(&h, "").await;
         assert!(ok, "{text}");
@@ -182,15 +183,16 @@ async fn a_sub_agent_has_its_own_scoped_sections() {
         assert!(!text.contains("You are a coding agent"), "{text}");
         // a named-agent section applies to that agent only; this VM's prompt is built for its own
         let (ok, text) =
-            try_prompt(&h, r#"CX:section(RC, { name = "named", agent = "other", text = "FOR OTHER" })"#).await;
+            try_prompt(&h, r#"CX:section({ name = "named", agent = "other", text = "FOR OTHER" })"#).await;
         assert!(ok && !text.contains("FOR OTHER"), "{text}");
-        let other: String = eval(&h, &format!("return (CX:system_prompt(RC, {MODEL}, 'other'))")).await;
+        let other: String = eval(&h, &format!("return (CX:system_prompt({MODEL}, 'other'))")).await;
         assert!(other.contains("FOR OTHER"), "{other}");
         h.shutdown().await;
 
         // `system` is the whole prompt, verbatim
         let h = child(json!({ "no_session": true, "system": "WHOLE {{x}}" })).build().await;
-        global(&h, "CX", h.service_table("context").unwrap());
+        global(&h, "C", mare_kernel::test_ctx(&h.kernel).unwrap());
+        exec(&h, "CX = C:inject('context')").await;
         global(&h, "RC", mare_kernel::root_ctx(&h.kernel).unwrap());
         let (ok, text) = try_prompt(&h, "").await;
         assert!(ok && text == "WHOLE {{x}}", "{text}");
@@ -221,7 +223,8 @@ async fn reloads_re_register_sections() {
         let h = b.build().await;
         global(&h, "RC", mare_kernel::root_ctx(&h.kernel).unwrap());
         let prompt = |h: std::sync::Arc<mare_host::Host>| async move {
-            global(&h, "CX", h.service_table("context").unwrap());
+            global(&h, "C", mare_kernel::test_ctx(&h.kernel).unwrap());
+            exec(&h, "CX = C:inject('context')").await;
             let (ok, text) = try_prompt(&h, "").await;
             assert!(ok, "{text}");
             text

@@ -144,15 +144,16 @@ async fn prompt_remove_hides_global_and_agent_scoped_sections() {
     local(async {
         let mut env = TestEnv::new().await;
         let h = setup(&mut env).await;
-        global(&h, "CX", h.service_table("context").unwrap());
+        global(&h, "C", mare_kernel::test_ctx(&h.kernel).unwrap());
+        exec(&h, "CX = C:inject('context')").await;
         global(&h, "RC", mare_kernel::root_ctx(&h.kernel).unwrap());
         let leaked: bool = eval(
             &h,
-            r#"CX:section(RC, { name = "probe-sec", text = "GLOBAL-PROBE" })
-               CX:section(RC, { name = "probe-sec", agent = "worker", text = "AGENT-PROBE" })
-               CX:invalidate(RC)
-               local a = CX:system_prompt(RC, nil, nil) or ""
-               local b = CX:system_prompt(RC, nil, "worker") or ""
+            r#"CX:section({ name = "probe-sec", text = "GLOBAL-PROBE" })
+               CX:section({ name = "probe-sec", agent = "worker", text = "AGENT-PROBE" })
+               CX:invalidate()
+               local a = CX:system_prompt(nil, nil) or ""
+               local b = CX:system_prompt(nil, "worker") or ""
                return (a .. b):find("PROBE") ~= nil"#,
         )
         .await;

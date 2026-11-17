@@ -39,9 +39,10 @@ local function make_register_stage(stages, SUMMARY_STAGES)
 		}
 		stack[#stack + 1] = entry
 		sync_stage(name)
-		-- the stage goes with whoever registered it (the caller's fiber)
+		-- the stage goes with whoever registered it (the caller's fiber); the release is the
+		-- effect's disposer (ck2-interface §14.3)
 		if caller and caller.effect then
-			caller:effect(function()
+			return caller:effect(function()
 				return function()
 					if entry.disposed then
 						return
