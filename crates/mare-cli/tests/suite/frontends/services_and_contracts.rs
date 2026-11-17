@@ -199,7 +199,7 @@ end}
     client.call("services.register", json!({ "name": "rpc-wide", "methods": { "open": echo, "owner": owner_only } }));
 
     let first = client.call("services.register", definition.clone());
-    let first_id = first["id"].as_str().unwrap().to_string();
+    let mut first_id = first["id"].as_str().unwrap().to_string();
     assert_eq!(invoke(&mut client, "echo", json!({ "text": "hello" })), json!(format!("{first_id}:hello")));
     let rpc_caller = callbacks.borrow().last().unwrap()["params"]["caller_id"].clone();
     assert_eq!(
@@ -250,7 +250,19 @@ end}
     let replacement_id = replacement["id"].as_str().unwrap().to_string();
     assert_eq!(invoke(&mut client, "echo", json!({ "text": "new" })), json!(format!("{replacement_id}:new")));
     assert_eq!(client.call("services.unregister", json!({ "id": replacement["id"] }))["removed"], json!(true));
-    assert_eq!(invoke(&mut client, "echo", json!({ "text": "fallback" })), json!(format!("{first_id}:fallback")));
+    if mare_kernel::Kernel::cordis_tree() {
+        // the cordis tree has one slot per service and no fallback (SPEC 3.2): the replacement
+        // withdrew the connection's first provision, so nothing provides rpc-demo now
+        refused(
+            &mut client,
+            "services.call",
+            json!({ "service": "rpc-demo", "method": "echo", "arguments": { "text": "fallback" } }),
+            Some("rpc-demo.echo"),
+        );
+        first_id = client.call("services.register", definition.clone())["id"].as_str().unwrap().to_string();
+    } else {
+        assert_eq!(invoke(&mut client, "echo", json!({ "text": "fallback" })), json!(format!("{first_id}:fallback")));
+    }
     assert_eq!(client.call("services.unregister", json!({ "id": replacement["id"] }))["removed"], json!(false));
 
     let usage_methods = ["get", "totals", "context_tokens", "set_context", "cost_text", "rate_limits", "quota_lines"];
@@ -270,72 +282,82 @@ end}
         json!({ "name": "usage", "replace": true, "methods": bad_usage_methods }),
         Some("differs"),
     );
-    let empty_usage_methods: serde_json::Map<String, Value> =
-        usage_methods.iter().map(|&m| (m.to_string(), json!({}))).collect();
-    let remote_usage =
-        client.call("services.register", json!({ "name": "usage", "replace": true, "methods": empty_usage_methods }));
-    let listed = client
-        .call("services.list", json!({}))
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|r| r["name"] == "usage")
-        .unwrap()["methods"]["get"]
-        .clone();
-    assert!(listed["scope"] == "session" && listed["unconfined"] == true, "{listed}");
-    let session = initialized["session_id"].as_str().unwrap().to_string();
-    let totals = json!({
-        "input": 0, "output": 0, "cache_read": 0, "cache_write": 0, "cost": 0,
-        "requests": 0, "subscription_requests": 0, "side_requests": 0,
-        "last_context": 0, "last_cache_read": 0,
-    });
-    let totals_clone = totals.clone();
-    *handler.borrow_mut() = Box::new(move |_, _| {
-        ServiceReply::Result(json!({ "totals": totals_clone, "context_tokens": 7, "rate_limits": {} }))
-    });
-    assert_eq!(client.call("usage.get", json!({ "session_id": session }))["context_tokens"], json!(7));
-
-    let switch_replies: Rc<RefCell<Vec<Value>>> = Rc::new(RefCell::new(Vec::new()));
-    let switch_replies_clone = switch_replies.clone();
-    let session_clone = session.clone();
-    let totals_clone2 = totals.clone();
-    *handler.borrow_mut() = Box::new(move |c, msg| {
-        let method = msg["params"]["method"].as_str().unwrap();
-        if method != "get" {
-            let val = match method {
-                "totals" => totals_clone2.clone(),
-                "context_tokens" => json!(0),
-                "set_context" => json!({}),
-                "cost_text" => json!("$0"),
-                "rate_limits" => json!({}),
-                other => panic!("unexpected usage method {other}"),
-            };
-            return ServiceReply::Result(val);
-        }
-        assert_eq!(
-            msg["params"].get("session_id").and_then(Value::as_str),
-            Some(session_clone.as_str()),
-            "the callback names the bound session"
+    // one slot per service on the cordis tree (SPEC 3.2): a remote backend cannot take the built-in
+    // usage service while it runs (the built-in must be turned off first)
+    let (remote_usage, switched_to) = if mare_kernel::Kernel::cordis_tree() {
+        let empty: serde_json::Map<String, Value> = usage_methods.iter().map(|&m| (m.to_string(), json!({}))).collect();
+        refused(
+            &mut client,
+            "services.register",
+            json!({ "name": "usage", "replace": true, "methods": empty }),
+            Some("already_provided"),
         );
-        let switched = c.request("session.new", json!({}));
-        loop {
-            let reply = c.read();
-            if reply.get("id").and_then(Value::as_u64) == Some(switched) {
-                switch_replies_clone.borrow_mut().push(reply);
-                break;
+        (None, client.call("session.new", json!({})))
+    } else {
+        let empty_usage_methods: serde_json::Map<String, Value> =
+            usage_methods.iter().map(|&m| (m.to_string(), json!({}))).collect();
+        let remote_usage = client
+            .call("services.register", json!({ "name": "usage", "replace": true, "methods": empty_usage_methods }));
+        let listed =
+            client.call("services.list", json!({})).as_array().unwrap().iter().find(|r| r["name"] == "usage").unwrap()
+                ["methods"]["get"]
+                .clone();
+        assert!(listed["scope"] == "session" && listed["unconfined"] == true, "{listed}");
+        let session = initialized["session_id"].as_str().unwrap().to_string();
+        let totals = json!({
+            "input": 0, "output": 0, "cache_read": 0, "cache_write": 0, "cost": 0,
+            "requests": 0, "subscription_requests": 0, "side_requests": 0,
+            "last_context": 0, "last_cache_read": 0,
+        });
+        let totals_clone = totals.clone();
+        *handler.borrow_mut() = Box::new(move |_, _| {
+            ServiceReply::Result(json!({ "totals": totals_clone, "context_tokens": 7, "rate_limits": {} }))
+        });
+        assert_eq!(client.call("usage.get", json!({ "session_id": session }))["context_tokens"], json!(7));
+
+        let switch_replies: Rc<RefCell<Vec<Value>>> = Rc::new(RefCell::new(Vec::new()));
+        let switch_replies_clone = switch_replies.clone();
+        let session_clone = session.clone();
+        let totals_clone2 = totals.clone();
+        *handler.borrow_mut() = Box::new(move |c, msg| {
+            let method = msg["params"]["method"].as_str().unwrap();
+            if method != "get" {
+                let val = match method {
+                    "totals" => totals_clone2.clone(),
+                    "context_tokens" => json!(0),
+                    "set_context" => json!({}),
+                    "cost_text" => json!("$0"),
+                    "rate_limits" => json!({}),
+                    other => panic!("unexpected usage method {other}"),
+                };
+                return ServiceReply::Result(val);
             }
-            c.dispatch(reply);
-        }
-        ServiceReply::Result(json!({ "totals": totals_clone2, "context_tokens": 7, "rate_limits": {} }))
-    });
-    assert_eq!(client.call("usage.get", json!({ "session_id": session }))["context_tokens"], json!(7));
-    assert!(
-        switch_replies.borrow()[0]["error"]["message"].as_str().is_some_and(|m| m.contains("retry")),
-        "{:?}",
-        switch_replies.borrow()
-    );
-    let switched_to = client.call("session.new", json!({}));
-    assert!(!switched_to.is_null(), "the switch succeeds once the bound call is done");
+            assert_eq!(
+                msg["params"].get("session_id").and_then(Value::as_str),
+                Some(session_clone.as_str()),
+                "the callback names the bound session"
+            );
+            let switched = c.request("session.new", json!({}));
+            loop {
+                let reply = c.read();
+                if reply.get("id").and_then(Value::as_u64) == Some(switched) {
+                    switch_replies_clone.borrow_mut().push(reply);
+                    break;
+                }
+                c.dispatch(reply);
+            }
+            ServiceReply::Result(json!({ "totals": totals_clone2, "context_tokens": 7, "rate_limits": {} }))
+        });
+        assert_eq!(client.call("usage.get", json!({ "session_id": session }))["context_tokens"], json!(7));
+        assert!(
+            switch_replies.borrow()[0]["error"]["message"].as_str().is_some_and(|m| m.contains("retry")),
+            "{:?}",
+            switch_replies.borrow()
+        );
+        let switched_to = client.call("session.new", json!({}));
+        assert!(!switched_to.is_null(), "the switch succeeds once the bound call is done");
+        (Some(remote_usage), switched_to)
+    };
     let session = switched_to["id"].as_str().unwrap().to_string();
     *handler.borrow_mut() = Box::new(|_, msg| ServiceReply::Result(msg["params"]["arguments"]["text"].clone()));
     let mut where_method = echo.clone();
@@ -353,7 +375,9 @@ end}
     );
     assert_eq!(callbacks.borrow().last().unwrap()["params"]["session_id"], session);
     *handler.borrow_mut() = default_handler();
-    assert_eq!(client.call("services.unregister", json!({ "id": remote_usage["id"] }))["removed"], json!(true));
+    if let Some(remote_usage) = remote_usage {
+        assert_eq!(client.call("services.unregister", json!({ "id": remote_usage["id"] }))["removed"], json!(true));
+    }
 
     refused(
         &mut client,
