@@ -167,7 +167,8 @@ per_wire!(
 #[test]
 fn validate_request_checks_order_counts_and_exceptions() {
     let fails = |wire: Wire, body: Value, pending: &[String]| {
-        let req = Request { path: wire.path().to_string(), body: body.to_string(), headers: vec![] };
+        let req =
+            Request { method: "POST".into(), path: wire.path().to_string(), body: body.to_string(), headers: vec![] };
         !validate_request(wire, &req, pending, &Default::default()).is_empty()
     };
     let call = |id: &str| json!({ "type": "function_call", "call_id": id, "name": "read", "arguments": "{}" });

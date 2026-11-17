@@ -49,9 +49,10 @@ fn parse_sse_json(raw: &str) -> Vec<(Option<String>, Value)> {
 
 #[test]
 fn renderer_responses_matches_replay_recording() {
-    let raw = std::fs::read_to_string(fixture_path("replay/opencode-go-deepseek-v4.1-flash.json")).unwrap();
+    let raw =
+        std::fs::read_to_string(fixture_path("cassettes/mare-record/opencode-go-deepseek-v4.1-flash.json")).unwrap();
     let rec: Value = serde_json::from_str(&raw).unwrap();
-    let real_sse = rec["turns"][0]["responses"][0].as_str().unwrap();
+    let real_sse = rec["interactions"][0]["response"]["body"].as_str().unwrap();
     let real_events = parse_sse_json(real_sse);
     let real_types: Vec<&str> = real_events.iter().filter_map(|(e, _)| e.as_deref()).collect();
 
@@ -96,9 +97,9 @@ fn renderer_responses_matches_replay_recording() {
 
 #[test]
 fn renderer_anthropic_matches_replay_recording() {
-    let raw = std::fs::read_to_string(fixture_path("replay/opencode-go-claude-haiku-5-5.json")).unwrap();
+    let raw = std::fs::read_to_string(fixture_path("cassettes/mare-record/opencode-go-claude-haiku-5-5.json")).unwrap();
     let rec: Value = serde_json::from_str(&raw).unwrap();
-    let real_sse = rec["turns"][0]["responses"][1].as_str().unwrap();
+    let real_sse = rec["interactions"][1]["response"]["body"].as_str().unwrap();
     let real_events = parse_sse_json(real_sse);
     let real_types: Vec<&str> = real_events.iter().filter_map(|(e, _)| e.as_deref()).collect();
 
@@ -199,7 +200,7 @@ fn renderer_gemini_matches_third_party_recording_and_official_enums() {
 }
 
 fn req(path: &str, body: Value) -> Request {
-    Request { path: path.to_string(), body: body.to_string(), headers: vec![] }
+    Request { method: "POST".into(), path: path.to_string(), body: body.to_string(), headers: vec![] }
 }
 
 #[test]

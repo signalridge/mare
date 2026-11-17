@@ -132,11 +132,12 @@ live *args:
         cargo test -p mare-cli --test all -- --ignored --nocapture live:: {{args}}
     fi
 
-# record sanitized opencode-go SSE fixtures (tool call, compaction, session resume) into crates/mare-cli/tests/fixtures/replay/
-record *args:
+# re-record an opencode-go cassette (tool call, compaction, session resume) into
+# crates/mare-cli/tests/fixtures/cassettes/mare-record/ through mare's HTTP recorder; replaced only
+# after it replays. `just record [model] [route]` (default glm-5.3-flash anthropic)
+record model="glm-5.3-flash" route="anthropic":
     #!/usr/bin/env bash
     set -euo pipefail
     OPENCODE_API_KEY="$(gopass show --password opencode-go/api_key)"
-    export OPENCODE_API_KEY
-    cargo build -p mare-cli --bin mare
-    python3 scripts/record_opencode_go.py {{args}}
+    export OPENCODE_API_KEY MARE_RECORD_MODEL={{model}} MARE_RECORD_ROUTE={{route}}
+    cargo nextest run -p mare-cli --run-ignored only --no-capture -E 'test(=suite::replay_corpus::record_opencode_go_corpus)'

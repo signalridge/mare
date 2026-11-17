@@ -1333,6 +1333,7 @@ async fn request(lua: Lua, opts: Table, authz: Option<crate::exec_ctx::Active>) 
     let p = parts(&lua, &opts)?;
     let tok = opt_token(&Some(opts.clone()));
     let deadline = p.timeout.map(|timeout| tokio::time::Instant::now() + timeout);
+    let recording = crate::http_record::snapshot(p.method.as_str(), &url, &p.headers, p.body.as_deref());
     let (resp, shim_guard) = match &authz {
         Some(a) => {
             let crate::ossandbox::Network::Proxy(np) = &a.policy.network else { unreachable!() };
@@ -1362,7 +1363,7 @@ async fn request(lua: Lua, opts: Table, authz: Option<crate::exec_ctx::Active>) 
     strip_userinfo(&mut final_url);
     let url = final_url.to_string();
     let status = resp.status().as_u16();
-    let headers = resp
+    let headers: Vec<(String, String)> = resp
         .headers()
         .iter()
         .map(|(k, v)| (k.as_str().to_ascii_lowercase(), v.to_str().unwrap_or("").to_string()))
@@ -1377,7 +1378,11 @@ async fn request(lua: Lua, opts: Table, authz: Option<crate::exec_ctx::Active>) 
         event: cap("sse_max_event_bytes", sse::DEFAULT_CAP)?,
     };
     let last_activity = std::sync::Arc::new(std::sync::Mutex::new(std::time::Instant::now()));
-    let raw_stream: ByteStream = Box::pin(GuardedStream { inner: Box::pin(resp.bytes_stream()), _guard: shim_guard });
+    let mut raw_stream: ByteStream =
+        Box::pin(GuardedStream { inner: Box::pin(resp.bytes_stream()), _guard: shim_guard });
+    if let Some(req) = recording {
+        raw_stream = crate::http_record::tee(req, status, &headers, raw_stream);
+    }
     Ok(Response {
         status,
         url,

@@ -6,107 +6,39 @@
 //!    character to exercise cross-byte-boundary Chinese text, thinking blocks, long tool outputs,
 //!    and session save + `--resume` recovery (including verifying prior history & thinking enter
 //!    the resumed provider request).
-//! 2. Re-record (`MARE_RECORD=1`): proxies `mare -p` to `https://opencode.ai/inference/go` using a
-//!    key read at runtime from `OPENCODE_API_KEY` in the environment
-//!    (never printed, never logged, never written to disk) and updates `tests/fixtures/replay/*.json`.
+//!    Fixtures are HTTP cassettes (`common/cassette.rs`, opencode cassette v1) under
+//!    `tests/fixtures/cassettes/mare-record/`; `metadata.phases` names the session phase
+//!    (`turn_1`, `compact`, `turn_2`) of each recorded interaction.
+//! 2. Re-record: see `just record` (the cassette is written by the recorder, then replayed here).
 //! 3. Live check (`suite::live::replay_corpus_live_smoke_skips_without_key`, `#[ignore]`d): runs only via `just live`.
 
 use std::fmt::Write as _;
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::common::cassette::{Cassette, Chunk, MatchMode};
 use crate::common::*;
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::net::TcpListener;
-
-fn default_status_ok() -> u16 {
-    200
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(untagged)]
-enum ReplayResponse {
-    Sse(String),
-    Detailed {
-        #[serde(default = "default_status_ok")]
-        status: u16,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        content_type: Option<String>,
-        body: String,
-    },
-}
-
-impl ReplayResponse {
-    fn status(&self) -> u16 {
-        match self {
-            Self::Sse(_) => 200,
-            Self::Detailed { status, .. } => *status,
-        }
-    }
-
-    fn content_type(&self) -> &str {
-        match self {
-            Self::Sse(_) => "text/event-stream",
-            Self::Detailed { status, content_type, .. } => {
-                content_type.as_deref().unwrap_or(if *status == 200 { "text/event-stream" } else { "application/json" })
-            }
-        }
-    }
-
-    fn body(&self) -> &str {
-        match self {
-            Self::Sse(body) | Self::Detailed { body, .. } => body,
-        }
-    }
-
-    fn to_resp(&self) -> Resp {
-        let status = self.status();
-        let ct = self.content_type();
-        if status == 200 && ct.eq_ignore_ascii_case("text/event-stream") {
-            Resp::sse(self.body().to_string())
-        } else {
-            let mut r = Resp::status(status, self.body().to_string());
-            r.headers.retain(|(k, _)| !k.eq_ignore_ascii_case("content-type"));
-            r.headers.push(("content-type".into(), ct.to_string()));
-            r
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct RecordedTurn {
-    responses: Vec<ReplayResponse>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct ReplayCorpus {
-    provider: String,
-    model: String,
-    route: String,
-    turns: Vec<RecordedTurn>,
-}
 
 fn fixture_path(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/replay").join(name)
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cassettes/mare-record").join(name)
 }
 
-fn is_record_mode() -> bool {
-    std::env::var("MARE_RECORD").ok().as_deref() == Some("1")
-}
-
-/// Read `OPENCODE_API_KEY` from the environment at runtime without ever printing or persisting it.
-fn runtime_opencode_key() -> Option<String> {
-    let k = std::env::var("OPENCODE_API_KEY").ok()?;
-    let k = k.trim();
-    if k.is_empty() || k == "replay-dummy-key" || k == "recording" {
-        return None;
-    }
-    Some(k.to_string())
+/// The recorded interactions of one session phase, as `MockServer` responses.
+fn phase(c: &Cassette, name: &str) -> Vec<Resp> {
+    let phases = c.metadata["phases"].as_array().expect("metadata.phases");
+    assert_eq!(phases.len(), c.interactions.len(), "cassette {}: one phase per interaction", c.name());
+    let out: Vec<Resp> = c
+        .interactions
+        .iter()
+        .zip(phases)
+        .filter(|(_, p)| p.as_str() == Some(name))
+        .map(|(it, _)| it.response.to_resp())
+        .collect();
+    assert!(!out.is_empty(), "cassette {}: no {name} interactions", c.name());
+    out
 }
 
 /// Finds a byte offset inside `s` that lands in the middle of a multi-byte UTF-8 sequence
@@ -147,119 +79,6 @@ fn write_opencode_config(env: &TestEnv, base_url: &str, route: &str, compact_ena
 "#
     );
     std::fs::write(env.config_dir().join("init.lua"), init_lua).unwrap();
-}
-
-/// Runs a local HTTP recording proxy to `https://opencode.ai/inference/go` when `MARE_RECORD=1`.
-async fn start_recording_proxy(key: String) -> (String, Arc<Mutex<Vec<ReplayResponse>>>) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let base = format!("http://{addr}");
-    let recorded = Arc::new(Mutex::new(Vec::<ReplayResponse>::new()));
-    let recorded_ref = recorded.clone();
-    tokio::spawn(async move {
-        while let Ok((mut sock, _)) = listener.accept().await {
-            let key = key.clone();
-            let rec = recorded_ref.clone();
-            tokio::spawn(async move {
-                let mut buf = Vec::new();
-                let mut tmp = [0u8; 8192];
-                let (head_end, len) = loop {
-                    let Ok(n) = sock.read(&mut tmp).await else { return };
-                    if n == 0 {
-                        return;
-                    }
-                    buf.extend_from_slice(&tmp[..n]);
-                    if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-                        let head = String::from_utf8_lossy(&buf[..i]).to_lowercase();
-                        let len = head
-                            .lines()
-                            .find_map(|l| {
-                                l.strip_prefix("content-length:").and_then(|v| v.trim().parse::<usize>().ok())
-                            })
-                            .unwrap_or(0);
-                        break (i + 4, len);
-                    }
-                };
-                while buf.len() < head_end + len {
-                    let Ok(n) = sock.read(&mut tmp).await else { break };
-                    if n == 0 {
-                        break;
-                    }
-                    buf.extend_from_slice(&tmp[..n]);
-                }
-                let head = String::from_utf8_lossy(&buf[..head_end]).to_string();
-                let path = head.split_whitespace().nth(1).unwrap_or("/").to_string();
-                let session_hdr = head
-                    .lines()
-                    .find_map(|l| {
-                        let (k, v) = l.split_once(':')?;
-                        k.trim().eq_ignore_ascii_case("x-opencode-session").then(|| v.trim().to_string())
-                    })
-                    .unwrap_or_default();
-                let req_body = buf[head_end..].to_vec();
-                let url = format!("https://opencode.ai/inference/go{path}");
-
-                let (status, content_type, resp_body) = tokio::task::spawn_blocking(move || {
-                    let mut cmd = Command::new("curl");
-                    cmd.args([
-                        "-sS",
-                        "-N",
-                        "--no-buffer",
-                        "-w",
-                        "\n__MARE_STATUS__:%{http_code}\n__MARE_CT__:%{content_type}",
-                        "-X",
-                        "POST",
-                        &url,
-                    ])
-                    .args(["-H", "Content-Type: application/json", "-H", "Accept: text/event-stream"])
-                    .args(["-K", "-"]);
-                    if !session_hdr.is_empty() {
-                        cmd.args(["-H", &format!("x-opencode-session: {session_hdr}")]);
-                    }
-                    let tmp_body = tempfile::NamedTempFile::new().unwrap();
-                    std::fs::write(tmp_body.path(), &req_body).unwrap();
-                    cmd.arg("--data-binary").arg(format!("@{}", tmp_body.path().display()));
-                    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-                    let mut child = cmd.spawn().unwrap();
-                    if let Some(mut stdin) = child.stdin.take() {
-                        // Pass key via curl stdin config so it never appears in process args.
-                        let _ = writeln!(stdin, "header = \"Authorization: Bearer {key}\"");
-                    }
-                    let out = child.wait_with_output().unwrap();
-                    let full = String::from_utf8_lossy(&out.stdout).to_string();
-                    if let Some((rest, ct_str)) = full.rsplit_once("\n__MARE_CT__:")
-                        && let Some((body, code_str)) = rest.rsplit_once("\n__MARE_STATUS__:")
-                    {
-                        let code: u16 = code_str.trim().parse().unwrap_or(502);
-                        let ct = ct_str.trim();
-                        let ct = if ct.is_empty() { "text/event-stream" } else { ct };
-                        (code, ct.to_string(), body.to_string())
-                    } else {
-                        (502, "text/plain".to_string(), full)
-                    }
-                })
-                .await
-                .unwrap();
-
-                let entry = if status == 200 && content_type.to_ascii_lowercase().starts_with("text/event-stream") {
-                    ReplayResponse::Sse(resp_body.clone())
-                } else {
-                    ReplayResponse::Detailed {
-                        status,
-                        content_type: Some(content_type.clone()),
-                        body: resp_body.clone(),
-                    }
-                };
-                rec.lock().unwrap().push(entry);
-                let resp = format!(
-                    "HTTP/1.1 {status} OK\r\ncontent-type: {content_type}\r\nconnection: close\r\n\r\n{resp_body}"
-                );
-                let _ = sock.write_all(resp.as_bytes()).await;
-                let _ = sock.shutdown().await;
-            });
-        }
-    });
-    (base, recorded)
 }
 
 fn find_session_file(home: &Path, session_id: &str) -> Option<PathBuf> {
@@ -579,7 +398,6 @@ async fn run_headless_turn_async(
     resume: Option<PathBuf>,
     api_key: String,
 ) -> (Vec<Value>, String) {
-    // replay and MARE_RECORD=1 both talk to a local server (the recorder proxies in-process)
     let mut std_cmd = mare_cmd();
     std_cmd.args(["-p", "--json", "--permission", "auto", "--model", &model_ref, "--effort", "high"]);
     if let Some(p) = resume.as_deref() {
@@ -756,82 +574,31 @@ async fn run_replay_case_from_path(
         "请使用 read 工具读取相对路径 corpus.txt（不要传绝对路径），简短用中文总结其中包含的中文测试句和最后一行行号。";
     let prompt_turn2 = "请用中文简短确认会话已恢复。";
 
-    if is_record_mode() {
-        let key = runtime_opencode_key().expect("MARE_RECORD=1 requires OPENCODE_API_KEY in the environment");
-        let (proxy_base, recorded) = start_recording_proxy(key.clone()).await;
-        write_opencode_config(&env, &proxy_base, route, false);
-
-        let model_ref = format!("opencode-go/{model}");
-        let (events1, _) = run_headless_turn_async(
-            env.home.path().to_path_buf(),
-            env.cwd.clone(),
-            model_ref.clone(),
-            prompt_turn1.to_string(),
-            None,
-            "recording".to_string(),
-        )
-        .await;
-        let sid = events1
-            .iter()
-            .find(|e| e["type"] == "session")
-            .and_then(|e| e["data"]["id"].as_str())
-            .expect("session event")
-            .to_string();
-        let sess_path = find_session_file(env.home.path(), &sid).expect("saved session file");
-        let turn1_responses = std::mem::take(&mut *recorded.lock().unwrap());
-        assert!(!turn1_responses.is_empty(), "recorded turn 1 must have at least one response");
-
-        let (_events2, _) = run_headless_turn_async(
-            env.home.path().to_path_buf(),
-            env.cwd.clone(),
-            model_ref,
-            prompt_turn2.to_string(),
-            Some(sess_path),
-            "recording".to_string(),
-        )
-        .await;
-        let turn2_responses = std::mem::take(&mut *recorded.lock().unwrap());
-        assert!(!turn2_responses.is_empty(), "recorded turn 2 must have at least one response");
-
-        let corpus = ReplayCorpus {
-            provider: "opencode-go".to_string(),
-            model: model.to_string(),
-            route: route.to_string(),
-            turns: vec![RecordedTurn { responses: turn1_responses }, RecordedTurn { responses: turn2_responses }],
-        };
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, serde_json::to_string_pretty(&corpus).unwrap() + "\n").unwrap();
-        return;
-    }
-
-    let raw =
-        std::fs::read_to_string(path).unwrap_or_else(|e| panic!("missing replay fixture {}: {e}", path.display()));
-    let corpus: ReplayCorpus = serde_json::from_str(&raw).unwrap();
-    assert_eq!(corpus.model, model);
+    let cassette = Cassette::load(path);
+    assert_eq!(cassette.metadata["model"], model, "cassette {}", cassette.name());
+    let phases: Vec<String> = cassette.metadata["phases"]
+        .as_array()
+        .expect("metadata.phases")
+        .iter()
+        .filter_map(|p| p.as_str().map(str::to_string))
+        .collect();
+    let has_compact = phases.iter().any(|p| p == "compact");
     assert!(
-        corpus.turns.len() == 2 || corpus.turns.len() == 3,
-        "expected 2 or 3 recorded turns (initial, [compact], resume), got {}",
-        corpus.turns.len()
+        phases.iter().any(|p| p == "turn_1") && phases.iter().any(|p| p == "turn_2"),
+        "cassette {}: phases {phases:?}",
+        cassette.name()
     );
-    let has_compact = corpus.turns.len() == 3;
 
-    let server = MockServer::start().await;
-    let mut all_resps = Vec::new();
-    for (ti, turn) in corpus.turns.iter().enumerate() {
-        for (ri, resp) in turn.responses.iter().enumerate() {
-            let mut r = resp.to_resp();
-            // Split the final text/thinking response mid-UTF-8 character to verify cross-byte
-            // boundary streaming in mare's SSE parser.
-            if ti == 0 && ri + 1 == turn.responses.len() && resp.status() == 200 {
-                let splits = mid_utf8_split_offset(resp.body());
-                if !splits.is_empty() {
-                    r = r.chunked(splits, 0);
-                }
-            }
-            all_resps.push(r);
-        }
+    let mut cassette = cassette;
+    // Split the final text/thinking response of turn 1 mid-UTF-8 character to verify
+    // cross-byte boundary streaming in mare's SSE parser.
+    let last_turn_1 = phases.iter().rposition(|p| *p == "turn_1").unwrap();
+    let resp = &mut cassette.interactions[last_turn_1].response;
+    if resp.status == 200 && resp.chunks.is_none() {
+        resp.chunks = Some(split_chunks(resp.bytes(), &mid_utf8_split_offset(&resp.body)));
     }
-    server.route(route_prefix, all_resps);
+    let server = MockServer::start().await;
+    let replay = server.cassette(route_prefix, cassette, MatchMode::ResponseOnly);
     write_opencode_config(&env, &server.base, route, has_compact);
 
     let model_ref = format!("opencode-go/{model}");
@@ -967,6 +734,24 @@ async fn run_replay_case_from_path(
             && e["message"]["content"].as_array().is_some_and(|c| c.iter().any(|b| b["type"] == "thinking"))
     });
     assert!(has_thinking, "expected thinking block in saved session across turns: {full_sess_text}");
+    replay.assert_done();
+}
+
+/// The body cut at byte offsets (possibly inside a UTF-8 character), as recorded chunks.
+fn split_chunks(bytes: Vec<u8>, at: &[usize]) -> Vec<Chunk> {
+    use base64::Engine as _;
+    let mut out = Vec::new();
+    let mut from = 0;
+    for &to in at.iter().chain(std::iter::once(&bytes.len())) {
+        let to = to.clamp(from, bytes.len());
+        out.push(Chunk {
+            t_ms: 0,
+            text: None,
+            b64: Some(base64::engine::general_purpose::STANDARD.encode(&bytes[from..to])),
+        });
+        from = to;
+    }
+    out
 }
 
 #[tokio::test]
@@ -997,22 +782,83 @@ async fn replay_corpus_opencode_go_gpt_5_6_luna() {
     local(run_replay_case("opencode-go-gpt-5.6-luna.json", "gpt-5.6-luna", "responses", "/openai/v1", true)).await;
 }
 
-/// Replays an external corpus JSON when `MARE_REPLAY_CORPUS_PATH` is set (e.g. from `record_opencode_go.py --self-test`).
+/// Replays an external cassette when `MARE_REPLAY_CORPUS_PATH` is set (a hand-made or recorded cassette).
+/// Re-record a corpus from the live opencode Go endpoint (`just record [model] [route]`): the same
+/// three phases the replay runs (turn 1 with a tool call, compaction, resume + turn 2), each `mare`
+/// child recording through the HTTP recorder (`MARE_RECORD_CASSETTE`, mare-binding
+/// `http_record.rs`). The new cassette replaces the fixture only after it replays here.
+/// The key comes from `OPENCODE_API_KEY` in the environment (`just record` reads it from gopass);
+/// it is never printed, and the recorder refuses to write a cassette that contains it.
+#[tokio::test]
+#[ignore = "live: run through `just record` (needs OPENCODE_API_KEY)"]
+async fn record_opencode_go_corpus() {
+    let key = std::env::var("OPENCODE_API_KEY").ok().filter(|k| !k.trim().is_empty()).expect("OPENCODE_API_KEY");
+    let var = |k: &str, d: &str| std::env::var(k).ok().filter(|v| !v.is_empty()).unwrap_or_else(|| d.to_string());
+    let (model, route) = (var("MARE_RECORD_MODEL", "glm-5.3-flash"), var("MARE_RECORD_ROUTE", "anthropic"));
+    let upstream = var("MARE_RECORD_UPSTREAM", "https://opencode.ai/inference/go");
+    let route_prefix = match route.as_str() {
+        "anthropic" => "/anthropic",
+        "responses" | "openai-completions" => "/openai/v1",
+        other => panic!("unexpected route {other}"),
+    };
+    let name = format!("opencode-go-{model}.json");
+    let out = tempfile::tempdir().unwrap();
+    let cassette = out.path().join(&name);
+    local(async {
+        let mut env = TestEnv::new().await;
+        prepare_workspace(&env.cwd);
+        write_opencode_config(&env, &upstream, &route, true);
+        env.set_var("MARE_TEST_ALLOW_LIVE", "1");
+        env.set_var("MARE_RECORD_CASSETTE", &cassette);
+        let model_ref = format!("opencode-go/{model}");
+        let (home, cwd) = (env.home.path().to_path_buf(), env.cwd.clone());
+
+        env.set_var("MARE_RECORD_PHASE", "turn_1");
+        let prompt_turn1 =
+            "请使用 read 工具读取相对路径 corpus.txt（不要传绝对路径），简短用中文总结其中包含的中文测试句和最后一行行号。";
+        let (events, stdout) =
+            run_headless_turn_async(home.clone(), cwd.clone(), model_ref.clone(), prompt_turn1.into(), None, key.clone())
+                .await;
+        let sid = events
+            .iter()
+            .find(|e| e["type"] == "session")
+            .and_then(|e| e["data"]["id"].as_str())
+            .unwrap_or_else(|| panic!("turn 1 started no session: {stdout}"))
+            .to_string();
+        let sess_path = find_session_file(&home, &sid).expect("saved session");
+
+        env.set_var("MARE_RECORD_PHASE", "compact");
+        run_rpc_compact_async(home.clone(), cwd.clone(), model_ref.clone(), sess_path.clone(), key.clone()).await;
+
+        env.set_var("MARE_RECORD_PHASE", "turn_2");
+        run_headless_turn_async(home, cwd, model_ref, "请用中文简短确认会话已恢复。".into(), Some(sess_path), key).await;
+    })
+    .await;
+
+    // replace the fixture only once the new cassette replays
+    local(run_replay_case_from_path(&cassette, &model, &route, route_prefix, false)).await;
+    let target = fixture_path(&name);
+    let staged = target.with_extension("json.new");
+    std::fs::copy(&cassette, &staged).unwrap();
+    std::fs::rename(&staged, &target).unwrap();
+    eprintln!("recorded {}", target.display());
+}
+
 #[tokio::test]
 async fn replay_corpus_from_env_path() {
     let Ok(raw_path) = std::env::var("MARE_REPLAY_CORPUS_PATH") else {
         return;
     };
     let path = PathBuf::from(raw_path);
-    let raw = std::fs::read_to_string(&path)
-        .unwrap_or_else(|e| panic!("missing MARE_REPLAY_CORPUS_PATH {}: {e}", path.display()));
-    let corpus: ReplayCorpus = serde_json::from_str(&raw).unwrap();
-    let route_prefix = match corpus.route.as_str() {
+    let cassette = Cassette::load(&path);
+    let model = cassette.metadata["model"].as_str().expect("metadata.model").to_string();
+    let route = cassette.metadata["route"].as_str().expect("metadata.route").to_string();
+    let route_prefix = match route.as_str() {
         "anthropic" => "/anthropic",
         "responses" | "openai-completions" => "/openai/v1",
         other => panic!("unexpected route in MARE_REPLAY_CORPUS_PATH: {other}"),
     };
-    local(run_replay_case_from_path(&path, &corpus.model, &corpus.route, route_prefix, false)).await;
+    local(run_replay_case_from_path(&path, &model, &route, route_prefix, false)).await;
 }
 
 /// Regression for `SESSION-WRITE`: a prompt whose multi-byte Chinese character crosses byte 2000
@@ -1020,11 +866,9 @@ async fn replay_corpus_from_env_path() {
 #[tokio::test]
 async fn replay_corpus_multibyte_prompt_crossing_2000_bytes() {
     local(async {
-        let raw = std::fs::read_to_string(fixture_path("opencode-go-glm-5.3-flash.json")).unwrap();
-        let corpus: ReplayCorpus = serde_json::from_str(&raw).unwrap();
+        let cassette = Cassette::load(&fixture_path("opencode-go-glm-5.3-flash.json"));
         let server = MockServer::start().await;
-        let resps: Vec<Resp> = corpus.turns[1].responses.iter().map(ReplayResponse::to_resp).collect();
-        server.route("/anthropic", resps);
+        server.route("/anthropic", phase(&cassette, "compact"));
 
         let env = TestEnv::new().await;
         write_opencode_config(&env, &server.base, "anthropic", false);
@@ -1204,41 +1048,25 @@ async fn replay_rpc_reply_deadline_bounds_hung_and_chatty_streams() {
 #[tokio::test]
 async fn replay_response_preserves_http_status_and_content_type() {
     local(async {
-        let json = r#"{
-            "provider": "opencode-go",
-            "model": "glm-5.3-flash",
-            "route": "anthropic",
-            "turns": [
-                {
-                    "responses": [
-                        { "status": 429, "content_type": "application/json", "body": "{\"error\":{\"message\":\"rate limited\"}}" },
-                        { "status": 503, "body": "service unavailable" },
-                        "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
-                    ]
-                }
-            ]
-        }"#;
-        let corpus: ReplayCorpus = serde_json::from_str(json).unwrap();
-        let resps = &corpus.turns[0].responses;
-        assert_eq!(resps[0].status(), 429);
-        assert_eq!(resps[0].content_type(), "application/json");
-        assert_eq!(resps[1].status(), 503);
-        assert_eq!(resps[1].content_type(), "application/json");
-        assert_eq!(resps[2].status(), 200);
-        assert_eq!(resps[2].content_type(), "text/event-stream");
-
-        let r0 = resps[0].to_resp();
-        assert_eq!(r0.status, 429);
-        assert!(r0.headers.iter().any(|(k, v)| k == "content-type" && v == "application/json"));
-        let r2 = resps[2].to_resp();
-        assert_eq!(r2.status, 200);
-        assert!(r2.headers.iter().any(|(k, v)| k == "content-type" && v == "text/event-stream"));
+        // a cassette's recorded status and content-type reach the wire as recorded; a missing
+        // content-type defaults by status (200 → SSE, else JSON)
+        let json = r#"{ "version": 1, "metadata": { "name": "status-probe" }, "interactions": [
+            { "transport": "http", "response": { "status": 429, "headers": { "content-type": "application/json" },
+              "body": "{\"error\":{\"message\":\"rate limited\"}}" } },
+            { "transport": "http", "response": { "status": 503, "body": "service unavailable" } },
+            { "transport": "http", "response": { "status": 200,
+              "body": "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n" } } ] }"#;
+        let probe: Cassette = serde_json::from_str(json).unwrap();
+        let resps: Vec<Resp> = probe.interactions.iter().map(|it| it.response.to_resp()).collect();
+        let ct = |r: &Resp| r.headers.iter().find(|(k, _)| k == "content-type").map(|(_, v)| v.clone()).unwrap();
+        assert_eq!((resps[0].status, ct(&resps[0])), (429, "application/json".to_string()));
+        assert_eq!((resps[1].status, ct(&resps[1])), (503, "application/json".to_string()));
+        assert_eq!((resps[2].status, ct(&resps[2])), (200, "text/event-stream".to_string()));
 
         // Verify MockServer + mare retry end-to-end with a 429 before 200 SSE.
-        let raw = std::fs::read_to_string(fixture_path("opencode-go-glm-5.3-flash.json")).unwrap();
-        let fixture: ReplayCorpus = serde_json::from_str(&raw).unwrap();
-        let mut mock_resps = vec![resps[0].to_resp()];
-        mock_resps.extend(fixture.turns[1].responses.iter().map(ReplayResponse::to_resp));
+        let fixture = Cassette::load(&fixture_path("opencode-go-glm-5.3-flash.json"));
+        let mut mock_resps = vec![resps[0].clone()];
+        mock_resps.extend(phase(&fixture, "compact"));
 
         let server = MockServer::start().await;
         server.route("/anthropic", mock_resps);

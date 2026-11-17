@@ -8,6 +8,7 @@
 
 mod pty;
 pub use pty::{MareCmd, PtySession, render_screen, tail};
+pub mod cassette;
 pub mod rpc;
 pub mod scripted;
 mod scripted_render;
@@ -500,6 +501,10 @@ pub struct Resp {
     pub chunks: Option<(Vec<usize>, u64)>,
     /// Explicit test barrier after request capture and before writing the response.
     pub release: Option<Arc<tokio::sync::Notify>>,
+    /// the body as bytes (a binary or replayed body); `body` is ignored when set
+    pub raw: Option<Vec<u8>>,
+    /// end the connection with a TCP reset instead of a close
+    pub reset: bool,
 }
 
 impl Resp {
@@ -512,6 +517,8 @@ impl Resp {
             stall: None,
             chunks: None,
             release: None,
+            raw: None,
+            reset: false,
         }
     }
     pub fn status(status: u16, body: impl Into<String>) -> Self {
@@ -523,6 +530,8 @@ impl Resp {
             stall: None,
             chunks: None,
             release: None,
+            raw: None,
+            reset: false,
         }
     }
     pub fn hold(mut self, release: Arc<tokio::sync::Notify>) -> Self {
@@ -549,6 +558,7 @@ impl Resp {
 
 #[derive(Clone, Debug)]
 pub struct Request {
+    pub method: String,
     pub path: String,
     pub body: String,
     /// request header lines, names lowercased
@@ -565,11 +575,13 @@ impl Request {
 }
 
 type Routes = Arc<Mutex<Vec<(String, Vec<Resp>)>>>;
+type Cassettes = Arc<Mutex<Vec<(String, Arc<cassette::Replay>)>>>;
 type OnRequest = Arc<dyn Fn(&Request) + Send + Sync>;
 
 pub struct MockServer {
     pub base: String,
     routes: Routes,
+    cassettes: Cassettes,
     requests: Arc<Mutex<Vec<Request>>>,
     on_request: Arc<Mutex<Option<OnRequest>>>,
 }
@@ -579,15 +591,16 @@ impl MockServer {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
         let routes: Routes = Arc::default();
+        let cassettes: Cassettes = Arc::default();
         let requests: Arc<Mutex<Vec<Request>>> = Arc::default();
         let on_request: Arc<Mutex<Option<OnRequest>>> = Arc::default();
-        let (r, q, h) = (routes.clone(), requests.clone(), on_request.clone());
+        let (r, c, q, h) = (routes.clone(), cassettes.clone(), requests.clone(), on_request.clone());
         tokio::spawn(async move {
             while let Ok((sock, _)) = listener.accept().await {
-                tokio::spawn(handle(sock, r.clone(), q.clone(), h.clone()));
+                tokio::spawn(handle(sock, r.clone(), c.clone(), q.clone(), h.clone()));
             }
         });
-        Self { base, routes, requests, on_request }
+        Self { base, routes, cassettes, requests, on_request }
     }
 
     /// Register a capture-time hook invoked for each incoming request before responding.
@@ -610,6 +623,19 @@ impl MockServer {
         self.routes.lock().unwrap().push((prefix.to_string(), responses));
     }
 
+    /// Serve requests under `prefix` from a cassette (see `cassette.rs`); call
+    /// `assert_done()` on the returned replay at the end of the test.
+    pub fn cassette(
+        &self,
+        prefix: &str,
+        cassette: cassette::Cassette,
+        mode: cassette::MatchMode,
+    ) -> Arc<cassette::Replay> {
+        let replay = cassette::Replay::new(cassette, mode, prefix);
+        self.cassettes.lock().unwrap().push((prefix.to_string(), replay.clone()));
+        replay
+    }
+
     pub fn requests(&self) -> Vec<Request> {
         self.requests.lock().unwrap().clone()
     }
@@ -629,6 +655,7 @@ impl MockServer {
 async fn handle(
     mut sock: tokio::net::TcpStream,
     routes: Routes,
+    cassettes: Cassettes,
     requests: Arc<Mutex<Vec<Request>>>,
     on_request: Arc<Mutex<Option<OnRequest>>>,
 ) {
@@ -657,6 +684,7 @@ async fn handle(
         buf.extend_from_slice(&tmp[..n]);
     }
     let head = String::from_utf8_lossy(&buf[..head_end]).to_string();
+    let method = head.split_whitespace().next().unwrap_or("GET").to_string();
     let path = head.split_whitespace().nth(1).unwrap_or("/").to_string();
     let body = String::from_utf8_lossy(&buf[head_end..]).to_string();
     let headers = head
@@ -664,12 +692,16 @@ async fn handle(
         .skip(1)
         .filter_map(|l| l.split_once(':').map(|(k, v)| (k.trim().to_lowercase(), v.trim().to_string())))
         .collect();
-    let req = Request { path: path.clone(), body, headers };
+    let req = Request { method, path: path.clone(), body, headers };
     if let Some(hook) = on_request.lock().unwrap().as_ref().cloned() {
         hook(&req);
     }
+    let replay = cassettes.lock().unwrap().iter().find(|(p, _)| path.starts_with(p.as_str())).map(|(_, r)| r.clone());
+    let from_cassette = replay.map(|r| r.respond(&req));
     requests.lock().unwrap().push(req);
-    let resp = {
+    let resp = if let Some(resp) = from_cassette {
+        resp
+    } else {
         let mut r = routes.lock().unwrap();
         match r.iter_mut().find(|(p, _)| path.starts_with(p.as_str())) {
             Some((_, q)) if q.len() > 1 => q.remove(0),
@@ -684,27 +716,28 @@ async fn handle(
     for (k, v) in &resp.headers {
         let _ = write!(out, "{k}: {v}\r\n");
     }
+    let full: &[u8] = resp.raw.as_deref().unwrap_or(resp.body.as_bytes());
     if resp.cut_after.is_none() && resp.status != 200 {
-        let _ = write!(out, "content-length: {}\r\n", resp.body.len());
+        let _ = write!(out, "content-length: {}\r\n", full.len());
     }
     out.push_str("\r\n");
     let body = match resp.cut_after {
-        Some(n) => &resp.body[..n.min(resp.body.len())],
-        None => &resp.body[..],
+        Some(n) => &full[..n.min(full.len())],
+        None => full,
     };
     if let Some((after, ms)) = resp.stall {
         let after = after.min(body.len());
-        out.push_str(&body[..after]);
         let _ = sock.write_all(out.as_bytes()).await;
+        let _ = sock.write_all(&body[..after]).await;
         let _ = sock.flush().await;
         tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
-        let _ = sock.write_all(&body.as_bytes()[after..]).await;
+        let _ = sock.write_all(&body[after..]).await;
         let _ = sock.shutdown().await;
         return;
     }
     if let Some((at, ms)) = &resp.chunks {
         let _ = sock.write_all(out.as_bytes()).await;
-        let bytes = body.as_bytes();
+        let bytes = body;
         let mut from = 0;
         for &to in at.iter().chain(std::iter::once(&bytes.len())) {
             let to = to.clamp(from, bytes.len());
@@ -715,12 +748,23 @@ async fn handle(
                 tokio::time::sleep(std::time::Duration::from_millis(*ms)).await;
             }
         }
-        let _ = sock.shutdown().await;
+        finish(sock, resp.reset).await;
         return;
     }
-    out.push_str(body);
     let _ = sock.write_all(out.as_bytes()).await;
-    let _ = sock.shutdown().await;
+    let _ = sock.write_all(body).await;
+    finish(sock, resp.reset).await;
+}
+
+/// Close the connection, or reset it (an abrupt end: RST instead of FIN).
+async fn finish(mut sock: tokio::net::TcpStream, reset: bool) {
+    if reset {
+        let _ = sock.flush().await;
+        let _ = sock.set_zero_linger();
+        drop(sock);
+    } else {
+        let _ = sock.shutdown().await;
+    }
 }
 
 /// Path helper for tests that build paths under the workspace.
