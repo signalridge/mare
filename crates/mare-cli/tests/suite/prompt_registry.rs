@@ -105,11 +105,9 @@ async fn interpolation_is_strict() {
         assert!(text.contains("<probe>\nM=echo P=faux V={{model}} open {{ end\n</probe>"), "{text}");
         assert!(text.contains("<verbatim>\n{{nope}}\n</verbatim>"), "{text}");
         // a variable registered twice is an error too
-        let err: String = eval(
-            &h,
-            r#"local ok, e = pcall(CX.variable, CX, "model", function() return "x" end) return tostring(e)"#,
-        )
-        .await;
+        let err: String =
+            eval(&h, r#"local ok, e = pcall(CX.variable, CX, "model", function() return "x" end) return tostring(e)"#)
+                .await;
         assert!(err.contains(r#"prompt variable "model" is registered twice"#), "{err}");
         h.shutdown().await;
     })
@@ -122,12 +120,10 @@ async fn complete_sections_are_deterministic() {
         let env = TestEnv::new().await;
         let h = host(&env).await;
         // one complete section is the whole prompt
-        let (ok, text) =
-            try_prompt(&h, r#"CX:section({ name = "whole", text = "ONLY THIS", complete = true })"#).await;
+        let (ok, text) = try_prompt(&h, r#"CX:section({ name = "whole", text = "ONLY THIS", complete = true })"#).await;
         assert!(ok && text == "ONLY THIS", "{text}");
         // a second active one fails the assembly, whatever the table order
-        let (ok, err) =
-            try_prompt(&h, r#"CX:section({ name = "whole2", text = "OR THIS", complete = true })"#).await;
+        let (ok, err) = try_prompt(&h, r#"CX:section({ name = "whole2", text = "OR THIS", complete = true })"#).await;
         assert!(!ok && err.contains(r#"two complete prompt sections are active: "whole" and "whole2""#), "{err}");
         // reverse: an inactive (`when` false or empty) complete section doesn't count
         let (ok, text) = try_prompt(&h, r#"CX:remove("whole2")"#).await;
@@ -182,8 +178,7 @@ async fn a_sub_agent_has_its_own_scoped_sections() {
         assert!(text.contains("<rules>\nCHILD RULES\n</rules>") && !text.contains("Be concise"), "{text}");
         assert!(!text.contains("You are a coding agent"), "{text}");
         // a named-agent section applies to that agent only; this VM's prompt is built for its own
-        let (ok, text) =
-            try_prompt(&h, r#"CX:section({ name = "named", agent = "other", text = "FOR OTHER" })"#).await;
+        let (ok, text) = try_prompt(&h, r#"CX:section({ name = "named", agent = "other", text = "FOR OTHER" })"#).await;
         assert!(ok && !text.contains("FOR OTHER"), "{text}");
         let other: String = eval(&h, &format!("return (CX:system_prompt({MODEL}, 'other'))")).await;
         assert!(other.contains("FOR OTHER"), "{other}");
