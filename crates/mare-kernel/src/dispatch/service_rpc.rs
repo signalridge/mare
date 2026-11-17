@@ -435,8 +435,17 @@ impl Kernel {
         reader: Option<Value>,
         caller: &AnyUserData,
     ) -> Result<(Value, Value), ServiceCallError> {
-        let receiver: Function =
-            self.lua().load(EXPORT_RECEIVER).set_name("=service-export-receiver").into_function()?;
+        // compiled once per VM
+        const KEY: &str = "mare.service_export_receiver";
+        let lua = self.lua();
+        let receiver: Function = match lua.named_registry_value::<Function>(KEY) {
+            Ok(f) => f,
+            Err(_) => {
+                let f = lua.load(EXPORT_RECEIVER).set_name("=service-export-receiver").into_function()?;
+                lua.set_named_registry_value(KEY, f.clone())?;
+                f
+            }
+        };
         let (service, traced): (bool, Value) = receiver.call((implementation.clone(), name, reader))?;
         if !service {
             return Ok((implementation, Value::UserData(caller.clone())));
