@@ -663,6 +663,7 @@ async fn stream_cancel_token_and_overall_deadline_both_enforce_termination() {
                             if s.write_all(b"1\r\na\r\n").await.is_err() {
                                 break;
                             }
+                            // sleep-ok: paces a slow chunked body so the overall deadline, not idle, ends the read
                             tokio::time::sleep(Duration::from_millis(30)).await;
                         }
                         let _ = s.write_all(b"0\r\n\r\n").await;

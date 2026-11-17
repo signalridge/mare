@@ -502,7 +502,10 @@ async fn terminate_tool_preserves_stopping_and_follow_up_across_step_ready() {
         .await;
         let r: Value = serde_json::from_str(&result_json).unwrap();
         assert_eq!(r["res1_text"], "continued-after-terminate", "{r}");
-        assert!(r["msgs1"].to_string().contains("stopping-continue"), "stopping message must be injected after terminate: {r}");
+        assert!(
+            r["msgs1"].to_string().contains("stopping-continue"),
+            "stopping message must be injected after terminate: {r}"
+        );
         assert!(r["res2_err"].as_str().unwrap_or("").contains("deny after terminate"), "{r}");
         assert_eq!(r["follow_len"], 1, "denied step after terminate must keep follow-up in queue: {r}");
         assert_eq!(r["follow_text"], "follow-after-terminate", "{r}");

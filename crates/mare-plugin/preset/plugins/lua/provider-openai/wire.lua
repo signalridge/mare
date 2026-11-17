@@ -514,7 +514,10 @@ function M.classify(message, code, status, err)
 	end
 	if retryable then
 		local hdrs = type(err) == "table" and type(err.headers) == "table" and err.headers or nil
-		local from_headers = hdrs and mare.http and type(mare.http.retry_after) == "function" and mare.http.retry_after(hdrs)
+		local from_headers = hdrs
+				and mare.http
+				and type(mare.http.retry_after) == "function"
+				and mare.http.retry_after(hdrs)
 			or nil
 		e.retry_after_ms = from_headers or M.retry_after_from_text(message)
 	end
