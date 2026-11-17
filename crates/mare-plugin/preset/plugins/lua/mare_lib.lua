@@ -1118,6 +1118,97 @@ function M.session_usage_stale(session, ev)
 		return false
 	end
 	return M.path_usage_stale(path, entries, false)
+
+--- Publish `impl` as the mare.Service `name` (batch-10 CK-3): `impl` is a table of methods
+--- written `function(impl, caller, ...)`; the service's methods call them with the caller's ctx
+--- (`self.ctx`, the traced caller) as `caller`, so a registration a method makes with
+--- `caller:effect(...)` is an effect of the caller's fiber. The published value is a traceable
+--- mare.Service instance (contract admission and guards, SPEC 3.2); `impl` keeps working for the
+--- plugin's own calls. Every method must be on `impl` when this runs. Returns the instance.
+---@param ctx table the plugin's ctx (the legacy layer's or a cordis ctx)
+---@param name string
+---@param impl table
+---@return table
+function M.service(ctx, name, impl)
+	local cordis = require("cordis")
+	local Class = cordis.class(name, mare.Service)
+	function Class:constructor(owner)
+		Class.super.constructor(self, owner, name)
+	end
+	-- the class's own constructor: a service method may be called `new` (session.new) and
+	-- takes that name on the class below
+	local construct = Class.new
+	for k, v in pairs(impl) do
+		if type(v) == "function" then
+			Class[k] = function(self, ...)
+				return v(impl, self.ctx, ...)
+			end
+		else
+			Class[k] = v
+		end
+	end
+	return construct(ctx.cordis or ctx)
+end
+
+--- The plugin a caller ctx belongs to: an old-style ctx's `name`, a cordis ctx's fiber name, else
+--- nil (init.lua, the host).
+---@param caller table|nil
+---@return string|nil
+function M.caller_name(caller)
+	if caller == nil then
+		return nil
+	end
+	local ok, n = pcall(function()
+		return caller.name
+	end)
+	if ok and type(n) == "string" then
+		return n
+	end
+	ok, n = pcall(function()
+		return caller.fiber.name
+	end)
+	return ok and type(n) == "string" and n or nil
+end
+
+--- Whether `v` can be called: a function, or a callable table. A service's method read through
+--- the tracking proxy of a cordis Service (batch-10 CK-3) is a callable table, not a function, so
+--- an optional-method check on a service uses this instead of `type(v) == "function"`.
+---@param v any
+---@return boolean
+function M.callable(v)
+	if type(v) == "function" then
+		return true
+	end
+	if type(v) ~= "table" then
+		return false
+	end
+	local ok, cordis = pcall(require, "cordis")
+	if ok then
+		return cordis.proto.callable(v)
+	end
+	local mt = getmetatable(v)
+	return type(mt) == "table" and rawget(mt, "__call") ~= nil
+end
+
+--- A stable identity for the plugin a caller ctx belongs to, for per-owner bookkeeping (e.g.
+--- sandbox cells, presentation documents): an old-style ctx's numeric `id`, a cordis ctx's fiber
+--- `uid` (unique while the fiber lives), else nil (init.lua, the host).
+---@param caller table|userdata|nil
+---@return integer|nil
+function M.caller_id(caller)
+	if caller == nil then
+		return nil
+	end
+	local ok, id = pcall(function()
+		return caller.id
+	end)
+	if ok and type(id) == "number" then
+		return id
+	end
+	ok, id = pcall(function()
+		return caller.fiber.uid
+	end)
+	return ok and type(id) == "number" and id or nil
 end
 
 return M

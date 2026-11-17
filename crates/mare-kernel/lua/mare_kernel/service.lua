@@ -61,7 +61,7 @@ return function(prims)
 		for _, method in ipairs(prims.contracts.methods(handle)) do
 			local impl = self[method]
 			if type(impl) == "function" then
-				rawset(self, method, (guarded(prims.contracts.method_guard(handle, method), owner, impl, method)))
+				rawset(self, method, (guarded(prims.contracts.method_guard(handle, method) or {}, owner, impl, method)))
 			end
 		end
 		Service.super.constructor(self, ctx, name)
