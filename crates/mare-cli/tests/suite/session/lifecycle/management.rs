@@ -232,11 +232,8 @@ async fn commands_that_move_the_session_refuse_while_a_turn_runs() {
         let _ = run.await;
         // nothing moved: the turn's messages hang under the leaf it started from
         global(&h, "LEAF", leaf);
-        let on_path: bool = eval(
-            &h,
-            "for _, e in ipairs(S:path_to()) do if e.id == LEAF then return true end end return false",
-        )
-        .await;
+        let on_path: bool =
+            eval(&h, "for _, e in ipairs(S:path_to()) do if e.id == LEAF then return true end end return false").await;
         assert!(on_path, "the leaf moved during the turn");
         assert!(!std::fs::read_to_string(&path).unwrap().contains("\"label\":\"here\""));
         h.shutdown().await;
@@ -305,8 +302,7 @@ async fn disposed_session_cannot_publish_a_previously_prepared_load() {
         h.kernel.reload(Some("session")).await.unwrap();
         let new_session = h.service_table("session").unwrap();
         global(&h, "NEW_S", new_session);
-        let (new_id, new_agent): (String, String) =
-            eval(&h, "return NEW_S:info(nil).id, A:state().session_id").await;
+        let (new_id, new_agent): (String, String) = eval(&h, "return NEW_S:info(nil).id, A:state().session_id").await;
         let (ok, err) = loading.await.unwrap();
         assert!(!ok && err.contains("disposed"), "{err}");
         let (after_id, after_agent): (String, String) =

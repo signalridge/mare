@@ -11,8 +11,7 @@ async fn set_leaf_branches_in_place_and_fork_copies_the_path() {
         h.prompt("two", json!({})).await.unwrap();
         expose(&h);
         // branch from before "two": move the leaf to the first answer
-        let n: i64 =
-            eval(&h, "local path = S:path_to(); S:set_leaf(path[2].id); return #A:messages()").await;
+        let n: i64 = eval(&h, "local path = S:path_to(); S:set_leaf(path[2].id); return #A:messages()").await;
         assert_eq!(n, 2, "context rebuilt from the chosen branch point");
         h.prompt("three", json!({})).await.unwrap();
         let (users, path_len, file): (i64, i64, String) = eval(
@@ -26,11 +25,8 @@ async fn set_leaf_branches_in_place_and_fork_copies_the_path() {
         .await;
         assert_eq!(users, 3, "both branches are kept in the tree");
         assert_eq!(path_len, 4, "current path: one, answer, three, answer");
-        let (forked, msgs): (String, i64) = eval(
-            &h,
-            "local path = S:path_to(); S:fork(path[3].id); return S:info().path, #A:messages()",
-        )
-        .await;
+        let (forked, msgs): (String, i64) =
+            eval(&h, "local path = S:path_to(); S:fork(path[3].id); return S:info().path, #A:messages()").await;
         assert_ne!(forked, file);
         assert_eq!(msgs, 2, "the fork holds only the path before the fork point");
         assert!(std::path::Path::new(&forked).exists());
@@ -172,7 +168,11 @@ async fn tree_branch_summary_carries_files_from_an_abandoned_summary() {
         wait_until(WAIT_SECS, "the branch summary", || {
             let h = h.clone();
             async move {
-                eval::<bool>(&h, r#"local p = S:path_to() return p[#p] and p[#p].type == "branch_summary" and p[#p].id ~= "bs1""#).await
+                eval::<bool>(
+                    &h,
+                    r#"local p = S:path_to() return p[#p] and p[#p].type == "branch_summary" and p[#p].id ~= "bs1""#,
+                )
+                .await
             }
         })
         .await;

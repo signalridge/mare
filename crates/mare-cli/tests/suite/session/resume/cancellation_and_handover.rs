@@ -122,11 +122,8 @@ async fn prompt_during_interactive_resume_is_rejected_and_can_be_retried() {
         .await;
         let loader = h.clone();
         let loading = tokio::task::spawn_local(async move {
-            eval::<(bool, String)>(
-                &loader,
-                r#"local ok, err = pcall(S.load, S, TARGET); return ok, tostring(err)"#,
-            )
-            .await
+            eval::<(bool, String)>(&loader, r#"local ok, err = pcall(S.load, S, TARGET); return ok, tostring(err)"#)
+                .await
         });
         wait_until(5, "interactive session selection", || {
             let h = h.clone();
@@ -654,8 +651,7 @@ async fn malformed_queued_inputs_cannot_partially_adopt_a_session() {
             let h = env.host().faux(json!([{ "text": "OLD" }, { "text": "AFTER" }])).build().await;
             expose(&h);
             h.prompt("ORIGINAL", json!({})).await.unwrap();
-            let (id, before): (String, String) =
-                eval(&h, "return S:info().id, mare.json.encode(A:messages())").await;
+            let (id, before): (String, String) = eval(&h, "return S:info().id, mare.json.encode(A:messages())").await;
             global(&h, "TARGET", target.to_string_lossy().to_string());
             let (ok, err, after_id, after): (bool, String, String, String) = eval(
                 &h,

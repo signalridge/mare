@@ -54,8 +54,7 @@ async fn smaller_model_switch_summarizes_with_old_model_before_a_real_target_req
         assert_eq!(selected, "faux/echo2");
         assert_eq!(eval::<i64>(&h, "return CHANGES").await, 1);
         let (models, messages, used): (String, String, i64) =
-            eval(&h, "return table.concat(REQUEST_MODELS, ','), mare.json.encode(A:messages()), K:measure()")
-                .await;
+            eval(&h, "return table.concat(REQUEST_MODELS, ','), mare.json.encode(A:messages()), K:measure()").await;
         assert_eq!(models, "faux/echo,faux/echo", "the old model must do the summary");
         assert!(messages.contains("SWITCH-SUMMARY"), "{messages}");
         assert!(!messages.contains("ORIGINAL-DETAIL"), "{messages}");
@@ -178,8 +177,7 @@ async fn model_switch_prunes_then_remeasures_without_a_summary_request() {
             "faux/echo,faux/echo",
             "model-free recovery must avoid a summary request"
         );
-        let (used, before_resume): (i64, String) =
-            eval(&h, "return K:measure(), mare.json.encode(A:messages())").await;
+        let (used, before_resume): (i64, String) = eval(&h, "return K:measure(), mare.json.encode(A:messages())").await;
         assert!(used < base + 1800, "{used}");
         assert!(before_resume.contains("tool result middle pruned"), "{before_resume}");
         let result = h.prompt("continue", json!({})).await.unwrap();
@@ -652,11 +650,9 @@ async fn failed_summary_persistence_preserves_the_model_defaults_and_live_contex
             .await;
         setup(&h, base).await;
         h.prompt(&"ORIGINAL-DETAIL ".repeat(2000), json!({})).await.unwrap();
-        let (state, context, path): (String, String, String) = eval(
-            &h,
-            "return mare.json.encode(L:restore_snapshot()), mare.json.encode(A:messages()), S:info().path",
-        )
-        .await;
+        let (state, context, path): (String, String, String) =
+            eval(&h, "return mare.json.encode(L:restore_snapshot()), mare.json.encode(A:messages()), S:info().path")
+                .await;
         let (accepted, error): (bool, String) = eval(
             &h,
             r#"

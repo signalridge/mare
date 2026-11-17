@@ -289,8 +289,7 @@ async fn expanding_partial_history_cannot_overwrite_a_new_session() {
             async move { eval::<bool>(&h, "return WAITING").await }
         })
         .await;
-        let (switched, new_id): (bool, String) =
-            eval(&h, "local ok = pcall(S.new, S); return ok, S:info().id").await;
+        let (switched, new_id): (bool, String) = eval(&h, "local ok = pcall(S.new, S); return ok, S:info().id").await;
         let (expanded, _) = expanding.await.unwrap();
         let after: String = eval(&h, "return S:info().id").await;
         assert!(!switched || !expanded || after == new_id, "history expansion overwrote the new session");
@@ -337,8 +336,7 @@ async fn partial_fork_uses_the_snapshot_if_source_changes_after_read() {
         let id: String = eval(&h, "return S:info().id").await;
         let worker = h.clone();
         let forking = tokio::task::spawn_local(async move {
-            eval::<(bool, String)>(&worker, "local ok, e = pcall(S.fork, S, nil, true); return ok, tostring(e)")
-                .await
+            eval::<(bool, String)>(&worker, "local ok, e = pcall(S.fork, S, nil, true); return ok, tostring(e)").await
         });
         wait_until(5, "fork source read", || {
             let h = h.clone();
@@ -456,8 +454,7 @@ async fn cancelling_partial_history_expansion_keeps_the_live_session() {
         expose(&h);
         global(&h, "TARGET", path.to_string_lossy().to_string());
         exec(&h, "S:load(TARGET)").await;
-        let (id, messages): (String, String) =
-            eval(&h, "return S:info().id, mare.json.encode(A:messages())").await;
+        let (id, messages): (String, String) = eval(&h, "return S:info().id, mare.json.encode(A:messages())").await;
         let (finished, count): (bool, i64) = eval(
             &h,
             r#"

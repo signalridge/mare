@@ -440,8 +440,7 @@ async fn a_clean_close_is_told_from_a_crash_on_resume() {
         let h = env.host().faux(json!([])).resume().build().await;
         expose(&h);
         let (crashed, attempt): (bool, i64) =
-            eval(&h, "local p = A:pending_request() return S:info().crashed == true, p and p.attempt or -1")
-                .await;
+            eval(&h, "local p = A:pending_request() return S:info().crashed == true, p and p.attempt or -1").await;
         assert!(!crashed);
         assert_eq!(attempt, 1, "a clean shutdown doesn't count the attempt");
         h.shutdown().await;
@@ -453,8 +452,7 @@ async fn a_clean_close_is_told_from_a_crash_on_resume() {
         let h = env.host().faux(json!([])).resume().build().await;
         expose(&h);
         let (crashed, attempt): (bool, i64) =
-            eval(&h, "local p = A:pending_request() return S:info().crashed == true, p and p.attempt or -1")
-                .await;
+            eval(&h, "local p = A:pending_request() return S:info().crashed == true, p and p.attempt or -1").await;
         assert!(crashed, "no clean close after the last open");
         assert_eq!(attempt, 2, "a crash counts the attempt");
         // the markers stay out of the tree (never copied into a fork)

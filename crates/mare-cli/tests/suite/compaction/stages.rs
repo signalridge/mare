@@ -76,8 +76,7 @@ async fn manual_compact_command_rewrites_history() {
         let before: i64 = eval(&h, "return #A:messages()").await;
         global(&h, "K", h.service_table("compact").unwrap());
         let (ok, after, text): (bool, i64, String) =
-            eval(&h, "local ok = K:run(); return ok == true, #A:messages(), mare.json.encode(A:messages())")
-                .await;
+            eval(&h, "local ok = K:run(); return ok == true, #A:messages(), mare.json.encode(A:messages())").await;
         assert!(ok);
         assert!(after < before, "{before} → {after}");
         assert!(text.contains("MANUAL-SUMMARY"), "{text}");
@@ -325,8 +324,7 @@ async fn a_prune_stays_persisted_when_the_later_summary_fails() {
         h.prompt("read big.txt", json!({})).await.unwrap();
         global(&h, "K", h.service_table("compact").unwrap());
         let (ok, text, path): (bool, String, String) =
-            eval(&h, "local ok = K:run(); return ok == true, mare.json.encode(A:messages()), S:info().path")
-                .await;
+            eval(&h, "local ok = K:run(); return ok == true, mare.json.encode(A:messages()), S:info().path").await;
         assert!(!ok, "the summary failed");
         assert!(
             text.contains("tool result middle pruned"),

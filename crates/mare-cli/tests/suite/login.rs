@@ -126,8 +126,7 @@ async fn logout_without_a_provider_opens_a_picker_of_the_logged_in_ones() {
             async move { eval::<bool>(&h, r#"return LLM:auth_get("anthropic") == nil"#).await }
         })
         .await;
-        let (picked, codex): (String, bool) =
-            eval(&h, r#"return PICKED, LLM:auth_get("openai-codex") ~= nil"#).await;
+        let (picked, codex): (String, bool) = eval(&h, r#"return PICKED, LLM:auth_get("openai-codex") ~= nil"#).await;
         assert_eq!(picked, "anthropic,openai");
         assert!(codex, "only the picked provider is logged out");
         h.shutdown().await;

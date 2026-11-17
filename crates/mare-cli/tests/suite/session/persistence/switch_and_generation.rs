@@ -229,7 +229,9 @@ async fn tool_record_cannot_cross_a_reload_of_the_same_session() {
         let h = env.host().faux(json!([{ "text": "OLD" }])).build().await;
         expose(&h);
         h.prompt("OPEN-OLD", json!({})).await.unwrap();
-        let (same_id, generation_changed, accepted, error, count): (bool, bool, bool, String, i64) = eval(&h, r#"
+        let (same_id, generation_changed, accepted, error, count): (bool, bool, bool, String, i64) = eval(
+            &h,
+            r#"
           local before = S:info()
           local ready_tx, ready_rx = mare.task.channel()
           local release_tx, release_rx = mare.task.channel()
@@ -257,10 +259,13 @@ async fn tool_record_cannot_cross_a_reload_of_the_same_session() {
           local result = done_rx:recv()
           return before.id == after.id, before.generation ~= after.generation,
             result.ok and result.value == true, tostring(result.err or result.value), #S:records('generation-probe')
-        "#).await;
+        "#,
+        )
+        .await;
         assert!(same_id && generation_changed);
         assert!(!accepted && error.contains("originating session changed"), "{error}");
         assert_eq!(count, 0);
         h.shutdown().await;
-    }).await
+    })
+    .await
 }

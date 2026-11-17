@@ -51,8 +51,7 @@ async fn damaged_session_is_not_resumed_writable_and_left_untouched() {
         let h = env.host().build().await;
         expose(&h);
         global(&h, "PATH", path.to_string_lossy().to_string());
-        let (ok, err): (bool, String) =
-            eval(&h, "local ok, e = pcall(S.load, S, PATH); return ok, tostring(e)").await;
+        let (ok, err): (bool, String) = eval(&h, "local ok, e = pcall(S.load, S, PATH); return ok, tostring(e)").await;
         assert!(!ok);
         assert!(err.contains("damaged") && err.contains("read-only") && err.contains("back up or repair"), "{err}");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), body, "file bytes unchanged");
@@ -78,8 +77,7 @@ async fn session_locked_by_another_holder_is_not_resumed_writable() {
         let h = env.host().build().await;
         expose(&h);
         global(&h, "PATH", path.to_string_lossy().to_string());
-        let (ok, err): (bool, String) =
-            eval(&h, "local ok, e = pcall(S.load, S, PATH); return ok, tostring(e)").await;
+        let (ok, err): (bool, String) = eval(&h, "local ok, e = pcall(S.load, S, PATH); return ok, tostring(e)").await;
         assert!(!ok && err.contains("another mare process"), "{err}");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), body);
         drop(lock);
@@ -216,8 +214,7 @@ async fn resuming_a_missing_file_or_a_stale_index_line_creates_nothing() {
         fake_ui(&h).await;
         let gone = env.home.path().join("state/sessions/nowhere/gone.jsonl");
         global(&h, "GONE", gone.to_string_lossy().to_string());
-        let (ok, err): (bool, String) =
-            eval(&h, "local ok, e = pcall(S.load, S, GONE) return ok, tostring(e)").await;
+        let (ok, err): (bool, String) = eval(&h, "local ok, e = pcall(S.load, S, GONE) return ok, tostring(e)").await;
         assert!(!ok && err.contains("not found"), "{err}");
         assert!(!gone.exists() && !gone.with_extension("jsonl.lock").exists());
         // an index row whose file is gone (deleted behind the index's back): never listed,
@@ -286,9 +283,7 @@ async fn resume_matches_an_id_prefix_or_a_name_and_refuses_ambiguity() {
             // switch is in progress; retry"). Wait for the switch itself to be over.
             wait_until(WAIT_SECS, "the resume", || {
                 let (h, want) = (h.clone(), want.clone());
-                async move {
-                    eval::<(String, bool)>(&h, "return S:info().id, S:switching()").await == (want, false)
-                }
+                async move { eval::<(String, bool)>(&h, "return S:info().id, S:switching()").await == (want, false) }
             })
             .await;
         }

@@ -439,8 +439,7 @@ async fn corrupt_auth_json_is_kept_backed_up_and_reported() {
         let h = env.host().no_session().build().await;
         global(&h, "L", h.service_table("llm").unwrap());
         let (ok, err): (bool, String) =
-            eval(&h, r#"local ok, e = pcall(L.auth_set, L, "openai", { key = "new" }) return ok, tostring(e)"#)
-                .await;
+            eval(&h, r#"local ok, e = pcall(L.auth_set, L, "openai", { key = "new" }) return ok, tostring(e)"#).await;
         h.shutdown().await;
         assert!(!ok && err.contains("corrupt"), "{err}");
         assert_eq!(std::fs::read_to_string(&auth).unwrap(), "{\"anthropic\": {\"key\": \"KEEP-ME\"");

@@ -104,9 +104,13 @@ async fn a_turned_off_wire_plugin_is_blamed_by_its_declaration() {
         )
         .await;
         assert_eq!(why, "provider opencode-go route echo unavailable (plugin echo-wire is disabled)");
-        let err: String = eval(&h, r#"local m = LLM:resolve("opencode-go/crouton-alpha-free")
+        let err: String = eval(
+            &h,
+            r#"local m = LLM:resolve("opencode-go/crouton-alpha-free")
           local msg = LLM:stream({ model = m, messages = {}, no_fallback = true }, function() end)
-          return msg.error"#).await;
+          return msg.error"#,
+        )
+        .await;
         assert!(err.contains("echo-chat") && err.contains("wire"), "missing wire must refuse the request: {err}");
         let detail = doctor_routes(&h).await;
         assert!(detail.contains(&format!("echo → {}/gw/x (echo-chat, unavailable)", server.base)), "{detail}");

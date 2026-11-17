@@ -233,44 +233,61 @@ async fn reported_agent_revision_errors_poison_before_publication() {
 #[tokio::test]
 async fn completion_spawn_failure_poison_barrier_blocks_new_work() {
     local(async {
-      for after_registration in [false, true] {
-        let env = TestEnv::new().await;
-        let path = env.write_session("completion-spawn-failure.jsonl", &[msg("m1", None, "user", "TARGET")]);
-        let original = std::fs::read(&path).unwrap();
-        let h = env.host().faux(json!([{ "text": "OLD" }])).build().await;
-        expose(&h);
-        h.prompt("BEFORE", json!({})).await.unwrap();
-        global(&h, "TARGET", path.to_string_lossy().to_string());
-        exec(&h, r#"
+        for after_registration in [false, true] {
+            let env = TestEnv::new().await;
+            let path = env.write_session("completion-spawn-failure.jsonl", &[msg("m1", None, "user", "TARGET")]);
+            let original = std::fs::read(&path).unwrap();
+            let h = env.host().faux(json!([{ "text": "OLD" }])).build().await;
+            expose(&h);
+            h.prompt("BEFORE", json!({})).await.unwrap();
+            global(&h, "TARGET", path.to_string_lossy().to_string());
+            exec(
+                &h,
+                r#"
             EVENTS = {}
             C:on('agent/messages-replaced', function() EVENTS[#EVENTS + 1] = 'messages' end)
             C:on('session/changed', function(e) if e.reason == 'resume' then EVENTS[#EVENTS + 1] = 'changed' end end)
             C:on('session/loaded', function() EVENTS[#EVENTS + 1] = 'loaded' end)
-        "#).await;
-        if after_registration {
-            mare_binding::exec_gate::fail_next_session_completion_wrap(h.lua());
-        } else {
-            mare_binding::exec_gate::fail_next_session_completion(h.lua());
-        }
-        let (ok, err, active, switching, events, lease_ok, exec_ok): (bool, String, String, bool, String, bool, bool) = eval(&h, r#"
+        "#,
+            )
+            .await;
+            if after_registration {
+                mare_binding::exec_gate::fail_next_session_completion_wrap(h.lua());
+            } else {
+                mare_binding::exec_gate::fail_next_session_completion(h.lua());
+            }
+            let (ok, err, active, switching, events, lease_ok, exec_ok): (
+                bool,
+                String,
+                String,
+                bool,
+                String,
+                bool,
+                bool,
+            ) = eval(
+                &h,
+                r#"
             local ok, err = pcall(S.load, S, TARGET)
             local lease = mare.request_lease()
             local exec_ok = pcall(mare.exec.run, {call_id='bad'}, function() error('executed') end)
             return ok, tostring(err), S:info().path, S:switching(), table.concat(EVENTS, ','), lease ~= nil, exec_ok
-        "#).await;
-        let expected = if after_registration { "task handle allocation failure" } else { "spawn failure" };
-        assert!(!ok && err.contains("session committed") && err.contains(expected), "{err}");
-        assert_eq!(active, path.to_string_lossy());
-        assert!(switching && !lease_ok && !exec_ok);
-        tokio::task::yield_now().await;
-        assert!(events.is_empty(), "completion did not start: {events}");
-        assert!(eval::<String>(&h, "return table.concat(EVENTS, ',')").await.is_empty());
-        assert!(h.prompt("MUST-NOT-RUN", json!({})).await.is_err());
-        assert_eq!(std::fs::read(&path).unwrap(), original);
-        h.shutdown().await;
-        assert_eq!(std::fs::read(&path).unwrap(), original);
-      }
-    }).await
+        "#,
+            )
+            .await;
+            let expected = if after_registration { "task handle allocation failure" } else { "spawn failure" };
+            assert!(!ok && err.contains("session committed") && err.contains(expected), "{err}");
+            assert_eq!(active, path.to_string_lossy());
+            assert!(switching && !lease_ok && !exec_ok);
+            tokio::task::yield_now().await;
+            assert!(events.is_empty(), "completion did not start: {events}");
+            assert!(eval::<String>(&h, "return table.concat(EVENTS, ',')").await.is_empty());
+            assert!(h.prompt("MUST-NOT-RUN", json!({})).await.is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), original);
+            h.shutdown().await;
+            assert_eq!(std::fs::read(&path).unwrap(), original);
+        }
+    })
+    .await
 }
 
 #[tokio::test]

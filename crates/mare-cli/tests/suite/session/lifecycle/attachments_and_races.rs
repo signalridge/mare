@@ -389,8 +389,7 @@ async fn loading_another_session_rejects_replaced_target_or_lock() {
             .await;
             let loader = h.clone();
             let loading = tokio::task::spawn_local(async move {
-                eval::<(bool, String)>(&loader, "local ok, e = pcall(S.load, S, TARGET); return ok, tostring(e)")
-                    .await
+                eval::<(bool, String)>(&loader, "local ok, e = pcall(S.load, S, TARGET); return ok, tostring(e)").await
             });
             wait_until(5, "target read", || {
                 let h = h.clone();
