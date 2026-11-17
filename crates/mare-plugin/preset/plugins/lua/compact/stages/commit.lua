@@ -3,6 +3,7 @@
 -- loaded at the start of its factory, i.e. on the first compaction (SPEC §3.2.1).
 return function(D)
 	local ctx, changed = D.ctx, D.changed
+	local S = D.S
 	local id_of, session_path = D.summarize.id_of, D.summarize.session_path
 
 	--- commit a summary stage's result atomically: persisted first, then swapped in
@@ -37,9 +38,9 @@ return function(D)
 		extra.publish = publish
 		extra.model = tx and tx.model or nil
 		local new
-		if ctx.session and not (tx and not tx.publishing) then
+		if S.svc.session and not (tx and not tx.publishing) then
 			local err
-			new, err = ctx.session:append_compaction(summary_text, D.original(kept[1]), tokens_before, details, extra)
+			new, err = S.svc.session:append_compaction(summary_text, D.original(kept[1]), tokens_before, details, extra)
 			if not new then
 				return nil, err
 			end
@@ -82,7 +83,7 @@ return function(D)
 			end
 			return new
 		end
-		if not ctx.session then
+		if not S.svc.session then
 			mare.task.publish(function()
 				assert(unchanged(), "the conversation changed during compaction; result discarded")
 				publish(new)

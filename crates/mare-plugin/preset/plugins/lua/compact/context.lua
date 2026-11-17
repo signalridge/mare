@@ -4,6 +4,7 @@
 -- compaction trigger).
 return function(D)
 	local ctx = D.ctx
+	local S = D.S
 	local tokens = D.tokens
 	local msg_tokens = D.msg_tokens
 	local overhead = D.overhead
@@ -17,16 +18,16 @@ return function(D)
 		local model = ctx.llm:current()
 		local _, oh = overhead(model)
 		out.tools = oh.tools
-		if ctx.context then
+		if S.svc.context then
 			local sys = oh.system
-			local files, ferr = ctx.context:files()
+			local files, ferr = S.svc.context:files()
 			if files == nil and ferr ~= nil then
 				error(ferr)
 			end
 			for _, f in ipairs(files or {}) do
 				out.instructions = out.instructions + tokens(f.content or "")
 			end
-			local skills, serr = ctx.context:skills()
+			local skills, serr = S.svc.context:skills()
 			if skills == nil and serr ~= nil then
 				error(serr)
 			end

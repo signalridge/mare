@@ -3,6 +3,7 @@
 -- loaded at the start of its factory, i.e. on the first compaction (SPEC §3.2.1).
 return function(D)
 	local ctx, cfg = D.ctx, D.cfg
+	local S = D.S
 	local msg_tokens, estimate = D.msg_tokens, D.estimate
 	local P = D.prompts
 	local SYSTEM, SUMMARIZE, UPDATE, TURN_PREFIX = P.SYSTEM, P.SUMMARIZE, P.UPDATE, P.TURN_PREFIX
@@ -401,8 +402,9 @@ return function(D)
 			full = full .. "\n\n<modified-files>\n" .. table.concat(files.modified_files, "\n") .. "\n</modified-files>"
 		end
 		-- Kimi: the live todo list, not the model's paraphrase of it
-		if ctx.todo and ctx.todo.render then
-			local ok, t = pcall(ctx.todo.render, ctx.todo)
+		local todo = S.svc.todo
+		if todo and todo.render then
+			local ok, t = pcall(todo.render, todo)
 			if ok and type(t) == "string" and t:find("%S") then
 				full = full .. "\n\n## Current Todo List\n" .. t
 			end

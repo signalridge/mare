@@ -71,7 +71,6 @@ return {
 	-- in the minimal plugin set (`plugins.preset = "minimal"`, SPEC §5.8.2)
 	tags = { "minimal" },
 	provide = { "context" },
-	optional = { "tools", "commands" },
 	config_schema = {
 		-- per directory, the first existing name wins: AGENTS.override.md (local override, Codex),
 		-- then AGENTS.md, then CLAUDE.md
@@ -135,6 +134,8 @@ return {
 		-- structural submodules (plugins/lua/context/), loaded here in dependency order; they
 		-- share the file-level helpers above and the `context` service table
 		local D = { ctx = ctx, cfg = cfg, context = context }
+		-- the optional tools service, read on each call (ck2-interface §14.4)
+		D.tools = require("mare_lib").follow(ctx, "tools")
 		D.invalidate = function()
 			cache = nil
 		end
@@ -240,20 +241,12 @@ return {
 		local function readiness()
 			ready_state = ready_state
 				or require("context.readiness").new({
-					-- whether this plugin is the selected context provider (a service read gives
-					-- a view, never this table, on the cordis tree)
-					active = function()
-						return ctx:provides("context")
-					end,
 					stamp = freshness_stamp,
 					invalidate = function()
 						cache = nil
 					end,
 					build = function(model)
 						context.system_prompt(context, ctx, model)
-					end,
-					mark = function(text)
-						ctx:profile_mark(text)
 					end,
 				})
 			return ready_state

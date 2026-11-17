@@ -26,10 +26,10 @@ return function(D)
 		return mare.text.cut(s, n, { keep = "tail", unit = "chars" })
 	end
 	local function id_of(m)
-		return ctx.session and ctx.session:id_of(D.original(m)) or nil
+		return S.svc.session and S.svc.session:id_of(D.original(m)) or nil
 	end
 	local function session_path()
-		return ctx.session and ctx.session:info().path or nil
+		return S.svc.session and S.svc.session:info().path or nil
 	end
 
 	-- ---- summary requests ---------------------------------------------------------------
@@ -46,7 +46,7 @@ return function(D)
 		req.purpose = "compact" -- llm/usage: counted apart from the conversation
 		req.cancel = S.token
 		req.cache = "read" -- reuse the prompt cache, don't write it (pi)
-		req.session_id = ctx.session and ctx.session:info().id or nil
+		req.session_id = S.svc.session and S.svc.session:info().id or nil
 		local res = ctx.llm:complete(req)
 		if res.stop_reason == "aborted" then
 			return nil, "compaction cancelled", "cancelled"
@@ -218,8 +218,8 @@ return function(D)
 				end
 			end
 		end
-		local system = ctx.context and ctx.context:system_prompt(model) or SYSTEM
-		local tools = ctx.tools and ctx.tools:definitions(model) or {}
+		local system = S.svc.context and S.svc.context:system_prompt(model) or SYSTEM
+		local tools = S.svc.tools and S.svc.tools:definitions(model) or {}
 		local instr = { role = "user", content = { { type = "text", text = instruction } } }
 		local dropped, without_tools, trimmed = {}, false, false
 		while true do

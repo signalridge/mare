@@ -71,6 +71,7 @@ return function(D)
 	-- the stages (the remote and local stages offload images through it too)
 	local projection = require("compact.projection")({
 		ctx = ctx,
+		S = S,
 		messages = messages,
 		original = original,
 		unchanged = unchanged,
@@ -263,8 +264,8 @@ return function(D)
 							publish()
 							changed(new, prepared_overhead, false)
 						end
-						if ctx.session then
-							local new, err = ctx.session:append_prune(tx.projections, {
+						if S.svc.session then
+							local new, err = S.svc.session:append_prune(tx.projections, {
 								method = "model_switch",
 								model = tx.model,
 								validate = unchanged,

@@ -152,7 +152,8 @@ async fn optional_compact_threshold_keeps_the_statusline_visible() {
                 r#"
                LLM.current = function() return { id = "m", name = "model-check", context_window = 100000 } end
                USAGE.context_tokens = function() return 50000 end
-               COMPACT.threshold = nil
+               -- no threshold reported (a mare.Service method cannot be removed from the instance)
+               COMPACT.threshold = function() return nil end
                C:emit("usage/changed", {})"#,
             )
             .await;

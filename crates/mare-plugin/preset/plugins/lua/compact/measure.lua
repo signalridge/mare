@@ -25,8 +25,8 @@ function M.create(ctx, cfg, S)
 		end
 		model = S.target_model or model
 		local system, defs = "", {}
-		if ctx.context then
-			local sp, err = ctx.context:system_prompt(model)
+		if S.svc.context then
+			local sp, err = S.svc.context:system_prompt(model)
 			if sp == nil and err ~= nil then
 				error(err)
 			end
@@ -35,8 +35,8 @@ function M.create(ctx, cfg, S)
 			end
 			system = sp
 		end
-		if ctx.tools then
-			local d, err = ctx.tools:definitions(model)
+		if S.svc.tools then
+			local d, err = S.svc.tools:definitions(model)
 			if d == nil and err ~= nil then
 				error(err)
 			end
@@ -55,16 +55,16 @@ function M.create(ctx, cfg, S)
 	--- alone must not leave those out
 	function m.measure(msgs)
 		local used = estimate(msgs or (S.transaction and S.transaction.messages) or ctx.agent:messages()) + m.overhead()
-		if not S.transaction and ctx.usage and S.usage_version == S.version then
-			used = math.max(used, ctx.usage:context_tokens() or 0)
+		if not S.transaction and S.svc.usage and S.usage_version == S.version then
+			used = math.max(used, S.svc.usage:context_tokens() or 0)
 		end
 		return used
 	end
 
 	function m.changed(new, prepared_overhead, notify)
 		S.version = S.version + 1 -- older usage is void until a request reports on this context
-		if ctx.usage then
-			ctx.usage:set_context(estimate(new) + (prepared_overhead or m.overhead()), { notify = notify ~= false })
+		if S.svc.usage then
+			S.svc.usage:set_context(estimate(new) + (prepared_overhead or m.overhead()), { notify = notify ~= false })
 		end
 	end
 
@@ -73,8 +73,8 @@ function M.create(ctx, cfg, S)
 	function m.notify(new)
 		local ok, err = pcall(function()
 			ctx:emit("agent/messages-replaced", { messages = new })
-			if ctx.usage then
-				ctx:emit("usage/changed", ctx.usage:totals())
+			if S.svc.usage then
+				ctx:emit("usage/changed", S.svc.usage:totals())
 			end
 		end)
 		if not ok then

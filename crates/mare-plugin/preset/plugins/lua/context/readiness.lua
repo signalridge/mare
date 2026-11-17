@@ -8,12 +8,12 @@
 -- table in SPEC §3.6 part six); a prompt that can't be built at all — a section or a
 -- `context/system` listener raising — refuses the prompt in request/ready ("not sent: system
 -- prompt could not be built: …") instead of failing after the prompt was taken.
--- Only the active `context` service judges: a replacement builds its own prompt.
+-- Runs in the selected `context` provider (one slot per service: a replacement has its own).
 local M = {}
 
 --- M.new(env) -> {prepare = fn(event), ready = fn() -> vote | nil}
---- env: {active = fn() -> bool, stamp = fn() -> string, invalidate = fn(),
----       build = fn(model) (the system prompt for model, cached), mark = fn(text)}
+--- env: {stamp = fn() -> string, invalidate = fn(), build = fn(model) (the system prompt for
+---       model, cached)}
 function M.new(env)
 	local stamp = nil
 	local failed = nil -- why the prompt couldn't be built, for this prompt
@@ -23,13 +23,10 @@ function M.new(env)
 		local now = env.stamp()
 		if stamp and now ~= stamp then
 			env.invalidate()
-			env.mark("prompt cache invalidated: instruction files or skills changed")
+			mare.profile.mark("prompt cache invalidated: instruction files or skills changed")
 		end
 		stamp = now
 		failed = nil
-		if not env.active() then
-			return
-		end
 		local model = type(event) == "table" and event.model or nil
 		if not model then
 			return -- no model: the llm band refuses the prompt already
@@ -41,7 +38,7 @@ function M.new(env)
 	end
 
 	function R.ready()
-		if failed and env.active() then
+		if failed then
 			return { decision = "deny", reason = "system prompt could not be built: " .. failed }
 		end
 		return nil

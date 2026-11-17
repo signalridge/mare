@@ -9,9 +9,10 @@
 return {
 	name = "usage",
 	inject = { "llm" },
-	optional = { "commands", "session" },
 	provide = { "usage" },
 	apply = function(ctx)
+		-- the optional session service, read on each call (ck2-interface §14.4)
+		local session = require("mare_lib").follow(ctx, "session")
 		local U = {
 			input = 0,
 			output = 0,
@@ -150,7 +151,7 @@ return {
 			if type(ev) ~= "table" or type(ev.usage) ~= "table" or ev.purpose == "agent" then
 				return
 			end
-			local info = ctx.session and ctx.session.info and ctx.session:info() or nil
+			local info = session() and session().info and session():info() or nil
 			if ev.session_id and (not info or ev.session_id ~= info.id) then
 				unassigned[#unassigned + 1] = table.copy(ev)
 				warn_unsaved("the originating session is no longer active")
@@ -172,11 +173,11 @@ return {
 					usage = ev.usage,
 				}
 				local function write()
-					if not ctx.session.record then
+					local sess = session()
+					if not (sess and sess.record) then
 						return nil, "session recorder is unavailable"
 					end
-					local ok, saved, err =
-						pcall(ctx.session.record, ctx.session, "usage/side-v1", data, { persist = true })
+					local ok, saved, err = pcall(sess.record, sess, "usage/side-v1", data, { persist = true })
 					if not ok then
 						return nil, saved
 					end
@@ -204,8 +205,8 @@ return {
 		--- spent on an abandoned branch were still spent), else the restored context
 		local function session_messages(ev)
 			local ok, entries = false, nil
-			if ctx.session and ctx.session.entries then
-				ok, entries = pcall(ctx.session.entries, ctx.session)
+			if session() and session().entries then
+				ok, entries = pcall(session().entries, session())
 			end
 			if ok and type(entries) == "table" and #entries > 0 then
 				local out = {}
@@ -229,8 +230,8 @@ return {
 						add(m.usage, model_of(m), m.subscription)
 					end
 				end
-				if ctx.session and ctx.session.records then
-					for _, side in ipairs(ctx.session:records("usage/side-v1") or {}) do
+				if session() and session().records then
+					for _, side in ipairs(session():records("usage/side-v1") or {}) do
 						if type(side) == "table" and type(side.usage) == "table" then
 							add(side.usage, model_of(side), side.subscription, true)
 						end
@@ -241,7 +242,7 @@ return {
 			-- predates the latest compaction or projection in the session log, a local estimate of
 			-- the restored messages (a context-size owner such as compact refines it afterwards)
 			U.last_context, U.last_cache_read = 0, 0
-			if mare_lib.session_usage_stale(ctx.session, ev) then
+			if mare_lib.session_usage_stale(session(), ev) then
 				U.last_context = mare_lib.estimate_messages(ev.messages)
 			else
 				for i = #(ev.messages or {}), 1, -1 do

@@ -51,8 +51,9 @@ return function(D)
 				out[#out + 1] = "- " .. r
 			end
 		end
-		if ctx.tools then
-			for _, t in ipairs(ctx.tools:snippets(model)) do
+		local tools = D.tools()
+		if tools then
+			for _, t in ipairs(tools:snippets(model)) do
 				for _, g in ipairs(t.guidelines or {}) do
 					rule(g)
 				end

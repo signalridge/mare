@@ -9,7 +9,8 @@ return function(D)
 	local ctx, context = D.ctx, D.context
 
 	local function shell()
-		return ctx.tools and ctx.tools:shell() or nil
+		local tools = D.tools()
+		return tools and tools:shell() or nil
 	end
 
 	-- OS and shell (SPEC §2.2), so commands follow the platform's conventions

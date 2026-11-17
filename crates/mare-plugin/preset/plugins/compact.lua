@@ -34,7 +34,6 @@
 return {
 	name = "compact",
 	inject = { "agent", "llm" },
-	optional = { "session", "usage", "commands", "context", "tools", "todo" },
 	provide = { "compact" },
 	config_schema = {
 		auto = { type = "boolean", default = true, desc = "Compact automatically when the threshold is reached." },
@@ -131,6 +130,20 @@ return {
 			last_compacted = nil, -- suppress another auto run until the context grows
 			stalled = false, -- circuit open until the context has room or is reset
 		}
+		-- the optional services, read on each call (ck2-interface §14.4): S.svc.<name> is the
+		-- service while it is up, nil otherwise (each held by a follower fiber)
+		do
+			local follow = require("mare_lib").follow
+			local get = {}
+			for _, name in ipairs({ "session", "usage", "context", "tools", "todo" }) do
+				get[name] = follow(ctx, name)
+			end
+			S.svc = setmetatable({}, {
+				__index = function(_, name)
+					return get[name] and get[name]()
+				end,
+			})
+		end
 		-- Every path that clears `busy` calls this: work deferred while compacting (the agent's
 		-- woken notifications) waits on `compact/idle`, not on a result event some paths skip.
 		-- Spawned: callers include `<close>` handlers, which must not yield.
@@ -152,12 +165,12 @@ return {
 			-- A CLI override or a compaction/projection in the session log after the last
 			-- assistant usage invalidates old provider usage so it must not become current again
 			-- when session restoration completes.
-			if require("mare_lib").session_usage_stale(ctx.session, ev) then
+			if require("mare_lib").session_usage_stale(S.svc.session, ev) then
 				S.usage_version = -1
-				if ctx.usage then
+				if S.svc.usage then
 					local msgs = (ev and ev.messages) or ctx.agent:messages()
 					local ok, oh = pcall(metrics.overhead)
-					ctx.usage:set_context(metrics.estimate(msgs) + (ok and oh or 0))
+					S.svc.usage:set_context(metrics.estimate(msgs) + (ok and oh or 0))
 				end
 			else
 				S.usage_version = S.version

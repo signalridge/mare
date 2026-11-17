@@ -62,10 +62,10 @@ return function(D)
 		end
 		local res, err, kind = ctx.llm:compact_remote({
 			model = model,
-			system = ctx.context and ctx.context:system_prompt(model) or "",
-			tools = ctx.tools and ctx.tools:definitions(model) or {},
+			system = S.svc.context and S.svc.context:system_prompt(model) or "",
+			tools = S.svc.tools and S.svc.tools:definitions(model) or {},
 			messages = msgs,
-			session_id = ctx.session and ctx.session:info().id or nil,
+			session_id = S.svc.session and S.svc.session:info().id or nil,
 			cancel = S.token,
 		})
 		if not res then

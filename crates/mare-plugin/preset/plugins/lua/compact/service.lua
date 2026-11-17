@@ -112,6 +112,7 @@ function M.create(ctx, cfg, S, metrics)
 		if not by_source then
 			by_source = require("compact.context")({
 				ctx = ctx,
+				S = S,
 				tokens = metrics.tokens,
 				msg_tokens = metrics.msg_tokens,
 				overhead = metrics.overhead,

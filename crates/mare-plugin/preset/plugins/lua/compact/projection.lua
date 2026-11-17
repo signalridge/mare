@@ -2,6 +2,7 @@
 -- request-time registrations available without initializing image and prune implementations.
 return function(deps)
 	local ctx, cfg = deps.ctx, deps.cfg
+	local S = deps.S
 	local estimate, changed, msg_tokens, tokens = deps.estimate, deps.changed, deps.msg_tokens, deps.tokens
 	local cp_len, cp_head, cp_tail = deps.cp_len, deps.cp_head, deps.cp_tail
 	local id_of, session_path, usage_current = deps.id_of, deps.session_path, deps.usage_current
@@ -35,9 +36,9 @@ return function(deps)
 			changed(new, prepared_overhead, false)
 		end
 		local new
-		if ctx.session then
+		if S.svc.session then
 			local err
-			new, err = ctx.session:append_prune(map, {
+			new, err = S.svc.session:append_prune(map, {
 				method = method,
 				tokens_before = before,
 				validate = unchanged,
@@ -58,7 +59,7 @@ return function(deps)
 				end
 			end
 		end
-		if not ctx.session then
+		if not S.svc.session then
 			mare.task.publish(function()
 				assert(unchanged(), "the conversation changed during compaction; result discarded")
 				publish(new)
@@ -87,8 +88,8 @@ return function(deps)
 			protect_from = i
 		end
 		local cached = 0
-		if ctx.usage and usage_current() then
-			cached = (ctx.usage:totals() or {}).last_cache_read or 0
+		if S.svc.usage and usage_current() then
+			cached = (S.svc.usage:totals() or {}).last_cache_read or 0
 		end
 		local function plan(skip_cached)
 			local map, n, saved, offset = {}, 0, 0, 0
@@ -156,7 +157,7 @@ return function(deps)
 		if p then
 			return require("mare_lib").attachments_dir(p)
 		end
-		return mare.paths.state .. "/attachments/" .. (ctx.session and ctx.session:info().id or "unsaved")
+		return mare.paths.state .. "/attachments/" .. (S.svc.session and S.svc.session:info().id or "unsaved")
 	end
 	local EXT = { ["image/png"] = "png", ["image/jpeg"] = "jpg", ["image/gif"] = "gif", ["image/webp"] = "webp" }
 
