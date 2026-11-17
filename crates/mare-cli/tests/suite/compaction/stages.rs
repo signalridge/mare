@@ -41,7 +41,7 @@ async fn auto_compaction_summarizes_and_resume_sees_the_same_context() {
         assert!(last.contains("SUMMARY-MARKER"), "summary must lead the next request: {last}");
         assert!(!last.contains("first answer"), "compacted turns are not resent verbatim: {last}");
         assert!(last.contains("<recovery>"), "the summary says where the originals are: {last}");
-        let (count, path): (i64, String) = eval(&h, "return #A:messages(nil), S:info(nil).path").await;
+        let (count, path): (i64, String) = eval(&h, "return #A:messages(), S:info().path").await;
         h.shutdown().await;
 
         let entries: Vec<serde_json::Value> =
@@ -73,10 +73,10 @@ async fn manual_compact_command_rewrites_history() {
         h.prompt(&"one detailed request ".repeat(200), json!({})).await.unwrap();
         h.prompt("two", json!({})).await.unwrap();
         expose(&h);
-        let before: i64 = eval(&h, "return #A:messages(nil)").await;
+        let before: i64 = eval(&h, "return #A:messages()").await;
         global(&h, "K", h.service_table("compact").unwrap());
         let (ok, after, text): (bool, i64, String) =
-            eval(&h, "local ok = K:run(); return ok == true, #A:messages(nil), mare.json.encode(A:messages(nil))")
+            eval(&h, "local ok = K:run(); return ok == true, #A:messages(), mare.json.encode(A:messages())")
                 .await;
         assert!(ok);
         assert!(after < before, "{before} → {after}");
@@ -111,7 +111,7 @@ async fn stages_run_in_order_and_stop_once_below_the_threshold() {
         let res = h.prompt(&"please answer now ".repeat(1000), json!({})).await.unwrap();
         assert_eq!(res["text"], "answer without any summary", "{res}");
         let (stages, summarized, path): (String, i64, String) =
-            eval(&h, "return table.concat(STAGES, ','), SUMMARIZED, S:info(nil).path").await;
+            eval(&h, "return table.concat(STAGES, ','), SUMMARIZED, S:info().path").await;
         assert_eq!(stages, "prune+", "pruning alone was enough: later stages never ran");
         assert_eq!(summarized, 0);
         h.shutdown().await;
@@ -171,9 +171,9 @@ async fn auto_compaction_impossible_budget_stalls_without_summary_requests() {
             &h,
             r#"ATTEMPTS, REQUESTS, STALLED = 0, 0, nil
             local complete = L.complete
-            L.complete = function(self, caller, req)
+            L.complete = function(self, req)
                 if req.purpose == "compact" then REQUESTS = REQUESTS + 1 end
-                return complete(self, caller, req)
+                return complete(self, req)
             end
             C:on("compact/start", function() ATTEMPTS = ATTEMPTS + 1 end)
             C:on("compact/stalled", function(ev) STALLED = ev end)"#,
@@ -183,8 +183,8 @@ async fn auto_compaction_impossible_budget_stalls_without_summary_requests() {
         let (attempts, requests, stalled, count, summaries, history): (i64, i64, bool, i64, i64, String) = eval(
             &h,
             r#"
-            local n = 0 for _, m in ipairs(A:messages(nil)) do if m.compaction then n = n + 1 end end
-            return ATTEMPTS, REQUESTS, STALLED ~= nil, STALLED and STALLED.compactions or -1, n, mare.json.encode(A:messages(nil))"#,
+            local n = 0 for _, m in ipairs(A:messages()) do if m.compaction then n = n + 1 end end
+            return ATTEMPTS, REQUESTS, STALLED ~= nil, STALLED and STALLED.compactions or -1, n, mare.json.encode(A:messages())"#,
         )
         .await;
         assert_eq!((attempts, requests), (0, 0), "impossible candidates must not request summaries: {res}");
@@ -229,14 +229,14 @@ async fn no_summary_is_requested_when_even_minimal_user_retention_cannot_fit() {
             L.complete = function() REQUESTS = REQUESTS + 1; return { stop_reason = "stop", content = {
                 { type = "text", text = "summary" } } } end
             C:on("compact/stalled", function() STALLED = true end)
-            A:set_messages(nil, {
+            A:set_messages({
                 { role = "user", content = { { type = "text", text = string.rep("first ", 1000) } } },
                 { role = "assistant", content = { { type = "text", text = string.rep("answer ", 1000) } } },
                 { role = "user", content = { { type = "text", text = "LATEST " .. string.rep("last ", 1000) } } },
             })
-            local before = mare.json.encode(A:messages(nil))
+            local before = mare.json.encode(A:messages())
             local ok = K:run(nil, { reason = "auto" })
-            return ok == true, REQUESTS, STALLED, before == mare.json.encode(A:messages(nil))"#).await;
+            return ok == true, REQUESTS, STALLED, before == mare.json.encode(A:messages())"#).await;
         assert!(!ok && stalled && unchanged, "unreachable budget must fail without changing the history");
         assert_eq!(requests, 0, "even the minimum retained user message cannot fit");
         h.shutdown().await;
@@ -264,7 +264,7 @@ async fn a_nonshrinking_mid_turn_summary_stops_without_repeated_requests() {
                     { type = "text", text = string.rep("long summary ", 500) } } }
             end
             C:on("compact/stalled", function(ev) STALLED = ev end)
-            A:set_messages(nil, {
+            A:set_messages({
                 { role = "user", content = { { type = "text", text = string.rep("request ", 400) } } },
                 { role = "assistant", content = { { type = "tool_call", id = "call-1", name = "read",
                     arguments = { path = "notes.txt" } } } },
@@ -272,10 +272,10 @@ async fn a_nonshrinking_mid_turn_summary_stops_without_repeated_requests() {
                     { type = "text", text = string.rep("result ", 400) } } },
             })
             A.busy = function() return true end
-            local before = mare.json.encode(A:messages(nil))
+            local before = mare.json.encode(A:messages())
             local ok = K:run(nil, { reason = "auto" })
             return ok == true, REQUESTS, STALLED ~= nil, STALLED and STALLED.compactions or -1,
-                before == mare.json.encode(A:messages(nil))"#,
+                before == mare.json.encode(A:messages())"#,
         )
         .await;
         assert!(!ok && stalled && unchanged, "ok={ok} stalled={stalled} unchanged={unchanged} requests={requests}");
@@ -325,7 +325,7 @@ async fn a_prune_stays_persisted_when_the_later_summary_fails() {
         h.prompt("read big.txt", json!({})).await.unwrap();
         global(&h, "K", h.service_table("compact").unwrap());
         let (ok, text, path): (bool, String, String) =
-            eval(&h, "local ok = K:run(); return ok == true, mare.json.encode(A:messages(nil)), S:info(nil).path")
+            eval(&h, "local ok = K:run(); return ok == true, mare.json.encode(A:messages()), S:info().path")
                 .await;
         assert!(!ok, "the summary failed");
         assert!(
@@ -360,9 +360,9 @@ async fn a_model_without_a_pressure_budget_is_a_configuration_error() {
         let (notices, accepted, selected): (Vec<String>, bool, String) = eval(
             &h,
             r#"
-            local accepted = pcall(L.set_model, L, nil, "faux/echo2")
+            local accepted = pcall(L.set_model, L, "faux/echo2")
             mare.task.sleep(10)
-            return NOTICES, accepted, L:current(nil).ref
+            return NOTICES, accepted, L:current().ref
         "#,
         )
         .await;
@@ -392,11 +392,11 @@ async fn failed_cancelled_or_concurrent_compactions_replace_nothing() {
         let h = env.host().faux(script).config(cfg).no_session().build().await;
         expose(&h);
         exec(&h, &long_history(3)).await;
-        exec(&h, r#"local m = A:messages(nil) m[#m + 1] = { role = "user", content = { { type = "text", text = "TAIL" } } } A:set_messages(nil, m)"#).await;
+        exec(&h, r#"local m = A:messages() m[#m + 1] = { role = "user", content = { { type = "text", text = "TAIL" } } } A:set_messages(m)"#).await;
         global(&h, "K", h.service_table("compact").unwrap());
         for want in ["empty", "token cap"] {
             let (ok, err, n): (bool, String, i64) =
-                eval(&h, "local ok, e = K:run() return ok == true, tostring(e), #A:messages(nil)").await;
+                eval(&h, "local ok, e = K:run() return ok == true, tostring(e), #A:messages()").await;
             assert!(!ok && err.contains(want), "{want}: {err}");
             assert_eq!(n, 7, "{want}: history untouched");
         }
@@ -406,13 +406,13 @@ async fn failed_cancelled_or_concurrent_compactions_replace_nothing() {
                local t = mare.task.spawn(function() mare.task.sleep(20) local _, e = K:run() second = e K:abort() end)
                local ok = K:run()
                t:wait()
-               return ok == true, tostring(second), #A:messages(nil)"#,
+               return ok == true, tostring(second), #A:messages()"#,
         )
         .await;
         assert!(!ok, "the cancelled compaction failed");
         assert!(concurrent.contains("already compacting"), "{concurrent}");
         assert_eq!(n, 7, "cancelled: history untouched");
-        let (ok, text): (bool, String) = eval(&h, "local ok = K:run() return ok == true, mare.json.encode(A:messages(nil))").await;
+        let (ok, text): (bool, String) = eval(&h, "local ok = K:run() return ok == true, mare.json.encode(A:messages())").await;
         assert!(ok && text.contains("AFTER-TOOL-RETRY"), "{text}");
         h.shutdown().await;
     })
@@ -437,9 +437,9 @@ async fn oversized_candidates_are_not_persisted() {
         let (ok, before, after, path): (bool, String, String, String) = eval(
             &h,
             r#"
-            local before = mare.json.encode(A:messages(nil))
+            local before = mare.json.encode(A:messages())
             local ok = K:run()
-            return ok == true, before, mare.json.encode(A:messages(nil)), S:info(nil).path"#,
+            return ok == true, before, mare.json.encode(A:messages()), S:info().path"#,
         )
         .await;
         assert!(!ok);
@@ -449,7 +449,7 @@ async fn oversized_candidates_are_not_persisted() {
         assert!(!raw.lines().any(|line| line.contains(r#""type":"compaction""#)), "no rejected candidate is recorded");
         let h = env.host().faux(json!([])).config(cfg).resume().build().await;
         expose(&h);
-        let resumed: String = eval(&h, "return mare.json.encode(A:messages(nil))").await;
+        let resumed: String = eval(&h, "return mare.json.encode(A:messages())").await;
         assert_eq!(resumed, before, "resume rebuilds the original history");
         h.shutdown().await;
     })
@@ -472,16 +472,16 @@ async fn auto_compaction_waits_for_context_growth() {
         let (initial, unchanged, grown): (i64, i64, i64) = eval(&h, r#"
             COUNT = 0
             K:register_stage("local", function() COUNT = COUNT + 1 return true end, { summary = true })
-            A:set_messages(nil, { { role = "user", content = { { type = "text", text = string.rep("x", 400) } } } })
-            local m = L:current(nil)
-            C:waterfall("context/transform", A:messages(nil), m)
+            A:set_messages({ { role = "user", content = { { type = "text", text = string.rep("x", 400) } } } })
+            local m = L:current()
+            C:waterfall("context/transform", A:messages(), m)
             local initial = COUNT
-            C:waterfall("context/transform", A:messages(nil), m)
+            C:waterfall("context/transform", A:messages(), m)
             local unchanged = COUNT
-            local messages = A:messages(nil)
+            local messages = A:messages()
             messages[#messages + 1] = { role = "assistant", content = { { type = "text", text = string.rep("y", 100) } } }
-            A:set_messages(nil, messages)
-            C:waterfall("context/transform", A:messages(nil), m)
+            A:set_messages(messages)
+            C:waterfall("context/transform", A:messages(), m)
             return initial, unchanged, COUNT"#).await;
         assert_eq!((initial, unchanged, grown), (1, 1, 2));
         h.shutdown().await;
@@ -508,17 +508,17 @@ async fn provider_failure_does_not_trip_compaction_circuit_breaker() {
             end
             C:on("compact/stalled", function() STALLED = true end)
             C:on("compact/end", function(ev) LAST_ERROR = ev.error end)
-            A:set_messages(nil, {
+            A:set_messages({
                 { role = "user", content = { { type = "text", text = string.rep("first ", 1600) } } },
                 { role = "assistant", content = { { type = "text", text = string.rep("answer ", 1600) } } },
                 { role = "user", content = { { type = "text", text = string.rep("last ", 1600) } } },
             })
-            local before = mare.json.encode(A:messages(nil))
-            local model = L:current(nil)
-            C:waterfall("context/transform", A:messages(nil), model)
+            local before = mare.json.encode(A:messages())
+            local model = L:current()
+            C:waterfall("context/transform", A:messages(), model)
             local first = CALLS
-            C:waterfall("context/transform", A:messages(nil), model)
-            return CALLS, STALLED, before ~= mare.json.encode(A:messages(nil)), tostring(LAST_ERROR), first, CALLS"#,
+            C:waterfall("context/transform", A:messages(), model)
+            return CALLS, STALLED, before ~= mare.json.encode(A:messages()), tostring(LAST_ERROR), first, CALLS"#,
         )
         .await;
         assert_eq!((calls, first, second), (1, 1, 1), "provider failures must use the existing backoff");
@@ -551,7 +551,7 @@ async fn oversized_retention_converges_before_the_persisted_summary() {
             &h,
             r#"
             local ok = K:run()
-            return ok == true, ATTEMPTS, K:measure(), S:info(nil).path"#,
+            return ok == true, ATTEMPTS, K:measure(), S:info().path"#,
         )
         .await;
         assert!(ok, "a smaller retained portion should converge");
@@ -569,7 +569,7 @@ async fn oversized_retention_converges_before_the_persisted_summary() {
         assert!(entries[0]["summary"].as_str().unwrap().contains("CONVERGED"));
         let h = env.host().faux(json!([])).config(cfg).resume().build().await;
         expose(&h);
-        let resumed: String = eval(&h, "return mare.json.encode(A:messages(nil))").await;
+        let resumed: String = eval(&h, "return mare.json.encode(A:messages())").await;
         assert!(resumed.contains("CONVERGED"), "resume restores the accepted summary: {resumed}");
         h.shutdown().await;
     })
@@ -592,18 +592,18 @@ async fn last_compaction_tier_keeps_the_latest_user_message_truncated() {
         let (ok, err, latest, used, requests): (bool, String, String, i64, i64) = eval(&h, r#"
             REQUESTS = 0
             local complete = L.complete
-            L.complete = function(self, caller, req)
+            L.complete = function(self, req)
                 if req.purpose == "compact" then REQUESTS = REQUESTS + 1 end
-                return complete(self, caller, req)
+                return complete(self, req)
             end
-            A:set_messages(nil, {
+            A:set_messages({
                 { role = "user", content = { { type = "text", text = string.rep("first ", 1000) } } },
                 { role = "assistant", content = { { type = "text", text = string.rep("answer ", 1000) } } },
                 { role = "user", content = { { type = "text", text = "LATEST-USER-START " .. string.rep("latest ", 15000) } } },
             })
             local ok, err = K:run(nil, { reason = "auto" })
             local kept = ""
-            for _, m in ipairs(A:messages(nil)) do
+            for _, m in ipairs(A:messages()) do
                 if m.preserved and m.role == "user" then
                     for _, b in ipairs(m.content or {}) do kept = kept .. (b.text or "") end
                 end
@@ -640,23 +640,23 @@ async fn mid_turn_reuses_a_summary_when_only_user_retention_changes() {
             r#"
             REQUESTS, STARTS, COMPACT_OK, COMPACT_ERROR, KEPT = 0, 0, false, nil, ""
             local complete = L.complete
-            L.complete = function(self, caller, req)
+            L.complete = function(self, req)
                 if req.purpose == "compact" then
                     REQUESTS = REQUESTS + 1
                     return { role = "assistant", stop_reason = "stop", content = {
                         { type = "text", text = "Summary\n" .. string.rep("summary ", 400) } } }
                 end
-                return complete(self, caller, req)
+                return complete(self, req)
             end
             C:on("compact/start", function() STARTS = STARTS + 1 end)
             C:on("context/transform", function(msgs)
                 if msgs[#msgs].role ~= "tool_result" or DONE then return msgs end
                 DONE = true
                 COMPACT_OK, COMPACT_ERROR = K:run(nil, { reason = "overflow" })
-                for _, m in ipairs(A:messages(nil)) do
+                for _, m in ipairs(A:messages()) do
                     if m.preserved and m.role == "user" then KEPT = m.content[1].text end
                 end
-                return COMPACT_OK and table.copy(A:messages(nil)) or msgs
+                return COMPACT_OK and table.copy(A:messages()) or msgs
             end, { priority = -10 })"#,
         )
         .await;
@@ -696,24 +696,24 @@ async fn in_place_history_change_discards_the_stale_summary() {
             r#"
             INPUTS, COMPACT_OK, COMPACT_ERROR = {}, false, nil
             local complete = L.complete
-            L.complete = function(self, caller, req)
+            L.complete = function(self, req)
                 if req.purpose == "compact" then
                     INPUTS[#INPUTS + 1] = mare.json.encode(req.messages)
                     if #INPUTS == 1 then
-                        local m = A:messages(nil)
+                        local m = A:messages()
                         local tail = m[#m]
                         tail.content[1].text = tail.content[1].text .. " MUTATED-IN-PLACE"
                     end
                     return { role = "assistant", stop_reason = "stop", content = {
                         { type = "text", text = "Summary\n" .. string.rep("summary ", 400) } } }
                 end
-                return complete(self, caller, req)
+                return complete(self, req)
             end
             C:on("context/transform", function(msgs)
                 if msgs[#msgs].role ~= "tool_result" or DONE then return msgs end
                 DONE = true
                 COMPACT_OK, COMPACT_ERROR = K:run(nil, { reason = "overflow" })
-                return COMPACT_OK and table.copy(A:messages(nil)) or msgs
+                return COMPACT_OK and table.copy(A:messages()) or msgs
             end, { priority = -10 })"#,
         )
         .await;
@@ -722,7 +722,7 @@ async fn in_place_history_change_discards_the_stale_summary() {
         let (ok, err, requests, summaries): (bool, String, i64, i64) = eval(
             &h,
             r#"local n = 0
-                for _, m in ipairs(A:messages(nil)) do if m.compaction then n = n + 1 end end
+                for _, m in ipairs(A:messages()) do if m.compaction then n = n + 1 end end
                 return COMPACT_OK == true, tostring(COMPACT_ERROR), #INPUTS, n"#,
         )
         .await;
@@ -748,14 +748,14 @@ async fn tier_preflight_does_not_reject_an_image_that_can_be_offloaded() {
         let (ok, err, messages): (bool, String, String) = eval(
             &h,
             r#"
-            A:set_messages(nil, {
+            A:set_messages({
                 { role = "user", content = { { type = "text", text = "image request" },
                     { type = "image", mime = "image/png", data = mare.crypto.base64_encode("PNG-CONTENT") } } },
                 { role = "assistant", content = { { type = "text", text = string.rep("work ", 1200) } } },
                 { role = "user", content = { { type = "text", text = "tail request" } } },
             })
             local ok, err = K:run()
-            return ok == true, tostring(err), mare.json.encode(A:messages(nil))"#,
+            return ok == true, tostring(err), mare.json.encode(A:messages())"#,
         )
         .await;
         assert!(ok, "an offloadable image must not make a feasible tier look impossible: {err}");
@@ -791,14 +791,14 @@ async fn a_previous_summary_can_be_recompressed_with_a_durable_recovery_range() 
             r#"
             local first, first_error = K:run()
             local replies, complete = {}, L.complete
-            L.complete = function(self, caller, req)
-                local res = complete(self, caller, req)
-                replies[#replies + 1] = #(L:text_of(nil, res) or "")
+            L.complete = function(self, req)
+                local res = complete(self, req)
+                replies[#replies + 1] = #(L:text_of(res) or "")
                 return res
             end
             -- A smaller target now recompresses the checkpoint during model admission.
-            local second, second_error = pcall(L.set_model, L, nil, "faux/echo2")
-            return first == true, tostring(first_error), second == true, tostring(second_error), S:info(nil).path, mare.json.encode(replies)"#,
+            local second, second_error = pcall(L.set_model, L, "faux/echo2")
+            return first == true, tostring(first_error), second == true, tostring(second_error), S:info().path, mare.json.encode(replies)"#,
         )
         .await;
         assert!(first && second, "first: {first_error}; second: {second_error}; reply lengths: {replies}");
@@ -819,7 +819,7 @@ async fn a_previous_summary_can_be_recompressed_with_a_durable_recovery_range() 
         );
         let h = env.host().faux(json!([])).config(cfg).resume().build().await;
         expose(&h);
-        let resumed: String = eval(&h, "return mare.json.encode(A:messages(nil))").await;
+        let resumed: String = eval(&h, "return mare.json.encode(A:messages())").await;
         assert!(resumed.contains("SHORT-SUMMARY") && resumed.contains(old_id), "{resumed}");
         h.shutdown().await;
     })
@@ -844,18 +844,18 @@ async fn a_later_custom_stage_can_recover_after_local_candidates_fail() {
             r#"
             ATTEMPTS, RESCUED, STALLED = 0, false, false
             local requests, complete = {}, L.complete
-            L.complete = function(self, caller, req)
+            L.complete = function(self, req)
                 if req.purpose == "compact" then requests[#requests + 1] = mare.json.encode(req.messages) end
-                return complete(self, caller, req)
+                return complete(self, req)
             end
             C:on("compact/start", function() ATTEMPTS = ATTEMPTS + 1 end)
             C:on("compact/stalled", function() STALLED = true end)
             K:register_stage("rescue", function()
                 RESCUED = true
-                A:set_messages(nil, {})
+                A:set_messages({})
                 return true
             end, { summary = true })
-            A:set_messages(nil, {
+            A:set_messages({
                 { role = "user", content = { { type = "text", text = string.rep("first ", 3000) } } },
                 { role = "assistant", content = { { type = "text", text = string.rep("answer ", 3000) } } },
                 { role = "user", content = { { type = "text", text = string.rep("last ", 300) } } },
@@ -967,7 +967,7 @@ async fn overflow_retries_when_prune_persisted_progress_even_if_summary_fails() 
         assert_eq!(res["text"], "after-prune-retry", "{res}");
         let (pruned, path): (bool, String) = eval(
             &h,
-            "return mare.json.encode(A:messages(nil)):find('tool result middle pruned', 1, true) ~= nil, S:info(nil).path",
+            "return mare.json.encode(A:messages()):find('tool result middle pruned', 1, true) ~= nil, S:info().path",
         )
         .await;
         assert!(pruned, "the pruned tool result must stay in effect");
@@ -1011,9 +1011,9 @@ async fn overflow_reports_a_stage_exception_even_after_persisted_progress() {
             r#"AFTER = {}
                AGENT_REQUESTS = 0
                local stream = L.stream
-               L.stream = function(self, caller, req, sink)
+               L.stream = function(self, req, sink)
                    if req.purpose == "agent" then AGENT_REQUESTS = AGENT_REQUESTS + 1 end
-                   return stream(self, caller, req, sink)
+                   return stream(self, req, sink)
                end
                C:on("compact/after", function(e) AFTER[#AFTER + 1] = e end)
                K:register_stage("boom", function() error("mkdir: permission denied", 0) end)"#,
@@ -1030,7 +1030,7 @@ async fn overflow_reports_a_stage_exception_even_after_persisted_progress() {
         assert_eq!(eval::<i64>(&h, "return AGENT_REQUESTS").await, 1, "no model request after the failed compaction");
         let (pruned, path): (bool, String) = eval(
             &h,
-            "return mare.json.encode(A:messages(nil)):find('tool result middle pruned', 1, true) ~= nil, S:info(nil).path",
+            "return mare.json.encode(A:messages()):find('tool result middle pruned', 1, true) ~= nil, S:info().path",
         )
         .await;
         assert!(pruned, "the committed pruning stays in effect");
@@ -1063,9 +1063,9 @@ async fn overflow_does_not_loop_when_no_progress_is_persisted() {
             &h,
             r#"AGENT_CALLS = 0
                local stream = L.stream
-               L.stream = function(self, caller, req, sink)
+               L.stream = function(self, req, sink)
                    if req.purpose ~= "compact" then AGENT_CALLS = AGENT_CALLS + 1 end
-                   return stream(self, caller, req, sink)
+                   return stream(self, req, sink)
                end
                K:register_stage("noop", function() return true end)
                K:register_stage("local", function() return false, "no summary" end, { summary = true })"#,
@@ -1149,7 +1149,7 @@ async fn compaction_clears_busy_when_post_stage_measure_throws_and_allows_retry(
                local ok1, err1 = pcall(K.run, K, nil)
                fail_measure = false
                local ok2, err2 = K:run()
-               return ok1, tostring(err1), ok2 == true, tostring(err2), mare.json.encode(A:messages(nil))"#,
+               return ok1, tostring(err1), ok2 == true, tostring(err2), mare.json.encode(A:messages())"#,
         )
         .await;
         assert!(
@@ -1190,7 +1190,7 @@ async fn overflow_progressed_compares_local_estimate_consistently_across_grew_sa
         global(&h, "U", h.service_table("usage").unwrap());
         let (ok_grew, err_grew, before_est, after_est): (bool, String, i64, i64) = eval(
             &h,
-            r#"A:set_messages(nil, {
+            r#"A:set_messages({
                    { role = "user", content = { { type = "text", text = "read it" } } },
                    { role = "assistant", content = { { type = "tool_call", id = "c1", name = "read", arguments = { path = "x" } } } },
                    { role = "tool_result", tool_call_id = "c1", tool_name = "read", content = { { type = "text", text = string.rep("A", 3000) } } },
@@ -1226,13 +1226,13 @@ async fn overflow_progressed_compares_local_estimate_consistently_across_grew_sa
         global(&h2, "U", h2.service_table("usage").unwrap());
         let (ok_same, err_same): (bool, String) = eval(
             &h2,
-            r#"A:set_messages(nil, {
+            r#"A:set_messages({
                    { role = "user", content = { { type = "text", text = "hello world" } } },
                    { role = "assistant", content = { { type = "text", text = "reply world" } } }
                })
                K:register_stage("same_proj", function()
-                   local msgs = A:messages(nil)
-                   A:set_messages(nil, msgs)
+                   local msgs = A:messages()
+                   A:set_messages(msgs)
                    U:set_context(1000)
                    return true
                end)
@@ -1262,7 +1262,7 @@ async fn overflow_progressed_compares_local_estimate_consistently_across_grew_sa
         global(&h3, "U", h3.service_table("usage").unwrap());
         let (ok_shrank, err_shrank, b3, a3): (bool, String, i64, i64) = eval(
             &h3,
-            r#"A:set_messages(nil, {
+            r#"A:set_messages({
                    { role = "user", content = { { type = "text", text = "read it" } } },
                    { role = "assistant", content = { { type = "tool_call", id = "c1", name = "read", arguments = { path = "x" } } } },
                    { role = "tool_result", tool_call_id = "c1", tool_name = "read", content = { { type = "text", text = string.rep("B", 3000) } } },

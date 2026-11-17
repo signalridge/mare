@@ -82,7 +82,7 @@ async fn wake_notification_deferred_by_summarize_only_runs_after_it_releases() {
                 C:on("agent/start", function(e) STARTS[#STARTS + 1] = e end)
                 C:on("agent/end", function(e) ENDS[#ENDS + 1] = e end)
                 local calls = 0
-                L:provider(nil, "faux").stream = function(req, sink)
+                L:provider("faux").stream = function(req, sink)
                     calls = calls + 1
                     if calls == 1 then
                         IN_SUMMARY = true

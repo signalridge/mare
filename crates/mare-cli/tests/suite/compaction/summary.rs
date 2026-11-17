@@ -428,7 +428,7 @@ async fn summary_model_window_or_limit_failure_falls_back_to_current_model_and_r
                C:on("llm/usage", function(ev)
                    USAGES[#USAGES + 1] = { model = ev.model, purpose = ev.purpose, input = ev.usage and ev.usage.input }
                end)
-               local fp = L:provider(nil, "faux")
+               local fp = L:provider("faux")
                fp.stream = function(req, sink)
                    MODELS[#MODELS + 1] = req.model and req.model.ref or "nil"
                    if #MODELS == 1 then
@@ -528,8 +528,8 @@ async fn summary_model_overload_or_missing_model_tries_current_then_global_fallb
                    return { role = "assistant", stop_reason = "stop", usage = { input = 10, output = 2 },
                        content = { { type = "text", text = "## Summary\nBY " .. ref } } }
                end
-               L:provider(nil, "faux").stream = function(req, sink) return answer(req.model.ref, sink) end
-               L:register_provider(C, { name = "summary-fallback", is_configured = function() return true end,
+               L:provider("faux").stream = function(req, sink) return answer(req.model.ref, sink) end
+               L:register_provider({ name = "summary-fallback", is_configured = function() return true end,
                    models = { { id = "m", name = "Fallback", context_window = 100000, max_output = 4096 } },
                    stream = function(req, sink) return answer(req.model.ref, sink) end })"###,
         )
@@ -615,8 +615,8 @@ async fn summary_model_overloaded_with_a_too_long_retry_after_still_hands_over()
                    return { role = "assistant", stop_reason = "stop", usage = { input = 10, output = 2 },
                        content = { { type = "text", text = "## Summary\nBY " .. ref } } }
                end
-               L:provider(nil, "faux").stream = function(req, sink) return answer(req.model.ref, sink) end
-               L:register_provider(C, { name = "summary-fallback", is_configured = function() return true end,
+               L:provider("faux").stream = function(req, sink) return answer(req.model.ref, sink) end
+               L:register_provider({ name = "summary-fallback", is_configured = function() return true end,
                    models = { { id = "m", name = "Fallback", context_window = 100000, max_output = 4096 } },
                    stream = function(req, sink) return answer(req.model.ref, sink) end })"###,
         )
@@ -661,7 +661,7 @@ async fn filtered_summary_text_is_not_a_summary() {
                m[#m + 1] = { role = "user", content = { { type = "text", text = "TAIL" } } }
                A:set_messages(m)
                MODELS = {}
-               L.complete = function(self, caller, req)
+               L.complete = function(self, req)
                    MODELS[#MODELS + 1] = req.model and req.model.ref or "nil"
                    return { role = "assistant", stop_reason = "filtered",
                        content = { { type = "text", text = "REFUSAL TEXT" } } }
@@ -702,7 +702,7 @@ async fn summary_model_policy_refusal_and_cancellation_do_not_fall_back() {
                m[#m + 1] = { role = "user", content = { { type = "text", text = "TAIL" } } }
                A:set_messages(m)
                MODELS, KIND = {}, "policy"
-               L.complete = function(self, caller, req)
+               L.complete = function(self, req)
                    MODELS[#MODELS + 1] = req.model and req.model.ref or "nil"
                    if KIND == "aborted" then
                        return { role = "assistant", stop_reason = "aborted" }
@@ -759,7 +759,7 @@ async fn summary_model_budget_failure_falls_back_to_current_model() {
                m[#m + 1] = { role = "user", content = { { type = "text", text = "TAIL" } } }
                A:set_messages(m)
                MODELS = {}
-               L.complete = function(self, caller, req)
+               L.complete = function(self, req)
                    MODELS[#MODELS + 1] = req.model and req.model.ref or "nil"
                    return {
                        role = "assistant",
@@ -811,7 +811,7 @@ async fn summary_model_quota_falls_back_to_current_model_despite_global_fallback
                m[#m + 1] = { role = "user", content = { { type = "text", text = "TAIL" } } }
                A:set_messages(m)
                MODELS = {}
-               L:register_provider(C, {
+               L:register_provider({
                    name = "testfb",
                    is_configured = function() return true end,
                    models = {
@@ -822,7 +822,7 @@ async fn summary_model_quota_falls_back_to_current_model_despite_global_fallback
                        error({ message = "bad api key", kind = "auth" })
                    end,
                })
-               local fp = L:provider(nil, "faux")
+               local fp = L:provider("faux")
                fp.stream = function(req, sink)
                    MODELS[#MODELS + 1] = req.model and req.model.ref or "nil"
                    if req.model and req.model.ref == "faux/echo2" then
@@ -880,7 +880,7 @@ async fn summary_model_long_retry_after_falls_back_to_current_model_via_real_llm
                m[#m + 1] = { role = "user", content = { { type = "text", text = "TAIL" } } }
                A:set_messages(m)
                MODELS = {}
-               local fp = L:provider(nil, "faux")
+               local fp = L:provider("faux")
                fp.stream = function(req, sink)
                    MODELS[#MODELS + 1] = req.model and req.model.ref or "nil"
                    if req.model and req.model.ref == "faux/echo2" then
