@@ -5,6 +5,10 @@ use mlua::{Function, Table, Value};
 
 use crate::{Kernel, PluginDef};
 
+/// Scheduler turns the tree's close still gets once the shutdown budget is spent (SPEC §3.6.7,
+/// [`Kernel::shutdown_until`]): enough for every cleanup's synchronous part, never a wait.
+const CLOSE_TURNS_PAST_DEADLINE: usize = 64;
+
 impl Kernel {
     /// Start the plugin tree (batch-10 CK-2): boot.lua's `booted.start`, one cordis fiber per
     /// enabled row. Failures are recorded, never fatal.
@@ -176,8 +180,24 @@ impl Kernel {
         // writers, jobs and the rest release here — and its asynchronous cleanup awaited until the
         // deadline; past it, the plugins whose fibers have not unloaded are reported
         // (booted.unsettled()) and their cleanup goes on without us waiting
-        if tokio::time::timeout(left(), self.close_cordis_tree()).await.is_err() {
-            unconfirmed.extend(self.cordis_unsettled());
+        let mut close = std::pin::pin!(self.close_cordis_tree());
+        if tokio::time::timeout(left(), close.as_mut()).await.is_err() {
+            // past the deadline (an earlier stage may have used the whole budget) the close still
+            // runs (SPEC §3.6.7: every stage starts after the budget runs out): it is given
+            // CLOSE_TURNS_PAST_DEADLINE scheduler turns, no timers, so every cleanup runs its
+            // synchronous part, as the old path's release did; a cleanup that waits on something
+            // is not waited for and is reported unsettled
+            let mut done = false;
+            for _ in 0..CLOSE_TURNS_PAST_DEADLINE {
+                if tokio::time::timeout(std::time::Duration::ZERO, close.as_mut()).await.is_ok() {
+                    done = true;
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+            if !done {
+                unconfirmed.extend(self.cordis_unsettled());
+            }
         }
         if tokio::time::timeout(left(), self.retry_releases()).await.is_err() {
             unconfirmed.push("release retries".into());
