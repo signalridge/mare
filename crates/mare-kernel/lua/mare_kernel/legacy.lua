@@ -339,10 +339,17 @@ return function(prims, hooks)
 	local function component(def, origin)
 		-- A8: every component injects the host plugins its mixins read (`ctx:after/every/spawn`
 		-- read `task`); upstream's mixin accessors resolve through the consumer's inject
-		local inject = { "task", "kernel" }
-		for _, name in ipairs(def.inject or {}) do
-			if name ~= "task" and name ~= "kernel" then
-				inject[#inject + 1] = name
+		local inject
+		if def.cordis == true then
+			-- a native definition (`cordis = true`) declares what it reads, `task`/`kernel`
+			-- included, in Cordis' own form (`{ name = { required = false } }` for optional)
+			inject = def.inject
+		else
+			inject = { "task", "kernel" }
+			for _, name in ipairs(def.inject or {}) do
+				if name ~= "task" and name ~= "kernel" then
+					inject[#inject + 1] = name
+				end
 			end
 		end
 		local apply = def.apply
@@ -374,7 +381,9 @@ return function(prims, hooks)
 					applies[def.name] = (applies[def.name] or 0) + 1
 					return
 				end
-				local c = compat(ctx, def, owner, config)
+				-- `cordis = true`: a native definition gets the cordis ctx itself, no compat layer
+				-- (CK-3 migration switch; removed with this file once every built-in is native)
+				local c = def.cordis == true and ctx or compat(ctx, def, owner, config)
 				errors[def.name] = nil
 				local ok, result = pcall(prims.owner.enter, owner, apply, c, config)
 				if not ok then

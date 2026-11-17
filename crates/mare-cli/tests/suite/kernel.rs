@@ -13,6 +13,7 @@ mod cordis_contexts;
 mod deferred;
 mod events_and_timers;
 mod lifecycle;
+mod native_plugins;
 mod lua_params;
 mod policy_service;
 mod services;
