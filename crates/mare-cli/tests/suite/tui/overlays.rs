@@ -257,12 +257,12 @@ async fn a_child_session_view_follows_appends_and_closes_by_title() {
         expose(&t.vt.host);
         exec(
             &t.vt.host,
-            r#"CH = S:child(C, { run_id = "r1", seq = 1, label = "explorer" })
+            r#"CH = S:child({ run_id = "r1", seq = 1, label = "explorer" })
                function SAY(text)
                  CH.append({ type = "message", message = { role = "assistant", content = { { type = "text", text = text } } } })
                end
                for i = 1, 8 do SAY("line " .. i) end
-               mare.task.spawn(function() S:open_transcript(C, CH.path, "explorer") end)"#,
+               mare.task.spawn(function() S:open_transcript(CH.path, "explorer") end)"#,
         )
         .await;
         t.until("the child's view at its end", |s| s.contains("line 8") && !s.contains("line 2")).await;

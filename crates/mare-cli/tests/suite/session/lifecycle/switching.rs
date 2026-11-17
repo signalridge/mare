@@ -27,18 +27,18 @@ async fn new_during_stream_keeps_the_aborted_turn_in_the_old_session() {
             async move { eval::<bool>(&h, "return STREAM_STARTED").await }
         })
         .await;
-        let (old_id, old_path): (String, String) = eval(&h, "return S:info(nil).id, S:info(nil).path").await;
+        let (old_id, old_path): (String, String) = eval(&h, "return S:info().id, S:info().path").await;
         exec(&h, r#"CM:run(nil, "/new")"#).await;
         run.await.unwrap();
         global(&h, "OLD_ID", old_id.clone());
         wait_until(10, "new session after old turn ends", || {
             let h = h.clone();
-            async move { eval::<bool>(&h, "return S:info(nil).id ~= OLD_ID and not A:busy(nil)").await }
+            async move { eval::<bool>(&h, "return S:info().id ~= OLD_ID and not A:busy()").await }
         })
         .await;
         let res = h.prompt("NEW-REQUEST", json!({})).await.unwrap();
         assert_eq!(res["text"], "NEW-REPLY", "{res}");
-        let new_path: String = eval(&h, "return S:info(nil).path").await;
+        let new_path: String = eval(&h, "return S:info().path").await;
         assert_ne!(old_path, new_path);
         h.shutdown().await;
         let old_log = std::fs::read_to_string(&old_path).unwrap();
@@ -93,7 +93,7 @@ async fn direct_session_switches_refuse_a_running_turn_without_cross_session_wri
                 local ok, err = pcall(function()
                     if SWITCH == "new" then return S:new() end
                     if SWITCH == "load" then return S:load(OLD_PATH) end
-                    return S:fork(nil, true)
+                    return S:fork(true)
                 end)
                 return ok, tostring(err), S:info().id"#,
             )
@@ -168,7 +168,7 @@ async fn reloading_current_session_rejects_a_concurrent_turn_and_allows_retry() 
         let loading = tokio::task::spawn_local(async move {
             eval::<(bool, String)>(
                 &load_host,
-                r#"local ok, err = pcall(S.load, S, nil, LOAD_PATH) return ok, tostring(err)"#,
+                r#"local ok, err = pcall(S.load, S, LOAD_PATH) return ok, tostring(err)"#,
             )
             .await
         });
@@ -199,7 +199,7 @@ async fn new_refuses_to_switch_if_the_aborted_turn_never_finishes() {
         fake_ui(&h).await;
         global(&h, "CM", h.service_table("commands").unwrap());
         h.prompt("old request", json!({})).await.unwrap();
-        let old_id: String = eval(&h, "return S:info(nil).id").await;
+        let old_id: String = eval(&h, "return S:info().id").await;
         exec(
             &h,
             r#"
@@ -216,7 +216,7 @@ async fn new_refuses_to_switch_if_the_aborted_turn_never_finishes() {
         })
         .await;
         let (id, aborts, warnings): (String, i64, String) =
-            eval(&h, "return S:info(nil).id, ABORTS, table.concat(N, '\\n')").await;
+            eval(&h, "return S:info().id, ABORTS, table.concat(N, '\\n')").await;
         assert_eq!(id, old_id, "a missing agent/end must never switch sessions");
         assert_eq!(aborts, 1, "a repeated /new must not launch another cancellation");
         assert!(warnings.contains("already waiting") && warnings.contains("did not stop in time"), "{warnings}");
@@ -240,8 +240,8 @@ async fn new_does_not_reset_a_different_session_while_waiting() {
             A.busy = function() return BUSY end
             A.abort = function() BUSY = false end
             CM:run(nil, "/new")
-            S:new(nil)
-            CHANGED_ID = S:info(nil).id
+            S:new()
+            CHANGED_ID = S:info().id
             C:emit("agent/end", {})"#,
         )
         .await;
@@ -250,7 +250,7 @@ async fn new_does_not_reset_a_different_session_while_waiting() {
             async move { notices(&h).await.contains("active session changed") }
         })
         .await;
-        assert!(eval::<bool>(&h, "return S:info(nil).id == CHANGED_ID").await);
+        assert!(eval::<bool>(&h, "return S:info().id == CHANGED_ID").await);
         h.shutdown().await;
     })
     .await
@@ -267,10 +267,10 @@ async fn new_cancels_and_drains_a_running_side_request_before_switching() {
         global(&h, "L", h.service_table("llm").unwrap());
         global(&h, "U", h.service_table("usage").unwrap());
         h.prompt("old session", json!({})).await.unwrap();
-        let (old_id, old_path): (String, String) = eval(&h, "return S:info(nil).id, S:info(nil).path").await;
+        let (old_id, old_path): (String, String) = eval(&h, "return S:info().id, S:info().path").await;
         exec(&h, r#"
             SIDE_STARTED, SIDE_DONE, SIDE_CANCELLED = false, false, false
-            L:register_provider(C, {
+            L:register_provider({
                 name = "sideprobe", is_configured = function() return true end,
                 models = { { id = "m", name = "Side Probe", context_window = 100000, max_output = 4096 } },
                 stream = function(req)
@@ -282,7 +282,7 @@ async fn new_cancels_and_drains_a_running_side_request_before_switching() {
                 end,
             })
             mare.task.spawn(function()
-                L:complete(nil, { model = L:resolve(nil, "sideprobe/m"), purpose = "btw",
+                L:complete({ model = L:resolve("sideprobe/m"), purpose = "btw",
                     messages = { { role = "user", content = { { type = "text", text = "side question" } } } }, tools = {} })
                 SIDE_DONE = true
             end)"#).await;
@@ -291,18 +291,18 @@ async fn new_cancels_and_drains_a_running_side_request_before_switching() {
             async move { eval::<bool>(&h, "return SIDE_STARTED").await }
         }).await;
         exec(&h, r#"CM:run(nil, "/new")"#).await;
-        let id_during: String = eval(&h, "return S:info(nil).id").await;
+        let id_during: String = eval(&h, "return S:info().id").await;
         assert_eq!(id_during, old_id, "the old session must remain until the side request is drained");
         global(&h, "OLD_ID", old_id);
         wait_until(5, "side request drains and session changes", || {
             let h = h.clone();
-            async move { eval::<bool>(&h, "return SIDE_DONE and S:info(nil).id ~= OLD_ID").await }
+            async move { eval::<bool>(&h, "return SIDE_DONE and S:info().id ~= OLD_ID").await }
         }).await;
         let (cancelled, side): (bool, i64) = eval(&h, "return SIDE_CANCELLED, U:totals().side_requests").await;
         assert!(cancelled, "the old session's side request must receive cancellation");
         assert_eq!(side, 0, "late old-session usage must not enter new session totals");
         h.prompt("new session", json!({})).await.unwrap();
-        let new_path: String = eval(&h, "return S:info(nil).path").await;
+        let new_path: String = eval(&h, "return S:info().path").await;
         h.shutdown().await;
         let old_log = std::fs::read_to_string(old_path).unwrap();
         let new_log = std::fs::read_to_string(new_path).unwrap();
@@ -323,10 +323,10 @@ async fn direct_session_switches_drain_side_requests_before_closing_the_old_log(
             global(&h, "U", h.service_table("usage").unwrap());
             global(&h, "TARGET", target.to_string_lossy().to_string());
             h.prompt("old session", json!({})).await.unwrap();
-            let (old_id, old_path): (String, String) = eval(&h, "return S:info(nil).id, S:info(nil).path").await;
+            let (old_id, old_path): (String, String) = eval(&h, "return S:info().id, S:info().path").await;
             exec(&h, r#"
                 SIDE_STARTED, SIDE_DONE, SIDE_CANCELLED = false, false, false
-                L:register_provider(C, {
+                L:register_provider({
                     name = "sideprobe", is_configured = function() return true end,
                     models = { { id = "m", name = "Side Probe", context_window = 100000, max_output = 4096 } },
                     stream = function(req)
@@ -338,7 +338,7 @@ async fn direct_session_switches_drain_side_requests_before_closing_the_old_log(
                     end,
                 })
                 mare.task.spawn(function()
-                    L:complete(nil, { model = L:resolve(nil, "sideprobe/m"), purpose = "btw",
+                    L:complete({ model = L:resolve("sideprobe/m"), purpose = "btw",
                         messages = { { role = "user", content = { { type = "text", text = "side question" } } } }, tools = {} })
                     SIDE_DONE = true
                 end)"#).await;
@@ -347,14 +347,14 @@ async fn direct_session_switches_drain_side_requests_before_closing_the_old_log(
                 async move { eval::<bool>(&h, "return SIDE_STARTED").await }
             }).await;
             let command = match action {
-                "new" => "S:new(nil)",
-                "load" => "S:load(nil, TARGET)",
-                "fork" => "S:fork(nil, nil, true)",
+                "new" => "S:new()",
+                "load" => "S:load(TARGET)",
+                "fork" => "S:fork(nil, true)",
                 _ => unreachable!(),
             };
             exec(&h, command).await;
             let (id, done, cancelled, side): (String, bool, bool, i64) =
-                eval(&h, "return S:info(nil).id, SIDE_DONE, SIDE_CANCELLED, U:totals().side_requests").await;
+                eval(&h, "return S:info().id, SIDE_DONE, SIDE_CANCELLED, U:totals().side_requests").await;
             assert_ne!(id, old_id, "{action}");
             assert!(done && cancelled, "{action}: side request must be cancelled and drained");
             assert_eq!(side, if action == "fork" { 1 } else { 0 }, "{action}");
@@ -383,23 +383,23 @@ async fn new_cancels_running_compaction_before_switching() {
         global(&h, "L", h.service_table("llm").unwrap());
         h.prompt("first question", json!({})).await.unwrap();
         h.prompt("second question", json!({})).await.unwrap();
-        let (old_id, old_path): (String, String) = eval(&h, "return S:info(nil).id, S:info(nil).path").await;
+        let (old_id, old_path): (String, String) = eval(&h, "return S:info().id, S:info().path").await;
         global(&h, "OLD_ID", old_id.clone());
         exec(&h, r#"CM:run(nil, "/compact")"#).await;
         wait_until(5, "compaction side request", || {
             let h = h.clone();
-            async move { eval::<bool>(&h, "return K:busy() and L:side_requests_pending(nil, OLD_ID)").await }
+            async move { eval::<bool>(&h, "return K:busy() and L:side_requests_pending(OLD_ID)").await }
         })
         .await;
         exec(&h, r#"CM:run(nil, "/new")"#).await;
         wait_until(5, "compaction stops before the session switch", || {
             let h = h.clone();
-            async move { eval::<bool>(&h, "return not K:busy() and S:info(nil).id ~= OLD_ID").await }
+            async move { eval::<bool>(&h, "return not K:busy() and S:info().id ~= OLD_ID").await }
         })
         .await;
         let old_log = std::fs::read_to_string(old_path).unwrap();
         assert!(!old_log.contains("\"type\":\"compaction\""), "cancelled compaction must not commit: {old_log}");
-        assert_eq!(eval::<i64>(&h, "return #A:messages(nil)").await, 0, "new session starts empty");
+        assert_eq!(eval::<i64>(&h, "return #A:messages()").await, 0, "new session starts empty");
         h.shutdown().await;
     })
     .await
@@ -449,10 +449,10 @@ async fn new_refuses_to_switch_when_a_side_request_ignores_cancellation() {
         global(&h, "L", h.service_table("llm").unwrap());
         global(&h, "U", h.service_table("usage").unwrap());
         h.prompt("old session", json!({})).await.unwrap();
-        let old_id: String = eval(&h, "return S:info(nil).id").await;
+        let old_id: String = eval(&h, "return S:info().id").await;
         exec(&h, r#"
             SIDE_STARTED, SIDE_DONE = false, false
-            L:register_provider(C, {
+            L:register_provider({
                 name = "slow-side", is_configured = function() return true end,
                 models = { { id = "m", name = "Slow Side", context_window = 100000, max_output = 4096 } },
                 stream = function()
@@ -463,7 +463,7 @@ async fn new_refuses_to_switch_when_a_side_request_ignores_cancellation() {
                 end,
             })
             mare.task.spawn(function()
-                L:complete(nil, { model = L:resolve(nil, "slow-side/m"), purpose = "btw",
+                L:complete({ model = L:resolve("slow-side/m"), purpose = "btw",
                     messages = { { role = "user", content = { { type = "text", text = "side question" } } } }, tools = {} })
                 SIDE_DONE = true
             end)"#).await;
@@ -476,13 +476,13 @@ async fn new_refuses_to_switch_when_a_side_request_ignores_cancellation() {
             let h = h.clone();
             async move { notices(&h).await.contains("side requests did not stop in time") }
         }).await;
-        assert_eq!(eval::<String>(&h, "return S:info(nil).id").await, old_id);
+        assert_eq!(eval::<String>(&h, "return S:info().id").await, old_id);
         wait_until(5, "the late side result", || {
             let h = h.clone();
             async move { eval::<bool>(&h, "return SIDE_DONE").await }
         }).await;
         assert_eq!(eval::<i64>(&h, "return U:totals().side_requests").await, 1);
-        assert_eq!(eval::<String>(&h, "return S:info(nil).id").await, old_id);
+        assert_eq!(eval::<String>(&h, "return S:info().id").await, old_id);
         h.shutdown().await;
     }).await
 }
@@ -494,15 +494,15 @@ async fn reloading_current_session_accepts_an_equivalent_path_spelling() {
         let h = env.host().faux(json!([{ "text": "answer" }])).build().await;
         expose(&h);
         h.prompt("question", json!({})).await.unwrap();
-        let path: String = eval(&h, "return S:info(nil).path").await;
+        let path: String = eval(&h, "return S:info().path").await;
         let path = std::path::Path::new(&path);
         let alias = format!("{}/./{}", path.parent().unwrap().display(), path.file_name().unwrap().to_string_lossy());
         global(&h, "ALIAS_PATH", alias);
         let (ok, error, count): (bool, String, i64) = eval(
             &h,
             r#"
-            local ok, err = pcall(S.load, S, nil, ALIAS_PATH)
-            return ok, tostring(err), #A:messages(nil)
+            local ok, err = pcall(S.load, S, ALIAS_PATH)
+            return ok, tostring(err), #A:messages()
         "#,
         )
         .await;
@@ -521,16 +521,16 @@ async fn cancelled_new_during_side_request_drain_releases_switch_lease() {
         expose(&h);
         global(&h, "L", h.service_table("llm").unwrap());
         h.prompt("BEFORE", json!({})).await.unwrap();
-        let (id, path): (String, String) = eval(&h, "return S:info(nil).id, S:info(nil).path").await;
+        let (id, path): (String, String) = eval(&h, "return S:info().id, S:info().path").await;
         let (finished, switching, after): (bool, bool, String) = eval(
             &h,
             r#"
             local pending, cancel = L.side_requests_pending, L.cancel_side_requests
             L.side_requests_pending = function() return true end
             L.cancel_side_requests = function() end
-            local finished = mare.task.timeout(40, function() S:new(nil) end)
+            local finished = mare.task.timeout(40, function() S:new() end)
             L.side_requests_pending, L.cancel_side_requests = pending, cancel
-            return finished, S:switching(nil), S:info(nil).id
+            return finished, S:switching(), S:info().id
         "#,
         )
         .await;

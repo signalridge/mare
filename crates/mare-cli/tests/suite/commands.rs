@@ -61,10 +61,10 @@ async fn arguments_are_trimmed_and_idle_only_commands_wait_for_the_turn() {
                 .await;
         assert!(err.contains("availability"), "{err}");
         // while a turn runs: refused with a notice; afterwards it runs
-        exec(&h, r#"mare.task.spawn(function() A:prompt(nil, "hi") end)"#).await;
+        exec(&h, r#"mare.task.spawn(function() A:prompt("hi") end)"#).await;
         wait_until(WAIT_SECS, "the turn to start", || {
             let h = h.clone();
-            async move { eval::<bool>(&h, "return A:busy(nil)").await }
+            async move { eval::<bool>(&h, "return A:busy()").await }
         })
         .await;
         exec(&h, r#"CM:run(nil, "/probe now")"#).await;
@@ -108,7 +108,7 @@ async fn session_commands_need_the_session_store_and_no_session_never_writes_a_s
         }
         // the session service refuses a load on its own (pickers, plugins calling it directly)
         let err: String =
-            eval(&h, &format!("local ok, e = pcall(S.load, S, nil, {:?}) return tostring(e)", path.to_str().unwrap())).await;
+            eval(&h, &format!("local ok, e = pcall(S.load, S, {:?}) return tostring(e)", path.to_str().unwrap())).await;
         assert!(err.contains("--no-session"), "{err}");
         // completion keeps the command, dimmed
         let menu = h.bail_json("input/complete", json!({ "token": "/resu", "start": 0, "line_index": 0 })).await;
@@ -143,7 +143,7 @@ async fn session_commands_need_the_session_store_and_no_session_never_writes_a_s
         // -c under --no-session: an error, the file untouched
         let h = env.host().faux(json!([])).args(json!({ "no_session": true, "continue": true })).build().await;
         expose(&h);
-        let err: String = eval(&h, "return S:info(nil).resume_error or ''").await;
+        let err: String = eval(&h, "return S:info().resume_error or ''").await;
         assert!(err.contains("--no-session"), "{err}");
         h.shutdown().await;
         assert_eq!(std::fs::read(&path).unwrap(), before, "-c --no-session leaves the file alone");
@@ -280,7 +280,7 @@ async fn usage_is_recounted_per_session_and_subscriptions_are_not_billed() {
         assert_eq!(before, 1);
         // in-process resume: the other session's numbers, without this one's
         global(&h, "P", path.to_string_lossy().to_string());
-        exec(&h, "S:load(nil, P)").await;
+        exec(&h, "S:load(P)").await;
         let (input, req): (u64, u64) = eval(&h, "local t = U:totals() return t.input, t.requests").await;
         assert_eq!((input, req), (4000, 2), "nothing carried over from the session before");
         // a compaction summary request reported by llm counts (outside the conversation)
@@ -289,7 +289,7 @@ async fn usage_is_recounted_per_session_and_subscriptions_are_not_billed() {
         let (input, side): (u64, u64) = eval(&h, "local t = U:totals() return t.input, t.side_requests").await;
         assert_eq!((input, side), (4050, 1));
         // a new session starts at 0
-        exec(&h, "S:new(nil)").await;
+        exec(&h, "S:new()").await;
         let req: u64 = eval(&h, "return U:totals().requests").await;
         assert_eq!(req, 0);
         // subscription-only: not "$0.0000"
@@ -332,7 +332,7 @@ async fn context_shows_the_summary_free_space_and_warns_over_the_window() {
         global(&h, "CM", h.service_table("commands").unwrap());
         exec(
             &h,
-            r#"A:set_messages(nil, {
+            r#"A:set_messages({
                  { role = "user", compaction = true, summary = "s",
                    content = { { type = "text", text = string.rep("summary ", 500) } } },
                  { role = "user", content = { { type = "text", text = "question" } } } })"#,
@@ -353,7 +353,7 @@ async fn context_shows_the_summary_free_space_and_warns_over_the_window() {
         // over the window: a warning row
         exec(
             &h,
-            r#"A:set_messages(nil, { { role = "user", content = { { type = "text", text = string.rep("x", 480000) } } } })"#,
+            r#"A:set_messages({ { role = "user", content = { { type = "text", text = string.rep("x", 480000) } } } })"#,
         )
         .await;
         let over: i64 = eval(&h, r#"return CM:get(nil, "context").run("").over"#).await;
@@ -449,7 +449,7 @@ async fn review_runs_a_read_only_session_over_uncommitted_changes_or_a_commit() 
             text.contains("+two") && text.contains("brand-new.txt") && text.contains("+untracked content"),
             "{text}"
         );
-        let msgs: usize = eval(&h, "return #A:messages(nil)").await;
+        let msgs: usize = eval(&h, "return #A:messages()").await;
         assert_eq!(msgs, 0, "the review isn't added to the conversation");
         let head = fixture_git(&env.cwd).args(["rev-parse", "HEAD"]).output().unwrap();
         let sha = String::from_utf8_lossy(&head.stdout).trim().to_string();

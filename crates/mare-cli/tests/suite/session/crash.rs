@@ -383,7 +383,7 @@ async fn resuming_a_crash_mid_tool_persists_the_missing_results_once() {
         let h = env.host().build().await;
         expose(&h);
         global(&h, "P", path.to_string_lossy().to_string());
-        let interrupted: bool = eval(&h, "S.load(S, nil, P) return A:interrupted(nil)").await;
+        let interrupted: bool = eval(&h, "S.load(S, nil, P) return A:interrupted()").await;
         assert!(interrupted, "the turn can be continued from the written results");
         h.shutdown().await;
         let r = results(&path);
@@ -401,7 +401,7 @@ async fn resuming_a_crash_mid_tool_persists_the_missing_results_once() {
         let _: bool = eval(&h, "S.load(S, nil, P) return true").await;
         assert_eq!(results(&path).len(), 2, "a second resume adds nothing: {:?}", results(&path));
         let (ok, err): (bool, String) =
-            eval(&h, "local ok, err = pcall(S.fork, S, nil, nil, true) return ok, tostring(err)").await;
+            eval(&h, "local ok, err = pcall(S.fork, S, nil, true) return ok, tostring(err)").await;
         assert!(!ok && err.contains("no recorded completed turn"), "{err}");
         h.shutdown().await;
     })
@@ -425,7 +425,7 @@ async fn a_clean_close_is_told_from_a_crash_on_resume() {
         let h = env.host().faux(json!([{ "text": "a" }])).build().await;
         expose(&h);
         h.prompt("hi", json!({})).await.unwrap();
-        let path: String = eval(&h, "return S:info(nil).path").await;
+        let path: String = eval(&h, "return S:info().path").await;
         h.shutdown().await;
         let lines =
             |p: &str| -> Vec<String> { std::fs::read_to_string(p).unwrap().lines().map(String::from).collect() };
@@ -440,7 +440,7 @@ async fn a_clean_close_is_told_from_a_crash_on_resume() {
         let h = env.host().faux(json!([])).resume().build().await;
         expose(&h);
         let (crashed, attempt): (bool, i64) =
-            eval(&h, "local p = A:pending_request(nil) return S:info(nil).crashed == true, p and p.attempt or -1")
+            eval(&h, "local p = A:pending_request() return S:info().crashed == true, p and p.attempt or -1")
                 .await;
         assert!(!crashed);
         assert_eq!(attempt, 1, "a clean shutdown doesn't count the attempt");
@@ -453,14 +453,14 @@ async fn a_clean_close_is_told_from_a_crash_on_resume() {
         let h = env.host().faux(json!([])).resume().build().await;
         expose(&h);
         let (crashed, attempt): (bool, i64) =
-            eval(&h, "local p = A:pending_request(nil) return S:info(nil).crashed == true, p and p.attempt or -1")
+            eval(&h, "local p = A:pending_request() return S:info().crashed == true, p and p.attempt or -1")
                 .await;
         assert!(crashed, "no clean close after the last open");
         assert_eq!(attempt, 2, "a crash counts the attempt");
         // the markers stay out of the tree (never copied into a fork)
         let n: i64 = eval(
             &h,
-            r#"local n = 0 for _, e in ipairs(S:entries(nil)) do if e.type == "state" then n = n + 1 end end return n"#,
+            r#"local n = 0 for _, e in ipairs(S:entries()) do if e.type == "state" then n = n + 1 end end return n"#,
         )
         .await;
         assert_eq!(n, 0);
@@ -492,7 +492,7 @@ async fn a_clean_close_mid_request_counts_no_crash() {
         };
         let h = env.host().faux(json!([{ "text": "x".repeat(40_000), "delay_ms": 10 }])).build().await;
         expose(&h);
-        exec(&h, r#"mare.task.spawn(function() A:prompt(nil, "go") end)"#).await;
+        exec(&h, r#"mare.task.spawn(function() A:prompt("go") end)"#).await;
         wait_until(10, "the request in flight", || {
             let g = guard.clone();
             async move { inflight(&g).iter().any(|e| e.1) }
@@ -520,9 +520,9 @@ async fn a_clean_close_mid_request_counts_no_crash() {
                mare.crash.begin = function(fp) local n = orig(fp) FP, CRASHES = fp, n return n end"#,
         )
         .await;
-        let pending: String = eval(&h, "local p = A:pending_request(nil) return p and ('req:' .. p.id) or ''").await;
+        let pending: String = eval(&h, "local p = A:pending_request() return p and ('req:' .. p.id) or ''").await;
         assert_eq!(pending, id, "the interrupted request is picked up");
-        let res: String = eval(&h, "local r = A:continue(nil) return tostring(r.error)").await;
+        let res: String = eval(&h, "local r = A:continue() return tostring(r.error)").await;
         assert_eq!(res, "nil");
         let (fp, crashes): (String, i64) = eval(&h, "return FP, CRASHES").await;
         assert_eq!(fp, id);
