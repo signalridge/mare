@@ -316,24 +316,26 @@ async fn initial_handoff_failure_surfaces_as_rejected_and_does_not_emit_finished
             C.cordis:on('session/transition-finished', function(ev) FINISHED_EV = ev end)
             C.cordis:on('session/transition-failed', function(ev) FAILED_EV = ev end)
 
-            local orig_prompt = C.agent.prompt
-            C.agent.prompt = function()
+            -- the seam: a method replaced on the published agent service is what every caller,
+            -- the provider's own calls included, runs (mare_lib.service)
+            local orig_prompt = A.prompt
+            A.prompt = function()
                 return { error = 'provider unavailable', not_sent = true }
             end
 
-            local info = C.cordis:get("session"):info()
-            local res = C.cordis:get("session"):transition({
+            local info = S:info()
+            local res = S:transition({
                 mode = 'new',
                 initial = { kind = 'input', content = 'implement plan', source = 'handoff' },
             }, { session_id = info.id, generation = info.generation })
 
-            C.agent.prompt = orig_prompt
+            A.prompt = orig_prompt
             assert(res.status == 'rejected', tostring(res.status))
             assert(tostring(res.error):find('provider unavailable', 1, true), tostring(res.error))
             assert(COMMITTED_EV ~= nil and COMMITTED_EV.has_initial == true)
             assert(FINISHED_EV == nil, 'transition-finished must not fire on initial failure')
             assert(FAILED_EV ~= nil and FAILED_EV.status == 'rejected')
-            local recs = C.cordis:get("session"):records('session/transition-initial')
+            local recs = S:records('session/transition-initial')
             assert(#recs == 2 and recs[1].status == 'pending' and recs[2].status == 'failed', 'expected durable pending -> failed records')
         "#,
         )
