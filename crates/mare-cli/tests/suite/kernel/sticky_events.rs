@@ -3,6 +3,7 @@
 //! with the same arguments; after that (a plugin a /reload restarts or adds) nothing is replayed,
 //! as on the old path (Fable batch 11).
 
+use super::{kernel, src};
 use crate::common::*;
 
 const LATE_NATIVE: &str = r#"return { name = "late-native", cordis = true, apply = function(ctx)
@@ -41,6 +42,44 @@ end }"#,
         let seen: Vec<String> = eval(&h, "return mare._late_native").await;
         h.shutdown().await;
         assert!(seen.is_empty(), "no replay after the deferred start: {seen:?}");
+    })
+    .await
+}
+
+/// The deferred native listener receives the arguments of the earlier app/ready emission.
+#[tokio::test]
+async fn a_deferred_native_listener_receives_the_app_ready_payload_once() {
+    local(async {
+        let k = kernel();
+        let def = k
+            .load_def(&src(
+                "deferred-native-payload",
+                r#"return { name = "deferred-native-payload", cordis = true, startup = "deferred", apply = function(ctx)
+  mare._deferred_native_payload = {}
+  ctx:on("app/ready", function(ev)
+    table.insert(mare._deferred_native_payload, "app/ready:" .. tostring(ev and ev.marker))
+  end)
+end }"#,
+            ))
+            .unwrap();
+        k.set_defs(vec![def]);
+        k.start().await.unwrap();
+        assert!(k.deferred_waiting("deferred-native-payload"), "the listener must not be registered yet");
+        k.emit_json("app/ready", serde_json::json!({ "marker": 9 })).await;
+        let start_deferred = k
+            .lua()
+            .load(
+                r#"local booted = require("mare_kernel.test").boot()
+                   booted.loader():start_deferred():await()
+                   booted.end_sticky()"#,
+            )
+            .into_function()
+            .unwrap();
+        mare_shared::lua::call_async::<()>(k.lua(), &start_deferred, ()).await.unwrap();
+        let seen: Vec<String> = k.lua().load("return mare._deferred_native_payload").eval().unwrap();
+        let problems = k.problems();
+        k.shutdown().await;
+        assert_eq!(seen, ["app/ready:9"], "the replay carried the payload once: {problems:?}");
     })
     .await
 }
