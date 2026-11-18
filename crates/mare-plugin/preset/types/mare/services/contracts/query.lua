@@ -47,7 +47,8 @@ return {
 				result = boolean,
 			},
 			call = {
-				doc = "Run an in-process query operation inside an ephemeral-read-only sandbox. "
+				doc = "Run an in-process query operation inside an ephemeral-read-only sandbox "
+					.. "(no active outer execution context is required; an active one preserves its cwd). "
 					.. "Lua callers may pass `cancel`, a function returning their cancel token.",
 				expose = "both",
 				access = "peer",

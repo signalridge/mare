@@ -38,13 +38,6 @@ impl Host {
         Ok(mare_binding::exec_ctx::run_host_query(self.lua(), &self.cwd, f, a).await?)
     }
 
-    /// Call `service:method(...)` with the root ctx as caller inside an `ephemeral-read-only`
-    /// frozen execution context (read-only, no network).
-    pub async fn call_service_ephemeral(&self, service: &str, method: &str, args: MultiValue) -> Result<MultiValue> {
-        let (f, a) = self.resolve_service_call(service, method, args)?;
-        Ok(mare_binding::exec_ctx::run_host_ephemeral_query(self.lua(), &self.cwd, f, a).await?)
-    }
-
     fn json(&self, v: &serde_json::Value) -> Result<Value> {
         Ok(mare_shared::lua::json_to_lua(self.lua(), v)?)
     }

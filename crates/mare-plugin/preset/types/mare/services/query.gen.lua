@@ -5,7 +5,7 @@
 ---@class mare.QueryService
 local M = {}
 
---- Run an in-process query operation inside an ephemeral-read-only sandbox. Lua callers may pass `cancel`, a function returning their cancel token.
+--- Run an in-process query operation inside an ephemeral-read-only sandbox (no active outer execution context is required; an active one preserves its cwd). Lua callers may pass `cancel`, a function returning their cancel token.
 ---@param operation string
 ---@param arguments table<string, any>
 ---@param opts? {provider?: string, cancel?: (fun(): mare.Token|nil)}

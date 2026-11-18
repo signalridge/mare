@@ -165,29 +165,6 @@ pub async fn run_host_query(
     exec_ctx::scoped_call(lua, Some(frozen), f, args)?.await
 }
 
-/// Run `f(args...)` in an `ephemeral-read-only` frozen execution context for `cwd` (read-only, no network).
-pub async fn run_host_ephemeral_query(
-    lua: &Lua,
-    cwd: &std::path::Path,
-    f: mlua::Function,
-    args: mlua::MultiValue,
-) -> mlua::Result<mlua::MultiValue> {
-    crate::exec_gate::check_unpoisoned(lua)?;
-    let ctx = mare_shared::lua::json_to_lua(
-        lua,
-        &serde_json::json!({
-            "cwd": cwd.to_string_lossy(),
-            "lifetime": "ephemeral-read-only",
-            "sandbox": { "level": "read-only", "network": false, "accept_partial": [] }
-        }),
-    )?
-    .as_table()
-    .expect("context object")
-    .clone();
-    let frozen = freeze(lua, ctx)?;
-    exec_ctx::scoped_call(lua, Some(frozen), f, args)?.await
-}
-
 /// The documented exception to journal admission (types/mare/proc.lua, `mare.exec.run`): a
 /// `lifetime = "ephemeral-read-only"` run whose own sandbox is an explicit read-only policy with
 /// every network blocked (and no raw profile) needs no durable start — it can change nothing a
@@ -701,18 +678,6 @@ mod tests {
         assert!(!lua.globals().get::<bool>("CLOSED").unwrap());
         drop(call);
         assert_closed(&lua, None);
-    }
-
-    #[test]
-    fn cancelled_host_ephemeral_query_closes_nested_scope() {
-        let lua = Lua::new();
-        let f = nested_pending(&lua);
-        let mut call = Box::pin(super::run_host_ephemeral_query(&lua, std::path::Path::new("/"), f, MultiValue::new()));
-        assert!(call.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending());
-        assert!(lua.globals().get::<bool>("STARTED").unwrap());
-        assert!(!lua.globals().get::<bool>("CLOSED").unwrap());
-        drop(call);
-        assert_closed(&lua, Some("ephemeral-read-only"));
     }
 
     #[test]

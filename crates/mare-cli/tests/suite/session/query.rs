@@ -584,3 +584,156 @@ fn query_contract_validates_params_wraps_providers_and_preserves_error_codes() {
     c.call("shutdown", json!({}), |_| json!(null));
     let _ = child.wait();
 }
+
+fn spawn_query_probe_rpc(
+    dir: &std::path::Path,
+    plugin_source: &str,
+) -> (std::process::Child, LineRpc<BufReader<std::process::ChildStdout>, std::process::ChildStdin>) {
+    let home = dir.join("home");
+    let work = dir.join("work");
+    let plug = home.join("config/plugins/query-rpc-probe");
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::create_dir_all(&plug).unwrap();
+    std::fs::write(plug.join("init.lua"), plugin_source).unwrap();
+    let script = dir.join("faux.json");
+    std::fs::write(&script, "[]").unwrap();
+    std::fs::write(home.join("config/init.lua"), "mare.setup { model = \"faux/echo\" }\n").unwrap();
+
+    let mut child = mare_cmd()
+        .args(["-C", work.to_str().unwrap(), "--yolo", "--rpc"])
+        .env("MARE_HOME", &home)
+        .env("MARE_FAUX_SCRIPT", &script)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .unwrap();
+    let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    c.call("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    (child, c)
+}
+
+#[test]
+fn remote_query_call_cancel_cancels_provider_token_and_clears_active() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut child, mut c) = spawn_query_probe_rpc(
+        dir.path(),
+        r#"
+return {
+	name = "query-rpc-probe",
+	inject = { "query", "commands" },
+	apply = function(ctx)
+		local weak = setmetatable({}, { __mode = "v" })
+		local captured_token
+		local started_tx, started_rx = mare.task.channel()
+		ctx.query:register("probe-cancel", {
+			source = { capability = "in-process" },
+			operations = {
+				["probe.wait_cancel"] = function(_, opts)
+					captured_token = opts.cancel
+					weak.token = opts.cancel
+					started_tx:send(true)
+					opts.cancel:wait()
+					return {}
+				end,
+				["probe.inspect_cancel"] = function()
+					local was_cancelled = captured_token ~= nil and captured_token:is_cancelled()
+					captured_token = nil
+					collectgarbage("collect")
+					collectgarbage("collect")
+					return {
+						was_cancelled = was_cancelled,
+						active_cleared = weak.token == nil,
+					}
+				end,
+			},
+		})
+		ctx.commands:register("probe-await-cancel-start", {
+			run = function()
+				assert(started_rx:recv(), "probe.wait_cancel never started")
+			end,
+		})
+	end,
+}
+"#,
+    );
+
+    let cancel_req = c.request("query.call", json!({ "operation": "probe.wait_cancel", "arguments": {} }));
+    let start_cmd = c.call("command.run", json!({ "text": "/probe-await-cancel-start" }), |_| json!(null));
+    assert!(start_cmd.get("error").is_none(), "{start_cmd}");
+    c.notify("$/cancelRequest", json!({ "id": cancel_req }));
+    let cancelled_reply = c.wait(cancel_req, |_| json!(null));
+    assert_eq!(cancelled_reply["error"]["data"]["code"], json!("cancelled"), "{cancelled_reply}");
+
+    let inspect =
+        c.call("query.call", json!({ "operation": "probe.inspect_cancel", "arguments": {} }), |_| json!(null));
+    assert_eq!(inspect["result"]["was_cancelled"], json!(true), "{inspect}");
+    assert_eq!(inspect["result"]["active_cleared"], json!(true), "{inspect}");
+
+    c.call("shutdown", json!({}), |_| json!(null));
+    let _ = child.wait();
+}
+
+#[test]
+fn remote_query_call_returns_provider_changed_when_unregistered_mid_call() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut child, mut c) = spawn_query_probe_rpc(
+        dir.path(),
+        r#"
+return {
+	name = "query-rpc-probe",
+	inject = { "query", "commands" },
+	apply = function(ctx)
+		local started_tx, started_rx = mare.task.channel()
+		local unblock_tx, unblock_rx = mare.task.channel()
+		local saw_drop_cancel = false
+		local release_replace
+		release_replace = ctx.query:register("probe-replace", {
+			source = { capability = "in-process" },
+			operations = {
+				["probe.block_replace"] = function(_, opts)
+					started_tx:send(true)
+					assert(unblock_rx:recv(), "unblock signal lost")
+					saw_drop_cancel = opts.cancel:is_cancelled()
+					return { ok = true }
+				end,
+			},
+		})
+		ctx.query:register("probe-inspector", {
+			source = { capability = "in-process" },
+			operations = {
+				["probe.inspect_drop"] = function()
+					return { saw_drop_cancel = saw_drop_cancel }
+				end,
+			},
+		})
+		ctx.commands:register("probe-await-block-start", {
+			run = function()
+				assert(started_rx:recv(), "probe.block_replace never started")
+			end,
+		})
+		ctx.commands:register("probe-drop-and-unblock", {
+			run = function()
+				release_replace()
+				unblock_tx:send(true)
+			end,
+		})
+	end,
+}
+"#,
+    );
+
+    let replace_req = c.request("query.call", json!({ "operation": "probe.block_replace", "arguments": {} }));
+    let block_started = c.call("command.run", json!({ "text": "/probe-await-block-start" }), |_| json!(null));
+    assert!(block_started.get("error").is_none(), "{block_started}");
+    let dropped = c.call("command.run", json!({ "text": "/probe-drop-and-unblock" }), |_| json!(null));
+    assert!(dropped.get("error").is_none(), "{dropped}");
+    let changed_reply = c.wait(replace_req, |_| json!(null));
+    assert_eq!(changed_reply["error"]["data"]["code"], json!("query.provider_changed"), "{changed_reply}");
+
+    let inspect = c.call("query.call", json!({ "operation": "probe.inspect_drop", "arguments": {} }), |_| json!(null));
+    assert_eq!(inspect["result"]["saw_drop_cancel"], json!(true), "{inspect}");
+
+    c.call("shutdown", json!({}), |_| json!(null));
+    let _ = child.wait();
+}
