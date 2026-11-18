@@ -41,7 +41,7 @@ local COMPAT_CODES = {
 local function cerebras_overflow_map(raw)
 	local st = raw.status
 	local body_str = tostring(raw.body or raw.raw_message or "")
-	local m = string.lower(tostring(raw.message or ""))
+	local m = string.lower(tostring(raw.raw_message or ""))
 	if (st == 400 or st == 413) and body_str:match("^%s*$") then
 		return { kind = "context_overflow", retryable = false }
 	end

@@ -781,10 +781,7 @@ return function(D)
 		stream = stream,
 		errors = {
 			codes = {
-				subscription_sharing_usage_limit_exceeded = "quota",
-				subscription_sharing_workplace_individual_usage_limit_exceeded = "quota",
 				usage_limit_reached = "usage_limit",
-				model_not_found = "model_not_found",
 				insufficient_quota = {
 					kind = "fatal",
 					retryable = false,

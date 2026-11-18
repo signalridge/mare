@@ -550,6 +550,13 @@ async fn provider_errors_classify_through_one_table() {
                 expect_kind: "context_overflow",
                 expect_retried: false,
             },
+            Sample {
+                model: "cerebras/llama-3.3-70b",
+                route: "/cerebras",
+                resp: Resp::status(400, "400 status code (no body)"),
+                expect_kind: "context_overflow",
+                expect_retried: false,
+            },
             // opencode Go (both routes)
             Sample {
                 model: "opencode-go/glm-5.3-flash",
@@ -562,6 +569,13 @@ async fn provider_errors_classify_through_one_table() {
                 model: "opencode-go/crouton-alpha-free",
                 route: "/gw/openai",
                 resp: Resp::status(429, r#"{"error":{"code":"goUsageLimitError","message":"limit reached"}}"#),
+                expect_kind: "quota",
+                expect_retried: false,
+            },
+            Sample {
+                model: "opencode-go/crouton-alpha-free",
+                route: "/gw/openai",
+                resp: Resp::status(429, r#"{"error":{"code":"subscription_sharing_usage_limit_exceeded","message":"limit reached"}}"#),
                 expect_kind: "quota",
                 expect_retried: false,
             },

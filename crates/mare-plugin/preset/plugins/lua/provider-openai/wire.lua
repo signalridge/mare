@@ -397,6 +397,8 @@ end
 
 M.ERRORS = {
 	codes = {
+		subscription_sharing_usage_limit_exceeded = "quota",
+		subscription_sharing_workplace_individual_usage_limit_exceeded = "quota",
 		model_not_found = "model_not_found",
 		server_is_overloaded = "overloaded",
 		rate_limit_exceeded = "rate_limit",
