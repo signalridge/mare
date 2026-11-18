@@ -11,14 +11,14 @@
 | | |
 |---|---|
 | `ctx:on(event, fn, opts)` |  |
-| `ctx:on_local(event, fn, opts)` | Subscribe only to process-local dispatch; ordinary and RPC hooks cannot receive it. |
-| `ctx:declare_local(event)` | Declare a local producer channel before its first emission. Reclaimed on plugin disposal. |
+| `ctx:on_local(event, fn, opts)` | Same as `on` (legacy name: the process-local channel is gone, ck2-interface §14.12 ②; an event stays in the process by not being on the public event list). |
+| `ctx:declare_local(event)` | No-op (legacy name; see `on_local`). |
 | `ctx:once(event, fn, opts)` | `ctx:on` with `once = true` (Cordis `once`). |
 | `ctx:after(ms, fn)` | Run `fn` once after `ms`; cancelled when the plugin is disposed (Cordis `timer`). Errors are shown in the UI. |
 | `ctx:every(ms, fn)` | Run `fn` every `ms` until it returns false or the plugin is disposed. Errors are shown in the UI (the timer keeps going). |
 | `ctx:emit(event, ...)` |  |
 | `ctx:emit_checked(event, ...)` | Emit in listener order and raise when a listener fails or times out. Uses the policy listener timeout (`timeout_ms = false` allows an interactive wait); `emit` remains best-effort. |
-| `ctx:emit_local(event, ...)` | Local dispatch never forwards process objects or private data to frontend event taps. Listener registration and ordering are shared with the corresponding ordinary dispatch. |
+| `ctx:emit_local(event, ...)` | The `*_local` names are the same dispatch as `emit` & co. (legacy; see `on_local`). |
 | `ctx:emit_checked_local(event, ...)` |  |
 | `ctx:bail_local(event, ...)` |  |
 | `ctx:waterfall_local(event, value, ...)` |  |
@@ -46,6 +46,7 @@
 | `ctx:provides(name)` | Whether the selected provider of `name` is the one this ctx registered. |
 | `ctx:with_service(name, fn)` | Follow a service without depending on it (Cordis `ctx.inject`): `fn(svc, scope)` runs now if the service is available, and again whenever a new provider of it starts (a reload, a shadowing override, a fallback). `svc` is the service bound to `scope`, a child ctx of this one: whatever `fn` registers through `svc` or `scope` is withdrawn when that provider goes away, before the next run, and when this ctx is disposed. This plugin is not reloaded with the provider. `fn` runs synchronously (no yielding; use `scope:spawn` for async work); an error of the first run is raised here, later ones are reported as the plugin's problem. |
 | `ctx:on_dispose(fn)` |  |
+| `ctx:effect(execute, label)` | The Cordis form of a cleanup (ck2-interface §14.5): run `execute` now; the function it returns is called when this plugin unloads (cleanups run in reverse registration order), or earlier through the returned dispose, once. |
 | `ctx:spawn(fn, ...)` |  |
 | `ctx:log(level, msg)` |  |
 | `ctx:reload(name)` |  |
@@ -164,6 +165,8 @@
 | | |
 |---|---|
 | `ctx.context:section(def)` |  |
+| `ctx.context:suppress_runtime(opts)` | Hide the optional runtime-context sections (`runtime = true` and not `required = true`) in the matching layer until the release is called or the caller is disposed; permissions and the sandbox are unchanged. |
+| `ctx.context:preview(model, agent, opts)` | The prompt the live registry would build with the candidate `opts.sections` (without the caller's own sections when `opts.replace`, without the runtime sections when `opts.suppress_runtime`), through the `context/system` post-hook, and each section's place in it. Publishes nothing; a candidate that can't be built (an unknown `{{var}}`, two complete sections) raises here instead of at the next prompt. |
 | `ctx.context:remove(name)` | Hide a section by name in every scope (global and agent-specific) until the caller is disposed; sections registered under that name later stay hidden too. |
 | `ctx.context:variable(name, fn)` | A `{{name}}` for interpolated sections (name: ^[a-z][a-z0-9_]*$), withdrawn when the caller is disposed; registered twice is an error. Built in: model, provider, cwd, os, shell. |
 | `ctx.context:system_prompt(model, agent)` | The assembled prompt (cached per model and agent); raises when it can't be built. `agent` defaults to this VM's own (a sub-agent's label, nil in the main session). |
@@ -272,7 +275,10 @@
 | `ctx.llm:stream(req, sink)` | Retries per SPEC §8.1 (shared classifier; Retry-After over `retry_after_max_ms` fails at once; overloaded at most `overloaded_retries`; ±10% jitter; transport retries on a fresh connection); every provider gets an idle watchdog (`stream_idle_timeout_ms` × effort: high ×2, xhigh ×3, max ×4) and the same budget for response headers; SSE lines / events over `sse_max_line_bytes` / `sse_max_event_bytes` (16 MiB each) are a malformed_response. The provider sees a converted copy of the history (SPEC §5.3.1); a request that crashed mare `crash_limit` times is refused (error_kind crash_limit). `no_fallback`: never answer with `fallback_models` (the agent sets it during a persistence fault, SPEC §3.6 part four); an error `fallback_models` would have answered then carries `fallback_worthy = true`, so a caller running its own fallback order can follow it; `purpose`: reported with `llm/usage` ("agent" for the conversation's own requests, "compact", "title", …; default "other"). |
 | `ctx.llm:constrain_tools(fn)` | Register a final, monotone tool declaration constraint. It is applied once per model request, after `request/build` and before executable binding: the agent's request and each fallback (a new request, rebuilt and constrained again). The retries of one request send that one snapshot, so what the model is told it may call and what its calls may execute never differ; a constraint changed meanwhile applies from the next request. Requests nothing bound (side requests) are constrained on each attempt. The callback receives request metadata and returns nil (no narrowing) or a dense list of allowed tool names; constraints intersect. Returns `remove`; the constraint also ends with the registering plugin. |
 | `ctx.llm:constrain_request(req)` | Apply the registered tool declaration constraints to a request table, returning a constrained copy. |
-| `ctx.llm:classify(err, cancelled)` | The shared error classifier (SPEC §8.1, after pi utils/retry.ts): user cancel → non-retryable limits → retryable → context overflow. |
+| `ctx.llm:readiness(name, def)` | Register a request-readiness step (SPEC §3.6 part six): `order` ascending (llm 10, mcp 20, context 30: mare_lib.READY_ORDER), equal orders in registration order. `prepare(args)` runs before a prompt's first request (awaited, under `timeout_ms` when it is positive; an error stops the request); `ready(args)` votes like a policy voter (the first non-allow decision refuses). The step ends with the registering plugin, or with the returned dispose. |
+| `ctx.llm:prepare_request(args)` | Run every readiness step's `prepare` in order (agent's preflight); the first error is raised. |
+| `ctx.llm:request_ready(args)` | Run every readiness step's `ready` in order; the first non-allow vote, or nil. |
+| `ctx.llm:classify(err, cancelled)` | One request-readiness step (`llm:readiness`). The shared error classifier (SPEC §8.1, after pi utils/retry.ts): user cancel → non-retryable limits → retryable → context overflow. |
 | `ctx.llm:http_error(label, resp, opts)` | An error table for a non-2xx provider response: message/code/type, Retry-After (seconds, HTTP date, retry-after-ms), x-should-retry, context overflow, 413 body too large, 401/403 auth. |
 | `ctx.llm:close_response(resp)` | Close a provider response now (its connection is released at once, not at GC); a response without `close` (a transport plugin's) is left alone. |
 | `ctx.llm:stream_error(label, e, opts)` | A provider's mid-stream error event as an error table classified like an HTTP error: `code`, `type`, `status` go through the same mapping (overflow, quota, rate limit, overloaded, auth). |
@@ -515,6 +521,7 @@
 | `ctx.ui:questions(t)` |  |
 | `ctx.ui:entry_renderer(kind, r)` |  |
 | `ctx.ui:markdown_transform(fn, opts)` |  |
+| `ctx.ui:handler(kind, name, opts, fn)` | An ordered handler of `input/submit` ("submit") or `key/interrupt` ("interrupt"): run in ascending `order` (ties in registration order) before ui's own routing; the first returning true handles the event (§14 ordered chains). Withdrawn with the caller. |
 | `ctx.ui:transform_markdown(text, context)` |  |
 | `ctx.ui:artifact_image(artifact, opts)` | Bind a saved output image to the current session generation. Locator/digest/dimensions remain in history; reads use the same output service, with authorization and digest check. |
 

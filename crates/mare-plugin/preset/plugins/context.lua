@@ -146,9 +146,16 @@ return {
 		D.registry = registry
 
 		--- section{ name, order, text = string|fun(model, info): string?, when = fun(model): boolean,
-		---          tag?, raw?, complete?, interpolate?, scope = nil|"user"|"agent", agent? }
+		---          tag?, raw?, complete?, interpolate?, runtime?, required?, scope = nil|"user"|"agent",
+		---          agent? } -> release (until called or the caller is disposed)
 		function context.section(_, caller, def)
-			registry.section(caller, def)
+			return registry.section(caller, def)
+		end
+		--- suppress_runtime(opts?) -> release: hide the optional runtime-context sections
+		--- (`runtime = true` and not `required = true`) in the matching layer until the release is
+		--- called or the caller is disposed. opts: { scope = "global"|"user"|"agent", agent? }
+		function context.suppress_runtime(_, caller, opts)
+			return registry.suppress_runtime(caller, opts)
 		end
 		--- remove(name): hide a section in every layer until the caller is disposed — sections
 		--- registered later under that name stay hidden too.
@@ -229,6 +236,18 @@ return {
 			text = ctx:waterfall("context/system", text, model) or text
 			cache = { key = key, text = text }
 			return text
+		end
+
+		--- preview(model?, agent?, opts?) -> mare.PromptPreview: the prompt with the candidate
+		--- `opts.sections` (without the caller's own sections when `opts.replace`, without the
+		--- runtime sections when `opts.suppress_runtime`) through the context/system post-hook, and
+		--- each section's place in it; publishes nothing. A candidate that can't be built (an
+		--- unknown {{var}}, two complete sections) raises here.
+		function context.preview(_, caller, model, agent, opts)
+			agent = agent or own_agent
+			return registry.preview(caller, model, agent, opts, function(text)
+				return ctx:waterfall("context/system", text, model) or text
+			end)
 		end
 
 		ctx:on("workspace/changed", function()

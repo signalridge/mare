@@ -16,6 +16,7 @@ return function(D)
 	-- OS and shell (SPEC §2.2), so commands follow the platform's conventions
 	context.section(context, ctx, {
 		name = "environment",
+		runtime = true, -- a runtime fact: context:suppress_runtime hides it
 		order = 10001,
 		interpolate = false,
 		text = function()
@@ -41,6 +42,7 @@ return function(D)
 	})
 	context.section(context, ctx, {
 		name = "cwd",
+		runtime = true, -- a runtime fact: context:suppress_runtime hides it
 		order = 10000,
 		interpolate = false,
 		text = function()

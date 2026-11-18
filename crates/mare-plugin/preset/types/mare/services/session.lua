@@ -151,7 +151,24 @@ function StatusService:get() end
 ---@class mare.ContextService
 local ContextService = {}
 ---@param def mare.PromptSection
+---@return fun() release idempotent: withdraws this section (also when the caller is disposed)
 function ContextService:section(def) end
+--- Hide the optional runtime-context sections (`runtime = true` and not `required = true`) in the
+--- matching layer until the release is called or the caller is disposed; permissions and the
+--- sandbox are unchanged.
+---@param opts? {scope?: "global"|"user"|"agent", agent?: string}
+---@return fun() release idempotent
+function ContextService:suppress_runtime(opts) end
+--- The prompt the live registry would build with the candidate `opts.sections` (without the
+--- caller's own sections when `opts.replace`, without the runtime sections when
+--- `opts.suppress_runtime`), through the `context/system` post-hook, and each section's place in
+--- it. Publishes nothing; a candidate that can't be built (an unknown `{{var}}`, two complete
+--- sections) raises here instead of at the next prompt.
+---@param model? mare.Model
+---@param agent? string
+---@param opts? {sections?: mare.PromptSection[], replace?: boolean, suppress_runtime?: boolean}
+---@return mare.PromptPreview
+function ContextService:preview(model, agent, opts) end
 --- Hide a section by name in every scope (global and agent-specific) until the caller is
 --- disposed; sections registered under that name later stay hidden too.
 ---@param name string
@@ -363,6 +380,30 @@ function UiService:transform_markdown(text, context) end
 ---@field complete? boolean this section is the whole prompt; two active complete sections fail the assembly
 ---@field raw? boolean don't wrap in <tag> tags
 ---@field interpolate? boolean default true: `{{var}}` replaced strictly (an unknown or malformed variable, or one without a value, fails the assembly: the request is "not sent"); file, user and third-party text uses false
+---@field runtime? boolean a runtime-context section (cwd, environment, …): `suppress_runtime` can hide it
+---@field required? boolean a runtime section `suppress_runtime` leaves in place
+
+---@class mare.PromptPreviewSection
+---@field name string
+---@field tag string
+---@field order number
+---@field layer "global"|"user"|"agent"
+---@field owner string
+---@field complete boolean
+---@field raw boolean
+---@field runtime boolean
+---@field required boolean
+---@field candidate boolean one of the preview's `opts.sections`
+---@field active boolean
+---@field preserved boolean whether its rendered text survived the `context/system` post-hook
+---@field shadowed_by? {name: string, layer: "global"|"user"|"agent", owner: string}
+---@field status "active"|"shadowed"|"removed"|"suppressed"|"inactive"|"preempted_by_complete"
+
+---@class mare.PromptPreview
+---@field text string the prompt after the `context/system` post-hook (a complete section's own text)
+---@field complete? string the active complete section's name
+---@field runtime_suppressed boolean
+---@field sections mare.PromptPreviewSection[]
 
 --- True while a session switch is preparing or finishing, or after an indeterminate failure.
 --- Agent providers must reject prompt/continue and defer notification wakes during this interval.

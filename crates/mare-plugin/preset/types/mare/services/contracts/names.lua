@@ -70,6 +70,8 @@ return {
 			"templates",
 			"expand_template",
 			"invalidate",
+			"suppress_runtime",
+			"preview",
 		},
 		optional = {},
 	},

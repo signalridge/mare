@@ -266,3 +266,164 @@ async fn tool_schema_wrappers_follow_their_owners_across_reload() {
         h.shutdown().await;
     }).await
 }
+
+/// `context:section` returns its release: it withdraws exactly that section, once — a later
+/// registration under the same name is not touched by calling it again. Ported from 68032fbb.
+#[tokio::test]
+async fn section_returns_an_exact_idempotent_release() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(&env).await;
+        let (has_s1, gone_s1, has_s2, gone_s2): (bool, bool, bool, bool) = eval(
+            &h,
+            &format!(
+                r#"local release = CX:section({{ name = "ephemeral", text = "FIRST" }})
+                   assert(require("mare_lib").callable(release), "section must return its release")
+                   local before = CX:system_prompt({MODEL})
+                   release()
+                   local after = CX:system_prompt({MODEL})
+                   local release2 = CX:section({{ name = "ephemeral", text = "SECOND" }})
+                   -- a second call of the first release must not remove the newer registration
+                   release()
+                   local with_second = CX:system_prompt({MODEL})
+                   release2()
+                   local after_second = CX:system_prompt({MODEL})
+                   return before:find("FIRST", 1, true) ~= nil,
+                          after:find("FIRST", 1, true) == nil,
+                          with_second:find("SECOND", 1, true) ~= nil,
+                          after_second:find("SECOND", 1, true) == nil"#
+            ),
+        )
+        .await;
+        assert!(has_s1 && gone_s1 && has_s2 && gone_s2, "{has_s1} {gone_s1} {has_s2} {gone_s2}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// `context:suppress_runtime` hides the optional runtime sections (cwd, environment) — a
+/// `required` one stays — until every suppression is released, and only in its layer (an agent's
+/// suppression leaves the main prompt alone). Ported from 68032fbb.
+#[tokio::test]
+async fn suppress_runtime_hides_the_optional_runtime_sections() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(&env).await;
+        let r: (bool, bool, bool, bool, bool, bool, bool) = eval(
+            &h,
+            &format!(
+                r#"CX:section({{ name = "req_rt", text = "REQ_RUNTIME", runtime = true, required = true }})
+                   local before = CX:system_prompt({MODEL})
+                   local d1 = CX:suppress_runtime()
+                   local d2 = CX:suppress_runtime()
+                   local sup = CX:system_prompt({MODEL})
+                   d1()
+                   local still = CX:system_prompt({MODEL})
+                   d2()
+                   local restored = CX:system_prompt({MODEL})
+                   local dw = CX:suppress_runtime({{ scope = "agent", agent = "worker" }})
+                   local worker_text = CX:system_prompt({MODEL}, "worker")
+                   local main_text = CX:system_prompt({MODEL})
+                   dw()
+                   return before:find("<cwd>", 1, true) ~= nil and before:find("<environment>", 1, true) ~= nil,
+                          sup:find("<cwd>", 1, true) == nil and sup:find("<environment>", 1, true) == nil,
+                          sup:find("REQ_RUNTIME", 1, true) ~= nil,
+                          still:find("<cwd>", 1, true) == nil,
+                          restored:find("<cwd>", 1, true) ~= nil,
+                          worker_text:find("<cwd>", 1, true) == nil,
+                          main_text:find("<cwd>", 1, true) ~= nil"#
+            ),
+        )
+        .await;
+        assert!(r.0 && r.1 && r.2 && r.3 && r.4 && r.5 && r.6, "{r:?}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// `context:preview` builds the prompt with candidate sections through the live renderer and the
+/// context/system post-hook, changes nothing, and reports each section's place (shadowed, whether
+/// its text survived the hook); a candidate that can't be built raises at preview time — an
+/// unknown {{var}}, two complete sections. Ported from 68032fbb.
+#[tokio::test]
+async fn preview_builds_candidates_without_publishing_and_reports_each_section() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(&env).await;
+        let r: (bool, bool, bool, bool, bool, bool, bool) = eval(
+            &h,
+            &format!(
+                r#"-- another plugin's live section (a child fiber of the test ctx)
+                   C:plugin({{ name = "other-plugin", apply = function(ctx) OTHER = ctx end }})
+                   while not OTHER do mare.task.sleep(5) end
+                   OTHER:get("context"):section({{ name = "other_sec", text = "OTHER_LIVE" }})
+                   CX:section({{ name = "persona", text = "LIVE_CALLER_PERSONA", scope = "user" }})
+                   local live_before = CX:system_prompt({MODEL})
+                   local p1 = CX:preview({MODEL}, nil, {{
+                       replace = true,
+                       suppress_runtime = true,
+                       sections = {{
+                           {{ name = "persona", text = "CANDIDATE_M={{{{model}}}}", scope = "user" }},
+                           {{ name = "dropped_by_hook", text = "DROP_ME" }},
+                       }},
+                   }})
+                   local live_after = CX:system_prompt({MODEL})
+                   local shadow_found = false
+                   for _, s in ipairs(p1.sections) do
+                       if s.name == "persona" and s.layer == "global" and s.status == "shadowed"
+                           and s.shadowed_by and s.shadowed_by.layer == "user" then
+                           shadow_found = true
+                       end
+                   end
+                   -- the post-hook drops one candidate's text: preserved = false for it
+                   C:on("context/system", function(text)
+                       return (text:gsub("<dropped_by_hook>.-</dropped_by_hook>", "")) .. "\nHOOK_TAIL"
+                   end)
+                   local p2 = CX:preview({MODEL}, nil, {{
+                       replace = true,
+                       sections = {{ {{ name = "dropped_by_hook", text = "DROP_ME" }} }},
+                   }})
+                   local drop_preserved = true
+                   for _, s in ipairs(p2.sections) do
+                       if s.name == "dropped_by_hook" then
+                           drop_preserved = s.preserved
+                       end
+                   end
+                   local p3 = CX:preview({MODEL}, nil, {{
+                       replace = true,
+                       sections = {{ {{ name = "whole", text = "ONLY_COMPLETE", complete = true }} }},
+                   }})
+                   local ok_var, err_var = pcall(CX.preview, CX, {MODEL}, nil, {{
+                       sections = {{ {{ name = "bad", text = "{{{{missing_var}}}}" }} }},
+                   }})
+                   local ok_dup, err_dup = pcall(CX.preview, CX, {MODEL}, nil, {{
+                       sections = {{
+                           {{ name = "c1", text = "A", complete = true }},
+                           {{ name = "c2", text = "B", complete = true }},
+                       }},
+                   }})
+                   return p1.text:find("CANDIDATE_M=echo", 1, true) ~= nil
+                              and p1.text:find("OTHER_LIVE", 1, true) ~= nil
+                              and p1.text:find("LIVE_CALLER_PERSONA", 1, true) == nil
+                              and p1.text:find("<cwd>", 1, true) == nil
+                              and p1.runtime_suppressed == true,
+                          live_before == live_after and live_after:find("LIVE_CALLER_PERSONA", 1, true) ~= nil,
+                          shadow_found,
+                          not drop_preserved and p2.text:find("HOOK_TAIL", 1, true) ~= nil,
+                          p3.text == "ONLY_COMPLETE" and p3.complete == "whole",
+                          not ok_var and tostring(err_var):find("missing_var", 1, true) ~= nil,
+                          not ok_dup and tostring(err_dup):find("two complete prompt sections", 1, true) ~= nil"#
+            ),
+        )
+        .await;
+        assert!(r.0, "candidates in the preview: {r:?}");
+        assert!(r.1, "the live prompt unchanged: {r:?}");
+        assert!(r.2, "shadowing reported: {r:?}");
+        assert!(r.3, "post-hook drop reported: {r:?}");
+        assert!(r.4, "complete section kept: {r:?}");
+        assert!(r.5, "unknown variable raises at preview: {r:?}");
+        assert!(r.6, "two complete sections raise at preview: {r:?}");
+        h.shutdown().await;
+    })
+    .await
+}
