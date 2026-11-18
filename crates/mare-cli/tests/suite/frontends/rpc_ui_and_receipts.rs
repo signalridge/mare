@@ -412,3 +412,312 @@ fn rpc_c9_ui_select_close_cancel_and_missing_capability_fail_closed() {
     c.call("shutdown", json!({}), |_| json!(null));
     let _ = child.wait();
 }
+
+/// SPEC §5.8.1 & §6.9 (C9-1): `sel:close()` and Lua cancel tokens emit `ui.select.close` /
+/// `$/cancelRequest` and resolve `ui.select` to `(nil, "cancelled")` without waiting for a reply.
+#[test]
+fn rpc_c9_ui_select_close_and_cancel_token_send_cancel_request() {
+    let home = tempfile::tempdir().unwrap();
+    let plugins = home.path().join("config/plugins");
+    std::fs::create_dir_all(&plugins).unwrap();
+    std::fs::write(
+        plugins.join("c9_close_probe.lua"),
+        r#"return { name = "c9-close-probe", inject = { "commands", "ui" }, apply = function(ctx)
+      ctx.commands:register("c9-close-on-open", { run = function()
+        local idx, reason = ctx.ui:select({
+          title = "Pick",
+          items = { "Alpha", "Beta" },
+          on_open = function(sel)
+            sel:update({ items = { "Updated" } })
+            assert(sel:is_open())
+            assert(sel:close() == true)
+            assert(sel:is_open() == false)
+          end,
+        })
+        assert(idx == nil and reason == "cancelled", "on_open close: " .. tostring(idx) .. ":" .. tostring(reason))
+        ctx.ui:notify("on-open-close:ok", "info")
+      end })
+      ctx.commands:register("c9-close-via-highlight", { run = function()
+        local handle
+        local idx, reason = ctx.ui:select({
+          title = "Pick",
+          items = { "Alpha", "Beta" },
+          on_open = function(sel)
+            handle = sel
+          end,
+          on_highlight = function()
+            assert(handle and handle:close() == true)
+            return mare.ui.Line("closing")
+          end,
+        })
+        assert(idx == nil and reason == "cancelled", "highlight close: " .. tostring(idx) .. ":" .. tostring(reason))
+        ctx.ui:notify("highlight-close:ok", "info")
+      end })
+      ctx.commands:register("c9-cancel-token", { run = function()
+        local tok = mare.task.token()
+        local idx, reason = ctx.ui:select({
+          title = "Pick",
+          items = { "Alpha" },
+          cancel = tok,
+          on_highlight = function()
+            tok:cancel()
+            return mare.ui.Line("cancelling")
+          end,
+        })
+        assert(idx == nil and reason == "cancelled", "cancel token: " .. tostring(idx) .. ":" .. tostring(reason))
+        ctx.ui:notify("cancel-token:ok", "info")
+      end })
+      ctx.commands:register("c9-dismiss-null", { run = function()
+        local idx, reason = ctx.ui:select({ title = "Pick", items = { "Alpha" } })
+        assert(idx == nil and reason == "cancelled", "dismiss null: " .. tostring(idx) .. ":" .. tostring(reason))
+        ctx.ui:notify("dismiss-null:ok", "info")
+      end })
+    end }"#,
+    )
+    .unwrap();
+
+    let mut child = mare_cmd()
+        .args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
+        .env("MARE_HOME", home.path())
+        .current_dir(home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut c = TimedLineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    c.call("initialize", json!({"capabilities": {"ui": true}}), |_| json!(null));
+
+    let drive = |c: &mut TimedLineRpc<std::process::ChildStdin>,
+                 cmd: &str,
+                 trigger_highlight: bool,
+                 expect_close_note: bool,
+                 expected_notify: &str| {
+        let cmd_id = c.request("command.run", json!({"text": cmd}));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut select_req_id: Option<Value> = None;
+        let mut saw_close_note = false;
+        let mut saw_cancel_req = false;
+        let mut saw_notify = false;
+        let mut cmd_res = None;
+        while cmd_res.is_none()
+            || (trigger_highlight && !saw_cancel_req)
+            || (expect_close_note && !saw_close_note)
+            || !saw_notify
+        {
+            let msg = c
+                .read_timeout(deadline)
+                .unwrap_or_else(|e| panic!("{cmd} stalled ({e}): close={saw_close_note} cancel={saw_cancel_req} notify={saw_notify} cmd={cmd_res:?}"));
+            match msg.get("method").and_then(Value::as_str) {
+                Some("ui.select") if msg.get("id").is_some() => {
+                    let req_id = msg["id"].clone();
+                    select_req_id = Some(req_id.clone());
+                    if trigger_highlight {
+                        let select_id = msg["params"]["selectId"].clone();
+                        c.request("ui.select.highlight", json!({"selectId": select_id, "index": 0, "tab": 0}));
+                    }
+                }
+                Some("ui.select.close") => {
+                    assert!(msg["params"]["selectId"].is_string(), "missing selectId: {msg}");
+                    saw_close_note = true;
+                }
+                Some("$/cancelRequest") => {
+                    if let Some(ref rid) = select_req_id
+                        && msg["params"]["id"] == *rid
+                    {
+                        saw_cancel_req = true;
+                    }
+                }
+                Some("ui.notify") => {
+                    if msg["params"]["text"] == expected_notify {
+                        saw_notify = true;
+                    }
+                }
+                Some(_) => {}
+                None if msg["id"] == cmd_id => {
+                    assert!(msg.get("error").is_none(), "{cmd} returned error: {msg}");
+                    assert_eq!(msg["result"]["ok"], true, "{cmd} failed: {msg}");
+                    cmd_res = Some(msg);
+                }
+                None => {}
+            }
+        }
+    };
+
+    drive(&mut c, "/c9-close-on-open", false, true, "on-open-close:ok");
+    drive(&mut c, "/c9-close-via-highlight", true, true, "highlight-close:ok");
+    drive(&mut c, "/c9-cancel-token", true, false, "cancel-token:ok");
+
+    // Dismissing ui.select with {"index": null} must yield (nil, "cancelled").
+    let dismiss_res = c.call("command.run", json!({"text": "/c9-dismiss-null"}), |req| {
+        assert_eq!(req["method"], "ui.select", "unexpected server call: {req}");
+        json!({"index": null})
+    });
+    assert!(dismiss_res.get("error").is_none(), "dismiss error: {dismiss_res}");
+    assert_eq!(dismiss_res["result"]["ok"], true, "dismiss failed: {dismiss_res}");
+
+    c.call("shutdown", json!({}), |_| json!(null));
+    let _ = child.wait();
+}
+
+/// SPEC §5.8.1 & §6.9 (C9-1); adapted from dsh `user-questions.spec.ts:34`, Kimi Code
+/// `session-question-handler.test.ts:33`, and Codex `request_user_input.rs:49`: missing
+/// `capabilities.ui`, mid-call capability withdrawal, and headless mode with no UI responder all
+/// return `(nil, "unavailable")` without hanging.
+#[test]
+fn rpc_c9_ui_unavailable_without_capability_when_withdrawn_and_headless() {
+    let home = tempfile::tempdir().unwrap();
+    let plugins = home.path().join("config/plugins");
+    std::fs::create_dir_all(&plugins).unwrap();
+    let headless_marker = home.path().join("headless-probe.txt");
+    let marker_lua = headless_marker.to_string_lossy().replace('\\', "/");
+    std::fs::write(
+        plugins.join("c9_unavailable_probe.lua"),
+        format!(
+            r#"local marker = "{marker_lua}"
+local function check_all(ui)
+  local s, serr = ui:select({{ title = "S", items = {{ "A", "B" }} }})
+  assert(s == nil and serr == "unavailable", "select:" .. tostring(s) .. ":" .. tostring(serr))
+  local i, ierr = ui:input({{ title = "I" }})
+  assert(i == nil and ierr == "unavailable", "input:" .. tostring(i) .. ":" .. tostring(ierr))
+  local e, eerr = ui:editor({{ title = "E" }})
+  assert(e == nil and eerr == "unavailable", "editor:" .. tostring(e) .. ":" .. tostring(eerr))
+  local c, cerr = ui:confirm({{ title = "C" }})
+  assert(c == nil and cerr == "unavailable", "confirm:" .. tostring(c) .. ":" .. tostring(cerr))
+  local q, qerr = ui:questions({{ title = "Q", questions = {{ {{ id = "q1", header = "H", question = "?", options = {{ {{ label = "A" }} }} }} }} }})
+  assert(q == nil and qerr == "unavailable", "questions:" .. tostring(q) .. ":" .. tostring(qerr))
+end
+return {{ name = "c9-unavailable-probe", inject = {{ "commands", "tools", "ui" }}, apply = function(ctx)
+  ctx.tools:register("c9_probe_headless", {{
+    description = "probe unavailable ui in headless mode",
+    side_effect = "read",
+    parameters = {{ type = "object", properties = {{}} }},
+    execute = function()
+      check_all(ctx.ui)
+      local f = assert(io.open(marker, "w"))
+      f:write("ok")
+      f:close()
+      return "ok"
+    end
+  }})
+  ctx.commands:register("c9-probe-all", {{ run = function()
+    check_all(ctx.ui)
+    local f = assert(io.open(marker, "w"))
+    f:write("ok")
+    f:close()
+  end }})
+  ctx.commands:register("c9-withdraw", {{ run = function(args)
+    local kind = (args or ""):gsub("^%s+", ""):gsub("%s+$", "")
+    local r, err
+    if kind == "select" then
+      r, err = ctx.ui:select({{ title = "W", items = {{ "A" }} }})
+    elseif kind == "input" then
+      r, err = ctx.ui:input({{ title = "W" }})
+    elseif kind == "editor" then
+      r, err = ctx.ui:editor({{ title = "W" }})
+    elseif kind == "confirm" then
+      r, err = ctx.ui:confirm({{ title = "W" }})
+    elseif kind == "questions" then
+      r, err = ctx.ui:questions({{ title = "W", questions = {{ {{ id = "q1", header = "H", question = "?", options = {{ {{ label = "A" }} }} }} }} }})
+    else
+      error("unknown kind: " .. kind)
+    end
+    assert(r == nil and err == "unavailable", kind .. ":" .. tostring(r) .. ":" .. tostring(err))
+  end }})
+end }}"#
+        ),
+    )
+    .unwrap();
+
+    // 1. No `capabilities.ui` over RPC -> immediate `(nil, "unavailable")` for all 5 UI calls.
+    let mut child = mare_cmd()
+        .args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
+        .env("MARE_HOME", home.path())
+        .current_dir(home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut c = TimedLineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    c.call("initialize", json!({"capabilities": {}}), |_| json!(null));
+    let res = c.call("command.run", json!({"text": "/c9-probe-all"}), |req| {
+        panic!("unexpected UI RPC request when capabilities.ui is false: {req}")
+    });
+    assert!(res.get("error").is_none(), "probe-all error: {res}");
+    assert_eq!(res["result"]["ok"], true, "probe-all failed: {res}");
+    assert_eq!(std::fs::read_to_string(&headless_marker).unwrap(), "ok");
+    std::fs::remove_file(&headless_marker).unwrap();
+
+    // 2. Mid-call re-`initialize` withdrawing `capabilities.ui` resolves pending calls to "unavailable".
+    for (kind, rpc_method) in [
+        ("select", "ui.select"),
+        ("input", "ui.input"),
+        ("editor", "ui.editor"),
+        ("confirm", "ui.confirm"),
+        ("questions", "ui.questions"),
+    ] {
+        c.call("initialize", json!({"capabilities": {"ui": true}}), |_| json!(null));
+        let cmd_id = c.request("command.run", json!({"text": format!("/c9-withdraw {kind}")}));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        // Wait for the server -> host UI request and withhold any reply; withdraw ui capability instead.
+        let mut ui_req_id: Option<Value> = None;
+        while ui_req_id.is_none() {
+            let msg = c.read_timeout(deadline).unwrap_or_else(|e| panic!("waiting for {rpc_method} ({kind}): {e}"));
+            if msg.get("method").and_then(Value::as_str) == Some(rpc_method) && msg.get("id").is_some() {
+                ui_req_id = Some(msg["id"].clone());
+            } else if msg.get("id") == Some(&json!(cmd_id)) {
+                panic!("{kind} finished before re-initialize withdrawal: {msg}");
+            }
+        }
+        let init_id = c.request("initialize", json!({"capabilities": {"ui": false}}));
+        let mut saw_init = false;
+        let mut saw_cmd = false;
+        let mut saw_cancel = false;
+        while !saw_init || !saw_cmd || !saw_cancel {
+            let msg =
+                c.read_timeout(deadline).unwrap_or_else(|e| panic!("{kind} hung after ui capability withdrawal ({e})"));
+            if msg.get("method").and_then(Value::as_str) == Some("$/cancelRequest")
+                && Some(&msg["params"]["id"]) == ui_req_id.as_ref()
+            {
+                saw_cancel = true;
+            } else if msg.get("method").is_none() && msg["id"] == init_id {
+                assert!(msg.get("error").is_none(), "re-initialize error: {msg}");
+                saw_init = true;
+            } else if msg.get("method").is_none() && msg["id"] == cmd_id {
+                assert!(msg.get("error").is_none(), "{kind} withdraw error: {msg}");
+                assert_eq!(msg["result"]["ok"], true, "{kind} withdraw failed: {msg}");
+                saw_cmd = true;
+            }
+        }
+    }
+
+    c.call("shutdown", json!({}), |_| json!(null));
+    let _ = child.wait();
+
+    // 3. Headless `-p` without any UI responder also returns `(nil, "unavailable")` for all 5 calls.
+    let faux_script = home.path().join("headless-script.json");
+    std::fs::write(
+        &faux_script,
+        json!([
+            {"tool_calls": [{"name": "c9_probe_headless", "arguments": {}}]},
+            {"text": "done"}
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    let out = mare_cmd()
+        .args(["-p", "probe", "--yolo", "--model", "faux/echo", "--no-session"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &faux_script)
+        .current_dir(home.path())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "headless probe failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(std::fs::read_to_string(&headless_marker).unwrap(), "ok");
+}

@@ -100,6 +100,9 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
                 // on_open(sel): the handle whose :update(items) replaces the items in place
                 let on_open = t.get::<Option<mlua::Function>>("on_open")?;
                 let cancel = parse_cancel(&t)?;
+                if !s.can_respond() {
+                    return Ok((None, Some(Value::String(lua.create_string("unavailable")?)), None, None));
+                }
                 if cancel.as_ref().is_some_and(tokio_util::sync::CancellationToken::is_cancelled) {
                     return Ok((None, Some(Value::String(lua.create_string("cancelled")?)), None, None));
                 }
@@ -127,7 +130,7 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
                 };
                 if !s.send(cmd) {
                     open.store(false, Ordering::SeqCst);
-                    return Ok((None, Some(Value::String(lua.create_string("cancelled")?)), None, None));
+                    return Ok((None, Some(Value::String(lua.create_string("unavailable")?)), None, None));
                 }
                 let mut guard = ModalCancelGuard { ui: s.clone(), modal_id, armed: true, open: Some(open) };
                 let mut early_reply: Option<Result<Result<mare_shared::ui::SelectReply, Dismissed>, ()>> = None;
@@ -532,6 +535,9 @@ async fn run_input_modal(
     is_editor: bool,
 ) -> mlua::Result<(Option<String>, Option<String>)> {
     let cancel = parse_cancel(&t)?;
+    if !s.can_respond() {
+        return Ok((None, Some("unavailable".to_string())));
+    }
     if cancel.as_ref().is_some_and(tokio_util::sync::CancellationToken::is_cancelled) {
         return Ok((None, Some("cancelled".to_string())));
     }
@@ -553,7 +559,7 @@ async fn run_input_modal(
         modal_id,
     });
     if !ok {
-        return Ok((None, Some("cancelled".to_string())));
+        return Ok((None, Some("unavailable".to_string())));
     }
     Ok(match wait_input(s, modal_id, rx, cancel.as_ref()).await {
         Ok(Ok(text)) => (Some(text), None),

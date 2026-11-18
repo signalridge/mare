@@ -28,6 +28,30 @@ fn parse_cancel(t: &Table) -> mlua::Result<Option<tokio_util::sync::Cancellation
     Ok(Some(ud.borrow::<mare_binding::task::Token>()?.0.clone()))
 }
 
+fn ui_unavailable(conn: &Conn) -> bool {
+    conn.closed.get() || !conn.caps.borrow().ui
+}
+
+async fn rpc_text_prompt(
+    conn: Option<Rc<Conn>>,
+    method: &str,
+    params: J,
+    cancel: Option<tokio_util::sync::CancellationToken>,
+    parse: fn(J) -> Option<String>,
+) -> (Option<String>, Option<String>) {
+    let Some(conn) = conn else {
+        return (None, Some("unavailable".to_string()));
+    };
+    if ui_unavailable(&conn) {
+        return (None, Some("unavailable".to_string()));
+    }
+    match call_with_cancel(&conn, method, params, cancel.as_ref()).await {
+        Err(()) => (None, Some("cancelled".to_string())),
+        Ok(None) => (None, Some("unavailable".to_string())),
+        Ok(Some(v)) => (parse(v), None),
+    }
+}
+
 async fn call_with_cancel(
     conn: &Conn,
     method: &str,
@@ -114,6 +138,7 @@ fn make_select_handle(
     conn: &Rc<Conn>,
     select_id: String,
     open: Rc<Cell<bool>>,
+    close_notify: Rc<tokio::sync::Notify>,
 ) -> mlua::Result<Table> {
     let handle = lua.create_table()?;
     let open_chk = open.clone();
@@ -166,6 +191,7 @@ fn make_select_handle(
                 let params = proto::UiSelectCloseParams { select_id: select_id.clone() };
                 conn.notify(methods::UI_SELECT_CLOSE, serde_json::to_value(params).unwrap_or(J::Null));
             }
+            close_notify.notify_waiters();
             Ok(true)
         })?,
     )?;
@@ -220,8 +246,11 @@ pub(super) fn forward_ui(conn: &Rc<Conn>) -> mlua::Result<()> {
             let w = w.clone();
             async move {
                 let Some(conn) = w.upgrade() else {
-                    return Ok((None, None, None, None));
+                    return Ok((None, Some(Value::String(lua.create_string("unavailable")?)), None, None));
                 };
+                if ui_unavailable(&conn) {
+                    return Ok((None, Some(Value::String(lua.create_string("unavailable")?)), None, None));
+                }
                 let items = parse_select_items(&conn.host.ui, t.get::<Option<Table>>("items")?)?;
                 let tabs = parse_select_tabs(&conn.host.ui, t.get::<Option<Table>>("tabs")?)?;
                 let body = match t.get::<Value>("body")? {
@@ -296,7 +325,8 @@ pub(super) fn forward_ui(conn: &Rc<Conn>) -> mlua::Result<()> {
                     }
                 };
                 let r = if let (Some(f), Some(sid)) = (on_open, select_id) {
-                    let handle = make_select_handle(&lua, &conn, sid, open)?;
+                    let close_notify = Rc::new(tokio::sync::Notify::new());
+                    let handle = make_select_handle(&lua, &conn, sid, open.clone(), close_notify.clone())?;
                     let call_fut = conn.call_with_timeout(methods::UI_SELECT, payload, None);
                     tokio::pin!(call_fut);
                     let open_fut = f.call_async::<()>(handle);
@@ -306,14 +336,19 @@ pub(super) fn forward_ui(conn: &Rc<Conn>) -> mlua::Result<()> {
                         res = &mut call_fut => Ok(res),
                         open_res = open_fut => {
                             open_res?;
-                            tokio::select! {
-                                _ = async {
-                                    match cancel.as_ref() {
-                                        Some(c) => c.cancelled().await,
-                                        None => std::future::pending::<()>().await,
-                                    }
-                                } => Err(()),
-                                res = call_fut => Ok(res),
+                            if !open.get() {
+                                Err(())
+                            } else {
+                                tokio::select! {
+                                    _ = async {
+                                        match cancel.as_ref() {
+                                            Some(c) => c.cancelled().await,
+                                            None => std::future::pending::<()>().await,
+                                        }
+                                    } => Err(()),
+                                    _ = close_notify.notified() => Err(()),
+                                    res = call_fut => Ok(res),
+                                }
                             }
                         }
                     }
@@ -323,7 +358,13 @@ pub(super) fn forward_ui(conn: &Rc<Conn>) -> mlua::Result<()> {
                 let Ok(r) = r else {
                     return Ok((None, Some(Value::String(lua.create_string("cancelled")?)), None, None));
                 };
-                let r: proto::UiSelectResult = r.and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
+                let Some(v) = r else {
+                    return Ok((None, Some(Value::String(lua.create_string("unavailable")?)), None, None));
+                };
+                let r: proto::UiSelectResult = serde_json::from_value(v).unwrap_or_default();
+                if r.index.is_none() && r.key.is_none() {
+                    return Ok((None, Some(Value::String(lua.create_string("cancelled")?)), None, None));
+                }
                 Ok((r.index.map(|i| i + 1), r.tab.map(|t| Value::Integer((t + 1) as i64)), r.key, r.filter))
             }
         })?,
@@ -335,7 +376,6 @@ pub(super) fn forward_ui(conn: &Rc<Conn>) -> mlua::Result<()> {
         lua.create_async_function(move |_, t: Table| {
             let w = w.clone();
             async move {
-                let Some(conn) = w.upgrade() else { return Ok((None, None)) };
                 let cancel = parse_cancel(&t)?;
                 let params = proto::UiInputParams {
                     title: t.get::<Option<String>>("title")?.unwrap_or_default(),
@@ -343,18 +383,14 @@ pub(super) fn forward_ui(conn: &Rc<Conn>) -> mlua::Result<()> {
                     default: t.get("default")?,
                     secret: t.get::<Option<bool>>("secret")?.unwrap_or(false),
                 };
-                let Ok(r) = call_with_cancel(
-                    &conn,
+                Ok(rpc_text_prompt(
+                    w.upgrade(),
                     methods::UI_INPUT,
                     serde_json::to_value(params).unwrap_or(J::Null),
-                    cancel.as_ref(),
+                    cancel,
+                    |v| serde_json::from_value::<proto::UiInputResult>(v).ok().and_then(|r| r.text),
                 )
-                .await
-                else {
-                    return Ok((None, Some("cancelled".to_string())));
-                };
-                let r: proto::UiInputResult = r.and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
-                Ok((r.text, None))
+                .await)
             }
         })?,
     )?;
@@ -365,24 +401,19 @@ pub(super) fn forward_ui(conn: &Rc<Conn>) -> mlua::Result<()> {
         lua.create_async_function(move |_, t: Table| {
             let w = w.clone();
             async move {
-                let Some(conn) = w.upgrade() else { return Ok((None, None)) };
                 let cancel = parse_cancel(&t)?;
                 let params = proto::UiEditorParams {
                     title: t.get::<Option<String>>("title")?.unwrap_or_default(),
                     prefill: t.get::<Option<String>>("prefill")?.unwrap_or_default(),
                 };
-                let Ok(r) = call_with_cancel(
-                    &conn,
+                Ok(rpc_text_prompt(
+                    w.upgrade(),
                     methods::UI_EDITOR,
                     serde_json::to_value(params).unwrap_or(J::Null),
-                    cancel.as_ref(),
+                    cancel,
+                    |v| serde_json::from_value::<proto::UiEditorResult>(v).ok().and_then(|r| r.text),
                 )
-                .await
-                else {
-                    return Ok((None, Some("cancelled".to_string())));
-                };
-                let r: proto::UiEditorResult = r.and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
-                Ok((r.text, None))
+                .await)
             }
         })?,
     )?;
@@ -394,10 +425,10 @@ pub(super) fn forward_ui(conn: &Rc<Conn>) -> mlua::Result<()> {
             let w = w.clone();
             async move {
                 let Some(conn) = w.upgrade() else {
-                    return Ok((Value::Nil, Some("ui.questions: no UI responder".to_string())));
+                    return Ok((Value::Nil, Some("unavailable".to_string())));
                 };
-                if conn.closed.get() || !conn.caps.borrow().ui {
-                    return Ok((Value::Nil, Some("ui.questions: no UI responder".to_string())));
+                if ui_unavailable(&conn) {
+                    return Ok((Value::Nil, Some("unavailable".to_string())));
                 }
                 let mut questions = vec![];
                 if let Some(list) = t.get::<Option<Table>>("questions")? {
@@ -442,7 +473,7 @@ pub(super) fn forward_ui(conn: &Rc<Conn>) -> mlua::Result<()> {
                     return Ok((Value::Nil, Some("cancelled".to_string())));
                 };
                 let Some(r) = r_opt else {
-                    return Ok((Value::Nil, Some("ui.questions: RPC UI request failed".to_string())));
+                    return Ok((Value::Nil, Some("unavailable".to_string())));
                 };
                 let Ok(res) = serde_json::from_value::<proto::UiQuestionsResult>(r) else {
                     return Ok((Value::Nil, Some("ui.questions: invalid RPC response".to_string())));
@@ -459,7 +490,12 @@ pub(super) fn forward_ui(conn: &Rc<Conn>) -> mlua::Result<()> {
         lua.create_async_function(move |_, (prompt_or_tbl, default, opts): (Value, Option<bool>, Option<Table>)| {
             let w = w.clone();
             async move {
-                let Some(conn) = w.upgrade() else { return Ok((Value::Boolean(false), None)) };
+                let Some(conn) = w.upgrade() else {
+                    return Ok((Value::Nil, Some("unavailable".to_string())));
+                };
+                if ui_unavailable(&conn) {
+                    return Ok((Value::Nil, Some("unavailable".to_string())));
+                }
                 let (prompt, default, cancel) = match prompt_or_tbl {
                     Value::Table(t) => {
                         let p = t
@@ -487,7 +523,10 @@ pub(super) fn forward_ui(conn: &Rc<Conn>) -> mlua::Result<()> {
                 else {
                     return Ok((Value::Nil, Some("cancelled".to_string())));
                 };
-                let r: proto::UiConfirmResult = r.and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
+                let Some(v) = r else {
+                    return Ok((Value::Nil, Some("unavailable".to_string())));
+                };
+                let r: proto::UiConfirmResult = serde_json::from_value(v).unwrap_or_default();
                 Ok((Value::Boolean(r.confirmed), None))
             }
         })?,

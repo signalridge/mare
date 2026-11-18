@@ -762,11 +762,22 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             if caps.elicitation {
                 super::mcp::subscribe_elicitation(conn).map_err(|e| internal(e.into()))?;
             }
+            let withdraw_ui = conn.caps.borrow().ui && !caps.ui;
             let withdraw_services = conn.caps.borrow().services && !caps.services;
             let withdraw_commands = conn.caps.borrow().commands && !caps.commands;
             let withdraw_providers = conn.caps.borrow().providers && !caps.providers;
             let withdraw_hooks = conn.caps.borrow().hooks && !caps.hooks;
             *conn.caps.borrow_mut() = caps;
+            if withdraw_ui {
+                super::forward_ui::restore_ui(conn);
+                conn.cancel_pending_methods(&[
+                    methods::UI_SELECT,
+                    methods::UI_INPUT,
+                    methods::UI_CONFIRM,
+                    methods::UI_EDITOR,
+                    methods::UI_QUESTIONS,
+                ]);
+            }
             if withdraw_hooks {
                 super::tree_hooks::withdraw_continuations(conn).await;
             }

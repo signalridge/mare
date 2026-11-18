@@ -50,7 +50,7 @@ enum StepOutcome {
 
 pub(crate) async fn run_questions(lua: &Lua, s: &Arc<UiShared>, t: Table) -> mlua::Result<(Value, Option<String>)> {
     if !s.can_respond() {
-        return Ok((Value::Nil, Some("ui.questions: no UI responder".to_string())));
+        return Ok((Value::Nil, Some("unavailable".to_string())));
     }
     let cancel = parse_cancel(&t)?;
     if cancel.as_ref().is_some_and(CancellationToken::is_cancelled) {
@@ -106,7 +106,7 @@ pub(crate) async fn run_questions(lua: &Lua, s: &Arc<UiShared>, t: Table) -> mlu
                 return Ok((Value::Nil, Some("cancelled".to_string())));
             }
             StepOutcome::Unavailable => {
-                return Ok((Value::Nil, Some("ui.questions: no UI responder".to_string())));
+                return Ok((Value::Nil, Some("unavailable".to_string())));
             }
         }
     }
