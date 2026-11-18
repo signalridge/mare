@@ -191,17 +191,21 @@ local function session_moved(s, expected)
 end
 local SESSION_MOVED = "the session changed before this prompt was admitted; retry"
 
-local function agent_prompt(s, _, _, text, opts)
-	opts = opts or {}
-	local expected = opts.expected_session
-	if expected ~= nil then
-		local own = {}
-		for k, v in pairs(opts) do
-			own[k] = v
-		end
-		own.expected_session = nil
-		opts = own
+local function strip_expected_session(opts)
+	if not opts or opts.expected_session == nil then
+		return nil, opts
 	end
+	local own = {}
+	for k, v in pairs(opts) do
+		own[k] = v
+	end
+	own.expected_session = nil
+	return opts.expected_session, own
+end
+
+local function agent_prompt(s, _, _, text, opts)
+	local expected
+	expected, opts = strip_expected_session(opts or {})
 	local failure = poison_reason()
 	if failure then
 		return { error = failure, rejected = true }
@@ -351,6 +355,11 @@ local function agent_follow_up(s, _, _, text, opts)
 	local failure = poison_reason()
 	if failure then
 		error(failure, 0)
+	end
+	local expected
+	expected, opts = strip_expected_session(opts)
+	if expected ~= nil and session_moved(s, expected) then
+		error(SESSION_MOVED, 0)
 	end
 	local media_err = s.check_media_support(opts)
 	if media_err then

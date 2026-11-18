@@ -1046,15 +1046,9 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
                     .await
                     .map_err(|_| proto::RpcError::coded("cancelled", "connection closed"))?;
                     let info = info_res.ok();
-                    let sid = info
-                        .as_ref()
-                        .and_then(|i| i.get("id").and_then(J::as_str).map(str::to_string))
-                        .unwrap_or_default();
-                    if let Some(generation) = info.as_ref().and_then(|i| i.get("generation")).and_then(J::as_str)
-                        && !sid.is_empty()
-                    {
-                        expected_session = Some(json!({ "session_id": sid, "generation": generation }));
-                    }
+                    let identity = SessionIdentity::from_info(info.as_ref());
+                    let sid = identity.as_ref().map(|i| i.id.clone()).unwrap_or_default();
+                    expected_session = identity.as_ref().and_then(SessionIdentity::expected_session);
                     check_open()?;
                     let content = serde_json::to_string(&json!({
                         "text": pp.text,

@@ -166,7 +166,7 @@ function AgentService:try_prompt(text, expected, opts) end
 ---@param opts? {images?: table[], videos?: table[], attachments?: mare.Attachment[], content?: mare.ContentPart[], image_markers?: {text:string,offset:integer}[]}
 function AgentService:steer(text, opts) end
 ---@param text string
----@param opts? {images?: table[], videos?: table[], attachments?: mare.Attachment[], content?: mare.ContentPart[], image_markers?: {text:string,offset:integer}[]}
+---@param opts? {images?: table[], videos?: table[], attachments?: mare.Attachment[], content?: mare.ContentPart[], image_markers?: {text:string,offset:integer}[], expected_session?: {session_id: string, generation: string}}
 function AgentService:follow_up(text, opts) end
 --- Cancel the active run and durably remove queued input. Connected editors receive the full
 --- drafts above any newer draft; callers receive the original entries, including attachments.

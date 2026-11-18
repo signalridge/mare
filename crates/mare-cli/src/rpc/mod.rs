@@ -496,6 +496,31 @@ pub(crate) async fn call_service(host: &Host, service: &str, method: &str, args:
     })
 }
 
+/// Active session identity `(id, generation?)` from `session.info`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct SessionIdentity {
+    pub id: String,
+    pub generation: Option<String>,
+}
+
+impl SessionIdentity {
+    pub(super) fn from_info(info: Option<&J>) -> Option<Self> {
+        let info = info?;
+        let id = info.get("id").and_then(J::as_str).filter(|s| !s.is_empty())?.to_string();
+        let generation = info.get("generation").and_then(J::as_str).map(str::to_string);
+        Some(Self { id, generation })
+    }
+
+    pub(super) async fn current(host: &Host) -> Option<Self> {
+        let info = call_service(host, "session", "info", vec![]).await.ok();
+        Self::from_info(info.as_ref())
+    }
+
+    pub(super) fn expected_session(&self) -> Option<J> {
+        self.generation.as_deref().map(|generation| json!({ "session_id": self.id, "generation": generation }))
+    }
+}
+
 pub(crate) async fn call_service_scoped(
     host: &Host,
     service: &str,
