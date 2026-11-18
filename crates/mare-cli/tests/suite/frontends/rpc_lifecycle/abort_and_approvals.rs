@@ -170,7 +170,7 @@ fn rpc_disconnect_keeps_acknowledged_images_for_restart(stdin_eof: bool) {
     let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), &mut input);
     rpc.call("initialize", json!({"capabilities":{"hooks":true},"callbackTimeoutMs":60000}), |_| json!(null));
     rpc.call("hooks.subscribe", json!({"hooks":[{"event":"request/ready","mode":"policy"}]}), |_| json!(null));
-    rpc.call("prompt", json!({"text":"held","wait":false}), |_| json!({"value":{"decision":"allow"}}));
+    rpc.call_holding("prompt", json!({"text":"held","wait":false}));
     loop {
         if rpc.read()["method"] == "hook.call" {
             break;
@@ -259,7 +259,9 @@ fn rpc_queue_persistence_failure_and_abort_reply_preserve_complete_inputs() {
     let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     rpc.call("initialize", json!({"capabilities":{"hooks":true},"callbackTimeoutMs":60000}), |_| json!(null));
     rpc.call("hooks.subscribe", json!({"hooks":[{"event":"request/ready","mode":"policy"}]}), |_| json!(null));
-    let started = rpc.call("prompt", json!({"text":"held","wait":false}), |_| json!({"value":{"decision":"allow"}}));
+    // holding: a hook.call that arrives before the prompt's reply is kept for the loop below, not
+    // auto-answered (the same test as the old unregistered rpc_events.rs copy)
+    let started = rpc.call_holding("prompt", json!({"text":"held","wait":false}));
     assert!(started["error"].is_null(), "{started}");
     let held = loop {
         let frame = rpc.read();

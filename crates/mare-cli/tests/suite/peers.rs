@@ -1254,13 +1254,7 @@ fn a_withdrawn_grant_stops_an_already_registered_peer_hook() {
     let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let counter = calls.clone();
     let answering = std::thread::spawn(move || {
-        use std::io::BufRead;
-        let mut line = String::new();
-        while {
-            line.clear();
-            peer.r.read_line(&mut line).map(|n| n > 0).unwrap_or(false)
-        } {
-            let m: Value = serde_json::from_str(&line).unwrap();
+        while let Some(m) = peer.read_optional().unwrap_or(None) {
             if m["method"] == "hook.call" {
                 counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 // pass on: the request goes ahead unchanged
@@ -1411,13 +1405,7 @@ fn a_granted_peer_registers_a_remote_voter_and_a_withdrawn_grant_stops_it() {
     let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let counter = asked.clone();
     let answering = std::thread::spawn(move || {
-        use std::io::BufRead;
-        let mut line = String::new();
-        while {
-            line.clear();
-            peer.r.read_line(&mut line).map(|n| n > 0).unwrap_or(false)
-        } {
-            let m: Value = serde_json::from_str(&line).unwrap();
+        while let Some(m) = peer.read_optional().unwrap_or(None) {
             if m["method"] == "hook.call" && m["params"]["event"] == "tool/before" {
                 assert_eq!(m["params"]["mode"], "policy", "{m}");
                 counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -1479,16 +1467,8 @@ fn a_withdrawn_grant_stops_an_already_registered_peer_notification() {
     assert_eq!(turn(&mut s, &mut peer), 0, "a notification after hooks.subscribe was withdrawn");
     s.shutdown();
     // and none later, up to the connection's end: only Ok(0) is the end; a read or parse error fails
-    use std::io::BufRead;
     let mut late = 0;
-    let mut line = String::new();
-    loop {
-        line.clear();
-        let n = peer.r.read_line(&mut line).expect("reading the peer connection");
-        if n == 0 {
-            break;
-        }
-        let m: Value = serde_json::from_str(&line).unwrap_or_else(|e| panic!("not JSON ({e}): {line}"));
+    while let Some(m) = peer.read_optional().expect("reading the peer connection") {
         if m["method"] == "hook.notify" {
             late += 1;
         }

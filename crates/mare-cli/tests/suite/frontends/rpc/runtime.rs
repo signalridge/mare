@@ -515,15 +515,8 @@ fn rpc_command_run_context_without_ui_does_not_pollute_stdout() {
 
     let shutdown = rpc.call("shutdown", json!({}), |_| json!(null));
     assert!(shutdown.get("error").is_none(), "{shutdown}");
-    let LineRpc { mut r, w, .. } = rpc;
-    drop(w);
-    use std::io::BufRead as _;
-    let mut trailing = String::new();
-    while r.read_line(&mut trailing).unwrap() > 0 {
-        let parsed: serde_json::Value = serde_json::from_str(&trailing)
-            .unwrap_or_else(|e| panic!("non-JSON line on RPC stdout ({e}): {trailing:?}"));
+    for parsed in rpc.into_messages() {
         assert_eq!(parsed["jsonrpc"], "2.0", "{parsed}");
-        trailing.clear();
     }
     assert_eq!(child.wait().unwrap().code(), Some(0));
 }

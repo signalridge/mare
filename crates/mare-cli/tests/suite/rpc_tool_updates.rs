@@ -1,6 +1,6 @@
 //! End-to-end RPC tests for host tool incremental progress (`tool.update` -> `agent/tool-update`).
 
-use std::io::{BufRead, BufReader};
+use std::io::BufReader;
 use std::process::{Child, ChildStdin, ChildStdout, Stdio};
 
 use crate::common::*;
@@ -114,16 +114,11 @@ fn host_tool_update_streams_live_and_rejects_late_unknown_or_invalid_updates() {
     // 4. Late update after full completion is also dropped.
     p.rpc.notify("tool.update", json!({ "callId": call_id, "partial": { "output": "late-after-end" } }));
     let _ = p.rpc.call("shutdown", json!({}), |_| json!(null));
-    drop(p.rpc.w);
     // Drain remaining events until stdout closes.
-    let mut line = String::new();
-    while p.rpc.r.read_line(&mut line).unwrap() > 0 {
-        if let Ok(msg) = serde_json::from_str::<Value>(&line)
-            && msg["method"] == "event"
-        {
+    for msg in p.rpc.into_messages() {
+        if msg["method"] == "event" {
             events.push(msg["params"].clone());
         }
-        line.clear();
     }
     assert!(p.child.wait().unwrap().success());
 
@@ -208,15 +203,10 @@ fn host_tool_update_rejects_updates_after_cancellation_and_capability_withdrawal
     read_until_event(&mut p.rpc, "agent/end", &mut events);
 
     let _ = p.rpc.call("shutdown", json!({}), |_| json!(null));
-    drop(p.rpc.w);
-    let mut line = String::new();
-    while p.rpc.r.read_line(&mut line).unwrap() > 0 {
-        if let Ok(msg) = serde_json::from_str::<Value>(&line)
-            && msg["method"] == "event"
-        {
+    for msg in p.rpc.into_messages() {
+        if msg["method"] == "event" {
             events.push(msg["params"].clone());
         }
-        line.clear();
     }
     assert!(p.child.wait().unwrap().success());
 

@@ -721,32 +721,26 @@ impl Drop for KillOnDrop {
     }
 }
 
-/// Unmatched messages an Inbox keeps before it gives up (a missing reply behind an endless
-/// stream of other messages must fail, not grow).
-const INBOX_MAX_KEPT: usize = 100_000;
-
 /// Messages read off an RPC connection and not yet asked for (replies by id, events by type).
 /// Every wait has one deadline (`limit` from its start), however many other messages arrive.
 pub(super) struct Inbox {
-    kept: Vec<serde_json::Value>,
+    kept: RpcMessageBuffer,
     limit: std::time::Duration,
 }
 
 impl Default for Inbox {
     fn default() -> Self {
-        Self { kept: Vec::new(), limit: std::time::Duration::from_secs(60) }
+        Self { kept: RpcMessageBuffer::default(), limit: std::time::Duration::from_secs(60) }
     }
 }
 
 impl Inbox {
     fn take_reply(&mut self, id: u64) -> Option<serde_json::Value> {
-        let at = self.kept.iter().position(|m| m.get("method").is_none() && m["id"] == id)?;
-        Some(self.kept.remove(at))
+        self.kept.take_matching(|m| m.get("method").is_none() && m["id"] == id)
     }
 
     fn take_event(&mut self, ty: &str) -> Option<serde_json::Value> {
-        let at = self.kept.iter().position(|m| m["method"] == "event" && m["params"]["type"] == ty)?;
-        Some(self.kept.remove(at))
+        self.kept.take_matching(|m| m["method"] == "event" && m["params"]["type"] == ty)
     }
 
     fn clear_events(&mut self) {
@@ -765,8 +759,8 @@ impl Inbox {
                 return m;
             }
             assert!(std::time::Instant::now() < deadline, "{what} never arrived within {:?}", self.limit);
-            assert!(self.kept.len() < INBOX_MAX_KEPT, "{what} never arrived; {} other messages kept", self.kept.len());
-            self.kept.push(src.next_msg(deadline));
+            self.kept.ensure_capacity(what);
+            self.kept.push(src.next_msg(deadline), what);
         }
     }
 
@@ -801,8 +795,8 @@ fn inbox_fails_when_the_reply_never_comes_behind_endless_chatter() {
 
 /// b20 ADMIT #2: both orders the RPC compact test can see — `agent/end` before or after the
 /// abort reply, and the cancelled compact reply before or after the abort reply — are served
-/// from a scripted stream. A reader that drops what it did not ask for (as `LineRpc::wait`
-/// does) runs the stream dry in the "early" order.
+/// from a scripted stream. A reader that drops what it did not ask for runs the stream dry in the
+/// "early" order.
 #[test]
 fn inbox_keeps_early_events_and_replies_in_either_order() {
     let end = json!({ "jsonrpc": "2.0", "method": "event", "params": { "type": "agent/end" } });

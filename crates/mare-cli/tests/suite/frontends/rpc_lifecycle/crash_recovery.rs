@@ -30,7 +30,7 @@ fn rpc_sigkill_at_the_production_inbox_commit_keeps_the_complete_input() {
         ]}),
         |_| json!(null),
     );
-    rpc.call("prompt", json!({"text":"hold before model","wait":false}), allow);
+    rpc.call_holding("prompt", json!({"text":"hold before model","wait":false}));
     let held = loop {
         let frame = rpc.read();
         if frame["method"] == "hook.call" {
