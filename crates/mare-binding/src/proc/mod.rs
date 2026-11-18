@@ -304,10 +304,10 @@ pub(crate) fn which_path(name: &str, path_env: Option<std::ffi::OsString>, cwd: 
     if name.is_empty() {
         return None;
     }
-    which::which_in(name, path_env, cwd).ok().map(|p| {
-        let p = if p.is_absolute() { p } else { cwd.join(p) };
-        p.to_string_lossy().into_owned()
-    })
+    // a sub-agent's working directory may be relative (to the process's): make it absolute first,
+    // so which_in's own cwd join is the only one and the result is absolute
+    let cwd = std::path::absolute(cwd).ok()?;
+    which::which_in(name, path_env, &cwd).ok().map(|p| p.to_string_lossy().into_owned())
 }
 
 pub fn install(lua: &Lua, mare: &Table, cwd: String) -> mlua::Result<()> {
@@ -404,15 +404,35 @@ mod which_tests {
         assert_eq!(dunce::canonicalize(Path::new(&abs)).unwrap(), dunce::canonicalize(&p).unwrap());
     }
 
+    // dsh spawn-runner.spec.ts:503: a relative working directory (a sub-agent's) is joined once
+    #[test]
+    fn a_relative_working_directory_is_joined_once() {
+        let here = std::env::current_dir().unwrap();
+        let dir = tempfile::Builder::new().prefix("which-rel-").tempdir_in(&here).unwrap();
+        #[cfg(windows)]
+        let file = "gradlew.exe";
+        #[cfg(not(windows))]
+        let file = "gradlew";
+        let p = exe(dir.path(), file);
+        let rel_cwd = Path::new(dir.path().file_name().unwrap());
+        let found = which_path(&format!(".{}{}", std::path::MAIN_SEPARATOR, file), None, rel_cwd).unwrap();
+        let found = Path::new(&found);
+        assert!(found.is_absolute(), "{found:?}");
+        assert!(found.exists(), "{found:?}");
+        assert_eq!(dunce::canonicalize(found).unwrap(), dunce::canonicalize(&p).unwrap());
+        let name = rel_cwd.to_str().unwrap();
+        assert_eq!(found.to_str().unwrap().matches(name).count(), 1, "{found:?}");
+    }
+
     // PATHEXT only applies on Windows (the which crate matches a bare name against PATH entries
     // with each PATHEXT extension there); on other systems an extension is part of the name.
     #[cfg(windows)]
     #[test]
     fn pathext_matches_a_bare_name_on_windows() {
         let dir = tempfile::tempdir().unwrap();
+        // .CMD is in every Windows PATHEXT (the default and the system value); the environment is
+        // not modified, since the which crate caches PATHEXT and tests share the process
         let p = exe(dir.path(), "batchtool.cmd");
-        // SAFETY: test-local; PATHEXT is read by the which crate in this call
-        unsafe { std::env::set_var("PATHEXT", ".COM;.EXE;.BAT;.CMD") };
         let found = which_path("batchtool", Some(OsString::from(dir.path())), dir.path()).unwrap();
         assert_eq!(dunce::canonicalize(Path::new(&found)).unwrap(), dunce::canonicalize(&p).unwrap());
     }
