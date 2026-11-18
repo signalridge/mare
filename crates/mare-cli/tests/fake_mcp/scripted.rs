@@ -153,6 +153,14 @@ pub fn run(cfg_text: &str) {
                 }
                 let delay = cfg.get("list_delay").and_then(Value::as_f64).unwrap_or(0.0);
                 std::thread::sleep(Duration::from_secs_f64(delay));
+                // `list_gate`: hold the answer until the test creates this file (a controllable
+                // delay; bounded so a forgotten gate cannot hang a run)
+                if let Some(gate) = cfg.get("list_gate").and_then(Value::as_str) {
+                    let t0 = std::time::Instant::now();
+                    while !std::path::Path::new(gate).exists() && t0.elapsed() < Duration::from_secs(300) {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                }
                 let mut r = json!({ "tools": tools.iter().map(|n| tool(&cfg, n, changed)).collect::<Vec<_>>() });
                 if truthy(cfg.get("pages")) {
                     r["nextCursor"] = json!("more");

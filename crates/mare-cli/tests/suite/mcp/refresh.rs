@@ -262,7 +262,11 @@ async fn mcp_late_startup_waits_until_interrupted_turn_ends() {
     local(async {
         let env = TestEnv::new().await;
         let fake = Fake::new(&env, "late-startup");
-        let entry = fake.entry(json!({ "tools": ["echo"], "list_delay": 1 }));
+        // the server answers tools/list only once the test opens the gate: the listeners below are
+        // registered and the turn has started before the late connection can finish (a fixed delay
+        // raced the host build under load: mcp/ready is not sticky)
+        let gate = env.home.path().join("late-startup.gate");
+        let entry = fake.entry(json!({ "tools": ["echo"], "list_gate": gate }));
         let h = env
             .host()
             .config(servers(json!({ "fake": with(entry, json!({ "tier": "direct" })) })))
@@ -278,7 +282,8 @@ async fn mcp_late_startup_waits_until_interrupted_turn_ends() {
                C.cordis:get("bus"):emit("agent/turn-start", {})"#,
         )
         .await;
-        wait_until(10, "the delayed server", || {
+        std::fs::write(&gate, "").unwrap();
+        wait_until(WAIT_SECS, "the delayed server", || {
             let h = h.clone();
             async move { eval::<bool>(&h, "return READY").await }
         })

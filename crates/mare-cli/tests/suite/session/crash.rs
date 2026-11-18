@@ -273,7 +273,8 @@ fn crash_and_resume(window: &str) -> (std::collections::HashMap<String, Vec<Stri
     };
     let barrier = AcceptBarrier::spawn(listener);
     let mut child = ChildGroup::spawn(&mut run(&["-p", "go"], &first, Some(window))).unwrap();
-    let _parked = await_park(&mut child.0, &barrier, std::time::Duration::from_secs(10), window)
+    // a hang ceiling only (a loaded runner can take seconds to start the child): WAIT_SECS
+    let _parked = await_park(&mut child.0, &barrier, std::time::Duration::from_secs(crate::common::WAIT_SECS), window)
         .unwrap_or_else(|msg| panic!("{msg}"));
     drop(barrier);
     mare_binding::platform::signal_tree(Some(child.0.id()), mare_binding::platform::Signal::Kill);
