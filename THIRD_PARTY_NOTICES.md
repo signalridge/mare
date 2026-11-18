@@ -1054,6 +1054,7 @@ Additional provider replay fixtures under `crates/mare-cli/tests/fixtures/third_
 - `crates/mare-cli/tests/fixtures/third_party/pi-mono/` (`earendil-works/pi-mono@7ce13c0`, MIT License, `Copyright (c) 2025 Mario Zechner`, [`licenses/pi-mono-MIT.txt`](licenses/pi-mono-MIT.txt)).
 - `crates/mare-cli/tests/fixtures/third_party/oh-my-pi/` (`can1357/oh-my-pi@4193d01`, MIT License, `Copyright (c) 2025 Mario Zechner`, `Copyright (c) 2025-2026 Can Bölük`, `Copyright (c) 2026 Stencil Labs, Inc.`, [`licenses/oh-my-pi-MIT.txt`](licenses/oh-my-pi-MIT.txt)).
 - `crates/mare-cli/tests/fixtures/third_party/opencode/` (`anomalyco/opencode@367d24b`, MIT License, `Copyright (c) 2025 opencode`, [`licenses/opencode-MIT.txt`](licenses/opencode-MIT.txt)).
+- `crates/mare-cli/tests/fixtures/cassettes/opencode/` (`anomalyco/opencode@0e447fc`, cassettes copied unchanged; MIT License, `Copyright (c) 2025 opencode`, [`licenses/opencode-MIT.txt`](licenses/opencode-MIT.txt)).
 - `crates/mare-cli/tests/fixtures/third_party/docker-agent/` (`docker/docker-agent@e4d121b`, Apache License 2.0, [`licenses/docker-agent-Apache-2.0.txt`](licenses/docker-agent-Apache-2.0.txt); upstream repository has no `NOTICE` file).
 - `crates/mare-cli/tests/fixtures/third_party/codex/` (`openai/codex@5cb38e7`, Apache License 2.0, `Copyright 2025 OpenAI`, [`licenses/Codex-Apache-2.0.txt`](licenses/Codex-Apache-2.0.txt), [`licenses/Codex-NOTICE.txt`](licenses/Codex-NOTICE.txt)).
 

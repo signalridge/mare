@@ -21,6 +21,7 @@ mod interrupted_call;
 mod kimi_loop;
 mod models;
 mod openai;
+mod opencode_cassettes;
 mod opencode_go;
 mod opencode_recordings;
 mod openrouter_cache;
