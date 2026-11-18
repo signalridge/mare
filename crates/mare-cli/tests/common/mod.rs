@@ -1022,12 +1022,13 @@ pub fn plugin_active(k: &mare_kernel::Kernel, name: &str) -> bool {
     k.plugin_status().iter().any(|(n, _, active)| n == name && *active)
 }
 
-/// Unload one plugin the way a reload does: drop its definition and let the kernel follow the new
-/// definition list (CK-2 D4: the plugin tree follows the row list; `dispose_plugin` is gone).
+/// Unload one plugin the way a configuration change does: drop its definition and let the plugin
+/// tree follow the new row list (CK-2 D4). A rows-driven reload: the other plugins keep running
+/// (unchanged fingerprints), unlike a user's full /reload, which restarts every plugin (520e66ea).
 pub async fn unload_plugin(k: &mare_kernel::Kernel, name: &str) {
     let defs: Vec<_> = k.def_names().into_iter().filter(|n| n != name).filter_map(|n| k.def(&n)).collect();
     k.sync_defs(defs).await;
-    let _ = k.reload(None).await;
+    k.apply_rows_report().await.unwrap();
 }
 
 #[cfg(test)]

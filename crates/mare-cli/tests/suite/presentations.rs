@@ -7,7 +7,7 @@ async fn owned_fenced_presenters_snapshot_deduplicate_and_restore_on_dispose() {
     local(async {
         let env = TestEnv::new().await;
         // owners are real plugin ctxs (CK-2 D5): O the main owner, P the provider that goes, D independent
-        let probes = ctx_probes(&env, &["o", "p", "d"]);
+        ctx_probes(&env, &["o", "p", "d"]);
         let h = env.host().user_plugins().no_session().build().await;
         expose(&h);
         exec(&h, "O, P, D = mare._pctx.o, mare._pctx.p, mare._pctx.d").await;
@@ -92,9 +92,9 @@ async fn owned_fenced_presenters_snapshot_deduplicate_and_restore_on_dispose() {
             C_REV_BEFORE_DISPOSE = after_invalid.revision
             D_REV_BEFORE_DISPOSE = D.ui:markdown_snapshot("same-id").revision
         "##).await;
-        // the provider plugin goes (its registrations with it)
-        std::fs::remove_file(&probes[1]).unwrap();
-        h.reload_all().await.unwrap();
+        // the provider plugin goes (its registrations with it) while its owners keep running: a
+        // rows-driven unload, not a user's full /reload (which restarts O and D too, 520e66ea)
+        unload_plugin(&h.kernel, "ctx-p").await;
         let restored: bool = eval(&h, r##"
             local current = doc_wait(O,"same-id", C_REV_BEFORE_DISPOSE + 1)
             assert(current.node.child.type == "presented_markdown")
