@@ -153,8 +153,9 @@ async fn the_listeners_after_a_native_ones_next_keep_the_emitters_restricted_con
             r#"
             ITEM = mare.spill.save("owner", "secret")
             C.cordis:on("probe/wf-x1", function(value, next) return next(value .. "N") end, { prepend = true })
+            INNER = {}
             C:on("probe/wf-x1", function(value)
-                INNER = pcall(mare.spill.read, "owner", ITEM.handle)
+                INNER[#INNER + 1] = pcall(mare.spill.read, "owner", ITEM.handle)
                 return value .. "L"
             end)
             local restricted = {sandbox={level="read-only",network=true,
@@ -168,10 +169,15 @@ async fn the_listeners_after_a_native_ones_next_keep_the_emitters_restricted_con
         )
         .await;
         let owners = h.kernel.listener_owners("probe/wf-x1");
-        let (out, checked, inner): (String, String, bool) = eval(&h, "return OUT, OUT_CHECKED, INNER").await;
+        let (out, checked, inner): (String, String, Vec<bool>) = eval(&h, "return OUT, OUT_CHECKED, INNER").await;
         h.shutdown().await;
         assert_eq!((out.as_str(), checked.as_str()), ("sNL", "sNL"), "the native one first: {owners:?}");
-        assert!(!inner, "the legacy listener after the native one's next ran outside the emitter's restricted context");
+        // one read per entry, each in the emitter's restricted context
+        assert_eq!(
+            inner,
+            [false, false],
+            "the legacy listener's reads (waterfall, waterfall_checked) were allowed: {inner:?}"
+        );
     })
     .await
 }
