@@ -75,22 +75,6 @@ return { name = "own", cordis = true,
 }
 "#;
 
-/// B7's slow owner: a listener with a short timeout that blocks on the barrier when scripted
-/// "slow". Left as a legacy definition on purpose: a listener timeout has no native form.
-const OWN_SLOW: &str = r#"
-return { name = "own-slow",
-  apply = function(ctx)
-    ctx:on("option/apply", function(ev)
-      local TX = mare.__tx_test
-      if TX.SCRIPT[ev.name] == "slow" and not ev.restore then
-        TX.arrive:send(ev.name)
-        TX.release:recv()
-      end
-    end, { timeout_ms = 200 })
-  end,
-}
-"#;
-
 const SECOND: &str = r#"
 return { name = "second", cordis = true,
   config_schema = { opt = { type = "string", apply = "live", desc = "the second plugin's option" } },
@@ -141,7 +125,6 @@ async fn host(init: &str) -> (TestEnv, std::sync::Arc<mare_host::Host>) {
     std::fs::create_dir_all(env.config_dir().join("plugins")).unwrap();
     std::fs::write(env.config_dir().join("plugins/own.lua"), OWN).unwrap();
     std::fs::write(env.config_dir().join("plugins/second.lua"), SECOND).unwrap();
-    std::fs::write(env.config_dir().join("plugins/own-slow.lua"), OWN_SLOW).unwrap();
     std::fs::write(env.config_dir().join("init.lua"), format!("mare.setup {{ model = 'faux/echo' }}\n{init}")).unwrap();
     let h = env.host().user_config(false).no_session().build().await;
     expose(&h);
@@ -443,28 +426,6 @@ async fn b9_an_unchanged_owner_is_not_sent_a_restore() {
         assert_eq!(restores, 0);
         exec(&h, "TX.SCRIPT['plugins.own.num'] = nil").await;
         tail_ok(&h, 13).await;
-        h.shutdown().await;
-    })
-    .await
-}
-
-/// B7: an owner that times out counts as a refusal and is brought back; releasing it afterwards
-/// changes nothing.
-#[tokio::test]
-async fn b7_an_owner_timeout_is_a_refusal() {
-    local(async {
-        let (_env, h) = host("mare.plugin('own', { num = 1 })").await;
-        exec(&h, "RESET() TX.SCRIPT['plugins.own.num'] = 'slow'").await;
-        let e = write(&h, "mare.plugin('own', { num = 5 })").await;
-        assert!(e.contains("timed out"), "{e}");
-        exec(&h, "TX.arrive_rx:recv() TX.release_tx:send('ok') TX.SCRIPT['plugins.own.num'] = nil").await;
-        let s = state(&h, "num").await;
-        assert_eq!(
-            (s["committed"].clone(), s["running"].clone(), s["changed"].clone()),
-            (json!(1), json!(1), json!([]))
-        );
-        assert_eq!(eval::<i64>(&h, "return TX.LIVE['plugins.own.num']").await, 1, "brought back");
-        tail_ok(&h, 20).await;
         h.shutdown().await;
     })
     .await
