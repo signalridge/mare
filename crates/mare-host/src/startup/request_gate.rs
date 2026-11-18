@@ -8,7 +8,7 @@
 use std::sync::{Arc, Weak};
 
 use anyhow::Result;
-use mlua::{Function, MetaMethod, MultiValue, ObjectLike, Table, UserData, UserDataMethods, Value};
+use mlua::{MetaMethod, MultiValue, Table, UserData, UserDataMethods, Value};
 
 use crate::Host;
 
@@ -31,12 +31,6 @@ impl UserData for RequestLease {
         });
     }
 }
-
-/// The host's place in the readiness contract (SPEC §3.6 part six): its vote runs first in
-/// `request/ready` (and `tool/before`), before llm's one readiness voter (band 300,
-/// `mare_lib.READY_PRIORITY.llm`; its ordered chain runs llm, mcp and context by
-/// `mare_lib.READY_ORDER`) and the listeners without a priority.
-pub(crate) const HOST_VOTE_PRIORITY: i64 = i64::MAX;
 
 /// Register `mare.request_lease`, `mare.reload_version` and their deprecated aliases, and the
 /// host's readiness vote: a config error, unavailable packages or failed package hooks, a
@@ -69,11 +63,12 @@ pub(crate) fn install(host: &Arc<Host>, mare: &Table) -> Result<()> {
             None => Ok(Value::Nil),
         }
     })?;
-    let on: Function = host.root.get("on")?;
-    let opts = lua.create_table()?;
-    opts.set("priority", HOST_VOTE_PRIORITY)?;
+    // the host's place in the readiness contract (SPEC §3.6 part six): a host registration
+    // (Kernel::listen) votes in the policy service's front segment, before llm's readiness voter
+    // and every other plugin's
+    let ctx = host.root.borrow::<mare_kernel::Ctx>()?.id;
     for event in ["request/ready", "tool/before"] {
-        let _: Function = on.call((host.root.clone(), event, vote.clone(), opts.clone()))?;
+        host.kernel.listen(ctx, event, vote.clone(), mare_kernel::ListenOptions::default())?;
     }
     let weak: Weak<Host> = Arc::downgrade(host);
     mare.set(

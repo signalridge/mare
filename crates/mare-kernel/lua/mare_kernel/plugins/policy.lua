@@ -10,7 +10,8 @@
 --
 -- The fold is Rust's (dispatch/policy.rs, `prims.policy`): first deny stops; an error, timeout,
 -- cancellation or invalid vote is a deny; votes are parsed strictly; arguments are frozen before
--- voting. Order is registration order with `prepend`; one voter per decision slot (the first
+-- voting. Order: the host's voters (Kernel::listen) first, then the plugins' in registration order,
+-- `prepend` first among the plugins'; one voter per decision slot (the first
 -- registered of a slot decides). A voter runs as its registrant (owner and execution context).
 local cordis = require("cordis")
 
@@ -110,6 +111,13 @@ return function(prims, Service, bus)
 	-- an entry in a point's list, as an effect of the caller's fiber (`self.ctx` is the caller,
 	-- ck2-interface §11): it goes with the registrant. `by` = { ctx, owner } for a registration
 	-- the bus makes for a Rust-side registrant (an effect of this service, disposed by its owner)
+	-- Whether a registration is the host's own: its voters form the front segment, ahead of every
+	-- plugin's. The one place this is decided (not an option a plugin can pass): today a Rust-side
+	-- registration through Kernel::listen, which sets `host` in Rust (bus.rs listen_ordered).
+	local function from_host(by, opts)
+		return by ~= nil and opts.host == true
+	end
+
 	local function register(self, lists, point, fn, opts, by)
 		-- every voter / rewriter registration passes here (policy:voter / rewriter, the rpc
 		-- service's remote voters and rewrite hooks, a legacy registration through the bus): only
@@ -131,6 +139,7 @@ return function(prims, Service, bus)
 			end or fn,
 			-- the bus's transitional order for legacy / Rust-side registrants (bus.position)
 			priority = by and (opts.prepend and math.huge or opts.priority or 0) or nil,
+			host = from_host(by, opts) or nil,
 			owner = by and by.owner or caller.fiber and caller.fiber.name or "?",
 			owner_id = owner,
 			timeout_ms = opts.timeout_ms == false and 0 or opts.timeout_ms,
@@ -142,10 +151,34 @@ return function(prims, Service, bus)
 				list = {}
 				lists[point] = list
 			end
-			if opts.prepend then
-				table.insert(list, 1, entry)
+			-- the host's voters first (in registration order; a host prepend at the very front),
+			-- then the plugins': `prepend` puts a plugin's voter first among the plugins'. Until
+			-- legacy goes, its numeric bands keep their order among the plugins' and a native
+			-- registration counts as 0 (bus.position): a native prepend is first among the voters
+			-- without a band
+			local function after_host()
+				for i, e in ipairs(list) do
+					if not e.host then
+						return i
+					end
+				end
+				return #list + 1
+			end
+			if entry.host then
+				table.insert(list, opts.prepend and 1 or after_host(), entry)
+			elseif opts.prepend and entry.priority then
+				table.insert(list, after_host(), entry)
 			elseif entry.priority then
-				table.insert(list, bus.position(list, entry.priority), entry)
+				table.insert(list, math.max(after_host(), bus.position(list, entry.priority)), entry)
+			elseif opts.prepend then
+				local at = #list + 1
+				for i = after_host(), #list do
+					if (list[i].priority or 0) <= 0 then
+						at = i
+						break
+					end
+				end
+				table.insert(list, at, entry)
 			else
 				list[#list + 1] = entry
 			end

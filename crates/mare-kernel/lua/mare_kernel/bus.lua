@@ -147,13 +147,13 @@ return function(root, prims)
 			if not policyRegister then
 				error(("the policy service is not running: no voter for `%s`"):format(event), 2)
 			end
-			return policyRegister(
-				kind,
-				event,
-				fn,
-				{ slot = opts.slot, timeout_ms = opts.timeout_ms, priority = opts.priority, prepend = opts.prepend },
-				opts.owner
-			)
+			return policyRegister(kind, event, fn, {
+				slot = opts.slot,
+				timeout_ms = opts.timeout_ms,
+				priority = opts.priority,
+				prepend = opts.prepend,
+				host = opts.host == true,
+			}, opts.owner)
 		end
 		local name = event
 		local dispose

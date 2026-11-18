@@ -479,6 +479,10 @@ async fn readiness_reports_the_host_before_the_model() {
         let h = mare_host::Host::new(opts).await.unwrap();
         let reason = blocked_reason(&h).await.unwrap();
         assert!(reason.starts_with("init.lua has an error") && reason.contains("init sentinel"), "{reason}");
+        // llm's voter registers again on its own reload (a native prepend): still after the host's
+        h.kernel.reload(Some("llm")).await.unwrap();
+        let reason = blocked_reason(&h).await.unwrap();
+        assert!(reason.starts_with("init.lua has an error"), "the host before the model after llm reloads: {reason}");
         std::fs::write(&init, "mare.setup { model = 'anthropic/claude-sonnet-5-5' }\n").unwrap();
         h.reload_all().await.unwrap();
         let reason = blocked_reason(&h).await.unwrap();

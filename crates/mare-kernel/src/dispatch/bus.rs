@@ -29,26 +29,31 @@ impl Kernel {
     /// Listen to `event` on the tree's bus for `ctx` (its plugin is named in reports): on a
     /// decision point a voter / rewriter of the policy service, otherwise a listener of the
     /// event's channel. Returns the id [`Kernel::off`] withdraws; closing `ctx` withdraws it too.
+    /// A registration made here is the host's (Rust callers only): on a decision point it votes in
+    /// the policy service's front segment, ahead of every plugin's voter.
     pub fn listen(&self, ctx: u64, event: &str, func: Function, opts: ListenOptions) -> mlua::Result<u64> {
-        self.listen_ordered(ctx, event, func, opts, 0)
+        self.listen_ordered(ctx, event, func, opts, None)
     }
 
-    /// [`Kernel::listen`] with the old engine's numeric `priority` (higher first, equal in
-    /// registration order): legacy registrations only (prims.events.on), and it goes with legacy.
+    /// [`Kernel::listen`] for a legacy registration (prims.events.on), `Some` with the old
+    /// engine's numeric `priority` (higher first, equal in registration order); it goes with
+    /// legacy. `None`: the host's own registration.
     pub(crate) fn listen_ordered(
         &self,
         ctx: u64,
         event: &str,
         func: Function,
         opts: ListenOptions,
-        priority: i64,
+        priority: Option<i64>,
     ) -> mlua::Result<u64> {
         self.ctx_live(ctx)?;
         let plugin = self.st().ctxs.get(&ctx).map(|c| c.plugin.clone()).unwrap_or_default();
         let lua = self.lua();
         let on: Function = self.cordis_boot()?.get::<Table>("bus")?.get("on")?;
         let t = lua.create_table()?;
-        t.set("priority", priority)?;
+        t.set("priority", priority.unwrap_or(0))?;
+        // set here only: no plugin's options reach this table's `host`
+        t.set("host", priority.is_none())?;
         t.set("prepend", opts.prepend)?;
         t.set("once", opts.once)?;
         t.set("slot", opts.slot)?;

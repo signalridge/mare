@@ -110,7 +110,7 @@ pub(crate) fn subscribe(
             slot: opts.and_then(|o| o.get::<Option<String>>("slot").ok().flatten()),
             timeout,
         },
-        prio,
+        Some(prio),
     )?;
     let w = k.weak();
     lua.create_function(move |_, ()| {
