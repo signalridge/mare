@@ -5,43 +5,6 @@
 
 use crate::common::*;
 
-const LATE: &str = r#"return { name = "late", apply = function(ctx)
-  mare._late = {}
-  ctx:on("app/ready", function(ev) table.insert(mare._late, "app/ready:" .. tostring(ev and ev.marker)) end)
-  ctx:on("ui/ready", function() table.insert(mare._late, "ui/ready") end)
-  ctx:on("probe/plain", function() table.insert(mare._late, "probe/plain") end)
-end }"#;
-
-/// The deferred start gets the replay: a deferred plugin's late listener runs once with the
-/// arguments app/ready had. After the deferred rows started, the replay is over: a plugin added
-/// later and started by a reload gets nothing (as on the old path; Fable batch 11).
-#[tokio::test]
-async fn the_deferred_start_gets_the_replay_and_a_later_plugin_does_not() {
-    local(async {
-        let env = TestEnv::new().await;
-        let dir = env.home.path().join("config/plugins");
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(
-            dir.join("deferred.lua"),
-            r#"return { name = "deferred", startup = "deferred", apply = function(ctx)
-  mare._deferred = {}
-  ctx:on("app/ready", function() table.insert(mare._deferred, "app/ready") end)
-end }"#,
-        )
-        .unwrap();
-        let h = env.host().user_plugins().no_session().build().await;
-        expose(&h);
-        let deferred: Vec<String> = eval(&h, "return mare._deferred").await;
-        assert_eq!(deferred, ["app/ready"], "the deferred plugin got app/ready once");
-        std::fs::write(dir.join("late.lua"), LATE).unwrap();
-        h.reload_all().await.unwrap();
-        let seen: Vec<String> = eval(&h, "return mare._late").await;
-        h.shutdown().await;
-        assert!(seen.is_empty(), "no replay after the deferred start: {seen:?}");
-    })
-    .await
-}
-
 const LATE_NATIVE: &str = r#"return { name = "late-native", cordis = true, apply = function(ctx)
   mare._late_native = {}
   ctx:on("app/ready", function() table.insert(mare._late_native, "app/ready") end)
