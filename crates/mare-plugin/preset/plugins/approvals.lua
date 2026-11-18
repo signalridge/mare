@@ -1,10 +1,11 @@
 -- Independent approval policy. Sandbox policy still determines what requires approval.
 return {
 	name = "approvals",
+	cordis = true,
 	-- in the minimal plugin set (`plugins.preset = "minimal"`, SPEC §5.8.2)
 	tags = { "minimal" },
 	provide = { "approvals" },
-	inject = { "bus" },
+	inject = { "bus", "policy" },
 	config_schema = {
 		policy = {
 			type = "union",
@@ -116,12 +117,12 @@ return {
 		end)
 		-- the live policy (a `/approval` or session choice can differ from the config): what a
 		-- refused runtime write restores and a dotted write builds on
-		ctx:on_local("option/current", function(ev)
+		ctx:on("option/current", function(ev)
 			if ev.name == "plugins.approvals.policy" then
 				return copy(policy)
 			end
 		end)
-		ctx:on_local("option/apply", function(ev)
+		ctx:on("option/apply", function(ev)
 			-- a runtime write of `plugins.approvals.policy` is applied here and waited for: a failed
 			-- save fails the write (SPEC 5.8.2 第 6 条)
 			if ev.name == "plugins.approvals.policy" then
@@ -391,7 +392,7 @@ return {
 			if cancel and cancel:is_cancelled() then
 				return { decision = "deny", reason = "approval cancelled", source = "cancelled", outcome = "cancelled" }
 			end
-			ctx:emit_local("pipeline/approval-reviewed", {
+			ctx.bus:emit("pipeline/approval-reviewed", {
 				category = category,
 				snapshot = action.call and action.call.snapshot,
 				result = mare.text.redact(copy(result)),
@@ -552,7 +553,9 @@ return {
 		})
 		-- Untrusted is conservative: only declared read operations bypass an extra ask.
 		-- Explicit deny votes elsewhere still win; no tool/provider names are special.
-		ctx:on("tool/before", function(_, info)
+		-- mare.Ctx still types `policy` as the transition layer's method
+		local policy_svc = ctx.policy --[[@as mare.PolicyService]]
+		policy_svc:voter("tool/before", function(_, info)
 			if
 				(review_required or policy == "untrusted" or inherited_untrusted)
 				and (review_required or not info or info.side_effect ~= "read" or info.unconfined)
@@ -560,7 +563,7 @@ return {
 				return { decision = "ask", reason = "approval policy requires review" }
 			end
 		end)
-		ctx:on("request/ready", function()
+		policy_svc:voter("request/ready", function()
 			if review_required then
 				local ok, reason = admit()
 				if not ok then
