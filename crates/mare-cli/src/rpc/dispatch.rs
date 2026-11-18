@@ -9,6 +9,7 @@ use super::host_tools::{register_tools_batch, subscribe_hooks_batch, unregister_
 use super::inbound::inbound_message;
 use super::options::{config_describe, options_get, options_set};
 use super::*;
+use crate::session_addr::{SelectorError, resolve_session};
 
 fn rpc_err(code: i64, message: impl Into<String>) -> proto::RpcError {
     proto::RpcError { code, message: message.into(), data: None }
@@ -770,12 +771,12 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             // argument error and keeps its message; anything else stays masked as internal
             // the matches it lists (titles, short ids) are what `session.list` shows: a caller
             // without that grant hears only that the selector needs fixing
-            let path = resolve_session(host, &sp.session, conn.primary).await.map_err(|e| {
-                match e.downcast_ref::<SelectorError>() {
-                    Some(err) if conn.allowed(methods::SESSION_LIST) => invalid(err.detail.clone()),
-                    Some(err) => invalid(err.plain.clone()),
-                    None => internal(e),
-                }
+            let path = resolve_session(host, &sp.session, conn.primary, false).await.map_err(|e| match e
+                .downcast_ref::<SelectorError>()
+            {
+                Some(err) if conn.allowed(methods::SESSION_LIST) => invalid(err.detail.clone()),
+                Some(err) => invalid(err.plain.clone()),
+                None => internal(e),
             })?;
             super::call_service_committing(host, "session", "load", vec![J::String(path)]).await?;
             let info = super::committed_session_info(host).await?;
@@ -1803,17 +1804,6 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
     }
 }
 
-enum IndexResolution {
-    Exact(Box<mare_store::index::Row>),
-    Rows(Vec<mare_store::index::Row>),
-}
-
-#[cfg(test)]
-static TEST_INDEX_HOOK: std::sync::Mutex<Option<Box<dyn Fn() + Send + Sync>>> = std::sync::Mutex::new(None);
-
-#[cfg(test)]
-static TEST_SESSIONS_ROOT: std::sync::Mutex<Option<std::path::PathBuf>> = std::sync::Mutex::new(None);
-
 #[cfg(test)]
 type PromptSpawnedHook = Box<dyn Fn(&tokio_util::sync::CancellationToken) + Send + Sync>;
 
@@ -1826,245 +1816,6 @@ fn run_test_prompt_spawned_hook(cancel: &tokio_util::sync::CancellationToken) {
     let hook = TEST_PROMPT_SPAWNED_HOOK.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(f) = hook.as_ref() {
         f(cancel);
-    }
-}
-
-#[cfg(test)]
-fn run_test_index_hook() {
-    let hook = TEST_INDEX_HOOK.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(f) = hook.as_ref() {
-        f();
-    }
-}
-
-/// Query `mare_store::index` for regular sessions (`Kinds::Sessions`) on a blocking thread:
-/// tries a checked exact-ID lookup first so unrelated corrupt/child rows cannot block exact ID
-/// resume, then falls back to `reconcile` + `list_checked` for prefix/name resolution.
-fn load_index_for_query(root: &std::path::Path, s: &str) -> Result<IndexResolution> {
-    #[cfg(test)]
-    run_test_index_hook();
-    if !root.is_dir() {
-        return Ok(IndexResolution::Rows(Vec::new()));
-    }
-    let exact_q = mare_store::index::Query {
-        kinds: mare_store::index::Kinds::Sessions,
-        archived: None,
-        nonempty: false,
-        id: Some(s.to_string()),
-        ..Default::default()
-    };
-    let all_q = mare_store::index::Query {
-        kinds: mare_store::index::Kinds::Sessions,
-        archived: None,
-        nonempty: false,
-        ..Default::default()
-    };
-    match mare_store::index::ready(root) {
-        Ok(ix) => {
-            let exact_rows = {
-                let mut index = ix.lock().unwrap_or_else(|e| e.into_inner());
-                index.list_checked(&exact_q)?.0
-            };
-            if let Some(row) = exact_rows.into_iter().next() {
-                return Ok(IndexResolution::Exact(Box::new(row)));
-            }
-            let _ = mare_store::index::reconcile(&ix);
-            let mut index = ix.lock().unwrap_or_else(|e| e.into_inner());
-            index.list_checked(&all_q).map(|(rows, _)| IndexResolution::Rows(rows))
-        }
-        Err(e) if !mare_store::index::must_report_error(&e) => {
-            tracing::warn!("session index unavailable, scanning session files: {e:#}");
-            let (exact_rows, _) = mare_store::index::scan_list(root, &exact_q)?;
-            if let Some(row) = exact_rows.into_iter().next() {
-                return Ok(IndexResolution::Exact(Box::new(row)));
-            }
-            mare_store::index::scan_list(root, &all_q).map(|(rows, _)| IndexResolution::Rows(rows))
-        }
-        Err(e) => Err(e),
-    }
-}
-
-struct SessionCandidate {
-    path: String,
-    id: String,
-    title: Option<String>,
-    archived: bool,
-}
-
-/// A session selector the caller must fix (no match, ambiguous, archived, empty). `detail` may
-/// name other sessions (titles, short ids); `plain` names nothing but the caller's own input.
-#[derive(Debug)]
-struct SelectorError {
-    detail: String,
-    plain: String,
-}
-
-impl SelectorError {
-    fn same(message: String) -> Self {
-        Self { plain: message.clone(), detail: message }
-    }
-}
-
-impl std::fmt::Display for SelectorError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.detail)
-    }
-}
-
-impl std::error::Error for SelectorError {}
-
-struct SessionHit {
-    path: String,
-    id: String,
-    title: Option<String>,
-    archived: bool,
-}
-
-fn refuse_if_archived(id: &str, archived: bool) -> Result<()> {
-    if archived {
-        let short: String = id.chars().take(8).collect();
-        return Err(SelectorError {
-            detail: format!("session `{short}` is archived — unarchive it first"),
-            plain: "that session is archived — unarchive it first".to_string(),
-        }
-        .into());
-    }
-    Ok(())
-}
-
-/// Resolve a session selector against candidates: exact id wins, otherwise unique id prefix or
-/// case-insensitive normalized session name; ambiguous matches, archived sessions, and path
-/// substrings are rejected.
-fn resolve_session_candidates<I>(candidates: I, s: &str) -> Result<String>
-where
-    I: IntoIterator<Item = SessionCandidate>,
-{
-    if s.is_empty() {
-        return Err(SelectorError::same("no session given".into()).into());
-    }
-    let norm_query = mare_store::index::normalize_title(s).to_lowercase();
-    let mut hits: Vec<SessionHit> = Vec::new();
-    let mut seen_paths = std::collections::HashSet::new();
-
-    for c in candidates {
-        if c.path.is_empty() {
-            continue;
-        }
-        if !c.id.is_empty() && c.id == s {
-            refuse_if_archived(&c.id, c.archived)?;
-            return Ok(c.path);
-        }
-        let by_id = !c.id.is_empty() && c.id.starts_with(s);
-        let by_name = !norm_query.is_empty() && c.title.as_deref().is_some_and(|t| t.to_lowercase() == norm_query);
-        if (by_id || by_name) && seen_paths.insert(c.path.clone()) {
-            hits.push(SessionHit { path: c.path, id: c.id, title: c.title, archived: c.archived });
-        }
-    }
-
-    match hits.len() {
-        0 => Err(SelectorError::same(format!("no session matches `{s}`")).into()),
-        1 => {
-            let hit = hits.into_iter().next().expect("len == 1");
-            refuse_if_archived(&hit.id, hit.archived)?;
-            Ok(hit.path)
-        }
-        n => {
-            let desc: Vec<String> = hits
-                .iter()
-                .take(5)
-                .map(|h| {
-                    let short: String = h.id.chars().take(8).collect();
-                    match h.title.as_deref() {
-                        Some(t) if !short.is_empty() => format!("{t} ({short})"),
-                        Some(t) => t.to_string(),
-                        None => short,
-                    }
-                })
-                .collect();
-            let suffix = if n > 5 { ", …" } else { "" };
-            Err(SelectorError {
-                detail: format!("`{s}` matches {n} sessions: {}{suffix} — give more of the id", desc.join(", ")),
-                plain: format!("`{s}` matches more than one session — give more of the id"),
-            }
-            .into())
-        }
-    }
-}
-
-fn resolve_session_from_index_rows(rows: &[mare_store::index::Row], s: &str) -> Result<String> {
-    resolve_session_candidates(
-        rows.iter().map(|r| SessionCandidate {
-            path: r.path.clone(),
-            id: r.id.clone(),
-            title: r.title.clone(),
-            archived: r.archived_at.is_some(),
-        }),
-        s,
-    )
-}
-
-fn resolve_session_from_service_entries(entries: &[J], s: &str) -> Result<String> {
-    resolve_session_candidates(
-        entries.iter().map(|e| {
-            let id = e.get("id").or_else(|| e.pointer("/header/id")).and_then(|v| v.as_str()).unwrap_or("").to_string();
-            let path = e.get("path").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            let title = e
-                .get("title")
-                .or_else(|| e.get("name"))
-                .and_then(|v| v.as_str())
-                .filter(|t| !t.is_empty())
-                .map(mare_store::index::normalize_title);
-            let archived = e.get("archived").and_then(|v| v.as_bool()).unwrap_or(false);
-            SessionCandidate { path, id, title, archived }
-        }),
-        s,
-    )
-}
-
-fn is_path_like_session_selector(s: &str) -> bool {
-    s.contains('/') || s.contains('\\') || s.ends_with(".jsonl") || std::path::Path::new(s).is_absolute()
-}
-
-/// A session path (when `allow_path` is true for the primary caller), or an exact id,
-/// case-insensitive normalized session name, or unique id prefix looked up in the built-in
-/// session index (or `session.list` when a custom plugin replaces the `session` service).
-async fn resolve_session(host: &Host, s: &str, allow_path: bool) -> Result<String> {
-    if s.is_empty() {
-        return Err(SelectorError::same("no session given".into()).into());
-    }
-    if is_path_like_session_selector(s) {
-        if !allow_path {
-            return Err(SelectorError::same(format!("no session matches `{s}`")).into());
-        }
-        let p = s.to_string();
-        if tokio::task::spawn_blocking(move || std::path::Path::new(&p).is_file()).await? {
-            return Ok(s.to_string());
-        }
-    }
-    let is_builtin = matches!(
-        host.kernel.service_provider("session"),
-        Some((ref name, mare_kernel::Origin::Builtin)) if name == "session"
-    );
-    if !is_builtin {
-        let list = call_service(host, "session", "list", vec![J::Bool(true)]).await?;
-        let entries = list.as_array().map(Vec::as_slice).unwrap_or(&[]);
-        return resolve_session_from_service_entries(entries, s);
-    }
-    #[cfg(test)]
-    let root = TEST_SESSIONS_ROOT
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone()
-        .unwrap_or_else(mare_shared::paths::sessions_dir);
-    #[cfg(not(test))]
-    let root = mare_shared::paths::sessions_dir();
-    let query = s.to_string();
-    match tokio::task::spawn_blocking(move || load_index_for_query(&root, &query)).await?? {
-        IndexResolution::Exact(row) => {
-            refuse_if_archived(&row.id, row.archived_at.is_some())?;
-            Ok(row.path)
-        }
-        IndexResolution::Rows(rows) => resolve_session_from_index_rows(&rows, s),
     }
 }
 
@@ -2281,120 +2032,6 @@ mod tests {
     }
 
     #[test]
-    fn resolve_session_from_entries_matches_id_prefix_and_name_and_rejects_ambiguity() {
-        let entries = vec![
-            json!({ "id": "aaaa1111-0000-0000-0000-000000000001", "path": "/s/one.jsonl", "title": "bbbb2222-0000-0000-0000-000000000002" }),
-            json!({ "id": "bbbb2222-0000-0000-0000-000000000002", "path": "/s/two.jsonl", "title": "Alpha" }),
-            json!({ "id": "aaaa9999-0000-0000-0000-000000000003", "path": "/s/three.jsonl", "name": "alpha" }),
-            json!({ "id": "cccc3333-0000-0000-0000-000000000004", "path": "/s/four.jsonl", "title": "old-work", "archived": true }),
-            json!({ "id": "dddd4444-0000-0000-0000-000000000005", "path": "/s/five.jsonl", "title": "dddd4444", "archived": true }),
-        ];
-
-        // Exact id wins over colliding title on entry 0.
-        assert_eq!(
-            resolve_session_from_service_entries(&entries, "bbbb2222-0000-0000-0000-000000000002").unwrap(),
-            "/s/two.jsonl"
-        );
-        // Unique id prefix succeeds.
-        assert_eq!(resolve_session_from_service_entries(&entries, "aaaa9").unwrap(), "/s/three.jsonl");
-        // Ambiguous id prefix is rejected.
-        let amb_id = resolve_session_from_service_entries(&entries, "aaaa").unwrap_err().to_string();
-        assert!(amb_id.contains("matches 2 sessions"), "{amb_id}");
-        // Ambiguous case-insensitive name is rejected.
-        let amb_name = resolve_session_from_service_entries(&entries, "ALPHA").unwrap_err().to_string();
-        assert!(amb_name.contains("matches 2 sessions"), "{amb_name}");
-        // Archived session matched only by name is rejected.
-        let arch_err = resolve_session_from_service_entries(&entries, "old-work").unwrap_err().to_string();
-        assert!(arch_err.contains("archived"), "{arch_err}");
-        // Archived session whose name overlaps its own id prefix is also rejected.
-        let arch_overlap = resolve_session_from_service_entries(&entries, "dddd4444").unwrap_err().to_string();
-        assert!(arch_overlap.contains("archived"), "{arch_overlap}");
-        // Path substring must not match.
-        let path_sub = resolve_session_from_service_entries(&entries, "one.jsonl").unwrap_err().to_string();
-        assert!(path_sub.contains("no session matches"), "{path_sub}");
-        // Empty input is rejected.
-        assert!(resolve_session_from_service_entries(&entries, "").is_err());
-    }
-
-    #[test]
-    fn is_path_like_session_selector_identifies_paths_and_jsonl_files() {
-        assert!(is_path_like_session_selector("/etc/passwd"));
-        assert!(is_path_like_session_selector("sub/session.txt"));
-        assert!(is_path_like_session_selector(r"sub\session.txt"));
-        assert!(is_path_like_session_selector("session.jsonl"));
-        assert!(!is_path_like_session_selector("Peer-Target"));
-        assert!(!is_path_like_session_selector("aaaa1111-0000-0000-0000-000000000001"));
-        assert!(!is_path_like_session_selector("aaaa1111"));
-    }
-
-    #[test]
-    fn load_index_for_query_exact_id_and_prefix_ignore_corrupt_agent_session() {
-        let dir = tempfile::tempdir().unwrap();
-        let slug = dir.path().join("proj");
-        let agent_dir = slug.join("agents/run-1");
-        std::fs::create_dir_all(&agent_dir).unwrap();
-
-        let healthy = slug.join("2026-01-01T00-00-00_healthy.jsonl");
-        let healthy_id = "11111111-1111-1111-1111-111111111111";
-        std::fs::write(
-            &healthy,
-            format!(
-                "{}\n{}\n",
-                json!({"type": "session", "version": 2, "id": healthy_id, "cwd": "/tmp"}),
-                json!({"type": "message", "id": "m1", "role": "user", "content": "hi"}),
-            ),
-        )
-        .unwrap();
-
-        let child = agent_dir.join("2026-01-01T00-00-01_child.jsonl");
-        let child_id = "22222222-2222-2222-2222-222222222222";
-        std::fs::write(
-            &child,
-            format!(
-                "{}\n{}\n",
-                json!({"type": "session", "version": 2, "id": child_id, "cwd": "/tmp", "parent_session": healthy_id}),
-                json!({"type": "message", "id": "m2", "role": "user", "content": "sub"}),
-            ),
-        )
-        .unwrap();
-
-        // Build the index while both are valid, verify the child is indexed with kind = "agent",
-        // then corrupt the child session header.
-        let ix = mare_store::index::ready(dir.path()).unwrap();
-        let _ = mare_store::index::reconcile(&ix).unwrap();
-        {
-            let index = ix.lock().unwrap();
-            let (rows, _) = index
-                .list(&mare_store::index::Query {
-                    kinds: mare_store::index::Kinds::Agent,
-                    archived: None,
-                    nonempty: false,
-                    id: Some(child_id.to_string()),
-                    ..Default::default()
-                })
-                .unwrap();
-            assert_eq!(rows.len(), 1);
-            assert_eq!(rows[0].kind, "agent");
-        }
-        std::fs::write(&child, "not valid json\n").unwrap();
-
-        // Exact ID lookup bypasses the corrupt agent row.
-        match load_index_for_query(dir.path(), healthy_id).unwrap() {
-            IndexResolution::Exact(row) => assert_eq!(row.path, mare_store::index::norm(&healthy)),
-            IndexResolution::Rows(_) => panic!("expected exact ID hit"),
-        }
-
-        // Prefix/name lookup (Kinds::Sessions) also excludes the corrupt agent row.
-        match load_index_for_query(dir.path(), &healthy_id[..8]).unwrap() {
-            IndexResolution::Rows(rows) => {
-                assert_eq!(rows.len(), 1);
-                assert_eq!(rows[0].id, healthy_id);
-            }
-            IndexResolution::Exact(_) => panic!("expected prefix Rows hit"),
-        }
-    }
-
-    #[test]
     fn rpc_session_resume_index_work_does_not_block_options_get_on_real_rpc_path() {
         if std::env::var_os("MARE_ISOLATED_TEST").is_none() {
             let home = tempfile::tempdir().unwrap();
@@ -2444,8 +2081,8 @@ mod tests {
         let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
         let release_rx = std::sync::Mutex::new(release_rx);
 
-        *TEST_SESSIONS_ROOT.lock().unwrap() = Some(isolated_sessions.clone());
-        *TEST_INDEX_HOOK.lock().unwrap() = Some(Box::new(move || {
+        *crate::session_addr::TEST_SESSIONS_ROOT.lock().unwrap() = Some(isolated_sessions.clone());
+        *crate::session_addr::TEST_INDEX_HOOK.lock().unwrap() = Some(Box::new(move || {
             let _ = entered_tx.send(());
             let _ = release_rx.lock().unwrap().recv();
         }));
@@ -2548,8 +2185,8 @@ mod tests {
             host.shutdown().await;
         });
 
-        *TEST_INDEX_HOOK.lock().unwrap() = None;
-        *TEST_SESSIONS_ROOT.lock().unwrap() = None;
+        *crate::session_addr::TEST_INDEX_HOOK.lock().unwrap() = None;
+        *crate::session_addr::TEST_SESSIONS_ROOT.lock().unwrap() = None;
     }
 
     /// b1-1520 ADMIT #1: a cancel that reaches the `prompt` handler after it registered its

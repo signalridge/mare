@@ -7,7 +7,7 @@ use mare_config::Config;
 use mare_host::{Host, HostOptions};
 use mare_shared::ui::Mode;
 
-use crate::cli::{Cli, Cmd, McpCmd, ModelsCmd, PeerCmd, PkgCmd, RpcCmd, SandboxCmd, SessionCmd, TokenCmd};
+use crate::cli::{Cli, Cmd, McpCmd, ModelsCmd, PeerCmd, PkgCmd, RpcCmd, SandboxCmd, TokenCmd};
 
 /// Dispatch a CLI subcommand. Returns `Ok(Some(exit_code))` when the subcommand handled the
 /// invocation, or `Ok(None)` when execution should continue into normal host startup (e.g. `acp`).
@@ -22,7 +22,7 @@ pub(crate) async fn dispatch(cmd: &Cmd, cli: &Cli, cwd: &Path) -> Result<Option<
             println!("{} {}", if *revoke { "untrusted" } else { "trusted" }, cwd.display());
             Ok(Some(0))
         }
-        Cmd::Session { action: SessionCmd::New } => Ok(Some(session_new(cwd, cli.name.clone()).await?)),
+        Cmd::Session { action } => Ok(Some(crate::session_cmd::run(action, cwd, cli.name.clone()).await?)),
         Cmd::Runtime => {
             println!("{}", mare_plugin::runtime::ensure()?.display());
             Ok(Some(0))
@@ -179,38 +179,4 @@ async fn mcp_cli(cwd: &Path, trusted: bool, approve: bool, action: &str, server:
     let code: i32 = req.get("code")?;
     host.shutdown().await;
     Ok(code)
-}
-
-/// `mare session new`: the session plugin creates the session file (header only) and indexes it;
-/// its id goes to stdout (Cursor `create-chat`).
-async fn session_new(cwd: &Path, name: Option<String>) -> Result<i32> {
-    let opts = HostOptions {
-        cwd: cwd.to_path_buf(),
-        mode: Mode::Print,
-        config: serde_json::json!({}),
-        load_init: false,
-        project_trusted: false,
-        args: serde_json::json!({ "session_new": true, "name": name }),
-        no_user_plugins: true,
-    };
-    let host = Host::new(opts).await?;
-    let mut id = None;
-    if let Some(s) = host.service_table("session")
-        && let Ok(info) = s.get::<mlua::Function>("info")
-        && let Ok(mlua::Value::Table(t)) = info.call_async::<mlua::Value>(s).await
-        && t.get::<Option<String>>("path").ok().flatten().is_some()
-    {
-        id = t.get::<Option<String>>("id").ok().flatten();
-    }
-    host.shutdown().await;
-    match id {
-        Some(id) => {
-            println!("{id}");
-            Ok(0)
-        }
-        None => {
-            eprintln!("mare: no session created (sessions are off?)");
-            Ok(1)
-        }
-    }
 }

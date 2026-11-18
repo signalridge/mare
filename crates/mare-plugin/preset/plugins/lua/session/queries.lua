@@ -62,7 +62,18 @@ return function(D)
 	function session.entry_id(_, _, msg)
 		return S.ids[msg]
 	end
-	function session.list(_, _, all)
+	function session.list(_, _, arg)
+		local all, archived, limit
+		if type(arg) == "table" then
+			all = arg.all == true
+			archived = arg.archived == true
+			if type(arg.limit) == "number" and arg.limit >= 1 then
+				limit = math.floor(arg.limit)
+			end
+		else
+			all = arg == true
+			archived = false
+		end
 		local warnings = {}
 		local function listed(path)
 			local rows, unsupported = mare.store.list(path)
@@ -76,8 +87,9 @@ return function(D)
 				D.warn_unsupported(warnings)
 			end
 		end
+		local out
 		if all then
-			local out = {}
+			out = {}
 			for _, d in ipairs(mare.fs.list(mare.store.root) or {}) do
 				if d.kind == "dir" then
 					for _, s in ipairs(listed(mare.store.root .. "/" .. d.name)) do
@@ -88,12 +100,35 @@ return function(D)
 			table.sort(out, function(a, b)
 				return a.mtime > b.mtime
 			end)
-			announce()
-			return out
+		else
+			out = listed(dir)
 		end
-		local out = listed(dir)
+		local archived_ids, archived_paths = {}, {}
+		local aok, arows = pcall(mare.store.index_read, { scope = "all", archived = true, kind = "any" })
+		if aok and type(arows) == "table" then
+			for _, r in ipairs(arows) do
+				if type(r.id) == "string" and r.id ~= "" then
+					archived_ids[r.id] = true
+				end
+				if type(r.path) == "string" and r.path ~= "" then
+					archived_paths[r.path] = true
+				end
+			end
+		end
+		local filtered = {}
+		for _, row in ipairs(out) do
+			local id = type(row.header) == "table" and row.header.id
+			local is_arch = (type(id) == "string" and archived_ids[id] == true)
+				or (type(row.path) == "string" and archived_paths[row.path] == true)
+			if is_arch == archived then
+				filtered[#filtered + 1] = row
+				if limit and #filtered >= limit then
+					break
+				end
+			end
+		end
 		announce()
-		return out
+		return mare.json.array(filtered)
 	end
 	--- id_of(msg) -> the session entry id of a message in the current context (nil when unknown)
 	function session.id_of(_, _, msg)

@@ -32,6 +32,8 @@ mod plugins_cmd;
 #[doc(hidden)]
 pub mod rpc;
 mod sandbox_cmd;
+mod session_addr;
+mod session_cmd;
 mod signals;
 mod startup_error;
 mod terminal;

@@ -143,8 +143,7 @@ pub(crate) enum Cmd {
         #[arg(long)]
         revoke: bool,
     },
-    /// Sessions: `mare session new` creates an empty session and prints its id (for scripts:
-    /// `mare -p --resume <id> …`)
+    /// Sessions: create, list, fork, archive, unarchive, or delete saved sessions
     Session {
         #[command(subcommand)]
         action: SessionCmd,
@@ -305,6 +304,44 @@ pub(crate) enum PeerCmd {
 pub(crate) enum SessionCmd {
     /// Create an empty session in this directory and print its id
     New,
+    /// List saved sessions (newest first; current directory by default)
+    List {
+        /// Include sessions from every workspace
+        #[arg(long)]
+        all: bool,
+        /// List archived sessions instead of active ones
+        #[arg(long)]
+        archived: bool,
+        /// Maximum number of sessions to show
+        #[arg(long, value_name = "N")]
+        limit: Option<usize>,
+        /// Print JSON matching RPC `session.list`
+        #[arg(long)]
+        json: bool,
+    },
+    /// Fork a saved session (by id, prefix, name, or path) and print the new session id
+    Fork {
+        /// Session id, unique prefix, name, or path
+        session: String,
+    },
+    /// Archive a saved session (by id, prefix, name, or path)
+    Archive {
+        /// Session id, unique prefix, name, or path
+        session: String,
+    },
+    /// Restore an archived session (by id, prefix, name, or path)
+    Unarchive {
+        /// Session id, unique prefix, name, or path
+        session: String,
+    },
+    /// Permanently delete a saved session (by id, prefix, name, or path)
+    Delete {
+        /// Session id, unique prefix, name, or path
+        session: String,
+        /// Skip the interactive confirmation prompt (required when stdin is not a TTY)
+        #[arg(long)]
+        yes: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]

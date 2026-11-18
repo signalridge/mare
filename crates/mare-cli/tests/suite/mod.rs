@@ -8,6 +8,7 @@ mod api_parity;
 mod c11_model_auth;
 mod c5_record_termination;
 mod cli;
+mod cli_session;
 mod codemode;
 mod commands;
 mod compaction;

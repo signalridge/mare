@@ -2169,6 +2169,7 @@ dependencies = [
  "futures-util",
  "image",
  "insta",
+ "jiff",
  "libc",
  "libmimalloc-sys",
  "mare-binding",

@@ -15,7 +15,7 @@ Commands:
   pkg         Package manager
   acp         Run as an Agent Client Protocol server over stdio
   trust       Trust (or revoke trust for) the current project
-  session     Sessions: `mare session new` creates an empty session and prints its id (for scripts: `mare -p --resume <id> …`)
+  session     Sessions: create, list, fork, archive, unarchive, or delete saved sessions
   runtime     Print the runtime directory (read-only copies of builtin plugins and types)
   init        Create a default ~/.config/mare/init.lua and .luarc.json
   plugins     Print the composed plugin tree: each plugin's source, state, and what it waits for
@@ -330,13 +330,18 @@ Options:
 ## mare session
 
 ```text
-Sessions: `mare session new` creates an empty session and prints its id (for scripts: `mare -p --resume <id> …`)
+Sessions: create, list, fork, archive, unarchive, or delete saved sessions
 
 Usage: mare session [OPTIONS] <COMMAND>
 
 Commands:
-  new   Create an empty session in this directory and print its id
-  help  Print this message or the help of the given subcommand(s)
+  new        Create an empty session in this directory and print its id
+  list       List saved sessions (newest first; current directory by default)
+  fork       Fork a saved session (by id, prefix, name, or path) and print the new session id
+  archive    Archive a saved session (by id, prefix, name, or path)
+  unarchive  Restore an archived session (by id, prefix, name, or path)
+  delete     Permanently delete a saved session (by id, prefix, name, or path)
+  help       Print this message or the help of the given subcommand(s)
 
 Options:
   -m, --model <MODEL>                Model, e.g. openai/gpt-6.1-terra
@@ -365,6 +370,153 @@ Create an empty session in this directory and print its id
 Usage: mare session new [OPTIONS]
 
 Options:
+  -m, --model <MODEL>                Model, e.g. openai/gpt-6.1-terra
+  -e, --effort <EFFORT>              Reasoning effort (off, minimal, low, medium, high, xhigh, max) [alias: --thinking]
+      --tools <TOOLS>                Only enable these tools (comma separated), e.g. --tools read,bash
+      --append-system-prompt <TEXT>  Append text to the system prompt
+      --name <NAME>                  Name the session (also `mare session new --name …`)
+      --set <KEY=VALUE>              Override config values: --set plugins.tools.edit_mode=replace
+      --strict-config                In headless (`-p`/`--json`) and `--rpc` modes, refuse to start when the configuration has warnings (unknown options, type errors, unparseable MARE_* values) instead of printing them
+      --no-plugins                   Skip user/project config, user plugins, and packages (builtins only; same as `--clean`)
+      --approve                      Trust this project for this run (load its plugins, skills, prompts, system prompt); overrides the saved decision, saves nothing (pi `--approve`)
+      --no-approve                   Don't trust this project for this run, whatever was saved (pi `--no-approve`)
+      --approve-mcps                 Approve the project's and $MARE_MCP_CONFIG's MCP servers (remembered by name and configuration hash) without asking — for headless runs (SPEC §5.2.1)
+      --clean                        Like `nvim --clean`: no user/project config, no user plugins, no packages (same as `--no-plugins`)
+      --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
+      --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took (jcode startup_profile.rs)
+  -C, --cwd <CWD>                    Working directory
+  -h, --help                         Print help
+```
+
+### mare session list
+
+```text
+List saved sessions (newest first; current directory by default)
+
+Usage: mare session list [OPTIONS]
+
+Options:
+      --all                          Include sessions from every workspace
+      --archived                     List archived sessions instead of active ones
+      --limit <N>                    Maximum number of sessions to show
+      --json                         Print JSON matching RPC `session.list`
+  -m, --model <MODEL>                Model, e.g. openai/gpt-6.1-terra
+  -e, --effort <EFFORT>              Reasoning effort (off, minimal, low, medium, high, xhigh, max) [alias: --thinking]
+      --tools <TOOLS>                Only enable these tools (comma separated), e.g. --tools read,bash
+      --append-system-prompt <TEXT>  Append text to the system prompt
+      --name <NAME>                  Name the session (also `mare session new --name …`)
+      --set <KEY=VALUE>              Override config values: --set plugins.tools.edit_mode=replace
+      --strict-config                In headless (`-p`/`--json`) and `--rpc` modes, refuse to start when the configuration has warnings (unknown options, type errors, unparseable MARE_* values) instead of printing them
+      --no-plugins                   Skip user/project config, user plugins, and packages (builtins only; same as `--clean`)
+      --approve                      Trust this project for this run (load its plugins, skills, prompts, system prompt); overrides the saved decision, saves nothing (pi `--approve`)
+      --no-approve                   Don't trust this project for this run, whatever was saved (pi `--no-approve`)
+      --approve-mcps                 Approve the project's and $MARE_MCP_CONFIG's MCP servers (remembered by name and configuration hash) without asking — for headless runs (SPEC §5.2.1)
+      --clean                        Like `nvim --clean`: no user/project config, no user plugins, no packages (same as `--no-plugins`)
+      --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
+      --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took (jcode startup_profile.rs)
+  -C, --cwd <CWD>                    Working directory
+  -h, --help                         Print help
+```
+
+### mare session fork
+
+```text
+Fork a saved session (by id, prefix, name, or path) and print the new session id
+
+Usage: mare session fork [OPTIONS] <SESSION>
+
+Arguments:
+  <SESSION>  Session id, unique prefix, name, or path
+
+Options:
+  -m, --model <MODEL>                Model, e.g. openai/gpt-6.1-terra
+  -e, --effort <EFFORT>              Reasoning effort (off, minimal, low, medium, high, xhigh, max) [alias: --thinking]
+      --tools <TOOLS>                Only enable these tools (comma separated), e.g. --tools read,bash
+      --append-system-prompt <TEXT>  Append text to the system prompt
+      --name <NAME>                  Name the session (also `mare session new --name …`)
+      --set <KEY=VALUE>              Override config values: --set plugins.tools.edit_mode=replace
+      --strict-config                In headless (`-p`/`--json`) and `--rpc` modes, refuse to start when the configuration has warnings (unknown options, type errors, unparseable MARE_* values) instead of printing them
+      --no-plugins                   Skip user/project config, user plugins, and packages (builtins only; same as `--clean`)
+      --approve                      Trust this project for this run (load its plugins, skills, prompts, system prompt); overrides the saved decision, saves nothing (pi `--approve`)
+      --no-approve                   Don't trust this project for this run, whatever was saved (pi `--no-approve`)
+      --approve-mcps                 Approve the project's and $MARE_MCP_CONFIG's MCP servers (remembered by name and configuration hash) without asking — for headless runs (SPEC §5.2.1)
+      --clean                        Like `nvim --clean`: no user/project config, no user plugins, no packages (same as `--no-plugins`)
+      --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
+      --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took (jcode startup_profile.rs)
+  -C, --cwd <CWD>                    Working directory
+  -h, --help                         Print help
+```
+
+### mare session archive
+
+```text
+Archive a saved session (by id, prefix, name, or path)
+
+Usage: mare session archive [OPTIONS] <SESSION>
+
+Arguments:
+  <SESSION>  Session id, unique prefix, name, or path
+
+Options:
+  -m, --model <MODEL>                Model, e.g. openai/gpt-6.1-terra
+  -e, --effort <EFFORT>              Reasoning effort (off, minimal, low, medium, high, xhigh, max) [alias: --thinking]
+      --tools <TOOLS>                Only enable these tools (comma separated), e.g. --tools read,bash
+      --append-system-prompt <TEXT>  Append text to the system prompt
+      --name <NAME>                  Name the session (also `mare session new --name …`)
+      --set <KEY=VALUE>              Override config values: --set plugins.tools.edit_mode=replace
+      --strict-config                In headless (`-p`/`--json`) and `--rpc` modes, refuse to start when the configuration has warnings (unknown options, type errors, unparseable MARE_* values) instead of printing them
+      --no-plugins                   Skip user/project config, user plugins, and packages (builtins only; same as `--clean`)
+      --approve                      Trust this project for this run (load its plugins, skills, prompts, system prompt); overrides the saved decision, saves nothing (pi `--approve`)
+      --no-approve                   Don't trust this project for this run, whatever was saved (pi `--no-approve`)
+      --approve-mcps                 Approve the project's and $MARE_MCP_CONFIG's MCP servers (remembered by name and configuration hash) without asking — for headless runs (SPEC §5.2.1)
+      --clean                        Like `nvim --clean`: no user/project config, no user plugins, no packages (same as `--no-plugins`)
+      --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
+      --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took (jcode startup_profile.rs)
+  -C, --cwd <CWD>                    Working directory
+  -h, --help                         Print help
+```
+
+### mare session unarchive
+
+```text
+Restore an archived session (by id, prefix, name, or path)
+
+Usage: mare session unarchive [OPTIONS] <SESSION>
+
+Arguments:
+  <SESSION>  Session id, unique prefix, name, or path
+
+Options:
+  -m, --model <MODEL>                Model, e.g. openai/gpt-6.1-terra
+  -e, --effort <EFFORT>              Reasoning effort (off, minimal, low, medium, high, xhigh, max) [alias: --thinking]
+      --tools <TOOLS>                Only enable these tools (comma separated), e.g. --tools read,bash
+      --append-system-prompt <TEXT>  Append text to the system prompt
+      --name <NAME>                  Name the session (also `mare session new --name …`)
+      --set <KEY=VALUE>              Override config values: --set plugins.tools.edit_mode=replace
+      --strict-config                In headless (`-p`/`--json`) and `--rpc` modes, refuse to start when the configuration has warnings (unknown options, type errors, unparseable MARE_* values) instead of printing them
+      --no-plugins                   Skip user/project config, user plugins, and packages (builtins only; same as `--clean`)
+      --approve                      Trust this project for this run (load its plugins, skills, prompts, system prompt); overrides the saved decision, saves nothing (pi `--approve`)
+      --no-approve                   Don't trust this project for this run, whatever was saved (pi `--no-approve`)
+      --approve-mcps                 Approve the project's and $MARE_MCP_CONFIG's MCP servers (remembered by name and configuration hash) without asking — for headless runs (SPEC §5.2.1)
+      --clean                        Like `nvim --clean`: no user/project config, no user plugins, no packages (same as `--no-plugins`)
+      --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
+      --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took (jcode startup_profile.rs)
+  -C, --cwd <CWD>                    Working directory
+  -h, --help                         Print help
+```
+
+### mare session delete
+
+```text
+Permanently delete a saved session (by id, prefix, name, or path)
+
+Usage: mare session delete [OPTIONS] <SESSION>
+
+Arguments:
+  <SESSION>  Session id, unique prefix, name, or path
+
+Options:
+      --yes                          Skip the interactive confirmation prompt (required when stdin is not a TTY)
   -m, --model <MODEL>                Model, e.g. openai/gpt-6.1-terra
   -e, --effort <EFFORT>              Reasoning effort (off, minimal, low, medium, high, xhigh, max) [alias: --thinking]
       --tools <TOOLS>                Only enable these tools (comma separated), e.g. --tools read,bash
