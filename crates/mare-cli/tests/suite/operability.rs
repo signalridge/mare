@@ -90,6 +90,25 @@ fn doctor_reports_terminal_capabilities_and_key_conflicts() {
     assert!(out.contains("key conflicts"), "{out}");
 }
 
+/// Disabling `keymap-default` leaves modal accept/cancel unbound, which `mare doctor` reports
+/// (SPEC §6.6).
+#[test]
+fn doctor_reports_unbound_accept_and_cancel_when_keymap_default_is_disabled() {
+    let home = tempfile::tempdir().unwrap();
+    let config = home.path().join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(config.join("init.lua"), "mare.plugin('keymap-default', { enabled = false })\n").unwrap();
+    let out = doctor(home.path(), &[]);
+    assert!(
+        out.contains("unbound keymap actions")
+            && out.contains("select.accept (select)")
+            && out.contains("select.back (select)")
+            && out.contains("confirm.accept (confirm)")
+            && out.contains("confirm.cancel (confirm)"),
+        "{out}"
+    );
+}
+
 #[test]
 fn doctor_reports_when_no_permissions_service_or_session_sandbox_is_active() {
     let home = tempfile::tempdir().unwrap();

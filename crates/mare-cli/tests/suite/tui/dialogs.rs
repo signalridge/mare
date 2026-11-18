@@ -199,3 +199,75 @@ async fn confirm_and_info_keys_are_actions() {
     })
     .await
 }
+
+/// Plugin actions named `select.*` bound in `select` execute instead of being swallowed by
+/// `modal_action` returning `Some(false)` on unknown ops.
+#[tokio::test]
+async fn plugin_select_action_runs_inside_select_modal() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        expose(&t.vt.host);
+        exec(
+            &t.vt.host,
+            r#"PLUGIN_ACTION_RAN = false
+               mare.keymap.action("select.plugin_custom", function()
+                 PLUGIN_ACTION_RAN = true
+                 mare.ui.notify("plugin select action ok", "info")
+               end, { desc = "plugin custom", contexts = { "select" } })
+               mare.keymap.set("select", "<C-x>", "select.plugin_custom")
+               mare.task.spawn(function()
+                 mare.ui.select({ title = "PluginSelectAction", items = { "alpha", "beta" } })
+               end)"#,
+        )
+        .await;
+        t.until("select open", |s| s.contains("PluginSelectAction")).await;
+        t.key(KeyCode::Char('x'), Modifiers::CONTROL);
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("select closed and plugin select action notice shown", |s| {
+            !s.contains("PluginSelectAction") && s.contains("plugin select action ok")
+        })
+        .await;
+        assert!(eval::<bool>(&t.vt.host, "return PLUGIN_ACTION_RAN == true").await);
+    })
+    .await
+}
+
+/// Disabling `keymap-default` diagnoses unbound accept/cancel actions in `/hotkeys` and still
+/// allows `Ctrl+C` to dismiss modals (SPEC §6.6).
+#[tokio::test]
+async fn disabled_keymap_default_reports_unbound_accept_cancel_and_ctrl_c_still_closes() {
+    local(async {
+        let mut t = Term::with(json!([]), json!({"plugins": {"keymap-default": {"enabled": false}}}), 120, 45).await;
+        expose(&t.vt.host);
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        exec(&t.vt.host, r#"C.cordis:get("commands"):get("hotkeys").run("")"#).await;
+        t.until("hotkeys reports unbound accept/cancel", |s| {
+            s.contains("Key bindings")
+                && s.contains("select.accept")
+                && s.contains("select.back")
+                && s.contains("confirm.accept")
+                && s.contains("confirm.cancel")
+                && s.contains("help.accept")
+                && s.contains("help.cancel")
+        })
+        .await;
+        t.key(KeyCode::Char('q'), Modifiers::NONE);
+        t.until("hotkeys closed", |s| !s.contains("Key bindings")).await;
+
+        exec(
+            &t.vt.host,
+            r#"mare.task.spawn(function()
+                 R_DISMISSED = { mare.ui.select({ title = "NoDefaultModal", items = { "one", "two" } }) }
+               end)"#,
+        )
+        .await;
+        t.until("select open", |s| s.contains("NoDefaultModal")).await;
+        t.key(KeyCode::Char('c'), Modifiers::CONTROL);
+        t.until("Ctrl+C closes modal even with keymap-default disabled", |s| !s.contains("NoDefaultModal")).await;
+        assert_eq!(
+            eval::<Option<String>>(&t.vt.host, "return R_DISMISSED and R_DISMISSED[2]").await.as_deref(),
+            Some("interrupted")
+        );
+    })
+    .await
+}

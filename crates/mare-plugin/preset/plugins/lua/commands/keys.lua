@@ -62,6 +62,27 @@ function M.pretty(key)
 	return table.concat(parts, "+")
 end
 
+local ESSENTIAL = {
+	{ "select", "select.accept" },
+	{ "select", "select.back" },
+	{ "confirm", "confirm.accept" },
+	{ "confirm", "confirm.cancel" },
+	{ "help", "help.accept" },
+	{ "help", "help.cancel" },
+}
+
+--- essential accept/cancel modal actions that currently have no key bound (SPEC §6.6)
+function M.unbound_essential()
+	local out = {}
+	for _, pair in ipairs(ESSENTIAL) do
+		local keys = mare.keymap.hint(pair[2], pair[1])
+		if #keys == 0 then
+			out[#out + 1] = { context = pair[1], action = pair[2] }
+		end
+	end
+	return out
+end
+
 --- groups: { {title, entries = { {key, desc} }} }
 function M.groups()
 	local missing = {}
@@ -118,6 +139,17 @@ function M.groups()
 	out[#out + 1] = { title = "Shortcuts", entries = bound }
 	out[#out + 1] = { title = "Input editor", entries = editor }
 	out[#out + 1] = { title = "Input prefixes", entries = M.PREFIXES }
+	local unbound = M.unbound_essential()
+	if #unbound > 0 then
+		local missing_modal = {}
+		for _, u in ipairs(unbound) do
+			missing_modal[#missing_modal + 1] = {
+				u.context .. ": " .. u.action,
+				"no key bound (Ctrl+C still cancels modals)",
+			}
+		end
+		out[#out + 1] = { title = "Unbound accept/cancel", entries = missing_modal }
+	end
 	return out
 end
 

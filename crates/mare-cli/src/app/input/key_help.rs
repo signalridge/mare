@@ -7,7 +7,7 @@ impl App {
     /// `?` inside a list overlay: rows from live bindings of its context chain; Enter runs the action.
     pub(super) fn open_modal_help(&mut self) {
         let vim = matches!(&self.modal, Some(Modal::Select { vim: true, .. }));
-        let chain: &[&str] = if vim { &["select.vim", "select"] } else { &["select"] };
+        let chain = super::select_chain(false, vim);
         let mut items: Vec<SelectItem> = Vec::new();
         let mut acts: Vec<HelpAct> = Vec::new();
         let mut seen = std::collections::HashSet::new();

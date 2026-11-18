@@ -451,6 +451,21 @@ impl Keymap {
         }
         out
     }
+
+    /// Essential accept/cancel modal actions that currently have no triggering key
+    /// (SPEC §6.6 "解绑与释放": unbinding or disabling `keymap-default` leaves them unbound and
+    /// `/hotkeys` + `mare doctor` diagnose them).
+    pub fn unbound_essential_actions(&self) -> Vec<(&'static str, &'static str)> {
+        const ESSENTIAL: &[(&str, &str)] = &[
+            ("select", "select.accept"),
+            ("select", "select.back"),
+            ("confirm", "confirm.accept"),
+            ("confirm", "confirm.cancel"),
+            ("help", "help.accept"),
+            ("help", "help.cancel"),
+        ];
+        ESSENTIAL.iter().copied().filter(|&(ctx, action)| self.hint(action, &[ctx]).is_empty()).collect()
+    }
 }
 
 /// Whether a normalized key string (`"ctrl+c"`) is reserved by the core and cannot be bound.
@@ -671,7 +686,7 @@ mod tests {
         assert!(When::parse(["typing"]).unwrap_err().contains("editor_empty"), "the error lists the known ones");
         let mut km = Keymap::default();
         assert!(km.check_bindable("n").unwrap_err().contains("unknown context \"n\""));
-        assert!(km.check_bindable("input").unwrap_err().contains("can't be bound yet"));
+        assert!(km.check_bindable("input").is_ok());
         assert!(km.check_binding_target("select", "g g", Some("select.top")).is_ok());
         assert!(km.check_binding_target("select.vim", "j", Some("select.down")).is_ok());
         assert!(km.check_binding_target("global", "g g", None).is_err());

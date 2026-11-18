@@ -26,6 +26,19 @@ return function(ctx)
 	end
 	local warns = mare.config_warnings and mare.config_warnings() or {}
 	add(#warns == 0, "config", #warns == 0 and "no warnings" or table.concat(warns, "; "), #warns > 0)
+	local unbound = require("commands.keys").unbound_essential()
+	if #unbound > 0 then
+		local parts = {}
+		for _, u in ipairs(unbound) do
+			parts[#parts + 1] = ("%s (%s)"):format(u.action, u.context)
+		end
+		add(
+			false,
+			"unbound keymap actions",
+			"no key bound for " .. table.concat(parts, ", ") .. " (Ctrl+C still cancels modals)",
+			true
+		)
+	end
 	if ui.caps then
 		local okc, c = pcall(ui.caps)
 		if okc and type(c) == "table" then

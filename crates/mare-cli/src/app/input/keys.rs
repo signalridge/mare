@@ -106,7 +106,6 @@ impl App {
             // Ctrl+B: move the running foreground command to the background (`key/background`,
             // the tools plugin); with nothing running the key stays the editor's (cursor left)
             "background" if self.working.is_none() => return false,
-<<<<<<< HEAD
             "editor.submit" => {
                 if self.modal.is_some() {
                     return false;

@@ -347,6 +347,7 @@ async fn check_plugins(r: &mut Report, cwd: &Path, trusted: bool) -> Result<()> 
     check_permission_policy(r, &host);
     check_key_conflicts(r, &host);
     check_missing_essential_keys(r, &host);
+    check_unbound_keymap_actions(r, &host);
     emit_plugin_doctor_checks(r, &host).await?;
     host.shutdown().await;
     Ok(())
@@ -412,6 +413,17 @@ fn check_missing_essential_keys(r: &mut Report, host: &Host) {
     for (action, context) in missing {
         r.check(false, true, "key", &format!("{action} has no key in \"{context}\""));
     }
+}
+
+fn check_unbound_keymap_actions(r: &mut Report, host: &Host) {
+    let unbound = host.ui.keymap.read().map(|m| m.unbound_essential_actions()).unwrap_or_default();
+    let detail = if unbound.is_empty() {
+        "none".to_string()
+    } else {
+        let list = unbound.iter().map(|(ctx, action)| format!("{action} ({ctx})")).collect::<Vec<_>>().join(", ");
+        format!("no key bound for {list} ({} still cancels modals)", mare_shared::bindings::key_label("ctrl+c"))
+    };
+    r.check(unbound.is_empty(), !unbound.is_empty(), "unbound keymap actions", &detail);
 }
 
 async fn emit_plugin_doctor_checks(r: &mut Report, host: &Host) -> Result<()> {

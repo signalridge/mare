@@ -3,6 +3,21 @@
 use crate::app::view::modal::HelpAct;
 use crate::app::*;
 
+fn is_scroll_op(op: &str) -> bool {
+    matches!(op, "up" | "scroll_up" | "down" | "scroll_down" | "page_up" | "page_down" | "top" | "bottom")
+}
+
+/// Context lookup chain for a list modal (`select.search` / `select.vim` / `select`).
+pub(in crate::app) fn select_chain(searching: bool, vim: bool) -> &'static [&'static str] {
+    if searching {
+        &["select.search", "select"]
+    } else if vim {
+        &["select.vim", "select"]
+    } else {
+        &["select"]
+    }
+}
+
 fn scroll_pane(scroll: &mut usize, max: usize, delta: isize) {
     if delta < 0 {
         *scroll = scroll.saturating_sub(delta.unsigned_abs());
@@ -110,13 +125,7 @@ impl App {
         let ks = key_to_string(&key);
 
         if matches!(self.pending_prefix, Some((_, KeyFocus::Select))) {
-            let chain: &[&str] = if searching {
-                &["select.search", "select"]
-            } else if vim {
-                &["select.vim", "select"]
-            } else {
-                &["select"]
-            };
+            let chain = select_chain(searching, vim);
             if self.complete_prefix(KeyFocus::Select, &key, &ks, chain) {
                 self.finish_select_key(prev_selected, prev_tab, false);
                 return;
@@ -158,7 +167,7 @@ impl App {
                 return;
             }
         } else {
-            let chain: &[&str] = if vim { &["select.vim", "select"] } else { &["select"] };
+            let chain = select_chain(false, vim);
             if self.try_prefix(chain, &ks, KeyFocus::Select) || self.run_bindings(chain, &ks, false) {
                 self.finish_select_key(prev_selected, prev_tab, false);
                 return;
@@ -207,30 +216,33 @@ impl App {
     }
 
     /// Route modal core actions (`select.*`, `confirm.*`, `help.*`, `info.*`).
-    /// Returns `None` for any other action name so view/Lua actions can handle it.
+    /// Returns `None` for any unknown op or other action name so view/Lua actions can handle it.
     pub(super) fn modal_action(&mut self, action: &str) -> Option<bool> {
         if let Some(op) = action.strip_prefix("select.") {
-            return Some(self.run_select_action(op));
+            return self.run_select_action(op);
         }
         if let Some(op) = action.strip_prefix("confirm.") {
-            return Some(self.run_confirm_action(op));
+            return self.run_confirm_action(op);
         }
         if let Some(op) = action.strip_prefix("help.") {
-            return Some(self.run_help_action(op));
+            return self.run_help_action(op);
         }
         if let Some(op) = action.strip_prefix("info.") {
-            return Some(self.run_info_action(op));
+            return self.run_info_action(op);
         }
         None
     }
 
-    fn run_confirm_action(&mut self, op: &str) -> bool {
+    fn run_confirm_action(&mut self, op: &str) -> Option<bool> {
+        if !matches!(op, "yes" | "no" | "toggle" | "accept" | "cancel") && !is_scroll_op(op) {
+            return None;
+        }
         let body_max = self.modal_body_scroll_max;
         let Some(Modal::Select { kind, selected, body_scroll, reply, .. }) = &mut self.modal else {
-            return false;
+            return Some(false);
         };
         if kind != "confirm" {
-            return false;
+            return Some(false);
         }
         let send = |r: &mut Option<oneshot::Sender<Result<SelectReply, Dismissed>>>, i: Option<usize>| {
             if let Some(r) = r.take() {
@@ -260,22 +272,41 @@ impl App {
                 close = true;
             }
             other if apply_scroll_op(other, body_scroll, body_max, 5) => {}
-            _ => return false,
+            _ => return None,
         }
         if close {
             self.modal = self.modal_stack.pop();
         }
-        true
+        Some(true)
     }
 
-    fn run_select_action(&mut self, op: &str) -> bool {
+    fn run_select_action(&mut self, op: &str) -> Option<bool> {
+        let known = matches!(
+            op,
+            "help"
+                | "up"
+                | "down"
+                | "page_up"
+                | "page_down"
+                | "top"
+                | "bottom"
+                | "accept"
+                | "back"
+                | "search"
+                | "tab_next"
+                | "tab_prev"
+        ) || op.strip_prefix("preview_").is_some_and(is_scroll_op)
+            || op.strip_prefix("body_").is_some_and(is_scroll_op);
+        if !known {
+            return None;
+        }
         if op == "help" {
             if matches!(&self.modal, Some(Modal::Select { kind, .. }) if kind != "confirm") {
                 self.pending_prefix = None;
                 self.open_modal_help();
-                return true;
+                return Some(true);
             }
-            return false;
+            return Some(false);
         }
         let body_max = self.modal_body_scroll_max;
         let preview_max = self.modal_preview_scroll_max;
@@ -294,10 +325,10 @@ impl App {
             ..
         }) = &mut self.modal
         else {
-            return false;
+            return Some(false);
         };
         if kind == "confirm" {
-            return false;
+            return Some(false);
         }
         let prev_selected = *selected;
         let prev_tab = *tab;
@@ -351,7 +382,7 @@ impl App {
             "tab_next" | "tab_prev" => {
                 let n_tabs = tabs.len();
                 if n_tabs < 2 {
-                    return false;
+                    return Some(false);
                 }
                 let next = if op == "tab_next" { *tab + 1 } else { *tab + n_tabs - 1 };
                 switch_select_tab(items, selected, filter, tabs, tab, next);
@@ -366,7 +397,7 @@ impl App {
                     if body_max > 0 { (&mut *body_scroll, body_max) } else { (&mut *preview_scroll, preview_max) };
                 apply_scroll_op(sub, scroll, max, 5)
             }) => {}
-            _ => return false,
+            _ => return None,
         }
         if close {
             self.pending_prefix = None;
@@ -378,41 +409,48 @@ impl App {
                 *preview_scroll = 0;
             }
         }
-        true
+        Some(true)
     }
 
-    fn run_help_action(&mut self, op: &str) -> bool {
+    fn run_help_action(&mut self, op: &str) -> Option<bool> {
+        if !matches!(op, "up" | "down" | "accept" | "cancel") {
+            return None;
+        }
         let picked = {
             let Some(Modal::Help { items, filter, selected, .. }) = &mut self.modal else {
-                return false;
+                return Some(false);
             };
             let visible = filter_items(items, filter);
             match op {
                 "up" => {
                     *selected = selected.checked_sub(1).unwrap_or(visible.len().saturating_sub(1));
-                    return true;
+                    return Some(true);
                 }
                 "down" => {
                     *selected = (*selected + 1) % visible.len().max(1);
-                    return true;
+                    return Some(true);
                 }
                 "accept" => Some(visible.get(*selected).copied()),
                 "cancel" => Some(None),
-                _ => return false,
+                _ => return None,
             }
         };
         if let Some(choice) = picked {
             self.dispatch_help_choice(choice);
         }
-        true
+        Some(true)
     }
 
-    fn run_info_action(&mut self, op: &str) -> bool {
+    fn run_info_action(&mut self, op: &str) -> Option<bool> {
+        if !is_scroll_op(op) {
+            return None;
+        }
         let max = self.info_scroll_max;
         let Some(Modal::Info { scroll, .. }) = &mut self.modal else {
-            return false;
+            return Some(false);
         };
-        apply_scroll_op(op, scroll, max, 10)
+        apply_scroll_op(op, scroll, max, 10);
+        Some(true)
     }
 
     fn dispatch_help_choice(&mut self, choice: Option<usize>) {

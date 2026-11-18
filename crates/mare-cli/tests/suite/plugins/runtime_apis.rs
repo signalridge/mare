@@ -392,12 +392,12 @@ async fn keymap_contexts_declare_and_release() {
                 if b.context == "editor.vi" then gone = false end
             end
             local ok_after = pcall(mare.keymap.set, "editor.vi", "x", "redraw")
-            return not ok_dup, not ok_inp and ok_sel, not ok_nope, not ok_bad, ok_bind, gone, not ok_after, not ok_wrong, seen_core and seen_lua
+            return not ok_dup, ok_inp and ok_sel, not ok_nope, not ok_bad, ok_bind, gone, not ok_after, not ok_wrong, seen_core and seen_lua
         "#,
         )
         .await;
         assert!(dup_err, "second declare of same context errors");
-        assert!(sel_err, "input stays unbindable yet while select accepts subcontexts");
+        assert!(sel_err, "both input and select accept subcontexts");
         assert!(nope_err, "parent = nope errors");
         assert!(bad_err, "bad name without parent prefix errors");
         assert!(bound_ok, "core action works in subcontext of editor");

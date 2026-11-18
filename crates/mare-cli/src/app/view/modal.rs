@@ -129,13 +129,7 @@ impl App {
                 push(&mut h, self.modal_hint_entry(&["confirm.cancel"], c, "cancel"));
             }
             Some(Modal::Select { tabs, searching, vim, .. }) => {
-                let c: &[&str] = if *searching {
-                    &["select.search", "select"]
-                } else if *vim {
-                    &["select.vim", "select"]
-                } else {
-                    &["select"]
-                };
+                let c = crate::app::input::select_chain(*searching, *vim);
                 push(&mut h, self.modal_hint_entry(&["select.accept"], c, "select"));
                 push(&mut h, self.modal_hint_entry(&["select.up", "select.down"], c, "move"));
                 if *searching {
