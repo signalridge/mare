@@ -40,7 +40,7 @@
 ---@class mare.host.LoaderConfig
 --- The cordis component for a plugin name (its lua/ dir registered first). The only way the tree
 --- gets a component; an unknown name raises `module '<name>' not found:`, which fails that row only.
----@field component fun(name: string): table
+---@field component fun(name: string): table, string?
 ---@field prims? mare.host.RowPrims `refused` (for `dump()`) and `profile_record` are read
 
 --- One item of `dump()`: a row with its fiber's state, or a refused definition.

@@ -315,7 +315,14 @@ describe("loader host plugin", function()
 		expect.eq(byId(loader:dump()).waiter.state, "PENDING")
 
 		local rProvider = { id = "provider", name = "provider", config = {}, origin = "user" }
+		local updates = 0
+		local origUpdate = loader.root.update
+		loader.root.update = function(...)
+			updates = updates + 1
+			return origUpdate(...)
+		end
 		loader:apply_rows({ rWaiter, rSettled, rProvider }):await()
+		expect.eq(updates, 0)
 		expect.eq(applied.settled, 1)
 		expect.eq(applied.waiter, 1)
 		expect.eq(applied.provider, 1)
@@ -324,7 +331,7 @@ describe("loader host plugin", function()
 		expect.eq(byId(loader:dump()).waiter.state, "ACTIVE")
 		expect.eq(byId(loader:dump()).provider.state, "ACTIVE")
 	end)
-	it("still reconciles when an existing row table is mutated to disabled", function()
+	it("still reconciles when an existing row table is mutated to disabled, config, or config_error", function()
 		local applied, cleaned = 0, false
 		local defs = {
 			a = {
@@ -340,11 +347,33 @@ describe("loader host plugin", function()
 			},
 		}
 		local _, loader = setup(defs)
-		local row = { id = "a", name = "a", config = {} }
+		local updates = 0
+		local origUpdate = loader.root.update
+		loader.root.update = function(...)
+			updates = updates + 1
+			return origUpdate(...)
+		end
+		local row = { id = "a", name = "a", config = { n = 1 } }
 		loader:apply_rows({ row }):await()
 		expect.eq(applied, 1)
+		expect.eq(updates, 1)
+
+		-- replacing row.config in place (simulating internal/commit) bypasses the fast path
+		row.config = { n = 2 }
+		loader:apply_rows({ row }):await()
+		expect.eq(updates, 2)
+
+		-- mutating row.config_error bypasses the fast path as well
+		row.config_error = "invalid option"
+		loader:apply_rows({ row }):await()
+		expect.eq(updates, 3)
+		expect.eq(byId(loader:dump()).a.state, "FAILED")
+		expect.eq(byId(loader:dump()).a.error, "invalid option")
+
+		row.config_error = nil
 		row.disabled = true
 		loader:apply_rows({ row }):await()
+		expect.eq(updates, 4)
 		expect.eq(cleaned, true)
 		expect.eq(byId(loader:dump()).a.disabled, true)
 	end)

@@ -27,11 +27,21 @@ end
 
 local MareLoader = cordis.class("MareLoader", L.Loader)
 
+-- Fallback when a direct caller's `component(name)` returns only one value (`boot.lua` already
+-- passes `origin` alongside the component, so startup never hits this scan).
+local function rowOrigin(self, name)
+	for _, row in ipairs(self.root.data or {}) do
+		if row.name == name then
+			return row.origin
+		end
+	end
+end
+
 -- Startup profile per plugin, like the old path's `plugin <name> (<origin>)`: the CPU time of the
 -- component's `apply` (os.clock; time other tasks ran while it awaited counts too). The component
 -- is the fresh table `component(name)` returns, so its `apply` is wrapped in place (its identity,
 -- which registry:replace keys on, stays).
-local function timed(self, c, name, record)
+local function timed(self, c, name, origin, record)
 	if type(c) ~= "table" or cordis.class.is(c) or type(rawget(c, "apply")) ~= "function" then
 		return
 	end
@@ -39,8 +49,8 @@ local function timed(self, c, name, record)
 	c.apply = function(...)
 		local t = os.clock()
 		local function done(...)
-			local origin = self._origins and self._origins[name] or "builtin"
-			record(string.format("plugin %s (%s)", name, origin), (os.clock() - t) * 1000)
+			local resolved = origin or rowOrigin(self, name) or "builtin"
+			record(string.format("plugin %s (%s)", name, resolved), (os.clock() - t) * 1000)
 			return ...
 		end
 		return done(apply(...))
@@ -60,9 +70,9 @@ function MareLoader:constructor(ctx, config)
 	local loader = self
 	self.internal = {
 		import = function(_, name)
-			local c = component(name)
+			local c, origin = component(name)
 			if record then
-				timed(loader, c, name, record)
+				timed(loader, c, name, origin, record)
 			end
 			return c
 		end,
@@ -108,7 +118,6 @@ local function disposed(host, fiber)
 	end
 end
 
-<<<<<<< HEAD
 -- Wait for every entry task and any in-flight descendant fiber belonging to an entry of this
 -- loader (e.g. `ctx:plugin(S)` whose `inject` became ready after another row provided it),
 -- looping until quiet because a settling child can wake another entry or child.
@@ -162,7 +171,12 @@ end
 
 -- If `rows` keeps every currently held row table (`rawequal` and same scalar/config fields) and
 -- only adds new unique-id rows, return the added rows so `apply_rows` avoids re-reconciling the
--- settled prefix (e.g. startup phase 2 after builtins); otherwise return nil for a full `update`.
+-- settled prefix; otherwise return nil for a full `update`.
+-- Invariant: the exact same row table object only appears between startup phase 1 (`builtins`) and
+-- phase 2 (`list`) in `boot.lua:start()`, because `prims.rows()` constructs fresh tables per call;
+-- `meta` catches in-place `disabled`/`config`/`config_error` mutations (`internal/commit`,
+-- self-dispose, `replace`), while in-place mutation of `name`/`inject` on reused tables is outside
+-- this contract.
 local function additiveAdded(self, rows)
 	local oldData = self.root.data
 	if #oldData == 0 or not self._rowMeta then
@@ -210,23 +224,16 @@ end
 -- failed fibers with their config.
 function MareLoader:apply_rows(rows)
 	return async(self, function()
-		local origins, meta = {}, {}
+		local meta = {}
 		for _, row in ipairs(rows) do
-			if type(row) == "table" then
-				local key = row.name or row.id
-				if key ~= nil and row.origin ~= nil then
-					origins[key] = row.origin
-				end
-				if type(row.id) == "string" then
-					meta[row.id] = {
-						disabled = row.disabled,
-						config = row.config,
-						config_error = row.config_error,
-					}
-				end
+			if type(row) == "table" and type(row.id) == "string" then
+				meta[row.id] = {
+					disabled = row.disabled,
+					config = row.config,
+					config_error = row.config_error,
+				}
 			end
 		end
-		self._origins = origins
 		local before = fibers(self)
 		-- failures from an earlier start or reload; one that fails now is not retried at once
 		local failedBefore = {}
@@ -239,6 +246,8 @@ function MareLoader:apply_rows(rows)
 		if added ~= nil then
 			self.root.data = rows
 			if #added > 0 then
+				-- Mirrors vendored `EntryGroup:update` (`cordis/loader/group.lua:150-160`) for newly
+				-- added rows without modifying `cordis/` itself.
 				local tasks = {}
 				for _, row in ipairs(added) do
 					tasks[#tasks + 1] = self.root:create(row):catch(function(err)

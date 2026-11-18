@@ -232,7 +232,8 @@ return function(prims)
 	local loaderFiber = root:use(require("mare_kernel.plugins.loader"), {
 		prims = prims,
 		component = function(name)
-			return component({ name = name, origin = origins[name] })
+			local origin = origins[name]
+			return component({ name = name, origin = origin }), origin
 		end,
 	})
 	local function loader()
