@@ -21,7 +21,7 @@ macro_rules! register_spec_dirs {
     };
 }
 
-register_spec_dirs!(lib, test_harness, text);
+register_spec_dirs!(lib, test_harness, text, web_fetch_http);
 
 /// The kernel's own Lua specs (crates/mare-kernel/lua-specs/cordis_host): the cordis host,
 /// boot.lua and the host plugins, with the kernel libraries enabled. They test kernel internals,
@@ -59,6 +59,18 @@ async fn try_run_spec_dir(dir: &Path) -> Result<usize, String> {
     // the kernel's cordis_host specs (crates/mare-kernel/lua-specs): kernel libraries on
     if dir.file_name().is_some_and(|n| n == "cordis_host") {
         host.kernel.expose_test_boot();
+    }
+
+    if dir.file_name().and_then(|name| name.to_str()) == Some("web_fetch_http") {
+        // Specs are audited as public API consumers, so load this private built-in module here.
+        let plugin = host.kernel.def("web-fetch-http").ok_or("missing web-fetch-http definition")?;
+        let lua = host.lua();
+        let fetch: mlua::Function = lua
+            .load(r#"return require("web-fetch-http.fetch")"#)
+            .eval()
+            .map_err(|e| format!("loading built-in fetch module: {e}"))?;
+        lua.globals().set("WEB_FETCH_HTTP_FETCH", fetch).map_err(|e| e.to_string())?;
+        lua.globals().set("WEB_FETCH_HTTP_PLUGIN", plugin.table).map_err(|e| e.to_string())?;
     }
 
     let mut total_cases = 0usize;
