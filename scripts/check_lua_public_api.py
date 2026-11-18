@@ -663,6 +663,10 @@ def self_test_public_events(base_dir: Path | None = None) -> None:
             'ctx:emit("probe/own", 1)\n'
             '-- ctx:emit("agent/end")\n'
             'self.ctx:waterfall("agent/end", v)\n'
+            "ctx:emit('agent/start')\n"  # 6: single quotes
+            'ctx:bail(\n  "agent/end",\n  {}\n)\n'  # 7: across lines
+            'local n = 1 -- ctx:emit("agent/start", {})\n'  # 11: a trailing comment
+            "ctx:emit([[agent/end]])\n"  # 12: a long string (the call above takes lines 7-10)
         )
         global ROOT
         saved, ROOT = ROOT, Path(directory)
@@ -670,7 +674,7 @@ def self_test_public_events(base_dir: Path | None = None) -> None:
             lines = [error.split(":")[1] for error in public_event_violations([probe], public)]
         finally:
             ROOT = saved
-        assert lines == ["1", "5"], lines
+        assert lines == ["1", "5", "6", "7", "12"], lines
 
 
 def self_test(base_dir: Path | None = None) -> None:
@@ -1042,11 +1046,8 @@ def self_test(base_dir: Path | None = None) -> None:
 
 
 PROTOCOL_HEADLESS = ROOT / "crates/mare-protocol/src/headless.rs"
-# a bare cordis dispatch with a literal event name (a call through `ctx.bus` is the entry, §14.12 ①)
-BARE_DISPATCH = re.compile(
-    r"(?<![\w.])([\w.]+):(emit|emit_checked|serial|parallel|bail|waterfall|waterfall_checked)"
-    r"\(\s*\"([^\"]+)\""
-)
+# a bare cordis dispatch (a call through `ctx.bus` is the entry, §14.12 ①)
+BARE_DISPATCH_MODES = {"emit", "emit_checked", "serial", "parallel", "bail", "waterfall", "waterfall_checked"}
 
 
 def public_events() -> set[str]:
@@ -1058,23 +1059,66 @@ def public_events() -> set[str]:
     return set(re.findall(r'"([^"]+)"', block[1]))
 
 
+def string_literal(text: str) -> str | None:
+    """The value of a Lua short or long string literal, else None (an expression)."""
+    if len(text) >= 2 and text[0] == text[-1] and text[0] in "'\"":
+        return text[1:-1]
+    long = re.fullmatch(r"\[(=*)\[(.*)\]\1\]", text, re.DOTALL)
+    return long[2] if long else None
+
+
 def public_event_violations(files: list[Path], public: set[str]) -> list[str]:
     """ck2-interface §14.12 ①: a native plugin (`cordis = true`) emits a public mare event through
-    `ctx.bus` (the Rust entry: taps, blocked turns, the record), never with a bare cordis dispatch."""
-    errors = []
-    for path in files:
-        for number, line in enumerate(path.read_text().splitlines(), 1):
-            if line.lstrip().startswith("--"):
+    `ctx.bus` (the Rust entry: taps, blocked turns, the record), never with a bare cordis dispatch.
+    Method calls are read with ast-grep (comments, quote styles and line breaks are the parser's)."""
+    if not files:
+        return []
+    errors: list[tuple[tuple[str, int, int], str]] = []
+    seen: set[tuple[str, int, int]] = set()
+    for pattern in ("$R:$M($E, $$$A)", "$R:$M($E)"):
+        result = subprocess.run(
+            [
+                "ast-grep",
+                "run",
+                "--lang",
+                "lua",
+                "--pattern",
+                pattern,
+                "--json=compact",
+                *map(str, files),
+            ],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        for match in ast_grep_matches(
+            result.returncode, result.stdout, result.stderr, "public-event scanner"
+        ):
+            single = match["metaVariables"]["single"]
+            receiver, mode = single["R"]["text"], single["M"]["text"]
+            event = string_literal(single["E"]["text"])
+            start = match["range"]["start"]
+            key = (match["file"], start["line"], start["column"])
+            if key in seen or mode not in BARE_DISPATCH_MODES or event is None:
                 continue
-            for match in BARE_DISPATCH.finditer(line):
-                receiver, mode, event = match[1], match[2], match[3]
-                if receiver.split(".")[-1] != "bus" and event in public:
-                    errors.append(
-                        f"{path.relative_to(ROOT)}:{number}:{match.start() + 1}: public-event: "
-                        f"`{event}` is a public event: emit it through ctx.bus:{mode}, "
-                        f"not a bare cordis dispatch (it would miss the taps)"
+            seen.add(key)
+            if receiver.split(".")[-1] != "bus" and event in public:
+                path = Path(match["file"])
+                path = path if path.is_absolute() else ROOT / path
+                position = (str(path.relative_to(ROOT)), start["line"], start["column"])
+                errors.append(
+                    (
+                        position,
+                        (
+                            f"{position[0]}:{start['line'] + 1}:{start['column'] + 1}: public-event: "
+                            f"`{event}` is a public event: emit it through ctx.bus:{mode}, "
+                            f"not a bare cordis dispatch (it would miss the taps)"
+                        ),
                     )
-    return errors
+                )
+    return [message for _, message in sorted(errors)]
 
 
 def audit(name: str, base_dir: Path | None = None) -> int:
