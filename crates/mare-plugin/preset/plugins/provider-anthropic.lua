@@ -56,16 +56,13 @@ return {
 			return llm:api_key("anthropic", { "ANTHROPIC_API_KEY" })
 		end
 
-		-- the wire module (bound to the definition's `M`) and M.stream(endpoint, req, sink), the one
-		-- Messages request every provider on the Anthropic wire shares
+		-- The spec owns Messages encoding and decoding; llm owns the send path.
 		require("provider-anthropic.wire")(M)
-		M.stream = require("provider-anthropic.stream")({ ctx = ctx, cfg = cfg, llm = llm, M = M })
-		-- Messages requests: {url}/v1/messages, the key as x-api-key (or Bearer: endpoint.auth)
-		llm:register_wire("anthropic-messages", function(e, req, sink)
-			return M.stream(e, req, sink)
-		end, { route = "anthropic", path = "/v1/messages", auth = { "x-api-key", "bearer" } })
+		local spec = require("provider-anthropic.stream")({ cfg = cfg, M = M })
+		llm:register_wire(spec)
+		M.stream = llm:wire(spec.name)
 
-		local function stream(req, sink)
+		local function endpoint(_req)
 			local key = api_key()
 			if not key then
 				error({
@@ -73,14 +70,18 @@ return {
 					retryable = false,
 				})
 			end
-			return M.stream({
+			return {
 				provider = "anthropic",
 				label = "Anthropic",
 				url = llm:base_url("anthropic", cfg.base_url) .. "/v1/messages",
 				key = key,
 				headers = cfg.headers,
 				transport = cfg.transport,
-			}, req, sink)
+			}
+		end
+
+		local function stream(req, sink)
+			return M.stream(endpoint, req, sink)
 		end
 
 		-- the Anthropic route's effort mappings (llm/params, SPEC §3.3.2 模型参数), today's
@@ -152,6 +153,8 @@ return {
 			end,
 			name = "anthropic",
 			label = "Anthropic",
+			wire = "anthropic-messages",
+			endpoint = endpoint,
 			login = function(lio)
 				llm:login_api_key("anthropic", "Anthropic API key", lio)
 			end,

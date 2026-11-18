@@ -1,17 +1,10 @@
--- provider-anthropic.stream: one Messages API request on an endpoint — build the body, apply the
--- model's parameters, send it (provider/request, provider/transport, HTTP SSE), map the errors and
--- parse the stream. Shared by the `anthropic` provider and any provider that routes a model over
--- the Anthropic wire (llm wire "anthropic-messages"; provider-opencode-go). Part of the
--- `provider-anthropic` plugin (plugins/provider-anthropic.lua), loaded in its apply.
---
--- endpoint = { provider, label, url, key, auth = "x-api-key" (default) | "bearer",
---   headers = { extra request headers, merged last }, transport, drop_fields = { body fields the
---   endpoint rejects },
---   replay_unsigned_thinking = replay unsigned thinking within the current tool loop }
+-- Anthropic Messages wire: encode requests and decode events. Sending and classification live
+-- in llm.send; the temporary compatibility callbacks preserve existing wire behavior until S4.
 return function(D)
-	local ctx, cfg, llm, M = D.ctx, D.cfg, D.llm, D.M
+	local cfg, M = D.cfg, D.M
 
-	local function stream(endpoint, req, sink)
+	local function encode(req, endpoint)
+		local cfg = endpoint.wire_config
 		local model = req.model
 		local max_tokens = req.max_tokens or model.max_output or cfg.default_max_output
 		local schema_sanitize = require("mare_lib.schema_sanitize")
@@ -27,7 +20,7 @@ return function(D)
 			end
 		end
 		local lib = require("mare_lib")
-		local prov_cfg = endpoint.provider and (mare.config.providers or {})[endpoint.provider] or nil
+		local prov_cfg = endpoint.provider_config
 		local route_cfg = (endpoint.route_cache_retention ~= nil or endpoint.route_supports_long_cache_retention ~= nil)
 				and {
 					cache_retention = endpoint.route_cache_retention,
@@ -44,7 +37,7 @@ return function(D)
 				or nil
 			)
 		local retention, read_only, supports_long =
-			lib.resolve_cache_retention(req, model, prov_cfg, plugin_cfg, route_cfg)
+			lib.resolve_cache_retention(req, model, prov_cfg, plugin_cfg, route_cfg, endpoint.global_config)
 		local cache_control = lib.anthropic_cache_control(retention, supports_long, read_only)
 		local body = {
 			model = model.id,
@@ -73,7 +66,6 @@ return function(D)
 				body.tool_choice = { type = "none" } -- summary requests (SPEC §5.5.1)
 			end
 		end
-		local guard_tools = require("mare_lib").guard_tool_declarations(body)
 		if req.output_schema ~= nil then
 			local out_dialect = schema_sanitize.detect_dialect(
 				ep_name,
@@ -91,29 +83,17 @@ return function(D)
 			["anthropic-version"] = M.VERSION,
 			["accept"] = "text/event-stream",
 		}
-		-- the model's parameters (effort → adaptive thinking or a thinking budget; the
-		-- mappings are registered by the plugins that own the route)
-		llm:apply_params(req, { body = body, headers = headers })
-		local mapped_headers = headers
-		headers = {}
-		for name, value in next, mapped_headers do
-			headers[name] = value
-		end
-		local auth_name = endpoint.auth == "bearer" and "authorization" or "x-api-key"
-		for name in pairs(headers) do
-			if type(name) == "string" and string.lower(name) == auth_name then
-				headers[name] = nil
-			end
-		end
-		headers[auth_name] = endpoint.auth == "bearer" and ("Bearer " .. endpoint.key) or endpoint.key
-		for _, f in ipairs(endpoint.drop_fields or {}) do
-			body[f] = nil
-		end
-		-- extension points (SPEC §4 "能接入", like provider-openai): rewrite the wire request,
-		-- let a transport plugin take it (bail → a response with :next_event()), else HTTP SSE
-		for k, v in pairs(endpoint.headers or {}) do
-			headers[k] = v
-		end
+		return {
+			method = "POST",
+			url = endpoint.url,
+			headers = headers,
+			body = body,
+		}, { has_deferred = has_deferred, tools = tools }
+	end
+
+	local function finalize(req, endpoint, wire, state)
+		local headers, body, model = wire.headers, wire.body, req.model
+		local has_deferred, tools = state.has_deferred, state.tools
 		local function add_beta(tag)
 			local beta_key
 			for k in pairs(headers) do
@@ -141,121 +121,78 @@ return function(D)
 		if not model.adaptive and type(body.thinking) == "table" and body.thinking.type == "enabled" then
 			add_beta("interleaved-thinking-2025-05-14")
 		end
-		local wire = {
-			provider = endpoint.provider,
-			url = endpoint.url,
-			headers = headers,
-			body = body,
-			model = model.id,
-		}
-		wire = ctx.bus:waterfall("provider/request", wire) or wire
-		guard_tools(wire)
-		local function dispatch(w)
-			local custom = ctx.bus:bail(
-				"provider/transport",
-				{ provider = endpoint.provider, transport = endpoint.transport, request = w, cancel = req.cancel }
-			)
-			guard_tools(w)
-			if custom ~= nil then
-				return custom
-			end
-			local ok, r = pcall(mare.http.request, {
-				method = "POST",
-				url = w.url,
-				headers = w.headers,
-				json = w.body,
-				cancel = req.cancel,
-				fresh = req.fresh_connection,
-				-- mare.provider{ proxy, connect_timeout_ms } (set by llm on provider/request)
-				proxy = w.proxy,
-				connect_timeout_ms = w.connect_timeout_ms,
-				idle_timeout_ms = req.idle_timeout_ms,
-				header_timeout_ms = req.header_timeout_ms,
-				sse_max_line_bytes = req.sse_max_line_bytes,
-				sse_max_event_bytes = req.sse_max_event_bytes,
-				redirect = "same-origin",
-			})
-			if not ok then
-				error({ message = tostring(r) })
-			end
-			return r
+	end
+
+	local function extract(payload)
+		if type(payload) ~= "table" then
+			return nil
 		end
-		local err_opts = {
+		local api = type(payload.error) == "table" and payload.error or payload
+		return {
+			api_code = api.code,
+			api_type = api.type,
+			message = api.message,
+			status = api.status,
+			request_id = api.request_id,
+			trace_id = api.trace_id,
+		}
+	end
+
+	local function retry(wire, err)
+		if
+			(err.status ~= 400 and err.status ~= 422)
+			or type(wire.body.thinking) ~= "table"
+			or wire.body.thinking.type ~= "disabled"
+		then
+			return false
+		end
+		local msg = type(err.message) == "string" and err.message:lower() or ""
+		if
+			msg:find("thinking", 1, true)
+			and (
+				msg:find("disabled", 1, true)
+				or msg:find("not supported", 1, true)
+				or msg:find("enabled", 1, true)
+				or msg:find("between_tools", 1, true)
+			)
+		then
+			wire.body.thinking = msg:find("between_tools", 1, true) and { type = "between_tools" } or nil
+			return true
+		end
+		return false
+	end
+
+	return {
+		name = "anthropic-messages",
+		config = cfg,
+		route = "anthropic",
+		path = "/v1/messages",
+		auth = { "x-api-key", "bearer" },
+		encode = encode,
+		finalize = finalize,
+		error = extract,
+		retry = retry,
+		legacy_error_options = {
 			overflow = M.OVERFLOW,
 			image_limit = M.IMAGE_LIMIT,
 			map = function(err, api)
-				-- the API's error type wins, except over a context overflow already detected
 				local kind = M.ERROR_KINDS[api.type]
 				if kind and not (kind == "invalid" and err.kind) then
 					err.kind = kind
 				end
 			end,
-		}
-		local resp = dispatch(wire)
-		-- Compatible Messages endpoints (e.g. DeepSeek/GLM/MiniMax or Sonnet 5.5) can reject
-		-- `thinking: { type = "disabled" }` with 400/422; strip `thinking` (or switch to
-		-- `between_tools` when explicitly requested) and retry once.
-		if not resp.ok then
-			local err = llm:http_error(endpoint.label, resp, err_opts)
-			if
-				(resp.status == 400 or resp.status == 422)
-				and type(wire.body.thinking) == "table"
-				and wire.body.thinking.type == "disabled"
-			then
-				local msg = type(err.message) == "string" and err.message:lower() or ""
-				if
-					msg:find("thinking", 1, true)
-					and (
-						msg:find("disabled", 1, true)
-						or msg:find("not supported", 1, true)
-						or msg:find("enabled", 1, true)
-						or msg:find("between_tools", 1, true)
-					)
-				then
-					if msg:find("between_tools", 1, true) then
-						wire.body.thinking = { type = "between_tools" }
-					else
-						wire.body.thinking = nil
-					end
-					resp = dispatch(wire)
-				else
-					error(err)
-				end
-			else
-				error(err)
-			end
-		end
-		if not resp.ok then
-			error(llm:http_error(endpoint.label, resp, err_opts))
-		end
-		local P = M.new_parser(sink, function(e)
-			return llm:stream_error(endpoint.label, e, err_opts)
-		end, {
-			is_openrouter = require("mare_lib").is_openrouter(
-				endpoint.provider or endpoint.name or endpoint.label,
-				wire.url
-			),
-		})
-		-- raw stream events for observers; the bus returns at once when nobody listens or streams it
-		-- (plugins/bus.lua): this runs per stream chunk
-		-- the bus and its waterfall method, read once for the stream: a traced read costs per access
-		local bus = ctx.bus
-		local waterfall = bus.waterfall
-		-- closed on every exit (end, error, cancel): the connection is released now, not at GC
-		return require("mare_lib").with_response(llm, resp, function()
-			while true do
-				local ev = resp:next_event()
-				if not ev then
-					break
-				end
-				ev = waterfall(bus, "provider/event", ev, { provider = endpoint.provider }) or ev
-				if P.feed(ev) then
-					break
-				end
-			end
-			return P.finish()
-		end)
-	end
-
-	return stream
+		},
+		decoder = function(sink, context)
+			local endpoint, wire = context.endpoint, context.request
+			local parser = M.new_parser(sink, function(api)
+				return { source = "stream", payload = api }
+			end, {
+				is_openrouter = require("mare_lib").is_openrouter(
+					endpoint.provider or endpoint.name or endpoint.label,
+					wire.url
+				),
+			})
+			return { event = parser.feed, finish = parser.finish }
+		end,
+	}
 end

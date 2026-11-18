@@ -142,6 +142,19 @@ return function(D)
 				api = j[1].error -- Google returns an array
 			end
 		end
+		if opts.extract then
+			local extracted = opts.extract(j)
+			if type(extracted) == "table" then
+				local merged = {}
+				for k, v in pairs(api) do
+					merged[k] = v
+				end
+				for k, v in pairs(extracted) do
+					merged[k] = v
+				end
+				api = merged
+			end
+		end
 		local msg = api.message
 			or (type(j) == "table" and type(j.error) == "string" and j.error)
 			or (type(j) == "table" and j.detail and tostring(j.detail))

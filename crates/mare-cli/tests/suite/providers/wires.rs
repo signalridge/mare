@@ -248,6 +248,179 @@ async fn an_inflight_request_uses_the_wire_that_selected_its_parameters() {
     }).await
 }
 
+/// Drive a wire through the real transport and inspect events and the final message, as in
+/// Codex codex-rs/codex-api/tests/sse_end_to_end.rs:98.
+#[tokio::test]
+async fn a_spec_wire_sends_and_decodes_through_the_shared_path() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        server.route("/gw/x/send", vec![Resp::sse("data: {\"text\":\"hello\"}\n\ndata: {\"text\":\" world\"}\n\n")]);
+        let h = wire_host(&mut env, &server, json!({})).await;
+        let result: String = eval(
+            &h,
+            r#"
+          LLM:register_wire({
+            name = "spec-chat", route = "echo", path = "/send", auth = { "bearer" },
+            encode = function(req, endpoint)
+              return { method = "POST", url = endpoint.url, headers = { accept = "text/event-stream" },
+                body = { model = req.model.id, input = "hello" } }
+            end,
+            decoder = function(sink)
+              local text = ""
+              return {
+                event = function(ev)
+                  local part = mare.json.decode(ev.data).text
+                  text = text .. part
+                  sink({ type = "text_delta", delta = part })
+                end,
+                finish = function()
+                  return { role = "assistant", content = { { type = "text", text = text } },
+                    stop_reason = "stop", usage = { input = 1, output = 2 } }
+                end,
+              }
+            end,
+            error = function(payload) return payload.error end,
+          })
+          LLM:provider("opencode-go").routes.echo.wire = "spec-chat"
+          local seen = {}
+          C.cordis:on("provider/request", function(w, next)
+            w.headers["x-wire-hook"] = "yes"
+            return next()
+          end)
+          C.cordis:on("provider/event", function(ev, info, next)
+            seen[#seen + 1] = "raw"
+            return next()
+          end)
+          local msg = LLM:stream({ model = LLM:resolve("opencode-go/crouton-alpha-free"),
+            messages = {}, no_fallback = true }, function(ev) seen[#seen + 1] = ev.delta end)
+          return (msg.content[1] and msg.content[1].text or tostring(msg.error)) .. "|" .. table.concat(seen, ",")
+        "#,
+        )
+        .await;
+        assert_eq!(result, "hello world|raw,hello,raw, world");
+        let requests = server.requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].method, "POST");
+        assert_eq!(requests[0].header("authorization"), Some("Bearer test-opencode"));
+        assert_eq!(requests[0].header("x-wire-hook"), Some("yes"));
+        assert_eq!(requests[0].json()["input"], "hello");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn spec_wire_dispatches_json_to_body_or_reports_a_malformed_response() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        server.route("/gw/x/send", vec![Resp::status(200, r#"{"text":"body"}"#)]);
+        let h = wire_host(&mut env, &server, json!({})).await;
+        let (body, kind): (String, String) = eval(
+            &h,
+            r#"
+          local with_body = true
+          LLM:register_wire({
+            name = "json-chat", route = "echo", path = "/send", auth = { "bearer" },
+            encode = function(req, endpoint)
+              return { method = "POST", url = endpoint.url, headers = {}, body = { model = req.model.id } }
+            end,
+            decoder = function()
+              local text
+              return {
+                event = function() error("JSON must not be fed as an SSE event") end,
+                body = with_body and function(raw) text = mare.json.decode(raw).text end or nil,
+                finish = function() return { role = "assistant", stop_reason = "stop",
+                  content = { { type = "text", text = text } }, usage = { input = 1, output = 1 } } end,
+              }
+            end,
+          })
+          LLM:provider("opencode-go").routes.echo.wire = "json-chat"
+          local function call()
+            return LLM:stream({ model = LLM:resolve("opencode-go/crouton-alpha-free"),
+              messages = {}, no_fallback = true }, function() end)
+          end
+          local ok = call()
+          with_body = false
+          local bad = call()
+          return ok.content[1] and ok.content[1].text or tostring(ok.error), tostring(bad.error_kind)
+        "#,
+        )
+        .await;
+        assert_eq!((body.as_str(), kind.as_str()), ("body", "malformed_response"));
+        assert_eq!(server.requests().len(), 2);
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn spec_wire_extracts_the_http_error_from_its_own_payload_shape() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        server.route(
+            "/gw/x/send",
+            vec![Resp::status(400, r#"{"issue":{"code":"bad_input","message":"bad custom input"}}"#)],
+        );
+        let h = wire_host(&mut env, &server, json!({})).await;
+        let (message, kind): (String, String) = eval(
+            &h,
+            r#"
+          LLM:register_wire({
+            name = "error-chat", route = "echo", path = "/send", auth = { "bearer" },
+            encode = function(req, endpoint)
+              return { method = "POST", url = endpoint.url, headers = {}, body = { model = req.model.id } }
+            end,
+            decoder = function() error("an HTTP error must not start a decoder") end,
+            error = function(payload)
+              return { api_code = payload.issue.code, message = payload.issue.message }
+            end,
+          })
+          LLM:provider("opencode-go").routes.echo.wire = "error-chat"
+          local msg = LLM:stream({ model = LLM:resolve("opencode-go/crouton-alpha-free"),
+            messages = {}, no_fallback = true }, function() end)
+          return tostring(msg.error), tostring(msg.error_kind)
+        "#,
+        )
+        .await;
+        assert!(message.contains("bad custom input"), "{message}");
+        assert_eq!(kind, "invalid");
+        assert_eq!(server.requests().len(), 1);
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// The Responses wire still registers using the old three-argument SPI and sends via a gateway.
+#[tokio::test]
+async fn old_three_arg_wires_still_work_through_the_adapter() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        server.route("/gw/openai/v1/responses", vec![Resp::sse(responses_text("old wire"))]);
+        let h = wire_host(&mut env, &server, json!({})).await;
+        let (text, route, path): (String, String, String) = eval(
+            &h,
+            r#"
+          local p = LLM:provider("opencode-go")
+          p.model_routes = {}
+          local d = LLM:describe_wire("openai-responses")
+          local msg = LLM:stream({ model = LLM:resolve("opencode-go/crouton-alpha-free"),
+            messages = {}, no_fallback = true }, function() end)
+          return msg.content[1] and msg.content[1].text or tostring(msg.error), d.route, d.path
+        "#,
+        )
+        .await;
+        assert_eq!((text.as_str(), route.as_str(), path.as_str()), ("old wire", "responses", "/responses"));
+        assert_eq!(server.requests().len(), 1);
+        assert_eq!(server.requests()[0].header("authorization"), Some("Bearer test-opencode"));
+        h.shutdown().await;
+    })
+    .await
+}
+
 /// Parser state is reachable through each built-in's M.new_parser. Exercise raw table operations
 /// while a stream is active, including the effect of a caller replacing an accumulated field.
 #[tokio::test]

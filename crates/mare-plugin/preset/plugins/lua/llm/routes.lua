@@ -141,15 +141,43 @@ return function(D)
 		return R.route_of(model)
 	end
 
-	-- wires: name → { stream = fn(endpoint, req, sink), plugin, describe }. A provider plugin that
+	-- wires: name → { spec, stream = fn(endpoint, req, sink), plugin, describe }. A provider plugin that
 	-- speaks a wire format registers it; a provider routing a model over that format looks it up
 	-- per request, so a disabled or failed wire plugin only affects the models on its route.
-	--- register_wire(name, stream, describe?) — stream(endpoint, req, sink) -> assistant message;
-	--- describe = { route (the params route its requests use), path (appended to a gateway
-	--- route's address), auth = { header styles, the default first } }. Dropped when the
-	--- registering plugin is disposed
+	--- register_wire(spec), or temporarily register_wire(name, stream, describe?). The spec's
+	--- route, path and auth describe gateway routing; a legacy stream keeps its current behavior.
 	function llm.register_wire(_, caller, name, stream, describe)
-		local w = { stream = stream, plugin = require("mare_lib").caller_name(caller), describe = describe or {} }
+		local spec
+		if type(name) == "table" then
+			spec, name = name, name.name
+		elseif type(stream) == "table" then
+			spec = stream
+		else
+			-- Temporary adapter for the old three-argument registration; S9 removes it.
+			spec = {}
+			for k, v in pairs(describe or {}) do
+				spec[k] = v
+			end
+			spec.legacy_stream = stream
+		end
+		local wire_stream = spec.legacy_stream
+			or function(endpoint, req, sink)
+				return D.send(spec, endpoint, req, sink)
+			end
+		local description = {}
+		if spec.legacy_stream then
+			for k, v in pairs(describe or {}) do
+				description[k] = v
+			end
+		else
+			description = { route = spec.route, path = spec.path, auth = spec.auth }
+		end
+		local w = {
+			spec = spec,
+			stream = wire_stream,
+			plugin = require("mare_lib").caller_name(caller),
+			describe = description,
+		}
 		wires[name] = w
 		-- the wire goes with whoever registered it (the caller's fiber)
 		if caller and caller.effect then

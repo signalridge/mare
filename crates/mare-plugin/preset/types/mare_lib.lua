@@ -276,11 +276,12 @@ function M.warn_cache_limitation(ctx, msg) end
 ---@param prov_cfg? table
 ---@param plugin_cfg? table
 ---@param route_cfg? table
+---@param global_cfg? table
 ---@return "none"|"short"|"long" retention
 ---@return boolean read_only
 ---@return boolean supports_long
 ---@return string|nil source
-function M.resolve_cache_retention(req, model, prov_cfg, plugin_cfg, route_cfg) end
+function M.resolve_cache_retention(req, model, prov_cfg, plugin_cfg, route_cfg, global_cfg) end
 
 --- Build an Anthropic cache_control marker table (or nil when caching is disabled / read-only).
 ---@param retention "none"|"short"|"long"

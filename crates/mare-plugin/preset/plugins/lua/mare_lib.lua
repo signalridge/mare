@@ -954,12 +954,18 @@ end
 --- supports_long flag, and resolution source across request, model, provider, route/endpoint,
 --- plugin, and global layers.
 --- Ref: dsh config.ts:369, pi-mono types.ts:252 / anthropic-messages.ts:82-106.
-function M.resolve_cache_retention(req, model, prov_cfg, plugin_cfg, route_cfg)
+function M.resolve_cache_retention(req, model, prov_cfg, plugin_cfg, route_cfg, global_cfg)
 	local read_only = type(req) == "table" and req.cache == "read"
 	if type(req) == "table" and req.cache == false then
 		return "none", false, false, nil
 	end
 	local tier, source
+	local global_retention
+	if type(global_cfg) == "table" then
+		global_retention = global_cfg.cache_retention
+	else
+		global_retention = mare and mare.config and mare.config.cache_retention
+	end
 	local candidates = {
 		{ "request", type(req) == "table" and M.validate_cache_retention(req.cache_retention, "request") or nil },
 		{ "model", type(model) == "table" and M.validate_cache_retention(model.cache_retention, "model") or nil },
@@ -975,7 +981,7 @@ function M.resolve_cache_retention(req, model, prov_cfg, plugin_cfg, route_cfg)
 			"plugin",
 			type(plugin_cfg) == "table" and M.validate_cache_retention(plugin_cfg.cache_retention, "plugin") or nil,
 		},
-		{ "config", M.validate_cache_retention(mare and mare.config and mare.config.cache_retention, "config") },
+		{ "config", M.validate_cache_retention(global_retention, "config") },
 	}
 	for i = 1, #candidates do
 		if candidates[i][2] ~= nil then

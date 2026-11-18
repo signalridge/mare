@@ -97,6 +97,8 @@
 ---@field models? mare.Model[]
 ---@field default_model? string
 ---@field stream fun(req: mare.LlmRequest, sink: fun(ev: mare.StreamEvent)): mare.Message
+---@field wire? string
+---@field endpoint? fun(req: mare.LlmRequest): table
 ---@field login? async fun(lio?: table)
 ---@field login_label? string
 ---@field is_configured? fun(): boolean
@@ -284,21 +286,40 @@ function LlmService:route_of(model) end
 ---@param title? string
 ---@param lio? table
 function LlmService:login_api_key(name, title, lio) end
---- Registers a wire format another provider can route models over ("openai-responses",
---- "anthropic-messages"); dropped when the plugin is disposed. `stream(endpoint, req, sink)`:
+
+---@class mare.WireDecoder
+---@field event fun(ev: table): boolean|nil
+---@field body? fun(text: string, headers: table)
+---@field finish fun(): mare.Message
+
+---@class mare.WireSpec
+---@field name? string required for register_wire(spec)
+---@field route? string
+---@field path? string
+---@field auth? string[]
+---@field encode fun(req: mare.LlmRequest, endpoint: table): table
+---@field decoder fun(sink: fun(ev: mare.StreamEvent)): mare.WireDecoder
+---@field error? fun(payload: any): {api_code?: any, api_type?: string, message?: string}|nil
+
+---@alias mare.LegacyWireStream fun(endpoint: table, req: mare.LlmRequest, sink: fun(ev: mare.StreamEvent)): mare.Message
+---@alias mare.WireEndpoint table|(fun(req: mare.LlmRequest): table)
+
+--- Registers a spec-based wire another provider can route models over; dropped when the plugin
+--- is disposed. The old three-argument registration remains available during migration.
+--- A legacy `stream(endpoint, req, sink)` receives
 --- endpoint = {provider, label, url, headers, key?, auth? = "x-api-key"|"bearer",
 --- session_header?, drop_fields?, custom_tools?, transport?, replay_unsigned_thinking?}.
 --- `describe` tells others how to use it without knowing its plugin: `route` makes that params
 --- route known (init.lua `mare.params` rules may map it), `path` is appended to a gateway
 --- route's address, `auth` lists the key styles it sends (the default first). Declare the name
 --- in the plugin's definition too (`wires = { name }`).
----@param name string
----@param stream fun(endpoint: table, req: mare.LlmRequest, sink: fun(ev: mare.StreamEvent)): mare.Message
----@param describe? mare.WireDescribe
-function LlmService:register_wire(name, stream, describe) end
+---@overload fun(self: mare.LlmService, name: string, stream: mare.LegacyWireStream, describe?: mare.WireDescribe)
+---@overload fun(self: mare.LlmService, name: string, spec: mare.WireSpec)
+---@param spec mare.WireSpec
+function LlmService:register_wire(spec) end
 --- The registered wire `name` and the plugin that registered it, or nil.
 ---@param name string
----@return (fun(endpoint: table, req: mare.LlmRequest, sink: fun(ev: mare.StreamEvent)): mare.Message)|nil, string|nil
+---@return (fun(endpoint: mare.WireEndpoint, req: mare.LlmRequest, sink: fun(ev: mare.StreamEvent)): mare.Message)|nil, string|nil
 function LlmService:wire(name) end
 --- The registered wire's `describe` (a copy), or nil when no plugin registers it now.
 ---@param name string
