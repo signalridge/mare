@@ -352,8 +352,6 @@ pub mod methods {
     pub const SESSION_RESUME: &str = "session.resume";
     pub const SESSION_FORK: &str = "session.fork";
     pub const SESSION_LIST: &str = "session.list";
-    pub const QUERY_CALL: &str = "query.call";
-    pub const QUERY_PROVIDERS: &str = "query.providers";
     pub const SESSION_SEARCH_SESSIONS: &str = "session.search_sessions";
     pub const SESSION_SEARCH_EVENTS: &str = "session.search_events";
     pub const SESSION_READ_EVENT: &str = "session.read_event";

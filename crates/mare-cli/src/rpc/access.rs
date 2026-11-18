@@ -66,8 +66,6 @@ pub(super) const ALL_METHODS: &[&str] = &[
     methods::SESSION_RESUME,
     methods::SESSION_FORK,
     methods::SESSION_LIST,
-    methods::QUERY_CALL,
-    methods::QUERY_PROVIDERS,
     methods::SESSION_SEARCH_SESSIONS,
     methods::SESSION_SEARCH_EVENTS,
     methods::SESSION_READ_EVENT,

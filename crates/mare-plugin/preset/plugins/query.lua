@@ -79,14 +79,14 @@ return {
 		end
 
 		function Query:providers()
-			local out = mare.json.array({})
+			local data = mare.json.array({})
 			for id, p in pairs(providers) do
 				local operations = mare.json.array({})
 				for operation in pairs(p.operations) do
 					operations[#operations + 1] = operation
 				end
 				table.sort(operations)
-				out[#out + 1] = {
+				data[#data + 1] = {
 					name = id,
 					generation = p.generation,
 					priority = p.priority,
@@ -94,27 +94,26 @@ return {
 					source = table.copy(p.source),
 				}
 			end
-			table.sort(out, function(a, b)
+			table.sort(data, function(a, b)
 				return a.name < b.name
 			end)
-			return out
+			return { data = data }
 		end
 		function Query:supports(operation)
 			local provider = select(operation)
 			return provider ~= nil and provider.source.capability == "in-process"
 		end
 		function Query:call(operation, args, opts)
+			local lib = require("mare_lib")
 			assert(type(operation) == "string" and type(args) == "table", "query requires operation and arguments")
-			if not mare.exec.current() then
-				error("query requires an execution context", 0)
-			end
 			opts = opts or {}
+			local caller_cancel = type(opts.cancel) == "function" and opts.cancel() or opts.cancel
 			local p = select(operation, opts.provider)
 			if not p then
-				error("QUERY_UNAVAILABLE: no provider supports this operation", 0)
+				lib.fail("unavailable", "QUERY_UNAVAILABLE: no provider supports this operation")
 			end
 			if p.source.capability ~= "in-process" then
-				require("mare_lib").fail(
+				lib.fail(
 					"unavailable",
 					"QUERY_CAPABILITY_UNAVAILABLE: opaque query callbacks cannot be constrained by this runtime"
 				)
@@ -129,14 +128,14 @@ return {
 					or cursor.provider ~= p.name
 					or cursor.generation ~= p.generation
 				then
-					error("QUERY_STALE_CURSOR: provider changed; restart query", 0)
+					lib.fail("query.stale_cursor", "QUERY_STALE_CURSOR: provider changed; restart query")
 				end
 				request.cursor = cursor.cursor
 			end
-			if opts.cancel and opts.cancel:is_cancelled() then
-				error("QUERY_CANCELLED: query cancelled", 0)
+			if caller_cancel and caller_cancel:is_cancelled() then
+				lib.fail("cancelled", "QUERY_CANCELLED: query cancelled")
 			end
-			local token = opts.cancel and opts.cancel:child() or mare.task.token()
+			local token = caller_cancel and caller_cancel:child() or mare.task.token()
 			p.active[token] = true
 			local lease <close> = setmetatable({}, {
 				__close = function()
@@ -148,7 +147,7 @@ return {
 			call_opts.cancel = token
 			local current = mare.exec.current()
 			local ok, result = pcall(mare.exec.run, {
-				cwd = current.cwd or mare.cwd,
+				cwd = (current and current.cwd) or mare.cwd,
 				lifetime = "ephemeral-read-only",
 				sandbox = { level = "read-only", network = false, accept_partial = mare.json.array({}) },
 			}, function()
@@ -157,11 +156,11 @@ return {
 			if not ok then
 				error(result, 0)
 			end
-			if opts.cancel and opts.cancel:is_cancelled() then
-				error("QUERY_CANCELLED: query cancelled", 0)
+			if caller_cancel and caller_cancel:is_cancelled() then
+				lib.fail("cancelled", "QUERY_CANCELLED: query cancelled")
 			end
 			if providers[p.name] ~= p then
-				error("QUERY_PROVIDER_CHANGED: query provider was unloaded", 0)
+				lib.fail("query.provider_changed", "QUERY_PROVIDER_CHANGED: query provider was unloaded")
 			end
 			assert(type(result) == "table", "query provider returned a non-table result")
 			result = table.copy(result)

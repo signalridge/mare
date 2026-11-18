@@ -2,10 +2,6 @@
 -- Name-only contracts of the domains that have not migrated to full contracts yet. Part of the built-in contracts (see contracts/schema.lua).
 local _ = ...
 return {
-	["query"] = {
-		required = { "register", "providers", "supports", "call" },
-		optional = {},
-	},
 	["approvals"] = {
 		essential = true,
 		required = {

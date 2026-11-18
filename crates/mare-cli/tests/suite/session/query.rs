@@ -481,7 +481,8 @@ return {
     c.call("initialize", json!({}), |_| json!(null));
 
     let providers = c.call("query.providers", json!({}), |_| json!(null));
-    let names: Vec<&str> = providers["result"].as_array().unwrap().iter().filter_map(|p| p["name"].as_str()).collect();
+    let names: Vec<&str> =
+        providers["result"]["data"].as_array().unwrap().iter().filter_map(|p| p["name"].as_str()).collect();
     assert!(names.contains(&"persisted-sessions"), "{providers}");
     assert!(names.contains(&"live-sessions"), "{providers}");
 
@@ -515,7 +516,7 @@ return {
     // execution context, not the registrant's), a command can
     let listed = |c: &mut LineRpc<_, _>, name: &str| {
         let providers = c.call("query.providers", json!({}), |_| json!(null));
-        providers["result"].as_array().unwrap().iter().any(|p| p["name"] == name)
+        providers["result"]["data"].as_array().unwrap().iter().any(|p| p["name"] == name)
     };
     let revoke = c.call("query.call", json!({ "operation": "probe.unregister", "arguments": {} }), |_| json!(null));
     assert!(revoke["error"]["message"].as_str().unwrap_or("").contains("ephemeral-read-only"), "{revoke}");
@@ -535,6 +536,50 @@ return {
     assert!(!listed(&mut c, "probe-mut"), "a command releases the provider");
     c.call("command.run", json!({ "text": "/probe-register" }), |_| json!(null));
     assert!(listed(&mut c, "probe-late"), "a command registers a provider");
+
+    c.call("shutdown", json!({}), |_| json!(null));
+    let _ = child.wait();
+}
+
+#[test]
+fn query_contract_validates_params_wraps_providers_and_preserves_error_codes() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let work = dir.path().join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::create_dir_all(home.join("config")).unwrap();
+    std::fs::write(home.join("config/init.lua"), "mare.setup { model = \"faux/echo\" }\n").unwrap();
+    let script = dir.path().join("faux.json");
+    std::fs::write(&script, "[]").unwrap();
+
+    let mut child = mare_cmd()
+        .args(["-C", work.to_str().unwrap(), "--yolo", "--rpc"])
+        .env("MARE_HOME", &home)
+        .env("MARE_FAUX_SCRIPT", &script)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    c.call("initialize", json!({ "capabilities": {} }), |_| json!(null));
+
+    let providers = c.call("query.providers", json!({}), |_| json!(null));
+    assert!(providers["result"]["data"].is_array(), "query.providers must return {{data}}: {providers}");
+
+    let bad_args =
+        c.call("query.call", json!({ "operation": "session.search", "arguments": {}, "extra": true }), |_| json!(null));
+    assert_eq!(bad_args["error"]["data"]["code"], json!("invalid_arguments"), "{bad_args}");
+
+    let missing_op = c.call("query.call", json!({ "operation": "no.such.op", "arguments": {} }), |_| json!(null));
+    assert_eq!(missing_op["error"]["data"]["code"], json!("unavailable"), "{missing_op}");
+
+    let stale_cursor = c.call(
+        "query.call",
+        json!({ "operation": "session.search", "arguments": { "query": "x", "cursor": "not-json" } }),
+        |_| json!(null),
+    );
+    assert_eq!(stale_cursor["error"]["data"]["code"], json!("query.stale_cursor"), "{stale_cursor}");
 
     c.call("shutdown", json!({}), |_| json!(null));
     let _ = child.wait();

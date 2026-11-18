@@ -353,14 +353,14 @@
 
 ## ctx.query
 
-定义于 `types/mare/services/query.lua`.
+定义于 `types/mare/services/query.gen.lua`.
 
 | | |
 |---|---|
-| `ctx.query:register(name, def)` | Register capability operations owned by this caller; removed automatically on disposal. In-process callbacks execute in a narrowed strict read-only/deny-all-network lifetime. Missing/opaque source capabilities are not locally enforceable and cannot execute. Underlying primitives enforce the frozen policy. Do not use host/background callbacks as a source of read authority. |
-| `ctx.query:providers()` |  |
-| `ctx.query:supports(operation)` |  |
-| `ctx.query:call(operation, args, opts)` | Requires an execution context (tool or policy-bound RPC). Fails closed when provider disappears; does not retry another provider. Cursors are bound to registration generation. |
+| `ctx.query:call(operation, arguments, opts)` | Run an in-process query operation inside an ephemeral-read-only sandbox. Lua callers may pass `cancel`, a function returning their cancel token. |
+| `ctx.query:providers()` | Registered query providers and the operations they serve, sorted by name. |
+| `ctx.query:register(name, def)` | Register capability operations owned by this caller; removed automatically on disposal. |
+| `ctx.query:supports(operation)` | Whether a registered in-process provider serves this operation. |
 
 ## ctx.review
 

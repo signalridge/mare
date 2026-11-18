@@ -183,8 +183,6 @@ const AWAITING_CONTRACT: &[&str] = &[
     "prompt.try",
     "providers.register",
     "providers.unregister",
-    "query.call",
-    "query.providers",
     "sandbox.cancel",
     "sandbox.catalog",
     "sandbox.list",
@@ -1211,4 +1209,37 @@ fn status_contract_is_full_and_derived() {
     let proto_schema = mare_protocol::schema();
     let proto_methods = proto_schema["methods"].as_object().unwrap();
     assert!(!proto_methods.contains_key("status.get"), "status.get must leave hand-written mare-protocol schema");
+}
+
+#[test]
+fn query_contract_is_full_and_derived() {
+    let all = contracts();
+    let query = all.get("query").expect("query contract missing");
+    assert!(!query.methods.is_empty(), "query must have a full contract, not name-only");
+
+    let call = query.methods.get("call").expect("query.call missing from contract");
+    assert_eq!(call.expose, mare_kernel::contracts::Expose::Both);
+    assert_eq!(call.access, mare_kernel::contracts::Access::Peer);
+
+    let providers = query.methods.get("providers").expect("query.providers missing from contract");
+    assert_eq!(providers.expose, mare_kernel::contracts::Expose::Both);
+    assert_eq!(providers.access, mare_kernel::contracts::Access::Peer);
+
+    let supports = query.methods.get("supports").expect("query.supports missing from contract");
+    assert_eq!(supports.expose, mare_kernel::contracts::Expose::Lua);
+    assert_eq!(supports.access, mare_kernel::contracts::Access::Peer);
+
+    let register = query.methods.get("register").expect("query.register missing from contract");
+    assert_eq!(register.expose, mare_kernel::contracts::Expose::Lua);
+    assert_eq!(register.access, mare_kernel::contracts::Access::Primary);
+    assert!(register.registration);
+
+    let derived_methods = derived();
+    assert!(derived_methods.contains_key("query.call"), "query.call must be derived from contracts");
+    assert!(derived_methods.contains_key("query.providers"), "query.providers must be derived from contracts");
+
+    let proto_schema = mare_protocol::schema();
+    let proto_methods = proto_schema["methods"].as_object().unwrap();
+    assert!(!proto_methods.contains_key("query.call"), "query.call must leave mare-protocol schema");
+    assert!(!proto_methods.contains_key("query.providers"), "query.providers must leave mare-protocol schema");
 }

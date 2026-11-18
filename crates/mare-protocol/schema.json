@@ -1475,45 +1475,6 @@
         }
       }
     },
-    "query.call": {
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "QueryCallParams",
-        "description": "Generic query operation selected from a lifecycle-owned provider registry.",
-        "type": "object",
-        "properties": {
-          "operation": {
-            "type": "string"
-          },
-          "arguments": true,
-          "provider": {
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
-        "additionalProperties": false,
-        "required": [
-          "operation",
-          "arguments"
-        ]
-      },
-      "result": {
-        "type": "object"
-      }
-    },
-    "query.providers": {
-      "params": {
-        "type": "object"
-      },
-      "result": {
-        "type": "array",
-        "items": {
-          "type": "object"
-        }
-      }
-    },
     "session.search_sessions": {
       "params": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",

@@ -249,12 +249,3 @@ pub struct HistoryEventTrace {
     pub availability: String,
     pub incomplete: bool,
 }
-
-/// Generic query operation selected from a lifecycle-owned provider registry.
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct QueryCallParams {
-    pub operation: String,
-    pub arguments: Value,
-    pub provider: Option<String>,
-}

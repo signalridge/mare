@@ -330,7 +330,6 @@ version = 2
 "crates/mare-cli/src/rpc/presentations.rs" = 86.84
 "crates/mare-cli/src/rpc/proc_rpc.rs" = 82.78
 "crates/mare-cli/src/rpc/providers.rs" = 79.27
-"crates/mare-cli/src/rpc/query.rs" = 91.66
 "crates/mare-cli/src/rpc/records.rs" = 100.00
 "crates/mare-cli/src/rpc/sandbox.rs" = 90.19
 "crates/mare-cli/src/rpc/serve.rs" = 95.25

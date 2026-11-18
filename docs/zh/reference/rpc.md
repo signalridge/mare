@@ -978,13 +978,11 @@ Conditional whole-run idle admission. Never queues when the agent is busy.
 
 #### `query.call`
 
-Generic query operation selected from a lifecycle-owned provider registry.
-
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
+| `arguments` | `object` | 是 |  |
 | `operation` | `string` | 是 |  |
-| `arguments` | `any` | 是 |  |
-| `provider` | `string \| null` |  |  |
+| `provider` | `string` |  |  |
 
 结果: `object`
 
@@ -992,7 +990,7 @@ Generic query operation selected from a lifecycle-owned provider registry.
 
 无参数。
 
-结果: `object[]`
+结果: `object`
 
 ### registrations
 

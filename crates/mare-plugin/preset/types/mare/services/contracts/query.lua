@@ -1,0 +1,70 @@
+---@meta _
+-- The `query` service contract. Part of the built-in contracts (see contracts/schema.lua).
+local S = ...
+local object, integer, string, boolean, list_of = S.object, S.integer, S.string, S.boolean, S.list_of
+local query_provider = object({
+	name = string,
+	generation = string,
+	priority = integer,
+	operations = { type = "array", items = string },
+	source = object({
+		capability = { type = "string", enum = { "in-process", "opaque" } },
+	}, { "capability" }),
+}, { "name", "generation", "priority", "operations", "source" })
+return {
+	["query"] = {
+		doc = "Capability-based read-only query registry and operation dispatcher.",
+		errors = {
+			stale_cursor = { doc = "the cursor came from another operation, provider or generation; restart query" },
+			provider_changed = { doc = "the provider was replaced or removed while the query ran" },
+		},
+		methods = {
+			register = {
+				doc = "Register capability operations owned by this caller; removed automatically on disposal.",
+				expose = "lua",
+				access = "primary",
+				registration = true,
+				lua = {
+					name = "string",
+					def = '{priority?: integer, source?: {capability: "in-process"|"opaque"}, operations: table<string, fun(args: table, opts?: {cancel?: mare.Token, provider?: string}): table>}',
+				},
+				order = { "name", "def" },
+			},
+			providers = {
+				doc = "Registered query providers and the operations they serve, sorted by name.",
+				expose = "both",
+				access = "peer",
+				params = object({}),
+				order = {},
+				result = list_of(query_provider),
+			},
+			supports = {
+				doc = "Whether a registered in-process provider serves this operation.",
+				expose = "lua",
+				access = "peer",
+				params = object({ operation = string }, { "operation" }),
+				order = { "operation" },
+				result = boolean,
+			},
+			call = {
+				doc = "Run an in-process query operation inside an ephemeral-read-only sandbox. "
+					.. "Lua callers may pass `cancel`, a function returning their cancel token.",
+				expose = "both",
+				access = "peer",
+				params = object({
+					operation = string,
+					arguments = { type = "object", additionalProperties = true },
+					provider = string,
+				}, { "operation", "arguments" }),
+				order = { "operation", "arguments", "..." },
+				callbacks = { cancel = "fun(): mare.Token|nil" },
+				errors = { "stale_cursor", "provider_changed" },
+				result = {
+					type = "object",
+					properties = { provider = string, cursor = string },
+					additionalProperties = true,
+				},
+			},
+		},
+	},
+}

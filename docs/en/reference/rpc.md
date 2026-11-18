@@ -978,13 +978,11 @@ Result: `ProviderUnregisterResult`
 
 #### `query.call`
 
-Generic query operation selected from a lifecycle-owned provider registry.
-
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `arguments` | `object` | yes |  |
 | `operation` | `string` | yes |  |
-| `arguments` | `any` | yes |  |
-| `provider` | `string \| null` |  |  |
+| `provider` | `string` |  |  |
 
 Result: `object`
 
@@ -992,7 +990,7 @@ Result: `object`
 
 No parameters.
 
-Result: `object[]`
+Result: `object`
 
 ### registrations
 

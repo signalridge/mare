@@ -55,7 +55,6 @@ mod peer_client;
 mod presentations;
 mod proc_rpc;
 mod providers;
-mod query;
 mod records;
 mod sandbox;
 mod serve;
