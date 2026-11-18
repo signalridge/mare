@@ -473,7 +473,7 @@ async fn rpc_schema_events_and_custom_message_vs_entry_parity() {
             r#"
             return {
                 name = "c10_test",
-                                inject = { "message", "ui" },
+                inject = { "message", "ui" },
                 apply = function(ctx)
                     ctx.message:register_type("rpc/card", {
                         validate = function(msg)

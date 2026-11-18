@@ -5,7 +5,7 @@ local variant_png =
 
 return {
 	name = "presentation-fixture",
-		inject = { "ui", "session" },
+	inject = { "ui", "session" },
 	apply = function(ctx)
 		local turn_ended = false
 		local turn_tx, turn_rx = mare.task.channel()

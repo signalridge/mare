@@ -613,7 +613,7 @@ mare.flags.register("init-mode", { type = "string", description = "Init mode", d
         r#"
 return {
     name = "ext-flags",
-        flags = {
+    flags = {
         ["plugin-bool"] = { type = "boolean", description = "Enable feature", default = false },
         ["plugin-str"] = { type = "string", description = "Target label", default = "default-label" },
     },

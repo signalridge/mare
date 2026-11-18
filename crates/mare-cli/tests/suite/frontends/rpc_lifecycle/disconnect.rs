@@ -266,7 +266,7 @@ fn rpc_stdin_eof_cancels_pre_start_command_without_side_effects() {
             format!(
                 r#"return {{
     name = "barrier",
-        provide = {{ "commands" }},
+    provide = {{ "commands" }},
     apply = function(ctx)
         local Commands = require("cordis").class("Commands", mare.Service)
         function Commands:constructor(c) Commands.super.constructor(self, c, "commands") end

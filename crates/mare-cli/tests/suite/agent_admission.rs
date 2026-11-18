@@ -1115,7 +1115,7 @@ fn rpc_concurrent_retry_during_commit_ready_waits_for_admission_and_reflects_pol
             r#"
             return {{
                 name = "commit-gate-test",
-                                inject = {{ "policy" }},
+                inject = {{ "policy" }},
                 apply = function(ctx)
                     local gated = false
                     ctx.policy:voter("session/commit-ready", function(ev)
@@ -1237,7 +1237,7 @@ fn rpc_wait_false_cancel_during_agent_queue_preserves_idempotent_receipt() {
             r#"
             return {{
                 name = "queue-gate-test",
-                                apply = function(ctx)
+                apply = function(ctx)
                     ctx:on("agent/queue", function()
                         mare.http.request({{ url = "{url}", timeout_ms = 10000 }})
                     end)
@@ -1342,7 +1342,7 @@ fn rpc_cancel_wait_true_before_agent_start_does_not_leak_busy() {
             r#"
             return {{
                 name = "hook-gate-start-test",
-                                apply = function(ctx)
+                apply = function(ctx)
                     local fired = false
                     -- the pause point is this plugin's own agent/start listener, ordered before every other one
                     ctx:on("agent/start", function()
@@ -1449,7 +1449,7 @@ fn rpc_wait_false_cancel_in_hook_start_before_agent_queue_preserves_receipt() {
             r#"
             return {{
                 name = "hook-gate-queue-test",
-                                apply = function(ctx)
+                apply = function(ctx)
                     local fired = false
                     -- the pause point is this plugin's own agent/queue listener, ordered before every other one
                     ctx:on("agent/queue", function()
@@ -1560,7 +1560,7 @@ fn rpc_cross_request_agent_start_does_not_forge_started_receipt() {
             r#"
             return {{
                 name = "cross-gate-test",
-                                inject = {{ "policy" }},
+                inject = {{ "policy" }},
                 apply = function(ctx)
                     local blocked = false
                     -- the pause point is this plugin's own frontend/prompt listener, ordered before every other one

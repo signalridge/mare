@@ -824,7 +824,7 @@ fn peer_event_encoding_failure_does_not_abort_the_primary_turn() {
     let unencodable = r#"
         return {
             name = "unencodable",
-                        inject = { "bus" },
+            inject = { "bus" },
             apply = function(ctx)
                 ctx:on("agent/start", function()
                     ctx.bus:emit("agent/notice", { level = "info", text = "x", bad = function() end })
@@ -1721,7 +1721,7 @@ fn inbound_message_internal_delivery_failure_reaches_the_sender_masked() {
     let poison = r#"
         return {
             name = "poison-on-ready-test",
-                        apply = function(ctx)
+            apply = function(ctx)
                 ctx:on("app/ready", function()
                     mare.task.fail_session("SECRET-MARKER-9d2 journal broken at /secret/journal/path")
                 end)

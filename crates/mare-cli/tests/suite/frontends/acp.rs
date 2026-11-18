@@ -703,7 +703,7 @@ fn acp_slow_close_does_not_block_other_session_or_allow_premature_resume() {
         format!(
             r#"return {{
   name = "slow-close",
-    apply = function(C)
+  apply = function(C)
     C:on("app/shutdown", function()
       if mare.fs.exists(mare.cwd .. "/.slow-close") then
         mare.http.request({{
@@ -1376,7 +1376,7 @@ fn acp_slow_set_config_option_does_not_block_other_session_or_reorder_same_sessi
         format!(
             r#"return {{
   name = "slow-switch",
-    apply = function(C)
+  apply = function(C)
     C:on("model/changed", function()
       if mare.fs.exists(mare.cwd .. "/.slow-switch") then
         mare.http.request({{
@@ -1495,7 +1495,7 @@ fn acp_close_session_propagates_stop_unconfirmed_and_releases_once_stop_is_confi
         plugin_dir.join("hang_shutdown.lua"),
         r#"return {
   name = "hang-shutdown",
-    apply = function(C)
+  apply = function(C)
     C:on("app/shutdown", function()
       local _, never_rx = mare.task.channel()
       never_rx:recv()

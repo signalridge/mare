@@ -317,7 +317,7 @@ async fn shutdown_hook_timeout_does_not_skip_plugin_release() {
             r#"
             return {
                 name = "test_release",
-                                apply = function(ctx)
+                apply = function(ctx)
                     mare._plugin_released = false
                     ctx:effect(function()
                         return function() mare._plugin_released = true end

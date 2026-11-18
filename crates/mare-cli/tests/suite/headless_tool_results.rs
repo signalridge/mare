@@ -18,7 +18,7 @@ fn headless_json_serializes_empty_and_image_only_tool_results_as_arrays() {
         format!(
             r#"return {{
   name = "empty_tools",
-    inject = {{ "tools" }},  apply = function(ctx)
+  inject = {{ "tools" }},  apply = function(ctx)
     ctx.tools:register("empty_table_tool", {{
       description = "returns an untagged empty content table",
       parameters = {{ type = "object", properties = {{}} }},

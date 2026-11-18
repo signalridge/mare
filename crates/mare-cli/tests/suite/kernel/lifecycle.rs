@@ -287,7 +287,7 @@ async fn reload_pre_apply_validation_failure_leaves_old_instance_untouched() {
             let v1 = r#"return {
                 name = "prov",
                 provide = { "svc" },
-                                apply = function(ctx)
+                apply = function(ctx)
                     mare._prov_applies = (mare._prov_applies or 0) + 1
                     local calls = 0
                     local Svc = require("cordis").class("Svc", mare.Service)
@@ -306,7 +306,7 @@ async fn reload_pre_apply_validation_failure_leaves_old_instance_untouched() {
                 name = "dep",
                 inject = { "svc" },
                 provide = { "x" },
-                                apply = function(ctx)
+                apply = function(ctx)
                     mare._dep_applies = (mare._dep_applies or 0) + 1
                     local X = require("cordis").class("X", mare.Service)
                     function X:constructor(c) X.super.constructor(self, c, "x") end
@@ -411,7 +411,7 @@ async fn reload_apply_failure_reenables_old_def_as_fresh_instance_and_reports_er
             let v1 = r#"return {
                 name = "prov",
                 provide = { "svc" },
-                                apply = function(ctx)
+                apply = function(ctx)
                     mare._events = mare._events or {}
                     mare._prov_applies = (mare._prov_applies or 0) + 1
                     local n = mare._prov_applies
@@ -442,7 +442,7 @@ async fn reload_apply_failure_reenables_old_def_as_fresh_instance_and_reports_er
             let dep_code = r#"return {
                 name = "dep",
                 inject = { "svc" },
-                                apply = function(ctx)
+                apply = function(ctx)
                     mare._events = mare._events or {}
                     mare._dep_applies = (mare._dep_applies or 0) + 1
                     local n = mare._dep_applies
@@ -469,7 +469,7 @@ async fn reload_apply_failure_reenables_old_def_as_fresh_instance_and_reports_er
             let v2_failing = r#"return {
                 name = "prov",
                 provide = { "svc" },
-                                apply = function(ctx)
+                apply = function(ctx)
                     table.insert(mare._events, "new_apply:old_stopped=" .. tostring(mare._old_stopped))
                     ctx:on("probe/ping", function()
                         mare._new_pings = (mare._new_pings or 0) + 1

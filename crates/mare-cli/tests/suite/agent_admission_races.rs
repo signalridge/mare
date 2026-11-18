@@ -245,7 +245,7 @@ fn rpc_prompt_is_refused_when_the_session_changes_before_admission() {
             r#"
             return {{
                 name = "prompt-gate-test",
-                                apply = function(ctx)
+                apply = function(ctx)
                     local fired = false
                     -- the pause point is this plugin's own frontend/prompt listener, ordered before every other one
                     -- frontend/prompt is a bail: returning nothing passes the prompt on unchanged
@@ -349,7 +349,7 @@ fn rpc_with_nth_prompt_gate(
             r#"
             return {{
                 name = "nth-prompt-gate-test",
-                                apply = function(ctx)
+                apply = function(ctx)
                     local seen = 0
                     -- the pause point is this plugin's own frontend/prompt listener, ordered before every other one
                     -- frontend/prompt is a bail: returning nothing passes the prompt on unchanged;
@@ -511,7 +511,7 @@ fn rpc_prompt_queue_write_failure_is_masked_internal() {
         r#"
         return {
             name = "deny-queue-test",
-                        inject = { "policy" },
+            inject = { "policy" },
             apply = function(ctx)
                 ctx.policy:voter("session/commit-ready", function(ev)
                     for _, item in ipairs((ev and ev.inbox and ev.inbox.follow) or {}) do
