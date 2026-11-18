@@ -246,6 +246,18 @@ fn guard(
                     }
                 };
                 if registration {
+                    // a cordis EffectDisposer is a callable table: normalized here, once, to the
+                    // function every later consumer (the Lua release, the JSON hold) expects
+                    let value = match value {
+                        Value::Table(table)
+                            if table.metatable().is_some_and(|m| m.contains_key("__call").unwrap_or(false)) =>
+                        {
+                            Value::Function(lua.create_function(move |_, args: mlua::MultiValue| {
+                                mlua::ObjectLike::call::<mlua::MultiValue>(&table, args)
+                            })?)
+                        }
+                        other => other,
+                    };
                     return match value {
                         Value::Function(_) => Ok((value, Value::Nil)),
                         _ => Ok((

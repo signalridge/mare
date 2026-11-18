@@ -160,3 +160,72 @@ async fn a_native_listener_hears_a_cordis_side_emit() {
     })
     .await
 }
+
+/// A native registration method returns what `self.ctx:effect` returns (a callable
+/// EffectDisposer, not a function): the contract guard accepts it, and the release the caller gets
+/// runs the effect's cleanup once.
+const REGISTRAR: &str = r#"return { name = "registrar", cordis = true, provide = { "registrar" },
+  contracts = { registrar = { methods = {
+    add = { doc = "register an item", expose = "both", registration = true },
+  } } },
+  apply = function(ctx)
+    local cordis = require("cordis")
+    mare._cleanups = 0
+    local Registrar = cordis.class("Registrar", mare.Service)
+    function Registrar:constructor(c)
+      Registrar.super.constructor(self, c, "registrar")
+    end
+    function Registrar:add()
+      return self.ctx:effect(function()
+        return function() mare._cleanups = mare._cleanups + 1 end
+      end, "registrar item")
+    end
+    Registrar.new(ctx)
+  end }"#;
+
+#[tokio::test]
+async fn a_native_registration_method_may_return_the_effect_disposer() {
+    local(async {
+        let env = TestEnv::new().await;
+        write_plugin(&env, "registrar", REGISTRAR);
+        let h = host(&env).await;
+        let svc = h
+            .service_table("registrar")
+            .unwrap_or_else(|| panic!("the native provider is not up: {}", h.kernel.problems().join("\n")));
+        global(&h, "REGISTRAR", svc);
+        let (ok, kind): (bool, String) = eval(
+            &h,
+            "local ok, release = pcall(REGISTRAR.add, REGISTRAR) \
+             if ok then REL = release end \
+             return ok, ok and type(release) or tostring(release and release.code or release)",
+        )
+        .await;
+        assert!(ok, "the disposer was refused: {kind}");
+        assert_eq!(kind, "function", "the release handed on is a function");
+        exec(&h, "REL() REL()").await;
+        let cleanups: i64 = eval(&h, "return mare._cleanups").await;
+        h.shutdown().await;
+        assert_eq!(cleanups, 1, "the effect's cleanup runs once");
+    })
+    .await
+}
+
+/// The same through the JSON registration path: the kernel holds the disposer by id and the
+/// release runs the effect's cleanup once.
+#[tokio::test]
+async fn a_native_effect_disposer_is_held_and_released_once_for_a_json_caller() {
+    local(async {
+        let env = TestEnv::new().await;
+        write_plugin(&env, "registrar", REGISTRAR);
+        let h = host(&env).await;
+        let caller = mare_kernel::root_ctx(&h.kernel).unwrap();
+        global(&h, "RC", caller.clone());
+        let id: String = eval(&h, "return RC:call_service('registrar', 'add', {}).registration_id").await;
+        assert!(h.kernel.release_registration(&caller, &id).await.unwrap(), "released");
+        assert!(!h.kernel.release_registration(&caller, &id).await.unwrap(), "not released twice");
+        let cleanups: i64 = eval(&h, "return mare._cleanups").await;
+        h.shutdown().await;
+        assert_eq!(cleanups, 1, "the effect's cleanup runs once");
+    })
+    .await
+}
