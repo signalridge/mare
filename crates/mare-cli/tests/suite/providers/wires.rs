@@ -483,6 +483,105 @@ async fn register_wire_validates_spec_name_encode_and_decoder() {
     .await
 }
 
+/// M10-S6: Google Generative Language (`google-generate`) registers as an S5 wire spec, generates
+/// the model-id URL, decodes plain-JSON 200 responses identically to SSE, classifies stream errors
+/// via `spec.errors`, and rejects malformed non-JSON bodies without retrying.
+#[tokio::test]
+async fn google_wire_generates_model_url_decodes_plain_json_and_matches_sse_events() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        // authored fixture (fable-v2 Decision 1): same chunk sequence as `fixtures/google.sse` returned
+        // as a plain-JSON array (Content-Type: application/json).
+        let authored_json = serde_json::to_string(&json!([
+            {"candidates":[{"content":{"role":"model","parts":[{"text":"Need to read the file.","thought":true}]}}]},
+            {"candidates":[{"content":{"role":"model","parts":[{"text":"Reading "}]}}]},
+            {"candidates":[{"content":{"role":"model","parts":[{"text":"it now."}]}}]},
+            {"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"read","args":{"path":"src/main.rs"}},"thoughtSignature":"c2lnMTIz"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":120,"cachedContentTokenCount":20,"candidatesTokenCount":35,"thoughtsTokenCount":10}}
+        ]))
+        .unwrap();
+        let stream_err_json = serde_json::to_string(&json!({
+            "error": { "code": 429, "status": "RESOURCE_EXHAUSTED", "message": "quota hit" }
+        }))
+        .unwrap();
+        server.route(
+            "/google",
+            vec![
+                Resp::status(200, authored_json).header("content-type", "application/json"),
+                Resp::sse(fixture("google.sse")),
+                Resp::status(200, "not valid json").header("content-type", "text/plain"),
+                Resp::status(200, stream_err_json).header("content-type", "application/json"),
+            ],
+        );
+        let h = provider_host(&mut env, &server, json!({ "plugins": { "llm": { "retries": 0 } } })).await;
+
+        let (owner, route, auth0, prov_wire, same_stream_as_sse, json_usage, bad_kind, bad_err, err_kind, err_msg): (
+            String,
+            String,
+            String,
+            String,
+            bool,
+            String,
+            String,
+            String,
+            String,
+            String,
+        ) = eval(
+            &h,
+            r#"
+          local owner = assert(LLM:wire_owner("google-generate"))
+          local d = assert(LLM:describe_wire("google-generate"))
+          local p = assert(LLM:provider("google"))
+          local m = assert(LLM:resolve("google/gemini-2.5-pro"))
+          local req = { model = m, system = "S", no_fallback = true,
+            messages = { { role = "user", content = { { type = "text", text = "hi" } } } } }
+
+          local ev_json, ev_sse = {}, {}
+          local m_json = LLM:stream(req, function(ev) ev_json[#ev_json + 1] = ev end)
+          local m_sse = LLM:stream(req, function(ev) ev_sse[#ev_sse + 1] = ev end)
+          local events_match = #ev_json == #ev_sse
+          for i = 1, #ev_json do
+            if ev_json[i].type ~= ev_sse[i].type or ev_json[i].delta ~= ev_sse[i].delta or ev_json[i].name ~= ev_sse[i].name then
+              events_match = false
+            end
+          end
+          local same = events_match
+            and m_json.stop_reason == m_sse.stop_reason
+            and m_json.content[1].text == m_sse.content[1].text
+            and m_json.content[2].text == m_sse.content[2].text
+            and m_json.content[3].name == m_sse.content[3].name
+            and m_json.usage.input == m_sse.usage.input
+            and m_json.usage.output == m_sse.usage.output
+            and m_json.usage.cache_read == m_sse.usage.cache_read
+            and m_json.usage.reasoning == m_sse.usage.reasoning
+
+          local m_bad = LLM:stream(req, function() end)
+          local m_err = LLM:stream(req, function() end)
+          return owner, d.route, d.auth[1], tostring(p.wire), same, mare.json.encode(m_json.usage),
+            tostring(m_bad.error_kind), tostring(m_bad.error),
+            tostring(m_err.error_kind), tostring(m_err.error)
+        "#,
+        )
+        .await;
+
+        assert_eq!(owner, "provider-google");
+        assert_eq!(route, "google");
+        assert_eq!(auth0, "x-goog-api-key");
+        assert_eq!(prov_wire, "google-generate");
+        assert!(same_stream_as_sse, "plain-JSON 200 must decode to identical events/message as SSE: {json_usage}");
+        assert_eq!((bad_kind.as_str(), bad_err.contains("neither SSE nor JSON")), ("malformed_response", true), "{bad_err}");
+        assert_eq!(err_kind, "rate_limit", "{err_msg}");
+        assert!(err_msg.contains("quota hit"), "{err_msg}");
+
+        let reqs = server.requests();
+        assert_eq!(reqs.len(), 4);
+        assert_eq!(reqs[0].path, "/google/models/gemini-2.5-pro:streamGenerateContent?alt=sse");
+        assert_eq!(reqs[0].header("x-goog-api-key"), Some("test-google"));
+        h.shutdown().await;
+    })
+    .await
+}
+
 /// The Responses wire still registers using the old three-argument SPI and sends via a gateway.
 #[tokio::test]
 async fn old_three_arg_wires_still_work_through_the_adapter() {
