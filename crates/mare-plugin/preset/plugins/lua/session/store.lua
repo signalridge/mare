@@ -126,7 +126,7 @@ return function(D)
 		ctx.agent:set_session_id(S.id)
 	end
 
-	--- session/changed {id, path, reason}: reason = "start"|"resume"|"new"|"fork"
+	--- session/changed {id, path, reason}: reason = "resume"|"new"|"fork"
 	local function changed(reason)
 		ctx.bus:emit("session/changed", { id = S.id, path = S.path or S.planned, reason = reason })
 	end

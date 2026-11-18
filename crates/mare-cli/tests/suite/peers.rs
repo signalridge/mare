@@ -83,6 +83,14 @@ fn session_ui(script: Value, peer: &str, ui: bool) -> Session {
     session_env(script, peer, ui, &[], &[])
 }
 
+// The bytecode cache is optional. Its per-file fsync makes fresh peer fixtures exceed their
+// startup deadline on slow temporary filesystems; compiling the same sources directly is enough.
+fn disable_peer_bytecode_cache(home: &Path) {
+    let cache = home.join("cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    std::fs::write(cache.join("luac"), "").unwrap();
+}
+
 /// `plugins`: (file name, source) pairs installed as user plugins before the host starts.
 fn session_env(script: Value, peer: &str, ui: bool, env: &[(&str, &str)], plugins: &[(&str, &str)]) -> Session {
     session_env_fixture(script, peer, ui, env, plugins, false)
@@ -96,6 +104,7 @@ fn session_env_fixture(
     privacy: bool,
 ) -> Session {
     let home = tempfile::tempdir().unwrap();
+    disable_peer_bytecode_cache(home.path());
     let work = home.path().join("work");
     std::fs::create_dir_all(&work).unwrap();
     for (name, source) in plugins {
@@ -1012,6 +1021,7 @@ fn inbound_message_approved_during_compaction_is_rejected_not_delivered() {
 
 mod client;
 mod intent_hooks;
+mod native_binding;
 
 /// rev-base p1 must-fix 2: a peer's `include` narrows its stream and never widens it. A peer
 /// allowed `events.subscribe` that names a non-public event (`context/transform` carries the

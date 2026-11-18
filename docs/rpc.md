@@ -33,6 +33,10 @@ Headless JSON uses a separate queue bounded by 4096 records, without a per-recor
 
 ## Peer socket (SPEC §5.11)
 
+Outbound `peer.client_connect` handles belong to the RPC connection, survive session switches,
+and close on `peer.client_close` or RPC disconnection. Each message's `from.sessionId` is the
+session current when it is sent.
+
 Interactive sessions (and `--rpc`/headless runs started with `--peer`) also listen on
 `<state>/peers/<pid>.sock` (default state dir `~/.local/state/mare`). The socket speaks a
 **least-privilege** subset of this protocol:

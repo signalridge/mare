@@ -1,77 +1,25 @@
 //! Public Lua ownership and validation. No plugin or service implementation is inspected.
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 use mare_shared::lua::{json_to_lua, lua_to_json};
-use mlua::{AnyUserData, Lua, MultiValue, ObjectLike, Table, UserData, UserDataMethods, Value};
+use mlua::{Lua, MultiValue, Table, UserData, UserDataMethods, Value};
 
 use super::*;
 
-#[derive(Default)]
-struct Owners(HashMap<u64, Arc<Owner>>);
-#[derive(Default)]
-struct Owner(Mutex<Vec<PeerClient>>);
-impl Owner {
-    async fn close(&self) {
-        let clients = std::mem::take(&mut *self.0.lock().unwrap());
-        for client in clients {
-            client.close().await;
-        }
-    }
-}
+const MAX_LUA_CLIENTS: usize = 128;
+static LUA_CLIENTS: Mutex<Vec<Weak<Inner>>> = Mutex::new(Vec::new());
 
-/// Attach to public Ctx cleanup and session replacement. One cleanup group per caller ctx.
-/// `ctx`: the plugin's ctx, a kernel-held Ctx userdata or (CK-2 cordis tree) the transition
-/// layer's table; both answer `id` and `on_dispose`.
-pub fn bind_owner(lua: &Lua, ctx: &impl ObjectLike, client: &PeerClient) -> mlua::Result<()> {
-    let id: u64 = ctx.get("id")?;
-    if lua.app_data_ref::<Owners>().is_none() {
-        lua.set_app_data(Owners::default());
+/// Weak references count live Lua clients across VMs without extending their leases.
+fn has_capacity(client: Option<&PeerClient>) -> bool {
+    let mut clients = LUA_CLIENTS.lock().unwrap();
+    clients.retain(|client| client.upgrade().is_some_and(|inner| !inner.closed.is_cancelled()));
+    if clients.len() >= MAX_LUA_CLIENTS {
+        return false;
     }
-    let existing = lua.app_data_ref::<Owners>().and_then(|owners| owners.0.get(&id).cloned());
-    let owner = match existing {
-        Some(owner) => owner,
-        None => {
-            let owner = Arc::new(Owner::default());
-            let cleanup = owner.clone();
-            ctx.call_method::<()>(
-                "on_dispose",
-                lua.create_async_function(move |lua, ()| {
-                    let cleanup = cleanup.clone();
-                    async move {
-                        cleanup.close().await;
-                        if let Some(mut owners) = lua.app_data_mut::<Owners>() {
-                            owners.0.remove(&id);
-                        }
-                        Ok(())
-                    }
-                })?,
-            )?;
-            let replacement = owner.clone();
-            ctx.call_method::<mlua::Function>(
-                "on",
-                (
-                    "session/changed",
-                    lua.create_async_function(move |_, _: Value| {
-                        let replacement = replacement.clone();
-                        async move {
-                            replacement.close().await;
-                            Ok(())
-                        }
-                    })?,
-                ),
-            )?;
-            lua.app_data_mut::<Owners>().unwrap().0.insert(id, owner.clone());
-            owner
-        }
-    };
-    let mut clients = owner.0.lock().unwrap();
-    clients.retain(|c| !c.inner.closed.is_cancelled());
-    if clients.len() >= MAX_RECEIPTS {
-        return Err(mlua::Error::runtime("Peer client owner capacity reached"));
+    if let Some(client) = client {
+        clients.push(Arc::downgrade(&client.inner));
     }
-    clients.push(client.clone());
-    Ok(())
+    true
 }
 
 fn check(lua: &Lua, client: &PeerClient) -> super::Result<()> {
@@ -143,58 +91,20 @@ impl UserData for PeerClient {
     }
 }
 
-fn session_identity(owner: &impl ObjectLike) -> mlua::Result<Option<(String, Option<String>)>> {
-    let session: Option<Table> = owner.get("session")?;
-    let Some(session) = session else {
-        return Ok(None);
-    };
-    // a native service's method is a callable table (its contract), a legacy one a function
-    let info: Table = match session.get::<Value>("info")? {
-        Value::Function(f) => f.call(session.clone())?,
-        Value::Table(f) => f.call(session.clone())?,
-        _ => return Ok(None),
-    };
-    let id: Option<String> = info.get("id")?;
-    let generation: Option<String> = info.get("generation")?;
-    Ok(id.map(|id| (id, generation)))
-}
-
-/// The owner argument of `mare.peers.connect`, in either shape.
-enum CtxArg {
-    Table(Table),
-    UserData(AnyUserData),
-}
-
-impl CtxArg {
-    fn session_identity(&self) -> mlua::Result<Option<(String, Option<String>)>> {
-        match self {
-            Self::Table(t) => session_identity(t),
-            Self::UserData(ud) => session_identity(ud),
-        }
-    }
-
-    fn bind(&self, lua: &Lua, client: &PeerClient) -> mlua::Result<()> {
-        match self {
-            Self::Table(t) => bind_owner(lua, t, client),
-            Self::UserData(ud) => bind_owner(lua, ud, client),
-        }
-    }
-}
-
 pub fn install(lua: &Lua, peers: &Table) -> mlua::Result<()> {
     peers.set(
         "connect",
-        lua.create_async_function(|lua, (owner, target, opts): (Value, Value, Option<Table>)| async move {
-            // the plugin's ctx: a Ctx userdata, or a table on the cordis tree (CK-2)
-            let owner = match owner {
-                Value::Table(t) => CtxArg::Table(t),
-                Value::UserData(ud) => CtxArg::UserData(ud),
-                other => {
-                    return Err(mlua::Error::runtime(format!(
-                        "mare.peers.connect needs the plugin's ctx, got {}",
-                        other.type_name()
-                    )));
-                }
+        lua.create_async_function(|lua, (target, opts): (Value, Value)| async move {
+            // Instance targets remain supported; other tables and userdata are old ctx arguments.
+            if matches!(&target, Value::UserData(_))
+                || matches!(&target, Value::Table(t) if t.raw_get::<Value>("pid")?.is_nil() || t.raw_get::<Value>("started")?.is_nil())
+            {
+                return Err(mlua::Error::runtime("mare.peers.connect(target, opts): the owner argument is gone"));
+            }
+            let opts = match opts {
+                Value::Nil => None,
+                Value::Table(opts) => Some(opts),
+                _ => return Err(mlua::Error::runtime("mare.peers.connect opts must be a table or nil")),
             };
             let target: Target = serde_json::from_value(lua_to_json(&lua, target)?).map_err(mlua::Error::external)?;
             if let Err(error) = crate::exec_ctx::refuse_deny_read(&lua, "mare.peers.connect") {
@@ -207,18 +117,15 @@ pub fn install(lua: &Lua, peers: &Table) -> mlua::Result<()> {
             if let Err(error) = crate::exec_ctx::check(&lua, "network", &format!("unix:{path}")) {
                 return output(&lua, Err(ClientError::new("permission_denied", error.to_string())));
             }
-            let identity = owner.session_identity()?;
+            if !has_capacity(None) {
+                return output(&lua, Err(ClientError::new("capacity", "Lua peer-client limit reached")));
+            }
             match PeerClient::connect(target, path, options(&opts)?).await {
-                Ok(mut client) => {
-                    let current = owner.session_identity()?;
-                    if current != identity {
+                Ok(client) => {
+                    // Another connect may have completed while this one awaited its handshake.
+                    if !has_capacity(Some(&client)) {
                         client.close().await;
-                        return output(&lua, Err(ClientError::new("stale", "Session changed while connecting")));
-                    }
-                    client.source_session_id = current.map(|(id, _)| id);
-                    if let Err(error) = owner.bind(&lua, &client) {
-                        client.close().await;
-                        return Err(error);
+                        return output(&lua, Err(ClientError::new("capacity", "Lua peer-client limit reached")));
                     }
                     Ok(MultiValue::from_vec(vec![Value::UserData(lua.create_userdata(client)?)]))
                 }

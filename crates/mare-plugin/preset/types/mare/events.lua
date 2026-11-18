@@ -22,7 +22,7 @@
 --   headless end, SIGTERM/SIGHUP — listeners are awaited), session/start {id, path, resumed},
 -- session/entry {entry = {type = "custom", kind, data, timestamp}},
 -- session/new {id, path}, session/loaded, session/changed {id, path?, reason =
---   "start"|"resume"|"new"|"fork"} (path = the session JSONL file, fixed before its first write),
+--   "resume"|"new"|"fork"} (path = the session JSONL file, fixed before its first write),
 -- agent/start {text?, images?, image_markers?, source?, continue?, notification?, turn_id},
 -- agent/turn-start {turn, step_id, turn_id} (before context/transform and request/build),
 -- agent/step-ready (policy {id, step, cancel, turn_id}: a deny stops the run before the request),

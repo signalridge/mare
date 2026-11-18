@@ -190,14 +190,15 @@ function PeerClient:wait_idle(opts) end
 --- Idempotently close and await the reader and pending-call cleanup.
 ---@async
 function PeerClient:close() end
---- Open a registered peer, owned by ctx. Disposal and session replacement close resources;
---- default peer privileges never allow arbitrary control. No arbitrary socket path is accepted.
+--- Open a registered peer. The caller owns the client; close it, e.g. from a ctx:effect cleanup.
+--- Clients survive session switches; each message names the session current when it is sent
+--- (`from.sessionId`, self-reported; none for a message sent while the host is still starting).
+--- Default peer privileges never allow arbitrary control. No arbitrary socket path is accepted.
 ---@async
----@param ctx mare.Ctx
 ---@param target string|{pid: integer, started: integer} Exact name or stable process instance.
 ---@param opts? mare.PeerWaitOptions
 ---@return mare.PeerClient|nil client, mare.PeerClientError? error
-function mare.peers.connect(ctx, target, opts) end
+function mare.peers.connect(target, opts) end
 
 ---@class mare.WebSocket
 local WebSocket = {}

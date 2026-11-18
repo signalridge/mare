@@ -1,0 +1,211 @@
+use super::*;
+
+#[tokio::test]
+async fn native_effect_client_sends_current_session_and_closes_on_unload() {
+    local(async {
+        let env = TestEnv::new().await;
+        disable_peer_bytecode_cache(env.home.path());
+        let record = tempfile::NamedTempFile::new().unwrap();
+        let record_path = record.path().to_string_lossy().to_string();
+        let takeover = r#"return { name = 'capture', cordis = true, apply = function(ctx)
+          ctx:on('peer/inbound', function(m)
+            local f = assert(io.open(os.getenv('MARE_TEST_INBOUND'), 'w'))
+            f:write(mare.json.encode(m)); f:close(); return true
+          end)
+        end }"#;
+        let receiver = session_env(
+            json!([]),
+            r#"name = "native-receiver""#,
+            false,
+            &[("MARE_TEST_INBOUND", &record_path)],
+            &[("capture.lua", takeover)],
+        );
+        let _watch = watchdog(receiver.child.id(), 60);
+        let directory = mare_binding::peers::dir();
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::copy(&receiver.json_path, directory.join(receiver.json_path.file_name().unwrap())).unwrap();
+        let plugins = env.home.path().join("config/plugins");
+        std::fs::create_dir_all(&plugins).unwrap();
+        let plugin = plugins.join("native_peer.lua");
+        std::fs::write(
+            &plugin,
+            r#"return { name = 'native_peer', cordis = true, apply = function(ctx)
+              ctx:effect(function()
+                local client, err = mare.peers.connect('native-receiver')
+                assert(client, err and err.message)
+                mare._native_client = client
+                return function() client:close() end
+              end)
+            end }"#,
+        )
+        .unwrap();
+        let host = env.host().user_plugins().build().await;
+        expose(&host);
+        assert!(
+            !mare_kernel::recent_events().iter().any(|event| event == "session/changed"),
+            "initial peer identity must not emit a public session switch"
+        );
+        let first: String = eval(&host, "return S:info().id").await;
+        // sent once the host has started (a startup effect's message carries no session yet)
+        exec(&host, "assert(mare._native_client:send({text='before switch'}))").await;
+        let received: Value = serde_json::from_str(&std::fs::read_to_string(record.path()).unwrap()).unwrap();
+        assert_eq!(received["text"], "before switch");
+        assert_eq!(received["from"]["sessionId"], first);
+        let owned: mlua::AnyUserData = eval(&host, "return mare._native_client").await;
+        let owned = owned.borrow::<mare_binding::peer_client::PeerClient>().unwrap().clone();
+
+        exec(&host, "S:new()").await;
+        let second: String = eval(&host, "return S:info().id").await;
+        assert_ne!(first, second);
+        exec(&host, "assert(mare._native_client:send({text='after switch'}))").await;
+        let received: Value = serde_json::from_str(&std::fs::read_to_string(record.path()).unwrap()).unwrap();
+        assert_eq!(received["text"], "after switch");
+        assert_eq!(received["from"]["sessionId"], second);
+        std::fs::remove_file(&plugin).unwrap();
+        host.reload_all().await.unwrap();
+        assert!(owned.is_closed(), "effect cleanup must close the retained client");
+        host.shutdown().await;
+        assert_eq!(mare_binding::peers::session(), None, "shutdown clears the current session");
+        receiver.shutdown();
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn native_ctx_old_signature_reports_removed_owner() {
+    local(async {
+        let env = TestEnv::new().await;
+        disable_peer_bytecode_cache(env.home.path());
+        let plugins = env.home.path().join("config/plugins");
+        std::fs::create_dir_all(&plugins).unwrap();
+        std::fs::write(
+            plugins.join("native_legacy.lua"),
+            r#"return { name = 'native_legacy', cordis = true, apply = function(ctx)
+              mare._native_legacy = function()
+                local ok, err = pcall(mare.peers.connect, ctx, 'unused')
+                return ok, tostring(err)
+              end
+            end }"#,
+        )
+        .unwrap();
+        let host = env.host().user_plugins().build().await;
+        let (ok, error): (bool, String) = eval(&host, "return mare._native_legacy()").await;
+        assert!(!ok);
+        assert!(error.contains("mare.peers.connect(target, opts): the owner argument is gone"), "{error}");
+        host.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn lua_client_capacity_is_process_wide_and_close_releases_a_slot() {
+    local(async {
+        let env = TestEnv::new().await;
+        disable_peer_bytecode_cache(env.home.path());
+        let receiver = session(json!([]), r#"name = "capacity-receiver""#);
+        let _watch = watchdog(receiver.child.id(), 90);
+        let directory = mare_binding::peers::dir();
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::copy(&receiver.json_path, directory.join(receiver.json_path.file_name().unwrap())).unwrap();
+        let host = env.host().build().await;
+        let other = env.host().build().await;
+        let entry: Value = serde_json::from_str(&std::fs::read_to_string(&receiver.json_path).unwrap()).unwrap();
+        global(&host, "PEER_PID", entry["pid"].as_u64().unwrap());
+        global(&host, "PEER_STARTED", entry["started"].as_u64().unwrap());
+        let legacy: String = eval(
+            &host,
+            r#"
+            local ok, err = pcall(mare.peers.connect, {}, 'capacity-receiver')
+            assert(not ok)
+            CLIENTS = {}
+            CLIENTS[1] = assert(mare.peers.connect({pid=PEER_PID, started=PEER_STARTED}))
+            for i = 2, 64 do
+              local client, failure = mare.peers.connect('capacity-receiver')
+              assert(client, failure and failure.message)
+              CLIENTS[i] = client
+            end
+            return tostring(err)
+            "#,
+        )
+        .await;
+        let capacity: String = eval(
+            &other,
+            r#"
+            CLIENTS = {}
+            for i = 1, 64 do
+              local client, failure = mare.peers.connect('capacity-receiver')
+              assert(client, failure and failure.message)
+              CLIENTS[i] = client
+            end
+            local overflow, failure = mare.peers.connect('capacity-receiver')
+            assert(overflow == nil)
+            return failure.code
+            "#,
+        )
+        .await;
+        exec(&host, "CLIENTS[1]:close()").await;
+        exec(
+            &other,
+            r#"
+            local replacement, replacement_error = mare.peers.connect('capacity-receiver')
+            assert(replacement, replacement_error and replacement_error.message)
+            replacement:close()
+            for _, client in ipairs(CLIENTS) do client:close() end
+            "#,
+        )
+        .await;
+        exec(&host, "for _, client in ipairs(CLIENTS) do client:close() end").await;
+        assert_eq!(capacity, "capacity");
+        assert!(legacy.contains("mare.peers.connect(target, opts): the owner argument is gone"), "{legacy}");
+        other.shutdown().await;
+        host.shutdown().await;
+        receiver.shutdown();
+    })
+    .await;
+}
+
+#[cfg(unix)]
+#[test]
+fn rpc_client_survives_switch_and_closes_with_rpc_connection() {
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::sync::mpsc;
+
+    let receiver = session(json!([]), r#"name = "rpc-lifetime-receiver""#);
+    let sender = session(json!([]), r#"name = "rpc-lifetime-sender""#);
+    let _receiver_watch = watchdog(receiver.child.id(), 90);
+    let _sender_watch = watchdog(sender.child.id(), 90);
+    let proxy_dir = tempfile::tempdir().unwrap();
+    let proxy_path = proxy_dir.path().join("proxy.sock");
+    let listener = UnixListener::bind(&proxy_path).unwrap();
+    let target_path = receiver.sock.clone();
+    let (closed_tx, closed_rx) = mpsc::channel();
+    let proxy = std::thread::spawn(move || {
+        let (mut client, _) = listener.accept().unwrap();
+        let mut remote = UnixStream::connect(target_path).unwrap();
+        let mut from_remote = remote.try_clone().unwrap();
+        let mut to_client = client.try_clone().unwrap();
+        let response = std::thread::spawn(move || std::io::copy(&mut from_remote, &mut to_client));
+        let result = std::io::copy(&mut client, &mut remote);
+        let _ = remote.shutdown(std::net::Shutdown::Both);
+        let _ = response.join();
+        closed_tx.send(()).unwrap();
+        result.unwrap();
+    });
+    let mut entry: Value = serde_json::from_str(&std::fs::read_to_string(&receiver.json_path).unwrap()).unwrap();
+    entry["socket"] = json!(proxy_path);
+    let destination = sender.json_path.parent().unwrap().join(receiver.json_path.file_name().unwrap());
+    std::fs::write(destination, entry.to_string()).unwrap();
+    let Session { mut child, mut primary, _home, .. } = sender;
+    let opened = primary.call("peer.client_connect", json!({"target":"rpc-lifetime-receiver"}), |_| json!(null));
+    let handle = opened["result"]["value"]["handle"].as_str().expect("client handle").to_string();
+    let switched = primary.call("session.new", json!({}), |_| json!(null));
+    assert!(switched["result"]["id"].is_string(), "{switched}");
+    let status = primary.call("peer.client_status", json!({"handle":handle}), |_| json!(null));
+    assert!(status["result"]["value"].is_object(), "{status}");
+    assert!(closed_rx.try_recv().is_err(), "client closed during session switch");
+    drop(primary);
+    closed_rx.recv_timeout(Duration::from_secs(30)).expect("client did not close with RPC connection");
+    proxy.join().unwrap();
+    let _ = child.wait();
+    receiver.shutdown();
+}

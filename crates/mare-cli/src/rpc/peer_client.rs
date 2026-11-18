@@ -1,4 +1,4 @@
-//! Outbound clients share native semantics; resources are owned by this connection's ctx.
+//! Outbound clients share native semantics; resources are owned by the RPC connection.
 use super::*;
 use mare_binding::peer_client::{ClientError, PeerClient, Target, WaitOptions};
 
@@ -108,31 +108,13 @@ async fn connect(conn: &Rc<Conn>, params: proto::PeerConnectParams) -> std::resu
     let (target, path) = PeerClient::pin_target(&target)?;
     mare_binding::exec_ctx::check(conn.host.lua(), "network", &format!("unix:{path}"))
         .map_err(|e| ClientError::new("permission_denied", e.to_string()))?;
-    let identity = session_identity(conn).await;
-    let mut client = PeerClient::connect(target, path, options(params.timeout_ms)?).await?;
-    let current = session_identity(conn).await;
-    if current != identity {
-        client.close().await;
-        return Err(ClientError::new("stale", "Session changed while connecting"));
-    }
-    client.source_session_id = current.and_then(|(id, _)| id.as_str().map(str::to_string));
+    let client = PeerClient::connect(target, path, options(params.timeout_ms)?).await?;
     if conn.peer_clients.borrow().len() >= 128 {
         client.close().await;
         return Err(ClientError::new("capacity", "Connection peer-client limit reached"));
-    }
-    if let Err(error) = mare_binding::peer_client::bind_owner(conn.host.lua(), &conn.ctx, &client) {
-        client.close().await;
-        return Err(ClientError::new("closed", error.to_string()));
     }
     let handle = uuid::Uuid::new_v4().to_string();
     let result = json!({"handle":handle,"info":client.info});
     conn.peer_clients.borrow_mut().insert(handle, client);
     Ok(result)
-}
-
-async fn session_identity(conn: &Conn) -> Option<(J, J)> {
-    call_service(&conn.host, "session", "info", vec![])
-        .await
-        .ok()
-        .map(|info| (info["id"].clone(), info["generation"].clone()))
 }

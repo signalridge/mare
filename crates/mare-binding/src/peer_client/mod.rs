@@ -13,7 +13,7 @@ use crate::net_unix::UnixConn;
 mod lua;
 #[cfg(all(test, unix))]
 mod tests;
-pub use lua::{bind_owner, install};
+pub use lua::install;
 
 const MAX_PENDING: usize = 32;
 const MAX_RECEIPTS: usize = 128;
@@ -86,7 +86,6 @@ pub struct PeerClient {
     inner: Arc<Inner>,
     _lease: Arc<Lease>,
     pub info: Value,
-    pub source_session_id: Option<String>,
 }
 
 fn resolve(target: &Target) -> Result<Value> {
@@ -184,7 +183,7 @@ impl PeerClient {
         let reader = inner.clone();
         let task = mare_shared::authority::spawn_local(async move { reader.run().await });
         *inner.reader.try_lock().expect("new client reader lock") = Some(task);
-        Self { inner, _lease: Arc::new(Lease(closed)), info: Value::Null, source_session_id: None }
+        Self { inner, _lease: Arc::new(Lease(closed)), info: Value::Null }
     }
 
     pub fn is_closed(&self) -> bool {
@@ -241,7 +240,7 @@ impl PeerClient {
             return Err(ClientError::new("capacity", "Close this client and rediscover before sending more messages"));
         }
         let me = crate::peers::self_entry().unwrap_or(json!({}));
-        let mut params = json!({"text": text, "from": {"name": me.get("name"), "pid": std::process::id(), "sessionId": self.source_session_id, "cwd": std::env::current_dir().ok().map(|p| p.to_string_lossy().to_string())}, "notifyWhenIdle": notify_when_idle});
+        let mut params = json!({"text": text, "from": {"name": me.get("name"), "pid": std::process::id(), "sessionId": crate::peers::session(), "cwd": std::env::current_dir().ok().map(|p| p.to_string_lossy().to_string())}, "notifyWhenIdle": notify_when_idle});
         if queue_only {
             params["queueOnly"] = json!(true);
         }

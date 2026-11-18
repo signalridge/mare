@@ -17,6 +17,16 @@ use tokio::sync::watch;
 
 /// This session's registry entry, once registered.
 static SELF: Mutex<Option<Value>> = Mutex::new(None);
+/// The root host's current session, stamped onto outgoing messages at send time.
+static SESSION: Mutex<Option<String>> = Mutex::new(None);
+
+pub fn set_session(id: Option<String>) {
+    *SESSION.lock().unwrap() = id;
+}
+
+pub fn session() -> Option<String> {
+    SESSION.lock().unwrap().clone()
+}
 
 /// What this VM's plugins published, by namespace (`plugins` in the entry): per Lua VM, not per
 /// process, because sub-agents run their own plugins in fresh VMs of the same process and must

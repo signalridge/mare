@@ -294,6 +294,22 @@ impl Host {
         }
         host.install_wait_hook()?;
         host.install_session_cancel_hook()?;
+        if opts.mode != Mode::Child {
+            // the session peer messages are stamped with (`from.sessionId`, self-reported): kept
+            // current by session/changed, and read once now for the session the plugins started
+            // with; a message sent before this point carries none
+            host.install_peer_session_hook()?;
+            let id = host
+                .call_service("session", "info", MultiValue::new())
+                .await
+                .ok()
+                .and_then(|values| values.into_iter().next())
+                .and_then(|value| match value {
+                    mlua::Value::Table(info) => info.get::<Option<String>>("id").ok().flatten(),
+                    _ => None,
+                });
+            mare_binding::peers::set_session(id);
+        }
         host.forward_child_events();
         // The interactive TUI emits app/ready itself *after* its first frame, so session restore
         // (-c / -r) and other app/ready work never delay the input box (SPEC §3.2.1).
@@ -342,6 +358,16 @@ impl Host {
         // a listener of the host's fiber (CK-3 step 4)
         let (ctx, owner) = (self.kernel.host_ctx()?, self.kernel.host_owner()?);
         self.kernel.host_on(&ctx, owner, "session/changed", cb, mare_kernel::HostOn::default())?;
+        Ok(())
+    }
+
+    fn install_peer_session_hook(self: &Arc<Self>) -> Result<()> {
+        let cb = self.lua().create_function(|_, event: Table| {
+            mare_binding::peers::set_session(event.get("id")?);
+            Ok(())
+        })?;
+        let root_id = self.root.borrow::<mare_kernel::Ctx>()?.id;
+        self.kernel.on(root_id, "session/changed", cb)?;
         Ok(())
     }
 
@@ -407,6 +433,9 @@ impl Host {
             );
         }
         mare_plugin::flush_lua_cov(self.lua());
+        if self.mode != Mode::Child {
+            mare_binding::peers::set_session(None);
+        }
         crate::ShutdownReport { unconfirmed_tasks, unconfirmed_trees }
     }
 }

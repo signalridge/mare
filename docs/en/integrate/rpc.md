@@ -246,6 +246,11 @@ Every error has `error.data.code`, a name from one vocabulary shared with Lua er
 
 ## Peer sockets
 
+Outbound clients opened with `peer.client_connect` belong to the RPC connection and remain open
+across session switches. Close them with `peer.client_close`; they also close when the RPC
+connection disconnects. Each message identifies the session current at send time in
+`from.sessionId`.
+
 An interactive session also listens on `<state>/peers/<pid>.sock`, and `--rpc` or headless runs do too when started with `--peer`. Other programs of the same user can talk to it. The socket speaks a least-privilege subset of this protocol:
 
 - The socket is mode 0600 in a 0700 directory. mare checks the connecting process's user id and disconnects other users. On Windows the transport is a named pipe owned by the current user, with a random name written to the endpoint file at the socket path.

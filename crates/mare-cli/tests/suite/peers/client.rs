@@ -17,6 +17,10 @@ fn outbound_rpc_clients_send_real_messages_track_receipts_and_cancel_local_waits
     let opened = sender.primary.call("peer.client_connect", json!({"target":"receiver"}), |_| json!(null));
     let handle = opened["result"]["value"]["handle"].as_str().expect("client handle").to_string();
     assert_eq!(opened["result"]["value"]["info"]["pid"], receiver.child.id());
+    let switched = sender.primary.call("session.new", json!({}), |_| json!(null));
+    assert!(switched["result"]["id"].is_string(), "{switched}");
+    let still_open = sender.primary.call("peer.client_status", json!({"handle":handle}), |_| json!(null));
+    assert!(still_open["result"]["value"].is_object(), "client must survive session switch: {still_open}");
     let mut unprivileged = sender.peer();
     assert_eq!(
         err_code(&unprivileged.call("peer.client_connect", json!({"target":"receiver"}), |_| json!(null))),
@@ -66,22 +70,27 @@ fn outbound_rpc_clients_send_real_messages_track_receipts_and_cancel_local_waits
 }
 
 #[tokio::test]
-async fn public_lua_clients_reject_without_ui_and_close_on_session_replacement() {
+async fn public_lua_clients_reject_without_ui_and_survive_session_replacement() {
     local(async {
         let env = TestEnv::new().await;
+        disable_peer_bytecode_cache(env.home.path());
         let receiver = session(json!([]), r#"name = "lua-receiver""#);
         let _watch = watchdog(receiver.child.id(), 60);
         let directory = mare_binding::peers::dir();
         std::fs::create_dir_all(&directory).unwrap();
         std::fs::copy(&receiver.json_path, directory.join(receiver.json_path.file_name().unwrap())).unwrap();
-        // a plugin that opens a client with its own ctx: disposing the plugin closes it
+        // The plugin explicitly closes its client when its effect is disposed.
         let plugins = env.home.path().join("config/plugins");
         std::fs::create_dir_all(&plugins).unwrap();
         let probe = plugins.join("owner_probe.lua");
         std::fs::write(
             &probe,
             r#"return { name = "owner_probe", apply = function(ctx)
-  mare._owner_probe_connect = function() return mare.peers.connect(ctx, "lua-receiver") end
+  mare._owner_probe_connect = function()
+    local client = assert(mare.peers.connect("lua-receiver"))
+    ctx:effect(function() return function() client:close() end end)
+    return client
+  end
 end }"#,
         )
         .unwrap();
@@ -90,7 +99,7 @@ end }"#,
         let (initial, terminal, repeated, idle): (String, String, String, String) = eval(
             &host,
             r#"
-            CLIENT = assert(mare.peers.connect(C, "lua-receiver"))
+            CLIENT = assert(mare.peers.connect("lua-receiver"))
             local receipt = assert(CLIENT:send({text="data from public Lua client"}))
             local terminal = assert(CLIENT:wait_message(receipt.id))
             local repeated = assert(CLIENT:wait_message(receipt.id))
@@ -112,9 +121,8 @@ end }"#,
         .await;
         assert_eq!(denied, "permission_denied");
         exec(&host, "C.session:new()").await;
-        let code: String =
-            eval(&host, "local value, err = CLIENT:status(); assert(value == nil); return err.code").await;
-        assert_eq!(code, "closed");
+        let state: String = eval(&host, "return assert(CLIENT:status()).state").await;
+        assert_eq!(state, "idle");
         exec(&host, "CLIENT:close(); CLIENT:close()").await;
         let owned: mlua::AnyUserData = eval(&host, "return assert(mare._owner_probe_connect())").await;
         let owned = owned.borrow::<mare_binding::peer_client::PeerClient>().unwrap().clone();
@@ -195,7 +203,7 @@ const TRANSPORT_PROBE: &str = r#"return {
                 parameters={type='object',properties={text={type='string'}},required={'text'},additionalProperties=false},
                 side_effect='external',idempotent=false,
                 execute=function(args)
-                    local client,err=mare.peers.connect(ctx,mare.env('TEST_TARGET'))
+                    local client,err=mare.peers.connect(mare.env('TEST_TARGET'))
                     assert(client,err and err.message)
                     local initial=assert(client:send({text=args.text}))
                     local terminal,failed=client:wait_message(initial.id,{timeout_ms=20000})
@@ -213,6 +221,7 @@ fn print_model_tool_uses_public_peer_client_and_actual_receiver_confirmation() {
     let mut receiver = session_ui(json!([{"text":"receiver finished"}]), r#"name = "print-receiver""#, true);
     let _receiver_watch = watchdog(receiver.child.id(), 60);
     let home = tempfile::tempdir().unwrap();
+    disable_peer_bytecode_cache(home.path());
     let config = home.path().join("config");
     let plugin = config.join("plugins/transport-check");
     std::fs::create_dir_all(&plugin).unwrap();
@@ -262,6 +271,7 @@ fn print_model_tool_uses_public_peer_client_and_actual_receiver_confirmation() {
 async fn real_child_model_tool_consumes_the_same_public_peer_client_contract() {
     local(async {
         let mut env=TestEnv::new().await;
+        disable_peer_bytecode_cache(env.home.path());
         let mut receiver=session_ui(json!([{"text":"receiver finished"}]),r#"name = "child-receiver""#,true);
         let _receiver_watch=watchdog(receiver.child.id(),60);
         let plugin=env.config_dir().join("plugins/transport-check");
