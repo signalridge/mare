@@ -384,22 +384,25 @@ def load_noise_margins(floors_path: Path) -> dict[str, float]:
     return {str(k): max(0.0, float(v)) for k, v in raw_margins.items()}
 
 
-def load_median_waivers(floors_path: Path) -> dict[str, str]:
+def load_median_waivers(floors_path: Path) -> dict[str, object]:
+    """The `[median_waivers]` table as written: values are checked, not converted, so a
+    non-string (`false`, `[]`, a number) cannot pass for a reason."""
     data = tomllib.loads(floors_path.read_text(encoding="utf-8"))
     raw = data.get("median_waivers", {})
-    return {str(k): str(v) for k, v in raw.items()}
+    return {str(k): v for k, v in raw.items()}
 
 
-def check_median_waivers(waivers: dict[str, str], floors: dict[str, float]) -> list[str]:
-    """Each waiver names one registered file and says why; no patterns, no blanket waiver."""
+def check_median_waivers(waivers: dict[str, object], floors: dict[str, float]) -> list[str]:
+    """Each waiver names one registered file and says why (a TOML string, non-blank); no
+    patterns, no blanket waiver."""
     errors: list[str] = []
     for path, reason in sorted(waivers.items()):
         if any(c in path for c in "*?[]") or not path.strip():
             errors.append(f"median_waivers: {path!r} is not one file (patterns are not allowed)")
         elif path not in floors:
             errors.append(f"median_waivers: {path} has no registered floor")
-        if not reason.strip():
-            errors.append(f"median_waivers: {path} has no reason")
+        if not isinstance(reason, str) or not reason.strip():
+            errors.append(f"median_waivers: {path} has no reason (a non-blank string is required)")
     return errors
 
 
@@ -440,7 +443,7 @@ def check_ratchet(
     host_platform: str | None = None,
     noise_margins: dict[str, float] | None = None,
     prev_noise_margins: dict[str, float] | None = None,
-    median_waivers: dict[str, str] | None = None,
+    median_waivers: dict[str, object] | None = None,
 ) -> list[str]:
     errors: list[str] = []
     for path, prev_val in sorted(prev_floors.items()):
@@ -494,7 +497,7 @@ def check_coverage(
     noise_margins: dict[str, float] | None = None,
     platform_exceptions: dict[str, str] | None = None,
     host_platform: str | None = None,
-    median_waivers: dict[str, str] | None = None,
+    median_waivers: dict[str, object] | None = None,
 ) -> tuple[list[str], float]:
     median_floor = compute_median_floor(prev_floors if prev_floors is not None else floors)
     failures: list[str] = []
@@ -536,7 +539,7 @@ def write_floors_toml(
     floors: dict[str, float],
     platform_exceptions: dict[str, str] | None = None,
     noise_margins: dict[str, float] | None = None,
-    median_waivers: dict[str, str] | None = None,
+    median_waivers: dict[str, object] | None = None,
 ) -> None:
     lines = [
         "# Per-file line coverage floors (percentage, 0.0..=100.0).",
@@ -558,7 +561,7 @@ def write_floors_toml(
     if median_waivers:
         lines.extend(["", "[median_waivers]"])
         for path in sorted(median_waivers):
-            reason = median_waivers[path].replace("\\", "\\\\").replace('"', '\\"')
+            reason = str(median_waivers[path]).replace("\\", "\\\\").replace('"', '\\"')
             lines.append(f'"{path}" = "{reason}"')
     lines.extend(["", "[files]"])
     for path in sorted(floors):
@@ -871,8 +874,28 @@ class CoverageFloorsSelfTests(unittest.TestCase):
             check_median_waivers({"crates/d/src/new.rs": " ", "crates/x/src/none.rs": "r", "crates/*/src/*.rs": "r"}, curr),
             [
                 "median_waivers: 'crates/*/src/*.rs' is not one file (patterns are not allowed)",
-                "median_waivers: crates/d/src/new.rs has no reason",
+                "median_waivers: crates/d/src/new.rs has no reason (a non-blank string is required)",
                 "median_waivers: crates/x/src/none.rs has no registered floor",
+            ],
+        )
+
+    def test_median_waiver_reason_must_be_a_non_blank_string_in_the_floors_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            floors_path = Path(tmp) / "coverage-floors.toml"
+            floors_path.write_text(
+                "[meta]\nversion = 2\n\n[median_waivers]\n"
+                '"crates/a/src/a.rs" = false\n"crates/b/src/b.rs" = []\n"crates/c/src/c.rs" = "  "\n'
+                '"crates/d/src/d.rs" = "no caller exercises the reverse-request path yet"\n\n[files]\n'
+                '"crates/a/src/a.rs" = 10.0\n"crates/b/src/b.rs" = 10.0\n"crates/c/src/c.rs" = 10.0\n'
+                '"crates/d/src/d.rs" = 10.0\n',
+                encoding="utf-8",
+            )
+            errors = check_median_waivers(load_median_waivers(floors_path), load_floors(floors_path))
+        self.assertEqual(
+            errors,
+            [
+                f"median_waivers: crates/{c}/src/{c}.rs has no reason (a non-blank string is required)"
+                for c in ("a", "b", "c")
             ],
         )
 
