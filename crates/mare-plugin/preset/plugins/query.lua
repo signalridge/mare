@@ -6,6 +6,8 @@ return {
 	-- started after the first frame (SPEC 3.2.1 deferred startup): neither it nor the first request needs it
 	startup = "deferred",
 	provide = { "query" },
+	-- `bus` for query/changed (§14.12 ①)
+	inject = { "bus" },
 	apply = function(ctx)
 		local cordis = require("cordis")
 		local providers = {}
@@ -16,7 +18,7 @@ return {
 			Query.super.constructor(self, owner, "query")
 		end
 		local function changed()
-			ctx:emit("query/changed", {})
+			ctx.bus:emit("query/changed", {})
 		end
 		local function select(operation, name)
 			local best
