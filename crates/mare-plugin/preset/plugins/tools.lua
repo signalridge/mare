@@ -161,6 +161,11 @@ return {
 		D.file_tools.register_ls()
 		require("tools.command_tools")(D)
 		local tools = D.registry.tools
+		-- a tool's `enabled` may read a query backend (session-search: query:supports): one coming
+		-- or going changes what the next request declares, which the agent caches per generation
+		ctx:on("query/changed", function()
+			tools.invalidate(tools, ctx)
+		end)
 
 		ctx:provide("tools", tools)
 		require("tools.prompt")(D)

@@ -1,17 +1,43 @@
 //! CK-2 §13: plugins with `startup = "deferred"` start after the host is ready (the TUI after its
-//! first frame; `-p` / `--json` in the background after `app/ready`; RPC/ACP at once). The first
-//! request is not held up by them, and a lookup of one of their services or commands waits for
-//! them instead of failing.
+//! first frame; `-p` / `--json` in the background after `app/ready`; RPC/ACP at once). They only
+//! postpone the first frame and handing the host out: the first model request waits for them (its
+//! tool declarations and readiness see the whole tree), and a lookup of one of their services or
+//! commands waits for them instead of failing.
 
 use super::{host, write_plugin};
 use crate::common::*;
 use serde_json::json;
 
-const SLOW: &str = r#"return { name = "slow", startup = "deferred", apply = function()
-  mare._slow_started = true
-  mare.task.sleep(5000)
-  mare._slow_done = true
+// a query backend that comes up late (a deferred plugin: query-disk's shape), and a tool that is
+// enabled only while the backend serves its operation (session-search's shape)
+const LATE_BACKEND: &str = r#"return { name = "late-backend", startup = "deferred", inject = { "query" }, apply = function(ctx)
+  mare.task.sleep(300)
+  ctx.query:register("late-backend", { source = { capability = "in-process" },
+    operations = { ["probe.read"] = function() return { value = "read ok" } end } })
 end }"#;
+
+const PROBE_TOOL: &str = r#"return { name = "probe-tool", inject = { "tools", "query" }, apply = function(ctx)
+  ctx.tools:register("probe_read", { description = "read", parameters = { type = "object" }, side_effect = "read",
+    enabled = function() return ctx.query:supports("probe.read") end,
+    execute = function() return ctx.query:call("probe.read", {}).value end })
+  ctx.tools:register("enable_backend", { description = "enable", parameters = { type = "object" }, side_effect = "read",
+    execute = function()
+      ctx.query:register("mid-backend", { source = { capability = "in-process" },
+        operations = { ["probe.read"] = function() return { value = "read ok" } end } })
+      return "enabled"
+    end })
+end }"#;
+
+/// the tool results of a prompt's messages, in order
+fn prompt_tool_results(r: &serde_json::Value) -> Vec<String> {
+    r["messages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|m| m["role"] == "tool_result")
+        .map(|m| m["content"][0]["text"].as_str().unwrap_or("").to_string())
+        .collect()
+}
 
 const LAZY_SVC: &str = r#"return { name = "lazysvc", startup = "deferred", provide = { "lazysvc" }, apply = function(ctx)
   mare.task.sleep(300)
@@ -26,22 +52,53 @@ const LAZY_CMD: &str = r#"return { name = "lazycmd", startup = "deferred", apply
   end)
 end }"#;
 
+/// The first model request waits for the deferred start: a tool whose `enabled` reads a query
+/// backend a deferred plugin registers is declared in it, and its call runs (CK-2 §13; the
+/// session-search "tool was not declared in this request" race under `-p`). The model's call is
+/// scripted, so without the wait it reaches a request that did not declare the tool.
 #[tokio::test]
-async fn the_first_request_is_not_held_up_by_a_deferred_plugin() {
+async fn the_first_request_waits_for_the_deferred_start_and_declares_its_tools() {
     local(async {
         let env = TestEnv::new().await;
-        write_plugin(&env, "slow", SLOW);
-        let h = host(&env).await;
-        let t = std::time::Instant::now();
-        let r = h.prompt("hi", json!({})).await.unwrap();
-        let took = t.elapsed();
-        let (pending, done): (bool, Option<bool>) = eval(&h, "return mare.plugins.deferred(), mare._slow_done").await;
+        write_plugin(&env, "late-backend", LATE_BACKEND);
+        write_plugin(&env, "probe-tool", PROBE_TOOL);
+        let b = env
+            .host()
+            .faux(json!([{ "tool_calls": [{ "name": "probe_read", "arguments": {} }] }, { "text": "done" }]))
+            .user_plugins()
+            .no_session();
+        let h = mare_host::Host::new(b.opts).await.unwrap();
+        let r = h.prompt("read it", json!({})).await.unwrap();
         let problems = h.kernel.problems();
         h.shutdown().await;
         assert!(r["error"].is_null(), "{r}");
-        assert!(took < std::time::Duration::from_secs(4), "the request waited for the deferred plugin: {took:?}");
-        assert!(pending, "the deferred plugin finished before the request: {:?}", problems);
-        assert_eq!(done, None);
+        assert_eq!(prompt_tool_results(&r), ["read ok"], "the first request declared the tool: {r} {problems:?}");
+    })
+    .await
+}
+
+/// A query backend that arrives within a prompt reaches the next request's tool declarations: the
+/// tools' generation moves on `query/changed`, so the agent enumerates them again (it caches them
+/// per generation).
+#[tokio::test]
+async fn a_query_backend_arriving_mid_prompt_reaches_the_next_requests_tools() {
+    local(async {
+        let env = TestEnv::new().await;
+        write_plugin(&env, "probe-tool", PROBE_TOOL);
+        let b = env
+            .host()
+            .faux(json!([
+                { "tool_calls": [{ "name": "enable_backend", "arguments": {} }] },
+                { "tool_calls": [{ "name": "probe_read", "arguments": {} }] },
+                { "text": "done" }
+            ]))
+            .user_plugins()
+            .no_session();
+        let h = mare_host::Host::new(b.opts).await.unwrap();
+        let r = h.prompt("enable then read", json!({})).await.unwrap();
+        h.shutdown().await;
+        assert!(r["error"].is_null(), "{r}");
+        assert_eq!(prompt_tool_results(&r), ["enabled", "read ok"], "the next request declared the tool: {r}");
     })
     .await
 }
