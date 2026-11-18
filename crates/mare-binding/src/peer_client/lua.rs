@@ -120,7 +120,7 @@ pub fn install(lua: &Lua, peers: &Table) -> mlua::Result<()> {
             if !has_capacity(None) {
                 return output(&lua, Err(ClientError::new("capacity", "Lua peer-client limit reached")));
             }
-            match PeerClient::connect(target, path, options(&opts)?).await {
+            match PeerClient::connect(target, path, options(&opts)?, crate::peers::session_cell(&lua)).await {
                 Ok(client) => {
                     // Another connect may have completed while this one awaited its handshake.
                     if !has_capacity(Some(&client)) {

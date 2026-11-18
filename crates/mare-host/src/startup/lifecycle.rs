@@ -301,22 +301,21 @@ impl Host {
         }
         host.install_wait_hook()?;
         host.install_session_cancel_hook()?;
-        if opts.mode != Mode::Child {
-            // the session peer messages are stamped with (`from.sessionId`, self-reported): kept
-            // current by session/changed, and read once now for the session the plugins started
-            // with; a message sent before this point carries none
-            host.install_peer_session_hook()?;
-            let id = host
-                .call_service("session", "info", MultiValue::new())
-                .await
-                .ok()
-                .and_then(|values| values.into_iter().next())
-                .and_then(|value| match value {
-                    mlua::Value::Table(info) => info.get::<Option<String>>("id").ok().flatten(),
-                    _ => None,
-                });
-            mare_binding::peers::set_session(id);
-        }
+        // the session this host's peer messages are stamped with (`from.sessionId`,
+        // self-reported), in this VM's own cell (ACP runs one host per session in one process; a
+        // child host names its own session): kept current by session/changed, and read once now
+        // for the session the plugins started with; a message sent before this point carries none
+        host.install_peer_session_hook()?;
+        let id = host
+            .call_service("session", "info", MultiValue::new())
+            .await
+            .ok()
+            .and_then(|values| values.into_iter().next())
+            .and_then(|value| match value {
+                mlua::Value::Table(info) => info.get::<Option<String>>("id").ok().flatten(),
+                _ => None,
+            });
+        mare_binding::peers::session_cell(host.lua()).set(id);
         host.forward_child_events();
         // The interactive TUI emits app/ready itself *after* its first frame, so session restore
         // (-c / -r) and other app/ready work never delay the input box (SPEC §3.2.1).
@@ -369,8 +368,9 @@ impl Host {
     }
 
     fn install_peer_session_hook(self: &Arc<Self>) -> Result<()> {
-        let cb = self.lua().create_function(|_, event: Table| {
-            mare_binding::peers::set_session(event.get("id")?);
+        let session = mare_binding::peers::session_cell(self.lua());
+        let cb = self.lua().create_function(move |_, event: Table| {
+            session.set(event.get("id")?);
             Ok(())
         })?;
         // a listener of the host's fiber (CK-3 step 4); the old root Ctx is gone (step 3)
@@ -441,9 +441,7 @@ impl Host {
             );
         }
         mare_plugin::flush_lua_cov(self.lua());
-        if self.mode != Mode::Child {
-            mare_binding::peers::set_session(None);
-        }
+        mare_binding::peers::session_cell(self.lua()).set(None);
         crate::ShutdownReport { unconfirmed_tasks, unconfirmed_trees }
     }
 }

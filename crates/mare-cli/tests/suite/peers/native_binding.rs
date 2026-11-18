@@ -1,5 +1,13 @@
 use super::*;
 
+/// Receiver plugin: takes over every inbound message and writes it to `MARE_TEST_INBOUND`.
+const CAPTURE: &str = r#"return { name = 'capture', cordis = true, apply = function(ctx)
+  ctx:on('peer/inbound', function(m)
+    local f = assert(io.open(os.getenv('MARE_TEST_INBOUND'), 'w'))
+    f:write(mare.json.encode(m)); f:close(); return true
+  end)
+end }"#;
+
 #[tokio::test]
 async fn native_effect_client_sends_current_session_and_closes_on_unload() {
     local(async {
@@ -7,18 +15,12 @@ async fn native_effect_client_sends_current_session_and_closes_on_unload() {
         disable_peer_bytecode_cache(env.home.path());
         let record = tempfile::NamedTempFile::new().unwrap();
         let record_path = record.path().to_string_lossy().to_string();
-        let takeover = r#"return { name = 'capture', cordis = true, apply = function(ctx)
-          ctx:on('peer/inbound', function(m)
-            local f = assert(io.open(os.getenv('MARE_TEST_INBOUND'), 'w'))
-            f:write(mare.json.encode(m)); f:close(); return true
-          end)
-        end }"#;
         let receiver = session_env(
             json!([]),
             r#"name = "native-receiver""#,
             false,
             &[("MARE_TEST_INBOUND", &record_path)],
-            &[("capture.lua", takeover)],
+            &[("capture.lua", CAPTURE)],
         );
         let _watch = watchdog(receiver.child.id(), 60);
         let directory = mare_binding::peers::dir();
@@ -65,7 +67,57 @@ async fn native_effect_client_sends_current_session_and_closes_on_unload() {
         host.reload_all().await.unwrap();
         assert!(owned.is_closed(), "effect cleanup must close the retained client");
         host.shutdown().await;
-        assert_eq!(mare_binding::peers::session(), None, "shutdown clears the current session");
+        assert_eq!(mare_binding::peers::session_cell(host.lua()).get(), None, "shutdown clears this host's session");
+        receiver.shutdown();
+    })
+    .await;
+}
+
+/// lazy-audit 1534: ACP runs one Host per `session/new` in one process. Each host's clients name
+/// that host's session, and a host that starts or shuts down later changes no other host's.
+#[tokio::test]
+async fn hosts_in_one_process_each_stamp_their_own_session() {
+    local(async {
+        let env = TestEnv::new().await;
+        disable_peer_bytecode_cache(env.home.path());
+        let record = tempfile::NamedTempFile::new().unwrap();
+        let record_path = record.path().to_string_lossy().to_string();
+        let receiver = session_env(
+            json!([]),
+            r#"name = "multi-host-receiver""#,
+            false,
+            &[("MARE_TEST_INBOUND", &record_path)],
+            &[("capture.lua", CAPTURE)],
+        );
+        let _watch = watchdog(receiver.child.id(), 90);
+        let directory = mare_binding::peers::dir();
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::copy(&receiver.json_path, directory.join(receiver.json_path.file_name().unwrap())).unwrap();
+        let a = env.host().build().await;
+        let b = env.host().build().await;
+        expose(&a);
+        expose(&b);
+        let a_id: String = eval(&a, "return S:info().id").await;
+        let b_id: String = eval(&b, "return S:info().id").await;
+        assert_ne!(a_id, b_id);
+        let connect = "CLIENT = assert(mare.peers.connect('multi-host-receiver'))";
+        exec(&a, connect).await;
+        exec(&b, connect).await;
+        let sent = |text: &str| {
+            let received: Value = serde_json::from_str(&std::fs::read_to_string(record.path()).unwrap()).unwrap();
+            assert_eq!(received["text"], text);
+            received["from"]["sessionId"].clone()
+        };
+        exec(&a, "assert(CLIENT:send({text='from a'}))").await;
+        assert_eq!(sent("from a"), a_id, "A's client names A's session after B started");
+        exec(&b, "assert(CLIENT:send({text='from b'}))").await;
+        assert_eq!(sent("from b"), b_id, "B's client names B's session");
+        exec(&b, "CLIENT:close()").await;
+        b.shutdown().await;
+        exec(&a, "assert(CLIENT:send({text='from a after b'}))").await;
+        assert_eq!(sent("from a after b"), a_id, "B's shutdown leaves A's session in place");
+        exec(&a, "CLIENT:close()").await;
+        a.shutdown().await;
         receiver.shutdown();
     })
     .await;

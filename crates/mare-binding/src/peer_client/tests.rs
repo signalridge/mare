@@ -9,7 +9,7 @@ async fn pair()
     let (conn, accepted) =
         tokio::join!(crate::net_unix::connect(socket.to_str().unwrap(), Duration::from_secs(1)), listener.accept());
     let (read, write) = tokio::io::split(accepted.unwrap().0);
-    let mut client = PeerClient::from_connection(conn.unwrap(), socket.to_string_lossy().into());
+    let mut client = PeerClient::from_connection(conn.unwrap(), socket.to_string_lossy().into(), Default::default());
     client.info = json!({"allowed":["peer.idle_subscribe","peer.idle_unsubscribe"]});
     (client, BufReader::new(read), write)
 }

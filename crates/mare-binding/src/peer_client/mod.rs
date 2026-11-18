@@ -85,6 +85,8 @@ impl Drop for Lease {
 pub struct PeerClient {
     inner: Arc<Inner>,
     _lease: Arc<Lease>,
+    /// The session cell of the VM this client was created for, read at send time.
+    session: crate::peers::SessionCell,
     pub info: Value,
 }
 
@@ -125,7 +127,12 @@ impl PeerClient {
         Ok((Target::Instance(Instance { pid, started }), path.to_string()))
     }
 
-    pub async fn connect(target: Target, expected_path: String, opts: WaitOptions) -> Result<Self> {
+    pub async fn connect(
+        target: Target,
+        expected_path: String,
+        opts: WaitOptions,
+        session: crate::peers::SessionCell,
+    ) -> Result<Self> {
         let entry = resolve(&target)?;
         let path = entry["socket"].as_str().ok_or_else(|| ClientError::new("invalid_target", "Peer has no socket"))?;
         if path != expected_path {
@@ -134,7 +141,7 @@ impl PeerClient {
         let conn = wait(&opts, crate::net_unix::connect(path, opts.timeout.unwrap_or(Duration::from_secs(5))))
             .await?
             .map_err(|e| ClientError::new("unavailable", e))?;
-        let mut client = Self::from_connection(conn, path.to_string());
+        let mut client = Self::from_connection(conn, path.to_string(), session);
         let handshake = async {
             client.request("initialize", json!({"capabilities": {"ui": false, "hooks": false}}), &opts).await?;
             let info = client.request("peer.info", json!({}), &opts).await?;
@@ -159,7 +166,7 @@ impl PeerClient {
         }
     }
 
-    fn from_connection(conn: UnixConn, path: String) -> Self {
+    fn from_connection(conn: UnixConn, path: String, session: crate::peers::SessionCell) -> Self {
         let (changed, _) = watch::channel(0);
         let (finished, _) = watch::channel(false);
         let closed = CancellationToken::new();
@@ -183,7 +190,7 @@ impl PeerClient {
         let reader = inner.clone();
         let task = mare_shared::authority::spawn_local(async move { reader.run().await });
         *inner.reader.try_lock().expect("new client reader lock") = Some(task);
-        Self { inner, _lease: Arc::new(Lease(closed)), info: Value::Null }
+        Self { inner, _lease: Arc::new(Lease(closed)), session, info: Value::Null }
     }
 
     pub fn is_closed(&self) -> bool {
@@ -240,7 +247,7 @@ impl PeerClient {
             return Err(ClientError::new("capacity", "Close this client and rediscover before sending more messages"));
         }
         let me = crate::peers::self_entry().unwrap_or(json!({}));
-        let mut params = json!({"text": text, "from": {"name": me.get("name"), "pid": std::process::id(), "sessionId": crate::peers::session(), "cwd": std::env::current_dir().ok().map(|p| p.to_string_lossy().to_string())}, "notifyWhenIdle": notify_when_idle});
+        let mut params = json!({"text": text, "from": {"name": me.get("name"), "pid": std::process::id(), "sessionId": self.session.get(), "cwd": std::env::current_dir().ok().map(|p| p.to_string_lossy().to_string())}, "notifyWhenIdle": notify_when_idle});
         if queue_only {
             params["queueOnly"] = json!(true);
         }

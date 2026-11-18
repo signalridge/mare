@@ -108,7 +108,8 @@ async fn connect(conn: &Rc<Conn>, params: proto::PeerConnectParams) -> std::resu
     let (target, path) = PeerClient::pin_target(&target)?;
     mare_binding::exec_ctx::check(conn.host.lua(), "network", &format!("unix:{path}"))
         .map_err(|e| ClientError::new("permission_denied", e.to_string()))?;
-    let client = PeerClient::connect(target, path, options(params.timeout_ms)?).await?;
+    let session = mare_binding::peers::session_cell(conn.host.lua());
+    let client = PeerClient::connect(target, path, options(params.timeout_ms)?, session).await?;
     if conn.peer_clients.borrow().len() >= 128 {
         client.close().await;
         return Err(ClientError::new("capacity", "Connection peer-client limit reached"));

@@ -9,7 +9,7 @@
 //! reads back). Readers keep whatever they don't know.
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use mlua::{Lua, Table};
 use serde_json::{Map, Value};
@@ -17,15 +17,32 @@ use tokio::sync::watch;
 
 /// This session's registry entry, once registered.
 static SELF: Mutex<Option<Value>> = Mutex::new(None);
-/// The root host's current session, stamped onto outgoing messages at send time.
-static SESSION: Mutex<Option<String>> = Mutex::new(None);
 
-pub fn set_session(id: Option<String>) {
-    *SESSION.lock().unwrap() = id;
+/// The session this VM's host is on, stamped onto its peer clients' messages at send time
+/// (`from.sessionId`, self-reported). Per Lua VM, not per process: ACP runs one Host per
+/// `session/new` in one process and a sub-agent's host has its own VM, so each host's clients
+/// name that host's session. The host keeps it current (mare-host `startup/lifecycle.rs`).
+#[derive(Clone, Default)]
+pub struct SessionCell(Arc<Mutex<Option<String>>>);
+
+impl SessionCell {
+    pub fn get(&self) -> Option<String> {
+        self.0.lock().unwrap().clone()
+    }
+
+    pub fn set(&self, id: Option<String>) {
+        *self.0.lock().unwrap() = id;
+    }
 }
 
-pub fn session() -> Option<String> {
-    SESSION.lock().unwrap().clone()
+/// This VM's session cell, created on first use.
+pub fn session_cell(lua: &Lua) -> SessionCell {
+    if let Some(cell) = lua.app_data_ref::<SessionCell>() {
+        return cell.clone();
+    }
+    let cell = SessionCell::default();
+    lua.set_app_data(cell.clone());
+    cell
 }
 
 /// What this VM's plugins published, by namespace (`plugins` in the entry): per Lua VM, not per
