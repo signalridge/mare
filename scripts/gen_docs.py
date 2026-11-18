@@ -519,7 +519,7 @@ def rpc_resolve(catalog: dict, node: dict) -> dict:
     return node
 
 
-def rpc_type(node: object) -> str:
+def rpc_type(node: object, inline_depth: int = 0) -> str:
     """A short type label: referenced type names stay names, unions are joined with |."""
     if node is True or node == {}:
         return "any"
@@ -535,25 +535,35 @@ def rpc_type(node: object) -> str:
         if key in node:
             labels = []
             for alt in node[key]:
-                label = rpc_type(alt)
+                label = rpc_type(alt, inline_depth)
                 if label not in labels:
                     labels.append(label)
             return " | ".join(labels)
     if "allOf" in node and len(node["allOf"]) == 1:
-        return rpc_type(node["allOf"][0])
+        return rpc_type(node["allOf"][0], inline_depth)
     kind = node.get("type")
     if isinstance(kind, list):
         return " | ".join(
-            rpc_type({**node, "type": k}) if k in ("array", "object") else k
+            rpc_type({**node, "type": k}, inline_depth) if k in ("array", "object") else k
             for k in kind
         )
     if kind == "array":
-        return rpc_type(node.get("items", True)) + "[]"
+        return rpc_type(node.get("items", True), inline_depth) + "[]"
     if kind == "object":
+        if "title" in node:
+            return node["title"]
+        props = node.get("properties")
         extra = node.get("additionalProperties")
-        if isinstance(extra, dict) and "properties" not in node:
-            return "map<string, " + rpc_type(extra) + ">"
-        return node.get("title", "object")
+        if isinstance(extra, dict) and not props:
+            return "map<string, " + rpc_type(extra, inline_depth + 1) + ">"
+        if isinstance(props, dict) and props and inline_depth < 2 and len(props) <= 6:
+            req = set(node.get("required") or [])
+            parts = [
+                f"{k}{'' if k in req else '?'}: {rpc_type(v, inline_depth + 1)}"
+                for k, v in props.items()
+            ]
+            return "{ " + ", ".join(parts) + " }"
+        return "object"
     if kind == "integer" and str(node.get("format", "")).startswith("uint"):
         return "integer ≥ 0"
     return kind or "any"
@@ -594,12 +604,22 @@ def rpc_entry(catalog: dict, name: str, spec: dict, lang: str, level: str) -> li
     out += rpc_fields(catalog, params, lang)
     if "result" in spec:
         result = spec["result"]
-        label = (
-            rpc_type(result)
-            if "$ref" in result
-            else result.get("title") or rpc_type(result)
-        )
-        out += [f"{STRINGS['rpc.result'][lang]}: `{cell(label)}`", ""]
+        if (
+            "$ref" not in result
+            and "title" not in result
+            and isinstance(result, dict)
+            and result.get("type") == "object"
+            and result.get("properties")
+        ):
+            out += [f"{STRINGS['rpc.result'][lang]}:", ""]
+            out += rpc_fields(catalog, result, lang)
+        else:
+            label = (
+                rpc_type(result)
+                if "$ref" in result
+                else result.get("title") or rpc_type(result)
+            )
+            out += [f"{STRINGS['rpc.result'][lang]}: `{cell(label)}`", ""]
     return out
 
 

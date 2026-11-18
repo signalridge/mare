@@ -218,18 +218,20 @@ return function(S)
 		}
 	end
 
+	local function queue_view_items(entries, deliveries)
+		local items = {}
+		for i, item in ipairs(entries) do
+			items[#items + 1] = queue_view_item(deliveries[i], item)
+		end
+		return items
+	end
+
 	function agent.queued(_, _)
 		return D.inputs.snapshot()
 	end
 	function agent.queue_list(_, _)
-		local q = D.inputs.snapshot()
-		local items = {}
-		for _, kind in ipairs({ { key = "steer", delivery = "steer" }, { key = "follow", delivery = "follow_up" } }) do
-			for _, item in ipairs(q[kind.key] or {}) do
-				items[#items + 1] = queue_view_item(kind.delivery, item)
-			end
-		end
-		return { data = mare.json.array(items) }
+		local entries, deliveries = D.inputs.list_entries(D.inputs.snapshot())
+		return { data = mare.json.array(queue_view_items(entries, deliveries)) }
 	end
 	function agent.queue_remove(_, _, id)
 		local removed = D.inputs.mutate(function(q)
@@ -247,10 +249,7 @@ return function(S)
 	function agent.queue_clear(_, _)
 		local cancelled = D.inputs.mutate(function(q)
 			local entries, deliveries = D.inputs.drain_entries(q)
-			local items = {}
-			for i, item in ipairs(entries) do
-				items[#items + 1] = queue_view_item(deliveries[i], item)
-			end
+			local items = queue_view_items(entries, deliveries)
 			return items, #items > 0
 		end)
 		return { cancelled = mare.json.array(cancelled) }
@@ -264,17 +263,14 @@ return function(S)
 				local removed = D.inputs.remove_entry(q, id) ~= nil
 				return removed, removed
 			end
-			for _, kind in ipairs({ "steer", "follow" }) do
-				for _, item in ipairs(q[kind]) do
-					if item.id == id then
-						-- Project edited fields along the same path as `entry` before `session/commit-ready`
-						-- or `queued()` observes them, and drop stale prebuilt `content`.
-						item.text, item.images, item.image_markers =
-							D.inputs.project_entry_fields(text, images, image_markers)
-						item.content = nil
-						return true
-					end
-				end
+			local item = D.inputs.find_entry(q, id)
+			if item then
+				-- Project edited fields along the same path as `entry` before `session/commit-ready`
+				-- or `queued()` observes them, and drop stale prebuilt `content`.
+				item.text, item.images, item.image_markers =
+					D.inputs.project_entry_fields(text, images, image_markers)
+				item.content = nil
+				return true
 			end
 			return false, false
 		end)
@@ -282,13 +278,7 @@ return function(S)
 	function agent.move_queued(_, _, target)
 		assert(target == "steer" or target == "follow", "invalid queue target")
 		return D.inputs.mutate(function(q)
-			local all = {}
-			for _, kind in ipairs({ "steer", "follow" }) do
-				for _, item in ipairs(q[kind]) do
-					all[#all + 1] = item
-				end
-				q[kind] = {}
-			end
+			local all = D.inputs.drain_entries(q)
 			q[target] = all
 		end)
 	end

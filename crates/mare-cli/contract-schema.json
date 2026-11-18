@@ -21,12 +21,14 @@
             "additionalProperties": false,
             "properties": {
               "content": {
+                "description": "Optional ordered content blocks with image bytes stripped.",
                 "items": {
                   "type": "object"
                 },
                 "type": "array"
               },
               "delivery": {
+                "description": "Delivery lane (`steer` or `follow_up`).",
                 "enum": [
                   "steer",
                   "follow_up"
@@ -34,19 +36,24 @@
                 "type": "string"
               },
               "id": {
+                "description": "Stable queued input id.",
                 "type": "string"
               },
               "images": {
+                "description": "Queued image attachment metadata.",
                 "items": {
                   "additionalProperties": false,
                   "properties": {
                     "mime": {
+                      "description": "MIME type of the queued image attachment.",
                       "type": "string"
                     },
                     "path": {
+                      "description": "Optional workspace path of the image.",
                       "type": "string"
                     },
                     "size": {
+                      "description": "Optional byte length of the image.",
                       "type": "integer"
                     }
                   },
@@ -58,6 +65,7 @@
                 "type": "array"
               },
               "text": {
+                "description": "Queued input text.",
                 "type": "string"
               }
             },
@@ -100,12 +108,14 @@
             "additionalProperties": false,
             "properties": {
               "content": {
+                "description": "Optional ordered content blocks with image bytes stripped.",
                 "items": {
                   "type": "object"
                 },
                 "type": "array"
               },
               "delivery": {
+                "description": "Delivery lane (`steer` or `follow_up`).",
                 "enum": [
                   "steer",
                   "follow_up"
@@ -113,19 +123,24 @@
                 "type": "string"
               },
               "id": {
+                "description": "Stable queued input id.",
                 "type": "string"
               },
               "images": {
+                "description": "Queued image attachment metadata.",
                 "items": {
                   "additionalProperties": false,
                   "properties": {
                     "mime": {
+                      "description": "MIME type of the queued image attachment.",
                       "type": "string"
                     },
                     "path": {
+                      "description": "Optional workspace path of the image.",
                       "type": "string"
                     },
                     "size": {
+                      "description": "Optional byte length of the image.",
                       "type": "integer"
                     }
                   },
@@ -137,6 +152,7 @@
                 "type": "array"
               },
               "text": {
+                "description": "Queued input text.",
                 "type": "string"
               }
             },
@@ -182,12 +198,14 @@
       "additionalProperties": false,
       "properties": {
         "content": {
+          "description": "Optional ordered content blocks with image bytes stripped.",
           "items": {
             "type": "object"
           },
           "type": "array"
         },
         "delivery": {
+          "description": "Delivery lane (`steer` or `follow_up`).",
           "enum": [
             "steer",
             "follow_up"
@@ -195,19 +213,24 @@
           "type": "string"
         },
         "id": {
+          "description": "Stable queued input id.",
           "type": "string"
         },
         "images": {
+          "description": "Queued image attachment metadata.",
           "items": {
             "additionalProperties": false,
             "properties": {
               "mime": {
+                "description": "MIME type of the queued image attachment.",
                 "type": "string"
               },
               "path": {
+                "description": "Optional workspace path of the image.",
                 "type": "string"
               },
               "size": {
+                "description": "Optional byte length of the image.",
                 "type": "integer"
               }
             },
@@ -219,6 +242,7 @@
           "type": "array"
         },
         "text": {
+          "description": "Queued input text.",
           "type": "string"
         }
       },

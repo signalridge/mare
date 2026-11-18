@@ -2,13 +2,25 @@
 -- The `agent` service contract. Part of the built-in contracts (see contracts/schema.lua).
 local S = ...
 local object, string, integer, list_of = S.object, S.string, S.integer, S.list_of
-local queue_image = object({ mime = string, path = string, size = integer }, { "mime" })
+local queue_image = object({
+	mime = { type = "string", description = "MIME type of the queued image attachment." },
+	path = { type = "string", description = "Optional workspace path of the image." },
+	size = { type = "integer", description = "Optional byte length of the image." },
+}, { "mime" })
 local queue_item = object({
-	id = string,
-	delivery = { type = "string", enum = { "steer", "follow_up" } },
-	text = string,
-	content = { type = "array", items = { type = "object" } },
-	images = { type = "array", items = queue_image },
+	id = { type = "string", description = "Stable queued input id." },
+	delivery = {
+		type = "string",
+		enum = { "steer", "follow_up" },
+		description = "Delivery lane (`steer` or `follow_up`).",
+	},
+	text = { type = "string", description = "Queued input text." },
+	content = {
+		type = "array",
+		items = { type = "object" },
+		description = "Optional ordered content blocks with image bytes stripped.",
+	},
+	images = { type = "array", items = queue_image, description = "Queued image attachment metadata." },
 }, { "id", "delivery", "text", "images" })
 return {
 	["agent"] = {

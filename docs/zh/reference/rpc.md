@@ -46,7 +46,11 @@
 |---|---|---|---|
 | `session_id` | `string` | 是 |  |
 
-结果: `object`
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `cancelled` | `{ content?: object[], delivery: "steer" \| "follow_up", id: string, images: { mime: string, path?: string, size?: integer }[], text: string }[]` | 是 |  |
 
 #### `agent.queue_list`
 
@@ -54,7 +58,12 @@
 |---|---|---|---|
 | `session_id` | `string` | 是 |  |
 
-结果: `object`
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `data` | `{ content?: object[], delivery: "steer" \| "follow_up", id: string, images: { mime: string, path?: string, size?: integer }[], text: string }[]` | 是 |  |
+| `next_cursor` | `string` |  |  |
 
 #### `agent.queue_remove`
 
@@ -63,7 +72,15 @@
 | `id` | `string` | 是 |  |
 | `session_id` | `string` | 是 |  |
 
-结果: `object`
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `content` | `object[]` |  | Optional ordered content blocks with image bytes stripped. |
+| `delivery` | `"steer" \| "follow_up"` | 是 | Delivery lane (`steer` or `follow_up`). |
+| `id` | `string` | 是 | Stable queued input id. |
+| `images` | `{ mime: string, path?: string, size?: integer }[]` | 是 | Queued image attachment metadata. |
+| `text` | `string` | 是 | Queued input text. |
 
 #### `agent.spawn`
 
@@ -359,19 +376,53 @@ rewrite point (`tool/rewrite`): it has no inner value, and the call is refused.
 | `ref` | `string` |  | describe this model instead (hidden or unlisted ones too); the selection is unchanged |
 | `session_id` | `string` | 是 |  |
 
-结果: `object`
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `available` | `boolean` | 是 |  |
+| `context_window` | `integer` |  |  |
+| `cost` | `{ cache_read?: number, cache_write?: number, input?: number, output?: number }` |  |  |
+| `default_effort` | `string` |  |  |
+| `defer_loading` | `boolean` | 是 |  |
+| `edit_tool` | `"apply_patch" \| "replace"` |  |  |
+| `efforts` | `string[]` | 是 |  |
+| `id` | `string` | 是 |  |
+| `images` | `boolean` | 是 |  |
+| `max_output` | `integer` |  |  |
+| `name` | `string` |  |  |
+| `parameters` | `object[]` | 是 |  |
+| `provider` | `string` | 是 |  |
+| `ready` | `boolean` | 是 |  |
+| `ready_reason` | `string` |  |  |
+| `reasoning` | `boolean` | 是 |  |
+| `ref` | `string` | 是 |  |
+| `route` | `string` |  |  |
+| `route_error` | `string` |  |  |
+| `unavailable_reason` | `string` |  |  |
+| `wire_route` | `string` |  |  |
 
 #### `llm.list_models`
 
 无参数。
 
-结果: `object`
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `data` | `object[]` | 是 |  |
+| `next_cursor` | `string` |  |  |
 
 #### `llm.list_providers`
 
 无参数。
 
-结果: `object`
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `data` | `object[]` | 是 |  |
+| `next_cursor` | `string` |  |  |
 
 #### `llm.login`
 
@@ -389,7 +440,13 @@ rewrite point (`tool/rewrite`): it has no inner value, and the call is refused.
 |---|---|---|---|
 | `provider` | `string` | 是 |  |
 
-结果: `object`
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `kept` | `string[]` | 是 |  |
+| `removed` | `string[]` | 是 |  |
+| `warnings` | `string[]` | 是 |  |
 
 #### `llm.set_effort`
 
@@ -413,7 +470,31 @@ rewrite point (`tool/rewrite`): it has no inner value, and the call is refused.
 | `scope` | `"session" \| "global"` |  |  |
 | `session_id` | `string` | 是 |  |
 
-结果: `object`
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `available` | `boolean` | 是 |  |
+| `context_window` | `integer` |  |  |
+| `cost` | `{ cache_read?: number, cache_write?: number, input?: number, output?: number }` |  |  |
+| `default_effort` | `string` |  |  |
+| `defer_loading` | `boolean` | 是 |  |
+| `edit_tool` | `"apply_patch" \| "replace"` |  |  |
+| `efforts` | `string[]` | 是 |  |
+| `id` | `string` | 是 |  |
+| `images` | `boolean` | 是 |  |
+| `max_output` | `integer` |  |  |
+| `name` | `string` |  |  |
+| `parameters` | `object[]` | 是 |  |
+| `provider` | `string` | 是 |  |
+| `ready` | `boolean` | 是 |  |
+| `ready_reason` | `string` |  |  |
+| `reasoning` | `boolean` | 是 |  |
+| `ref` | `string` | 是 |  |
+| `route` | `string` |  |  |
+| `route_error` | `string` |  |  |
+| `unavailable_reason` | `string` |  |  |
+| `wire_route` | `string` |  |  |
 
 ### markdown
 
@@ -945,7 +1026,7 @@ Release one registration this connection holds; answered once it is withdrawn.
 
 无参数。
 
-结果: `object[]`
+结果: `{ cellId: string, status: string }[]`
 
 #### `sandbox.reset`
 
@@ -1382,7 +1463,12 @@ Session-owned custom record write. Sync acknowledges fsync, not merely file crea
 
 无参数。
 
-结果: `object`
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `data` | `{ label: string, name: string, origin: string, variants: "dark" \| "light"[] }[]` | 是 |  |
+| `next_cursor` | `string` |  |  |
 
 #### `theme.override`
 
@@ -1391,7 +1477,11 @@ Session-owned custom record write. Sync acknowledges fsync, not merely file crea
 | `id` | `string` | 是 |  |
 | `styles` | `map&lt;string, object&gt;` | 是 |  |
 
-结果: `object`
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `registration_id` | `string` | 是 |  |
 
 #### `theme.preview`
 
@@ -1407,7 +1497,11 @@ Session-owned custom record write. Sync acknowledges fsync, not merely file crea
 |---|---|---|---|
 | `definition` | `object` | 是 |  |
 
-结果: `object`
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `registration_id` | `string` | 是 |  |
 
 #### `theme.select`
 
@@ -1499,7 +1593,13 @@ Session-owned custom record write. Sync acknowledges fsync, not merely file crea
 |---|---|---|---|
 | `session_id` | `string` | 是 |  |
 
-结果: `object`
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `context_tokens` | `integer` | 是 |  |
+| `rate_limits` | `map&lt;string, { at: number, credits?: string, limit_name?: string, primary?: object, reached?: string, secondary?: object }&gt;` | 是 |  |
+| `totals` | `object` | 是 |  |
 
 ### web
 

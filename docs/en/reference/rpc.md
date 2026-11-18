@@ -46,7 +46,11 @@ Result: `AgentListResult`
 |---|---|---|---|
 | `session_id` | `string` | yes |  |
 
-Result: `object`
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `cancelled` | `{ content?: object[], delivery: "steer" \| "follow_up", id: string, images: { mime: string, path?: string, size?: integer }[], text: string }[]` | yes |  |
 
 #### `agent.queue_list`
 
@@ -54,7 +58,12 @@ Result: `object`
 |---|---|---|---|
 | `session_id` | `string` | yes |  |
 
-Result: `object`
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `data` | `{ content?: object[], delivery: "steer" \| "follow_up", id: string, images: { mime: string, path?: string, size?: integer }[], text: string }[]` | yes |  |
+| `next_cursor` | `string` |  |  |
 
 #### `agent.queue_remove`
 
@@ -63,7 +72,15 @@ Result: `object`
 | `id` | `string` | yes |  |
 | `session_id` | `string` | yes |  |
 
-Result: `object`
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `content` | `object[]` |  | Optional ordered content blocks with image bytes stripped. |
+| `delivery` | `"steer" \| "follow_up"` | yes | Delivery lane (`steer` or `follow_up`). |
+| `id` | `string` | yes | Stable queued input id. |
+| `images` | `{ mime: string, path?: string, size?: integer }[]` | yes | Queued image attachment metadata. |
+| `text` | `string` | yes | Queued input text. |
 
 #### `agent.spawn`
 
@@ -359,19 +376,53 @@ Result: `JobsReadResult`
 | `ref` | `string` |  | describe this model instead (hidden or unlisted ones too); the selection is unchanged |
 | `session_id` | `string` | yes |  |
 
-Result: `object`
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `available` | `boolean` | yes |  |
+| `context_window` | `integer` |  |  |
+| `cost` | `{ cache_read?: number, cache_write?: number, input?: number, output?: number }` |  |  |
+| `default_effort` | `string` |  |  |
+| `defer_loading` | `boolean` | yes |  |
+| `edit_tool` | `"apply_patch" \| "replace"` |  |  |
+| `efforts` | `string[]` | yes |  |
+| `id` | `string` | yes |  |
+| `images` | `boolean` | yes |  |
+| `max_output` | `integer` |  |  |
+| `name` | `string` |  |  |
+| `parameters` | `object[]` | yes |  |
+| `provider` | `string` | yes |  |
+| `ready` | `boolean` | yes |  |
+| `ready_reason` | `string` |  |  |
+| `reasoning` | `boolean` | yes |  |
+| `ref` | `string` | yes |  |
+| `route` | `string` |  |  |
+| `route_error` | `string` |  |  |
+| `unavailable_reason` | `string` |  |  |
+| `wire_route` | `string` |  |  |
 
 #### `llm.list_models`
 
 No parameters.
 
-Result: `object`
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `data` | `object[]` | yes |  |
+| `next_cursor` | `string` |  |  |
 
 #### `llm.list_providers`
 
 No parameters.
 
-Result: `object`
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `data` | `object[]` | yes |  |
+| `next_cursor` | `string` |  |  |
 
 #### `llm.login`
 
@@ -389,7 +440,13 @@ Result: `object`
 |---|---|---|---|
 | `provider` | `string` | yes |  |
 
-Result: `object`
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `kept` | `string[]` | yes |  |
+| `removed` | `string[]` | yes |  |
+| `warnings` | `string[]` | yes |  |
 
 #### `llm.set_effort`
 
@@ -413,7 +470,31 @@ Result: `object`
 | `scope` | `"session" \| "global"` |  |  |
 | `session_id` | `string` | yes |  |
 
-Result: `object`
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `available` | `boolean` | yes |  |
+| `context_window` | `integer` |  |  |
+| `cost` | `{ cache_read?: number, cache_write?: number, input?: number, output?: number }` |  |  |
+| `default_effort` | `string` |  |  |
+| `defer_loading` | `boolean` | yes |  |
+| `edit_tool` | `"apply_patch" \| "replace"` |  |  |
+| `efforts` | `string[]` | yes |  |
+| `id` | `string` | yes |  |
+| `images` | `boolean` | yes |  |
+| `max_output` | `integer` |  |  |
+| `name` | `string` |  |  |
+| `parameters` | `object[]` | yes |  |
+| `provider` | `string` | yes |  |
+| `ready` | `boolean` | yes |  |
+| `ready_reason` | `string` |  |  |
+| `reasoning` | `boolean` | yes |  |
+| `ref` | `string` | yes |  |
+| `route` | `string` |  |  |
+| `route_error` | `string` |  |  |
+| `unavailable_reason` | `string` |  |  |
+| `wire_route` | `string` |  |  |
 
 ### markdown
 
@@ -945,7 +1026,7 @@ Result: `object[]`
 
 No parameters.
 
-Result: `object[]`
+Result: `{ cellId: string, status: string }[]`
 
 #### `sandbox.reset`
 
@@ -1382,7 +1463,12 @@ Result: `mare.ThemeSnapshot`
 
 No parameters.
 
-Result: `object`
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `data` | `{ label: string, name: string, origin: string, variants: "dark" \| "light"[] }[]` | yes |  |
+| `next_cursor` | `string` |  |  |
 
 #### `theme.override`
 
@@ -1391,7 +1477,11 @@ Result: `object`
 | `id` | `string` | yes |  |
 | `styles` | `map&lt;string, object&gt;` | yes |  |
 
-Result: `object`
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `registration_id` | `string` | yes |  |
 
 #### `theme.preview`
 
@@ -1407,7 +1497,11 @@ Result: `mare.ThemeSnapshot`
 |---|---|---|---|
 | `definition` | `object` | yes |  |
 
-Result: `object`
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `registration_id` | `string` | yes |  |
 
 #### `theme.select`
 
@@ -1499,7 +1593,13 @@ Result: `UiSelectHighlightResult`
 |---|---|---|---|
 | `session_id` | `string` | yes |  |
 
-Result: `object`
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `context_tokens` | `integer` | yes |  |
+| `rate_limits` | `map&lt;string, { at: number, credits?: string, limit_name?: string, primary?: object, reached?: string, secondary?: object }&gt;` | yes |  |
+| `totals` | `object` | yes |  |
 
 ### web
 

@@ -190,26 +190,40 @@ return function(D)
 		{ key = "follow", delivery = "follow_up" },
 	}
 
-	local function drain_entries(q)
+	local function find_entry(q, id)
+		for _, kind in ipairs(QUEUE_KINDS) do
+			for i, item in ipairs(q[kind.key] or {}) do
+				if item.id == id then
+					return item, kind, i
+				end
+			end
+		end
+		return nil
+	end
+
+	local function list_entries(q, clear)
 		local entries, deliveries = {}, {}
 		for _, kind in ipairs(QUEUE_KINDS) do
-			for _, item in ipairs(q[kind.key]) do
+			for _, item in ipairs(q[kind.key] or {}) do
 				entries[#entries + 1] = item
 				deliveries[#deliveries + 1] = kind.delivery
 			end
-			q[kind.key] = mare.json.array()
+			if clear then
+				q[kind.key] = mare.json.array()
+			end
 		end
 		return entries, deliveries
 	end
 
+	local function drain_entries(q)
+		return list_entries(q, true)
+	end
+
 	local function remove_entry(q, id)
-		for _, kind in ipairs(QUEUE_KINDS) do
-			for i, item in ipairs(q[kind.key]) do
-				if item.id == id then
-					table.remove(q[kind.key], i)
-					return item, kind.delivery
-				end
-			end
+		local item, kind, i = find_entry(q, id)
+		if item then
+			table.remove(q[kind.key], i)
+			return item, kind.delivery
 		end
 		return nil
 	end
@@ -327,12 +341,7 @@ return function(D)
 			require("mare_lib").validate_inbox(q)
 			q = copy(q)
 			normalize(q)
-			A.steer, A.follow = {}, {}
-			for _, kind in ipairs({ "steer", "follow" }) do
-				for _, entry in ipairs(q[kind] or {}) do
-					A.follow[#A.follow + 1] = entry
-				end
-			end
+			A.steer, A.follow = {}, list_entries(q)
 			revision = revision + 1
 		end,
 		mutate = mutate,
@@ -340,6 +349,8 @@ return function(D)
 		prepare = prepare,
 		consume = consume,
 		drain = drain,
+		find_entry = find_entry,
+		list_entries = list_entries,
 		drain_entries = drain_entries,
 		remove_entry = remove_entry,
 		build_user = build_user,

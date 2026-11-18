@@ -46,7 +46,11 @@
 |---|---|---|---|
 | `session_id` | `string` | はい |  |
 
-結果: `object`
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `cancelled` | `{ content?: object[], delivery: "steer" \| "follow_up", id: string, images: { mime: string, path?: string, size?: integer }[], text: string }[]` | はい |  |
 
 #### `agent.queue_list`
 
@@ -54,7 +58,12 @@
 |---|---|---|---|
 | `session_id` | `string` | はい |  |
 
-結果: `object`
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `data` | `{ content?: object[], delivery: "steer" \| "follow_up", id: string, images: { mime: string, path?: string, size?: integer }[], text: string }[]` | はい |  |
+| `next_cursor` | `string` |  |  |
 
 #### `agent.queue_remove`
 
@@ -63,7 +72,15 @@
 | `id` | `string` | はい |  |
 | `session_id` | `string` | はい |  |
 
-結果: `object`
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `content` | `object[]` |  | Optional ordered content blocks with image bytes stripped. |
+| `delivery` | `"steer" \| "follow_up"` | はい | Delivery lane (`steer` or `follow_up`). |
+| `id` | `string` | はい | Stable queued input id. |
+| `images` | `{ mime: string, path?: string, size?: integer }[]` | はい | Queued image attachment metadata. |
+| `text` | `string` | はい | Queued input text. |
 
 #### `agent.spawn`
 
@@ -359,19 +376,53 @@ rewrite point (`tool/rewrite`): it has no inner value, and the call is refused.
 | `ref` | `string` |  | describe this model instead (hidden or unlisted ones too); the selection is unchanged |
 | `session_id` | `string` | はい |  |
 
-結果: `object`
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `available` | `boolean` | はい |  |
+| `context_window` | `integer` |  |  |
+| `cost` | `{ cache_read?: number, cache_write?: number, input?: number, output?: number }` |  |  |
+| `default_effort` | `string` |  |  |
+| `defer_loading` | `boolean` | はい |  |
+| `edit_tool` | `"apply_patch" \| "replace"` |  |  |
+| `efforts` | `string[]` | はい |  |
+| `id` | `string` | はい |  |
+| `images` | `boolean` | はい |  |
+| `max_output` | `integer` |  |  |
+| `name` | `string` |  |  |
+| `parameters` | `object[]` | はい |  |
+| `provider` | `string` | はい |  |
+| `ready` | `boolean` | はい |  |
+| `ready_reason` | `string` |  |  |
+| `reasoning` | `boolean` | はい |  |
+| `ref` | `string` | はい |  |
+| `route` | `string` |  |  |
+| `route_error` | `string` |  |  |
+| `unavailable_reason` | `string` |  |  |
+| `wire_route` | `string` |  |  |
 
 #### `llm.list_models`
 
 パラメーターなし。
 
-結果: `object`
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `data` | `object[]` | はい |  |
+| `next_cursor` | `string` |  |  |
 
 #### `llm.list_providers`
 
 パラメーターなし。
 
-結果: `object`
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `data` | `object[]` | はい |  |
+| `next_cursor` | `string` |  |  |
 
 #### `llm.login`
 
@@ -389,7 +440,13 @@ rewrite point (`tool/rewrite`): it has no inner value, and the call is refused.
 |---|---|---|---|
 | `provider` | `string` | はい |  |
 
-結果: `object`
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `kept` | `string[]` | はい |  |
+| `removed` | `string[]` | はい |  |
+| `warnings` | `string[]` | はい |  |
 
 #### `llm.set_effort`
 
@@ -413,7 +470,31 @@ rewrite point (`tool/rewrite`): it has no inner value, and the call is refused.
 | `scope` | `"session" \| "global"` |  |  |
 | `session_id` | `string` | はい |  |
 
-結果: `object`
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `available` | `boolean` | はい |  |
+| `context_window` | `integer` |  |  |
+| `cost` | `{ cache_read?: number, cache_write?: number, input?: number, output?: number }` |  |  |
+| `default_effort` | `string` |  |  |
+| `defer_loading` | `boolean` | はい |  |
+| `edit_tool` | `"apply_patch" \| "replace"` |  |  |
+| `efforts` | `string[]` | はい |  |
+| `id` | `string` | はい |  |
+| `images` | `boolean` | はい |  |
+| `max_output` | `integer` |  |  |
+| `name` | `string` |  |  |
+| `parameters` | `object[]` | はい |  |
+| `provider` | `string` | はい |  |
+| `ready` | `boolean` | はい |  |
+| `ready_reason` | `string` |  |  |
+| `reasoning` | `boolean` | はい |  |
+| `ref` | `string` | はい |  |
+| `route` | `string` |  |  |
+| `route_error` | `string` |  |  |
+| `unavailable_reason` | `string` |  |  |
+| `wire_route` | `string` |  |  |
 
 ### markdown
 
@@ -945,7 +1026,7 @@ Release one registration this connection holds; answered once it is withdrawn.
 
 パラメーターなし。
 
-結果: `object[]`
+結果: `{ cellId: string, status: string }[]`
 
 #### `sandbox.reset`
 
@@ -1382,7 +1463,12 @@ Session-owned custom record write. Sync acknowledges fsync, not merely file crea
 
 パラメーターなし。
 
-結果: `object`
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `data` | `{ label: string, name: string, origin: string, variants: "dark" \| "light"[] }[]` | はい |  |
+| `next_cursor` | `string` |  |  |
 
 #### `theme.override`
 
@@ -1391,7 +1477,11 @@ Session-owned custom record write. Sync acknowledges fsync, not merely file crea
 | `id` | `string` | はい |  |
 | `styles` | `map&lt;string, object&gt;` | はい |  |
 
-結果: `object`
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `registration_id` | `string` | はい |  |
 
 #### `theme.preview`
 
@@ -1407,7 +1497,11 @@ Session-owned custom record write. Sync acknowledges fsync, not merely file crea
 |---|---|---|---|
 | `definition` | `object` | はい |  |
 
-結果: `object`
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `registration_id` | `string` | はい |  |
 
 #### `theme.select`
 
@@ -1499,7 +1593,13 @@ Session-owned custom record write. Sync acknowledges fsync, not merely file crea
 |---|---|---|---|
 | `session_id` | `string` | はい |  |
 
-結果: `object`
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `context_tokens` | `integer` | はい |  |
+| `rate_limits` | `map&lt;string, { at: number, credits?: string, limit_name?: string, primary?: object, reached?: string, secondary?: object }&gt;` | はい |  |
+| `totals` | `object` | はい |  |
 
 ### web
 
