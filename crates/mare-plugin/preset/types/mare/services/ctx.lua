@@ -300,6 +300,10 @@ function Ctx:log(level, msg) end
 function Ctx:reload(name) end
 ---@return {name: string, origin: string, active: boolean}[]
 function Ctx:plugins() end
+--- plugin `name`'s row (its position in `ctx:plugins()`), 0 if it has none; allowed while working for a peer
+---@param name string
+---@return integer
+function Ctx:plugin_row(name) end
 ---@return string[]
 function Ctx:problems() end
 ---@return boolean

@@ -21,14 +21,9 @@ return function(D)
 	local placed = {} -- name -> { row, seq }
 	local function row_of(caller)
 		local name = caller and caller.name
-		if name then
-			for i, p in ipairs(ctx:plugins()) do
-				if p.name == name then
-					return i
-				end
-			end
-		end
-		return math.huge -- not a row (a test or host ctx): after the rows, in arrival order
+		-- kernel:plugin_row, not kernel:plugins: allowed while registering for a peer
+		local row = name and ctx.kernel:plugin_row(name) or 0
+		return row > 0 and row or math.huge -- not a row (a test or host ctx): after the rows, in arrival order
 	end
 	local function place(caller, name)
 		local key = { row_of(caller), def_seq }

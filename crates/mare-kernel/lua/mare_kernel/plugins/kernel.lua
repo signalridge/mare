@@ -4,6 +4,7 @@
 --   kernel:plugins() -> { {name, origin, active, overrides?}, ... }
 --   kernel:problems() -> { line, ... }
 --   kernel:is_builtin(name) -> boolean
+--   kernel:plugin_row(name) -> integer   plugin `name`'s row (its position in kernel:plugins()), 0 if none
 --   kernel:provides(name) -> boolean       whether the caller's fiber provides `name`
 --   kernel:reload(name?) -> applied        the full reload path (definitions prepared in Rust)
 --   kernel:reload_barrier()                wait until no reload is running
@@ -33,6 +34,14 @@ local CONTRACT = {
 		-- about the caller itself or a static fact: allowed while working for a peer (the old
 		-- ctx:provides / ctx:is_builtin were not access-checked)
 		is_builtin = method("whether plugin `name` is a built-in", { name = { type = "string" } }, { "name" }, "peer"),
+		-- the position alone, not the rows' origin / active / overrides: the tools registry orders
+		-- a registration by it, also when it registers for a peer (an RPC tools.register)
+		plugin_row = method(
+			"plugin `name`'s row in the plugin list, 0 if it has none",
+			{ name = { type = "string" } },
+			{ "name" },
+			"peer"
+		),
 		provides = method(
 			"whether the caller's fiber provides `name`",
 			{ name = { type = "string" } },
@@ -65,6 +74,15 @@ return function(prims, Service)
 
 	function Kernel:problems()
 		return k.problems()
+	end
+
+	function Kernel:plugin_row(name)
+		for i, p in ipairs(k.plugins()) do
+			if p.name == name then
+				return i
+			end
+		end
+		return 0
 	end
 
 	function Kernel:is_builtin(name)
