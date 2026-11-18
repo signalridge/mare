@@ -174,8 +174,10 @@ return {
 		end
 
 		-- registered while the optional `commands` service is up (a child fiber on the cordis tree)
-		ctx:inject({ "commands" }, function(ctx)
-			require("session.commands")(D)
+		ctx:inject({ "commands" }, function(sub)
+			-- its registrations and listeners belong to this follower (undone with `commands`),
+			-- not to the session plugin: D with the follower's ctx
+			require("session.commands")(setmetatable({ ctx = sub }, { __index = D }))
 		end)
 		ctx:provide("session", session)
 		D.lifecycle.reset()
