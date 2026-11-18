@@ -49,7 +49,10 @@ eof_line: "*** End of File" LF
 
 return {
 	name = "tools-apply-patch",
-	inject = { "tools" },
+	-- a native Cordis plugin (CK-3, §14); `bus` for fs/changes-inexact, a mare event with
+	-- transition-layer listeners (§14.12 ①)
+	cordis = true,
+	inject = { "tools", "bus" },
 	apply = function(ctx)
 		local tools = ctx.tools
 
@@ -303,7 +306,7 @@ return {
 								unsure[#unsure + 1] = o.path
 							end
 						end
-						ctx:emit("fs/changes-inexact", { tool = "apply_patch", paths = unsure })
+						ctx.bus:emit("fs/changes-inexact", { tool = "apply_patch", paths = unsure })
 					end
 					-- the result keeps each written file's diff, not its old and new text (SPEC §6.7,
 					-- `version = 2`; older results carry `old` / `new` per change)
