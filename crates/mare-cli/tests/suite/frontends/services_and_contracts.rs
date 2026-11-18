@@ -744,3 +744,53 @@ fn rpc_service_invalid_replacement_keeps_the_old_service() {
     assert_eq!(state, json!({ "started": 1, "cleaned": 0 }), "the old provision was withdrawn: {state}");
     client.shutdown_and_wait();
 }
+
+/// ck2-quick review item 3: a replacement of a declared-contract service (the built-in `usage`
+/// contract, its built-in provider turned off) that leaves out a required method is refused by the
+/// kernel's admission, dry-run before anything is withdrawn: the old remote provider keeps answering
+/// `usage.get`.
+#[test]
+fn rpc_declared_contract_replacement_missing_a_required_method_keeps_the_old_service() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    std::fs::create_dir_all(home.join("config")).unwrap();
+    std::fs::write(home.join("config/init.lua"), r#"mare.plugin("usage", { enabled = false })"#).unwrap();
+    let faux = root.path().join("faux.json");
+    std::fs::write(&faux, "[]").unwrap();
+    let env = std::collections::BTreeMap::from([
+        ("MARE_HOME".to_string(), home.display().to_string()),
+        ("MARE_FAUX_SCRIPT".to_string(), faux.display().to_string()),
+    ]);
+    let mut client =
+        crate::common::rpc::RpcClient::spawn(&["--rpc", "--yolo", "--model", "faux/echo"], &env, root.path());
+    let totals = json!({ "input": 0, "output": 0, "cache_read": 0, "cache_write": 0, "cache_write_1h": 0,
+        "cost": 0.0, "cost_unknown": false, "requests": 0, "subscription_requests": 0, "side_requests": 0,
+        "last_context": 0, "last_cache_read": 0 });
+    let answer = json!({ "totals": totals, "context_tokens": 7, "rate_limits": {} });
+    client.on_method = Some(Box::new(move |c, msg| {
+        if msg["method"] == "service.call" {
+            c.send(json!({ "id": msg["id"], "result": answer.clone() }));
+            return true;
+        }
+        false
+    }));
+    client.call("initialize", json!({ "capabilities": { "services": true } }));
+    let methods = ["get", "totals", "context_tokens", "set_context", "cost_text", "rate_limits", "quota_lines"];
+    let full: serde_json::Map<String, Value> = methods.iter().map(|&m| (m.to_string(), json!({}))).collect();
+    client.call("services.register", json!({ "name": "usage", "methods": full }));
+    let session = client.call("session.new", json!({}))["id"].as_str().unwrap().to_string();
+    let get = |client: &mut crate::common::rpc::RpcClient| {
+        client.call(
+            "services.call",
+            json!({ "service": "usage", "method": "get", "arguments": { "session_id": session } }),
+        )
+    };
+    assert_eq!(get(&mut client)["context_tokens"], 7, "the remote usage provider answers");
+
+    let mut short = full.clone();
+    short.remove("totals");
+    let err = client.call_err("services.register", json!({ "name": "usage", "replace": true, "methods": short }));
+    assert!(err.to_string().contains("totals"), "refused for the missing required method: {err}");
+    assert_eq!(get(&mut client)["context_tokens"], 7, "the old usage provider was withdrawn before the refusal");
+    client.shutdown_and_wait();
+}

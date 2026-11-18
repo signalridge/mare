@@ -308,19 +308,38 @@ impl Kernel {
         value: Value,
         options: Option<Table>,
     ) -> mlua::Result<u64> {
-        let admitted = self.admit_service(ctx, name, &value, options)?;
+        let admitted = self.admit_service(ctx, name, &value, options, false)?;
         self.register_admitted(ctx, name, value, admitted)
+    }
+
+    /// A dry run of a provide's admission (the same checks, nothing registered): a caller that
+    /// replaces its own registration of `name` runs it before withdrawing the old one, so a
+    /// replacement the admission refuses (a declared contract's required method missing, a bad
+    /// schema or `expose`) leaves the old provider serving. `replacing`: the caller's own current
+    /// registration goes first, so its runtime contract does not bind the new one.
+    /// (ck2-quick review item 3; coordinator-approved addition to this frozen file.)
+    pub fn check_admission(
+        &self,
+        ctx: u64,
+        name: &str,
+        value: &Value,
+        options: Option<Table>,
+        replacing: bool,
+    ) -> mlua::Result<()> {
+        self.admit_service(ctx, name, value, options, replacing).map(|_| ())
     }
 
     /// The admission half of a provide (CK-2 `prims.contracts.admit`): the contract is selected
     /// (declared, or the runtime one, never replaced by a different one) and the value is checked
-    /// against it. Nothing is registered.
+    /// against it. Nothing is registered. `replacing`: the current provider is the caller's own,
+    /// withdrawn before this one registers (its runtime contract does not bind this one).
     pub(crate) fn admit_service(
         &self,
         ctx: u64,
         name: &str,
         value: &Value,
         options: Option<Table>,
+        replacing: bool,
     ) -> mlua::Result<Admitted> {
         let options = super::service_rpc::parse_options(self.lua(), name, options)?;
         let (rank, plugin, contract) = {
@@ -353,6 +372,7 @@ impl Kernel {
             let previous = st
                 .services
                 .get(name)
+                .filter(|_| !replacing)
                 .and_then(|entries| entries.iter().rev().find(|entry| !entry.lifetime.is_cancelled()))
                 .map(|entry| entry.contract.clone());
             let same = |one: &ServiceContract, two: &ServiceContract| {

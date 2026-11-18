@@ -468,9 +468,9 @@ async fn register(conn: &Rc<Conn>, definition: proto::services::RegisterParams) 
         return Err(invalid("service already has a provider; replacement must be explicit"));
     }
     // the cordis tree has one slot per service (SPEC 3.2): an explicit replacement withdraws this
-    // connection's own earlier provision, once the new definition has passed every check that does
-    // not need the slot (a refused replacement leaves the old one serving); another owner's
-    // provision stays and the provide is refused (already_provided)
+    // connection's own earlier provision once the new definition has passed the kernel's admission
+    // (dry-run below: a refused replacement leaves the old one serving); another owner's provision
+    // stays and the provide is refused (already_provided)
     let own: Vec<String> = if definition.replace {
         conn.service_registrations
             .borrow()
@@ -561,13 +561,19 @@ async fn register(conn: &Rc<Conn>, definition: proto::services::RegisterParams) 
     if declared.is_none() {
         let contract = lua.create_table()?;
         contract.set("methods", methods)?;
-        // parsed as the provide will parse it, before anything is withdrawn
-        let named = lua.create_table()?;
-        named.set(definition.name.as_str(), contract.clone())?;
-        mare_kernel::contracts::parse_contracts(lua, mlua::Value::Table(named))?;
         options.set("contract", contract)?;
     }
     options.set("unconfined", true)?;
+    // the kernel's admission, dry-run before anything is withdrawn (the one set of checks: a
+    // declared contract's required methods, schemas, `expose`): a replacement it refuses leaves the
+    // old provider serving
+    conn.host.kernel.check_admission(
+        conn.ctx_id,
+        &definition.name,
+        &mlua::Value::Table(implementation.clone()),
+        Some(options.clone()),
+        !own.is_empty(),
+    )?;
     for id in own {
         let registration = conn.service_registrations.borrow_mut().remove(&id);
         if let Some(registration) = registration {

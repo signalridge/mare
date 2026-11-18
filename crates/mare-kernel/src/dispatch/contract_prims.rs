@@ -48,7 +48,7 @@ pub(crate) fn contracts_prim(lua: &Lua, kernel: std::sync::Weak<KernelInner>) ->
             let kernel = Kernel::from_weak(&k).ok_or_else(gone)?;
             let owner = crate::plugins::prims::current_owner()
                 .ok_or_else(|| mlua::Error::runtime("prims.contracts.admit: no owner is running"))?;
-            let admitted = kernel.admit_service(owner, &name, &value, options)?;
+            let admitted = kernel.admit_service(owner, &name, &value, options, false)?;
             lua.create_userdata(Handle { owner, name, admitted: RefCell::new(Some(admitted)) })
         })?,
     )?;
