@@ -51,6 +51,56 @@ pub(crate) fn s<T: JsonSchema>() -> Value {
     serde_json::to_value(schemars::schema_for!(T)).unwrap_or(Value::Null)
 }
 
+/// Expand all local `#/$defs/...` references in-place and remove `$defs` (SPEC §5.8.3 part 1:
+/// runtime event schemas are self-contained without `$ref`).
+pub(crate) fn expand_local_refs(mut root: Value) -> Value {
+    fn inline(node: &mut Value, defs: &Value, visiting: &mut Vec<String>) {
+        match node {
+            Value::Object(obj) => {
+                if let Some(Value::String(reference)) = obj.get("$ref")
+                    && let Some(name) = reference.strip_prefix("#/$defs/")
+                    && !visiting.iter().any(|seen| seen == name)
+                    && let Some(target) = defs.get(name)
+                {
+                    let mut expanded = target.clone();
+                    visiting.push(name.to_string());
+                    inline(&mut expanded, defs, visiting);
+                    visiting.pop();
+                    let extras: Vec<(String, Value)> =
+                        obj.iter().filter(|(k, _)| k.as_str() != "$ref").map(|(k, v)| (k.clone(), v.clone())).collect();
+                    if let Value::Object(mut target_obj) = expanded {
+                        for (k, mut v) in extras {
+                            inline(&mut v, defs, visiting);
+                            target_obj.entry(k).or_insert(v);
+                        }
+                        *node = Value::Object(target_obj);
+                    } else {
+                        *node = expanded;
+                    }
+                    return;
+                }
+                for (key, child) in obj.iter_mut() {
+                    if matches!(key.as_str(), "default" | "examples" | "const" | "enum") {
+                        continue;
+                    }
+                    inline(child, defs, visiting);
+                }
+            }
+            Value::Array(arr) => {
+                for child in arr.iter_mut() {
+                    inline(child, defs, visiting);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let defs = root.as_object_mut().and_then(|o| o.remove("$defs")).unwrap_or(Value::Null);
+    let mut visiting = Vec::new();
+    inline(&mut root, &defs, &mut visiting);
+    root
+}
+
 /// A discriminator-bound schema: extensions stay open but cannot match an invalid built-in.
 fn event_line_schema(headless: bool) -> Value {
     let mut builtin = s::<events::BuiltinEvent>();

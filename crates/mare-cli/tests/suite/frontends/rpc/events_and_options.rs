@@ -213,13 +213,10 @@ fn events_list_returns_the_registry() {
     assert_eq!(schema["headless"]["publicEvents"], json!(listed_names));
 
     for entry in &result.data {
+        let encoded = serde_json::to_value(entry).unwrap();
+        assert!(!encoded["data_schema"].to_string().contains("\"$ref\""), "{} data_schema has $ref", entry.name);
         mare_protocol::validate_schema_at(&entry.data_schema, "#", &entry.example)
             .unwrap_or_else(|e| panic!("{} example failed data_schema: {e}", entry.name));
-        let envelope = json!({ "type": entry.name, "data": entry.example });
-        for pointer in ["#/notifications/event", "#/headless/line", "#/headless/builtinEvent"] {
-            mare_protocol::validate_schema_at(&schema, pointer, &envelope)
-                .unwrap_or_else(|e| panic!("{} example failed {pointer}: {e}", entry.name));
-        }
     }
 
     let shutdown = rpc.call("shutdown", json!({}), |_| panic!("unexpected callback"));

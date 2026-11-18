@@ -252,9 +252,9 @@ impl Tap {
     }
 }
 
-/// Events a tap never drops: security votes and their outcomes, turn and session boundaries,
-/// shutdown — frontends decide exit codes and approvals on them. Everything else (streaming
-/// deltas, status, UI notices) is dropped when the tap is full and coalesced into one
+/// Events a tap never drops: public events read their `delivery` class from `protocol_events!`,
+/// and non-registry events fall back to the policy below (approvals, turn/session boundaries,
+/// shutdown). Everything else is dropped when the tap is full and coalesced into one
 /// `kernel/tap-dropped {count}` event.
 fn must_deliver(event: &str) -> bool {
     if let Some(delivery) = mare_protocol::event_registry::delivery_of(event) {
@@ -262,7 +262,7 @@ fn must_deliver(event: &str) -> bool {
     }
     event.ends_with("/approval-result")
         || event.ends_with("/approval")
-        || matches!(event, "tool/before" | "tool/rewrite" | "agent/turn-end" | "app/shutdown" | "trust/changed")
+        || matches!(event, "tool/before" | "tool/rewrite" | "app/shutdown" | "trust/changed")
         || event.starts_with("session/")
 }
 
