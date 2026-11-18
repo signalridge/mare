@@ -6,8 +6,8 @@ return function(D)
 	local order, blocked = D.config.order, D.config.blocked
 	local limit_text, images_supported = D.results.limit_text, D.results.images_supported
 	local client_of = D.connection.client_of
-	local has_tier, resource_defs, register_resource_tool =
-		D.search.has_tier, D.search.resource_defs, D.search.register_resource_tool
+	local ctx, has_tier = D.ctx, D.discovery.has_tier
+	local resource_defs = {} -- name → tool definition
 
 	-- resources (pi mcp.md:240-250, Codex resource_client.rs): the widest tier among the
 	-- servers decides whether they're declared or found with tool_search
@@ -187,13 +187,12 @@ return function(D)
 		end,
 	}
 	if next(servers) then
-		if has_tier("direct") then
-			for rname in pairs(resource_defs) do
-				register_resource_tool(rname)
-			end
-		elseif has_tier("deferred") then
-			for rname in pairs(resource_defs) do
-				register_resource_tool(rname, { exposure = "deferred" })
+		local exposure = has_tier("direct") and "direct" or has_tier("deferred") and "deferred" or nil
+		if exposure then
+			for rname, def in pairs(resource_defs) do
+				def = table.copy(def)
+				def.exposure = exposure == "deferred" and "deferred" or nil
+				ctx.tools:register(rname, def)
 			end
 		end
 	end

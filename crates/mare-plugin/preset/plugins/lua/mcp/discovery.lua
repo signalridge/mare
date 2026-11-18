@@ -1,4 +1,6 @@
--- MCP resource definitions and deferred-server discovery for the tools service.
+-- mcp.discovery: which tiers the servers use, and the tools-service search source that connects
+-- uncached deferred servers on the first tool_search;
+-- part of the `mcp` plugin (plugins/mcp.lua), loaded at the start of its apply (SPEC §3.2.1).
 return function(D)
 	local ctx, servers = D.ctx, D.servers
 	local enabled = D.approvals.enabled
@@ -22,15 +24,6 @@ return function(D)
 		return false
 	end
 
-	local resource_defs = {}
-	local function register_resource_tool(name, opts)
-		local def = table.copy(resource_defs[name])
-		if opts and opts.exposure == "deferred" then
-			def.exposure = "deferred"
-		end
-		ctx.tools:register(name, def)
-	end
-
 	if has_tier("deferred") and require("mare_lib").callable(ctx.tools.register_search_source) then
 		ctx.tools:register_search_source({
 			prepare = function()
@@ -47,9 +40,5 @@ return function(D)
 		})
 	end
 
-	return {
-		has_tier = has_tier,
-		resource_defs = resource_defs,
-		register_resource_tool = register_resource_tool,
-	}
+	return { has_tier = has_tier }
 end

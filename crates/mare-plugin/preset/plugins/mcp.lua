@@ -295,7 +295,7 @@ return {
 			})
 		end)
 
-		D.search = require("mcp.search")(D)
+		D.discovery = require("mcp.discovery")(D)
 		require("mcp.resources")(D)
 
 		-- ---- system prompt: one line per server (pi docs/mcp.md) -----------------------

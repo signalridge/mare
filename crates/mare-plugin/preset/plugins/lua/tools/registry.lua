@@ -8,6 +8,14 @@ return function(D)
 	-- its owner is disposed, the previous definition comes back (Cordis-style).
 	local stacks = {}
 	local loaded = {} -- deferred tool names discovered during this tools plugin's lifetime
+	--- the model declares deferred tools itself (Anthropic `defer_loading`)
+	local function native_defer(model)
+		return model ~= nil and model.defer_loading == true
+	end
+	--- a deferred tool not yet loaded by tool_search stays out of `model`'s declarations
+	local function deferred_hidden(d, name, model)
+		return d.exposure == "deferred" and not loaded[name] and not native_defer(model)
+	end
 	local registry = setmetatable({}, {
 		__index = function(_, name)
 			local st = stacks[name]
@@ -234,10 +242,9 @@ return function(D)
 	end
 	function tools.get(_, _, name)
 		local d = registry[name]
-		if d and d.exposure == "deferred" and not loaded[name] then
+		if d and d.exposure == "deferred" then
 			local llm_svc = D.svc.llm
-			local current = llm_svc and llm_svc:current() or nil
-			if not (current and current.defer_loading == true) then
+			if deferred_hidden(d, name, llm_svc and llm_svc:current() or nil) then
 				return nil
 			end
 		end
@@ -365,6 +372,15 @@ return function(D)
 		return out
 	end
 
+	--- the user turned the tool off (`mare.tools.disable`, `tools_disabled`) or `--tools a,b,c` leaves it out
+	local function excluded(n)
+		if tools.is_disabled and tools.is_disabled(tools, ctx, n) then
+			return true
+		end
+		local only = mare.config.tools_enabled
+		return only ~= nil and #only > 0 and not table.find(only, n)
+	end
+
 	--- definitions(model, names?, opts?) -> request tool list
 	function tools.definitions(_, _, model, names, opts)
 		local mode = edit_mode(model)
@@ -372,20 +388,13 @@ return function(D)
 		local out = {}
 		for _, n in ipairs(order) do
 			local d = registry[n]
-			local ok = not (tools.is_disabled and tools.is_disabled(tools, ctx, n))
+			local ok = not excluded(n)
 			if d.exposure == "nested" and not names then
 				ok = false
-			elseif d.exposure == "deferred" and not names then
-				local native_defer = model and model.defer_loading == true
-				if not native_defer and not loaded[n] then
-					ok = false
-				end
-			end
-			if names and not table.find(names, n) then
+			elseif not names and deferred_hidden(d, n, model) then
 				ok = false
 			end
-			local only = mare.config.tools_enabled -- `--tools a,b,c`
-			if only and #only > 0 and not table.find(only, n) then
+			if names and not table.find(names, n) then
 				ok = false
 			end
 			if ok and d.enabled then
@@ -407,7 +416,7 @@ return function(D)
 					end
 					schema = compile_schema(n, params, d.param_order)
 				end
-				local defer_loading = d.exposure == "deferred" and model and model.defer_loading == true
+				local defer_loading = d.exposure == "deferred" and native_defer(model)
 				local declaration = {
 					name = n,
 					description = desc,
@@ -472,9 +481,7 @@ return function(D)
 				session_generation = admit_ctx.session and admit_ctx.session.generation or record.session_generation,
 			}
 			bound[declaration.name] = token
-			local defer_loading = record.definition.exposure == "deferred"
-				and bound_model
-				and bound_model.defer_loading == true
+			local defer_loading = record.definition.exposure == "deferred" and native_defer(bound_model)
 			wire[#wire + 1] = {
 				name = declaration.name,
 				description = declaration.description,
@@ -493,6 +500,8 @@ return function(D)
 		tools = tools,
 		registry = registry,
 		loaded = loaded,
+		native_defer = native_defer,
+		excluded = excluded,
 		is_admitted = is_admitted,
 		resolve_binding = function(token)
 			return bindings[token]

@@ -2,18 +2,17 @@
 return function(D)
 	local ctx, cfg = D.ctx, D.cfg
 	local tools, loaded = D.registry.tools, D.registry.loaded
-	local sources, sequence, source_count = {}, 0, 0
+	local native_defer, excluded = D.registry.native_defer, D.registry.excluded
+	local sources, sequence = {}, 0
 
 	function tools.register_search_source(_, caller, def)
 		assert(type(def) == "table" and type(def.prepare) == "function", "search source requires prepare")
 		sequence = sequence + 1
 		local id = sequence
 		sources[id] = def.prepare
-		source_count = source_count + 1
 		local function remove()
 			if sources[id] then
 				sources[id] = nil
-				source_count = source_count - 1
 				tools:invalidate(ctx)
 			end
 		end
@@ -25,7 +24,9 @@ return function(D)
 	local function catalog()
 		local out = {}
 		for _, def in ipairs(tools.list(tools, ctx)) do
-			if def.exposure == "deferred" then
+			-- a tool the user excluded is never declared, so it is never reported as loaded
+			-- (Kimi Code toolSelectService.test.ts:1291 reports such names as policy-denied)
+			if def.exposure == "deferred" and not excluded(def.name) then
 				out[#out + 1] = def
 			end
 		end
@@ -50,7 +51,7 @@ return function(D)
 		readonly = true,
 		side_effect = "read",
 		enabled = function()
-			return source_count > 0 or #catalog() > 0
+			return next(sources) ~= nil or #catalog() > 0
 		end,
 		summary = function(a)
 			return tostring(a.query or "")
@@ -73,7 +74,7 @@ return function(D)
 				for want in sel:gmatch("[^,%s]+") do
 					for _, def in ipairs(all) do
 						local aliases = def.search and def.search.aliases or {}
-						if #hits < limit and (def.name == want or table.find(aliases, want)) then
+						if def.name == want or table.find(aliases, want) then
 							hits[#hits + 1] = def
 						end
 					end
@@ -114,12 +115,12 @@ return function(D)
 			end
 			local llm = D.svc.llm
 			local model = llm and llm:current() or nil
-			local native_defer = model and model.defer_loading == true
+			local native = native_defer(model)
 			local lines, names, bumped = {}, {}, false
 			for _, def in ipairs(hits) do
 				local was_loaded = loaded[def.name] == true
 				loaded[def.name] = true
-				if not native_defer and not was_loaded and not bumped then
+				if not native and not was_loaded and not bumped then
 					tools:touch(ctx)
 					bumped = true
 				end

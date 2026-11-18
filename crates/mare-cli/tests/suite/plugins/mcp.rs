@@ -293,7 +293,9 @@ async fn mcp_server_disabled_while_tool_search_connects_stays_unfindable() {
                return false"#,
         )
         .await;
+        let state: String = eval(&h, r#"return C.cordis:get("mcp"):status().servers[1].state"#).await;
         h.shutdown().await;
+        assert_eq!(state, "disabled", "a server disabled while it connected keeps no live client");
         assert!(!registered, "a disabled server's tool was registered after its connect finished");
         assert!(!found.contains("mcp__fake__echo"), "a disabled server was searchable: {found}");
     })

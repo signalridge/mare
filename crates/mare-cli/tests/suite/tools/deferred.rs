@@ -150,3 +150,48 @@ async fn tool_search_description_does_not_name_mcp() {
     })
     .await
 }
+
+/// A deferred tool the user turned off is never declared, so tool_search does not report it as
+/// loaded (Kimi Code packages/agent-core-v2/test/agent/toolSelect/toolSelectService.test.ts:1291
+/// reports such names as policy-denied instead of selected).
+#[tokio::test]
+async fn tool_search_does_not_load_a_tool_the_user_disabled() {
+    local(async {
+        let env = TestEnv::new().await;
+        write_plugin(&env, "deferred-test", DEFERRED_TOOL);
+        let h = env.host().user_plugins().no_session().build().await;
+        expose(&h);
+        exec(&h, r#"T:disable("mytool")"#).await;
+        let found = call(&h, "tool_search", json!({ "query": "select:mytool" })).await;
+        assert!(found["details"]["loaded_tools"].is_null(), "{found}");
+        assert!(found["content"].as_str().unwrap_or_default().starts_with("No tools match"), "{found}");
+        let (_, search): (bool, bool) = eval(&h, DEFINITION_NAMES).await;
+        assert!(!search, "a disabled deferred tool alone does not declare tool_search");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// `select:` loads every named tool; `max_results` limits keyword search only (as before TOOL-DEFER).
+#[tokio::test]
+async fn select_loads_every_named_tool_past_the_result_limit() {
+    local(async {
+        let env = TestEnv::new().await;
+        write_plugin(
+            &env,
+            "many-deferred",
+            r#"return { name = "many-deferred", inject = { "tools" }, apply = function(ctx)
+  for i = 1, 6 do
+    ctx.tools:register("t" .. i, { description = "tool " .. i, exposure = "deferred", side_effect = "read",
+      parameters = { type = "object", properties = {} }, execute = function() return { content = "ok" } end })
+  end
+end }"#,
+        );
+        let h = env.host().user_plugins().no_session().build().await;
+        expose(&h);
+        let found = call(&h, "tool_search", json!({ "query": "select:t1,t2,t3,t4,t5,t6" })).await;
+        assert_eq!(found["details"]["loaded_tools"], json!(["t1", "t2", "t3", "t4", "t5", "t6"]), "{found}");
+        h.shutdown().await;
+    })
+    .await
+}

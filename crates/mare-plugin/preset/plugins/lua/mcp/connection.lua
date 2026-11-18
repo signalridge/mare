@@ -136,11 +136,6 @@ return function(D)
 		if not tname or e.registered[tname] then
 			return tname
 		end
-		if blocked(e) then
-			-- disabled or unapproved meanwhile (e.g. while its connect yielded): register nothing,
-			-- so the generic tool_search catalog cannot find it
-			return nil
-		end
 		if e.client and e.list_generation ~= e.client:tools_generation() then
 			mare.mcp.log(e.name, "warn", "refusing stale MCP tool list for " .. tostring(t.name))
 			return nil
@@ -252,6 +247,11 @@ return function(D)
 
 	--- a (new) tool list: add new tools, withdraw removed ones, refresh the cache
 	apply_tools = function(e, tools, generation)
+		if blocked(e) then
+			-- disabled or unapproved meanwhile (e.g. while its connect yielded): register nothing,
+			-- so tool_search cannot find it; checked once here, the registration below never yields
+			return {}
+		end
 		e.list_generation = generation
 		tools = filter_tools(e, tools)
 		e.tools = tools
@@ -405,6 +405,14 @@ return function(D)
 			watch(e, client)
 			return declared
 		end)
+		local st, why
+		if ready then
+			st, why = blocked(e)
+		end
+		if st then
+			-- disabled or unapproved while it connected: no live client, nothing it registered stays
+			ready, direct = false, nil
+		end
 		if not ready then
 			e.connecting, e.client = false, nil
 			pending_tools[e.name] = nil
@@ -414,7 +422,12 @@ return function(D)
 				end
 			end
 			pcall(client.close, client)
-			fail(e, direct, quiet)
+			if st then
+				apply_prompts(e, {})
+				e.state, e.error = st, (st ~= "disabled") and why or nil
+			else
+				fail(e, direct, quiet)
+			end
 			return false
 		end
 		ctx:effect(function()
