@@ -121,18 +121,16 @@ async fn only_policy_relevant_registrations_move_the_policy_epoch() {
         exec(&h, "local d = C.cordis:on('custom/ordinary', function() end) d()").await;
         assert_eq!(epoch(), e0, "an ordinary listener came and went");
 
-        exec(&h, "mare._d = C.cordis:get('policy'):voter('tool/before', function() end)").await;
-        let e1 = epoch();
-        assert!(e1 > e0, "a listener on a policy point");
-        exec(&h, "mare._d()").await;
-        assert!(epoch() > e1, "its removal");
+        exec(&h, "mare._listener = C.cordis:on('tool/before', function() end)").await;
+        let added = epoch();
+        exec(&h, "mare._listener()").await;
+        assert_eq!((added, epoch()), (e0, e0), "ordinary listener registration and removal on a policy point");
 
-        let e2 = epoch();
         exec(&h, "mare._v = C.cordis:get('policy'):voter('tool/approval', function() end)").await;
-        let e3 = epoch();
-        assert!(e3 > e2, "a policy service voter");
+        let e1 = epoch();
+        assert!(e1 > e0, "a policy service voter");
         exec(&h, "mare._v()").await;
-        assert!(epoch() > e3, "its disposal");
+        assert!(epoch() > e1, "its disposal");
 
         h.shutdown().await;
     })
@@ -151,22 +149,6 @@ async fn ordinary_listener_on_unlisted_point_does_not_vote() {
         assert_eq!(decision.get::<String>("decision").unwrap(), "allow", "an ordinary listener must not vote");
         assert_eq!(h.kernel.voter_count(point), 0);
         assert_eq!(h.kernel.listener_count(point), 1);
-        h.shutdown().await;
-    })
-    .await
-}
-
-#[tokio::test]
-async fn ordinary_listener_on_listed_point_does_not_move_policy_epoch() {
-    local(async {
-        let env = TestEnv::new().await;
-        let h = host(&env).await;
-        let before = h.kernel.policy_epoch();
-        exec(&h, "mare._listener = C.cordis:on('tool/before', function() end)").await;
-        let added = h.kernel.policy_epoch();
-        exec(&h, "mare._listener()").await;
-        let removed = h.kernel.policy_epoch();
-        assert_eq!((added, removed), (before, before), "ordinary listener registration and removal");
         h.shutdown().await;
     })
     .await

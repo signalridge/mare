@@ -61,7 +61,7 @@ impl Kernel {
     /// Live listeners of `event`: on the bus, plus the policy service's voters of a decision
     /// point.
     pub fn listener_count(&self, event: &str) -> usize {
-        self.bus_listener_count(event) + self.service_voter_count(event)
+        self.bus_listener_count(event) + self.voter_count(event)
     }
 
     pub(crate) fn report(&self, event: &str, plugin: &str, e: &mlua::Error) {

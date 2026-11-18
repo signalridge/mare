@@ -215,12 +215,7 @@ impl Kernel {
         let k = Self(Arc::new(KernelInner {
             lua,
             modules: Mutex::new(Modules::default()),
-            state: Mutex::new(State {
-                next_id: 1,
-                // The policy fold still uses metadata for the built-in points.
-                event_metadata: builtin_event_metadata(),
-                ..Default::default()
-            }),
+            state: Mutex::new(State { next_id: 1, event_metadata: builtin_event_metadata(), ..Default::default() }),
             config: Mutex::new(config),
             barrier_check: check,
             reloading: tokio::sync::watch::channel(0).0,

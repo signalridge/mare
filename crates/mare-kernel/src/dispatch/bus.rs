@@ -108,15 +108,7 @@ impl Kernel {
     /// Who would vote on decision point `point`: the policy service's voters only. Unlike
     /// `listener_count`, this excludes ordinary event listeners, including on listed points.
     pub fn voter_count(&self, point: &str) -> usize {
-        self.service_voter_count(point)
-    }
-
-    /// The policy service's live voters of `event` (0 if it is not one of its decision points).
-    pub(crate) fn service_voter_count(&self, event: &str) -> usize {
-        if !super::policy::POLICY_POINTS.contains(&event) {
-            return 0;
-        }
-        super::policy_prims::service_list(self, "voters", event).map(|v| v.len()).unwrap_or(0)
+        super::policy_prims::service_list(self, "voters", point).map(|v| v.len()).unwrap_or(0)
     }
 
     async fn bus_call(&self, method: &str, args: MultiValue) -> mlua::Result<Option<MultiValue>> {
