@@ -421,6 +421,10 @@ return {
 					release()
 					return {}
 				end,
+				["probe.register"] = function()
+					ctx.query:register("probe-late", { source = { capability = "in-process" }, operations = { ["probe.late"] = function() return {} end } })
+					return {}
+				end,
 				["probe.activity"] = function()
 					local act = ctx.agent:activity()
 					return {
@@ -435,6 +439,11 @@ return {
 		ctx.commands:register("probe-release", {
 			run = function()
 				release()
+			end,
+		})
+		ctx.commands:register("probe-register", {
+			run = function()
+				ctx.query:register("probe-late", { source = { capability = "in-process" }, operations = { ["probe.late"] = function() return {} end } })
 			end,
 		})
 	end,
@@ -505,13 +514,17 @@ return {
 
     // a read-only query cannot release a provider registration (the release runs in the caller's
     // execution context, not the registrant's), a command can
-    let listed = |c: &mut LineRpc<_, _>| {
+    let listed = |c: &mut LineRpc<_, _>, name: &str| {
         let providers = c.call("query.providers", json!({}), |_| json!(null));
-        providers["result"].as_array().unwrap().iter().any(|p| p["name"] == "probe-mut")
+        providers["result"].as_array().unwrap().iter().any(|p| p["name"] == name)
     };
     let revoke = c.call("query.call", json!({ "operation": "probe.unregister", "arguments": {} }), |_| json!(null));
     assert!(revoke["error"]["message"].as_str().unwrap_or("").contains("ephemeral-read-only"), "{revoke}");
-    assert!(listed(&mut c), "a refused release keeps the provider");
+    assert!(listed(&mut c, "probe-mut"), "a refused release keeps the provider");
+    // nor register one
+    let late = c.call("query.call", json!({ "operation": "probe.register", "arguments": {} }), |_| json!(null));
+    assert!(late["error"]["message"].as_str().unwrap_or("").contains("ephemeral-read-only"), "{late}");
+    assert!(!listed(&mut c, "probe-late"), "a refused registration adds no provider");
 
     let act = c.call("query.call", json!({ "operation": "probe.activity", "arguments": {} }), |_| json!(null));
     assert_eq!(act["result"]["version"], 1, "{act}");
@@ -520,7 +533,9 @@ return {
     assert_eq!(act["result"]["extra"]["probe"]["ok"], true, "{act}");
 
     c.call("command.run", json!({ "text": "/probe-release" }), |_| json!(null));
-    assert!(!listed(&mut c), "a command releases the provider");
+    assert!(!listed(&mut c, "probe-mut"), "a command releases the provider");
+    c.call("command.run", json!({ "text": "/probe-register" }), |_| json!(null));
+    assert!(listed(&mut c, "probe-late"), "a command registers a provider");
 
     c.call("shutdown", json!({}), |_| json!(null));
     let _ = child.wait();

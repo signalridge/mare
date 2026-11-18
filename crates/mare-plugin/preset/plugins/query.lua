@@ -32,6 +32,9 @@ return {
 			return best
 		end
 		function Query:register(name, def)
+			-- a registration changes host state: refused in a read-only (ephemeral) execution, as the
+			-- release is (agent activity checks both the same way)
+			mare.exec.check_mutation("query provider registration")
 			assert(type(name) == "string" and name:match("^[%w_.-]+$"), "invalid query provider name")
 			assert(not providers[name], "query provider already registered: " .. name)
 			assert(type(def) == "table" and type(def.operations) == "table", "query provider requires operations")
