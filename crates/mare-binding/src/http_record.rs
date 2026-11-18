@@ -277,6 +277,38 @@ pub(crate) fn find_secrets(text: &str) -> Vec<String> {
     hits
 }
 
+/// Secrets in what `value` decodes to: every JSON string as it is (no JSON escapes), its form /
+/// percent-decoded keys and values (a form body re-encoded after a field was redacted, or kept in
+/// the client's encoding; a re-encoded URL query), and the strings of a body that is JSON itself.
+/// The serialized cassette holds these only in encoded form, where a known credential is not
+/// found verbatim.
+fn decoded_secrets(value: &Value, depth: usize, hits: &mut Vec<String>) {
+    match value {
+        Value::String(s) => {
+            hits.extend(find_secrets(s));
+            if s.contains(['%', '+', '&', '=']) {
+                for (key, value) in url::form_urlencoded::parse(s.as_bytes()) {
+                    hits.extend(find_secrets(&key));
+                    hits.extend(find_secrets(&value));
+                }
+            }
+            if depth < 4
+                && let Ok(inner @ (Value::Object(_) | Value::Array(_))) = serde_json::from_str::<Value>(s)
+            {
+                decoded_secrets(&inner, depth + 1, hits);
+            }
+        }
+        Value::Array(items) => items.iter().for_each(|item| decoded_secrets(item, depth, hits)),
+        Value::Object(fields) => {
+            for (key, item) in fields {
+                hits.extend(find_secrets(key));
+                decoded_secrets(item, depth, hits);
+            }
+        }
+        _ => {}
+    }
+}
+
 static WRITE: Mutex<()> = Mutex::new(());
 
 /// Append one interaction (and its phase label) to the cassette at `path`, refusing a write that
@@ -292,6 +324,10 @@ fn append(path: &std::path::Path, interaction: Value, phase: Option<String>) -> 
         }
         Err(e) => return Err(e.to_string()),
     };
+    // the new interaction's decoded values (the interactions already on disk were checked when they
+    // were written)
+    let mut hits = vec![];
+    decoded_secrets(&interaction, 0, &mut hits);
     let interactions = cassette["interactions"].as_array_mut().ok_or("cassette has no interactions array")?;
     interactions.push(interaction);
     let n = interactions.len();
@@ -307,7 +343,9 @@ fn append(path: &std::path::Path, interaction: Value, phase: Option<String>) -> 
         phases.push(Value::String(phase));
     }
     let text = serde_json::to_string_pretty(&cassette).map_err(|e| e.to_string())? + "\n";
-    let hits = find_secrets(&text);
+    hits.extend(find_secrets(&text));
+    hits.sort();
+    hits.dedup();
     if !hits.is_empty() {
         return Err(format!("refused: it would contain a secret ({})", hits.join(", ")));
     }
@@ -437,6 +475,52 @@ mod tests {
         }
         let hits = find_secrets(&format!("prefix {VALUE} suffix"));
         assert!(hits.iter().any(|hit| hit == &format!("value of ${KEY}")), "{hits:?}");
+    }
+
+    // Lazy audit 2135 ①: a known credential the cassette would keep in an encoded form (a form field
+    // re-encoded with the rest of the body once another field is redacted, the client's own form
+    // encoding, a JSON escape, a re-encoded query) is refused like a verbatim one, and the cassette
+    // already on disk stays byte for byte as it was.
+    #[test]
+    fn append_refuses_a_credential_kept_encoded() {
+        const TEST: &str = "http_record::tests::append_refuses_a_credential_kept_encoded";
+        const KEY: &str = "MARE_COV_RECORD_TOKEN_5E8A27";
+        const VALUE: &str = r#"a&b=c+d%"q\-5e8a27"#;
+        if std::env::var("MARE_COV_HTTP_RECORD_CHILD").as_deref() != Ok(TEST) {
+            run_isolated(TEST, &[(KEY, std::ffi::OsStr::new(VALUE))]);
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("encoded.json");
+        append(&path, json!({ "id": 1 }), None).unwrap();
+        let encoded: String = url::form_urlencoded::byte_serialize(VALUE.as_bytes()).collect();
+        let form = "application/x-www-form-urlencoded";
+        let query_url = format!("https://example.com/token?note={encoded}&token=t");
+        let cases = [
+            ("redacted form", "https://example.com/token", form, format!("password=hunter2&note={encoded}")),
+            ("kept form", "https://example.com/token", form, format!("note={encoded}&model=demo")),
+            ("json", "https://example.com/token", "application/json", json!({ "note": VALUE }).to_string()),
+            ("query", query_url.as_str(), form, "model=demo".to_string()),
+        ];
+        // every case is tried, so a failure names each one that got through
+        let mut leaked = vec![];
+        for (case, url, content_type, body) in cases {
+            let before = std::fs::read(&path).unwrap();
+            let req = RequestSnapshot {
+                method: "POST".into(),
+                url: url.to_string(),
+                headers: vec![("content-type".into(), content_type.into())],
+                body: Some(body.into_bytes()),
+            };
+            let it = interaction(&req, 200, None, &[], None).unwrap();
+            match append(&path, it, None) {
+                Err(error) if error.contains(&format!("value of ${KEY}")) => {
+                    assert_eq!(std::fs::read(&path).unwrap(), before, "{case}: the cassette changed");
+                }
+                outcome => leaked.push(format!("{case}: {outcome:?}")),
+            }
+        }
+        assert!(leaked.is_empty(), "not refused for the credential: {leaked:?}");
     }
 
     #[test]
