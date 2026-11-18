@@ -267,9 +267,7 @@ impl Drop for ReloadHold {
         {
             let st = &mut *st;
             let services = &st.services;
-            st.derived.retain(|name, _| {
-                services.get(name).is_some_and(|entry| !entry.lifetime.is_cancelled())
-            });
+            st.derived.retain(|name, _| services.get(name).is_some_and(|entry| !entry.lifetime.is_cancelled()));
         }
     }
 }

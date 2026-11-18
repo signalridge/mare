@@ -41,6 +41,12 @@ symbol = "offline_guard_active"
 condition = "#[cfg(any(debug_assertions, test))]"
 
 [[seam]]
+env_var = "MARE_TEST_EXPECT_BACKEND"
+file = "crates/mare-binding/src/ossandbox/expect.rs"
+symbol = "require"
+condition = "#[cfg(any(debug_assertions, test))]"
+
+[[seam]]
 file = "crates/mare-binding/src/filelock.rs"
 symbol = "testing"
 condition = "#[cfg(any(debug_assertions, test))]"

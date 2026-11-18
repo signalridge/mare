@@ -13,7 +13,8 @@ crates/mare-config/preset/config_api.lua:mare._key_set:1
 crates/mare-config/preset/config_api.lua:mare._layer:3
 crates/mare-config/preset/config_api.lua:mare._layer_runtime:3
 crates/mare-config/preset/config_api.lua:mare._merge:1
-crates/mare-config/preset/config_api.lua:mare._on_now:4
+crates/mare-config/preset/config_api.lua:mare._on_now:3
+crates/mare-config/preset/config_api.lua:mare._on_unsub:1
 crates/mare-config/preset/config_api.lua:mare._option_changed:6
 crates/mare-config/preset/config_api.lua:mare._pending_on:4
 crates/mare-config/preset/config_api.lua:mare._plugin_defaults:5

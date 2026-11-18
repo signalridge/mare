@@ -1003,6 +1003,7 @@ class AcceptanceCounterProofTests(unittest.TestCase):
             "test_accept.py",
             "test_gen_docs.py",
             "check_commit_evidence.py",
+            "check_exec_ctx_ratchet.py",
             "check_ui_ratchet.py",
             "gen_options.py",
             "gen_docs.py",

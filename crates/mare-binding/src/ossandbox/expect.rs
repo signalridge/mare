@@ -4,11 +4,19 @@
 pub const ANY: &[&str] = &["bwrap", "landlock", "seatbelt", "windows-acl", "windows-user"];
 
 /// Return whether a test can run, failing when its expected backend is missing.
+#[cfg(any(debug_assertions, test))]
 pub fn require(test: &str, actual: &str, accepted: &[&str]) -> bool {
     let expected = std::env::var_os("MARE_TEST_EXPECT_BACKEND").map(|value| value.to_string_lossy().into_owned());
     require_with_expected(test, actual, accepted, expected.as_deref())
 }
 
+/// Release builds never consult the test backend expectation seam.
+#[cfg(not(any(debug_assertions, test)))]
+pub fn require(_test: &str, actual: &str, accepted: &[&str]) -> bool {
+    accepted.iter().any(|&entry| actual.starts_with(entry))
+}
+
+#[cfg(any(debug_assertions, test))]
 fn require_with_expected(test: &str, actual: &str, accepted: &[&str], expected: Option<&str>) -> bool {
     let matches = |backend: &str| accepted.iter().any(|&entry| backend.starts_with(entry));
     if matches(actual) {

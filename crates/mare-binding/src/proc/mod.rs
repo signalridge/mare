@@ -398,7 +398,7 @@ mod which_tests {
             .eval()
             .unwrap();
         let policy = crate::ossandbox::Policy::from_lua(&lua, &spec, Path::new(&workspace)).unwrap().unwrap();
-        let error = super::checked_spill_path(&lua, &spill.to_string_lossy(), Some(&policy)).unwrap_err();
+        let error = super::checked_spill_path(&lua, &spill.to_string_lossy(), None, Some(&policy)).unwrap_err();
         assert!(error.to_string().contains("sandbox: spill path intersects a protected or deny_read path"), "{error}");
         lua.load(
             r#"

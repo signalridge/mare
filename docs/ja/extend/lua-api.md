@@ -471,6 +471,7 @@
 | `ctx.tools:process_env()` |  |
 | `ctx.tools:env_policy()` |  |
 | `ctx.tools:register_executor(id, definition)` |  |
+| `ctx.tools:register_search_source(definition)` | Prepare a search source before tool_search reads the deferred tool catalog; owned by the caller. |
 | `ctx.tools:executor(exposure)` |  |
 | `ctx.tools:touch()` | Bump the tool registry generation (e.g. after deferred tool loading changes). |
 
