@@ -1,21 +1,12 @@
-//! RPC `terminal.*` endpoints bound to each connection's owner context (`conn.ctx`).
+//! RPC `terminal.*` endpoints owned by each connection (its fiber, CK-3).
 
 use super::*;
 
 async fn owned_call(conn: &Rc<Conn>, method: &str, opts: Option<Table>) -> Result<Table> {
-    let proxy = conn.host.kernel.service_proxy("terminal", Value::UserData(conn.ctx.clone()))?;
-    let Value::Table(proxy) = proxy else {
-        anyhow::bail!("terminal service is unavailable");
-    };
-    let function: Function = proxy.get(method)?;
-    let mut args = MultiValue::new();
-    args.push_back(Value::Table(proxy));
-    if let Some(opts) = opts {
-        args.push_back(Value::Table(opts));
-    }
-    let res = function.call_async::<MultiValue>(args).await?;
-    match res.into_iter().next() {
-        Some(Value::Table(t)) => Ok(t),
+    // called as the connection (CK-3): its terminals are effects of the connection's fiber
+    let res: Value = super::tree_hooks::connection_call(conn, "terminal", method, opts).await?;
+    match res {
+        Value::Table(t) => Ok(t),
         _ => anyhow::bail!("terminal.{method} returned unexpected value"),
     }
 }

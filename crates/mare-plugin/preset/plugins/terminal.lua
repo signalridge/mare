@@ -9,8 +9,10 @@ local MAX_WAIT_MS = 60000
 ---@param caller any
 ---@return integer
 local function require_owner(caller)
-	assert(type(caller) == "userdata" and type(caller.id) == "number", "terminal handle requires an owner context")
-	return caller.id
+	-- the calling plugin's identity (an old ctx's id or a cordis fiber's uid, CK-3)
+	local id = require("mare_lib").caller_id(caller)
+	assert(type(id) == "number", "terminal handle requires an owner context")
+	return id
 end
 
 return {
@@ -18,6 +20,9 @@ return {
 	-- started after the first frame (SPEC 3.2.1 deferred startup): neither it nor the first request needs it
 	startup = "deferred",
 	provide = { "terminal" },
+	-- a native Cordis plugin (CK-3, §14); `task` gives ctx:spawn
+	cordis = true,
+	inject = { "task" },
 	apply = function(ctx)
 		local lib = require("mare_lib")
 		local owners = {}
@@ -189,9 +194,12 @@ return {
 			if not bucket and create then
 				bucket = { sessions = {}, by_name = {}, count = 0 }
 				owners[owner_id] = bucket
-				caller:on_dispose(function()
-					close_owner(owner_id)
-				end)
+				-- the owner's terminals go with its fiber
+				caller:effect(function()
+					return function()
+						close_owner(owner_id)
+					end
+				end, "terminal owner")
 			end
 			return bucket, owner_id
 		end
@@ -424,16 +432,19 @@ return {
 			return list
 		end
 
-		ctx:on_dispose(function()
-			local ids = {}
-			for id in pairs(owners) do
-				ids[#ids + 1] = id
+		ctx:effect(function()
+			return function()
+				local ids = {}
+				for id in pairs(owners) do
+					ids[#ids + 1] = id
+				end
+				for _, id in ipairs(ids) do
+					close_owner(id)
+				end
 			end
-			for _, id in ipairs(ids) do
-				close_owner(id)
-			end
-		end)
+		end, "terminal sessions")
 
-		ctx:provide("terminal", service)
+		-- a mare.Service (SPEC 3.2, CK-3): `caller` in a method is the calling plugin's ctx
+		lib.service(ctx, "terminal", service)
 	end,
 }

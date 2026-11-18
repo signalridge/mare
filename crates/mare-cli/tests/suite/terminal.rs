@@ -3,17 +3,15 @@
 use std::io::BufReader;
 use std::process::Stdio;
 
-use mare_kernel::root_ctx;
 use mlua::{ObjectLike, Value};
 use serde_json::{Value as J, json};
 
 use crate::common::*;
 
-fn inject_terminal_proxy(host: &mare_host::Host, ctx: &mlua::AnyUserData) -> mlua::Table {
-    match host.kernel.service_proxy("terminal", Value::UserData(ctx.clone())).unwrap() {
-        Value::Table(t) => t,
-        other => panic!("expected terminal proxy table, got {other:?}"),
-    }
+/// The terminal service as the probe plugin `owner` reads it (`ctx:get`, traced): a mare.Service
+/// method's caller is that plugin, which owns the terminals it opens (CK-3).
+async fn terminal_of(host: &mare_host::Host, owner: &str) -> mlua::Table {
+    eval::<mlua::Table>(host, &format!("return mare._pctx[{owner:?}]:get('terminal')")).await
 }
 
 async fn call_proxy(proxy: &mlua::Table, method: &str, arg: Option<mlua::Table>) -> mlua::Result<mlua::Table> {
@@ -28,14 +26,12 @@ async fn call_proxy(proxy: &mlua::Table, method: &str, arg: Option<mlua::Table>)
 fn lua_terminal_service_owner_isolation_and_dispose_cleanup() {
     tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(local(async {
         let env = TestEnv::new().await;
-        let host = env.host().no_session().build().await;
+        ctx_probes(&env, &["a", "b"]);
+        let host = env.host().user_plugins().no_session().build().await;
         let lua = host.lua();
 
-        let ctx_a = root_ctx(&host.kernel).unwrap();
-        let ctx_b = root_ctx(&host.kernel).unwrap();
-        let id_a = ctx_a.get::<u64>("id").unwrap();
-        let proxy_a = inject_terminal_proxy(&host, &ctx_a);
-        let proxy_b = inject_terminal_proxy(&host, &ctx_b);
+        let proxy_a = terminal_of(&host, "a").await;
+        let proxy_b = terminal_of(&host, "b").await;
 
         let opts = lua.create_table().unwrap();
         opts.set("name", "owner-a").unwrap();
@@ -76,7 +72,8 @@ fn lua_terminal_service_owner_isolation_and_dispose_cleanup() {
                 .contains("unknown terminal session")
         );
 
-        host.kernel.dispose_ctx(id_a).await;
+        // the owner plugin goes: its terminals with it
+        unload_plugin(&host.kernel, "ctx-a").await;
         assert!(!pid_alive(pid), "disposing owner ctx must stop all owned terminal processes");
     }));
 }
@@ -85,11 +82,11 @@ fn lua_terminal_service_owner_isolation_and_dispose_cleanup() {
 fn lua_terminal_read_offset_truncation_and_exit_status() {
     tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(local(async {
         let env = TestEnv::new().await;
-        let host = env.host().no_session().build().await;
+        ctx_probes(&env, &["a"]);
+        let host = env.host().user_plugins().no_session().build().await;
         let lua = host.lua();
 
-        let ctx = root_ctx(&host.kernel).unwrap();
-        let proxy = inject_terminal_proxy(&host, &ctx);
+        let proxy = terminal_of(&host, "a").await;
 
         let opts = lua.create_table().unwrap();
         opts.set("cmd", "sh").unwrap();
@@ -149,11 +146,11 @@ fn lua_terminal_read_offset_truncation_and_exit_status() {
 fn lua_terminal_oversized_chunk_preserves_tail_without_dropping_whole_chunk() {
     tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(local(async {
         let env = TestEnv::new().await;
-        let host = env.host().no_session().build().await;
+        ctx_probes(&env, &["a"]);
+        let host = env.host().user_plugins().no_session().build().await;
         let lua = host.lua();
 
-        let ctx = root_ctx(&host.kernel).unwrap();
-        let proxy = inject_terminal_proxy(&host, &ctx);
+        let proxy = terminal_of(&host, "a").await;
 
         let opts = lua.create_table().unwrap();
         opts.set("cmd", "sh").unwrap();
@@ -191,11 +188,11 @@ fn lua_terminal_oversized_chunk_preserves_tail_without_dropping_whole_chunk() {
 fn lua_terminal_multibyte_utf8_pagination_with_max_bytes_one_advances_cursor() {
     tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(local(async {
         let env = TestEnv::new().await;
-        let host = env.host().no_session().build().await;
+        ctx_probes(&env, &["a"]);
+        let host = env.host().user_plugins().no_session().build().await;
         let lua = host.lua();
 
-        let ctx = root_ctx(&host.kernel).unwrap();
-        let proxy = inject_terminal_proxy(&host, &ctx);
+        let proxy = terminal_of(&host, "a").await;
 
         let opts = lua.create_table().unwrap();
         opts.set("cmd", "sh").unwrap();
