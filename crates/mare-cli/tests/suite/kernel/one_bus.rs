@@ -89,10 +89,12 @@ fn in_order(seen: &[String], order: &[&str]) -> bool {
 
 /// The ordered chains the old engine kept by numeric priority (priority-sites.md) keep that order on
 /// the bus until CK-3 moves them to their owners' ordered registrations: request/ready voters
-/// llm → mcp → context (after the host's vote), input/submit commands → shell-mode, key/interrupt
-/// review and shell-mode before compact. Readiness preparation is llm's ordered chain
+/// llm → mcp → context (after the host's vote). Readiness preparation is llm's ordered chain
 /// (llm:readiness, READY_ORDER) and no longer an event of llm's: what is still on request/prepare
-/// and request/ready keeps the old order until it moves to the chain too.
+/// and request/ready keeps the old order until it moves to the chain too. input/submit and
+/// key/interrupt left the bus for ui's ordered chains (ui:handler, 44d80b8d; their order is
+/// tui::keys::ui_handlers_run_in_order_and_the_first_that_handles_stops_the_chain): on the bus only
+/// ui's one dispatcher listens for them.
 #[tokio::test]
 async fn the_old_engines_ordered_chains_keep_their_order_on_the_bus() {
     local(async {
@@ -107,10 +109,10 @@ async fn the_old_engines_ordered_chains_keep_their_order_on_the_bus() {
         let voters = order_of(&ready, &["llm", "mcp", "context"]);
         assert_eq!(voters.first().map(String::as_str), Some("llm"), "{ready:?}");
         assert!(in_order(&voters, &["llm", "mcp", "context"]), "{ready:?}");
-        assert_eq!(order_of(&owners("input/submit"), &["commands", "shell-mode"]), ["commands", "shell-mode"]);
-        let interrupt = order_of(&owners("key/interrupt"), &["review", "shell-mode", "compact"]);
-        assert_eq!(interrupt.len(), 3, "{interrupt:?}");
-        assert_eq!(interrupt[2], "compact", "review and shell-mode (20) before compact (10): {interrupt:?}");
+        for event in ["input/submit", "key/interrupt"] {
+            let stepped = order_of(&owners(event), &["commands", "shell-mode", "review", "compact"]);
+            assert!(stepped.is_empty(), "{event}: the steps are ui:handler registrations now: {stepped:?}");
+        }
         h.shutdown().await;
     })
     .await
