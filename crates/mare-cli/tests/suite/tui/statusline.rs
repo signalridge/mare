@@ -17,7 +17,7 @@ async fn snapshot_statusline_term(waiting: bool, layout: &str) -> (Term, std::pa
     std::fs::create_dir_all(plugin.parent().unwrap()).unwrap();
     std::fs::write(&plugin, if waiting { SNAPSHOT_WAITING } else { SNAPSHOT_RUNNING }).unwrap();
     let mut b = env.host().user_plugins().faux(json!([])).no_session().config(json!({
-        "logo": false, "plugins": { "statusline": { "layout": layout, "pr": false, "changed_files": false } }
+        "logo": false, "plugins": { "onboarding": { "extras": false }, "statusline": { "layout": layout, "pr": false, "changed_files": false } }
     }));
     b.opts.mode = Mode::Tui;
     let owned = OwnedVt::new(env, b.opts, 160, 20).await;

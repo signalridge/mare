@@ -44,6 +44,7 @@ fn down(t: &mut Term, count: usize) {
 async fn settled(t: &mut Term) {
     for _ in 0..20 {
         t.step().await;
+        // sleep-ok: pump async/TUI steps to verify no delayed offer or sync runs
         tokio::time::sleep(Duration::from_millis(15)).await;
     }
 }
@@ -301,6 +302,7 @@ async fn selected_extras_are_installed_and_loaded_after_reload() {
                 break;
             }
             assert!(Instant::now() < deadline, "plugins did not load: {}", t.screen());
+            // sleep-ok: poll plugin activation status until 30s deadline
             tokio::time::sleep(Duration::from_millis(15)).await;
         }
     })
