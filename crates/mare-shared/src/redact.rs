@@ -9,23 +9,25 @@ use regex::Regex;
 
 pub const REDACTED: &str = "[REDACTED]";
 
-/// JSON object keys whose values are always replaced (compared lowercased, without `_ - .`).
-const REDACTED_KEYS: &[&str] = &[
-    "authorization",
-    "proxyauthorization",
-    "apikey",
-    "xapikey",
-    "token",
-    "refreshtoken",
-    "accesstoken",
-    "idtoken",
-    "password",
-    "secret",
-    "clientsecret",
-    "apisecret",
-    "cookie",
-    "setcookie",
-    "bearer",
+/// Credential keys (lowercased, without `_ - .`); the bool marks form-only keys.
+const REDACTED_KEYS: &[(&str, bool)] = &[
+    ("authorization", false),
+    ("proxyauthorization", false),
+    ("apikey", false),
+    ("xapikey", false),
+    ("token", false),
+    ("refreshtoken", false),
+    ("accesstoken", false),
+    ("idtoken", false),
+    ("password", false),
+    ("secret", false),
+    ("clientsecret", false),
+    ("apisecret", false),
+    ("cookie", false),
+    ("setcookie", false),
+    ("bearer", false),
+    ("code", true),
+    ("codeverifier", true),
 ];
 
 /// Key fragments: a key containing one of these (e.g. `openai_api_key`, `x-goog-api-key`,
@@ -85,14 +87,20 @@ fn norm_key(k: &str) -> String {
 }
 
 /// Always redacted, whatever the value.
-fn sensitive_key(k: &str) -> bool {
-    REDACTED_KEYS.contains(&norm_key(k).as_str())
+fn sensitive_key(k: &str, form: bool) -> bool {
+    let key = norm_key(k);
+    REDACTED_KEYS.iter().any(|(name, form_only)| *name == key && (form || !*form_only))
 }
 
 /// Redacted when the value is a string.
 fn sensitive_fragment(k: &str) -> bool {
     let n = norm_key(k);
     REDACTED_FRAGMENTS.iter().any(|f| n.contains(f))
+}
+
+/// Whether a URL-encoded form field name is credential-like.
+pub fn sensitive_form_key(k: &str) -> bool {
+    sensitive_key(k, true) || sensitive_fragment(k)
 }
 
 /// Redact a JSON value: sensitive keys lose their values, strings go through [`redact_str`].
@@ -102,7 +110,7 @@ pub fn redact_json(v: &serde_json::Value) -> serde_json::Value {
         Value::Object(m) => Value::Object(
             m.iter()
                 .map(|(k, v)| {
-                    let hide = sensitive_key(k) || (v.is_string() && sensitive_fragment(k));
+                    let hide = sensitive_key(k, false) || (v.is_string() && sensitive_fragment(k));
                     (k.clone(), if hide { Value::String(REDACTED.into()) } else { redact_json(v) })
                 })
                 .collect(),

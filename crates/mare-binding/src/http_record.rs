@@ -144,7 +144,8 @@ fn interaction(
             headers.insert(k, Value::String(v.clone()));
         }
     }
-    let body = req.body.as_deref().map(|b| redact_body(b).0).unwrap_or_default();
+    let request_content_type = headers.get("content-type").and_then(Value::as_str);
+    let body = req.body.as_deref().map(|b| redact_body(b, request_content_type).0).unwrap_or_default();
     let all: Vec<u8> = chunks.iter().flat_map(|(_, b)| b.iter().copied()).collect();
     let mut response = json!({ "status": status, "headers": {} });
     if let Some(ct) = content_type {
@@ -153,7 +154,7 @@ fn interaction(
     let mut redacted = false;
     match String::from_utf8(all) {
         Ok(text) => {
-            let (body, changed) = redact_body(text.as_bytes());
+            let (body, changed) = redact_body(text.as_bytes(), content_type);
             redacted = changed;
             response["body"] = Value::String(body);
         }
@@ -161,7 +162,7 @@ fn interaction(
             // not UTF-8 (binary, or text cut mid-character): stored as base64, where the write-time
             // scan cannot see a secret — its text form is checked first, and a credential refuses it
             let lossy = String::from_utf8_lossy(e.as_bytes()).into_owned();
-            if redact_body(lossy.as_bytes()).1 || !find_secrets(&lossy).is_empty() {
+            if redact_body(lossy.as_bytes(), content_type).1 || !find_secrets(&lossy).is_empty() {
                 return Err("refused: a response body that is not UTF-8 holds a credential".into());
             }
             response["body"] = Value::String(base64::engine::general_purpose::STANDARD.encode(e.as_bytes()));
@@ -210,13 +211,34 @@ fn redact_url(url: &str) -> String {
     u.to_string()
 }
 
-/// A body with credentials removed (`mare_shared::redact`): a JSON body's credential-named fields and
-/// token shapes in its strings; in any other text (a form included: `refresh_token=…`) credential
-/// `key=value` pairs and token shapes.
+/// A body with credentials removed (`mare_shared::redact`): credential-named JSON and form fields,
+/// and token shapes in strings or other text.
 /// Returns the body unchanged (formatting kept) when nothing was redacted, and whether anything was.
-fn redact_body(body: &[u8]) -> (String, bool) {
-    use mare_shared::redact::{redact_json, redact_str};
+fn redact_body(body: &[u8], content_type: Option<&str>) -> (String, bool) {
+    use mare_shared::redact::{redact_json, redact_str, sensitive_form_key};
     let text = String::from_utf8_lossy(body).into_owned();
+    if content_type.is_some_and(|ct| {
+        ct.split(';').next().unwrap_or_default().trim().eq_ignore_ascii_case("application/x-www-form-urlencoded")
+    }) {
+        let mut changed = false;
+        let mut form = url::form_urlencoded::Serializer::new(String::new());
+        for (key, value) in url::form_urlencoded::parse(body) {
+            // Keep the pre-existing text redactor's query-key rules too, without applying its
+            // whole-line cookie rule across subsequent form fields.
+            let probe = format!("?{key}=placeholder");
+            let redacted_key = redact_str(&key);
+            let redacted_value = if sensitive_form_key(&key) || redact_str(&probe) != probe {
+                REDACTED.to_string()
+            } else {
+                redact_str(&value)
+            };
+            changed |= redacted_key != key.as_ref() || redacted_value != value.as_ref();
+            form.append_pair(&redacted_key, &redacted_value);
+        }
+        if changed {
+            return (form.finish(), true);
+        }
+    }
     if let Ok(v) = serde_json::from_str::<Value>(&text)
         && (v.is_object() || v.is_array())
     {
@@ -575,6 +597,128 @@ mod tests {
         let written = std::fs::read_to_string(&path).unwrap();
         assert!(!written.contains("rt-mock-refresh"), "{written}");
         assert!(written.contains("grant_type=refresh_token") && written.contains("client_id=app_mock"), "{written}");
+    }
+
+    #[test]
+    fn an_oauth_code_exchange_form_is_written_without_credentials() {
+        // provider-openai/login.lua sends these fields; form field order is not guaranteed.
+        let form = "code=auth-code-fixture-6712&code_verifier=pkce-verifier-fixture-5834\
+                    &grant_type=authorization_code&client_id=app_mock\
+                    &redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback";
+        let req = RequestSnapshot {
+            method: "POST".into(),
+            url: "https://auth.example.com/oauth/token".into(),
+            headers: vec![("Content-Type".into(), "application/x-www-form-urlencoded".into())],
+            body: Some(form.as_bytes().to_vec()),
+        };
+        let it = interaction(&req, 200, Some("application/json"), &[(0, Bytes::from_static(b"{}"))], None).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("oauth.json");
+        append(&path, it, None).unwrap();
+        let written = std::fs::read_to_string(path).unwrap();
+        let leaks: Vec<_> = ["auth-code-fixture-6712", "pkce-verifier-fixture-5834"]
+            .into_iter()
+            .filter(|value| written.contains(value))
+            .collect();
+        assert!(leaks.is_empty(), "cassette leaked OAuth credentials: {leaks:?}");
+
+        let cassette: Value = serde_json::from_str(&written).unwrap();
+        let body = cassette["interactions"][0]["request"]["body"].as_str().unwrap();
+        let fields =
+            url::form_urlencoded::parse(body.as_bytes()).into_owned().collect::<std::collections::HashMap<_, _>>();
+        assert_eq!(fields.get("code").map(String::as_str), Some("[REDACTED]"));
+        assert_eq!(fields.get("code_verifier").map(String::as_str), Some("[REDACTED]"));
+        assert_eq!(fields.get("grant_type").map(String::as_str), Some("authorization_code"));
+        assert_eq!(fields.get("client_id").map(String::as_str), Some("app_mock"));
+        assert_eq!(fields.get("redirect_uri").map(String::as_str), Some("http://localhost:1455/auth/callback"));
+    }
+
+    #[test]
+    fn form_fields_use_the_shared_json_credential_rules() {
+        let keys = [
+            "code",
+            "code_verifier",
+            "authorization",
+            "proxy_authorization",
+            "api_key",
+            "x-api-key",
+            "token",
+            "refresh_token",
+            "access_token",
+            "id_token",
+            "password",
+            "secret",
+            "client_secret",
+            "api_secret",
+            "cookie",
+            "set_cookie",
+            "bearer",
+            "custom.password",
+            "github_token",
+            "signature",
+            "sig",
+            "custom_key",
+        ];
+        let mut serializer = url::form_urlencoded::Serializer::new(String::new());
+        for (index, key) in keys.iter().enumerate() {
+            serializer.append_pair(key, &format!("fixture-{index}"));
+        }
+        serializer.append_pair("client_id", "keep me");
+        serializer.append_pair("code", "another-code");
+        serializer.append_pair("note", "Bearer abcdefghijklmnop");
+        let body = serializer.finish().replace("code_verifier=", "%63ode%5Fverifier=");
+        let req = RequestSnapshot {
+            method: "POST".into(),
+            url: "https://example.com/".into(),
+            headers: vec![("CONTENT-TYPE".into(), "Application/X-Www-Form-Urlencoded; charset=utf-8".into())],
+            body: Some(body.into_bytes()),
+        };
+        let it = interaction(&req, 200, None, &[], None).unwrap();
+        let body = it["request"]["body"].as_str().unwrap();
+        let fields = url::form_urlencoded::parse(body.as_bytes()).into_owned().collect::<Vec<_>>();
+        for key in keys {
+            let values: Vec<_> = fields.iter().filter(|(k, _)| k == key).map(|(_, v)| v.as_str()).collect();
+            assert!(!values.is_empty(), "{key}: {body}");
+            assert!(values.iter().all(|value| *value == "[REDACTED]"), "{key}: {body}");
+        }
+        assert_eq!(fields.iter().filter(|(key, _)| key == "code").count(), 2);
+        assert!(fields.contains(&("client_id".into(), "keep me".into())));
+        assert!(fields.contains(&("note".into(), "Bearer [REDACTED]".into())));
+
+        for key in keys {
+            if matches!(key, "code" | "code_verifier" | "signature" | "sig" | "custom_key") {
+                continue;
+            }
+            let mut object = serde_json::Map::new();
+            object.insert(key.into(), json!("fixture"));
+            assert_eq!(mare_shared::redact::redact_json(&Value::Object(object))[key], "[REDACTED]", "{key}");
+        }
+        let safe_json = json!({ "code": "invalid_request", "code_verifier": "ordinary text", "client_id": "app" });
+        assert_eq!(mare_shared::redact::redact_json(&safe_json), safe_json);
+        let safe_form = "note=hello%20world&empty=&flag";
+        assert_eq!(
+            redact_body(safe_form.as_bytes(), Some("application/x-www-form-urlencoded")),
+            (safe_form.into(), false)
+        );
+    }
+
+    #[test]
+    fn a_form_response_redacts_credentials_and_drops_raw_chunks() {
+        let req =
+            RequestSnapshot { method: "POST".into(), url: "https://example.com/".into(), headers: vec![], body: None };
+        let chunks = [
+            (0, Bytes::from_static(b"code=response-code-fixture&")),
+            (3, Bytes::from_static(b"code_verifier=response-verifier-fixture&client_id=app")),
+        ];
+        let it =
+            interaction(&req, 200, Some("application/x-www-form-urlencoded; charset=utf-8"), &chunks, None).unwrap();
+        let body = it["response"]["body"].as_str().unwrap();
+        let fields =
+            url::form_urlencoded::parse(body.as_bytes()).into_owned().collect::<std::collections::HashMap<_, _>>();
+        assert_eq!(fields.get("code").map(String::as_str), Some("[REDACTED]"));
+        assert_eq!(fields.get("code_verifier").map(String::as_str), Some("[REDACTED]"));
+        assert_eq!(fields.get("client_id").map(String::as_str), Some("app"));
+        assert!(it["response"].get("chunks").is_none(), "raw chunks must not expose credentials: {it}");
     }
 
     /// terra review #2: a token response that arrives in several pieces is written redacted and
