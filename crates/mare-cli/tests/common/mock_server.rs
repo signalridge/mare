@@ -256,6 +256,7 @@ async fn handle(
         let _ = sock.write_all(out.as_bytes()).await;
         let _ = sock.write_all(&body[..after]).await;
         let _ = sock.flush().await;
+        // sleep-ok: the mock's scripted stall between the response head and the rest of the body (the behaviour under test)
         tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
         let _ = sock.write_all(&body[after..]).await;
         let _ = sock.shutdown().await;
@@ -271,6 +272,7 @@ async fn handle(
             let _ = sock.flush().await;
             from = to;
             if to < bytes.len() {
+                // sleep-ok: the mock's scripted pause between body chunks (the behaviour under test)
                 tokio::time::sleep(std::time::Duration::from_millis(*ms)).await;
             }
         }
