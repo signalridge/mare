@@ -114,7 +114,6 @@ return {
 			label = "Google",
 			wire = "google-generate",
 			endpoint = endpoint,
-			errors = spec.errors,
 			login = function(lio)
 				llm:login_api_key("google", "Gemini API key", lio)
 			end,

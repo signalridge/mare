@@ -3,13 +3,9 @@
 return function(D)
 	local M = D.M
 
-	local function build_url(base, model_id, non_streaming)
+	local function build_url(base, model_id)
 		local raw = tostring(base or ""):gsub("/+$", "")
-		if raw:find(":streamGenerateContent", 1, true) or raw:find(":generateContent", 1, true) then
-			return raw
-		end
-		local action = non_streaming and "generateContent" or "streamGenerateContent?alt=sse"
-		return ("%s/models/%s:%s"):format(raw, tostring(model_id or ""), action)
+		return ("%s/models/%s:streamGenerateContent?alt=sse"):format(raw, tostring(model_id or ""))
 	end
 
 	local function encode(req, endpoint)
@@ -34,7 +30,7 @@ return function(D)
 		body.tools = M.convert_tools(req.tools, dialect)
 		return {
 			method = "POST",
-			url = build_url(base, model.id, endpoint.non_streaming == true),
+			url = build_url(base, model.id),
 			headers = { accept = "text/event-stream" },
 			body = body,
 		}
