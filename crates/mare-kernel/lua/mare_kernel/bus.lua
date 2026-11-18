@@ -162,8 +162,6 @@ return function(root, prims)
 						return cordis.await(invoke(host, hook, table.pack(...)))
 					end,
 					owner = owner(hook),
-					-- the registration's answer time (0 = none: a host that waits for a person)
-					timeout_ms = hook.timeout_ms,
 				}
 			end
 		end

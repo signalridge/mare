@@ -44,11 +44,11 @@ async fn a_service_created_after_an_await_in_spawn_belongs_to_its_plugin() {
         }
         let made: Option<String> = eval(&h, "return mare._late").await;
         assert_eq!(made.as_deref(), Some("made"), "creating the service in the task failed");
-        let who: String = eval(&h, r#"return C.latesvc:who()"#).await;
+        let who: String = eval(&h, r#"return C.cordis:get("latesvc"):who()"#).await;
         assert_eq!(who, "late");
         std::fs::remove_file(env.home.path().join("config/plugins/latesvc.lua")).unwrap();
         h.reload_all().await.unwrap();
-        let gone: bool = eval(&h, r#"return not C.kernel:provides("latesvc")"#).await;
+        let gone: bool = eval(&h, r#"return not C.cordis:get("kernel"):provides("latesvc")"#).await;
         h.shutdown().await;
         assert!(gone, "the service outlived its plugin: it was not attributed to it");
     })

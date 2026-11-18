@@ -165,25 +165,22 @@ async fn an_unchecked_waterfall_skips_a_failing_listener_and_keeps_the_value() {
         exec(
             &h,
             r#"
-            C:on("probe/wf-fail", function(v) return v .. "a" end)
-            C:on("probe/wf-fail", function() error("boom") end)
-            C:on("probe/wf-fail", function(v) return v .. "c" end)
-            C:on("probe/wf-false", function() return nil end)
+            C.cordis:on("probe/wf-fail", function(v, next) return next(v .. "a") end)
+            C.cordis:on("probe/wf-fail", function() error("boom") end)
+            C.cordis:on("probe/wf-fail", function(v, next) return next(v .. "c") end)
             "#,
         )
         .await;
-        let (out, checked, kept): (String, bool, bool) = eval(
+        let (out, checked): (String, bool) = eval(
             &h,
             r#"local bus = C.cordis.bus
             return bus:waterfall("probe/wf-fail", "s"),
-              pcall(bus.waterfall_checked, bus, "probe/wf-fail", "s"),
-              bus:waterfall("probe/wf-false", false) == false"#,
+              pcall(bus.waterfall_checked, bus, "probe/wf-fail", "s")"#,
         )
         .await;
         h.shutdown().await;
         assert_eq!(out, "sac", "the rest of the chain's value");
         assert!(!checked, "a checked waterfall stops at the failing listener");
-        assert!(kept, "nil keeps a false value");
     })
     .await
 }
