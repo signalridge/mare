@@ -43,7 +43,7 @@ pub fn compile_cached(lua: &Lua, path: &std::path::Path, chunk_name: &str) -> an
         let _ = std::fs::create_dir_all(d);
         let mut out = stamp.into_bytes();
         out.extend_from_slice(&code);
-        let _ = mare_shared::paths::write_atomic(&cache, &out, None);
+        let _ = mare_shared::paths::write_atomic(&cache, &out, mare_shared::paths::WriteMode::Private);
     }
     Ok(code)
 }

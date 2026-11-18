@@ -325,8 +325,18 @@ pub(crate) fn which_path(name: &str, path_env: Option<std::ffi::OsString>, cwd: 
 
 pub fn install(lua: &Lua, mare: &Table, cwd: String) -> mlua::Result<()> {
     let t = lua.create_table()?;
-    // alive(pid) -> whether a process with this pid exists (spill-file cleanup, stale records)
-    t.set("alive", lua.create_function(|_, pid: u32| Ok(super::peers::alive(pid)))?)?;
+    // alive(pid, expected_start_time?) -> whether the process (and optionally its start time) exists
+    t.set(
+        "alive",
+        lua.create_function(|_, (pid, expected_start): (u32, Option<u64>)| {
+            Ok(super::peers::alive_with_start_time(pid, expected_start))
+        })?,
+    )?;
+    // start_time(pid?) -> process start time token (for PID-reuse-safe liveness checks)
+    t.set(
+        "start_time",
+        lua.create_function(|_, pid: Option<u32>| Ok(super::peers::start_time(pid.unwrap_or_else(std::process::id))))?,
+    )?;
     register_spill_ops(lua, &t)?;
     register_env(lua, &t)?;
     register_spawn(lua, &t, cwd.clone())?;

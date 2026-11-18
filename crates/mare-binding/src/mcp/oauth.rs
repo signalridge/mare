@@ -120,7 +120,7 @@ impl CredentialStore for FileCredentialStore {
 pub(crate) fn write_private(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
     let dir = path.parent().unwrap_or(std::path::Path::new("."));
     mare_shared::private::create_dir_all(dir)?;
-    mare_shared::paths::write_atomic(path, data, Some(0o600))
+    mare_shared::paths::write_atomic(path, data, mare_shared::paths::WriteMode::Private)
 }
 
 fn is_loopback(url: &str) -> bool {

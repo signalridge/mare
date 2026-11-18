@@ -173,7 +173,7 @@ return function(deps)
 		-- Include the content digest so an older reference never points at another image, and
 		-- rewrite atomically even if the path exists (it might have been modified externally).
 		local path = ("%s/%s-%s.%s"):format(dir, stem, mare.crypto.sha256(bytes), EXT[b.mime or ""] or "bin")
-		if mare.fs.write(path, bytes, { atomic = true }) then
+		if mare.fs.write(path, bytes, { atomic = true, mode = 384 }) then
 			return path
 		end
 		return nil

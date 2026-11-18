@@ -65,16 +65,23 @@ pub(crate) fn checkout_lock(checkout_dir: &Path) -> Result<ProcessLockGuard> {
     acquire_file_lock(&checkout_lock_path(checkout_dir))
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+pub const LOCK_VERSION: u32 = 1;
+
+pub(crate) const fn lock_version() -> u32 {
+    LOCK_VERSION
+}
+
+#[derive(Debug, Serialize, Deserialize)]
 pub struct LockFile {
-    #[serde(default = "lock_version")]
     pub version: u32,
     #[serde(default)]
     pub packages: BTreeMap<String, LockEntry>,
 }
 
-pub(crate) fn lock_version() -> u32 {
-    1
+impl Default for LockFile {
+    fn default() -> Self {
+        Self { version: LOCK_VERSION, packages: BTreeMap::new() }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -94,18 +101,32 @@ pub struct LockEntry {
     pub hash: Option<String>,
 }
 
-/// The lock file. Missing → empty. Unparseable → an error: every `mare pkg` command stops
-/// without touching anything (Yazi `package.rs`; never silently empty like lazy.nvim).
+/// The lock file. Missing → empty. Unparseable or unsupported version → an error: every
+/// `mare pkg` command stops without touching anything (Yazi `package.rs`; never silently empty
+/// like lazy.nvim).
 pub fn read_lock() -> Result<LockFile> {
-    let p = mare_shared::paths::lock_file();
-    match std::fs::read_to_string(&p) {
-        Ok(s) => serde_json::from_str(&s).map_err(|e| {
-            anyhow::anyhow!(
-                "lock file {} is corrupt ({e}); nothing was changed — fix it, or delete it and run `mare pkg upgrade` to rebuild",
-                p.display()
-            )
-        }),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(LockFile { version: 1, ..Default::default() }),
+    read_lock_at(&mare_shared::paths::lock_file())
+}
+
+fn read_lock_at(p: &Path) -> Result<LockFile> {
+    match std::fs::read_to_string(p) {
+        Ok(s) => {
+            let lock: LockFile = serde_json::from_str(&s).map_err(|e| {
+                anyhow::anyhow!(
+                    "lock file {} is corrupt ({e}); nothing was changed — fix it, or delete it and run `mare pkg upgrade` to rebuild",
+                    p.display()
+                )
+            })?;
+            if lock.version != LOCK_VERSION {
+                anyhow::bail!(
+                    "lock file {} has unsupported version {} (expected {LOCK_VERSION}); nothing was changed — fix it, or delete it and run `mare pkg upgrade` to rebuild",
+                    p.display(),
+                    lock.version
+                );
+            }
+            Ok(lock)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(LockFile::default()),
         Err(e) => Err(e).with_context(|| format!("reading {}", p.display())),
     }
 }
@@ -113,10 +134,10 @@ pub fn read_lock() -> Result<LockFile> {
 /// Atomic replace via [`mare_shared::paths::write_atomic`].
 pub(crate) fn write_json_atomic<T: Serialize>(p: &Path, v: &T) -> Result<()> {
     if let Some(dir) = p.parent().filter(|d| !d.as_os_str().is_empty()) {
-        std::fs::create_dir_all(dir)?;
+        mare_shared::private::create_dir_all(dir)?;
     }
     let json = serde_json::to_string_pretty(v)? + "\n";
-    mare_shared::paths::write_atomic(p, json.as_bytes(), None)?;
+    mare_shared::paths::write_atomic(p, json.as_bytes(), mare_shared::paths::WriteMode::Private)?;
     Ok(())
 }
 
@@ -193,4 +214,36 @@ impl SharedLock {
 
 pub(crate) fn lock_file_exists() -> bool {
     mare_shared::paths::lock_file().exists()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_lock_rejects_missing_or_unsupported_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("mare-lock.json");
+
+        // Missing file -> default v1
+        assert_eq!(read_lock_at(&p).unwrap().version, LOCK_VERSION);
+
+        // Missing version field -> rejected
+        std::fs::write(&p, r#"{"packages":{}}"#).unwrap();
+        assert!(read_lock_at(&p).is_err());
+
+        // Unsupported version -> rejected
+        std::fs::write(&p, r#"{"version":99,"packages":{}}"#).unwrap();
+        let err = read_lock_at(&p).unwrap_err();
+        assert!(err.to_string().contains("unsupported version 99"), "{err}");
+
+        // Valid v1 -> accepted
+        write_json_atomic(&p, &LockFile::default()).unwrap();
+        assert_eq!(read_lock_at(&p).unwrap().version, LOCK_VERSION);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+    }
 }

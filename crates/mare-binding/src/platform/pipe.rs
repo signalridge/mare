@@ -234,7 +234,7 @@ pub fn bind(path: &Path) -> io::Result<PipeListener> {
     };
     // the endpoint file names the pipe for clients ([`resolve`]): private, replaced atomically
     // so a reader never sees half a name; cleaned up by path, like a socket file
-    mare_shared::paths::write_atomic(path, name.as_bytes(), Some(0o600))?;
+    mare_shared::paths::write_atomic(path, name.as_bytes(), mare_shared::paths::WriteMode::Private)?;
     Ok(PipeListener { name, next: tokio::sync::Mutex::new(Some(server)), _lock: lock })
 }
 

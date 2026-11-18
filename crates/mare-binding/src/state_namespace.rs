@@ -132,15 +132,16 @@ fn exchange_at(
         };
         let bytes = serde_json::to_vec(&next).map_err(|e| failure(StateErrorCode::InvalidValue, e))?;
         let mut publishing = false;
-        let written = mare_shared::paths::write_atomic_checked(path, &bytes, Some(0o600), || {
-            if token.is_cancelled() {
-                return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "cancelled before publication"));
-            }
-            // Irreversible publication phase; visibility linearizes at rename. Cancellation
-            // after this final admission check cannot promise rollback.
-            publishing = true;
-            Ok(())
-        });
+        let written =
+            mare_shared::paths::write_atomic_checked(path, &bytes, mare_shared::paths::WriteMode::Private, || {
+                if token.is_cancelled() {
+                    return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "cancelled before publication"));
+                }
+                // Irreversible publication phase; visibility linearizes at rename. Cancellation
+                // after this final admission check cannot promise rollback.
+                publishing = true;
+                Ok(())
+            });
         if let Err(error) = written {
             let code = if publishing {
                 StateErrorCode::UnknownState

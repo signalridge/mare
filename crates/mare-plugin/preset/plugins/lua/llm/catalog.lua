@@ -151,7 +151,7 @@ return function(D)
 				end
 				c = { fetched_at = os.time(), providers = trimmed }
 				if mare.mode ~= "child" then
-					pcall(mare.fs.write, mdev_path, mare.json.encode(c), { atomic = true })
+					pcall(mare.fs.write, mdev_path, mare.json.encode(c), { atomic = true, mode = 384 })
 				end
 			elseif not ok or not (r and r.ok) then
 				mare.log("info", "models.dev: " .. tostring(ok and r.status or r))
@@ -229,7 +229,7 @@ return function(D)
 			mare.fs.write(
 				catalog_path(name),
 				mare.json.encode({ fetched_at = os.time(), models = list }),
-				{ atomic = true }
+				{ atomic = true, mode = 384 }
 			)
 		end
 		local added, removed = add_listed(p, list, true)

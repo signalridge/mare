@@ -71,6 +71,19 @@ return function(D)
 		return tostring(err)
 	end
 
+	local function notify_reset(reset_path)
+		if not reset_path then
+			return
+		end
+		local note = ("crash guard state was corrupt and reset (backup: %s); crash counts were cleared"):format(
+			tostring(reset_path)
+		)
+		mare.log("warn", note)
+		if mare.ui and mare.ui.notify then
+			mare.ui.notify(note, "warning")
+		end
+	end
+
 	-- crash-guard marks this process holds (fingerprint -> requests in flight). A clean close
 	-- (dispose: exit, /reload) ends them with `release`: the turn was cut off, mare didn't
 	-- crash, so the next `begin` of the same request must not count one (SPEC §3.6 part four;
@@ -81,9 +94,11 @@ return function(D)
 			local fps = inflight
 			inflight = {}
 			for fp in pairs(fps) do
-				local ok, err = pcall(mare.crash.release, fp)
+				local ok, res = pcall(mare.crash.release, fp)
 				if not ok then
-					mare.log("warn", "crash guard: " .. tostring(err))
+					mare.log("warn", "crash guard: " .. tostring(res))
+				else
+					notify_reset(res)
 				end
 			end
 		end
@@ -291,11 +306,12 @@ return function(D)
 		-- dead process left behind is one crash. Refuse to resend after crash_limit crashes.
 		local fp = llm.fingerprint(nil, nil, req)
 		-- a state directory that can't be written degrades the guard, not every request
-		local guarded, crashes = pcall(mare.crash.begin, fp)
+		local guarded, crashes, reset_path = pcall(mare.crash.begin, fp)
 		if not guarded then
 			mare.log("warn", "crash guard unavailable, request sent unguarded: " .. tostring(crashes))
 			crashes = 0
 		else
+			notify_reset(reset_path)
 			inflight[fp] = (inflight[fp] or 0) + 1
 		end
 		local function ended()
@@ -312,9 +328,11 @@ return function(D)
 			}, "crash_limit")
 			ctx.bus:emit("llm/crash-limit", { crashes = crashes, fingerprint = fp })
 			-- not sent: end the mark (evictable, no extra crash next time) but keep the count
-			local okr, rerr = pcall(mare.crash.release, fp)
+			local okr, rres = pcall(mare.crash.release, fp)
 			if not okr then
-				mare.log("warn", "crash guard: " .. tostring(rerr))
+				mare.log("warn", "crash guard: " .. tostring(rres))
+			else
+				notify_reset(rres)
 			end
 			if guarded then
 				ended()
@@ -568,9 +586,11 @@ return function(D)
 		if guarded then
 			-- the mark stays ours until `finish` is on disk: a close while it is still being
 			-- written releases it (dispose above)
-			local okf, ferr = pcall(mare.crash.finish, fp)
+			local okf, fres = pcall(mare.crash.finish, fp)
 			if not okf then
-				mare.log("warn", "crash guard: " .. tostring(ferr))
+				mare.log("warn", "crash guard: " .. tostring(fres))
+			else
+				notify_reset(fres)
 			end
 			ended()
 		end

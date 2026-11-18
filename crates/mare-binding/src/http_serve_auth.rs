@@ -133,7 +133,7 @@ pub fn ensure_host_token_at(path: &Path) -> Result<String, String> {
         Err(e) => return Err(format!("cannot read token file {}: {e}", path.display())),
     }
     let token = generate_token();
-    mare_shared::paths::write_atomic(path, token.as_bytes(), Some(0o600))
+    mare_shared::paths::write_atomic(path, token.as_bytes(), mare_shared::paths::WriteMode::Private)
         .map_err(|e| format!("cannot write token file {}: {e}", path.display()))?;
     Ok(token)
 }
@@ -143,7 +143,7 @@ pub fn rotate_host_token_at(path: &Path) -> Result<String, String> {
     ensure_private_parent(path)?;
     let _lock = acquire_token_lock(path)?;
     let token = generate_token();
-    mare_shared::paths::write_atomic(path, token.as_bytes(), Some(0o600))
+    mare_shared::paths::write_atomic(path, token.as_bytes(), mare_shared::paths::WriteMode::Private)
         .map_err(|e| format!("cannot write token file {}: {e}", path.display()))?;
     Ok(token)
 }

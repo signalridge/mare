@@ -144,6 +144,103 @@ return LLM:stream({ model = m, messages = { { role = "user", content = { { type 
     .await
 }
 
+#[tokio::test]
+async fn crash_guard_corruption_during_finish_and_release_notifies_user() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        server.route("/anthropic", vec![Resp::sse(fixture("anthropic.sse"))]);
+        let h = provider_host(&mut env, &server, json!({})).await;
+        let guard = env.home.path().join("state/crash-guard.json");
+        h.lua()
+            .globals()
+            .set(
+                "corrupt_guard",
+                h.lua()
+                    .create_function(move |_, ()| std::fs::write(&guard, b"{corrupt").map_err(mlua::Error::external))
+                    .unwrap(),
+            )
+            .unwrap();
+
+        let notes: mlua::Value = h
+            .lua()
+            .load(
+                r#"
+local notes = {}
+mare.ui.notify = function(text, level)
+    notes[#notes + 1] = { text = tostring(text), level = tostring(level) }
+end
+
+local m = assert(LLM:resolve("anthropic/claude-sonnet-5-5"))
+
+-- 1. Corrupt crash-guard.json while a request is in flight -> discovered at `finish`.
+local corrupted = false
+local ok_res = LLM:stream({
+    model = m,
+    session_id = "s-finish",
+    messages = { { role = "user", content = { { type = "text", text = "hi" } } } },
+}, function()
+    if not corrupted then
+        corrupted = true
+        corrupt_guard()
+    end
+end)
+assert(not ok_res.error, tostring(ok_res.error))
+
+-- 2. Corrupt crash-guard.json right before `release` at crash_limit.
+local req_limit = {
+    model = m,
+    session_id = "s-release",
+    messages = { { role = "user", content = { { type = "text", text = "boom" } } } },
+}
+local fp = LLM:fingerprint(req_limit)
+for _ = 1, 3 do mare.crash.begin(fp) end
+local orig_begin = mare.crash.begin
+mare.crash.begin = function(key)
+    local n, r = orig_begin(key)
+    corrupt_guard()
+    return n, r
+end
+local limit_res = LLM:stream(req_limit, function() end)
+mare.crash.begin = orig_begin
+assert(limit_res.error_kind == "crash_limit", tostring(limit_res.error_kind))
+
+-- 3. Direct Lua bindings also return the quarantine backup path on finish and release.
+mare.crash.begin("direct-finish")
+corrupt_guard()
+local finish_backup = mare.crash.finish("direct-finish")
+
+mare.crash.begin("direct-release")
+corrupt_guard()
+local release_backup = mare.crash.release("direct-release")
+
+return {
+    notes = notes,
+    finish_backup = finish_backup,
+    release_backup = release_backup,
+}
+"#,
+            )
+            .eval_async()
+            .await
+            .unwrap();
+        let out = mare_shared::lua::lua_to_json(h.lua(), notes).unwrap();
+        let arr = out["notes"].as_array().expect("notes array");
+        assert_eq!(arr.len(), 2, "both finish and release corruption must notify user: {out}");
+        for (idx, n) in arr.iter().enumerate() {
+            assert_eq!(n["level"], "warning", "note #{idx}: {n}");
+            assert!(
+                n["text"].as_str().unwrap_or("").contains("crash guard state was corrupt and reset"),
+                "note #{idx}: {n}"
+            );
+        }
+        assert!(out["finish_backup"].as_str().is_some_and(|s| s.contains("crash-guard.json.bad-")), "{out}");
+        assert!(out["release_backup"].as_str().is_some_and(|s| s.contains("crash-guard.json.bad-")), "{out}");
+        h.shutdown().await;
+    })
+    .await
+}
+
 /// Error events inside a 200 stream keep their code / type / status (Codex
 /// sse/responses.rs:388-417): a 429 is a retried rate limit, an exhausted quota is final,
 /// response.failed with server_is_overloaded counts against overloaded_retries.

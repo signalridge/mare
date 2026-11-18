@@ -183,10 +183,15 @@ function Process:kill(sig) end
 
 ---@class mare.proc
 mare.proc = {}
---- Whether a process with `pid` currently exists.
+--- Whether a process with `pid` currently exists (and matches `start_time` if both are known).
 ---@param pid integer
+---@param start_time? integer
 ---@return boolean
-function mare.proc.alive(pid) end
+function mare.proc.alive(pid, start_time) end
+--- Start time token of `pid` (defaults to the current process), or nil when unavailable.
+---@param pid? integer
+---@return integer?
+function mare.proc.start_time(pid) end
 --- Write or append to a spill file the caller keeps: `<state>/spill/<prefix>-*.log`, the caller
 --- naming its own prefix (`[a-z0-9-]+`, e.g. "bash"). Any other path or prefix is refused.
 ---@param prefix string

@@ -206,7 +206,7 @@ return {
 					mare.fs.write,
 					cache_path(name),
 					mare.json.encode_strict({ version = 2, tools = tools }),
-					{ atomic = true }
+					{ atomic = true, mode = 384 }
 				)
 			end
 		end

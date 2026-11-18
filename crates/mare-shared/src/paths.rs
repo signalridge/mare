@@ -154,15 +154,34 @@ pub fn temp_sibling(path: &std::path::Path) -> std::path::PathBuf {
     dir.join(format!(".{name}.{:016x}.tmp", h.finish()))
 }
 
+/// File permissions for [`write_atomic`] / [`write_atomic_checked`].
+/// No implicit platform default: callers must declare whether the file is private or shared.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WriteMode {
+    /// Owner-only (`0o600` on Unix; private DACL on Windows).
+    Private,
+    /// Shared (`0o644` on Unix; default ACL on Windows), e.g. project-checked-in files.
+    Shared,
+}
+
+impl WriteMode {
+    #[cfg(unix)]
+    const fn unix_mode(self) -> u32 {
+        match self {
+            Self::Private => 0o600,
+            Self::Shared => 0o644,
+        }
+    }
+}
+
 /// Replace `path` with `bytes` atomically and durably (SPEC §3.6): a random-named temp file in
 /// the same directory, created exclusively (`create_new`) with its final `mode` from the start
 /// (Unix; no window where a secret sits at umask permissions), written, fsynced, renamed over
 /// `path` (retrying Windows sharing violations), then the directory fsynced. Readers see the old
-/// or the new contents, never a mix; a failed write leaves no temp file behind. `mode = None`:
-/// the platform default (0666 minus umask). On Windows a private mode (no group/other bits)
-/// creates the temp file with the private DACL of [`crate::private`]. The directory must already
-/// exist.
-pub fn write_atomic(path: &std::path::Path, bytes: &[u8], mode: Option<u32>) -> std::io::Result<()> {
+/// or the new contents, never a mix; a failed write leaves no temp file behind. On Windows
+/// [`WriteMode::Private`] creates the temp file with the private DACL of [`crate::private`]. The
+/// directory must already exist.
+pub fn write_atomic(path: &std::path::Path, bytes: &[u8], mode: WriteMode) -> std::io::Result<()> {
     write_atomic_checked(path, bytes, mode, || Ok(()))
 }
 
@@ -172,7 +191,7 @@ pub fn write_atomic(path: &std::path::Path, bytes: &[u8], mode: Option<u32>) -> 
 pub fn write_atomic_checked(
     path: &std::path::Path,
     bytes: &[u8],
-    mode: Option<u32>,
+    mode: WriteMode,
     before_publish: impl FnOnce() -> std::io::Result<()>,
 ) -> std::io::Result<()> {
     use std::io::Write;
@@ -182,14 +201,13 @@ pub fn write_atomic_checked(
         let mut o = std::fs::OpenOptions::new();
         o.write(true).create_new(true);
         #[cfg(unix)]
-        if let Some(m) = mode {
+        {
             use std::os::unix::fs::OpenOptionsExt;
-            o.mode(m);
+            o.mode(mode.unix_mode());
         }
-        // Windows has no mode bits: a private mode (no group/other bits) means a private DACL,
-        // set when the file is created
+        // Windows has no mode bits: Private means a private DACL, set when the file is created
         #[cfg(windows)]
-        let opened = if mode.is_some_and(|m| m & 0o077 == 0) { crate::private::create_new(&tmp) } else { o.open(&tmp) };
+        let opened = if matches!(mode, WriteMode::Private) { crate::private::create_new(&tmp) } else { o.open(&tmp) };
         #[cfg(not(windows))]
         let opened = o.open(&tmp);
         match opened {
@@ -203,9 +221,9 @@ pub fn write_atomic_checked(
     let res = (|| {
         // the umask can only have narrowed the creation mode; make it exact
         #[cfg(unix)]
-        if let Some(m) = mode {
+        {
             use std::os::unix::fs::PermissionsExt;
-            f.set_permissions(std::fs::Permissions::from_mode(m))?;
+            f.set_permissions(std::fs::Permissions::from_mode(mode.unix_mode()))?;
         }
         f.write_all(bytes)?;
         f.sync_all()?;
@@ -236,9 +254,14 @@ mod tests {
     fn write_atomic_replaces_and_leaves_no_temp() {
         let d = tempfile::tempdir().unwrap();
         let p = d.path().join("f.json");
-        write_atomic(&p, b"one", None).unwrap();
-        write_atomic(&p, b"two", None).unwrap();
+        write_atomic(&p, b"one", WriteMode::Shared).unwrap();
+        write_atomic(&p, b"two", WriteMode::Shared).unwrap();
         assert_eq!(std::fs::read(&p).unwrap(), b"two");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o644);
+        }
         assert!(temps(d.path()).is_empty());
     }
 
@@ -259,7 +282,7 @@ mod tests {
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
         #[cfg(windows)]
         assert!(crate::private::check(&p).is_err(), "the old file is readable by everyone");
-        write_atomic(&p, b"token", Some(0o600)).unwrap();
+        write_atomic(&p, b"token", WriteMode::Private).unwrap();
         #[cfg(unix)]
         assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o600);
         #[cfg(windows)]
@@ -293,7 +316,7 @@ mod tests {
         };
         let big = vec![b'x'; 256 * 1024];
         for _ in 0..40 {
-            write_atomic(&p, &big, Some(0o600)).unwrap();
+            write_atomic(&p, &big, WriteMode::Private).unwrap();
         }
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
         let _ = watcher.join().unwrap();
@@ -309,10 +332,10 @@ mod tests {
         // the target is a non-empty directory: the rename fails after the temp was written
         let p = d.path().join("dir");
         std::fs::create_dir_all(p.join("inner")).unwrap();
-        assert!(write_atomic(&p, b"x", Some(0o600)).is_err());
+        assert!(write_atomic(&p, b"x", WriteMode::Private).is_err());
         assert!(temps(d.path()).is_empty(), "{:?}", temps(d.path()));
         // a missing directory fails before anything is created
-        assert!(write_atomic(&d.path().join("nope/f"), b"x", None).is_err());
+        assert!(write_atomic(&d.path().join("nope/f"), b"x", WriteMode::Shared).is_err());
     }
 
     /// Concurrent writers of distinct, large payloads: every read sees one whole payload.
@@ -320,7 +343,7 @@ mod tests {
     fn write_atomic_concurrent_writers_never_tear() {
         let d = tempfile::tempdir().unwrap();
         let p = d.path().join("shared");
-        write_atomic(&p, &vec![b'a'; 64 * 1024], None).unwrap();
+        write_atomic(&p, &vec![b'a'; 64 * 1024], WriteMode::Shared).unwrap();
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let reader = {
             let (p, stop) = (p.clone(), stop.clone());
@@ -341,7 +364,7 @@ mod tests {
                 let p = p.clone();
                 std::thread::spawn(move || {
                     for _ in 0..10 {
-                        write_atomic(&p, &vec![b'b' + i; 64 * 1024], None).unwrap();
+                        write_atomic(&p, &vec![b'b' + i; 64 * 1024], WriteMode::Shared).unwrap();
                     }
                 })
             })

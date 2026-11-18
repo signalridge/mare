@@ -7,7 +7,7 @@ async fn interrupted_turn_continues_without_a_new_prompt() {
     local(async {
         let env = TestEnv::new().await;
         env.write_session("2026-01-01T00-00-00_test.jsonl", &[msg("u1", None, "user", "do the thing")]);
-        let h = env.host().resume().build().await;
+        let h = env.host().faux(json!([])).resume().build().await;
         assert_eq!(h.state().await["message_count"], 1);
         let res = h.continue_turn().await.unwrap();
         assert!(res["error"].is_null(), "{res}");

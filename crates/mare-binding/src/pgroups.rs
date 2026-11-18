@@ -71,7 +71,7 @@ mod imp {
         if std::fs::create_dir_all(dir).is_err() {
             return;
         }
-        let _ = mare_shared::paths::write_atomic(&path, text.as_bytes(), Some(0o600));
+        let _ = mare_shared::paths::write_atomic(&path, text.as_bytes(), mare_shared::paths::WriteMode::Private);
     }
 
     pub fn set(pgid: u32, live: bool) {

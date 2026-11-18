@@ -95,6 +95,7 @@ pub async fn run(cwd: &Path, trusted: bool, fix: bool, json: bool) -> Result<i32
         "output written to mare's stdout/stderr (plugins, libraries, child processes) is captured above the input box; programs that write to the terminal device directly can still disturb the screen",
     );
     check_sessions(&mut r);
+    check_crash_guard(&mut r);
 
     // runtime dir
     match mare_plugin::runtime::ensure() {
@@ -305,6 +306,24 @@ fn check_sessions(r: &mut Report) {
         );
     }
     session_index(r, &root);
+}
+
+fn check_crash_guard(r: &mut Report) {
+    check_crash_guard_in(r, &mare_shared::paths::state_dir());
+}
+
+fn check_crash_guard_in(r: &mut Report, state_dir: &Path) {
+    let backups = mare_binding::crashguard::quarantined_backups(state_dir);
+    if !backups.is_empty() {
+        let names: Vec<_> =
+            backups.iter().map(|p| p.file_name().unwrap_or_default().to_string_lossy().into_owned()).collect();
+        r.check(
+            false,
+            true,
+            "crash guard",
+            &format!("corrupt crash-guard.json was quarantined and crash counts reset: {}", names.join(", ")),
+        );
+    }
 }
 
 async fn check_plugins(r: &mut Report, cwd: &Path, trusted: bool) -> Result<()> {
@@ -585,5 +604,27 @@ fn visit_session_jsonl(root: &Path, visit: &mut impl FnMut(std::path::PathBuf)) 
                 visit(path);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn check_crash_guard_reports_quarantined_backups() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut clean = Report { failures: 0, color: false, json: Some(Vec::new()) };
+        check_crash_guard_in(&mut clean, dir.path());
+        assert!(clean.json.as_ref().unwrap().is_empty());
+
+        std::fs::write(dir.path().join("crash-guard.json.bad-0000000000001"), b"{bad").unwrap();
+        let mut warned = Report { failures: 0, color: false, json: Some(Vec::new()) };
+        check_crash_guard_in(&mut warned, dir.path());
+        let rows = warned.json.as_ref().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["name"], "crash guard");
+        assert_eq!(rows[0]["warn"], true);
+        assert!(rows[0]["detail"].as_str().unwrap().contains("crash-guard.json.bad-0000000000001"));
     }
 }

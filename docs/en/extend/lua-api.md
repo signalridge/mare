@@ -885,7 +885,8 @@ Defined in `types/mare/proc.lua`.
 | `mare.proc.powershell()` | PowerShell 7 (pwsh) or Windows PowerShell with `-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command`; Windows only. |
 | `mare.proc.wsl_path(p)` | `C:\x\y` → `/mnt/c/x/y` (default WSL mount root only); nil for other paths. |
 | `mare.proc.windows_path(p)` | `/mnt/c/x/y` → `C:\x\y`; nil outside `/mnt/<drive>`. |
-| `mare.proc.alive(pid)` | Whether a process with `pid` currently exists. |
+| `mare.proc.alive(pid, start_time)` | Whether a process with `pid` currently exists (and matches `start_time` if both are known). |
+| `mare.proc.start_time(pid)` | Start time token of `pid` (defaults to the current process), or nil when unavailable. |
 | `mare.proc.spill_write(prefix, path, data, append)` | Write or append to a spill file the caller keeps: `<state>/spill/<prefix>-*.log`, the caller naming its own prefix (`[a-z0-9-]+`, e.g. "bash"). Any other path or prefix is refused. |
 | `mare.proc.spill_remove(prefix, path)` | Remove a spill file the caller keeps (`<state>/spill/<prefix>-*.log`). |
 | `mare.proc.env(opts)` | Scrubbed parent environment inherited by spawned children. |

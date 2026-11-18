@@ -44,15 +44,29 @@ return function(path, bump_policy_revision)
 		return st and (tostring(st.size) .. ":" .. tostring(st.mtime)) or "missing"
 	end
 
-	--- the file's document: {} when missing or empty; nil, err when it isn't a JSON object
+	--- the file's document: {} when missing or empty; nil, err when corrupt or unsupported version
 	local function load()
-		local text = mare.fs.read(path)
-		if text == nil or not text:match("%S") then
+		if not mare.fs.exists(path) then
 			return {}
 		end
-		local doc = mare.json.decode(text)
-		if type(doc) ~= "table" then
+		local text, rerr = mare.fs.read(path)
+		if text == nil then
+			return nil, path .. ": " .. tostring(rerr or "read failed")
+		end
+		if not text:match("%S") then
+			return {}
+		end
+		local ok, doc = pcall(mare.json.decode, text)
+		if not ok or type(doc) ~= "table" or #doc > 0 then
 			return nil, path .. " is corrupt (not a JSON object): not overwritten"
+		end
+		if doc.version ~= VERSION then
+			return nil,
+				("%s has unsupported version %s (expected %d): not overwritten"):format(
+					path,
+					tostring(doc.version),
+					VERSION
+				)
 		end
 		return doc
 	end
@@ -104,7 +118,7 @@ return function(path, bump_policy_revision)
 				rules[#rules + 1] = rule
 			end
 			doc.rules = mare.json.array(rules)
-			doc.version = math.max(tonumber(doc.version) or 0, VERSION)
+			doc.version = VERSION
 			local w, we = mare.fs.write(path, mare.json.encode(doc, { pretty = true }), { atomic = true, mode = 384 })
 			if not w then
 				return nil, we

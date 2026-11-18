@@ -112,6 +112,52 @@ pub fn alive(pid: u32) -> bool {
     }
 }
 
+/// Process start time token for PID-reuse detection (clock ticks since boot on Linux, µs since
+/// epoch on macOS). Returns `None` when unavailable or unsupported.
+pub fn start_time(pid: u32) -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        let after_comm = stat.rfind(')')?;
+        // Field 2 is `(comm)`; fields after `)` start at field 3 (state), so field 22 (`starttime`)
+        // is at 0-based index 19.
+        stat[after_comm + 1..].split_whitespace().nth(19)?.parse::<u64>().ok()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+        let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+        let n = unsafe {
+            libc::proc_pidinfo(
+                pid as libc::c_int,
+                libc::PROC_PIDTBSDINFO,
+                0,
+                &mut info as *mut _ as *mut libc::c_void,
+                size,
+            )
+        };
+        (n == size).then(|| info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
+/// Whether `pid` is still running and (when both `expected_start` and the OS start time are
+/// available) matches `expected_start`. Prevents deleting files of a newly-spawned process that
+/// reused an old PID.
+pub fn alive_with_start_time(pid: u32, expected_start: Option<u64>) -> bool {
+    if !alive(pid) {
+        return false;
+    }
+    match (expected_start, start_time(pid)) {
+        (Some(expected), Some(actual)) => actual == expected,
+        _ => true,
+    }
+}
+
 fn remove_entry_in(d: &Path, pid: u32) {
     let _ = std::fs::remove_file(d.join(format!("{pid}.json")));
     let _ = std::fs::remove_file(d.join(format!("{pid}.sock")));
@@ -154,7 +200,7 @@ pub fn write_self(entry: &Value) -> std::io::Result<()> {
     // never write a registry file into a directory that isn't ours and private
     ensure_dir()?;
     // 0600 from creation: never readable by others, not even between write and chmod
-    mare_shared::paths::write_atomic(&p, &serde_json::to_vec_pretty(entry)?, Some(0o600))?;
+    mare_shared::paths::write_atomic(&p, &serde_json::to_vec_pretty(entry)?, mare_shared::paths::WriteMode::Private)?;
     *SELF.lock().unwrap() = Some(entry.clone());
     Ok(())
 }
@@ -337,5 +383,17 @@ mod tests {
         std::fs::write(d.path().join(format!("{me}.json")), newer).unwrap();
         let l = list_in(d.path());
         assert_eq!((l[0]["future"].as_bool(), &l[0]["plugins"]["x"]["y"]), (Some(true), &serde_json::json!([1])));
+    }
+
+    #[test]
+    fn alive_with_start_time_detects_pid_reuse() {
+        let me = std::process::id();
+        assert!(alive_with_start_time(me, None));
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            let st = start_time(me).expect("current process has start time");
+            assert!(alive_with_start_time(me, Some(st)));
+            assert!(!alive_with_start_time(me, Some(st ^ 1)), "mismatched start time means reused pid");
+        }
     }
 }

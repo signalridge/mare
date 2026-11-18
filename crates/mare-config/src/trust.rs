@@ -5,9 +5,11 @@ use std::path::Path;
 
 use anyhow::Result;
 
-/// trust.json format version. v1: `{version, decisions: {path: bool}}`; the pre-version file was
-/// a flat `{path: bool}` map and is read as v0. Unknown top-level fields are kept on rewrite.
+/// trust.json format version. v1: `{version, decisions: {path: bool}}`. Unknown top-level
+/// fields are kept on rewrite.
 const VERSION: u64 = 1;
+const LOCK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+const LOCK_POLL: std::time::Duration = std::time::Duration::from_millis(15);
 
 /// The whole file (unknown fields kept) and its decisions.
 fn load_file_at(
@@ -24,35 +26,45 @@ fn load_file_at(
         serde_json::Value::Object(m) => m,
         _ => anyhow::bail!("{} is corrupt (expected JSON object)", p.display()),
     };
-    if let Some(version) = raw.get("version") {
-        if version.as_u64() != Some(VERSION) {
-            anyhow::bail!("{} is corrupt (unsupported version)", p.display());
-        }
-        let d = match raw.get("decisions") {
-            Some(serde_json::Value::Object(m)) => m.clone(),
-            _ => anyhow::bail!("{} is corrupt (expected 'decisions' object)", p.display()),
-        };
-        if d.values().any(|v| !v.is_boolean()) {
-            anyhow::bail!("{} is corrupt (expected boolean decisions)", p.display());
-        }
-        Ok((raw, d))
-    } else {
-        // v0: every entry is a boolean decision
-        if raw.values().any(|v| !v.is_boolean()) {
-            anyhow::bail!("{} is corrupt (expected boolean decisions)", p.display());
-        }
-        Ok((serde_json::Map::new(), raw))
+    let Some(version) = raw.get("version").and_then(|v| v.as_u64()) else {
+        anyhow::bail!("{} is corrupt (missing or invalid version)", p.display());
+    };
+    if version != VERSION {
+        anyhow::bail!("{} is corrupt (unsupported version {version})", p.display());
     }
+    let d = match raw.get("decisions") {
+        Some(serde_json::Value::Object(m)) => m.clone(),
+        _ => anyhow::bail!("{} is corrupt (expected 'decisions' object)", p.display()),
+    };
+    if d.values().any(|v| !v.is_boolean()) {
+        anyhow::bail!("{} is corrupt (expected boolean decisions)", p.display());
+    }
+    Ok((raw, d))
 }
 
 fn lock_file(p: &Path) -> Result<std::fs::File> {
+    lock_file_with_timeout(p, LOCK_TIMEOUT)
+}
+
+fn lock_file_with_timeout(p: &Path, timeout: std::time::Duration) -> Result<std::fs::File> {
     let lp = p.with_file_name("trust.json.lock");
     if let Some(dir) = lp.parent().filter(|d| !d.as_os_str().is_empty()) {
         mare_shared::private::create_dir_all(dir)?;
     }
     let f = mare_shared::private::open(std::fs::OpenOptions::new().write(true).create(true).truncate(false), &lp)?;
-    f.lock()?;
-    Ok(f)
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        match f.try_lock() {
+            Ok(()) => return Ok(f),
+            Err(std::fs::TryLockError::WouldBlock) => {
+                if std::time::Instant::now() >= deadline {
+                    anyhow::bail!("timed out waiting for lock {}", lp.display());
+                }
+                std::thread::sleep(LOCK_POLL);
+            }
+            Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
+        }
+    }
 }
 
 fn key(cwd: &Path) -> String {
@@ -95,7 +107,7 @@ fn set_at(p: &Path, cwd: &Path, trusted: bool) -> Result<()> {
     file.insert("version".into(), VERSION.into());
     file.insert("decisions".into(), serde_json::Value::Object(t));
     let json = serde_json::to_string_pretty(&file)? + "\n";
-    mare_shared::paths::write_atomic(p, json.as_bytes(), Some(0o600))?;
+    mare_shared::paths::write_atomic(p, json.as_bytes(), mare_shared::paths::WriteMode::Private)?;
     Ok(())
 }
 
@@ -489,7 +501,7 @@ mod tests {
         set(&repo, false).unwrap();
         assert_eq!(resolve_with(&repo.join("src"), true, None).source, Source::Saved, "answered once: never again");
 
-        // trust.json is versioned, written atomically, keeps unknown fields and reads the flat v0
+        // trust.json is versioned, written atomically, keeps unknown fields and rejects unversioned files
         let p = mare_shared::paths::trust_file();
         let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
         assert_eq!(v["version"], 1, "{v}");
@@ -502,7 +514,20 @@ mod tests {
         assert_eq!(v["extra"], 1, "unknown fields are kept");
         let flat = serde_json::json!({ key(&plain): false });
         std::fs::write(&p, flat.to_string()).unwrap();
-        assert_eq!(decision(&plain), Some(false), "the flat v0 file is still read");
+        assert_eq!(decision(&plain), None, "unversioned file is rejected and fails closed");
+    }
+
+    #[test]
+    fn lock_times_out_when_held_elsewhere() {
+        let dir = tempfile::tempdir().unwrap();
+        let trust_path = dir.path().join("state/trust.json");
+        let lp = trust_path.with_file_name("trust.json.lock");
+        std::fs::create_dir_all(lp.parent().unwrap()).unwrap();
+        let holder = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&lp).unwrap();
+        holder.lock().unwrap();
+        let err = lock_file_with_timeout(&trust_path, std::time::Duration::from_millis(50)).unwrap_err();
+        assert!(err.to_string().contains("timed out waiting for lock"), "{err}");
+        holder.unlock().unwrap();
     }
 
     /// A git repo under the user's home: neither the user-level `~/.agents/skills` nor an

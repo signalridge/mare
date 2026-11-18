@@ -72,7 +72,8 @@ fn lock(path: &Path) -> Result<std::fs::File, String> {
 pub fn write_atomic(path: &Path, value: &serde_json::Value) -> Result<(), String> {
     let mut text = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
     text.push('\n');
-    mare_shared::paths::write_atomic(path, text.as_bytes(), Some(0o600)).map_err(|e| format!("{}: {e}", path.display()))
+    mare_shared::paths::write_atomic(path, text.as_bytes(), mare_shared::paths::WriteMode::Private)
+        .map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// Keep a copy of a corrupt file next to it (once per distinct content) and say where.

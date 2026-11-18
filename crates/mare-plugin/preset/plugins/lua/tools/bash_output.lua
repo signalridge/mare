@@ -5,16 +5,18 @@ return function(D)
 	local MAX_LINES, MAX_BYTES = cfg.max_lines, cfg.max_bytes
 	local coded_failure = D.pipeline.coded_failure
 
-	-- spill files carry the owning pid; files of processes that no longer exist are leftovers
-	-- of a crash and are removed at startup (SPEC §8.1 part three; mare's own — no reference
-	-- project cleans these up)
+	-- spill files carry the owning pid and start time; files of processes that no longer exist are
+	-- leftovers of a crash and are removed at startup (SPEC §8.1 part three; mare's own — no
+	-- reference project cleans these up)
 	-- the shell tool's spill files are `<state>/spill/bash-*.log` (mare.proc.spill_* take the prefix)
 	local SPILL = "bash"
+	local own_start = mare.proc.start_time and mare.proc.start_time()
 	local function new_spill()
-		return ("%s/spill/%s-%d-%s-%s.log"):format(
+		local tag = own_start and ("%d-s%d"):format(mare.pid or 0, own_start) or tostring(mare.pid or 0)
+		return ("%s/spill/%s-%s-%s-%s.log"):format(
 			mare.paths.state,
 			SPILL,
-			mare.pid or 0,
+			tag,
 			mare.date("%Y%m%d-%H%M%S"),
 			mare.crypto.random_hex(3)
 		)
@@ -27,9 +29,14 @@ return function(D)
 		end
 		for _, e in ipairs(entries) do
 			local name = type(e) == "table" and e.name or e
-			local pid = type(name) == "string" and tonumber(string.match(name, "^%a+%-(%d+)%-"))
-			if pid and pid ~= mare.pid and not mare.proc.alive(pid) then
-				pcall(mare.fs.remove, dir .. "/" .. name)
+			if type(name) == "string" then
+				local pid_s, start_s = string.match(name, "^%a+%-(%d+)%-s(%d+)%-")
+				local pid = tonumber(pid_s) or tonumber(string.match(name, "^%a+%-(%d+)%-"))
+				local start = tonumber(start_s)
+				local is_self = pid == mare.pid and (not start or not own_start or start == own_start)
+				if pid and not is_self and not mare.proc.alive(pid, start) then
+					pcall(mare.fs.remove, dir .. "/" .. name)
+				end
 			end
 		end
 	end

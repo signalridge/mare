@@ -119,9 +119,10 @@ fn final_atomic_checkpoint_preserves_old_value_and_cleans_temp() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("namespace.json");
     std::fs::write(&file, "old").unwrap();
-    let result = mare_shared::paths::write_atomic_checked(&file, b"new", Some(0o600), || {
-        Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "cancel"))
-    });
+    let result =
+        mare_shared::paths::write_atomic_checked(&file, b"new", mare_shared::paths::WriteMode::Private, || {
+            Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "cancel"))
+        });
     assert!(result.is_err());
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "old");
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);

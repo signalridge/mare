@@ -118,7 +118,7 @@ pub(crate) fn write_committed_prefix(path: &Path, file: &File, len: u64) -> std:
     marker.extend_from_slice(&lock.0.to_le_bytes());
     marker.extend_from_slice(&lock.1.to_le_bytes());
     marker.extend_from_slice(&lock.2.to_le_bytes());
-    mare_shared::paths::write_atomic(&commit_path(path), &marker, Some(0o600))
+    mare_shared::paths::write_atomic(&commit_path(path), &marker, mare_shared::paths::WriteMode::Private)
 }
 
 fn clear_rollback_marker(path: &Path) -> std::io::Result<()> {
@@ -163,7 +163,11 @@ impl LockGuard {
         marker.extend_from_slice(&dev.to_le_bytes());
         marker.extend_from_slice(&ino.to_le_bytes());
         marker.extend_from_slice(&offset.to_le_bytes());
-        mare_shared::paths::write_atomic(&rollback_path(session_path), &marker, Some(0o600))?;
+        mare_shared::paths::write_atomic(
+            &rollback_path(session_path),
+            &marker,
+            mare_shared::paths::WriteMode::Private,
+        )?;
 
         let next = self
             ._file

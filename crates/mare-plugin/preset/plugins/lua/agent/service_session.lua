@@ -112,10 +112,21 @@ return function(S)
 		local prev = math.floor(tonumber(rec.attempt) or 0)
 		local clean = type(opts) == "table" and opts.clean == true
 		local attempt = clean and prev or prev + 1
+		local function notify_reset(ok, reset_path)
+			if ok and reset_path then
+				local note = ("crash guard state was corrupt and reset (backup: %s); crash counts were cleared"):format(
+					tostring(reset_path)
+				)
+				mare.log("warn", note)
+				if mare.ui and mare.ui.notify then
+					mare.ui.notify(note, "warning")
+				end
+			end
+		end
 		if clean then
 			-- the session closed cleanly: a crash-guard mark still left for this request is no
 			-- crash (the next begin must not count one); earlier real crashes keep their count
-			pcall(mare.crash.release, "req:" .. rec.request_id)
+			notify_reset(pcall(mare.crash.release, "req:" .. rec.request_id))
 		end
 		local ok, err = persist({
 			kind = "request-aborted",
@@ -127,7 +138,7 @@ return function(S)
 		end
 		if attempt > cfg.request_retries then
 			A.resume_request = nil
-			pcall(mare.crash.finish, "req:" .. rec.request_id)
+			notify_reset(pcall(mare.crash.finish, "req:" .. rec.request_id))
 			ctx.bus:emit("agent/notice", {
 				level = "warning",
 				text = ("the last request was interrupted %d times; not retried automatically — /continue or a new prompt"):format(

@@ -10,15 +10,18 @@ mare.crash = {}
 ---@async
 ---@param fingerprint string
 ---@return integer crashes so far
+---@return string? quarantined_backup path when a corrupt state file was quarantined and reset
 function mare.crash.begin(fingerprint) end
 --- The attempt ended normally: the entry ends (kept, evictable) and its count is cleared.
 ---@async
 ---@param fingerprint string
+---@return string? quarantined_backup path when a corrupt state file was quarantined and reset
 function mare.crash.finish(fingerprint) end
 --- The request was refused, not sent (crash limit): the entry ends (evictable) but keeps its
 --- count, so the same request stays refused and the refusal is not counted as another crash.
 ---@async
 ---@param fingerprint string
+---@return string? quarantined_backup path when a corrupt state file was quarantined and reset
 function mare.crash.release(fingerprint) end
 
 ---@async

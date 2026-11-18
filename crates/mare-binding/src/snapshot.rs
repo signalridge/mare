@@ -200,7 +200,7 @@ fn put_blob(dir: &Path, bytes: &[u8]) -> std::io::Result<(String, bool)> {
     if target.exists() {
         return Ok((h, false));
     }
-    mare_shared::paths::write_atomic(&target, bytes, Some(0o600)).map(|_| (h, true))
+    mare_shared::paths::write_atomic(&target, bytes, mare_shared::paths::WriteMode::Private).map(|_| (h, true))
 }
 
 fn read_index(dir: &Path) -> Vec<J> {
@@ -307,7 +307,11 @@ fn cap_records(dir: &Path, idx: &[J], order: &[String]) {
         buf.push_str(&r.to_string());
         buf.push('\n');
     }
-    if let Err(e) = mare_shared::paths::write_atomic(&dir.join("index.jsonl"), buf.as_bytes(), Some(0o600)) {
+    if let Err(e) = mare_shared::paths::write_atomic(
+        &dir.join("index.jsonl"),
+        buf.as_bytes(),
+        mare_shared::paths::WriteMode::Private,
+    ) {
         tracing::warn!("snapshot journal: index not trimmed: {e}");
     }
 }

@@ -89,7 +89,16 @@ end
 local function finish_prompt(s, text, opts, turn_id)
 	-- a new prompt abandons an interrupted request: it won't be retried, its crash mark ends
 	if s.A.resume_request then
-		pcall(mare.crash.finish, "req:" .. s.A.resume_request.id)
+		local okc, reset_path = pcall(mare.crash.finish, "req:" .. s.A.resume_request.id)
+		if okc and reset_path then
+			local note = ("crash guard state was corrupt and reset (backup: %s); crash counts were cleared"):format(
+				tostring(reset_path)
+			)
+			mare.log("warn", note)
+			if mare.ui and mare.ui.notify then
+				mare.ui.notify(note, "warning")
+			end
+		end
 		s.A.resume_request = nil
 	end
 	local ok, res = pcall(function()
