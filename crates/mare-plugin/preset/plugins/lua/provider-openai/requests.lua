@@ -783,7 +783,7 @@ return function(D)
 		oauth_label = "ChatGPT",
 		revoke = revoke,
 		hosted_tools = OPENAI_HOSTED_TOOLS,
-		model_defaults = { ["*"] = { edit_tool = "apply_patch" } },
+		model_defaults = { ["*"] = { edit_tool = "apply_patch", gpt_rules = true } },
 		list_models = function()
 			if use_oauth() then
 				return list_models_codex()
@@ -985,10 +985,7 @@ return function(D)
 				tool_id_policy = { max = 64 },
 				default_reasoning = pc.reasoning ~= false,
 				hosted_tools = hosted,
-				model_defaults = {
-					["*gpt*"] = { edit_tool = "apply_patch" },
-					["*codex*"] = { edit_tool = "apply_patch" },
-				},
+				model_defaults = require("mare_lib").APPLY_PATCH_MODEL_DEFAULTS,
 				is_configured = function()
 					return llm:has_api_key(name, envs)
 				end,

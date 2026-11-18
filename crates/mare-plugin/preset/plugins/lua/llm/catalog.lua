@@ -11,20 +11,6 @@ return function(D)
 		if p and p.defer_loading == true and m.defer_loading == nil then
 			m.defer_loading = true
 		end
-		if p and type(p.model_defaults) == "table" then
-			-- apply from most specific (last) to least specific for fields left unset on the model
-			local matches = D.matching_model_globs(p.model_defaults, m, true)
-			for i = #matches, 1, -1 do
-				local defaults = matches[i].value
-				if type(defaults) == "table" then
-					for k, v in pairs(defaults) do
-						if m[k] == nil then
-							m[k] = v
-						end
-					end
-				end
-			end
-		end
 		local o = overrides[m.ref]
 		if o then
 			for k, v in pairs(o) do

@@ -53,12 +53,13 @@ return {
 	-- transition-layer listeners (§14.12 ①)
 	inject = { "tools", "bus" },
 	apply = function(ctx)
+		local root_ctx = ctx
 		local tools = ctx.tools
 
 		-- usage guide as a system-prompt section, only for models that use apply_patch (GPT family)
 		-- registered while the optional `context` service is up (a child fiber on the cordis tree)
-		ctx:inject({ "context" }, function(ctx)
-			ctx.context:section({
+		ctx:inject({ "context" }, function(cctx)
+			cctx.context:section({
 				name = "apply_patch",
 				order = 150,
 				text = DESCRIPTION,
@@ -66,8 +67,9 @@ return {
 					return tools:edit_mode(model) == "apply_patch"
 				end,
 			})
-			-- GPT family: a few rules from Codex's base prompt (codex-rs/core, Apache-2.0)
-			ctx.context:section({
+			-- GPT family: a few rules from Codex's base prompt (codex-rs/core, Apache-2.0); scoped
+			-- to GPT/Codex declarations via `gpt_rules` so non-GPT `apply_patch` models omit them
+			cctx.context:section({
 				name = "gpt_rules",
 				order = 210,
 				-- excerpts from Codex core/gpt_5_codex_prompt.md (General, Editing constraints, final
@@ -89,7 +91,14 @@ return {
 					"- Don't dump large files you wrote; summarize what changed and suggest next steps (tests, build) when relevant.",
 				}, "\n"),
 				when = function(model)
-					return tools:edit_mode(model) == "apply_patch"
+					if not model then
+						return false
+					end
+					if model.gpt_rules ~= nil then
+						return model.gpt_rules == true
+					end
+					local llm = root_ctx:get("llm")
+					return llm ~= nil and llm:model_default(model, "gpt_rules") == true
 				end,
 			})
 		end)

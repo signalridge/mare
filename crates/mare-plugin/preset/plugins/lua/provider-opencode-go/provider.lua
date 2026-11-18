@@ -213,10 +213,7 @@ return function(D)
 		routes = configured,
 		model_routes = cfg.model_routes,
 		models_dev_routes = cfg.models_dev_routes == true,
-		model_defaults = {
-			["*gpt*"] = { edit_tool = "apply_patch" },
-			["*codex*"] = { edit_tool = "apply_patch" },
-		},
+		model_defaults = require("mare_lib").APPLY_PATCH_MODEL_DEFAULTS,
 		unavailable_for = unavailable_for,
 		stream = stream,
 		errors = {

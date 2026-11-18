@@ -331,4 +331,7 @@ function M.project_file(rel) end
 ---@return string|nil
 function M.resolve_project_dir(entry) end
 
+---@type table<string, table>
+M.APPLY_PATCH_MODEL_DEFAULTS = {}
+
 return M

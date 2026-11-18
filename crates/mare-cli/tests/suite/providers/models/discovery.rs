@@ -615,9 +615,10 @@ async fn declared_aliases_and_model_defaults_work_through_provider_declarations(
         let mut env = TestEnv::new().await;
         let server = MockServer::start().await;
         let h = provider_host(&mut env, &server, json!({})).await;
+        expose(&h);
         global(&h, "T", h.service_table("tools").unwrap());
 
-        let (sonnet, opus, haiku, custom_alias, oa_mode, adhoc_gpt_mode, custom_patch_mode): (
+        let (sonnet, opus, haiku, custom_alias, oa_mode, adhoc_gpt_mode, custom_patch_mode, gpt_rules_ok): (
             String,
             String,
             String,
@@ -625,6 +626,7 @@ async fn declared_aliases_and_model_defaults_work_through_provider_declarations(
             String,
             String,
             String,
+            bool,
         ) = eval(
             &h,
             r#"
@@ -648,10 +650,19 @@ local o = assert(LLM:alias_target("opus"))
 local hk = assert(LLM:alias_target("haiku"))
 local ca = assert(LLM:alias_target("fast_decl")) .. "|" .. assert(LLM:alias_target("family_decl"))
 local oa_m = T:edit_mode(assert(LLM:resolve("openai/gpt-6.1-terra")))
-local adhoc_m = T:edit_mode({ id = "gpt-5.5", provider = "openai", ref = "openai/gpt-5.5" })
-local custom_m = T:edit_mode(assert(LLM:resolve("decl-prov/alpha-patch-2")))
+local adhoc_gpt = { id = "gpt-5.5", provider = "openai", ref = "openai/gpt-5.5" }
+local adhoc_m = T:edit_mode(adhoc_gpt)
+local patch_model = assert(LLM:resolve("decl-prov/alpha-patch-2"))
+local custom_m = T:edit_mode(patch_model)
 assert(T:edit_mode(assert(LLM:resolve("decl-prov/alpha-1"))) == "replace")
-return s, o, hk, ca, oa_m, adhoc_m, custom_m
+local ctx_svc = C.cordis:get("context")
+local p_gpt = ctx_svc:system_prompt(adhoc_gpt)
+local p_patch = ctx_svc:system_prompt(patch_model)
+local rules_ok = p_gpt:find("<gpt_rules>", 1, true) ~= nil
+  and p_patch:find("<gpt_rules>", 1, true) == nil
+  and LLM:model_default({ id = "gpt-5", provider = "deepseek" }, "gpt_rules") == true
+  and LLM:model_default(patch_model, "gpt_rules") == nil
+return s, o, hk, ca, oa_m, adhoc_m, custom_m, rules_ok
 "#,
         )
         .await;
@@ -663,6 +674,7 @@ return s, o, hk, ca, oa_m, adhoc_m, custom_m
         assert_eq!(oa_mode, "apply_patch");
         assert_eq!(adhoc_gpt_mode, "apply_patch");
         assert_eq!(custom_patch_mode, "apply_patch");
+        assert!(gpt_rules_ok, "gpt_rules must be scoped to GPT/Codex models, not all apply_patch models");
 
         h.shutdown().await;
     })

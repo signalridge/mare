@@ -235,8 +235,27 @@ return function(D)
 			end
 			return
 		end
-		-- login
-		local name = req.provider ~= nil and req.provider ~= "" and req.provider or "openai"
+		-- login: explicit provider name, else first provider declaring an OAuth/login capability
+		local name = req.provider
+		if name == nil or name == "" then
+			for _, prov in ipairs(all_providers()) do
+				if prov.oauth_key then
+					name = prov.name
+					break
+				end
+			end
+			if name == nil or name == "" then
+				for _, prov in ipairs(all_providers()) do
+					if prov.login then
+						name = prov.name
+						break
+					end
+				end
+			end
+		end
+		if name == nil or name == "" then
+			return fail("specify a provider: mare login <provider>", 2)
+		end
 		if req.key ~= nil and req.key:match("^%s*$") then
 			return fail("--with-api-key: no key on stdin", 2)
 		end

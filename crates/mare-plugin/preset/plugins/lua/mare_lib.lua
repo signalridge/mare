@@ -1387,4 +1387,11 @@ function M.resolve_project_dir(entry)
 	return mare.fs.resolve(entry)
 end
 
+--- Shared default `model_defaults` for OpenAI-compatible/gateway providers that route GPT and
+--- Codex models through `apply_patch` and Codex's `gpt_rules`.
+M.APPLY_PATCH_MODEL_DEFAULTS = {
+	["*gpt*"] = { edit_tool = "apply_patch", gpt_rules = true },
+	["*codex*"] = { edit_tool = "apply_patch", gpt_rules = true },
+}
+
 return M
