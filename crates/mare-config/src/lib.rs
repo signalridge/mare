@@ -39,6 +39,18 @@ pub const PLUGIN_CONFIG_API: &str = include_str!("../preset/plugin_config_api.lu
 /// lazy.nvim-style deep merge for plugin opts (§3.5.1) and `mare.on`.
 pub const CONFIG_API: &str = include_str!("../preset/config_api.lua");
 
+/// UI layout validation submodule required by [`CONFIG_API`].
+pub const CONFIG_API_UI_LAYOUT: &str = include_str!("../preset/config_api_ui_layout.lua");
+
+/// Option and plugin validation submodule required by [`CONFIG_API`].
+pub const CONFIG_API_VALIDATE: &str = include_str!("../preset/config_api_validate.lua");
+
+/// Submodules preloaded into `package.preload` before executing [`CONFIG_API`].
+pub const CONFIG_API_MODULES: &[(&str, &str, &str)] = &[
+    ("config_api_ui_layout", CONFIG_API_UI_LAYOUT, "@core/config_api_ui_layout"),
+    ("config_api_validate", CONFIG_API_VALIDATE, "@core/config_api_validate"),
+];
+
 /// Package declaration and fragment-finalization API (`mare.packages`, `mare._finalize_packages`),
 /// loaded alongside [`CONFIG_API`].
 pub const CONFIG_PACKAGES: &str = include_str!("../preset/config_packages.lua");

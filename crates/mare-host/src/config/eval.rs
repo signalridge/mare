@@ -22,7 +22,7 @@ pub(crate) async fn evaluate_config(
     let c = lua.create_table()?;
     mare.set("config", c.clone())?;
     mare.set("_sources", lua.create_table()?)?;
-    lua.load(mare_config::CONFIG_API).set_name("@core/config_api").call::<()>((mare.clone(), c.clone()))?;
+    mare_plugin::load_config_api(lua, mare, &c)?;
     lua.load(mare_config::CONFIG_PACKAGES).set_name("@core/config_packages").call::<()>((mare.clone(), c.clone()))?;
     let new_options: Value = mare.get("o")?;
     let mut options_proxy = None;

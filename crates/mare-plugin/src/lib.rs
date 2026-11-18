@@ -350,7 +350,7 @@ pub fn install(lua: &Lua, env: &Env) -> mlua::Result<Table> {
             Ok(None)
         })?,
     )?;
-    lua.load(mare_config::CONFIG_API).set_name("@core/config_api").call::<()>((mare.clone(), config.clone()))?;
+    load_config_api(lua, &mare, &config)?;
     lua.load(mare_config::CONFIG_PACKAGES).set_name("@core/config_packages").call::<()>((mare.clone(), config))?;
     lua.load(mare_config::CONFIG_INTROSPECT).set_name("@core/config_introspect").call::<()>(mare.clone())?;
     lua.globals().set("mare", mare.clone())?;
@@ -358,6 +358,18 @@ pub fn install(lua: &Lua, env: &Env) -> mlua::Result<Table> {
     text_only_loaders(lua)?;
     freeze_stdlib(lua)?;
     Ok(mare)
+}
+
+/// Preload [`mare_config::CONFIG_API_MODULES`] into `package.preload` and evaluate [`mare_config::CONFIG_API`].
+pub fn load_config_api(lua: &Lua, mare: &Table, config: &Table) -> mlua::Result<()> {
+    let preload: Table = lua.globals().get::<Table>("package")?.get("preload")?;
+    for &(name, src, chunk_name) in mare_config::CONFIG_API_MODULES {
+        if preload.raw_get::<mlua::Value>(name)?.is_nil() {
+            let loader = lua.load(src).set_name(chunk_name).into_function()?;
+            preload.raw_set(name, loader)?;
+        }
+    }
+    lua.load(mare_config::CONFIG_API).set_name("@core/config_api").call::<()>((mare.clone(), config.clone()))
 }
 
 /// `load`, `loadfile` and `dofile` take source text only, whatever mode the caller names: a
@@ -623,7 +635,7 @@ mod tests {
         let lua = mlua::Lua::new();
         let mare = lua.create_table().unwrap();
         let cfg = lua.create_table().unwrap();
-        lua.load(mare_config::CONFIG_API).set_name("@core/config_api").call::<()>((mare.clone(), cfg)).unwrap();
+        super::load_config_api(&lua, &mare, &cfg).unwrap();
 
         let options: mlua::Table = mare.get("options").unwrap();
         let mut rows: Vec<(String, String, bool, String)> = vec![];
