@@ -266,13 +266,45 @@ impl Kernel {
                 }
             }
         }
-        let mut file = |p: &std::path::Path, name: &str| {
-            name.hash(h);
-            std::fs::read(p).unwrap_or_default().hash(h);
+        // within a ModuleScan scope (one rows computation) each root is listed and each file read
+        // once: every built-in shares one root, which a walk per plugin read ~50 times per reload
+        let listed = |root: &std::path::Path| -> std::rc::Rc<Vec<(std::path::PathBuf, String)>> {
+            if let Some(found) = MODULE_SCAN.with(|c| c.borrow().as_ref().and_then(|c| c.dirs.get(root).cloned())) {
+                return found;
+            }
+            let mut out = vec![];
+            walk(root, root, &|_| true, &mut |p, n| out.push((p.to_path_buf(), n.to_string())));
+            let out = std::rc::Rc::new(out);
+            MODULE_SCAN.with(|c| {
+                if let Some(c) = c.borrow_mut().as_mut() {
+                    c.dirs.insert(root.to_path_buf(), out.clone());
+                }
+            });
+            out
+        };
+        let digest = |p: &std::path::Path| -> u64 {
+            if let Some(found) = MODULE_SCAN.with(|c| c.borrow().as_ref().and_then(|c| c.files.get(p).copied())) {
+                return found;
+            }
+            let mut f = std::collections::hash_map::DefaultHasher::new();
+            std::fs::read(p).unwrap_or_default().hash(&mut f);
+            let found = std::hash::Hasher::finish(&f);
+            MODULE_SCAN.with(|c| {
+                if let Some(c) = c.borrow_mut().as_mut() {
+                    c.files.insert(p.to_path_buf(), found);
+                }
+            });
+            found
+        };
+        let mut hash_root = |root: &std::path::Path, keep: &dyn Fn(&str) -> bool| {
+            for (p, name) in listed(root).iter().filter(|(_, n)| keep(n)) {
+                name.hash(h);
+                digest(p).hash(h);
+            }
         };
         match module_dir_of(d) {
-            Some(ModuleDir::Own(root)) => walk(&root, &root, &|_| true, &mut file),
-            Some(ModuleDir::Shared(root)) => walk(&root, &root, &|n| builtin_may_require(n, &d.name), &mut file),
+            Some(ModuleDir::Own(root)) => hash_root(&root, &|_| true),
+            Some(ModuleDir::Shared(root)) => hash_root(&root, &|n| builtin_may_require(n, &d.name)),
             Some(ModuleDir::Embedded) => {
                 for (n, code) in builtin_modules().iter().filter(|(n, _)| builtin_may_require(n, &d.name)) {
                     n.hash(h);
@@ -281,6 +313,44 @@ impl Kernel {
             }
             None => {}
         }
+    }
+}
+
+/// The module files seen within one rows computation ([`ModuleScan::scope`]): each root's listing
+/// and each file's content digest, so a reload walks and reads them once. Outside a scope nothing
+/// is cached and every call reads the disk, so an edit between two reloads is always seen.
+#[derive(Default)]
+pub(crate) struct ModuleScan {
+    dirs: HashMap<std::path::PathBuf, std::rc::Rc<Vec<(std::path::PathBuf, String)>>>,
+    files: HashMap<std::path::PathBuf, u64>,
+}
+
+thread_local! {
+    static MODULE_SCAN: std::cell::RefCell<Option<ModuleScan>> = const { std::cell::RefCell::new(None) };
+}
+
+impl ModuleScan {
+    /// Run `f` with module listings and file digests cached for its duration (nested scopes share
+    /// the outermost one).
+    pub(crate) fn scope<T>(f: impl FnOnce() -> T) -> T {
+        struct Reset(bool);
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                if self.0 {
+                    MODULE_SCAN.with(|c| *c.borrow_mut() = None);
+                }
+            }
+        }
+        let outer = MODULE_SCAN.with(|c| {
+            let mut c = c.borrow_mut();
+            let fresh = c.is_none();
+            if fresh {
+                *c = Some(Self::default());
+            }
+            fresh
+        });
+        let _reset = Reset(outer);
+        f()
     }
 }
 

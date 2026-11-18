@@ -21,6 +21,10 @@ impl Kernel {
     /// check ([`provide_check`]) is left out (it is in [`Self::refused_definitions`]); its conflict
     /// is recorded as a problem once.
     pub(crate) fn plugin_rows(&self) -> mlua::Result<Table> {
+        crate::lua_env::modules::ModuleScan::scope(|| self.plugin_rows_scanned())
+    }
+
+    fn plugin_rows_scanned(&self) -> mlua::Result<Table> {
         let lua = self.lua();
         let (defs, declared) = {
             let st = self.st();
