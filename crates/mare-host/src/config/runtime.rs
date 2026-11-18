@@ -28,7 +28,7 @@ impl Host {
                         prepend: false,
                         timeout: o
                             .get::<Option<f64>>("timeout_ms")?
-                            .map(|ms| std::time::Duration::from_millis(ms.max(0.0) as u64)),
+                            .map(|ms| std::time::Duration::from_millis(ms.max(0.0).ceil() as u64)),
                     };
                     k.host_voter(&ctx, owner, &event, f, opts)
                 }
@@ -124,5 +124,49 @@ impl Host {
             })?,
         )?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::HostOptions;
+
+    #[tokio::test]
+    async fn installed_voter_timeout_rounds_up_and_preserves_zero() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let host = Host::new(HostOptions {
+                    cwd: std::env::temp_dir(),
+                    mode: mare_plugin::Mode::Print,
+                    config: serde_json::json!({}),
+                    load_init: false,
+                    project_trusted: false,
+                    args: serde_json::json!({ "no_session": true }),
+                    no_user_plugins: true,
+                })
+                .await
+                .unwrap();
+                let lua = host.lua();
+                lua.load(
+                    r#"for _, ms in ipairs({0.125, 0, 1.25, 1}) do
+                        mare.policy.voter("tool/before", function() end, {timeout_ms = ms})
+                    end"#,
+                )
+                .exec()
+                .unwrap();
+                let lists: Function = lua.named_registry_value("mare.policy.lists").unwrap();
+                let voters: Table = lists.call(("voters", "tool/before")).unwrap();
+                let host_voters: Vec<Table> = voters
+                    .sequence_values::<Table>()
+                    .map(Result::unwrap)
+                    .filter(|entry| entry.get::<Option<bool>>("host").unwrap() == Some(true))
+                    .collect();
+                let timeouts: Vec<f64> =
+                    host_voters[host_voters.len() - 4..].iter().map(|entry| entry.get("timeout_ms").unwrap()).collect();
+                assert_eq!(timeouts, [1.0, 0.0, 2.0, 1.0]);
+                host.shutdown().await;
+            })
+            .await;
     }
 }
