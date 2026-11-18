@@ -23,7 +23,7 @@ MARE_TEST_RE = re.compile(r"\bMARE_TEST_[A-Z0-9_]+\b")
 
 def is_test_path(rel_posix: str) -> bool:
     parts = rel_posix.split("/")
-    if "tests" in parts:
+    if any(p == "tests" or p.endswith("_tests") for p in parts[:-1]):
         return True
     name = parts[-1]
     return name == "tests.rs" or name.endswith("_tests.rs")

@@ -23,7 +23,13 @@ MARKER = "// exec-ctx: not a tool entry ("
 
 
 def _is_test_file(rel: Path, src: str, test_mods: set[Path]) -> bool:
-    return rel in test_mods or rel.name == "tests.rs" or "_tests" in rel.stem or "tests" in rel.parts or "#![cfg(test)]" in src
+    return (
+        rel in test_mods
+        or rel.name == "tests.rs"
+        or "_tests" in rel.stem
+        or any(p == "tests" or p.endswith("_tests") for p in rel.parts[:-1])
+        or "#![cfg(test)]" in src
+    )
 
 
 def scan(root: Path) -> set[str]:

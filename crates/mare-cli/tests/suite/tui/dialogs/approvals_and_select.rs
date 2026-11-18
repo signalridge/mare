@@ -99,7 +99,7 @@ async fn exit_with_running_background_jobs_asks_first() {
         while !t.vt.quit_requested() {
             assert!(Instant::now() < end, "confirmed exit never quit; screen:\n{}", t.screen());
             t.step().await;
-            tokio::time::sleep(Duration::from_millis(15)).await;
+            tokio::time::sleep(Duration::from_millis(15)).await; // sleep-ok: bounded poll waiting for confirmed quit
         }
         t.vt.host.shutdown().await;
     })
@@ -169,7 +169,7 @@ async fn a_key_binding_can_wait_on_a_dialog_from_a_nested_coroutine() {
                 break;
             }
             assert!(Instant::now() < end, "the answer never reached the binding");
-            tokio::time::sleep(Duration::from_millis(15)).await;
+            tokio::time::sleep(Duration::from_millis(15)).await; // sleep-ok: bounded poll waiting for Lua binding result
         }
     })
     .await

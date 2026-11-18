@@ -164,8 +164,9 @@ def current_host_platform() -> str:
 
 
 def is_rust_test_file(rel_posix: str) -> bool:
-    name = rel_posix.rsplit("/", 1)[-1]
-    return name == "tests.rs" or name.endswith("_tests.rs") or "/tests/" in rel_posix
+    parts = rel_posix.split("/")
+    name = parts[-1]
+    return name == "tests.rs" or name.endswith("_tests.rs") or any(p == "tests" or p.endswith("_tests") for p in parts[:-1])
 
 
 def is_tracked_source_path(rel_posix: str) -> bool:

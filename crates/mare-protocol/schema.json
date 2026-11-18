@@ -4930,6 +4930,100 @@
         ]
       }
     },
+    "events.list": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "EmptyParams",
+        "type": "object"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "EventsListResult",
+        "description": "`events.list` result. Currently returns the built-in `protocol_events!` registry entries;\nservice contract `events` declarations are not supported yet.",
+        "type": "object",
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/methods/events.list/result/$defs/EventInfo"
+            }
+          }
+        },
+        "required": [
+          "data"
+        ],
+        "$defs": {
+          "EventInfo": {
+            "description": "Serialized event declaration returned by `events.list`.",
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "mode": {
+                "$ref": "#/methods/events.list/result/$defs/EventMode"
+              },
+              "delivery": {
+                "$ref": "#/methods/events.list/result/$defs/EventDelivery"
+              },
+              "ignorable": {
+                "type": "boolean"
+              },
+              "retain": {
+                "type": "boolean"
+              },
+              "on_error": {
+                "$ref": "#/methods/events.list/result/$defs/EventOnError"
+              },
+              "doc": {
+                "type": "string"
+              },
+              "data_schema": true,
+              "result_schema": true,
+              "example": true
+            },
+            "required": [
+              "name",
+              "mode",
+              "delivery",
+              "ignorable",
+              "retain",
+              "on_error",
+              "doc",
+              "data_schema",
+              "example"
+            ]
+          },
+          "EventMode": {
+            "description": "Dispatch mode declared for a protocol event (SPEC §5.8.3 part 2).",
+            "type": "string",
+            "enum": [
+              "emit",
+              "parallel",
+              "serial",
+              "bail",
+              "waterfall"
+            ]
+          },
+          "EventDelivery": {
+            "description": "Stream delivery class under consumer backpressure (SPEC §5.8.3 parts 2 & 5).",
+            "type": "string",
+            "enum": [
+              "required",
+              "lossy"
+            ]
+          },
+          "EventOnError": {
+            "description": "How listener errors are handled during dispatch (SPEC §5.8.3 part 2).",
+            "type": "string",
+            "enum": [
+              "continue",
+              "abort"
+            ]
+          }
+        }
+      }
+    },
     "events.subscribe": {
       "params": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -11659,6 +11753,22 @@
               "properties": {
                 "type": {
                   "type": "string",
+                  "const": "permission/changed"
+                },
+                "data": {
+                  "$ref": "#/notifications/event/$defs/PermissionChanged"
+                }
+              },
+              "required": [
+                "type",
+                "data"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
                   "const": "approval/changed"
                 },
                 "data": {
@@ -11679,22 +11789,6 @@
                 },
                 "data": {
                   "$ref": "#/notifications/event/$defs/ApprovalReviewResult"
-                }
-              },
-              "required": [
-                "type",
-                "data"
-              ]
-            },
-            {
-              "type": "object",
-              "properties": {
-                "type": {
-                  "type": "string",
-                  "const": "permission/changed"
-                },
-                "data": {
-                  "$ref": "#/notifications/event/$defs/PermissionChanged"
                 }
               },
               "required": [
@@ -12878,6 +12972,30 @@
           ],
           "additionalProperties": true
         },
+        "PermissionChanged": {
+          "type": "object",
+          "properties": {
+            "preset": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "label": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "partial": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "additionalProperties": true
+        },
         "ApprovalChanged": {
           "type": "object",
           "properties": {
@@ -12909,30 +13027,6 @@
             "category",
             "result"
           ]
-        },
-        "PermissionChanged": {
-          "type": "object",
-          "properties": {
-            "preset": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "label": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "partial": {
-              "type": [
-                "boolean",
-                "null"
-              ]
-            }
-          },
-          "additionalProperties": true
         },
         "SessionChanged": {
           "type": "object",
@@ -13044,15 +13138,6 @@
             "last_cache_read": {
               "type": "number",
               "format": "double"
-            },
-            "rate_limits": {
-              "type": [
-                "object",
-                "null"
-              ],
-              "additionalProperties": {
-                "$ref": "#/notifications/event/$defs/RateLimit"
-              }
             }
           },
           "required": [
@@ -13066,84 +13151,6 @@
             "side_requests",
             "last_context",
             "last_cache_read"
-          ],
-          "additionalProperties": true
-        },
-        "RateLimit": {
-          "type": "object",
-          "properties": {
-            "at": {
-              "type": "number",
-              "format": "double"
-            },
-            "primary": {
-              "anyOf": [
-                {
-                  "$ref": "#/notifications/event/$defs/QuotaWindow"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "secondary": {
-              "anyOf": [
-                {
-                  "$ref": "#/notifications/event/$defs/QuotaWindow"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "credits": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "reached": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "limit_name": {
-              "type": [
-                "string",
-                "null"
-              ]
-            }
-          },
-          "required": [
-            "at"
-          ],
-          "additionalProperties": true
-        },
-        "QuotaWindow": {
-          "type": "object",
-          "properties": {
-            "used_percent": {
-              "type": "number",
-              "format": "double"
-            },
-            "window_minutes": {
-              "type": [
-                "number",
-                "null"
-              ],
-              "format": "double"
-            },
-            "reset_at": {
-              "type": [
-                "number",
-                "null"
-              ],
-              "format": "double"
-            }
-          },
-          "required": [
-            "used_percent"
           ],
           "additionalProperties": true
         },
@@ -15305,7 +15312,7 @@
     "line": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "title": "BuiltinEvent",
-      "description": "Discriminated built-ins. `agent/stream` remains open to provider-defined variants; it is\nreliable and is never assumed to be a safe-to-discard text delta.",
+      "description": "Discriminated built-in public events. `agent/stream` remains open to provider-defined\nvariants; it is reliable and never assumed to be a safe-to-discard text delta.",
       "oneOf": [
         {
           "type": "object",
@@ -15792,6 +15799,22 @@
           "properties": {
             "type": {
               "type": "string",
+              "const": "permission/changed"
+            },
+            "data": {
+              "$ref": "#/headless/line/$defs/PermissionChanged"
+            }
+          },
+          "required": [
+            "type",
+            "data"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
               "const": "approval/changed"
             },
             "data": {
@@ -15812,22 +15835,6 @@
             },
             "data": {
               "$ref": "#/headless/line/$defs/ApprovalReviewResult"
-            }
-          },
-          "required": [
-            "type",
-            "data"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "type": {
-              "type": "string",
-              "const": "permission/changed"
-            },
-            "data": {
-              "$ref": "#/headless/line/$defs/PermissionChanged"
             }
           },
           "required": [
@@ -17190,6 +17197,30 @@
           ],
           "additionalProperties": true
         },
+        "PermissionChanged": {
+          "type": "object",
+          "properties": {
+            "preset": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "label": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "partial": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "additionalProperties": true
+        },
         "ApprovalChanged": {
           "type": "object",
           "properties": {
@@ -17221,30 +17252,6 @@
             "category",
             "result"
           ]
-        },
-        "PermissionChanged": {
-          "type": "object",
-          "properties": {
-            "preset": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "label": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "partial": {
-              "type": [
-                "boolean",
-                "null"
-              ]
-            }
-          },
-          "additionalProperties": true
         },
         "SessionChanged": {
           "type": "object",
@@ -17356,15 +17363,6 @@
             "last_cache_read": {
               "type": "number",
               "format": "double"
-            },
-            "rate_limits": {
-              "type": [
-                "object",
-                "null"
-              ],
-              "additionalProperties": {
-                "$ref": "#/headless/line/$defs/RateLimit"
-              }
             }
           },
           "required": [
@@ -17378,84 +17376,6 @@
             "side_requests",
             "last_context",
             "last_cache_read"
-          ],
-          "additionalProperties": true
-        },
-        "RateLimit": {
-          "type": "object",
-          "properties": {
-            "at": {
-              "type": "number",
-              "format": "double"
-            },
-            "primary": {
-              "anyOf": [
-                {
-                  "$ref": "#/headless/line/$defs/QuotaWindow"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "secondary": {
-              "anyOf": [
-                {
-                  "$ref": "#/headless/line/$defs/QuotaWindow"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "credits": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "reached": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "limit_name": {
-              "type": [
-                "string",
-                "null"
-              ]
-            }
-          },
-          "required": [
-            "at"
-          ],
-          "additionalProperties": true
-        },
-        "QuotaWindow": {
-          "type": "object",
-          "properties": {
-            "used_percent": {
-              "type": "number",
-              "format": "double"
-            },
-            "window_minutes": {
-              "type": [
-                "number",
-                "null"
-              ],
-              "format": "double"
-            },
-            "reset_at": {
-              "type": [
-                "number",
-                "null"
-              ],
-              "format": "double"
-            }
-          },
-          "required": [
-            "used_percent"
           ],
           "additionalProperties": true
         },
@@ -17476,7 +17396,7 @@
     "builtinEvent": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "title": "BuiltinEvent",
-      "description": "Discriminated built-ins. `agent/stream` remains open to provider-defined variants; it is\nreliable and is never assumed to be a safe-to-discard text delta.",
+      "description": "Discriminated built-in public events. `agent/stream` remains open to provider-defined\nvariants; it is reliable and never assumed to be a safe-to-discard text delta.",
       "oneOf": [
         {
           "type": "object",
@@ -17963,6 +17883,22 @@
           "properties": {
             "type": {
               "type": "string",
+              "const": "permission/changed"
+            },
+            "data": {
+              "$ref": "#/headless/builtinEvent/$defs/PermissionChanged"
+            }
+          },
+          "required": [
+            "type",
+            "data"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
               "const": "approval/changed"
             },
             "data": {
@@ -17983,22 +17919,6 @@
             },
             "data": {
               "$ref": "#/headless/builtinEvent/$defs/ApprovalReviewResult"
-            }
-          },
-          "required": [
-            "type",
-            "data"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "type": {
-              "type": "string",
-              "const": "permission/changed"
-            },
-            "data": {
-              "$ref": "#/headless/builtinEvent/$defs/PermissionChanged"
             }
           },
           "required": [
@@ -19125,6 +19045,30 @@
           ],
           "additionalProperties": true
         },
+        "PermissionChanged": {
+          "type": "object",
+          "properties": {
+            "preset": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "label": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "partial": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "additionalProperties": true
+        },
         "ApprovalChanged": {
           "type": "object",
           "properties": {
@@ -19156,30 +19100,6 @@
             "category",
             "result"
           ]
-        },
-        "PermissionChanged": {
-          "type": "object",
-          "properties": {
-            "preset": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "label": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "partial": {
-              "type": [
-                "boolean",
-                "null"
-              ]
-            }
-          },
-          "additionalProperties": true
         },
         "SessionChanged": {
           "type": "object",
@@ -19291,15 +19211,6 @@
             "last_cache_read": {
               "type": "number",
               "format": "double"
-            },
-            "rate_limits": {
-              "type": [
-                "object",
-                "null"
-              ],
-              "additionalProperties": {
-                "$ref": "#/headless/builtinEvent/$defs/RateLimit"
-              }
             }
           },
           "required": [
@@ -19313,84 +19224,6 @@
             "side_requests",
             "last_context",
             "last_cache_read"
-          ],
-          "additionalProperties": true
-        },
-        "RateLimit": {
-          "type": "object",
-          "properties": {
-            "at": {
-              "type": "number",
-              "format": "double"
-            },
-            "primary": {
-              "anyOf": [
-                {
-                  "$ref": "#/headless/builtinEvent/$defs/QuotaWindow"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "secondary": {
-              "anyOf": [
-                {
-                  "$ref": "#/headless/builtinEvent/$defs/QuotaWindow"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "credits": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "reached": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "limit_name": {
-              "type": [
-                "string",
-                "null"
-              ]
-            }
-          },
-          "required": [
-            "at"
-          ],
-          "additionalProperties": true
-        },
-        "QuotaWindow": {
-          "type": "object",
-          "properties": {
-            "used_percent": {
-              "type": "number",
-              "format": "double"
-            },
-            "window_minutes": {
-              "type": [
-                "number",
-                "null"
-              ],
-              "format": "double"
-            },
-            "reset_at": {
-              "type": [
-                "number",
-                "null"
-              ],
-              "format": "double"
-            }
-          },
-          "required": [
-            "used_percent"
           ],
           "additionalProperties": true
         },
