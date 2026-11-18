@@ -1412,7 +1412,7 @@ class AcceptanceCounterProofTests(unittest.TestCase):
                 (scripts / "check_coverage_floors.py").write_text("import sys; sys.exit(0)\n")
                 # baseline triage is not under test here (test_release_mode… runs the real one)
                 (scripts / "triage.py").write_text("import sys; sys.exit(0)\n")
-                for name in ("check_seams.py", "check_file_size.py", "check_spec_rules.py"):
+                for name in ("check_seams.py", "check_file_size.py", "check_spec_rules.py", "check_exec_ctx_ratchet.py"):
                     (scripts / name).write_text("import sys; sys.exit(0)\n")
                 pty_test = root / "crates" / "mare-cli" / "tests" / "test_pty_cleanup.py"
                 pty_test.parent.mkdir(parents=True)
@@ -1568,7 +1568,7 @@ class AcceptanceCounterProofTests(unittest.TestCase):
             f"#!/bin/sh\n"
             'printf "%s\\n" "$*" >> "$COMMAND_LOG"\n'
             'case "$1" in\n'
-            '  scripts/test_accept.py|scripts/test_gen_docs.py|scripts/check_commit_evidence.py|scripts/check_ui_ratchet.py|scripts/gen_options.py|scripts/gen_docs.py|scripts/check_coverage_floors.py|crates/mare-cli/tests/test_pty_cleanup.py|scripts/check_lua_public_api.py) exit 0 ;;\n'
+            '  scripts/test_accept.py|scripts/test_gen_docs.py|scripts/check_commit_evidence.py|scripts/check_exec_ctx_ratchet.py|scripts/check_ui_ratchet.py|scripts/gen_options.py|scripts/gen_docs.py|scripts/check_coverage_floors.py|crates/mare-cli/tests/test_pty_cleanup.py|scripts/check_lua_public_api.py) exit 0 ;;\n'
             f'  *) exec "{sys.executable}" "$@" ;;\n'
             "esac\n"
         )

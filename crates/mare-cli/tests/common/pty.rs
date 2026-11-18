@@ -229,7 +229,7 @@ impl MareCmd {
             let tail = &self.init_tail;
             std::fs::write(
                 cfg.join("init.lua"),
-                format!("mare.plugin(\"onboarding\", {{ extras = false }})\nmare.setup {{ model = \"faux/echo\", logo = false, {setup} }}\n{tail}"),
+                format!("mare.setup {{ model = \"faux/echo\", logo = false, {setup} }}\n{tail}"),
             )
             .unwrap();
         }
@@ -250,7 +250,14 @@ impl MareCmd {
         let mare = super::mare_pty_program(&mut self.env);
         let (prog, args) = match self.shell_script.take() {
             Some((p, a)) => (p, a),
-            None => (mare.to_string(), std::mem::take(&mut self.args)),
+            None => {
+                let mut args = std::mem::take(&mut self.args);
+                if !args.iter().any(|a| a.contains("onboarding.extras")) {
+                    args.push("--set".into());
+                    args.push("plugins.onboarding.extras=false".into());
+                }
+                (mare.to_string(), args)
+            }
         };
         let cwd = self.work.path().to_string_lossy().into_owned();
         let (term, mut reader, writer) =
