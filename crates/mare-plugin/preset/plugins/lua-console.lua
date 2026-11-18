@@ -10,8 +10,9 @@ return {
 	name = "lua-console",
 	-- started after the first frame (SPEC 3.2.1 deferred startup): neither it nor the first request needs it
 	startup = "deferred",
-	inject = { "ui" },
-	optional = { "commands" },
+	-- a native Cordis plugin (CK-3, §14); `task` gives ctx:spawn, commands is followed below
+	cordis = true,
+	inject = { "ui", "task" },
 	config_schema = {
 		history_max = { type = "integer", default = 500, desc = "Most history entries kept." },
 	},
@@ -81,7 +82,7 @@ return {
 		local env = setmetatable({
 			svc = setmetatable({}, {
 				__index = function(_, name)
-					return ctx:inject(name)
+					return ctx:get(name)
 				end,
 			}),
 		}, { __index = _ENV })
