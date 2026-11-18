@@ -148,7 +148,6 @@ impl Host {
             "_config_coroutine",
             "_plugin_defaults",
             "_plugin_schemas",
-            "_deferred_plugins",
             "_closest",
             "_warn",
             "_check_config",
@@ -206,7 +205,6 @@ impl Host {
         mare.set("_pending_on", lua.create_table()?)?;
         mare.set("_plugin_defaults", lua.create_table()?)?;
         mare.set("_plugin_schemas", lua.create_table()?)?;
-        mare.set("_deferred_plugins", lua.create_table()?)?;
         mare.set("_config_api_undo", undo)?;
         mare.set("_config_old_sources", mare.get::<Value>("_sources")?)?;
         mare.set("_config_stage", lua.create_table()?)?;

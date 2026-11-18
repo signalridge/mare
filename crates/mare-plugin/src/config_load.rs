@@ -113,12 +113,12 @@ pub fn merge_package_opts(
     if !sources.is_empty() {
         declare_plugins(lua, mare, sources, config_view)?;
     }
-    if let Ok(recheck) = mare.get::<mlua::Function>("_check_deferred_plugins") {
+    if let Ok(check) = mare.get::<mlua::Function>("_check_config") {
         let arg = match config.get("plugins").filter(|v| v.is_object()) {
             Some(v) => mare_shared::lua::config_to_lua(lua, v)?,
             None => mlua::Value::Nil,
         };
-        if let mlua::Value::Table(checked) = recheck.call::<mlua::Value>(arg)?
+        if let mlua::Value::Table(checked) = check.call::<mlua::Value>((arg, mlua::Value::Nil, true))?
             && let Some(root) = config.as_object_mut()
         {
             let json = mare_shared::lua::config_to_json(lua, mlua::Value::Table(checked))?;
@@ -312,7 +312,10 @@ pub async fn load_files(cwd: &Path, files: &[PathBuf]) -> Result<Config> {
     install_plugin_config_apis(&lua, &mare, &mare.get::<mlua::Table>("config")?, cwd, trusted, None)?;
     let layers: Vec<_> =
         files.iter().enumerate().map(|(i, f)| (f.clone(), if i == 0 { "user" } else { "project" })).collect();
-    run_init_files(&lua, &mare, cwd, &layers, None, None).await?;
+    mare.set("_in_config", true)?;
+    let run_res = run_init_files(&lua, &mare, cwd, &layers, None, None).await;
+    mare.set("_in_config", false)?;
+    run_res?;
     finalize_packages(&mare)?;
     let c: mlua::Value = mare.get("config")?;
     let value = mare_shared::lua::lua_to_json(&lua, c)?;

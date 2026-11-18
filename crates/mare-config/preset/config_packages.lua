@@ -446,12 +446,11 @@ end
 --- against the declarations like every other entry point: an invalid value is reported, naming the
 --- package, and taken out (or fails its plugin, as the declaration says), never merged unchecked.
 function mare._merge_package_opts()
-	if mare._check_deferred_plugins then
-		mare._check_deferred_plugins()
-	end
+	local check = mare._check_config
+	check(nil, nil, true)
 	local layer = {}
 	for _, p in ipairs(pending_opts) do
-		mare._check_config({ plugins = p.opts }, "package " .. p.id)
+		check({ plugins = p.opts }, "package " .. p.id)
 		for plugin, o in pairs(p.opts) do
 			if type(plugin) == "string" and type(o) == "table" then
 				layer[plugin] = layer[plugin] or {}

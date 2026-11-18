@@ -9,7 +9,6 @@ mare._layer = mare._layer or "user"
 mare._plugin_defaults = mare._plugin_defaults or {}
 -- plugin name → its `config_schema` (SPEC 5.8.2 第 2 条): what check_plugin checks values against
 mare._plugin_schemas = mare._plugin_schemas or {}
-mare._deferred_plugins = {}
 mare._pending_on = mare._pending_on or {}
 -- Plugins may mark configuration paths as sensitive for user-facing diagnostics. Keep old
 -- marks across reloads: failing to unmark a field is safer than showing a previously hidden key.
@@ -553,11 +552,17 @@ end
 
 -- Older option proxies can be retained by callers across a reload. They must not mutate the
 -- committed table while the replacement is being evaluated; the config coroutine may write.
+local deepcopy
+
+local function in_config_scope()
+	return mare._in_config and mare._config_coroutine == coroutine.running()
+end
+
 --- a write made at runtime (after startup installed the runtime surface, outside config
 --- execution): it must validate before it commits (SPEC 5.8.2 第 6 条); a config file's write
 --- (startup, /reload, a package or doctor VM) warns instead
 local function runtime_write()
-	return mare._layer_runtime ~= nil and not (mare._in_config and mare._config_coroutine == coroutine.running())
+	return mare._layer_runtime ~= nil and not in_config_scope()
 end
 
 local function guard_option_write()
@@ -783,18 +788,20 @@ local function check_enabled(name, v)
 	return true
 end
 
+local deferred_plugins = {}
 local plugins_declared = false
 local rechecking_deferred = false
 
 local function check_plugin(name, t)
 	if name == "preset" then
-		return check_plugin_preset(t)
+		check_plugin_preset(t)
+		return true
 	end
 	local schema = mare._plugin_schemas[name]
 	if schema then
 		if t ~= nil and type(t) ~= "table" then
 			warn(("plugin `%s` expects a table, got %s"):format(name, luatype(t)))
-			return
+			return true
 		end
 		for k, v in pairs(t or {}) do
 			if k == "enabled" then
@@ -817,31 +824,32 @@ local function check_plugin(name, t)
 				t[k] = nil
 			end
 		end
-		return
+		return true
 	end
 	if t ~= nil and type(t) ~= "table" then
 		warn(("plugin `%s` expects a table, got %s"):format(name, luatype(t)))
-		return
+		return false
 	end
 	local defaults = mare._plugin_defaults[name]
 	if next(mare._plugin_defaults) ~= nil and defaults == nil then
 		if
-			(mare._in_config or (validation_layer ~= nil and not plugins_declared))
+			(in_config_scope() or (validation_layer ~= nil and not plugins_declared))
 			and not collecting
 			and not rechecking_deferred
 		then
 			-- Package plugins are declared only after config files/CLI layers finish (merge_package_opts),
 			-- so defer unknown names during config evaluation instead of falsely warning mid-eval.
 			-- Non-config calls warn immediately.
-			mare._deferred_plugins[#mare._deferred_plugins + 1] = {
+			deferred_plugins[#deferred_plugins + 1] = {
 				name = name,
-				opts = type(t) == "table" and mare._deepcopy(t) or t,
+				opts = type(t) == "table" and deepcopy(t) or t,
 				at = validation_layer or where(),
 			}
-			return
+			return false
 		end
 		local near = mare._closest(name, mare._plugin_defaults)
 		warn(("unknown plugin `%s`%s"):format(name, near and (" — did you mean `" .. near .. "`?") or ""))
+		return false
 	elseif defaults then
 		-- a plugin that declares no options (no `config_schema`): only the slot switch
 		for k, v in pairs(t or {}) do
@@ -854,7 +862,9 @@ local function check_plugin(name, t)
 				t[k] = nil
 			end
 		end
+		return true
 	end
+	return false
 end
 
 -- Shared soft contract for file APIs, invocation layers, and runtime option writes.
@@ -889,19 +899,6 @@ function mare._validate_options(t)
 	return problems
 end
 
---- Check an invocation layer (command line, environment) like any other entry point and return
---- it with the invalid values of declared plugin options taken out (their defaults stay).
-function mare._check_config(t, layer)
-	local previous = validation_layer
-	validation_layer = layer
-	local ok, err = pcall(check_options, t)
-	validation_layer = previous
-	if not ok then
-		error(err, 0)
-	end
-	return t
-end
-
 -- the sources at `key` and below it
 local function clear_sources(key)
 	for k in pairs(mare._sources) do
@@ -913,10 +910,10 @@ end
 
 --- Re-check deferred plugin entries once package plugins have been declared in merge_package_opts.
 --- Uses each entry's saved location `at` and prunes invalid keys from `plugins`.
-function mare._check_deferred_plugins(plugins)
+local function check_deferred_plugins(plugins)
 	plugins_declared = true
-	local entries = mare._deferred_plugins or {}
-	mare._deferred_plugins = {}
+	local entries = deferred_plugins
+	deferred_plugins = {}
 	if #entries == 0 then
 		return nil
 	end
@@ -928,8 +925,7 @@ function mare._check_deferred_plugins(plugins)
 		for _, d in ipairs(entries) do
 			validation_layer = d.at
 			local opts = d.opts
-			check_plugin(d.name, opts)
-			if mare._plugin_defaults[d.name] ~= nil and type(opts) == "table" then
+			if check_plugin(d.name, opts) and type(opts) == "table" then
 				rebuilt[d.name] = rebuilt[d.name] or {}
 				merge(rebuilt[d.name], opts)
 			end
@@ -956,6 +952,24 @@ function mare._check_deferred_plugins(plugins)
 		end
 	end
 	return plugins
+end
+
+--- Check an invocation layer (command line, environment) like any other entry point and return
+--- it with the invalid values of declared plugin options taken out (their defaults stay).
+--- When `flush_deferred` is true, re-check deferred plugin options against newly declared package
+--- plugins and return the pruned `plugins` table (or nil).
+function mare._check_config(t, layer, flush_deferred)
+	if flush_deferred then
+		return check_deferred_plugins(t)
+	end
+	local previous = validation_layer
+	validation_layer = layer
+	local ok, err = pcall(check_options, t)
+	validation_layer = previous
+	if not ok then
+		error(err, 0)
+	end
+	return t
 end
 
 -- the sources at `path` and below it
@@ -1046,7 +1060,7 @@ function mare.plugin(name, t)
 	end
 end
 
-local function deepcopy(v, depth)
+deepcopy = function(v, depth)
 	if type(v) ~= "table" then
 		return v
 	end
