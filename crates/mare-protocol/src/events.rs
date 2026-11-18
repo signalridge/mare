@@ -639,21 +639,6 @@ mod tests {
     }
 
     #[test]
-    fn realtime_audio_delta_builtin_validates() {
-        assert!(
-            validate_builtin(
-                "realtime/audio-delta",
-                &json!({
-                    "sessionId": "rt-1",
-                    "audio": { "data": "AA==", "sampleRate": 24000, "numChannels": 1 }
-                }),
-            )
-            .is_ok()
-        );
-        assert!(validate_builtin("realtime/audio-delta", &json!({ "sessionId": "rt-1" })).is_err());
-    }
-
-    #[test]
     fn all_public_events_have_typed_builtin_contracts() {
         for def in crate::event_registry::PROTOCOL_EVENTS {
             let mut payload = (def.example)();

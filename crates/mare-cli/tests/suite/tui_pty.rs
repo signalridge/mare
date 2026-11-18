@@ -31,7 +31,15 @@ fn start_pty(
     if stty_after {
         let stty = stty_file(cmd.home_path()).to_string_lossy().into_owned();
         let mare = mare_pty_program(&mut Vec::new()).to_string();
-        cmd = cmd.shell_wrap("sh", vec!["-c".to_string(), "\"$0\"; stty -a > \"$1\"".to_string(), mare, stty]);
+        cmd = cmd.shell_wrap(
+            "sh",
+            vec![
+                "-c".to_string(),
+                "\"$0\" --set plugins.onboarding.extras=false; stty -a > \"$1\"".to_string(),
+                mare,
+                stty,
+            ],
+        );
     }
     cmd.pty(100, 30)
 }

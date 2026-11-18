@@ -175,7 +175,8 @@ return function(S)
 						if text == nil then
 							table.remove(q[kind], i)
 						else
-							item.text, item.images, item.image_markers = text, images, image_markers
+							-- Clear any stale prebuilt `content` blocks so `build_user` rebuilds from the edited text/images.
+							item.text, item.images, item.image_markers, item.content = text, images, image_markers, nil
 						end
 						return true
 					end
