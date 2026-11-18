@@ -453,21 +453,17 @@ fn a_native_lua_provider_calls_a_service_a_client_registered() {
     let root = tempfile::tempdir().unwrap();
     let home = root.path().join("home");
     std::fs::create_dir_all(home.join("config/plugins")).unwrap();
-    std::fs::write(home.join("config/init.lua"), "").unwrap();
+    std::fs::write(home.join("config/init.lua"), "mare.plugin('status', { enabled = false })").unwrap();
     std::fs::write(
         home.join("config/plugins/remote-callers.lua"),
-        r#"return {name="remote-callers",provide={"forward-probe","lua-probe"},contracts={
+        r#"return {name="remote-callers",provide={"forward-probe","lua-probe","status"},contracts={
   ["forward-probe"]={methods={forward={doc="call a remote provider",expose="both",result={type="object"}}}},
   ["lua-probe"]={methods={run={doc="probe",expose="both",
     params={type="object",properties={text={type="string"},confined={type="boolean"}},required={"text"},additionalProperties=false},
     order={"..."},result={type="string"}},
-    from_root={doc="call the remote service from the root context",expose="both",
-    params={type="object",properties={text={type="string"}},required={"text"},additionalProperties=false},
-    order={"text"},result={type="string"}},
     from_row={doc="call the remote service from the row context",expose="both",
     params={type="object",properties={text={type="string"}},required={"text"},additionalProperties=false},
-    order={"text"},result={type="string"}},
-    held={doc="what the client connections hold",expose="both",result={type="integer"}}}}},apply=function(ctx)
+    order={"text"},result={type="string"}}}}},apply=function(ctx)
     local Forward=require("cordis").class("Forward",mare.Service)
     function Forward:constructor(c) Forward.super.constructor(self,c,"forward-probe") end
     function Forward:forward() return ctx:get("rpc-array"):take({}) end
@@ -482,17 +478,14 @@ fn a_native_lua_provider_calls_a_service_a_client_registered() {
         return invoke()
     end
     function Probe:from_row(text) return ctx:get("rpc-demo"):echo(text) end
-    -- the host's own call (the root context: no plugin, no caller; review a-contracts-q must-fix)
-    function Probe:from_root(text)
-        local root=ctx[require("cordis").Context.root]
-        return root:get("rpc-demo"):echo(text)
-    end
-    function Probe:held()
-        local n=0
-        for _,f in pairs(ctx:get("rpc").fibers) do n=n+f._disposables:length() end
-        return n
-    end
     ctx:plugin(Probe)
+    local Status=require("cordis").class("Status",require("cordis").Service)
+    -- The host reads this Cordis service in the root context.
+    function Status:get()
+        local rpc=self.ctx:get("rpc-demo")
+        return {state="idle",message=rpc and rpc:echo("root") or "",session={},cwd="",pid=0,seq=0}
+    end
+    ctx:plugin(Status,"status")
 end}
 "#,
     )
@@ -500,8 +493,17 @@ end}
     // a remote service called while the caller's apply runs: its row's owner is the caller already
     std::fs::write(
         home.join("config/plugins/apply-caller.lua"),
-        r#"return {name="apply-caller",inject={"rpc-demo"},apply=function(ctx)
+        r#"return {name="apply-caller",inject={"rpc-demo","commands"},apply=function(ctx)
     ctx["rpc-demo"]:echo("apply")
+    ctx.commands:register("apply-again",{run=function() ctx["rpc-demo"]:echo("apply-again") end})
+end}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        home.join("config/plugins/other-apply-caller.lua"),
+        r#"return {name="other-apply-caller",inject={"rpc-demo"},apply=function(ctx)
+    ctx["rpc-demo"]:echo("other-apply")
 end}
 "#,
     )
@@ -548,6 +550,8 @@ end}
         client.call("services.call", json!({ "service": "forward-probe", "method": "forward", "arguments": {} })),
         json!({ "items": [] })
     );
+    let forward_caller = callbacks.borrow().last().unwrap()["params"]["caller_id"].clone();
+    assert!(forward_caller.as_str().is_some_and(|id| !id.is_empty()), "forward caller: {forward_caller}");
     assert_eq!(client.call("services.unregister", json!({ "id": array_service["id"] }))["removed"], json!(true));
 
     let echo = json!({
@@ -561,9 +565,8 @@ end}
         "param_order": ["text"],
         "access": "peer",
     });
-    let held = client.call("services.call", json!({ "service": "lua-probe", "method": "held", "arguments": {} }));
-    // a refused registration (an explicit replacement of another owner's provision: refused when its
-    // service starts) leaves nothing on the connection, however often a client retries it
+    let services_before = client.call("services.list", json!({}));
+    // Refusing another owner's provision leaves the visible services unchanged, even on retries.
     let forward = json!({});
     for _ in 0..3 {
         let err = client.call_err(
@@ -573,9 +576,9 @@ end}
         assert!(err.to_string().contains("already_provided"), "{err}");
     }
     assert_eq!(
-        client.call("services.call", json!({ "service": "lua-probe", "method": "held", "arguments": {} })),
-        held,
-        "a refused registration's failed service stayed on the connection"
+        client.call("services.list", json!({})),
+        services_before,
+        "a refused registration changed the visible services"
     );
     // a method named `constructor` would be the provider class's constructor (the class machinery
     // reads it): refused as a method name, like any name that is not one
@@ -585,30 +588,37 @@ end}
     let first = client.call("services.register", json!({ "name": "rpc-demo", "methods": { "echo": echo } }));
     let first_id = first["id"].as_str().unwrap().to_string();
     client.call("services.call", json!({ "service": "rpc-demo", "method": "echo", "arguments": { "text": "hello" } }));
-    let rpc_caller = callbacks.borrow().last().unwrap()["params"]["caller_id"].clone();
-    let during_apply = callbacks
-        .borrow()
-        .iter()
-        .find(|m| m["params"]["arguments"]["text"] == "apply")
-        .map(|m| m["params"]["caller_id"].clone());
-    assert!(
-        during_apply.as_ref().is_some_and(|id| id.is_string() && *id != rpc_caller),
-        "a call from a plugin's apply reached the client without its caller: {during_apply:?}"
-    );
+    let caller_for = |text: &str| {
+        let messages = callbacks.borrow();
+        let callback = messages
+            .iter()
+            .find(|message| message["params"]["arguments"]["text"] == text)
+            .unwrap_or_else(|| panic!("missing service callback for {text}"));
+        callback["params"]["caller_id"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .unwrap_or_else(|| panic!("service callback for {text} has no caller id: {callback}"))
+            .to_string()
+    };
+    let rpc_caller = caller_for("hello");
+    let apply_caller = caller_for("apply");
+    let other_caller = caller_for("other-apply");
+    client.call("command.run", json!({ "text": "/apply-again" }));
+    assert_eq!(caller_for("apply-again"), apply_caller, "the same plugin must keep its owner after apply");
     client
         .call("services.call", json!({ "service": "lua-probe", "method": "from_row", "arguments": { "text": "row" } }));
-    let row_caller = callbacks.borrow().last().unwrap()["params"]["caller_id"].clone();
-    assert!(row_caller.as_str().is_some_and(|id| !id.is_empty()), "the row must have an owner: {row_caller}");
+    let row_caller = caller_for("row");
     assert_eq!(
         client
             .call("services.call", json!({ "service": "lua-probe", "method": "run", "arguments": { "text": "Lua" } })),
         json!(format!("{first_id}:Lua"))
     );
-    assert_eq!(
-        callbacks.borrow().last().unwrap()["params"]["caller_id"],
-        row_caller,
-        "the child service must use its parent row's owner"
-    );
+    assert_eq!(caller_for("Lua"), row_caller, "the child service must use its parent row's owner");
+    assert_ne!(apply_caller, other_caller, "different plugins must have different owners");
+    assert_ne!(apply_caller, row_caller, "apply-caller and remote-callers must have different owners");
+    assert_ne!(other_caller, row_caller, "other-apply-caller and remote-callers must have different owners");
+    assert_ne!(apply_caller, rpc_caller, "apply-caller must differ from the connection");
+    assert_ne!(other_caller, rpc_caller, "other-apply-caller must differ from the connection");
     assert_ne!(row_caller, rpc_caller, "native Lua caller identity was replaced by the RPC caller");
     let count = callbacks.borrow().len();
     let err = client.call_err(
@@ -617,15 +627,9 @@ end}
     );
     assert!(err.to_string().contains("unconfined"), "expected \"unconfined\" in {err}");
     assert_eq!(callbacks.borrow().len(), count, "a local wrapper bypassed remote-backend confinement");
-    // from the root context the caller lookup ends at the root (whose parent context is its own):
-    // the call reaches the client with no caller instead of spinning the runtime
-    assert_eq!(
-        client.call(
-            "services.call",
-            json!({ "service": "lua-probe", "method": "from_root", "arguments": { "text": "root" } })
-        ),
-        json!(format!("{first_id}:root"))
-    );
+    // status.get calls its service from the host's root context: there is no caller, and the
+    // lookup must terminate even though the root's parent context is its own.
+    assert_eq!(client.call("status.get", json!({}))["message"], json!(format!("{first_id}:root")));
     assert!(callbacks.borrow().last().unwrap()["params"]["caller_id"].is_null(), "the host is no caller");
     client.shutdown_and_wait();
 }

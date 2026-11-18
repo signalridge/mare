@@ -647,6 +647,9 @@ mod policy_hooks_request_build_tests;
 #[cfg(test)]
 #[path = "policy_hooks_tests.rs"]
 mod policy_hooks_tests;
+#[cfg(test)]
+#[path = "service_refusal_tests.rs"]
+mod service_refusal_tests;
 
 #[cfg(test)]
 pub(super) mod tests {
