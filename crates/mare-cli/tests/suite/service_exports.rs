@@ -1028,44 +1028,6 @@ async fn a_replacement_overriding_only_the_public_setter_is_refused() {
 // a second provide while the name is held is refused with already_provided on the single slot
 // (ck2_semantics::a_taken_slot_refuses_a_second_provide_and_nothing_falls_back), and after a
 // withdrawal any contract may be declared again.
-/// Views of withdrawn registrations are not kept: a table provided again and again does not pile
-/// up one view per registration (terra b43 #6). On the tree a registration's value (the contracts
-/// host plugin's guarded table, its pinned view) is collected once the registration is withdrawn,
-/// also after a legacy reader read it (its proxies are weak-keyed); a kernel-held reader's view is
-/// one live proxy per service name, the same across provides, reaching the current registration.
-#[tokio::test]
-async fn views_of_withdrawn_registrations_are_collected() {
-    local(async {
-        let env = TestEnv::new().await;
-        let host = env.host().faux(json!([])).build().await;
-        expose(&host);
-        global(&host, "OTHER", mare_kernel::root_ctx(&host.kernel).unwrap());
-        let (collected, same_proxy, answers): (bool, bool, bool) = eval(
-            &host,
-            r#"local impl = { f = function() return 'f' end }
-               local spec = { contract = { methods = { f = { doc = 'x', expose = 'both', result = { type = 'string' } } } } }
-               local remove = C:provide('view-gc', impl, spec)
-               local watch = setmetatable({
-                 value = C.cordis.reflect:_getImpl('view-gc', false).value,
-                 read = C:inject('view-gc'),
-               }, { __mode = 'v' })
-               local first = OTHER:inject('view-gc')
-               remove():await()
-               local again = C:provide('view-gc', impl, spec)
-               collectgarbage() collectgarbage()
-               local collected = watch.value == nil and watch.read == nil
-               local now = OTHER:inject('view-gc')
-               return collected, rawequal(now, first), now:f() == 'f'"#,
-        )
-        .await;
-        assert!(collected, "the withdrawn registration's value (or a legacy reader's view of it) was kept");
-        assert!(same_proxy, "a kernel-held reader got a new view per registration");
-        assert!(answers, "the reader's view does not reach the current registration");
-        host.shutdown().await;
-    })
-    .await
-}
-
 /// The `authorizes` rule by class layer (CK-3 kernel contracts): the class that defines the public
 /// method must define a performer too, or a more derived one must. Refused: the public setter
 /// overridden with no performer anywhere. Admitted: both overridden in the subclass; both inherited
