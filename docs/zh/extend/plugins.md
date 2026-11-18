@@ -10,6 +10,7 @@ mare 插件是什么：插件从哪里加载、插件定义的字段、生命周
 -- ~/.config/mare/plugins/hello.lua
 return {
   name = "hello",
+  inject = { "commands" },
   config_schema = { greeting = { type = "string", default = "hello", desc = "what to say" } },
   apply = function(ctx, cfg)
     ctx.commands:register("hello", {
@@ -44,9 +45,8 @@ mare 按以下顺序收集插件来源。靠后的来源优先级更高。
 | 字段 | 类型 | 含义 |
 |---|---|---|
 | `name` | 字符串 | 插件名称。默认为文件名。 |
-| `inject` | 字符串列表 | 此插件需要的服务。缺少其中任何一个时它不会启动。 |
-| `optional` | 字符串列表 | 如果存在就可以使用的服务。它们先于此插件启动。 |
-| `provide` | 字符串列表 | 它用 `ctx:provide` 提供的服务。必须在此声明。 |
+| `inject` | 字符串列表 | 此插件需要的服务。在每一个都有提供者之前，它等待而不启动。 |
+| `provide` | 字符串列表 | 它提供的服务（一个 `mare.Service`，见[服务与事件](services-and-events.md)）。两个已启用的插件不能声明同一个：加载顺序靠后的被拒绝，错误中写明两个文件。 |
 | `contracts` | 表 | 它定义的新服务的方法列表。见[服务与事件](services-and-events.md)。 |
 | `config_schema` | 表 | 插件的选项，每项一条声明：`{ type, default, desc, choices?, min?, max?, fields?, items?, values?, variants?, on_invalid?, apply? }`。由它得出 `apply` 收到的 `cfg` 默认值，并对每个入口（init.lua、`--set`、`MARE_*`、运行时 `mare.plugin` 写入）做同样的检查；无效值会报告并保留默认值。`type = "union", variants = {…}` 要求值恰好符合其中一种形式。`on_invalid = "fail"` 让插件不启动，而不是退回默认值（用于审批策略这类限制性设置）。运行时写入先经 `option/apply` 交给所属插件应用（那里出错，如写盘失败，写入即失败、什么都不变），生效后再发 `option/changed`。用户用 `mare.plugin(name, {...})` 设置选项。 |
 | `config_api` | 表 | 在 `init.lua` 中成为 `mare.<name>` 的函数。见下文。 |
@@ -56,7 +56,7 @@ mare 按以下顺序收集插件来源。靠后的来源优先级更高。
 | `tags` | 字符串列表 | 插件的种类，无需运行即可读取。`"provider"` 标记模型 provider。 |
 | `wires` | 字符串列表 | 它向 `llm` 服务注册的协议格式。 |
 
-`cfg` 是 `config` 与用户在 `plugins.<name>` 中设置的内容合并后的副本，表会递归合并。`mare.plugin("hello", { greeting = "hi" })` 会改变 `cfg.greeting`；未知的键或错误的类型会产生带“你是不是想写”提示的警告，所以请在 `config` 中声明每一个选项。
+`cfg` 是 `config_schema` 的默认值与用户在 `plugins.<name>` 中设置的内容合并后的副本，表会递归合并。`mare.plugin("hello", { greeting = "hi" })` 会改变 `cfg.greeting`；未知的键或错误的类型会产生带“你是不是想写”提示的警告，所以请在 `config_schema` 中声明每一个选项。
 
 ### 配置函数
 
@@ -73,27 +73,27 @@ config_api = {
 ## 生命周期
 
 1. mare 读取每个定义。无法读取的文件会被报告并跳过。
-2. 插件按依赖顺序启动：插件在 `inject` 和 `optional` 中列出的服务的提供者先启动，其余的按来源顺序启动。陷入 `inject` 环的插件不会启动；其他的会启动。
+2. 插件按依赖顺序启动：插件要等 `inject` 中的每个服务都有提供者，所以提供者先启动，其余的按来源顺序启动。陷入 `inject` 环的插件一直等待；其他的照常启动。等待不算失败。
 3. 对每个插件，mare 构建 `cfg` 并调用 `apply(ctx, cfg)`。
-4. 通过 `ctx` 注册的一切都属于该插件：监听器、服务、定时器、任务、工具、命令、键位、状态片段，以及传给 `ctx:on_dispose` 的任何函数。
-5. 在重新加载或退出时，mare 会销毁插件，撤回上述全部内容，重新加载时再重新应用它。
+4. 通过 `ctx` 注册的一切都属于该插件：监听器、服务、定时器、任务、工具、命令、键位、状态片段，以及每一个 `ctx:effect`。
+5. 在重新加载或退出时，mare 会销毁插件，撤回上述全部内容，重新加载时再重新应用它。注入了它所提供服务的插件随之重启。
 
 `ctx` 有以下方法和字段：
 
 | 成员 | 作用 |
 |---|---|
-| `ctx.name`、`ctx.config` | 插件名称及其合并后的选项。 |
-| `ctx:on(event, fn, opts)`、`ctx:once(...)` | 监听事件。`opts`：`priority`、`timeout_ms`、`slot`。返回一个取消订阅的函数。 |
-| `ctx:emit`、`ctx:bail`、`ctx:waterfall`、`ctx:policy`、`ctx:rewrite` | 分发事件。见[服务与事件](services-and-events.md)。 |
-| `ctx:provide(name, impl)` | 提供一个服务。 |
-| `ctx.<service>`、`ctx:inject(name)` | 使用服务，例如 `ctx.tools`。 |
-| `ctx:with_service(name, fn)` | 现在对该服务运行 `fn`，之后每有新的提供者也运行一次。 |
-| `ctx:spawn(fn)` | 运行后台任务，销毁时取消。 |
-| `ctx:after(ms, fn)`、`ctx:every(ms, fn)` | 定时器，销毁时取消。 |
-| `ctx:on_dispose(fn)` | 插件消失时运行 `fn`。 |
-| `ctx:log(level, msg)` | 写入日志（`debug`、`info`、`warn`、`error`）。 |
-| `ctx:reload(name)` | 重新加载一个插件，或全部。 |
-| `ctx:plugins()`、`ctx:problems()` | 插件列表和已记录的失败。 |
+| `ctx.<service>` | `inject` 中列出的服务，例如 `ctx.tools`。 |
+| `ctx:get(name)` | 按名称取服务；没有提供者时为 `nil`。用于插件没有它也能运行的服务。 |
+| `ctx:inject({ name, ... }, fn)` | 在这些服务都有提供者期间运行 `fn(ctx)`。其中任何一个消失时撤回 `fn` 注册的内容；它们恢复后 `fn` 再运行一次。 |
+| `ctx:on(event, fn, opts)`、`ctx:once(event, fn)` | 监听事件。`opts.prepend = true` 把监听器放到最前。返回一个移除它的函数。 |
+| `ctx.bus:emit`、`:emit_checked`、`:bail`、`:waterfall`、`:waterfall_checked` | 分发事件（`inject = { "bus" }`）。见[服务与事件](services-and-events.md)。 |
+| `ctx.policy:voter`、`:rewriter`、`:decide` | 对决策点投票、改写参数和发起决策（`inject = { "policy" }`）。 |
+| `ctx:plugin(Class)` | 提供一个服务：`Class` 是 `mare.Service` 的子类。 |
+| `ctx:effect(fn)` | 立即运行 `fn`；它返回的函数在插件消失时运行。 |
+| `ctx:spawn(fn)` | 运行后台任务，销毁时取消（`inject = { "task" }`）。 |
+| `ctx:after(ms, fn)`、`ctx:every(ms, fn)` | 定时器，销毁时取消（`inject = { "task" }`）。 |
+| `ctx.logger:warn(...)`、`ctx.logger:error(...)` | 以插件名写入日志。error 还会记为该插件的问题，并发出 `kernel/error`。 |
+| `ctx.kernel:reload(name)`、`:plugins()`、`:problems()` | 重新加载一个插件或全部；插件列表和已记录的失败（`inject = { "kernel" }`）。 |
 
 已应用的插件也可以通过 `mare.plugins.status(name)` 和 `mare.plugins.list()` 查看。`mare.plugins.failures()` 返回启动时或上次完整重新加载中失败的内容。`startup = "deferred"` 的插件在第一帧之后启动：`mare.plugins.deferred()` 表示它们是否还在等待，`mare.plugins.wait_deferred()` 等它们启动（任何插件都可用，例如在报告它们的命令不存在之前）。发起模型请求的 agent 在准备第一个请求之前调用 `mare.plugins.start_deferred(token)`，就像它在构建请求之前取得 `mare.request_lease()` 一样。
 
@@ -147,9 +147,10 @@ mare.plugin("jobs", { enabled = true }) -- 需要什么再加回来
 | 失败的内容 | 会发生什么 |
 |---|---|
 | 定义无法加载（语法错误、禁止的顶层访问） | 插件被跳过。mare 给出警告 `requests continue without it`，TUI 状态栏显示 `plugin <name> failed · /reload`。 |
-| `apply` 抛出错误，或 `inject` 中的服务缺失 | 插件不启动。错误被记录；其他插件正常启动。 |
+| `apply` 抛出错误 | 插件不启动。错误被记录；其他插件正常启动。 |
+| `inject` 中的服务没有提供者 | 插件等待，有提供者后启动。`/reload` 会报告它在等什么。 |
 | 监听器、任务或定时器抛出错误 | 错误以通知和 `kernel/error` 事件的形式报告。插件继续运行。 |
-| 策略监听器抛出错误或超时 | 视为 `deny`。 |
+| 投票者抛出错误或超时 | 视为 `deny`。 |
 | Lua 长时间不 yield 地运行 | 看门狗中止该回调。 |
 
 当插件提供某个关键服务（`agent`、`llm`、`tools`、`permissions`、`approvals`、`session`）、声明了 `required = true`，或来自已启用的包时，它的失败会阻止所有模型请求，并显示原因。完整的 `/reload` 成功后，阻止状态解除。其他任何插件的失败只会给出警告。

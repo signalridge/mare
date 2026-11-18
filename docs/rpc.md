@@ -308,8 +308,8 @@ registrations.release {registration_id} releases it and answers {removed} once i
 Lua callers go through the same contract: the ctx:inject proxy (and ctx:service for a plugin
 that does not provide the service) checks typed methods against their schemas, resolves the
 check with the provider it calls, refuses remote-only methods, and raises errors as values
-{code, message, data?} that print as "code: message" (ctx:call_service and calls inside
-mare.exec.run raise the same value). spi methods are provider plumbing, not shipped with the
+{code, message, data?} that print as "code: message" (a Lua call of the method and calls
+inside mare.exec.run raise the same value). spi methods are provider plumbing, not shipped with the
 public types. Service errors carry error.data.code from the one vocabulary in `errors` below
 (invalid_arguments, invalid_result, method_not_found, unavailable, cancelled, timed_out,
 disconnected, denied, internal, unknown_session, stale_session, ...) or a code the service
@@ -317,8 +317,9 @@ declares, and its data in error.data.data.
 
 services.list returns each visible service's remote methods with their contract entries.
 services.call {service, method, arguments} reaches the same method through the same access,
-addressing and validation. Lua uses ctx:provide(name, impl, {contract?}) and
-ctx:call_service(name, method, arguments, {cancel?}).
+addressing and validation. Lua provides a service as a `mare.Service` class (`ctx:plugin(Class)`;
+the contract comes from the plugin's `contracts` or the constructor's options) and calls its
+methods on the service itself (`ctx.<name>:method(...)`).
 
 A host declares capabilities.services=true, then services.register {name, methods, replace?}.
 Service names are lowercase letters, digits, `_` and `-`, and never a protocol root (services,

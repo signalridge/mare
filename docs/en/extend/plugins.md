@@ -10,6 +10,7 @@ A plugin is a Lua file that returns one table. The table describes the plugin; i
 -- ~/.config/mare/plugins/hello.lua
 return {
   name = "hello",
+  inject = { "commands" },
   config_schema = { greeting = { type = "string", default = "hello", desc = "what to say" } },
   apply = function(ctx, cfg)
     ctx.commands:register("hello", {
@@ -44,9 +45,8 @@ Two plugins cannot share a name silently. If a later source defines a name that 
 | Field | Type | Meaning |
 |---|---|---|
 | `name` | string | Plugin name. Defaults to the file name. |
-| `inject` | string list | Services this plugin needs. It does not start while one is missing. |
-| `optional` | string list | Services it can use if present. They start before it. |
-| `provide` | string list | Services it provides with `ctx:provide`. Must be declared here. |
+| `inject` | string list | Services this plugin needs. It waits, without starting, until every one is provided. |
+| `provide` | string list | Services it provides (a `mare.Service`, see [Services and events](services-and-events.md)). Two enabled plugins cannot declare the same one: the later in load order is refused, and the error names both files. |
 | `contracts` | table | Method lists for new services it defines. See [Services and events](services-and-events.md). |
 | `config_schema` | table | The plugin's options, one entry each: `{ type, default, desc, choices?, min?, max?, fields?, items?, values?, variants?, on_invalid?, apply? }`. It gives the defaults `apply` receives as `cfg` and the checks every entry point runs (init.lua, `--set`, `MARE_*`, runtime `mare.plugin` writes). An invalid value is reported and keeps the default. `type = "union", variants = {…}` takes a value matching one form exactly. `on_invalid = "fail"` keeps the plugin from starting instead of falling back to the default (for a restrictive setting such as an approval policy). A runtime write is first offered to the owner on `option/apply` (an error there, such as a failed save, fails the write and nothing changes), then announced on `option/changed`. Users set options with `mare.plugin(name, {...})`. |
 | `config_api` | table | Functions that become `mare.<name>` in `init.lua`. See below. |
@@ -56,7 +56,7 @@ Two plugins cannot share a name silently. If a later source defines a name that 
 | `tags` | string list | Kind of plugin, read without running it. `"provider"` marks a model provider. |
 | `wires` | string list | The wire formats it registers with the `llm` service. |
 
-`cfg` is a merged copy of `config` and whatever the user set in `plugins.<name>`, with tables merged recursively. `mare.plugin("hello", { greeting = "hi" })` changes `cfg.greeting`; an unknown key or a wrong type produces a warning with a "did you mean" hint, so declare every option in `config`.
+`cfg` is a merged copy of the `config_schema` defaults and whatever the user set in `plugins.<name>`, with tables merged recursively. `mare.plugin("hello", { greeting = "hi" })` changes `cfg.greeting`; an unknown key or a wrong type produces a warning with a "did you mean" hint, so declare every option in `config_schema`.
 
 ### Config functions
 
@@ -73,27 +73,27 @@ After the plugin is installed, `init.lua` can call `mare.greeting.set("hi")`, an
 ## Lifecycle
 
 1. mare reads every definition. A file that cannot be read is reported and skipped.
-2. Plugins start in dependency order: the providers of the services a plugin lists in `inject` and `optional` start first, then the rest in source order. Plugins caught in a cycle of `inject` edges do not start; the others do.
+2. Plugins start in dependency order: a plugin waits until every service in its `inject` is provided, so the providers start first, then the rest in source order. Plugins caught in a cycle of `inject` edges keep waiting; the others start. Waiting is not a failure.
 3. For each plugin, mare builds `cfg` and calls `apply(ctx, cfg)`.
-4. Everything registered through `ctx` belongs to the plugin: listeners, services, timers, tasks, tools, commands, key bindings, status segments, and any function passed to `ctx:on_dispose`.
-5. On a reload or at exit, mare disposes the plugin, which withdraws all of that, and for a reload applies it again.
+4. Everything registered through `ctx` belongs to the plugin: listeners, services, timers, tasks, tools, commands, key bindings, status segments, and every `ctx:effect`.
+5. On a reload or at exit, mare disposes the plugin, which withdraws all of that, and for a reload applies it again. The plugins that inject a service it provides restart with it.
 
 `ctx` has these methods and fields:
 
 | Member | Does |
 |---|---|
-| `ctx.name`, `ctx.config` | The plugin name and its merged options. |
-| `ctx:on(event, fn, opts)`, `ctx:once(...)` | Listen to an event. `opts`: `priority`, `timeout_ms`, `slot`. Returns an unsubscribe function. |
-| `ctx:emit`, `ctx:bail`, `ctx:waterfall`, `ctx:policy`, `ctx:rewrite` | Dispatch events. See [Services and events](services-and-events.md). |
-| `ctx:provide(name, impl)` | Provide a service. |
-| `ctx.<service>`, `ctx:inject(name)` | Use a service, for example `ctx.tools`. |
-| `ctx:with_service(name, fn)` | Run `fn` for the service now and for each new provider of it later. |
-| `ctx:spawn(fn)` | Run a background task, cancelled on dispose. |
-| `ctx:after(ms, fn)`, `ctx:every(ms, fn)` | Timers, cancelled on dispose. |
-| `ctx:on_dispose(fn)` | Run `fn` when the plugin goes away. |
-| `ctx:log(level, msg)` | Write to the log (`debug`, `info`, `warn`, `error`). |
-| `ctx:reload(name)` | Reload one plugin, or all. |
-| `ctx:plugins()`, `ctx:problems()` | Plugin list and recorded failures. |
+| `ctx.<service>` | A service named in `inject`, for example `ctx.tools`. |
+| `ctx:get(name)` | A service by name, or `nil` while nobody provides it. For a service the plugin can run without. |
+| `ctx:inject({ name, ... }, fn)` | Run `fn(ctx)` while the named services are provided. What it registers is withdrawn when one goes away, and `fn` runs again when they are back. |
+| `ctx:on(event, fn, opts)`, `ctx:once(event, fn)` | Listen to an event. `opts.prepend = true` puts the listener first. Returns a function that removes it. |
+| `ctx.bus:emit`, `:emit_checked`, `:bail`, `:waterfall`, `:waterfall_checked` | Dispatch events (`inject = { "bus" }`). See [Services and events](services-and-events.md). |
+| `ctx.policy:voter`, `:rewriter`, `:decide` | Vote on, rewrite and ask decision points (`inject = { "policy" }`). |
+| `ctx:plugin(Class)` | Provide a service: `Class` is a `mare.Service` subclass. |
+| `ctx:effect(fn)` | Run `fn` now; the function it returns runs when the plugin goes away. |
+| `ctx:spawn(fn)` | Run a background task, cancelled on dispose (`inject = { "task" }`). |
+| `ctx:after(ms, fn)`, `ctx:every(ms, fn)` | Timers, cancelled on dispose (`inject = { "task" }`). |
+| `ctx.logger:warn(...)`, `ctx.logger:error(...)` | Write to the log under the plugin's name. An error is also recorded as the plugin's problem and sent as `kernel/error`. |
+| `ctx.kernel:reload(name)`, `:plugins()`, `:problems()` | Reload one plugin, or all; the plugin list and recorded failures (`inject = { "kernel" }`). |
 
 A plugin that is applied is also described by `mare.plugins.status(name)` and `mare.plugins.list()`. `mare.plugins.failures()` returns what failed at startup or in the last full reload. Plugins with `startup = "deferred"` start after the first frame: `mare.plugins.deferred()` says whether they are still waiting and `mare.plugins.wait_deferred()` waits for them (any plugin, e.g. before reporting a command of theirs as unknown). An agent that makes model requests calls `mare.plugins.start_deferred(token)` before preparing its first request, as it takes `mare.request_lease()` before building one.
 
@@ -147,9 +147,10 @@ Failures stay inside the plugin that caused them.
 | What fails | What happens |
 |---|---|
 | Definition cannot load (syntax error, forbidden top-level access) | The plugin is skipped. mare warns `requests continue without it`, and the TUI status line shows `plugin <name> failed · /reload`. |
-| `apply` raises an error, or a service in `inject` is missing | The plugin does not start. The error is recorded; other plugins start normally. |
+| `apply` raises an error | The plugin does not start. The error is recorded; other plugins start normally. |
+| A service in `inject` is not provided | The plugin waits, and starts once a provider appears. `/reload` reports what it waits for. |
 | A listener, task or timer raises an error | The error is reported as a notice and as a `kernel/error` event. The plugin keeps running. |
-| A policy listener raises an error or runs out of time | It counts as a `deny`. |
+| A voter raises an error or runs out of time | It counts as a `deny`. |
 | Lua runs without yielding for too long | The watchdog aborts the callback. |
 
 A failure blocks every model request, with the reason shown, when the plugin provides one of the essential services (`agent`, `llm`, `tools`, `permissions`, `approvals`, `session`), declares `required = true`, or comes from an enabled package. The block lifts when a full `/reload` succeeds. Any other plugin failure only warns.

@@ -173,8 +173,9 @@ function Ctx:get(name) end
 ---@field name string
 ---@field inject? string[] required services (an optional one is followed: `mare_lib.followers`)
 ---@field provide? string[]
---- Independent contracts for newly defined services; built-in contracts cannot be redeclared.
----@field contracts? table<string, {required?: string[], optional?: string[]}>
+--- Independent contracts for newly defined services (method names, or `methods` described one by
+--- one); built-in contracts cannot be redeclared.
+---@field contracts? table<string, mare.ServiceContract|{required?: string[], optional?: string[]}>
 --- What kind of plugin it is, read without running it. `"provider"`: a model provider;
 --- `"minimal"`: in the minimal plugin set — `plugins.preset = "minimal"` keeps the built-ins
 --- tagged either way and turns the rest off. `mare.plugins.declaring

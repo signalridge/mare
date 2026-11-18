@@ -10,6 +10,7 @@ mare のプラグインとは何かを説明します。プラグインの読み
 -- ~/.config/mare/plugins/hello.lua
 return {
   name = "hello",
+  inject = { "commands" },
   config_schema = { greeting = { type = "string", default = "hello", desc = "what to say" } },
   apply = function(ctx, cfg)
     ctx.commands:register("hello", {
@@ -44,9 +45,8 @@ mare は、次の順序でプラグインのソースを集めます。後のソ
 | フィールド | 型 | 意味 |
 |---|---|---|
 | `name` | 文字列 | プラグイン名。既定はファイル名。 |
-| `inject` | 文字列のリスト | このプラグインが必要とするサービス。1 つでも欠けている間は起動しません。 |
-| `optional` | 文字列のリスト | あれば使えるサービス。このプラグインより先に起動します。 |
-| `provide` | 文字列のリスト | `ctx:provide` で提供するサービス。ここで宣言する必要があります。 |
+| `inject` | 文字列のリスト | このプラグインが必要とするサービス。すべてに提供元ができるまで、起動せずに待ちます。 |
+| `provide` | 文字列のリスト | 提供するサービス (`mare.Service`。[サービスとイベント](services-and-events.md) を参照)。有効な 2 つのプラグインが同じものを宣言することはできません。読み込み順で後のものが拒否され、エラーは両方のファイルを示します。 |
 | `contracts` | テーブル | 新たに定義するサービスのメソッド一覧。[サービスとイベント](services-and-events.md) を参照。 |
 | `config_schema` | テーブル | プラグインのオプションを 1 項目ずつ宣言します: `{ type, default, desc, choices?, min?, max?, fields?, items?, values?, variants?, on_invalid?, apply? }`。`apply` が `cfg` として受け取る既定値と、すべての入口 (init.lua、`--set`、`MARE_*`、実行時の `mare.plugin` 書き込み) で行うチェックはここから決まります。無効な値は報告され、既定値が残ります。`type = "union", variants = {…}` は、いずれか 1 つの形にちょうど一致する値を受け付けます。`on_invalid = "fail"` は、既定値に戻す代わりにプラグインを起動させません (承認ポリシーのような制限的な設定向け)。実行時の書き込みは、まず `option/apply` で所有プラグインに渡され (そこでのエラー、たとえば保存の失敗で書き込みは失敗し、何も変わりません)、反映後に `option/changed` で通知されます。ユーザーは `mare.plugin(name, {...})` でオプションを設定します。 |
 | `config_api` | テーブル | `init.lua` で `mare.<name>` になる関数。後述。 |
@@ -56,7 +56,7 @@ mare は、次の順序でプラグインのソースを集めます。後のソ
 | `tags` | 文字列のリスト | プラグインの種類。実行せずに読み取られます。`"provider"` はモデルプロバイダーを示します。 |
 | `wires` | 文字列のリスト | `llm` サービスに登録するワイヤーフォーマット。 |
 
-`cfg` は、`config` と、ユーザーが `plugins.<name>` に設定した内容をマージしたコピーで、テーブルは再帰的にマージされます。`mare.plugin("hello", { greeting = "hi" })` は `cfg.greeting` を変更します。未知のキーや誤った型には「もしかして」のヒント付きの警告が出るため、すべてのオプションを `config` で宣言してください。
+`cfg` は、`config_schema` の既定値と、ユーザーが `plugins.<name>` に設定した内容をマージしたコピーで、テーブルは再帰的にマージされます。`mare.plugin("hello", { greeting = "hi" })` は `cfg.greeting` を変更します。未知のキーや誤った型には「もしかして」のヒント付きの警告が出るため、すべてのオプションを `config_schema` で宣言してください。
 
 ### 設定関数
 
@@ -73,27 +73,27 @@ config_api = {
 ## ライフサイクル
 
 1. mare はすべての定義を読み取ります。読み取れないファイルは報告され、スキップされます。
-2. プラグインは依存関係の順に起動します。`inject` と `optional` に列挙されたサービスの提供元が最初に起動し、その後に残りがソース順で起動します。`inject` の辺で循環しているプラグインは起動せず、それ以外は起動します。
+2. プラグインは依存関係の順に起動します。プラグインは `inject` のすべてのサービスに提供元ができるまで待つため、提供元が先に起動し、その後に残りがソース順で起動します。`inject` の辺で循環しているプラグインは待ち続け、それ以外は起動します。待機は失敗ではありません。
 3. mare はプラグインごとに `cfg` を組み立て、`apply(ctx, cfg)` を呼び出します。
-4. `ctx` を通じて登録されたものはすべて、そのプラグインに属します。リスナー、サービス、タイマー、タスク、ツール、コマンド、キーバインド、ステータスのセグメント、`ctx:on_dispose` に渡された関数です。
-5. 再読み込み時や終了時に、mare はプラグインを破棄してこれらすべてを取り下げ、再読み込みの場合は再び `apply` します。
+4. `ctx` を通じて登録されたものはすべて、そのプラグインに属します。リスナー、サービス、タイマー、タスク、ツール、コマンド、キーバインド、ステータスのセグメント、そしてすべての `ctx:effect` です。
+5. 再読み込み時や終了時に、mare はプラグインを破棄してこれらすべてを取り下げ、再読み込みの場合は再び `apply` します。そのプラグインが提供するサービスを inject しているプラグインも、一緒に再起動します。
 
 `ctx` には次のメソッドとフィールドがあります。
 
 | メンバー | 動作 |
 |---|---|
-| `ctx.name`、`ctx.config` | プラグイン名と、マージ済みのオプション。 |
-| `ctx:on(event, fn, opts)`、`ctx:once(...)` | イベントをリッスンします。`opts`: `priority`、`timeout_ms`、`slot`。購読解除の関数を返します。 |
-| `ctx:emit`、`ctx:bail`、`ctx:waterfall`、`ctx:policy`、`ctx:rewrite` | イベントを発行します。[サービスとイベント](services-and-events.md) を参照。 |
-| `ctx:provide(name, impl)` | サービスを提供します。 |
-| `ctx.<service>`、`ctx:inject(name)` | サービスを使います。例: `ctx.tools`。 |
-| `ctx:with_service(name, fn)` | そのサービスに対して今すぐ、また以降の新しい提供元が現れるたびに `fn` を実行します。 |
-| `ctx:spawn(fn)` | バックグラウンドタスクを実行します。破棄時に取り消されます。 |
-| `ctx:after(ms, fn)`、`ctx:every(ms, fn)` | タイマー。破棄時に取り消されます。 |
-| `ctx:on_dispose(fn)` | プラグインがなくなるときに `fn` を実行します。 |
-| `ctx:log(level, msg)` | ログに書き込みます (`debug`、`info`、`warn`、`error`)。 |
-| `ctx:reload(name)` | 1 つのプラグイン、またはすべてを再読み込みします。 |
-| `ctx:plugins()`、`ctx:problems()` | プラグインの一覧と、記録された失敗。 |
+| `ctx.<service>` | `inject` に挙げたサービス。例: `ctx.tools`。 |
+| `ctx:get(name)` | 名前でサービスを取得します。提供元がない間は `nil`。なくても動けるサービス向けです。 |
+| `ctx:inject({ name, ... }, fn)` | 挙げたサービスすべてに提供元がある間、`fn(ctx)` を実行します。どれかがなくなると `fn` の登録したものは取り下げられ、戻ると `fn` が再び実行されます。 |
+| `ctx:on(event, fn, opts)`、`ctx:once(event, fn)` | イベントをリッスンします。`opts.prepend = true` でリスナーを先頭に置きます。取り除く関数を返します。 |
+| `ctx.bus:emit`、`:emit_checked`、`:bail`、`:waterfall`、`:waterfall_checked` | イベントを発行します (`inject = { "bus" }`)。[サービスとイベント](services-and-events.md) を参照。 |
+| `ctx.policy:voter`、`:rewriter`、`:decide` | 決定点への投票、引数の書き換え、決定の問い合わせ (`inject = { "policy" }`)。 |
+| `ctx:plugin(Class)` | サービスを提供します。`Class` は `mare.Service` のサブクラスです。 |
+| `ctx:effect(fn)` | `fn` をすぐに実行し、返された関数をプラグインがなくなるときに実行します。 |
+| `ctx:spawn(fn)` | バックグラウンドタスクを実行します。破棄時に取り消されます (`inject = { "task" }`)。 |
+| `ctx:after(ms, fn)`、`ctx:every(ms, fn)` | タイマー。破棄時に取り消されます (`inject = { "task" }`)。 |
+| `ctx.logger:warn(...)`、`ctx.logger:error(...)` | プラグイン名でログに書き込みます。error はそのプラグインの問題としても記録され、`kernel/error` が発行されます。 |
+| `ctx.kernel:reload(name)`、`:plugins()`、`:problems()` | 1 つのプラグイン、またはすべてを再読み込みします。プラグインの一覧と、記録された失敗 (`inject = { "kernel" }`)。 |
 
 適用済みのプラグインは、`mare.plugins.status(name)` と `mare.plugins.list()` でも確認できます。`mare.plugins.failures()` は、起動時または直近の完全な再読み込みで失敗したものを返します。`startup = "deferred"` のプラグインは最初のフレームの後に起動します。`mare.plugins.deferred()` はまだ待機中かどうかを返し、`mare.plugins.wait_deferred()` は起動を待ちます（どのプラグインからも使えます。たとえば、そのコマンドを不明と報告する前に）。モデルへのリクエストを送る agent は、最初のリクエストを準備する前に `mare.plugins.start_deferred(token)` を呼びます。リクエストを組み立てる前に `mare.request_lease()` を取るのと同じです。
 
@@ -147,9 +147,10 @@ mare.plugin("jobs", { enabled = true }) -- 必要なものを戻す
 | 失敗の内容 | 何が起こるか |
 |---|---|
 | 定義を読み込めない (構文エラー、最上位での禁止されたアクセス) | プラグインはスキップされます。mare は `requests continue without it` と警告し、TUI のステータスラインに `plugin <name> failed · /reload` と表示されます。 |
-| `apply` がエラーを発生させる、または `inject` のサービスが欠けている | プラグインは起動しません。エラーは記録され、他のプラグインは通常どおり起動します。 |
+| `apply` がエラーを発生させる | プラグインは起動しません。エラーは記録され、他のプラグインは通常どおり起動します。 |
+| `inject` のサービスに提供元がない | プラグインは待ち、提供元が現れると起動します。`/reload` は何を待っているかを報告します。 |
 | リスナー、タスク、タイマーがエラーを発生させる | エラーは通知として、また `kernel/error` イベントとして報告されます。プラグインは動き続けます。 |
-| ポリシーリスナーがエラーを発生させる、または時間切れになる | `deny` として扱われます。 |
+| 投票者がエラーを発生させる、または時間切れになる | `deny` として扱われます。 |
 | Lua が長時間 yield せずに実行される | ウォッチドッグがコールバックを中止します。 |
 
 プラグインが基幹サービス (`agent`、`llm`、`tools`、`permissions`、`approvals`、`session`) のいずれかを提供している場合、`required = true` を宣言している場合、または有効なパッケージ由来の場合、その失敗はすべてのモデルリクエストをブロックし、理由が表示されます。完全な `/reload` が成功すると、ブロックは解除されます。それ以外のプラグインの失敗は、警告にとどまります。

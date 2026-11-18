@@ -172,7 +172,7 @@ end
 - **重新加载。** 编辑文件，然后对此插件运行 `/reload tally`，或对全部运行 `/reload`。加载失败的插件会继续运行它之前的版本。
 - **检查状态。** `/plugins` 显示它是否处于活动状态，失败时会打印带回溯的错误。失败也会在状态栏显示为 `plugin tally failed · /reload`。
 - **Lua 控制台。** `/lua` 在运行中的会话里运行 Lua，例如 `/lua mare.plugins.status("tally")` 或 `/lua mare.o.border`。不带代码时会打开一个可输入多行的提示。它只存在于 TUI 中，无法通过 RPC 访问。
-- **日志。** `ctx:log("info", "...")` 写入 `~/.local/state/mare/log/` 下的日志。`/debug` 显示最近的几行。
+- **日志。** `ctx.logger:warn("...")` 写入 `~/.local/state/mare/log/` 下的日志。`/debug` 显示最近的几行。
 - **不用 TUI。** 在无界面会话中加载插件并读取标准错误。无法加载的定义会被报告为 `mare: warning: plugin ...`：
 
 ```sh

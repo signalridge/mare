@@ -1149,6 +1149,8 @@ LEGACY_PATTERNS = [
 ]
 LEGACY_SCAN = [
     ("crates/mare-cli/tests", ".rs"),
+    # the docs show plugin code too (a Lua block, or a name in the prose): the same names are gone
+    ("docs", ".md"),
 ]
 
 ON_PRIORITY_FIELD_RULE = {

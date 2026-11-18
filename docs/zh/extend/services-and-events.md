@@ -6,7 +6,7 @@
 
 ### 使用服务
 
-在 `inject` 中列出你需要的服务。之后可以通过 `ctx.<name>` 或 `ctx:inject(name)` 使用。调用方法时用冒号。
+在 `inject` 中列出你需要的服务。之后可以通过 `ctx.<name>` 或 `ctx:get(name)` 使用。调用方法时用冒号。
 
 ```lua
 return {
@@ -24,24 +24,56 @@ return {
 }
 ```
 
-服务引用并不绑定到某一个实现。它在每次调用时解析当前的提供者，因此重新加载或更换提供者无需重启你的插件即可生效。当插件在没有该服务时也能运行，请用 `optional` 代替 `inject`，并检查 `nil`。`ctx:with_service(name, fn)` 会在服务存在时立即运行 `fn(svc, scope)`，并在每次出现新的提供者时再次运行；`fn` 注册的内容会随该提供者一起撤回。
+`ctx.llm` 每次读取都会到达当前的提供者。该提供者重新加载或被更换时，注入它的插件随之重启。
+
+插件没有它也能运行的服务，不写进 `inject`。`ctx:get(name)` 返回该服务，没有提供者时返回 `nil`。要向它注册内容，用 `ctx:inject({ name }, fn)`：服务有提供者期间运行 `fn(ctx)`，通过这个 `ctx` 注册的内容在服务消失时撤回，下一个提供者出现时 `fn` 再运行一次。内置的 `profile` 插件就是这样添加 `/profile` 的。
+
+```lua
+return {
+  name = "show-model",
+  inject = { "llm" },
+  apply = function(ctx)
+    -- /which-model exists while the commands service does
+    ctx:inject({ "commands" }, function(sub)
+      sub.commands:register("which-model", {
+        description = "Show the current model",
+        run = function()
+          local m = ctx.llm:current()
+          ui.notify(m and m.ref or "no model")
+        end,
+      })
+    end)
+  end,
+}
+```
 
 ### 提供服务
 
-在 `provide` 中声明名称，在 `contracts` 中声明它必须具备哪些方法，并在 `apply` 中调用 `ctx:provide`。方法的第一个参数是实现本身，第二个参数是调用方插件的 `ctx`。
+在 `provide` 中声明名称，在 `contracts` 中声明它的方法，然后在 `apply` 中用一个 `mare.Service` 类提供它：构造函数写明服务名，契约中的每个方法都是这个类的方法，`ctx:plugin(Class)` 提供它。在方法内部，`self.ctx` 是调用方插件的 `ctx`，所以方法作为 `self.ctx` 的 effect 注册的内容属于调用方，调用方消失时撤回。内置的 `commands` 服务就是这样注册命令的。
 
 ```lua
 -- ~/.config/mare/plugins/greeter.lua
 return {
   name = "greeter",
   provide = { "greeter" },
-  contracts = { greeter = { required = { "greet" }, optional = {} } },
+  contracts = { greeter = { required = { "greet", "remember" } } },
   apply = function(ctx)
-    ctx:provide("greeter", {
-      greet = function(self, caller, who)
-        return ("hello %s (asked by %s)"):format(who, caller.name)
-      end,
-    })
+    local known = {}
+    local Greeter = require("cordis").class("Greeter", mare.Service)
+    function Greeter:constructor(c)
+      Greeter.super.constructor(self, c, "greeter")
+    end
+    function Greeter:greet(who)
+      return known[who] and ("hello again, " .. who) or ("hello " .. who)
+    end
+    -- remembered until the calling plugin goes away
+    function Greeter:remember(who)
+      return self.ctx:effect(function()
+        known[who] = true
+        return function() known[who] = nil end
+      end)
+    end
+    ctx:plugin(Greeter)
   end,
 }
 ```
@@ -52,18 +84,21 @@ return {
   name = "greeter-user",
   inject = { "greeter" },
   apply = function(ctx)
-    ctx:log("info", ctx.greeter:greet("world"))   -- hello world (asked by greeter-user)
+    ctx.greeter:remember("world")
+    ui.notify(ctx.greeter:greet("world"))   -- hello again, world
   end,
 }
 ```
 
-如果名称不在 `provide` 中、不存在契约，或缺少必需的方法或它不是函数，`ctx:provide` 会抛出错误。它返回一个撤回该服务的函数。内置插件已经定义过的名称，其契约不能被重新声明。
+服务在发布前要按契约检查。没有契约，或缺少必需的方法时，它会被拒绝：服务不会被提供，原因记为该插件的问题。内置插件已经定义过的名称，其契约不能被重新声明。
 
-契约也可以把方法发布给 Lua 之外的调用方。给方法写上 `doc`、`params` 与 `result` 的 JSON Schema、位置参数顺序 `order` 和 `expose = "both"`；内核按契约派生 JSON 适配，该方法即成为 RPC 方法 `service.method`。其他插件用 `ctx:call_service(service, method, arguments)` 调用。
+契约也可以逐个描述方法，从而把方法发布给 Lua 之外的调用方。不写 `required` 列表，而是给出 `methods`：每个方法写上 `doc`、`params` 与 `result` 的 JSON Schema、位置参数顺序 `order` 和 `expose = "both"`。内核按这些 Schema 检查参数和结果，并按契约派生 JSON 适配，该方法即成为 RPC 方法 `service.method`。
 
 ### 替换内置服务
 
-同一个服务可以有多个提供者。来自最新来源的那个生效（项目优先于用户，用户优先于包，包优先于内置）；它被销毁时，下一个接替。要替换内置服务，写一个提供同一服务的插件，并实现其契约中所有必需的方法。
+一个服务只有一个提供者。另一个插件在 `provide` 中声明同一名称时，会在运行前被拒绝，错误中写明两个文件，先前的插件保留该服务。不会回退：提供者消失后，该服务就不存在，直到有插件再次提供它。
+
+要替换内置服务，在 `init.lua` 中用 `mare.plugin("status", { enabled = false })` 关掉它的插件（这会关掉这个名字下的所有来源，包括你自己的），再由你自己的插件提供该服务，实现其契约中所有必需的方法。
 
 ```lua
 -- ~/.config/mare/plugins/my-status.lua
@@ -71,14 +106,19 @@ return {
   name = "my-status",
   provide = { "status" },
   apply = function(ctx)
-    ctx:provide("status", {
-      get = function() return { state = "idle", message = "", cwd = mare.cwd, pid = mare.pid, seq = 0, session = {} } end,
-    })
+    local Status = require("cordis").class("Status", mare.Service)
+    function Status:constructor(c)
+      Status.super.constructor(self, c, "status")
+    end
+    function Status:get()
+      return { state = "idle", message = "", cwd = mare.cwd, pid = mare.pid, seq = 0, session = {} }
+    end
+    ctx:plugin(Status)
   end,
 }
 ```
 
-要让原来的插件根本不运行，添加 `mare.plugin("status", { enabled = false })`（这会关掉这个名字下的所有来源，包括你自己的）。或者给你的插件取与内置插件相同的名称并设置 `override = true`；这样它也会继承被替换插件所负责的服务。如果关键服务的替代者启动失败，请求会被阻止，而不是在缺少它的情况下运行。
+或者给你的插件取与内置插件相同的名称并设置 `override = true`；这样它也会继承被替换插件所负责的服务。如果关键服务的替代者启动失败，请求会被阻止，而不是在缺少它的情况下运行。
 
 要改变行为而不替换服务，优先使用事件监听器，或通过各自的 API 修改某一部分：`ctx.tools:shadow(name, def)` 重新注册某个工具修改后的副本，UI 组件也可以被包装（见[外观](../configure/ui.md)）。
 
@@ -111,11 +151,19 @@ return {
 
 ### 监听
 
-`ctx:on(event, fn, opts)` 订阅事件。`opts` 有 `priority`（越高越先运行，默认 0，相同时按注册顺序）、`timeout_ms`、`slot` 和 `once`。它返回一个取消订阅的函数。`ctx:once` 就是 `once = true` 的 `ctx:on`。在 `init.lua` 中使用 `mare.on(event, fn)`：它是原生监听者，所以 waterfall 处理函数采用 `fn(value, ..., next)` 的形式；要对 `tool/before` 这类决定点投票，使用 `mare.policy.voter(point, fn, opts)`。
+`ctx:on(event, fn, opts)` 在插件的生命周期内订阅事件。监听器按注册顺序运行；`opts.prepend = true` 把它放到最前。它返回一个取消订阅的函数。`ctx:once(event, fn)` 在第一次调用后移除。在 `init.lua` 中使用 `mare.on(event, fn)`，它是同一种监听器；要对 `tool/before` 这类决定点投票，使用 `mare.policy.voter(point, fn, opts)`。
 
 ```lua
 ctx:on("model/changed", function(ev)
-  ctx:log("info", "model is now " .. ev.ref)
+  ui.notify("model is now " .. ev.ref)
+end)
+```
+
+waterfall 的监听器收到当前值和事件的其他参数，最后一个参数是 `next`。`next(value)` 用该值运行后面的监听器（`next()` 保持当前值）并返回它们的结果；监听器的返回值就是结果。不调用 `next` 的监听器在此结束整条链。
+
+```lua
+ctx:on("context/system", function(text, model, next)
+  return next(text .. "\nAnswer in English.")
 end)
 ```
 
@@ -125,27 +173,27 @@ end)
 
 | 风格 | 生产者调用 | 监听器 | 你的返回值 |
 |---|---|---|---|
-| 通知 | `ctx:emit` | 全部，按顺序。 | 被忽略。错误会被报告，其余监听器仍会运行。 |
-| 受检通知 | `ctx:emit_checked` | 全部，按顺序。 | 错误会停止分发并传回生产者。 |
-| bail | `ctx:bail` | 按顺序，直到某个返回非 `nil`。 | 第一个非 `nil` 的值就是结果。 |
-| waterfall | `ctx:waterfall` | 按顺序，每个收到当前值。 | 替换值，或 `nil` 表示保持原值。 |
-| 策略 | `ctx:policy`、`ctx:policy_with` | 按顺序。 | 一票。见下文。`ctx:policy_with(event, opts, ...)` 接受生产者选项：设了 `require_explicit_approval` 时，没有监听者或全部投 `nil`，结果是 `unavailable` 的拒绝。 |
-| 重写 | `ctx:rewrite` | 按顺序。 | `nil` 表示保持参数，或新的参数表。 |
+| 通知 | `ctx.bus:emit` | 全部，按顺序。 | 被忽略。错误会被报告，其余监听器仍会运行。 |
+| 受检通知 | `ctx.bus:emit_checked` | 全部，按顺序。 | 错误会停止分发并传回生产者。 |
+| bail | `ctx.bus:bail` | 按顺序，直到某个返回非 `nil`。 | 第一个非 `nil` 的值就是结果。 |
+| waterfall | `ctx.bus:waterfall`、`ctx.bus:waterfall_checked` | 先注册的在最外层；每个调用 `next` 让其余的运行。 | 传给 `next` 的值继续传下去；最外层监听器的返回值就是结果。`waterfall_checked` 把抛错的监听器的错误交给生产者。 |
+| 策略 | `ctx.policy:decide(point, args, opts)` | 投票者，按顺序。 | 一票。见下文。设了 `opts.require_explicit_approval` 时，没有投票者或全部投 `nil`，结果是 `unavailable` 的拒绝。 |
+| 重写 | `ctx.policy:rewrite(point, call)` | 改写者，按顺序。 | `nil` 表示保持参数，或新的参数表。 |
 
-插件用同样的调用发出自己的事件。使用 `name/verb` 形式的名称，并保证它们在你的插件内唯一。默认只有公开事件列表（mare-protocol headless）上的事件会进入 RPC 和 JSON 事件流。插件或 `init.lua` 的 `public_events`（精确名称或 `prefix*`）可以扩大这个列表，主 RPC 连接还能用 `include` 选择其它事件，所以不列入列表并不构成保密边界。绝不能离开进程的事件属于仅限进程内的列表（`is_process_only`：原本地事件以及 `pipeline/` 下的所有名称），任何设置或订阅都不会让它们出去。没有单独的本地通道。
+插件用同样的调用发出自己的事件（`inject = { "bus" }`）。使用 `name/verb` 形式的名称，并保证它们在你的插件内唯一。默认只有公开事件列表（mare-protocol headless）上的事件会进入 RPC 和 JSON 事件流。插件或 `init.lua` 的 `public_events`（精确名称或 `prefix*`）可以扩大这个列表，主 RPC 连接还能用 `include` 选择其它事件，所以不列入列表并不构成保密边界。绝不能离开进程的事件属于仅限进程内的列表（`is_process_only`：原本地事件以及 `pipeline/` 下的所有名称），任何设置或订阅都不会让它们出去。没有单独的本地通道。
 
 ### 策略事件
 
-策略事件请插件允许或拒绝某件事。它采用失败即关闭的方式。
+决定点请插件允许或拒绝某件事。它采用失败即关闭的方式。
 
-- 监听器返回 `nil`（无异议）、`"allow"`、`"deny"`、`"ask"`，或表 `{ decision = "deny", reason = "..." }`。未知的字段或决定会使投票无效，而无效的投票视为拒绝。
+- 投票者返回 `nil`（无异议）、`"allow"`、`"deny"`、`"ask"`，或表 `{ decision = "deny", reason = "..." }`。未知的字段或决定会使投票无效，而无效的投票视为拒绝。
 - 第一个 `deny` 结束分发且为最终结果。否则 `ask` 胜过 `allow`。
-- 抛出错误，或在超时内没有回答的监听器，计为 `deny`。默认超时是 30 秒。在监听器上设置 `timeout_ms` 可以更改；`0` 或 `false` 取消限制，需要等待人的监听器就需要这样。
-- `slot = "name"` 给有状态的检查一个决定槽位。该槽位只有第一个注册的监听器会运行。
+- 抛出错误，或在超时内没有回答的投票者，计为 `deny`。默认超时是 30 秒。在投票者的选项中设置 `timeout_ms` 可以更改；`0` 取消限制，需要等待人的投票者就需要这样。
+- `slot = "name"` 给有状态的检查一个决定槽位。该槽位只有第一个注册的投票者会运行。
 - 投票从不重写任何内容。参数在投票前已被冻结。
 
 ```lua
-ctx:get("policy"):voter("tool/before", function(call, info)
+ctx.policy:voter("tool/before", function(call, info)
   local command = call.name == "bash" and call.arguments.command or ""
   if command:find("rm%s+%-rf%s+/%s*$") then
     return { decision = "deny", reason = "refusing rm -rf /" }
@@ -153,12 +201,12 @@ ctx:get("policy"):voter("tool/before", function(call, info)
 end)
 ```
 
-插件像上面这样用 policy 服务的 `voter` 投票；决定点上的监听者（`ctx:on`）不是投票者。在 `init.lua` 中对应的是 `mare.policy.voter(point, fn, opts)`。
+插件像上面这样用 policy 服务的 `voter` 投票（`inject = { "policy" }`）；决定点上的监听者（`ctx:on`）不是投票者。在 `init.lua` 中对应的是 `mare.policy.voter(point, fn, opts)`。
 
-重写发生得更早，在 `tool/rewrite` 链中。每个监听器收到带有当前参数的调用副本，并返回 `nil` 或新的参数表。错误、超时或非表的结果会使重写失败，调用被拒绝。
+重写发生得更早，在 `tool/rewrite` 链中。每个改写者收到带有当前参数的调用副本，并返回 `nil` 或新的参数表。错误、超时或非表的结果会使重写失败，调用被拒绝。
 
 ```lua
-ctx:on("tool/rewrite", function(call)
+ctx.policy:rewriter("tool/rewrite", function(call)
   if call.name == "bash" then
     local args = {}
     for k, v in pairs(call.arguments) do args[k] = v end
@@ -168,7 +216,7 @@ ctx:on("tool/rewrite", function(call)
 end)
 ```
 
-策略事件有 `tool/before`、`tool/approval`、`net/approval`、`request/ready` 和 `permission/verdict`，另外还有编辑工具写入之前的 `fs/edit-intent` 和 `fs/write-intent`。
+决定点有 `tool/before`、`tool/approval`、`net/approval`、`request/ready` 和 `permission/verdict`，另外还有编辑工具写入之前的 `fs/edit-intent` 和 `fs/write-intent`。
 
 ### 主要事件
 

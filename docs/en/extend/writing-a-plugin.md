@@ -172,7 +172,7 @@ The snippets above all go inside `apply`, in order, with `local calls = 0` at th
 - **Reload.** Edit the file, then run `/reload tally` for this plugin or `/reload` for everything. A plugin that fails to load keeps its previous version running.
 - **Check the state.** `/plugins` shows whether it is active and prints the error with a traceback if it failed. Failures also appear in the status line as `plugin tally failed · /reload`.
 - **Lua console.** `/lua` runs Lua in the running session, for example `/lua mare.plugins.status("tally")` or `/lua mare.o.border`. Without code it opens a prompt that accepts several lines. It exists in the TUI only and cannot be reached over RPC.
-- **Log.** `ctx:log("info", "...")` writes to the log under `~/.local/state/mare/log/`. `/debug` shows recent lines.
+- **Log.** `ctx.logger:warn("...")` writes to the log under `~/.local/state/mare/log/`. `/debug` shows recent lines.
 - **Without the TUI.** Load the plugin in a headless session and read stderr. A definition that does not load is reported as `mare: warning: plugin ...`:
 
 ```sh

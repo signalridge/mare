@@ -6,7 +6,7 @@ How plugins talk to each other: providing and replacing services, the event disp
 
 ### Use a service
 
-Name the services you need in `inject`. They are then available as `ctx.<name>`, or through `ctx:inject(name)`. Call methods with a colon.
+Name the services you need in `inject`. They are then available as `ctx.<name>`, or through `ctx:get(name)`. Call methods with a colon.
 
 ```lua
 return {
@@ -24,24 +24,56 @@ return {
 }
 ```
 
-A service reference is not tied to one implementation. It resolves the current provider on every call, so a reload or a replacement provider takes effect without restarting you. Use `optional` instead of `inject` when the plugin can run without the service, and check for `nil`. `ctx:with_service(name, fn)` runs `fn(svc, scope)` now if the service exists and again whenever a new provider appears; what `fn` registers is withdrawn with that provider.
+`ctx.llm` reaches the current provider on every read. When that provider is reloaded or replaced, the plugins that inject it restart with it.
+
+A service the plugin can run without stays out of `inject`. `ctx:get(name)` returns it, or `nil` while nobody provides it. To register something into it, use `ctx:inject({ name }, fn)`: `fn(ctx)` runs while the service is provided, what it registers through that `ctx` is withdrawn when the service goes away, and `fn` runs again for the next provider. The built-in `profile` plugin adds `/profile` this way.
+
+```lua
+return {
+  name = "show-model",
+  inject = { "llm" },
+  apply = function(ctx)
+    -- /which-model exists while the commands service does
+    ctx:inject({ "commands" }, function(sub)
+      sub.commands:register("which-model", {
+        description = "Show the current model",
+        run = function()
+          local m = ctx.llm:current()
+          ui.notify(m and m.ref or "no model")
+        end,
+      })
+    end)
+  end,
+}
+```
 
 ### Provide a service
 
-Declare the name in `provide`, declare which methods it must have in `contracts`, and call `ctx:provide` in `apply`. Methods receive the implementation first and the calling plugin's `ctx` second.
+Declare the name in `provide` and its methods in `contracts`, then provide it in `apply` with a `mare.Service` class: the constructor names the service, each method of the contract is a method of the class, and `ctx:plugin(Class)` provides it. Inside a method, `self.ctx` is the calling plugin's `ctx`, so what a method registers as an effect of `self.ctx` belongs to the caller and is withdrawn when the caller goes away. The built-in `commands` service registers commands this way.
 
 ```lua
 -- ~/.config/mare/plugins/greeter.lua
 return {
   name = "greeter",
   provide = { "greeter" },
-  contracts = { greeter = { required = { "greet" }, optional = {} } },
+  contracts = { greeter = { required = { "greet", "remember" } } },
   apply = function(ctx)
-    ctx:provide("greeter", {
-      greet = function(self, caller, who)
-        return ("hello %s (asked by %s)"):format(who, caller.name)
-      end,
-    })
+    local known = {}
+    local Greeter = require("cordis").class("Greeter", mare.Service)
+    function Greeter:constructor(c)
+      Greeter.super.constructor(self, c, "greeter")
+    end
+    function Greeter:greet(who)
+      return known[who] and ("hello again, " .. who) or ("hello " .. who)
+    end
+    -- remembered until the calling plugin goes away
+    function Greeter:remember(who)
+      return self.ctx:effect(function()
+        known[who] = true
+        return function() known[who] = nil end
+      end)
+    end
+    ctx:plugin(Greeter)
   end,
 }
 ```
@@ -52,18 +84,21 @@ return {
   name = "greeter-user",
   inject = { "greeter" },
   apply = function(ctx)
-    ctx:log("info", ctx.greeter:greet("world"))   -- hello world (asked by greeter-user)
+    ctx.greeter:remember("world")
+    ui.notify(ctx.greeter:greet("world"))   -- hello again, world
   end,
 }
 ```
 
-`ctx:provide` raises an error if the name is not in `provide`, if no contract exists, or if a required method is missing or not a function. It returns a function that withdraws the service. A contract for a name the built-ins already define cannot be redeclared.
+A service is checked against its contract before it is published. With no contract, or a required method missing, it is refused: the service is not provided, and the reason is recorded as the plugin's problem. A contract for a name the built-ins already define cannot be redeclared.
 
-A contract can also publish methods to callers outside Lua. Give a method `doc`, `params` and `result` JSON Schemas, the positional `order`, and `expose = "both"`; the kernel derives the JSON adapter from the contract, and the method becomes the RPC method `service.method`. Another plugin calls one with `ctx:call_service(service, method, arguments)`.
+A contract can also describe each method, which publishes it to callers outside Lua. Instead of the `required` list, give `methods`: per method a `doc`, `params` and `result` JSON Schemas, the positional `order`, and `expose = "both"`. The kernel checks arguments and results against the schemas and derives the JSON adapter from the contract, and the method becomes the RPC method `service.method`.
 
 ### Replace a built-in service
 
-Several providers can exist for one service. The one from the latest origin wins (project over user over package over built-in); when it is disposed, the next takes over. To replace a built-in, write a plugin that provides the same service and implements every required method of its contract.
+A service has one provider. A second plugin that declares the same name in `provide` is refused before it runs, the error names both files, and the first keeps the service. Nothing falls back: when the provider goes away, the service is gone until a plugin provides it again.
+
+To replace a built-in service, turn its plugin off with `mare.plugin("status", { enabled = false })` in `init.lua` (this closes the name for every source, yours included), and provide the service from your own plugin, implementing every required method of its contract.
 
 ```lua
 -- ~/.config/mare/plugins/my-status.lua
@@ -71,14 +106,19 @@ return {
   name = "my-status",
   provide = { "status" },
   apply = function(ctx)
-    ctx:provide("status", {
-      get = function() return { state = "idle", message = "", cwd = mare.cwd, pid = mare.pid, seq = 0, session = {} } end,
-    })
+    local Status = require("cordis").class("Status", mare.Service)
+    function Status:constructor(c)
+      Status.super.constructor(self, c, "status")
+    end
+    function Status:get()
+      return { state = "idle", message = "", cwd = mare.cwd, pid = mare.pid, seq = 0, session = {} }
+    end
+    ctx:plugin(Status)
   end,
 }
 ```
 
-To stop the original from running at all, add `mare.plugin("status", { enabled = false })` (this closes the name for every source, yours included). Or give your plugin the same name as the built-in plugin and set `override = true`; it then also inherits responsibility for the services of the plugin it replaces. If a replacement of an essential service fails to start, requests are blocked rather than run without it.
+Or give your plugin the same name as the built-in plugin and set `override = true`; it then also inherits responsibility for the services of the plugin it replaces. If a replacement of an essential service fails to start, requests are blocked rather than run without it.
 
 To change behaviour without replacing a service, prefer an event listener, or change one piece through its own API: `ctx.tools:shadow(name, def)` re-registers a modified copy of a tool, and the UI components can be wrapped (see [Appearance](../configure/ui.md)).
 
@@ -111,11 +151,19 @@ The Lua type files in the runtime directory (`mare runtime`) give the full signa
 
 ### Listening
 
-`ctx:on(event, fn, opts)` subscribes. `opts` has `priority` (higher runs first, default 0, ties in registration order), `timeout_ms`, `slot` and `once`. It returns a function that unsubscribes. `ctx:once` is `ctx:on` with `once = true`. In `init.lua` use `mare.on(event, fn)`: a native listener, so a waterfall handler takes the `fn(value, ..., next)` form; to vote on a decision point such as `tool/before`, use `mare.policy.voter(point, fn, opts)`.
+`ctx:on(event, fn, opts)` subscribes for the plugin's lifetime. Listeners run in registration order; `opts.prepend = true` puts one first. It returns a function that unsubscribes. `ctx:once(event, fn)` is removed after its first call. In `init.lua` use `mare.on(event, fn)`, the same kind of listener; to vote on a decision point such as `tool/before`, use `mare.policy.voter(point, fn, opts)`.
 
 ```lua
 ctx:on("model/changed", function(ev)
-  ctx:log("info", "model is now " .. ev.ref)
+  ui.notify("model is now " .. ev.ref)
+end)
+```
+
+A listener of a waterfall gets the current value and the event's other arguments, and `next` last. `next(value)` runs the later listeners with that value (`next()` keeps the current one) and returns their result; what the listener returns is the result. A listener that does not call `next` ends the chain there.
+
+```lua
+ctx:on("context/system", function(text, model, next)
+  return next(text .. "\nAnswer in English.")
 end)
 ```
 
@@ -125,27 +173,27 @@ The producer chooses the dispatch style. It decides what your return value means
 
 | Style | Producer calls | Listeners | Your return value |
 |---|---|---|---|
-| Notify | `ctx:emit` | All, in order. | Ignored. An error is reported and the rest still run. |
-| Checked notify | `ctx:emit_checked` | All, in order. | An error stops the dispatch and reaches the producer. |
-| Bail | `ctx:bail` | In order, until one returns non-`nil`. | The first non-`nil` value is the result. |
-| Waterfall | `ctx:waterfall` | In order, each gets the current value. | A replacement value, or `nil` to keep it. |
-| Policy | `ctx:policy`, `ctx:policy_with` | In order. | A vote. See below. `ctx:policy_with(event, opts, ...)` takes producer options: with `require_explicit_approval`, no listeners or only `nil` votes give an `unavailable` deny. |
-| Rewrite | `ctx:rewrite` | In order. | `nil` to keep the arguments, or a new arguments table. |
+| Notify | `ctx.bus:emit` | All, in order. | Ignored. An error is reported and the rest still run. |
+| Checked notify | `ctx.bus:emit_checked` | All, in order. | An error stops the dispatch and reaches the producer. |
+| Bail | `ctx.bus:bail` | In order, until one returns non-`nil`. | The first non-`nil` value is the result. |
+| Waterfall | `ctx.bus:waterfall`, `ctx.bus:waterfall_checked` | The first registered is outermost; each calls `next` for the rest. | The value passed to `next` goes on; the outermost listener's return value is the result. `waterfall_checked` gives the producer the error of a listener that raised. |
+| Policy | `ctx.policy:decide(point, args, opts)` | Voters, in order. | A vote. See below. With `opts.require_explicit_approval`, no voters or only `nil` votes give an `unavailable` deny. |
+| Rewrite | `ctx.policy:rewrite(point, call)` | Rewriters, in order. | `nil` to keep the arguments, or a new arguments table. |
 
-Plugins emit their own events with the same calls. Use `name/verb` names and keep them unique to your plugin. By default only the events on the public list (mare-protocol headless) reach the RPC and JSON event streams. A plugin's or `init.lua`'s `public_events` (exact names or `prefix*`) widens that list, and the primary RPC connection can select other events with `include`, so leaving a name off the list is not a confidentiality boundary. An event that must never leave the process belongs on the process-only list (`is_process_only`: the former local events and every name under `pipeline/`): no setting or subscription lets those out. There is no separate local channel.
+Plugins emit their own events with the same calls (`inject = { "bus" }`). Use `name/verb` names and keep them unique to your plugin. By default only the events on the public list (mare-protocol headless) reach the RPC and JSON event streams. A plugin's or `init.lua`'s `public_events` (exact names or `prefix*`) widens that list, and the primary RPC connection can select other events with `include`, so leaving a name off the list is not a confidentiality boundary. An event that must never leave the process belongs on the process-only list (`is_process_only`: the former local events and every name under `pipeline/`): no setting or subscription lets those out. There is no separate local channel.
 
 ### Policy events
 
-A policy event asks plugins to allow or refuse something. It fails closed.
+A decision point asks plugins to allow or refuse something. It fails closed.
 
-- A listener returns `nil` (no objection), `"allow"`, `"deny"`, `"ask"`, or a table `{ decision = "deny", reason = "..." }`. Unknown fields or decisions make the vote invalid, and an invalid vote is a deny.
+- A voter returns `nil` (no objection), `"allow"`, `"deny"`, `"ask"`, or a table `{ decision = "deny", reason = "..." }`. Unknown fields or decisions make the vote invalid, and an invalid vote is a deny.
 - The first `deny` ends the dispatch and is final. Otherwise `ask` beats `allow`.
-- A listener that raises an error, or does not answer within its timeout, counts as a `deny`. The default timeout is 30 seconds. Set `timeout_ms` on the listener to change it; `0` or `false` removes the limit, which a listener that waits for a person needs.
-- `slot = "name"` gives a stateful check one decision slot. Only the first registered listener of that slot runs.
+- A voter that raises an error, or does not answer within its timeout, counts as a `deny`. The default timeout is 30 seconds. Set `timeout_ms` in the voter's options to change it; `0` removes the limit, which a voter that waits for a person needs.
+- `slot = "name"` gives a stateful check one decision slot. Only the first registered voter of that slot runs.
 - Votes never rewrite anything. Arguments are frozen before voting.
 
 ```lua
-ctx:get("policy"):voter("tool/before", function(call, info)
+ctx.policy:voter("tool/before", function(call, info)
   local command = call.name == "bash" and call.arguments.command or ""
   if command:find("rm%s+%-rf%s+/%s*$") then
     return { decision = "deny", reason = "refusing rm -rf /" }
@@ -153,12 +201,12 @@ ctx:get("policy"):voter("tool/before", function(call, info)
 end)
 ```
 
-A plugin votes with the policy service's `voter`, as above; a listener of a decision point (`ctx:on`) is not a voter. In `init.lua` the same is `mare.policy.voter(point, fn, opts)`.
+A plugin votes with the policy service's `voter`, as above (`inject = { "policy" }`); a listener of a decision point (`ctx:on`) is not a voter. In `init.lua` the same is `mare.policy.voter(point, fn, opts)`.
 
-Rewriting happens earlier, in the `tool/rewrite` chain. Each listener gets a copy of the call with the arguments so far and returns `nil` or a new arguments table. An error, a timeout or a non-table result fails the rewrite, and the call is refused.
+Rewriting happens earlier, in the `tool/rewrite` chain. Each rewriter gets a copy of the call with the arguments so far and returns `nil` or a new arguments table. An error, a timeout or a non-table result fails the rewrite, and the call is refused.
 
 ```lua
-ctx:on("tool/rewrite", function(call)
+ctx.policy:rewriter("tool/rewrite", function(call)
   if call.name == "bash" then
     local args = {}
     for k, v in pairs(call.arguments) do args[k] = v end
@@ -168,7 +216,7 @@ ctx:on("tool/rewrite", function(call)
 end)
 ```
 
-The policy events are `tool/before`, `tool/approval`, `net/approval`, `request/ready` and `permission/verdict`, plus `fs/edit-intent` and `fs/write-intent` before edit tools write.
+The decision points are `tool/before`, `tool/approval`, `net/approval`, `request/ready` and `permission/verdict`, plus `fs/edit-intent` and `fs/write-intent` before edit tools write.
 
 ### Main events
 
