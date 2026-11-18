@@ -149,3 +149,43 @@ end }"#,
     })
     .await
 }
+
+/// `policy:decide(point, args, { require_explicit_approval = true })`: the producer-declared option
+/// reaches the fold through the Lua service (types/mare/services/ctx.lua `policy_with`; the Rust
+/// producers pass it as PolicyOptions, approvals/net.rs, approvals/child.rs). With it, a point
+/// nobody votes on, or where every voter abstains, is an `unavailable` deny; without it, allow.
+#[tokio::test]
+async fn decide_with_require_explicit_approval_denies_when_nobody_answers() {
+    local(async {
+        let env = TestEnv::new().await;
+        write_plugin(
+            &env,
+            "explicit",
+            r#"return { name = "explicit", cordis = true, inject = { "policy" }, apply = function(ctx)
+  local policy = ctx.policy
+  mare._has = function(point) return policy:has_voters(point) end
+  mare._vote = function(point, vote) return policy:voter(point, function() return vote end) end
+  mare._decide = function(point, opts)
+    local d = policy:decide(point, { { name = "probe", arguments = {} } }, opts)
+    return d.decision .. "|" .. tostring(d.unavailable == true)
+  end
+end }"#,
+        );
+        let h = host(&env).await;
+        assert!(!eval::<bool>(&h, "return mare._has('session/before-fork')").await, "the point has no voters here");
+        let decide = |opts: &'static str| {
+            let h = h.clone();
+            async move { eval::<String>(&h, &format!("return mare._decide('session/before-fork', {opts})")).await }
+        };
+        let explicit = "{ require_explicit_approval = true }";
+        assert_eq!(decide("nil").await, "allow|false", "nobody votes, no option: allow");
+        assert_eq!(decide(explicit).await, "deny|true", "nobody votes, explicit approval required: unavailable deny");
+        exec(&h, "mare._abstain = mare._vote('session/before-fork', nil)").await;
+        assert_eq!(decide("nil").await, "allow|false", "an abstaining voter, no option: allow");
+        assert_eq!(decide(explicit).await, "deny|true", "only abstaining voters, explicit approval required: deny");
+        exec(&h, "mare._abstain() mare._allow = mare._vote('session/before-fork', 'allow')").await;
+        assert_eq!(decide(explicit).await, "allow|false", "an explicit allow satisfies the option");
+        h.shutdown().await;
+    })
+    .await
+}
