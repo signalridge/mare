@@ -467,7 +467,6 @@ pub mod methods {
     pub const OUTPUT_READ_BYTES: &str = "output.readBytes";
     pub const OUTPUT_READ: &str = "output.read";
     pub const OUTPUT_RELEASE: &str = "output.release";
-    pub const STATUS_GET: &str = "status.get";
     /// peer socket: the only entry point for messages from other sessions
     pub const PEER_MESSAGE: &str = "peer.message";
     /// peer socket: one `peer.idle` notification the next time this session goes idle (or exits)

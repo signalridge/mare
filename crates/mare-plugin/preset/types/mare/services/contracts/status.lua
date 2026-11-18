@@ -1,0 +1,34 @@
+---@meta _
+-- The `status` service contract. Part of the built-in contracts (see contracts/schema.lua).
+local S = ...
+local object, integer, string = S.object, S.integer, S.string
+local status_snapshot = object({
+	state = { type = "string", enum = { "idle", "working", "blocked" } },
+	message = string,
+	session = object({
+		id = string,
+		path = string,
+		resume = { type = "array", items = string },
+	}),
+	cwd = string,
+	model = string,
+	pid = integer,
+	seq = integer,
+}, { "state", "message", "session", "cwd", "pid", "seq" })
+-- Lua declares it as mare.Status (shared with status/changed, SPEC §5.10).
+status_snapshot.title = "mare.Status"
+return {
+	["status"] = {
+		doc = "Unified agent status of the process (SPEC §5.10). Replaceable as a whole.",
+		methods = {
+			get = {
+				doc = "The current unified agent status.",
+				expose = "both",
+				access = "peer",
+				params = object({}),
+				order = {},
+				result = status_snapshot,
+			},
+		},
+	},
+}

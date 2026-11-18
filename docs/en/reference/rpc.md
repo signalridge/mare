@@ -1353,7 +1353,7 @@ Result: `StateSnapshotResult`
 
 No parameters.
 
-Result: `StatusParams`
+Result: `mare.Status`
 
 ### `steer`
 

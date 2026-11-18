@@ -415,11 +415,11 @@
 
 ## ctx.status
 
-定義元 `types/mare/services/session.lua`.
+定義元 `types/mare/services/status.gen.lua`.
 
 | | |
 |---|---|
-| `ctx.status:get()` | The current state. |
+| `ctx.status:get()` | The current unified agent status. |
 
 ## ctx.terminal
 

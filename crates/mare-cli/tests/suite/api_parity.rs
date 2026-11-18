@@ -218,7 +218,6 @@ const AWAITING_CONTRACT: &[&str] = &[
     "session.transition",
     "session.unarchive",
     "state.get",
-    "status.get",
     "steer",
     "terminal.close",
     "terminal.list",
@@ -1109,7 +1108,7 @@ fn titled_class_problems(
 fn titled_schemas_and_their_classes_have_the_same_fields() {
     let (titled, problems) = titled_class_problems(&contracts(), &class_fields());
     assert!(problems.is_empty(), "{}", problems.join("\n"));
-    assert!(titled >= 4, "theme get/select/preview/cancel_preview return a titled snapshot");
+    assert!(titled >= 5, "theme (4) + status.get (1) return titled snapshots");
 }
 
 /// Counter-test: a class field that becomes optional, or changes type, while the schema keeps it
@@ -1158,6 +1157,8 @@ fn generated_declarations_keep_lua_only_types() {
         4,
         "theme snapshots keep their class: {theme}"
     );
+    let status = std::fs::read_to_string(dir.join("status.gen.lua")).unwrap();
+    assert!(status.contains("---@return mare.Status\nfunction M:get() end"), "status.gen.lua: {status}");
     let usage = std::fs::read_to_string(dir.join("usage.gen.lua")).unwrap();
     let window = "{reset_at?: number, used_percent: number, window_minutes?: number, [string]: any}";
     for field in [
@@ -1168,4 +1169,23 @@ fn generated_declarations_keep_lua_only_types() {
     ] {
         assert!(usage.contains(&field), "usage.gen.lua lost `{field}`");
     }
+}
+
+#[test]
+fn status_contract_is_full_and_derived() {
+    let all = contracts();
+    let status = all.get("status").expect("status contract missing");
+    assert!(!status.methods.is_empty(), "status must have a full contract, not name-only");
+    let get = status.methods.get("get").expect("status.get missing from contract");
+    assert_eq!(get.expose, mare_kernel::contracts::Expose::Both);
+    assert_eq!(get.access, mare_kernel::contracts::Access::Peer);
+    assert_eq!(get.scope, mare_kernel::contracts::Scope::Host);
+    assert_eq!(get.result.get("title").and_then(Value::as_str), Some("mare.Status"));
+
+    let derived_methods = derived();
+    assert!(derived_methods.contains_key("status.get"), "status.get must be derived from contracts");
+
+    let proto_schema = mare_protocol::schema();
+    let proto_methods = proto_schema["methods"].as_object().unwrap();
+    assert!(!proto_methods.contains_key("status.get"), "status.get must leave hand-written mare-protocol schema");
 }

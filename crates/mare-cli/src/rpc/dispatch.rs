@@ -1749,7 +1749,6 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
         | methods::MARKDOWN_PRESENTERS => {
             super::presentations::handle(conn, method, p).await.map_err(|e| invalid(e.to_string()))
         }
-        methods::STATUS_GET => call_service(host, "status", "get", vec![]).await.map_err(internal),
         methods::PEER_MESSAGE => {
             let mp: proto::PeerMessageParams = params_req(p).map_err(invalid)?;
             let notify_when_idle = mp.notify_when_idle;

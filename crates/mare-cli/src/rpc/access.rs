@@ -3,18 +3,21 @@
 use super::*;
 
 /// Methods a peer (socket) connection may call without the session allowing more (SPEC §5.11):
-/// identity, read-only status, the inbound message entry point and the idle notification.
+/// identity, the inbound message entry point and the idle notification.
 /// `shutdown` only ends the connection itself.
 const PEER_DEFAULT: &[&str] = &[
     methods::INITIALIZE,
     methods::PEER_INFO,
-    methods::STATUS_GET,
     methods::PEER_MESSAGE,
     methods::PEER_NOTIFY_WHEN_IDLE,
     methods::PEER_IDLE_SUBSCRIBE,
     methods::PEER_IDLE_UNSUBSCRIBE,
     methods::SHUTDOWN,
 ];
+
+/// Contract operations open to any peer without listing them in `peer.allow` (SPEC §5.11):
+/// read-only unified status (`status.get`).
+pub(super) const PEER_DEFAULT_OPERATIONS: &[&str] = &["status.get"];
 
 /// Protocol methods that hand work to the agent. The grant of the method is their authorization;
 /// the turn that follows is the agent's own work (its tools go through the sandbox and
@@ -139,7 +142,6 @@ pub(super) const ALL_METHODS: &[&str] = &[
     methods::MARKDOWN_REGISTER_TRANSFORM,
     methods::MARKDOWN_TRANSFORM,
     methods::PEER_INFO,
-    methods::STATUS_GET,
     methods::PEER_MESSAGE,
     methods::PEER_NOTIFY_WHEN_IDLE,
     methods::FS_READ,

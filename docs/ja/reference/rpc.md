@@ -1353,7 +1353,7 @@ Session-owned custom record write. Sync acknowledges fsync, not merely file crea
 
 パラメーターなし。
 
-結果: `StatusParams`
+結果: `mare.Status`
 
 ### `steer`
 

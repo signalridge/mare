@@ -41,7 +41,14 @@ pub(super) async fn withdraw_all(conn: &Rc<Conn>) {
 /// contract says `access = "peer"` and the session grants the operation name; `primary`
 /// methods are never grantable by pattern.
 fn allowed(conn: &Conn, service: &str, method: &str, access: &str) -> bool {
-    conn.primary || (access == "peer" && conn.granted(&format!("{service}.{method}")))
+    if conn.primary {
+        return true;
+    }
+    if access != "peer" {
+        return false;
+    }
+    let op = format!("{service}.{method}");
+    super::access::PEER_DEFAULT_OPERATIONS.contains(&op.as_str()) || conn.granted(&op)
 }
 
 /// May this connection perform contract operation `service.method` (directly or through an

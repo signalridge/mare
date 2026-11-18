@@ -2150,7 +2150,7 @@ const RELOAD_EXEMPT: &[&str] = &[
     methods::AGENT_CANCEL,
     methods::SANDBOX_CANCEL,
     methods::STATE_GET,
-    methods::STATUS_GET,
+    "status.get",
 ];
 
 /// Wait until no reload is in progress before `method` runs (not for [`RELOAD_EXEMPT`]); a

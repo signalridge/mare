@@ -233,7 +233,6 @@ pub fn schema() -> Value {
             OUTPUT_READ_BYTES: m(s::<OutputReadBytesParams>(), s::<OutputReadBytesResult>()),
             OUTPUT_READ: m(s::<OutputReadParams>(), s::<OutputReadResult>()),
             OUTPUT_RELEASE: m(s::<OutputReleaseParams>(), s::<OkResult>()),
-            STATUS_GET: m(s::<EmptyParams>(), s::<StatusParams>()),
             PEER_MESSAGE: m(s::<PeerMessageParams>(), s::<PeerMessageResult>()),
             PEER_NOTIFY_WHEN_IDLE: m(s::<EmptyParams>(), s::<OkResult>()),
             TERMINAL_OPEN: m(s::<TerminalOpenParams>(), s::<TerminalSessionSnapshot>()),

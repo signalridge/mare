@@ -987,6 +987,70 @@
       "type": "object"
     }
   },
+  "status.get": {
+    "description": "The current unified agent status.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "cwd": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
+        },
+        "pid": {
+          "type": "integer"
+        },
+        "seq": {
+          "type": "integer"
+        },
+        "session": {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "path": {
+              "type": "string"
+            },
+            "resume": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "type": "object"
+        },
+        "state": {
+          "enum": [
+            "idle",
+            "working",
+            "blocked"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "state",
+        "message",
+        "session",
+        "cwd",
+        "pid",
+        "seq"
+      ],
+      "title": "mare.Status",
+      "type": "object"
+    }
+  },
   "theme.cancel_preview": {
     "description": "End the current preview.",
     "params": {

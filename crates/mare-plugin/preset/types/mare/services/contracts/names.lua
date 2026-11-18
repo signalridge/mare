@@ -157,7 +157,6 @@ return {
 		required = { "catalog", "execute", "run", "cancel", "reset", "status", "start", "wait", "list" },
 		optional = {},
 	},
-	["status"] = { required = { "get" }, optional = {} },
 	["terminal"] = {
 		required = { "open", "send", "read", "signal", "resize", "close", "list" },
 		optional = {},

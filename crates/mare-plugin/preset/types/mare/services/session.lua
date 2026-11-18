@@ -140,14 +140,6 @@ function SessionService:rewind_conversation(before, opts) end
 ---@return table[]
 function SessionService:list(opts) end
 
---- `status` service (built-in `status` plugin, SPEC §5.10): the unified agent state. Replaceable
---- as a whole; a replacement provides the same method.
----@class mare.StatusService
-local StatusService = {}
---- The current state.
----@return mare.Status
-function StatusService:get() end
-
 ---@class mare.ContextService
 local ContextService = {}
 ---@param def mare.PromptSection

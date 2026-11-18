@@ -369,7 +369,12 @@ end}
                 (row["name"].as_str().unwrap(), methods)
             })
             .collect();
-        assert_eq!(rows, vec![("rpc-demo", vec!["echo"]), ("rpc-wide", vec!["open"])], "{listed}");
+        // `status.get` is in the peer default contract grant, so a peer sees it alongside `allow`ed remote ops.
+        assert_eq!(
+            rows,
+            vec![("rpc-demo", vec!["echo"]), ("rpc-wide", vec!["open"]), ("status", vec!["get"])],
+            "{listed}"
+        );
         let owner_call = peer
             .call("services.call", json!({ "service": "rpc-wide", "method": "owner", "arguments": { "text": "x" } }));
         assert!(
@@ -1168,6 +1173,47 @@ fn rpc_queue_list_remove_and_clear_follow_the_inbox() {
     let held_id = held_hook.borrow_mut().take().unwrap();
     client.send(json!({ "id": held_id, "result": { "value": { "decision": "allow" } } }));
     client.wait_event("agent/end");
+    drop(peer);
+    client.shutdown_and_wait();
+}
+
+#[test]
+fn status_get_uses_contract_validation_and_peer_default() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let faux = root.path().join("faux.json");
+    std::fs::write(&faux, "[]").unwrap();
+    let env = std::collections::BTreeMap::from([
+        ("MARE_HOME".to_string(), home.display().to_string()),
+        ("MARE_FAUX_SCRIPT".to_string(), faux.display().to_string()),
+    ]);
+    let mut client =
+        crate::common::rpc::RpcClient::spawn(&["--rpc", "--peer", "--yolo", "--model", "faux/echo"], &env, root.path());
+    let init = client.call("initialize", json!({}));
+    assert!(
+        init["capabilities"]["methods"].as_array().unwrap().iter().any(|m| m == "status.get"),
+        "primary initialize missing status.get: {init}"
+    );
+    let st = client.call("status.get", json!({}));
+    assert!(st["state"].is_string() && st["seq"].is_u64() && st["pid"].is_u64(), "{st}");
+
+    let err = client.call_err("status.get", json!({ "unexpected": 1 }));
+    assert_eq!(err["data"]["code"], json!("invalid_arguments"), "unexpected param must fail contract schema: {err}");
+
+    let mut peer = crate::common::rpc::PeerClient::connect(&home, client.pid());
+    let peer_init = peer.call("initialize", json!({ "protocolVersion": init["protocolVersion"] }));
+    assert!(
+        peer_init["result"]["capabilities"]["methods"].as_array().unwrap().iter().any(|m| m == "status.get"),
+        "peer initialize must advertise default status.get: {peer_init}"
+    );
+    let peer_st = peer.call("status.get", json!({}));
+    assert!(peer_st["error"].is_null(), "peer status.get failed: {peer_st}");
+    assert_eq!(peer_st["result"]["pid"], st["pid"]);
+
+    let peer_err = peer.call("status.get", json!({ "unexpected": 1 }));
+    assert_eq!(peer_err["error"]["data"]["code"], json!("invalid_arguments"), "peer invalid args: {peer_err}");
+
     drop(peer);
     client.shutdown_and_wait();
 }
