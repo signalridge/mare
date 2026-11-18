@@ -20,7 +20,7 @@ async fn the_update_check_sends_nothing_when_off_and_only_asks_releases_when_on(
             .build()
             .await;
         global(&h, "UC", h.service_table("update-check").unwrap());
-        let (res, why): (Option<mlua::Value>, String) = eval(&h, "return UC.check()").await;
+        let (res, why): (Option<mlua::Value>, String) = eval(&h, "return UC:check()").await;
         assert!(res.is_none() && why == "disabled", "{why}");
         h.shutdown().await;
         assert_eq!(mock.count("/releases"), 0, "no network when off");
@@ -28,7 +28,7 @@ async fn the_update_check_sends_nothing_when_off_and_only_asks_releases_when_on(
         // on: one GET to the releases endpoint, nothing identifying in it
         let h = env.host().config(json!({ "plugins": { "update-check": { "url": url } } })).no_session().build().await;
         global(&h, "UC", h.service_table("update-check").unwrap());
-        let (latest, newer): (String, bool) = eval(&h, "local r = UC.check() return r.latest, r.newer").await;
+        let (latest, newer): (String, bool) = eval(&h, "local r = UC:check() return r.latest, r.newer").await;
         assert_eq!((latest.as_str(), newer), ("v99.0.0", true));
         h.shutdown().await;
         let reqs = mock.requests();

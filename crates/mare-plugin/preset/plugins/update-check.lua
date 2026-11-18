@@ -8,8 +8,12 @@ return {
 	name = "update-check",
 	-- started after the first frame (SPEC 3.2.1 deferred startup): neither it nor the first request needs it
 	startup = "deferred",
-	optional = { "ui" },
 	provide = { "update-check" },
+	-- a native Cordis plugin (CK-3, §14): `task` gives ctx:spawn, `bus` the mare event. A
+	-- deferred start sees ui/ready through the sticky replay; a reload does not check again (the
+	-- check is once per interval anyway)
+	cordis = true,
+	inject = { "task", "bus" },
 	config_schema = {
 		enabled = { type = "boolean", default = true, desc = "Check for a newer release." },
 		url = {
@@ -67,11 +71,12 @@ return {
 			pcall(mare.state.set, "update_check_at", os.time()) -- locked, atomic; never over a corrupt file
 			local res = { latest = tag, current = mare.version, newer = newer(tag, mare.version) }
 			if res.newer then
-				ctx:emit("update-check/available", res)
+				ctx.bus:emit("update-check/available", res)
 			end
 			return res
 		end
-		ctx:provide("update-check", svc)
+		-- a mare.Service (SPEC 3.2, CK-3)
+		require("mare_lib").service(ctx, "update-check", svc)
 
 		-- automatically: interactive sessions only, after the UI is up, at most every interval
 		ctx:on("ui/ready", function()
