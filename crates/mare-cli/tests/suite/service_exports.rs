@@ -106,27 +106,35 @@ async fn a_new_contract_under_a_name_is_derived_again() {
         exec(
             &host,
             r#"
-            local function provide(kind)
-                return PROVIDE('derive-probe', {f = function(_, _, x) return type(x) end}, {contract = {methods = {
+            CONTRACT = function(kind)
+                return {contract = {methods = {
                     f = {doc = 'f', expose = 'both', order = {'x'}, result = {type = 'string'},
                         params = {type = 'object', properties = {x = {type = kind}}, required = {'x'},
-                            additionalProperties = false}}}}})
+                            additionalProperties = false}}}}}
             end
-            local remove = provide('string')
+            PROVIDE('derive-probe', {f = function(_, _, x) return type(x) end}, CONTRACT('string'))
             assert(RC:call_service('derive-probe', 'f', {x = 'a'}) == 'string')
             assert(not pcall(RC.call_service, RC, 'derive-probe', 'f', {x = 1}))
-            remove()
-            remove = provide('number')
+            -- the next start of the provider plugin declares the other contract
+            mare._specs['derive-probe'].opts = CONTRACT('number')
+        "#,
+        )
+        .await;
+        let before = host.kernel.derived_exports_id("derive-probe");
+        // one full reload: the old derivation is still cached (the reload hold keeps it) when the
+        // provider comes back under the new contract
+        host.reload_all().await.unwrap();
+        let after = host.kernel.derived_exports_id("derive-probe");
+        exec(
+            &host,
+            r#"
             assert(RC:call_service('derive-probe', 'f', {x = 1}) == 'number', 'the earlier contract still checks the calls')
             assert(not pcall(RC.call_service, RC, 'derive-probe', 'f', {x = 'a'}))
-            remove()
-            remove = provide('number')
-            assert(RC:call_service('derive-probe', 'f', {x = 2}) == 'number')
-            remove()
         "#,
         )
         .await;
         host.shutdown().await;
+        assert!(before.is_some() && after.is_some() && before != after, "the new contract got its own derivation");
     })
     .await
 }
@@ -174,6 +182,39 @@ async fn derived_exports_go_with_the_last_provider_of_a_name_and_stay_through_a_
         assert_eq!(after_churn, base, "names without a provider kept their derived exports");
         assert_eq!(after_reload, base, "a reload dropped or added entries");
         assert!(llm.is_some() && llm == llm_after, "a reload derived llm's exports again instead of reusing them");
+    })
+    .await
+}
+
+/// Review a-reload2 (should-fix): an admission refused after the exports were derived (the
+/// implementation lacks a required method) keeps no derivation: the cache is written when the
+/// provider registers.
+#[tokio::test]
+async fn a_refused_admission_keeps_no_derived_exports() {
+    local(async {
+        let env = TestEnv::new().await;
+        let dir = env.config_dir().join("plugins");
+        std::fs::create_dir_all(&dir).unwrap();
+        // outside any reload (a reload's end sweeps names left without a provider): a plugin whose
+        // service lacks a method its contract requires, refused at startup
+        std::fs::write(
+            dir.join("refused-probe.lua"),
+            r#"return { name = "refused-probe", provide = { "refused-probe" }, apply = function(ctx)
+  local S = require("cordis").class("RefusedProbe", mare.Service)
+  function S:constructor(c) S.super.constructor(self, c, "refused-probe", { contract = { methods = {
+    run = { doc = "r", expose = "both", result = { type = "string" } },
+    other = { doc = "o", expose = "both", result = { type = "string" } } } } }) end
+  function S:other() return "x" end
+  ctx:plugin(S)
+end }"#,
+        )
+        .unwrap();
+        let host = mare_host::Host::new(env.host().user_plugins().faux(json!([])).opts).await.unwrap();
+        let problems = host.kernel.problems().join("\n");
+        let kept = host.kernel.derived_exports_id("refused-probe");
+        host.shutdown().await;
+        assert!(problems.contains("run"), "the admission is refused for the missing method: {problems}");
+        assert_eq!(kept, None, "a refused admission left its derived exports");
     })
     .await
 }

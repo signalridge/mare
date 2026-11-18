@@ -250,20 +250,24 @@ return function(prims)
 		return service
 	end
 	booted.loader = loader
-	-- every row's state from one dump (a loop over the rows reads this, not a dump per row)
-	local function states()
+	-- every row's state from one dump (a loop over the rows reads this, not a dump per row); a
+	-- refused same-name definition is listed after the rows (diagnostics, no state) and must not
+	-- erase the running row's state (an `override = true` replacement leaves one)
+	local function states(dump)
 		local out = {}
-		for _, item in ipairs(loader():dump()) do
-			out[item.id] = item.state
+		for _, item in ipairs(dump or loader():dump()) do
+			if not item.refused then
+				out[item.id] = item.state
+			end
 		end
 		return out
 	end
 	local function stateOf(id)
 		return states()[id]
 	end
-	local function failed()
+	local function failed(dump)
 		local out = {}
-		for _, item in ipairs(loader():dump()) do
+		for _, item in ipairs(dump or loader():dump()) do
 			if item.state == "FAILED" then
 				local err = components_of.errors[item.id]
 				out[#out + 1] = "plugin " .. item.id .. " failed" .. (err and (": " .. err) or "")
@@ -293,9 +297,9 @@ return function(prims)
 	end
 	-- what waits now: every enabled row left PENDING, with the services it waits for (a reload's
 	-- report and a config reload's, Kernel::waiting, whichever path changed the tree)
-	function booted.pending()
+	function booted.pending(dump)
 		local out = {}
-		for _, item in ipairs(loader():dump()) do
+		for _, item in ipairs(dump or loader():dump()) do
 			if item.state == "PENDING" and not item.disabled then
 				local waits = item.missing
 				out[#out + 1] = "plugin "
@@ -352,8 +356,39 @@ return function(prims)
 
 	-- The built-in rows settle first, then the rest, as on the old path where user and project
 	-- plugins applied after the built-ins.
+	-- A row's lua/ dir is registered when the row is built (component()) and dropped by its owner's
+	-- cleanup, which a row that never applied (PENDING) does not have. After the tree follows a row
+	-- list: a row turned off (enabled = false) drops its dir; a row that left the tree for good drops
+	-- its dir and its component (never a rollback target for a later plugin of the same name).
+	-- unload_modules is idempotent after an owner's cleanup.
+	local function releaseRows(list, previous)
+		local present = {}
+		for _, row in ipairs(list) do
+			present[row.id] = true
+			if row.disabled and prims.unload_modules then
+				prims.unload_modules(row.id)
+			end
+		end
+		for _, id in ipairs(previous) do
+			if not present[id] then
+				if prims.unload_modules then
+					prims.unload_modules(id)
+				end
+				components[id] = nil
+			end
+		end
+	end
+	local function treeIds()
+		local ids = {}
+		for _, row in ipairs(loader().root.data) do
+			ids[#ids + 1] = row.id
+		end
+		return ids
+	end
+
 	local function start()
 		local list = rows()
+		local previous = treeIds()
 		local builtins = {}
 		for _, row in ipairs(list) do
 			if row.origin == "builtin" then
@@ -364,6 +399,7 @@ return function(prims)
 			loader():apply_rows(builtins):await()
 		end
 		loader():apply_rows(list):await()
+		releaseRows(list, previous)
 		return { failures = failed() }
 	end
 
@@ -445,14 +481,8 @@ return function(prims)
 			for _, row in ipairs(list) do
 				present[row.id] = true
 			end
-			local gone = {}
-			for _, row in ipairs(current) do
-				if not present[row.id] then
-					gone[#gone + 1] = row.id
-				end
-			end
 			-- the picked rows leave one at a time, last row first (the loader disposes each and
-			-- waits before the next; cordis unloads dependents before their providers)
+			-- waits before the next; cordis unloads dependents before their providers); returns them
 			local function leave(pick)
 				local ids = {}
 				for i = #current, 1, -1 do
@@ -464,51 +494,58 @@ return function(prims)
 				if ids[1] then
 					loader():remove_rows(ids):await()
 				end
+				return ids
 			end
+			-- what a failed restart puts back: the component a row that was already in the tree
+			-- last ran (a new row has none, whatever an earlier plugin of that name left)
 			local prev = {}
 			for id in pairs(restart) do
-				prev[id] = components[id]
-			end
-			leave(function(id)
-				return not present[id]
-			end)
-			-- a row's lua/ dir is registered when the row is built (component()), but dropped by its
-			-- owner's cleanup, which a row that never applied (PENDING) does not have: a row gone for
-			-- good drops it here (idempotent after an applied row's cleanup)
-			if prims.unload_modules then
-				for _, id in ipairs(gone) do
-					prims.unload_modules(id)
+				if old[id] then
+					prev[id] = components[id]
 				end
 			end
+			local gone = leave(function(id)
+				return not present[id]
+			end)
 			leave(function(id)
 				return restart[id]
 			end)
 			loader():apply_rows(list):await()
+			releaseRows(list, gone)
 			-- a restarted plugin whose new definition fails (FAILED) runs on its previous one again
 			-- (SPEC §3.6: the last good definition keeps running; `restored`). One left PENDING
 			-- waits for a service nobody provides: Cordis semantics, not a failure; it stays and is
 			-- reported in `pending` with what it waits for (an inject cycle never gets here: the
 			-- host refuses it before the switch). Rows are taken in order: putting one back can let
 			-- a later one start on its own.
-			-- one snapshot, read again after each restore: putting a row back can start a later one
-			-- that waited for it, and that one may fail on its new definition in turn
+			-- Putting a row back can start one that waited for it (a dependent restarts once its
+			-- provider is back, asynchronously, or was already passed over while it waited): after
+			-- each restore the tree settles and the states are read again, and the rows are scanned
+			-- again while a restore was made; each row is put back at most once.
+			local tried = {}
 			local now = states()
-			for _, row in ipairs(list) do
-				local id = row.id
-				local state = restart[id] and now[id]
-				if state == "FAILED" and prev[id] and not row.disabled then
-					local err = components_of.errors[id]
-					failures[#failures + 1] = "plugin " .. id .. " failed" .. (err and (": " .. err) or "")
-					pcall(function()
-						loader():replace(id, prev[id]):await()
-					end)
-					now = states()
-					if now[id] == "ACTIVE" then
-						components[id] = prev[id]
-						restored[#restored + 1] = id
-						-- the fingerprint it ran under before this reload: the next rows-driven
-						-- reload sees the new definition as changed and retries it
-						row.fingerprint = old[id] and old[id].fingerprint
+			local again = true
+			while again do
+				again = false
+				for _, row in ipairs(list) do
+					local id = row.id
+					if restart[id] and not tried[id] and now[id] == "FAILED" and prev[id] and not row.disabled then
+						tried[id] = true
+						again = true
+						local err = components_of.errors[id]
+						failures[#failures + 1] = "plugin " .. id .. " failed" .. (err and (": " .. err) or "")
+						pcall(function()
+							loader():replace(id, prev[id]):await()
+						end)
+						loader():await():await()
+						now = states()
+						if now[id] == "ACTIVE" then
+							components[id] = prev[id]
+							restored[#restored + 1] = id
+							-- the fingerprint it ran under before this reload: the next rows-driven
+							-- reload sees the new definition as changed and retries it
+							row.fingerprint = old[id] and old[id].fingerprint
+						end
 					end
 				end
 			end
@@ -516,8 +553,10 @@ return function(prims)
 		-- the restarts this reload set off (a dependent of a replaced provider restarts after the
 		-- replace returns) have settled before anything is reported
 		loader():await():await()
-		pending = booted.pending()
-		for _, f in ipairs(failed()) do
+		-- one dump serves the report (what waits, what failed, what runs)
+		local dump = loader():dump()
+		pending = booted.pending(dump)
+		for _, f in ipairs(failed(dump)) do
 			failures[#failures + 1] = f
 		end
 		-- applied: every plugin that applied again during this reload and runs now (a restarted
@@ -528,7 +567,7 @@ return function(prims)
 			keptSet[id] = true
 		end
 		local applied = {}
-		local final = states()
+		local final = states(dump)
 		for _, row in ipairs(list) do
 			local id = row.id
 			-- a row in the tree that never applied and was not waiting (it failed its first apply,

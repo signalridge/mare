@@ -329,7 +329,9 @@ impl Kernel {
         self.st().derived.get(name).map(|(_, exports)| std::rc::Rc::as_ptr(exports) as usize)
     }
 
-    /// [`super::service_rpc::ServiceExports::derive`] once per contract of a service name.
+    /// [`super::service_rpc::ServiceExports::derive`] once per contract of a service name: the
+    /// cached derivation when the contract is the same; a new one is kept only once its provider
+    /// registers ([`Self::register_admitted`]), so a refused admission leaves nothing behind.
     fn derived_exports(
         &self,
         name: &str,
@@ -343,9 +345,7 @@ impl Kernel {
         let Some(exports) = super::service_rpc::ServiceExports::derive(self.lua(), name, contract)? else {
             return Ok(None);
         };
-        let exports = std::rc::Rc::new(exports);
-        self.st().derived.insert(name.to_string(), (contract.clone(), exports.clone()));
-        Ok(Some(exports))
+        Ok(Some(std::rc::Rc::new(exports)))
     }
 
     /// The registry half: `name` is provided by `ctx` with what [`Kernel::admit_service`] admitted.
@@ -367,6 +367,11 @@ impl Kernel {
                 code: "already_provided",
                 message: format!("service `{name}` is already provided"),
             }));
+        }
+        if let Some(exports) = &exports
+            && !st.derived.get(name).is_some_and(|(_, kept)| std::rc::Rc::ptr_eq(kept, exports))
+        {
+            st.derived.insert(name.to_string(), (contract.clone(), exports.clone()));
         }
         let seq = st.next_id;
         st.next_id += 1;

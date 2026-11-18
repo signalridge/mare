@@ -54,8 +54,9 @@ async fn snapshot_full_reload_statusline(waiting: bool) {
         watch_snapshot_completion(&t.vt.host, "reload/done").await;
         std::fs::write(plugin, if waiting { SNAPSHOT_RUNNING } else { SNAPSHOT_WAITING }).unwrap();
         t.vt.host.reload_all().await.unwrap();
-        let (count, reads): (usize, usize) =
-            eval(&t.vt.host, "return #mare.plugins.failures(), mare._snapshot_done_reads").await;
+        // the reads the statusline made from reload/done on, taken before this test's own read
+        let reads: usize = eval(&t.vt.host, "return mare._snapshot_done_reads").await;
+        let count: usize = eval(&t.vt.host, "return #mare.plugins.failures()").await;
         t.step().await;
         assert_eq!(count, usize::from(!waiting), "layout={layout}");
         assert!(reads > 0, "statusline did not redraw during reload/done: layout={layout}");

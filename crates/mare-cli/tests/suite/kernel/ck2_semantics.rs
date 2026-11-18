@@ -572,3 +572,152 @@ async fn a_removed_pending_row_drops_its_module_dir() {
     })
     .await
 }
+
+/// Review a-reload2 must-fix 1: a user plugin that replaces a built-in (`override = true`) leaves the
+/// built-in's declaration as a refused row of the same name in the loader's dump. That row has no
+/// state and must not erase the running row's: when an edit of the replacement fails, the reload
+/// puts its previous definition back.
+#[tokio::test]
+async fn an_overriding_plugin_whose_edit_fails_is_put_back_despite_the_refused_builtin_row() {
+    local(async {
+        let env = TestEnv::new().await;
+        write_plugin(
+            &env,
+            "update-check",
+            r#"return { name = "update-check", override = true, provide = { "update-check" }, apply = function(ctx)
+  mare._uc_v1 = (mare._uc_v1 or 0) + 1
+end }"#,
+        );
+        let h = host(&env).await;
+        assert!(plugin_active(&h.kernel, "update-check"), "{}", problems(&h));
+        write_plugin(
+            &env,
+            "update-check",
+            r#"return { name = "update-check", override = true, provide = { "update-check" }, apply = function(ctx) error("uc v2 broken") end }"#,
+        );
+        let out = h.reload_all().await.unwrap();
+        let v1: i64 = eval(&h, "return mare._uc_v1").await;
+        let active = plugin_active(&h.kernel, "update-check");
+        h.shutdown().await;
+        assert!(active, "the replacement runs on its previous definition: {out}");
+        assert_eq!(v1, 2, "its previous definition applied again");
+    })
+    .await
+}
+
+const Z_ECHO_V1: &str = concat!(
+    r#"local ECHO_CONTRACT = "#,
+    echo_contract!(),
+    r#"
+return { name = "z-echo", provide = { "echo" }, apply = function(ctx)
+  local Echo = require("cordis").class("Echo", mare.Service)
+  function Echo:constructor(c) Echo.super.constructor(self, c, "echo", ECHO_CONTRACT) end
+  function Echo:who() return "z" end
+  ctx:plugin(Echo)
+end }"#
+);
+
+/// Review a-reload2 must-fix 2: when the provider's new definition fails and is put back, a dependent
+/// whose new definition also fails is put back too, also when it fails only after an await (it is
+/// still starting when the provider's restore returns) and when it is listed before the provider
+/// (it was passed over while it waited).
+async fn dependent_put_back_after_its_provider(dependent: &str, v2: &str) {
+    let env = TestEnv::new().await;
+    write_plugin(&env, "z-echo", Z_ECHO_V1);
+    write_plugin(
+        &env,
+        dependent,
+        &format!(
+            r#"return {{ name = "{dependent}", inject = {{ "echo" }}, apply = function(ctx) mare._dep = ctx.echo:who() end }}"#
+        ),
+    );
+    let h = host(&env).await;
+    assert_eq!(eval::<Option<String>>(&h, "return mare._dep").await.as_deref(), Some("z"), "{}", problems(&h));
+    exec(&h, "mare._dep = nil").await;
+    write_plugin(
+        &env,
+        "z-echo",
+        r#"return { name = "z-echo", provide = { "echo" }, apply = function(ctx) error("z-echo v2 broken") end }"#,
+    );
+    write_plugin(
+        &env,
+        dependent,
+        &format!(r#"return {{ name = "{dependent}", inject = {{ "echo" }}, apply = function(ctx) {v2} end }}"#),
+    );
+    let out = h.reload_all().await.unwrap();
+    let dep: Option<String> = eval(&h, "return mare._dep").await;
+    let active = (plugin_active(&h.kernel, "z-echo"), plugin_active(&h.kernel, dependent));
+    h.shutdown().await;
+    assert_eq!(active, (true, true), "{out}");
+    assert_eq!(dep.as_deref(), Some("z"), "the dependent runs on its previous definition: {out}");
+}
+
+#[tokio::test]
+async fn a_dependent_that_fails_after_an_await_is_put_back_after_its_provider() {
+    local(dependent_put_back_after_its_provider("needs-z", r#"mare.task.sleep(30) error("needs-z v2 broken")"#)).await;
+}
+
+#[tokio::test]
+async fn a_dependent_listed_before_its_provider_is_put_back_after_it() {
+    local(dependent_put_back_after_its_provider("a-needs-z", r#"error("a-needs-z v2 broken")"#)).await;
+}
+
+/// Review a-reload2 (should-fix): a PENDING directory plugin turned off (`enabled = false`) never
+/// applied, so no owner cleanup drops the lua/ dir its row registered; the reload does.
+#[tokio::test]
+async fn a_pending_row_turned_off_drops_its_module_dir() {
+    local(async {
+        let env = TestEnv::new().await;
+        let dir = env.config_dir().join("plugins/pend-off");
+        std::fs::create_dir_all(dir.join("lua")).unwrap();
+        std::fs::write(
+            dir.join("init.lua"),
+            r#"return { name = "pend-off", inject = { "nobody-provides" }, apply = function(ctx) end }"#,
+        )
+        .unwrap();
+        std::fs::write(dir.join("lua/pend_off_mod.lua"), "return {}").unwrap();
+        std::fs::write(env.config_dir().join("init.lua"), "").unwrap();
+        // a PENDING plugin is a startup problem: Host::new, not the builder's checked build()
+        let h = mare_host::Host::new(env.host().user_config(false).no_session().opts).await.unwrap();
+        expose(&h);
+        let before = h.kernel.module_dir_registered("pend-off");
+        std::fs::write(env.config_dir().join("init.lua"), r#"mare.plugin("pend-off", { enabled = false })"#).unwrap();
+        h.reload_config().await.unwrap();
+        let after = h.kernel.module_dir_registered("pend-off");
+        h.shutdown().await;
+        assert!(before, "the PENDING row's lua/ dir is registered");
+        assert!(!after, "the turned-off row's lua/ dir is still registered");
+    })
+    .await
+}
+
+/// Review a-reload2 (should-fix): a plugin removed for good is not what a later plugin of the same
+/// name falls back to when that one's first apply fails.
+#[tokio::test]
+async fn a_removed_plugin_is_not_the_rollback_of_a_new_one_with_its_name() {
+    local(async {
+        let env = TestEnv::new().await;
+        let path = write_plugin(
+            &env,
+            "addon",
+            r#"return { name = "addon", apply = function(ctx) mare._addon_old = (mare._addon_old or 0) + 1 end }"#,
+        );
+        let h = host(&env).await;
+        assert!(plugin_active(&h.kernel, "addon"));
+        std::fs::remove_file(&path).unwrap();
+        h.reload_all().await.unwrap();
+        assert!(!plugin_active(&h.kernel, "addon"));
+        write_plugin(
+            &env,
+            "addon",
+            r#"return { name = "addon", apply = function(ctx) error("new addon broken") end }"#,
+        );
+        let out = h.reload_all().await.unwrap();
+        let old: i64 = eval(&h, "return mare._addon_old").await;
+        let active = plugin_active(&h.kernel, "addon");
+        h.shutdown().await;
+        assert!(!active, "the new plugin failed; nothing of the removed one runs: {out}");
+        assert_eq!(old, 1, "the removed plugin's definition was started again");
+    })
+    .await
+}

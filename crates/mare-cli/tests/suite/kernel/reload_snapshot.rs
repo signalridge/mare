@@ -65,16 +65,19 @@ async fn reload_snapshot_is_cleared_after_a_failed_definition_is_rolled_back() {
         let rollback = write_plugin(
             &env,
             "snapshot-rollback",
-            r#"return { name = "snapshot-rollback", apply = function() mare._rollback_version = "old" end }"#,
+            r#"return { name = "snapshot-rollback", apply = function() mare._rollback_old = (mare._rollback_old or 0) + 1 end }"#,
         );
         let h = host(&env).await;
         std::fs::write(target, RUNNING).unwrap();
-        std::fs::write(&rollback, "this is invalid Lua!").unwrap();
+        // a definition that loads but whose apply fails: the reload puts the old one back (it runs
+        // again), not the prepare step keeping the running definition
+        std::fs::write(&rollback, r#"return { name = "snapshot-rollback", apply = function() error("rollback v2 broken") end }"#)
+            .unwrap();
         let report = h.reload_all().await.unwrap();
-        let state: (usize, String) = eval(&h, "return #mare.plugins.failures(), mare._rollback_version").await;
+        let state: (usize, i64) = eval(&h, "return #mare.plugins.failures(), mare._rollback_old").await;
         h.shutdown().await;
         assert!(report["notices"].to_string().contains("snapshot-rollback"), "{report}");
-        assert_eq!(state, (0, "old".to_string()));
+        assert_eq!(state, (0, 2), "no snapshot left behind, and the old definition applied again");
     })
     .await
 }
