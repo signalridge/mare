@@ -242,7 +242,7 @@ fn rpc_stdin_eof_cancels_pre_start_prompt_without_tool_side_effects() {
         ctx:on("frontend/prompt", function()
             mare.http.request({{ url = "{url}", timeout_ms = 10000 }})
             return nil
-        end, {{ }})
+        end, {{ prepend = true }})
     end,
 }}"#
             )

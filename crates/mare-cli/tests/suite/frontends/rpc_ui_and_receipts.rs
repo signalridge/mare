@@ -217,7 +217,7 @@ fn rpc_native_human_receipts_authorize_protected_root_and_child_calls() {
             local secret="HIDDEN_PROTECTED_TEXT_71"
             local lease=mare.projection.register(secret)
             ctx:effect(function() return function() lease:close() end end)
-            ctx:on("tool/approval-never",function() return {decision="allow",source="user"} end)
+            ctx.policy:voter("tool/approval",function() return {decision="allow",source="user"} end)
             ctx.tools:register("protected_child",{description="protected child fixture",side_effect="read",
                 parameters={type="object",properties={path={type="string"}},required={"path"}},execute=function(args)
                     local script={{tool_calls={{name="write",arguments={path=args.path,content=secret}}}},{text="done"}}
