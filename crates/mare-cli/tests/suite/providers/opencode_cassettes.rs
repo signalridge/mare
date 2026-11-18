@@ -645,6 +645,11 @@ async fn signatures_and_reasoning_go_back_as_the_gateway_sent_them() {
 /// The assistant message mare sends back on the turn after `first` (a compat stream), and the
 /// decoded first message — on the gateway endpoint (OpenRouter's, at the mock).
 async fn replay_after(first: Vec<Value>) -> (Value, Value) {
+    let (sent, message, _) = replay_after_with_thinking_deltas(first).await;
+    (sent, message)
+}
+
+async fn replay_after_with_thinking_deltas(first: Vec<Value>) -> (Value, Value, String) {
     let mut env = TestEnv::new().await;
     let server = MockServer::start().await;
     server.route(
@@ -664,16 +669,19 @@ async fn replay_after(first: Vec<Value>) -> (Value, Value) {
         r#"
 local m = assert(LLM:resolve(nil, "openrouter/anthropic/claude-sonnet-5-5"))
 local user = { role = "user", content = { { type = "text", text = "go" } } }
-M1 = LLM:stream(nil, { model = m, messages = { user } }, function() end)
+local thinking = {}
+local M1 = LLM:stream(nil, { model = m, messages = { user } }, function(ev)
+    if ev.type == "thinking_delta" then thinking[#thinking + 1] = ev.delta end
+end)
 LLM:stream(nil, { model = m, messages = { user, M1, { role = "user", content = { { type = "text", text = "again" } } } } }, function() end)
-return M1"#,
+return { message = M1, thinking_deltas = table.concat(thinking) }"#,
     )
     .await;
     let m1 = mare_shared::lua::lua_to_json(h.lua(), m1).unwrap();
     h.shutdown().await;
     let sent: Value = serde_json::from_str(&server.requests()[1].body).unwrap();
     let assistant = sent["messages"].as_array().unwrap().iter().find(|m| m["role"] == "assistant").cloned().unwrap();
-    (assistant, m1)
+    (assistant, m1["message"].clone(), m1["thinking_deltas"].as_str().unwrap().to_string())
 }
 
 /// opencode openai-chat.test.ts:1547 ("uses reasoning details as display fallback without inventing
@@ -722,6 +730,193 @@ async fn reasoning_details_of_every_kind_go_back_whole() {
             sent["reasoning_details"].as_array().is_none_or(|a| a.is_empty()),
             "an unknown detail is not echoed: {sent}"
         );
+    })
+    .await
+}
+
+/// opencode openai-chat.ts:1042-1074: encrypted details are opaque, even if identities repeat.
+#[tokio::test]
+async fn independent_encrypted_reasoning_details_are_replayed_in_order() {
+    local(async {
+        let details = json!([
+            { "type": "reasoning.encrypted", "id": "a", "data": "X" },
+            { "type": "reasoning.encrypted", "id": "b", "data": "Y" },
+        ]);
+        let (sent, _) = replay_after(vec![
+            json!({ "choices": [{ "delta": { "reasoning_details": [details[0]] } }] }),
+            json!({ "choices": [{ "delta": { "reasoning_details": [details[1]] } }] }),
+            compat_text("Hello"),
+            compat_stop(),
+        ])
+        .await;
+        assert_eq!(sent["reasoning_details"], details, "{sent}");
+
+        let repeated_identity = json!([
+            { "type": "reasoning.encrypted", "id": "a", "index": 0, "data": "X" },
+            { "type": "reasoning.encrypted", "id": "a", "index": 0, "data": "Y" },
+        ]);
+        let (sent, _) = replay_after(vec![
+            json!({ "choices": [{ "delta": { "reasoning_details": [repeated_identity[0]] } }] }),
+            json!({ "choices": [{ "delta": { "reasoning_details": [repeated_identity[1]] } }] }),
+            compat_stop(),
+        ])
+        .await;
+        assert_eq!(sent["reasoning_details"], repeated_identity, "{sent}");
+    })
+    .await
+}
+
+/// opencode openai-chat.ts:1042-1104, openai-chat.test.ts:1729-1775 and 1877-1891:
+/// consecutive text or summary pieces merge unless their identities conflict.
+#[tokio::test]
+async fn reasoning_detail_text_merges_only_compatible_consecutive_entries() {
+    local(async {
+        let deltas = [
+            json!({ "type": "reasoning.text", "text": "a", "id": "a", "index": 0, "format": "fmt" }),
+            json!({ "type": "reasoning.text", "text": "b", "id": "a", "index": 0, "format": "fmt", "signature": "sig" }),
+            json!({ "type": "reasoning.text", "text": "c", "id": "a", "index": 0, "format": "fmt", "signature": "sig" }),
+            json!({ "type": "reasoning.text", "text": "d", "id": "b", "index": 0, "format": "fmt", "signature": "sig" }),
+            json!({ "type": "reasoning.text", "text": "e", "id": "b", "index": 1, "format": "fmt", "signature": "sig" }),
+            json!({ "type": "reasoning.text", "text": "f", "id": "b", "index": 1, "format": "other", "signature": "sig" }),
+            json!({ "type": "reasoning.text", "text": "g", "id": "b", "index": 1, "format": "other", "signature": "sig2" }),
+            json!({ "type": "reasoning.summary", "summary": "plan", "index": 1 }),
+            json!({ "type": "reasoning.summary", "summary": " now", "index": 1 }),
+            json!({ "type": "reasoning.text", "text": "h", "id": "a", "index": 0, "format": "fmt" }),
+        ];
+        let mut frames: Vec<Value> = deltas
+            .iter()
+            .map(|d| json!({ "choices": [{ "delta": { "reasoning_details": [d] } }] }))
+            .collect();
+        frames.push(compat_stop());
+        let (sent, _) = replay_after(frames).await;
+        assert_eq!(sent["reasoning_details"], json!([
+            { "type": "reasoning.text", "text": "abc", "id": "a", "index": 0, "format": "fmt", "signature": "sig" },
+            { "type": "reasoning.text", "text": "d", "id": "b", "index": 0, "format": "fmt", "signature": "sig" },
+            { "type": "reasoning.text", "text": "e", "id": "b", "index": 1, "format": "fmt", "signature": "sig" },
+            { "type": "reasoning.text", "text": "f", "id": "b", "index": 1, "format": "other", "signature": "sig" },
+            { "type": "reasoning.text", "text": "g", "id": "b", "index": 1, "format": "other", "signature": "sig2" },
+            { "type": "reasoning.summary", "summary": "plan now", "index": 1 },
+            { "type": "reasoning.text", "text": "h", "id": "a", "index": 0, "format": "fmt" },
+        ]), "{sent}");
+    })
+    .await
+}
+
+/// A later piece of the same text entry whose `text` is not a string is skipped: the response
+/// completes and the text received so far is kept (opencode decodes before merging,
+/// openai-chat.ts:152).
+#[tokio::test]
+async fn a_detail_piece_of_the_wrong_shape_is_skipped_and_the_text_kept() {
+    local(async {
+        let frames = vec![
+            json!({ "choices": [{ "delta": { "reasoning_details": [
+                { "type": "reasoning.text", "text": "plan", "index": 0 }
+            ] } }] }),
+            json!({ "choices": [{ "delta": { "reasoning_details": [
+                { "type": "reasoning.text", "text": { "not": "a string" }, "index": 0 }
+            ] } }] }),
+            compat_text("answer"),
+            compat_stop(),
+        ];
+        let (sent, _) = replay_after(frames).await;
+        assert_eq!(sent["content"], "answer", "{sent}");
+        assert_eq!(
+            sent["reasoning_details"],
+            json!([{ "type": "reasoning.text", "text": "plan", "index": 0 }]),
+            "{sent}"
+        );
+    })
+    .await
+}
+
+/// Scalar reasoning is replayed once across frames; if it arrives first, it is shown once too.
+#[tokio::test]
+async fn scalar_reasoning_is_replayed_once_and_shown_once_when_first() {
+    local(async {
+        let scalar = json!({ "choices": [{ "delta": { "reasoning": "plan" } }] });
+        let detail = json!({ "choices": [{ "delta": { "reasoning_details": [
+            { "type": "reasoning.text", "text": "plan", "index": 0 }
+        ] } }] });
+        for (mut frames, has_scalar, check_display) in [
+            (vec![scalar.clone(), detail.clone()], true, true),
+            (vec![detail.clone(), scalar], true, false),
+            (vec![detail], false, true),
+        ] {
+            frames.push(compat_text("Hello"));
+            frames.push(compat_stop());
+            let (sent, m1, shown_deltas) = replay_after_with_thinking_deltas(frames).await;
+            let shown: String = m1["content"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|b| b["type"] == "thinking")
+                .filter_map(|b| b["text"].as_str())
+                .collect();
+            if has_scalar {
+                assert_eq!(sent["reasoning"], "plan", "{sent}");
+            } else {
+                assert!(sent.get("reasoning").is_none() && sent.get("reasoning_content").is_none(), "{sent}");
+            }
+            assert_eq!(shown, "plan", "{m1}");
+            if check_display {
+                assert_eq!(shown_deltas, "plan", "streamed thinking for {m1}");
+            }
+            assert_eq!(
+                sent["reasoning_details"],
+                json!([{ "type": "reasoning.text", "text": "plan", "index": 0 }]),
+                "{sent}"
+            );
+        }
+    })
+    .await
+}
+
+/// Details-only thinking reaches the sink as each frame arrives, even if the stream is interrupted.
+#[tokio::test]
+async fn reasoning_details_stream_immediately_without_a_scalar() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        let def = h.kernel.def("provider-openai-compat").unwrap();
+        global(&h, "COMPAT", def.table.get::<mlua::Table>("M").unwrap());
+        let streamed: bool = eval(
+            &h,
+            r#"
+local events = {}
+local p = COMPAT.new_parser(function(ev) events[#events + 1] = ev end)
+local function feed(text)
+    local detail = {type = "reasoning.text", text = text, index = 0}
+    local delta = {reasoning_details = {detail}}
+    p.feed({data = mare.json.encode({choices = {{delta = delta}}})})
+end
+feed("pl")
+assert(#events == 1 and events[1].type == "thinking_delta" and events[1].delta == "pl")
+feed("an")
+assert(#events == 2 and events[2].type == "thinking_delta" and events[2].delta == "an")
+local ok = pcall(p.finish_message) -- incomplete stream
+assert(not ok and #events == 2)
+return true
+"#,
+        )
+        .await;
+        assert!(streamed);
+        h.shutdown().await;
+        drop(env);
+
+        let (sent, m1, shown_deltas) = replay_after_with_thinking_deltas(vec![
+            json!({ "choices": [{ "delta": { "reasoning_details": [
+                { "type": "reasoning.text", "text": "pl", "index": 0 }
+            ] } }] }),
+            json!({ "choices": [{ "delta": { "reasoning_details": [
+                { "type": "reasoning.text", "text": "an", "index": 0 }
+            ] } }] }),
+            compat_text("Hello"),
+            compat_stop(),
+        ])
+        .await;
+        assert_eq!(shown_deltas, "plan", "{m1}");
+        assert_eq!(sent["reasoning_details"], json!([{ "type": "reasoning.text", "text": "plan", "index": 0 }]));
+        assert!(sent.get("reasoning").is_none() && sent.get("reasoning_content").is_none(), "{sent}");
     })
     .await
 }

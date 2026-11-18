@@ -117,9 +117,9 @@ end
 local M = {}
 
 --- The reasoning_details entries kept and sent back (OpenRouter reasoning-details format; opencode
---- openai-chat.ts / openai-chat.test.ts:1547): per recognised type, the fields whose streamed pieces
---- are joined, plus `id` / `format` / `index` kept as first received. One table for parsing, the
---- thinking block and the replay, so no field is dropped on the way. Unknown types are dropped:
+--- openai-chat.ts / openai-chat.test.ts:1547): the fields kept for each recognised type, plus
+--- `id` / `format` / `index`. One table for parsing, the thinking block and the replay, so no
+--- field is dropped on the way. Unknown types are dropped:
 --- echoing an undocumented payload is what breaks the follow-up request.
 local DETAIL_FIELDS = {
 	["reasoning.text"] = { "text", "signature" },
@@ -142,6 +142,54 @@ local function copy_detail(d)
 		out[k] = d[k]
 	end
 	return out
+end
+
+--- opencode/packages/ai/src/protocols/openai-chat.ts:1042-1104: only consecutive compatible text
+--- or summary entries merge; encrypted entries are opaque and are always kept individually.
+--- A kept field (`text`, `summary`, `signature`, `data`) that is not a string is skipped, as opencode
+--- decodes the entry against its schema before merging (openai-chat.ts:152): what was already
+--- received stays, and the response goes on.
+local function append_detail(details, raw)
+	local d = { type = raw.type }
+	for _, k in ipairs(DETAIL_FIELDS[raw.type]) do
+		if type(raw[k]) == "string" then
+			d[k] = raw[k]
+		end
+	end
+	for _, k in ipairs(DETAIL_KEPT) do
+		d[k] = raw[k]
+	end
+	local previous = details[#details]
+	local merge = previous and previous.type == d.type and (d.type == "reasoning.text" or d.type == "reasoning.summary")
+	if merge then
+		for _, k in ipairs(DETAIL_KEPT) do
+			if previous[k] ~= nil and d[k] ~= nil and previous[k] ~= d[k] then
+				merge = false
+				break
+			end
+		end
+		local old_sig, new_sig = previous.signature, d.signature
+		if old_sig and old_sig ~= "" and new_sig and new_sig ~= "" and old_sig ~= new_sig then
+			merge = false
+		end
+	end
+	if not merge then
+		details[#details + 1] = copy_detail(d)
+		return
+	end
+	local text = d.type == "reasoning.text" and "text" or "summary"
+	previous[text] = (previous[text] or "") .. (d[text] or "")
+	for _, k in ipairs({ "id", "index" }) do
+		if d[k] ~= nil then
+			previous[k] = d[k]
+		end
+	end
+	-- The first non-empty signature and format win, including when they arrive after the text.
+	for _, k in ipairs({ "signature", "format" }) do
+		if previous[k] == nil or previous[k] == "" then
+			previous[k] = d[k] or previous[k]
+		end
+	end
 end
 
 --- One entry of GET /models, keeping what the endpoint says about the model (SPEC §3.3.2): the
@@ -459,42 +507,22 @@ function M.new_parser(sink, on_error, opts)
 			sink({ type = "thinking_delta", delta = r })
 		end
 		-- OpenRouter-format `reasoning_details` (OpenRouter; Venice in front of Claude, Gemini, GPT):
-		-- the entries are kept as a list, one per (type, index) in order of arrival, with the fields
-		-- DETAIL_FIELDS names for their type (streamed pieces joined) and `id` / `format` / `index`, to
-		-- go back unchanged on the next turn. Their text / summary repeats the reasoning field when one
-		-- is sent, so it is shown only when no reasoning field came (and then no scalar field goes back).
+		-- Keep entries in arrival order and buffer detail text separately for message-wide replay.
+		-- Stream it until a scalar arrives; a later scalar may repeat earlier displayed details,
+		-- but only the scalar is retained for replay when one arrives.
 		if type(delta.reasoning_details) == "table" then
 			P.details = P.details or {}
 			for _, d in ipairs(delta.reasoning_details) do
 				local fields = type(d) == "table" and DETAIL_FIELDS[d.type]
 				if fields then
-					local key = tostring(d.type) .. "#" .. tostring(d.index)
-					local rd
-					for _, e in ipairs(P.details) do
-						if e.key == key then
-							rd = e
-							break
-						end
-					end
-					if not rd then
-						rd = { key = key, type = d.type, index = d.index }
-						P.details[#P.details + 1] = rd
-					end
-					for _, k in ipairs(fields) do
-						if type(d[k]) == "string" and d[k] ~= "" then
-							rd[k] = (rd[k] or "") .. d[k]
-						end
-					end
-					for _, k in ipairs(DETAIL_KEPT) do
-						if d[k] ~= nil and rd[k] == nil then
-							rd[k] = d[k]
-						end
-					end
+					append_detail(P.details, d)
 					local shown = d.text or d.summary
-					if not has_r and type(shown) == "string" and shown ~= "" then
-						P.reasoning_field = P.reasoning_field or "reasoning_details"
-						stream.stream_append(P, "thinking", shown)
-						sink({ type = "thinking_delta", delta = shown })
+					if type(shown) == "string" and shown ~= "" then
+						P.detail_thinking = P.detail_thinking or {}
+						P.detail_thinking[#P.detail_thinking + 1] = shown
+						if not P.reasoning_field then
+							sink({ type = "thinking_delta", delta = shown })
+						end
 					end
 				end
 			end
@@ -575,6 +603,12 @@ function M.new_parser(sink, on_error, opts)
 		elseif P.finish == "error" then
 			-- magpie fallback.go:3984-4000: 200 stream ending with finish_reason="error" is a failure
 			error({ message = "provider reported finish_reason error", kind = "server", usage = P.usage })
+		end
+		if not P.reasoning_field and P.detail_thinking then
+			local shown = table.concat(P.detail_thinking)
+			P.detail_thinking = nil
+			P.reasoning_field = "reasoning_details"
+			stream.stream_append(P, "thinking", shown)
 		end
 		local content = {}
 		local details, sigs = nil, {}
