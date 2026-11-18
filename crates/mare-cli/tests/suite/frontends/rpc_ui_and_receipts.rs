@@ -268,3 +268,147 @@ fn rpc_native_human_receipts_authorize_protected_root_and_child_calls() {
     let _ = process.kill();
     let _ = process.wait();
 }
+
+/// Ported from dsh `packages/sdk/client/tests/user-questions.spec.ts:34,40` and
+/// Kimi Code `packages/node-sdk/test/session-question-handler.test.ts:33`.
+#[test]
+fn rpc_c9_ui_select_close_cancel_and_missing_capability_fail_closed() {
+    let home = tempfile::tempdir().unwrap();
+    let plugins = home.path().join("config/plugins");
+    std::fs::create_dir_all(&plugins).unwrap();
+    std::fs::write(
+        plugins.join("c9_edges.lua"),
+        r#"return { name = "c9-edges", inject = { "commands", "ui" }, apply = function(ctx)
+      ctx.commands:register("c9-close", { run = function()
+        local idx = ctx.ui:select({
+          title = "CloseMe",
+          items = { "A", "B" },
+          on_open = function(sel)
+            assert(sel:is_open())
+            assert(sel:close())
+            assert(not sel:is_open())
+          end,
+        })
+        assert(idx == nil, "closed select should return nil: " .. tostring(idx))
+        ctx.ui:notify("c9-close:ok", "info")
+      end })
+      local cancel_tok = mare.task.token()
+      ctx.commands:register("c9-fire-cancel", { run = function() cancel_tok:cancel() end })
+      ctx.commands:register("c9-cancel", { run = function()
+        local idx, tab = ctx.ui:select({
+          title = "CancelMe",
+          items = { "A" },
+          cancel = cancel_tok,
+        })
+        assert(idx == nil and tab == "cancelled", "expected cancelled select, got " .. tostring(tab))
+        ctx.ui:notify("c9-cancel:ok", "info")
+      end })
+      ctx.commands:register("c9-nocap", { run = function()
+        assert(not ctx.ui:connected())
+        local ed, ed_err = ctx.ui:editor({ title = "NoCap" })
+        assert(ed == nil and ed_err ~= nil, "editor without ui cap must return err")
+        local q, q_err = ctx.ui:questions({ title = "Qs", questions = { { id = "q1", question = "Why?", options = { { label = "a" } } } } })
+        assert(q == nil and q_err ~= nil, "questions without ui cap must return err")
+        ctx.ui:notify("c9-nocap:ok", "info")
+      end })
+    end }"#,
+    )
+    .unwrap();
+
+    // 1. Without `capabilities.ui`, `ui.editor` / `ui.questions` fail closed without hanging.
+    let mut child_nocap = mare_cmd()
+        .args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
+        .env("MARE_HOME", home.path())
+        .current_dir(home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut nocap = LineRpc::new(BufReader::new(child_nocap.stdout.take().unwrap()), child_nocap.stdin.take().unwrap());
+    nocap.call("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    let nocap_res = nocap.call("command.run", json!({ "text": "/c9-nocap" }), |cb| {
+        panic!("unexpected UI callback without capabilities.ui: {cb}")
+    });
+    assert!(nocap_res.get("error").is_none(), "{nocap_res}");
+    nocap.call("shutdown", json!({}), |_| json!(null));
+    let _ = child_nocap.wait();
+
+    // 2. With `capabilities.ui = true`, test `sel:close()` -> `ui.select.close` and Lua cancel -> `$/cancelRequest`.
+    let mut child = mare_cmd()
+        .args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
+        .env("MARE_HOME", home.path())
+        .current_dir(home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    c.call("initialize", json!({ "capabilities": { "ui": true } }), |_| json!(null));
+
+    let close_id = c.request("command.run", json!({ "text": "/c9-close" }));
+    let mut saw_close_note = false;
+    let mut close_notes = Vec::new();
+    let mut select_req_id = None;
+    let close_res = loop {
+        let m = c.read();
+        if m.get("method").and_then(Value::as_str) == Some("ui.select") {
+            select_req_id = m.get("id").cloned();
+            continue;
+        }
+        if m.get("method").and_then(Value::as_str) == Some("ui.select.close") {
+            saw_close_note = m["params"]["selectId"].as_str().is_some();
+            if let Some(id) = select_req_id.take() {
+                c.send(json!({ "jsonrpc": "2.0", "id": id, "result": { "index": null } }));
+            }
+            continue;
+        }
+        if m.get("method").and_then(Value::as_str) == Some("ui.notify") {
+            close_notes.push(m["params"].clone());
+            continue;
+        }
+        if m["id"] == close_id {
+            break m;
+        }
+    };
+    assert!(close_res.get("error").is_none(), "{close_res}");
+    assert!(saw_close_note, "sel:close() must emit ui.select.close");
+    assert!(close_notes.iter().any(|p| p["text"] == "c9-close:ok"), "{close_notes:?}");
+
+    let cancel_id = c.request("command.run", json!({ "text": "/c9-cancel" }));
+    let mut fire_id = None;
+    let mut saw_cancel_req = false;
+    let mut cancel_notes = Vec::new();
+    let mut pending_sel_id = None;
+    let cancel_res = loop {
+        let m = c.read();
+        if m.get("method").and_then(Value::as_str) == Some("ui.select") {
+            pending_sel_id = m.get("id").cloned();
+            fire_id = Some(c.request("command.run", json!({ "text": "/c9-fire-cancel" })));
+            continue;
+        }
+        if Some(&m["id"]) == fire_id.as_ref().map(|id| json!(id)).as_ref() {
+            continue;
+        }
+        if m.get("method").and_then(Value::as_str) == Some("$/cancelRequest") {
+            if pending_sel_id.as_ref() == Some(&m["params"]["id"]) {
+                saw_cancel_req = true;
+            }
+            continue;
+        }
+        if m.get("method").and_then(Value::as_str) == Some("ui.notify") {
+            cancel_notes.push(m["params"].clone());
+            continue;
+        }
+        if m["id"] == cancel_id {
+            break m;
+        }
+    };
+    assert!(cancel_res.get("error").is_none(), "{cancel_res}");
+    assert!(saw_cancel_req, "cancelling ui.select must send $/cancelRequest");
+    assert!(cancel_notes.iter().any(|p| p["text"] == "c9-cancel:ok"), "{cancel_notes:?}");
+
+    c.call("shutdown", json!({}), |_| json!(null));
+    let _ = child.wait();
+}

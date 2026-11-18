@@ -1903,3 +1903,68 @@ fn acp_cancel_right_after_prompt_covers_the_prompt_not_yet_started() {
     let _ = child.kill();
     let _ = child.wait();
 }
+
+/// Ported from dsh `packages/acp/acp/tests/bridge.spec.ts:407,856,1009` and
+/// `packages/acp/acp/tests/turns.spec.ts:72`.
+#[test]
+fn acp_rejects_additional_dirs_sse_mcp_binary_blob_and_bad_list_cursor_and_reports_max_tokens() {
+    let (mut child, home) = acp(json!([{ "text": "cut off", "stop": "length" }]));
+    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let _ = rpc.call("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
+    let cwd = dunce::canonicalize(home.path()).unwrap();
+
+    // 1. Non-empty `additionalDirectories` is refused (-32602).
+    let bad_dirs = rpc.call(
+        "session/new",
+        json!({ "cwd": cwd, "mcpServers": [], "additionalDirectories": ["/tmp/other"] }),
+        |_| json!(null),
+    );
+    assert_eq!(bad_dirs["error"]["code"], -32602, "{bad_dirs}");
+
+    // 2. Legacy `sse` MCP server transport is refused (-32602).
+    let bad_sse = rpc.call(
+        "session/new",
+        json!({
+            "cwd": cwd,
+            "mcpServers": [{ "type": "sse", "name": "legacy", "url": "https://example.test/sse", "headers": [] }]
+        }),
+        |_| json!(null),
+    );
+    assert_eq!(bad_sse["error"]["code"], -32602, "{bad_sse}");
+
+    // 3. Invalid `session/list` cursor is refused (-32602).
+    let bad_cursor = rpc.call("session/list", json!({ "cwd": cwd, "cursor": "not-a-cursor" }), |_| json!(null));
+    assert_eq!(bad_cursor["error"]["code"], -32602, "{bad_cursor}");
+
+    // 4. Embedded binary `Blob` resource prompt is refused (-32602) without starting a turn.
+    let s = rpc.call("session/new", json!({ "cwd": cwd, "mcpServers": [] }), |_| json!(null));
+    let sid = s["result"]["sessionId"].as_str().unwrap().to_string();
+    let bad_blob = rpc.call(
+        "session/prompt",
+        json!({
+            "sessionId": sid,
+            "prompt": [{ "type": "resource", "resource": { "uri": "file:///a.bin", "blob": "AAAA", "mimeType": "application/octet-stream" } }]
+        }),
+        |_| json!(null),
+    );
+    assert_eq!(bad_blob["error"]["code"], -32602, "{bad_blob}");
+
+    // 5. Assistant stop_reason "length" returns `StopReason::MaxTokens` and preserves committed text.
+    let pid = rpc.request("session/prompt", json!({ "sessionId": sid, "prompt": [{ "type": "text", "text": "go" }] }));
+    let mut text = String::new();
+    let max_tok_resp = loop {
+        let m = rpc.read();
+        if m["method"] == "session/update" {
+            text.push_str(m["params"]["update"]["content"]["text"].as_str().unwrap_or(""));
+        }
+        if m.get("method").is_none() && m["id"] == pid {
+            break m;
+        }
+    };
+    assert_eq!(max_tok_resp["result"]["stopReason"], "max_tokens", "{max_tok_resp}");
+    assert!(text.contains("cut off"), "max_tokens turn must keep committed text: {text}");
+
+    drop(rpc);
+    let _ = child.kill();
+    let _ = child.wait();
+}
