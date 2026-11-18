@@ -1374,10 +1374,11 @@ fn a_withdrawn_grant_stops_an_already_registered_peer_notification() {
         notified_until_barrier(peer)
     };
     assert!(turn(&mut s, &mut peer) > 0, "the granted notification is sent");
-    let r = s.primary.call("options.set", json!({ "values": { "peer": { "allow": [] } } }), |_| json!(null));
-    assert!(r["error"].is_null(), "{r}");
     // what the first turn still had in flight is read before the grant changes
     let _ = notified_until_barrier(&mut peer);
+    let r = s.primary.call("options.set", json!({ "values": { "peer": { "allow": [] } } }), |_| json!(null));
+    assert!(r["error"].is_null(), "{r}");
+    // every notification from the withdrawal on: up to the barrier after the next turn
     assert_eq!(turn(&mut s, &mut peer), 0, "a notification after hooks.subscribe was withdrawn");
     s.shutdown();
     // and none later, up to the connection's end: only Ok(0) is the end; a read or parse error fails
