@@ -11,6 +11,8 @@ local LIMITS = {
 
 return {
 	name = "web-fetch-http",
+	-- a native Cordis plugin (CK-3, §14): it registers a fetch provider on web (a mare_lib.service)
+	cordis = true,
 	inject = { "web" },
 	config_schema = {
 		max_response_bytes = {
