@@ -94,6 +94,17 @@ async fn selected_prepare_uses_existing_transient_backoff_and_cached_token_budge
     .await
 }
 
+/// The aborted prepare's scope closes once. The close runs as the cancellation unwinds, which may
+/// finish after the aborted prompt has returned: wait for it (bounded), then check it ran once.
+async fn closed_once(h: &std::sync::Arc<mare_host::Host>) {
+    wait_until(WAIT_SECS, "the aborted prepare's scope to close", || {
+        let h = h.clone();
+        async move { eval::<i64>(&h, "return CLOSED").await > 0 }
+    })
+    .await;
+    assert_eq!(eval::<i64>(h, "return CLOSED").await, 1);
+}
+
 #[tokio::test]
 async fn selected_prepare_cancel_and_deadline_close_uncooperative_provider_scope() {
     local(async {
@@ -107,7 +118,7 @@ async fn selected_prepare_cancel_and_deadline_close_uncooperative_provider_scope
         let result = tokio::time::timeout(std::time::Duration::from_secs(5), prompt).await.unwrap().unwrap().unwrap();
         assert!(result["error"].as_str().is_some_and(|e| e.contains("abort")), "{result}");
         assert_eq!(eval::<i64>(&h, "return MAIN_SENT+REVIEW_SENT+BUILDS").await, 0);
-        assert_eq!(eval::<i64>(&h, "return CLOSED").await, 1);
+        closed_once(&h).await;
         let timed_out = h.prompt("admission deadline", json!({})).await.unwrap();
         assert_eq!(timed_out["not_sent"], true, "{timed_out}");
         assert!(timed_out["error"].as_str().is_some_and(|e| e.contains("admission timeout")), "{timed_out}");
@@ -212,7 +223,7 @@ async fn builtin_model_reviewer_cancel_and_deadline_close_provider_prepare() {
         let aborted = tokio::time::timeout(std::time::Duration::from_secs(5), prompt).await.unwrap().unwrap().unwrap();
         assert!(aborted["error"].as_str().is_some_and(|e| e.contains("abort")), "{aborted}");
         assert_eq!(eval::<i64>(&h, "return MAIN_SENT+REVIEW_SENT+BUILDS").await, 0);
-        assert_eq!(eval::<i64>(&h, "return CLOSED").await, 1);
+        closed_once(&h).await;
 
         let timed_out = h.prompt("builtin admission deadline", json!({})).await.unwrap();
         assert_eq!(timed_out["not_sent"], true, "{timed_out}");
