@@ -58,7 +58,7 @@ async fn try_run_spec_dir(dir: &Path) -> Result<usize, String> {
     let host = env.host().build().await;
     // the kernel's cordis_host specs (crates/mare-kernel/lua-specs): kernel libraries on
     if dir.file_name().is_some_and(|n| n == "cordis_host") {
-        host.kernel.enable_kernel_libs();
+        host.kernel.expose_test_boot();
     }
 
     let mut total_cases = 0usize;

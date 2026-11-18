@@ -84,11 +84,16 @@ fn kernel_lib(name: &str) -> bool {
 }
 
 impl Kernel {
-    /// Let `require` serve the kernel libraries ([`KERNEL_LIBS`]) in this kernel. Test-only
-    /// during batch-10 CK-0 (`mare test`, kernel tests).
+    /// Let `require` serve the kernel libraries ([`KERNEL_LIBS`]) in this kernel: the tree's
+    /// plugins `require("cordis")`.
     pub fn enable_kernel_libs(&self) {
         self.0.modules.lock().unwrap().kernel_libs = true;
-        // tests reach the booted host through `require("mare_kernel.test").boot()`
+    }
+
+    /// Test hosts only (`mare test`, the kernel tests): `require("mare_kernel.test").boot()`
+    /// hands a test the booted host. A production host never registers it.
+    pub fn expose_test_boot(&self) {
+        self.enable_kernel_libs();
         let w = self.weak();
         let lua = self.lua();
         let result: mlua::Result<()> = (|| {

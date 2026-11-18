@@ -49,7 +49,7 @@ fn prelude(dir: &std::path::Path, peer: &std::path::Path) -> String {
 async fn run(code: &str) -> String {
     let env = TestEnv::new().await;
     let h = env.host().no_session().build().await;
-    h.kernel.enable_kernel_libs();
+    h.kernel.expose_test_boot();
     let dir = tempfile::tempdir().unwrap();
     let peer = tempfile::tempdir().unwrap();
     let chunk = format!("local cordis = (function() {} end)()\n{code}", prelude(dir.path(), peer.path()));
@@ -233,7 +233,7 @@ async fn cordis_contexts_peer_grant_is_kept_across_a_host_listener() {
     local(async {
         let env = TestEnv::new().await;
         let host = env.host().faux(serde_json::json!([])).build().await;
-        host.kernel.enable_kernel_libs();
+        host.kernel.expose_test_boot();
         expose(&host);
         exec(
             &host,
@@ -283,6 +283,23 @@ async fn cordis_contexts_peer_grant_is_kept_across_a_host_listener() {
         assert_eq!(out, "host-listener:true,peer-listener:false", "listeners run for their registrant");
         assert_eq!(calls, 1, "only the host listener's call went through");
         host.shutdown().await;
+    })
+    .await
+}
+
+/// A production host never registers the test module `mare_kernel.test` (audit B2): only test
+/// hosts (`mare test`, the kernel tests' `expose`) hand a test the booted host. The tree's own
+/// libraries stay requirable (`require("cordis")`).
+#[tokio::test]
+async fn a_production_host_has_no_test_boot_module() {
+    crate::common::local(async {
+        let env = crate::common::TestEnv::new().await;
+        let h = mare_host::Host::new(env.host().no_session().opts).await.unwrap();
+        let (test_module, cordis): (bool, bool) =
+            crate::common::eval(&h, r#"return (pcall(require, "mare_kernel.test")), (pcall(require, "cordis"))"#).await;
+        h.shutdown().await;
+        assert!(!test_module, "a production host registered mare_kernel.test");
+        assert!(cordis, "the tree's libraries must stay requirable");
     })
     .await
 }

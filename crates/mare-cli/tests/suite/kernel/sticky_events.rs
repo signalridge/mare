@@ -62,6 +62,7 @@ async fn close_lists_the_plugins_whose_cleanup_has_not_finished() {
         std::fs::write(dir.join("quick.lua"), QUICK).unwrap();
         let b = env.host().user_plugins().no_session();
         let h = mare_host::Host::new(b.opts).await.unwrap();
+        h.kernel.expose_test_boot();
         let (before, during, same): (Vec<String>, Vec<String>, bool) = eval(
             &h,
             r#"local booted = require("mare_kernel.test").boot()

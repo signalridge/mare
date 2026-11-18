@@ -420,6 +420,7 @@ pub fn expose(h: &Host) {
         global(h, name, h.service_table(svc).unwrap());
     }
     global(h, "C", mare_kernel::test_ctx(&h.kernel).unwrap());
+    h.kernel.expose_test_boot();
 }
 
 /// Ceiling, in seconds, for an "eventually" wait: it exists only to catch a hang, so it is

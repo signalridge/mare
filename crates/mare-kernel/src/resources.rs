@@ -32,18 +32,6 @@ impl Kernel {
         self.st().ctxs.get(&ctx).and_then(|c| c.config.clone())
     }
 
-    /// Count of resources held by a ctx (listeners, services, disposers, live tasks) — for tests.
-    pub fn resource_count(&self, plugin: &str) -> usize {
-        let st = self.st();
-        let Some(&id) = st.active.get(plugin) else {
-            return 0;
-        };
-        let l = st.bus_registrations.values().filter(|owner| **owner == id).count();
-        let s: usize = st.services.values().map(|v| v.iter().filter(|x| x.ctx == id).count()).sum();
-        let c = st.ctxs.get(&id).map(|c| c.disposers.len() + c.tasks.iter().filter(|t| !t.is_finished()).count());
-        l + s + c.unwrap_or(0)
-    }
-
     pub fn total_listeners(&self) -> usize {
         self.st().bus_registrations.len()
     }

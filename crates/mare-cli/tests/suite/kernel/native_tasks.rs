@@ -67,6 +67,9 @@ const TASKS: &str = r#"return { name = "tasks", cordis = true, inject = { "task"
   mare._stuck = ctx:spawn(function() mare.task.sleep(60000) end)
 end }"#;
 
+/// spawn's values, then the effect count after a return, a raise and an abort, and the base.
+type Outcome = (i64, Option<i64>, Option<i64>, Option<i64>, i64, i64, i64, i64);
+
 #[tokio::test]
 async fn a_task_ends_cleanly_however_it_ends() {
     local(async {
@@ -74,16 +77,7 @@ async fn a_task_ends_cleanly_however_it_ends() {
         write_plugin(&env, "tasks", TASKS);
         let h = host(&env).await;
         // a raising task starts after build(), whose startup must report no plugin problem
-        let (n, a, b, c, returned, raised, aborted, base): (
-            i64,
-            Option<i64>,
-            Option<i64>,
-            Option<i64>,
-            i64,
-            i64,
-            i64,
-            i64,
-        ) = eval(
+        let (n, a, b, c, returned, raised, aborted, base): Outcome = eval(
             &h,
             r#"local base = mare._effects()
                    local t = mare._ctx:spawn(function() mare.task.sleep(1) return 1, nil, 3 end)
