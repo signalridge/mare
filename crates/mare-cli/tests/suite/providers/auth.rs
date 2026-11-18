@@ -532,3 +532,97 @@ async fn revoked_refresh_cannot_delete_or_warn_about_a_replacement_login() {
     })
     .await
 }
+
+/// Canonical credential priority (SPEC §3.3.1, M10-S12a): explicit `init.lua` api_key > stored
+/// login (`auth.json` OAuth or key) > environment variable, enforced in `llm/credentials.lua`.
+#[tokio::test]
+async fn explicit_init_lua_key_wins_over_a_stored_login_and_a_stored_login_over_env() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let base = server.base.clone();
+        server.route("/openai", vec![Resp::sse(fixture("openai-responses.sse")); 2]);
+        server.route("/codex", vec![Resp::sse(fixture("openai-responses.sse"))]);
+
+        // 1. Explicit init.lua api_key beats BOTH stored ChatGPT OAuth login and OPENAI_API_KEY env.
+        let h1 = provider_host(
+            &mut env,
+            &server,
+            json!({
+                "providers": { "openai": { "api_key": "sk-init-explicit" } },
+                "plugins": { "provider-openai": {
+                    "base_url": format!("{base}/openai"),
+                    "codex_base_url": format!("{base}/codex"),
+                    "auth_base_url": format!("{base}/auth"),
+                } }
+            }),
+        )
+        .await;
+        env.set_var("OPENAI_API_KEY", "sk-env-fallback");
+        exec(&h1, WRITE_LOGIN).await;
+        let (res1, status_src1, overridden1): (String, String, String) = eval(
+            &h1,
+            r#"
+LOGIN("oauth-stored-tok", "r1", mare.task.now() + 3600000, "acct-1")
+local r = ASK()
+local st = LLM:auth_status("openai").providers[1]
+return r, tostring(st.source), table.concat(st.overridden or {}, ",")
+"#,
+        )
+        .await;
+        assert_eq!(res1, "ok");
+        assert_eq!(status_src1, "init.lua");
+        assert!(overridden1.contains("auth.json (openai-codex)"), "{overridden1}");
+        assert!(overridden1.contains("env OPENAI_API_KEY"), "{overridden1}");
+        assert_eq!(server.count("/codex"), 0, "stored OAuth must not be used when init.lua sets api_key");
+        assert_eq!(server.count("/openai"), 1);
+        assert_eq!(server.requests()[0].header("authorization"), Some("Bearer sk-init-explicit"));
+        h1.shutdown().await;
+
+        // 2. Without init.lua api_key, stored ChatGPT OAuth beats OPENAI_API_KEY env.
+        let h2 = provider_host(
+            &mut env,
+            &server,
+            json!({
+                "plugins": { "provider-openai": {
+                    "base_url": format!("{base}/openai"),
+                    "codex_base_url": format!("{base}/codex"),
+                    "auth_base_url": format!("{base}/auth"),
+                } }
+            }),
+        )
+        .await;
+        env.set_var("OPENAI_API_KEY", "sk-env-fallback");
+        exec(&h2, WRITE_LOGIN).await;
+        let res2: String =
+            eval(&h2, r#"LOGIN("oauth-stored-tok", "r1", mare.task.now() + 3600000, "acct-2"); return ASK()"#).await;
+        assert_eq!(res2, "ok");
+        assert_eq!(server.count("/codex"), 1);
+        assert_eq!(server.count("/openai"), 1, "env key must not override stored OAuth");
+        assert_eq!(codex_auths(&server), ["Bearer oauth-stored-tok"]);
+        h2.shutdown().await;
+
+        // 3. Without init.lua api_key or stored login, OPENAI_API_KEY env is used.
+        let h3 = provider_host(
+            &mut env,
+            &server,
+            json!({
+                "plugins": { "provider-openai": {
+                    "base_url": format!("{base}/openai"),
+                    "codex_base_url": format!("{base}/codex"),
+                    "auth_base_url": format!("{base}/auth"),
+                } }
+            }),
+        )
+        .await;
+        env.set_var("OPENAI_API_KEY", "sk-env-only");
+        exec(&h3, WRITE_LOGIN).await;
+        let res3: String = eval(&h3, r#"mare.fs.write(mare.paths.auth, "{}", { mode = 384 }); return ASK()"#).await;
+        assert_eq!(res3, "ok");
+        assert_eq!(server.count("/openai"), 2);
+        let openai_reqs: Vec<_> = server.requests().into_iter().filter(|r| r.path.starts_with("/openai")).collect();
+        assert_eq!(openai_reqs[1].header("authorization"), Some("Bearer sk-env-only"));
+        h3.shutdown().await;
+    })
+    .await
+}

@@ -263,11 +263,13 @@
 | `ctx.llm:refresh_credential(provider, key, refresh_fn, opts)` | Refresh a stored credential under the auth lock, sharing one owner per key. |
 | `ctx.llm:logged_in()` | Providers with something stored in auth.json. |
 | `ctx.llm:credential_sources(provider)` | Every credential present for a provider, the one in use first (never the secret). |
+| `ctx.llm:active_credential(provider, env_names)` | The winning credential descriptor in unified priority (`init.lua` &gt; `auth.json` &gt; env), or nil. |
 | `ctx.llm:status_lines()` | One line per provider (method, masked account, OAuth expiry) plus warnings for overridden sources. |
 | `ctx.llm:auth_status(provider)` | JSON-safe masked credential status for all providers (or one provider). |
 | `ctx.llm:has_auth(key)` | Whether auth.json holds a credential under `key`. Never returns the value, so status and readiness checks need no access to secrets. |
 | `ctx.llm:has_credentials()` | Some provider has a usable credential (or the current model needs none). |
-| `ctx.llm:alias_target(name)` | What an alias (`mare.model{ alias = ... }`, built-in `sonnet` / `opus` / `haiku`) points at. |
+| `ctx.llm:alias_target(name)` | What an alias (`mare.model{ alias = ... }`, or declared by a provider via `aliases`) points at. |
+| `ctx.llm:model_default(model, field)` | Default field declared for `model` via its provider's `model_defaults` globs (longest pattern wins). |
 | `ctx.llm:refresh_catalog(opts)` | Refresh model lists (merged with models.dev metadata). |
 | `ctx.llm:api_key(provider, env_names)` |  |
 | `ctx.llm:has_api_key(provider, env_names)` |  |

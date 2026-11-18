@@ -89,8 +89,7 @@ return {
 					"- Don't dump large files you wrote; summarize what changed and suggest next steps (tests, build) when relevant.",
 				}, "\n"),
 				when = function(model)
-					local id = model and string.lower(model.id or "") or ""
-					return (model and model.provider == "openai") or id:find("gpt", 1, true) ~= nil
+					return tools:edit_mode(model) == "apply_patch"
 				end,
 			})
 		end)

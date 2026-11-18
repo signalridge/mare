@@ -225,6 +225,11 @@ return {
 			end,
 			route = "anthropic",
 			defer_loading = true,
+			aliases = {
+				sonnet = { family = "sonnet" },
+				opus = { family = "opus" },
+				haiku = { family = "haiku" },
+			},
 			stream = stream,
 			models = {
 				{

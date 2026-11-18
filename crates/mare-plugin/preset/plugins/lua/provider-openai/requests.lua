@@ -153,22 +153,29 @@ return function(D)
 		return out
 	end
 
+	local function use_oauth()
+		local cred = llm:active_credential("openai", { "OPENAI_API_KEY" })
+		return cred ~= nil and cred.kind == "oauth"
+	end
+
 	local function endpoint(prov)
 		if prov and prov.endpoint then
 			return prov.endpoint()
 		end
-		local o = oauth()
-		if o then
-			local a = fresh_oauth()
-			return cfg.codex_base_url .. "/codex/responses",
-				{
-					["authorization"] = "Bearer " .. a.access,
-					["chatgpt-account-id"] = a.account_id or "",
-					["openai-beta"] = "responses=experimental",
-					["originator"] = cfg.originator,
-					["accept"] = "text/event-stream",
-				},
-				true
+		if use_oauth() then
+			local o = oauth()
+			if o then
+				local a = fresh_oauth()
+				return cfg.codex_base_url .. "/codex/responses",
+					{
+						["authorization"] = "Bearer " .. a.access,
+						["chatgpt-account-id"] = a.account_id or "",
+						["openai-beta"] = "responses=experimental",
+						["originator"] = cfg.originator,
+						["accept"] = "text/event-stream",
+					},
+					true
+			end
 		end
 		local key = api_key()
 		if not key then
@@ -215,9 +222,50 @@ return function(D)
 		turn_state = nil
 	end)
 
+	local function normalize_hosted_tools(src, default_supported)
+		local ht = type(src.hosted_tools) == "table" and src.hosted_tools or nil
+		local ws = ht and ht.web_search or nil
+		local supported, mode, config
+		if type(ws) == "table" then
+			supported, mode, config = ws.supported, ws.mode, ws.config
+		elseif type(ws) == "string" then
+			mode = ws
+		elseif type(ws) == "boolean" then
+			supported = ws
+		end
+		if src.supports_web_search ~= nil and supported == nil then
+			supported = src.supports_web_search == true
+		end
+		if mode == nil then
+			mode = src.web_search
+		end
+		if config == nil then
+			config = src.web_search_config
+		end
+		if supported == nil then
+			supported = default_supported == true or (mode ~= nil and mode ~= "disabled")
+		end
+		return {
+			web_search = {
+				supported = supported == true,
+				mode = mode,
+				config = config,
+			},
+		}
+	end
+
 	-- the provider this request goes to: OpenAI (API key or ChatGPT subscription) by default,
 	-- or another Responses endpoint (M.stream below: opencode Go)
-	local OPENAI = { name = "openai", label = "OpenAI", codex_headers = true, websocket = true }
+	local OPENAI_HOSTED_TOOLS = normalize_hosted_tools(cfg, true)
+	local OPENAI = {
+		name = "openai",
+		label = "OpenAI",
+		codex_headers = true,
+		official_openai = true,
+		websocket = true,
+		plugin_cfg = cfg,
+		hosted_tools = OPENAI_HOSTED_TOOLS,
+	}
 	local function session_value(req)
 		return req.session_id
 	end
@@ -252,10 +300,10 @@ return function(D)
 		local lib = require("mare_lib")
 		local prov_cfg = prov.name and (mare.config.providers or {})[prov.name] or nil
 		local route_cfg = prov.route_cfg
-		local plugin_cfg = prov.name == "openai" and cfg or prov.plugin_cfg
+		local plugin_cfg = prov.plugin_cfg
 		local retention, read_only, supports_long, source =
 			lib.resolve_cache_retention(req, model, prov_cfg, plugin_cfg, route_cfg)
-		local is_openai_endpoint = prov.name == "openai" or is_openai_host(url)
+		local is_openai_endpoint = (prov.official_openai == true) or is_openai_host(url)
 		local explicit_mode =
 			lib.resolve_cache_cap("supports_explicit_prompt_cache_mode", nil, model, prov_cfg, route_cfg, plugin_cfg)
 		if explicit_mode == nil and is_openai_endpoint then
@@ -388,20 +436,25 @@ return function(D)
 		local tools = M.convert_tools(req.tools, function(name)
 			return follow.tools and follow.tools:get(name)
 		end, { custom = prov.custom_tools ~= false, dialect = oai_dialect })
-		local supports_ws
-		if prov.supports_web_search ~= nil then
-			supports_ws = prov.supports_web_search == true
-		else
-			supports_ws = prov.name == "openai" or (prov.web_search ~= nil and prov.web_search ~= "disabled")
+		local reg_prov = prov.name and llm:provider(prov.name) or nil
+		local ht = prov.hosted_tools or (reg_prov and reg_prov.hosted_tools) or nil
+		local ws_decl = type(ht) == "table" and ht.web_search or nil
+		local ws_supported, ws_decl_mode, ws_decl_cfg = false, nil, nil
+		if type(ws_decl) == "table" then
+			ws_supported = ws_decl.supported == true
+				or (ws_decl.supported == nil and ws_decl.mode ~= nil and ws_decl.mode ~= "disabled")
+			ws_decl_mode, ws_decl_cfg = ws_decl.mode, ws_decl.config
+		elseif type(ws_decl) == "string" then
+			ws_supported = ws_decl ~= "disabled"
+			ws_decl_mode = ws_decl
+		elseif ws_decl == true then
+			ws_supported = true
 		end
 		local ws_mode = nil
-		if supports_ws then
+		if ws_supported then
 			ws_mode = req.web_search
 			if ws_mode == nil then
-				ws_mode = prov.web_search
-			end
-			if ws_mode == nil and prov.name == "openai" then
-				ws_mode = cfg.web_search
+				ws_mode = ws_decl_mode
 			end
 		end
 		if req.tool_choice ~= "none" and ws_mode ~= nil and ws_mode ~= "disabled" then
@@ -413,9 +466,7 @@ return function(D)
 				end
 			end
 			if not has_ws then
-				local ws_cfg = req.web_search_config
-					or prov.web_search_config
-					or (prov.name == "openai" and cfg.web_search_config or nil)
+				local ws_cfg = req.web_search_config or ws_decl_cfg
 				local ws_tool = M.hosted_web_search_tool(ws_mode, ws_cfg)
 				if ws_tool then
 					tools[#tools + 1] = ws_tool
@@ -725,13 +776,16 @@ return function(D)
 		label = "OpenAI",
 		login = login,
 		login_label = "ChatGPT subscription or API key",
-		-- logging out of openai removes both (SPEC §3.3.2); the ChatGPT login wins over keys
+		-- logging out of openai removes both (SPEC §3.3.2); credential priority follows SPEC §3.3.1
+		-- (`init.lua` api_key > ChatGPT / stored login > OPENAI_API_KEY)
 		auth_keys = { "openai-codex", "openai" },
 		oauth_key = "openai-codex",
 		oauth_label = "ChatGPT",
 		revoke = revoke,
+		hosted_tools = OPENAI_HOSTED_TOOLS,
+		model_defaults = { ["*"] = { edit_tool = "apply_patch" } },
 		list_models = function()
-			if has_oauth() then
+			if use_oauth() then
 				return list_models_codex()
 			end
 			return list_models_at(
@@ -757,7 +811,7 @@ return function(D)
 		-- other is temporary (`retryable`): llm.prepare tries it again a little, then the
 		-- request goes with the cached token and refreshes itself (Codex manager.rs `auth()`)
 		prepare = function(_, opts)
-			if not has_oauth() then
+			if not use_oauth() then
 				return
 			end
 			local ok, err = pcall(fresh_oauth, false, opts and opts.cancel)
@@ -775,7 +829,11 @@ return function(D)
 			}, 0)
 		end,
 		auth_mode = function()
-			return has_oauth() and "chatgpt" or (has_key() and "api_key" or nil)
+			local cred = llm:active_credential("openai", { "OPENAI_API_KEY" })
+			if not cred then
+				return nil
+			end
+			return cred.kind == "oauth" and "chatgpt" or "api_key"
 		end,
 		route = "responses",
 		stream = stream,
@@ -821,7 +879,6 @@ return function(D)
 				verbosity = "low",
 				truncation = { mode = "tokens", limit = 10000 },
 				efforts = { "off", "low", "medium", "high", "xhigh" },
-				edit_tool = "apply_patch",
 				cost = { input = 1, output = 5, cache_read = 0.05, cache_write = 1.25 },
 			},
 			{
@@ -835,7 +892,6 @@ return function(D)
 				verbosity = "low",
 				truncation = { mode = "tokens", limit = 10000 },
 				efforts = { "low", "medium", "high", "xhigh" },
-				edit_tool = "apply_patch",
 				cost = { input = 2, output = 10, cache_read = 0.1, cache_write = 2.5 },
 			},
 			{
@@ -849,7 +905,6 @@ return function(D)
 				verbosity = "low",
 				truncation = { mode = "tokens", limit = 10000 },
 				efforts = { "minimal", "low", "medium", "high" },
-				edit_tool = "apply_patch",
 				cost = { input = 0.1, output = 0.5, cache_read = 0.01, cache_write = 0.125 },
 			},
 			{
@@ -863,7 +918,6 @@ return function(D)
 				verbosity = "low",
 				truncation = { mode = "tokens", limit = 10000 },
 				efforts = { "low", "medium", "high", "xhigh" },
-				edit_tool = "apply_patch",
 				cost = { input = 2, output = 12, cache_read = 0.2, cache_write = 2.5 },
 			},
 			{
@@ -877,7 +931,6 @@ return function(D)
 				verbosity = "low",
 				truncation = { mode = "tokens", limit = 10000 },
 				efforts = { "low", "medium", "high", "xhigh" },
-				edit_tool = "apply_patch",
 				cost = { input = 4, output = 20, cache_read = 0.4, cache_write = 5 },
 			},
 			{
@@ -891,7 +944,6 @@ return function(D)
 				verbosity = "low",
 				truncation = { mode = "tokens", limit = 10000 },
 				efforts = { "minimal", "low", "medium", "high" },
-				edit_tool = "apply_patch",
 				cost = { input = 0.2, output = 1.2, cache_read = 0.02, cache_write = 0.25 },
 			},
 		},
@@ -910,13 +962,12 @@ return function(D)
 			and name ~= "opencode-go" -- provider-opencode-go's
 		then
 			local envs = type(pc.api_key_env) == "string" and { pc.api_key_env } or {}
+			local hosted = normalize_hosted_tools(pc, false)
 			local PROV = {
 				name = name,
 				label = pc.label or name,
 				custom_tools = pc.custom_tools == true,
-				supports_web_search = pc.supports_web_search,
-				web_search = pc.web_search,
-				web_search_config = pc.web_search_config,
+				hosted_tools = hosted,
 				endpoint = function()
 					local key = llm:api_key(name, envs)
 					local h = { ["accept"] = "text/event-stream" }
@@ -933,6 +984,11 @@ return function(D)
 				login_label = "API key",
 				tool_id_policy = { max = 64 },
 				default_reasoning = pc.reasoning ~= false,
+				hosted_tools = hosted,
+				model_defaults = {
+					["*gpt*"] = { edit_tool = "apply_patch" },
+					["*codex*"] = { edit_tool = "apply_patch" },
+				},
 				is_configured = function()
 					return llm:has_api_key(name, envs)
 				end,

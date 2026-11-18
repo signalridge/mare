@@ -23,10 +23,6 @@ return function(D)
 	local PROTOCOL = { responses = "responses", messages = "anthropic", ["chat-completions"] = "chat" }
 	R.PROTOCOL = PROTOCOL
 
-	local function glob(p)
-		return "^" .. p:gsub("[%^%$%(%)%%%.%[%]%+%-]", "%%%0"):gsub("%*", ".*"):gsub("%?", ".") .. "$"
-	end
-
 	local wires = {}
 
 	--- Select the gateway route and identify the layer that chose it.
@@ -42,18 +38,12 @@ return function(D)
 		if type(user) == "table" and type(user.route) == "string" then
 			return user.route, "mare.model"
 		end
-		local best, best_len
-		for pat, r in pairs(type(p.model_routes) == "table" and p.model_routes or {}) do
-			local target = pat:find("/", 1, true) and model.ref or model.id
-			if type(r) == "string" and tostring(target or ""):match(glob(pat)) then
-				-- longest pattern wins; equal lengths: the lower pattern, so the choice is stable
-				if not best_len or #pat > best_len or (#pat == best_len and pat < best.pat) then
-					best, best_len = { pat = pat, route = r }, #pat
-				end
+		local matches = D.matching_model_globs(p.model_routes, model)
+		for i = #matches, 1, -1 do
+			local m = matches[i]
+			if type(m.value) == "string" then
+				return m.value, ('model_routes "%s"'):format(m.pat)
 			end
-		end
-		if best then
-			return best.route, ('model_routes "%s"'):format(best.pat)
 		end
 		if type(model.route) == "string" then
 			return model.route, "built-in catalogue"

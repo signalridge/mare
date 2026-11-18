@@ -299,13 +299,17 @@ return function(D)
 			if model and model.edit_tool then
 				return model.edit_tool
 			end
-			local id = model and string.lower(model.id or "") or ""
-			if
-				(model and model.provider == "openai")
-				or string.find(id, "gpt", 1, true)
-				or string.find(id, "codex", 1, true)
-			then
-				return "apply_patch"
+			local llm = D.svc.llm
+			if model and llm then
+				local resolved = (model.ref and llm:resolve(model.ref))
+					or (model.provider and model.id and llm:resolve(model.provider .. "/" .. model.id))
+				if resolved and resolved.edit_tool then
+					return resolved.edit_tool
+				end
+				local def_edit = llm:model_default(model, "edit_tool")
+				if def_edit then
+					return def_edit
+				end
 			end
 			return "replace"
 		end

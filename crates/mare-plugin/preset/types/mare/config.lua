@@ -287,6 +287,7 @@ function mare.params(rule) end
 ---@field supports_web_search? boolean whether this custom Responses provider supports OpenAI-style hosted web_search
 ---@field web_search? "disabled"|"cached"|"indexed"|"live" hosted web_search mode for this provider
 ---@field web_search_config? table optional hosted web_search policy/config passthrough (filters, user_location, search_context_size, search_content_types)
+---@field hosted_tools? {web_search?: boolean|string|{supported?: boolean, mode?: "disabled"|"cached"|"indexed"|"live", config?: table}} hosted tool declarations for this provider
 ---@field cache_retention? "none"|"short"|"long" prompt cache retention tier for this provider (default "short")
 ---@field supports_long_cache_retention? boolean whether this provider supports long cache retention (Anthropic ttl="1h", OpenAI prompt_cache_retention="24h")
 ---@field supports_explicit_prompt_cache_mode? boolean whether this Responses provider uses prompt_cache_options ({mode="explicit"} / {ttl="12h"})

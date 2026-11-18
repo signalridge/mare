@@ -154,14 +154,8 @@ return function(D)
 		return out
 	end
 
-	--- model aliases (SPEC §3.3.2): `mare.model{ alias = "fast", ... }` first, then the built-in
-	--- family names, each pointing at the newest model of that family the catalogue knows
-	--- (Claude Code `sonnet` / `opus` / `haiku`)
-	local BUILTIN_ALIASES = {
-		sonnet = { provider = "anthropic", family = "sonnet" },
-		opus = { provider = "anthropic", family = "opus" },
-		haiku = { provider = "anthropic", family = "haiku" },
-	}
+	--- model aliases (SPEC §3.3.2): `mare.model{ alias = "fast", ... }` first, then each
+	--- registered provider's declared `aliases` table (`string` target or `{ family = "..." }`)
 	local function version_key(id)
 		local out = {}
 		for n in id:gmatch("%d+") do
@@ -186,22 +180,54 @@ return function(D)
 		if type(user) == "string" then
 			return user
 		end
-		local b = BUILTIN_ALIASES[name]
-		if not b then
-			return nil
-		end
-		local best
-		for _, m in pairs(models) do
-			if
-				m.provider == b.provider
-				and not m.hidden
-				and m.id:find("%f[%w]" .. b.family .. "%f[%W]")
-				and (not best or newer_version(m.id, best.id))
-			then
-				best = m
+		for _, p in ipairs(all_providers()) do
+			local spec = type(p.aliases) == "table" and p.aliases[name]
+			if type(spec) == "string" then
+				local prefixed = p.name .. "/" .. spec
+				if models[prefixed] then
+					return prefixed
+				end
+				if models[spec] then
+					return spec
+				end
+			elseif type(spec) == "table" and type(spec.family) == "string" and spec.family ~= "" then
+				local fam = spec.family:gsub("[%^%$%(%)%%%.%[%]%+%-]", "%%%0")
+				local best
+				for _, m in pairs(models) do
+					if
+						m.provider == p.name
+						and not m.hidden
+						and m.id:find("%f[%w]" .. fam .. "%f[%W]")
+						and (not best or newer_version(m.id, best.id))
+					then
+						best = m
+					end
+				end
+				if best then
+					return best.ref
+				end
 			end
 		end
-		return best and best.ref or nil
+		return nil
+	end
+	--- Default field declared for `model` via its provider's `model_defaults` globs (longest
+	--- pattern wins), or nil when none matches or the field is absent.
+	function llm.model_default(_, _, model, field)
+		if type(model) ~= "table" or type(field) ~= "string" then
+			return nil
+		end
+		local p = model.provider and providers[model.provider]
+		if not p or type(p.model_defaults) ~= "table" then
+			return nil
+		end
+		local matches = D.matching_model_globs(p.model_defaults, model, true)
+		for i = #matches, 1, -1 do
+			local v = type(matches[i].value) == "table" and matches[i].value[field]
+			if v ~= nil then
+				return v
+			end
+		end
+		return nil
 	end
 	function llm.resolve(_, caller, ref)
 		if not ref or ref == "" then

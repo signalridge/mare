@@ -1177,6 +1177,10 @@ return {
 			end
 			local decl, err = llm:provider_from_config(name, ep, {
 				route = "chat",
+				model_defaults = {
+					["*gpt*"] = { edit_tool = "apply_patch" },
+					["*codex*"] = { edit_tool = "apply_patch" },
+				},
 				-- a keyless endpoint (ollama) is no reason to skip the first-run guide
 				no_key = ep.no_key or nil,
 				login = not ep.no_key and function(lio)

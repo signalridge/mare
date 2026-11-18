@@ -162,8 +162,8 @@ return function(D)
 			detail = corrupt .. "; " .. detail
 		end
 		table.insert(checks, { name = "credential sources", ok = #configured > 0 and not corrupt, detail = detail })
-		-- stored logins win over environment variables (SPEC §3.3.1); a source that is set but
-		-- not used is easy to misread, so it is named with a warning (SPEC §3.3.2)
+		-- init.lua explicit api_key > stored logins > environment variables (SPEC §3.3.1); a
+		-- source that is set but not used is easy to misread, so it is named with a warning (SPEC §3.3.2)
 		local overridden = {}
 		local okl, lines = pcall(llm.status_lines, llm, ctx)
 		for _, l in ipairs(okl and lines or {}) do
@@ -224,12 +224,15 @@ return function(D)
 		elseif type(k) == "string" and k ~= "" then
 			return true
 		end
+		if llm.auth_get(llm, nil, name) ~= nil then
+			return true
+		end
 		for _, e in ipairs(envs or {}) do
 			if (mare.env(e) or "") ~= "" then -- an empty variable is unset, as api_key reads it
 				return true
 			end
 		end
-		return llm.auth_get(llm, nil, name) ~= nil
+		return false
 	end
 
 	--- has_auth(key) -> whether auth.json holds a credential under `key`; never the value, so

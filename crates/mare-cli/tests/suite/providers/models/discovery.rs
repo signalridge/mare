@@ -608,3 +608,242 @@ return tostring(out.openai)
     })
     .await
 }
+
+#[tokio::test]
+async fn declared_aliases_and_model_defaults_work_through_provider_declarations() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let h = provider_host(&mut env, &server, json!({})).await;
+        global(&h, "T", h.service_table("tools").unwrap());
+
+        let (sonnet, opus, haiku, custom_alias, oa_mode, adhoc_gpt_mode, custom_patch_mode): (
+            String,
+            String,
+            String,
+            String,
+            String,
+            String,
+            String,
+        ) = eval(
+            &h,
+            r#"
+LLM:register_provider({
+  name = "decl-prov",
+  is_configured = function() return true end,
+  aliases = { fast_decl = "alpha-1", family_decl = { family = "beta" } },
+  model_defaults = {
+    ["*"] = { edit_tool = "replace" },
+    ["*patch*"] = { edit_tool = "apply_patch" },
+  },
+  models = {
+    { id = "alpha-1", name = "Alpha 1" },
+    { id = "alpha-patch-2", name = "Alpha Patch 2" },
+    { id = "beta-1", name = "Beta 1" },
+    { id = "beta-3", name = "Beta 3" },
+  },
+})
+local s = assert(LLM:alias_target("sonnet"))
+local o = assert(LLM:alias_target("opus"))
+local hk = assert(LLM:alias_target("haiku"))
+local ca = assert(LLM:alias_target("fast_decl")) .. "|" .. assert(LLM:alias_target("family_decl"))
+local oa_m = T:edit_mode(assert(LLM:resolve("openai/gpt-6.1-terra")))
+local adhoc_m = T:edit_mode({ id = "gpt-5.5", provider = "openai", ref = "openai/gpt-5.5" })
+local custom_m = T:edit_mode(assert(LLM:resolve("decl-prov/alpha-patch-2")))
+assert(T:edit_mode(assert(LLM:resolve("decl-prov/alpha-1"))) == "replace")
+return s, o, hk, ca, oa_m, adhoc_m, custom_m
+"#,
+        )
+        .await;
+
+        assert_eq!(sonnet, "anthropic/claude-sonnet-5-5");
+        assert_eq!(opus, "anthropic/claude-opus-5-5");
+        assert_eq!(haiku, "anthropic/claude-haiku-5-5");
+        assert_eq!(custom_alias, "decl-prov/alpha-1|decl-prov/beta-3");
+        assert_eq!(oa_mode, "apply_patch");
+        assert_eq!(adhoc_gpt_mode, "apply_patch");
+        assert_eq!(custom_patch_mode, "apply_patch");
+
+        h.shutdown().await;
+    })
+    .await
+}
+
+fn strip_lua_comments(src: &str) -> String {
+    let bytes = src.as_bytes();
+    let mut out = String::with_capacity(src.len());
+    let mut i = 0;
+    let mut in_str: Option<u8> = None;
+    while i < bytes.len() {
+        if let Some(q) = in_str {
+            out.push(bytes[i] as char);
+            if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                i += 1;
+                out.push(bytes[i] as char);
+            } else if bytes[i] == q {
+                in_str = None;
+            }
+            i += 1;
+            continue;
+        }
+        if bytes[i] == b'"' || bytes[i] == b'\'' {
+            in_str = Some(bytes[i]);
+            out.push(bytes[i] as char);
+            i += 1;
+            continue;
+        }
+        if i + 1 < bytes.len() && bytes[i] == b'-' && bytes[i + 1] == b'-' {
+            // Check for long bracket comment --[=*[
+            if i + 2 < bytes.len() && bytes[i + 2] == b'[' {
+                let mut eqs = 0;
+                let mut j = i + 3;
+                while j < bytes.len() && bytes[j] == b'=' {
+                    eqs += 1;
+                    j += 1;
+                }
+                if j < bytes.len() && bytes[j] == b'[' {
+                    let close = format!("]{}]", "=".repeat(eqs));
+                    if let Some(end_rel) = src[j + 1..].find(&close) {
+                        i = j + 1 + end_rel + close.len();
+                        out.push(' ');
+                        continue;
+                    }
+                }
+            }
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        out.push(bytes[i] as char);
+        i += 1;
+    }
+    out
+}
+
+fn find_vendor_branches(lua_src: &str) -> Vec<(usize, String)> {
+    const VENDORS: &[&str] = &[
+        "openai",
+        "anthropic",
+        "google",
+        "gemini",
+        "opencode-go",
+        "opencode",
+        "deepseek",
+        "kimi",
+        "openrouter",
+        "ollama",
+        "cerebras",
+        "groq",
+        "mistral",
+        "xai",
+        "faux",
+        "gpt",
+        "codex",
+    ];
+    let stripped = strip_lua_comments(lua_src);
+    let mut hits = Vec::new();
+    for (idx, line) in stripped.lines().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.contains("@ai-sdk/") || trimmed.contains("PROTOCOL =") {
+            continue;
+        }
+        for vendor in VENDORS {
+            let q = format!("\"{vendor}\"");
+            let sq = format!("'{vendor}'");
+            let pfx = format!("\"provider-{vendor}");
+            let has_branch = line.contains(&format!("== {q}"))
+                || line.contains(&format!("~= {q}"))
+                || line.contains(&format!("{q} =="))
+                || line.contains(&format!("{q} ~="))
+                || line.contains(&format!("== {sq}"))
+                || line.contains(&format!("~= {sq}"))
+                || line.contains(&format!(":find({q}"))
+                || (line.contains(".find(") && line.contains(&q))
+                || line.contains(&format!(":match({q}"))
+                || line.contains(&format!("providers[{q}]"))
+                || line.contains(&pfx)
+                || (line.contains("or ") && line.contains(&format!("== {q}")))
+                || (line.contains("or ") && line.contains(&format!("provider = {q}")));
+            if has_branch {
+                hits.push((idx + 1, trimmed.to_string()));
+                break;
+            }
+        }
+    }
+    hits
+}
+
+/// V10 (fable-v2 §2): no hardcoded vendor-name branches in `llm` or `tools` outside provider
+/// plugins, with a small documented allowlist and a self-test.
+#[test]
+fn no_vendor_name_branches_outside_provider_plugins() {
+    // Self-test: synthetic vendor branches must be caught.
+    for sample in [
+        "if model.provider == \"openai\" then return \"apply_patch\" end",
+        "if prov.name ~= \"anthropic\" then return end",
+        "if id:find(\"gpt\", 1, true) then return true end",
+        "if plugin == \"provider-openai-compat\" then return true end",
+    ] {
+        assert!(!find_vendor_branches(sample).is_empty(), "lint self-test failed to catch: {sample}");
+    }
+    assert!(
+        find_vendor_branches("-- model.provider == \"openai\"\nlocal x = model.edit_tool").is_empty(),
+        "comments and generic field reads must not trigger"
+    );
+
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../mare-plugin/preset/plugins");
+    let mut files = vec![root.join("llm.lua"), root.join("tools.lua")];
+    for dir_name in ["lua/llm", "lua/tools"] {
+        let dir = root.join(dir_name);
+        let mut stack = vec![dir];
+        while let Some(d) = stack.pop() {
+            for ent in std::fs::read_dir(&d).unwrap() {
+                let path = ent.unwrap().path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else if path.extension().and_then(|e| e.to_str()) == Some("lua") {
+                    files.push(path);
+                }
+            }
+        }
+    }
+    for ent in std::fs::read_dir(&root).unwrap() {
+        let path = ent.unwrap().path();
+        if let Some(name) = path.file_name().and_then(|n| n.to_str())
+            && name.starts_with("tools-")
+            && name.ends_with(".lua")
+        {
+            files.push(path);
+        }
+    }
+    files.sort();
+
+    // Allowlist with explicit reasons; every listed file must still match at least once (no stale entries).
+    let allowlist: &[(&str, &str)] = &[(
+        "lua/llm/provider_failure.lua",
+        "M10-S7 replaces hardcoded builtin endpoint/plugin lists with provider metadata",
+    )];
+
+    let mut seen_allowed = std::collections::HashSet::new();
+    let mut unexpected = Vec::new();
+    for path in files {
+        let rel = path.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/");
+        let src = std::fs::read_to_string(&path).unwrap();
+        let hits = find_vendor_branches(&src);
+        if let Some((_, _reason)) = allowlist.iter().find(|(p, _)| *p == rel) {
+            assert!(!hits.is_empty(), "stale V10 allowlist entry {rel}: no vendor branches remain");
+            seen_allowed.insert(rel);
+            continue;
+        }
+        for (line_no, snippet) in hits {
+            unexpected.push(format!("{rel}:{line_no}: {snippet}"));
+        }
+    }
+    assert!(
+        unexpected.is_empty(),
+        "unexpected vendor-name branches outside provider plugins:\n{}",
+        unexpected.join("\n")
+    );
+    assert_eq!(seen_allowed.len(), allowlist.len(), "allowlist check mismatch");
+}

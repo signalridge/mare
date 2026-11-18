@@ -97,6 +97,9 @@
 ---@field stream fun(req: mare.LlmRequest, sink: fun(ev: mare.StreamEvent)): mare.Message
 ---@field wire? string wire name (reserved for S6/S11 validation)
 ---@field endpoint? fun(req: mare.LlmRequest): table (reserved for S6/S11)
+---@field aliases? table<string, string|{family: string}>
+---@field model_defaults? table<string, table<string, any>>
+---@field hosted_tools? {web_search?: boolean|string|{supported?: boolean, mode?: "disabled"|"cached"|"indexed"|"live", config?: table}}
 ---@field errors? {codes?: table<string, string|{kind?: string, retryable?: boolean, hint?: string}>, map?: (fun(raw: table): table|nil), overflow?: (fun(msg: string, code?: any): boolean), image_limit?: (fun(msg: string, code?: any): boolean)}
 ---@field login? async fun(lio?: table)
 ---@field login_label? string
@@ -496,6 +499,11 @@ function LlmService:logged_in() end
 --- Every credential present for a provider, the one in use first (never the secret).
 ---@return {source: string, kind: "oauth"|"api_key"|"command", account?: string, expires?: number, active: boolean}[]
 function LlmService:credential_sources(provider) end
+--- The winning credential descriptor in unified priority (`init.lua` > `auth.json` > env), or nil.
+---@param provider string
+---@param env_names? string[]
+---@return {source: string, kind: "oauth"|"api_key"|"command", tier: "config"|"auth"|"env", key?: string}|nil
+function LlmService:active_credential(provider, env_names) end
 --- One line per provider (method, masked account, OAuth expiry) plus warnings for overridden sources.
 ---@return {text: string, provider: string, logged_in?: boolean, warning?: boolean}[]
 function LlmService:status_lines() end
@@ -511,9 +519,14 @@ function LlmService:has_auth(key) end
 --- Some provider has a usable credential (or the current model needs none).
 ---@return boolean
 function LlmService:has_credentials() end
---- What an alias (`mare.model{ alias = ... }`, built-in `sonnet` / `opus` / `haiku`) points at.
+--- What an alias (`mare.model{ alias = ... }`, or declared by a provider via `aliases`) points at.
 ---@return string|nil
 function LlmService:alias_target(name) end
+--- Default field declared for `model` via its provider's `model_defaults` globs (longest pattern wins).
+---@param model mare.Model|table
+---@param field string
+---@return any
+function LlmService:model_default(model, field) end
 --- Refresh model lists (merged with models.dev metadata).
 ---@async
 ---@param opts? {name?: string, force?: boolean, configured?: boolean, min_age_ms?: number, on_open?: boolean}

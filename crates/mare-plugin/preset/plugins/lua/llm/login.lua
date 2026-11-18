@@ -241,7 +241,7 @@ return function(D)
 			return fail("--with-api-key: no key on stdin", 2)
 		end
 		local p = providers[name]
-		if p and p.login and not req.key and name ~= "openai" then
+		if p and p.login and not req.key and not p.oauth_key then
 			-- API-key providers: the key comes from stdin, never typed visibly on a terminal
 			return fail(("pass the key on stdin: printenv KEY | mare login %s --with-api-key"):format(name), 2)
 		end

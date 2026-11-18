@@ -213,6 +213,37 @@ return {
 		D.follow = { session = require("mare_lib").follow(ctx, "session") }
 		D.errors = require("llm.errors")
 		D.history = require("llm.history")
+		--- Compile a simple `*`/`?` glob pattern into an anchored Lua pattern.
+		local function compile_glob(p)
+			return "^" .. p:gsub("[%^%$%(%)%%%.%[%]%+%-]", "%%%0"):gsub("%*", ".*"):gsub("%?", ".") .. "$"
+		end
+		--- Matching `{ pat, value }` entries in `map` for `model`, ordered from shortest to longest
+		--- pattern (lexicographical tie-break so equal lengths choose deterministically).
+		function D.matching_model_globs(map, model, case_insensitive)
+			if type(map) ~= "table" or type(model) ~= "table" then
+				return {}
+			end
+			local ref = model.ref or (model.provider and model.id and (model.provider .. "/" .. model.id)) or ""
+			local id = model.id or ""
+			local out = {}
+			for pat, v in pairs(map) do
+				if type(pat) == "string" then
+					local target = tostring(pat:find("/", 1, true) and ref or id)
+					local pat_cmp = case_insensitive and string.lower(pat) or pat
+					local tgt_cmp = case_insensitive and string.lower(target) or target
+					if tgt_cmp:match(compile_glob(pat_cmp)) then
+						out[#out + 1] = { pat = pat, value = v }
+					end
+				end
+			end
+			table.sort(out, function(a, b)
+				if #a.pat ~= #b.pat then
+					return #a.pat < #b.pat
+				end
+				return a.pat > b.pat
+			end)
+			return out
+		end
 		D.catalog = require("llm.catalog")(D)
 		D.send = require("llm.send")(D)
 		D.routes = require("llm.routes")(D)

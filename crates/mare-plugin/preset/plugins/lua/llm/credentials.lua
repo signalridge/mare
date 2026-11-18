@@ -159,11 +159,13 @@ return function(D)
 		local p = providers[name]
 		return (p and p.auth_keys) or { name }
 	end
-	--- credential_sources(provider) -> every credential present for it, the one in use first:
-	--- { source, kind = "oauth"|"api_key"|"command", account?, expires?, key?, active }.
-	--- Never runs a key command. Stored logins beat environment variables (SPEC §3.3.1); the
-	--- rest are listed as overridden so `/status` and `mare doctor` can say so.
-	function llm.credential_sources(_, _, name)
+	--- collect_sources(provider) -> every credential present for it in priority order (SPEC §3.3.1):
+	--- 1. explicit init.lua api_key (command | ENV_NAME | literal)
+	--- 2. stored logins in auth.json (OAuth login first among stored logins, then other keys)
+	--- 3. provider default environment variables
+	--- Never runs a key command. Each row carries internal `_tier` ("config"|"auth"|"env") stripped
+	--- from public `credential_sources` results.
+	local function collect_sources(name)
 		local p = providers[name]
 		local auth = read_auth() or {}
 		local out = {}
@@ -171,7 +173,23 @@ return function(D)
 			e.active = #out == 0
 			out[#out + 1] = e
 		end
-		-- an OAuth login the provider prefers over any key (ChatGPT for openai)
+		local k = provider_cfg(name).api_key
+		if type(k) == "table" and k.cmd then
+			add({
+				source = "init.lua command (" .. tostring(k.cmd[1] or "?") .. ")",
+				kind = "command",
+				_tier = "config",
+			})
+		elseif is_env_name(k) then
+			local v = mare.env(k)
+			if v and v ~= "" then
+				add({ source = "env " .. k .. " (init.lua)", kind = "api_key", account = mask(v), _tier = "config" })
+			end
+		elseif type(k) == "string" and k ~= "" then
+			add({ source = "init.lua", kind = "api_key", account = mask(k), _tier = "config" })
+		end
+		-- stored logins in auth.json: an OAuth login is preferred over a stored API key when both
+		-- exist in auth.json, unless an explicit init.lua api_key overrides stored credentials.
 		local ok_key = p and p.oauth_key
 		local o = ok_key and auth[ok_key]
 		if type(o) == "table" and (o.access or o.refresh) then
@@ -181,18 +199,8 @@ return function(D)
 				key = ok_key,
 				account = (o.email and mask(o.email)) or (o.account_id and mask(o.account_id)) or nil,
 				expires = tonumber(o.expires),
+				_tier = "auth",
 			})
-		end
-		local k = provider_cfg(name).api_key
-		if type(k) == "table" and k.cmd then
-			add({ source = "init.lua command (" .. tostring(k.cmd[1] or "?") .. ")", kind = "command" })
-		elseif is_env_name(k) then
-			local v = mare.env(k)
-			if v and v ~= "" then
-				add({ source = "env " .. k .. " (init.lua)", kind = "api_key", account = mask(v) })
-			end
-		elseif type(k) == "string" and k ~= "" then
-			add({ source = "init.lua", kind = "api_key", account = mask(k) })
 		end
 		for _, key in ipairs(auth_keys(name)) do
 			local a = auth[key]
@@ -203,16 +211,47 @@ return function(D)
 					key = key,
 					account = (a.key and mask(a.key)) or (a.email and mask(a.email)) or nil,
 					expires = tonumber(a.expires),
+					_tier = "auth",
 				})
 			end
 		end
 		for _, e in ipairs(known_envs[name] or {}) do
 			local v = mare.env(e)
 			if v and v ~= "" then
-				add({ source = "env " .. e, kind = "api_key", account = mask(v) })
+				add({ source = "env " .. e, kind = "api_key", account = mask(v), _tier = "env" })
 			end
 		end
 		return out
+	end
+
+	--- credential_sources(provider) -> every credential present for it, the one in use first:
+	--- { source, kind = "oauth"|"api_key"|"command", account?, expires?, key?, active }.
+	--- Never runs a key command. Order: init.lua api_key > auth.json > env (SPEC §3.3.1); the
+	--- rest are listed as overridden so `/status` and `mare doctor` can say so.
+	function llm.credential_sources(_, _, name)
+		local out = collect_sources(name)
+		for _, e in ipairs(out) do
+			e._tier = nil
+		end
+		return out
+	end
+
+	--- active_credential(provider, envs?) -> the winning credential descriptor using the unified
+	--- priority (init.lua > auth.json > default envs), or nil when unconfigured. Never runs a command.
+	function llm.active_credential(_, _, name, envs)
+		if type(envs) == "table" and not known_envs[name] then
+			known_envs[name] = envs
+		end
+		local first = collect_sources(name)[1]
+		if not first then
+			return nil
+		end
+		return {
+			source = first.source,
+			kind = first.kind,
+			tier = first._tier,
+			key = first.key,
+		}
 	end
 
 	local function how_to_login(name)
@@ -237,7 +276,7 @@ return function(D)
 		for _, p in ipairs(D.all_providers()) do
 			-- asking the provider first registers its default variable names
 			local configured = p.is_configured and p.is_configured()
-			local srcs = llm.credential_sources(llm, caller, p.name)
+			local srcs = collect_sources(p.name)
 			local a = srcs[1]
 			local row = {
 				provider = p.name,
@@ -252,6 +291,7 @@ return function(D)
 				row.account = a.account
 				row.expires = a.expires
 				row.source = a.source
+				row.tier = a._tier
 				for i = 2, #srcs do
 					row.overridden[#row.overridden + 1] = srcs[i].source
 				end
@@ -297,12 +337,14 @@ return function(D)
 			end
 			out[#out + 1] = { text = line, provider = r.provider, logged_in = r.logged_in }
 			if #r.overridden > 0 then
+				local rule = r.tier == "config" and "init.lua wins"
+					or ("stored logins win; /logout %s to use it"):format(r.provider)
 				out[#out + 1] = {
-					text = ("  ⚠ %s also has %s — not used while %s is set (stored logins win; /logout %s to use it)"):format(
+					text = ("  ⚠ %s also has %s — not used while %s is set (%s)"):format(
 						r.provider,
 						table.concat(r.overridden, ", "),
 						r.source or "the first",
-						r.provider
+						rule
 					),
 					provider = r.provider,
 					warning = true,
