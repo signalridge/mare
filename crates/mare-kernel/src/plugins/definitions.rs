@@ -122,7 +122,6 @@ const DEF_FIELDS: &[&str] = &[
     "flags",
     "required",
     "override",
-    "startup",
     "config_api",
     "config_schema",
     "apply",
@@ -137,6 +136,7 @@ const REMOVED_FIELDS: &[(&str, &str)] = &[
          or register into it with `ctx:inject({ name }, fn)` (`mare_lib.follow` follows one)",
     ),
     ("cordis", "every plugin is native now; delete the field"),
+    ("startup", "every plugin starts before the host is handed out (there is no deferred start); delete the field"),
 ];
 
 /// A removed or unknown field is ignored, and said so the way an unknown option is: on the config

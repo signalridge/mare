@@ -490,6 +490,11 @@ async fn a_definition_with_the_removed_cordis_field_is_warned() {
     local(removed_field_is_warned("cordis", "true", "delete the field")).await
 }
 
+#[tokio::test]
+async fn a_definition_with_the_removed_startup_field_is_warned() {
+    local(removed_field_is_warned("startup", "'deferred'", "no deferred start")).await
+}
+
 /// A field no definition has is ignored and warned about with the nearest field it may mean.
 #[tokio::test]
 async fn a_definition_with_an_unknown_field_is_warned_with_a_hint() {
