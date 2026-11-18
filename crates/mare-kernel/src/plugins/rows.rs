@@ -291,6 +291,8 @@ fn fingerprint(d: &crate::PluginDef) -> String {
 const DEFERRED_PROVIDES: &str = "mare.rows.deferred";
 /// Set once `Kernel::start_deferred` has run.
 const DEFERRED_STARTED: &str = "mare.rows.deferred_started";
+/// Set when `Kernel::start_deferred` is first called: the start is under way from then on.
+const DEFERRED_BEGUN: &str = "mare.rows.deferred_begun";
 
 /// Per plugin, what the last rows gave the loader: `{ json, config, fingerprint, def, held }`
 /// (Lua registry, `mare.rows`).
@@ -411,6 +413,7 @@ impl Kernel {
     /// (`mare.plugins.start_deferred`); a call while another runs waits for that one, later calls
     /// do nothing.
     pub async fn start_deferred(&self) -> anyhow::Result<()> {
+        self.lua().set_named_registry_value(DEFERRED_BEGUN, true)?;
         mare_shared::profile::mark("deferred plugins");
         let mut result = self.loader_call("start_deferred").await;
         // a call while another one runs returns at once from the loader: wait for that start too
@@ -459,6 +462,52 @@ impl Kernel {
             }
         }
         result
+    }
+
+    /// A model request's wait for the deferred rows (`mare.plugins.start_deferred`; CK-2 §13: they
+    /// postpone the first frame, never the first request). Nobody started them yet (the TUI
+    /// before ui/ready): start them in a task of their own, acting for the host as at startup (not
+    /// for whoever sent the prompt), which also does the Rust part (the started mark, ending the
+    /// sticky replay, the reports) whatever happens to this request. A start under way: wait for
+    /// its barrier. False when `cancel` fires first: only this wait ends; a later request waits on
+    /// the same barrier, no task is left per cancelled request.
+    pub async fn start_deferred_for_request(&self, cancel: Option<tokio_util::sync::CancellationToken>) -> bool {
+        if !self.deferred_pending() {
+            return true;
+        }
+        let cancelled = async {
+            match &cancel {
+                Some(cancel) => cancel.cancelled().await,
+                None => std::future::pending().await,
+            }
+        };
+        if self.lua().named_registry_value::<bool>(DEFERRED_BEGUN).unwrap_or(false) {
+            return tokio::select! {
+                r = self.wait_deferred() => {
+                    if let Err(e) = r {
+                        tracing::warn!("waiting for the deferred plugins: {e}");
+                    }
+                    true
+                }
+                () = cancelled => false,
+            };
+        }
+        let kernel = self.clone();
+        let start = mare_shared::authority::spawn_local(mare_shared::authority::act_for(None, async move {
+            kernel.start_deferred().await
+        }));
+        tokio::select! {
+            r = start => {
+                match r {
+                    Ok(Ok(())) => {}
+                    Ok(Err(e)) => tracing::warn!("starting the deferred plugins for a request: {e}"),
+                    Err(e) => tracing::warn!("starting the deferred plugins for a request ended abnormally: {e}"),
+                }
+                true
+            }
+            // the JoinHandle is dropped, the start runs on
+            () = cancelled => false,
+        }
     }
 
     /// Whether rows with `startup = "deferred"` exist and have not started yet.

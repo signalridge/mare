@@ -24,7 +24,7 @@ pub async fn scope<F: Future>(grant: Grant, f: F) -> F::Output {
 /// of whoever registered it, not of whoever triggers it (batch-10 §2.7.1); the RPC frontend
 /// registers a remote hook the protocol has already authorized under its own identity
 /// (`mare-cli` `rpc/tree_hooks.rs` `subscribe`); and a request that starts the deferred plugins
-/// starts them as the host would (`mare-host` `plugins/introspect.rs`). Not reachable from plugins.
+/// starts them as the host would (`mare-kernel` `plugins/rows.rs` `start_deferred_for_request`). Not reachable from plugins.
 pub async fn act_for<F: Future>(grant: Option<Grant>, f: F) -> F::Output {
     GRANT.scope(grant, f).await
 }

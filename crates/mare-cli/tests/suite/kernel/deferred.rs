@@ -58,10 +58,12 @@ const LAZY_CMD: &str = r#"return { name = "lazycmd", startup = "deferred", apply
   end)
 end }"#;
 
-/// Marks a model request's call of the deferred start (`mare._request_joined`) and a built
-/// request (`mare._built`), the two points a test releases the held backend at.
-const MARK_REQUEST: &str = r#"local start = mare.plugins.start_deferred
-mare.plugins.start_deferred = function(...) mare._request_joined = true; return start(...) end
+/// Marks a wait on the deferred barrier (`loader:deferred()`, `mare._barrier_waited`: while the
+/// backend is held only a caller joining the start under way gets there; the starter is still in
+/// its apply) and a built request (`mare._built`), the two points a test releases the backend at.
+const MARK_REQUEST: &str = r#"local loader = require("mare_kernel.test").boot().loader()
+local barrier = loader.deferred
+loader.deferred = function(self) mare._barrier_waited = true; return barrier(self) end
 C:on("request/build", function(req) mare._built = true; return req end)"#;
 
 async fn flag(h: &std::sync::Arc<mare_host::Host>, name: &str) -> bool {
@@ -80,8 +82,8 @@ async fn wait_flag(h: &std::sync::Arc<mare_host::Host>, what: &str, code: &'stat
 /// app/ready) and waits for it: a tool whose `enabled` reads a query backend a deferred plugin
 /// registers is declared in it and its call runs (the session-search "tool was not declared in
 /// this request" race), and the start's sticky app/ready replay lasts until the start is done
-/// (a second caller does not end it early). The backend is held until the request joined the
-/// start or built its request without waiting; the model's call is scripted.
+/// (a second caller does not end it early). The backend is held until the request waits on the
+/// start's barrier or built its request without waiting; the model's call is scripted.
 #[tokio::test]
 async fn the_first_request_joins_the_deferred_start_and_declares_its_tools() {
     local(async {
@@ -99,8 +101,12 @@ async fn the_first_request_joins_the_deferred_start_and_declares_its_tools() {
         exec(&h, MARK_REQUEST).await;
         let other = h.clone();
         let run = tokio::task::spawn_local(async move { other.prompt("read it", json!({})).await.unwrap() });
-        wait_flag(&h, "the request to join the start or build", "return mare._request_joined or mare._built or false")
-            .await;
+        wait_flag(
+            &h,
+            "the request to wait on the start or build",
+            "return mare._barrier_waited or mare._built or false",
+        )
+        .await;
         let built_first = flag(&h, "_built").await;
         exec(&h, "mare._backend_release = true").await;
         let r = tokio::time::timeout(std::time::Duration::from_secs(60), run).await.expect("the prompt hung").unwrap();
@@ -131,8 +137,8 @@ async fn an_abort_ends_the_requests_wait_for_the_deferred_start_not_the_start() 
         exec(&h, MARK_REQUEST).await;
         let other = h.clone();
         let run = tokio::task::spawn_local(async move { other.prompt("read it", json!({})).await.unwrap() });
+        // the TUI before ui/ready: nobody else starts them, so this is the start the request began
         wait_flag(&h, "the request's start to enter the backend", "return mare._backend_entered == true").await;
-        let joined = flag(&h, "_request_joined").await;
         let r = tokio::time::timeout(std::time::Duration::from_secs(10), async {
             h.abort().await.unwrap();
             run.await.unwrap()
@@ -147,11 +153,50 @@ async fn an_abort_ends_the_requests_wait_for_the_deferred_start_not_the_start() 
         let done = flag(&h, "_backend_done").await;
         let built = flag(&h, "_built").await;
         h.shutdown().await;
-        assert!(joined, "precondition: the request started the deferred rows");
         assert_eq!(r["error"], "aborted", "{r}");
         assert!(held, "precondition: the backend was still held when the turn stopped");
         assert!(done, "the backend's apply finished");
         assert!(!built, "an aborted request was built");
+    })
+    .await
+}
+
+/// A second start while one is under way joins it: in the TUI a command-line prompt can begin the
+/// deferred start before the ui/ready start runs. The second call returns once the first is done,
+/// not at once — returning early it would end the sticky replay and mark the rows started while
+/// the backend is still in its apply.
+#[tokio::test]
+async fn a_second_deferred_start_joins_the_one_under_way() {
+    local(async {
+        let env = TestEnv::new().await;
+        write_plugin(&env, "late-backend", LATE_BACKEND);
+        let mut b = env.host().user_plugins().no_session();
+        b.opts.mode = mare_shared::ui::Mode::Tui;
+        let h = mare_host::Host::new(b.opts).await.unwrap();
+        expose(&h);
+        exec(&h, MARK_REQUEST).await;
+        let k = h.kernel.clone();
+        let first = tokio::task::spawn_local(async move { k.start_deferred().await });
+        wait_flag(&h, "the first start to enter the backend", "return mare._backend_entered == true").await;
+        let k = h.kernel.clone();
+        let second = tokio::task::spawn_local(async move { k.start_deferred().await });
+        // joining, it waits on the barrier; returning early, it marks the rows started
+        wait_flag(
+            &h,
+            "the second start to join or return",
+            "return mare._barrier_waited or not mare.plugins.deferred()",
+        )
+        .await;
+        let held = h.kernel.deferred_pending();
+        exec(&h, "mare._backend_release = true").await;
+        let both = tokio::time::timeout(std::time::Duration::from_secs(60), async { (first.await, second.await) })
+            .await
+            .expect("the starts hung");
+        let done = flag(&h, "_backend_done").await;
+        h.shutdown().await;
+        assert!(held, "the second start returned while the first was still in the backend's apply");
+        assert!(both.0.unwrap().is_ok() && both.1.unwrap().is_ok());
+        assert!(done);
     })
     .await
 }
