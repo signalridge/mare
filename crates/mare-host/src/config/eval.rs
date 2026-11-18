@@ -131,7 +131,7 @@ pub(crate) async fn evaluate_config(
         mare.set("o", new_options)?;
     }
     // the package declarations of every config file, merged (SPEC §3.3 合并规则)
-    mare_plugin::config_load::finalize_packages(lua, mare, config_view.as_ref())?;
+    mare_plugin::config_load::finalize_packages(mare)?;
     let mut cfg = mare_config::Config {
         value: mare_shared::lua::config_to_json(lua, mare.get::<Value>("config")?)?,
         warnings: vec![],
@@ -179,6 +179,8 @@ pub(crate) async fn evaluate_config(
         checked => mare_shared::lua::config_to_json(lua, checked)?,
     };
     mare_config::merge_json(&mut cfg.value, cli);
+    // the packages' opts, located and checked with the configuration the runtime will use
+    mare_plugin::config_load::merge_package_opts(lua, mare, &mut cfg.value, config_view.as_ref())?;
     // refill the table the config API closures write into (no second evaluation of plugin defs)
     let keys: Vec<Value> = c.pairs::<Value, Value>().filter_map(|kv| kv.ok().map(|(k, _)| k)).collect();
     for k in keys {

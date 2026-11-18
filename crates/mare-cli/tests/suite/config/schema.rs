@@ -216,6 +216,57 @@ async fn an_invalid_package_option_declared_fail_keeps_its_plugin_from_starting(
     .await
 }
 
+/// A package from a custom source (`pkg.url_format`, e.g. a company Git mirror), already installed:
+/// its opts are checked against the plugin it ships whichever layer sets the source — `init.lua`
+/// or the command line, which is merged after the config files. The package is located with the
+/// final configuration, as the runtime locates it (review b-r13-pkgopts must-fix 1: located with
+/// the default source instead, the schema was missing, `count = 99` reached the plugin).
+async fn custom_source_host(cli_url_format: bool) -> (TestEnv, std::sync::Arc<mare_host::Host>) {
+    let env = TestEnv::new().await;
+    let format = "https://git.example.com/%s.git";
+    let dir = mare_pkg::checkout_dir(&format.replace("%s", "x/pkg"));
+    std::fs::create_dir_all(dir.join("plugins")).unwrap();
+    std::fs::write(dir.join("plugins/probe.lua"), PROBE).unwrap();
+    // an installed checkout (startup installs only what has no `.git`), never fetched
+    let init = std::process::Command::new("git").args(["init", "-q"]).current_dir(&dir).status().unwrap();
+    assert!(init.success());
+    std::fs::create_dir_all(env.config_dir()).unwrap();
+    let set_source = if cli_url_format { String::new() } else { format!("mare.o.pkg.url_format = {format:?}\n") };
+    std::fs::write(
+        env.config_dir().join("init.lua"),
+        format!(
+            "mare.setup {{ model = 'faux/echo' }}\n{set_source}mare.packages {{ {{ 'x/pkg', opts = {{ probe = {{ count = 99, mode = 'deep' }} }} }} }}"
+        ),
+    )
+    .unwrap();
+    let mut b = env.host().user_config(false).no_session();
+    if cli_url_format {
+        b.opts.config = json!({ "pkg": { "url_format": format } });
+    }
+    let h = mare_host::Host::new(b.opts).await.unwrap();
+    (env, h)
+}
+
+#[tokio::test]
+async fn package_opts_from_a_custom_source_are_checked() {
+    local(async {
+        for cli_url_format in [false, true] {
+            let (env, h) = custom_source_host(cli_url_format).await;
+            assert!(h.kernel.problems().is_empty(), "{:?}", h.kernel.problems());
+            let (cfg, w) = cfg_and_warnings(&h).await;
+            assert!(
+                w.contains("plugin `probe` option `count`: 99 is above the maximum 10 (package x/pkg)"),
+                "source set on the command line: {cli_url_format}: {w}"
+            );
+            assert_eq!(cfg["count"], 1, "invalid: the default stays");
+            assert_eq!(cfg["mode"], "deep", "a valid value is taken");
+            h.shutdown().await;
+            drop(env);
+        }
+    })
+    .await
+}
+
 /// SPEC 5.8.2 第 4 条: every layer records its explicit values leaf by leaf (lists as a whole) with
 /// the layer and, for a file, file:line — init.lua (`mare.setup`, `mare.plugin`) and the command
 /// line alike, nested tables included.

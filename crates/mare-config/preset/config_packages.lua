@@ -441,10 +441,10 @@ function mare._finalize_packages()
 	C.packages = out
 end
 
---- Put the enabled packages' opts under C.plugins (a config file's own values still win). Each
---- package's opts are first checked against the declarations like every other entry point: an
---- invalid value is reported, naming the package, and taken out (or fails its plugin, as the
---- declaration says), never merged unchecked.
+--- The enabled packages' opts as one layer `{ <plugin> = opts }`, for the host to put under the
+--- final configuration's `plugins` (every other layer wins). Each package's opts are first checked
+--- against the declarations like every other entry point: an invalid value is reported, naming the
+--- package, and taken out (or fails its plugin, as the declaration says), never merged unchecked.
 function mare._merge_package_opts()
 	local layer = {}
 	for _, p in ipairs(pending_opts) do
@@ -457,14 +457,5 @@ function mare._merge_package_opts()
 		end
 	end
 	pending_opts = {}
-	if next(layer) ~= nil then
-		C.plugins = C.plugins or {}
-		for plugin, o in pairs(layer) do
-			local base = o
-			if type(C.plugins[plugin]) == "table" then
-				merge(base, C.plugins[plugin])
-			end
-			C.plugins[plugin] = base
-		end
-	end
+	return layer
 end

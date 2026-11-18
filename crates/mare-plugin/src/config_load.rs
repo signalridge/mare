@@ -88,22 +88,45 @@ fn declare_plugins(
     Ok(apis)
 }
 
-/// Merge the package declarations the config files made (`mare.packages`, SPEC §3.3): once per
-/// evaluation, after every config file ran.
-/// The packages' `opts` then go under `plugins`, checked against the declarations of the plugins
-/// those packages ship, which only the merged package list can locate.
-pub fn finalize_packages(lua: &mlua::Lua, mare: &mlua::Table, config_view: Option<&mlua::Table>) -> Result<()> {
+/// Merge the package declarations the config files made (`mare.packages`, SPEC §3.3) into
+/// `config.packages`: once per evaluation, after every config file ran. Their `opts` follow through
+/// [`merge_package_opts`] once the whole configuration (state, environment, command line) is known.
+pub fn finalize_packages(mare: &mlua::Table) -> Result<()> {
     if let Ok(f) = mare.get::<mlua::Function>("_finalize_packages") {
         f.call::<()>(())?;
     }
-    let packages =
-        mare_shared::lua::config_to_json(lua, mare.get::<mlua::Table>("config")?.get::<mlua::Value>("packages")?)?;
-    let sources = crate::loader::package_sources(&serde_json::json!({ "packages": packages }));
+    Ok(())
+}
+
+/// Put the enabled packages' `opts` under `plugins` in `config`, the final configuration (config
+/// files, state, environment and command line merged), as its lowest layer: a value any of those
+/// set wins. The packages are located with this same configuration (`pkg.url_format`, …), as the
+/// runtime locates them, so the plugins they ship declare their defaults and `config_schema` first
+/// and each package's opts are checked against them like every other entry point.
+pub fn merge_package_opts(
+    lua: &mlua::Lua,
+    mare: &mlua::Table,
+    config: &mut Value,
+    config_view: Option<&mlua::Table>,
+) -> Result<()> {
+    let sources = crate::loader::package_sources(config);
     if !sources.is_empty() {
         declare_plugins(lua, mare, sources, config_view)?;
     }
-    if let Ok(f) = mare.get::<mlua::Function>("_merge_package_opts") {
-        f.call::<()>(())?;
+    let Ok(merge) = mare.get::<mlua::Function>("_merge_package_opts") else { return Ok(()) };
+    let layer = match merge.call::<mlua::Value>(())? {
+        mlua::Value::Table(t) => mare_shared::lua::config_to_json(lua, mlua::Value::Table(t))?,
+        _ => return Ok(()),
+    };
+    let Value::Object(layer) = layer else { return Ok(()) };
+    let Some(root) = config.as_object_mut() else { return Ok(()) };
+    let plugins = root.entry("plugins").or_insert_with(|| Value::Object(Map::new()));
+    let Some(plugins) = plugins.as_object_mut() else { return Ok(()) };
+    for (name, mut base) in layer {
+        if let Some(own) = plugins.remove(&name) {
+            mare_config::merge_json(&mut base, own);
+        }
+        plugins.insert(name, base);
     }
     Ok(())
 }
@@ -278,7 +301,7 @@ pub async fn load_files(cwd: &Path, files: &[PathBuf]) -> Result<Config> {
     let layers: Vec<_> =
         files.iter().enumerate().map(|(i, f)| (f.clone(), if i == 0 { "user" } else { "project" })).collect();
     run_init_files(&lua, &mare, cwd, &layers, None, None).await?;
-    finalize_packages(&lua, &mare, None)?;
+    finalize_packages(&mare)?;
     let c: mlua::Value = mare.get("config")?;
     let value = mare_shared::lua::lua_to_json(&lua, c)?;
     let mut cfg = Config { value: if value.is_object() { value } else { Value::Object(Map::new()) }, warnings: vec![] };
@@ -290,6 +313,7 @@ pub async fn load_files(cwd: &Path, files: &[PathBuf]) -> Result<Config> {
             .call::<()>((mare_shared::lua::config_to_lua(&lua, &values)?, format!("env MARE_{}", k.to_uppercase())))?;
         cfg.set_dotted(&k, v);
     }
+    merge_package_opts(&lua, &mare, &mut cfg.value, None)?;
     let mut warnings = mare_config::env_warnings();
     warnings.extend(mare.get::<Option<Vec<String>>>("_warnings")?.unwrap_or_default());
     cfg.warnings = warnings;
