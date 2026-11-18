@@ -420,6 +420,120 @@ async fn status_works_before_and_after_a_provider_reports_quota() {
     .await
 }
 
+#[tokio::test]
+async fn debug_shows_the_newest_crash_report_from_the_crashes_dir() {
+    local(async {
+        let env = TestEnv::new().await;
+        let crashes = env.home.path().join("state").join("crashes");
+        let old = crashes.join("1700000000000");
+        let newest = crashes.join("1800000000000");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::create_dir_all(&newest).unwrap();
+        std::fs::create_dir_all(crashes.join("not-a-timestamp")).unwrap();
+        std::fs::write(crashes.join("1900000000001"), "not a directory").unwrap();
+        std::fs::write(old.join("report.txt"), "old report\n").unwrap();
+        let body = (1..=40).map(|n| format!("report line {n}\n")).collect::<String>();
+        std::fs::write(newest.join("report.txt"), format!("mare 0.0.0 crash\nos: linux\nnewest\n{body}")).unwrap();
+        let h = env.host().faux(json!([])).build().await;
+        expose(&h);
+        fake_ui(&h).await;
+        global(&h, "CM", h.service_table("commands").unwrap());
+        exec(&h, r#"CM:run("/debug")"#).await;
+        let ov = last_overlay(&h).await;
+        let newest_report = format!("{}/report.txt", newest.display());
+        let old_report = format!("{}/report.txt", old.display());
+        assert!(ov.contains("crash reports: 2"), "expected two crash reports in overlay: {ov}");
+        assert!(ov.find(&newest_report).unwrap() < ov.find(&old_report).unwrap(), "{ov}");
+        let date: String = eval(&h, r#"return os.date("%Y-%m-%d %H:%M:%S", 1800000000)"#).await;
+        assert!(ov.contains(&format!("{date}  {newest_report}")), "{ov}");
+        assert!(ov.contains("mare 0.0.0 crash") && ov.contains("os: linux") && ov.contains("report line 37"), "{ov}");
+        assert!(!ov.contains("old report") && !ov.contains("report line 38"), "{ov}");
+
+        // Numeric order, the five-entry limit, and an incomplete newest crash directory.
+        for name in ["9", "10", "11", "12", "1900000000000"] {
+            std::fs::create_dir_all(crashes.join(name)).unwrap();
+        }
+        exec(&h, r#"CM:run("/debug")"#).await;
+        let ov = last_overlay(&h).await;
+        assert!(ov.contains("crash reports: 7"), "{ov}");
+        assert!(
+            ov.contains(&format!("{}/report.txt (no report.txt)", crashes.join("1900000000000").display())),
+            "{ov}"
+        );
+        let twelve = format!("{}/report.txt", crashes.join("12").display());
+        let eleven = format!("{}/report.txt", crashes.join("11").display());
+        assert!(ov.find(&twelve).unwrap() < ov.find(&eleven).unwrap(), "{ov}");
+        assert!(!ov.contains(&format!("{}/report.txt", crashes.join("10").display())), "{ov}");
+        assert!(!ov.contains(&format!("{}/report.txt", crashes.join("9").display())), "{ov}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn debug_tails_the_last_hundred_log_lines() {
+    local(async {
+        let env = TestEnv::new().await;
+        let log = env.home.path().join("state").join("log").join("mare.log");
+        std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+        std::fs::write(&log, (1..=150).map(|n| format!("line {n}\n")).collect::<String>()).unwrap();
+        let h = env.host().faux(json!([])).build().await;
+        expose(&h);
+        fake_ui(&h).await;
+        global(&h, "CM", h.service_table("commands").unwrap());
+        exec(
+            &h,
+            r#"local read = mare.fs.read
+               READ_LOG_CALLS = 0
+               mare.fs.read = function(path, ...)
+                 if path == mare.paths.state .. "/log/mare.log"
+                   or (mare.paths.log and path == mare.paths.log .. "/mare.log") then
+                   READ_LOG_CALLS = READ_LOG_CALLS + 1
+                 end
+                 return read(path, ...)
+               end
+               CM:run("/debug")"#,
+        )
+        .await;
+        let ov = last_overlay(&h).await;
+        assert!(ov.contains(&format!("log: {}/mare.log", log.parent().unwrap().display())), "{ov}");
+        assert!(ov.contains("line 150") && ov.contains("line 51") && !ov.contains("line 50"), "{ov}");
+        let whole_reads: i64 = eval(&h, "return READ_LOG_CALLS").await;
+        assert_eq!(whole_reads, 0, "/debug must not read the whole log");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn debug_without_log_or_crashes_says_so() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([])).build().await;
+        expose(&h);
+        fake_ui(&h).await;
+        global(&h, "CM", h.service_table("commands").unwrap());
+        exec(&h, r#"CM:run("/debug")"#).await;
+        let ov = last_overlay(&h).await;
+        assert!(
+            ov.contains(&format!("no log yet ({}/mare.log)", env.home.path().join("state").join("log").display())),
+            "expected missing-log message in overlay: {ov}"
+        );
+        assert!(
+            ov.contains(&format!("no crash reports ({})", env.home.path().join("state").join("crashes").display())),
+            "{ov}"
+        );
+        let log = env.home.path().join("state").join("log").join("mare.log");
+        std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+        std::fs::write(&log, [0xff]).unwrap();
+        exec(&h, r#"CM:run("/debug")"#).await;
+        let ov = last_overlay(&h).await;
+        assert!(ov.contains("no log yet"), "{ov}");
+        h.shutdown().await;
+    })
+    .await
+}
+
 fn git(dir: &std::path::Path, args: &[&str]) {
     let out = fixture_git(dir)
         .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])

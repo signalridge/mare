@@ -47,7 +47,7 @@ pub(crate) fn write_crash_report() -> Option<std::path::PathBuf> {
     if let Some(report) = PENDING_REPORT.lock().unwrap_or_else(|e| e.into_inner()).take() {
         let stamp =
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
-        let dir = mare_shared::paths::state_dir().join("crashes").join(stamp.to_string());
+        let dir = mare_shared::paths::crash_dir().join(stamp.to_string());
         if std::fs::create_dir_all(&dir).is_ok() {
             #[cfg(unix)]
             {

@@ -38,7 +38,7 @@ mare.config = {}
 --- skipped because nobody could be asked) | "none" (nothing protected, nothing saved). Context
 --- labels a project's AGENTS.md "from an untrusted project" when untrusted or undecided.
 mare.args = {}
----@type {config: string, state: string, data: string, auth: string, sessions: string, packages: string}
+---@type {config: string, state: string, data: string, auth: string, sessions: string, packages: string, runtime: string, log: string, crashes: string}
 mare.paths = {}
 ---@class mare.env
 ---@overload fun(name: string): string|nil

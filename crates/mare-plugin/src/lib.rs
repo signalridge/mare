@@ -242,6 +242,8 @@ pub fn install(lua: &Lua, env: &Env) -> mlua::Result<Table> {
     paths.set("sessions", mare_shared::paths::sessions_dir().to_string_lossy().into_owned())?;
     paths.set("packages", mare_shared::paths::packages_dir().to_string_lossy().into_owned())?;
     paths.set("runtime", runtime::dir().to_string_lossy().into_owned())?;
+    paths.set("log", mare_shared::paths::log_dir().to_string_lossy().into_owned())?;
+    paths.set("crashes", mare_shared::paths::crash_dir().to_string_lossy().into_owned())?;
     mare.set("paths", paths)?;
     // mare.env: callable (`mare.env("HOME")`) plus helpers (`mare.env.hostname()`, ...)
     let envt = lua.create_table()?;

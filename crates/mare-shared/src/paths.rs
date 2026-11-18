@@ -82,6 +82,10 @@ pub fn log_dir() -> PathBuf {
     state_dir().join("log")
 }
 
+pub fn crash_dir() -> PathBuf {
+    state_dir().join("crashes")
+}
+
 /// Host runtime authentication token file (`0600` in `0700` `<state>/host/`).
 pub fn host_token_file() -> PathBuf {
     state_dir().join("host").join("token")
