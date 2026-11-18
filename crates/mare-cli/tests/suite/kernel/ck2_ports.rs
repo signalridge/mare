@@ -3,23 +3,9 @@
 //! packages/extensions/tool-cordis/tests/cordis-lifecycle.spec.ts) and the fidelity review
 //! (review/ck/fidelity-decisions.md B1-4, B2-1). Public paths only, as in ck2_semantics.rs.
 
+use super::{host, write_plugin};
 use crate::common::*;
 use std::sync::Arc;
-
-fn write_plugin(env: &TestEnv, name: &str, src: &str) -> std::path::PathBuf {
-    let dir = env.home.path().join("config/plugins");
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join(format!("{name}.lua"));
-    std::fs::write(&path, src).unwrap();
-    path
-}
-
-async fn host(env: &TestEnv) -> Arc<mare_host::Host> {
-    let b = env.host().user_plugins().no_session();
-    let h = mare_host::Host::new(b.opts).await.unwrap();
-    expose(&h);
-    h
-}
 
 fn problems(h: &mare_host::Host) -> String {
     h.kernel.problems().join("\n")

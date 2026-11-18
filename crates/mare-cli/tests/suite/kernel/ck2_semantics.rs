@@ -10,24 +10,8 @@
 //! - registrations made through a `registration = true` method belong to the caller (M7-1 A1–A4);
 //! - cleanup order and errors, failed apply (M7-1 B9, B10).
 
+use super::{host, write_plugin};
 use crate::common::*;
-use std::sync::Arc;
-
-fn write_plugin(env: &TestEnv, name: &str, src: &str) -> std::path::PathBuf {
-    let dir = env.home.path().join("config/plugins");
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join(format!("{name}.lua"));
-    std::fs::write(&path, src).unwrap();
-    path
-}
-
-/// A host with the user plugins, whatever problems they cause (the tests read them).
-async fn host(env: &TestEnv) -> Arc<mare_host::Host> {
-    let b = env.host().user_plugins().no_session();
-    let h = mare_host::Host::new(b.opts).await.unwrap();
-    expose(&h);
-    h
-}
 
 fn problems(h: &mare_host::Host) -> String {
     h.kernel.problems().join("\n")

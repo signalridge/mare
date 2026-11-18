@@ -84,6 +84,23 @@ fn src_at(name: &str, origin: Origin, code: &'static str) -> PluginSource {
     PluginSource { name_hint: name.into(), origin, path: None, code: Some(code.as_bytes()) }
 }
 
+/// Write a user plugin file (`config/plugins/<name>.lua`) into the test home; returns its path.
+pub(super) fn write_plugin(env: &crate::common::TestEnv, name: &str, src: &str) -> std::path::PathBuf {
+    let dir = env.home.path().join("config/plugins");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(format!("{name}.lua"));
+    std::fs::write(&path, src).unwrap();
+    path
+}
+
+/// A host with the user plugins and no session, whatever problems they cause (tests read them).
+pub(super) async fn host(env: &crate::common::TestEnv) -> std::sync::Arc<mare_host::Host> {
+    let b = env.host().user_plugins().no_session();
+    let h = mare_host::Host::new(b.opts).await.unwrap();
+    crate::common::expose(&h);
+    h
+}
+
 fn kernel() -> Kernel {
     let l = lua::new_lua().unwrap();
     let env = Env {

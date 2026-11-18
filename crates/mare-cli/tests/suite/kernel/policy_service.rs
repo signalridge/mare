@@ -2,22 +2,8 @@
 //! the service as effects of their plugin's fiber, the owning service decides, and Rust folds the
 //! votes fail-closed.
 
+use super::{host, write_plugin};
 use crate::common::*;
-use std::sync::Arc;
-
-fn write_plugin(env: &TestEnv, name: &str, src: &str) -> std::path::PathBuf {
-    let dir = env.home.path().join("config/plugins");
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join(format!("{name}.lua"));
-    std::fs::write(&path, src).unwrap();
-    path
-}
-
-async fn host(env: &TestEnv) -> Arc<mare_host::Host> {
-    let h = mare_host::Host::new(env.host().user_plugins().no_session().opts).await.unwrap();
-    expose(&h);
-    h
-}
 
 const VOTERS: &str = r#"return { name = "voters", inject = { "policy" }, cordis = true, apply = function(ctx)
   local policy = ctx.policy

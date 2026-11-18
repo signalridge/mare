@@ -2,23 +2,8 @@
 //! `apply` gets the cordis ctx itself, not the compat layer, while the host wiring (owner, module
 //! dir, active set) stays.
 
+use super::{host, write_plugin};
 use crate::common::*;
-use std::sync::Arc;
-
-fn write_plugin(env: &TestEnv, name: &str, src: &str) -> std::path::PathBuf {
-    let dir = env.home.path().join("config/plugins");
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join(format!("{name}.lua"));
-    std::fs::write(&path, src).unwrap();
-    path
-}
-
-async fn host(env: &TestEnv) -> Arc<mare_host::Host> {
-    let b = env.host().user_plugins().no_session();
-    let h = mare_host::Host::new(b.opts).await.unwrap();
-    expose(&h);
-    h
-}
 
 /// A native provider: a mare.Service whose `add` is an effect of the caller's fiber.
 const COUNTER: &str = r#"return { name = "counter", cordis = true, provide = { "counter" },

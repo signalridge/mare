@@ -2,14 +2,9 @@
 //! acts for its plugin's owner, its effect goes when the task ends however it ends, a normal end
 //! never aborts the task, and `spawn`'s values come back whole (audit B2, before the CK-2 merge).
 
+use super::write_plugin;
 use crate::common::*;
 use std::sync::Arc;
-
-fn write_plugin(env: &TestEnv, name: &str, src: &str) {
-    let dir = env.home.path().join("config/plugins");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join(format!("{name}.lua")), src).unwrap();
-}
 
 async fn host(env: &TestEnv) -> Arc<mare_host::Host> {
     let h = env.host().user_plugins().no_session().build().await;

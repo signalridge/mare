@@ -3,23 +3,9 @@
 //! request is not held up by them, and a lookup of one of their services or commands waits for
 //! them instead of failing.
 
+use super::{host, write_plugin};
 use crate::common::*;
 use serde_json::json;
-use std::sync::Arc;
-
-fn write_plugin(env: &TestEnv, name: &str, src: &str) {
-    let dir = env.home.path().join("config/plugins");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join(format!("{name}.lua")), src).unwrap();
-}
-
-/// A Print-mode host (the `-p` path) reading the user plugins.
-async fn host(env: &TestEnv) -> Arc<mare_host::Host> {
-    let b = env.host().user_plugins().no_session();
-    let h = mare_host::Host::new(b.opts).await.unwrap();
-    expose(&h);
-    h
-}
 
 const SLOW: &str = r#"return { name = "slow", startup = "deferred", apply = function()
   mare._slow_started = true
