@@ -187,3 +187,132 @@ async fn an_unchecked_waterfall_skips_a_failing_listener_and_keeps_the_value() {
     })
     .await
 }
+
+/// An event nobody listens to and no stream takes costs nothing: ctx.bus:emit / waterfall return
+/// at once (an emit nothing, a waterfall its value unchanged) without entering Rust — not recorded
+/// (`recent_events`), not tapped — so a plugin emits unconditionally, a stream chunk included
+/// (provider/event). A tap added later that takes the event gets it from then on: the bus's
+/// per-event answer is forgotten when a tap is added.
+#[tokio::test]
+async fn a_native_bus_emit_to_nobody_skips_the_rust_entry_until_a_tap_takes_the_event() {
+    local(async {
+        let env = TestEnv::new().await;
+        write_plugin(env.home.path(), "nat", NATIVE);
+        let h = mare_host::Host::new(env.host().user_plugins().no_session().opts).await.unwrap();
+        expose(&h);
+        let value: String = eval(
+            &h,
+            r#"mare._nat_bus("emit", "probe/quiet", { n = 1 })
+               return mare._nat_bus("waterfall", "probe/quiet-wf", "v")"#,
+        )
+        .await;
+        assert_eq!(value, "v", "a waterfall to nobody returns its value");
+        let recent = mare_kernel::recent_events();
+        assert!(
+            !recent.iter().any(|e| e == "probe/quiet" || e == "probe/quiet-wf"),
+            "an event to nobody entered the Rust entry: {recent:?}"
+        );
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        h.kernel.add_tap_filtered(tx, |e| e == "probe/quiet");
+        exec(&h, r#"mare._nat_bus("emit", "probe/quiet", { n = 2 })"#).await;
+        let ev = rx.try_recv().expect("a tap added later takes the event");
+        assert_eq!(ev.name, "probe/quiet");
+        assert_eq!(ev.payload["n"], 2);
+        // a listener on the tree gets it too, the tap still does
+        exec(&h, r#"GOT = nil C:on("probe/quiet", function(ev) GOT = ev.n end) mare._nat_bus("emit", "probe/quiet", { n = 3 })"#)
+            .await;
+        let got: i64 = eval(&h, "return GOT").await;
+        assert_eq!(got, 3);
+        assert_eq!(rx.try_recv().unwrap().payload["n"], 3);
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// A tap whose filter reads live state (an RPC connection's subscription) is asked on every
+/// emit, never answered from a cache: an event it did not take before is delivered once it does.
+#[tokio::test]
+async fn a_native_bus_emit_follows_a_live_tap_filter() {
+    local(async {
+        let env = TestEnv::new().await;
+        write_plugin(env.home.path(), "nat", NATIVE);
+        let h = mare_host::Host::new(env.host().user_plugins().no_session().opts).await.unwrap();
+        expose(&h);
+        let subscribed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let live = subscribed.clone();
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        let _failure = h.kernel.add_reliable_tap(
+            tx,
+            1 << 20,
+            1 << 20,
+            std::sync::Arc::new(move |name| {
+                (name == "probe/live" && live.load(std::sync::atomic::Ordering::SeqCst)).then_some(true)
+            }),
+        );
+        exec(&h, r#"mare._nat_bus("emit", "probe/live", { n = 1 })"#).await;
+        assert!(rx.try_recv().is_err(), "not subscribed yet");
+        subscribed.store(true, std::sync::atomic::Ordering::SeqCst);
+        exec(&h, r#"mare._nat_bus("emit", "probe/live", { n = 2 })"#).await;
+        let ev = rx.try_recv().expect("delivered once the live filter takes it");
+        assert_eq!(ev.event.name, "probe/live");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// A listener of every mare event (`internal/dispatch`, cordis' full stream) gets events nobody
+/// listens to by name: two such events, emitted through ctx.bus, both reach it, so the bus's
+/// quiet return never skips them (ported from Kimi Code
+/// packages/agent-core-v2/test/app/event/eventBus.test.ts:46, "delivers every published event to a
+/// full-stream subscriber"). The bus service shows no member besides its emit methods.
+#[tokio::test]
+async fn a_full_stream_listener_gets_events_nobody_listens_to_by_name() {
+    local(async {
+        let env = TestEnv::new().await;
+        write_plugin(env.home.path(), "nat", NATIVE);
+        write_plugin(
+            env.home.path(),
+            "stream",
+            r#"return { name = "stream", cordis = true, apply = function(ctx)
+  mare._seen = {}
+  ctx:on("internal/dispatch", function(_, name)
+    if name:sub(1, 6) == "probe/" then mare._seen[#mare._seen + 1] = name end
+  end)
+end }"#,
+        );
+        let h = mare_host::Host::new(env.host().user_plugins().no_session().opts).await.unwrap();
+        expose(&h);
+        let seen: String = eval(
+            &h,
+            r#"mare._nat_bus("emit", "probe/stream-a", { x = 1 })
+               mare._nat_bus("waterfall", "probe/stream-b", "y")
+               return table.concat(mare._seen, ",")"#,
+        )
+        .await;
+        assert_eq!(seen, "probe/stream-a,probe/stream-b", "both events reach the full-stream listener");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// The bus service a native plugin reaches shows nothing but its emit methods: the quiet check and
+/// the Rust entry stay internal (no listener query, §14.12 ④).
+#[tokio::test]
+async fn the_bus_service_shows_plugins_only_its_emit_methods() {
+    local(async {
+        let env = TestEnv::new().await;
+        write_plugin(
+            env.home.path(),
+            "peek",
+            r#"return { name = "peek", cordis = true, inject = { "bus" }, apply = function(ctx)
+  mare._peek = { quiet = type(ctx.bus.quiet), dispatch = type(ctx.bus.dispatch), emit = ctx.bus.emit ~= nil }
+end }"#,
+        );
+        let h = mare_host::Host::new(env.host().user_plugins().no_session().opts).await.unwrap();
+        let (quiet, dispatch, emit): (String, String, bool) =
+            eval(&h, "return mare._peek.quiet, mare._peek.dispatch, mare._peek.emit").await;
+        assert_eq!((quiet.as_str(), dispatch.as_str(), emit), ("nil", "nil", true));
+        h.shutdown().await;
+    })
+    .await
+}

@@ -21,17 +21,44 @@ local cordis = require("cordis")
 
 local BusService = cordis.class("BusService", cordis.Service)
 
+-- the bus's internals, under keys no plugin can name: the service's only readable members are
+-- the five emit methods (no listener query, §14.12 ④)
+local DISPATCH, QUIET = cordis.symbol("bus.dispatch"), cordis.symbol("bus.quiet")
+
 function BusService:constructor(ctx, config)
 	cordis.Service.constructor(self, ctx, "bus")
-	self.dispatch = config.prims.events.dispatch
+	self[DISPATCH] = config.prims.events.dispatch
+	-- one closure: a method's `self` is the traced shadow, where every field read costs
+	local quiet, emitter_live = config.bus.quiet, config.prims.events.emitter_live
+	self[QUIET] = function(event)
+		if quiet(event) then
+			emitter_live()
+			return true
+		end
+		return false
+	end
 end
+
+-- The modes whose dispatch to nobody is a plain no-op: nothing listens on the tree and no tap
+-- takes the event (bus.lua `bus.quiet`), so the call returns at once — an emit nothing, a
+-- waterfall its value unchanged — without dispatching through Rust; only the Rust entry's emitter
+-- check is kept (a closed owner cannot emit). A plugin emits unconditionally; the bus pays for it
+-- only when someone is there (a stream chunk's provider/event costs nothing unobserved). `bail` and `emit_checked` always go through: the Rust entry answers a blocked turn
+-- (frontend/*) or a persistent write's missing record owner with a result of its own.
+local FAST = { emit = true, waterfall = true, waterfall_checked = true }
 
 for _, mode in ipairs({ "emit", "emit_checked", "bail", "waterfall", "waterfall_checked" }) do
 	BusService[mode] = function(self, event, ...)
 		if type(event) ~= "string" then
 			error(("bus:%s: the event name must be a string"):format(mode), 2)
 		end
-		return self.dispatch(mode, event, ...)
+		if FAST[mode] and self[QUIET](event) then
+			if mode == "emit" then
+				return
+			end
+			return (...)
+		end
+		return self[DISPATCH](mode, event, ...)
 	end
 end
 

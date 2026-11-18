@@ -140,7 +140,7 @@ return function(prims)
 	root:use(require("mare_kernel.plugins.rpc"), { prims = prims })
 	-- mare-api (§14.12 ①): `ctx.bus`, a native plugin's entry for mare events (the Rust entry: taps,
 	-- blocked turns, record)
-	root:use(require("mare_kernel.plugins.bus"), { prims = prims })
+	root:use(require("mare_kernel.plugins.bus"), { prims = prims, bus = booted.bus })
 	-- the `kernel` service (introspection and reload, the old Ctx methods); a mare.Service, so it
 	-- comes after `mare.Service` and the contracts host plugin
 	booted.kernelFiber = root:use(require("mare_kernel.plugins.kernel")(prims, booted.Service))

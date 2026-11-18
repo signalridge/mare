@@ -230,6 +230,35 @@ return function(root, prims)
 		return out
 	end
 
+	-- Whether dispatching `event` would reach nobody: no live listener on the tree (of the event,
+	-- or of every mare event through `internal/dispatch`) and no tap
+	-- (RPC / headless event stream) taking it. Then a native `ctx.bus:emit` / `waterfall` is a no-op
+	-- (plugins/bus.lua) and never enters Rust: not recorded, not tapped, as when a plugin skipped
+	-- the dispatch for want of listeners. The taps' answer is cached per event name while every tap
+	-- filter is fixed (Rust clears it when a tap is added); with a filter that reads live state (an
+	-- RPC connection's subscription), it is asked each time.
+	local tapped, dynamic = {}, prims.events.taps_dynamic and prims.events.taps_dynamic() or false
+	function bus.taps_changed(is_dynamic)
+		tapped, dynamic = {}, is_dynamic == true
+	end
+	function bus.quiet(event)
+		-- cordis drops an event's key with its last listener (events.lua `unregister`); a mare
+		-- event also reaches every `internal/dispatch` listener (events.lua `_resolve`)
+		local hooks = events._hooks
+		if hooks[event] or (hooks["internal/dispatch"] and event:sub(1, 9) ~= "internal/") then
+			return false
+		end
+		if dynamic then
+			return not prims.events.tapped(event)
+		end
+		local t = tapped[event]
+		if t == nil then
+			t = prims.events.tapped(event)
+			tapped[event] = t
+		end
+		return not t
+	end
+
 	-- how many live listeners an event has on the tree (the one count: legacy `has_listeners` and
 	-- the Rust `listener_count` read it)
 	function bus.listener_count(event)

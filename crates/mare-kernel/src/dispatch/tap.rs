@@ -101,7 +101,27 @@ impl Drop for RequiredAdmission {
     }
 }
 
+impl ReliableTap {
+    /// How this live tap takes `event`: `None` excluded, `Some(selected)` (false: tracking only).
+    /// The one selection rule for delivery ([`Kernel::reliable_tap`]) and the bus's quiet check.
+    fn select(&self, event: &str) -> Option<bool> {
+        if self.failure.borrow().is_some() {
+            return None;
+        }
+        (self.wants)(event)
+    }
+}
+
 impl HeadlessTap {
+    /// How this live tap takes `event` (`None`: excluded). The one selection rule for delivery
+    /// ([`Kernel::headless_tap`]) and the bus's quiet check.
+    fn select(&self, event: &str) -> Option<HeadlessSelection> {
+        if self.failure.borrow().is_some() || self.tx.is_closed() {
+            return None;
+        }
+        (self.wants)(event)
+    }
+
     fn add_skipped(&self) {
         self.add_skipped_n(1);
     }
@@ -251,6 +271,7 @@ impl Kernel {
     /// `kernel/tap-dropped {count}` event once there is room again.
     pub fn add_tap(&self, tx: tokio::sync::mpsc::Sender<TapEvent>) {
         self.st().taps.push(Tap { tx, dropped: Default::default(), wants: None });
+        self.taps_changed();
     }
 
     /// [`Kernel::add_tap`] for a frontend that reads only some events: `wants(name)` picks
@@ -258,6 +279,7 @@ impl Kernel {
     /// rules for the events it gets (`kernel/tap-dropped` counts only those).
     pub fn add_tap_filtered(&self, tx: tokio::sync::mpsc::Sender<TapEvent>, wants: fn(&str) -> bool) {
         self.st().taps.push(Tap { tx, dropped: Default::default(), wants: Some(wants) });
+        self.taps_changed();
     }
 
     /// Install a fail-closed, nonblocking subscriber. Overflow or conversion errors are sent
@@ -281,6 +303,7 @@ impl Kernel {
             max_item,
             wants,
         });
+        self.taps_changed();
         rx
     }
 
@@ -300,7 +323,37 @@ impl Kernel {
             wants,
         };
         self.st().headless_taps.push(tap.clone());
+        self.taps_changed();
         HeadlessTapHandle { failure: rx, tap }
+    }
+
+    /// Whether an event stream would take `event` now: a headless, reliable or plain tap whose
+    /// filter selects it (or tracks it). The bus's quiet check (`bus.quiet`) skips the Rust entry
+    /// only when no tap does and nothing listens on the tree.
+    pub(crate) fn tapped(&self, event: &str) -> bool {
+        if mare_protocol::headless::is_process_only(event) {
+            return false;
+        }
+        let st = self.st();
+        st.headless_taps.iter().any(|t| t.select(event).is_some())
+            || st.reliable_taps.iter().any(|t| t.select(event).is_some())
+            || st.taps.iter().any(|t| t.wants(event))
+    }
+
+    /// Whether a tap's filter may answer differently over time (an RPC connection's reliable tap
+    /// reads its subscription, grants and configuration on each event): the bus then asks
+    /// [`Self::tapped`] every time instead of caching the answer per event name.
+    pub(crate) fn taps_dynamic(&self) -> bool {
+        !self.st().reliable_taps.is_empty()
+    }
+
+    /// A tap was added: the bus forgets the per-event answers it cached (a new tap may want an
+    /// event no tap wanted). A removed tap needs nothing for correctness: a stale "wanted" (or a
+    /// stale dynamic flag) may keep that event on the full path until the next change.
+    fn taps_changed(&self) {
+        if let Some(f) = self.bus("taps_changed") {
+            let _ = f.call::<()>(self.taps_dynamic());
+        }
     }
 
     async fn headless_tap(&self, event: &str, args: &MultiValue) {
@@ -308,8 +361,7 @@ impl Kernel {
             .st()
             .headless_taps
             .iter()
-            .filter(|tap| tap.failure.borrow().is_none() && !tap.tx.is_closed())
-            .filter_map(|tap| (tap.wants)(event).map(|selection| (tap.clone(), selection)))
+            .filter_map(|tap| tap.select(event).map(|selection| (tap.clone(), selection)))
             .collect();
         if taps.is_empty() {
             return;
@@ -337,8 +389,7 @@ impl Kernel {
             .st()
             .reliable_taps
             .iter()
-            .filter(|t| t.failure.borrow().is_none())
-            .filter_map(|t| (t.wants)(event).map(|selected| (t.clone(), selected)))
+            .filter_map(|t| t.select(event).map(|selected| (t.clone(), selected)))
             .collect();
         if taps.is_empty() {
             return;

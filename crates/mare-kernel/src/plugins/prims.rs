@@ -179,6 +179,14 @@ impl Kernel {
             Err(mlua::Error::runtime(format!("plugin owner {id} is closed")))
         }
     }
+
+    /// The running work's owner may still emit (a closed owner cannot); the host always may.
+    fn emitter_live(&self) -> mlua::Result<()> {
+        match current_owner() {
+            Some(owner) => self.owner_live(owner),
+            None => Ok(()),
+        }
+    }
 }
 
 fn owner_table(lua: &Lua, weak: &std::sync::Weak<crate::KernelInner>) -> mlua::Result<Table> {
@@ -229,6 +237,15 @@ fn events_table(lua: &Lua, weak: &std::sync::Weak<crate::KernelInner>) -> mlua::
     )?;
     let w = weak.clone();
     t.set("policy_epoch", lua.create_function(move |_, ()| Ok(kernel(&w)?.policy_epoch()))?)?;
+    // the bus's quiet check (bus.lua `bus.quiet`): whether a tap would take an event now, and
+    // whether a tap's answer may change over time (then it is asked every time, never cached)
+    let w = weak.clone();
+    t.set("tapped", lua.create_function(move |_, event: String| Ok(kernel(&w)?.tapped(&event)))?)?;
+    // the bus's quiet return keeps the Rust entry's emitter check: a closed owner cannot emit
+    let w = weak.clone();
+    t.set("emitter_live", lua.create_function(move |_, ()| kernel(&w)?.emitter_live())?)?;
+    let w = weak.clone();
+    t.set("taps_dynamic", lua.create_function(move |_, ()| Ok(kernel(&w)?.taps_dynamic()))?)?;
     // the bus (one bus): one listener call, its busy time recorded as the engine did for its own
     // (mare.profile callback timings, slow-callback reports)
     let w = weak.clone();
@@ -281,9 +298,7 @@ fn events_table(lua: &Lua, weak: &std::sync::Weak<crate::KernelInner>) -> mlua::
             let w = w.clone();
             async move {
                 let k = kernel(&w)?;
-                if let Some(owner) = current_owner() {
-                    k.owner_live(owner)?;
-                }
+                k.emitter_live()?;
                 dispatch(&lua, &k, &mode, &event, rest).await
             }
         })?,
