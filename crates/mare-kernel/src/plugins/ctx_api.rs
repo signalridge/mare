@@ -10,51 +10,17 @@ fn args_from(lua: &Lua, rest: MultiValue) -> MultiValue {
     rest
 }
 
-/// ctx:call_service without the raise: `(true, value)` or `(false, mare.Error value)`.
+/// ctx:call_service without the raise: `(true, value)` or `(false, mare.Error value)`
+/// (Kernel::call_export_from_lua as the Ctx's owner; step 8 deletes it with the Ctx type).
 async fn call_service_raw(
-    lua: Lua,
+    _lua: Lua,
     (caller, name, method, arguments, options): (AnyUserData, String, String, Value, Option<Table>),
 ) -> mlua::Result<(bool, Value)> {
-    {
-        let (kernel, owner) = {
-            let ctx = caller.borrow::<Ctx>()?;
-            (ctx.k()?, ctx.id)
-        };
-        if let Some(options) = &options {
-            for key in options.clone().pairs::<String, Value>() {
-                if key?.0 != "cancel" {
-                    let error = crate::ServiceCallError::Arguments("unknown service call option".into());
-                    return Ok((false, crate::dispatch::service_rpc::error_value(&lua, &error)?));
-                }
-            }
-        }
-        let cancel =
-            match options.and_then(|options| options.get::<Option<AnyUserData>>("cancel").transpose()).transpose()? {
-                Some(token) => token.borrow::<mare_shared::lua::Token>()?.0.clone(),
-                None => tokio_util::sync::CancellationToken::new(),
-            };
-        let arguments = if arguments.is_nil() {
-            serde_json::json!({})
-        } else {
-            match mare_shared::lua::strict_lua_to_json(&lua, arguments) {
-                Ok(mut arguments) => {
-                    // a Lua caller's empty tables take the shape the parameters declare
-                    if let Some(spec) = kernel.service_method(&name, &method) {
-                        mare_shared::schema::shape_empty(&mut arguments, &spec.params);
-                    }
-                    arguments
-                }
-                Err(error) => {
-                    let error = crate::ServiceCallError::Arguments(error.to_string());
-                    return Ok((false, crate::dispatch::service_rpc::error_value(&lua, &error)?));
-                }
-            }
-        };
-        match kernel.call_service_export(owner, None, &name, &method, arguments, cancel).await {
-            Ok(value) => Ok((true, mare_shared::lua::json_to_lua_lossless(&lua, &value)?)),
-            Err(error) => Ok((false, crate::dispatch::service_rpc::error_value(&lua, &error)?)),
-        }
-    }
+    let (kernel, owner) = {
+        let ctx = caller.borrow::<Ctx>()?;
+        (ctx.k()?, ctx.id)
+    };
+    kernel.call_export_from_lua(owner, &name, &method, arguments, options).await
 }
 
 /// `ctx:call_service(...)`: raises the call's mare.Error value itself (SPEC 5.8.1: the same

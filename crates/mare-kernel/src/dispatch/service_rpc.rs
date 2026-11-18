@@ -379,6 +379,56 @@ impl Kernel {
         services.into_values().collect()
     }
 
+    /// A Lua caller of the JSON export surface, as `owner`: the arguments converted strictly (a
+    /// Lua caller's empty tables take the shape the parameters declare), `options` = { cancel? },
+    /// and the outcome as `(true, value)` or `(false, mare.Error value)` (the caller raises it).
+    /// One conversion for every Lua-side caller (the old Ctx's call_service, the tests' harness).
+    pub async fn call_export_from_lua(
+        &self,
+        owner: u64,
+        name: &str,
+        method: &str,
+        arguments: Value,
+        options: Option<Table>,
+    ) -> mlua::Result<(bool, Value)> {
+        let lua = self.lua().clone();
+        if let Some(options) = &options {
+            for key in options.clone().pairs::<String, Value>() {
+                if key?.0 != "cancel" {
+                    let error = ServiceCallError::Arguments("unknown service call option".into());
+                    return Ok((false, error_value(&lua, &error)?));
+                }
+            }
+        }
+        let cancel = match options
+            .and_then(|options| options.get::<Option<mlua::AnyUserData>>("cancel").transpose())
+            .transpose()?
+        {
+            Some(token) => token.borrow::<mare_shared::lua::Token>()?.0.clone(),
+            None => CancellationToken::new(),
+        };
+        let arguments = if arguments.is_nil() {
+            json!({})
+        } else {
+            match mare_shared::lua::strict_lua_to_json(&lua, arguments) {
+                Ok(mut arguments) => {
+                    if let Some(spec) = self.service_method(name, method) {
+                        mare_shared::schema::shape_empty(&mut arguments, &spec.params);
+                    }
+                    arguments
+                }
+                Err(error) => {
+                    let error = ServiceCallError::Arguments(error.to_string());
+                    return Ok((false, error_value(&lua, &error)?));
+                }
+            }
+        };
+        match self.call_service_export(owner, None, name, method, arguments, cancel).await {
+            Ok(value) => Ok((true, mare_shared::lua::json_to_lua_lossless(&lua, &value)?)),
+            Err(error) => Ok((false, error_value(&lua, &error)?)),
+        }
+    }
+
     /// Invoke one JSON export with the same caller identity for Lua and RPC.
     /// Dropping/cancelling the call closes its Lua thread with the inherited execution context.
     /// `reader` is the caller's cordis ctx on the tree: a mare.Service provider is called on the
