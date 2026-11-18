@@ -559,5 +559,5 @@ async fn call_tool_with_before_submit<F: std::future::Future<Output = ()>>(
 }
 
 #[cfg(test)]
-#[path = "conn_tests.rs"]
+#[path = "conn_tests/mod.rs"]
 mod tests;
