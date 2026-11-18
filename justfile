@@ -14,6 +14,8 @@ lint:
     stylua --check crates/mare-plugin/preset
     python3 scripts/check_lua_public_api.py --self-test
     python3 scripts/check_lua_public_api.py
+    python3 scripts/check_core_literals.py --self-test
+    python3 scripts/check_core_literals.py
     python3 scripts/check_ui_ratchet.py --self-test
     python3 scripts/check_ui_ratchet.py
     sh scripts/check_test_flags.sh

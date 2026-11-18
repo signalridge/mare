@@ -8,6 +8,11 @@ category = "check"
 max_lines = 1957
 
 [[file]]
+path = "scripts/check_core_literals.py"
+category = "check"
+max_lines = 291
+
+[[file]]
 path = "scripts/check_coverage_floors.py"
 category = "check"
 max_lines = 1043

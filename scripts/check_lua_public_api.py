@@ -21,6 +21,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections import Counter
 from collections.abc import Iterator
 from pathlib import Path
 from urllib.parse import unquote, urlparse
@@ -680,8 +681,131 @@ def self_test_public_events(base_dir: Path | None = None) -> None:
         assert lines == ["1", "5", "6", "7", "12", "15"], lines
 
 
+def preset_private_api_counts(root: Path) -> Counter[str]:
+    files = sorted(
+        path.relative_to(root)
+        for directory in ("crates/mare-plugin/preset", "crates/mare-config/preset")
+        for path in (root / directory).glob("*.lua")
+    )
+    if not files:
+        return Counter()
+    counts: Counter[str] = Counter()
+    for pattern, selector in (
+        ("$TABLE.$FIELD", "dot_index_expression"),
+        ("$TABLE:$FIELD()", "method_index_expression"),
+        ("$TABLE[$KEY]", "bracket_index_expression"),
+        ("rawget($TABLE, $KEY)", None),
+        ("rawset($TABLE, $KEY, $VALUE)", None),
+    ):
+        command = ["ast-grep", "run", "--lang", "lua", "--pattern", pattern, "--json=compact"]
+        if selector:
+            command += ["--selector", selector]
+        result = subprocess.run(
+            [*command, *map(str, files)],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        matches = ast_grep_matches(result.returncode, result.stdout, result.stderr, "preset private API scanner")
+        for match in matches:
+            variables = match["metaVariables"]["single"]
+            table = _unwrap_parens(variables.get("TABLE", {}).get("text", ""))
+            if table not in {"ui", "mare"}:
+                continue
+            if "KEY" in variables:
+                key = preset_lua_string(variables["KEY"]["text"])
+            else:
+                key = variables.get("FIELD", {}).get("text", "")
+            if key and key.startswith("_"):
+                counts[f"{Path(match['file']).as_posix()}:{table}.{key}"] += 1
+    return counts
+
+
+def preset_lua_string(text: str) -> str | None:
+    value = string_literal(text)
+    if value is None or text.startswith("["):
+        return value
+
+    def unescape(match: re.Match[str]) -> str:
+        escape = match[1]
+        if escape.isdecimal():
+            return chr(int(escape))
+        if escape.startswith("x"):
+            return chr(int(escape[1:], 16))
+        if escape.startswith("u{"):
+            return chr(int(escape[2:-1], 16))
+        if escape.startswith("z"):
+            return ""
+        return {"a": "\a", "b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v"}.get(escape, escape)
+
+    return re.sub(r"\\(\d{1,3}|x[0-9a-fA-F]{2}|u\{[0-9a-fA-F]+\}|z\s*|\r?\n|.)", unescape, value)
+
+
+def preset_private_api_violations(root: Path) -> list[str]:
+    actual = preset_private_api_counts(root)
+    path = root / "scripts/baselines/preset-private-api.txt"
+    lines = path.read_text(encoding="utf-8").splitlines()
+    if lines != sorted(lines):
+        raise ValueError(f"{path} must contain sorted file:name:count entries")
+    baseline: dict[str, int] = {}
+    for line in lines:
+        key, sep, count = line.rpartition(":")
+        if not sep or ":" not in key or not count.isdecimal() or int(count) < 1 or key in baseline:
+            raise ValueError(f"invalid preset private API baseline entry: {line!r}")
+        baseline[key] = int(count)
+    errors = []
+    for key in sorted(actual.keys() | baseline.keys()):
+        expected = baseline.get(key, 0)
+        if actual[key] > expected:
+            errors.append(f"new preset private API {key}: found {actual[key]}, baseline {expected}")
+        elif actual[key] < expected:
+            errors.append(f"stale preset private API baseline {key}: found {actual[key]}, baseline {expected}")
+    return errors
+
+
+def self_test_preset_private_api(base_dir: Path | None = None) -> None:
+    with isolated_temp_dir("mare-preset-private-api-test-", base_dir=base_dir) as root:
+        plugin = root / "crates/mare-plugin/preset/probe.lua"
+        config = root / "crates/mare-config/preset/probe.lua"
+        plugin.parent.mkdir(parents=True)
+        config.parent.mkdir(parents=True)
+        config.write_text('local x = 1\n')
+        baseline = root / "scripts/baselines/preset-private-api.txt"
+        baseline.parent.mkdir(parents=True)
+        baseline.write_text('crates/mare-plugin/preset/probe.lua:ui._existing:1\n')
+        plugin.write_text(
+            'ui._existing()\n'
+            'ui._new()\n'
+            '-- ui._comment()\n'
+            'local s = "ui._string"\n'
+        )
+        errors = preset_private_api_violations(root)
+        assert any("probe.lua:ui._new" in error for error in errors), errors
+        assert not any("_comment" in error or "_string" in error for error in errors), errors
+        plugin.write_text('local s = "ui._existing"\n')
+        errors = preset_private_api_violations(root)
+        assert any("stale" in error and "probe.lua:ui._existing" in error for error in errors), errors
+        plugin.write_text('ui._existing(); ui["_existing"]()\n')
+        errors = preset_private_api_violations(root)
+        assert any("probe.lua:ui._existing" in error for error in errors), errors
+        plugin.write_text('ui._existing()\n')
+        config.write_text('mare._fresh()\n')
+        errors = preset_private_api_violations(root)
+        assert any("crates/mare-config/preset/probe.lua:mare._fresh" in error for error in errors), errors
+        config.write_text('rawget(ui, "_wait_hook"); rawset(mare, "_new", 1)\n')
+        errors = preset_private_api_violations(root)
+        assert any("probe.lua:ui._wait_hook" in error for error in errors), errors
+        assert any("probe.lua:mare._new" in error for error in errors), errors
+        config.write_text('ui["\\095fresh"]()\n')
+        errors = preset_private_api_violations(root)
+        assert any("probe.lua:ui._fresh" in error for error in errors), errors
+
+
 def self_test(base_dir: Path | None = None) -> None:
     """Prove that aliases cannot infer undocumented API from implementation files."""
+    self_test_preset_private_api(base_dir)
     self_test_ast_grep_failures()
     self_test_scanner_entry_points()
     self_test_public_events(base_dir)
@@ -1598,6 +1722,9 @@ def main() -> int:
             spec_count = audit_specs(base_dir=run_dir)
             count += spec_count
             for error in legacy_api_violations(legacy_api_files()):
+                print(error)
+                count += 1
+            for error in preset_private_api_violations(ROOT):
                 print(error)
                 count += 1
         print(f"public Lua API: {count} diagnostics across {len(names)} builtin(s) and preset/tests")
