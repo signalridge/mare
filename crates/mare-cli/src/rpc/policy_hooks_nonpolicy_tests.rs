@@ -62,6 +62,36 @@ async fn rpc_non_policy_hooks_fail_closed_on_policy_subscription_and_transport_e
             let ctx = host.kernel.host_ctx().unwrap();
             lua.globals().set("np_test_ctx", ctx).unwrap();
 
+            // Exercise the actual Lua `unavailable` error at the subscribe boundary.
+            lua.globals().set("np_rpc", host.service_table("rpc").unwrap()).unwrap();
+            lua.load(
+                r#"np_id, np_saved_ctx = next(np_rpc.contexts)
+                   assert(np_id ~= nil)
+                   np_rpc.contexts[np_id] = { get = function() return nil end }"#,
+            )
+            .exec()
+            .unwrap();
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":3,"method":"hooks.subscribe",
+                "params":{"hooks":[{"event":"tool/before","mode":"policy"}]}}),
+            )
+            .await;
+            let unavailable = loop {
+                let msg = rpc_read(&mut cr).await;
+                if msg["id"] == 3 {
+                    break msg;
+                }
+            };
+            lua.load("np_rpc.contexts[np_id] = np_saved_ctx").exec().unwrap();
+            // The protocol currently lists no parallel event; advertise a test-only one to
+            // exercise the same remote hook path without changing the public event list.
+            host.kernel.set_remote_hooks(&[
+                ("request/prepare", "serial"),
+                ("audit/parallel", "parallel"),
+                ("tool/rewrite", "waterfall"),
+            ]);
+
             // 2. The protocol's remote hooks (request/prepare serial, tool/rewrite waterfall) propagate
             // a timeout, an RPC error, a malformed reply and a disconnect to emit_checked and
             // tool/rewrite.
@@ -69,6 +99,7 @@ async fn rpc_non_policy_hooks_fail_closed_on_policy_subscription_and_transport_e
                 &mut cw,
                 json!({"jsonrpc":"2.0","id":4,"method":"hooks.subscribe","params":{"hooks":[
                     {"event":"request/prepare","mode":"serial"},
+                    {"event":"audit/parallel","mode":"parallel"},
                     {"event":"tool/rewrite","mode":"waterfall"}
                 ]}}),
             )
@@ -142,6 +173,33 @@ async fn rpc_non_policy_hooks_fail_closed_on_policy_subscription_and_transport_e
             }
             let prep_malformed_err = prep_malformed_fut.await.unwrap().unwrap_err();
             assert!(prep_malformed_err.to_string().contains("envelope"), "{prep_malformed_err}");
+
+            // Both modes must reject an array before it is converted into a Lua table.
+            let mut array_errors = Vec::new();
+            for event in ["request/prepare", "audit/parallel"] {
+                let emit = tokio::task::spawn_local({
+                    let lua = lua.clone();
+                    async move {
+                        lua.load(format!(r#"return np_test_ctx:emit_checked("{event}", {{ model = "m" }})"#))
+                            .exec_async()
+                            .await
+                    }
+                });
+                loop {
+                    let msg = rpc_read(&mut cr).await;
+                    if msg["method"] == "hook.call" {
+                        assert_eq!(msg["params"]["event"], event);
+                        rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":msg["id"],"result":[]})).await;
+                        break;
+                    }
+                }
+                array_errors.push((event, emit.await.unwrap().err().map(|e| e.to_string())));
+            }
+            assert!(
+                unavailable["error"]["data"]["code"] == "unavailable"
+                    && array_errors.iter().all(|(_, error)| error.as_deref().is_some_and(|e| e.contains("envelope"))),
+                "subscribe error: {unavailable}; array replies: {array_errors:?}"
+            );
 
             // 2e. Disconnect while `hook.call` is in flight propagates error to `emit_checked` and `tool/rewrite`.
             let prep_disc_fut = tokio::task::spawn_local({

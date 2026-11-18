@@ -286,20 +286,26 @@ fn err_result(lua: &mlua::Lua, msg: &str) -> mlua::Result<Table> {
 pub(super) async fn subscribe_hooks_batch(
     conn: &Rc<Conn>,
     hooks: Vec<proto::HookSpec>,
-) -> Result<Vec<String>, (i64, String)> {
+) -> Result<Vec<String>, proto::RpcError> {
     if !conn.caps.borrow().hooks {
-        return Err((codes::INVALID_PARAMS, "hook subscription requires capabilities.hooks".into()));
+        return Err(proto::RpcError::coded("invalid_arguments", "hook subscription requires capabilities.hooks"));
     }
     for h in &hooks {
         if h.event.trim().is_empty() {
-            return Err((codes::INVALID_PARAMS, "hook event cannot be empty".into()));
+            return Err(proto::RpcError::coded("invalid_arguments", "hook event cannot be empty"));
         }
         if proto::headless::is_process_only(&h.event) {
-            return Err((codes::INVALID_PARAMS, format!("private process-local hook: {}", h.event)));
+            return Err(proto::RpcError::coded(
+                "invalid_arguments",
+                format!("private process-local hook: {}", h.event),
+            ));
         }
         // A peer hooks only public events, the same set its event stream may carry.
         if !conn.primary && !proto::headless::is_public_with(&h.event, &crate::headless::public_extra(&conn.host)) {
-            return Err((codes::INVALID_PARAMS, format!("not a public event for a peer hook: {}", h.event)));
+            return Err(proto::RpcError::coded(
+                "invalid_arguments",
+                format!("not a public event for a peer hook: {}", h.event),
+            ));
         }
     }
     // the cordis tree: a remote hook is a listener on the connection's fiber, a policy voter or a

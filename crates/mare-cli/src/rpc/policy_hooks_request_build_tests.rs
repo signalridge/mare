@@ -694,6 +694,8 @@ async fn hooks_next_after_the_client_revokes(revoke: &'static str) {
     const MARKER: &str = "inner-listener-marker-ck2q1";
     let _host_guard = HOST_LOCK.lock().await;
     let Rig { host, server, mut cr, mut cw, _dir } = rig(None).await;
+    let invalid = request(&mut cr, &mut cw, "invalid", methods::HOOKS_NEXT, json!({"nextId": "not-a-next-id"})).await;
+    assert_eq!(invalid["error"]["data"]["code"], "invalid_arguments", "{invalid}");
     host.lua()
         .load(format!(
             r#"
@@ -770,6 +772,7 @@ async fn hooks_next_after_the_client_revokes(revoke: &'static str) {
     let why = if revoke == "unsubscribe" { "the hook was unsubscribed" } else { "withdrew capabilities.hooks" };
     let message = next["error"]["message"].as_str().unwrap_or_default();
     assert!(message.contains(why), "{revoke}: hooks.next was not refused as revoked: {next}");
+    assert_eq!(next["error"]["data"]["code"], "denied", "{revoke}: {next}");
     client.abort();
     finish(host, server).await;
 }

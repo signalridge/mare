@@ -225,19 +225,24 @@ pub(super) async fn dispose(conn: &Conn, disposer: mlua::Value) {
 /// What it registers is still the connection's: an effect of its fiber under its owner id,
 /// withdrawn with the connection or by `hooks.unsubscribe`, and every delivery checks the grant
 /// again ([`ConnRemote::revoked`]).
-pub(super) async fn subscribe(conn: &Rc<Conn>, id: &str, hook: &proto::HookSpec) -> Result<mlua::Value, (i64, String)> {
+pub(super) async fn subscribe(
+    conn: &Rc<Conn>,
+    id: &str,
+    hook: &proto::HookSpec,
+) -> Result<mlua::Value, proto::RpcError> {
     use mlua::IntoLuaMulti;
-    let internal = |error: mlua::Error| (codes::INTERNAL_ERROR, error.to_string());
+    let internal = |error: mlua::Error| proto::RpcError::coded("internal", error.to_string());
     let lua = conn.host.lua();
-    let rpc = rpc_service(conn).ok_or_else(|| (codes::INTERNAL_ERROR, "the rpc host plugin is not running".into()))?;
+    let rpc =
+        rpc_service(conn).ok_or_else(|| proto::RpcError::coded("internal", "the rpc host plugin is not running"))?;
     let call = invoker(conn).map_err(internal)?;
     let event = hook.event.as_str();
     let (method, args) = if hook.mode == proto::HookMode::Policy {
         ("voter", (call, rpc, "voter", conn.ctx_id, id, event, hook.prepend).into_lua_multi(lua))
     } else {
         let mode = mode_name(hook.mode).ok_or_else(|| {
-            (
-                codes::INVALID_PARAMS,
+            proto::RpcError::coded(
+                "invalid_arguments",
                 format!(
                     "`{event}`: a remote hook attaches to asynchronous dispatch only (emit, parallel, serial, waterfall)"
                 ),
@@ -254,29 +259,43 @@ pub(super) async fn subscribe(conn: &Rc<Conn>, id: &str, hook: &proto::HookSpec)
         (false, mlua::Value::Table(error)) => {
             let code: String = error.get("code").unwrap_or_default();
             let message: String = error.get("message").unwrap_or_default();
-            Err((if code == "invalid_arguments" { codes::INVALID_PARAMS } else { codes::INTERNAL_ERROR }, message))
+            Err(proto::RpcError::coded(&code, message))
         }
-        (false, error) => Err((codes::INTERNAL_ERROR, error.to_string().unwrap_or_default())),
-        (true, other) => Err((codes::INTERNAL_ERROR, format!("rpc:{method} returned {}", other.type_name()))),
+        (false, error) => Err(proto::RpcError::coded("internal", error.to_string().unwrap_or_default())),
+        (true, other) => {
+            Err(proto::RpcError::coded("internal", format!("rpc:{method} returned {}", other.type_name())))
+        }
     }
 }
 
 /// `hooks.next { nextId }`: the inner value of this connection's remote waterfall step, projected
 /// for the wire as the step's own arguments were (runtime-only fields such as a request's `cancel`
 /// stay in the process; the answer's `value` is restored onto the original by `hook.call`).
-pub(super) async fn next(conn: &Rc<Conn>, params: proto::HooksNextParams) -> Result<J, (i64, String)> {
-    let rpc = rpc_service(conn).ok_or_else(|| (codes::INTERNAL_ERROR, "the rpc host plugin is not running".into()))?;
-    let invoke = invoker(conn).map_err(|e| (codes::INTERNAL_ERROR, e.to_string()))?;
-    let (value, event) = invoke
-        .call_async::<(mlua::Value, Option<String>)>((rpc, "next", conn.ctx_id, params.next_id))
+pub(super) async fn next(conn: &Rc<Conn>, params: proto::HooksNextParams) -> Result<J, proto::RpcError> {
+    let internal = |message: String| proto::RpcError::coded("internal", message);
+    let lua = conn.host.lua();
+    let rpc = rpc_service(conn).ok_or_else(|| internal("the rpc host plugin is not running".into()))?;
+    let invoke = invoker(conn).map_err(|e| internal(e.to_string()))?;
+    // Catch coded Lua errors before crossing into Rust, where their tables become strings.
+    let pcall: Function = lua.globals().get("pcall").map_err(|e| internal(e.to_string()))?;
+    let (ok, value, event) = pcall
+        .call_async::<(bool, mlua::Value, Option<String>)>((invoke, rpc, "next", conn.ctx_id, params.next_id))
         .await
-        .map_err(|error| (codes::INVALID_PARAMS, error.to_string()))?;
+        .map_err(|error| proto::RpcError::coded("invalid_arguments", error.to_string()))?;
+    if !ok {
+        if let mlua::Value::Table(error) = &value
+            && let (Ok(code), Ok(message)) = (error.get::<String>("code"), error.get::<String>("message"))
+        {
+            return Err(proto::RpcError::coded(&code, message));
+        }
+        return Err(proto::RpcError::coded("invalid_arguments", value.to_string().unwrap_or_default()));
+    }
     let projected = mare_kernel::project_event_args(
         conn.host.lua(),
         event.as_deref().unwrap_or_default(),
         mlua::MultiValue::from_vec(vec![value]),
     )
-    .map_err(|error| (codes::INTERNAL_ERROR, error.to_string()))?;
+    .map_err(|error| internal(error.to_string()))?;
     let value = projected.json_args.into_iter().next().unwrap_or(J::Null);
     Ok(serde_json::to_value(proto::HooksNextResult { value: Some(value) }).unwrap_or(J::Null))
 }

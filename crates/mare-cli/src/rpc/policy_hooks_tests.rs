@@ -111,11 +111,16 @@ async fn rpc_dispatch_category_enforces_all_policy_events() {
                             "{event}: {vote:?}"
                         );
                     } else {
-                        for reply in [
-                            Some(json!({"value":{"decision":"deny"}})),
-                            Some(json!({"value":false})),
-                            Some(json!("malformed envelope")),
-                            None,
+                        for (reply, malformed) in [
+                            (Some(json!({"value":{"decision":"deny"}})), false),
+                            (Some(json!({"value":false})), false),
+                            (Some(json!("malformed envelope")), true),
+                            (Some(json!([])), true),
+                            (Some(json!([1])), true),
+                            (Some(json!(42)), true),
+                            (Some(json!(true)), true),
+                            (Some(json!(null)), true),
+                            (None, false),
                         ] {
                             let f = run.clone();
                             let vote =
@@ -133,6 +138,12 @@ async fn rpc_dispatch_category_enforces_all_policy_events() {
                             }
                             let vote = vote.await.unwrap();
                             assert_eq!(vote.get::<String>("decision").unwrap(), "deny", "{event}: {vote:?}");
+                            if malformed {
+                                assert!(
+                                    vote.get::<String>("reason").unwrap().contains("answered no { value } envelope"),
+                                    "{event}: {vote:?}"
+                                );
+                            }
                         }
                     }
                     assert!(!dir.path().join("side-effect").exists(), "{event}: denied body executed");
@@ -149,6 +160,23 @@ async fn rpc_dispatch_category_enforces_all_policy_events() {
                 if rpc_read(&mut cr).await["id"] == 4 {
                     break;
                 }
+            }
+            // An object without a vote is an abstention, not a malformed envelope.
+            let abstain = lua
+                .load("return function() return category_test_ctx:policy('request/ready', {}) end")
+                .eval::<Function>()
+                .unwrap();
+            for reply in [json!({"value": null}), json!({})] {
+                let f = abstain.clone();
+                let vote = tokio::task::spawn_local(async move { f.call_async::<Table>(()).await.unwrap() });
+                loop {
+                    let msg = rpc_read(&mut cr).await;
+                    if msg["method"] == "hook.call" {
+                        rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":msg["id"],"result":reply})).await;
+                        break;
+                    }
+                }
+                assert_eq!(vote.await.unwrap().get::<String>("decision").unwrap(), "allow");
             }
             let f = run.clone();
             let approved =

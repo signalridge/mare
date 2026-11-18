@@ -148,6 +148,11 @@ pub(crate) fn rpc_prim(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> mlua:
                 let channel =
                     channel(&k, conn).ok_or_else(|| mlua::Error::external(ServiceCallError::CallbackDisconnected))?;
                 let reply = channel.request("hook.call", json).await.map_err(mlua::Error::external)?;
+                // Arrays and objects both become Lua tables. Reject non-object envelopes before
+                // conversion so the existing Lua malformed-reply handling sees them as invalid.
+                if !reply.is_object() {
+                    return Ok(Value::Nil);
+                }
                 let out = mare_shared::lua::json_to_lua_lossless(&lua, &reply)?;
                 if let (Value::Table(t), Some(value)) = (&out, reply.get("value")) {
                     if value.is_null() {
