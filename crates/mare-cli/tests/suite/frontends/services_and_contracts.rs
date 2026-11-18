@@ -925,6 +925,50 @@ fn rpc_service_invalid_replacement_keeps_the_old_service() {
     client.shutdown_and_wait();
 }
 
+#[test]
+fn rpc_service_can_publish_an_inject_method() {
+    let (mut client, _root) = b4_client();
+    let mut service = b4_service(json!({}));
+    service["methods"]["inject"] = json!({
+        "parameters": { "type": "object", "properties": { "message": { "type": "string" } },
+            "required": ["message"], "additionalProperties": false },
+        "param_order": ["message"],
+        "result": { "type": "string" }
+    });
+    client.call("services.register", service);
+    assert_eq!(b4_probe(&mut client, 1)["started"], 1);
+    let answer = client
+        .call("services.call", json!({ "service": "b4-svc", "method": "inject", "arguments": { "message": "hello" } }));
+    assert_eq!(answer, json!("pong"));
+    client.shutdown_and_wait();
+}
+
+fn reserved_method_replacement_keeps_the_old_service(method: &str) {
+    let (mut client, _root) = b4_client();
+    client.call("services.register", b4_service(json!({})));
+    assert_eq!(b4_probe(&mut client, 1)["started"], 1);
+    let mut bad = b4_service(json!({}));
+    bad["replace"] = json!(true);
+    bad["methods"][method] = bad["methods"]["echo"].clone();
+    let err = client.call_err("services.register", bad);
+    assert!(err.to_string().contains(method), "{err}");
+    let answer = client.call("services.call", json!({ "service": "b4-svc", "method": "echo", "arguments": {} }));
+    assert_eq!(answer, json!("pong"), "the old service no longer answers");
+    let state = client.call("services.call", json!({ "service": "b4-probe", "method": "state", "arguments": {} }));
+    assert_eq!(state, json!({ "started": 1, "cleaned": 0 }), "the old provision was withdrawn: {state}");
+    client.shutdown_and_wait();
+}
+
+#[test]
+fn rpc_service_replacement_refuses_the_reserved_name_method() {
+    reserved_method_replacement_keeps_the_old_service("name");
+}
+
+#[test]
+fn rpc_service_replacement_refuses_the_reserved_ctx_method() {
+    reserved_method_replacement_keeps_the_old_service("ctx");
+}
+
 /// ck2-quick review item 3: a replacement of a declared-contract service (the built-in `usage`
 /// contract, its built-in provider turned off) that leaves out a required method is refused by the
 /// kernel's admission, dry-run before anything is withdrawn: the old remote provider keeps answering

@@ -259,12 +259,12 @@ function RpcService:provide(id, name, impl, options)
 	-- are the RPC side's `(implementation, caller, ...)`
 	local Remote = cordis.class("rpc " .. name, mare.Service)
 	function Remote:constructor(c)
-		Remote.super.constructor(self, c, name, options)
-	end
-	for method, f in pairs(impl) do
-		Remote[method] = function(svc, ...)
-			return f(svc, caller(svc), ...)
+		for method, f in pairs(impl) do
+			self[method] = function(svc, ...)
+				return f(svc, caller(svc), ...)
+			end
 		end
+		Remote.super.constructor(self, c, name, options)
 	end
 	-- a child fiber of the connection: unregistering disposes only it; a refused admission fails
 	-- it, and the refusal is the provide's error

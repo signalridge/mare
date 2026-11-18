@@ -340,6 +340,9 @@ fn remote_spec(
     if size(&spec.parameters) || size(&spec.result) {
         return Err(invalid("service schema exceeds 64 KiB".into()));
     }
+    if !mare_kernel::contracts::method_name(name) {
+        return Err(invalid(format!("invalid service method `{name}`")));
+    }
     if let Some(contract) = declared {
         let method = contract
             .methods
@@ -378,7 +381,7 @@ fn remote_spec(
     let parameters =
         spec.parameters.clone().ok_or_else(|| invalid("parameters are required for a new service".into()))?;
     let result = spec.result.clone().ok_or_else(|| invalid("result is required for a new service".into()))?;
-    if !mare_kernel::contracts::method_name(name) || spec.param_order.len() > 64 {
+    if spec.param_order.len() > 64 {
         return Err(invalid("invalid service method".into()));
     }
     // Parameters the order does not place travel in the trailing opts table.
