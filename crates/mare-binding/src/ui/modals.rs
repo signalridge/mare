@@ -66,8 +66,7 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
                             _ => continue,
                         };
                         let normalized = s.normalize_key(&k);
-                        if normalized.strip_prefix("ctrl+").is_some_and(|tail| tail.len() == 1 && tail.starts_with('c'))
-                        {
+                        if mare_shared::bindings::is_reserved(&normalized) {
                             return Err(mlua::Error::runtime(format!(
                                 "mare.ui.select: {normalized} is reserved by the core"
                             )));

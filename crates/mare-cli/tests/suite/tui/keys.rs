@@ -218,6 +218,23 @@ async fn ctrl_c_works_without_keymap_default() {
     .await
 }
 
+#[tokio::test]
+async fn setup_keys_reserved_ctrl_c_reports_error_and_keeps_submit() {
+    local(async {
+        let mut t = Term::build(json!([{ "text": "ok" }]), json!({}), json!({}), 80, 24, |env| {
+            std::fs::create_dir_all(env.config_dir()).unwrap();
+            std::fs::write(env.config_dir().join("init.lua"), r#"mare.setup { keys = { ["<C-c>"] = "redraw" } }"#)
+                .unwrap();
+        })
+        .await;
+        t.until("reserved key notice", |s| s.contains("reserved")).await;
+        t.submit("hello").await;
+        t.idle().await;
+        assert!(t.history().contains("ok"), "submit routing must still work:\n{}", t.history());
+    })
+    .await
+}
+
 /// Rows 1, 2 and 11 (idle): Esc never clears a draft, single or multi-line; Ctrl+D deletes
 /// forward on a draft and exits on an empty input; Ctrl+C clears a draft into the history
 /// (the editor's undo, Ctrl+_, restores it) without arming the exit, and on an empty input exits on the second press.

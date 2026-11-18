@@ -216,7 +216,7 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
             let check = || -> Result<When, String> {
                 for token in key.split_whitespace() {
                     let normalized = s.normalize_key(token);
-                    if normalized.strip_prefix("ctrl+").is_some_and(|tail| tail.len() == 1 && tail.starts_with('c')) {
+                    if mare_shared::bindings::is_reserved(&normalized) {
                         return Err(format!(
                             "{} is reserved by the core and cannot be bound or unbound",
                             mare_shared::bindings::key_label(&normalized)

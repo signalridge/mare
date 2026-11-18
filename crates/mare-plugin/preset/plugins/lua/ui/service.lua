@@ -404,10 +404,17 @@ return function(D)
 			U.notify(msg, "error")
 		else
 			local action = list[1].action
-			if action == false or action == "none" then
-				mare.keymap.set("editor", list[1].key, false)
-			else
-				mare.keymap.set("editor", list[1].key, action)
+			local ok, err = pcall(function()
+				if action == false or action == "none" then
+					mare.keymap.set("editor", list[1].key, false)
+				else
+					mare.keymap.set("editor", list[1].key, action)
+				end
+			end)
+			if not ok then
+				local msg = tostring(err)
+				mare.log("error", msg)
+				U.notify(msg, "error")
 			end
 		end
 	end

@@ -215,6 +215,11 @@ impl Keymap {
     }
 }
 
+/// Whether a normalized key string (`"ctrl+c"`) is reserved by the core and cannot be bound.
+pub fn is_reserved(normalized_key: &str) -> bool {
+    normalized_key == "ctrl+c"
+}
+
 /// A canonical key (`ctrl+t`, `alt+left`, `esc`) as a hint shows it — `Ctrl+T`, `Alt+←`, `Esc`:
 /// modifiers and named keys capitalised, a single letter upper-cased, arrows as glyphs. The same
 /// rules as the `/keys` list (`commands/keys.lua` `M.pretty`), so every label built from
