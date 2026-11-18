@@ -1,7 +1,7 @@
 //! The Rust emitters' half of the one event bus (cke-interface.md "One bus on the tree"): after the
 //! blocked-turn check, `record_event` and the taps, every `Kernel::emit*` / `bail*` / `waterfall*`
 //! dispatches on the cordis tree's root events service through `mare_kernel/bus.lua`, the same bus
-//! native plugins (and, after the legacy half, every plugin) listen on. Until the tree is booted
+//! every plugin listens on. Until the tree is booted
 //! there is nothing to dispatch to.
 
 use mlua::{Function, MultiValue, Table, Value};
@@ -226,7 +226,7 @@ impl Kernel {
         let result = out.next().unwrap_or(Value::Nil);
         let failure = out.next().unwrap_or(Value::Nil);
         if failure.is_nil() {
-            // a listener that returns nil passes the value on unchanged (the legacy fold)
+            // a nil result keeps the value the dispatch was given
             return Ok(if result.is_nil() { value } else { result });
         }
         if checked {

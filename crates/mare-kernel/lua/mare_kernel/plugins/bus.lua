@@ -9,10 +9,9 @@
 -- Each goes through the Rust entry (prims.events.dispatch -> Kernel::emit* / bail* / waterfall*):
 -- the blocked-turn check, the event record and the taps (the RPC / headless event streams, with
 -- must_deliver backpressure, which a synchronous `internal/dispatch` hook could not wait for), then
--- the bus (mare_kernel/bus.lua) with mare's semantics — legacy value-passing waterfall listeners
--- included. Rule: a native plugin emits a mare event (on the public event list, or one that legacy /
--- Rust listeners still listen to) through `ctx.bus`; bare `ctx:emit` / `serial` / `waterfall` only
--- for its own in-process events with native listeners only.
+-- the bus (mare_kernel/bus.lua) with mare's semantics. Rule: a plugin emits a mare event (on the
+-- public event list) through `ctx.bus`; bare `ctx:emit` / `serial` / `waterfall` only for its own
+-- in-process events.
 --
 -- A plain cordis service, not a mare.Service: its methods run in the caller's scope, so the emitter
 -- is the calling plugin (prims.events.emitter), and the event's arguments pass through as they are

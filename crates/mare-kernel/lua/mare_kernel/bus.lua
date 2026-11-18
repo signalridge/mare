@@ -1,7 +1,6 @@
 -- The mare event bus on the cordis tree (cke-interface.md "One bus on the tree"): the dispatch
 -- semantics of mare's events over the root's one events service, the same bus native plugins
--- listen on. The Rust emitters (Kernel::emit*, bail*, waterfall*, and legacy `c:emit` through
--- them) check a blocked turn, record the event and feed the taps (headless/RPC event stream), then
+-- listen on. The Rust emitters (Kernel::emit*, bail*, waterfall*) check a blocked turn, record the event and feed the taps (headless/RPC event stream), then
 -- dispatch here; nothing else dispatches mare events.
 --
 --   bus.emit(event, ...)                 -> failures   every listener in order, awaited; one failing
@@ -138,8 +137,8 @@ return function(root, prims)
 		return not t
 	end
 
-	-- how many live listeners an event has on the tree (the one count: legacy `has_listeners` and
-	-- the Rust `listener_count` read it)
+	-- how many live listeners an event has on the tree (the one count the Rust `listener_count`
+	-- reads)
 	function bus.listener_count(event)
 		local n = 0
 		for _, hook in ipairs(events._hooks[event] or {}) do

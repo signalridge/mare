@@ -60,7 +60,7 @@ end
 M.owners = setmetatable({}, { __mode = "k" })
 
 ---One slot per service (SPEC 3.2): a name already provided in `ctx` is refused with a code, never
----with cordis's message text (mare.Service and contracts.lua's plain providers alike).
+---with cordis's message text (mare.Service's constructor).
 function M.refuse_taken(ctx, name, level)
 	if ctx.reflect:_getImpl(name, false) then
 		error(M.coded("already_provided", ("service `%s` is already provided"):format(name)), level + 1)

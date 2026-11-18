@@ -114,8 +114,8 @@ pub(crate) fn policy_prim(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> ml
                         .flatten()
                         .unwrap_or(false),
                 };
-                // the one decision path: the point's engine listeners until the legacy half
-                // lands, then this service's voters (or an unlisted point's bus listeners)
+                // the one decision path: this service's voters (or an unlisted point's bus
+                // listeners)
                 kernel.policy_with(&point, args, options).await
             }
         })?,

@@ -93,8 +93,7 @@ return function(prims, Service)
 		return k.origin(name) == "builtin"
 	end
 
-	-- `self.ctx` is the caller's context (mare.Service, ck2-interface §11); a legacy caller
-	-- passes its cordis context's fiber through it
+	-- `self.ctx` is the caller's context (mare.Service, ck2-interface §11)
 	function Kernel:provides(name)
 		local impl = self.ctx.reflect:_getImpl(name, false)
 		return impl ~= nil and impl.ctx.fiber == self.ctx.fiber
