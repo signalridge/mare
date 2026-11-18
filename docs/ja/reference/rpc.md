@@ -565,44 +565,59 @@ Atomically subscribe to remote hook events (requires `capabilities.hooks=true`; 
 |---|---|---|---|
 | `server` | `string` | はい |  |
 
-結果: `McpServerActionResult`
+結果: `mare.McpServerStatus`
 
-#### `mcp.get`
+#### `mcp.get_prompt`
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
-| `server` | `string` | はい |  |
+| `arguments` | `map&lt;string, string&gt;` |  |  |
 | `name` | `string` | はい |  |
-| `arguments` | `map&lt;string, string&gt; \| null` |  |  |
+| `server` | `string` | はい |  |
 
-結果: `McpGetPromptResult`
+結果: `object`
 
-#### `mcp.list`
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `server` | `string \| null` |  |  |
-| `connect` | `boolean \| null` |  | Connect matching servers first when not already connected (defaults to false). |
-
-結果: `McpListResult`
-
-#### `mcp.prompts`
+#### `mcp.list_prompts`
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
-| `server` | `string \| null` |  |  |
-| `connect` | `boolean \| null` |  | Connect matching servers first when not already connected (defaults to false). |
+| `connect` | `boolean` |  |  |
+| `server` | `string` |  |  |
 
-結果: `McpPromptsResult`
+結果: `object`
 
-#### `mcp.read`
+#### `mcp.list_resources`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `connect` | `boolean` |  |  |
+| `server` | `string` |  |  |
+
+結果: `object`
+
+#### `mcp.list_servers`
+
+パラメーターなし。
+
+結果: `object`
+
+#### `mcp.list_tools`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `connect` | `boolean` |  |  |
+| `server` | `string` |  |  |
+
+結果: `object`
+
+#### `mcp.read_resource`
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
 | `server` | `string` | はい |  |
 | `uri` | `string` | はい |  |
 
-結果: `McpReadResult`
+結果: `object`
 
 #### `mcp.reconnect`
 
@@ -610,22 +625,7 @@ Atomically subscribe to remote hook events (requires `capabilities.hooks=true`; 
 |---|---|---|---|
 | `server` | `string` | はい |  |
 
-結果: `McpServerActionResult`
-
-#### `mcp.resources`
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `server` | `string \| null` |  |  |
-| `connect` | `boolean \| null` |  | Connect matching servers first when not already connected (defaults to false). |
-
-結果: `McpResourcesResult`
-
-#### `mcp.servers`
-
-パラメーターなし。
-
-結果: `McpServersResult`
+結果: `mare.McpServerStatus`
 
 ### message
 

@@ -151,7 +151,7 @@ async fn mcp_direct_server_never_delays_the_prompt_and_joins_next_turn() {
                 &h,
                 r#"mare._builds = {}
                    C.cordis:on("request/build", function(req, next)
-                     table.insert(mare._builds, { C.cordis:get("mcp"):status().servers[1].state, T:get('mcp__fake__echo') ~= nil })
+                     table.insert(mare._builds, { C.cordis:get("mcp"):list_servers().data[1].state, T:get('mcp__fake__echo') ~= nil })
                      return next()
                    end)"#,
             )
@@ -182,7 +182,7 @@ async fn mcp_direct_server_never_delays_the_prompt_and_joins_next_turn() {
                 let during: bool = eval(
                     &h,
                     r#"local deadline = mare.task.clock() + 60000
-                       while C.cordis:get("mcp"):status().servers[1].state ~= "connected" do
+                       while C.cordis:get("mcp"):list_servers().data[1].state ~= "connected" do
                          assert(mare.task.clock() < deadline, "the server never connected")
                          mare.task.sleep(20)
                        end
@@ -193,7 +193,7 @@ async fn mcp_direct_server_never_delays_the_prompt_and_joins_next_turn() {
                 let after: bool = eval(
                     &h,
                     r#"C.cordis:get("bus"):emit("agent/turn-end", {})
-                       return T:get('mcp__fake__echo') ~= nil and C.cordis:get("mcp"):status().servers[1].state == "connected""#,
+                       return T:get('mcp__fake__echo') ~= nil and C.cordis:get("mcp"):list_servers().data[1].state == "connected""#,
                 )
                 .await;
                 assert!(after, "tools declared from the next turn");
@@ -293,7 +293,7 @@ async fn mcp_server_disabled_while_tool_search_connects_stays_unfindable() {
                return false"#,
         )
         .await;
-        let state: String = eval(&h, r#"return C.cordis:get("mcp"):status().servers[1].state"#).await;
+        let state: String = eval(&h, r#"return C.cordis:get("mcp"):list_servers().data[1].state"#).await;
         h.shutdown().await;
         assert_eq!(state, "disabled", "a server disabled while it connected keeps no live client");
         assert!(!registered, "a disabled server's tool was registered after its connect finished");

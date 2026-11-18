@@ -24,12 +24,12 @@ end
 
 local function mcp_connecting(ctx)
 	local mcp = ctx:get("mcp")
-	if not (mcp and mcp.status) then
+	if not (mcp and mcp.list_servers) then
 		return 0
 	end
-	local ok, st = pcall(mcp.status, mcp)
+	local ok, st = pcall(mcp.list_servers, mcp)
 	local n = 0
-	for _, sv in ipairs(ok and st and st.servers or {}) do
+	for _, sv in ipairs(ok and st and st.data or {}) do
 		if sv.state == "connecting" then
 			n = n + 1
 		end

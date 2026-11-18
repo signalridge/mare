@@ -565,44 +565,59 @@ Result: `MarkdownTransformResult`
 |---|---|---|---|
 | `server` | `string` | yes |  |
 
-Result: `McpServerActionResult`
+Result: `mare.McpServerStatus`
 
-#### `mcp.get`
+#### `mcp.get_prompt`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `server` | `string` | yes |  |
+| `arguments` | `map&lt;string, string&gt;` |  |  |
 | `name` | `string` | yes |  |
-| `arguments` | `map&lt;string, string&gt; \| null` |  |  |
+| `server` | `string` | yes |  |
 
-Result: `McpGetPromptResult`
+Result: `object`
 
-#### `mcp.list`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `server` | `string \| null` |  |  |
-| `connect` | `boolean \| null` |  | Connect matching servers first when not already connected (defaults to false). |
-
-Result: `McpListResult`
-
-#### `mcp.prompts`
+#### `mcp.list_prompts`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `server` | `string \| null` |  |  |
-| `connect` | `boolean \| null` |  | Connect matching servers first when not already connected (defaults to false). |
+| `connect` | `boolean` |  |  |
+| `server` | `string` |  |  |
 
-Result: `McpPromptsResult`
+Result: `object`
 
-#### `mcp.read`
+#### `mcp.list_resources`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `connect` | `boolean` |  |  |
+| `server` | `string` |  |  |
+
+Result: `object`
+
+#### `mcp.list_servers`
+
+No parameters.
+
+Result: `object`
+
+#### `mcp.list_tools`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `connect` | `boolean` |  |  |
+| `server` | `string` |  |  |
+
+Result: `object`
+
+#### `mcp.read_resource`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `server` | `string` | yes |  |
 | `uri` | `string` | yes |  |
 
-Result: `McpReadResult`
+Result: `object`
 
 #### `mcp.reconnect`
 
@@ -610,22 +625,7 @@ Result: `McpReadResult`
 |---|---|---|---|
 | `server` | `string` | yes |  |
 
-Result: `McpServerActionResult`
-
-#### `mcp.resources`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `server` | `string \| null` |  |  |
-| `connect` | `boolean \| null` |  | Connect matching servers first when not already connected (defaults to false). |
-
-Result: `McpResourcesResult`
-
-#### `mcp.servers`
-
-No parameters.
-
-Result: `McpServersResult`
+Result: `mare.McpServerStatus`
 
 ### message
 

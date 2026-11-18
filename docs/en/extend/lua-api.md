@@ -281,19 +281,19 @@ Defined in `types/mare/services/llm.gen.lua`, `types/mare/services/llm.lua`.
 
 ## ctx.mcp
 
-Defined in `types/mare/mcp.lua`.
+Defined in `types/mare/mcp.lua`, `types/mare/services/mcp.gen.lua`.
 
 | | |
 |---|---|
 | `ctx.mcp:catalog(tier)` | Prepare/discover one exposure tier using existing lazy connection and tool registration. codemode tools are registered with nested exposure, excluded from default declarations. Use returned names in tools:definitions(model,names), then ToolContext.bind_tools(). Hidden/disabled/rejected tools are excluded; failures may return an incomplete catalog. |
-| `ctx.mcp:status()` |  |
-| `ctx.mcp:list(opts)` |  |
-| `ctx.mcp:connect(name)` |  |
-| `ctx.mcp:reconnect(name)` |  |
-| `ctx.mcp:resources(opts)` |  |
-| `ctx.mcp:read(server, uri)` |  |
-| `ctx.mcp:prompts(opts)` |  |
-| `ctx.mcp:get(server, name, arguments)` |  |
+| `ctx.mcp:connect(server)` | Connect one configured MCP server and return its status. |
+| `ctx.mcp:get_prompt(server, name, arguments)` | Expand a prompt on a configured MCP server. |
+| `ctx.mcp:list_prompts(opts)` | Prompts exposed by connected MCP servers (or one named server). |
+| `ctx.mcp:list_resources(opts)` | Resources and resource templates exposed by connected MCP servers (or one named server). |
+| `ctx.mcp:list_servers()` | Configured MCP servers and their current connection status (never connects). |
+| `ctx.mcp:list_tools(opts)` | Tools discovered from configured MCP servers (or one named server). |
+| `ctx.mcp:read_resource(server, uri)` | Read one MCP resource URI from a server. |
+| `ctx.mcp:reconnect(server)` | Reconnect one configured MCP server and return its status. |
 
 ## ctx.message
 

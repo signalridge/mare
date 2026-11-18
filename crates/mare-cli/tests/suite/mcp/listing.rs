@@ -97,7 +97,7 @@ async fn mcp_service_status_reports_state_tools_and_last_error() {
                 eval::<bool>(
                     &h,
                     r#"local by = {}
-                       for _, s in ipairs(M:status().servers) do by[s.name] = s end
+                       for _, s in ipairs(M:list_servers().data) do by[s.name] = s end
                        return by.ok.state == "connected" and by.broken.state == "error""#,
                 )
                 .await
@@ -106,9 +106,9 @@ async fn mcp_service_status_reports_state_tools_and_last_error() {
         .await;
         let (rows, ok, broken, lazy): (String, String, String, String) = eval(
             &h,
-            r#"local st = M:status()
+            r#"local st = M:list_servers()
                local by, names = {}, {}
-               for _, s in ipairs(st.servers) do by[s.name] = s names[#names + 1] = s.name end
+               for _, s in ipairs(st.data) do by[s.name] = s names[#names + 1] = s.name end
                local function row(s)
                  return table.concat({ s.state, s.tier, s.transport, tostring(s.tools), tostring(s.error ~= nil) }, " ")
                end

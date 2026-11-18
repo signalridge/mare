@@ -1,94 +1,6 @@
-//! RPC dispatch for `mcp.*` management methods and `mcp.elicitation` callback forwarding.
+//! RPC `mcp.elicitation` callback forwarding.
 
 use super::*;
-
-fn normalize_array_field(v: &mut J, key: &str) {
-    if let Some(obj) = v.as_object_mut()
-        && !obj.get(key).is_some_and(J::is_array)
-    {
-        obj.insert(key.into(), J::Array(vec![]));
-    }
-}
-
-fn ensure_array_fields(mut v: J, keys: &[&str]) -> J {
-    for key in keys {
-        normalize_array_field(&mut v, key);
-    }
-    v
-}
-
-/// Handle `mcp.*` host → mare requests by delegating to the `mcp` service.
-pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Result<J, (i64, String)> {
-    let host = &conn.host;
-    let internal = |e: anyhow::Error| (codes::INTERNAL_ERROR, e.to_string());
-    let invalid = |e: String| (codes::INVALID_PARAMS, e);
-
-    match method {
-        methods::MCP_SERVERS => {
-            let _: proto::EmptyParams = params(p).map_err(invalid)?;
-            let mut r = call_service(host, "mcp", "status", vec![]).await.map_err(internal)?;
-            r = ensure_array_fields(r, &["servers", "errors"]);
-            let parsed: proto::McpServersResult = serde_json::from_value(r).map_err(|e| internal(e.into()))?;
-            Ok(serde_json::to_value(parsed).unwrap_or(J::Null))
-        }
-        methods::MCP_LIST => {
-            let fp: proto::McpServerFilterParams = params(p).map_err(invalid)?;
-            let arg = json!({ "server": fp.server, "connect": fp.connect });
-            let mut r = call_service(host, "mcp", "list", vec![arg]).await.map_err(internal)?;
-            r = ensure_array_fields(r, &["tools"]);
-            let parsed: proto::McpListResult = serde_json::from_value(r).map_err(|e| internal(e.into()))?;
-            Ok(serde_json::to_value(parsed).unwrap_or(J::Null))
-        }
-        methods::MCP_CONNECT => {
-            let sp: proto::McpServerParams = params_req(p).map_err(invalid)?;
-            let r = call_service(host, "mcp", "connect", vec![J::String(sp.server)]).await.map_err(internal)?;
-            let parsed: proto::McpServerActionResult = serde_json::from_value(r).map_err(|e| internal(e.into()))?;
-            Ok(serde_json::to_value(parsed).unwrap_or(J::Null))
-        }
-        methods::MCP_RECONNECT => {
-            let sp: proto::McpServerParams = params_req(p).map_err(invalid)?;
-            let r = call_service(host, "mcp", "reconnect", vec![J::String(sp.server)]).await.map_err(internal)?;
-            let parsed: proto::McpServerActionResult = serde_json::from_value(r).map_err(|e| internal(e.into()))?;
-            Ok(serde_json::to_value(parsed).unwrap_or(J::Null))
-        }
-        methods::MCP_RESOURCES => {
-            let fp: proto::McpServerFilterParams = params(p).map_err(invalid)?;
-            let arg = json!({ "server": fp.server, "connect": fp.connect });
-            let mut r = call_service(host, "mcp", "resources", vec![arg]).await.map_err(internal)?;
-            r = ensure_array_fields(r, &["resources", "resourceTemplates"]);
-            let parsed: proto::McpResourcesResult = serde_json::from_value(r).map_err(|e| internal(e.into()))?;
-            Ok(serde_json::to_value(parsed).unwrap_or(J::Null))
-        }
-        methods::MCP_READ => {
-            let rp: proto::McpReadParams = params_req(p).map_err(invalid)?;
-            let mut r = call_service(host, "mcp", "read", vec![J::String(rp.server), J::String(rp.uri)])
-                .await
-                .map_err(internal)?;
-            r = ensure_array_fields(r, &["contents"]);
-            let parsed: proto::McpReadResult = serde_json::from_value(r).map_err(|e| internal(e.into()))?;
-            Ok(serde_json::to_value(parsed).unwrap_or(J::Null))
-        }
-        methods::MCP_PROMPTS => {
-            let fp: proto::McpServerFilterParams = params(p).map_err(invalid)?;
-            let arg = json!({ "server": fp.server, "connect": fp.connect });
-            let mut r = call_service(host, "mcp", "prompts", vec![arg]).await.map_err(internal)?;
-            r = ensure_array_fields(r, &["prompts"]);
-            let parsed: proto::McpPromptsResult = serde_json::from_value(r).map_err(|e| internal(e.into()))?;
-            Ok(serde_json::to_value(parsed).unwrap_or(J::Null))
-        }
-        methods::MCP_GET => {
-            let gp: proto::McpGetPromptParams = params_req(p).map_err(invalid)?;
-            let args_json = gp.arguments.map(|m| serde_json::to_value(m).unwrap_or(J::Null)).unwrap_or(J::Null);
-            let mut r = call_service(host, "mcp", "get", vec![J::String(gp.server), J::String(gp.name), args_json])
-                .await
-                .map_err(internal)?;
-            r = ensure_array_fields(r, &["messages"]);
-            let parsed: proto::McpGetPromptResult = serde_json::from_value(r).map_err(|e| internal(e.into()))?;
-            Ok(serde_json::to_value(parsed).unwrap_or(J::Null))
-        }
-        other => Err((codes::METHOD_NOT_FOUND, format!("unknown method `{other}`"))),
-    }
-}
 
 /// Forward `mcp/elicit` bail events to the host's `mcp.elicitation` callback when
 /// `capabilities.elicitation` is enabled on the primary connection.
@@ -206,18 +118,30 @@ mod tests {
                 assert_eq!(init["result"]["capabilities"]["callbacks"]["elicitation"], false, "{init}");
 
                 for (id, method) in [
-                    (2, "mcp.servers"),
-                    (3, "mcp.list"),
+                    (2, "mcp.list_servers"),
+                    (3, "mcp.list_tools"),
                     (4, "mcp.connect"),
                     (5, "mcp.reconnect"),
-                    (6, "mcp.resources"),
-                    (7, "mcp.read"),
-                    (8, "mcp.prompts"),
-                    (9, "mcp.get"),
+                    (6, "mcp.list_resources"),
+                    (7, "mcp.read_resource"),
+                    (8, "mcp.list_prompts"),
+                    (9, "mcp.get_prompt"),
                 ] {
                     rpc_send(&mut cw, json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": {} })).await;
                     let resp = rpc_read(&mut cr).await;
-                    assert_eq!(resp["error"]["code"], codes::METHOD_NOT_FOUND, "{method}: {resp}");
+                    assert_eq!(resp["error"]["data"]["code"], "denied", "{method}: {resp}");
+                }
+                for (id, legacy) in [
+                    (10, "mcp.servers"),
+                    (11, "mcp.list"),
+                    (12, "mcp.resources"),
+                    (13, "mcp.read"),
+                    (14, "mcp.prompts"),
+                    (15, "mcp.get"),
+                ] {
+                    rpc_send(&mut cw, json!({ "jsonrpc": "2.0", "id": id, "method": legacy, "params": {} })).await;
+                    let resp = rpc_read(&mut cr).await;
+                    assert_eq!(resp["error"]["code"], codes::METHOD_NOT_FOUND, "{legacy}: {resp}");
                 }
 
                 drop(cw);

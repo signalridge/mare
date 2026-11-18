@@ -76,7 +76,7 @@ return function(D)
 	local function find(name)
 		local e = servers[name or ""]
 		if not e then
-			error("no MCP server named " .. tostring(name))
+			require("mare_lib").fail("mcp.unknown_server", "no MCP server named " .. tostring(name))
 		end
 		return e
 	end
@@ -198,7 +198,7 @@ return function(D)
 			target = where,
 			tools = #(e.tools or {}),
 			error = st ~= "connected" and e.error or nil,
-			missing = #(e.missing or {}) > 0 and { table.unpack(e.missing) } or nil,
+			missing = #(e.missing or {}) > 0 and mare.json.array({ table.unpack(e.missing) }) or nil,
 		}
 	end
 
@@ -219,44 +219,59 @@ return function(D)
 	end
 
 	local service = {}
-	function service.status()
+	function service.list_servers()
 		local list = {}
 		for _, e in ipairs(sorted_entries()) do
 			list[#list + 1] = status_entry(e)
 		end
-		return { servers = list, errors = { table.unpack(D.config_errors) } }
+		return {
+			data = mare.json.array(list),
+			errors = mare.json.array({ table.unpack(D.config_errors) }),
+		}
 	end
-	function service.list(opts)
+	function service.list_tools(opts)
 		local tools = {}
 		each_matching_server(opts, function(e)
 			for _, t in ipairs(e.tools or {}) do
 				tools[#tools + 1] = {
 					server = e.name,
 					name = t.name,
-					registeredName = (e.names and e.names[t.name]) or t.name,
+					registered_name = (e.names and e.names[t.name]) or t.name,
 					description = t.description,
-					inputSchema = t.inputSchema,
+					input_schema = t.inputSchema,
 					tier = tool_tier(e, t.name),
-					schemaError = t.schema_error,
+					schema_error = t.schema_error,
 				}
 			end
 		end)
-		return { tools = tools }
+		return { data = mare.json.array(tools) }
 	end
 	function service.connect(name)
 		local e = find(name)
 		e.error = nil
 		local ok = connect(name, true)
-		local _, why = blocked(e)
-		return { ok = ok == true, server = status_entry(e), error = (not ok) and (e.error or why) or nil }
+		if not ok then
+			local _, why = blocked(e)
+			require("mare_lib").fail(
+				"mcp.connect_failed",
+				e.error or why or ("failed to connect MCP server " .. tostring(name))
+			)
+		end
+		return status_entry(e)
 	end
 	function service.reconnect(name)
 		local e = find(name)
 		local ok, err = actions.reconnect(name)
-		local _, why = blocked(e)
-		return { ok = ok == true, server = status_entry(e), error = (not ok) and (err or e.error or why) or nil }
+		if not ok then
+			local _, why = blocked(e)
+			require("mare_lib").fail(
+				"mcp.connect_failed",
+				err or e.error or why or ("failed to reconnect MCP server " .. tostring(name))
+			)
+		end
+		return status_entry(e)
 	end
-	function service.resources(opts)
+	function service.list_resources(opts)
 		local resources, templates = {}, {}
 		each_matching_server(opts, function(e)
 			for _, r in ipairs(e.resources or {}) do
@@ -270,15 +285,26 @@ return function(D)
 				templates[#templates + 1] = item
 			end
 		end)
-		return { resources = resources, resourceTemplates = templates }
+		return {
+			data = mare.json.array(resources),
+			resource_templates = mare.json.array(templates),
+		}
 	end
-	function service.read(server, uri)
+	function service.read_resource(server, uri)
 		local e = find(server)
 		local client = client_of(e.name)
-		local r = client:read_resource(tostring(uri), { timeout_ms = e.srv.call_timeout_ms or cfg.call_timeout_ms })
-		return { contents = type(r) == "table" and type(r.contents) == "table" and r.contents or {} }
+		local ok, r = pcall(
+			client.read_resource,
+			client,
+			tostring(uri),
+			{ timeout_ms = e.srv.call_timeout_ms or cfg.call_timeout_ms }
+		)
+		if not ok then
+			require("mare_lib").fail("mcp.request_failed", tostring(r))
+		end
+		return { contents = mare.json.array(type(r) == "table" and type(r.contents) == "table" and r.contents or {}) }
 	end
-	function service.prompts(opts)
+	function service.list_prompts(opts)
 		local prompts = {}
 		each_matching_server(opts, function(e)
 			local names = {}
@@ -292,16 +318,25 @@ return function(D)
 				prompts[#prompts + 1] = item
 			end
 		end)
-		return { prompts = prompts }
+		return { data = mare.json.array(prompts) }
 	end
-	function service.get(server, name, arguments)
+	function service.get_prompt(server, name, arguments)
 		local e = find(server)
 		local client = client_of(e.name)
 		local args = type(arguments) == "table" and arguments or nil
-		local r = client:get_prompt(tostring(name), args, { timeout_ms = e.srv.call_timeout_ms or cfg.call_timeout_ms })
+		local ok, r = pcall(
+			client.get_prompt,
+			client,
+			tostring(name),
+			args,
+			{ timeout_ms = e.srv.call_timeout_ms or cfg.call_timeout_ms }
+		)
+		if not ok then
+			require("mare_lib").fail("mcp.request_failed", tostring(r))
+		end
 		return {
 			description = type(r) == "table" and r.description or nil,
-			messages = type(r) == "table" and type(r.messages) == "table" and r.messages or {},
+			messages = mare.json.array(type(r) == "table" and type(r.messages) == "table" and r.messages or {}),
 		}
 	end
 

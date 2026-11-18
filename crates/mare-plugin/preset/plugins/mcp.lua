@@ -443,30 +443,30 @@ return {
 			catalog = function(_, _, tier)
 				return public_catalog.catalog(tier)
 			end,
-			--- status() -> { servers = { … }, errors = { … } } (see the top of this file)
-			status = function()
-				return mcp_service.status()
+			--- list_servers() -> { data = { … }, errors = { … } } (see the top of this file)
+			list_servers = function()
+				return mcp_service.list_servers()
 			end,
-			list = function(_, _, opts)
-				return mcp_service.list(opts)
+			list_tools = function(_, _, opts)
+				return mcp_service.list_tools(opts)
 			end,
-			connect = function(_, _, name)
-				return mcp_service.connect(name)
+			connect = function(_, _, server)
+				return mcp_service.connect(server)
 			end,
-			reconnect = function(_, _, name)
-				return mcp_service.reconnect(name)
+			reconnect = function(_, _, server)
+				return mcp_service.reconnect(server)
 			end,
-			resources = function(_, _, opts)
-				return mcp_service.resources(opts)
+			list_resources = function(_, _, opts)
+				return mcp_service.list_resources(opts)
 			end,
-			read = function(_, _, server, uri)
-				return mcp_service.read(server, uri)
+			read_resource = function(_, _, server, uri)
+				return mcp_service.read_resource(server, uri)
 			end,
-			prompts = function(_, _, opts)
-				return mcp_service.prompts(opts)
+			list_prompts = function(_, _, opts)
+				return mcp_service.list_prompts(opts)
 			end,
-			get = function(_, _, server, name, arguments)
-				return mcp_service.get(server, name, arguments)
+			get_prompt = function(_, _, server, name, arguments)
+				return mcp_service.get_prompt(server, name, arguments)
 			end,
 		})
 

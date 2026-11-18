@@ -48,10 +48,6 @@ return {
 		required = { "register_search", "register_fetch", "providers", "selection", "search", "fetch" },
 		optional = {},
 	},
-	["mcp"] = {
-		required = { "status" },
-		optional = { "list", "connect", "reconnect", "resources", "read", "prompts", "get", "catalog" },
-	},
 	["output"] = {
 		required = { "register", "list", "save", "read", "remove", "save_bytes", "read_bytes" },
 		optional = {},

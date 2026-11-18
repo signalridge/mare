@@ -144,14 +144,6 @@ const AWAITING_CONTRACT: &[&str] = &[
     "hooks.unsubscribe",
     "markdown.register_transform",
     "markdown.transform",
-    "mcp.connect",
-    "mcp.get",
-    "mcp.list",
-    "mcp.prompts",
-    "mcp.read",
-    "mcp.reconnect",
-    "mcp.resources",
-    "mcp.servers",
     "message.append",
     "message.register_type",
     "message.types",
@@ -1168,6 +1160,21 @@ fn generated_declarations_keep_lua_only_types() {
         let declaration = jobs.split("\nfunction M:").find(|d| d.starts_with(&format!("{method}("))).map(|_| ());
         assert!(declaration.is_some(), "jobs.gen.lua has no {method}");
     }
+    let mcp = std::fs::read_to_string(dir.join("mcp.gen.lua")).unwrap();
+    for method in [
+        "list_servers",
+        "list_tools",
+        "connect",
+        "reconnect",
+        "list_resources",
+        "read_resource",
+        "list_prompts",
+        "get_prompt",
+    ] {
+        let declaration = mcp.split("\nfunction M:").find(|d| d.starts_with(&format!("{method}("))).map(|_| ());
+        assert!(declaration.is_some(), "mcp.gen.lua has no {method}");
+    }
+    assert!(mcp.contains("mare.McpServerStatus"), "mcp.gen.lua lost mare.McpServerStatus: {mcp}");
 }
 
 #[test]
@@ -1242,4 +1249,52 @@ fn query_contract_is_full_and_derived() {
     let proto_methods = proto_schema["methods"].as_object().unwrap();
     assert!(!proto_methods.contains_key("query.call"), "query.call must leave mare-protocol schema");
     assert!(!proto_methods.contains_key("query.providers"), "query.providers must leave mare-protocol schema");
+}
+
+#[test]
+fn mcp_contract_declares_renamed_rpc_and_access_levels() {
+    use mare_kernel::contracts::{Access, Expose};
+    let all = contracts();
+    let mcp = all.get("mcp").expect("mcp contract must exist");
+    assert!(mcp.full, "mcp must have a full contract, not name-only");
+    for method in [
+        "catalog",
+        "list_servers",
+        "list_tools",
+        "connect",
+        "reconnect",
+        "list_resources",
+        "read_resource",
+        "list_prompts",
+        "get_prompt",
+    ] {
+        assert!(mcp.methods.contains_key(method), "mcp contract missing `{method}`");
+    }
+    assert_eq!(mcp.methods["catalog"].expose, Expose::Lua);
+    for (method, expected_access) in [
+        ("list_servers", Access::Peer),
+        ("list_tools", Access::Peer),
+        ("list_resources", Access::Peer),
+        ("read_resource", Access::Peer),
+        ("list_prompts", Access::Peer),
+        ("get_prompt", Access::Peer),
+        ("connect", Access::Primary),
+        ("reconnect", Access::Primary),
+    ] {
+        let spec = &mcp.methods[method];
+        assert_eq!(spec.expose, Expose::Both, "mcp.{method} must be expose = both");
+        assert_eq!(spec.access, expected_access, "mcp.{method} access mismatch");
+    }
+    for legacy in [
+        "mcp.servers",
+        "mcp.list",
+        "mcp.connect",
+        "mcp.reconnect",
+        "mcp.resources",
+        "mcp.read",
+        "mcp.prompts",
+        "mcp.get",
+    ] {
+        assert!(!AWAITING_CONTRACT.contains(&legacy), "{legacy} must leave AWAITING_CONTRACT");
+    }
 }

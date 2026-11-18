@@ -166,10 +166,10 @@ async fn the_statusline_shows_mcp_servers_that_are_connecting() {
         exec(
             &t.vt.host,
             r#"CONNECTING = 2
-               MCP.status = function()
+               MCP.list_servers = function()
                  local servers = {}
                  for i = 1, 3 do servers[i] = { name = "s" .. i, state = i <= CONNECTING and "connecting" or "connected" } end
-                 return { servers = servers, errors = {} }
+                 return { data = servers, errors = {} }
                end
                C.cordis:get("bus"):emit("mcp/changed", { server = "s1" })"#,
         )

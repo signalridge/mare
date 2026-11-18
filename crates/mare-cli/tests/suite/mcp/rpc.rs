@@ -52,20 +52,20 @@ fn rpc_mcp_methods_cover_servers_list_connect_reconnect_resources_read_prompts_g
     let methods: Vec<&str> =
         init["result"]["capabilities"]["methods"].as_array().unwrap().iter().filter_map(|v| v.as_str()).collect();
     for m in [
-        "mcp.servers",
-        "mcp.list",
+        "mcp.list_servers",
+        "mcp.list_tools",
         "mcp.connect",
         "mcp.reconnect",
-        "mcp.resources",
-        "mcp.read",
-        "mcp.prompts",
-        "mcp.get",
+        "mcp.list_resources",
+        "mcp.read_resource",
+        "mcp.list_prompts",
+        "mcp.get_prompt",
     ] {
         assert!(methods.contains(&m), "missing {m} in {methods:?}");
     }
 
-    let servers_res = rpc.call("mcp.servers", json!({}), |_| json!(null));
-    let rows = servers_res["result"]["servers"].as_array().unwrap();
+    let servers_res = rpc.call("mcp.list_servers", json!({}), |_| json!(null));
+    let rows = servers_res["result"]["data"].as_array().unwrap();
     let by_name: std::collections::HashMap<&str, &Value> =
         rows.iter().map(|s| (s["name"].as_str().unwrap(), s)).collect();
     assert_eq!(by_name["rich"]["state"], "connected", "{servers_res}");
@@ -73,37 +73,36 @@ fn rpc_mcp_methods_cover_servers_list_connect_reconnect_resources_read_prompts_g
     assert_eq!(by_name["lazy"]["tools"], 0, "{servers_res}");
 
     let conn_res = rpc.call("mcp.connect", json!({ "server": "lazy" }), |_| json!(null));
-    assert_eq!(conn_res["result"]["ok"], true, "{conn_res}");
-    assert_eq!(conn_res["result"]["server"]["state"], "connected", "{conn_res}");
-    assert_eq!(conn_res["result"]["server"]["tools"], 2, "{conn_res}");
+    assert_eq!(conn_res["result"]["state"], "connected", "{conn_res}");
+    assert_eq!(conn_res["result"]["tools"], 2, "{conn_res}");
 
-    let list_res = rpc.call("mcp.list", json!({ "server": "lazy" }), |_| json!(null));
+    let list_res = rpc.call("mcp.list_tools", json!({ "server": "lazy" }), |_| json!(null));
     let tool_names: Vec<&str> =
-        list_res["result"]["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
+        list_res["result"]["data"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
     assert_eq!(tool_names, vec!["echo", "other"], "{list_res}");
 
-    let res_list = rpc.call("mcp.resources", json!({ "server": "rich" }), |_| json!(null));
-    assert_eq!(res_list["result"]["resources"][0]["uri"], "mem://a", "{res_list}");
-    assert_eq!(res_list["result"]["resourceTemplates"][0]["uriTemplate"], "mem://{x}", "{res_list}");
+    let res_list = rpc.call("mcp.list_resources", json!({ "server": "rich" }), |_| json!(null));
+    assert_eq!(res_list["result"]["data"][0]["uri"], "mem://a", "{res_list}");
+    assert_eq!(res_list["result"]["resource_templates"][0]["uriTemplate"], "mem://{x}", "{res_list}");
 
-    let read_res = rpc.call("mcp.read", json!({ "server": "rich", "uri": "mem://hi" }), |_| json!(null));
+    let read_res = rpc.call("mcp.read_resource", json!({ "server": "rich", "uri": "mem://hi" }), |_| json!(null));
     assert_eq!(read_res["result"]["contents"][0]["text"], "body of mem://hi", "{read_res}");
 
-    let prompts_res = rpc.call("mcp.prompts", json!({ "server": "rich" }), |_| json!(null));
-    assert_eq!(prompts_res["result"]["prompts"][0]["name"], "greet", "{prompts_res}");
+    let prompts_res = rpc.call("mcp.list_prompts", json!({ "server": "rich" }), |_| json!(null));
+    assert_eq!(prompts_res["result"]["data"][0]["name"], "greet", "{prompts_res}");
 
     let get_res =
-        rpc.call("mcp.get", json!({ "server": "rich", "name": "greet", "arguments": { "who": "Ada" } }), |_| {
+        rpc.call("mcp.get_prompt", json!({ "server": "rich", "name": "greet", "arguments": { "who": "Ada" } }), |_| {
             json!(null)
         });
     assert_eq!(get_res["result"]["messages"][0]["content"]["text"], "Hello Ada", "{get_res}");
 
     let reconn_res = rpc.call("mcp.reconnect", json!({ "server": "rich" }), |_| json!(null));
-    assert_eq!(reconn_res["result"]["ok"], true, "{reconn_res}");
-    assert_eq!(reconn_res["result"]["server"]["state"], "connected", "{reconn_res}");
+    assert_eq!(reconn_res["result"]["state"], "connected", "{reconn_res}");
 
     let missing_res = rpc.call("mcp.connect", json!({ "server": "no_such" }), |_| json!(null));
     assert!(missing_res.get("error").is_some(), "{missing_res}");
+    assert_eq!(missing_res["error"]["data"]["code"], "mcp.unknown_server", "{missing_res}");
 
     rpc.call("shutdown", json!({}), |_| json!(null));
     assert!(child.wait().unwrap().success());
@@ -294,4 +293,104 @@ async fn mcp_client_exposes_public_schema_error_and_is_current() {
         h.shutdown().await;
     })
     .await
+}
+
+#[cfg(unix)]
+#[test]
+fn rpc_mcp_peer_access_and_error_contracts() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    std::fs::create_dir_all(home.join("config")).unwrap();
+    let rich_log = root.path().join("rich.log");
+    let lazy_log = root.path().join("lazy.log");
+    let rich_cfg = json!({ "log": rich_log, "rich": true, "tools": ["echo"] }).to_string();
+    let lazy_cfg = json!({ "log": lazy_log, "tools": ["echo", "other"] }).to_string();
+    let bin = serde_json::to_string(fake_mcp_bin()).unwrap();
+    std::fs::write(
+        home.join("config/init.lua"),
+        format!(
+            r#"
+mare.setup {{ model = "faux/echo", peer = {{ allow = {{ "mcp.*" }} }} }}
+mare.plugin("mcp", {{ servers = {{
+  rich = {{ command = {bin}, args = {{ "scripted", {} }}, tier = "direct", required = true }},
+  lazy = {{ command = {bin}, args = {{ "scripted", {} }}, tier = "deferred" }},
+  broken = {{ command = "/nonexistent/mare-mcp-server", tier = "deferred" }}
+}} }})
+"#,
+            serde_json::to_string(&rich_cfg).unwrap(),
+            serde_json::to_string(&lazy_cfg).unwrap()
+        ),
+    )
+    .unwrap();
+
+    let env = std::collections::BTreeMap::from([("MARE_HOME".to_string(), home.display().to_string())]);
+    let mut client = crate::common::rpc::RpcClient::spawn(
+        &["--rpc", "--peer", "--model", "faux/echo", "--no-session"],
+        &env,
+        root.path(),
+    );
+    let init = client.call("initialize", json!({ "capabilities": {} }));
+
+    let mut peer = crate::common::rpc::PeerClient::connect(&home, client.pid());
+    let peer_init = peer.call("initialize", json!({ "protocolVersion": init["protocolVersion"] }));
+    let peer_methods = peer_init["result"]["capabilities"]["methods"].as_array().unwrap();
+    for m in [
+        "mcp.list_servers",
+        "mcp.list_tools",
+        "mcp.list_resources",
+        "mcp.read_resource",
+        "mcp.list_prompts",
+        "mcp.get_prompt",
+    ] {
+        assert!(peer_methods.iter().any(|v| v == m), "peer should see {m}: {peer_methods:?}");
+    }
+    for m in ["mcp.connect", "mcp.reconnect"] {
+        assert!(!peer_methods.iter().any(|v| v == m), "peer must not see {m}: {peer_methods:?}");
+    }
+    for legacy in ["mcp.servers", "mcp.list", "mcp.resources", "mcp.read", "mcp.prompts", "mcp.get"] {
+        let resp = peer.call(legacy, json!({}));
+        assert_eq!(resp["error"]["code"], -32601, "legacy {legacy} must be gone: {resp}");
+    }
+
+    let conn_denied = peer.call("mcp.connect", json!({ "server": "lazy" }));
+    assert_eq!(conn_denied["error"]["data"]["code"], "denied", "{conn_denied}");
+    let reconn_denied = peer.call("mcp.reconnect", json!({ "server": "rich" }));
+    assert_eq!(reconn_denied["error"]["data"]["code"], "denied", "{reconn_denied}");
+
+    let servers = peer.call("mcp.list_servers", json!({}));
+    assert!(servers.get("error").is_none(), "{servers}");
+    assert!(servers["result"]["data"].is_array(), "{servers}");
+
+    let conn_ok = client.call("mcp.connect", json!({ "server": "lazy" }));
+    assert_eq!(conn_ok["name"], "lazy", "{conn_ok}");
+    assert_eq!(conn_ok["state"], "connected", "{conn_ok}");
+    assert!(conn_ok.get("ok").is_none(), "connect returns ServerStatus directly, no ok flag: {conn_ok}");
+
+    let unknown_err = client.call_err("mcp.connect", json!({ "server": "no_such" }));
+    assert_eq!(unknown_err["data"]["code"], "mcp.unknown_server", "{unknown_err}");
+
+    let fail_err = client.call_err("mcp.connect", json!({ "server": "broken" }));
+    assert_eq!(fail_err["data"]["code"], "mcp.connect_failed", "{fail_err}");
+
+    let tools = peer.call("mcp.list_tools", json!({ "server": "lazy" }));
+    assert!(tools.get("error").is_none(), "{tools}");
+    let tool_names: Vec<&str> =
+        tools["result"]["data"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
+    assert_eq!(tool_names, vec!["echo", "other"], "{tools}");
+
+    let resources = peer.call("mcp.list_resources", json!({ "server": "rich" }));
+    assert_eq!(resources["result"]["data"][0]["uri"], "mem://a", "{resources}");
+    assert_eq!(resources["result"]["resource_templates"][0]["uriTemplate"], "mem://{x}", "{resources}");
+
+    let read = peer.call("mcp.read_resource", json!({ "server": "rich", "uri": "mem://hi" }));
+    assert_eq!(read["result"]["contents"][0]["text"], "body of mem://hi", "{read}");
+
+    let prompts = peer.call("mcp.list_prompts", json!({ "server": "rich" }));
+    assert_eq!(prompts["result"]["data"][0]["name"], "greet", "{prompts}");
+
+    let got = peer.call("mcp.get_prompt", json!({ "server": "rich", "name": "greet", "arguments": { "who": "Ada" } }));
+    assert_eq!(got["result"]["messages"][0]["content"]["text"], "Hello Ada", "{got}");
+
+    drop(peer);
+    client.shutdown_and_wait();
 }

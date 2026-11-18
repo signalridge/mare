@@ -406,15 +406,6 @@ pub mod methods {
     pub const SESSION_RECORDS: &str = "session.records";
     /// available models and the current one (pi `get_available_models`)
     pub const MODELS_LIST: &str = "models.list";
-    /// MCP server management, resources, and prompts
-    pub const MCP_SERVERS: &str = "mcp.servers";
-    pub const MCP_LIST: &str = "mcp.list";
-    pub const MCP_CONNECT: &str = "mcp.connect";
-    pub const MCP_RECONNECT: &str = "mcp.reconnect";
-    pub const MCP_RESOURCES: &str = "mcp.resources";
-    pub const MCP_READ: &str = "mcp.read";
-    pub const MCP_PROMPTS: &str = "mcp.prompts";
-    pub const MCP_GET: &str = "mcp.get";
     /// declared packages' status, manifests, and resource directories
     pub const PACKAGES_STATUS: &str = "packages.status";
     /// install missing declared git packages (`sync` / `sync_only`)

@@ -73,6 +73,7 @@ pub fn types_texts() -> Vec<(&'static str, std::borrow::Cow<'static, str>)> {
         ("mare/services/contracts/agent.lua", mare_macro::preset_text!("types/mare/services/contracts/agent.lua")),
         ("mare/services/contracts/jobs.lua", mare_macro::preset_text!("types/mare/services/contracts/jobs.lua")),
         ("mare/services/contracts/llm.lua", mare_macro::preset_text!("types/mare/services/contracts/llm.lua")),
+        ("mare/services/contracts/mcp.lua", mare_macro::preset_text!("types/mare/services/contracts/mcp.lua")),
         ("mare/services/contracts/names.lua", mare_macro::preset_text!("types/mare/services/contracts/names.lua")),
         ("mare/services/contracts/status.lua", mare_macro::preset_text!("types/mare/services/contracts/status.lua")),
         ("mare/services/contracts/query.lua", mare_macro::preset_text!("types/mare/services/contracts/query.lua")),
@@ -81,6 +82,7 @@ pub fn types_texts() -> Vec<(&'static str, std::borrow::Cow<'static, str>)> {
         ("mare/services/extras.lua", mare_macro::preset_text!("types/mare/services/extras.lua")),
         ("mare/services/jobs.gen.lua", mare_macro::preset_text!("types/mare/services/jobs.gen.lua")),
         ("mare/services/llm.lua", mare_macro::preset_text!("types/mare/services/llm.lua")),
+        ("mare/services/mcp.gen.lua", mare_macro::preset_text!("types/mare/services/mcp.gen.lua")),
         ("mare/host/contracts.lua", mare_macro::preset_text!("types/mare/host/contracts.lua")),
         ("mare/host/bus.lua", mare_macro::preset_text!("types/mare/host/bus.lua")),
         ("mare/host/policy.lua", mare_macro::preset_text!("types/mare/host/policy.lua")),
@@ -124,6 +126,7 @@ pub fn service_contracts_lua() -> std::borrow::Cow<'static, str> {
         mare_macro::preset_text!("types/mare/services/contracts/query.lua"),
         mare_macro::preset_text!("types/mare/services/contracts/theme.lua"),
         mare_macro::preset_text!("types/mare/services/contracts/llm.lua"),
+        mare_macro::preset_text!("types/mare/services/contracts/mcp.lua"),
         mare_macro::preset_text!("types/mare/services/contracts/usage.lua"),
     ];
     let mut chunk = format!("local S = (function(...)\n{schema}\nend)()\nlocal contracts = {{}}\n");

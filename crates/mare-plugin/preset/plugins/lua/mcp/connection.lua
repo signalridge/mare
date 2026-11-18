@@ -121,11 +121,11 @@ return function(D)
 		end
 		local state, why = blocked(e)
 		if state then
-			error(("MCP %s: %s"):format(name, why))
+			require("mare_lib").fail("mcp.connect_failed", ("MCP %s: %s"):format(name, why))
 		end
 		connect(name, true)
 		if not e.client or e.connecting then
-			error(("MCP %s: %s"):format(name, e.error or "not connected"))
+			require("mare_lib").fail("mcp.connect_failed", ("MCP %s: %s"):format(name, e.error or "not connected"))
 		end
 		return e.client
 	end

@@ -565,44 +565,59 @@ Atomically subscribe to remote hook events (requires `capabilities.hooks=true`; 
 |---|---|---|---|
 | `server` | `string` | 是 |  |
 
-结果: `McpServerActionResult`
+结果: `mare.McpServerStatus`
 
-#### `mcp.get`
+#### `mcp.get_prompt`
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `server` | `string` | 是 |  |
+| `arguments` | `map&lt;string, string&gt;` |  |  |
 | `name` | `string` | 是 |  |
-| `arguments` | `map&lt;string, string&gt; \| null` |  |  |
+| `server` | `string` | 是 |  |
 
-结果: `McpGetPromptResult`
+结果: `object`
 
-#### `mcp.list`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `server` | `string \| null` |  |  |
-| `connect` | `boolean \| null` |  | Connect matching servers first when not already connected (defaults to false). |
-
-结果: `McpListResult`
-
-#### `mcp.prompts`
+#### `mcp.list_prompts`
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `server` | `string \| null` |  |  |
-| `connect` | `boolean \| null` |  | Connect matching servers first when not already connected (defaults to false). |
+| `connect` | `boolean` |  |  |
+| `server` | `string` |  |  |
 
-结果: `McpPromptsResult`
+结果: `object`
 
-#### `mcp.read`
+#### `mcp.list_resources`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `connect` | `boolean` |  |  |
+| `server` | `string` |  |  |
+
+结果: `object`
+
+#### `mcp.list_servers`
+
+无参数。
+
+结果: `object`
+
+#### `mcp.list_tools`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `connect` | `boolean` |  |  |
+| `server` | `string` |  |  |
+
+结果: `object`
+
+#### `mcp.read_resource`
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `server` | `string` | 是 |  |
 | `uri` | `string` | 是 |  |
 
-结果: `McpReadResult`
+结果: `object`
 
 #### `mcp.reconnect`
 
@@ -610,22 +625,7 @@ Atomically subscribe to remote hook events (requires `capabilities.hooks=true`; 
 |---|---|---|---|
 | `server` | `string` | 是 |  |
 
-结果: `McpServerActionResult`
-
-#### `mcp.resources`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `server` | `string \| null` |  |  |
-| `connect` | `boolean \| null` |  | Connect matching servers first when not already connected (defaults to false). |
-
-结果: `McpResourcesResult`
-
-#### `mcp.servers`
-
-无参数。
-
-结果: `McpServersResult`
+结果: `mare.McpServerStatus`
 
 ### message
 
