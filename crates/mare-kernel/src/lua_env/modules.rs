@@ -11,8 +11,8 @@ use crate::{Kernel, Origin, PluginDef};
 
 #[derive(Default)]
 pub(crate) struct Modules {
-    /// (plugin, `lua/` dir, the plugin's environment) — modules load into their owner's env
-    dirs: Vec<(String, ModuleDir, mlua::RegistryKey)>,
+    /// (plugin, `lua/` dir, the plugin's environment, env table pointer) — modules load into their owner's env
+    dirs: Vec<(String, ModuleDir, mlua::RegistryKey, usize)>,
     owner: HashMap<String, String>,
     /// whether `require` serves the kernel libraries ([`KERNEL_LIBS`]); off unless a test
     /// enables it ([`Kernel::enable_kernel_libs`])
@@ -20,7 +20,7 @@ pub(crate) struct Modules {
 }
 
 /// Where a plugin's implementation modules (SPEC §3.2.1, two layers) come from.
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 enum ModuleDir {
     /// a directory plugin's own `lua/`: any module name
     Own(PathBuf),
@@ -143,7 +143,10 @@ impl Kernel {
             }
             let dirs: Vec<(String, ModuleDir, Option<Table>)> = {
                 let m = k.0.modules.lock().unwrap();
-                m.dirs.iter().map(|(p, d, env)| (p.clone(), d.clone(), lua.registry_value::<Table>(env).ok())).collect()
+                m.dirs
+                    .iter()
+                    .map(|(p, d, env, _)| (p.clone(), d.clone(), lua.registry_value::<Table>(env).ok()))
+                    .collect()
             };
             let mut tried = String::new();
             for (plugin, dir, mut env) in dirs {
@@ -230,10 +233,18 @@ impl Kernel {
     /// `preset/plugins/lua/` (source tree, `MARE_DEV_PLUGINS`) or embedded in the binary.
     pub(crate) fn add_module_dir(&self, d: &PluginDef) {
         let Some(dir) = module_dir_of(d) else { return };
+        let env_ptr = d.env.to_pointer() as usize;
+        {
+            let m = self.0.modules.lock().unwrap();
+            if m.dirs.iter().any(|(n, prev_dir, _, prev_ptr)| n == &d.name && prev_dir == &dir && *prev_ptr == env_ptr)
+            {
+                return;
+            }
+        }
         let Ok(env) = self.lua().create_registry_value(d.env.clone()) else { return };
         let mut m = self.0.modules.lock().unwrap();
-        m.dirs.retain(|(n, _, _)| n != &d.name);
-        m.dirs.push((d.name.clone(), dir, env));
+        m.dirs.retain(|(n, _, _, _)| n != &d.name);
+        m.dirs.push((d.name.clone(), dir, env, env_ptr));
     }
 
     /// Feed `h` with what a plugin's `require` can load from its module dir (the files under a
@@ -374,7 +385,7 @@ impl Kernel {
     /// Whether plugin `name`'s lua/ dir is registered with the module searcher (tests).
     #[doc(hidden)]
     pub fn module_dir_registered(&self, name: &str) -> bool {
-        self.0.modules.lock().unwrap().dirs.iter().any(|(n, _, _)| n == name)
+        self.0.modules.lock().unwrap().dirs.iter().any(|(n, _, _, _)| n == name)
     }
 
     /// Drop a plugin's modules from `package.loaded` (lazy.nvim `deactivate`).
@@ -385,7 +396,7 @@ impl Kernel {
             for n in &names {
                 m.owner.remove(n);
             }
-            m.dirs.retain(|(n, _, _)| n != plugin);
+            m.dirs.retain(|(n, _, _, _)| n != plugin);
             names
         };
         if names.is_empty() {

@@ -395,7 +395,7 @@ return function(prims)
 				builtins[#builtins + 1] = row
 			end
 		end
-		if #builtins < #list then
+		if #builtins > 0 and #builtins < #list then
 			loader():apply_rows(builtins):await()
 		end
 		loader():apply_rows(list):await()

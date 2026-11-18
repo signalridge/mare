@@ -34,43 +34,39 @@ impl Kernel {
         Ok(())
     }
 
-    pub(crate) fn plugin_config(&self, d: &PluginDef) -> mlua::Result<Table> {
-        let merged = self.plugin_config_json(d)?;
-        match mare_shared::lua::config_to_lua(self.lua(), &merged)? {
-            Value::Table(t) => Ok(t),
-            _ => self.lua().create_table(),
-        }
-    }
-
-    /// The plugin's defaults with the user's options on top, as JSON (what [`Self::plugin_config`]
-    /// converts; rows.rs compares it to keep an unchanged config the same table, CK-2).
-    pub(crate) fn plugin_config_json(&self, d: &PluginDef) -> mlua::Result<serde_json::Value> {
+    /// The plugin's defaults with the user's options on top, as JSON (`rows.rs` compares it to keep
+    /// an unchanged config the same table and converts it directly on a cache miss, CK-2).
+    pub(crate) fn plugin_config_json_with(
+        &self,
+        d: &PluginDef,
+        failed: Option<&Table>,
+        plugins: Option<&serde_json::Map<String, serde_json::Value>>,
+    ) -> mlua::Result<serde_json::Value> {
         let lua = self.lua();
         // an invalid option declared `on_invalid = "fail"` keeps the plugin from starting rather
         // than falling back to its default (a restrictive policy never silently becomes `ask`)
-        let failed: Option<String> = lua
-            .globals()
-            .get::<Option<Table>>("mare")?
-            .and_then(|m| m.get::<Option<Table>>("_plugin_failed").ok().flatten())
-            .and_then(|f| f.get::<Option<String>>(d.name.as_str()).ok().flatten());
-        if let Some(why) = failed {
+        if let Some(why) = failed.and_then(|f| f.get::<Option<String>>(d.name.as_str()).ok().flatten()) {
             return Err(mlua::Error::runtime(format!("invalid configuration: {why}")));
         }
         // the declaration's defaults (`config_schema`, SPEC 5.8.2 第 2 条)
-        let defaults: Value = match d.table.get::<Value>("config_schema")? {
-            Value::Table(schema) => Value::Table(mare_shared::config_schema::defaults(lua, &schema)?),
-            _ => Value::Nil,
-        };
-        let user = self.config().get("plugins").and_then(|p| p.get(&d.name)).cloned();
-        let mut merged = match &defaults {
-            Value::Table(_) => mare_shared::lua::config_to_json(lua, defaults.clone())?,
+        let schema: Value = d.table.get("config_schema")?;
+        let user = plugins.and_then(|p| p.get(&d.name));
+        let has_schema = matches!(schema, Value::Table(_));
+        if !has_schema && user.is_none() {
+            return Ok(serde_json::Value::Object(Default::default()));
+        }
+        let mut merged = match schema {
+            Value::Table(schema) => {
+                let defaults = Value::Table(mare_shared::config_schema::defaults(lua, &schema)?);
+                mare_shared::lua::config_to_json(lua, defaults)?
+            }
             _ => serde_json::Value::Object(Default::default()),
         };
         // option by option, the same rule a runtime write uses ([`effective_option`])
         if let (Some(serde_json::Value::Object(user)), Some(out)) = (user, merged.as_object_mut()) {
             for (k, committed) in user {
-                if let Some(v) = effective_option(out.remove(&k), Some(committed)) {
-                    out.insert(k, v);
+                if let Some(v) = effective_option(out.remove(k), Some(committed.clone())) {
+                    out.insert(k.clone(), v);
                 }
             }
         }

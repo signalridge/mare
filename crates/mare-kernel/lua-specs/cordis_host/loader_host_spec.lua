@@ -245,17 +245,21 @@ describe("loader host plugin", function()
 			}
 		end
 		-- fresh tables per import, as boot's component() returns
-		local _, loader = setup(setmetatable({}, {
-			__index = function(_, name)
-				if name == "a" or name == "b" then
-					return def(name)
-				end
-			end,
-		}), nil, function(label, ms)
-			recorded[#recorded + 1] = label
-			expect.eq(type(ms), "number")
-			expect.eq(ms >= 0, true)
-		end)
+		local _, loader = setup(
+			setmetatable({}, {
+				__index = function(_, name)
+					if name == "a" or name == "b" then
+						return def(name)
+					end
+				end,
+			}),
+			nil,
+			function(label, ms)
+				recorded[#recorded + 1] = label
+				expect.eq(type(ms), "number")
+				expect.eq(ms >= 0, true)
+			end
+		)
 		loader
 			:apply_rows({
 				{ id = "a", name = "a", config = {}, origin = "user" },
@@ -265,5 +269,83 @@ describe("loader host plugin", function()
 		table.sort(recorded)
 		expect.eq(table.concat(recorded, ","), "plugin a (user),plugin b (builtin)")
 		expect.eq(byId(loader:dump()).a.state, "ACTIVE")
+	end)
+	it("extends settled rows additively without reapplying them while waking pending rows", function()
+		local applied, cleaned = {}, {}
+		local defs = {
+			waiter = {
+				name = "waiter",
+				inject = { "late_svc" },
+				apply = function(ctx)
+					applied.waiter = (applied.waiter or 0) + 1
+					ctx:effect(function()
+						return function()
+							cleaned.waiter = true
+						end
+					end)
+				end,
+			},
+			settled = {
+				name = "settled",
+				apply = function(ctx)
+					applied.settled = (applied.settled or 0) + 1
+					ctx:effect(function()
+						return function()
+							cleaned.settled = true
+						end
+					end)
+				end,
+			},
+			provider = {
+				name = "provider",
+				provide = { "late_svc" },
+				apply = function(ctx)
+					applied.provider = (applied.provider or 0) + 1
+					ctx:provide("late_svc", { ok = true })
+				end,
+			},
+		}
+		local _, loader = setup(defs)
+		local rWaiter = { id = "waiter", name = "waiter", config = {}, origin = "builtin" }
+		local rSettled = { id = "settled", name = "settled", config = {}, origin = "builtin" }
+		loader:apply_rows({ rWaiter, rSettled }):await()
+		local settledFiber = loader.store.settled.innerFiber
+		expect.eq(applied.settled, 1)
+		expect.eq(applied.waiter, nil)
+		expect.eq(byId(loader:dump()).waiter.state, "PENDING")
+
+		local rProvider = { id = "provider", name = "provider", config = {}, origin = "user" }
+		loader:apply_rows({ rWaiter, rSettled, rProvider }):await()
+		expect.eq(applied.settled, 1)
+		expect.eq(applied.waiter, 1)
+		expect.eq(applied.provider, 1)
+		expect.eq(loader.store.settled.innerFiber, settledFiber)
+		expect.eq(cleaned.settled, nil)
+		expect.eq(byId(loader:dump()).waiter.state, "ACTIVE")
+		expect.eq(byId(loader:dump()).provider.state, "ACTIVE")
+	end)
+	it("still reconciles when an existing row table is mutated to disabled", function()
+		local applied, cleaned = 0, false
+		local defs = {
+			a = {
+				name = "a",
+				apply = function(ctx)
+					applied = applied + 1
+					ctx:effect(function()
+						return function()
+							cleaned = true
+						end
+					end)
+				end,
+			},
+		}
+		local _, loader = setup(defs)
+		local row = { id = "a", name = "a", config = {} }
+		loader:apply_rows({ row }):await()
+		expect.eq(applied, 1)
+		row.disabled = true
+		loader:apply_rows({ row }):await()
+		expect.eq(cleaned, true)
+		expect.eq(byId(loader:dump()).a.disabled, true)
 	end)
 end)

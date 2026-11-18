@@ -47,22 +47,22 @@ pub(crate) fn check(defs: &[PluginDef]) -> Vec<ProvideConflict> {
 }
 
 fn check_by<'a>(defs: impl Iterator<Item = (&'a str, String, Vec<String>)>) -> Vec<ProvideConflict> {
-    let mut owner: Vec<(String, &'a str, String)> = Vec::new(); // (service, plugin, file)
+    let mut owner: std::collections::HashMap<String, (&'a str, String)> = std::collections::HashMap::new();
     let mut out = Vec::new();
     for (name, path, services) in defs {
-        let clash = services.iter().find_map(|s| owner.iter().find(|(svc, _, _)| svc == s).map(|o| (s, o)));
-        if let Some((service, (_, kept, kept_file))) = clash {
+        let clash = services.iter().find_map(|s| owner.get(s).map(|o| (s, o)));
+        if let Some((service, (kept, kept_file))) = clash {
             out.push(ProvideConflict {
                 service: service.clone(),
                 refused: name.to_string(),
                 refused_file: path,
-                kept: kept.to_string(),
+                kept: (*kept).to_string(),
                 kept_file: kept_file.clone(),
             });
             continue;
         }
         for s in services {
-            owner.push((s, name, path.clone()));
+            owner.insert(s, (name, path.clone()));
         }
     }
     out
@@ -98,14 +98,27 @@ pub(crate) fn cycles(defs: &[&PluginDef]) -> Vec<InjectCycle> {
 
 fn cycles_by<'a>(defs: impl Iterator<Item = (&'a str, String, Vec<String>, Vec<String>)>) -> Vec<InjectCycle> {
     let defs: Vec<_> = defs.collect();
-    let provider = |service: &str| defs.iter().position(|(_, _, services, _)| services.iter().any(|s| s == service));
-    let edges: Vec<Vec<usize>> =
-        defs.iter().map(|(_, _, _, inject)| inject.iter().filter_map(|s| provider(s)).collect()).collect();
+    let mut provider: std::collections::HashMap<&str, usize> = std::collections::HashMap::with_capacity(defs.len());
+    for (idx, (_, _, services, _)) in defs.iter().enumerate() {
+        for s in services {
+            provider.entry(s.as_str()).or_insert(idx);
+        }
+    }
+    let edges: Vec<Vec<usize>> = defs
+        .iter()
+        .map(|(_, _, _, inject)| inject.iter().filter_map(|s| provider.get(s.as_str()).copied()).collect())
+        .collect();
     let mut out = Vec::new();
+    let mut stack: Vec<(usize, usize)> = Vec::new();
+    let mut seen = vec![false; defs.len()];
     for start in 0..defs.len() {
+        if edges[start].is_empty() {
+            continue;
+        }
         // a path from `start` back to itself (depth-first, each node once per search)
-        let mut stack: Vec<(usize, usize)> = vec![(start, 0)];
-        let mut seen = vec![false; defs.len()];
+        stack.clear();
+        stack.push((start, 0));
+        seen.fill(false);
         let mut found = None;
         while let Some(&(node, next)) = stack.last() {
             if next >= edges[node].len() {
@@ -136,9 +149,10 @@ fn cycles_by<'a>(defs: impl Iterator<Item = (&'a str, String, Vec<String>, Vec<S
 /// then (among the rest) the members of an inject cycle. `(name, problem message, short reason)`.
 pub(crate) fn refusals(defs: &[PluginDef]) -> Vec<(String, String, String)> {
     let conflicts = check(defs);
+    let refused_names: std::collections::HashSet<&str> = conflicts.iter().map(|c| c.refused.as_str()).collect();
     let mut out: Vec<(String, String, String)> =
         conflicts.iter().map(|c| (c.refused.clone(), c.message(), c.reason())).collect();
-    let rest: Vec<&PluginDef> = defs.iter().filter(|d| !conflicts.iter().any(|c| c.refused == d.name)).collect();
+    let rest: Vec<&PluginDef> = defs.iter().filter(|d| !refused_names.contains(d.name.as_str())).collect();
     out.extend(cycles(&rest).into_iter().map(|c| (c.plugin.clone(), c.message(), c.reason())));
     out
 }

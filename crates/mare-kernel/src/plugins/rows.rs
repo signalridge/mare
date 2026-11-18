@@ -11,7 +11,9 @@
 //! the loader's group keys entries by id, so a refused row could stand in for the running one.
 //! Refusals are a separate list ([`Kernel::refused_definitions`], `prims.refused()`).
 
-use mlua::{Function, Lua, Table};
+use std::collections::{HashMap, HashSet};
+
+use mlua::{Function, Lua, Table, Value};
 
 use super::provide_check;
 use crate::{Kernel, KernelInner};
@@ -32,31 +34,39 @@ impl Kernel {
         };
         // refused statically: a second provider of a service, a member of an inject cycle
         let refused = provide_check::refusals(&defs);
+        let existing_problems: HashSet<String> = self.problems().into_iter().collect();
         for (_, msg, _) in &refused {
-            if !self.problems().contains(msg) {
+            if !existing_problems.contains(msg) {
                 self.add_problem(msg.clone());
             }
         }
+        let refused_names: HashSet<&str> = refused.iter().map(|(name, _, _)| name.as_str()).collect();
+        let cache = self.row_cache()?;
+        let failed = lua
+            .globals()
+            .get::<Option<Table>>("mare")?
+            .and_then(|m| m.get::<Option<Table>>("_plugin_failed").ok().flatten());
         // `plugins.<name>.enabled = false` turns a definition off; at startup the host leaves it
         // out of the definitions, but a config reload keeps the definitions and only re-reads the
         // config, so the row is disabled here (CK-2 checkpoint g)
         let config = self.config();
+        let plugins_cfg = config.get("plugins").and_then(|p| p.as_object());
         let off = |name: &str| {
-            config.get("plugins").and_then(|p| p.get(name)).and_then(|p| p.get("enabled")).and_then(|e| e.as_bool())
+            plugins_cfg.and_then(|p| p.get(name)).and_then(|p| p.get("enabled")).and_then(|e| e.as_bool())
                 == Some(false)
         };
         let rows = lua.create_table()?;
-        for d in defs.iter().filter(|d| !refused.iter().any(|(name, _, _)| *name == d.name)) {
+        for d in defs.iter().filter(|d| !refused_names.contains(d.name.as_str())) {
             let row = lua.create_table()?;
             row.set("id", d.name.as_str())?;
             row.set("name", d.name.as_str())?;
             // R2: an invalid option fails this plugin only (the old path's apply did the same):
             // the row is not started, the failure is recorded once, the other rows go on
-            let (config, print) = match self.row_state(d) {
+            let (config, print) = match self.row_state(d, &cache, failed.as_ref(), plugins_cfg) {
                 Ok(state) => state,
                 Err(e) => {
                     let msg = format!("plugin {} failed: {e}", d.name);
-                    if !self.problems().contains(&msg) {
+                    if !existing_problems.contains(&msg) {
                         tracing::warn!("{msg}");
                         self.add_problem(msg.clone());
                     }
@@ -83,12 +93,11 @@ impl Kernel {
         }
         // turned off by the config (`plugins.<name>.enabled = false`, a builtins profile): the
         // last definition read under each name, once
-        let mut seen: Vec<&str> = defs.iter().map(|d| d.name.as_str()).collect();
+        let mut seen: HashSet<&str> = defs.iter().map(|d| d.name.as_str()).collect();
         for d in declared.iter().rev() {
-            if seen.contains(&d.name.as_str()) {
+            if !seen.insert(d.name.as_str()) {
                 continue;
             }
-            seen.push(&d.name);
             let row = lua.create_table()?;
             row.set("id", d.name.as_str())?;
             row.set("name", d.name.as_str())?;
@@ -108,16 +117,17 @@ impl Kernel {
         // definitions, contracts and Lua tables included, was most of a dump's cost)
         let refused: Vec<(String, String, Option<String>, String)> = {
             let st = self.st();
+            let by_name: HashMap<&str, &crate::PluginDef> = st.defs.iter().map(|d| (d.name.as_str(), d)).collect();
             let mut refused = vec![];
             for (name, _, reason) in provide_check::refusals(&st.defs) {
-                let Some(d) = st.defs.iter().find(|d| d.name == name) else { continue };
+                let Some(d) = by_name.get(name.as_str()).copied() else { continue };
                 refused.push((d.name.clone(), d.source.origin.as_str().to_string(), path_of(&d.source.path), reason));
             }
             // a definition refused by the same-name rule (no `override = true`): declared but not
             // the effective one while a same-name definition runs. The kernel's problem carries the
             // full warning; `--dump` / `mare plugins` list it too (flip diagnostics, checklist §7.4)
             for d in st.declared.iter().filter(|d| !d.effective) {
-                let Some(kept) = st.defs.iter().find(|k| k.name == d.name) else { continue };
+                let Some(kept) = by_name.get(d.name.as_str()).copied() else { continue };
                 if kept.source.path.is_some() && kept.source.path == d.path {
                     continue;
                 }
@@ -253,8 +263,13 @@ impl Kernel {
     /// copy, so a rebuilt table would restart the plugin. A plugin whose new definition failed to
     /// load in a config reload ([`Self::prepare_changed_defs`]) is held: its row stays what the
     /// loader runs (old config, old fingerprint) while it still has that definition.
-    fn row_state(&self, d: &crate::PluginDef) -> mlua::Result<(Table, String)> {
-        let cache = self.row_cache()?;
+    fn row_state(
+        &self,
+        d: &crate::PluginDef,
+        cache: &Table,
+        failed: Option<&Table>,
+        plugins_cfg: Option<&serde_json::Map<String, serde_json::Value>>,
+    ) -> mlua::Result<(Table, String)> {
         let prev: Option<Table> = cache.get(d.name.as_str())?;
         let def_ptr = d.table.to_pointer() as usize as i64;
         if let Some(prev) = &prev
@@ -265,13 +280,21 @@ impl Kernel {
             }
             prev.set("held", false)?;
         }
-        let json = serde_json::to_string(&self.plugin_config_json(d)?).map_err(mlua::Error::external)?;
+        let merged = self.plugin_config_json_with(d, failed, plugins_cfg)?;
+        let empty = merged.as_object().is_some_and(|m| m.is_empty());
+        let json =
+            if empty { "{}".to_string() } else { serde_json::to_string(&merged).map_err(mlua::Error::external)? };
+        let lua = self.lua();
         let config: Table = match &prev {
             Some(p) if p.get::<Option<String>>("json")?.as_deref() == Some(json.as_str()) => p.get("config")?,
-            _ => self.plugin_config(d)?,
+            _ if empty => lua.create_table()?,
+            _ => match mare_shared::lua::config_to_lua(lua, &merged)? {
+                Value::Table(t) => t,
+                _ => lua.create_table()?,
+            },
         };
         let print = fingerprint(d);
-        let entry = self.lua().create_table()?;
+        let entry = lua.create_table()?;
         entry.set("json", json)?;
         entry.set("config", &config)?;
         entry.set("fingerprint", print.as_str())?;
@@ -373,5 +396,72 @@ impl Kernel {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{Kernel, Origin, PluginSource};
+    use mlua::{Lua, Table};
+
+    fn load_plugin(k: &Kernel, name: &str, code: &'static str) {
+        let src =
+            PluginSource { name_hint: name.to_string(), origin: Origin::User, path: None, code: Some(code.as_bytes()) };
+        let def = k.load_def(&src).unwrap();
+        k.st().defs.push(def);
+    }
+
+    #[test]
+    fn plugin_rows_reuses_unchanged_config_tables_and_merges_schema_defaults() {
+        let cfg = serde_json::json!({
+            "plugins": {
+                "with-schema": { "mode": "custom" },
+                "plain": { "flag": true }
+            }
+        });
+        let k = Kernel::new(Lua::new(), cfg).unwrap();
+        load_plugin(
+            &k,
+            "with-schema",
+            r#"return {
+                name = "with-schema",
+                config_schema = {
+                    mode = { type = "string", default = "auto" },
+                    count = { type = "integer", default = 3 },
+                },
+            }"#,
+        );
+        load_plugin(&k, "plain", r#"return { name = "plain" }"#);
+        load_plugin(&k, "empty", r#"return { name = "empty" }"#);
+
+        let rows1 = k.plugin_rows().unwrap();
+        let row1: Table = rows1.get(1).unwrap();
+        let row2: Table = rows1.get(2).unwrap();
+        let row3: Table = rows1.get(3).unwrap();
+        let c1: Table = row1.get("config").unwrap();
+        let c2: Table = row2.get("config").unwrap();
+        let c3: Table = row3.get("config").unwrap();
+        assert_eq!(c1.get::<String>("mode").unwrap(), "custom");
+        assert_eq!(c1.get::<i64>("count").unwrap(), 3);
+        assert!(c2.get::<bool>("flag").unwrap());
+        assert_eq!(c3.raw_len(), 0);
+
+        let rows2 = k.plugin_rows().unwrap();
+        let r1_again: Table = rows2.get(1).unwrap();
+        let c1_again: Table = r1_again.get("config").unwrap();
+        assert_eq!(c1.to_pointer(), c1_again.to_pointer(), "unchanged config keeps table identity");
+
+        k.set_config(serde_json::json!({
+            "plugins": {
+                "with-schema": { "mode": "updated" },
+                "plain": { "flag": true }
+            }
+        }));
+        let rows3 = k.plugin_rows().unwrap();
+        let r1_upd: Table = rows3.get(1).unwrap();
+        let c1_upd: Table = r1_upd.get("config").unwrap();
+        assert_ne!(c1.to_pointer(), c1_upd.to_pointer(), "changed config creates updated table");
+        assert_eq!(c1_upd.get::<String>("mode").unwrap(), "updated");
+        assert_eq!(c1_upd.get::<i64>("count").unwrap(), 3);
     }
 }

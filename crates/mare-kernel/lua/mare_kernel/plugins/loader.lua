@@ -27,15 +27,6 @@ end
 
 local MareLoader = cordis.class("MareLoader", L.Loader)
 
--- the row `name` was given as, for its origin
-local function rowOf(self, name)
-	for _, row in ipairs(self.root.data or {}) do
-		if row.name == name then
-			return row
-		end
-	end
-end
-
 -- Startup profile per plugin, like the old path's `plugin <name> (<origin>)`: the CPU time of the
 -- component's `apply` (os.clock; time other tasks ran while it awaited counts too). The component
 -- is the fresh table `component(name)` returns, so its `apply` is wrapped in place (its identity,
@@ -48,8 +39,8 @@ local function timed(self, c, name, record)
 	c.apply = function(...)
 		local t = os.clock()
 		local function done(...)
-			local row = rowOf(self, name)
-			record(string.format("plugin %s (%s)", name, row and row.origin or "builtin"), (os.clock() - t) * 1000)
+			local origin = self._origins and self._origins[name] or "builtin"
+			record(string.format("plugin %s (%s)", name, origin), (os.clock() - t) * 1000)
 			return ...
 		end
 		return done(apply(...))
@@ -117,6 +108,7 @@ local function disposed(host, fiber)
 	end
 end
 
+<<<<<<< HEAD
 -- Wait for every entry task and any in-flight descendant fiber belonging to an entry of this
 -- loader (e.g. `ctx:plugin(S)` whose `inject` became ready after another row provided it),
 -- looping until quiet because a settling child can wake another entry or child.
@@ -168,6 +160,49 @@ local function firstFailedChild(list)
 	end
 end
 
+-- If `rows` keeps every currently held row table (`rawequal` and same scalar/config fields) and
+-- only adds new unique-id rows, return the added rows so `apply_rows` avoids re-reconciling the
+-- settled prefix (e.g. startup phase 2 after builtins); otherwise return nil for a full `update`.
+local function additiveAdded(self, rows)
+	local oldData = self.root.data
+	if #oldData == 0 or not self._rowMeta then
+		return nil
+	end
+	local newById = {}
+	for _, row in ipairs(rows) do
+		if type(row) ~= "table" or type(row.id) ~= "string" or newById[row.id] ~= nil then
+			return nil
+		end
+		newById[row.id] = row
+	end
+	local oldIds = {}
+	for _, old in ipairs(oldData) do
+		if type(old) ~= "table" or type(old.id) ~= "string" then
+			return nil
+		end
+		local nxt = newById[old.id]
+		local meta = self._rowMeta[old.id]
+		if
+			not nxt
+			or not meta
+			or not rawequal(nxt, old)
+			or meta.disabled ~= old.disabled
+			or meta.config ~= old.config
+			or meta.config_error ~= old.config_error
+		then
+			return nil
+		end
+		oldIds[old.id] = true
+	end
+	local added = {}
+	for _, row in ipairs(rows) do
+		if not oldIds[row.id] then
+			added[#added + 1] = row
+		end
+	end
+	return added
+end
+
 -- The whole tree follows `rows`. Review A6 (dsh V25): the tree's own `await` only sees entries
 -- still in the store, so the cleanup of a removed entry may still run when it returns; a FAILED
 -- fiber is not retried by an update whose config did not change (upstream: a failed fiber
@@ -175,6 +210,23 @@ end
 -- failed fibers with their config.
 function MareLoader:apply_rows(rows)
 	return async(self, function()
+		local origins, meta = {}, {}
+		for _, row in ipairs(rows) do
+			if type(row) == "table" then
+				local key = row.name or row.id
+				if key ~= nil and row.origin ~= nil then
+					origins[key] = row.origin
+				end
+				if type(row.id) == "string" then
+					meta[row.id] = {
+						disabled = row.disabled,
+						config = row.config,
+						config_error = row.config_error,
+					}
+				end
+			end
+		end
+		self._origins = origins
 		local before = fibers(self)
 		-- failures from an earlier start or reload; one that fails now is not retried at once
 		local failedBefore = {}
@@ -183,11 +235,28 @@ function MareLoader:apply_rows(rows)
 				failedBefore[item.fiber] = true
 			end
 		end
-		self.root:update(rows):await()
+		local added = additiveAdded(self, rows)
+		if added ~= nil then
+			self.root.data = rows
+			if #added > 0 then
+				local tasks = {}
+				for _, row in ipairs(added) do
+					tasks[#tasks + 1] = self.root:create(row):catch(function(err)
+						self.ctx.logger:error(err)
+					end)
+				end
+				Future.all(self.ctx.host, tasks):await()
+			end
+		else
+			self.root:update(rows):await()
+		end
+		self._rowMeta = meta
 		settle(self)
-		for _, item in ipairs(before) do
-			if released(self, item.entry, item.fiber) then
-				disposed(self.ctx.host, item.fiber)
+		if added == nil then
+			for _, item in ipairs(before) do
+				if released(self, item.entry, item.fiber) then
+					disposed(self.ctx.host, item.fiber)
+				end
 			end
 		end
 		local retried = false
