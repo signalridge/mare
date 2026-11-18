@@ -750,4 +750,127 @@ mod tests {
         );
         up_task.abort();
     }
+
+    #[tokio::test]
+    async fn socks5_handles_ipv4_ipv6_bad_atyp_non_connect_and_denied_targets() {
+        async fn socks5_exchange(port: u16, req: &[u8]) -> [u8; 10] {
+            let mut s = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            s.write_all(&[5, 1, 0]).await.unwrap();
+            let mut greeting = [0u8; 2];
+            s.read_exact(&mut greeting).await.unwrap();
+            assert_eq!(greeting, [5, 0]);
+            s.write_all(req).await.unwrap();
+            let mut reply = [0u8; 10];
+            s.read_exact(&mut reply).await.unwrap();
+            reply
+        }
+
+        let policy = {
+            let lua = mlua::Lua::new();
+            let t: mlua::Table = lua.load(r#"return { allow = { "only.example" } }"#).eval().unwrap();
+            NetPolicy::from_lua(&t).unwrap()
+        };
+        let proxy = ProxyHandle::start_with(policy, None, None).unwrap();
+
+        // IPv4 target (93.184.216.34:80) -> denied by policy -> REP 0x02 (ruleset).
+        let r4 = socks5_exchange(proxy.port(), &[5, 1, 0, 1, 93, 184, 216, 34, 0, 80]).await;
+        assert_eq!(r4, [5, 2, 0, 1, 0, 0, 0, 0, 0, 0]);
+
+        // IPv6 target (2001:db8::1:80) -> denied by policy -> REP 0x02 (ruleset).
+        let r6 = socks5_exchange(
+            proxy.port(),
+            &[5, 1, 0, 4, 0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 80],
+        )
+        .await;
+        assert_eq!(r6, [5, 2, 0, 1, 0, 0, 0, 0, 0, 0]);
+
+        // Unsupported ATYP=9 -> REP 0x08 (address type not supported).
+        let r_atyp = socks5_exchange(proxy.port(), &[5, 1, 0, 9]).await;
+        assert_eq!(r_atyp, [5, 8, 0, 1, 0, 0, 0, 0, 0, 0]);
+
+        // Non-CONNECT CMD=2 (BIND) with domain ATYP=3 -> REP 0x07 (command not supported).
+        let mut bind_req = vec![5, 2, 0, 3, 12];
+        bind_req.extend_from_slice(b"only.example");
+        bind_req.extend_from_slice(&[0, 80]);
+        let r_cmd = socks5_exchange(proxy.port(), &bind_req).await;
+        assert_eq!(r_cmd, [5, 7, 0, 1, 0, 0, 0, 0, 0, 0]);
+
+        let denied_hosts: Vec<String> = proxy.denied().into_iter().map(|(h, _)| h).collect();
+        assert_eq!(denied_hosts, ["93.184.216.34", "2001:db8::1"]);
+    }
+
+    #[tokio::test]
+    async fn proxy_start_range_env_and_socks5_tunnel_forward() {
+        let policy = {
+            let lua = mlua::Lua::new();
+            let t: mlua::Table = lua.load(r#"return { allow = { "127.0.0.1" }, allow_local = true }"#).eval().unwrap();
+            NetPolicy::from_lua(&t).unwrap()
+        };
+
+        // Busy port inside a 1-port range returns AddrInUse; wider range succeeds on the next free port.
+        let occupied = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let busy_port = occupied.local_addr().unwrap().port();
+        let err = ProxyHandle::start_in(policy.clone(), Some((busy_port, busy_port)))
+            .err()
+            .expect("single occupied port must fail");
+        assert_eq!(err.kind(), std::io::ErrorKind::AddrInUse);
+
+        let proxy = if busy_port < u16::MAX - 5 {
+            ProxyHandle::start_in(policy, Some((busy_port, busy_port + 5))).unwrap()
+        } else {
+            ProxyHandle::start(policy).unwrap()
+        };
+        drop(occupied);
+
+        let env = proxy.env();
+        let expected_http = format!("http://127.0.0.1:{}", proxy.port());
+        let expected_socks = format!("socks5h://127.0.0.1:{}", proxy.port());
+        assert!(env.contains(&("HTTP_PROXY".to_string(), expected_http)));
+        assert!(env.contains(&("ALL_PROXY".to_string(), expected_socks)));
+        assert!(env.contains(&("NO_PROXY".to_string(), String::new())));
+
+        // Immediate EOF before first byte returns cleanly.
+        let eof_sock = TcpStream::connect(("127.0.0.1", proxy.port())).await.unwrap();
+        drop(eof_sock);
+
+        // Live loopback target succeeds over SOCKS5 CONNECT and tunnels bytes.
+        let target_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target_port = target_listener.local_addr().unwrap().port();
+        let target_task = tokio::spawn(async move {
+            if let Ok((mut s, _)) = target_listener.accept().await {
+                let mut buf = [0u8; 4];
+                if s.read_exact(&mut buf).await.is_ok() {
+                    let _ = s.write_all(&buf).await;
+                }
+            }
+        });
+
+        let mut s = TcpStream::connect(("127.0.0.1", proxy.port())).await.unwrap();
+        s.write_all(&[5, 1, 0]).await.unwrap();
+        let mut greeting = [0u8; 2];
+        s.read_exact(&mut greeting).await.unwrap();
+        assert_eq!(greeting, [5, 0]);
+        let [hi, lo] = target_port.to_be_bytes();
+        s.write_all(&[5, 1, 0, 1, 127, 0, 0, 1, hi, lo]).await.unwrap();
+        let mut reply = [0u8; 10];
+        s.read_exact(&mut reply).await.unwrap();
+        assert_eq!(reply, [5, 0, 0, 1, 0, 0, 0, 0, 0, 0]);
+        s.write_all(b"ping").await.unwrap();
+        let mut echoed = [0u8; 4];
+        s.read_exact(&mut echoed).await.unwrap();
+        assert_eq!(&echoed, b"ping");
+        target_task.abort();
+
+        // Closed port triggers REP 0x05 (connection refused).
+        let closed_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let closed_port = closed_listener.local_addr().unwrap().port();
+        drop(closed_listener);
+        let [chi, clo] = closed_port.to_be_bytes();
+        let mut s2 = TcpStream::connect(("127.0.0.1", proxy.port())).await.unwrap();
+        s2.write_all(&[5, 1, 0]).await.unwrap();
+        s2.read_exact(&mut greeting).await.unwrap();
+        s2.write_all(&[5, 1, 0, 1, 127, 0, 0, 1, chi, clo]).await.unwrap();
+        s2.read_exact(&mut reply).await.unwrap();
+        assert_eq!(reply, [5, 5, 0, 1, 0, 0, 0, 0, 0, 0]);
+    }
 }

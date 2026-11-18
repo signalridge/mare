@@ -668,3 +668,87 @@ async fn stalled_request_body_closes_connection_when_client_unread_large_respons
         })
         .await;
 }
+
+#[tokio::test]
+async fn ws_limits_trusted_hosts_accept_partial_and_bind_errors_return_nil_err() {
+    let local = tokio::task::LocalSet::new();
+    local
+        .run_until(async {
+            let lua = setup_lua();
+            for (expr, needle) in [
+                (
+                    "return mare.http.serve { token = false, ws_max_message_bytes = 0, handler = function() return nil end }",
+                    "ws_max_message_bytes",
+                ),
+                (
+                    "return mare.http.serve { token = false, ws_max_frame_bytes = 0, handler = function() return nil end }",
+                    "ws_max_frame_bytes",
+                ),
+                (
+                    "return mare.http.serve { token = false, trusted_hosts = { 'bad host' }, handler = function() return nil end }",
+                    "trusted_hosts",
+                ),
+                (
+                    "return mare.http.serve { token = false, accept_partial = { 'bogus_cap' }, handler = function() return nil end }",
+                    "bogus_cap",
+                ),
+            ] {
+                let (srv, err): (Option<mlua::AnyUserData>, Option<String>) =
+                    lua.load(expr).eval_async().await.unwrap();
+                assert!(srv.is_none(), "expected nil server for {expr}");
+                let err = err.expect("expected error string");
+                assert!(err.contains(needle), "expected {needle:?} in {err:?}");
+            }
+
+            // Occupy an ephemeral loopback port so mare.http.serve fails at bind.
+            let occupied = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = occupied.local_addr().unwrap().port();
+            let (srv, err): (Option<mlua::AnyUserData>, Option<String>) = lua
+                .load(format!(
+                    "return mare.http.serve {{ host = '127.0.0.1', port = {port}, token = false, handler = function() return nil end }}"
+                ))
+                .eval_async()
+                .await
+                .unwrap();
+            assert!(srv.is_none(), "expected bind failure when port is already bound");
+            assert!(err.is_some());
+            drop(occupied);
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn duplicate_and_non_utf8_host_headers_are_rejected() {
+    let local = tokio::task::LocalSet::new();
+    local
+        .run_until(async {
+            let lua = setup_lua();
+            let srv: mlua::AnyUserData = lua
+                .load("return assert(mare.http.serve { token = false, handler = function() return { status = 200 } end })")
+                .eval_async()
+                .await
+                .unwrap();
+            let addr: String = srv.call_method("addr", ()).unwrap();
+
+            let mut dup_stream = TcpStream::connect(&addr).await.unwrap();
+            let dup_req = format!("GET / HTTP/1.1\r\nHost: {addr}\r\nHost: {addr}\r\nConnection: close\r\n\r\n");
+            dup_stream.write_all(dup_req.as_bytes()).await.unwrap();
+            let mut dup_resp = String::new();
+            tokio::io::AsyncReadExt::read_to_string(&mut dup_stream, &mut dup_resp).await.unwrap();
+            assert!(dup_resp.starts_with("HTTP/1.1 400"), "expected 400 for duplicate Host: {dup_resp:?}");
+            assert!(dup_resp.contains("duplicate Host header"), "unexpected body: {dup_resp:?}");
+
+            let mut bad_stream = TcpStream::connect(&addr).await.unwrap();
+            let mut bad_req = b"GET / HTTP/1.1\r\nHost: ".to_vec();
+            bad_req.extend_from_slice(&[0xff, 0xfe]);
+            bad_req.extend_from_slice(b"\r\nConnection: close\r\n\r\n");
+            bad_stream.write_all(&bad_req).await.unwrap();
+            let mut bad_resp = String::new();
+            tokio::io::AsyncReadExt::read_to_string(&mut bad_stream, &mut bad_resp).await.unwrap();
+            assert!(bad_resp.starts_with("HTTP/1.1 403"), "expected 403 for non-UTF-8 Host: {bad_resp:?}");
+            assert!(bad_resp.contains("invalid Host header"), "unexpected body: {bad_resp:?}");
+
+            srv.call_async_method::<()>("close", ()).await.unwrap();
+        })
+        .await;
+}
