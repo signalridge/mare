@@ -164,6 +164,7 @@ return function(D)
 	local function create_stream_sink(model)
 		local native = mare.stream.coalescer()
 		local message_started = false
+		local pre_id = mare.crypto.random_hex(8)
 		local stream_message = {
 			role = "assistant",
 			provider = model and model.provider or nil,
@@ -172,10 +173,10 @@ return function(D)
 		local function emit_stream(ev)
 			if not message_started then
 				message_started = true
-				ctx.bus:emit("agent/message-start", { message = stream_message })
+				ctx.bus:emit("agent/message-start", { message = stream_message, id = pre_id })
 			end
 			ctx.bus:emit("agent/stream", ev)
-			ctx.bus:emit("agent/message-update", { message = stream_message, event = ev })
+			ctx.bus:emit("agent/message-update", { message = stream_message, event = ev, id = pre_id })
 		end
 		local function flush()
 			local ev = native:take_pending()
@@ -209,10 +210,17 @@ return function(D)
 		local function is_message_started()
 			return message_started
 		end
-		return sink, flush, is_message_started
+		local function get_id()
+			return pre_id
+		end
+		local function reset_id()
+			pre_id = mare.crypto.random_hex(8)
+			message_started = false
+		end
+		return sink, flush, is_message_started, get_id, reset_id
 	end
 
-	local function execute_request(S, req, request_lease, sink, flush)
+	local function execute_request(S, req, request_lease, sink, flush, reset_id)
 		-- request marker (SPEC §3.6 part four): a stable id, generated on the first submission
 		-- and reused by network retries (llm) and crash retries (resume); written durably
 		-- before the request is sent. Only the marker — never streamed partial replies.
@@ -237,9 +245,21 @@ return function(D)
 				== true
 			if not ok then
 				req.no_fallback = true
+			elseif reset_id then
+				reset_id()
 			end
 			return ok
 		end
+		local off_fallback = ctx:on("llm/fallback", function()
+			if reset_id then
+				reset_id()
+			end
+		end)
+		local _cleanup <close> = setmetatable({}, {
+			__close = function()
+				off_fallback()
+			end,
+		})
 		D.activity.request(req)
 		local msg = ctx.llm:stream(req, sink)
 		D.activity.settled()
@@ -273,7 +293,7 @@ return function(D)
 		return msg, rid
 	end
 
-	local function try_recover_response(S, msg, message_started)
+	local function try_recover_response(S, msg, message_started, message_id)
 		-- context overflow (pi/dsh/Codex/Kimi): drop the failed reply, run the staged
 		-- compaction (SPEC §5.5.1) and retry — at most `max_overflow_compactions` rounds in
 		-- a row, then stop with an error
@@ -286,7 +306,7 @@ return function(D)
 				local ok = K:run(nil, { cancel = S.token, reason = "overflow" })
 				if ok then
 					if message_started then
-						ctx.bus:emit("agent/message-end", { message = msg })
+						ctx.bus:emit("agent/message-end", { message = msg, id = message_id })
 					end
 					S.turns = S.turns - 1
 					return "retry"
@@ -329,7 +349,7 @@ return function(D)
 				})
 				S.turns = S.turns - 1
 				if message_started then
-					ctx.bus:emit("agent/message-end", { message = msg })
+					ctx.bus:emit("agent/message-end", { message = msg, id = message_id })
 				end
 				return "retry"
 			end
@@ -337,15 +357,101 @@ return function(D)
 		return "proceed"
 	end
 
-	local function handle_response_outcome(S, msg, rid, message_started)
+	local function collect_session_call_ids()
+		local used = {}
+		for _, m in ipairs(A.messages or {}) do
+			if m.role == "assistant" then
+				for _, b in ipairs(m.content or {}) do
+					if type(b) == "table" and b.type == "tool_call" and type(b.id) == "string" and b.id ~= "" then
+						used[b.id] = true
+					end
+				end
+			elseif m.role == "tool_result" and type(m.tool_call_id) == "string" and m.tool_call_id ~= "" then
+				used[m.tool_call_id] = true
+			end
+		end
+		for cid in pairs(A.tool_states or {}) do
+			if type(cid) == "string" and cid ~= "" then
+				used[cid] = true
+			end
+		end
+		local session = D.follow.session and D.follow.session()
+		if session and session.entries then
+			local ok, entries = pcall(session.entries, session)
+			if ok and type(entries) == "table" then
+				for _, e in ipairs(entries) do
+					if e.type == "tool_state" and type(e.call_id) == "string" and e.call_id ~= "" then
+						used[e.call_id] = true
+					elseif e.type == "message" and type(e.message) == "table" then
+						local m = e.message
+						if m.role == "assistant" then
+							for _, b in ipairs(m.content or {}) do
+								if
+									type(b) == "table"
+									and b.type == "tool_call"
+									and type(b.id) == "string"
+									and b.id ~= ""
+								then
+									used[b.id] = true
+								end
+							end
+						elseif
+							m.role == "tool_result"
+							and type(m.tool_call_id) == "string"
+							and m.tool_call_id ~= ""
+						then
+							used[m.tool_call_id] = true
+						end
+					end
+				end
+			end
+		end
+		return used
+	end
+
+	local function normalize_tool_call_ids(msg)
+		if type(msg) ~= "table" or msg.role ~= "assistant" or type(msg.content) ~= "table" then
+			return
+		end
+		local has_call = false
+		for _, b in ipairs(msg.content) do
+			if type(b) == "table" and b.type == "tool_call" then
+				has_call = true
+				break
+			end
+		end
+		if not has_call then
+			return
+		end
+		local used = collect_session_call_ids()
+		for _, b in ipairs(msg.content) do
+			if type(b) == "table" and b.type == "tool_call" then
+				local raw_id = b.id
+				if type(raw_id) ~= "string" or raw_id == "" or used[raw_id] then
+					if raw_id ~= nil and raw_id ~= "" and b.provider_call_id == nil then
+						b.provider_call_id = raw_id
+					end
+					local cand
+					repeat
+						cand = "call_" .. mare.crypto.random_hex(8)
+					until not used[cand]
+					b.id = cand
+				end
+				used[b.id] = true
+			end
+		end
+	end
+
+	local function handle_response_outcome(S, msg, rid, message_started, message_id)
 		-- an interrupted/failed response keeps what was streamed (marked interrupted, dsh);
 		-- one with nothing in it is not added to the history at all
 		local empty = #(msg.content or {}) == 0
 		if not (empty and (msg.stop_reason == "error" or msg.stop_reason == "aborted")) then
-			append(msg, { message_started = message_started })
+			normalize_tool_call_ids(msg)
+			append(msg, { message_started = message_started, id = message_id })
 		else
 			if message_started then
-				ctx.bus:emit("agent/message-end", { message = msg })
+				ctx.bus:emit("agent/message-end", { message = msg, id = message_id })
 			end
 			-- the request ended without a reply message: not a crash on the next resume
 			persist({ kind = "request-end", payload = { request_id = rid } })

@@ -31,6 +31,7 @@ return function(D)
 		if type(kind) ~= "string" then
 			return nil, "session record kind must be a string"
 		end
+		local ext_id
 		if opts ~= nil then
 			if type(opts) ~= "table" then
 				return nil, "session record options must be a table"
@@ -40,8 +41,13 @@ return function(D)
 					if type(value) ~= "string" then
 						return nil, "session identity must be strings"
 					end
+				elseif key == "id" then
+					if type(value) ~= "string" or value == "" then
+						return nil, "session record id must be a nonempty string"
+					end
+					ext_id = value
 				elseif (key ~= "persist" and key ~= "sync") or type(value) ~= "boolean" then
-					return nil, "session record options accept boolean persist/sync and string session_id/generation"
+					return nil, "session record options accept boolean persist/sync and string id/session_id/generation"
 				end
 			end
 			if
@@ -51,29 +57,52 @@ return function(D)
 				return nil, "stale session record owner"
 			end
 		end
+		if ext_id ~= nil then
+			if S.entries[ext_id] then
+				return nil, "duplicate session record id: " .. ext_id
+			end
+			if S.partial and S.path then
+				D.history.ensure_full()
+				if S.entries[ext_id] then
+					return nil, "duplicate session record id: " .. ext_id
+				end
+			end
+		end
 		-- approval records pass the unified redactor before they're written (SPEC §3.3.1)
 		if type(kind) == "string" and (kind:find("^permission/") or kind:find("^approval/")) then
 			data = mare.text.redact(data)
 		end
 		data = D.store.copy_from_tool(data)
-		local e = { type = "custom", kind = kind, data = data, at = S.leaf or false, timestamp = mare.task.now() }
-		if D.store.is_reserved_record_kind(kind) then
-			e.provenance = "session-host"
-		end
 		local owner = { id = S.id, generation = S.generation }
 		local sync = type(opts) == "table" and opts.sync == true
 		if sync and (D.disabled or S.readonly or S.unstable) then
 			return nil, "durable session writes are unavailable (disabled, read-only or unstable session)"
 		end
 		local persist = sync or S.file ~= nil or (type(opts) == "table" and opts.persist == true)
+		local committed_entry
 		local ok, err = D.store.run_host(function(valid)
 			if sync and (D.disabled or S.readonly or S.unstable) then
 				return nil, "durable session writes are unavailable (disabled, read-only or unstable session)"
 			end
+			if ext_id ~= nil and S.entries[ext_id] then
+				return nil, "duplicate session record id: " .. ext_id
+			end
+			local e = {
+				type = "custom",
+				kind = kind,
+				data = data,
+				id = ext_id,
+				at = S.leaf or false,
+				timestamp = mare.task.now(),
+			}
+			if D.store.is_reserved_record_kind(kind) then
+				e.provenance = "session-host"
+			end
+			committed_entry = e
 			return add(e, persist, sync, valid)
 		end, owner)
 		if ok and not S.preview then
-			ctx.bus:emit("session/entry", { entry = e })
+			ctx.bus:emit("session/entry", { entry = committed_entry })
 		end
 		return ok, err
 	end
@@ -318,6 +347,21 @@ return function(D)
 		if failure then
 			return failure
 		end
+		local ext_id = ev.id
+		if ext_id ~= nil then
+			if type(ext_id) ~= "string" or ext_id == "" then
+				return write_failure("entry id must be a nonempty string")
+			end
+			if S.entries[ext_id] then
+				return write_failure("duplicate entry id: " .. ext_id)
+			end
+			if S.partial and S.path then
+				D.history.ensure_full()
+				if S.entries[ext_id] then
+					return write_failure("duplicate entry id: " .. ext_id)
+				end
+			end
+		end
 		-- Save the effective initial settings before the first prompt, including the
 		-- root used by /undo all. Later defaults may change outside this branch.
 		if not S.initial_model_recorded then
@@ -337,7 +381,10 @@ return function(D)
 			end
 			S.initial_model_recorded = recorded
 		end
-		local id = new_id()
+		local id = ext_id or new_id()
+		if S.entries[id] then
+			return write_failure("duplicate entry id: " .. id)
+		end
 		local e = {
 			type = "message",
 			id = id,

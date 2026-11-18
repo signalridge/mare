@@ -706,3 +706,109 @@ async fn abort_turn_cancels_only_the_named_active_turn() {
     })
     .await
 }
+
+#[tokio::test]
+async fn duplicate_provider_call_ids_are_rewritten_and_kept_as_provider_call_id() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().build().await;
+        expose(&h);
+        let report: serde_json::Value = eval::<String>(
+            &h,
+            r#"
+            T:register("probe_tool", {
+                description = "probe tool",
+                side_effect = "read",
+                idempotent = true,
+                parameters = { type = "object", properties = { step = { type = "integer" } } },
+                execute = function(args)
+                    return { content = { { type = "text", text = "ok-" .. tostring(args.step) } } }
+                end,
+            })
+            local llm = C.cordis:get("llm")
+            local turn = 0
+            llm:register_provider({
+                name = "dup-call-id-probe",
+                is_configured = function() return true end,
+                models = { { id = "m1", name = "m1", context_window = 128000, max_output = 4096 } },
+                stream = function(req, sink)
+                    turn = turn + 1
+                    if turn == 1 then
+                        return {
+                            role = "assistant",
+                            content = { { type = "tool_call", id = "dup_call", name = "probe_tool", arguments = { step = 1 } } },
+                            stop_reason = "tool_use",
+                            usage = { input = 5, output = 2 },
+                        }
+                    elseif turn == 2 then
+                        return {
+                            role = "assistant",
+                            content = {
+                                { type = "tool_call", id = "dup_call", name = "probe_tool", arguments = { step = 2 } },
+                                { type = "tool_call", id = "dup_call", name = "probe_tool", arguments = { step = 3 } },
+                            },
+                            stop_reason = "tool_use",
+                            usage = { input = 5, output = 2 },
+                        }
+                    else
+                        return {
+                            role = "assistant",
+                            content = { { type = "text", text = "done" } },
+                            stop_reason = "stop",
+                            usage = { input = 5, output = 2 },
+                        }
+                    end
+                end,
+            })
+            llm:set_model("dup-call-id-probe/m1")
+            local res = A:prompt("go")
+            assert(res and not res.error, tostring(res and res.error))
+            return mare.json.encode({
+                messages = A:messages(),
+                path = C.cordis:get("session"):info().path,
+            })
+        "#,
+        )
+        .await
+        .parse()
+        .unwrap();
+        h.shutdown().await;
+
+        let msgs = report["messages"].as_array().unwrap();
+        let calls: Vec<_> = msgs
+            .iter()
+            .filter(|m| m["role"] == "assistant")
+            .flat_map(|m| m["content"].as_array().unwrap().iter())
+            .filter(|b| b["type"] == "tool_call")
+            .collect();
+        assert_eq!(calls.len(), 3, "{calls:?}");
+        let id1 = calls[0]["id"].as_str().unwrap();
+        let id2 = calls[1]["id"].as_str().unwrap();
+        let id3 = calls[2]["id"].as_str().unwrap();
+        assert_eq!(id1, "dup_call");
+        assert!(calls[0].get("provider_call_id").is_none() || calls[0]["provider_call_id"].is_null());
+        assert_ne!(id2, "dup_call");
+        assert_ne!(id3, "dup_call");
+        assert_ne!(id2, id3);
+        assert_eq!(calls[1]["provider_call_id"], "dup_call");
+        assert_eq!(calls[2]["provider_call_id"], "dup_call");
+
+        let results: Vec<_> = msgs
+            .iter()
+            .filter(|m| m["role"] == "tool_result")
+            .map(|m| m["tool_call_id"].as_str().unwrap())
+            .collect();
+        assert_eq!(results, vec![id1, id2, id3], "tool_results match rewritten call_ids");
+
+        let entries = mare_store::read_entries(std::path::Path::new(report["path"].as_str().unwrap())).unwrap();
+        let disk_calls: Vec<_> = entries
+            .iter()
+            .filter(|e| e["type"] == "message" && e["message"]["role"] == "assistant")
+            .flat_map(|e| e["message"]["content"].as_array().unwrap().iter())
+            .filter(|b| b["type"] == "tool_call")
+            .collect();
+        assert_eq!(disk_calls[1]["provider_call_id"], "dup_call");
+        assert_eq!(disk_calls[2]["provider_call_id"], "dup_call");
+    })
+    .await
+}

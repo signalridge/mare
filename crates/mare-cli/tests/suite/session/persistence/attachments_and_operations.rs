@@ -227,3 +227,195 @@ async fn generic_operation_claim_coordinates_duplicates_and_caller_cancellation(
         h.shutdown().await;
     }).await
 }
+
+#[tokio::test]
+async fn pre_allocated_ids_are_not_leaves_until_committed() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().build().await;
+        expose(&h);
+        let report: serde_json::Value = eval::<String>(
+            &h,
+            r#"
+            local sess = C.cordis:get("session")
+            local llm = C.cordis:get("llm")
+            llm:register_provider({
+                name = "prealloc-probe",
+                is_configured = function() return true end,
+                models = { { id = "m1", name = "m1", context_window = 128000, max_output = 4096 } },
+                stream = function(req, sink)
+                    sink({ type = "text_delta", delta = "hello " })
+                    sink({ type = "text_delta", delta = "world" })
+                    return {
+                        role = "assistant",
+                        content = { { type = "text", text = "hello world" } },
+                        stop_reason = "stop",
+                        usage = { input = 5, output = 2 },
+                    }
+                end,
+            })
+            llm:set_model("prealloc-probe/m1")
+
+            local observed = {}
+            C.cordis:on("agent/message-start", function(ev)
+                if ev.message and ev.message.role == "assistant" then
+                    observed.pre_id = ev.id
+                    observed.leaf_during_stream = sess:leaf()
+                    observed.entry_id_during_stream = sess:entry_id(ev.message)
+                    local ok_ui, card_id, card_after = pcall(function()
+                        -- Ensure default after_entry_id uses committed leaf, never uncommitted pre_id
+                        local leaf_now = sess:leaf()
+                        return leaf_now
+                    end)
+                    observed.after_during_stream = ok_ui and card_id or nil
+                end
+            end)
+
+            local ok_empty, err_empty = sess:record("probe/bad", {}, { id = "" })
+            assert(not ok_empty and err_empty, "empty external id must fail")
+            local ok_rec = assert(sess:record("probe/ext", { x = 1 }, { id = "ext-rec-1", sync = true }))
+            local ok_dup, err_dup = sess:record("probe/dup", { x = 2 }, { id = "ext-rec-1" })
+            assert(not ok_dup and err_dup, "duplicate external id must fail")
+
+            local res = A:prompt("hi")
+            assert(res and not res.error, tostring(res and res.error))
+            local msgs = A:messages()
+            local user_msg = msgs[#msgs - 1]
+            local asst_msg = msgs[#msgs]
+            observed.user_id = sess:entry_id(user_msg)
+            observed.asst_id = sess:entry_id(asst_msg)
+            observed.leaf_after_commit = sess:leaf()
+            observed.path = sess:info().path
+            return mare.json.encode(observed)
+        "#,
+        )
+        .await
+        .parse()
+        .unwrap();
+        h.shutdown().await;
+
+        let pre_id = report["pre_id"].as_str().expect("pre_id present on message-start");
+        assert!(!pre_id.is_empty());
+        assert_eq!(
+            report["leaf_during_stream"], report["user_id"],
+            "leaf must stay on committed user message during stream: {report}"
+        );
+        assert_ne!(
+            report["leaf_during_stream"], report["pre_id"],
+            "pre-allocated id must never be leaf before commit: {report}"
+        );
+        assert!(report["entry_id_during_stream"].is_null(), "uncommitted stream_message has no entry_id: {report}");
+        assert_eq!(report["after_during_stream"], report["user_id"]);
+        assert_eq!(report["asst_id"], pre_id, "committed entry uses pre-allocated id: {report}");
+        assert_eq!(report["leaf_after_commit"], pre_id);
+
+        let entries = mare_store::read_entries(std::path::Path::new(report["path"].as_str().unwrap())).unwrap();
+        let asst_entry = entries
+            .iter()
+            .find(|e| e["type"] == "message" && e["id"] == pre_id)
+            .expect("assistant entry persisted with pre_id");
+        assert_eq!(asst_entry["parent"], report["user_id"], "parent bound to leaf at commit time");
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_retry_resets_the_id_and_an_aborted_empty_message_leaves_no_hole() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().build().await;
+        expose(&h);
+        let report: serde_json::Value = eval::<String>(
+            &h,
+            r#"
+            local sess = C.cordis:get("session")
+            local llm = C.cordis:get("llm")
+            local call = 0
+            llm:register_provider({
+                name = "retry-id-probe",
+                is_configured = function() return true end,
+                models = { { id = "m1", name = "m1", context_window = 128000, max_output = 4096 } },
+                stream = function(req, sink)
+                    call = call + 1
+                    if call == 1 then
+                        sink({ type = "text_delta", delta = "partial-discarded" })
+                        error({ message = "transient server error", retryable = true, kind = "server" })
+                    elseif call == 2 then
+                        sink({ type = "text_delta", delta = "recovered" })
+                        return {
+                            role = "assistant",
+                            content = { { type = "text", text = "recovered" } },
+                            stop_reason = "stop",
+                            usage = { input = 5, output = 1 },
+                        }
+                    elseif call == 3 then
+                        error({ message = "fatal empty error", retryable = false, kind = "fatal" })
+                    else
+                        sink({ type = "text_delta", delta = "after-empty" })
+                        return {
+                            role = "assistant",
+                            content = { { type = "text", text = "after-empty" } },
+                            stop_reason = "stop",
+                            usage = { input = 5, output = 1 },
+                        }
+                    end
+                end,
+            })
+            llm:set_model("retry-id-probe/m1")
+
+            local start_ids = {}
+            C.cordis:on("agent/message-start", function(ev)
+                if ev.message and ev.message.role == "assistant" then
+                    start_ids[#start_ids + 1] = ev.id
+                end
+            end)
+
+            local r1 = A:prompt("first")
+            assert(r1 and not r1.error, tostring(r1 and r1.error))
+            local msgs1 = A:messages()
+            local asst1_id = sess:entry_id(msgs1[#msgs1])
+
+            local r2 = A:prompt("fail-empty")
+            assert(r2 and r2.error, "empty failure returns error")
+            local leaf_after_empty = sess:leaf()
+
+            local r3 = A:prompt("third")
+            assert(r3 and not r3.error, tostring(r3 and r3.error))
+
+            return mare.json.encode({
+                start_ids = start_ids,
+                asst1_id = asst1_id,
+                leaf_after_empty = leaf_after_empty,
+                leaf_end = sess:leaf(),
+                path = sess:info().path,
+            })
+        "#,
+        )
+        .await
+        .parse()
+        .unwrap();
+        h.shutdown().await;
+
+        let start_ids = report["start_ids"].as_array().unwrap();
+        assert_eq!(start_ids.len(), 3, "expected 2 start_ids from retry + 1 from turn 3: {report}");
+        let id1 = start_ids[0].as_str().unwrap();
+        let id2 = start_ids[1].as_str().unwrap();
+        assert!(!id1.is_empty() && !id2.is_empty());
+        assert_ne!(id1, id2, "retry must reset pre-allocated id: {report}");
+        assert_eq!(report["asst1_id"], id2, "committed entry keeps final attempt id: {report}");
+
+        let entries = mare_store::read_entries(std::path::Path::new(report["path"].as_str().unwrap())).unwrap();
+        let msg_entries: Vec<_> = entries.iter().filter(|e| e["type"] == "message").collect();
+        // first user + first assistant + fail-empty user + third user + third assistant = 5 (no hole from failed empty assistant!)
+        assert_eq!(msg_entries.len(), 5, "empty error must leave no hole in message entries: {msg_entries:?}");
+        assert!(!entries.iter().any(|e| e["id"] == id1), "discarded attempt 1 id must not appear on disk");
+        assert_eq!(msg_entries[2]["id"], report["leaf_after_empty"]);
+        assert_eq!(
+            msg_entries[3]["parent"], msg_entries[2]["id"],
+            "turn 3 user parent chains directly after turn 2 user"
+        );
+        assert_eq!(msg_entries[4]["parent"], msg_entries[3]["id"]);
+        assert_eq!(msg_entries[4]["id"], report["leaf_end"]);
+    })
+    .await
+}

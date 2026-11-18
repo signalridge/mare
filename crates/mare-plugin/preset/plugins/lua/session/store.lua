@@ -384,6 +384,18 @@ return function(D)
 			return nil, proj_err
 		end
 		entries = projected
+		local seen_ids = {}
+		for _, entry in ipairs(entries) do
+			if entry.id ~= nil then
+				if type(entry.id) ~= "string" or entry.id == "" then
+					return nil, "entry id must be a nonempty string"
+				end
+				if seen_ids[entry.id] or S.entries[entry.id] then
+					return nil, "duplicate entry id: " .. entry.id
+				end
+				seen_ids[entry.id] = true
+			end
+		end
 		local failure = poison_reason()
 		if failure then
 			return nil, failure

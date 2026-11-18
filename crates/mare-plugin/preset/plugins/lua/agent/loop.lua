@@ -161,12 +161,12 @@ return function(D)
 			if not req then
 				break
 			end
-			local sink, flush, is_message_started = request.create_stream_sink(req.model)
-			local msg, rid = request.execute_request(S, req, request_lease, sink, flush)
-			if request.try_recover_response(S, msg, is_message_started()) == "retry" then
+			local sink, flush, is_message_started, get_id, reset_id = request.create_stream_sink(req.model)
+			local msg, rid = request.execute_request(S, req, request_lease, sink, flush, reset_id)
+			if request.try_recover_response(S, msg, is_message_started(), get_id()) == "retry" then
 				goto continue
 			end
-			local action, truncated = request.handle_response_outcome(S, msg, rid, is_message_started())
+			local action, truncated = request.handle_response_outcome(S, msg, rid, is_message_started(), get_id())
 			if action == "break" then
 				break
 			elseif action == "continue" then

@@ -9,7 +9,7 @@ local SessionService = {}
 ---@async
 ---@param kind string
 ---@param data table
----@param opts? {persist?: boolean, sync?: boolean, session_id?: string, generation?: string}
+---@param opts? {id?: string, persist?: boolean, sync?: boolean, session_id?: string, generation?: string}
 ---@return boolean|nil, string? err
 function SessionService:record(kind, data, opts) end
 ---@param kind string

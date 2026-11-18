@@ -66,16 +66,30 @@ return function(D)
 			D.store.warn_lossy_utf8(header_lossy)
 			file:append({ type = "state", state = "running", timestamp = mare.task.now() }, { sync = true })
 			local last
+			local seen = {}
 			local h = { path = path, id = id }
 			function h.append(entry, opts)
 				entry = D.store.copy_from_tool(entry)
 				local sync = (opts and opts.sync) or entry.type == "message"
 				return D.store.run_host(function()
-					entry.id = entry.id or mare.crypto.random_hex(8)
+					if entry.id ~= nil then
+						assert(
+							type(entry.id) == "string" and entry.id ~= "",
+							"child entry id must be a nonempty string"
+						)
+						assert(not seen[entry.id], "duplicate child entry id: " .. entry.id)
+					else
+						local eid
+						repeat
+							eid = mare.crypto.random_hex(8)
+						until not seen[eid]
+						entry.id = eid
+					end
 					entry.parent = entry.parent == nil and last or entry.parent
 					entry.timestamp = entry.timestamp or mare.task.now()
 					local _, lossy = file:append(entry, { sync = sync })
 					D.store.warn_lossy_utf8(lossy)
+					seen[entry.id] = true
 					last = entry.id
 				end)
 			end

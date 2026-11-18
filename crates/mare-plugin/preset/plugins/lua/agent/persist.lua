@@ -88,6 +88,7 @@ return function(D)
 		local skip_init_q = already_quarantined_initial_model or nil
 		if rec.kind == "message" then
 			r = ctx.bus:bail("agent/persist", {
+				id = rec.id,
 				message = rec.msg,
 				durable = durable or nil,
 				_session_owner = record_owner,
@@ -263,9 +264,10 @@ return function(D)
 		end
 		local held <close> = hold_write()
 		local record_owner = owner()
+		local id = (opts and opts.id) or mare.crypto.random_hex(8)
 		-- a failed write doesn't stop pure conversation, but no tool runs until the missing
 		-- records are written again (checked in run_tool)
-		local saved = persist({ kind = "message", msg = msg }, record_owner)
+		local saved = persist({ kind = "message", id = id, msg = msg }, record_owner)
 		if not same_owner(record_owner, owner()) then
 			return nil, "session changed while a message was being persisted", false
 		end
@@ -275,10 +277,10 @@ return function(D)
 			table.insert(A.run_msgs, msg)
 		end
 		if not (opts and opts.message_started) then
-			ctx.bus:emit("agent/message-start", { message = msg })
+			ctx.bus:emit("agent/message-start", { message = msg, id = id })
 		end
-		ctx.bus:emit("agent/message", { message = msg })
-		ctx.bus:emit("agent/message-end", { message = msg })
+		ctx.bus:emit("agent/message", { message = msg, entry_id = saved and id or nil })
+		ctx.bus:emit("agent/message-end", { message = msg, id = id })
 		return true, nil, saved == true
 	end
 
