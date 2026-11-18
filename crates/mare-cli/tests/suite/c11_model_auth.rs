@@ -3,21 +3,33 @@ use crate::common::*;
 use serde_json::{Value, json};
 
 fn rpc_login_client(root: &std::path::Path) -> crate::common::rpc::RpcClient {
+    rpc_login_client_with_key(root, None)
+}
+
+/// `openai_key`: `None` removes OPENAI_API_KEY from the child's environment, `Some(v)` sets it.
+fn rpc_login_client_with_key(root: &std::path::Path, openai_key: Option<&str>) -> crate::common::rpc::RpcClient {
     use std::collections::BTreeMap;
 
     let home = root.join("home");
     std::fs::create_dir_all(home.join("config")).unwrap();
     let script = root.join("faux.json");
     std::fs::write(&script, "[]").unwrap();
-    let env = BTreeMap::from([
+    let mut env = BTreeMap::from([
         ("MARE_HOME".to_string(), home.display().to_string()),
         ("MARE_FAUX_SCRIPT".to_string(), script.display().to_string()),
     ]);
+    let removed: &[&str] = match openai_key {
+        Some(v) => {
+            env.insert("OPENAI_API_KEY".to_string(), v.to_string());
+            &[]
+        }
+        None => &["OPENAI_API_KEY"],
+    };
     crate::common::rpc::RpcClient::spawn_with_env_removed(
         &["--rpc", "--peer", "--yolo", "--model", "faux/echo"],
         &env,
         root,
-        &["OPENAI_API_KEY"],
+        removed,
     )
 }
 
@@ -41,6 +53,21 @@ fn rpc_login_without_a_ui_or_key_is_refused_with_needs_ui() {
     let error = client.call_err("llm.login", json!({ "provider": "openai", "method": "api_key" }));
     assert_eq!(error["data"]["code"], "llm.needs_ui", "{error}");
     assert_eq!(rpc_openai_provider(&mut client)["logged_in"], false);
+    assert!(!root.path().join("home/config/auth.json").exists(), "refused login wrote auth.json");
+    client.shutdown_and_wait();
+}
+
+/// An empty OPENAI_API_KEY is unset (api_key ignores it too; Codex login/src/auth/manager.rs:1053-1057
+/// drops empty values): openai is not configured and a key-less login needs a UI.
+#[test]
+fn rpc_empty_openai_api_key_is_not_configured_and_login_needs_ui() {
+    let root = tempfile::tempdir().unwrap();
+    let mut client = rpc_login_client_with_key(root.path(), Some(""));
+    client.call("initialize", json!({}));
+
+    assert_eq!(rpc_openai_provider(&mut client)["logged_in"], false, "an empty key counts as configured");
+    let error = client.call_err("llm.login", json!({ "provider": "openai", "method": "api_key" }));
+    assert_eq!(error["data"]["code"], "llm.needs_ui", "{error}");
     assert!(!root.path().join("home/config/auth.json").exists(), "refused login wrote auth.json");
     client.shutdown_and_wait();
 }

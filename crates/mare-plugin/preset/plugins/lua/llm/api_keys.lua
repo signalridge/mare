@@ -218,14 +218,14 @@ return function(D)
 			return not (key_cache[name] and key_cache[name].key == false)
 		end
 		if is_env_name(k) then
-			if mare.env(k) then
+			if (mare.env(k) or "") ~= "" then
 				return true
 			end
 		elseif type(k) == "string" and k ~= "" then
 			return true
 		end
 		for _, e in ipairs(envs or {}) do
-			if mare.env(e) then
+			if (mare.env(e) or "") ~= "" then -- an empty variable is unset, as api_key reads it
 				return true
 			end
 		end
