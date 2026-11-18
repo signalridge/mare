@@ -8,6 +8,7 @@ use crate::common::*;
 use serde_json::{Value, json};
 
 mod acp;
+mod acp_load;
 mod doctor;
 mod errors_and_themes;
 mod headless;

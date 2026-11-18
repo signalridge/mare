@@ -45,8 +45,9 @@ The server implements these messages:
 
 | Message | Kind | Behavior |
 |---|---|---|
-| `initialize` | request | Echoes the client's protocol version; advertises HTTP MCP, image and embedded-context prompts, and session list, resume and close. |
+| `initialize` | request | Echoes the client's protocol version; advertises HTTP MCP, image and embedded-context prompts, `loadSession`, and session list, resume and close. |
 | `session/new` | request | Starts a new mare session in the `cwd` the client sends and returns its id. |
+| `session/load` | request | Reopens a saved, inactive session in its original `cwd` and replays its history via `session/update` before responding. |
 | `session/resume` | request | Reopens a saved, inactive session in its original `cwd`. |
 | `session/list` | request | Lists saved, inactive sessions, optionally filtered by `cwd`. |
 | `session/close` | request | Closes an active session. |
@@ -57,7 +58,7 @@ The server implements these messages:
 
 Each `session/new` creates a separate mare host for the given `cwd`, so several sessions in different folders can run side by side. Project trust is decided per session folder from the saved decision (see [Permissions](../use/permissions.md)). ACP does not prompt for project trust, so only a recorded decision (or `MARE_TRUST_DEFAULT`) counts. Until a folder is trusted, its project plugins, skills and prompts do not load. Record a decision once with `mare trust` in that folder.
 
-The `mcpServers` supplied with `session/new` or `session/resume` are accepted for HTTP(S) and stdio transports; stdio commands must be absolute paths. SSE transport is not supported. See [MCP](../use/mcp.md) for mare's own MCP configuration.
+The `mcpServers` supplied with `session/new`, `session/load`, or `session/resume` are accepted for HTTP(S) and stdio transports; stdio commands must be absolute paths. SSE transport is not supported. See [MCP](../use/mcp.md) for mare's own MCP configuration.
 
 ### Prompts
 
@@ -91,8 +92,7 @@ The `kind` of a tool call is `read` for `read`, `edit` for `write`, `edit` and `
 ## Limitations
 
 - **No session modes.** The server does not advertise ACP session modes and does not implement `session/set_mode`.
-- **No `session/load`.** The server does not advertise `loadSession`; saved sessions can be reopened with `session/resume` (see [Sessions](../use/sessions.md)).
-- **No additional directories.** A nonempty `additionalDirectories` is refused by `session/new` and `session/resume`.
+- **No additional directories.** A nonempty `additionalDirectories` is refused by `session/new`, `session/load`, and `session/resume`.
 - **No audio prompts.** Audio blocks and embedded binary resources are refused.
 - **No client file or terminal methods.** mare reads and writes files and runs commands itself. It does not call the editor's `fs/*` or `terminal/*` methods.
 - **No authentication step.** `initialize` returns no auth methods.

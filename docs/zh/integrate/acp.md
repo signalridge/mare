@@ -45,8 +45,9 @@ ACP 客户端把智能体作为子进程启动，并通过它的标准输入和�
 
 | 消息 | 类型 | 行为 |
 |---|---|---|
-| `initialize` | 请求 | 回显客户端的协议版本；声明 HTTP MCP、图片和嵌入上下文提示词，以及会话列表、恢复和关闭能力。 |
+| `initialize` | 请求 | 回显客户端的协议版本；声明 HTTP MCP、图片和嵌入上下文提示词、`loadSession`，以及会话列表、恢复和关闭能力。 |
 | `session/new` | 请求 | 在客户端发送的 `cwd` 中启动一个新的 mare 会话并返回其 id。 |
+| `session/load` | 请求 | 在原来的 `cwd` 中重新打开已保存且未活动的会话，并在返回前通过 `session/update` 回放历史。 |
 | `session/resume` | 请求 | 在原来的 `cwd` 中重新打开已保存且未活动的会话。 |
 | `session/list` | 请求 | 列出已保存且未活动的会话，可按 `cwd` 筛选。 |
 | `session/close` | 请求 | 关闭活动会话。 |
@@ -57,7 +58,7 @@ ACP 客户端把智能体作为子进程启动，并通过它的标准输入和�
 
 每个 `session/new` 都会为给定的 `cwd` 创建单独的 mare 宿主，所以不同文件夹中的多个会话可以并行运行。项目信任按会话所在文件夹，根据已保存的决定来判定（见[权限](../use/permissions.md)）。ACP 不会询问项目信任，因此只有已记录的决定（或 `MARE_TRUST_DEFAULT`）才算数。在文件夹受信任之前，它的项目插件、技能和提示词都不会加载。在该文件夹中运行一次 `mare trust` 即可记录决定。
 
-`session/new` 或 `session/resume` 中提供的 `mcpServers` 接受 HTTP(S) 和 stdio 传输；stdio 命令必须使用绝对路径。不支持 SSE 传输。mare 自身的 MCP 配置见 [MCP](../use/mcp.md)。
+`session/new`、`session/load` 或 `session/resume` 中提供的 `mcpServers` 接受 HTTP(S) 和 stdio 传输；stdio 命令必须使用绝对路径。不支持 SSE 传输。mare 自身的 MCP 配置见 [MCP](../use/mcp.md)。
 
 ### 提示词
 
@@ -91,8 +92,7 @@ provider 错误和持久化失败会作为 JSON-RPC 内部错误返回，绝不�
 ## 局限
 
 - **没有会话模式。** 服务器不声明 ACP 会话模式，也不实现 `session/set_mode`。
-- **没有 `session/load`。** 服务器不声明 `loadSession`；已保存的会话可以通过 `session/resume` 重新打开（见[会话](../use/sessions.md)）。
-- **没有额外目录。** `session/new` 和 `session/resume` 会拒绝非空的 `additionalDirectories`。
+- **没有额外目录。** `session/new`、`session/load` 和 `session/resume` 会拒绝非空的 `additionalDirectories`。
 - **没有音频提示词。** 音频块和嵌入的二进制资源会被拒绝。
 - **没有客户端的文件或终端方法。** mare 自己读写文件并运行命令。它不会调用编辑器的 `fs/*` 或 `terminal/*` 方法。
 - **没有认证步骤。** `initialize` 不返回认证方式。

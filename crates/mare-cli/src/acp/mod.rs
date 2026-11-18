@@ -13,11 +13,11 @@ use std::sync::Arc;
 use agent_client_protocol::v1::schema::{
     AgentCapabilities, AuthenticateRequest, AuthenticateResponse, CancelNotification, CloseSessionRequest,
     CloseSessionResponse, Implementation, InitializeRequest, InitializeResponse, ListSessionsRequest,
-    ListSessionsResponse, McpCapabilities, McpServer, NewSessionRequest, NewSessionResponse, PromptCapabilities,
-    PromptRequest, PromptResponse, ResumeSessionRequest, ResumeSessionResponse, SessionCapabilities,
-    SessionCloseCapabilities, SessionConfigOption, SessionConfigOptionValue, SessionListCapabilities,
-    SessionNotification, SessionResumeCapabilities, SetSessionConfigOptionRequest, SetSessionConfigOptionResponse,
-    StopReason,
+    ListSessionsResponse, LoadSessionRequest, LoadSessionResponse, McpCapabilities, McpServer, NewSessionRequest,
+    NewSessionResponse, PromptCapabilities, PromptRequest, PromptResponse, ResumeSessionRequest, ResumeSessionResponse,
+    SessionCapabilities, SessionCloseCapabilities, SessionConfigOption, SessionConfigOptionValue,
+    SessionListCapabilities, SessionNotification, SessionResumeCapabilities, SetSessionConfigOptionRequest,
+    SetSessionConfigOptionResponse, StopReason,
 };
 use agent_client_protocol::v1::{ConnectionTo, Responder};
 use agent_client_protocol::{Agent, Client, JsonRpcResponse, Stdio};
@@ -30,8 +30,8 @@ use mare_host::{Host, HostOptions};
 use mare_shared::ui::Mode;
 
 use helpers::{
-    config_options, extract_prompt, find_session, image_refusal, list_sessions, resolve_cwd, same_directory,
-    set_config_option, translate_mcp_servers,
+    config_options, extract_prompt, find_session, image_refusal, list_sessions, messages_to_updates, resolve_cwd,
+    same_directory, set_config_option, translate_mcp_servers,
 };
 use turns::{PROMPT_DRAIN_TIMEOUT, TurnCancels, close_until_confirmed, drain_prompt_forwarder, spawn_prompt_forwarder};
 
@@ -49,6 +49,11 @@ impl AcpErr {
     }
 }
 
+struct RestoredSession {
+    config_options: Vec<SessionConfigOption>,
+    updates: Vec<J>,
+}
+
 enum Req {
     NewSession {
         cwd: PathBuf,
@@ -57,13 +62,14 @@ enum Req {
         conn: ConnectionTo<Client>,
         reply: oneshot::Sender<Result<(String, Vec<SessionConfigOption>), AcpErr>>,
     },
-    ResumeSession {
+    RestoreSession {
         session_id: String,
         cwd: PathBuf,
         additional_directories: Vec<PathBuf>,
         mcp_servers: Vec<McpServer>,
+        replay: bool,
         conn: ConnectionTo<Client>,
-        reply: oneshot::Sender<Result<Vec<SessionConfigOption>, AcpErr>>,
+        reply: oneshot::Sender<Result<RestoredSession, AcpErr>>,
     },
     ListSessions {
         cwd: Option<PathBuf>,
@@ -130,6 +136,7 @@ where
 async fn serve(tx: mpsc::Sender<Req>, cancels: TurnCancels) -> agent_client_protocol::Result<()> {
     let prompt_cancels = cancels.clone();
     let tx_new = tx.clone();
+    let tx_load = tx.clone();
     let tx_resume = tx.clone();
     let tx_list = tx.clone();
     let tx_close = tx.clone();
@@ -142,6 +149,7 @@ async fn serve(tx: mpsc::Sender<Req>, cancels: TurnCancels) -> agent_client_prot
         .on_receive_request(
             async move |init: InitializeRequest, responder, _conn| {
                 let caps = AgentCapabilities::new()
+                    .load_session(true)
                     .mcp_capabilities(McpCapabilities::new().http(true))
                     .prompt_capabilities(PromptCapabilities::new().image(true).embedded_context(true))
                     .session_capabilities(
@@ -192,15 +200,57 @@ async fn serve(tx: mpsc::Sender<Req>, cancels: TurnCancels) -> agent_client_prot
             agent_client_protocol::on_receive_request!(),
         )
         .on_receive_request(
+            async move |req: LoadSessionRequest, responder, conn| {
+                let session = req.session_id.to_string();
+                let (rtx, rrx) = oneshot::channel();
+                let Some(responder) = try_enqueue_req(
+                    &tx_load,
+                    Req::RestoreSession {
+                        session_id: session.clone(),
+                        cwd: req.cwd,
+                        additional_directories: req.additional_directories,
+                        mcp_servers: req.mcp_servers,
+                        replay: true,
+                        conn: conn.clone(),
+                        reply: rtx,
+                    },
+                    responder,
+                ) else {
+                    return Ok(());
+                };
+                // the connection dispatches one handler at a time: stream history updates before
+                // answering so `LoadSessionResponse` lands strictly after the replay batch
+                tokio::spawn(async move {
+                    let _ = match rrx.await {
+                        Ok(Ok(restored)) => {
+                            for u in restored.updates {
+                                if let Ok(n) = serde_json::from_value::<SessionNotification>(
+                                    json!({ "sessionId": session, "update": u }),
+                                ) {
+                                    let _ = conn.send_notification(n);
+                                }
+                            }
+                            responder.respond(LoadSessionResponse::new().config_options(restored.config_options))
+                        }
+                        Ok(Err(e)) => responder.respond_with_error(e.into_rpc()),
+                        Err(_) => channel_closed(responder),
+                    };
+                });
+                Ok(())
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
             async move |req: ResumeSessionRequest, responder, conn| {
                 let (rtx, rrx) = oneshot::channel();
                 let Some(responder) = try_enqueue_req(
                     &tx_resume,
-                    Req::ResumeSession {
+                    Req::RestoreSession {
                         session_id: req.session_id.to_string(),
                         cwd: req.cwd,
                         additional_directories: req.additional_directories,
                         mcp_servers: req.mcp_servers,
+                        replay: false,
                         conn,
                         reply: rtx,
                     },
@@ -212,7 +262,9 @@ async fn serve(tx: mpsc::Sender<Req>, cancels: TurnCancels) -> agent_client_prot
                 // busy session actor never holds up later messages (other requests, cancels)
                 tokio::spawn(async move {
                     let _ = match rrx.await {
-                        Ok(Ok(opts)) => responder.respond(ResumeSessionResponse::new().config_options(opts)),
+                        Ok(Ok(restored)) => {
+                            responder.respond(ResumeSessionResponse::new().config_options(restored.config_options))
+                        }
                         Ok(Err(e)) => responder.respond_with_error(e.into_rpc()),
                         Err(_) => channel_closed(responder),
                     };
@@ -565,7 +617,7 @@ pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
                     }
                 }
             }
-            Req::ResumeSession { session_id, cwd, additional_directories, mcp_servers, conn, reply } => {
+            Req::RestoreSession { session_id, cwd, additional_directories, mcp_servers, replay, conn, reply } => {
                 if !additional_directories.is_empty() {
                     let _ = reply.send(Err(AcpErr::InvalidParams("additionalDirectories is not supported".into())));
                     continue;
@@ -609,6 +661,19 @@ pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
                             let _ = reply.send(Err(AcpErr::Internal("resumed session id mismatch".into())));
                             continue;
                         }
+                        let updates = if replay {
+                            match crate::rpc::call_service(&host, "agent", "messages", vec![]).await {
+                                Ok(J::Array(msgs)) => messages_to_updates(&msgs),
+                                Ok(_) => Vec::new(),
+                                Err(e) => {
+                                    host.shutdown().await;
+                                    let _ = reply.send(Err(AcpErr::Internal(e.to_string())));
+                                    continue;
+                                }
+                            }
+                        } else {
+                            Vec::new()
+                        };
                         let cancel = CancellationToken::new();
                         if let Err(e) = approvals::install(&host, &session_id, &conn, cancel.clone()) {
                             host.shutdown().await;
@@ -618,7 +683,7 @@ pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
                         let cfg_opts = config_options(&host).await;
                         cancels.open(&session_id);
                         sessions.insert(session_id, SessionEntry::new(host, cancel));
-                        let _ = reply.send(Ok(cfg_opts));
+                        let _ = reply.send(Ok(RestoredSession { config_options: cfg_opts, updates }));
                     }
                     Err(e) => {
                         let _ = reply.send(Err(e));

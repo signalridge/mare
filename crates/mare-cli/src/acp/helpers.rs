@@ -186,6 +186,39 @@ fn tool_kind_str(name: &str) -> &'static str {
     }
 }
 
+fn tool_call_update_start(id: &J, name: &str, arguments: &J) -> J {
+    let arg = arguments
+        .as_object()
+        .and_then(|o| o.get("path").or_else(|| o.get("command")))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": id,
+        "title": if arg.is_empty() { name.to_string() } else { format!("{name} {arg}") },
+        "kind": tool_kind_str(name),
+        "status": "in_progress",
+        "rawInput": arguments,
+    })
+}
+
+fn tool_result_text(content: &J) -> String {
+    match content {
+        J::String(s) => s.clone(),
+        J::Array(a) => a.iter().filter_map(|b| b["text"].as_str()).collect::<Vec<_>>().join("\n"),
+        _ => String::new(),
+    }
+}
+
+fn tool_call_update_end(id: &J, failed: bool, content: &J) -> J {
+    json!({
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": id,
+        "status": if failed { "failed" } else { "completed" },
+        "content": [{ "type": "content", "content": { "type": "text", "text": tool_result_text(content) } }],
+    })
+}
+
 /// Map a mare kernel event to an ACP `SessionUpdate` (as JSON).
 pub(super) fn to_update(name: &str, p: &J) -> Option<J> {
     match name {
@@ -200,35 +233,11 @@ pub(super) fn to_update(name: &str, p: &J) -> Option<J> {
         },
         "agent/tool-start" => {
             let c = &p["call"];
-            let name = c["name"].as_str().unwrap_or("tool");
-            let arg = c["arguments"]
-                .as_object()
-                .and_then(|o| o.get("path").or_else(|| o.get("command")))
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            Some(json!({
-                "sessionUpdate": "tool_call",
-                "toolCallId": c["id"],
-                "title": if arg.is_empty() { name.to_string() } else { format!("{name} {arg}") },
-                "kind": tool_kind_str(name),
-                "status": "in_progress",
-                "rawInput": c["arguments"],
-            }))
+            Some(tool_call_update_start(&c["id"], c["name"].as_str().unwrap_or("tool"), &c["arguments"]))
         }
         "agent/tool-end" => {
             let r = &p["result"];
-            let text = match &r["content"] {
-                J::String(s) => s.clone(),
-                J::Array(a) => a.iter().filter_map(|b| b["text"].as_str()).collect::<Vec<_>>().join("\n"),
-                _ => String::new(),
-            };
-            let failed = r["is_error"].as_bool().unwrap_or(false);
-            Some(json!({
-                "sessionUpdate": "tool_call_update",
-                "toolCallId": p["call"]["id"],
-                "status": if failed { "failed" } else { "completed" },
-                "content": [{ "type": "content", "content": { "type": "text", "text": text } }],
-            }))
+            Some(tool_call_update_end(&p["call"]["id"], r["is_error"].as_bool().unwrap_or(false), &r["content"]))
         }
         "usage/changed" => {
             let used = p.get("last_context").and_then(|v| v.as_u64())?;
@@ -237,6 +246,107 @@ pub(super) fn to_update(name: &str, p: &J) -> Option<J> {
         }
         _ => None,
     }
+}
+
+fn push_replay_chunk(out: &mut Vec<J>, kind: &str, text: &str) {
+    if !text.is_empty() {
+        out.push(json!({ "sessionUpdate": kind, "content": { "type": "text", "text": text } }));
+    }
+}
+
+/// Project restored `agent:messages` entries into ordered ACP `SessionUpdate` replay items for `session/load`.
+pub(super) fn messages_to_updates(messages: &[J]) -> Vec<J> {
+    let mut out = Vec::new();
+    let mut seen_tool_calls = HashSet::new();
+    for msg in messages {
+        let Some(role) = msg.get("role").and_then(J::as_str) else { continue };
+        match role {
+            "user" => {
+                if msg.get("notification").and_then(J::as_bool) == Some(true)
+                    || msg.get("turn_aborted").and_then(J::as_bool) == Some(true)
+                    || msg.get("compaction").and_then(J::as_bool) == Some(true)
+                    || msg.get("branch_summary").and_then(J::as_bool) == Some(true)
+                {
+                    continue;
+                }
+                match msg.get("content") {
+                    Some(J::String(text)) => push_replay_chunk(&mut out, "user_message_chunk", text),
+                    Some(J::Array(blocks)) => {
+                        for block in blocks {
+                            match block.get("type").and_then(J::as_str) {
+                                Some("text") => {
+                                    if let Some(text) = block.get("text").and_then(J::as_str) {
+                                        push_replay_chunk(&mut out, "user_message_chunk", text);
+                                    }
+                                }
+                                Some("image") => {
+                                    let data = block.get("data").and_then(J::as_str).unwrap_or("");
+                                    let mime = block
+                                        .get("mime")
+                                        .or_else(|| block.get("mimeType"))
+                                        .and_then(J::as_str)
+                                        .unwrap_or("");
+                                    if !data.is_empty() && !mime.is_empty() {
+                                        out.push(json!({
+                                            "sessionUpdate": "user_message_chunk",
+                                            "content": { "type": "image", "data": data, "mimeType": mime },
+                                        }));
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            "assistant" => match msg.get("content") {
+                Some(J::String(text)) => push_replay_chunk(&mut out, "agent_message_chunk", text),
+                Some(J::Array(blocks)) => {
+                    for block in blocks {
+                        match block.get("type").and_then(J::as_str) {
+                            Some("thinking") => {
+                                if block.get("redacted").and_then(J::as_bool) != Some(true)
+                                    && let Some(text) =
+                                        block.get("text").or_else(|| block.get("thinking")).and_then(J::as_str)
+                                {
+                                    push_replay_chunk(&mut out, "agent_thought_chunk", text);
+                                }
+                            }
+                            Some("text") => {
+                                if let Some(text) = block.get("text").and_then(J::as_str) {
+                                    push_replay_chunk(&mut out, "agent_message_chunk", text);
+                                }
+                            }
+                            Some("tool_call") => {
+                                if let Some(id_val) = block.get("id")
+                                    && let Some(id) = id_val.as_str().filter(|s| !s.is_empty())
+                                {
+                                    seen_tool_calls.insert(id.to_string());
+                                    let name = block.get("name").and_then(J::as_str).unwrap_or("tool");
+                                    let args = block.get("arguments").unwrap_or(&J::Null);
+                                    out.push(tool_call_update_start(id_val, name, args));
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                _ => {}
+            },
+            "tool_result" => {
+                if let Some(id_val) = msg.get("tool_call_id")
+                    && let Some(id) = id_val.as_str().filter(|s| !s.is_empty())
+                    && seen_tool_calls.contains(id)
+                {
+                    let failed = msg.get("is_error").and_then(J::as_bool).unwrap_or(false);
+                    out.push(tool_call_update_end(id_val, failed, &msg["content"]));
+                }
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 /// Build ACP `configOptions` (`model` + `reasoning_effort`) from the host's `llm` service.
@@ -469,4 +579,51 @@ pub(super) fn list_sessions(
         resp = resp.next_cursor(next);
     }
     Ok(resp)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use agent_client_protocol::v1::schema::SessionNotification;
+
+    #[test]
+    fn messages_to_updates_maps_all_valid_items_and_skips_synthetic_or_orphaned_records() {
+        let history = vec![
+            json!({ "role": "user", "notification": true, "content": [{ "type": "text", "text": "bg note" }] }),
+            json!({ "role": "user", "turn_aborted": true, "content": [{ "type": "text", "text": "<turn_aborted/>" }] }),
+            json!({ "role": "user", "compaction": true, "content": [{ "type": "text", "text": "<summary/>" }] }),
+            json!({ "role": "user", "branch_summary": true, "content": [{ "type": "text", "text": "<branch/>" }] }),
+            json!({ "role": "user", "content": [
+                { "type": "text", "text": "hi" },
+                { "type": "image", "data": "AQID", "mime": "image/png" }
+            ] }),
+            json!({ "role": "assistant", "content": [
+                { "type": "thinking", "text": "secret", "redacted": true },
+                { "type": "thinking", "text": "plan" },
+                { "type": "tool_call", "id": "tc1", "name": "bash", "arguments": { "command": "false" } },
+                { "type": "text", "text": "done" }
+            ] }),
+            json!({ "role": "tool_result", "tool_call_id": "orphan", "content": "ignored", "is_error": false }),
+            json!({ "role": "tool_result", "tool_call_id": "tc1", "content": [{ "type": "text", "text": "boom" }], "is_error": true }),
+        ];
+
+        let updates = messages_to_updates(&history);
+        assert_eq!(updates.len(), 6, "{updates:?}");
+        assert_eq!(updates[0]["sessionUpdate"], "user_message_chunk");
+        assert_eq!(updates[1]["content"]["mimeType"], "image/png");
+        assert_eq!(updates[2]["sessionUpdate"], "agent_thought_chunk");
+        assert_eq!(updates[2]["content"]["text"], "plan");
+        assert_eq!(updates[3]["sessionUpdate"], "tool_call");
+        assert_eq!(updates[3]["kind"], "execute");
+        assert_eq!(updates[4]["sessionUpdate"], "agent_message_chunk");
+        assert_eq!(updates[5]["sessionUpdate"], "tool_call_update");
+        assert_eq!(updates[5]["status"], "failed");
+        assert_eq!(updates[5]["content"][0]["content"]["text"], "boom");
+
+        for update in &updates {
+            let parsed: Result<SessionNotification, _> =
+                serde_json::from_value(json!({ "sessionId": "s1", "update": update }));
+            assert!(parsed.is_ok(), "failed to parse {update}: {parsed:?}");
+        }
+    }
 }
