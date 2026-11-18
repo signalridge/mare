@@ -544,3 +544,136 @@ fn concurrent_pkg_processes_serialize_and_merge_lockfile() {
     assert_eq!(lock["packages"]["me/one"]["commit"], h1, "{lock}");
     assert_eq!(lock["packages"]["me/two"]["commit"], h2, "{lock}");
 }
+
+/// SPEC §3.3 (:509-515): real `mare pkg list | restore | clean` CLI subcommands and corrupt-lock
+/// isolation (non-zero exit, neither lockfile nor checkouts modified).
+/// Ref: Codex `codex-rs/cli/src/plugin_cmd_tests.rs:55` (preserving errors at CLI boundary);
+/// dsh `packages/llm/plugin-package-inventory-deepseek/tests/inventory.spec.ts:1`.
+#[test]
+fn pkg_cli_restore_list_clean_and_corrupt_lock_end_to_end() {
+    let home = tempfile::tempdir().unwrap();
+    let cfg = home.path().join("config");
+    std::fs::create_dir_all(&cfg).unwrap();
+
+    let alpha = package_repo("alpha", None, "v1.0.0");
+    std::fs::write(alpha.path().join("VERSION"), "v2").unwrap();
+    git(alpha.path(), &["add", "VERSION"]);
+    git(alpha.path(), &["commit", "-q", "-m", "v2"]);
+    git(alpha.path(), &["tag", "v2.0.0"]);
+
+    let beta = package_repo("beta", None, "v1.0.0");
+
+    let write_init = |with_beta: bool| {
+        let mut body = format!(
+            "mare.setup {{ model = \"faux/echo\" }}\nmare.packages {{\n  {{ \"me/alpha\", url = {:?}, version = \"^1\" }},\n",
+            alpha.path().to_string_lossy()
+        );
+        if with_beta {
+            use std::fmt::Write as _;
+            let _ = writeln!(body, "  {{ \"me/beta\", url = {:?}, version = \"^1\" }},", beta.path().to_string_lossy());
+        }
+        body.push_str("}\n");
+        std::fs::write(cfg.join("init.lua"), body).unwrap();
+    };
+    write_init(true);
+
+    let run_pkg = |args: &[&str]| {
+        mare_cmd()
+            .args(args)
+            .env("MARE_HOME", home.path())
+            .current_dir(home.path())
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap()
+    };
+    let combined = |out: &std::process::Output| {
+        format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))
+    };
+
+    // 1. Initial `mare pkg sync` installs both at v1.0.0 and writes lock.
+    let sync = run_pkg(&["pkg", "sync"]);
+    assert!(sync.status.success(), "{}", combined(&sync));
+
+    let lock_path = cfg.join("mare-lock.json");
+    let lock_bytes_v1 = std::fs::read(&lock_path).unwrap();
+    let lock_v1: serde_json::Value = serde_json::from_slice(&lock_bytes_v1).unwrap();
+    let alpha_locked = lock_v1["packages"]["me/alpha"]["commit"].as_str().unwrap().to_string();
+    let alpha_dir = checkout_dir_for(home.path(), &alpha.path().to_string_lossy());
+    let beta_dir = checkout_dir_for(home.path(), &beta.path().to_string_lossy());
+    assert!(alpha_dir.join("plugins/alpha/init.lua").is_file());
+    assert!(beta_dir.join("plugins/beta/init.lua").is_file());
+
+    // 2. `mare pkg list` reports installed status and short commit.
+    let list1 = run_pkg(&["pkg", "list"]);
+    assert!(list1.status.success(), "{}", combined(&list1));
+    let list1_txt = combined(&list1);
+    assert!(list1_txt.contains("me/alpha") && list1_txt.contains(&alpha_locked[..7]), "{list1_txt}");
+    assert!(list1_txt.contains("me/beta") && list1_txt.contains("installed"), "{list1_txt}");
+
+    // 3. Move alpha checkout off the locked commit -> `list` flags drift, `restore` puts it back without editing lock.
+    git(&alpha_dir, &["checkout", "-q", "v2.0.0"]);
+    let head_at = |dir: &Path| {
+        String::from_utf8(fixture_git(dir).args(["rev-parse", "HEAD"]).output().unwrap().stdout)
+            .unwrap()
+            .trim()
+            .to_string()
+    };
+    assert_ne!(head_at(&alpha_dir), alpha_locked);
+
+    let list_drift = run_pkg(&["pkg", "list"]);
+    assert!(list_drift.status.success(), "{}", combined(&list_drift));
+    assert!(combined(&list_drift).contains("not at the locked commit"), "{}", combined(&list_drift));
+
+    let restore = run_pkg(&["pkg", "restore"]);
+    assert!(restore.status.success(), "{}", combined(&restore));
+    assert_eq!(head_at(&alpha_dir), alpha_locked, "restore must return checkout to locked commit");
+    assert_eq!(std::fs::read(&lock_path).unwrap(), lock_bytes_v1, "restore must not rewrite mare-lock.json");
+
+    // 4. Local dirty edit is preserved (not overwritten) by `mare pkg restore`.
+    let alpha_init = alpha_dir.join("plugins/alpha/init.lua");
+    let orig_alpha_init = std::fs::read_to_string(&alpha_init).unwrap();
+    std::fs::write(&alpha_init, "-- local tweak\n").unwrap();
+    let restore_dirty = run_pkg(&["pkg", "restore"]);
+    assert!(restore_dirty.status.success(), "{}", combined(&restore_dirty));
+    assert!(combined(&restore_dirty).contains("local changes"), "{}", combined(&restore_dirty));
+    assert_eq!(std::fs::read_to_string(&alpha_init).unwrap(), "-- local tweak\n");
+    std::fs::write(&alpha_init, orig_alpha_init).unwrap();
+
+    // 5. Remove me/beta from init.lua -> `mare pkg clean` removes checkout dir and drops beta from lockfile.
+    write_init(false);
+    let clean = run_pkg(&["pkg", "clean"]);
+    assert!(clean.status.success(), "{}", combined(&clean));
+    assert!(combined(&clean).contains("dropped me/beta"), "{}", combined(&clean));
+    assert!(!beta_dir.exists(), "beta checkout should be deleted by clean");
+    assert!(alpha_dir.exists(), "alpha checkout must remain");
+    let lock_after_clean: serde_json::Value = serde_json::from_slice(&std::fs::read(&lock_path).unwrap()).unwrap();
+    assert!(lock_after_clean["packages"].get("me/beta").is_none(), "{lock_after_clean}");
+    assert!(lock_after_clean["packages"].get("me/alpha").is_some(), "{lock_after_clean}");
+
+    // 6. Corrupt `mare-lock.json`: all 5 `mare pkg` CLI subcommands fail non-zero and modify nothing.
+    let corrupt_bytes = b"{not-valid-json";
+    std::fs::write(&lock_path, corrupt_bytes).unwrap();
+    let alpha_marker = alpha_dir.join("plugins/alpha/init.lua");
+    let alpha_before = std::fs::read(&alpha_marker).unwrap();
+    for args in [
+        &["pkg", "list"][..],
+        &["pkg", "sync"][..],
+        &["pkg", "upgrade"][..],
+        &["pkg", "restore"][..],
+        &["pkg", "clean"][..],
+    ] {
+        let out = run_pkg(args);
+        assert!(!out.status.success(), "`mare {}` must fail on corrupt lock: {}", args.join(" "), combined(&out));
+        let txt = combined(&out);
+        assert!(txt.contains("corrupt"), "`mare {}` should mention corrupt lock: {txt}", args.join(" "));
+        assert_eq!(std::fs::read(&lock_path).unwrap(), corrupt_bytes, "corrupt lock must stay untouched");
+        assert_eq!(head_at(&alpha_dir), alpha_locked, "checkout HEAD must stay untouched");
+        assert_eq!(std::fs::read(&alpha_marker).unwrap(), alpha_before, "checkout file must stay untouched");
+    }
+
+    // Even when `init.lua` removes `me/alpha`, corrupt-lock `clean` must fail before deleting `alpha_dir`.
+    std::fs::write(cfg.join("init.lua"), "mare.setup { model = \"faux/echo\" }\n").unwrap();
+    let clean_undeclared = run_pkg(&["pkg", "clean"]);
+    assert!(!clean_undeclared.status.success(), "{}", combined(&clean_undeclared));
+    assert!(alpha_dir.exists(), "corrupt-lock `clean` must not delete undeclared checkouts before failing");
+}

@@ -378,3 +378,135 @@ fn rpc_packages_update_cancels_lock_wait_on_cancel_and_disconnect() {
     assert!(status.success(), "rpc server should exit cleanly on disconnect while pkg lock is held: {status}");
     lock_file2.unlock().unwrap();
 }
+
+/// SPEC §3.3 (:514) & §5.1: `packages.status`, `packages.update`, `packages.install`, and
+/// `packages.remove` report clear errors under a corrupt lockfile without touching disk, and
+/// `--no-plugins` returns empty `packages`/`dirs`/`flags`.
+/// Ref: Kimi Code `packages/node-sdk/test/config.test.ts:34-59`.
+#[test]
+fn rpc_packages_corrupt_lock_and_no_plugins_boundaries() {
+    let home = tempfile::tempdir().unwrap();
+    let cfg = home.path().join("config");
+    std::fs::create_dir_all(&cfg).unwrap();
+
+    let repo = package_repo("rpc-edge", Some("name = 'rpc-edge'\nversion = '0.1.0'\n"), "v0.1.0");
+    std::fs::create_dir_all(repo.path().join("skills")).unwrap();
+    std::fs::write(repo.path().join("skills/README.md"), "ok").unwrap();
+    git(repo.path(), &["add", "-A"]);
+    git(repo.path(), &["commit", "-q", "-m", "skills"]);
+
+    std::fs::write(
+        cfg.join("init.lua"),
+        format!(
+            "mare.flags.register('pkg-probe', {{ type = 'string', default = 'x' }})\nmare.packages {{ {{ 'me/rpc-edge', url = {:?}, branch = 'main' }} }}\n",
+            repo.path().to_string_lossy()
+        ),
+    )
+    .unwrap();
+
+    let spawn_rpc = |extra: &[&str]| {
+        mare_cmd()
+            .arg("--rpc")
+            .args(extra)
+            .env("MARE_HOME", home.path())
+            .current_dir(home.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+
+    // 1. Bootstrap installation cleanly so checkout and lock exist, then shut down.
+    let sync = mare_cmd()
+        .args(["pkg", "sync"])
+        .env("MARE_HOME", home.path())
+        .current_dir(home.path())
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(sync.status.success(), "{}", String::from_utf8_lossy(&sync.stderr));
+    let lock_path = cfg.join("mare-lock.json");
+    let valid_lock = std::fs::read(&lock_path).unwrap();
+    let checkout_dir = super::checkout_dir_for(home.path(), &repo.path().to_string_lossy());
+    assert!(checkout_dir.join("plugins/rpc-edge/init.lua").is_file());
+
+    // Advance upstream so `packages.update` would otherwise change HEAD if it ignored the lock.
+    std::fs::write(repo.path().join("NEXT"), "v2").unwrap();
+    git(repo.path(), &["add", "NEXT"]);
+    git(repo.path(), &["commit", "-q", "-m", "v2"]);
+
+    // 2. Corrupt lockfile on disk before starting RPC.
+    let corrupt_bytes = b"{broken-lock";
+    std::fs::write(&lock_path, corrupt_bytes).unwrap();
+
+    let mut child = spawn_rpc(&[]);
+    let mut w = child.stdin.take().unwrap();
+    let mut r = BufReader::new(child.stdout.take().unwrap());
+    let mut rpc = |id: i64, method: &str, params: Value| -> Value {
+        let req = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
+        writeln!(w, "{req}").unwrap();
+        w.flush().unwrap();
+        loop {
+            let mut l = String::new();
+            assert!(r.read_line(&mut l).unwrap() > 0, "rpc closed");
+            let v: Value = serde_json::from_str(&l).unwrap();
+            if v.get("id") == Some(&json!(id)) {
+                return v;
+            }
+        }
+    };
+
+    assert!(rpc(1, "initialize", json!({ "protocolVersion": "2.0" })).get("result").is_some());
+
+    let st = rpc(2, "packages.status", json!({}));
+    assert!(st.get("error").is_some(), "packages.status must error on corrupt lock: {st}");
+    assert_eq!(st["error"]["code"], -32603, "{st}");
+
+    for (id, method) in [(3, "packages.update"), (4, "packages.install"), (5, "packages.remove")] {
+        let res = rpc(id, method, json!({ "name": "me/rpc-edge" }));
+        assert_eq!(res["result"]["ok"], false, "{method} must fail on corrupt lock: {res}");
+        assert!(res["result"]["error"].as_str().unwrap_or("").contains("corrupt"), "{method}: {res}");
+    }
+    assert_eq!(std::fs::read(&lock_path).unwrap(), corrupt_bytes, "corrupt lockfile untouched");
+    assert!(!checkout_dir.join("NEXT").exists(), "checkout untouched on corrupt lock");
+
+    let _ = rpc(6, "shutdown", json!({}));
+    drop(w);
+    drop(r);
+    assert!(child.wait().unwrap().success());
+
+    // 3. Restore valid lock, start `--rpc --no-plugins`: packages.status, packages.dirs, flags.* stay empty.
+    std::fs::write(&lock_path, valid_lock).unwrap();
+    let mut child_np = spawn_rpc(&["--no-plugins"]);
+    let mut w2 = child_np.stdin.take().unwrap();
+    let mut r2 = BufReader::new(child_np.stdout.take().unwrap());
+    let mut rpc2 = |id: i64, method: &str, params: Value| -> Value {
+        let req = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
+        writeln!(w2, "{req}").unwrap();
+        w2.flush().unwrap();
+        loop {
+            let mut l = String::new();
+            assert!(r2.read_line(&mut l).unwrap() > 0, "rpc closed");
+            let v: Value = serde_json::from_str(&l).unwrap();
+            if v.get("id") == Some(&json!(id)) {
+                return v;
+            }
+        }
+    };
+
+    assert!(rpc2(1, "initialize", json!({ "protocolVersion": "2.0" })).get("result").is_some());
+    let st_np = rpc2(2, "packages.status", json!({}));
+    assert_eq!(st_np["result"]["packages"], json!([]), "{st_np}");
+    assert_eq!(st_np["result"]["dirs"], json!([]), "{st_np}");
+    let dirs_np = rpc2(3, "packages.dirs", json!({ "kind": "skills" }));
+    assert_eq!(dirs_np["result"]["dirs"], json!([]), "{dirs_np}");
+    let fl_np = rpc2(4, "flags.list", json!({}));
+    assert_eq!(fl_np["result"]["flags"], json!([]), "{fl_np}");
+    let fg_np = rpc2(5, "flags.get", json!({ "name": "pkg-probe" }));
+    assert_eq!(fg_np["result"]["registered"], false, "{fg_np}");
+    let _ = rpc2(6, "shutdown", json!({}));
+    drop(w2);
+    drop(r2);
+    assert!(child_np.wait().unwrap().success());
+}

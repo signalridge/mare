@@ -752,6 +752,62 @@ return {
     assert!(approved.status.success(), "{}", String::from_utf8_lossy(&approved.stderr));
 }
 
+/// SPEC §5.1 (:1007, :1009): invalid extension CLI flags (missing string value, value on a
+/// boolean flag, unknown flag) fail with exit code 2, and under `--json` emit a final
+/// `settled` record with `exit_code == 2`.
+/// Ref: Kimi Code `packages/node-sdk/test/config.test.ts:34-59`; Codex `codex-rs/cli/src/exec_args_tests.rs:8`.
+#[test]
+fn extension_cli_flags_reject_missing_values_type_errors_and_emit_settled_on_json() {
+    let home = tempfile::tempdir().unwrap();
+    let cfg = home.path().join("config");
+    let plug_dir = cfg.join("plugins/ext-flags");
+    std::fs::create_dir_all(&plug_dir).unwrap();
+    std::fs::write(
+        plug_dir.join("init.lua"),
+        r#"return {
+    name = "ext-flags",
+    flags = {
+        ["plugin-bool"] = { type = "boolean", description = "Enable feature", default = false },
+        ["plugin-str"] = { type = "string", description = "Target label", default = "dev" },
+    },
+}"#,
+    )
+    .unwrap();
+
+    // 1. Missing value for string extension flag -> exit 2.
+    let (code, _, err) = headless(home.path(), &["--plugin-str"], None);
+    assert_eq!(code, Some(2), "missing string value must exit 2: {err}");
+    assert!(err.contains("--plugin-str"), "{err}");
+
+    // 2. Passing an explicit value to a boolean extension flag -> exit 2.
+    let (code, _, err) = headless(home.path(), &["--plugin-bool=yes", "hi"], None);
+    assert_eq!(code, Some(2), "value on boolean flag must exit 2: {err}");
+
+    // 3. Unknown flag -> exit 2.
+    let (code, _, err) = headless(home.path(), &["--does-not-exist", "hi"], None);
+    assert_eq!(code, Some(2), "unknown flag must exit 2: {err}");
+    assert!(err.contains("--does-not-exist"), "{err}");
+
+    // 4. With `--json`, usage errors still exit 2 and emit a valid `settled` JSON line.
+    for args in [&["--json", "-p", "--plugin-str"][..], &["--json", "-p", "--does-not-exist", "hi"][..]] {
+        let out = mare_cmd()
+            .args(args)
+            .env("MARE_HOME", home.path())
+            .current_dir(home.path())
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "args={args:?}");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let settled: Value = serde_json::from_str(stdout.lines().last().unwrap_or(""))
+            .unwrap_or_else(|e| panic!("expected valid settled JSON on stdout for {args:?} ({e}): stdout={stdout:?}"));
+        assert_eq!(settled["type"], "settled", "{settled}");
+        assert_eq!(settled["data"]["exit_code"], 2, "{settled}");
+        assert_eq!(settled["data"]["reason"], "usage", "{settled}");
+        assert!(settled["data"]["error"].as_str().is_some_and(|s| !s.is_empty()), "{settled}");
+    }
+}
+
 #[test]
 fn token_rotate_creates_0600_token_and_rotates_without_printing_secret() {
     let assert_rotate_pair_at = |home_path: &std::path::Path, extra_env: &[(&str, &str)], extra_args: &[&str]| {

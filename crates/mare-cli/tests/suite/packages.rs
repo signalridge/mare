@@ -103,3 +103,12 @@ async fn blocked_reason(h: &mare_host::Host) -> Option<String> {
         (verdict.get("decision").unwrap(), verdict.get("reason").unwrap());
     (decision == "deny").then(|| reason.unwrap_or_default())
 }
+
+/// Checkout path for `url` under an isolated `MARE_HOME` directory without mutating process env.
+pub(super) fn checkout_dir_for(home: &Path, url: &str) -> std::path::PathBuf {
+    let rel = mare_pkg::checkout_dir(url)
+        .strip_prefix(mare_shared::paths::packages_dir())
+        .expect("checkout_dir lives under packages_dir")
+        .to_path_buf();
+    home.join("data/packages").join(rel)
+}
