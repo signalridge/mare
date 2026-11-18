@@ -51,21 +51,25 @@ return {
 		-- when the last command ended: the interrupt that stopped it can reach this handler after
 		-- the process is already gone (another path signalled it first), and must still be consumed
 		local last_end = -math.huge
-		ctx:on("key/interrupt", function(ev)
-			local any = mare.task.clock() - last_end < 500
-			for tok in pairs(running) do
-				tok:cancel()
-				any = true
-			end
-			if any and type(ev) == "table" then
-				ev.handled = true -- before the ui plugin (priority -100): not an agent interrupt too
-			end
-		end, { priority = 20 })
+		local submit
+		-- steps of ui's ordered interrupt and submit chains (handoff cke-interface "Ordered
+		-- chains"), registered while the ui service is up
+		ctx:inject({ "ui" }, function(sub)
+			sub.ui:handler("interrupt", "shell-mode", { order = 10 }, function()
+				local any = mare.task.clock() - last_end < 500
+				for tok in pairs(running) do
+					tok:cancel()
+					any = true
+				end
+				-- taken: not an agent interrupt too
+				return any
+			end)
+			sub.ui:handler("submit", "shell-mode", { order = 30 }, function(ev)
+				return submit(ev)
+			end)
+		end)
 
-		ctx:on("input/submit", function(ev)
-			if ev.handled then
-				return
-			end
+		submit = function(ev)
 			local text = ev.text or ""
 			local private, cmd = false, string.match(text, "^!!%s*(.+)$")
 			if cmd then
@@ -74,9 +78,8 @@ return {
 				cmd = string.match(text, "^!%s*(.+)$")
 			end
 			if not cmd then
-				return
+				return false
 			end
-			ev.handled = true
 			local tok = mare.task.token()
 			running[tok] = true
 			ctx:spawn(function()
@@ -111,6 +114,7 @@ return {
 					agent:append({ role = "user", shell = true, content = { { type = "text", text = xml } } })
 				end
 			end)
-		end, { priority = 50 })
+			return true
+		end
 	end,
 }

@@ -76,17 +76,21 @@ local function complete_paths(ev)
 end
 
 function M.register(ctx, commands)
-	-- route input
-	ctx:on("input/submit", function(ev)
-		local text = ev.text or ""
-		if string.sub(text, 1, 1) == "/" and not string.find(string.sub(text, 1, 40), "^/%S*/") then
-			local handled, res = commands:run(text)
-			ev.handled = handled
-			if res ~= nil then
-				ev.result = res
+	-- route input: a step of ui's ordered submit chain (handoff cke-interface "Ordered chains"),
+	-- registered while the ui service is up
+	ctx:inject({ "ui" }, function(sub)
+		sub.ui:handler("submit", "commands", { order = 20 }, function(ev)
+			local text = ev.text or ""
+			if string.sub(text, 1, 1) == "/" and not string.find(string.sub(text, 1, 40), "^/%S*/") then
+				local handled, res = commands:run(text)
+				ev.handled = handled
+				if res ~= nil then
+					ev.result = res
+				end
 			end
-		end
-	end, { priority = 100 })
+			return ev.handled == true
+		end)
+	end)
 
 	-- completion for "/..."
 	ctx:on("input/complete", function(ev)

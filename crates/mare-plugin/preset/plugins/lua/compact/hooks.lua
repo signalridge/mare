@@ -199,16 +199,17 @@ local function setup_ui_and_command(ctx, S, metrics, compact)
 	end)
 
 	-- Esc / Ctrl+C stop a running compaction (SPEC §6.8.1 row 9; Kimi cancelCompaction). The
-	-- press is taken (`handled`): it doesn't also interrupt the agent or count toward the
-	-- double-Esc /undo picker. Before the ui plugin's handler (priority -100).
-	ctx:on("key/interrupt", function(ev)
-		if S.token and not S.token:is_cancelled() then
-			compact.abort(compact, ctx)
-			if type(ev) == "table" then
-				ev.handled = true
+	-- press is taken: it doesn't also interrupt the agent or count toward the double-Esc /undo
+	-- picker. A step of ui's ordered interrupt chain, registered while the ui service is up.
+	ctx:inject({ "ui" }, function(sub)
+		sub.ui:handler("interrupt", "compact", { order = 20 }, function()
+			if S.token and not S.token:is_cancelled() then
+				compact.abort(compact, ctx)
+				return true
 			end
-		end
-	end, { priority = 10 })
+			return false
+		end)
+	end)
 
 	-- registered while the optional `commands` service is up (a child fiber on the cordis tree)
 	ctx:inject({ "commands" }, function(ctx)
