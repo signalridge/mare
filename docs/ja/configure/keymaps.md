@@ -128,7 +128,7 @@ mare.keymap.set("editor", "<M-d>", "greet")
 
 ## keys の省略記法
 
-`mare.setup { keys = { ... } }` は、テーブルからエディターのキーを割り当てます。値が `false` または `"none"` の場合、そのキーのプラグインレイヤー以下のバインドを無効にします。
+`mare.setup { keys = { ... } }` は、テーブルからエディターのキーを割り当てます。値が `false` または `"none"` の場合、それ以前にプラグインレイヤーで登録されたバインド（`keymap-default` や `commands` など）を無効にします。後から読み込まれるプラグインを無効にするには、`init.lua` で `mare.keymap.set` を使ってください。
 
 ```lua
 mare.setup {

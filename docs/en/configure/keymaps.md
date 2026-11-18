@@ -128,7 +128,7 @@ A function you pass directly to `set` behaves the same way.
 
 ## The keys shorthand
 
-`mare.setup { keys = { ... } }` binds editor keys from a table. A value of `false` or `"none"` masks bindings at the plugin layer and below for that key.
+`mare.setup { keys = { ... } }` binds editor keys from a table. A value of `false` or `"none"` masks bindings registered earlier at the plugin layer (such as `keymap-default` or `commands`); to mask a plugin loaded later, use `mare.keymap.set` in `init.lua`.
 
 ```lua
 mare.setup {

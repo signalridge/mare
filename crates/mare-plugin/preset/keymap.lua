@@ -72,6 +72,7 @@ local function rebind(key)
 				list[#list + 1] = {
 					action = unbound and "" or e.action,
 					unbound = unbound,
+					rank = e.rank,
 					seq = e.seq,
 					all = e._all,
 					none = e._none,

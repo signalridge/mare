@@ -109,7 +109,9 @@ pub struct Entry {
     /// a Lua action or function: it can decline (return `false`), so the key goes on to the
     /// binding below it. Core actions and unregistered names take the key
     pub declines: bool,
-    /// order of binding across all keys (newest is highest): `keys_for` lists newest first
+    /// source rank: runtime/plugin 1 < user 2 < project 3
+    pub rank: u8,
+    /// order of binding across all keys (newest is highest): `keys_for` lists higher rank, then newest first
     pub seq: u64,
 }
 
@@ -190,17 +192,17 @@ impl Keymap {
         out
     }
 
-    /// The keys that run `action` in `layer`, newest binding first. A binding counts unless an
-    /// unconditional binding that can't decline sits above it in its stack (then it can never fire).
+    /// The keys that run `action` in `layer`, higher source rank first then newest binding first.
+    /// A binding counts unless an unconditional binding that can't decline sits above it in its stack.
     pub fn keys_for(&self, action: &str, layer: Layer) -> Vec<&str> {
-        let mut found: Vec<(u64, &str)> = vec![];
+        let mut found: Vec<((u8, u64), &str)> = vec![];
         for (key, stack) in &self.layers[layer.index()].binds {
             for e in stack.iter().rev() {
                 if e.unbound {
                     break;
                 }
                 if e.action == action {
-                    found.push((e.seq, key));
+                    found.push(((e.rank, e.seq), key));
                     break;
                 }
                 if e.when.always() && !e.declines {
@@ -253,7 +255,7 @@ mod tests {
     use super::*;
 
     fn e(action: &str, seq: u64) -> Entry {
-        Entry { action: action.into(), unbound: false, when: When::default(), declines: false, seq }
+        Entry { action: action.into(), unbound: false, when: When::default(), declines: false, rank: 1, seq }
     }
 
     fn w(action: &str, seq: u64, when: &[&str]) -> Entry {
@@ -262,6 +264,7 @@ mod tests {
             unbound: false,
             when: When::parse(when.iter().copied()).unwrap(),
             declines: false,
+            rank: 1,
             seq,
         }
     }
@@ -349,6 +352,11 @@ mod tests {
         km.set(Layer::Editor, "ctrl+k".into(), vec![e("background", 2), e("kill", 6)]);
         assert_eq!(km.keys_for("background", Layer::Editor), ["ctrl+j", "left", "ctrl+b"]);
         assert!(km.keys_for("background", Layer::Transcript).is_empty());
+
+        let mut km2 = Keymap::default();
+        km2.set(Layer::Editor, "f8".into(), vec![Entry { rank: 2, ..e("background", 1) }]);
+        km2.set(Layer::Editor, "ctrl+b".into(), vec![e("background", 10)]);
+        assert_eq!(km2.keys_for("background", Layer::Editor), ["f8", "ctrl+b"]);
     }
 
     #[test]

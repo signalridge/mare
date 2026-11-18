@@ -92,6 +92,13 @@ async fn del_removes_only_its_own_layer() {
         t.ctrl('t');
         t.step().await;
         assert!(t.screen().contains("Transcript (expanded)"), "{}", t.screen());
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("back on input", |s| s.contains("Ask mare")).await;
+        // Reload while keymap-default is live: user-layer del still cannot remove runtime defaults.
+        t.vt.host.reload_config().await.unwrap();
+        t.ctrl('t');
+        t.step().await;
+        assert!(t.screen().contains("Transcript (expanded)"), "reload del must keep default: {}", t.screen());
         exec(&t.vt.host, r#"mare.keymap.set("editor", "<C-y>", "redraw"); mare.keymap.del("editor", "<C-y>")"#).await;
         assert!(eval::<bool>(&t.vt.host, r#"for _, b in ipairs(mare.keymap.list()) do if b.mode == "editor" and b.key == "ctrl+y" then return false end end return true"#).await);
     }).await;

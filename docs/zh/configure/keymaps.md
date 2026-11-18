@@ -128,7 +128,7 @@ mare.keymap.set("editor", "<M-d>", "greet")
 
 ## keys 简写
 
-`mare.setup { keys = { ... } }` 从一张表中绑定编辑器按键。值为 `false` 或 `"none"` 会屏蔽该按键在插件层及以下的绑定。
+`mare.setup { keys = { ... } }` 从一张表中绑定编辑器按键。值为 `false` 或 `"none"` 会屏蔽此前在插件层登记的绑定（例如 `keymap-default` 或 `commands`）；要屏蔽更晚加载的插件，请在 `init.lua` 中使用 `mare.keymap.set`。
 
 ```lua
 mare.setup {

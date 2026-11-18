@@ -156,7 +156,8 @@ async fn staged_unique_keymap_rechecks_concurrent_runtime_bindings() {
         });
         assert!(result.unwrap_err().to_string().contains("unique = true"));
         let actions: (String, String) = eval(&h, "local m=mare.keymap._maps['ctrl+k']; return m[#m-1].action,m[#m].action").await;
-        assert_eq!(actions, ("old".into(), "runtime".into()));
+        // Config bindings (rank 2) stack above concurrent runtime bindings (rank 1).
+        assert_eq!(actions, ("runtime".into(), "old".into()));
         h.shutdown().await;
     }).await
 }
