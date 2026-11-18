@@ -768,9 +768,13 @@ return {{ name = "c9-disconnect-probe", inject = {{ "commands", "ui" }}, apply =
     assert(q == nil and qerr == "unavailable", "questions err: " .. tostring(q) .. ":" .. tostring(qerr))
   end }})
   ctx.commands:register("c9-disconnect-select", {{ run = function()
+    local int_outcome = nil
+    mare.on("interaction/resolved", function(ev)
+      if ev.title == "DisconnectPick" then int_outcome = ev.outcome end
+    end)
     local idx, err = ctx.ui:select({{ title = "DisconnectPick", items = {{ "Alpha" }} }})
     local f = assert(io.open(marker, "w"))
-    f:write(tostring(idx) .. ":" .. tostring(err))
+    f:write(tostring(idx) .. ":" .. tostring(err) .. ":" .. tostring(int_outcome))
     f:close()
   end }})
 end }}"#
@@ -819,7 +823,7 @@ end }}"#
     }
     drop(c);
     let _ = child.wait();
-    assert_eq!(std::fs::read_to_string(&marker).unwrap(), "nil:unavailable");
+    assert_eq!(std::fs::read_to_string(&marker).unwrap(), "nil:unavailable:unavailable");
 }
 
 /// SPEC §6.9 & §5.8.3 (C9-2): `interaction/requested` and `interaction/resolved` emit in 1:1
@@ -866,17 +870,14 @@ fn rpc_c9_interaction_events_paired_and_observer_cannot_reply() {
           end,
         })
         assert(cidx == nil and creason == "cancelled", "cancel select: " .. tostring(cidx) .. ":" .. tostring(creason))
-        local orig_q = mare.ui.questions
-        mare.ui.questions = function() return nil, "unavailable" end
         local qres, qerr = ctx.ui:questions({
           title = "IntUnavail",
           questions = { { id = "q1", header = "H", question = "?", options = { { label = "A" } } } },
         })
-        mare.ui.questions = orig_q
         assert(qres == nil and qerr == "unavailable", "expected unavailable on questions: " .. tostring(qerr))
       end })
       ctx.commands:register("c9-int-check-log", { run = function()
-        -- Expected 8 observer log entries (4 pairs: select answered, confirm answered, select cancelled, questions)
+        -- Expected 8 observer log entries (4 pairs: select answered, confirm answered, select cancelled, questions unavailable)
         assert(#_G.OBSERVER_LOG == 8, "expected 8 log entries, got " .. #_G.OBSERVER_LOG .. ": " .. mare.json.encode(_G.OBSERVER_LOG))
         for i = 1, 7, 2 do
           local r1, r2 = _G.OBSERVER_LOG[i], _G.OBSERVER_LOG[i + 1]
@@ -886,7 +887,15 @@ fn rpc_c9_interaction_events_paired_and_observer_cannot_reply() {
         assert(_G.OBSERVER_LOG[1].kind == "select" and _G.OBSERVER_LOG[2].outcome == "answered")
         assert(_G.OBSERVER_LOG[3].kind == "confirm" and _G.OBSERVER_LOG[4].outcome == "answered")
         assert(_G.OBSERVER_LOG[5].kind == "select" and _G.OBSERVER_LOG[6].outcome == "cancelled")
-        assert(_G.OBSERVER_LOG[7].kind == "questions")
+        assert(_G.OBSERVER_LOG[7].kind == "questions" and _G.OBSERVER_LOG[8].outcome == "unavailable")
+      end })
+      ctx.commands:register("c9-int-nocap", { run = function()
+        local before = #_G.OBSERVER_LOG
+        local res, err = ctx.ui:select({ title = "NoCapPick", items = { "One" } })
+        assert(res == nil and err == "unavailable", "expected unavailable when capabilities.ui=false: " .. tostring(err))
+        assert(#_G.OBSERVER_LOG == before + 2)
+        assert(_G.OBSERVER_LOG[before + 1].phase == "requested" and _G.OBSERVER_LOG[before + 2].phase == "resolved")
+        assert(_G.OBSERVER_LOG[before + 2].outcome == "unavailable")
       end })
     end }"#,
     )
@@ -995,6 +1004,11 @@ fn rpc_c9_interaction_events_paired_and_observer_cannot_reply() {
     let check = c.call("command.run", json!({"text": "/c9-int-check-log"}), |_| json!(null));
     assert_eq!(check["result"]["ok"], true, "lua observer log check failed: {check}");
 
+    // Withdrawing `capabilities.ui` triggers the real `unavailable` path with a paired event.
+    c.call("initialize", json!({"capabilities": {"ui": false}}), |_| json!(null));
+    let nocap = c.call("command.run", json!({"text": "/c9-int-nocap"}), |_| json!(null));
+    assert_eq!(nocap["result"]["ok"], true, "nocap unavailable check failed: {nocap}");
+
     c.call("shutdown", json!({}), |_| json!(null));
     let _ = child.wait();
 }
@@ -1011,8 +1025,9 @@ fn rpc_c9_ui_print_and_card_events_and_session_boundaries() {
         plugins.join("c9_print_card_probe.lua"),
         r#"return { name = "c9-print-card-probe", inject = { "commands", "ui" }, apply = function(ctx)
       ctx.commands:register("c9-emit-output", { run = function()
-        ctx.ui:print(mare.ui.Line("ephemeral-banner"))
-        mare.ui.print("raw-print")
+        _G.KEEP_PRINT_SECRET = mare.projection.register("PRINT_SECRET_99")
+        ctx.ui:print(mare.ui.Line("ephemeral-banner token=PRINT_SECRET_99"))
+        mare.ui.print("raw-print token=PRINT_SECRET_99")
         assert(ctx.ui:card({ title = "Temp Card", markdown = "tmp body", persist = false }) ~= nil)
         assert(ctx.ui:card({ title = "Saved Card", markdown = "saved body", persist = true, id = "c-saved" }) ~= nil)
         -- Verify UiService contract recognizes notify/select/input/confirm/overlay/print/card
@@ -1070,6 +1085,10 @@ fn rpc_c9_ui_print_and_card_events_and_session_boundaries() {
 
     assert!(prints.iter().any(|p| p["text"].as_str().is_some_and(|t| t.contains("ephemeral-banner"))), "{prints:?}");
     assert!(prints.iter().any(|p| p["text"].as_str().is_some_and(|t| t.contains("raw-print"))), "{prints:?}");
+    for p in &prints {
+        let s = p.to_string();
+        assert!(!s.contains("PRINT_SECRET_99"), "ui/print leaked registered secret: {p}");
+    }
 
     let temp_card = cards.iter().find(|d| d["title"] == "Temp Card").expect("missing Temp Card event");
     assert_eq!(temp_card["persistent"], false, "{temp_card}");
@@ -1084,4 +1103,78 @@ fn rpc_c9_ui_print_and_card_events_and_session_boundaries() {
 
     c.call("shutdown", json!({}), |_| json!(null));
     let _ = child.wait();
+}
+
+/// SPEC §6.9 & §5.8.3 (C9-2): interrupted/dropped waits still pair `interaction/requested` and
+/// `interaction/resolved`, `resolved.session_id` matches `requested.session_id` even after a
+/// mid-wait session switch, and non-RPC `mare.ui.print` wrapper emits one projected `ui/print`.
+#[tokio::test]
+async fn c9_interaction_interrupt_session_switch_and_tui_print_projection() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().user_plugins().no_session().build().await;
+        expose(&h);
+        let ok: bool = eval(
+            &h,
+            r##"
+            local reqs, ress, prints = {}, {}, {}
+            local res_tx, res_rx = mare.task.channel()
+            local print_tx, print_rx = mare.task.channel()
+            mare.on("interaction/requested", function(ev) table.insert(reqs, ev) end)
+            mare.on("interaction/resolved", function(ev)
+              table.insert(ress, ev)
+              res_tx:send(#ress)
+            end)
+            mare.on("ui/print", function(ev)
+              table.insert(prints, ev)
+              print_tx:send(#prints)
+            end)
+
+            -- 1) Interrupted/abandoned coroutine (timeout dropping call / wait) still emits resolved once.
+            local started_tx, started_rx = mare.task.channel()
+            local release_tx, release_rx = mare.task.channel()
+            mare.ui.select = function()
+              started_tx:send(true)
+              release_rx:recv()
+              return 1
+            end
+            local ok_to, finished = pcall(mare.task.timeout, 10, function()
+              return mare.ui.select({ title = "DropWait", items = { "A" } })
+            end)
+            assert(ok_to and not finished, "expected timeout waiting on select")
+            release_tx:send(true)
+            res_rx:recv()
+            assert(#reqs == 1 and #ress == 1, ("expected 1:1 pair on drop, got %d/%d"):format(#reqs, #ress))
+            assert(reqs[1].interaction_id == ress[1].interaction_id and ress[1].outcome == "cancelled")
+
+            -- 2) Session switch during active interaction keeps requested and resolved session_id identical.
+            local before_sid = C.cordis:get("session"):info().id
+            mare.ui.select = function()
+              C.cordis:get("session"):new()
+              return 1
+            end
+            local picked = mare.ui.select({ title = "SwitchWait", items = { "A" } })
+            assert(picked == 1)
+            res_rx:recv()
+            local after_sid = C.cordis:get("session"):info().id
+            assert(before_sid ~= after_sid, "session:new must switch session id")
+            assert(#reqs == 2 and #ress == 2, ("expected 2 pairs, got %d/%d"):format(#reqs, #ress))
+            assert(reqs[2].session_id == before_sid, "requested session_id mismatch: " .. tostring(reqs[2].session_id))
+            assert(ress[2].session_id == before_sid, "resolved session_id must match requested: " .. tostring(ress[2].session_id))
+
+            -- 3) Non-RPC `mare.ui.print` wrapper emits exactly one `ui/print` with secrets projected.
+            _G.KEEP_TUI_SECRET = mare.projection.register("TUI_PRINT_SECRET_77")
+            mare.ui.print(mare.ui.Line("tui-msg TUI_PRINT_SECRET_77"))
+            print_rx:recv()
+            assert(#prints == 1, "expected exactly 1 ui/print event, got " .. #prints)
+            assert(prints[1].text:find("tui-msg", 1, true), "missing tui-msg: " .. tostring(prints[1].text))
+            assert(not prints[1].text:find("TUI_PRINT_SECRET_77", 1, true), "ui/print leaked secret: " .. tostring(prints[1].text))
+            return true
+            "##,
+        )
+        .await;
+        assert!(ok);
+        h.shutdown().await;
+    })
+    .await
 }

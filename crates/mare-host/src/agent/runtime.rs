@@ -23,7 +23,7 @@ pub(super) struct ParentSession {
 pub(super) fn parent_session_identity(lua: &Lua) -> mlua::Result<Option<ParentSession>> {
     let Some(host) = lua.app_data_ref::<ParentHost>().and_then(|p| p.0.upgrade()) else { return Ok(None) };
     let Some(svc) = host.service_table("session") else { return Ok(None) };
-    let info: Table = svc.get::<Function>("info")?.call(svc.clone())?;
+    let Some(info) = host.session_info()? else { return Ok(None) };
     let disabled = info.get::<Option<bool>>("ephemeral")?.unwrap_or(false)
         || info.get::<Option<bool>>("readonly")?.unwrap_or(false);
     let children_dir = if disabled { None } else { info.get::<Option<String>>("children_dir")? };

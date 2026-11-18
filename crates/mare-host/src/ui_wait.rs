@@ -27,13 +27,27 @@ impl UiWaits {
     }
 }
 
+pub(crate) fn service_table_for_kernel(kernel: &mare_kernel::Kernel, name: &str) -> Option<Table> {
+    match kernel.service(name) {
+        Some(Value::Table(t)) => Some(t),
+        _ => None,
+    }
+}
+
 fn active_session_id(kernel: &mare_kernel::Kernel) -> Option<String> {
-    let Some(Value::Table(svc)) = kernel.service("session") else {
-        return None;
-    };
+    let svc = service_table_for_kernel(kernel, "session")?;
     let info_fn: mlua::Function = svc.get("info").ok()?;
     let info: Table = info_fn.call(svc).ok()?;
     info.get::<Option<String>>("id").ok().flatten()
+}
+
+pub(crate) fn ui_print_payload(kernel: &mare_kernel::Kernel, text: &str) -> serde_json::Value {
+    let lines: Vec<String> = text.lines().map(str::to_string).collect();
+    let mut payload = serde_json::json!({ "text": text, "lines": lines });
+    if let Ok(projector) = mare_binding::projection::JsonProjector::from_lua(kernel.lua()) {
+        projector.project_json(&mut payload);
+    }
+    payload
 }
 
 impl Host {
@@ -48,8 +62,11 @@ impl Host {
         let hook = lua.create_async_function(move |_, (phase, info, interaction): (String, Value, Value)| {
             let k = k.clone();
             let is_print = phase == "print";
-            let print_text =
-                if is_print { info.as_string().and_then(|s| s.to_str().ok().map(|v| v.to_string())) } else { None };
+            let print_payload = if is_print {
+                info.as_string().and_then(|s| s.to_str().ok().map(|v| ui_print_payload(&k, &v)))
+            } else {
+                None
+            };
             let emit_phase = if phase == "end_emit" { "end" } else { phase.as_str() };
             if !is_print {
                 if phase == "start" {
@@ -62,6 +79,7 @@ impl Host {
                     }
                 }
                 if let Value::Table(ref it) = interaction
+                    && it.get::<Option<String>>("session_id").ok().flatten().is_none()
                     && let Some(sid) = active_session_id(&k)
                 {
                     let _ = it.set("session_id", sid);
@@ -71,9 +89,8 @@ impl Host {
             let int_event = if emit_phase == "start" { "interaction/requested" } else { "interaction/resolved" };
             async move {
                 if is_print {
-                    if let Some(text) = print_text {
-                        let lines: Vec<String> = text.lines().map(str::to_string).collect();
-                        k.emit_json("ui/print", serde_json::json!({ "text": text, "lines": lines })).await;
+                    if let Some(payload) = print_payload {
+                        k.emit_json("ui/print", payload).await;
                     }
                     return Ok(());
                 }

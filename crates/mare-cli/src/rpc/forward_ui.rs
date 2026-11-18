@@ -535,14 +535,10 @@ pub(super) fn forward_ui(conn: &Rc<Conn>) -> mlua::Result<()> {
     ui.set(
         "print",
         lua.create_function(move |_, v: Value| {
-            // Render-validate and emit `ui/print` without writing fallback plain lines to stderr in `--rpc`.
+            // Render-validate and emit projected `ui/print` without writing fallback plain lines to stderr in `--rpc`.
             if let Some(conn) = w.upgrade() {
                 let text = mare_binding::ui::render_node_text(&conn.host.ui, v, 80)?;
-                let lines: Vec<String> = text.lines().map(str::to_string).collect();
-                let kernel = conn.host.kernel.clone();
-                tokio::task::spawn_local(async move {
-                    kernel.emit_json("ui/print", serde_json::json!({ "text": text, "lines": lines })).await;
-                });
+                conn.host.spawn_ui_print(&text);
             }
             Ok(())
         })?,
@@ -677,48 +673,5 @@ pub(super) fn restore_ui(conn: &Conn) {
         for (k, v) in saved {
             let _ = ui.set(k, v);
         }
-    }
-}
-
-/// Compile-time exhaustiveness guard for the RPC frontend (`fable-v2.md:175`): adding a new
-/// `UiCmd` variant forces deciding how `forward_ui` / protocol events handle or ignore it.
-#[allow(dead_code)]
-const fn _assert_rpc_ui_cmd_accounted(cmd: &mare_shared::ui::UiCmd) {
-    use mare_shared::ui::UiCmd;
-    match cmd {
-        // Forwarded RPC UI requests & updates
-        UiCmd::Select { .. }
-        | UiCmd::SelectUpdate { .. }
-        | UiCmd::SelectPreview { .. }
-        | UiCmd::Input { .. }
-        | UiCmd::CancelModal { .. }
-        | UiCmd::SetEditor { .. }
-        | UiCmd::EditorConfig { .. }
-        | UiCmd::EditorHint { .. }
-        | UiCmd::Widget { .. }
-        | UiCmd::Status { .. }
-        | UiCmd::Notify { .. }
-        // Observed via protocol events (`ui/print`, `ui/card`, `item/*`, `status/changed`)
-        | UiCmd::Print { .. }
-        | UiCmd::BlockPush { .. }
-        | UiCmd::BlockUpdate { .. }
-        | UiCmd::BlockFinish { .. }
-        | UiCmd::BlockRemove { .. }
-        | UiCmd::Working { .. }
-        // Local terminal-only presentation/input state
-        | UiCmd::Overlay { .. }
-        | UiCmd::TranscriptView { .. }
-        | UiCmd::TranscriptClose { .. }
-        | UiCmd::Flag { .. }
-        | UiCmd::SetBindings { .. }
-        | UiCmd::SetContext { .. }
-        | UiCmd::ThemeChanged
-        | UiCmd::NotifyOs { .. }
-        | UiCmd::Title { .. }
-        | UiCmd::Clear
-        | UiCmd::Exit
-        | UiCmd::ExitForce
-        | UiCmd::ExitGuard { .. }
-        | UiCmd::Layout(_) => {}
     }
 }

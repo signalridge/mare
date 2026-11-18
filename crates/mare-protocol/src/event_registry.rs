@@ -597,7 +597,7 @@ protocol_events! {
         ignorable: false,
         retain: false,
         on_error: Continue,
-        doc: "Interactive prompt finished with answered, cancelled, unavailable, or disconnected.",
+        doc: "Interactive prompt finished with answered, cancelled, or unavailable.",
         example: json!({"interaction_id": "int-1", "kind": "select", "outcome": "answered"}),
     },
     "ui/print" => UiPrint(events::UiPrint) {

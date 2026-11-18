@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use mlua::{Table, Value};
+use mlua::Table;
 
 use crate::plugins::plugin_failures::PluginFailure;
 use crate::ui_wait::UiWaits;
@@ -133,10 +133,23 @@ impl Host {
     }
 
     pub fn service_table(&self, name: &str) -> Option<Table> {
-        match self.kernel.service(name) {
-            Some(Value::Table(t)) => Some(t),
-            _ => None,
-        }
+        ui_wait::service_table_for_kernel(&self.kernel, name)
+    }
+
+    /// The `session:info()` table of the currently loaded session, if any.
+    pub fn session_info(&self) -> mlua::Result<Option<Table>> {
+        let Some(svc) = self.service_table("session") else { return Ok(None) };
+        let info: Table = svc.get::<mlua::Function>("info")?.call(svc.clone())?;
+        Ok(Some(info))
+    }
+
+    /// Project secrets and asynchronously emit a `ui/print` observation event.
+    pub fn spawn_ui_print(&self, text: &str) {
+        let payload = ui_wait::ui_print_payload(&self.kernel, text);
+        let kernel = self.kernel.clone();
+        tokio::task::spawn_local(async move {
+            kernel.emit_json("ui/print", payload).await;
+        });
     }
 
     /// Root host cancellation token, cancelled when the host shuts down.

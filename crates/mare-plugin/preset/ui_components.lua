@@ -774,6 +774,7 @@ do
 								interaction_id = int_req.interaction_id,
 								kind = int_req.kind,
 								title = int_req.title,
+								session_id = int_req.session_id,
 								outcome = outcome or "cancelled",
 							}
 						if mare.task and mare.task.spawn then
@@ -812,8 +813,6 @@ do
 					outcome = "answered"
 				elseif res[2] == "unavailable" then
 					outcome = "unavailable"
-				elseif res[2] == "disconnected" then
-					outcome = "disconnected"
 				else
 					outcome = "cancelled"
 				end

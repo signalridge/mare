@@ -348,7 +348,6 @@ pub enum InteractionOutcome {
     Answered,
     Cancelled,
     Unavailable,
-    Disconnected,
 }
 
 payload!(InteractionRequested {
@@ -796,6 +795,7 @@ mod tests {
             ("interaction/requested", json!({"interaction_id": "", "kind": "select"})),
             ("interaction/requested", json!({"interaction_id": "int-1", "kind": "bogus"})),
             ("interaction/resolved", json!({"interaction_id": "int-1", "kind": "select", "outcome": "unknown"})),
+            ("interaction/resolved", json!({"interaction_id": "int-1", "kind": "select", "outcome": "disconnected"})),
             ("ui/print", json!({})),
             ("ui/card", json!({"title": "Note", "markdown": "hi", "kind": "info"})),
         ] {
