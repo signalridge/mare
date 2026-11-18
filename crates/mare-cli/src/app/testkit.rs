@@ -68,7 +68,7 @@ impl Vt {
                     return;
                 }
                 let _ = tx.send(AppMsg::StartupReady);
-                // as the TUI does (event_loop.rs): ui/ready, then the deferred plugins
+                // as the TUI does (event_loop.rs)
                 crate::app::startup::gate::finish_startup(&h).await;
             }));
             for _ in 0..4 {

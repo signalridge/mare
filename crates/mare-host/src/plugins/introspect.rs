@@ -45,35 +45,6 @@ pub(crate) fn install(host: &Arc<Host>, mare: &Table) -> mlua::Result<()> {
         let names = weak.upgrade().map(|h| h.kernel.declaring(&field, &value)).unwrap_or_default();
         lua.create_sequence_from(names)
     })?;
-    // CK-2 §13: whether plugins with `startup = "deferred"` have not started yet, and a wait
-    // for them (a command or a lookup that may belong to one of them)
-    let weak = Arc::downgrade(host);
-    let deferred = lua.create_function(move |_, ()| Ok(weak.upgrade().is_some_and(|h| h.kernel.deferred_pending())))?;
-    let weak = Arc::downgrade(host);
-    let wait_deferred = lua.create_async_function(move |_, ()| {
-        let weak = weak.clone();
-        async move {
-            if let Some(h) = weak.upgrade() {
-                h.kernel.await_deferred().await;
-            }
-            Ok(())
-        }
-    })?;
-    // a model request's wait (the built-in agent calls it before preparing and voting on its
-    // first request): Kernel::start_deferred_for_request; false when `token` fires first
-    let weak = Arc::downgrade(host);
-    let start_deferred =
-        lua.create_async_function(move |_, token: Option<mlua::UserDataRef<mare_shared::lua::Token>>| {
-            let weak = weak.clone();
-            let cancel = token.map(|t| t.0.clone());
-            async move {
-                let Some(kernel) = weak.upgrade().map(|h| h.kernel.clone()) else { return Ok(true) };
-                Ok(kernel.start_deferred_for_request(cancel).await)
-            }
-        })?;
-    plugins.set("deferred", deferred)?;
-    plugins.set("wait_deferred", wait_deferred)?;
-    plugins.set("start_deferred", start_deferred)?;
     plugins.set("status", status)?;
     plugins.set("list", list)?;
     plugins.set("failures", failures)?;

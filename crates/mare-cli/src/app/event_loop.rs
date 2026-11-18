@@ -190,7 +190,7 @@ fn on_first_frame(
         }
         let _ = ready_tx.send(AppMsg::StartupReady);
         tokio::task::yield_now().await;
-        // CK-2 §13: ui/ready, then the plugins with `startup = "deferred"` after the first frame
+        // ui/ready once the first frame is drawn (a startup block that lifts later sends it then)
         crate::app::startup::gate::finish_startup(&h).await;
     });
     tokio::task::spawn_blocking(mare_tui::highlight::preload);

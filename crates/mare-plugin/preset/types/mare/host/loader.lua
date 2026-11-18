@@ -16,9 +16,6 @@
 ---@field path? string the definition's file
 ---@field overrides? "builtin"|"package"|"user"|"project" the origin of the same-name definition it replaced
 ---@field fingerprint? string what a full reload compares to tell whether the definition changed
----@field startup? "eager"|"deferred" when it starts: `deferred` rows wait for `loader:start_deferred()` (CK-2 §13)
----@field needed_by? string eager although it asked for `deferred`: this eager plugin requires a service it provides
----@field startup_forced? "required"|"package" eager although it asked for `deferred`: required or from a package
 
 --- A definition refused by the static provide check (it declares a service another definition
 --- already provides). Never a row: it is listed by `dump()` after the rows and never runs.
@@ -54,8 +51,7 @@
 ---@field overrides? string
 ---@field disabled boolean
 ---@field refused? string set for a refused definition (then `disabled` is true and there is no state)
----@field startup? string `eager`, `deferred`, `eager (needed by <plugin>)` or `eager (required|package)`
----@field state? "PENDING"|"LOADING"|"ACTIVE"|"FAILED"|"DISPOSED"|"NONE"|"DEFERRED" the fiber's state; `NONE`: its component could not be imported; absent when disabled
+---@field state? "PENDING"|"LOADING"|"ACTIVE"|"FAILED"|"DISPOSED"|"NONE" the fiber's state; `NONE`: its component could not be imported; absent when disabled
 ---@field missing? string[] for a PENDING plugin: the injected services with no provider yet
 ---@field provides? string[] the services the fiber provides
 ---@field effects? integer how many effects (cleanups) the fiber holds
@@ -84,14 +80,3 @@ function Loader:replace(name, component) end
 --- Reads each fiber's `_store` for `missing`, as cordis-lua's api-core.md "Diagnostics" documents.
 ---@return mare.host.DumpItem[]
 function Loader:dump() end
-
---- Start the rows held back at startup (`startup = "deferred"`). The host calls it once it is
---- ready: after the TUI's `ui/ready`, after `app/ready` in `-p`, at once under RPC/ACP. Later
---- calls do nothing.
----@return table future a cordis Future: `:await()` it
-function Loader:start_deferred() end
-
---- Settles once `start_deferred()` has run. A lookup of a service a deferred row provides waits on
---- it instead of failing (the kernel does not wait on it when no row is deferred).
----@return table future a cordis Future: `:await()` it
-function Loader:deferred() end

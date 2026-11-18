@@ -8,8 +8,6 @@
 
 return {
 	name = "lua-console",
-	-- started after the first frame (SPEC 3.2.1 deferred startup): neither it nor the first request needs it
-	startup = "deferred",
 	-- `task` gives ctx:spawn, commands is followed below
 	inject = { "ui", "task" },
 	config_schema = {

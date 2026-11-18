@@ -405,7 +405,6 @@ version = 2
 "crates/mare-kernel/src/plugins/provide_check.rs" = 88.79
 "crates/mare-kernel/src/plugins/reload.rs" = 89.05
 "crates/mare-kernel/src/plugins/rows.rs" = 88.79
-"crates/mare-kernel/src/plugins/startup.rs" = 88.79
 "crates/mare-kernel/src/plugins/tree.rs" = 88.79
 "crates/mare-kernel/src/plugins/watch.rs" = 93.59
 "crates/mare-kernel/src/problems.rs" = 88.46

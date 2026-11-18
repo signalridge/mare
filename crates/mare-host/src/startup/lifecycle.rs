@@ -321,26 +321,6 @@ impl Host {
         // (-c / -r) and other app/ready work never delay the input box (SPEC §3.2.1).
         if opts.mode != Mode::Tui {
             host.kernel.emit("app/ready", MultiValue::new()).await;
-            // CK-2 §13: the rows with `startup = "deferred"` start now. RPC/ACP clients may call
-            // anything at once: before the host is handed out. -p / --json / a child agent: in
-            // the background, while the first request waits on the network (a lookup of a
-            // deferred plugin's service waits for it). The TUI starts them after ui/ready.
-            match opts.mode {
-                Mode::Rpc | Mode::Acp => {
-                    if let Err(e) = host.kernel.start_deferred().await {
-                        tracing::warn!("starting the deferred plugins: {e}");
-                    }
-                }
-                _ => {
-                    // the kernel, not the Host: a Host dropped meanwhile is not kept alive by it
-                    let kernel = host.kernel.clone();
-                    mare_shared::authority::spawn_local(async move {
-                        if let Err(e) = kernel.start_deferred().await {
-                            tracing::warn!("starting the deferred plugins: {e}");
-                        }
-                    });
-                }
-            }
         }
         Ok(host)
     }

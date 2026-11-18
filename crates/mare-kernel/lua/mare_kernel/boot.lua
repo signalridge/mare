@@ -146,51 +146,6 @@ return function(prims)
 	booted.kernelFiber = root:use(require("mare_kernel.plugins.kernel")(prims, booted.Service))
 	-- mare-api (CK-E): security decision points as a registration service (batch-10 §2.4.3)
 	booted.policyFiber = root:use(require("mare_kernel.plugins.policy")(prims, booted.Service, booted.bus))
-	local hooks = {}
-
-	-- Sticky one-shot lifecycle events (CK-2 §13, dsh appReady): once `app/ready` or `ui/ready`
-	-- fired, a listener registered later through the transition layer runs once at once with the
-	-- same arguments — for the deferred start only: `booted.end_sticky()` (Kernel::start_deferred,
-	-- once the deferred rows started) ends it, as on the old path, so a plugin restarted by
-	-- `/reload` never runs its startup again (Fable batch 11: `-r <id>` reopened <id>). Recorded by
-	-- a listener of the boot fragment's own; the emitters stay where they are.
-	hooks.sticky = {}
-	function booted.end_sticky()
-		hooks.sticky = nil
-	end
-	for _, event in ipairs({ "app/ready", "ui/ready" }) do
-		-- the latest firing: a replay carries the arguments the event last had. A listener of the
-		-- root's, so closing the tree (shutdown) removes it too; registered before the replay
-		-- below, so it is not replayed itself.
-		root:on(event, function(...)
-			if hooks.sticky then
-				hooks.sticky[event] = table.pack(...)
-			end
-		end)
-	end
-	-- the same for a native listener (`ctx:on` on a cordis ctx, ck2-interface §14.10): one
-	-- registered after the event fired runs once, now, with its latest arguments; a failure is
-	-- reported like a listener's. Returns nil: the registration itself goes on as usual.
-	root:effect(function()
-		return root.events:on("internal/listener", function(ctx, name, listener)
-			-- nil once the deferred rows started (booted.end_sticky): no replay after that
-			local fired = type(name) == "string" and hooks.sticky and hooks.sticky[name]
-			if fired then
-				local ok, err = pcall(listener, table.unpack(fired, 1, fired.n))
-				if not ok and prims.handler_failed then
-					local fiber = ctx and ctx.fiber
-					pcall(
-						prims.handler_failed,
-						fiber and fiber.name or "?",
-						"listener for `" .. name .. "`",
-						tostring(err)
-					)
-				end
-			end
-			return nil
-		end)
-	end, "sticky replay")
-
 	-- every definition is a native cordis component (CK-3 step 7: the transition layer is gone)
 	local components_of = require("mare_kernel.component")(prims)
 	-- the last apply error per plugin (the failure report, plugins/rows.rs)
@@ -383,8 +338,8 @@ return function(prims)
 		for id, n in pairs(components_of.applies) do
 			before[id] = n
 		end
-		-- rows already in the tree before this reload; one of them that never applied (a deferred
-		-- plugin not started yet, CK-2 §13) and starts now is not reported as reloaded
+		-- rows already in the tree before this reload; one of them that never applied (PENDING on
+		-- a service nobody provided) and starts now is not reported as reloaded
 		local old = {}
 		for _, row in ipairs(loader().root.data) do
 			old[row.id] = row

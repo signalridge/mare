@@ -1,90 +1,7 @@
-//! Sticky one-shot lifecycle events on the cordis tree (CK-2 §13, dsh appReady): until the deferred
-//! rows have started, a listener registered after `app/ready` / `ui/ready` fired runs once at once
-//! with the same arguments; after that (a plugin a /reload restarts or adds) nothing is replayed,
-//! as on the old path (Fable batch 11).
+//! Closing and reloading the cordis tree: what close and shutdown wait for and report, and what
+//! a full reload keeps (it restarts every plugin, never replays startup, keeps the session).
 
-use super::{kernel, src};
 use crate::common::*;
-
-const LATE_NATIVE: &str = r#"return { name = "late-native", apply = function(ctx)
-  mare._late_native = {}
-  ctx:on("app/ready", function() table.insert(mare._late_native, "app/ready") end)
-end }"#;
-
-/// The same for a native plugin (`ctx:on` on a cordis ctx, ck2-interface §14.10): a deferred native
-/// plugin's late listener runs once with the arguments app/ready had — also one that yields; once
-/// the deferred rows started (booted.end_sticky), a native plugin added later gets nothing.
-#[tokio::test]
-async fn a_deferred_native_plugin_gets_the_replay_and_a_later_one_does_not() {
-    local(async {
-        let env = TestEnv::new().await;
-        let dir = env.home.path().join("config/plugins");
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(
-            dir.join("deferred-native.lua"),
-            r#"return { name = "deferred-native", startup = "deferred", apply = function(ctx)
-  mare._deferred_native = {}
-  ctx:on("app/ready", function()
-    mare.task.sleep(1)
-    table.insert(mare._deferred_native, "app/ready")
-  end)
-  ctx:on("probe/plain", function() table.insert(mare._deferred_native, "probe/plain") end)
-end }"#,
-        )
-        .unwrap();
-        let h = env.host().user_plugins().no_session().build().await;
-        expose(&h);
-        let deferred: Vec<String> = eval(&h, "return mare._deferred_native").await;
-        let problems = h.kernel.problems();
-        assert_eq!(deferred, ["app/ready"], "the deferred native plugin got app/ready once: {problems:?}");
-        std::fs::write(dir.join("late-native.lua"), LATE_NATIVE).unwrap();
-        h.reload_all().await.unwrap();
-        let seen: Vec<String> = eval(&h, "return mare._late_native").await;
-        h.shutdown().await;
-        assert!(seen.is_empty(), "no replay after the deferred start: {seen:?}");
-    })
-    .await
-}
-
-/// The deferred native listener receives the arguments of the earlier app/ready emission.
-#[tokio::test]
-async fn a_deferred_native_listener_receives_the_app_ready_payload_once() {
-    local(async {
-        let k = kernel();
-        // the test drives the deferred start through `mare_kernel.test` (a test host's module only)
-        k.expose_test_boot();
-        let def = k
-            .load_def(&src(
-                "deferred-native-payload",
-                r#"return { name = "deferred-native-payload", startup = "deferred", apply = function(ctx)
-  mare._deferred_native_payload = {}
-  ctx:on("app/ready", function(ev)
-    table.insert(mare._deferred_native_payload, "app/ready:" .. tostring(ev and ev.marker))
-  end)
-end }"#,
-            ))
-            .unwrap();
-        k.set_defs(vec![def]);
-        k.start().await.unwrap();
-        assert!(k.deferred_waiting("deferred-native-payload"), "the listener must not be registered yet");
-        k.emit_json("app/ready", serde_json::json!({ "marker": 9 })).await;
-        let start_deferred = k
-            .lua()
-            .load(
-                r#"local booted = require("mare_kernel.test").boot()
-                   booted.loader():start_deferred():await()
-                   booted.end_sticky()"#,
-            )
-            .into_function()
-            .unwrap();
-        mare_shared::lua::call_async::<()>(k.lua(), &start_deferred, ()).await.unwrap();
-        let seen: Vec<String> = k.lua().load("return mare._deferred_native_payload").eval().unwrap();
-        let problems = k.problems();
-        k.shutdown().await;
-        assert_eq!(seen, ["app/ready:9"], "the replay carried the payload once: {problems:?}");
-    })
-    .await
-}
 
 const STUCK: &str = r#"return { name = "stuck", apply = function(ctx)
   ctx:effect(function() return function() mare.task.sleep(1500) end end)
@@ -199,9 +116,8 @@ async fn shutdown_until_stops_at_the_deadline_and_names_the_cleanup_that_never_r
 }
 
 /// `-r <id>`, then a new session, then a full `/reload` (Fable batch 11):
-/// - the sticky replay of app/ready serves the deferred start only: a full reload restarts every
-///   plugin, and replayed to them the session plugin would run its startup again and fire
-///   `session/start`;
+/// - a full reload restarts every plugin without firing app/ready again: the session plugin does
+///   not run its startup again (no second `session/start`);
 /// - the reload keeps the session the user moved to: neither the command line's `-r` session
 ///   again (the old path replayed startup) nor an empty one (the restarted session plugin kept
 ///   nothing).

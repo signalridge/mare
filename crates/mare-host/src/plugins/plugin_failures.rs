@@ -20,7 +20,7 @@ use mare_kernel::Kernel;
 /// So does a failure of a plugin declaring `required = true` or one belonging to an enabled
 /// package. Any other failure only warns, except that the llm plugin refuses requests for the
 /// selected model while its provider plugin is failed.
-pub use mare_kernel::ESSENTIAL_SERVICES;
+pub const ESSENTIAL_SERVICES: &[&str] = &["agent", "llm", "tools", "permissions", "approvals", "session"];
 
 /// What fixes a startup failure: the escape hatch (`nvim --clean`, `wezterm --skip-config`).
 pub(crate) const STARTUP_FIX_HINT: &str = "fix it and /reload (or start clean: mare --clean)";
@@ -185,11 +185,7 @@ pub(crate) fn error_location(error: &str) -> (Option<&str>, Option<u32>, &str) {
 pub(crate) fn start_failures(kernel: &Kernel) -> Vec<PluginFailure> {
     let problems = kernel.problems();
     let mut out = vec![];
-    // a plugin with `startup = "deferred"` waiting for the host to be ready is not running, but
-    // it has not failed (CK-2 §13)
-    for (name, _, _) in
-        kernel.plugin_status().into_iter().filter(|(name, _, active)| !active && !kernel.deferred_waiting(name))
-    {
+    for (name, _, _) in kernel.plugin_status().into_iter().filter(|(_, _, active)| !active) {
         let prefix = format!("plugin {name} ");
         let error = match problems.iter().rev().find_map(|p| p.strip_prefix(&prefix)) {
             Some(recorded) => recorded.to_string(),

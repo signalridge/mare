@@ -432,10 +432,7 @@ async fn review_package_host(env: &TestEnv, pkg: &str, repo: &Path) -> std::sync
     .unwrap();
     let mut b = env.host().user_config(false).no_session();
     b.opts.config = json!({ "model": "faux/echo" });
-    let h = mare_host::Host::new(b.opts).await.unwrap();
-    // the built-in `review` is `startup = "deferred"` (CK-2 §13): wait for it as build() does
-    h.kernel.wait_deferred().await.unwrap();
-    h
+    mare_host::Host::new(b.opts).await.unwrap()
 }
 
 /// SPEC §3.2 (user decision C9): a package plugin named like a built-in needs `override = true`

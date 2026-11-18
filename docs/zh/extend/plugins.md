@@ -95,7 +95,7 @@ config_api = {
 | `ctx.logger:warn(...)`、`ctx.logger:error(...)` | 以插件名写入日志。error 还会记为该插件的问题，并发出 `kernel/error`。 |
 | `ctx.kernel:reload(name)`、`:plugins()`、`:problems()` | 重新加载一个插件或全部；插件列表和已记录的失败（`inject = { "kernel" }`）。 |
 
-已应用的插件也可以通过 `mare.plugins.status(name)` 和 `mare.plugins.list()` 查看。`mare.plugins.failures()` 返回启动时或上次完整重新加载中失败的内容。`startup = "deferred"` 的插件在第一帧之后启动：`mare.plugins.deferred()` 表示它们是否还在等待，`mare.plugins.wait_deferred()` 等它们启动（任何插件都可用，例如在报告它们的命令不存在之前）。发起模型请求的 agent 在准备第一个请求之前调用 `mare.plugins.start_deferred(token)`，就像它在构建请求之前取得 `mare.request_lease()` 一样。
+已应用的插件也可以通过 `mare.plugins.status(name)` 和 `mare.plugins.list()` 查看。`mare.plugins.failures()` 返回启动时或上次完整重新加载中失败的内容。
 
 ## 开关内置插件
 

@@ -581,25 +581,3 @@ async fn reload_apply_failure_when_reenable_also_fails_reports_both_and_stays_in
         })
         .await;
 }
-
-/// A bare kernel's `start_deferred()` (no host, no frontend): the deferred rows start, and the
-/// failure report at its end (which reads the loader and may wait on it) runs as async Lua, never a
-/// synchronous call that would yield outside a coroutine (dcace38f; Codex sticky-marker task).
-#[tokio::test]
-async fn a_bare_kernel_starts_its_deferred_rows() {
-    tokio::task::LocalSet::new()
-        .run_until(async {
-            let k = kernel();
-            let late = src(
-                "late",
-                r#"return { name = "late", startup = "deferred", apply = function() mare._late = true end }"#,
-            );
-            k.set_defs(vec![k.load_def(&late).unwrap()]);
-            k.start().await.unwrap();
-            assert!(!crate::common::plugin_active(&k, "late"), "precondition: held back until start_deferred");
-            k.start_deferred().await.expect("start_deferred failed");
-            assert!(crate::common::plugin_active(&k, "late"), "the deferred row started");
-            k.shutdown().await;
-        })
-        .await;
-}

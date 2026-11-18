@@ -2,8 +2,6 @@
 -- Provider-specific coverage belongs here; the generic registry does not branch by provider.
 return {
 	name = "query-disk",
-	-- started after the first frame (SPEC 3.2.1 deferred startup): neither it nor the first request needs it
-	startup = "deferred",
 	-- the session service is followed below
 	inject = { "query" },
 	apply = function(ctx)

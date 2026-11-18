@@ -41,58 +41,8 @@ impl Kernel {
             config.get("plugins").and_then(|p| p.get(name)).and_then(|p| p.get("enabled")).and_then(|e| e.as_bool())
                 == Some(false)
         };
-        // CK-2 §13: the startup phase of each definition (`startup = "deferred"`, overridable by
-        // `plugins.<name>.startup`; promotion keeps the eager part self-sufficient)
-        let kept: Vec<&crate::PluginDef> =
-            defs.iter().filter(|d| !refused.iter().any(|(name, _, _)| *name == d.name)).collect();
-        let asked = |d: &crate::PluginDef| -> bool {
-            let configured = config
-                .get("plugins")
-                .and_then(|p| p.get(&d.name))
-                .and_then(|p| p.get("startup"))
-                .and_then(|s| s.as_str())
-                .map(str::to_owned);
-            let declared = d.table.get::<Option<String>>("startup").ok().flatten();
-            configured.or(declared).as_deref() == Some("deferred")
-        };
-        let candidates: Vec<super::startup::Candidate<'_>> = kept
-            .iter()
-            .map(|d| {
-                let provide: Vec<&str> =
-                    d.provide.iter().chain(d.replaced_provide.iter()).map(String::as_str).collect();
-                super::startup::Candidate {
-                    name: d.name.as_str(),
-                    deferred: asked(d),
-                    forced: if d.table.get::<Option<bool>>("required").ok().flatten() == Some(true) {
-                        Some("required")
-                    } else if d.source.origin == crate::Origin::Package {
-                        Some("package")
-                    } else if provide.iter().any(|s| super::startup::ESSENTIAL_SERVICES.contains(s)) {
-                        Some("essential")
-                    } else {
-                        None
-                    },
-                    inject: &d.inject,
-                    provide,
-                    disabled: off(&d.name),
-                }
-            })
-            .collect();
-        let phases = super::startup::phases(&candidates);
-        // the services the deferred rows provide: a lookup of one waits for start_deferred()
-        // instead of failing (Kernel::await_deferred_service)
-        let deferred_provides = lua.create_table()?;
-        for c in &candidates {
-            if !c.disabled && phases.get(c.name) == Some(&super::startup::Startup::Deferred) {
-                for s in &c.provide {
-                    deferred_provides.set(*s, true)?;
-                }
-                deferred_provides.set(format!("plugin:{}", c.name), true)?;
-            }
-        }
-        lua.set_named_registry_value(DEFERRED_PROVIDES, deferred_provides)?;
         let rows = lua.create_table()?;
-        for d in kept {
+        for d in defs.iter().filter(|d| !refused.iter().any(|(name, _, _)| *name == d.name)) {
             let row = lua.create_table()?;
             row.set("id", d.name.as_str())?;
             row.set("name", d.name.as_str())?;
@@ -125,18 +75,6 @@ impl Kernel {
                 row.set("disabled", true)?;
             }
             row.set("fingerprint", print)?;
-            match phases.get(&d.name) {
-                Some(super::startup::Startup::Deferred) => row.set("startup", "deferred")?,
-                Some(super::startup::Startup::Promoted { needed_by }) => {
-                    row.set("startup", "eager")?;
-                    row.set("needed_by", needed_by.as_str())?;
-                }
-                Some(super::startup::Startup::Forced { reason }) => {
-                    row.set("startup", "eager")?;
-                    row.set("startup_forced", *reason)?;
-                }
-                _ => row.set("startup", "eager")?,
-            }
             rows.push(row)?;
         }
         // turned off by the config (`plugins.<name>.enabled = false`, a builtins profile): the
@@ -287,13 +225,6 @@ fn fingerprint(d: &crate::PluginDef) -> String {
     format!("{:016x}", h.finish())
 }
 
-/// The services (and `plugin:<name>`) of the rows with `startup = "deferred"`, from the last rows.
-const DEFERRED_PROVIDES: &str = "mare.rows.deferred";
-/// Set once `Kernel::start_deferred` has run.
-const DEFERRED_STARTED: &str = "mare.rows.deferred_started";
-/// Set when `Kernel::start_deferred` is first called: the start is under way from then on.
-const DEFERRED_BEGUN: &str = "mare.rows.deferred_begun";
-
 /// Per plugin, what the last rows gave the loader: `{ json, config, fingerprint, def, held }`
 /// (Lua registry, `mare.rows`).
 const ROW_CACHE: &str = "mare.rows";
@@ -406,165 +337,10 @@ pub(crate) fn profile_prim(lua: &Lua) -> mlua::Result<Function> {
 }
 
 impl Kernel {
-    /// CK-2 §13: start the rows held back at startup (`startup = "deferred"`), through the
-    /// `loader` host plugin (`loader:start_deferred()`), and wait until they have started. The
-    /// host calls it once it is ready (after the TUI's `ui/ready`, after `app/ready` in `-p`, at
-    /// once under RPC/ACP), and so does a model request if they have not started yet
-    /// (`mare.plugins.start_deferred`); a call while another runs waits for that one, later calls
-    /// do nothing.
-    pub async fn start_deferred(&self) -> anyhow::Result<()> {
-        self.lua().set_named_registry_value(DEFERRED_BEGUN, true)?;
-        mare_shared::profile::mark("deferred plugins");
-        let mut result = self.loader_call("start_deferred").await;
-        // a call while another one runs returns at once from the loader: wait for that start too
-        // before ending the sticky replay and reporting
-        if result.is_ok() {
-            result = self.wait_deferred().await;
-        }
-        // the first caller to get here ends the sticky replay and reports; the others are done
-        if self.lua().named_registry_value::<bool>(DEFERRED_STARTED).unwrap_or(false) {
-            return result;
-        }
-        self.lua().set_named_registry_value(DEFERRED_STARTED, true)?;
-        // the sticky replay of app/ready / ui/ready served the deferred rows; it ends here, so a
-        // plugin a later /reload restarts doesn't run its startup again (Fable batch 11)
-        if let Ok(booted) = self.cordis_boot() {
-            booted.get::<Function>("end_sticky")?.call::<()>(())?;
-        }
-        if let Err(e) = self.report_pending().await {
-            tracing::warn!("reporting pending plugins: {e}");
-        }
-        mare_shared::profile::mark("deferred plugins started");
-        // a deferred plugin that failed: reported like a reload failure (the startup notices
-        // were collected before it ran); never blocking, deferred plugins are not essential
-        let booted = self.cordis_boot().map_err(|e| anyhow::anyhow!("cordis boot failed: {e}"))?;
-        // async: booted.loader() may wait for the loader's fiber, which yields
-        let report: Function = self
-            .lua()
-            .load(
-                r#"local booted = ...
-                local out = {}
-                for _, item in ipairs(booted.loader():dump()) do
-                    if item.startup == "deferred" and item.state == "FAILED" then
-                        local err = booted.apply_errors and booted.apply_errors[item.id] or item.error
-                        out[#out + 1] = "plugin " .. item.id .. " failed" .. (err and (": " .. err) or "")
-                    end
-                end
-                return out"#,
-            )
-            .set_name("=deferred failures")
-            .into_function()?;
-        let failed: Vec<String> = mare_shared::lua::call_async(self.lua(), &report, booted).await?;
-        for msg in failed {
-            if !self.problems().contains(&msg) {
-                tracing::warn!("{msg}");
-                self.add_problem(msg);
-            }
-        }
-        result
-    }
-
-    /// A model request's wait for the deferred rows (`mare.plugins.start_deferred`; CK-2 §13: they
-    /// postpone the first frame, never the first request). Nobody started them yet (the TUI
-    /// before ui/ready): start them in a task of their own, acting for the host as at startup (not
-    /// for whoever sent the prompt), which also does the Rust part (the started mark, ending the
-    /// sticky replay, the reports) whatever happens to this request. A start under way: wait for
-    /// its barrier. False when `cancel` fires first: only this wait ends; a later request waits on
-    /// the same barrier, no task is left per cancelled request.
-    pub async fn start_deferred_for_request(&self, cancel: Option<tokio_util::sync::CancellationToken>) -> bool {
-        if !self.deferred_pending() {
-            return true;
-        }
-        let cancelled = async {
-            match &cancel {
-                Some(cancel) => cancel.cancelled().await,
-                None => std::future::pending().await,
-            }
-        };
-        if self.lua().named_registry_value::<bool>(DEFERRED_BEGUN).unwrap_or(false) {
-            return tokio::select! {
-                r = self.wait_deferred() => {
-                    if let Err(e) = r {
-                        tracing::warn!("waiting for the deferred plugins: {e}");
-                    }
-                    true
-                }
-                () = cancelled => false,
-            };
-        }
-        let kernel = self.clone();
-        let start = mare_shared::authority::spawn_local(mare_shared::authority::act_for(None, async move {
-            kernel.start_deferred().await
-        }));
-        tokio::select! {
-            r = start => {
-                match r {
-                    Ok(Ok(())) => {}
-                    Ok(Err(e)) => tracing::warn!("starting the deferred plugins for a request: {e}"),
-                    Err(e) => tracing::warn!("starting the deferred plugins for a request ended abnormally: {e}"),
-                }
-                true
-            }
-            // the JoinHandle is dropped, the start runs on
-            () = cancelled => false,
-        }
-    }
-
-    /// Whether rows with `startup = "deferred"` exist and have not started yet.
-    pub fn deferred_pending(&self) -> bool {
-        if self.lua().named_registry_value::<bool>(DEFERRED_STARTED).unwrap_or(false) {
-            return false;
-        }
-        self.lua()
-            .named_registry_value::<Table>(DEFERRED_PROVIDES)
-            .is_ok_and(|t| t.pairs::<mlua::Value, mlua::Value>().next().is_some())
-    }
-
-    /// Whether the plugin `name` has `startup = "deferred"` and the deferred rows have not started
-    /// yet: not running, but not failed either.
-    pub fn deferred_waiting(&self, name: &str) -> bool {
-        self.deferred_pending()
-            && self
-                .lua()
-                .named_registry_value::<Table>(DEFERRED_PROVIDES)
-                .is_ok_and(|t| t.get::<Option<bool>>(format!("plugin:{name}")).ok().flatten() == Some(true))
-    }
-
-    /// Wait for the deferred rows when they have not started yet (a command, a lookup that may
-    /// belong to one of them).
-    pub async fn await_deferred(&self) {
-        if self.deferred_pending()
-            && let Err(e) = self.wait_deferred().await
-        {
-            tracing::warn!("waiting for the deferred plugins: {e}");
-        }
-    }
-
-    /// A lookup of `service` waits for the deferred rows when one of them provides it and they
-    /// have not started yet (CK-2 §13: wait instead of failing). Any other name returns at once.
-    pub async fn await_deferred_service(&self, service: &str) {
-        let provided = self.deferred_pending()
-            && self
-                .lua()
-                .named_registry_value::<Table>(DEFERRED_PROVIDES)
-                .is_ok_and(|t| t.get::<Option<bool>>(service).ok().flatten() == Some(true));
-        if provided {
-            self.await_deferred().await;
-        }
-    }
-
-    /// Wait until the deferred rows have started (`loader:deferred()`, the barrier a lookup of a
-    /// deferred plugin's service waits on). Settled at once when nothing was deferred, and off the
-    /// cordis tree. Tests that read a deferred built-in's service right after the host was created
-    /// call it (or [`Self::start_deferred`]) first.
-    pub async fn wait_deferred(&self) -> anyhow::Result<()> {
-        self.loader_call("deferred").await
-    }
-
     /// A plugin still PENDING on a required service no one provides is reported as the old path
     /// reported it (`plugin <name> not started: required service `X` is not available`), so the
     /// startup failures and notices name the missing service instead of "unknown error". Called
-    /// after start and after the deferred start; each message is recorded once.
+    /// after start; each message is recorded once.
     pub(crate) async fn report_pending(&self) -> anyhow::Result<()> {
         let booted = self.cordis_boot().map_err(|e| anyhow::anyhow!("cordis boot failed: {e}"))?;
         let call: Function = self
@@ -589,21 +365,6 @@ impl Kernel {
                 self.add_problem(msg);
             }
         }
-        Ok(())
-    }
-
-    async fn loader_call(&self, method: &str) -> anyhow::Result<()> {
-        let booted = self.cordis_boot().map_err(|e| anyhow::anyhow!("cordis boot failed: {e}"))?;
-        let call: Function = self
-            .lua()
-            .load(
-                r#"local booted, method = ...
-                local loader = booted.loader()
-                loader[method](loader):await()"#,
-            )
-            .set_name("=loader deferred")
-            .into_function()?;
-        mare_shared::lua::call_async::<()>(self.lua(), &call, (booted, method.to_string())).await?;
         Ok(())
     }
 }

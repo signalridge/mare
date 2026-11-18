@@ -73,7 +73,7 @@ impl Kernel {
 
     /// Listeners came or went on `events`: the policy epoch moves only if one of them takes part
     /// in a security decision (a policy point or an event dispatched as policy/rewrite). An
-    /// ordinary listener (a deferred plugin starting, a reload) leaves an approval valid.
+    /// ordinary listener (a plugin starting, a reload) leaves an approval valid.
     pub(crate) fn bump_policy_epoch_for<'a>(&self, events: impl IntoIterator<Item = &'a str>) {
         let policy = {
             let st = self.st();

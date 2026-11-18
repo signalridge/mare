@@ -126,11 +126,6 @@ function M.create(ctx)
 		local function missing()
 			return not def or (def.alias_of ~= nil and not registry[def.alias_of])
 		end
-		-- CK-2 §13: a command of a plugin with `startup = "deferred"` may not be registered yet
-		if missing() and mare.plugins and mare.plugins.deferred and mare.plugins.deferred() then
-			mare.plugins.wait_deferred()
-			def = registry[name]
-		end
 		if missing() then
 			local msg = "Unknown command: /" .. name
 			ui.notify(msg, "warning")

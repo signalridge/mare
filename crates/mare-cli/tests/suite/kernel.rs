@@ -7,10 +7,10 @@ use mare_shared::ui::UiShared;
 
 mod ck2_ports;
 mod ck2_semantics;
+mod close_and_reload;
 #[path = "kernel_contracts.rs"]
 mod contracts;
 mod cordis_contexts;
-mod deferred;
 mod events_and_timers;
 mod flip_diagnostics;
 mod lifecycle;
@@ -21,7 +21,6 @@ mod native_tasks;
 mod one_bus;
 mod policy_service;
 mod services;
-mod sticky_events;
 mod taps;
 
 const REGISTRY: &str = r#"

@@ -46,14 +46,6 @@ return function(D)
 
 	local function check_readiness(S)
 		local token = S.token
-		-- the deferred plugins (CK-2 §13) postpone the first frame, never the first request: its
-		-- preparation, its readiness vote (a deferred `mcp` with a required server votes there)
-		-- and its tools see the whole tree. Not started yet: start them, or join the start under
-		-- way; an abort ends this wait, not the start.
-		if not mare.plugins.start_deferred(token) then
-			S.interrupt()
-			return
-		end
 		-- freshness before the first request (SPEC §3.6 part 6): listeners refresh what the
 		-- request depends on (instruction files, skills; MCP servers marked `required = true`
 		-- are waited for without a cap, `direct` ones are not waited for). Later updates wait

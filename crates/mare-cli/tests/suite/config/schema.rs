@@ -81,6 +81,27 @@ async fn valid_values_are_taken() {
     .await
 }
 
+/// A plugin that declares no options still has its slot switch checked (SPEC 3.5.1): a string
+/// `enabled` (here `"false"`, as read from an environment variable) is warned about and that
+/// layer's value is dropped, so the boolean `false` an earlier layer set stays and the slot stays
+/// off (dsh `packages/boot/app-boot/tests/app-boot.spec.ts:802`: a string plugin switch is a
+/// boolean type error).
+#[tokio::test]
+async fn a_string_enabled_for_a_plugin_without_options_is_warned_and_dropped() {
+    local(async {
+        let (_env, h) = probe_host(
+            "mare.plugin('query-disk', { enabled = false })\nmare.plugin('query-disk', { enabled = 'false' })",
+        )
+        .await;
+        let (_, w) = cfg_and_warnings(&h).await;
+        let enabled = h.kernel.config()["plugins"]["query-disk"]["enabled"].clone();
+        h.shutdown().await;
+        assert!(w.contains("plugin `query-disk` option `enabled` expects a boolean, got string"), "{w}");
+        assert_eq!(enabled, json!(false), "the earlier boolean stays");
+    })
+    .await
+}
+
 /// Each invalid leaf is reported with its path and why, and does not take effect: the declared
 /// default stays (warn_default, the default `on_invalid`).
 #[tokio::test]

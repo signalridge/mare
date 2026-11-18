@@ -218,9 +218,8 @@ def gen_cli(mare: str, lang: str) -> str:
 
 # --- slash commands ------------------------------------------------------------------------
 
-# A throwaway plugin asks the running command registry for its list once the agent starts and
-# the deferred plugins (CK-2 §13: /copy, /news, /pkg, /review …) have registered theirs (the
-# offline `faux/echo` model answers, so nothing leaves the machine). Aliases are hidden from
+# A throwaway plugin asks the running command registry for its list once the agent starts (every
+# plugin has started by then; the offline `faux/echo` model answers, so nothing leaves the machine). Aliases are hidden from
 # the list, so the alias names found in the source are checked against the registry.
 PROBE = """
 return {
@@ -228,7 +227,6 @@ return {
   inject = { "commands" },
   apply = function(ctx)
     ctx:on("agent/start", function()
-      mare.plugins.wait_deferred()
       local out = { commands = {}, aliases = {} }
       for _, d in ipairs(ctx.commands:list()) do
         out.commands[#out.commands + 1] = { name = d.name, description = d.description, args = d.args }

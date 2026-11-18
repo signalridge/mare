@@ -7,11 +7,8 @@
 
 return {
 	name = "onboarding",
-	-- started after the first frame (SPEC 3.2.1 deferred startup): neither it nor the first request needs it
-	startup = "deferred",
-	-- `task` gives ctx:spawn. A deferred start sees ui/ready
-	-- through the sticky replay; the guided login is offered once per launch, not again on a
-	-- reload (/login does it later)
+	-- `task` gives ctx:spawn. The guided login is offered on ui/ready, once per launch: a reload
+	-- does not offer it again (/login does it later)
 	inject = { "llm", "task" },
 	config_schema = {
 		enabled = {

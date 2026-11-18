@@ -23,33 +23,30 @@ async fn required_server_failure_blocks_every_request_before_provider() {
     }).await
 }
 
-/// CK-2 §13: with `mcp` deferred and the TUI's deferred start not run yet (it runs after ui/ready),
-/// the first prompt still gets the required server's refusal before any request is built: the
-/// agent waits for the deferred start before preparing and voting, so mcp's vote is in (main
-/// started every plugin before handing the host out). `.build()` waits for the deferred rows, so
-/// this host is made without it. Codex: a required server that cannot start fails the first
-/// request (`exec/tests/suite/mcp_required_exit.rs:38`).
+/// The TUI's first prompt, sent before ui/ready (a command-line prompt), gets the required
+/// server's refusal before any request is built: the host is handed out once every plugin has
+/// started, mcp included, so its readiness vote is in for the first request. A TUI-mode host made
+/// directly: nothing here sends its ui/ready. Codex: a required server that cannot start fails the
+/// first request (`exec/tests/suite/mcp_required_exit.rs:38`).
 #[tokio::test]
-async fn required_server_failure_blocks_the_first_request_when_mcp_is_deferred() {
+async fn required_server_failure_blocks_the_first_tui_prompt_before_ui_ready() {
     local(async {
         let env = TestEnv::new().await;
         let missing = env.cwd.join("missing-required-mcp-executable");
-        let cfg = json!({ "plugins": { "mcp": { "startup": "deferred", "servers": { "required_test": {
+        let cfg = json!({ "plugins": { "mcp": { "servers": { "required_test": {
             "command": missing.to_string_lossy(), "tier": "direct", "required": true
         } } } } });
         let mut b = env.host().faux(json!([{ "text": "provider must not run" }])).config(cfg).no_session();
         b.opts.mode = mare_shared::ui::Mode::Tui;
         let h = mare_host::Host::new(b.opts).await.unwrap();
         expose(&h);
-        let waiting = h.kernel.deferred_waiting("mcp");
         exec(&h, "REQUEST_BUILDS = 0; C.cordis:on('request/build', function(req, next) REQUEST_BUILDS = REQUEST_BUILDS + 1; return next() end)").await;
         let result = h.prompt("first", json!({})).await.unwrap();
         let builds = eval::<i64>(&h, "return REQUEST_BUILDS").await;
         h.shutdown().await;
-        assert!(waiting, "precondition: mcp is deferred and has not started");
         let error = result["error"].as_str().unwrap_or("");
         assert!(error.contains("required MCP server required_test"), "{result}");
-        assert_eq!(builds, 0, "provider request was built before the deferred mcp voted");
+        assert_eq!(builds, 0, "provider request was built before mcp voted");
     }).await
 }
 

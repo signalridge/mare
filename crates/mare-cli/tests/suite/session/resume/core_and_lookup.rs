@@ -424,9 +424,9 @@ async fn unsupported_session_warns_in_resume_and_can_be_deleted_by_path() {
         expose(&h);
         fake_ui(&h).await;
         // the unsupported session appears only now: the startup index reconcile (session/startup.lua
-        // on app/ready, done before build() returns once it waits for the deferred plugins) would
-        // otherwise give its once-per-path warning to the real, unconnected UI before this test
-        // listens; the plain listing below has to be the one that warns
+        // on app/ready, which Host::new emits before it returns) would otherwise give its
+        // once-per-path warning to the real, unconnected UI before this test listens; the plain
+        // listing below has to be the one that warns
         let bad = env.write_session("2026-01-02T00-00-00_future.jsonl", &[msg("m2", None, "user", "future")]);
         let body = std::fs::read_to_string(&bad).unwrap().replacen("\"version\":2", "\"version\":99", 1);
         std::fs::write(&bad, &body).unwrap();

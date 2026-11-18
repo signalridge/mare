@@ -11,9 +11,6 @@
 --   loader:replace(name, component) -> Future   `/reload plugin`: registry:replace; if the new
 --                                        definition fails to apply, the old one is put back
 --   loader:dump() -> rows               state per row for `/plugins`, `mare doctor`, --dump
---   loader:start_deferred() -> Future   start the rows held back at startup (`startup = "deferred"`,
---                                        CK-2 §13); the host calls it once it is ready
---   loader:deferred() -> Future         the barrier: settles once those rows have started
 local cordis = require("cordis")
 local L = require("cordis.loader")
 
@@ -76,10 +73,6 @@ function MareLoader:constructor(ctx, config)
 			return c
 		end,
 	}
-	-- CK-2 §13: until start_deferred(), rows with `startup = "deferred"` are held back; the
-	-- barrier future settles once they have started (at once when nothing is deferred)
-	self._phase = "startup"
-	self._deferred, self._settleDeferred = cordis.Future.withResolvers(ctx.host)
 end
 
 -- an `async` method in the library's sense: runs on the host, returns a Future
@@ -121,12 +114,13 @@ local function disposed(host, fiber)
 	end
 end
 
--- Review A6 (dsh V25): the tree's own `await` only sees entries still in the store, so the
--- cleanup of a removed entry may still run when it returns; a FAILED fiber is not retried by an
--- update whose config did not change (upstream: a failed fiber recovers only through update(),
--- not restart()). apply_rows waits for the cleanups and updates failed fibers with their config.
-local function applyRows(self, rows)
-	do
+-- The whole tree follows `rows`. Review A6 (dsh V25): the tree's own `await` only sees entries
+-- still in the store, so the cleanup of a removed entry may still run when it returns; a FAILED
+-- fiber is not retried by an update whose config did not change (upstream: a failed fiber
+-- recovers only through update(), not restart()). apply_rows waits for the cleanups and updates
+-- failed fibers with their config.
+function MareLoader:apply_rows(rows)
+	return async(self, function()
 		local before = fibers(self)
 		-- failures from an earlier start or reload; one that fails now is not retried at once
 		local failedBefore = {}
@@ -155,58 +149,7 @@ local function applyRows(self, rows)
 		if retried then
 			self:await():await()
 		end
-	end
-end
-
--- The whole tree follows `rows` (see applyRows). During startup the rows marked deferred are
--- held: only the others are applied, and start_deferred() applies the full list later.
-function MareLoader:apply_rows(rows)
-	if self._phase == "startup" then
-		local eager, held = {}, {}
-		for _, row in ipairs(rows) do
-			if row.startup == "deferred" and not row.disabled then
-				held[#held + 1] = row
-			else
-				eager[#eager + 1] = row
-			end
-		end
-		-- the phase ends only with start_deferred(): startup may apply rows in several calls
-		-- (built-ins first, then the user's), and a later call can hold rows an earlier one did not
-		self._all = rows
-		rows = eager
-	end
-	return async(self, function()
-		applyRows(self, rows)
 	end)
-end
-
--- Start the rows held back at startup (the host calls it once it is ready: after the TUI's
--- ui/ready, after app/ready in -p, at once under RPC/ACP). The rows already running are left
--- alone (same config, same fingerprint). Later calls do nothing.
-function MareLoader:start_deferred()
-	return async(self, function()
-		if self._phase ~= "startup" then
-			return
-		end
-		local rows = self._all
-		self._phase = "running"
-		self._all = nil
-		local ok, err = pcall(function()
-			if rows then
-				applyRows(self, rows)
-			end
-		end)
-		self._settleDeferred()
-		if not ok then
-			error(err, 0)
-		end
-	end)
-end
-
--- The barrier: settles once start_deferred() has run (the Rust side does not wait on it when no
--- row is deferred, Kernel::deferred_pending).
-function MareLoader:deferred()
-	return self._deferred
 end
 
 -- the fiber the row `name` runs as (the entry's inner fiber), if any
@@ -271,28 +214,9 @@ local function missing(fiber)
 	return out
 end
 
-local function startupLabel(row)
-	if row.startup == "deferred" then
-		return "deferred"
-	elseif row.needed_by then
-		return "eager (needed by " .. row.needed_by .. ")"
-	elseif row.startup_forced then
-		return "eager (" .. row.startup_forced .. ")"
-	end
-	return "eager"
-end
-
 function MareLoader:dump()
 	local out = {}
-	local held = {}
-	if self._phase == "startup" and self._all then
-		for _, row in ipairs(self._all) do
-			if row.startup == "deferred" and not row.disabled then
-				held[row.id] = true
-			end
-		end
-	end
-	for _, row in ipairs(self._all or self.root.data) do
+	for _, row in ipairs(self.root.data) do
 		local item = {
 			id = row.id,
 			origin = row.origin,
@@ -300,14 +224,11 @@ function MareLoader:dump()
 			overrides = row.overrides,
 			refused = row.refused,
 			disabled = row.disabled == true,
-			startup = startupLabel(row),
 		}
 		local fiber = fiberOf(self, row.id)
 		if row.config_error then
 			item.state = "FAILED"
 			item.error = row.config_error
-		elseif held[row.id] then
-			item.state = "DEFERRED"
 		elseif fiber then
 			item.state = stateNames[fiber.state]
 			if fiber.state == FiberState.PENDING then

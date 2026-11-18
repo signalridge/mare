@@ -14,15 +14,12 @@ pub(in crate::app) struct StartupGate {
     /// the releases of the listeners waiting for what lifts a startup block
     /// ([`watch_startup_recovery`])
     pub(in crate::app) watch: Vec<mlua::Function>,
-    /// startup stopped at a failure before `ui/ready`: lifting the block finishes it
-    /// ([`finish_startup`]), or the deferred plugins never start
-    pub(in crate::app) unfinished: bool,
 }
 
 impl StartupGate {
     /// Startup in progress: nothing failed, no prompt held, nothing watched.
     pub(in crate::app) fn new() -> Self {
-        Self { starting: true, prompt: None, error: None, watch: vec![], unfinished: false }
+        Self { starting: true, prompt: None, error: None, watch: vec![] }
     }
 }
 
@@ -109,7 +106,6 @@ impl App {
     /// fixed; the command-line prompt goes into the input box instead of being sent.
     pub(in crate::app) fn startup_failed(&mut self, error: String, kind: StartupFailure) {
         self.startup.starting = false;
-        self.startup.unfinished = true;
         self.startup.error = Some(error.clone());
         if let Some(prompt) = self.startup.prompt.take()
             && self.editor.text().trim().is_empty()
@@ -132,27 +128,21 @@ impl App {
                 tracing::warn!("startup recovery: {e}");
             }
         }
+        // the startup task stopped at the failure, before ui/ready (only it reports one): that is
+        // sent now, once, so what waits for it (onboarding, the model catalogue refresh) still runs
         if self.startup.error.take().is_some() {
             self.notices.push(("Startup unblocked".into(), "info".into(), Instant::now()));
-        }
-        // the startup task stopped at the failure: what it did not reach runs now, once
-        if std::mem::take(&mut self.startup.unfinished) {
             let h = self.host.clone();
             tokio::task::spawn_local(async move { finish_startup(&h).await });
         }
     }
 }
 
-/// The end of startup once trust and session restoration are settled: `ui/ready`, then the
-/// plugins with `startup = "deferred"` (CK-2 §13). The startup task runs it, or lifting a startup
-/// block does when a failure stopped the task before it (audit B4 #2: otherwise a command a
-/// deferred plugin registers — /review, /copy — waits forever).
+/// The end of startup once trust and session restoration are settled: `ui/ready`. The startup
+/// task sends it, or lifting a startup block does when a failure stopped the task before it.
 pub(in crate::app) async fn finish_startup(h: &mare_host::Host) {
     mare_shared::profile::mark("ui/ready");
     h.emit_json("ui/ready", serde_json::json!({})).await;
-    if let Err(e) = h.kernel.start_deferred().await {
-        tracing::warn!("starting the deferred plugins: {e}");
-    }
 }
 
 /// The notice while startup is blocked: what failed and what lifts it (nothing is held).
