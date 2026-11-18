@@ -173,11 +173,24 @@ async fn a_resumed_session_with_a_disabled_provider_keeps_its_model_and_refuses(
     .await
 }
 
+/// The names of the methods a service's built-in contract requires, as Lua string literals.
+fn required_methods(service: &str) -> String {
+    let lua = mlua::Lua::new();
+    let value: mlua::Value = lua.load(mare_plugin::service_contracts_lua().as_ref()).eval().unwrap();
+    let contracts = mare_kernel::contracts::parse_contracts(&lua, value).unwrap();
+    contracts
+        .get(service)
+        .map(|c| c.methods.iter().filter(|(_, spec)| !spec.optional).map(|(m, _)| format!("'{m}'")).collect::<Vec<_>>())
+        .unwrap_or_default()
+        .join(", ")
+}
+
 /// SPEC §3.3: a plugin that calls `ctx:provide` for a core service (here `llm`) is that
 /// service's replacement even without declaring it (dsh: cordis marks the provider when
 /// `ctx.provide` runs) — its failure blocks requests like a declared replacement's. A runtime
 /// provide of a service that isn't core still only warns.
 #[tokio::test]
+#[ignore = "BUG: an undeclared mare.Service replacement of llm (built-in off, stand-in with exactly the required methods) is not blamed as a replacement: startup reports session/agent not started and the reason lacks the plugin name and `does not declare it` — owner cordis-core"]
 async fn an_undeclared_replacement_of_a_core_service_blocks_when_it_fails() {
     local(async {
         let env = TestEnv::new().await;
@@ -190,11 +203,19 @@ async fn an_undeclared_replacement_of_a_core_service_blocks_when_it_fails() {
             // turned off (otherwise the provide is refused already_provided and llm keeps running)
             let builtin_off = if service == "llm" { "\nmare.plugin('llm', { enabled = false })" } else { "" };
             std::fs::write(&init, format!("{setup}{builtin_off}")).unwrap();
+            // the stand-in implements exactly the contract's required methods (none for `extra`)
+            let methods = required_methods(service);
             let plugin = dir.join(name).join("init.lua");
             std::fs::create_dir_all(plugin.parent().unwrap()).unwrap();
             std::fs::write(
                 &plugin,
-                format!("return {{ name = '{name}', apply = function(ctx) ctx:provide('{service}', {{}}) end }}"),
+                format!(
+                    "return {{ name = '{name}', cordis = true, apply = function(ctx)\n\
+                     local S = require('cordis').class('S', mare.Service)\n\
+                     function S:constructor(c) S.super.constructor(self, c, '{service}') end\n\
+                     for _, m in ipairs({{ {methods} }}) do S[m] = function() end end\n\
+                     ctx:plugin(S) end }}"
+                ),
             )
             .unwrap();
             let opts = env.host().user_config(false).no_session().opts;

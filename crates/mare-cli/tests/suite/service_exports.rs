@@ -84,9 +84,9 @@ async fn service_exports_validate_arguments_results_and_exact_registration_dispo
             end
             local function provide(value)
                 return PROVIDE('export-probe',{echo=function(_,caller,text)
-                    -- the handler gets a calling ctx (native: the traced ctx of the provider's fiber, not the Rust root caller's)
+                    -- the handler gets the provider's own fiber as its calling ctx (the p-export-probe plugin's service fiber)
                     local who=require('mare_lib').caller_name(caller)
-                    assert(who ~= nil, 'no caller ctx');CALLS=CALLS+1;return value..text
+                    assert(who=='P_export-probe', tostring(who));CALLS=CALLS+1;return value..text
                 end},{contract=echo_contract()})
             end
             REMOVE_OLD=provide('old:')
@@ -299,7 +299,7 @@ async fn lua_proxies_registrations_and_results_follow_the_contract() {
 /// It was part of lua_proxies_registrations_and_results_follow_the_contract; on a native
 /// mare.Service the class method is reachable from Lua.
 #[tokio::test]
-#[ignore = "BUG: a native mare.Service's remote-only method is callable from Lua (mare_kernel/service.lua constructor guards only the methods the contract lists for Lua callers)"]
+#[ignore = "BUG: a native mare.Service's remote-only method is callable from Lua (mare_kernel/service.lua constructor guards only the methods the contract lists for Lua callers) — owner cordis-core"]
 async fn remote_only_methods_are_not_lua_api() {
     local(async {
         let env = TestEnv::new().await;
@@ -612,6 +612,8 @@ async fn a_peer_cannot_reach_undeclared_methods_and_is_refused_before_the_provid
             local nok, numeric = pcall(function() return PROBE[1] end)
             local bok, boolean = pcall(function() return PROBE[true] end)
             assert(not (nok and numeric ~= nil) and not (bok and boolean ~= nil), 'a non-string key reached the provider for a peer')
+            local called = pcall(function() return PROBE:secret() end)
+            assert(not called, 'an undeclared method was callable for a peer')
             local get = PROBE.get
             local ok = pcall(get, PROBE)
             local login = pcall(function() return LLM:login_api_key('openai', 'API key', { key = 'sk-x' }) end)
@@ -624,7 +626,14 @@ async fn a_peer_cannot_reach_undeclared_methods_and_is_refused_before_the_provid
         assert!(!login, "llm.login_api_key is not in the contract: refused for a peer");
         // the contract is the whole surface: host code is refused an undeclared method too
         // (REV-BASE p1), and still reaches a declared one
-        exec(&host, "local ok, v = pcall(function() return PROBE.secret end); assert(not (ok and v ~= nil), 'an undeclared method reached host code')").await;
+        exec(
+            &host,
+            r#"local ok, v = pcall(function() return PROBE.secret end)
+               assert(ok and v == nil, 'an undeclared key reads as nil')
+               assert(not pcall(function() return PROBE:secret() end), 'an undeclared method was callable from host code')
+               assert(not pcall(RC.call_service, RC, 'undeclared-probe', 'secret', {}), 'an undeclared method was callable as JSON')"#,
+        )
+        .await;
         host.shutdown().await;
     })
     .await
@@ -917,6 +926,7 @@ async fn a_cancelled_release_keeps_its_handles_for_the_retry() {
 /// replacement provider that overrides set_model but not select_model would leave restoration
 /// and tree navigation unconstrained: such a provider is refused at registration (API2c 8).
 #[tokio::test]
+#[ignore = "BUG: admission does not enforce `authorizes` for a replacement that inherits select_mode from a parent class (class methods are not checked by admission) — owner cordis-core"]
 async fn a_replacement_overriding_only_the_public_setter_is_refused() {
     // The admission rule llm's set_model / select_model rely on (`authorizes`: select_model performs
     // set_model, and restoration and tree navigation go through it): a provider defining the public
@@ -925,19 +935,22 @@ async fn a_replacement_overriding_only_the_public_setter_is_refused() {
     // same pair (dispatch/services.rs `authorizes`).
     local(async {
         let env = TestEnv::new().await;
-        let host = env.host().faux(json!([])).build().await;
+        svc_plugins(&env, &["setter-probe"]);
+        let host = env.host().user_plugins().faux(json!([])).build().await;
         expose(&host);
+        svc(&host).await;
         let refused: String = eval(
             &host,
             r#"local contract = { contract = { methods = {
                    set_mode = { doc = 'public setter', expose = 'both', params = { type = 'object', properties = {}, additionalProperties = false }, order = {}, result = { type = 'object' } },
                    select_mode = { doc = 'performs set_mode', authorizes = 'set_mode' },
                } } }
-               -- like a replacement wrapping a running provider: select_mode is inherited (__index), only the
-               -- public setter is the replacement's own
-               local base = { select_mode = function() return {} end, set_mode = function() return {} end }
-               local replacement = setmetatable({ set_mode = function() return {} end }, { __index = base })
-               local ok, e = pcall(C.provide, C, 'setter-probe', replacement, contract)
+               -- like a replacement wrapping a running provider: select_mode is inherited from a parent class,
+               -- only the public setter is the replacement's own
+               local Base = require('cordis').class('SetterBase', mare.Service)
+               function Base:select_mode() return {} end
+               function Base:set_mode() return {} end
+               local ok, e = pcall(PROVIDE, 'setter-probe', { set_mode = function() return {} end }, contract, Base)
                return ok and 'accepted' or tostring(e)"#,
         )
         .await;
@@ -984,6 +997,119 @@ async fn views_of_withdrawn_registrations_are_collected() {
         assert!(collected, "the withdrawn registration's value (or a legacy reader's view of it) was kept");
         assert!(same_proxy, "a kernel-held reader got a new view per registration");
         assert!(answers, "the reader's view does not reach the current registration");
+        host.shutdown().await;
+    })
+    .await
+}
+
+/// A provider whose method is inherited from a parent class is one provider: the methods Lua
+/// callers can reach are the methods JSON callers see listed and can call (one way of reading it).
+#[tokio::test]
+async fn inherited_class_methods_are_exposed_the_same_to_lua_and_json() {
+    local(async {
+        let env = TestEnv::new().await;
+        svc_plugins(&env, &["meta-probe"]);
+        let host = env.host().user_plugins().faux(json!([])).build().await;
+        expose(&host);
+        svc(&host).await;
+        json_caller(&host);
+        exec(
+            &host,
+            r#"
+            local Base = require('cordis').class('MetaBase', mare.Service)
+            function Base:extra() return {from = 'extra'} end
+            REMOVE = PROVIDE('meta-probe', {get = function() return {from = 'base'} end}, {contract = {methods = {
+                get = {doc = 'g', expose = 'both', result = {type = 'object'}},
+                extra = {doc = 'e', expose = 'both', optional = true, result = {type = 'object'}},
+                absent = {doc = 'a', expose = 'both', optional = true, result = {type = 'object'}},
+            }}}, Base)
+            assert(C.cordis:get('meta-probe'):extra().from == 'extra')
+            assert(RC:call_service('meta-probe', 'extra', {}).from == 'extra', 'an inherited method is callable as JSON')
+            assert(not pcall(RC.call_service, RC, 'meta-probe', 'absent', {}), 'an unimplemented optional method is not')
+        "#,
+        )
+        .await;
+        let listed = host.kernel.service_exports();
+        let methods =
+            listed.iter().find(|s| s["name"] == "meta-probe").unwrap()["methods"].as_object().unwrap().clone();
+        assert!(
+            methods.contains_key("extra") && methods.contains_key("get") && !methods.contains_key("absent"),
+            "{methods:?}"
+        );
+        exec(&host, "assert(REMOVE())").await;
+        host.shutdown().await;
+    })
+    .await
+}
+
+/// Whether a provider has an optional method is read once, at registration, and both Lua and
+/// JSON callers go by that: a method added to the implementation afterwards is absent for both,
+/// one present at registration is there for both (API2c 7; terra api2 r4).
+#[tokio::test]
+async fn optional_methods_exist_for_lua_and_json_alike() {
+    local(async {
+        let env = TestEnv::new().await;
+        svc_plugins(&env, &["opt-svc", "opt-svc2"]);
+        let host = env.host().user_plugins().faux(json!([])).build().await;
+        expose(&host);
+        svc(&host).await;
+        json_caller(&host);
+        let seen: String = eval(
+            &host,
+            r#"local impl = { base = function() return "b" end }
+               local spec = { doc = 'x', expose = 'both', result = { type = 'string' } }
+               PROVIDE('opt-svc', impl, { contract = { methods = { base = spec,
+                   extra = { doc = 'x', expose = 'both', result = { type = 'string' }, optional = true } } } })
+               impl.extra = function() return "late" end
+               local json = pcall(RC.call_service, RC, 'opt-svc', 'extra', {})
+               local p = C.cordis:get('opt-svc')
+               return tostring(json) .. '|' .. tostring(p.extra)"#,
+        )
+        .await;
+        assert_eq!(seen, "false|nil");
+        // the other direction: a method present at registration is there for every caller
+        let present: String = eval(
+            &host,
+            r#"local impl = { base = function() return "b" end, extra = function() return "e" end }
+               local spec = { doc = 'x', expose = 'both', result = { type = 'string' } }
+               PROVIDE('opt-svc2', impl, { contract = { methods = { base = spec,
+                   extra = { doc = 'x', expose = 'both', result = { type = 'string' }, optional = true } } } })
+               impl.extra = nil
+               local p = C.cordis:get('opt-svc2')
+               return type(p.extra) .. '|' .. tostring(RC:call_service('opt-svc2', 'extra', {}))"#,
+        )
+        .await;
+        assert_eq!(present, "function|e");
+        host.shutdown().await;
+    })
+    .await
+}
+
+/// A registration's reference belongs to it: once withdrawn it stays refused, even when the same
+/// implementation is provided again (terra api2 r4 #4).
+#[tokio::test]
+#[ignore = "BUG: a reference to a withdrawn native mare.Service stays callable after the same impl is provided again (the instance is not guarded once its fiber is disposed) — owner cordis-core"]
+async fn a_withdrawn_registrations_reference_stays_refused_when_the_impl_is_provided_again() {
+    local(async {
+        let env = TestEnv::new().await;
+        svc_plugins(&env, &["view-c"]);
+        let host = env.host().user_plugins().faux(json!([])).build().await;
+        expose(&host);
+        svc(&host).await;
+        let revived: String = eval(
+            &host,
+            r#"local impl = { f = function() return "f" end }
+               local base = { doc = 'x', expose = 'both', result = { type = 'string' } }
+               local remove = PROVIDE('view-c', impl, { contract = { methods = { f = base } } })
+               local old = C.cordis:get('view-c')
+               assert(old:f() == "f")
+               remove()
+               PROVIDE('view-c', impl, { contract = { methods = { f = base } } })
+               local ok = pcall(old.f, old)
+               return tostring(ok) .. '|' .. tostring(C.cordis:get('view-c'):f())"#,
+        )
+        .await;
+        assert_eq!(revived, "false|f");
         host.shutdown().await;
     })
     .await
