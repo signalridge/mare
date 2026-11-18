@@ -46,6 +46,12 @@ return {
 					local def = tools:get(name)
 					if def then
 						def.description = text
+						-- a freeform (custom) tool is declared with its own description (OpenAI
+						-- Responses, provider-openai/wire.lua:348): the user's text replaces it too
+						if type(def.freeform) == "table" then
+							def.freeform = table.copy(def.freeform)
+							def.freeform.description = text
+						end
 						local remove, alive = tools:shadow(name, def)
 						descriptions[name] = { remove = remove, alive = alive }
 					else

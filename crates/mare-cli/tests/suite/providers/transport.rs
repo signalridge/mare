@@ -425,6 +425,45 @@ async fn provider_request_hooks_cannot_change_the_frozen_tool_declarations() {
     .await
 }
 
+/// `mare.tool.describe` / `tool_descriptions` reach the model: the outgoing OpenAI Responses request
+/// carries the user's description for a function tool (bash) and for a custom (freeform) tool
+/// (apply_patch, whose encoder prefers `freeform.description`, provider-openai/wire.lua:348).
+#[tokio::test]
+async fn user_tool_descriptions_are_sent_for_function_and_custom_tools() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let done = [
+            json!({"type":"response.output_item.done", "item":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"done"}]}}),
+            json!({"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":1,"output_tokens":1}}}),
+        ].iter().map(|e| format!("data: {e}\n\n")).collect::<String>();
+        server.route("/openai", vec![Resp::sse(done)]);
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({ "model": "openai/gpt-6.1-terra", "tool_descriptions": {
+                "bash": "user bash description", "apply_patch": "user patch description" } }),
+        )
+        .await;
+        let result = h.prompt("go", json!({})).await.unwrap();
+        assert!(result["error"].is_null(), "{result}");
+        let requests = server.requests();
+        let tools = requests[0].json()["tools"].clone();
+        let tool = |name: &str| {
+            tools.as_array().unwrap().iter().find(|t| t["name"] == name).cloned().unwrap_or_else(|| panic!("no {name} in {tools}"))
+        };
+        assert_eq!(tool("bash")["type"], "function", "{tools}");
+        assert_eq!(tool("bash")["description"], "user bash description", "{tools}");
+        assert_eq!(tool("apply_patch")["type"], "custom", "{tools}");
+        assert_eq!(tool("apply_patch")["description"], "user patch description", "{tools}");
+        // only the description is replaced: the grammar is the tool's own
+        assert_eq!(tool("apply_patch")["format"]["syntax"], "lark", "{tools}");
+        assert!(tool("apply_patch")["format"]["definition"].as_str().is_some_and(|d| d.contains("Begin Patch")), "{tools}");
+        h.shutdown().await;
+    })
+    .await
+}
+
 #[tokio::test]
 async fn openai_custom_grammar_is_preserved_and_wrapped_input_is_validated() {
     local(async {
