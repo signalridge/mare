@@ -121,9 +121,10 @@ impl Tee {
     fn finish(&mut self) {
         let Some(req) = self.req.take() else { return };
         let Some(path) = target() else { return };
-        let interaction = interaction(&req, self.status, self.content_type.as_deref(), &self.chunks, self.end);
         let phase = std::env::var("MARE_RECORD_PHASE").ok().filter(|p| !p.is_empty());
-        if let Err(e) = append(&path, interaction, phase) {
+        let written = interaction(&req, self.status, self.content_type.as_deref(), &self.chunks, self.end)
+            .and_then(|it| append(&path, it, phase));
+        if let Err(e) = written {
             eprintln!("mare: cassette {} not written: {e}", path.display());
         }
     }
@@ -135,7 +136,7 @@ fn interaction(
     content_type: Option<&str>,
     chunks: &[(u64, Bytes)],
     end: Option<&str>,
-) -> Value {
+) -> Result<Value, String> {
     let mut headers = serde_json::Map::new();
     for (k, v) in &req.headers {
         let k = k.to_ascii_lowercase();
@@ -157,6 +158,12 @@ fn interaction(
             response["body"] = Value::String(body);
         }
         Err(e) => {
+            // not UTF-8 (binary, or text cut mid-character): stored as base64, where the write-time
+            // scan cannot see a secret — its text form is checked first, and a credential refuses it
+            let lossy = String::from_utf8_lossy(e.as_bytes()).into_owned();
+            if redact_body(lossy.as_bytes()).1 || !find_secrets(&lossy).is_empty() {
+                return Err("refused: a response body that is not UTF-8 holds a credential".into());
+            }
             response["body"] = Value::String(base64::engine::general_purpose::STANDARD.encode(e.as_bytes()));
             response["bodyEncoding"] = Value::String("base64".into());
         }
@@ -176,11 +183,11 @@ fn interaction(
     if let Some(end) = end.filter(|e| *e != "close") {
         response["end"] = Value::String(end.to_string());
     }
-    json!({
+    Ok(json!({
         "transport": "http",
         "request": { "method": req.method, "url": redact_url(&req.url), "headers": headers, "body": body },
         "response": response,
-    })
+    }))
 }
 
 fn redact_url(url: &str) -> String {
@@ -307,7 +314,8 @@ mod tests {
             ],
             body: Some(br#"{"model":"m","api_key":"secret-value-1234"}"#.to_vec()),
         };
-        let it = interaction(&req, 200, Some("text/event-stream"), &[(0, Bytes::from_static(b"data: hi\n\n"))], None);
+        let it = interaction(&req, 200, Some("text/event-stream"), &[(0, Bytes::from_static(b"data: hi\n\n"))], None)
+            .unwrap();
         let text = it.to_string();
         assert!(
             !text.contains("sk-live")
@@ -345,7 +353,7 @@ mod tests {
                 b"grant_type=refresh_token&refresh_token=rt-mock-refresh-0123456789&client_id=app_mock".to_vec(),
             ),
         };
-        let it = interaction(&req, 429, Some("application/json"), &[(0, Bytes::from_static(b"{}"))], None);
+        let it = interaction(&req, 429, Some("application/json"), &[(0, Bytes::from_static(b"{}"))], None).unwrap();
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("c.json");
         append(&path, it, None).unwrap();
@@ -373,7 +381,7 @@ mod tests {
                 ),
             ),
         ];
-        let it = interaction(&req, 200, Some("application/json"), &chunks, None);
+        let it = interaction(&req, 200, Some("application/json"), &chunks, None).unwrap();
         assert!(it["response"].get("chunks").is_none(), "{it}");
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("c.json");
@@ -381,5 +389,26 @@ mod tests {
         let written = std::fs::read_to_string(&path).unwrap();
         assert!(!written.contains("eyJhbGci") && !written.contains("rt-mock-0123456789"), "{written}");
         assert!(written.contains("expires_in"), "{written}");
+    }
+
+    /// Audit report-20261118-0936 #1: a token response cut mid-character (not UTF-8, so stored as
+    /// base64) with a JWT split across two pieces is refused, not written.
+    #[test]
+    fn a_non_utf8_body_holding_a_token_is_refused() {
+        let req = RequestSnapshot {
+            method: "POST".into(),
+            url: "https://auth.example.com/oauth/token".into(),
+            headers: vec![],
+            body: None,
+        };
+        let chunks = [
+            (0, Bytes::from_static(br#"{"access_token":"eyJhbGciOiJub25lIn0.eyJzdWIi"#)),
+            (3, Bytes::from_static(b"OiJtb2NrIn0.c2lnbmF0dXJlMDEy\",\"note\":\"\xe4\xb8")),
+        ];
+        let err = interaction(&req, 200, Some("application/json"), &chunks, None).unwrap_err();
+        assert!(err.contains("refused"), "{err}");
+        let plain = [(0, Bytes::from_static(b"\x89PNG\r\n\x1a\n\x00\x00"))];
+        let it = interaction(&req, 200, Some("image/png"), &plain, None).unwrap();
+        assert_eq!(it["response"]["bodyEncoding"], "base64", "a binary body without a credential is kept: {it}");
     }
 }

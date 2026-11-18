@@ -205,8 +205,10 @@ fn volatile_strings() -> &'static [(regex::Regex, &'static str)] {
             (r"(/tmp|/mnt|/home|/Users|/private|/var/folders)/[^\s\x22]*", "<PATH>"),
             (r"[A-Za-z]:\\[^\s\x22]*", "<PATH>"),
             (r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b", "<UUID>"),
-            // session entry ids (compaction summaries name the range they replaced)
-            (r"\b[0-9a-f]{16}\b", "<ID16>"),
+            // session entry ids, only where a compaction summary names the range it replaced
+            // ("summarized: entries <id> … <id>"); any other 16-hex value (a checksum in a message
+            // or a tool argument) is compared as is
+            (r"(summarized: entries )[0-9a-f]{16}( … )[0-9a-f]{16}", "${1}<ID16>${2}<ID16>"),
         ]
         .into_iter()
         .map(|(p, r)| (regex::Regex::new(p).unwrap(), r))
@@ -435,5 +437,19 @@ mod tests {
         let a = canonical_body(&with("s1"));
         assert_eq!(a, canonical_body(&with("s1").replace(r#""type":"enabled""#, r#""type":"adaptive""#)));
         assert_ne!(a, canonical_body(&with("s2")), "a changed history signature must not match");
+    }
+
+    /// Audit report-20261118-0936 #2: only the entry ids a compaction summary names are
+    /// normalized; two requests that differ only in a checksum elsewhere do not match.
+    #[test]
+    fn a_checksum_is_compared_and_only_summary_entry_ids_vary() {
+        let summary =
+            |a: &str, b: &str| format!(r#"{{"messages":[{{"content":"summarized: entries {a} … {b}\nmore"}}]}}"#);
+        assert_eq!(
+            canonical_body(&summary("4d3665a36c876b95", "6e2a7356834cb1aa")),
+            canonical_body(&summary("9cb10682a9126d4e", "26454fa2535f41da"))
+        );
+        let sum = |c: &str| format!(r#"{{"messages":[{{"content":"sha {c}"}}],"tools":[{{"args":{{"sum":"{c}"}}}}]}}"#);
+        assert_ne!(canonical_body(&sum("0123456789abcdef")), canonical_body(&sum("fedcba9876543210")));
     }
 }
