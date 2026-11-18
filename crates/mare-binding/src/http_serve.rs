@@ -30,6 +30,23 @@ use tokio_util::sync::CancellationToken;
 use crate::task::opt_token;
 use mare_shared::lua::{nil_err, rt_err};
 
+#[path = "http_serve_host.rs"]
+mod host;
+#[path = "http_serve_stream.rs"]
+mod stream;
+#[path = "http_serve_support.rs"]
+mod support;
+
+pub(crate) use host::parse_host_header;
+pub use host::{is_loopback_host, is_valid_loopback_host_header};
+use host::{is_loopback_ip, is_valid_host_header};
+use stream::{PeerGone, PumpIo, collect_headers_vec, peer_gone, wait_handler_abort};
+pub(super) use support::CancelOnDrop;
+use support::{
+    AbortOnDrop, ReceiverStreamBody, accept_next, acquire_permit, empty_body, full_body, header_contains_token,
+    parse_limit, plain_status_response, serve_with_binder,
+};
+
 const DEFAULT_MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 const DEFAULT_MAX_CONCURRENCY: usize = 64;
 const DEFAULT_MAX_CONNECTIONS: usize = 256;
@@ -55,149 +72,6 @@ const UPGRADE_FAILED: u8 = 3;
 
 type ServeBody = BoxBody<Bytes, std::io::Error>;
 
-pub(super) struct CancelOnDrop(Option<CancellationToken>);
-
-impl CancelOnDrop {
-    fn new(token: CancellationToken) -> Self {
-        Self(Some(token))
-    }
-
-    fn disarm(&mut self) {
-        self.0 = None;
-    }
-}
-
-impl Drop for CancelOnDrop {
-    fn drop(&mut self) {
-        if let Some(tok) = self.0.take() {
-            tok.cancel();
-        }
-    }
-}
-
-struct AbortOnDrop(Option<JoinHandle<()>>);
-
-impl AbortOnDrop {
-    fn new(handle: JoinHandle<()>) -> Self {
-        Self(Some(handle))
-    }
-
-    fn disarm(&mut self) -> Option<JoinHandle<()>> {
-        self.0.take()
-    }
-}
-
-impl Drop for AbortOnDrop {
-    fn drop(&mut self) {
-        if let Some(handle) = self.0.take() {
-            handle.abort();
-        }
-    }
-}
-
-struct ReceiverStreamBody {
-    rx: mpsc::Receiver<Result<Frame<Bytes>, std::io::Error>>,
-    _cancel_guard: CancelOnDrop,
-}
-
-impl Body for ReceiverStreamBody {
-    type Data = Bytes;
-    type Error = std::io::Error;
-
-    fn poll_frame(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-    ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
-        let res = self.rx.poll_recv(cx);
-        if let Poll::Ready(None) = res {
-            // Normal end of stream: `req.cancel` must only fire when the body is dropped early
-            // (client disconnect/abort), not when hyper drops a fully-sent body.
-            self._cancel_guard.disarm();
-        }
-        res
-    }
-}
-
-fn empty_body() -> ServeBody {
-    Empty::<Bytes>::new().map_err(|never| match never {}).boxed()
-}
-
-fn full_body(bytes: impl Into<Bytes>) -> ServeBody {
-    Full::new(bytes.into()).map_err(|never| match never {}).boxed()
-}
-
-fn is_loopback_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => v4.is_loopback(),
-        IpAddr::V6(v6) => v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback()),
-    }
-}
-
-/// Returns true only for loopback hostnames/IPs (`127.0.0.0/8`, `::1`, `localhost`).
-pub fn is_loopback_host(host: &str) -> bool {
-    let trimmed = host.trim().trim_start_matches('[').trim_end_matches(']');
-    if trimmed.eq_ignore_ascii_case("localhost") {
-        return true;
-    }
-    trimmed.parse::<IpAddr>().is_ok_and(is_loopback_ip)
-}
-
-/// Parses and normalizes an HTTP `Host` header or `trusted_hosts` entry (`host` or `host:port`,
-/// with bracketed IPv6 support). Returns `(normalized_host, optional_port)`.
-pub(crate) fn parse_host_header(raw: &str) -> Option<(String, Option<u16>)> {
-    let s = raw.trim();
-    if s.is_empty() || s.chars().any(|c| c.is_control() || c.is_whitespace()) || s.contains(['/', '@', '?', '#']) {
-        return None;
-    }
-    if let Some(rest) = s.strip_prefix('[') {
-        let (addr, after) = rest.split_once(']')?;
-        let port = if after.is_empty() {
-            None
-        } else {
-            let p = after.strip_prefix(':')?.parse::<u16>().ok()?;
-            Some(p)
-        };
-        let v6 = addr.parse::<Ipv6Addr>().ok()?;
-        return Some((v6.to_string(), port));
-    }
-    let (host_part, port) = match s.rsplit_once(':') {
-        Some((h, p)) => {
-            if h.contains(':') {
-                return None;
-            }
-            let port = p.parse::<u16>().ok()?;
-            (h, Some(port))
-        }
-        None => (s, None),
-    };
-    if host_part.is_empty() {
-        return None;
-    }
-    if let Ok(v4) = host_part.parse::<Ipv4Addr>() {
-        return Some((v4.to_string(), port));
-    }
-    Some((host_part.to_ascii_lowercase(), port))
-}
-
-/// Validates an HTTP `Host` header value (with optional `:port`) as a loopback name or IP.
-/// Rejects non-loopback hosts, malformed ports, and unbracketed IPv6 literals (DNS rebinding protection).
-pub fn is_valid_loopback_host_header(raw: &str) -> bool {
-    let Some((host, _)) = parse_host_header(raw) else {
-        return false;
-    };
-    is_loopback_host(&host)
-}
-
-fn is_valid_host_header(raw: &str, trusted_hosts: &[(String, Option<u16>)]) -> bool {
-    let Some((host, port)) = parse_host_header(raw) else {
-        return false;
-    };
-    if is_loopback_host(&host) {
-        return true;
-    }
-    trusted_hosts.iter().any(|(th, tp)| *th == host && (tp.is_none() || *tp == port))
-}
-
 #[derive(Clone, Default)]
 struct ActiveTasks {
     inner: Arc<Mutex<Vec<JoinHandle<()>>>>,
@@ -221,14 +95,6 @@ impl ActiveTasks {
     }
 }
 
-fn header_contains_token(headers: &HeaderMap, name: &str, token: &str) -> bool {
-    headers
-        .get_all(name)
-        .iter()
-        .filter_map(|v| v.to_str().ok())
-        .any(|s| s.split(',').any(|part| part.trim().eq_ignore_ascii_case(token)))
-}
-
 #[path = "http_serve_auth.rs"]
 mod auth;
 #[path = "http_serve_req.rs"]
@@ -241,14 +107,6 @@ pub use auth::{
 };
 use req::{HttpRequest, ReqBodyState, UpgradeState, build_lua_response};
 pub use ws::ServerWs;
-
-fn plain_status_response(status: StatusCode, msg: &'static str) -> hyper::Response<ServeBody> {
-    hyper::Response::builder()
-        .status(status)
-        .header(http::header::CONTENT_TYPE, "text/plain; charset=utf-8")
-        .body(full_body(msg))
-        .unwrap_or_else(|_| hyper::Response::new(empty_body()))
-}
 
 #[derive(Clone)]
 struct ServeCtx {
@@ -270,17 +128,6 @@ struct ServeCtx {
     test_hooks: Option<Arc<ws::ServeTestHooks>>,
 }
 
-async fn acquire_permit(
-    sem: &Arc<Semaphore>,
-    shutdown: &CancellationToken,
-) -> Option<tokio::sync::OwnedSemaphorePermit> {
-    tokio::select! {
-        biased;
-        _ = shutdown.cancelled() => None,
-        res = sem.clone().acquire_owned() => res.ok(),
-    }
-}
-
 #[derive(Clone)]
 struct ConnCtx {
     peer_addr: SocketAddr,
@@ -288,68 +135,6 @@ struct ConnCtx {
     conn_cancel: CancellationToken,
     upgrade_phase: Arc<AtomicU8>,
     peer_eof: ws::PeerEof,
-}
-
-struct PumpIo<R, W> {
-    reader: R,
-    writer: W,
-}
-
-impl<R: AsyncRead + Unpin, W: Unpin> AsyncRead for PumpIo<R, W> {
-    fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<std::io::Result<()>> {
-        Pin::new(&mut self.reader).poll_read(cx, buf)
-    }
-}
-
-impl<R: Unpin, W: AsyncWrite + Unpin> AsyncWrite for PumpIo<R, W> {
-    fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<std::io::Result<usize>> {
-        Pin::new(&mut self.writer).poll_write(cx, buf)
-    }
-
-    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-        Pin::new(&mut self.writer).poll_flush(cx)
-    }
-
-    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-        Pin::new(&mut self.writer).poll_shutdown(cx)
-    }
-}
-
-async fn wait_handler_abort(
-    shutdown: &CancellationToken,
-    req_cancel: &CancellationToken,
-    upgrade_phase: &AtomicU8,
-    ws_drained: &(AtomicBool, tokio::sync::Notify),
-    close_grace: std::time::Duration,
-) {
-    tokio::select! {
-        biased;
-        _ = shutdown.cancelled() => {}
-        _ = req_cancel.cancelled() => {
-            if upgrade_phase.load(Ordering::Acquire) == UPGRADE_SUCCEEDED {
-                let _ = tokio::time::timeout(close_grace, async {
-                    loop {
-                        let mut notified = std::pin::pin!(ws_drained.1.notified());
-                        notified.as_mut().enable();
-                        if ws_drained.0.load(Ordering::Acquire) {
-                            break;
-                        }
-                        tokio::select! {
-                            biased;
-                            _ = shutdown.cancelled() => break,
-                            _ = notified => {}
-                        }
-                    }
-                })
-                .await;
-            }
-            tokio::select! {
-                biased;
-                _ = shutdown.cancelled() => {}
-                _ = tokio::time::sleep(std::time::Duration::from_millis(20)) => {}
-            }
-        }
-    }
 }
 
 fn validate_request_host<'a>(
@@ -376,22 +161,6 @@ fn validate_request_host<'a>(
         return Err(Box::new(plain_status_response(StatusCode::FORBIDDEN, "forbidden Host header")));
     }
     Ok(host_str)
-}
-
-fn collect_headers_vec(headers: &HeaderMap) -> Vec<(String, String)> {
-    let mut headers_vec: Vec<(String, String)> = Vec::new();
-    for (k, v) in headers {
-        let key = k.as_str().to_ascii_lowercase();
-        if let Ok(val) = v.to_str() {
-            if let Some((_, existing)) = headers_vec.iter_mut().find(|(ek, _)| ek == &key) {
-                existing.push_str(", ");
-                existing.push_str(val);
-            } else {
-                headers_vec.push((key, val.to_string()));
-            }
-        }
-    }
-    headers_vec
 }
 
 async fn handle_http_request(
@@ -539,47 +308,6 @@ async fn handle_http_request(
         }
     };
     Ok(resp)
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum PeerGone {
-    /// FIN: the peer finished sending. For HTTP this is a half-close, not a disconnect.
-    Fin,
-    /// RST or another socket error: the peer is gone.
-    Reset,
-}
-
-/// Resolves once the peer half-closed (FIN, unless `ignore_fin`) or reset the connection, even
-/// while unread request bytes are still pending in the socket.
-async fn peer_gone(
-    read_half: &tokio::net::tcp::OwnedReadHalf,
-    ignore_fin: bool,
-    #[cfg(test)] test_hooks: Option<&ws::ServeTestHooks>,
-) -> PeerGone {
-    let sock: &TcpStream = read_half.as_ref();
-    loop {
-        match sock.ready(tokio::io::Interest::READABLE).await {
-            Ok(r) if r.is_read_closed() => {
-                // A reset records a socket error (SO_ERROR) even while request bytes are still
-                // pending; a FIN only yields pending bytes or a clean EOF.
-                let mut probe = [0u8; 1];
-                if !matches!(sock.take_error(), Ok(None)) || sock.peek(&mut probe).await.is_err() {
-                    return PeerGone::Reset;
-                }
-                if !ignore_fin {
-                    return PeerGone::Fin;
-                }
-                #[cfg(test)]
-                if let Some(hooks) = test_hooks {
-                    hooks.on_fin_ignored.notify_waiters();
-                }
-            }
-            Ok(_) => {}
-            Err(_) => return PeerGone::Reset,
-        }
-        // Poll again later instead of spinning on cached readiness.
-        tokio::time::sleep(PEER_PROBE_INTERVAL).await;
-    }
 }
 
 async fn serve_stream(
@@ -770,71 +498,6 @@ pub struct HttpServer {
     tasks: ActiveTasks,
 }
 
-impl HttpServer {
-    async fn close_async(&self) {
-        self.shutdown.cancel();
-        if let Some(handle) = self.task.lock().await.take() {
-            let _ = handle.await;
-        }
-        let me = tokio::task::try_id();
-        for handle in self.tasks.drain() {
-            if Some(handle.id()) != me {
-                handle.abort();
-                let _ = handle.await;
-            }
-        }
-    }
-}
-
-impl Drop for HttpServer {
-    fn drop(&mut self) {
-        self.shutdown.cancel();
-        if let Ok(mut g) = self.task.try_lock()
-            && let Some(handle) = g.take()
-        {
-            handle.abort();
-        }
-        for handle in self.tasks.drain() {
-            handle.abort();
-        }
-    }
-}
-
-impl UserData for HttpServer {
-    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
-        m.add_method("addr", |_, this, ()| Ok(this.addr.to_string()));
-        m.add_method("port", |_, this, ()| Ok(this.addr.port()));
-        m.add_async_method("close", |_, this, ()| async move {
-            this.close_async().await;
-            Ok(())
-        });
-    }
-}
-
-fn parse_limit(opts: &Table, key: &str, default: usize) -> mlua::Result<Result<usize, String>> {
-    match opts.get::<Option<i64>>(key)? {
-        Some(n) if n <= 0 => Ok(Err(format!("{key} must be at least 1"))),
-        Some(n) => Ok(Ok(usize::try_from(n).unwrap_or(usize::MAX).min(Semaphore::MAX_PERMITS))),
-        None => Ok(Ok(default.min(Semaphore::MAX_PERMITS))),
-    }
-}
-
-async fn serve_with_binder<F, Fut>(lua: Lua, opts: Table, binder: F) -> mlua::Result<MultiValue>
-where
-    F: FnOnce(String, u16) -> Fut,
-    Fut: std::future::Future<Output = Result<(TcpListener, SocketAddr), String>>,
-{
-    serve_with_binder_and_hooks(
-        lua,
-        opts,
-        binder,
-        mare_shared::paths::host_token_file(),
-        #[cfg(test)]
-        None,
-    )
-    .await
-}
-
 #[cfg(test)]
 async fn serve_with_hooks(lua: Lua, opts: Table, hooks: Arc<ws::ServeTestHooks>) -> mlua::Result<MultiValue> {
     serve_with_binder_and_hooks(
@@ -886,20 +549,6 @@ fn parse_token_source(opts: &Table, default_token_path: PathBuf) -> mlua::Result
         }
         _ => Ok(Err("token must be a string or false".into())),
     }
-}
-
-async fn accept_next(
-    listener: &TcpListener,
-    #[cfg(test)] test_hooks: Option<&ws::ServeTestHooks>,
-) -> std::io::Result<(TcpStream, SocketAddr)> {
-    #[cfg(test)]
-    if let Some(hooks) = test_hooks
-        && hooks.inject_accept_error.swap(false, Ordering::AcqRel)
-    {
-        hooks.on_accept_error.notify_waiters();
-        return Err(std::io::Error::new(std::io::ErrorKind::ConnectionAborted, "injected accept error"));
-    }
-    listener.accept().await
 }
 
 async fn serve_with_binder_and_hooks<F, Fut>(
