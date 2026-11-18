@@ -1272,6 +1272,24 @@ pub(super) mod tests {
         }
     }
 
+    async fn rpc_read_framed<R: tokio::io::AsyncBufRead + Unpin>(lines: &mut tokio::io::Lines<R>) -> J {
+        let line = tokio::time::timeout(Duration::from_secs(5), lines.next_line())
+            .await
+            .expect("RPC frame timed out")
+            .expect("RPC frame read failed")
+            .expect("RPC stream closed before reply");
+        serde_json::from_str(&line).unwrap()
+    }
+
+    async fn rpc_read_framed_reply<R: tokio::io::AsyncBufRead + Unpin>(lines: &mut tokio::io::Lines<R>, id: i64) -> J {
+        loop {
+            let msg = rpc_read_framed(lines).await;
+            if msg.get("id").and_then(J::as_i64) == Some(id) {
+                return msg;
+            }
+        }
+    }
+
     #[tokio::test]
     async fn rpc_reconnect_retains_prompt_request_cache_for_session() {
         let local = tokio::task::LocalSet::new();
@@ -1814,6 +1832,9 @@ pub(super) mod tests {
         task
     }
 
+    // Match the RPC test client's hang guard in tests/common/rpc.rs.
+    const RPC_TURN_TIMEOUT: Duration = Duration::from_secs(20);
+
     #[tokio::test]
     async fn rpc_cancel_stops_pre_commit_steer_follow_up_and_busy_prompt_and_completes_post_commit() {
         use std::sync::atomic::Ordering;
@@ -1833,6 +1854,8 @@ pub(super) mod tests {
 
                 rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).await;
                 let _ = rpc_read_reply(&mut cr, 1).await;
+                // `Lines::next_line` keeps a partial frame if the commit barrier wins `select!`.
+                let mut cr = cr.lines();
 
                 for (req_id, method, params) in [
                     (2, methods::STEER, json!({ "text": "cancelled-steer" })),
@@ -1844,14 +1867,31 @@ pub(super) mod tests {
                         res = tokio::time::timeout(Duration::from_secs(5), g.pre_commit_entered.notified()) => {
                             res.unwrap_or_else(|_| panic!("pre-commit barrier timed out for {method} ($/cancelRequest)"));
                         }
-                        reply = rpc_read_reply(&mut cr, req_id) => {
+                        reply = rpc_read_framed_reply(&mut cr, req_id) => {
                             panic!("unexpected early reply before pre-commit barrier for {method}: {reply}");
                         }
                     }
 
                     rpc_send(&mut cw, json!({"jsonrpc":"2.0","method":"$/cancelRequest","params":{"id":req_id}})).await;
+                    // Requests on this connection are read in order, so this reply proves the
+                    // preceding cancellation notification was processed before the gate opens.
+                    let barrier_id = req_id + 100;
+                    rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":barrier_id,"method":methods::PEER_INFO,"params":{}})).await;
+                    let mut early_reply = None;
+                    loop {
+                        let msg = rpc_read_framed(&mut cr).await;
+                        if msg.get("id").and_then(J::as_i64) == Some(req_id) {
+                            assert!(early_reply.replace(msg).is_none(), "duplicate reply for {method}");
+                        } else if msg.get("id").and_then(J::as_i64) == Some(barrier_id) {
+                            assert!(msg.get("result").is_some(), "peer.info barrier failed: {msg}");
+                            break;
+                        }
+                    }
                     g.pre_commit_release.notify_one();
-                    let reply = rpc_read_reply(&mut cr, req_id).await;
+                    let reply = match early_reply {
+                        Some(reply) => reply,
+                        None => rpc_read_framed_reply(&mut cr, req_id).await,
+                    };
                     assert_eq!(
                         reply["error"]["code"],
                         codes::CANCELLED,
@@ -1871,7 +1911,7 @@ pub(super) mod tests {
                 drop(cr);
                 tokio::time::timeout(Duration::from_secs(5), &mut server_task).await.unwrap().unwrap();
                 g.turn_release.notify_one();
-                let _ = tokio::time::timeout(Duration::from_secs(5), turn_task).await.unwrap().unwrap().unwrap();
+                let _ = tokio::time::timeout(RPC_TURN_TIMEOUT, turn_task).await.unwrap().unwrap().unwrap();
                 g.host.shutdown().await;
 
                 // 1b. Pre-commit disconnect on `steer`, `follow_up`, and busy `prompt` must not enqueue or persist.
@@ -1931,7 +1971,7 @@ pub(super) mod tests {
                     }
 
                     g.turn_release.notify_one();
-                    let _ = tokio::time::timeout(Duration::from_secs(5), turn_task).await.unwrap().unwrap().unwrap();
+                    let _ = tokio::time::timeout(RPC_TURN_TIMEOUT, turn_task).await.unwrap().unwrap().unwrap();
                     g.host.shutdown().await;
                 }
 
@@ -1959,9 +1999,12 @@ pub(super) mod tests {
                         .await
                         .unwrap_or_else(|_| panic!("post-commit barrier timed out for {method}"));
 
+                    let disconnect_observed = arm_disconnect_notify();
                     drop(cw);
                     drop(cr);
-                    tokio::task::yield_now().await;
+                    tokio::time::timeout(Duration::from_secs(5), disconnect_observed.notified())
+                        .await
+                        .unwrap_or_else(|_| panic!("server did not observe post-commit disconnect for {method}"));
                     assert!(!server_task.is_finished(), "serve must wait for post-commit finalization for {method}");
 
                     g.pub_release.notify_one();
@@ -1976,7 +2019,7 @@ pub(super) mod tests {
                     );
 
                     g.turn_release.notify_one();
-                    let turn_res = tokio::time::timeout(Duration::from_secs(5), turn_task)
+                    let turn_res = tokio::time::timeout(RPC_TURN_TIMEOUT, turn_task)
                         .await
                         .unwrap()
                         .unwrap()
