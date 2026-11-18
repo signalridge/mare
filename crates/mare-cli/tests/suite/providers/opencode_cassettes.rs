@@ -39,7 +39,10 @@ impl Wire {
 
 /// One interaction as it must decode.
 struct Turn {
+    /// the text, or with `text_len` its first characters
     text: &'static str,
+    /// the whole text's length in chars, when `text` is only its start
+    text_len: Option<usize>,
     /// the thinking text's length in chars, when the wire carries reasoning text
     thinking: Option<usize>,
     /// (name, arguments) in order
@@ -50,7 +53,7 @@ struct Turn {
 }
 
 fn turn(text: &'static str, stop: &'static str, usage: [i64; 4]) -> Turn {
-    Turn { text, thinking: None, calls: vec![], stop, usage }
+    Turn { text, text_len: None, thinking: None, calls: vec![], stop, usage }
 }
 
 fn paris(name: &'static str) -> Vec<(&'static str, Value)> {
@@ -79,7 +82,14 @@ async fn decode(rel: &str, wire: Wire, retries: u32) -> Vec<Value> {
 fn check(rel: &str, i: usize, msg: &Value, want: &Turn) {
     let at = format!("{rel} #{i}");
     assert_eq!(msg["stop_reason"], want.stop, "{at}: {msg}");
-    assert_eq!(text_of(msg), want.text, "{at}: {msg}");
+    let text = text_of(msg);
+    match want.text_len {
+        None => assert_eq!(text, want.text, "{at}: {msg}"),
+        Some(len) => {
+            assert!(text.starts_with(want.text), "{at}: text starts {:?}: {msg}", want.text);
+            assert_eq!(text.chars().count(), len, "{at}: text length: {msg}");
+        }
+    }
     let blocks = msg["content"].as_array().unwrap();
     let thinking: String =
         blocks.iter().filter(|b| b["type"] == "thinking").filter_map(|b| b["text"].as_str()).collect();
@@ -127,6 +137,7 @@ async fn opencode_cassettes_decode_text_reasoning_tool_calls_and_usage() {
                 Wire::Chat,
                 vec![
                     Turn {
+                        text_len: None,
                         text: "The total cost is 219 × $173 = $38,787... let me recalculate: 219 × 173 = $37,887, which is under the $38,000 budget. It's affordable, so I'll check the Paris weather now.",
                         thinking: Some(67),
                         calls: paris("get_weather"),
@@ -141,7 +152,7 @@ async fn opencode_cassettes_decode_text_reasoning_tool_calls_and_usage() {
                 "groq-chat/replays-gpt-oss-reasoning-through-a-tool-loop.json",
                 Wire::Chat,
                 vec![
-                    Turn { text: "", thinking: Some(63), calls: paris("lookup_weather"), stop: "tool_use", usage: [169, 37, 0, 0] },
+                    Turn { text: "", text_len: None, thinking: Some(63), calls: paris("lookup_weather"), stop: "tool_use", usage: [169, 37, 0, 0] },
                     turn("Paris is sunny with a temperature of 18°C.", "stop", [224, 15, 0, 0]),
                 ],
             ),
@@ -149,25 +160,25 @@ async fn opencode_cassettes_decode_text_reasoning_tool_calls_and_usage() {
                 "mistral-chat/drives-a-tool-loop.json",
                 Wire::Chat,
                 vec![
-                    Turn { text: "", thinking: None, calls: paris("lookup_weather"), stop: "tool_use", usage: [120, 12, 0, 0] },
+                    Turn { text: "", text_len: None, thinking: None, calls: paris("lookup_weather"), stop: "tool_use", usage: [120, 12, 0, 0] },
                     turn("The weather in Paris is currently sunny with a temperature of 18°C.", "stop", [67, 17, 0, 0]),
                 ],
             ),
             (
                 "mistral-chat-glm/streams-an-indexed-tool-call.json",
                 Wire::Chat,
-                vec![Turn { text: "", thinking: None, calls: paris("lookup_weather"), stop: "tool_use", usage: [171, 11, 0, 0] }],
+                vec![Turn { text: "", text_len: None, thinking: None, calls: paris("lookup_weather"), stop: "tool_use", usage: [171, 11, 0, 0] }],
             ),
             (
                 "openai-compatible-chat/togetherai-streams-tool-call.json",
                 Wire::Chat,
-                vec![Turn { text: "", thinking: None, calls: paris("get_weather"), stop: "tool_use", usage: [194, 19, 0, 0] }],
+                vec![Turn { text: "", text_len: None, thinking: None, calls: paris("get_weather"), stop: "tool_use", usage: [194, 19, 0, 0] }],
             ),
             (
                 "digitalocean-chat/haiku-continues-a-tool-call-with-cache-markers.json",
                 Wire::Chat,
                 vec![
-                    Turn { text: "", thinking: None, calls: paris("get_weather"), stop: "tool_use", usage: [593, 54, 0, 0] },
+                    Turn { text: "", text_len: None, thinking: None, calls: paris("get_weather"), stop: "tool_use", usage: [593, 54, 0, 0] },
                     turn("Paris is sunny.", "stop", [668, 7, 0, 0]),
                 ],
             ),
@@ -175,7 +186,7 @@ async fn opencode_cassettes_decode_text_reasoning_tool_calls_and_usage() {
                 "cerebras-chat/cerebras-gpt-oss-120b-tool-loop.json",
                 Wire::Chat,
                 vec![
-                    Turn { text: "", thinking: Some(536), calls: paris("get_weather"), stop: "tool_use", usage: [150, 144, 0, 0] },
+                    Turn { text: "", text_len: None, thinking: Some(536), calls: paris("get_weather"), stop: "tool_use", usage: [150, 144, 0, 0] },
                     turn("Paris is sunny.", "stop", [64, 8, 128, 0]),
                 ],
             ),
@@ -186,14 +197,281 @@ async fn opencode_cassettes_decode_text_reasoning_tool_calls_and_usage() {
             ),
             ("google-vertex/streams-text.json", Wire::Gemini, vec![turn("Hello", "stop", [7, 278, 0, 0])]),
         ];
-        for (rel, wire, turns) in cases {
-            let got = decode(rel, wire, 0).await;
-            assert_eq!(got.len(), turns.len(), "{rel}");
-            for (i, (msg, want)) in got.iter().zip(&turns).enumerate() {
-                check(rel, i, msg, want);
+        run_cases(cases).await;
+    })
+    .await
+}
+
+async fn run_cases(cases: Vec<(&str, Wire, Vec<Turn>)>) {
+    for (rel, wire, turns) in cases {
+        let got = decode(rel, wire, 0).await;
+        assert_eq!(got.len(), turns.len(), "{rel}");
+        for (i, (msg, want)) in got.iter().zip(&turns).enumerate() {
+            check(rel, i, msg, want);
+        }
+    }
+}
+
+/// Import batch 2 (SOURCES.md rows from moonshot-messages on), same properties. Cases (from the
+/// recordings): thinking with an empty signature (Moonshot, DashScope Anthropic), signature only as
+/// a later `signature_delta` (MiniMax), `redacted_thinking` / encrypted reasoning with no text
+/// (Meta), reasoning as `response.reasoning_text.delta` with `msg_` ids and `:HTTP_STATUS` comment
+/// lines (DashScope Responses), hosted web search / extraction items that produce no client calls,
+/// `finish_reason: "stop"` with a tool call (DashScope Chat, DeepInfra), a tool-call id only on the
+/// first fragment, usage on two finish chunks or a trailing `choices: []` chunk (Cloudflare,
+/// DeepInfra, Venice, Moonshot), reasoning sent twice — `reasoning_content` / `reasoning` and
+/// `reasoning_details[].text` — counted once (Venice Claude, OpenRouter), whole parallel calls with
+/// a signature on the first only (Venice Gemini), duplicate finish chunks (OpenRouter, Cloudflare),
+/// interim `message_start` usage replaced by `message_delta` (Azure, DashScope).
+#[tokio::test]
+async fn opencode_cassettes_batch_2_decode_text_reasoning_tool_calls_and_usage() {
+    local(async {
+        let cases: Vec<(&str, Wire, Vec<Turn>)> = vec![
+        (
+            "moonshot-messages/kimi-k3-preserves-reasoning-through-a-tool-loop-and-follow-up.json",
+            Wire::Anthropic,
+            vec![
+                Turn { text: "", text_len: None, thinking: Some(83), calls: vec![("get_weather", json!({"city": "Paris"}))], stop: "tool_use", usage: [200, 69, 0, 0] },
+                Turn { text: "It is sunny in Paris with a temperature of 18°C.", text_len: None, thinking: Some(31), calls: vec![], stop: "stop", usage: [55, 32, 0, 256] },
+                Turn { text: "18C", text_len: None, thinking: Some(143), calls: vec![], stop: "stop", usage: [121, 47, 256, 0] },
+            ],
+        ),
+        (
+            "moonshot-responses/kimi-k3-preserves-reasoning-through-a-tool-loop-and-follow-up.json",
+            Wire::Responses,
+            vec![
+                Turn { text: "", text_len: None, thinking: Some(103), calls: vec![("get_weather", json!({"city": "Paris"}))], stop: "tool_use", usage: [200, 74, 0, 0] },
+                Turn { text: "It’s sunny and 18°C in Paris right now.", text_len: None, thinking: Some(26), calls: vec![], stop: "stop", usage: [316, 30, 0, 0] },
+                Turn { text: "18C", text_len: None, thinking: Some(199), calls: vec![], stop: "stop", usage: [124, 65, 256, 0] },
+            ],
+        ),
+        (
+            "moonshot-chat/k3-returns-native-structured-output.json",
+            Wire::Chat,
+            vec![
+                Turn { text: "{\"city\":\"Paris\"}", text_len: None, thinking: Some(173), calls: vec![], stop: "stop", usage: [184, 55, 0, 0] },
+            ],
+        ),
+        (
+            "alibaba-messages/qwen-3-8-max-replays-reasoning-through-a-tool-loop-and-follow-up.json",
+            Wire::Anthropic,
+            vec![
+                Turn { text: "", text_len: None, thinking: Some(68), calls: vec![("get_weather", json!({"city": "Paris"}))], stop: "tool_use", usage: [351, 60, 0, 0] },
+                Turn { text: "Yes, it's affordable: 219 trips × $173 = $37,887, which is within the $38,000 budget (leaving $113 to spare). Paris is currently sunny at 18°C.", text_len: None, thinking: Some(79), calls: vec![], stop: "stop", usage: [439, 98, 0, 0] },
+                Turn { text: "18C", text_len: None, thinking: Some(43), calls: vec![], stop: "stop", usage: [562, 17, 0, 0] },
+            ],
+        ),
+        (
+            "alibaba-responses/qwen-3-8-max-replays-reasoning-through-a-tool-loop-and-follow-up.json",
+            Wire::Responses,
+            vec![
+                Turn { text: "The total cost for 219 trips at $173 each is $37,887. Since $37,887 is less than your budget of $38,000, it is affordable. \n\nLet me look up the weather in Paris for you.\n\n", text_len: None, thinking: Some(1992), calls: vec![("get_weather", json!({"city": "Paris"}))], stop: "tool_use", usage: [368, 748, 0, 0] },
+                Turn { text: "The weather in Paris is currently sunny and 18°C.", text_len: None, thinking: Some(769), calls: vec![], stop: "stop", usage: [1144, 227, 0, 0] },
+                Turn { text: "18C", text_len: None, thinking: Some(498), calls: vec![], stop: "stop", usage: [372, 150, 1024, 0] },
+            ],
+        ),
+        (
+            "alibaba-chat/qwen-3-8-max-obeys-named-tool-choice.json",
+            Wire::Chat,
+            vec![
+                Turn { text: "", text_len: None, thinking: None, calls: vec![("get_weather", json!({"city": "Paris"}))], stop: "tool_use", usage: [288, 19, 0, 0] },
+            ],
+        ),
+        (
+            "alibaba-responses/qwen-3-8-max-uses-hosted-web-search-and-extraction.json",
+            Wire::Responses,
+            vec![
+                Turn { text: "## Summary: Alibaba Cloud Model Studio\n\n**Alibaba Cloud Model Studio** is a one-", text_len: Some(1587), thinking: Some(342), calls: vec![], stop: "stop", usage: [4869, 557, 0, 0] },
+            ],
+        ),
+        (
+            "meta-messages/replays-encrypted-thinking-through-a-tool-loop.json",
+            Wire::Anthropic,
+            vec![
+                Turn { text: "I'll look up the current weather in Paris.", text_len: None, thinking: None, calls: vec![("lookup_weather", json!({"city": "Paris"}))], stop: "tool_use", usage: [564, 97, 0, 0] },
+                Turn { text: "It's sunny in Paris right now.", text_len: None, thinking: None, calls: vec![], stop: "stop", usage: [152, 55, 0, 0] },
+            ],
+        ),
+        (
+            "meta-responses/replays-encrypted-reasoning-through-a-tool-loop.json",
+            Wire::Responses,
+            vec![
+                Turn { text: "I'll look up Paris's weather now.", text_len: None, thinking: None, calls: vec![("lookup_weather", json!({"city": "Paris"}))], stop: "tool_use", usage: [457, 92, 113, 0] },
+                Turn { text: "Paris is currently sunny with a temperature of 18°C.", text_len: None, thinking: None, calls: vec![], stop: "stop", usage: [198, 59, 497, 0] },
+            ],
+        ),
+        (
+            "venice-chat/gemini-preserves-per-call-signatures-through-parallel-tools.json",
+            Wire::Chat,
+            vec![
+                Turn { text: "", text_len: None, thinking: None, calls: vec![("lookup_rate", json!({"code": "ZEBRA"})), ("lookup_rate", json!({"code": "MOOSE"}))], stop: "tool_use", usage: [74, 156, 0, 0] },
+                Turn { text: "The retrieved rates are:\n- **ZEBRA:** 23\n- **MOOSE:** 31\n\n### Calculation:\n1. **Add the rates:**  \n   $$23 + 31 = 54$$\n\n2. **Multiply by 7:**  \n   $$54 \\times 7 = 378$$\n\nThe final result is **378**.", text_len: None, thinking: None, calls: vec![], stop: "stop", usage: [206, 208, 0, 0] },
+                Turn { text: "385", text_len: None, thinking: None, calls: vec![], stop: "stop", usage: [429, 83, 0, 0] },
+            ],
+        ),
+        (
+            "venice-chat/claude-opus-4-8-preserves-reasoning-through-a-tool-loop-and-follow-up.json",
+            Wire::Chat,
+            vec![
+                Turn { text: "", text_len: None, thinking: Some(36), calls: vec![("lookup_rate", json!({"code": "ZEBRA"}))], stop: "tool_use", usage: [499, 74, 0, 0] },
+                Turn { text: "400", text_len: None, thinking: Some(39), calls: vec![], stop: "stop", usage: [183, 23, 0, 0] },
+                Turn { text: "407", text_len: None, thinking: None, calls: vec![], stop: "stop", usage: [229, 3, 0, 0] },
+            ],
+        ),
+        (
+            "openrouter-reasoning-tool-loop.json",
+            Wire::Chat,
+            vec![
+                Turn { text: "Sure! Let me check the weather in Paris for you right now!", text_len: None, thinking: Some(75), calls: vec![("get_weather", json!({"city": "Paris"}))], stop: "tool_use", usage: [623, 95, 0, 0] },
+                Turn { text: "Paris is sunny.", text_len: None, thinking: None, calls: vec![], stop: "stop", usage: [739, 7, 0, 0] },
+            ],
+        ),
+        (
+            "cloudflare-workers-ai/cloudflare-workers-ai-gpt-oss-20b-tools-tool-call.json",
+            Wire::Chat,
+            vec![
+                Turn { text: "", text_len: None, thinking: Some(59), calls: vec![("get_weather", json!({"city": "Paris"}))], stop: "tool_use", usage: [136, 37, 0, 0] },
+            ],
+        ),
+        (
+            "deepinfra-chat/deepinfra-llama-3-3-70b-tool-loop.json",
+            Wire::Chat,
+            vec![
+                Turn { text: "", text_len: None, thinking: None, calls: vec![("get_weather", json!({"city": "Paris"}))], stop: "tool_use", usage: [243, 14, 0, 0] },
+                Turn { text: "Paris is sunny.", text_len: None, thinking: None, calls: vec![], stop: "stop", usage: [276, 5, 0, 0] },
+            ],
+        ),
+        (
+            "minimax-messages/m3-continues-a-tool-loop-with-adaptive-thinking.json",
+            Wire::Anthropic,
+            vec![
+                Turn { text: "", text_len: None, thinking: Some(181), calls: vec![("get_weather", json!({"city": "Paris"}))], stop: "tool_use", usage: [239, 68, 203, 0] },
+                Turn { text: "It's currently sunny in Paris with a temperature of 18°C.", text_len: None, thinking: Some(96), calls: vec![], stop: "stop", usage: [169, 38, 128, 0] },
+            ],
+        ),
+        (
+            "azure/responses-continues-after-a-tool-result.json",
+            Wire::Responses,
+            vec![
+                Turn { text: "Paris is currently **18°C with light rain**.", text_len: None, thinking: None, calls: vec![], stop: "stop", usage: [86, 15, 0, 0] },
+            ],
+        ),
+        (
+            "azure/messages-calls-a-tool.json",
+            Wire::Anthropic,
+            vec![
+                Turn { text: "", text_len: None, thinking: None, calls: vec![("lookup_weather", json!({"city": "Paris"}))], stop: "tool_use", usage: [573, 54, 0, 0] },
+            ],
+        ),
+
+        ];
+        run_cases(cases).await;
+    })
+    .await
+}
+
+/// What a signature must look like after decoding, for replay on the next turn.
+enum Sig {
+    /// the thinking blocks' signatures joined: exactly this many chars
+    ThinkingLen(usize),
+    /// the thinking blocks' signatures joined: exactly this
+    Thinking(&'static str),
+    /// tool call `i`'s signature: `Some(len)` chars, or `None` for none
+    Call(usize, Option<usize>),
+}
+
+/// (cassette, wire, [(interaction, expected signature)])
+type SigCase = (&'static str, Wire, Vec<(usize, Sig)>);
+
+/// Thinking and tool-call signatures reach the decoded message, however the wire carries them: a
+/// `reasoning_details` entry with only a signature (OpenRouter), one with empty text next to the
+/// `reasoning_content` deltas (Venice Claude), a `signature_delta` after the text on a thinking
+/// block that started without one (MiniMax). The gateway placements that are lost today are the two
+/// ignored tests below.
+#[tokio::test]
+async fn opencode_cassettes_signatures_reach_the_message() {
+    local(async {
+        let cases: Vec<SigCase> = vec![(
+            "minimax-messages/m3-continues-a-tool-loop-with-adaptive-thinking.json",
+            Wire::Anthropic,
+            vec![
+                (0, Sig::Thinking("61f13458806572210eb8e1809b12f191297eea1a7f0104aa12f86595ef5eb1dc")),
+                (1, Sig::Thinking("fefe2c0e5f3f0a0edc24b21d37c8b7fb12ed0755bd1898f71acc2325f1b35958")),
+            ],
+        )];
+        check_sigs(cases).await;
+    })
+    .await
+}
+
+async fn check_sigs(cases: Vec<SigCase>) {
+    for (rel, wire, sigs) in cases {
+        let got = decode(rel, wire, 0).await;
+        for (i, sig) in sigs {
+            let msg = &got[i];
+            let blocks = msg["content"].as_array().unwrap();
+            let thinking: String =
+                blocks.iter().filter(|b| b["type"] == "thinking").filter_map(|b| b["signature"].as_str()).collect();
+            let at = format!("{rel} #{i}");
+            match sig {
+                Sig::ThinkingLen(len) => assert_eq!(thinking.chars().count(), len, "{at}: {msg}"),
+                Sig::Thinking(exact) => assert_eq!(thinking, exact, "{at}: {msg}"),
+                Sig::Call(n, want) => {
+                    let call = blocks
+                        .iter()
+                        .filter(|b| b["type"] == "tool_call")
+                        .nth(n)
+                        .unwrap_or_else(|| panic!("{at}: no call {n}"));
+                    let got = call["signature"].as_str().filter(|s| !s.is_empty()).map(|s| s.chars().count());
+                    assert_eq!(got, want, "{at}: call {n} signature: {call}");
+                }
             }
         }
-    })
+    }
+}
+
+/// The same for a thinking signature that a gateway carries in `reasoning_details` (OpenRouter;
+/// Venice in front of Claude, where the entry's `id` is the tool call's): Anthropic refuses a
+/// follow-up tool turn whose thinking lost its signature.
+#[tokio::test]
+#[ignore = "BUG: provider-openai-compat.lua reads no reasoning_details: the Claude thinking signature a gateway sends there (OpenRouter, Venice) is dropped, so the next turn cannot replay it (opencode *-preserves-reasoning-through-a-tool-loop recordings)"]
+async fn a_gateways_reasoning_details_signature_reaches_the_message() {
+    local(check_sigs(vec![
+        (
+            "venice-chat/claude-opus-4-8-preserves-reasoning-through-a-tool-loop-and-follow-up.json",
+            Wire::Chat,
+            vec![(0, Sig::ThinkingLen(436)), (1, Sig::ThinkingLen(424))],
+        ),
+        ("openrouter-reasoning-tool-loop.json", Wire::Chat, vec![(0, Sig::ThinkingLen(424))]),
+    ]))
+    .await
+}
+
+/// A Gemini thought signature that a gateway puts directly on the tool call (Venice:
+/// `tool_calls[i].thought_signature`, on the first of two parallel calls only) — Google's own
+/// OpenAI-compatible placement `extra_content.google.thought_signature` is read today.
+#[tokio::test]
+#[ignore = "BUG: provider-openai-compat.lua:399 reads a Gemini thought signature only from extra_content.google; Venice's tool_calls[i].thought_signature (812 chars) is dropped, so the parallel-call turn cannot be replayed"]
+async fn a_gateways_per_call_gemini_signature_reaches_the_call() {
+    local(check_sigs(vec![(
+        "venice-chat/gemini-preserves-per-call-signatures-through-parallel-tools.json",
+        Wire::Chat,
+        vec![(0, Sig::Call(0, Some(812))), (0, Sig::Call(1, None))],
+    )]))
+    .await
+}
+
+/// Review backlog ① (terra, batch 1): a gateway that reports Anthropic-style cache counts on Chat
+/// Completions (DigitalOcean: top-level `cache_created_input_tokens`, `cache_read_input_tokens`)
+/// — the written tokens are cache writes, not plain input.
+#[tokio::test]
+#[ignore = "BUG: provider-openai-compat.lua:294 parse_usage reads cache writes only from prompt_tokens_details.cache_write_tokens; DigitalOcean's top-level cache_created_input_tokens (5759) is counted as input"]
+async fn a_gateways_anthropic_style_cache_writes_are_cache_writes() {
+    local(run_cases(vec![(
+        "digitalocean-chat/haiku-reuses-a-cached-prompt.json",
+        Wire::Chat,
+        vec![turn("OK", "stop", [3, 4, 0, 5759]), turn("OK", "stop", [3, 4, 5759, 0])],
+    )]))
     .await
 }
 

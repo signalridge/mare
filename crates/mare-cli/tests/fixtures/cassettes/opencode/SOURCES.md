@@ -29,3 +29,21 @@ Bedrock (no mare provider), WebSocket or video; one cassette per decoder path; n
 | google-vertex/streams-text.json | Gemini | plain text stream |
 | digitalocean-chat/haiku-continues-a-tool-call-with-cache-markers.json | Chat | cache usage fields on an OpenAI-compatible gateway |
 | cerebras-chat/cerebras-gpt-oss-120b-tool-loop.json | Chat | Cerebras gpt-oss tool loop |
+| moonshot-messages/kimi-k3-preserves-reasoning-through-a-tool-loop-and-follow-up.json | Anthropic | Kimi K3 thinking across a tool loop (Moonshot's Anthropic endpoint) |
+| moonshot-responses/kimi-k3-preserves-reasoning-through-a-tool-loop-and-follow-up.json | Responses | Kimi K3 reasoning items across a tool loop |
+| moonshot-chat/k3-returns-native-structured-output.json | Chat | native structured output as text |
+| alibaba-messages/qwen-3-8-max-replays-reasoning-through-a-tool-loop-and-follow-up.json | Anthropic | Qwen thinking across a tool loop (DashScope Anthropic endpoint) |
+| alibaba-responses/qwen-3-8-max-replays-reasoning-through-a-tool-loop-and-follow-up.json | Responses | Qwen reasoning across a tool loop (DashScope Responses) |
+| alibaba-chat/qwen-3-8-max-obeys-named-tool-choice.json | Chat | a named tool_choice answered with that tool |
+| alibaba-responses/qwen-3-8-max-uses-hosted-web-search-and-extraction.json | Responses | hosted (server-side) tool events mixed with text |
+| meta-messages/replays-encrypted-thinking-through-a-tool-loop.json | Anthropic | encrypted thinking over a tool loop |
+| meta-responses/replays-encrypted-reasoning-through-a-tool-loop.json | Responses | encrypted reasoning over a tool loop |
+| venice-chat/gemini-preserves-per-call-signatures-through-parallel-tools.json | Chat | per-call signatures on parallel tool calls |
+| venice-chat/claude-opus-4-8-preserves-reasoning-through-a-tool-loop-and-follow-up.json | Chat | Claude reasoning over an OpenAI-compatible gateway |
+| openrouter-reasoning-tool-loop.json | Chat | OpenRouter reasoning fields over a tool loop |
+| cloudflare-workers-ai/cloudflare-workers-ai-gpt-oss-20b-tools-tool-call.json | Chat | Workers AI gpt-oss tool call |
+| deepinfra-chat/deepinfra-llama-3-3-70b-tool-loop.json | Chat | DeepInfra Llama tool loop |
+| minimax-messages/m3-continues-a-tool-loop-with-adaptive-thinking.json | Anthropic | MiniMax M3 adaptive thinking over a tool loop |
+| azure/responses-continues-after-a-tool-result.json | Responses | Azure OpenAI Responses continuation |
+| azure/messages-calls-a-tool.json | Anthropic | Azure-hosted Anthropic Messages tool call |
+| digitalocean-chat/haiku-reuses-a-cached-prompt.json | Chat | Anthropic-style cache_created_input_tokens / cache_read_input_tokens on a gateway (review backlog: cache writes) |
