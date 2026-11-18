@@ -9,7 +9,9 @@ impl Host {
     fn resolve_service_call(&self, service: &str, method: &str, args: MultiValue) -> Result<(Function, MultiValue)> {
         // a mare.Service (CK-3) comes back from service_proxy as it is (no caller-inserting proxy):
         // called on the service itself, its caller is the traced ctx (ck2-interface §14.4)
-        let proxy = self.kernel.service_proxy(service, Value::UserData(self.root.clone()))?;
+        // a plain-table (legacy) provider takes the host compat ctx as its caller (step 7 deletes
+        // both)
+        let proxy = self.kernel.service_proxy(service, Value::Table(self.kernel.host_compat()?))?;
         let Value::Table(t) = proxy else {
             anyhow::bail!("service `{service}` is not available");
         };

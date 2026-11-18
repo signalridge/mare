@@ -136,6 +136,13 @@ impl Kernel {
     /// and RPC registration ids to plugin `name`. It has no lifecycle: the fiber that opened it
     /// closes it.
     pub(crate) fn owner_open(&self, name: &str, origin: &str) -> mlua::Result<u64> {
+        self.open_owner(name, origin)
+    }
+
+    /// An owner record for a Rust-side identity that is not a plugin (CK-3 step 3: an RPC
+    /// connection's, `<root>` / `root`): what it provides, registers and holds is attributed to it,
+    /// and Kernel::dispose_ctx releases it. The successor of `root_ctx` without the Ctx userdata.
+    pub fn open_owner(&self, name: &str, origin: &str) -> mlua::Result<u64> {
         let rank = origin_rank(origin)?;
         let config = match self.def(name) {
             Some(d) => Some(self.plugin_config(&d)?),

@@ -93,7 +93,7 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
             .host
             .kernel
             .call_service_export(
-                conn.ctx.clone(),
+                conn.ctx_id,
                 super::tree_hooks::connection_ctx(conn),
                 service,
                 method,
@@ -117,7 +117,7 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
     }
     let session_cancel = conn.host.session_cancel_token();
     let call = conn.host.kernel.call_service_export(
-        conn.ctx.clone(),
+        conn.ctx_id,
         super::tree_hooks::connection_ctx(conn),
         service,
         method,
@@ -226,7 +226,7 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, params: &Option<J>) ->
             let request: proto::services::ReleaseParams = params_req(params).map_err(invalid)?;
             // `removed`: this caller's registration existed (and is withdrawn now), CK-2 §14.x
             let removed =
-                conn.host.kernel.release_registration(&conn.ctx, &request.registration_id).await.map_err(error)?;
+                conn.host.kernel.release_registration(conn.ctx_id, &request.registration_id).await.map_err(error)?;
             Ok(serde_json::to_value(proto::services::ReleaseResult { removed }).unwrap_or_else(|_| json!({})))
         }
         _ => Err(failure("method_not_found", "unknown service operation")),
@@ -257,20 +257,20 @@ impl RemoteMethod {
         self.arguments.validate(&arguments).map_err(|error| mlua::Error::external(E::Arguments(error)))?;
         let connection = self.connection.upgrade().ok_or_else(|| mlua::Error::external(E::CallbackDisconnected))?;
         connection.host.kernel.check_service_scope(true).map_err(mlua::Error::external)?;
-        let (caller_id, caller_cancel) = match caller {
-            Value::UserData(caller) => {
-                let (id, cancel) = connection.host.kernel.service_caller(&caller).map_err(mlua::Error::external)?;
-                (Some(id.to_string()), cancel)
-            }
-            Value::Nil => (None, CancellationToken::new()),
-            // the cordis tree: the legacy layer's compat ctx, whose `id` is the caller's owner
-            Value::Table(compat) => {
-                let id: u64 = compat.raw_get("id")?;
-                let caller = lua.create_userdata(mare_kernel::Ctx { id, kernel: connection.host.kernel.weak() })?;
-                let (id, cancel) = connection.host.kernel.service_caller(&caller).map_err(mlua::Error::external)?;
-                (Some(id.to_string()), cancel)
-            }
+        // the caller's owner record (CK-3 step 3: an owner id): the legacy layer's compat ctx and
+        // an old Ctx view both carry it as `id` (step 7/8 delete them)
+        let owner = match &caller {
+            Value::Nil => None,
+            Value::Table(compat) => Some(compat.raw_get::<u64>("id")?),
+            Value::UserData(ctx) => Some(ctx.borrow::<mare_kernel::Ctx>()?.id),
             _ => return Err(mlua::Error::external(E::CallerDisposed)),
+        };
+        let (caller_id, caller_cancel) = match owner {
+            Some(owner) => {
+                let (id, cancel) = connection.host.kernel.service_caller(owner).map_err(mlua::Error::external)?;
+                (Some(id.to_string()), cancel)
+            }
+            None => (None, CancellationToken::new()),
         };
         if self.cancel.is_cancelled() || !connection.caps.borrow().services {
             return Err(mlua::Error::external(E::Unavailable));

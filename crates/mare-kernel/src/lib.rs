@@ -49,7 +49,7 @@ pub use dispatch::timing::{SLOW_CALLBACK, timed};
 pub use lua_env::modules::set_builtin_modules;
 pub use lua_env::watchdog::install_watchdog;
 pub use plugins::ESSENTIAL_SERVICES;
-pub use plugins::ctx_api::{root_ctx, test_ctx};
+pub use plugins::ctx_api::{legacy_ctx, root_ctx, test_ctx};
 pub use plugins::overrides::OverrideRefusal;
 pub use plugins::prims::DEFAULT_POLICY_TIMEOUT;
 pub use plugins::reload::ReloadHold;
@@ -173,7 +173,6 @@ pub struct KernelInner {
     /// unless the session is healthy or the method is one a poisoned session still allows
     /// (diagnostics, abort); the kernel's proxies call it, and the tree's through `prims.barrier`
     barrier_check: Function,
-    agent_view: Function,
     pinned_view: Function,
     /// number of reloads in progress: tool calls wait until it drops to 0 (SPEC §3.6)
     reloading: tokio::sync::watch::Sender<u32>,
@@ -228,7 +227,7 @@ impl Kernel {
             }
             Ok(())
         })?;
-        let (make_proxy, set_resolver, agent_view, pinned_view): (Function, Function, Function, Function) =
+        let (make_proxy, set_resolver, pinned_view): (Function, Function, Function) =
             lua.load(PRELUDE).set_name("@kernel/prelude").call(check.clone())?;
         // !Send by design (actor model: one thread owns the VM); Arc for Weak back-references.
         #[allow(clippy::arc_with_non_send_sync)]
@@ -248,7 +247,6 @@ impl Kernel {
             config: Mutex::new(config),
             make_proxy,
             barrier_check: check,
-            agent_view,
             pinned_view,
             reloading: tokio::sync::watch::channel(0).0,
             reload_gate: Arc::new(tokio::sync::Mutex::new(())),

@@ -2,7 +2,7 @@
 use super::*;
 
 pub(super) async fn owned_call(conn: &Rc<Conn>, method: &str, args: MultiValue) -> Result<MultiValue> {
-    let proxy = conn.host.kernel.service_proxy("sandbox", Value::UserData(conn.ctx.clone()))?;
+    let proxy = conn.host.kernel.service_proxy("sandbox", Value::Nil)?;
     let Value::Table(proxy) = proxy else { anyhow::bail!("sandbox service is unavailable") };
     let function: Function = proxy.get(method)?;
     let mut arguments = MultiValue::new();

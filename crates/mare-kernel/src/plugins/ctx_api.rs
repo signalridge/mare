@@ -16,9 +16,9 @@ async fn call_service_raw(
     (caller, name, method, arguments, options): (AnyUserData, String, String, Value, Option<Table>),
 ) -> mlua::Result<(bool, Value)> {
     {
-        let kernel = {
+        let (kernel, owner) = {
             let ctx = caller.borrow::<Ctx>()?;
-            ctx.k()?
+            (ctx.k()?, ctx.id)
         };
         if let Some(options) = &options {
             for key in options.clone().pairs::<String, Value>() {
@@ -50,7 +50,7 @@ async fn call_service_raw(
                 }
             }
         };
-        match kernel.call_service_export(caller, None, &name, &method, arguments, cancel).await {
+        match kernel.call_service_export(owner, None, &name, &method, arguments, cancel).await {
             Ok(value) => Ok((true, mare_shared::lua::json_to_lua_lossless(&lua, &value)?)),
             Err(error) => Ok((false, crate::dispatch::service_rpc::error_value(&lua, &error)?)),
         }
@@ -237,6 +237,17 @@ pub fn test_ctx(k: &Kernel) -> mlua::Result<mlua::Value> {
     f.call(())
 }
 
+/// The old Ctx view of an existing owner record (a plugin's, the host's, an RPC connection's), for
+/// what still takes the legacy caller shape: a plain-table service's caller argument (the legacy
+/// `terminal` service needs `id` and `on_dispose`) and the peer client's owner binding. Its
+/// disposers and registrations are the owner's. Step 7/8 deletes it with the Ctx type.
+pub fn legacy_ctx(k: &Kernel, owner: u64) -> mlua::Result<AnyUserData> {
+    k.lua().create_userdata(Ctx { id: owner, kernel: k.weak() })
+}
+
+/// A fresh root owner record with the old Ctx view. No production caller is left (CK-3 step 3: the
+/// host fiber, Kernel::host_owner, and an RPC connection's owner record, Kernel::open_owner); the
+/// tests move off it in B8, and step 8 deletes it with the Ctx type.
 pub fn root_ctx(k: &Kernel) -> mlua::Result<AnyUserData> {
     let id = {
         let mut st = k.st();

@@ -138,8 +138,8 @@ async fn serve_inner<R, W>(
     let out_budget = Arc::new(tokio::sync::Semaphore::new(OUT_BYTES));
     let mut writer = tokio::spawn(write_output(writer, out_rx));
 
-    let Ok(ctx) = mare_kernel::root_ctx(&host.kernel) else { return };
-    let Ok(ctx_id) = ctx.borrow::<mare_kernel::Ctx>().map(|c| c.id) else { return };
+    // the connection's owner record (CK-3 step 3): released by dispose_ctx when it closes
+    let Ok(ctx_id) = host.kernel.open_owner("<root>", "root") else { return };
     let (event_barrier, mut event_barriers) = mpsc::channel(128);
     let conn = Rc::new(Conn {
         host: host.clone(),
@@ -165,7 +165,6 @@ async fn serve_inner<R, W>(
         timeout: Cell::new(Duration::from_millis(proto::DEFAULT_CALLBACK_TIMEOUT_MS)),
         approval_timeout: Cell::new(None),
         event_filter: Arc::new(std::sync::RwLock::new(EventFilter::default())),
-        ctx,
         ctx_id,
         saved_ui: RefCell::new(vec![]),
         initialized: Cell::new(false),

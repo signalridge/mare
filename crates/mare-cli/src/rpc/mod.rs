@@ -165,8 +165,8 @@ struct Conn {
     approval_timeout: Cell<Option<Duration>>,
     /// event filter (`events.subscribe`)
     event_filter: Arc<std::sync::RwLock<EventFilter>>,
-    /// connection ctx: owns host tools / hooks; disposed on disconnect
-    ctx: AnyUserData,
+    /// the connection's owner record (Kernel::open_owner): what it provides, registers and holds
+    /// is attributed to it; disposed on disconnect (CK-3 step 3: no Ctx userdata)
     ctx_id: u64,
     /// original mare.ui functions while UI calls are forwarded to the host
     saved_ui: RefCell<Vec<(&'static str, Value)>>,

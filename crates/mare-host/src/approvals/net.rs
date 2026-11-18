@@ -284,7 +284,6 @@ mod tests {
     use crate::{Host, HostOptions};
     use mare_binding::netauth::{NetPolicy, approver};
     use mare_shared::ui::Mode;
-    use mlua::ObjectLike;
 
     struct TempDir(std::path::PathBuf);
     impl TempDir {
@@ -343,8 +342,9 @@ mod tests {
                         Ok(res)
                     })
                     .unwrap();
-                let on1: mlua::Function = p1.root.get("on").unwrap();
-                on1.call::<mlua::Value>((p1.root.clone(), "net/approval", f1)).unwrap();
+                // a voter of the host's fiber (CK-3 step 3: no root Ctx)
+                let (c1, o1) = (p1.kernel.host_ctx().unwrap(), p1.kernel.host_owner().unwrap());
+                p1.kernel.host_voter(&c1, o1, "net/approval", f1, mare_kernel::HostVoter::default()).unwrap();
 
                 let a2 = asked2.clone();
                 let f2 = p2
@@ -357,8 +357,8 @@ mod tests {
                         Ok(res)
                     })
                     .unwrap();
-                let on2: mlua::Function = p2.root.get("on").unwrap();
-                on2.call::<mlua::Value>((p2.root.clone(), "net/approval", f2)).unwrap();
+                let (c2, o2) = (p2.kernel.host_ctx().unwrap(), p2.kernel.host_owner().unwrap());
+                p2.kernel.host_voter(&c2, o2, "net/approval", f2, mare_kernel::HostVoter::default()).unwrap();
 
                 // Child explicitly receives p1's network approver even though p2 was created after p1.
                 let scope = crate::agent_tree::Scope::root(&serde_json::json!({})).unwrap();
@@ -426,7 +426,8 @@ mod tests {
                 let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
 
                 let lua = h.lua();
-                let on: mlua::Function = h.root.get("on").unwrap();
+                // voters of the host's fiber (CK-3 step 3: no root Ctx)
+                let (hc, ho) = (h.kernel.host_ctx().unwrap(), h.kernel.host_owner().unwrap());
                 let c_calls = calls.clone();
                 let f = lua
                     .create_async_function(move |lua, ()| {
@@ -451,7 +452,7 @@ mod tests {
                         }
                     })
                     .unwrap();
-                on.call::<mlua::Value>((h.root.clone(), "net/approval", f)).unwrap();
+                h.kernel.host_voter(&hc, ho, "net/approval", f, mare_kernel::HostVoter::default()).unwrap();
 
                 mare_binding::netauth::set_resolver_override(Some(std::collections::HashMap::from([(
                     "epoch-race.test".to_string(),
@@ -479,7 +480,7 @@ mod tests {
                         Ok(t)
                     })
                     .unwrap();
-                on.call::<mlua::Value>((h.root.clone(), "net/approval", deny_fn)).unwrap();
+                h.kernel.host_voter(&hc, ho, "net/approval", deny_fn, mare_kernel::HostVoter::default()).unwrap();
                 let _ = release_tx.send(());
 
                 let res = second.await.unwrap();

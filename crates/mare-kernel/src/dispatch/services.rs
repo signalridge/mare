@@ -59,41 +59,6 @@ local guard -- set by the kernel: (name, method, pinned?) -> nil | false | guard
 local restricted -- set by the kernel: () -> whether this work runs for a peer
 local cache = setmetatable({}, { __mode = "k" })
 local NOCALLER = {}
--- `ctx:service("agent")` retains a particular provider and does not bind a caller.
--- Cache by provider, so identity checks still detect replacement, and guard cached methods.
-local agent_views = setmetatable({}, { __mode = "k" })
-local function agent_view(impl)
-  local p = agent_views[impl]
-  if p then return p end
-  local bound = {}
-  p = setmetatable({}, {
-    __index = function(_, k)
-      if type(k) == "string" then check("agent", k) end
-      local v = impl[k]
-      if type(v) ~= "function" then return v end
-      local item = bound[k]
-      if not item or item.fn ~= v then
-        local f = v
-        local wrapper = function(...)
-          check("agent", k)
-          local args = table.pack(...)
-          if args[1] == p then args[1] = impl end
-          return f(table.unpack(args, 1, args.n))
-        end
-        item = { fn = v, wrapper = wrapper }
-        bound[k] = item
-      end
-      return item.wrapper
-    end,
-    __newindex = function(_, k, v)
-      if type(k) == "string" then check("agent", k) end
-      impl[k] = v
-    end,
-    __tostring = function() return "agent service view" end,
-  })
-  agent_views[impl] = p
-  return p
-end
 -- Errors raised here are values {code, message}, like the kernel's guard errors.
 local ERROR = { __name = "mare.Error", __tostring = function(e) return e.code .. ": " .. e.message end }
 local function deny(name, k, level)
@@ -254,7 +219,7 @@ local function make_proxy(name, caller)
   by_caller[name] = p
   return p
 end
-return make_proxy, function(f, g, r) resolve, guard, restricted = f, g, r end, agent_view, pinned_view
+return make_proxy, function(f, g, r) resolve, guard, restricted = f, g, r end, pinned_view
 "#;
 
 pub(crate) use super::contracts::parse_contracts;
@@ -604,41 +569,5 @@ impl Kernel {
             }
         };
         is.call::<bool>(value.clone()).unwrap_or(false)
-    }
-
-    /// A provider-specific, unbound service view. Agent methods retain the VM barrier even
-    /// when callers cache the view or a method across a later transaction failure.
-    /// Is the selected provider of `name` the one `caller` registered?
-    pub fn provides(&self, name: &str, caller: &mlua::AnyUserData) -> bool {
-        let Ok(id) = caller.borrow::<crate::Ctx>().map(|ctx| ctx.id) else { return false };
-        self.st()
-            .services
-            .get(name)
-            .and_then(|entries| entries.iter().rev().find(|e| !e.lifetime.is_cancelled()))
-            .is_some_and(|entry| entry.ctx == id)
-    }
-
-    /// The selected provider's own code sees its implementation; any other plugin of a service
-    /// with a full contract gets a pinned view whose methods run under the contract guard, so
-    /// `ctx:service` is no way around the contract (SPEC 5.8.1).
-    pub fn service_view(&self, name: &str, caller: Option<mlua::AnyUserData>) -> mlua::Result<Value> {
-        let (value, owner, guarded, seq) = {
-            let state = self.st();
-            let Some(entry) =
-                state.services.get(name).and_then(|v| v.iter().rev().find(|e| !e.lifetime.is_cancelled()))
-            else {
-                return Ok(Value::Nil);
-            };
-            (entry.value.clone(), entry.ctx, entry.exports.is_some(), entry.seq)
-        };
-        let caller_id = caller.as_ref().and_then(|ud| ud.borrow::<crate::Ctx>().ok().map(|ctx| ctx.id));
-        match value {
-            Value::Table(table) if name == "agent" => self.0.agent_view.call(table),
-            // the provider's own code sees its implementation, unless it runs for a peer
-            Value::Table(table) if guarded && (caller_id != Some(owner) || mare_shared::authority::restricted()) => {
-                self.0.pinned_view.call((name, table, seq))
-            }
-            value => Ok(value),
-        }
     }
 }

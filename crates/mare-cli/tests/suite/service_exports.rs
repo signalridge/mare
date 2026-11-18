@@ -277,14 +277,15 @@ async fn lua_proxies_registrations_and_results_follow_the_contract() {
         // a held registration survives a failed release and can be released again (a Rust root Ctx
         // as the JSON caller: release_registration is the kernel's per-Ctx release, the RPC path)
         let caller = mare_kernel::root_ctx(&host.kernel).unwrap();
+        let caller_id = caller.borrow::<mare_kernel::Ctx>().unwrap().id;
         global(&host, "RC", caller.clone());
         let id: String = eval(&host, "return HELD").await;
-        assert!(!host.kernel.release_registration(&caller, &id).await.unwrap(), "foreign id is not released");
+        assert!(!host.kernel.release_registration(caller_id, &id).await.unwrap(), "foreign id is not released");
         exec(&host, "FAILS = 1; HELD2 = RC:call_service('guard-probe', 'reg', {}).registration_id").await;
         let held: String = eval(&host, "return HELD2").await;
-        assert!(host.kernel.release_registration(&caller, &held).await.is_err(), "the disposer failed");
-        assert!(host.kernel.release_registration(&caller, &held).await.unwrap(), "the handle stayed for a retry");
-        assert!(!host.kernel.release_registration(&caller, &held).await.unwrap(), "released once");
+        assert!(host.kernel.release_registration(caller_id, &held).await.is_err(), "the disposer failed");
+        assert!(host.kernel.release_registration(caller_id, &held).await.unwrap(), "the handle stayed for a retry");
+        assert!(!host.kernel.release_registration(caller_id, &held).await.unwrap(), "released once");
         assert_eq!(eval::<i64>(&host, "return RELEASED").await, 1);
         exec(&host, "assert(REMOVE())").await;
         host.shutdown().await;
@@ -456,10 +457,11 @@ async fn concurrent_releases_of_one_registration_run_its_disposer_once() {
         )
         .await;
         let caller: mlua::AnyUserData = host.lua().globals().get("RC").unwrap();
+        let caller_id = caller.borrow::<mare_kernel::Ctx>().unwrap().id;
         let id: String = eval(&host, "return HELD").await;
         let (first, second) = tokio::join!(
-            host.kernel.release_registration(&caller, &id),
-            host.kernel.release_registration(&caller, &id)
+            host.kernel.release_registration(caller_id, &id),
+            host.kernel.release_registration(caller_id, &id)
         );
         assert_eq!([first.unwrap(), second.unwrap()].iter().filter(|released| **released).count(), 1);
         assert_eq!(eval::<i64>(&host, "return RUNS").await, 1);

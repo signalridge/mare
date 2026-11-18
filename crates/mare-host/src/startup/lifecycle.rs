@@ -217,7 +217,6 @@ impl Host {
         // a same-name definition without `override = true` is refused (the kernel recorded the
         // problem); the earlier one stays, so it only warns
         failures.extend(kernel.set_defs(defs).iter().map(PluginFailure::override_refused));
-        let root = mare_kernel::root_ctx(&kernel)?;
         // packages' `init(pkg)` (lazy.nvim `init`): before their plugins load
         if opts.load_init {
             let problems = package_hooks(&kernel, "init", &config).await;
@@ -267,7 +266,6 @@ impl Host {
             ui,
             mode: opts.mode,
             cwd: opts.cwd,
-            root,
             reload,
             reload_gate,
             reload_active: std::cell::Cell::new(false),
@@ -375,8 +373,9 @@ impl Host {
             mare_binding::peers::set_session(event.get("id")?);
             Ok(())
         })?;
-        let root_id = self.root.borrow::<mare_kernel::Ctx>()?.id;
-        self.kernel.on(root_id, "session/changed", cb)?;
+        // a listener of the host's fiber (CK-3 step 4); the old root Ctx is gone (step 3)
+        let (ctx, owner) = (self.kernel.host_ctx()?, self.kernel.host_owner()?);
+        self.kernel.host_on(&ctx, owner, "session/changed", cb, mare_kernel::HostOn::default())?;
         Ok(())
     }
 

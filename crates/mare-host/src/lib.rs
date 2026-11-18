@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use mlua::{AnyUserData, Table, Value};
+use mlua::{Table, Value};
 
 use crate::plugins::plugin_failures::PluginFailure;
 use crate::ui_wait::UiWaits;
@@ -57,7 +57,6 @@ pub struct Host {
     pub ui: Arc<UiShared>,
     pub mode: Mode,
     pub cwd: PathBuf,
-    root: AnyUserData,
     /// what built the config, for `/reload config`
     reload: ReloadInfo,
     /// Only one config/full reload may mutate the live Lua state at a time.

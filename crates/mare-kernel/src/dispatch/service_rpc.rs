@@ -2,7 +2,7 @@
 use std::collections::BTreeMap;
 use std::{cell::RefCell, rc::Rc};
 
-use mlua::{AnyUserData, Function, Lua, Table, Thread, Value};
+use mlua::{Function, Lua, Table, Thread, Value};
 use serde_json::{Value as Json, json};
 use tokio_util::sync::CancellationToken;
 
@@ -317,16 +317,14 @@ impl Kernel {
         }
         Ok(())
     }
-    /// Native bridges use the real caller context's lifecycle, never an id supplied in JSON.
-    pub fn service_caller(&self, caller: &AnyUserData) -> Result<(u64, CancellationToken), ServiceCallError> {
-        let caller = caller.borrow::<crate::Ctx>().map_err(ServiceCallError::from)?;
-        if !std::sync::Weak::ptr_eq(&caller.kernel, &self.weak()) {
-            return Err(ServiceCallError::CallerDisposed);
-        }
+    /// The caller `owner`'s lifecycle (an owner record of this kernel: a plugin's, the host's, an
+    /// RPC connection's), never an id supplied in JSON: refused once it is disposed (CK-3 step 3:
+    /// an owner id, not an old Ctx userdata).
+    pub fn service_caller(&self, owner: u64) -> Result<(u64, CancellationToken), ServiceCallError> {
         let state = self.st();
         let context =
-            state.ctxs.get(&caller.id).filter(|context| !context.disposed).ok_or(ServiceCallError::CallerDisposed)?;
-        Ok((caller.id, context.cancel.clone()))
+            state.ctxs.get(&owner).filter(|context| !context.disposed).ok_or(ServiceCallError::CallerDisposed)?;
+        Ok((owner, context.cancel.clone()))
     }
     /// Fresh JSON descriptions of explicitly exported methods on the selected providers.
     /// This never executes provider code or infers an interface from implementation fields.
@@ -378,7 +376,7 @@ impl Kernel {
     /// `self.ctx` being the provider.
     pub async fn call_service_export(
         &self,
-        caller: AnyUserData,
+        caller: u64,
         reader: Option<Value>,
         name: &str,
         method: &str,
@@ -386,7 +384,7 @@ impl Kernel {
         cancel: CancellationToken,
     ) -> Result<Json, ServiceCallError> {
         mare_shared::session_barrier::check_unpoisoned(self.lua())?;
-        let (_, caller_cancel) = self.service_caller(&caller)?;
+        let (_, caller_cancel) = self.service_caller(caller)?;
         let (implementation, definition, provider_cancel, unconfined, errors) = {
             let state = self.st();
             let entry = state
@@ -414,7 +412,7 @@ impl Kernel {
         }
         // checked as it was sent: a Lua caller (ctx:call_service) shaped its empty tables already
         definition.arguments.validate(&arguments).map_err(ServiceCallError::Arguments)?;
-        let (implementation, caller_argument) = self.export_receiver(name, implementation, reader, &caller)?;
+        let (implementation, caller_argument) = self.export_receiver(name, implementation, reader, caller)?;
         let arguments = mare_shared::lua::json_to_lua_lossless(self.lua(), &arguments)?;
         let context = mare_shared::exec_ctx::current(self.lua());
         let thread = Rc::new(RefCell::new(None));
@@ -442,7 +440,7 @@ impl Kernel {
             return Err(ServiceCallError::Cancelled);
         }
         let result = if definition.spec.registration {
-            self.hold_registration(&caller, result)?
+            self.hold_registration(caller, result)?
         } else {
             let mut json = mare_shared::lua::strict_lua_to_json(self.lua(), result)
                 .map_err(|error| ServiceCallError::Result(error.to_string()))?;
@@ -461,7 +459,7 @@ impl Kernel {
         name: &str,
         implementation: Value,
         reader: Option<Value>,
-        caller: &AnyUserData,
+        caller: u64,
     ) -> Result<(Value, Value), ServiceCallError> {
         // compiled once per VM
         const KEY: &str = "mare.service_export_receiver";
@@ -476,7 +474,9 @@ impl Kernel {
         };
         let (service, traced): (bool, Value) = receiver.call((implementation.clone(), name, reader))?;
         if !service {
-            return Ok((implementation, Value::UserData(caller.clone())));
+            // a plain-table provider takes the caller argument in the old Ctx shape (step 7 deletes
+            // it with those providers)
+            return Ok((implementation, Value::UserData(crate::plugins::ctx_api::legacy_ctx(self, caller)?)));
         }
         match traced {
             // the provider is no longer visible from the caller's ctx
@@ -569,7 +569,7 @@ impl Kernel {
 
     /// A JSON caller keeps a Lua disposer by id. It belongs to the caller's ctx: the kernel
     /// calls every disposer it still holds when that ctx is disposed (connection close).
-    fn hold_registration(&self, caller: &AnyUserData, value: Value) -> Result<Json, ServiceCallError> {
+    fn hold_registration(&self, caller: u64, value: Value) -> Result<Json, ServiceCallError> {
         let Value::Function(dispose) = value else {
             return Err(ServiceCallError::Result("registration did not return a disposer".into()));
         };
@@ -586,7 +586,7 @@ impl Kernel {
     /// return false. Releases of one registration are serialized (with each other and with the
     /// owner's disposal); the disposer is dropped only after it succeeded, so a failed release
     /// can be retried and a concurrent one never runs it twice.
-    pub async fn release_registration(&self, caller: &AnyUserData, id: &str) -> Result<bool, ServiceCallError> {
+    pub async fn release_registration(&self, caller: u64, id: &str) -> Result<bool, ServiceCallError> {
         let (owner, _) = self.service_caller(caller)?;
         let handle = self.st().ctxs.get(&owner).and_then(|context| context.registrations.get(id).cloned());
         let Some(handle) = handle else { return Ok(false) };
