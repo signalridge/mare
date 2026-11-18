@@ -10,6 +10,8 @@
 return {
 	name = "images",
 	provide = { "images" },
+	-- a native Cordis plugin (CK-3, §14)
+	cordis = true,
 	desc = "show pasted images and images from read / tool results inline (SPEC §6.5.1)",
 	config_schema = {
 		user = { type = "boolean", default = true, desc = "Show images pasted / attached to a prompt." },
@@ -60,7 +62,8 @@ return {
 			end
 		end)
 
-		ctx:provide("images", {
+		-- a mare.Service (SPEC 3.2, CK-3)
+		require("mare_lib").service(ctx, "images", {
 			--- show(content): render the image blocks of a message/result content list
 			show = function(_, _, content)
 				show(content)

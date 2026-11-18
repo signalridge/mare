@@ -131,7 +131,7 @@ async fn images_render_lazily_and_reload_discards_the_module() {
         let h = env.host().no_session().build().await;
         global(&h, "IMG", h.service_table("images").unwrap());
         assert!(!eval::<bool>(&h, "return package.loaded['images.render'] ~= nil").await);
-        exec(&h, "IMG:show(nil, { { type = 'image', data = 'aW1hZ2U=' } })").await;
+        exec(&h, "IMG:show({ { type = 'image', data = 'aW1hZ2U=' } })").await;
         assert!(!eval::<bool>(&h, "return package.loaded['images.render'] ~= nil").await, "headless output stays lazy");
         let (loaded, count, bytes, rows, cols): (bool, i64, String, i64, i64) = eval(
             &h,
@@ -147,7 +147,7 @@ async fn images_render_lazily_and_reload_discards_the_module() {
                  push = function(_, payload) return payload end,
                  finish = function() count = count + 1 end,
                }
-               IMG:show(nil, { { type = 'text', text = 'ignored' },
+               IMG:show({ { type = 'text', text = 'ignored' },
                                 { type = 'image', data = mare.crypto.base64_encode('image-bytes') } })
                local loaded = package.loaded['images.render'] ~= nil
                mare.ui, mare.mode = old_ui, old_mode
@@ -219,9 +219,9 @@ async fn builtin_implementation_modules_load_on_first_use() {
                  push = function(_, payload) return payload end,
                  finish = function() end,
                }
-               IMG:show(nil, { { type = 'text', text = 'no picture' } })
+               IMG:show({ { type = 'text', text = 'no picture' } })
                local before = package.loaded['images.render'] ~= nil
-               IMG:show(nil, { { type = 'image', mime = 'image/png', data = 'iVBORw0KGgo=' } })
+               IMG:show({ { type = 'image', mime = 'image/png', data = 'iVBORw0KGgo=' } })
                local after = package.loaded['images.render'] ~= nil
                mare.ui, mare.mode = old_ui, old_mode
                return before, after"#,
