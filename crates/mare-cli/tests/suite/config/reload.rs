@@ -426,3 +426,61 @@ async fn a_rejected_strict_plugin_config_keeps_the_previous_one_and_a_corrected_
     })
     .await
 }
+
+/// CK-2 audit B4 #4: code and config change together and the new definition's first apply fails
+/// on a passing condition, so the plugin runs on its previous definition again (`restored`). Once
+/// the condition is gone, a `/reload config` with nothing else changed must apply the new
+/// definition — not treat its fingerprint as already applied and keep the old one running.
+/// Reference: dsh packages/boot/app-boot/tests/config-reload.spec.ts:232 (a failed reload is
+/// retried and then applies).
+#[tokio::test]
+async fn a_restored_plugin_is_retried_on_its_new_definition_by_the_next_config_reload() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let h = setup(&mut env).await;
+        let plugin = env.config_dir().join("plugins/probe2/init.lua");
+        let new_code = PROBE.replace("NAME", "probe2").replace(
+            "apply = function(ctx, cfg)",
+            "apply = function(ctx, cfg)\n    if not mare._probe2_ready then error('transient sentinel') end\n    mare._probe2_new = true",
+        );
+        std::fs::write(&plugin, new_code).unwrap();
+        std::fs::write(env.config_dir().join("init.lua"), USER_INIT.replace("n = 1,", "n = 2,")).unwrap();
+        let failed = h.reload_config().await.unwrap();
+        assert!(failed["failures"].to_string().contains("transient sentinel"), "{failed}");
+        let new: Option<bool> = eval(&h, "return mare._probe2_new").await;
+        assert_eq!(new, None, "precondition: the previous definition runs again (on the new config)");
+        // the passing condition is gone; nothing else changes
+        exec(&h, "mare._probe2_ready = true").await;
+        let retry = h.reload_config().await.unwrap();
+        let (n, new): (i64, Option<bool>) = eval(&h, "return mare._cfg_probe2.n, mare._probe2_new").await;
+        h.shutdown().await;
+        assert_eq!(retry["failures"], json!([]), "{retry}");
+        assert_eq!(new, Some(true), "the retry kept the previous definition running: {retry}");
+        assert_eq!(n, 2, "the retry did not apply the new config: {retry}");
+    })
+    .await
+}
+
+/// CK-2 audit B4 #5: a config reload that leaves a plugin waiting for a service nobody provides
+/// (Cordis PENDING) reports it in `pending` — it is not a failure, and not silently dropped.
+#[tokio::test]
+async fn a_config_reload_reports_a_plugin_left_pending() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let h = setup(&mut env).await;
+        let plugin = env.config_dir().join("plugins/probe2/init.lua");
+        std::fs::write(
+            &plugin,
+            PROBE
+                .replace("NAME", "probe2")
+                .replace("config_schema = {", "inject = { \"no-such-service\" },\n  config_schema = {"),
+        )
+        .unwrap();
+        std::fs::write(env.config_dir().join("init.lua"), USER_INIT.replace("n = 1,", "n = 2,")).unwrap();
+        let r = h.reload_config().await.unwrap();
+        h.shutdown().await;
+        let pending = r["pending"].to_string();
+        assert!(pending.contains("probe2") && pending.contains("no-such-service"), "{r}");
+    })
+    .await
+}

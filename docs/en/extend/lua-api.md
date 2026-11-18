@@ -50,6 +50,7 @@ Defined in `types/mare/services/ctx.lua`.
 | `ctx:log(level, msg)` |  |
 | `ctx:reload(name)` |  |
 | `ctx:plugins()` |  |
+| `ctx:plugin_row(name)` | plugin `name`'s row (its position in `ctx:plugins()`), 0 if it has none; allowed while working for a peer |
 | `ctx:problems()` |  |
 | `ctx:is_builtin()` |  |
 
@@ -557,7 +558,7 @@ Defined in `types/mare.lua`, `types/mare/config.lua`, `types/mare/loader.lua`, `
 | `mare.config_sources()` | Where each effective config value came from: `{ [key] = {layer, where?} }`. |
 | `mare.config_describe(keys, opts)` | Describe configuration options and dotted paths with redacted effective/default values and provenance. |
 | `mare.config_warnings()` | Config warnings (unknown names, wrong types) with file:line. |
-| `mare.reload_config()` | Re-run init.lua and reload plugins whose options changed (`/reload config`). |
+| `mare.reload_config()` | Re-run init.lua and reload plugins whose options changed (`/reload config`). `pending`: plugins left waiting for a service nobody provides (not failures; they start when it appears). |
 | `mare.reload()` | plugins started, plugins of removed packages disposed, everything else reloaded (a plugin whose new definition fails keeps the old one), packages' config() again. Also emitted as `reload/done`. |
 | `mare.request_lease()` | The request gate (SPEC §3.6 part five): a model request holds this lease from assembly through streaming, so no `/reload` or `/reload config` replaces plugins under it. Refused while a reload is running or incomplete, while startup blocks requests, or while another request holds it — returns nil and the reason. Hold it in a `<close>` variable: `local lease <close> = assert(mare.request_lease())`. Tools run after it is released. |
 | `mare.reload_version()` | The host's reload state as an opaque string: it changes with every config or plugin reload (and while one is running or incomplete). Compare it with an earlier value to tell whether a cached decision (e.g. a tool approval) predates a reload. `"closed"` once the host is gone. |

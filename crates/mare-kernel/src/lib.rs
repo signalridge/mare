@@ -40,6 +40,7 @@ pub use dispatch::tap::{
 pub use dispatch::timing::{SLOW_CALLBACK, timed};
 pub use lua_env::modules::set_builtin_modules;
 pub use lua_env::watchdog::install_watchdog;
+pub use plugins::ESSENTIAL_SERVICES;
 pub use plugins::ctx_api::{root_ctx, test_ctx};
 pub use plugins::overrides::OverrideRefusal;
 pub use plugins::prims::DEFAULT_POLICY_TIMEOUT;
@@ -115,6 +116,10 @@ struct CtxState {
 struct State {
     next_id: u64,
     defs: Vec<PluginDef>,
+    /// `/reload config`: the definitions [`Kernel::prepare_changed_defs`] replaced, until the
+    /// rows are applied — one whose new definition fails runs on its previous one again
+    /// (`restored`), and its definition goes back with it
+    rows_prior: HashMap<String, PluginDef>,
     /// what every definition read for the current config declares, the ones left out
     /// (`enabled = false`, `plugins.preset`) included ([`Kernel::set_declared`])
     declared: Vec<Declared>,

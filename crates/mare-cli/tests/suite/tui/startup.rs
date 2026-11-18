@@ -235,6 +235,15 @@ async fn blocked_startup_runs_slash_commands_and_new_unblocks_it() {
         vt.type_str("after new");
         vt.key(KeyEvent::new(KeyCode::Enter, Modifiers::NONE));
         pump_until(&mut vt, &mut parser, "the prompt never ran", |vt, _| vt.turns_ended() > 0).await;
+        // lifting the block finished startup (ui/ready, then the deferred plugins): a command a
+        // deferred plugin registers runs instead of waiting for a start that never comes
+        vt.type_str("/copy");
+        vt.key(KeyEvent::new(KeyCode::Enter, Modifiers::NONE));
+        pump_until(&mut vt, &mut parser, "/copy (a deferred plugin's command) never finished", |_, s| {
+            // native, OSC 52 ("Sent … to the terminal clipboard") or failed: any of them is an answer
+            s.contains("Copied") || s.contains("terminal clipboard") || s.contains("Could not copy")
+        })
+        .await;
         global(&vt.host, "AG", vt.host.service_table("agent").unwrap());
         let messages: String = eval(&vt.host, "return mare.json.encode(AG:messages(nil))").await;
         assert!(messages.contains("after new") && !messages.contains("refused prompt"), "{messages}");

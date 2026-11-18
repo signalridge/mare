@@ -57,19 +57,25 @@ impl Kernel {
         };
         let candidates: Vec<super::startup::Candidate<'_>> = kept
             .iter()
-            .map(|d| super::startup::Candidate {
-                name: d.name.as_str(),
-                deferred: asked(d),
-                forced: if d.table.get::<Option<bool>>("required").ok().flatten() == Some(true) {
-                    Some("required")
-                } else if d.source.origin == crate::Origin::Package {
-                    Some("package")
-                } else {
-                    None
-                },
-                inject: &d.inject,
-                provide: d.provide.iter().chain(d.replaced_provide.iter()).map(String::as_str).collect(),
-                disabled: off(&d.name),
+            .map(|d| {
+                let provide: Vec<&str> =
+                    d.provide.iter().chain(d.replaced_provide.iter()).map(String::as_str).collect();
+                super::startup::Candidate {
+                    name: d.name.as_str(),
+                    deferred: asked(d),
+                    forced: if d.table.get::<Option<bool>>("required").ok().flatten() == Some(true) {
+                        Some("required")
+                    } else if d.source.origin == crate::Origin::Package {
+                        Some("package")
+                    } else if provide.iter().any(|s| super::startup::ESSENTIAL_SERVICES.contains(s)) {
+                        Some("essential")
+                    } else {
+                        None
+                    },
+                    inject: &d.inject,
+                    provide,
+                    disabled: off(&d.name),
+                }
             })
             .collect();
         let phases = super::startup::phases(&candidates);
@@ -229,12 +235,31 @@ impl Kernel {
         let reload: Function = booted.get("reload")?;
         let report: Table = mare_shared::lua::call_async(self.lua(), &reload, mlua::Value::Nil).await?;
         let applied = report.get::<Option<Vec<String>>>("applied")?.unwrap_or_default();
+        // waiting for a service nobody provides (Cordis PENDING): reported, not a failure
+        let pending = report.get::<Option<Vec<String>>>("pending")?.unwrap_or_default();
+        // a plugin whose new definition failed runs on its previous one again: its definition
+        // and row go back too, so the next `/reload config` sees the change and applies it again
+        // (otherwise the new definition's fingerprint would read as "unchanged")
+        let prior = std::mem::take(&mut self.st().rows_prior);
+        let cache = self.row_cache().ok();
+        for n in report.get::<Option<Vec<String>>>("restored")?.unwrap_or_default() {
+            if let Some(old) = prior.get(&n)
+                && let Some(slot) = self.st().defs.iter_mut().find(|x| x.name == n)
+            {
+                *slot = old.clone();
+            }
+            if let Some(cache) = &cache {
+                let _ = cache.raw_remove(n.as_str());
+            }
+            self.add_problem(format!("plugin {n} re-enabled on its previous definition"));
+        }
+        self.sync_plugin_flags();
         let mut failures = vec![];
         for msg in report.get::<Option<Vec<String>>>("failures")?.unwrap_or_default() {
             self.add_problem(msg.clone());
             failures.push(msg);
         }
-        Ok(crate::ReloadReport { applied, failures, pending: Vec::new() })
+        Ok(crate::ReloadReport { applied, failures, pending })
     }
 }
 
@@ -355,8 +380,10 @@ impl Kernel {
                 Ok(mut nd) => {
                     nd.replaced = d.replaced;
                     nd.replaced_provide = d.replaced_provide.clone();
-                    if let Some(slot) = self.st().defs.iter_mut().find(|x| x.name == *n) {
-                        *slot = nd;
+                    let mut st = self.st();
+                    if let Some(slot) = st.defs.iter_mut().find(|x| x.name == *n) {
+                        let old = std::mem::replace(slot, nd);
+                        st.rows_prior.insert(n.clone(), old);
                     }
                 }
                 Err(e) => {

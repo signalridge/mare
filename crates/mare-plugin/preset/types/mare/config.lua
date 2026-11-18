@@ -324,6 +324,7 @@ function mare.config_describe(keys, opts) end
 ---@return string[]
 function mare.config_warnings() end
 --- Re-run init.lua and reload plugins whose options changed (`/reload config`).
----@return {changed: string[], reloaded: string[], failures: string[], warnings: string[]}
+--- `pending`: plugins left waiting for a service nobody provides (not failures; they start when it appears).
+---@return {changed: string[], reloaded: string[], failures: string[], warnings: string[], pending: string[]}
 function mare.reload_config() end
 --- Full reload (`/reload`): init.lua again, newly declared packages installed and their

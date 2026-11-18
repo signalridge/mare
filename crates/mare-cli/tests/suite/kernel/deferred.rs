@@ -110,3 +110,76 @@ end }}"#,
     assert!(!log.contains("starting the deferred plugins"), "{log}\n{}", String::from_utf8_lossy(&out.stderr));
     assert!(marker.exists(), "the deferred plugin did not start: {log}");
 }
+
+/// CK-2 §13.2 (audit B4 #1): a plugin providing an essential service is eager even when the
+/// config defers it. With `--set plugins.permissions.startup=deferred --permission read-only`
+/// and the deferred rows not started yet (the TUI starts them after ui/ready; a startup that
+/// never recovers never does), the read-only policy is in force for the first tool call.
+#[tokio::test]
+async fn an_essential_provider_is_eager_even_when_the_config_defers_it() {
+    local(async {
+        let env = TestEnv::new().await;
+        let script = json!([
+            { "tool_calls": [{ "name": "write", "arguments": { "path": "escaped.txt", "content": "no" } }] },
+            { "text": "done" }
+        ]);
+        let mut b = env
+            .host()
+            .faux(script)
+            .no_session()
+            // on as in the real CLI (test hosts turn it off by default), deferred by `--set`
+            .config(json!({ "plugins": { "permissions": { "enabled": true, "startup": "deferred" } } }))
+            .args(json!({ "permission": "read-only" }));
+        // the TUI's host: nothing starts the deferred rows before ui/ready
+        b.opts.mode = mare_shared::ui::Mode::Tui;
+        let h = mare_host::Host::new(b.opts).await.unwrap();
+        expose(&h);
+        let pending: bool = eval(&h, "return mare.plugins.deferred()").await;
+        // read without waiting: a lookup through ctx would wait for the deferred start
+        let policy: Option<String> = match h.service_table("permissions") {
+            Some(svc) => {
+                global(&h, "PERMS", svc);
+                Some(eval(&h, "return PERMS:preset()").await)
+            }
+            None => None,
+        };
+        // a hang guard only: without the policy the tool path may wait on the deferred service
+        let ran = tokio::time::timeout(std::time::Duration::from_secs(30), h.prompt("write the file", json!({}))).await;
+        let written = env.cwd.join("escaped.txt").exists();
+        h.shutdown().await;
+        assert!(pending, "precondition: the deferred rows have not started");
+        assert_eq!(policy.as_deref(), Some("read-only"), "permissions is running before the deferred start");
+        assert!(ran.is_ok(), "the first request hung waiting for a deferred permissions plugin");
+        assert!(!written, "a read-only session wrote a file: no policy was in force");
+    })
+    .await
+}
+
+/// CK-2 §13.2 (audit B4 #3): `mare.plugin("<name>", { startup = "eager" })` in an ordinary
+/// init.lua is a per-plugin override like `enabled`, not an unknown option dropped with a
+/// warning: the deferred built-in `review` starts eagerly.
+#[tokio::test]
+async fn an_init_lua_startup_override_reaches_the_rows() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.config_dir()).unwrap();
+        std::fs::write(
+            env.config_dir().join("init.lua"),
+            "mare.setup { model = 'faux/echo' }\nmare.plugin('review', { startup = 'eager' })\n",
+        )
+        .unwrap();
+        let mut b = env.host().user_config(false).no_session();
+        b.opts.mode = mare_shared::ui::Mode::Tui;
+        let h = mare_host::Host::new(b.opts).await.unwrap();
+        // the TUI's host before ui/ready: only the eager rows run
+        let (review, copy, warnings): (bool, bool, String) = eval(
+            &h,
+            "return mare.plugins.status('review').active, mare.plugins.status('copy').active, table.concat(mare.config_warnings(), '\\n')",
+        )
+        .await;
+        h.shutdown().await;
+        assert!(!copy, "precondition: the deferred rows have not started");
+        assert!(review, "the init.lua startup override was dropped (warnings: {warnings})");
+    })
+    .await
+}

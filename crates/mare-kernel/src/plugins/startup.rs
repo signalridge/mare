@@ -4,13 +4,21 @@
 //! loader then applies it only when the host calls `loader:start_deferred()` (after the TUI's
 //! `ui/ready`, after `app/ready` in `-p`, at once under RPC/ACP). Two rules keep the eager part
 //! working on its own:
-//! - a `required = true` definition or a package's plugin is always eager (their failures block
-//!   requests, so they must have run before the first one);
+//! - a `required = true` definition, a package's plugin, or one providing an essential service
+//!   ([`ESSENTIAL_SERVICES`]) is always eager (their failures block requests, so they must have
+//!   run before the first one);
 //! - automatic promotion: a deferred definition that provides a service an eager plugin
 //!   requires (its `inject`, not `optional`) is eager too, transitively, so no eager plugin is
 //!   ever PENDING on a deferred provider. Optional injects tolerate absence and do not promote.
 
 use std::collections::{BTreeMap, BTreeSet};
+
+/// The services every request needs (SPEC §3.3): a plugin providing one of them — declared, or
+/// inherited from the definition it replaced — is always eager (CK-2 §13.2: `startup = "deferred"`
+/// is ignored for an essential definition), and its failure blocks requests (mare-host
+/// `plugin_failures`). Without it a deferred `permissions` that never starts (a startup recovery
+/// path) would leave no policy and no sandbox.
+pub const ESSENTIAL_SERVICES: &[&str] = &["agent", "llm", "tools", "permissions", "approvals", "session"];
 
 /// One definition as far as the startup phase is concerned.
 #[derive(Clone, Debug)]
@@ -18,7 +26,7 @@ pub(crate) struct Candidate<'a> {
     pub name: &'a str,
     /// the definition or the config asked for `startup = "deferred"`
     pub deferred: bool,
-    /// why it must be eager whatever it asked for (`required`, `package`)
+    /// why it must be eager whatever it asked for (`required`, `package`, `essential`)
     pub forced: Option<&'static str>,
     pub inject: &'a [String],
     /// what it provides (declared, and what the definitions it replaced declared)
@@ -36,7 +44,7 @@ pub(crate) enum Startup {
     Promoted {
         needed_by: String,
     },
-    /// asked for deferred, but required or from a package
+    /// asked for deferred, but required, from a package, or providing an essential service
     Forced {
         reason: &'static str,
     },

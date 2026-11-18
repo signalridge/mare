@@ -399,6 +399,13 @@ return function(prims)
 			-- fingerprint changed (`row.fingerprint`: the definition source and its lua/ modules,
 			-- rows.rs), as Cordis' HMR does; config changes are applied by the loader itself.
 			local restart = {}
+			-- the fingerprint each row ran under before this reload: a plugin put back on its
+			-- previous definition (`restored`) gets it back on its row, so the next rows-driven
+			-- reload sees the new definition as changed and retries it
+			local priorPrint = {}
+			for _, row in ipairs(loader().root.data) do
+				priorPrint[row.id] = row.fingerprint
+			end
 			if targets ~= nil then
 				restart = targeted
 			else
@@ -465,6 +472,7 @@ return function(prims)
 					if stateOf(id) == "ACTIVE" then
 						components[id] = prev[id]
 						restored[#restored + 1] = id
+						row.fingerprint = priorPrint[id]
 					end
 				elseif state == "PENDING" and not row.disabled then
 					local waits = missingOf[id]

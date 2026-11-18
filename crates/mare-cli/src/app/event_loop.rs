@@ -190,12 +190,8 @@ fn on_first_frame(
         }
         let _ = ready_tx.send(AppMsg::StartupReady);
         tokio::task::yield_now().await;
-        mare_shared::profile::mark("ui/ready");
-        h.emit_json("ui/ready", serde_json::json!({})).await;
-        // CK-2 §13: the plugins with `startup = "deferred"` start after the first frame
-        if let Err(e) = h.kernel.start_deferred().await {
-            tracing::warn!("starting the deferred plugins: {e}");
-        }
+        // CK-2 §13: ui/ready, then the plugins with `startup = "deferred"` after the first frame
+        crate::app::startup::gate::finish_startup(&h).await;
     });
     tokio::task::spawn_blocking(mare_tui::highlight::preload);
     let bg_query = start_probe(app, events);

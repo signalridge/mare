@@ -771,6 +771,26 @@ check_entry = function(plugin, entry, v, path)
 	return true
 end
 
+-- options every plugin takes, whatever its config_schema: the slot switch (SPEC 3.5.1) and the
+-- startup phase (CK-2 §13.2, `plugins.<name>.startup`). Returns "ok", "drop" (a wrong value,
+-- warned) or nil (not one of them)
+local function check_generic(name, k, v)
+	if k == "enabled" then
+		if type(v) ~= "boolean" then
+			warn(("plugin `%s` option `enabled` expects a boolean, got %s"):format(name, luatype(v)))
+			return "drop"
+		end
+		return "ok"
+	elseif k == "startup" then
+		if v ~= "eager" and v ~= "deferred" then
+			warn(('plugin `%s` option `startup` expects "eager" or "deferred", got %s'):format(name, tostring(v)))
+			return "drop"
+		end
+		return "ok"
+	end
+	return nil
+end
+
 local function check_plugin(name, t)
 	if name == "preset" then
 		return check_plugin_preset(t)
@@ -782,10 +802,10 @@ local function check_plugin(name, t)
 			return
 		end
 		for k, v in pairs(t or {}) do
-			if k == "enabled" then
-				-- the slot switch (SPEC 3.5.1), not a plugin option
-				if type(v) ~= "boolean" then
-					warn(("plugin `%s` option `enabled` expects a boolean, got %s"):format(name, luatype(v)))
+			local generic = check_generic(name, k, v)
+			if generic then
+				-- not a plugin option: the slot switch or the startup phase
+				if generic == "drop" then
 					t[k] = nil
 				end
 			elseif type(k) == "string" and schema[k] then
@@ -815,9 +835,12 @@ local function check_plugin(name, t)
 		local near = mare._closest(name, mare._plugin_defaults)
 		warn(("unknown plugin `%s`%s"):format(name, near and (" — did you mean `" .. near .. "`?") or ""))
 	elseif defaults then
-		-- a plugin that declares no options (no `config_schema`): only the slot switch
-		for k in pairs(t or {}) do
-			if k ~= "enabled" then
+		-- a plugin that declares no options (no `config_schema`): only the generic ones
+		for k, v in pairs(t or {}) do
+			local generic = check_generic(name, k, v)
+			if generic == "drop" then
+				t[k] = nil
+			elseif generic == nil then
 				warn(("plugin `%s` has no option `%s` (it declares no config_schema)"):format(name, tostring(k)))
 				t[k] = nil
 			end

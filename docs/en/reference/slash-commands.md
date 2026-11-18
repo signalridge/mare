@@ -17,6 +17,7 @@ Slash commands registered by the built-in plugins. Packages and your own plugins
 | `/config` | Show options, their values and where each was set | `/settings` |
 | `/context [all]` | Show what the context is made of (/context all: per item) |  |
 | `/continue` | Continue an interrupted turn (after a crash or kill) |  |
+| `/copy` | Copy the last response (/copy N: the Nth-last) — a code block or the whole Markdown |  |
 | `/debug` | Show recent log lines and the latest crash report |  |
 | `/delete [path]` | Delete this session, or delete a session file by path |  |
 | `/diff` | File changes by turn |  |
@@ -36,12 +37,15 @@ Slash commands registered by the built-in plugins. Packages and your own plugins
 | `/model [provider/id]` | Select model |  |
 | `/name` | Name this session (/name &lt;title&gt;) | `/rename`, `/title` |
 | `/new` | Start a new session | `/clear` |
+| `/news` | Show the update notes of mare and the enabled extras again |  |
 | `/permission [read-only\|auto\|full-access\|log\|caps]` | Permission preset (read-only / auto / full-access) · /permission log · /permission caps | `/permissions` |
+| `/pkg` | Packages and extras (lazy.nvim-style panel) |  |
 | `/plugins` | List plugins |  |
 | `/profile` | Startup timeline and plugin load times |  |
 | `/reload` | Reload plugins (/reload [plugin]) or the configuration (/reload config) |  |
 | `/resume` | Resume a session (/resume all · /resume search &lt;text&gt;) | `/sessions` |
 | `/retry` | Regenerate the last answer (the old one stays on its branch: /tree) |  |
+| `/review [sha\|commit\|base\|changes\|instructions]` | Review code in a read-only session (/review [sha\|base &lt;branch&gt;\|&lt;instructions&gt;]) |  |
 | `/rewind [turn]` | Restore files to before a turn (/rewind [turn]) |  |
 | `/session` | Show session info (/session id copies the id) |  |
 | `/show-thinking` | Toggle showing full thinking instead of “Thought for N s” |  |

@@ -68,11 +68,8 @@ impl Vt {
                     return;
                 }
                 let _ = tx.send(AppMsg::StartupReady);
-                h.emit_json("ui/ready", serde_json::json!({})).await;
-                // CK-2 §13: as the TUI does (event_loop.rs), the deferred plugins after ui/ready
-                if let Err(e) = h.kernel.start_deferred().await {
-                    tracing::warn!("starting the deferred plugins: {e}");
-                }
+                // as the TUI does (event_loop.rs): ui/ready, then the deferred plugins
+                crate::app::startup::gate::finish_startup(&h).await;
             }));
             for _ in 0..4 {
                 tokio::task::yield_now().await;
