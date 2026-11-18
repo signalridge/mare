@@ -114,14 +114,11 @@ return {
 		local Session = require("cordis").class("Session", mare.Service)
 		function Session:constructor(c)
 			Session.super.constructor(self, c, "session")
-			-- `new` is the class's own constructor entry (cordis fiber calls `Class.new`): the
-			-- contract's `new` method lives on the instance
-			self.new = impl.new
 		end
+		-- every contract method on the class, `new` included (cordis-lua constructs a class whose
+		-- method is named `new`, b74525e9)
 		for name, fn in pairs(impl) do
-			if name ~= "new" then
-				Session[name] = fn
-			end
+			Session[name] = fn
 		end
 		ctx:plugin(Session)
 	end,
