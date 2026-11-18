@@ -148,7 +148,12 @@ fn session_identity(owner: &impl ObjectLike) -> mlua::Result<Option<(String, Opt
     let Some(session) = session else {
         return Ok(None);
     };
-    let info: Table = session.call_method("info", ())?;
+    // a native service's method is a callable table (its contract), a legacy one a function
+    let info: Table = match session.get::<Value>("info")? {
+        Value::Function(f) => f.call(session.clone())?,
+        Value::Table(f) => f.call(session.clone())?,
+        _ => return Ok(None),
+    };
     let id: Option<String> = info.get("id")?;
     let generation: Option<String> = info.get("generation")?;
     Ok(id.map(|id| (id, generation)))
