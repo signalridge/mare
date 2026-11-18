@@ -2729,30 +2729,3 @@ async fn failed_approval_record_write_fails_approval() {
     })
     .await
 }
-
-/// Pre-change session files containing `approval/asked` / `approval/decided` records are still
-/// readable via `session:records("approval/requested")` and `session:records("approval/resolved")`.
-#[tokio::test]
-async fn session_records_reads_legacy_approval_asked_and_decided() {
-    local(async {
-        let env = TestEnv::new().await;
-        let h = host(&env, true, json!({"preset":"full-access"}), json!({})).await;
-        expose(&h);
-        let (req_id, res_id, res_dec): (Option<String>, Option<String>, Option<String>) = eval(
-            &h,
-            r#"
-            S:record("approval/asked", { id = "legacy-1", category = "tool", call_id = "c-legacy", snapshot = "snap-1" })
-            S:record("approval/decided", { id = "legacy-1", category = "tool", result = { decision = "allow" } })
-            local reqs = S:records("approval/requested")
-            local ress = S:records("approval/resolved")
-            return reqs[1] and reqs[1].approval_id, ress[1] and ress[1].approval_id, ress[1] and ress[1].result and ress[1].result.decision
-        "#,
-        )
-        .await;
-        assert_eq!(req_id.as_deref(), Some("legacy-1"));
-        assert_eq!(res_id.as_deref(), Some("legacy-1"));
-        assert_eq!(res_dec.as_deref(), Some("allow"));
-        h.shutdown().await;
-    })
-    .await
-}

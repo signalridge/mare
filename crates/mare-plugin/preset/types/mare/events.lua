@@ -202,8 +202,7 @@ function mare.status.hook(def) end
 
 -- approval/changed {policy,revision}: independent policy state invalidates frozen grants/prompts.
 -- approval/review-result {category,snapshot?,result}: automatic reviewer outcome (no raw history).
--- approval/policy, approval/requested and approval/resolved are durable custom session records
--- (readers also accept legacy approval/asked and approval/decided entries).
+-- approval/policy, approval/requested and approval/resolved are durable custom session records.
 -- web/providers-changed { kind = "search"|"fetch" }: web search/fetch backend registration changed.
 -- session/before-switch (policy {reason:"new"|"resume", target_path?:string}): cancelable pre-switch hook.
 -- session/before-fork (policy {before_id?:string, keep_all?:boolean, id?:string, name?:string}): cancelable pre-fork hook.
