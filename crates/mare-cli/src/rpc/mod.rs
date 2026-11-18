@@ -483,7 +483,7 @@ pub(crate) fn failure(error: anyhow::Error) -> proto::RpcError {
     proto::RpcError { code: codes::INTERNAL_ERROR, message: error.to_string(), data: None }
 }
 
-pub(crate) async fn call_service(host: &Host, service: &str, method: &str, args: Vec<J>) -> Result<J> {
+async fn call_service_inner(host: &Host, service: &str, method: &str, args: Vec<J>, check_tuple: bool) -> Result<J> {
     let lua = host.lua();
     let mut mv = MultiValue::new();
     for a in args {
@@ -492,9 +492,9 @@ pub(crate) async fn call_service(host: &Host, service: &str, method: &str, args:
     let r = host.call_service(service, method, mv).await.map_err(|error| coded(lua, error))?;
     let mut iter = r.into_iter();
     let first = iter.next();
-    let second = iter.next();
-    if matches!(first, None | Some(Value::Nil) | Some(Value::Boolean(false)))
-        && let Some(Value::String(err)) = second
+    if check_tuple
+        && matches!(first, None | Some(Value::Nil) | Some(Value::Boolean(false)))
+        && let Some(Value::String(err)) = iter.next()
     {
         anyhow::bail!("{}", err.to_string_lossy());
     }
@@ -502,6 +502,14 @@ pub(crate) async fn call_service(host: &Host, service: &str, method: &str, args:
         Some(Value::Nil) | None => J::Null,
         Some(v) => lua_to_json(lua, v)?,
     })
+}
+
+pub(crate) async fn call_service(host: &Host, service: &str, method: &str, args: Vec<J>) -> Result<J> {
+    call_service_inner(host, service, method, args, false).await
+}
+
+pub(crate) async fn call_service_checked(host: &Host, service: &str, method: &str, args: Vec<J>) -> Result<J> {
+    call_service_inner(host, service, method, args, true).await
 }
 
 /// Active session identity `(id, generation?)` from `session.info`.

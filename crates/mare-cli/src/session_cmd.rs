@@ -12,7 +12,7 @@ use mare_shared::ui::Mode;
 use serde_json::{Value as J, json};
 
 use crate::cli::SessionCmd;
-use crate::rpc::call_service;
+use crate::rpc::call_service_checked as call_service;
 use crate::session_addr::{SelectorError, resolve_session};
 
 pub(crate) async fn run(action: &SessionCmd, cwd: &Path, name: Option<String>) -> Result<i32> {

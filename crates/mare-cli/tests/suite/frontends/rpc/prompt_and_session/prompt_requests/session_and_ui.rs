@@ -169,3 +169,23 @@ fn rpc_select_forwards_string_and_list_bodies() {
     c.call("shutdown", json!({}), |_| json!(null));
     let _ = child.wait();
 }
+
+#[test]
+fn rpc_compact_with_nothing_to_summarize_returns_ok_false() {
+    let home = tempfile::tempdir().unwrap();
+    let mut child = mare_cmd()
+        .args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
+        .env("MARE_HOME", home.path())
+        .current_dir(home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    c.call("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    let res = c.call("compact", json!({}), |_| json!(null));
+    assert_eq!(res["result"], json!({ "ok": false }), "{res}");
+    c.call("shutdown", json!({}), |_| json!(null));
+    let _ = child.wait();
+}
