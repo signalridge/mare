@@ -1734,10 +1734,17 @@ end }"#,
         .unwrap();
     let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     rpc.call("initialize", json!({}), |_| json!(null));
+    rpc.call("events.subscribe", json!({ "include": ["agent/tool-start"] }), |_| json!(null));
     let started = rpc.call("prompt", json!({ "text": "run a long tool", "wait": false }), |_| json!(null));
     assert!(started["error"].is_null(), "{started}");
-    // sleep-ok: lets the prompt's long bash tool start before /reload; the timings are measured from t0 after this
-    std::thread::sleep(std::time::Duration::from_millis(500));
+    // the turn is in its long bash tool (it no longer holds the request lease) before /reload; the
+    // timings are measured from t0 after this
+    loop {
+        let m = rpc.read();
+        if m["method"] == "event" && m["params"]["type"] == "agent/tool-start" {
+            break;
+        }
+    }
     let t0 = std::time::Instant::now();
     let reload = rpc.call("command.run", json!({ "text": "/reload" }), |_| json!(null));
     assert!(reload["error"].is_null(), "{reload}");
