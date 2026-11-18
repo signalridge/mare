@@ -401,7 +401,12 @@ pub(crate) fn add_prims(lua: &Lua, t: &Table, weak: std::sync::Weak<crate::Kerne
     t.set("events", events_table(lua, &weak)?)?;
     // barrier(service, method): the kernel's poisoned-session admission check for a service method,
     // the same one its own proxies run (agent, session, tools; diagnostics stay allowed)
-    t.set("barrier", kernel(&weak)?.0.barrier_check.clone())?;
+    // (the kernel is resolved per call, like the other prims: building prims needs no kernel)
+    let w = weak.clone();
+    t.set(
+        "barrier",
+        lua.create_function(move |_, args: MultiValue| kernel(&w)?.0.barrier_check.call::<MultiValue>(args))?,
+    )?;
     let w = weak.clone();
     // definition(name) -> the evaluated definition table | nil
     t.set("definition", lua.create_function(move |_, name: String| Ok(kernel(&w)?.def(&name).map(|d| d.table)))?)?;
