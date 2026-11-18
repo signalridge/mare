@@ -120,6 +120,14 @@ impl<'de> Deserialize<'de> for Content {
                 }
                 Ok(Content::Blocks(blocks))
             }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Content, A::Error> {
+                // Lua encodes an empty untagged table (`content = {}`, e.g. a filtered refusal)
+                // as `{}`; accept it as empty blocks while still rejecting non-empty maps.
+                if map.next_key::<de::IgnoredAny>()?.is_some() {
+                    return Err(de::Error::invalid_type(de::Unexpected::Map, &self));
+                }
+                Ok(Content::Blocks(Vec::new()))
+            }
         }
         deserializer.deserialize_any(ContentVisitor)
     }

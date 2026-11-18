@@ -2,14 +2,16 @@
 //! truth; the index can always be rebuilt from it). A full parse reads every line; a catch-up
 //! parses only the bytes appended after the row's watermark (`indexed_len`).
 
+use std::borrow::Cow;
 use std::io::{BufRead, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use mare_protocol::session_records::Content;
+use mare_protocol::session_records::{Content, Usage};
+use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::record::Record;
+use crate::record::{Archive, CoreRecordType, Label, MessageRecord, Name, SessionHeader};
 
 /// Keep shown fields short and single-line (titles and previews come from user text).
 const MAX_FIELD: usize = 160;
@@ -314,12 +316,40 @@ fn read_from(path: &Path, from: u64) -> Result<(Vec<u8>, crate::FileStamp, bool)
     anyhow::bail!("session file {} changed while it was read; try again", path.display())
 }
 
+#[derive(Deserialize)]
+struct RecordTag<'a> {
+    #[serde(rename = "type", borrow)]
+    ty: Option<Cow<'a, str>>,
+}
+
+/// Message envelope for index scanning: `content` and unknown fields are skipped without
+/// allocating unless this is an own user message whose preview/last_input is needed.
+#[derive(Deserialize)]
+struct ScanMessageRecord {
+    timestamp: Option<Value>,
+    message: Option<ScanMessage>,
+}
+
+#[derive(Deserialize)]
+struct ScanMessage {
+    role: Option<String>,
+    model: Option<String>,
+    provider: Option<String>,
+    usage: Option<Usage>,
+    compaction: Option<Value>,
+    notification: Option<Value>,
+    turn_aborted: Option<Value>,
+    branch_summary: Option<Value>,
+}
+
 /// Apply one line to the row. Returns false for a line that needs a full parse to apply
 /// (only in catch-up mode).
 fn apply(row: &mut Row, acc: &mut Acc, raw: &[u8], full: bool) -> bool {
-    let Ok(record) = serde_json::from_slice::<Record>(raw) else { return true };
-    match record {
-        Record::Session(l) => {
+    let Ok(tag) = serde_json::from_slice::<RecordTag>(raw) else { return true };
+    let Some(kind) = tag.ty.as_deref().and_then(CoreRecordType::from_name) else { return true };
+    match kind {
+        CoreRecordType::Session => {
+            let Ok(l) = serde_json::from_slice::<SessionHeader>(raw) else { return true };
             if !full {
                 return false; // a second header: not an append-only file
             }
@@ -335,7 +365,8 @@ fn apply(row: &mut Row, acc: &mut Acc, raw: &[u8], full: bool) -> bool {
                 row.title = l.label.map(|s| one_line(&s));
             }
         }
-        Record::Message(l) => {
+        CoreRecordType::Message => {
+            let Ok(l) = serde_json::from_slice::<ScanMessageRecord>(raw) else { return true };
             let Some(m) = l.message else { return true };
             row.message_count += 1;
             acc.new_messages += 1;
@@ -359,7 +390,9 @@ fn apply(row: &mut Row, acc: &mut Acc, raw: &[u8], full: bool) -> bool {
                 && !truthy(&m.turn_aborted)
                 && !truthy(&m.branch_summary);
             if own
-                && let Some(t) = m.content.as_ref().and_then(Content::first_text)
+                && let Ok(full_msg) = serde_json::from_slice::<MessageRecord>(raw)
+                && let Some(t) =
+                    full_msg.message.as_ref().and_then(|m| m.content.as_ref()).and_then(Content::first_text)
                 && !t.starts_with("<bash command=")
             {
                 let t = one_line(t);
@@ -369,12 +402,14 @@ fn apply(row: &mut Row, acc: &mut Acc, raw: &[u8], full: bool) -> bool {
                 row.last_input = Some(t);
             }
         }
-        Record::Name(l) => {
+        CoreRecordType::Name => {
+            let Ok(l) = serde_json::from_slice::<Name>(raw) else { return true };
             if let Some(n) = l.name {
                 row.title = Some(one_line(&n));
             }
         }
-        Record::Label(l) => {
+        CoreRecordType::Label => {
+            let Ok(l) = serde_json::from_slice::<Label>(raw) else { return true };
             if !full {
                 acc.saw_label = true;
                 return false;
@@ -389,10 +424,11 @@ fn apply(row: &mut Row, acc: &mut Acc, raw: &[u8], full: bool) -> bool {
                 acc.labels.push((target, lb));
             }
         }
-        Record::Archive(l) => {
+        CoreRecordType::Archive => {
+            let Ok(l) = serde_json::from_slice::<Archive>(raw) else { return true };
             acc.archive_entry = Some(l.archived.unwrap_or(true).then(|| num(&l.timestamp).unwrap_or(0)));
         }
-        _ => {}
+        CoreRecordType::ToolState | CoreRecordType::State | CoreRecordType::Compaction | CoreRecordType::Custom => {}
     }
     true
 }

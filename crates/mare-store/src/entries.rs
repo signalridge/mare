@@ -308,8 +308,7 @@ mod fork_snapshot_tests {
 
         let observed_during_failure = rx.recv().unwrap();
         let is_run_end = |entry: &Value| {
-            matches!(serde_json::from_value::<crate::record::Record>(entry.clone()),
-                Ok(crate::record::Record::Custom(record)) if record.is_run_end())
+            crate::record::core::<crate::record::Custom>(entry).is_some_and(|record| record.is_run_end())
         };
         assert!(!observed_during_failure.iter().any(is_run_end));
         assert!(!read_fork_snapshot(&path, Some("s")).unwrap().iter().any(is_run_end));

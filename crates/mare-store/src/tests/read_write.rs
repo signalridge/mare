@@ -50,12 +50,13 @@ fn measure_one_mib_append_validation_overhead() {
 #[test]
 fn every_core_record_type_round_trips_and_a_bad_one_rejects_the_batch() {
     use crate::record::CoreRecordType::*;
-    let kinds = [Session, Message, ToolState, State, Name, Label, Archive, Compaction, Custom];
+    let kinds = crate::record::CoreRecordType::ALL;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("records.jsonl");
     let mut file = SessionFile::open(&path).unwrap();
     let mut records: Vec<_> = kinds
-        .into_iter()
+        .iter()
+        .copied()
         .map(|kind| match kind {
             Session => json!({"type":"session", "version":CURRENT_VERSION, "id":"s", "future":{"x":1}}),
             Message => json!({"type":"message", "id":"m", "message":{"role":"assistant", "content":[{"type":"text", "text":"hello", "future":true}, {"type":"tool_call", "id":"c", "name":"tool", "arguments":{}}, {"type":"vendor_block", "text":42}], "usage":{"input":12, "output":3.5, "future":true}, "future":true}}),
@@ -115,6 +116,7 @@ fn every_core_record_type_round_trips_and_a_bad_one_rejects_the_batch() {
         (json!({"type":"session", "version":"bad"}), "version"),
         (json!({"type":"message", "message":{"role":42}}), "role"),
         (json!({"type":"message", "message":{"content":42}}), "content"),
+        (json!({"type":"message", "message":{"content":{"bad":1}}}), "content"),
         (json!({"type":"message", "message":{"content":[42]}}), "content"),
         (json!({"type":"message", "message":{"content":[{"type":"text", "text":42}]}}), "text"),
         (json!({"type":"message", "message":{"content":[{"type":"tool_call", "id":42, "name":"tool"}]}}), "id"),
@@ -137,6 +139,37 @@ fn every_core_record_type_round_trips_and_a_bad_one_rejects_the_batch() {
     let mut file = SessionFile::open(&path).unwrap();
     assert!(file.append_batch(&invalid, false).is_err());
     assert_eq!(std::fs::read(&path).unwrap(), torn, "validation must precede torn-tail repair");
+}
+
+#[test]
+fn empty_content_map_refusal_appends_and_scans() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("proj/filtered.jsonl");
+    let mut file = SessionFile::open(&path).unwrap();
+    let header = json!({"type":"session", "version":CURRENT_VERSION, "id":"s_filtered", "cwd":"/w", "created":1});
+    let filtered = json!({
+        "type": "message",
+        "id": "m_filtered",
+        "timestamp": 2,
+        "message": {
+            "role": "assistant",
+            "model": "claude-sonnet-5-5",
+            "provider": "anthropic",
+            "content": {},
+            "stop_reason": "filtered",
+            "raw_stop_reason": "sensitive",
+            "usage": { "input": 12, "output": 0 }
+        }
+    });
+    file.append_batch(&[header.clone(), filtered.clone()], true).unwrap();
+    assert_eq!(read_entries(&path).unwrap(), vec![header, filtered]);
+    let (rows, total) = crate::index::scan_list(dir.path(), &crate::index::Query::default()).unwrap();
+    assert_eq!(total, 1);
+    let row = &rows[0];
+    assert_eq!(row.message_count, 1);
+    assert_eq!(row.tokens_in, 12);
+    assert_eq!(row.tokens_out, 0);
+    assert_eq!(row.model.as_deref(), Some("claude-sonnet-5-5"));
 }
 
 #[test]

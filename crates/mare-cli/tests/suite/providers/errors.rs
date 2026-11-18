@@ -1038,6 +1038,71 @@ data: {\"type\":\"message_stop\"}\n\n";
     .await
 }
 
+/// Real session persistence + index scan for an Anthropic `stop_reason: "sensitive"` empty-content
+/// refusal (Lua encodes `{}` as `"content":{}`): must neither fail `session.invalid_record` nor
+/// drop the message/tokens from `index::scan`.
+#[tokio::test]
+async fn anthropic_sensitive_refusal_persists_and_scans_in_session() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let sensitive_sse = "\
+event: message_start\n\
+data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_sensitive\",\"usage\":{\"input_tokens\":12,\"output_tokens\":0}}}\n\n\
+event: message_delta\n\
+data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"sensitive\"},\"usage\":{\"input_tokens\":12,\"output_tokens\":0}}\n\n\
+event: message_stop\n\
+data: {\"type\":\"message_stop\"}\n\n";
+        server.route("/anthropic", vec![Resp::sse(sensitive_sse)]);
+        env.set_var("ANTHROPIC_API_KEY", "test-anthropic");
+        let h = env
+            .host()
+            .config(json!({
+                "model": "anthropic/claude-sonnet-5-5",
+                "plugins": {
+                    "provider-anthropic": { "base_url": format!("{}/anthropic", server.base) },
+                    "llm": { "retry_base_ms": 1 },
+                },
+            }))
+            .build()
+            .await;
+
+        let res = h.prompt("hello", json!({})).await.unwrap();
+        assert!(res["error"].is_null(), "{res}");
+        assert_eq!(res["messages"][1]["stop_reason"], "filtered", "{res}");
+        expose(&h);
+        let (path, persist_err, indexed): (String, Option<String>, String) = eval(
+            &h,
+            r#"
+            local rows = mare.store.index_read({ scope = 'all', kind = 'any', archived = 'any' })
+            return S:info().path, A:persist_error(), mare.json.encode(rows)
+            "#,
+        )
+        .await;
+        assert!(persist_err.is_none(), "empty content refusal must not fail persistence: {persist_err:?}");
+        let entries = mare_store::read_entries(std::path::Path::new(&path)).unwrap();
+        let assistant = entries
+            .iter()
+            .find(|e| e["type"] == "message" && e["message"]["role"] == "assistant")
+            .expect("assistant message must be persisted");
+        assert_eq!(assistant["message"]["stop_reason"], "filtered");
+        assert_eq!(assistant["message"]["raw_stop_reason"], "sensitive");
+        let (rows, total) = mare_store::index::scan_list(
+            std::path::Path::new(&path).parent().unwrap().parent().unwrap(),
+            &mare_store::index::Query { kinds: mare_store::index::Kinds::Any, ..Default::default() },
+        )
+        .unwrap();
+        assert_eq!(total, 1, "{indexed}");
+        let row = &rows[0];
+        assert_eq!(row.message_count, 2, "user + filtered assistant must both be scanned: {indexed}");
+        assert_eq!(row.tokens_in, 12);
+        assert_eq!(row.tokens_out, 0);
+
+        h.shutdown().await;
+    })
+    .await
+}
+
 /// OpenAI Responses `response.failed` with `error.code = "model_not_found"` and no `message`
 /// must preserve the code in `error` and classify as non-retryable `error_kind = "model_not_found"`.
 #[tokio::test]

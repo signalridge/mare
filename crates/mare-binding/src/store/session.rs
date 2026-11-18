@@ -276,9 +276,8 @@ impl LuaSessionFile {
         if let Some(id) = ack.as_deref() {
             self.journal.check_ack()?;
             let matching_start = entries.iter().any(|entry| {
-                mare_store::record::CoreRecordType::of(entry) == Some(mare_store::record::CoreRecordType::ToolState)
-                    && <mare_store::record::ToolState as serde::Deserialize>::deserialize(entry)
-                        .is_ok_and(|record| record.is_started_for(id))
+                mare_store::record::core::<mare_store::record::ToolState>(entry)
+                    .is_some_and(|record| record.is_started_for(id))
             });
             if !matching_start {
                 return Err(rt_err("ack requires a tool_state started record with the same call_id"));
@@ -286,11 +285,10 @@ impl LuaSessionFile {
         }
         let sync = ack.is_some() || matches!(opt("sync"), Some(Value::Boolean(true)));
         #[cfg(debug_assertions)]
-        if entries.iter().any(|e| {
-            mare_store::record::CoreRecordType::of(e) == Some(mare_store::record::CoreRecordType::State)
-                && <mare_store::record::State as serde::Deserialize>::deserialize(e)
-                    .is_ok_and(|record| record.is_closed())
-        }) && let Some(hook) = BEFORE_CLOSE_MARKER.lock().unwrap().take()
+        if entries
+            .iter()
+            .any(|e| mare_store::record::core::<mare_store::record::State>(e).is_some_and(|record| record.is_closed()))
+            && let Some(hook) = BEFORE_CLOSE_MARKER.lock().unwrap().take()
         {
             hook();
         }

@@ -151,7 +151,7 @@ fn tail_from_lines(mut lines: ReverseLines, path: &Path) -> Result<Tail> {
         let id = crate::record::entry_id(&v).map(str::to_string);
         if !found_compaction && is_compaction {
             found_compaction = true;
-            need = <crate::record::Compaction as serde::Deserialize>::deserialize(&v).ok().and_then(|c| c.first_kept);
+            need = crate::record::core::<crate::record::Compaction>(&v).and_then(|c| c.first_kept);
             out.push(v);
             if need.is_none() {
                 stopped = true;

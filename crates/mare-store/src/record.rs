@@ -1,39 +1,9 @@
 //! The fields of session records interpreted by the host. Unknown fields are retained.
 
 use mare_protocol::session_records::Message;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-
-/// The closed set of record types interpreted by the host. Other types are opaque.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CoreRecordType {
-    Session,
-    Message,
-    ToolState,
-    State,
-    Name,
-    Label,
-    Archive,
-    Compaction,
-    Custom,
-}
-
-impl CoreRecordType {
-    pub fn of(value: &Value) -> Option<Self> {
-        match value.get("type")?.as_str()? {
-            "session" => Some(Self::Session),
-            "message" => Some(Self::Message),
-            "tool_state" => Some(Self::ToolState),
-            "state" => Some(Self::State),
-            "name" => Some(Self::Name),
-            "label" => Some(Self::Label),
-            "archive" => Some(Self::Archive),
-            "compaction" => Some(Self::Compaction),
-            "custom" => Some(Self::Custom),
-            _ => None,
-        }
-    }
-}
 
 macro_rules! record {
     ($name:ident { $($field:ident: $ty:ty),* $(,)? }) => {
@@ -86,27 +56,74 @@ impl Custom {
 
 /// An ID may be carried by an open record type as well as by a core record.
 pub fn entry_id(value: &Value) -> Option<&str> {
-    #[derive(Deserialize)]
-    struct Id<'a> {
-        id: Option<&'a str>,
-    }
-    Id::deserialize(value).ok()?.id
+    value.get("id").and_then(Value::as_str)
 }
 
-/// Tagged records used by readers. The original JSON values remain the persistence format.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum Record {
-    Session(SessionHeader),
-    Message(Box<MessageRecord>),
-    ToolState(ToolState),
-    State(State),
-    Name(Name),
-    Label(Label),
-    Archive(Archive),
-    Compaction(Compaction),
-    Custom(Custom),
+/// A typed core record whose `type` tag matches [`Self::TYPE`].
+pub trait CoreRecord: DeserializeOwned {
+    const TYPE: CoreRecordType;
 }
+
+/// Deserialize `value` as `T` only when its `type` field matches `T::TYPE`.
+pub fn core<T: CoreRecord>(value: &Value) -> Option<T> {
+    (CoreRecordType::of(value) == Some(T::TYPE)).then(|| T::deserialize(value).ok()).flatten()
+}
+
+macro_rules! core_records {
+    ($(($variant:ident, $tag:literal, $ty:ty, $enum_ty:ty)),* $(,)?) => {
+        /// The closed set of record types interpreted by the host. Other types are opaque.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum CoreRecordType {
+            $($variant,)*
+        }
+
+        impl CoreRecordType {
+            pub const ALL: &'static [Self] = &[$(Self::$variant,)*];
+
+            pub fn from_name(name: &str) -> Option<Self> {
+                match name {
+                    $($tag => Some(Self::$variant),)*
+                    _ => None,
+                }
+            }
+
+            pub fn of(value: &Value) -> Option<Self> {
+                Self::from_name(value.get("type")?.as_str()?)
+            }
+
+            fn validate_fields(self, value: &Value) -> Result<(), String> {
+                match self {
+                    $(Self::$variant => serde_path_to_error::deserialize::<_, $ty>(value)
+                        .map(|_| ())
+                        .map_err(|error| format!("{}: {}", error.path(), error.inner())),)*
+                }
+            }
+        }
+
+        $(impl CoreRecord for $ty {
+            const TYPE: CoreRecordType = CoreRecordType::$variant;
+        })*
+
+        /// Tagged records used by readers. The original JSON values remain the persistence format.
+        #[derive(Clone, Debug, Serialize, Deserialize)]
+        #[serde(tag = "type", rename_all = "snake_case")]
+        pub enum Record {
+            $($variant($enum_ty),)*
+        }
+    };
+}
+
+core_records!(
+    (Session, "session", SessionHeader, SessionHeader),
+    (Message, "message", MessageRecord, Box<MessageRecord>),
+    (ToolState, "tool_state", ToolState, ToolState),
+    (State, "state", State, State),
+    (Name, "name", Name, Name),
+    (Label, "label", Label, Label),
+    (Archive, "archive", Archive, Archive),
+    (Compaction, "compaction", Compaction, Compaction),
+    (Custom, "custom", Custom, Custom),
+);
 
 /// Enabled always in debug/test builds, and in release when `MARE_VALIDATE_RECORDS=1`
 /// (measured ~32–35% overhead on a 1 MiB message append, above the 5% always-on threshold).
@@ -116,27 +133,14 @@ pub(crate) fn validation_enabled() -> bool {
 
 /// Parse the same fields used by readers before any bytes in a batch are written.
 pub(crate) fn validate(value: &Value) -> Result<(), String> {
-    fn fields<'a, T: Deserialize<'a>>(value: &'a Value) -> Result<(), String> {
-        serde_path_to_error::deserialize::<_, T>(value)
-            .map(|_| ())
-            .map_err(|error| format!("{}: {}", error.path(), error.inner()))
-    }
-
     let Some(kind) = CoreRecordType::of(value) else { return Ok(()) };
-    match kind {
-        CoreRecordType::Session => fields::<SessionHeader>(value),
-        CoreRecordType::Message => fields::<MessageRecord>(value),
-        CoreRecordType::ToolState => fields::<ToolState>(value),
-        CoreRecordType::State => fields::<State>(value),
-        CoreRecordType::Name => fields::<Name>(value),
-        CoreRecordType::Label => fields::<Label>(value),
-        CoreRecordType::Archive => fields::<Archive>(value),
-        CoreRecordType::Compaction => fields::<Compaction>(value),
-        // All other custom record kinds are owned by plugins and stay opaque.
-        CoreRecordType::Custom if value.get("kind").and_then(Value::as_str) == Some("agent/run-end") => {
-            let data = value.get("data").ok_or_else(|| "data: missing field".to_string())?;
-            fields::<RunEndData>(data).map_err(|error| format!("data.{error}"))
-        }
-        CoreRecordType::Custom => Ok(()),
+    kind.validate_fields(value)?;
+    // All other custom record kinds are owned by plugins and stay opaque.
+    if kind == CoreRecordType::Custom && value.get("kind").and_then(Value::as_str) == Some("agent/run-end") {
+        let data = value.get("data").ok_or_else(|| "data: missing field".to_string())?;
+        serde_path_to_error::deserialize::<_, RunEndData>(data)
+            .map(|_| ())
+            .map_err(|error| format!("data.{}: {}", error.path(), error.inner()))?;
     }
+    Ok(())
 }
