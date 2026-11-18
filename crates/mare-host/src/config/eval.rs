@@ -123,15 +123,15 @@ pub(crate) async fn evaluate_config(
     mare_shared::profile::record("config: init files", t_init_files.elapsed());
     mare.set("_in_config", false)?;
     r?;
-    if let Some(view) = config_view {
+    if let Some(view) = &config_view {
         mare.set("config", view.get::<Value>("config")?)?;
-        mare.set("_config_current_view", view)?;
+        mare.set("_config_current_view", view.clone())?;
     }
     if options_proxy.is_some_and(|proxy| mare.get::<Value>("o").ok() == Some(Value::Table(proxy))) {
         mare.set("o", new_options)?;
     }
     // the package declarations of every config file, merged (SPEC §3.3 合并规则)
-    mare_plugin::config_load::finalize_packages(mare)?;
+    mare_plugin::config_load::finalize_packages(lua, mare, config_view.as_ref())?;
     let mut cfg = mare_config::Config {
         value: mare_shared::lua::config_to_json(lua, mare.get::<Value>("config")?)?,
         warnings: vec![],

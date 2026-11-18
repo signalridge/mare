@@ -154,6 +154,68 @@ async fn the_command_line_layer_is_checked_the_same_way() {
     .await
 }
 
+/// A local package (`mare.packages { { dir = … } }`) shipping `plugin`, with `opts`; the host
+/// built over it (startup problems are left for the caller to inspect).
+async fn package_host(plugin: (&str, &str), opts: &str) -> (TestEnv, std::sync::Arc<mare_host::Host>) {
+    let env = TestEnv::new().await;
+    let pkg = env.cwd.join("pkg");
+    std::fs::create_dir_all(pkg.join("plugins")).unwrap();
+    std::fs::write(pkg.join("plugins").join(format!("{}.lua", plugin.0)), plugin.1).unwrap();
+    std::fs::create_dir_all(env.config_dir()).unwrap();
+    std::fs::write(
+        env.config_dir().join("init.lua"),
+        format!(
+            "mare.setup {{ model = 'faux/echo' }}\nmare.packages {{ {{ dir = {:?}, name = 'x/pkg', opts = {opts} }} }}",
+            pkg.to_string_lossy()
+        ),
+    )
+    .unwrap();
+    let h = mare_host::Host::new(env.host().user_config(false).no_session().opts).await.unwrap();
+    (env, h)
+}
+
+/// A package's `opts` (`mare.packages`, merged after the config files ran) go through the same
+/// checks as every other entry point, against the declaration of the plugin the package ships:
+/// an out-of-range value is reported, naming the package, and the default stays; a valid value
+/// is taken. They were merged unchecked, so a plugin relying on its declared bounds got e.g.
+/// `count = 99`.
+#[tokio::test]
+async fn package_opts_are_checked_the_same_way() {
+    local(async {
+        let (_env, h) = package_host(("probe", PROBE), "{ probe = { count = 99, mode = 'deep', ratio = -1 } }").await;
+        assert!(h.kernel.problems().is_empty(), "{:?}", h.kernel.problems());
+        let (cfg, w) = cfg_and_warnings(&h).await;
+        assert!(w.contains("plugin `probe` option `count`: 99 is above the maximum 10 (package x/pkg)"), "{w}");
+        assert!(w.contains("plugin `probe` option `ratio`: -1 is below the minimum 0 (package x/pkg)"), "{w}");
+        assert_eq!(cfg["count"], 1, "invalid: the default stays");
+        assert_eq!(cfg["ratio"], 0.5);
+        assert_eq!(cfg["mode"], "deep", "a valid value is taken");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// A package option declared `on_invalid = "fail"` keeps its plugin from starting, as the same
+/// value in init.lua does, and the problem names the option.
+#[tokio::test]
+async fn an_invalid_package_option_declared_fail_keeps_its_plugin_from_starting() {
+    local(async {
+        let guarded = r#"return { name = "guarded",
+  config_schema = { limit = { type = "integer", default = 5, min = 1, on_invalid = "fail", desc = "a bound" } },
+  apply = function(ctx, cfg) mare.g.guarded_limit = cfg.limit end }"#;
+        let (_env, h) = package_host(("guarded", guarded), "{ guarded = { limit = 0 } }").await;
+        let started: bool = eval(&h, "return mare.g.guarded_limit ~= nil").await;
+        let problems = h.kernel.problems().join("\n");
+        assert!(!started, "the plugin does not start: {problems}");
+        assert!(
+            problems.contains("plugin `guarded` option `limit`: 0 is below the minimum 1"),
+            "the problem names the option: {problems}"
+        );
+        h.shutdown().await;
+    })
+    .await
+}
+
 /// SPEC 5.8.2 第 4 条: every layer records its explicit values leaf by leaf (lists as a whole) with
 /// the layer and, for a file, file:line — init.lua (`mare.setup`, `mare.plugin`) and the command
 /// line alike, nested tables included.

@@ -402,15 +402,20 @@ local function propagate_disabled_deps(dead, off)
 	end
 end
 
---- Merge the fragments into C.packages and put enabled packages' opts under C.plugins. Called
---- once per evaluation, after the config files ran.
+-- each enabled package's merged opts, waiting for mare._merge_package_opts
+local pending_opts = {}
+
+--- Merge the fragments into C.packages. Called once per evaluation, after the config files ran;
+--- the enabled packages' opts follow through mare._merge_package_opts once the plugins those
+--- packages ship have declared their options.
 function mare._finalize_packages()
+	pending_opts = {}
 	if #P.order == 0 then
 		return
 	end
 	local by, dead, off = collect_package_specs()
 	propagate_disabled_deps(dead, off)
-	local out, layer = {}, {}
+	local out = {}
 	for _, id in ipairs(P.order) do
 		local m = by[id]
 		if not dead[id] then
@@ -425,11 +430,8 @@ function mare._finalize_packages()
 					acc = pkg_values(acc, f.fields.opts, m._extend, info)
 				end
 				m.opts = next(acc) ~= nil and acc or nil
-				for plugin, o in pairs(acc) do
-					if type(plugin) == "string" and type(o) == "table" then
-						layer[plugin] = layer[plugin] or {}
-						merge(layer[plugin], deepcopy(o))
-					end
+				if m.opts then
+					pending_opts[#pending_opts + 1] = { id = id, opts = acc }
 				end
 			end
 			m._extend = nil
@@ -437,6 +439,24 @@ function mare._finalize_packages()
 		end
 	end
 	C.packages = out
+end
+
+--- Put the enabled packages' opts under C.plugins (a config file's own values still win). Each
+--- package's opts are first checked against the declarations like every other entry point: an
+--- invalid value is reported, naming the package, and taken out (or fails its plugin, as the
+--- declaration says), never merged unchecked.
+function mare._merge_package_opts()
+	local layer = {}
+	for _, p in ipairs(pending_opts) do
+		mare._check_config({ plugins = p.opts }, "package " .. p.id)
+		for plugin, o in pairs(p.opts) do
+			if type(plugin) == "string" and type(o) == "table" then
+				layer[plugin] = layer[plugin] or {}
+				merge(layer[plugin], deepcopy(o))
+			end
+		end
+	end
+	pending_opts = {}
 	if next(layer) ~= nil then
 		C.plugins = C.plugins or {}
 		for plugin, o in pairs(layer) do

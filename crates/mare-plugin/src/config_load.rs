@@ -17,6 +17,28 @@ pub fn install_plugin_config_apis(
     project_trusted: bool,
     config_view: Option<&mlua::Table>,
 ) -> Result<()> {
+    let t_discover = std::time::Instant::now();
+    let sources = crate::loader::discover(&Value::Object(Map::new()), cwd, project_trusted, false);
+    mare_shared::profile::record("config: discover plugin APIs", t_discover.elapsed());
+    let t_definitions = std::time::Instant::now();
+    let apis = declare_plugins(lua, mare, sources, config_view)?;
+    mare_shared::profile::record("config: evaluate plugin APIs", t_definitions.elapsed());
+    lua.load(mare_config::PLUGIN_CONFIG_API).set_name("@core/plugin_config_api").call::<()>((
+        mare.clone(),
+        c.clone(),
+        apis,
+    ))?;
+    Ok(())
+}
+
+/// Evaluate plugin definitions and record what config_api.lua checks a plugin's values against:
+/// their declared defaults and `config_schema`. Returns the `config_api` tables they declare.
+fn declare_plugins(
+    lua: &mlua::Lua,
+    mare: &mlua::Table,
+    sources: Vec<mare_kernel::PluginSource>,
+    config_view: Option<&mlua::Table>,
+) -> Result<mlua::Table> {
     let apis = lua.create_table()?;
     // plugin default opts, for typo / type warnings in mare.plugin(name, opts) (SPEC §9.1)
     let defaults: mlua::Table = match mare.get::<mlua::Value>("_plugin_defaults")? {
@@ -36,10 +58,6 @@ pub fn install_plugin_config_apis(
             t
         }
     };
-    let t_discover = std::time::Instant::now();
-    let sources = crate::loader::discover(&Value::Object(Map::new()), cwd, project_trusted, false);
-    mare_shared::profile::record("config: discover plugin APIs", t_discover.elapsed());
-    let t_definitions = std::time::Instant::now();
     for src in sources {
         let Ok(code) = src.bytes(lua) else { continue };
         let mode =
@@ -67,19 +85,24 @@ pub fn install_plugin_config_apis(
             apis.push(api)?;
         }
     }
-    mare_shared::profile::record("config: evaluate plugin APIs", t_definitions.elapsed());
-    lua.load(mare_config::PLUGIN_CONFIG_API).set_name("@core/plugin_config_api").call::<()>((
-        mare.clone(),
-        c.clone(),
-        apis,
-    ))?;
-    Ok(())
+    Ok(apis)
 }
 
 /// Merge the package declarations the config files made (`mare.packages`, SPEC §3.3): once per
 /// evaluation, after every config file ran.
-pub fn finalize_packages(mare: &mlua::Table) -> mlua::Result<()> {
+/// The packages' `opts` then go under `plugins`, checked against the declarations of the plugins
+/// those packages ship, which only the merged package list can locate.
+pub fn finalize_packages(lua: &mlua::Lua, mare: &mlua::Table, config_view: Option<&mlua::Table>) -> Result<()> {
     if let Ok(f) = mare.get::<mlua::Function>("_finalize_packages") {
+        f.call::<()>(())?;
+    }
+    let packages =
+        mare_shared::lua::config_to_json(lua, mare.get::<mlua::Table>("config")?.get::<mlua::Value>("packages")?)?;
+    let sources = crate::loader::package_sources(&serde_json::json!({ "packages": packages }));
+    if !sources.is_empty() {
+        declare_plugins(lua, mare, sources, config_view)?;
+    }
+    if let Ok(f) = mare.get::<mlua::Function>("_merge_package_opts") {
         f.call::<()>(())?;
     }
     Ok(())
@@ -255,7 +278,7 @@ pub async fn load_files(cwd: &Path, files: &[PathBuf]) -> Result<Config> {
     let layers: Vec<_> =
         files.iter().enumerate().map(|(i, f)| (f.clone(), if i == 0 { "user" } else { "project" })).collect();
     run_init_files(&lua, &mare, cwd, &layers, None, None).await?;
-    finalize_packages(&mare)?;
+    finalize_packages(&lua, &mare, None)?;
     let c: mlua::Value = mare.get("config")?;
     let value = mare_shared::lua::lua_to_json(&lua, c)?;
     let mut cfg = Config { value: if value.is_object() { value } else { Value::Object(Map::new()) }, warnings: vec![] };

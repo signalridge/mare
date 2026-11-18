@@ -241,14 +241,20 @@ pub fn dir_sources(dir: &Path, origin: Origin, only: Option<&[String]>) -> Vec<P
 }
 
 /// Collect every plugin source in precedence order.
+/// The plugins the installed, enabled packages of `cfg` ship (`<package>/plugins`, `only` applied).
+pub fn package_sources(cfg: &serde_json::Value) -> Vec<PluginSource> {
+    mare_pkg::installed(cfg)
+        .into_iter()
+        .flat_map(|pkg| dir_sources(&pkg.dir.join("plugins"), Origin::Package, pkg.only.as_deref()))
+        .collect()
+}
+
 pub fn discover(cfg: &serde_json::Value, cwd: &Path, project_trusted: bool, no_user: bool) -> Vec<PluginSource> {
     let mut out = builtin_sources();
     if no_user {
         return out;
     }
-    for pkg in mare_pkg::installed(cfg) {
-        out.extend(dir_sources(&pkg.dir.join("plugins"), Origin::Package, pkg.only.as_deref()));
-    }
+    out.extend(package_sources(cfg));
     out.extend(dir_sources(&mare_shared::paths::user_plugins_dir(), Origin::User, None));
     if project_trusted {
         out.extend(dir_sources(&cwd.join(".mare/plugins"), Origin::Project, None));
