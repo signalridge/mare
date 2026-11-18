@@ -11,12 +11,12 @@ async fn targeted_hint_only_with_sandbox_evidence() {
             &h,
             r#"
             local call = { name = "bash", arguments = { command = "touch /etc/x" } }
-            local a = C:waterfall("tool/after", { content = "touch: /etc/x: Operation not permitted", is_error = true,
+            local a = C.cordis:get("bus"):waterfall("tool/after", { content = "touch: /etc/x: Operation not permitted", is_error = true,
                 details = { sandbox_denials = { { sandbox_denied = "write", path = "/etc/x" } } } }, call)
-            local b = C:waterfall("tool/after", { content = "make: *** [all] Error 2", is_error = true }, call)
-            local w = C:waterfall("tool/after", { content = "Access to the path 'C:\\Users\\me\\x.txt' is denied.", is_error = true,
+            local b = C.cordis:get("bus"):waterfall("tool/after", { content = "make: *** [all] Error 2", is_error = true }, call)
+            local w = C.cordis:get("bus"):waterfall("tool/after", { content = "Access to the path 'C:\\Users\\me\\x.txt' is denied.", is_error = true,
                 details = { sandbox_denials = { { sandbox_denied = "write", path = "C:\\Users\\me\\x.txt" } } } }, call)
-            local u = C:waterfall("tool/after", { content = "Access is denied.", is_error = true }, call)
+            local u = C.cordis:get("bus"):waterfall("tool/after", { content = "Access is denied.", is_error = true }, call)
             return a.content, b.content, w.content, u.content
             "#,
         )
@@ -58,7 +58,7 @@ async fn a_denied_write_in_the_persistent_shell_names_the_path() {
                  approve = function() return { decision = "allow", source = "user" } end,
                })
                -- what the agent loop does with every result
-               r = C:waterfall("tool/after", r, call) or r
+               r = C.cordis:get("bus"):waterfall("tool/after", r, call) or r
                return tostring(r.content)"#,
         )
         .await;
@@ -85,7 +85,7 @@ async fn a_tier_without_network_control_runs_partial_unless_strict_is_configured
         let (code, enforcement, label): (i64, String, String) = eval(
             &h,
             r#"local label
-               C:on("permission/changed", function(ev) label = ev.label end)
+               C.cordis:on("permission/changed", function(ev) label = ev.label end)
                P:set("read-only")
                local r = mare.proc.run(TRUE({ sandbox = "current" }))
                return r.code, r.sandbox.enforcement, tostring(label)"#,
@@ -100,7 +100,7 @@ async fn a_tier_without_network_control_runs_partial_unless_strict_is_configured
         let (refused, label): (String, String) = eval(
             &h,
             r#"local label
-               C:on("permission/changed", function(ev) label = ev.label end)
+               C.cordis:on("permission/changed", function(ev) label = ev.label end)
                P:set("read-only")
                local _, e = pcall(mare.proc.run, TRUE({ sandbox = "current" }))
                return tostring(e), tostring(label)"#,
@@ -131,7 +131,7 @@ async fn accepted_protected_path_gap_is_badged_partial() {
             &h,
             r#"
             local label
-            C:on("permission/changed", function(ev) label = ev.label end)
+            C.cordis:on("permission/changed", function(ev) label = ev.label end)
             P:set("auto")
             local cur, missing = mare.proc.sandbox.current(), false
             for _, name in ipairs(cur.unavailable or {}) do if name == "fs_protect" then missing = true end end
@@ -208,7 +208,7 @@ async fn dangerous_commands_ask_in_every_preset() {
             r#"
             local c = BASH("cd /tmp && rm -rf dist")
             local rm = VOTE(c)
-            C:emit("pipeline/approval-decided", { call = c, decision = "allow_session" })
+            C.cordis:get("bus"):emit("pipeline/approval-decided", { call = c, decision = "allow_session" })
             local cached = VOTE(BASH("cd /tmp && rm -rf dist")).decision
             local exact = VOTE(BASH("rm -rf build")).decision
             local git = VOTE(BASH("git push --force origin main")).decision

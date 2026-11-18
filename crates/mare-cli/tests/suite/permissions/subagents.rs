@@ -140,7 +140,7 @@ async fn child_default_fs_protect_partial_does_not_widen_strict_parent_policy() 
         std::fs::write(
             plugin_dir.join("partial-ceiling-probe.lua"),
             r#"
-            return { name = "partial-ceiling-probe", inject = { "tools" }, apply = function(ctx)
+            return { name = "partial-ceiling-probe", cordis = true, inject = { "tools" }, apply = function(ctx)
               ctx.tools:register("spawn_probe", { description = "check inherited process policy",
                 side_effect = "write", parameters = { type = "object", properties = {} },
                 execute = function()

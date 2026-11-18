@@ -11,7 +11,7 @@ async fn presets_map_to_sandbox_levels_and_badges() {
             &h,
             r#"
             local labels = {}
-            C:on("permission/changed", function(ev) labels[#labels + 1] = ev.label end)
+            C.cordis:on("permission/changed", function(ev) labels[#labels + 1] = ev.label end)
             local p0, l0 = P:preset(), mare.proc.sandbox.current().level
             P:set("read-only")
             local p1, l1 = P:preset(), mare.proc.sandbox.current().level
@@ -297,7 +297,7 @@ async fn unrecognized_preset_or_untrusted_preset_errors_in_safe_state() {
             assert_eq!(req["not_sent"], true, "{req}");
             assert!(req["error"].as_str().unwrap_or_default().contains("unknown preset"), "{req}");
             let verdict: String =
-                eval(&h, r#"return C:policy("tool/before", { id = "t1", name = "write", arguments = {} }).decision"#)
+                eval(&h, r#"return C.cordis:get("policy"):decide("tool/before", { { id = "t1", name = "write", arguments = {} } }).decision"#)
                     .await;
             assert_eq!(verdict, "deny");
             h.shutdown().await;
@@ -319,7 +319,7 @@ async fn unrecognized_preset_or_untrusted_preset_errors_in_safe_state() {
             assert_eq!(req["not_sent"], true, "{req}");
             assert!(req["error"].as_str().unwrap_or_default().contains("unknown untrusted_preset"), "{req}");
             let verdict: String =
-                eval(&h, r#"return C:policy("tool/before", { id = "t1", name = "write", arguments = {} }).decision"#)
+                eval(&h, r#"return C.cordis:get("policy"):decide("tool/before", { { id = "t1", name = "write", arguments = {} } }).decision"#)
                     .await;
             assert_eq!(verdict, "deny");
             h.shutdown().await;
@@ -359,7 +359,7 @@ async fn invalid_preset_config_is_not_reopened_by_resumed_or_loaded_session() {
         let assert_safe = |h: std::sync::Arc<mare_host::Host>, stage: &'static str| async move {
             assert_eq!(eval::<String>(&h, "return P:preset()").await, "off", "{stage}");
             let verdict: String =
-                eval(&h, r#"return C:policy("tool/before", { id = "t1", name = "write", arguments = {} }).decision"#)
+                eval(&h, r#"return C.cordis:get("policy"):decide("tool/before", { { id = "t1", name = "write", arguments = {} } }).decision"#)
                     .await;
             assert_eq!(verdict, "deny", "{stage}");
             let req = h.prompt("hello", json!({})).await.unwrap();
@@ -417,7 +417,7 @@ async fn an_untrusted_project_init_lua_cannot_widen_permissions() {
             let got: (String, String, String, String) = eval(
                 &h,
                 r#"local v = VOTE(BASH("curl http://example.invalid"))
-                   return P:preset(), C:inject("approvals"):policy(), tostring(v.decision), tostring(v.basis)"#,
+                   return P:preset(), C.cordis:get("approvals"):policy(), tostring(v.decision), tostring(v.basis)"#,
             )
             .await;
             h.shutdown().await;

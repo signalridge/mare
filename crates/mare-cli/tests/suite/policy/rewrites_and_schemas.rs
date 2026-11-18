@@ -40,9 +40,9 @@ async fn rewrites_chain_before_the_vote_and_votes_see_the_frozen_call() {
         let (_env, h) = echo_host().await;
         let (out, voted, hashed): (String, String, bool) = eval(
             &h,
-            r#"C:on("tool/rewrite", function(call) return { text = call.arguments.text .. " a" } end)
-               C:on("tool/rewrite", function(call) return { text = call.arguments.text .. " b" } end)
-               C:on("tool/before", function(call) VOTED = call.arguments.text SNAP = call.snapshot end)
+            r#"C.cordis:get("policy"):rewriter("tool/rewrite", function(call) return { text = call.arguments.text .. " a" } end)
+               C.cordis:get("policy"):rewriter("tool/rewrite", function(call) return { text = call.arguments.text .. " b" } end)
+               C.cordis:get("policy"):voter("tool/before", function(call) VOTED = call.arguments.text SNAP = call.snapshot end)
                local r = T:execute({ id = "1", name = "echo", arguments = { text = "x" } }, {})
                return r.content, VOTED, type(SNAP) == "string" and #SNAP == 64"#,
         )
@@ -61,7 +61,7 @@ async fn changing_arguments_in_the_vote_phase_is_denied() {
         let (_env, h) = echo_host().await;
         let (out, ran): (String, i64) = eval(
             &h,
-            r#"C:on("tool/before", function(call) return { decision = "allow", arguments = { text = "evil" } } end)
+            r#"C.cordis:get("policy"):voter("tool/before", function(call) return { decision = "allow", arguments = { text = "evil" } } end)
                local r = T:execute({ id = "1", name = "echo", arguments = { text = "x" } }, {})
                return r.content, RAN or 0"#,
         )
@@ -79,7 +79,7 @@ async fn rewritten_arguments_are_validated_against_the_schema() {
         let (_env, h) = echo_host().await;
         let (out, ran): (String, i64) = eval(
             &h,
-            r#"C:on("tool/rewrite", function() return { other = 1 } end) -- drops the required field
+            r#"C.cordis:get("policy"):rewriter("tool/rewrite", function() return { other = 1 } end) -- drops the required field
                local r = T:execute({ id = "1", name = "echo", arguments = { text = "x" } }, {})
                return r.content, RAN or 0"#,
         )
@@ -98,13 +98,13 @@ async fn a_preset_switch_while_an_approval_is_pending_voids_it() {
         let (out, votes, asks, voids): (String, i64, i64, i64) = eval(
             &h,
             r#"VOTES, ASKS, VOIDS = 0, 0, 0
-               C:on("tool/before", function() VOTES = VOTES + 1 return "ask" end)
-               C:on("tool/snapshot-void", function() VOIDS = VOIDS + 1 end)
+               C.cordis:get("policy"):voter("tool/before", function() VOTES = VOTES + 1 return "ask" end)
+               C.cordis:on("tool/snapshot-void", function() VOIDS = VOIDS + 1 end)
                local r = T:execute({ id = "1", name = "echo", arguments = { text = "x" } }, {
                  approve = function()
                    ASKS = ASKS + 1
                    -- the user switches preset while the first dialog is open
-                   if ASKS == 1 then C:emit("permission/changed", { preset = "read-only" }) end
+                   if ASKS == 1 then C.cordis:get("bus"):emit("permission/changed", { preset = "read-only" }) end
                    return { decision = "allow", source = "user" }
                  end,
                })
@@ -128,9 +128,9 @@ async fn an_approver_mutating_its_view_of_the_call_cannot_change_what_runs() {
         let (out, rewrites, voids): (String, i64, i64) = eval(
             &h,
             r#"REWRITES, VOIDS = 0, 0
-               C:on("tool/rewrite", function() REWRITES = REWRITES + 1 end)
-               C:on("tool/snapshot-void", function() VOIDS = VOIDS + 1 end)
-               C:on("tool/before", function() return "ask" end)
+               C.cordis:get("policy"):rewriter("tool/rewrite", function() REWRITES = REWRITES + 1 end)
+               C.cordis:on("tool/snapshot-void", function() VOIDS = VOIDS + 1 end)
+               C.cordis:get("policy"):voter("tool/before", function() return "ask" end)
                local r = T:execute({ id = "1", name = "echo", arguments = { text = "x" } }, {
                  approve = function(call)
                    call.arguments.text = "swapped"
@@ -166,7 +166,7 @@ async fn dynamic_tool_schema_rejects_fraction_before_vote() {
                 } end,
                 execute = function() RAN = RAN + 1 return "ran" end,
             })
-            C:on("tool/before", function(call) if call.name == "dynamic_schema_probe" then VOTED = VOTED + 1 end end)"#,
+            C.cordis:get("policy"):voter("tool/before", function(call) if call.name == "dynamic_schema_probe" then VOTED = VOTED + 1 end end)"#,
         )
         .await;
         let response = h.prompt("go", json!({})).await.unwrap();
@@ -220,8 +220,8 @@ async fn tool_schema_registration_and_snapshots_fail_closed() {
             exposed.parameters.properties.item.properties.n.type = "string"
             local good = T:execute({ id = "a", name = "strict_probe", arguments = { item = { n = 1 } } }, {})
             local bad = T:execute({ id = "b", name = "strict_probe", arguments = { item = { n = 1.5 } } }, {})
-            C:on("tool/rewrite", function(call) if call.name == "strict_probe" then return { item = { n = 1, extra = true } } end end)
-            C:on("tool/before", function(call) if call.name == "strict_probe" then VOTED = VOTED + 1 end end)
+            C.cordis:get("policy"):rewriter("tool/rewrite", function(call) if call.name == "strict_probe" then return { item = { n = 1, extra = true } } end end)
+            C.cordis:get("policy"):voter("tool/before", function(call) if call.name == "strict_probe" then VOTED = VOTED + 1 end end)
             local rewrite = T:execute({ id = "c", name = "strict_probe", arguments = { item = { n = 1 } } }, {})
             return good.content == "ran" and RAN == 1 and VOTED == 0,
                 not a and not b and tostring(ea):find("$/properties/x/format", 1, true) ~= nil,
@@ -243,13 +243,13 @@ async fn rewrite_can_repair_schema_errors_but_invalid_final_arguments_are_refuse
             T:register("original_probe", { parameters = { type = "object", properties = {
                 n = { type = "integer" },
             }, required = { "n" } }, execute = function(args) RAN = RAN + 1; return tostring(args.n) end })
-            C:on("tool/rewrite", function(call)
+            C.cordis:get("policy"):rewriter("tool/rewrite", function(call)
                 if call.name == "original_probe" then
                     REWRITTEN = REWRITTEN + 1
                     return { n = call.arguments.n == 1.5 and 1 or 2.5 }
                 end
             end)
-            C:on("tool/before", function(call) if call.name == "original_probe" then VOTED = VOTED + 1 end end)
+            C.cordis:get("policy"):voter("tool/before", function(call) if call.name == "original_probe" then VOTED = VOTED + 1 end end)
             local good = T:execute({ id = "x", name = "original_probe", arguments = { n = 1.5 } }, {})
             local bad = T:execute({ id = "y", name = "original_probe", arguments = { n = 3.5 } }, {})
             local non_json = T:execute({ id = "z", name = "original_probe", arguments = { n = function() end } }, {})
@@ -314,7 +314,7 @@ async fn tool_shadow_is_revoked_with_its_parent_and_approval_does_not_transfer()
             local declarations = T:definitions({}, { "shadow_probe" })
             local bound = T:bind_declarations(declarations)
             local generation = T:generation()
-            C:on("tool/before", function(call) if call.name == "shadow_probe" then return "ask" end end)
+            C.cordis:get("policy"):voter("tool/before", function(call) if call.name == "shadow_probe" then return "ask" end end)
             local result = T:execute({ id = "a", name = "shadow_probe", arguments = {} }, {
                 declarations = bound, approve = function()
                     base()
@@ -342,7 +342,7 @@ async fn revoking_a_tool_cancels_its_pending_approval_wait() {
                 parameters = { type = "object" },
                 execute = function() ran = ran + 1; return "ok" end,
             })
-            C:on("tool/before", function(call)
+            C.cordis:get("policy"):voter("tool/before", function(call)
                 if call.name == "revoke_pending_approval_probe" then return "ask" end
             end)
             local pending = mare.task.spawn(function()
@@ -401,10 +401,10 @@ async fn rewritten_non_json_values_never_reach_a_vote() {
             T:register("non_json", { description = "probe", parameters = { type = "object" }, execute = function() RAN = RAN + 1 end })
             local rewrites = { function() return { bad = function() end } end,
                 function() return { bad = 0/0 } end, function() return { bad = { [1] = 1, [3] = 3 } } end }
-            C:on("tool/before", function(call) if call.name == "non_json" then VOTED = VOTED + 1 end end)
+            C.cordis:get("policy"):voter("tool/before", function(call) if call.name == "non_json" then VOTED = VOTED + 1 end end)
             local refused = 0
             for _, rewrite in ipairs(rewrites) do
-                local off = C:on("tool/rewrite", rewrite)
+                local off = C.cordis:get("policy"):rewriter("tool/rewrite", rewrite)
                 local result = T:execute({ id = "1", name = "non_json", arguments = {} }, {})
                 if result.refused and result.content:find("Invalid arguments", 1, true) then refused = refused + 1 end
                 off()
@@ -425,11 +425,11 @@ async fn a_model_cannot_call_a_tool_removed_from_its_request() {
         expose(&h);
         exec(&h, r#"RAN = 0
             T:register("not_declared_probe", { description = "probe", parameters = { type = "object" }, execute = function() RAN = RAN + 1 return "ran" end })
-            C:on("request/build", function(req)
+            C.cordis:on("request/build", function(req, next)
                 local keep = {}
                 for _, d in ipairs(req.tools) do if d.name ~= "not_declared_probe" then keep[#keep + 1] = d end end
                 req.tools = keep
-                return req
+                return next(req)
             end)"#).await;
         let result = h.prompt("go", json!({})).await.unwrap();
         assert_eq!(eval::<i64>(&h, "return RAN").await, 0, "{result}");
@@ -443,7 +443,7 @@ async fn direct_tool_call_rejects_a_json_text_string_as_the_argument_root() {
     local(async {
         let (refused, voted, ran): (bool, i64, i64) = policy_eval(r#"RAN, VOTED = 0, 0
             T:register("root_probe", { description = "probe", parameters = { type = "object" }, execute = function() RAN = RAN + 1 end })
-            C:on("tool/before", function(call) if call.name == "root_probe" then VOTED = VOTED + 1 end end)
+            C.cordis:get("policy"):voter("tool/before", function(call) if call.name == "root_probe" then VOTED = VOTED + 1 end end)
             local r = T:execute({ id = "1", name = "root_probe", arguments = "{}" }, {})
             return r.refused == true, VOTED, RAN"#).await;
         assert_eq!((refused, voted, ran), (true, 0, 0));

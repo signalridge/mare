@@ -39,7 +39,7 @@ async fn changed_tool_definition_still_blocks_an_approved_call() {
         let (refused, ran): (bool, bool) = eval(
             &h,
             r#"
-          C:on("tool/before", function() return { decision = "ask", reason = "review" } end)
+          C.cordis:get("policy"):voter("tool/before", function() return { decision = "ask", reason = "review" } end)
           local ran = false
           local r = T:execute({ id = "definition", name = "bash", arguments = { command = "printf old" } }, {
             approve = function(_, _, v)
@@ -346,7 +346,7 @@ async fn a_missing_writable_root_is_reported_once_by_name() {
         expose(&h);
         global(&h, "P", h.service_table("permissions").unwrap());
         // the notice waits for the first frame; a preset switch re-reads the roots without repeating it
-        exec(&h, r#"C:emit("app/ready", {})"#).await;
+        exec(&h, r#"C.cordis:get("bus"):emit("app/ready", {})"#).await;
         exec(&h, r#"P:set("read-only"); P:set("auto")"#).await;
         let mut notices = vec![];
         while let Ok(cmd) = rx.try_recv() {
@@ -519,7 +519,7 @@ async fn explicit_empty_accept_partial_keeps_fs_protect_strict() {
             N = {}
             mare.ui.connected = function() return true end
             mare.ui.notify = function(text) N[#N + 1] = tostring(text) end
-            C:emit("app/ready", {})
+            C.cordis:get("bus"):emit("app/ready", {})
             local command, args
             if mare.os == "windows" then
               command, args = "cmd.exe", { "/d", "/c", "echo ran> strict-partial-marker" }
@@ -571,7 +571,7 @@ async fn protection_partial_warns_once_on_session_start_and_no_plugin_stays_quie
               end
               return n
             end
-            C:emit("app/ready", {})
+            C.cordis:get("bus"):emit("app/ready", {})
             P:set("read-only")
             P:set("auto")
             return count()
@@ -598,7 +598,7 @@ async fn protection_partial_warns_once_on_session_start_and_no_plugin_stays_quie
             mare.ui.notify = function(text)
               if tostring(text):find("Sandbox file protection is PARTIAL", 1, true) then n = n + 1 end
             end
-            C:emit("app/ready", {})
+            C.cordis:get("bus"):emit("app/ready", {})
             return n
         "#,
         )
@@ -618,7 +618,7 @@ async fn rule_change_during_approval_rechecks_the_call_against_the_new_rule() {
         let h = host(&env, true, json!({ "network": true }), json!({ "no_session": true })).await;
         exec(&h, VOTE).await;
         let (asks, refused, decision): (i64, bool, String) = eval(&h, r#"
-            C:on("tool/before", function(call)
+            C.cordis:get("policy"):voter("tool/before", function(call)
               if call.name == "bash" then return { decision = "ask", reason = "review this command" } end
             end)
             local asks = 0

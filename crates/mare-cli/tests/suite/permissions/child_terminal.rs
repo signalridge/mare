@@ -9,7 +9,7 @@
 use super::*;
 
 /// Observers record every origin result: a pausing listener (ahead of or behind the built-in
-/// permissions listener) and a late recorder. The public `C:on` listener is the last thing the
+/// permissions listener) and a late recorder. The public `tool/approval-result` listener is the last thing the
 /// parent publishes for an approval, so it bounds the wait for "all local results delivered".
 const OBSERVE: &str = r#"
     SEEN = {}
@@ -19,7 +19,7 @@ const OBSERVE: &str = r#"
     ENTERED_TX, ENTERED_RX = mare.task.channel()
     RELEASE_TX, RELEASE_RX = mare.task.channel()
     PUBLIC_TX, PUBLIC_RX = mare.task.channel()
-    C:on("pipeline/approval-decided", function(ev)
+    C.cordis:on("pipeline/approval-decided", function(ev)
         if ev.origin then
             seen("pauser", ev)
             if PAUSE_RESULT and ev.source ~= "cancelled" then
@@ -28,12 +28,12 @@ const OBSERVE: &str = r#"
                 RELEASE_RX:recv()
             end
         end
-    end, { priority = 200 })
-    C:on("pipeline/approval-decided", function(ev)
+    end, { prepend = true })
+    C.cordis:on("pipeline/approval-decided", function(ev)
         if ev.origin then seen("recorder", ev) end
-    end, { priority = -100 })
+    end)
     PUBLIC = {}
-    C:on("tool/approval-result", function(ev)
+    C.cordis:on("tool/approval-result", function(ev)
         PUBLIC[#PUBLIC + 1] = { id = ev.child_approval_id, decision = ev.decision, source = ev.source }
         PUBLIC_TX:send(true)
     end)
@@ -119,7 +119,7 @@ async fn cancellation_before_publication_wins_with_one_cancelled_result_and_no_r
             r#"
             local asked_tx, asked_rx = mare.task.channel()
             local answer_tx, answer_rx = mare.task.channel()
-            C:on("tool/approval-host", function(call, info, verdict)
+            C.cordis:get("policy"):voter("tool/approval-host", function(call, info, verdict)
                 asked_tx:send(true)
                 answer_rx:recv()
                 return { decision = "allow", grant = "allow_amend", amendment = verdict and verdict.amendment or nil,
@@ -161,7 +161,7 @@ async fn result_published_first_is_the_only_terminal(
     exec(&h, &format!(r#"
         PAUSE_RESULT = true
         SHOWN = mare.json.null
-        C:on("tool/approval-host", function(call, info, verdict)
+        C.cordis:get("policy"):voter("tool/approval-host", function(call, info, verdict)
             local answer = {{ decision = "allow", grant = "{grant}", source = "user", human_approval = mare.crypto.random_hex(32) }}
             if answer.grant == "allow_amend" then
                 answer.amendment = verdict and verdict.amendment or nil

@@ -44,7 +44,7 @@ async fn policy_hook_timeout_denies_the_tool() {
         ]);
         let h = env.host().faux(script).no_session().build().await;
         expose(&h);
-        exec(&h, r#"C:on("tool/before", function() mare.task.sleep(600000) end, { timeout_ms = 100 })"#).await;
+        exec(&h, r#"C.cordis:get("policy"):voter("tool/before", function() mare.task.sleep(600000) end, { timeout_ms = 100 })"#).await;
         let res = h.prompt("go", json!({})).await.unwrap();
         assert!(!marker.exists(), "tool ran although its policy hook timed out");
         assert!(res.to_string().contains("timed out"), "{res}");
@@ -61,11 +61,11 @@ async fn policy_hook_error_or_invalid_vote_denies() {
         expose(&h);
         let (on_error, reason, on_invalid): (String, String, String) = eval(
             &h,
-            r#"local off = C:on("tool/before", function() error("boom") end)
-               local v1 = C:policy("tool/before", { name = "x" })
+            r#"local off = C.cordis:get("policy"):voter("tool/before", function() error("boom") end)
+               local v1 = C.cordis:get("policy"):decide("tool/before", { { name = "x" } })
                off()
-               C:on("tool/before", function() return 42 end)
-               return v1.decision, v1.reason, C:policy("tool/before", { name = "x" }).decision"#,
+               C.cordis:get("policy"):voter("tool/before", function() return 42 end)
+               return v1.decision, v1.reason, C.cordis:get("policy"):decide("tool/before", { { name = "x" } }).decision"#,
         )
         .await;
         assert_eq!((on_error.as_str(), on_invalid.as_str()), ("deny", "deny"));
@@ -85,11 +85,11 @@ async fn approval_decisions_fold_into_the_three_way_vote() {
         expose(&h);
         let (d1, g1, a1, d2, ab2): (String, String, String, String, bool) = eval(
             &h,
-            r#"local off = C:on("tool/approval", function() return { decision = "allow", grant = "allow_amend", amendment = { rule = "git push" } } end)
-               local v1 = C:policy("tool/approval", { name = "x" })
+            r#"local off = C.cordis:get("policy"):voter("tool/approval", function() return { decision = "allow", grant = "allow_amend", amendment = { rule = "git push" } } end)
+               local v1 = C.cordis:get("policy"):decide("tool/approval", { { name = "x" } })
                off()
-               C:on("tool/approval", function() return { decision = "deny", abort = true } end)
-               local v2 = C:policy("tool/approval", { name = "x" })
+               C.cordis:get("policy"):voter("tool/approval", function() return { decision = "deny", abort = true } end)
+               local v2 = C.cordis:get("policy"):decide("tool/approval", { { name = "x" } })
                return v1.decision, v1.grant, v1.amendment.rule, v2.decision, v2.abort == true"#,
         )
         .await;
@@ -120,12 +120,12 @@ async fn approval_abort_ends_the_turn_and_allow_session_runs_the_tool() {
         exec(
             &h,
             r#"RESULTS = {}
-               C:on("tool/before", function() return "ask" end)
-               C:on("tool/approval", function(call)
+               C.cordis:get("policy"):voter("tool/before", function() return "ask" end)
+               C.cordis:get("policy"):voter("tool/approval", function(call)
                    if call.arguments.command:find("one") then return { decision = "allow", grant = "allow_session" } end
                    return { decision = "deny", abort = true }
                end)
-               C:on("tool/approval-result", function(e) RESULTS[#RESULTS + 1] = e.decision end)"#,
+               C.cordis:on("tool/approval-result", function(e) RESULTS[#RESULTS + 1] = e.decision end)"#,
         )
         .await;
         let res = h.prompt("go", json!({})).await.unwrap();
@@ -151,8 +151,8 @@ async fn unknown_host_asks_net_approval_once_per_session() {
             // net/approval is the policy vote (re-run as a veto even on a cached grant);
             // net/approval-host is who answers, and that answer is cached for the session.
             r#"ASKED, OUTCOMES = {}, {}
-               C:on("net/approval-host", function(req) ASKED[#ASKED + 1] = req.host .. ":" .. req.port; return { decision = "allow", grant = "allow_session" } end)
-               C:on("net/approval-result", function(e) OUTCOMES[#OUTCOMES + 1] = e.decision end)"#,
+               C.cordis:on("net/approval-host", function(req) ASKED[#ASKED + 1] = req.host .. ":" .. req.port; return { decision = "allow", grant = "allow_session" } end)
+               C.cordis:on("net/approval-result", function(e) OUTCOMES[#OUTCOMES + 1] = e.decision end)"#,
         )
         .await;
         let proxy = mare_binding::netproxy::ProxyHandle::start_in_with_approver(
@@ -189,7 +189,7 @@ async fn net_approval_is_isolated_per_session() {
         exec(
             &h1,
             r#"ASKED = {}
-               C:on("net/approval-host", function(req)
+               C.cordis:on("net/approval-host", function(req)
                    ASKED[#ASKED + 1] = req.host .. ":" .. req.port
                    return { decision = "allow", grant = "allow_session" }
                end)"#,
@@ -198,7 +198,7 @@ async fn net_approval_is_isolated_per_session() {
         exec(
             &h2,
             r#"ASKED = {}
-               C:on("net/approval-host", function(req)
+               C.cordis:on("net/approval-host", function(req)
                    ASKED[#ASKED + 1] = req.host .. ":" .. req.port
                    return { decision = "deny" }
                end)"#,
@@ -249,9 +249,9 @@ async fn policy_stops_at_the_first_deny() {
     local(async {
         let (d, later_ran): (String, bool) = policy_eval(
             r#"LATER = false
-               C:on("tool/before", function() return "deny" end)
-               C:on("tool/before", function() LATER = true return "allow" end)
-               return C:policy("tool/before", { name = "x" }).decision, LATER"#,
+               C.cordis:get("policy"):voter("tool/before", function() return "deny" end)
+               C.cordis:get("policy"):voter("tool/before", function() LATER = true return "allow" end)
+               return C.cordis:get("policy"):decide("tool/before", { { name = "x" } }).decision, LATER"#,
         )
         .await;
         assert_eq!(d, "deny");
@@ -264,15 +264,15 @@ async fn policy_stops_at_the_first_deny() {
 async fn unknown_decisions_and_extra_fields_are_invalid_votes() {
     local(async {
         let (unknown, extra, legacy): (String, String, String) = policy_eval(
-            r#"local off = C:on("tool/before", function() return { decision = "maybe" } end)
-               local a = C:policy("tool/before", { name = "x" }).decision
+            r#"local off = C.cordis:get("policy"):voter("tool/before", function() return { decision = "maybe" } end)
+               local a = C.cordis:get("policy"):decide("tool/before", { { name = "x" } }).decision
                off()
-               off = C:on("tool/before", function() return { decision = "allow", note = "hi" } end)
-               local b = C:policy("tool/before", { name = "x" }).decision
+               off = C.cordis:get("policy"):voter("tool/before", function() return { decision = "allow", note = "hi" } end)
+               local b = C.cordis:get("policy"):decide("tool/before", { { name = "x" } }).decision
                off()
                -- approval vocabulary goes in `grant` / `abort`, never in `decision`
-               C:on("tool/before", function() return "allow_session" end)
-               return a, b, C:policy("tool/before", { name = "x" }).decision"#,
+               C.cordis:get("policy"):voter("tool/before", function() return "allow_session" end)
+               return a, b, C.cordis:get("policy"):decide("tool/before", { { name = "x" } }).decision"#,
         )
         .await;
         assert_eq!((unknown.as_str(), extra.as_str(), legacy.as_str()), ("deny", "deny", "deny"));
@@ -287,9 +287,9 @@ async fn a_stateful_policy_slot_has_one_decider() {
     local(async {
         let (d, second_ran): (String, bool) = policy_eval(
             r#"SECOND = false
-               C:on("tool/before", function() return "allow" end, { slot = "fs-observation" })
-               C:on("tool/before", function() SECOND = true return "deny" end, { slot = "fs-observation" })
-               return C:policy("tool/before", { name = "x" }).decision, SECOND"#,
+               C.cordis:get("policy"):voter("tool/before", function() return "allow" end, { slot = "fs-observation" })
+               C.cordis:get("policy"):voter("tool/before", function() SECOND = true return "deny" end, { slot = "fs-observation" })
+               return C.cordis:get("policy"):decide("tool/before", { { name = "x" } }).decision, SECOND"#,
         )
         .await;
         assert_eq!(d, "allow", "the first registered listener of the slot decides");
@@ -313,8 +313,8 @@ async fn nobody_to_answer_is_unavailable_and_recorded() {
         exec(
             &h,
             r#"RESULTS = {}
-               C:on("tool/before", function() return "ask" end)
-               C:on("tool/approval-result", function(e) RESULTS[#RESULTS + 1] = e.decision end)"#,
+               C.cordis:get("policy"):voter("tool/before", function() return "ask" end)
+               C.cordis:on("tool/approval-result", function(e) RESULTS[#RESULTS + 1] = e.decision end)"#,
         )
         .await;
         h.prompt("go", json!({})).await.unwrap();
@@ -336,8 +336,8 @@ async fn dropping_proxy_cancels_an_unanswered_network_approval() {
         let h = env.host().no_session().build().await;
         expose(&h);
         exec(&h, r#"ASKED, OUTCOMES = false, {}
-          C:on("net/approval", function() ASKED = true; mare.task.sleep(60000); return { decision = "allow", grant = "allow_session" } end, { timeout_ms = false })
-          C:on("net/approval-result", function(e) OUTCOMES[#OUTCOMES + 1] = e.decision end)"#).await;
+          C.cordis:get("policy"):voter("net/approval", function() ASKED = true; mare.task.sleep(60000); return { decision = "allow", grant = "allow_session" } end, { timeout_ms = 0 })
+          C.cordis:on("net/approval-result", function(e) OUTCOMES[#OUTCOMES + 1] = e.decision end)"#).await;
         let proxy = mare_binding::netproxy::ProxyHandle::start_in_with_approver(
             mare_binding::netproxy::NetPolicy::deny_all(),
             None,
@@ -370,12 +370,12 @@ async fn cancellation_leaves_the_approval_queue_without_waiting_for_others() {
             r#"
             local entered, ran = false, 0
             local release, wait = mare.task.channel()
-            C:on("tool/before", function() return "ask" end)
-            C:on("tool/approval", function()
+            C.cordis:get("policy"):voter("tool/before", function() return "ask" end)
+            C.cordis:get("policy"):voter("tool/approval", function()
                 entered = true
                 wait:recv()
                 return { decision = "deny" }
-            end, { timeout_ms = false })
+            end, { timeout_ms = 0 })
             T:register("approval_queue_probe", { description = "probe", parameters = { type = "object" },
                 execute = function() ran = ran + 1; return "ok" end })
             local first = mare.task.spawn(function()
@@ -415,20 +415,20 @@ async fn net_approval_needs_an_affirmative_vote_instead_of_an_observer() {
             String,
             String,
         ) = policy_eval(
-            r#"local empty = C:policy_with("net/approval", { require_explicit_approval = true }, {}).decision
-               local off = C:on("net/approval", function() return nil end)
-               local observer = C:policy_with("net/approval", { require_explicit_approval = true }, {}).decision
-               local allow = C:on("net/approval", function() return "allow" end)
-               local approved = C:policy_with("net/approval", { require_explicit_approval = true }, {}).decision
-               C:on("net/approval", function() return "deny" end)
-               local denied = C:policy_with("net/approval", { require_explicit_approval = true }, {}).decision
-               C:on("tool/before", function() return nil end)
+            r#"local empty = C.cordis:get("policy"):decide("net/approval", { {} }, { require_explicit_approval = true }).decision
+               local off = C.cordis:get("policy"):voter("net/approval", function() return nil end)
+               local observer = C.cordis:get("policy"):decide("net/approval", { {} }, { require_explicit_approval = true }).decision
+               local allow = C.cordis:get("policy"):voter("net/approval", function() return "allow" end)
+               local approved = C.cordis:get("policy"):decide("net/approval", { {} }, { require_explicit_approval = true }).decision
+               C.cordis:get("policy"):voter("net/approval", function() return "deny" end)
+               local denied = C.cordis:get("policy"):decide("net/approval", { {} }, { require_explicit_approval = true }).decision
+               C.cordis:get("policy"):voter("tool/before", function() return nil end)
                local custom_empty = C:policy_with("custom/approval", { require_explicit_approval = true }, {}).decision
                C:on("custom/approval", function() return nil end)
                local custom_observer = C:policy_with("custom/approval", { require_explicit_approval = true }, {}).decision
                C:on("custom/approval", function() return "allow" end)
                local custom_allow = C:policy_with("custom/approval", { require_explicit_approval = true }, {}).decision
-               return empty, observer, approved, denied, C:policy("tool/before", {}).decision, custom_empty, custom_observer, custom_allow"#,
+               return empty, observer, approved, denied, C.cordis:get("policy"):decide("tool/before", { {} }).decision, custom_empty, custom_observer, custom_allow"#,
         )
         .await;
         assert_eq!(
@@ -466,10 +466,10 @@ async fn revoked_shadow_tool_is_blocked_before_entering_approval() {
             copy.description = "wrapped"
             T:shadow("shadow_pre_revoke", copy)
             local bound = T:bind_declarations(T:definitions({}, { "shadow_pre_revoke" }))
-            C:on("tool/approval", function() ASKED = ASKED + 1 return { decision = "allow" } end)
+            C.cordis:get("policy"):voter("tool/approval", function() ASKED = ASKED + 1 return { decision = "allow" } end)
             local approve_cb = function() ASKED = ASKED + 1 return { decision = "allow" } end
             -- Case 1: revoked during tool/before after returning "ask"
-            local off_before = C:on("tool/before", function(call)
+            local off_before = C.cordis:get("policy"):voter("tool/before", function(call)
                 if call.name == "shadow_pre_revoke" then
                     base()
                     return "ask"

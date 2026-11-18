@@ -308,7 +308,7 @@ async fn require_cannot_load_an_unreadable_absolute_module_path() {
         let env = TestEnv::new().await;
         let plugin = env.config_dir().join("plugins/require-probe");
         std::fs::create_dir_all(plugin.join("lua")).unwrap();
-        std::fs::write(plugin.join("init.lua"), "return { name = 'require-probe', apply = function() end }").unwrap();
+        std::fs::write(plugin.join("init.lua"), "return { name = 'require-probe', cordis = true, apply = function() end }").unwrap();
         std::fs::write(plugin.join("lua/allowed.lua"), "return 'allowed'").unwrap();
         let stale = plugin.join("lua/stale.lua");
         std::fs::write(&stale, "return 'old'").unwrap();

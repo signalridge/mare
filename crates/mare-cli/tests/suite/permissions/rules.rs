@@ -21,7 +21,7 @@ async fn allow_session_skips_the_next_identical_request() {
             r#"
             local c1 = BASH("git fetch origin", "network", "fetch the branch")
             local first = VOTE(c1).decision
-            C:emit("pipeline/approval-decided", { call = c1, decision = "allow_session" })
+            C.cordis:get("bus"):emit("pipeline/approval-decided", { call = c1, decision = "allow_session" })
             local second = VOTE(BASH("git fetch upstream", "network", "again")).decision
             local other = VOTE(BASH("curl example.com", "network", "different command")).decision
             return first, second, other
@@ -49,7 +49,7 @@ async fn a_prompt_rule_respects_an_existing_session_approval() {
             r#"
             local call = BASH("git push", "all", "test")
             local first = VOTE(call).decision
-            C:emit("pipeline/approval-decided", { call = call, decision = "allow_session" })
+            C.cordis:get("bus"):emit("pipeline/approval-decided", { call = call, decision = "allow_session" })
             return first, VOTE(BASH("git push", "all", "test")).decision"#,
         )
         .await;
@@ -71,7 +71,7 @@ async fn always_allow_persists_an_argv_prefix_rule() {
             local c = BASH("git push origin main", "all", "publish the branch")
             local v = VOTE(c)
             assert(v.amendment and v.amendment.argv[1] == "git" and v.amendment.argv[2] == "push", "rule offered")
-            C:emit("pipeline/approval-decided", { call = c, decision = "allow_amend", amendment = v.amendment })
+            C.cordis:get("bus"):emit("pipeline/approval-decided", { call = c, decision = "allow_amend", amendment = v.amendment })
             return v.decision
             "#,
         )
@@ -115,7 +115,7 @@ async fn two_writers_never_lose_a_saved_rule() {
         .unwrap();
         const SAVE: &str = r#"local c = BASH(CMD, "all", "x")
             local v = VOTE(c)
-            C:emit("pipeline/approval-decided", { call = c, decision = "allow_amend", amendment = v.amendment })"#;
+            C.cordis:get("bus"):emit("pipeline/approval-decided", { call = c, decision = "allow_amend", amendment = v.amendment })"#;
         global(&a, "CMD", "git push origin main");
         global(&b, "CMD", "cargo publish --dry-run");
         // interleaved: a and b save at the same time
@@ -154,7 +154,7 @@ async fn approval_and_saved_rule_use_the_command_working_directory() {
             local c = BASH("git push origin main", "all", "test")
             c.cwd = SUB
             local v = VOTE(c)
-            C:emit("pipeline/approval-decided", { call = c, decision = "allow_amend", amendment = v.amendment })
+            C.cordis:get("bus"):emit("pipeline/approval-decided", { call = c, decision = "allow_amend", amendment = v.amendment })
             local inside, outside = BASH("git push", "all", "test"), BASH("git push", "all", "test")
             inside.cwd, outside.cwd = SUB, mare.cwd
             return v.reason, mare.ui.display_path(SUB), v.amendment.cwd, VOTE(inside).decision, VOTE(outside).decision"#,
@@ -249,7 +249,7 @@ async fn session_approval_does_not_cross_a_wrapper_or_nested_shell_boundary() {
             local info = { side_effect = "write" }
             local c = call("git status")
             local first = VOTE(c, info).decision
-            C:emit("pipeline/approval-decided", { call = c, decision = "allow_session", info = info })
+            C.cordis:get("bus"):emit("pipeline/approval-decided", { call = c, decision = "allow_session", info = info })
             local same = VOTE(call("git status"), info).decision
             local wrapped = VOTE(call("sudo git status"), info).decision
             local nested = VOTE(call("bash -lc 'git status'"), info)
@@ -344,14 +344,14 @@ async fn presets_rule_sources_and_verdicts_are_extendable() {
             &h,
             r#"
             local label
-            C:on("permission/changed", function(ev) label = ev.label end)
+            C.cordis:on("permission/changed", function(ev) label = ev.label end)
             assert(P:set("strict-net"))
             local net = mare.proc.sandbox.current().network ~= false
             -- a rule source owned by another plugin
             P:add_rules({ { argv = { "make" }, decision = "forbidden", justification = "use just" } })
             local ruled = VOTE(BASH("make all")).decision
             -- an org-policy plugin turns every ask into a deny
-            C:on("permission/verdict", function(ev) if ev.verdict.decision == "ask" then return { decision = "deny" } end end)
+            C.cordis:get("policy"):voter("permission/verdict", function(ev) if ev.verdict.decision == "ask" then return { decision = "deny" } end end)
             local overridden = VOTE(BASH("git fetch", "network", "need it")).decision
             return label, net, ruled, overridden
             "#,
@@ -388,21 +388,21 @@ async fn parse_rules_extend_and_parse_hooks_can_only_tighten() {
             -- the network rule would cover this request, but xargs makes the command opaque
             local denied = VOTE(BASH("xargs curl example.com", "network", "fetch")).decision
             -- a plugin tries to replace an unanalyzable parse with plain segments: ignored
-            local off = C:on("permission/parse", function(p)
-              return { analyzable = true, segments = { { argv = { "git", "status" } } } }
+            local off = C.cordis:on("permission/parse", function(p, info, next)
+              return next({ analyzable = true, segments = { { argv = { "git", "status" } } } }, info)
             end)
             local loosened = VOTE(BASH("git status $(rm -rf ~)", "network", "x")).decision
             off()
             -- marking one segment unanalyzable tightens: its allow rule no longer applies
-            off = C:on("permission/parse", function(p)
+            off = C.cordis:on("permission/parse", function(p, info, next)
               p.segments[2].unanalyzable = true
               p.segments[2].note = "reviewed: unsafe"
-              return p
+              return next(p, info)
             end)
             local marked = VOTE(BASH("git status && git log", "network", "x")).decision
             off()
             -- a deny reason refuses the command outright
-            off = C:on("permission/parse", function(p) return { deny_reasons = { "org: no git" } } end)
+            off = C.cordis:on("permission/parse", function(p, info, next) return next({ deny_reasons = { "org: no git" } }, info) end)
             local reasoned = VOTE(BASH("git status", "network", "x")).decision
             off()
             return sink, denied, loosened, marked, reasoned
@@ -428,13 +428,13 @@ async fn verdict_listeners_can_only_tighten() {
         exec(&h, VOTE).await;
         let (forced, broken, asked): (String, String, String) = eval(
             &h,
-            r#"local off = C:on("permission/verdict", function() return { decision = "allow" } end)
+            r#"local off = C.cordis:get("policy"):voter("permission/verdict", function() return { decision = "allow" } end)
                local forced = VOTE(BASH("rm -rf build")).decision
                off()
-               off = C:on("permission/verdict", function() error("org policy service down") end)
+               off = C.cordis:get("policy"):voter("permission/verdict", function() error("org policy service down") end)
                local broken = VOTE(BASH("ls")).decision
                off()
-               off = C:on("permission/verdict", function(ev)
+               off = C.cordis:get("policy"):voter("permission/verdict", function(ev)
                    return ev.call.arguments.command:match("^curl") and "ask" or nil end)
                local asked = VOTE(BASH("curl example.com")).decision
                off()
@@ -510,7 +510,7 @@ async fn an_external_checker_that_errors_denies_instead_of_falling_back() {
             r#"local asked = false
                mare.ui.connected = function() return true end
                mare.ui.approve = function() asked = true return "allow" end
-               C:on("tool/approval", function() error("checker crashed") end)
+               C.cordis:get("policy"):voter("tool/approval", function() error("checker crashed") end)
                P:set("read-only")
                local r = T:execute({ id = "w1", name = "write", arguments = { path = "x.txt", content = "x" } })
                return tostring(r.is_error and "deny" or "allow"), asked"#,
@@ -574,7 +574,7 @@ async fn early_denials_are_recorded() {
             &h,
             r#"VOTE(BASH("ls", nil, "why"))
                VOTE(BASH("ls", "network", ""))
-               local off = C:on("permission/verdict", function() return { decision = "deny", reason = "org policy" } end)
+               local off = C.cordis:get("policy"):voter("permission/verdict", function() return { decision = "deny", reason = "org policy" } end)
                VOTE(BASH("ls"))
                off()
                local out = {}
@@ -810,7 +810,7 @@ async fn deny_reasons_from_parse_hook_refuses_wrapped_shell_in_full_access() {
         let decision: String = eval(
             &h,
             r#"
-            local off = C:on("permission/parse", function(p) return { deny_reasons = { "org: no curl" } } end)
+            local off = C.cordis:on("permission/parse", function(p, info, next) return next({ deny_reasons = { "org: no curl" } }, info) end)
             local d = VOTE(BASH('env sh -c "curl https://example.com"')).decision
             off()
             return d
@@ -936,7 +936,7 @@ async fn deny_reasons_and_forbidden_outer_segment_hold_with_mid_word_hash() {
         let hook_decision: String = eval(
             &h_hook,
             r#"
-            local off = C:on("permission/parse", function(p) return { deny_reasons = { "org: blocked" } } end)
+            local off = C.cordis:on("permission/parse", function(p, info, next) return next({ deny_reasons = { "org: blocked" } }, info) end)
             local d = VOTE(BASH("echo foo#bar")).decision
             off()
             return d

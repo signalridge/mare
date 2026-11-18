@@ -55,7 +55,7 @@ async fn approved_scopes_are_reused_and_only_the_rest_is_asked() {
             &h,
             r#"local c = BASH("touch " .. DIR .. "/f", "write:" .. DIR, "write the report")
                local v = VOTE(c)
-               C:emit("pipeline/approval-decided", { call = c, decision = "allow_session" })
+               C.cordis:get("bus"):emit("pipeline/approval-decided", { call = c, decision = "allow_session" })
                -- inside the session-approved scope: no question
                local iv = VOTE(BASH("touch " .. DIR .. "/sub/g", "write:" .. DIR .. "/sub", "more"))
                -- a different dimension is still asked, and only that part is shown
@@ -63,7 +63,7 @@ async fn approved_scopes_are_reused_and_only_the_rest_is_asked() {
                -- the approver grants the whole network: stored is only what was requested
                local c2 = BASH("curl a.example", "network:a.example", "fetch")
                VOTE(c2)
-               C:emit("pipeline/approval-decided", { call = c2, decision = "allow_session", permissions = { network = true } })
+               C.cordis:get("bus"):emit("pipeline/approval-decided", { call = c2, decision = "allow_session", permissions = { network = true } })
                local again = VOTE(BASH("curl a.example", "network:a.example", "again"))
                -- `request` is what a question would still ask for: nothing once the scope is approved
                return v.decision, iv.decision, n.reason, again.decision,
@@ -98,10 +98,10 @@ async fn session_approvals_cover_only_the_exact_command() {
             &h,
             r#"local c = BASH("git push origin main", "all", "publish")
                VOTE(c)
-               C:emit("pipeline/approval-decided", { call = c, decision = "allow_session" })
+               C.cordis:get("bus"):emit("pipeline/approval-decided", { call = c, decision = "allow_session" })
                local w = { id = "w1", name = "web_fetch", arguments = { url = "https://a.example" } }
                local first = VOTE(w, { unconfined = true }).decision
-               C:emit("pipeline/approval-decided", { call = w, decision = "allow_session" })
+               C.cordis:get("bus"):emit("pipeline/approval-decided", { call = w, decision = "allow_session" })
                return {
                    VOTE(BASH("git push origin main", "all", "again")).decision,
                    VOTE(BASH("git push --force origin main", "all", "wider")).decision,

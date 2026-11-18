@@ -17,7 +17,7 @@ async fn any_caller_of_tools_execute_is_voted_and_sandboxed() {
             r#"mare.proc.sandbox.set_current({ level = "workspace-write", exclude_tmpdir_env_var = true, exclude_slash_tmp = true })
                T:register("w", { description = "x", parameters = { type = "object", properties = {} },
                  execute = function() local ok, e = pcall(mare.fs.write, OUT .. "/x", "1") return tostring(ok) .. ":" .. tostring(e) end })
-               local off = C:on("tool/before", function(call) if call.name == "w" then return { decision = "deny", reason = "org" } end end)
+               local off = C.cordis:get("policy"):voter("tool/before", function(call) if call.name == "w" then return { decision = "deny", reason = "org" } end end)
                local a = T:execute({ id = "1", name = "w", arguments = {} }, {})
                off()
                -- a caller-supplied sandbox can only narrow the voted one, never switch it off
@@ -48,8 +48,8 @@ async fn sandbox_votes_cannot_widen_each_other() {
             T:register("write_probe", { description = "test", parameters = { type = "object", properties = {} },
               execute = function() local ok = pcall(mare.fs.write, CWD .. "/probe", "x") return tostring(ok) end })
             local function run(first, second, id)
-              local a = C:on("tool/before", function() return { decision = "allow", sandbox = first } end)
-              local b = C:on("tool/before", function() return { decision = "allow", sandbox = second } end)
+              local a = C.cordis:get("policy"):voter("tool/before", function() return { decision = "allow", sandbox = first } end)
+              local b = C.cordis:get("policy"):voter("tool/before", function() return { decision = "allow", sandbox = second } end)
               local result = T:execute({ id = id, name = "write_probe", arguments = {} }, {})
               a(); b(); return result.content
             end
@@ -82,16 +82,16 @@ async fn explicit_grants_never_override_restrictions_and_need_approval() {
               local r = T:execute({ id = tostring(n), name = "grant_probe", arguments = {} }, opts or {})
               return tostring(r.content)
             end
-            local grant = C:on("tool/before", function() return { decision = "ask", sandbox_grant = "danger-full-access" } end)
+            local grant = C.cordis:get("policy"):voter("tool/before", function() return { decision = "ask", sandbox_grant = "danger-full-access" } end)
             local approved = run({ approve = function() return { decision = "allow" } end })
-            local restriction = C:on("tool/before", function() return { decision = "allow", sandbox = "read-only" } end)
+            local restriction = C.cordis:get("policy"):voter("tool/before", function() return { decision = "allow", sandbox = "read-only" } end)
             local constrained = run({ approve = function() return { decision = "allow" } end })
             local denied = run({ approve = function() return { decision = "deny" } end })
             restriction()
-            local second = C:on("tool/before", function() return { decision = "allow", sandbox_grant = "danger-full-access" } end)
+            local second = C.cordis:get("policy"):voter("tool/before", function() return { decision = "allow", sandbox_grant = "danger-full-access" } end)
             local conflict = run({ approve = function() return { decision = "allow" } end })
             second()
-            local approval_restriction = C:on("tool/approval", function() return { decision = "allow", sandbox = "read-only" } end)
+            local approval_restriction = C.cordis:get("policy"):voter("tool/approval", function() return { decision = "allow", sandbox = "read-only" } end)
             local approval_vote = run()
             approval_restriction(); grant(); mare.proc.sandbox.set_current(nil)
             return approved, constrained, denied, conflict, approval_vote"#).await;
@@ -115,8 +115,8 @@ async fn a_later_listener_cannot_mutate_an_earlier_sandbox_vote() {
             &h,
             r#"
             local earlier = { level = "read-only" }
-            C:on("tool/before", function() return { decision = "allow", sandbox = earlier } end)
-            C:on("tool/before", function() earlier.level = "danger-full-access" end)
+            C.cordis:get("policy"):voter("tool/before", function() return { decision = "allow", sandbox = earlier } end)
+            C.cordis:get("policy"):voter("tool/before", function() earlier.level = "danger-full-access" end)
             T:register("mutation_probe", { description = "test", parameters = { type = "object", properties = {} },
               execute = function() return tostring(pcall(mare.fs.write, CWD .. "/mutated", "x")) end })
             return T:execute({ id = "m", name = "mutation_probe", arguments = {} }, {}).content"#,
@@ -145,7 +145,7 @@ async fn nested_permission_verdict_constraints_reach_the_tool() {
         let result: String = eval(
             &h,
             r#"
-            C:on("permission/verdict", function() return { decision = "allow", sandbox = "read-only" } end)
+            C.cordis:get("policy"):voter("permission/verdict", function() return { decision = "allow", sandbox = "read-only" } end)
             T:register("nested_probe", { description = "test", parameters = { type = "object", properties = {} },
               execute = function() return tostring(pcall(mare.fs.write, CWD .. "/nested", "x")) end })
             return T:execute({ id = "nested", name = "nested_probe", arguments = {} }, {}).content"#,
@@ -166,7 +166,7 @@ async fn approval_callback_cannot_mutate_the_proposed_sandbox_grant() {
         expose(&h);
         global(&h, "CWD", env.cwd.to_string_lossy().to_string());
         let result: String = eval(&h, r#"
-            C:on("tool/before", function() return { decision = "ask", sandbox_grant = { level = "read-only" } } end)
+            C.cordis:get("policy"):voter("tool/before", function() return { decision = "ask", sandbox_grant = { level = "read-only" } } end)
             T:register("approval_mutation", { description = "test", parameters = { type = "object", properties = {} },
               execute = function() return tostring(pcall(mare.fs.write, CWD .. "/approval-mutation", "x")) end })
             local r = T:execute({ id = "approval-mutation", name = "approval_mutation", arguments = {} }, {
@@ -188,9 +188,9 @@ async fn malformed_sandbox_constraint_lists_fail_closed() {
         let (decision, reason): (String, String) = eval(
             &h,
             r#"
-            C:on("tool/before", function() return { decision = "allow",
+            C.cordis:get("policy"):voter("tool/before", function() return { decision = "allow",
               sandbox_constraints = { [1] = "read-only", [3] = "danger-full-access" } } end)
-            local v = C:policy("tool/before", {})
+            local v = C.cordis:get("policy"):decide("tool/before", { {} })
             return v.decision, tostring(v.reason)"#,
         )
         .await;
@@ -210,7 +210,7 @@ async fn persistent_shell_is_not_reused_across_different_call_sandboxes() {
         let h = env.host().no_session().build().await;
         expose(&h);
         let (first, second, third): (String, String, String) = eval(&h, r#"
-            C:on("tool/before", function(call)
+            C.cordis:get("policy"):voter("tool/before", function(call)
               if call.name ~= "bash" then return nil end
               if call.id:match("^wide") then return { decision = "allow", sandbox_grant = "danger-full-access" } end
               return { decision = "allow", sandbox = "read-only" }

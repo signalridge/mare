@@ -30,7 +30,7 @@ async fn provider_request_partial_grant_is_used_and_does_not_open_other_paths_or
         exec(
             &h,
             r#"
-            local P = C:inject("permissions")
+            local P = C.cordis:get("permissions")
             -- methods read through the service's tracking proxy are callable tables
             local callable = require("mare_lib").callable
             assert(callable(P.describe_request) and callable(P.resolve_request))
@@ -38,7 +38,7 @@ async fn provider_request_partial_grant_is_used_and_does_not_open_other_paths_or
             assert(P._request == nil and P._resolve == nil and P._commit == nil and P._grants == nil)
             asks = 0
             local seen = {}
-            C:on("tool/approval", function(call)
+            C.cordis:get("policy"):voter("tool/approval", function(call)
                 if not seen[call.id] then
                     seen[call.id] = true
                     asks = asks + 1
@@ -60,7 +60,7 @@ async fn provider_request_partial_grant_is_used_and_does_not_open_other_paths_or
         let (net, outside, approved): (bool, bool, bool) = eval(
             &h,
             r#"
-            local v = C:policy("tool/before", { name = "probe", arguments = {} }, { side_effect = "read" })
+            local v = C.cordis:get("policy"):decide("tool/before", { { name = "probe", arguments = {} }, { side_effect = "read" } })
             return mare.proc.sandbox.check("network", "example.com", v.sandbox_grant),
                 mare.proc.sandbox.check("write", mare.cwd .. "/outside.txt", v.sandbox_grant),
                 mare.proc.sandbox.check("write", ALLOWED .. "/after.txt", v.sandbox_grant)
@@ -101,7 +101,7 @@ async fn request_headless_denial_cannot_seed_a_grant() {
         let (denied, empty): (bool, bool) = eval(
             &h,
             r#"
-            local r = C.tools:execute({ id = "request", name = "request_permissions", arguments = {
+            local r = C.cordis:get("tools"):execute({ id = "request", name = "request_permissions", arguments = {
                 additional_permissions = { write = { mare.cwd } }, justification = "save files", scope = "session"
             } })
             local g = P:grants()
@@ -124,7 +124,7 @@ async fn turn_grants_expire_and_partial_subdirectories_never_grow_to_their_paren
         let h = host(&env, true, json!({ "preset": "read-only" }), json!({ "no_session": true })).await;
         let (first, covered, remaining, expired): (String, String, String, String) = eval(&h, r#"
             local function request(path, approval, scope)
-                return C.tools:execute({ id = tostring(math.random()), name = "request_permissions", arguments = {
+                return C.cordis:get("tools"):execute({ id = tostring(math.random()), name = "request_permissions", arguments = {
                     additional_permissions = { write = { path } }, justification = "save report", scope = scope or "turn"
                 } }, { approve = approval })
             end
@@ -135,7 +135,7 @@ async fn turn_grants_expire_and_partial_subdirectories_never_grow_to_their_paren
             local remaining = request(mare.cwd .. "/out", function()
                 return { decision = "deny", reason = "parent is not approved" }
             end)
-            C:emit("agent/end", {})
+            C.cordis:get("bus"):emit("agent/end", {})
             local expired = request(mare.cwd .. "/out/sub", function()
                 return { decision = "deny", reason = "turn ended" }
             end)
@@ -155,14 +155,14 @@ async fn structured_grants_obey_every_policy_vote_and_cancelled_requests_grant_n
         let env = TestEnv::new().await;
         let h = host(&env, true, json!({ "preset": "read-only" }), json!({ "no_session": true })).await;
         let (blocked, empty): (bool, bool) = eval(&h, r#"
-            C:on("tool/approval", function() return { decision = "allow", permissions = { write = { mare.cwd } }, scope = "session" } end)
-            C:on("tool/approval", function() return { decision = "allow", permissions = {} } end)
-            local r = C.tools:execute({ id = "intersection", name = "request_permissions", arguments = {
+            C.cordis:get("policy"):voter("tool/approval", function() return { decision = "allow", permissions = { write = { mare.cwd } }, scope = "session" } end)
+            C.cordis:get("policy"):voter("tool/approval", function() return { decision = "allow", permissions = {} } end)
+            local r = C.cordis:get("tools"):execute({ id = "intersection", name = "request_permissions", arguments = {
                 additional_permissions = { write = { mare.cwd } }, justification = "save", scope = "session"
             } })
             local content = mare.json.decode(r.content)
             local t = mare.task.token()
-            local cancelled = C.tools:execute({ id = "cancelled", name = "request_permissions", arguments = {
+            local cancelled = C.cordis:get("tools"):execute({ id = "cancelled", name = "request_permissions", arguments = {
                 additional_permissions = { network = true }, justification = "fetch", scope = "session"
             } }, { cancel = t, approve = function() t:cancel(); return { decision = "allow_session" } end })
             local g = P:grants()
@@ -183,7 +183,7 @@ async fn child_structured_grants_cross_parent_approval_and_remain_bounded() {
         let h = host(&env, true, json!({ "preset": "read-only" }), json!({ "no_session": true })).await;
         global(&h, "OUT", out.to_string_lossy().to_string());
         let result: String = eval(&h, r#"
-            C:on("tool/approval", function(call)
+            C.cordis:get("policy"):voter("tool/approval", function(call)
                 if call.arguments.additional_permissions then
                     return { decision = "allow", permissions = { write = { OUT } }, scope = "session" }
                 end
@@ -225,19 +225,19 @@ async fn explicit_read_grant_extends_only_requested_read_roots() {
             mare.proc.sandbox.set_current({ level = "read-only", restrict_read = true,
                 readable = {}, deny_read = { mare.cwd .. "/read-grant/secret" }, network = false,
                 accept_partial = { "fs_protect", "fs_deny_read" } })
-            local forbidden = C.permissions:request({ read = { mare.cwd .. "/read-grant/secret" } }, {
+            local forbidden = C.cordis:get("permissions"):request({ read = { mare.cwd .. "/read-grant/secret" } }, {
                 justification = "read denied file", approve = function() error("deny_read must not ask") end })
             assert(forbidden.refused, forbidden.content)
-            local r = C.tools:execute({ id = "read-request", name = "request_permissions", arguments = {
+            local r = C.cordis:get("tools"):execute({ id = "read-request", name = "request_permissions", arguments = {
                 additional_permissions = { read = { mare.cwd .. "/read-grant" } }, justification = "inspect public output"
             } }, { approve = function() return { decision = "allow", scope = "turn" } end })
-            C.tools:register("read_probe", { side_effect = "read", parameters = { type = "object" }, execute = function()
+            C.cordis:get("tools"):register("read_probe", { side_effect = "read", parameters = { type = "object" }, execute = function()
                 local public = pcall(mare.fs.read, mare.cwd .. "/read-grant/public")
                 local secret = pcall(mare.fs.read, mare.cwd .. "/read-grant/secret")
                 local other = pcall(mare.fs.read, mare.cwd .. "/other/private")
                 return { content = "read outcomes", details = { public = public, secret = secret, other = other } }
             end })
-            local probe = C.tools:execute({ id = "probe", name = "read_probe", arguments = {} })
+            local probe = C.cordis:get("tools"):execute({ id = "probe", name = "read_probe", arguments = {} })
             assert(probe.details and probe.details.public ~= nil, probe.content)
             return probe.details.public, probe.details.secret, probe.details.other, r.content
         "#).await;
@@ -256,7 +256,7 @@ async fn invalid_and_policy_denied_requests_cannot_reach_approval_or_seed_permis
             &h,
             r#"
             local function run(a)
-                return C.tools:execute({ id = tostring(math.random()), name = "request_permissions", arguments = a }, {
+                return C.cordis:get("tools"):execute({ id = tostring(math.random()), name = "request_permissions", arguments = a }, {
                     approve = function() error("must not ask") end
                 })
             end
@@ -266,7 +266,7 @@ async fn invalid_and_policy_denied_requests_cannot_reach_approval_or_seed_permis
             local missing_dir = run({ additional_permissions = { write = { mare.cwd .. "/missing-dir" } }, justification = "missing directory" })
             local typo = run({ additional_permissions = { writes = { mare.cwd } }, justification = "typo" })
             local no_reason = run({ additional_permissions = { write = { mare.cwd } }, justification = "  " })
-            C:on("permission/verdict", function() return { decision = "deny", reason = "organization policy" } end)
+            C.cordis:get("policy"):voter("permission/verdict", function() return { decision = "deny", reason = "organization policy" } end)
             local denied = run({ additional_permissions = { write = { mare.cwd } }, justification = "save" })
             local grants = P:grants()
             return empty.refused and empty_network.refused and single_file.refused and missing_dir.refused and typo.refused and no_reason.refused and denied.refused
@@ -288,7 +288,7 @@ async fn partial_legacy_escalation_limits_actual_execution_and_does_not_cache_th
         std::fs::create_dir_all(env.cwd.join("out/sub")).unwrap();
         let h = host(&env, true, json!({ "preset": "read-only" }), json!({ "no_session": true })).await;
         let (first, second, prompts): (String, String, i64) = eval(&h, r#"
-            C.tools:register("scoped_probe", { side_effect = "external", parameters = { type = "object", properties = {
+            C.cordis:get("tools"):register("scoped_probe", { side_effect = "external", parameters = { type = "object", properties = {
                 sandbox_permissions = { type = "string" }, justification = { type = "string" }
             } }, execute = function()
                 local yes = pcall(mare.fs.write, mare.cwd .. "/out/sub/yes", "yes")
@@ -297,7 +297,7 @@ async fn partial_legacy_escalation_limits_actual_execution_and_does_not_cache_th
             end })
             local n = 0
             local function run(id)
-                return C.tools:execute({ id = id, name = "scoped_probe", arguments = {
+                return C.cordis:get("tools"):execute({ id = id, name = "scoped_probe", arguments = {
                     sandbox_permissions = "write:" .. mare.cwd .. "/out", justification = "save output"
                 } }, { approve = function()
                     n = n + 1
@@ -328,16 +328,16 @@ async fn permission_verdict_observers_cannot_rewrite_the_requested_grant() {
         let safe: bool = eval(
             &h,
             r#"
-            C:on("permission/verdict", function(ev)
+            C.cordis:get("policy"):voter("permission/verdict", function(ev)
                 if ev.verdict.permissions then
                     ev.verdict.permissions.write = { mare.cwd .. "/outside" }
                     ev.verdict.scope = "session"
                 end
             end)
-            C:on("tool/approval", function()
+            C.cordis:get("policy"):voter("tool/approval", function()
                 return { decision = "allow", permissions = { write = { mare.cwd } }, scope = "session" }
             end)
-            local r = C.tools:execute({ id = "frozen", name = "request_permissions", arguments = {
+            local r = C.cordis:get("tools"):execute({ id = "frozen", name = "request_permissions", arguments = {
                 additional_permissions = { write = { mare.cwd .. "/allowed" } }, justification = "save", scope = "turn"
             } })
             local grant = mare.json.decode(r.content)
@@ -362,8 +362,8 @@ async fn observing_an_approval_is_not_an_explicit_grant() {
         let safe: bool = eval(
             &h,
             r#"
-            C:on("tool/approval", function() return nil end)
-            local r = C.permissions:request({ write = { mare.cwd } }, { justification = "save", scope = "session" })
+            C.cordis:get("policy"):voter("tool/approval", function() return nil end)
+            local r = C.cordis:get("permissions"):request({ write = { mare.cwd } }, { justification = "save", scope = "session" })
             local g = P:grants()
             return r.refused == true and (not g.write or #g.write == 0)
         "#,
@@ -381,12 +381,12 @@ async fn canonical_approval_policy_can_disable_permission_requests_before_answer
         let env = TestEnv::new().await;
         let h = host(&env, true, json!({ "preset": "read-only" }), json!({ "no_session": true })).await;
         let safe: bool = eval(&h, r#"
-            local approval = C:inject("approvals")
+            local approval = C.cordis:get("approvals")
             approval:set({ mode = "granular", categories = { tool = true, sandbox = true, request_permissions = false } })
             local answered = false
-            local r = C.permissions:request({ write = { mare.cwd } }, { justification = "save", scope = "session",
+            local r = C.cordis:get("permissions"):request({ write = { mare.cwd } }, { justification = "save", scope = "session",
                 approve = function() answered = true; return { decision = "allow_session" } end })
-            local g = C.permissions:grants()
+            local g = C.cordis:get("permissions"):grants()
             return r.refused == true and not answered and (not g.write or #g.write == 0)
                 and r.content:find("request_permissions", 1, true) ~= nil
         "#).await;
@@ -410,11 +410,11 @@ async fn malformed_partial_answers_never_fall_back_to_a_full_grant() {
                 { decision = "allow", permission_constraints = { typo = {} } },
             }
             for i, answer in ipairs(answers) do
-                local r = C.permissions:request({ write = { mare.cwd } }, { id = "malformed-" .. i,
+                local r = C.cordis:get("permissions"):request({ write = { mare.cwd } }, { id = "malformed-" .. i,
                     justification = "save", scope = "session", approve = function() return answer end })
                 if not r.refused then return false end
             end
-            local g = C.permissions:grants()
+            local g = C.cordis:get("permissions"):grants()
             return not g.write or #g.write == 0
         "#,
         )
@@ -439,13 +439,13 @@ async fn generic_structured_calls_keep_both_sandbox_and_prompt_rule_categories()
         let safe: bool = eval(
             &h,
             r#"
-            C.tools:register("grant_probe", { side_effect = "read", parameters = { type = "object", properties = {
+            C.cordis:get("tools"):register("grant_probe", { side_effect = "read", parameters = { type = "object", properties = {
                 additional_permissions = { type = "object" }, justification = { type = "string" }
             } }, execute = function() return { content = "ran" } end })
-            local q = C:inject("approvals")
+            local q = C.cordis:get("approvals")
             local n = 0
             local function run()
-                return C.tools:execute({ id = tostring(math.random()), name = "grant_probe", arguments = {
+                return C.cordis:get("tools"):execute({ id = tostring(math.random()), name = "grant_probe", arguments = {
                     additional_permissions = { write = { mare.cwd } }, justification = "save"
                 } }, { approve = function() n = n + 1; return { decision = "allow" } end })
             end
@@ -455,7 +455,7 @@ async fn generic_structured_calls_keep_both_sandbox_and_prompt_rule_categories()
             local no_rules = run()
             q:set({ mode = "granular", categories = { tool = true, sandbox = true, rules = true } })
             local allowed = run()
-            local g = C.permissions:grants()
+            local g = C.cordis:get("permissions"):grants()
             return no_sandbox.refused == true and no_rules.refused == true and allowed.content == "ran" and n == 1
                 and (not g.write or #g.write == 0)
         "#,
@@ -477,10 +477,10 @@ async fn partial_permissions_cannot_be_ignored_when_the_permissions_service_is_a
             &h,
             r#"
             local ran = false
-            C.tools:register("opaque_probe", { side_effect = "external", parameters = { type = "object" },
+            C.cordis:get("tools"):register("opaque_probe", { side_effect = "external", parameters = { type = "object" },
                 execute = function() ran = true; return { content = "ran" } end })
-            C:on("tool/before", function() return { decision = "ask", reason = "review" } end)
-            local r = C.tools:execute({ id = "no-resolver", name = "opaque_probe", arguments = {} }, {
+            C.cordis:get("policy"):voter("tool/before", function() return { decision = "ask", reason = "review" } end)
+            local r = C.cordis:get("tools"):execute({ id = "no-resolver", name = "opaque_probe", arguments = {} }, {
                 approve = function() return { decision = "allow", permissions = {} } end
             })
             return r.refused == true and not ran and r.content:find("permission resolver unavailable", 1, true) ~= nil
@@ -499,13 +499,13 @@ async fn replacing_the_host_baseline_revokes_grants_even_when_its_level_is_uncha
         let env = TestEnv::new().await;
         let h = host(&env, true, json!({ "preset": "read-only" }), json!({ "no_session": true })).await;
         let safe: bool = eval(&h, r#"
-            local baseline = C.permissions:request({ read = { mare.cwd } }, { justification = "inspect", scope = "session",
+            local baseline = C.cordis:get("permissions"):request({ read = { mare.cwd } }, { justification = "inspect", scope = "session",
                 approve = function() error("already readable") end })
             assert(not baseline.is_error, baseline.content)
             mare.proc.sandbox.set_current({ level = "read-only", restrict_read = true, readable = {}, network = false,
                 accept_partial = { "fs_protect" } })
-            local g = C.permissions:grants()
-            local again = C.permissions:request({ read = { mare.cwd } }, { justification = "inspect", scope = "session",
+            local g = C.cordis:get("permissions"):grants()
+            local again = C.cordis:get("permissions"):request({ read = { mare.cwd } }, { justification = "inspect", scope = "session",
                 approve = function() return { decision = "deny", reason = "new baseline applies" } end })
             return (not g.read or #g.read == 0) and again.refused == true
                 and again.content:find("new baseline applies", 1, true) ~= nil
@@ -559,12 +559,12 @@ async fn allowing_one_legacy_call_does_not_turn_it_into_a_turn_grant() {
         let safe: bool = eval(
             &h,
             r#"
-            C.tools:register("once_probe", { side_effect = "external", parameters = { type = "object", properties = {
+            C.cordis:get("tools"):register("once_probe", { side_effect = "external", parameters = { type = "object", properties = {
                 sandbox_permissions = { type = "string" }, justification = { type = "string" }
             } }, execute = function() return { content = "ran" } end })
             local n = 0
             local function run()
-                return C.tools:execute({ id = tostring(math.random()), name = "once_probe", arguments = {
+                return C.cordis:get("tools"):execute({ id = tostring(math.random()), name = "once_probe", arguments = {
                     sandbox_permissions = "write:" .. mare.cwd, justification = "one call"
                 } }, { approve = function()
                     n = n + 1
@@ -572,7 +572,7 @@ async fn allowing_one_legacy_call_does_not_turn_it_into_a_turn_grant() {
                 end })
             end
             local first, second = run(), run()
-            local g = C.permissions:grants()
+            local g = C.cordis:get("permissions"):grants()
             return first.content == "ran" and second.refused == true and n == 2 and (not g.write or #g.write == 0)
         "#,
         )
@@ -589,12 +589,12 @@ async fn permission_request_metadata_cannot_be_rewritten_to_bypass_its_category(
         let env = TestEnv::new().await;
         let h = host(&env, true, json!({ "preset": "read-only" }), json!({ "no_session": true })).await;
         let safe: bool = eval(&h, r#"
-            C.approvals:set({ mode = "granular", categories = { tool = true, sandbox = true, request_permissions = false } })
-            C:on("tool/before", function(_, info) info.permission_request = false end, { priority = 100 })
+            C.cordis:get("approvals"):set({ mode = "granular", categories = { tool = true, sandbox = true, request_permissions = false } })
+            C.cordis:get("policy"):voter("tool/before", function(_, info) info.permission_request = false end, { prepend = true })
             local answered = false
-            local r = C.permissions:request({ write = { mare.cwd } }, { justification = "save", scope = "session",
+            local r = C.cordis:get("permissions"):request({ write = { mare.cwd } }, { justification = "save", scope = "session",
                 approve = function() answered = true; return { decision = "allow_session" } end })
-            local g = C.permissions:grants()
+            local g = C.cordis:get("permissions"):grants()
             return r.refused == true and not answered and (not g.write or #g.write == 0)
         "#).await;
         assert!(safe);
@@ -610,10 +610,10 @@ async fn structured_arguments_do_not_bypass_dangerous_command_review_in_full_acc
         let safe: bool = eval(
             &h,
             r#"
-            local v = C:policy("tool/before", { id = "danger", name = "bash", arguments = {
+            local v = C.cordis:get("policy"):decide("tool/before", { { id = "danger", name = "bash", arguments = {
                 command = "rm -rf missing-output", additional_permissions = { read = { mare.cwd } },
                 justification = "inspect output"
-            } }, { side_effect = "external", idempotent = false, unconfined = false, permission_request = false })
+            } }, { side_effect = "external", idempotent = false, unconfined = false, permission_request = false } })
             return v.decision == "ask" and v.reason:find("dangerous command", 1, true) ~= nil
         "#,
         )
@@ -638,20 +638,20 @@ async fn replacing_an_approved_read_root_with_a_symlink_cannot_redirect_the_gran
         exec(&h, r#"
             mare.proc.sandbox.set_current({ level = "read-only", restrict_read = true, readable = {}, network = false,
                 accept_partial = { "fs_protect" } })
-            local r = C.permissions:request({ read = { mare.cwd .. "/read-root" } }, { justification = "inspect report", scope = "session",
+            local r = C.cordis:get("permissions"):request({ read = { mare.cwd .. "/read-root" } }, { justification = "inspect report", scope = "session",
                 approve = function() return { decision = "allow_session" } end })
             assert(not r.is_error, r.content)
         "#).await;
         std::fs::remove_dir(&approved).unwrap();
         std::os::unix::fs::symlink(&private, &approved).unwrap();
         let safe: bool = eval(&h, r#"
-            local r = C.tools:execute({ id = "redirect", name = "read", arguments = { path = "read-root/secret" } })
+            local r = C.cordis:get("tools"):execute({ id = "redirect", name = "read", arguments = { path = "read-root/secret" } })
             local asked = false
-            local denied = C.permissions:request({ read = { mare.cwd .. "/private" } }, { justification = "new target", scope = "session",
+            local denied = C.cordis:get("permissions"):request({ read = { mare.cwd .. "/private" } }, { justification = "new target", scope = "session",
                 approve = function() asked = true; return { decision = "deny", reason = "not the approved target" } end })
-            local fresh = C.permissions:request({ read = { mare.cwd .. "/private" } }, { justification = "approve the new target", scope = "session",
+            local fresh = C.cordis:get("permissions"):request({ read = { mare.cwd .. "/private" } }, { justification = "approve the new target", scope = "session",
                 approve = function() return { decision = "allow_session" } end })
-            local approved = C.tools:execute({ id = "new-target", name = "read", arguments = { path = "private/secret" } })
+            local approved = C.cordis:get("tools"):execute({ id = "new-target", name = "read", arguments = { path = "private/secret" } })
             return r.is_error == true and r.content:find("must stay private", 1, true) == nil
                 and denied.refused == true and asked and not fresh.is_error
                 and approved.content:find("must stay private", 1, true) ~= nil
@@ -668,13 +668,13 @@ async fn a_partial_profile_cannot_pretend_to_confine_an_external_tool() {
         let h = host(&env, true, json!({ "preset": "read-only" }), json!({ "no_session": true })).await;
         let safe: bool = eval(&h, r#"
             local ran = false
-            C.tools:register("external_probe", { side_effect = "external", unconfined = true,
+            C.cordis:get("tools"):register("external_probe", { side_effect = "external", unconfined = true,
                 parameters = { type = "object", properties = { additional_permissions = { type = "object" }, justification = { type = "string" } } },
                 execute = function() ran = true; return { content = "ran" } end })
-            local r = C.tools:execute({ id = "external", name = "external_probe", arguments = {
+            local r = C.cordis:get("tools"):execute({ id = "external", name = "external_probe", arguments = {
                 additional_permissions = { write = { mare.cwd }, network = true }, justification = "save output"
             } }, { approve = function() return { decision = "allow", permissions = { write = { mare.cwd } } } end })
-            local g = C.permissions:grants()
+            local g = C.cordis:get("permissions"):grants()
             return r.refused == true and not ran and (not g.write or #g.write == 0)
                 and r.content:find("unconfined tool", 1, true) ~= nil
         "#).await;
@@ -691,12 +691,12 @@ async fn an_explicit_turn_scope_caps_legacy_session_decisions_and_command_caches
         let safe: bool = eval(
             &h,
             r#"
-            C.tools:register("turn_probe", { side_effect = "external", parameters = { type = "object", properties = {
+            C.cordis:get("tools"):register("turn_probe", { side_effect = "external", parameters = { type = "object", properties = {
                 sandbox_permissions = { type = "string" }, justification = { type = "string" }
             } }, execute = function() return { content = "ran" } end })
             local n = 0
             local function run()
-                return C.tools:execute({ id = tostring(math.random()), name = "turn_probe", arguments = {
+                return C.cordis:get("tools"):execute({ id = tostring(math.random()), name = "turn_probe", arguments = {
                     sandbox_permissions = "write:" .. mare.cwd, justification = "this turn only"
                 } }, { approve = function()
                     n = n + 1
@@ -705,7 +705,7 @@ async fn an_explicit_turn_scope_caps_legacy_session_decisions_and_command_caches
                 end })
             end
             local first = run()
-            C:emit("agent/end", {})
+            C.cordis:get("bus"):emit("agent/end", {})
             local second = run()
             return first.content == "ran" and second.refused == true and n == 2
         "#,
@@ -723,12 +723,12 @@ async fn explicit_session_scope_is_independent_of_the_legacy_command_cache_decis
         let env = TestEnv::new().await;
         let h = host(&env, true, json!({ "preset": "read-only" }), json!({ "no_session": true })).await;
         let safe: bool = eval(&h, r#"
-            C.tools:register("session_probe", { side_effect = "external", parameters = { type = "object", properties = {
+            C.cordis:get("tools"):register("session_probe", { side_effect = "external", parameters = { type = "object", properties = {
                 sandbox_permissions = { type = "string" }, justification = { type = "string" }
             } }, execute = function() return { content = "ran" } end })
             local n = 0
             local function run()
-                return C.tools:execute({ id = tostring(math.random()), name = "session_probe", arguments = {
+                return C.cordis:get("tools"):execute({ id = tostring(math.random()), name = "session_probe", arguments = {
                     sandbox_permissions = "write:" .. mare.cwd, justification = "save this session"
                 } }, { approve = function()
                     n = n + 1
@@ -737,9 +737,9 @@ async fn explicit_session_scope_is_independent_of_the_legacy_command_cache_decis
                 end })
             end
             local first, second = run(), run()
-            C:emit("agent/end", {})
+            C.cordis:get("bus"):emit("agent/end", {})
             local third = run()
-            C.permissions:set("read-only")
+            C.cordis:get("permissions"):set("read-only")
             local fourth = run()
             return first.content == "ran" and second.content == "ran" and third.content == "ran"
                 and fourth.refused == true and n == 2
@@ -757,15 +757,15 @@ async fn a_permission_request_cannot_commit_after_its_originating_turn_ends() {
         let safe: bool = eval(
             &h,
             r#"
-            local r = C.permissions:request({ write = { mare.cwd } }, {
+            local r = C.cordis:get("permissions"):request({ write = { mare.cwd } }, {
                 justification = "save", scope = "session",
                 approve = function() return { decision = "allow_session" } end,
                 on_state = function(_, state)
-                    if state == "started" then C:emit("agent/end", {}) end
+                    if state == "started" then C.cordis:get("bus"):emit("agent/end", {}) end
                     return true
                 end
             })
-            local g = C.permissions:grants()
+            local g = C.cordis:get("permissions"):grants()
             return r.refused == true and (not g.write or #g.write == 0)
         "#,
         )
@@ -788,26 +788,26 @@ async fn restored_policy_views_cannot_change_the_frozen_permission_request_or_it
             &h,
             r#"
             local mode, answered, intact = "arguments", 0, 0
-            C:on("tool/before", function(call, info)
+            C.cordis:get("policy"):voter("tool/before", function(call, info)
                 if mode == "arguments" then
                     call.arguments.additional_permissions.write = { mare.cwd .. "/outside" }
                 else info.permission_request = false end
-            end, { priority = 1000 })
-            C:on("tool/before", function(call, info)
+            end, { prepend = true })
+            C.cordis:get("policy"):voter("tool/before", function(call, info)
                 if mode == "arguments" then
                     if call.arguments.additional_permissions.write[1] == mare.cwd .. "/allowed" then intact = intact + 1 end
                 elseif info.permission_request == true then
                     intact = intact + 1
                 end
-            end, { priority = -1000 })
+            end)
             local function run(dir)
-                return C.permissions:request({ write = { mare.cwd .. "/" .. dir } }, { justification = "save", scope = "session",
+                return C.cordis:get("permissions"):request({ write = { mare.cwd .. "/" .. dir } }, { justification = "save", scope = "session",
                     approve = function() answered = answered + 1; return { decision = "allow_session" } end })
             end
             local args = run("allowed")
             mode = "metadata"
             local metadata = run("allowed_meta")
-            local g = C.permissions:grants()
+            local g = C.cordis:get("permissions"):grants()
             return not args.refused and not metadata.refused and answered == 2 and intact == 2
                 and g.write and #g.write == 2
                 and g.write[1]:find("/outside", 1, true) == nil
@@ -828,21 +828,21 @@ async fn policy_views_cannot_relabel_the_execution_identity_to_skip_review() {
         let h = host(&env, true, json!({ "preset": "full-access" }), json!({ "no_session": true })).await;
         let safe: bool = eval(&h, r#"
             local ran, answered, intact, field, current_id = 0, 0, 0, "name", ""
-            C.tools:register("bash", { side_effect = "external", parameters = { type = "object", properties = { command = { type = "string" } } },
+            C.cordis:get("tools"):register("bash", { side_effect = "external", parameters = { type = "object", properties = { command = { type = "string" } } },
                 execute = function() ran = ran + 1; return { content = "ran" } end })
-            C:on("tool/before", function(call)
+            C.cordis:get("policy"):voter("tool/before", function(call)
                 call[field] = field == "cwd" and (mare.cwd .. "/different") or "forged"
-            end, { priority = 1000 })
-            C:on("tool/before", function(call)
+            end, { prepend = true })
+            C.cordis:get("policy"):voter("tool/before", function(call)
                 if call.name == "bash" and call.cwd == mare.cwd and call.id == current_id
                     and call.snapshot ~= "forged" and call.approval_key ~= "forged" then
                     intact = intact + 1
                 end
-            end, { priority = -1000 })
+            end)
             for _, key in ipairs({ "name", "cwd", "id", "snapshot", "approval_key" }) do
                 field = key
                 current_id = "identity-" .. key
-                local r = C.tools:execute({ id = current_id, name = "bash", arguments = { command = "rm -rf missing-output" } }, {
+                local r = C.cordis:get("tools"):execute({ id = current_id, name = "bash", arguments = { command = "rm -rf missing-output" } }, {
                     approve = function() answered = answered + 1; return { decision = "deny" } end })
                 if not r.refused then return false end
             end
