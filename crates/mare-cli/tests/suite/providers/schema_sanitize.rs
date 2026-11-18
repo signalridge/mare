@@ -620,7 +620,7 @@ async fn registered_tool_orders_nested_oneof_and_validates_runtime_args() {
             &h,
             r#"
             _G.executed_calls = 0
-            C.tools:register("ordered_union", {
+            C.cordis:get("tools"):register("ordered_union", {
                 description = "union tool with nested ordering",
                 side_effect = "read",
                 parameters = {

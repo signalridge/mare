@@ -376,7 +376,7 @@ async fn reloading_commands_does_not_pile_up_the_session_command_listeners() {
         }
         let after = h.kernel.listener_count("agent/end");
         expose(&h);
-        let new_registered: bool = eval(&h, "return C:inject('commands'):get('new') ~= nil").await;
+        let new_registered: bool = eval(&h, "return C.cordis:get('commands'):get('new') ~= nil").await;
         h.shutdown().await;
         assert_eq!(after, before, "agent/end listeners grew across 3 reloads of commands");
         assert!(new_registered, "the session commands are registered again after the reloads");

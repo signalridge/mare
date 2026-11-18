@@ -111,13 +111,13 @@ end }"#,
         let h=env.host().user_plugins().config(serde_json::json!({ "plugins": { "output": { "enabled": false } } })).no_session().build().await;
         expose(&h);
         exec(&h,r#"
-            local owner=C.session:info()
+            local owner=C.cordis:get("session"):info()
             REFS,READS,BACKING={}, {}, {}
             local png=mare.crypto.base64_decode("iVBORw0KGgoAAAANSUhEUgAAACAAAAAQCAYAAAB3AH1ZAAAAJElEQVR4nGOQ23Lp/0BihlEHjDpg1AGjDhh1wKgDRh0w0A4AALXQRkwBCanJAAAAAElFTkSuQmCC")
             local content=png..string.rep("\0",6*1024*1024-#png)
             CLOSE_PRESSURE=ui.image_resolver("pressure",function(key)
                 local ref=mare.json.decode(key)
-                assert(C.session:info().id==ref.session_id and C.session:info().generation==ref.generation)
+                assert(C.cordis:get("session"):info().id==ref.session_id and C.cordis:get("session"):info().generation==ref.generation)
                 READS[key]=(READS[key] or 0)+1
                 local bytes=assert(BACKING[ref.handle],"missing backing bytes")
                 assert(mare.crypto.sha256(bytes)==ref.sha256)
@@ -154,10 +154,10 @@ end }"#,
             -- the test's output reader (plugin test-output, below) reads these bytes
             mare._backing = BACKING
             local ref=mare.json.decode(REFS[1].key)
-            DEFAULT_IMAGE=C.ui:artifact_image({session_id=ref.session_id,handle=ref.handle,sha256=ref.sha256,width=32,height=16},
+            DEFAULT_IMAGE=C.cordis:get("ui"):artifact_image({session_id=ref.session_id,handle=ref.handle,sha256=ref.sha256,width=32,height=16},
                 {fallback=ui.Code("complete source","text")})
             DEFAULT_RESOURCE=DEFAULT_IMAGE.resource
-            assert(not pcall(function() C.ui:artifact_image({session_id="foreign",handle=ref.handle,sha256=ref.sha256,width=32,height=16}) end))
+            assert(not pcall(function() C.cordis:get("ui"):artifact_image({session_id="foreign",handle=ref.handle,sha256=ref.sha256,width=32,height=16}) end))
         "#).await;
         let value:mlua::Table=h.lua().globals().get("DEFAULT_RESOURCE").unwrap();
         let old=mare_shared::image_resource::Reference::new(value.get("resolver_id").unwrap(),value.get("key").unwrap(),32,16).unwrap();
@@ -166,7 +166,7 @@ end }"#,
         exec(&h,r#"
             local ch_tx, ch_rx = mare.task.channel()
             local unsub = C.cordis:on("session/changed", function() ch_tx:send(true) end)
-            C.session:new()
+            C.cordis:get("session"):new()
             assert(ch_rx:recv())
             unsub()
         "#).await;

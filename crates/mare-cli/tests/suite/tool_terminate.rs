@@ -12,7 +12,7 @@ fn script(calls: serde_json::Value) -> serde_json::Value {
 
 const TOOLS: &str = r#"
     for _, name in ipairs({ "finish", "plain" }) do
-        C.tools:register(name, { description = name, parameters = { type = "object", properties = {} },
+        C.cordis:get("tools"):register(name, { description = name, parameters = { type = "object", properties = {} },
             side_effect = "read", idempotent = true,
             execute = function() return { content = name, terminate = name == "finish" } end })
     end

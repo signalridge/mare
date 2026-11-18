@@ -185,9 +185,9 @@ async fn result_waterfall_observes_full_text_before_truncation() {
                 result.output_notice = "[recovery: " .. recovery.path .. "]"
                 return next(result)
             end)
-            C.tools:register("spill-contract", { description = "test", parameters = {type="object",properties={}},
+            C.cordis:get("tools"):register("spill-contract", { description = "test", parameters = {type="object",properties={}},
                 side_effect="read", idempotent=true, execute=function() return {content=body} end })
-            local r = C.tools:execute({id="spill-test", name="spill-contract", arguments={}}, {})
+            local r = C.cordis:get("tools"):execute({id="spill-test", name="spill-contract", arguments={}}, {})
             local original = mare.fs.read(recovery.path)
             mare.spill.remove(budget_owner, recovery.handle)
             return saw, original == body, r.content:find("[recovery:", 1, true) ~= nil and #r.content < 51200
@@ -217,14 +217,14 @@ async fn result_waterfall_checked_fails_closed_when_listener_throws() {
                 end
                 return next(result)
             end)
-            C.tools:register("spill-fail-closed", {
+            C.cordis:get("tools"):register("spill-fail-closed", {
                 description = "test",
                 parameters = { type = "object", properties = {} },
                 side_effect = "read",
                 idempotent = true,
                 execute = function() return { content = body } end,
             })
-            local r = C.tools:execute({ id = "spill-fail", name = "spill-fail-closed", arguments = {} }, {})
+            local r = C.cordis:get("tools"):execute({ id = "spill-fail", name = "spill-fail-closed", arguments = {} }, {})
             return r.is_error == true, tostring(r.error_code), r.content:find(secret_marker, 1, true) ~= nil
         "#,
         )
@@ -269,14 +269,14 @@ async fn result_waterfall_receives_resolved_route_without_route_snapshot() {
                 end
                 return next(result)
             end)
-            C.tools:register("route-probe-tool", {
+            C.cordis:get("tools"):register("route-probe-tool", {
                 description = "test",
                 parameters = { type = "object", properties = {} },
                 side_effect = "read",
                 idempotent = true,
                 execute = function() return { content = "ok" } end,
             })
-            local r = C.tools:execute({ id = "route-1", name = "route-probe-tool", arguments = {} }, {})
+            local r = C.cordis:get("tools"):execute({ id = "route-1", name = "route-probe-tool", arguments = {} }, {})
             assert(not r.is_error, tostring(r.content))
             return tostring(observed), tostring(resolved_gw) .. ":" .. tostring(resolved_wire)
         "#,
@@ -595,7 +595,7 @@ async fn raw_spill_handles_read_through_the_output_service_and_ui_images() {
             assert(page.bytes == BYTES and not page.more, "bytes differ")
             -- the session owner is still enforced (by mare.spill)
             assert(not pcall(output.read, output, "other-session", text.handle))
-            IMAGE = C.ui:artifact_image({ session_id = info.id, handle = bin.handle,
+            IMAGE = C.cordis:get("ui"):artifact_image({ session_id = info.id, handle = bin.handle,
                 sha256 = mare.crypto.sha256(BYTES), width = 4, height = 2 }).resource
             "#,
         )

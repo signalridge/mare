@@ -673,8 +673,8 @@ async fn abort_turn_cancels_only_the_named_active_turn() {
             local release_tx, release_rx = mare.task.channel()
             local done_tx, done_rx = mare.task.channel()
             local delivered = 0
-            C:on("agent/turn-start", function() delivered = delivered + 1 end)
-            C:on("session/commit-ready", function(ev)
+            C.cordis:on("agent/turn-start", function() delivered = delivered + 1 end)
+            C.cordis:get("policy"):voter("session/commit-ready", function(ev)
                 for _, m in ipairs(ev.messages or {}) do
                     if m._queue_id then
                         at_commit_tx:send(true)

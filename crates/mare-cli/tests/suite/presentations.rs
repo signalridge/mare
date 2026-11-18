@@ -190,7 +190,7 @@ async fn supersede_cancel_timeout_and_invalid_nodes_keep_source() {
             local late_updates = 0
             O.ui:markdown_document("old-session", "```delayed\nold\n```", {on_update=function() late_updates=late_updates+1 end})
             assert(entered_rx:recv())
-            C.session:new()
+            C.cordis:get("session"):new()
             assert(old_token:is_cancelled())
             release_tx:send(true)
             assert(done_rx:recv())

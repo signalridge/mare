@@ -18,14 +18,14 @@ async fn tool_result_listener_error_does_not_leak_raw_exception_text() {
                 end
                 return next()
             end)
-            C.tools:register("sanitize-probe", {
+            C.cordis:get("tools"):register("sanitize-probe", {
                 description = "test",
                 parameters = { type = "object", properties = {} },
                 side_effect = "read",
                 idempotent = true,
                 execute = function() return { content = "ok" } end,
             })
-            local r = C.tools:execute({ id = "sanitize-1", name = "sanitize-probe", arguments = {} }, {})
+            local r = C.cordis:get("tools"):execute({ id = "sanitize-1", name = "sanitize-probe", arguments = {} }, {})
             return r.is_error == true, tostring(r.error_code), tostring(r.content)
         "#,
         )

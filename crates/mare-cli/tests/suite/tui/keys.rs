@@ -704,8 +704,8 @@ async fn one_interrupt_reaches_every_running_participant() {
             UI:handler("submit", "first", { order = 10 }, function() claimed[#claimed + 1] = "first"; return true end)
             UI:handler("submit", "second", { order = 20 }, function() claimed[#claimed + 1] = "second"; return true end)
             local esc, line = {}, { text = "plain" }
-            C:emit("key/interrupt", esc)
-            C:emit("input/submit", line)
+            C.cordis:get("bus"):emit("key/interrupt", esc)
+            C.cordis:get("bus"):emit("input/submit", line)
             return stopped, esc.handled == true, claimed, line.handled == true"#,
         )
         .await;

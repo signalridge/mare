@@ -5,6 +5,7 @@ local variant_png =
 
 return {
 	name = "presentation-fixture",
+	cordis = true,
 	inject = { "ui", "session" },
 	apply = function(ctx)
 		local turn_ended = false
@@ -72,7 +73,11 @@ return {
 					r.cancel:wait()
 				elseif r.source:find("fence", 1, true) then
 					slow_done_rx:recv()
-				elseif r.source:find("slow", 1, true) and mare.env("PRESENTATION_WAIT_AGENT_END") and not turn_ended then
+				elseif
+					r.source:find("slow", 1, true)
+					and mare.env("PRESENTATION_WAIT_AGENT_END")
+					and not turn_ended
+				then
 					mare.task.select(function()
 						turn_rx:recv()
 						turn_tx:send(true)

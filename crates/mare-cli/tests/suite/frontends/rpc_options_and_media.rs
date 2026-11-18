@@ -281,8 +281,10 @@ fn rpc_video_capability_stays_false_when_model_flag_is_true_without_transport() 
         r#"
 return {
     name = "video-flag",
+    cordis = true,
+    inject = { "llm" },
     apply = function(ctx)
-        local llm = ctx:inject("llm")
+        local llm = ctx.llm
         if llm and llm.register_provider then
             llm:register_provider({
                 name = "vid",
