@@ -1275,20 +1275,16 @@ function M.caller_id(caller)
 	return ok and type(id) == "number" and id or nil
 end
 
---- Tie `cleanup` to the caller's fiber (batch-10 CK-3): a mare.Service method receives the caller's
---- cordis ctx; a plugin's own calls pass its legacy ctx, whose fiber ctx is `cordis`. Returns the
---- disposer to call for an early withdrawal (it ends the effect too). Without a caller (a JSON
---- caller through the bridge) `cleanup` is returned as it is.
----@param caller table|userdata|nil
+--- Tie `cleanup` to the caller's fiber (batch-10 CK-3): a mare.Service method passes the caller's
+--- cordis ctx (`self.ctx`). Returns the disposer to call for an early withdrawal (it ends the effect
+--- too). Without a caller (a JSON caller through the bridge) `cleanup` is returned as it is.
+---@param caller table|nil
 ---@param cleanup fun()
 ---@param label? string
 ---@return fun()
 function M.owned(caller, cleanup, label)
-	-- MIGRATION SCAFFOLDING (CK-3): the `rawget(caller, "cordis")` lookup serves legacy compat ctxs
-	-- only; it goes with legacy.lua at the end of CK-3, leaving `caller:effect(...)`.
-	local fiber = type(caller) == "table" and (rawget(caller, "cordis") or caller) or caller
-	if fiber ~= nil and fiber.effect then
-		local dispose = fiber:effect(function()
+	if type(caller) == "table" and caller.effect then
+		local dispose = caller:effect(function()
 			return cleanup
 		end, label)
 		return function()

@@ -31,34 +31,6 @@ pub(crate) async fn in_owner<F: std::future::Future>(owner: Option<u64>, fut: F)
     OWNER.scope(owner, fut).await
 }
 
-pub(crate) fn parse_policy_options(opts: Option<&Table>) -> mlua::Result<crate::PolicyOptions> {
-    let mut out = crate::PolicyOptions::default();
-    let Some(t) = opts else { return Ok(out) };
-    if t.metatable().is_some() {
-        return Err(mlua::Error::runtime("policy_with options table cannot have a metatable"));
-    }
-    for pair in t.pairs::<Value, Value>() {
-        let (k, v) = pair?;
-        let Value::String(key) = k else {
-            return Err(mlua::Error::runtime("policy_with options keys must be strings"));
-        };
-        match key.to_str()?.as_ref() {
-            "require_explicit_approval" => {
-                let Value::Boolean(b) = v else {
-                    return Err(mlua::Error::runtime(
-                        "policy_with option `require_explicit_approval` must be a boolean",
-                    ));
-                };
-                out.require_explicit_approval = b;
-            }
-            other => {
-                return Err(mlua::Error::runtime(format!("unknown policy_with option `{other}`")));
-            }
-        }
-    }
-    Ok(out)
-}
-
 /// Default answer time for a policy / rewrite listener that didn't set `timeout_ms` (SPEC §3.2:
 /// a listener that never answers must still end in `deny`); `policy_timeout_ms` overrides it.
 pub const DEFAULT_POLICY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
@@ -89,14 +61,9 @@ impl Kernel {
     /// An owner record (`prims.owner.open(name, origin)` and the Rust side): it attributes
     /// listeners, problems, timing and RPC registration ids to `name`: a plugin (the fiber that
     /// opened it closes it), or a Rust-side identity that is not one (an RPC connection's,
-    /// `<root>` / `root`, released by Kernel::dispose_ctx; the successor of `root_ctx` without the
-    /// Ctx userdata).
+    /// `<root>` / `root`, released by Kernel::dispose_ctx; the successor of the old root Ctx).
     pub fn open_owner(&self, name: &str, origin: &str) -> mlua::Result<u64> {
         let rank = origin_rank(origin)?;
-        let config = match self.def(name) {
-            Some(d) => Some(self.plugin_config(&d)?),
-            None => None,
-        };
         let mut st = self.st();
         let id = st.next_id;
         st.next_id += 1;
@@ -110,7 +77,6 @@ impl Kernel {
                 tasks: vec![],
                 disposed: false,
                 cancel: tokio_util::sync::CancellationToken::new(),
-                config,
                 registrations: Default::default(),
             },
         );

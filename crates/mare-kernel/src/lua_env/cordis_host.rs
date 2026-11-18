@@ -18,7 +18,7 @@
 use std::rc::Rc;
 
 use mare_shared::{authority, exec_ctx};
-use mlua::{Function, Lua, MultiValue, Table, Thread, UserData, UserDataMethods};
+use mlua::{Function, Lua, MultiValue, Table, Thread, UserData, UserDataMethods, Value};
 
 use crate::dispatch::timing::timed;
 use crate::{Kernel, KernelInner};
@@ -321,6 +321,14 @@ impl Kernel {
         lua.set_named_registry_value(KEY, booted.clone())?;
         Ok(booted)
     }
+}
+
+/// The tests' `C`: `{ cordis = <the cordis root ctx> }` (boot.lua `booted.test_ctx`). Test support
+/// only.
+pub fn test_ctx(k: &Kernel) -> mlua::Result<Value> {
+    let booted = k.cordis_boot()?;
+    let f: Function = booted.get("test_ctx")?;
+    f.call(())
 }
 
 #[cfg(test)]

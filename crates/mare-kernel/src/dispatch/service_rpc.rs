@@ -111,13 +111,11 @@ pub(crate) fn parse_options(lua: &mlua::Lua, name: &str, options: Option<Table>)
     Ok(ProvideOptions { contract, unconfined })
 }
 
-/// `(implementation, name, reader) -> is_service, receiver`: see `export_receiver`.
+/// `(implementation, name, reader) -> receiver`: see `export_receiver`.
 const EXPORT_RECEIVER: &str = r#"
 local impl, name, reader = ...
-local ok, cordis = pcall(require, "cordis")
-if not (ok and cordis.Service.is(impl)) then return false, nil end
-if reader == nil then return true, impl end
-return true, reader:get(name)
+if reader == nil then return impl end
+return reader:get(name)
 "#;
 
 impl ServiceExports {
@@ -142,7 +140,7 @@ impl ServiceExports {
             ))?;
             // pcall keeps the raised value itself (a coded table) for settle_error
             let invoke = lua
-                .load("local bind,handler,implementation,caller,arguments=...;bind();return pcall(handler,implementation,caller,arguments)")
+                .load("local bind,handler,implementation,arguments=...;bind();return pcall(handler,implementation,arguments)")
                 .into_function()?;
             methods.insert(method.clone(), ServiceMethod { spec: spec.clone(), arguments, response, handler, invoke });
         }
@@ -483,7 +481,7 @@ impl Kernel {
         }
         // checked as it was sent: a Lua caller (ctx:call_service) shaped its empty tables already
         definition.arguments.validate(&arguments).map_err(ServiceCallError::Arguments)?;
-        let (implementation, caller_argument) = self.export_receiver(name, implementation, reader, caller)?;
+        let implementation = self.export_receiver(name, implementation, reader)?;
         let arguments = mare_shared::lua::json_to_lua_lossless(self.lua(), &arguments)?;
         let context = mare_shared::exec_ctx::current(self.lua());
         let thread = Rc::new(RefCell::new(None));
@@ -499,7 +497,7 @@ impl Kernel {
             _ = cancel.cancelled() => return Err(ServiceCallError::Cancelled),
             _ = caller_cancel.cancelled() => return Err(ServiceCallError::CallerDisposed),
             _ = provider_cancel.cancelled() => return Err(ServiceCallError::Unavailable),
-            result = EXPORT_CALL.scope(RefCell::new(Some((name.to_string(), method.to_string()))), mare_shared::lua::call_async::<(bool, Value)>(self.lua(), &definition.invoke, (bind,definition.handler,implementation,caller_argument,arguments))) => result?,
+            result = EXPORT_CALL.scope(RefCell::new(Some((name.to_string(), method.to_string()))), mare_shared::lua::call_async::<(bool, Value)>(self.lua(), &definition.invoke, (bind,definition.handler,implementation,arguments))) => result?,
         };
         let result = match result {
             (true, value) => value,
@@ -522,16 +520,14 @@ impl Kernel {
         Ok(result)
     }
 
-    /// The receiver of an export call and the caller argument its adapter passes: a mare.Service
-    /// is read through `reader` (traced, `self.ctx` = the caller) and takes no caller argument;
-    /// any other provider keeps `impl.method(impl, caller, ...)`.
+    /// The receiver of an export call: the mare.Service read through `reader` (traced, `self.ctx` =
+    /// the caller), or the provider itself for a caller without a ctx.
     fn export_receiver(
         &self,
         name: &str,
         implementation: Value,
         reader: Option<Value>,
-        caller: u64,
-    ) -> Result<(Value, Value), ServiceCallError> {
+    ) -> Result<Value, ServiceCallError> {
         // compiled once per VM
         const KEY: &str = "mare.service_export_receiver";
         let lua = self.lua();
@@ -543,16 +539,10 @@ impl Kernel {
                 f
             }
         };
-        let (service, traced): (bool, Value) = receiver.call((implementation.clone(), name, reader))?;
-        if !service {
-            // a plain-table provider takes the caller argument in the old Ctx shape (step 7 deletes
-            // it with those providers)
-            return Ok((implementation, Value::UserData(crate::plugins::ctx_api::legacy_ctx(self, caller)?)));
-        }
-        match traced {
+        match receiver.call::<Value>((implementation, name, reader))? {
             // the provider is no longer visible from the caller's ctx
             Value::Nil => Err(ServiceCallError::Unavailable),
-            traced => Ok((traced, Value::Nil)),
+            traced => Ok(traced),
         }
     }
 
@@ -567,38 +557,6 @@ impl Kernel {
             .get(method)
             .filter(|definition| definition.spec.remote() && implemented(entry, method))
             .map(|definition| definition.spec.clone())
-    }
-
-    /// The guard of `method` for the provider the proxy calls: the current one, or the one a
-    /// pinned view holds (`implementation`). Nil for a service without a full contract.
-    pub(crate) fn contract_guard(&self, name: &str, method: &str, implementation: Option<Value>) -> Value {
-        let state = self.st();
-        let Some(entries) = state.services.get(name) else { return Value::Nil };
-        let entry = match &implementation {
-            // a pinned view names its registration (seq), never just its table
-            Some(Value::Integer(seq)) => {
-                entries.iter().rev().find(|e| !e.lifetime.is_cancelled() && e.seq as i64 == *seq)
-            }
-            Some(_) => None,
-            None => entries.iter().rev().find(|e| !e.lifetime.is_cancelled()),
-        };
-        // nil: no full contract (or a withdrawn pinned provider); false: a full contract that
-        // does not declare `method`; "absent": an optional method this registration does not
-        // implement (read once at registration, as JSON callers see it)
-        let Some(entry) = entry else { return Value::Nil };
-        match &entry.exports {
-            Some(exports) => match exports.guards.get(method) {
-                Some(_)
-                    if entry.contract.methods.get(method).is_some_and(|spec| spec.optional)
-                        && !implemented(entry, method) =>
-                {
-                    Value::String(self.lua().create_string("absent").expect("a short string"))
-                }
-                Some(guard) => Value::Table(guard.clone()),
-                None => Value::Boolean(false),
-            },
-            None => Value::Nil,
-        }
     }
 
     /// Would work done now be allowed to call `name.method`? Services without a full contract
@@ -704,31 +662,6 @@ impl Kernel {
             }
         }
         self.st().pending_releases.len()
-    }
-
-    /// Remove exactly one owned provide registration. An older disposer cannot remove its
-    /// replacement. Dependents close before they attach to the next provider in the stack.
-    pub async fn remove_service(&self, owner: u64, registration: u64) -> mlua::Result<bool> {
-        let exists = {
-            let state = self.st();
-            state
-                .services
-                .values()
-                .flatten()
-                .find(|entry| entry.ctx == owner && entry.seq == registration)
-                .map(|entry| {
-                    entry.lifetime.cancel();
-                    true
-                })
-                .unwrap_or(false)
-        };
-        if !exists {
-            return Ok(false);
-        }
-        for entries in self.st().services.values_mut() {
-            entries.retain(|entry| !(entry.ctx == owner && entry.seq == registration));
-        }
-        Ok(true)
     }
 }
 

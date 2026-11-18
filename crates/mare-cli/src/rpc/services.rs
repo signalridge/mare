@@ -257,12 +257,10 @@ impl RemoteMethod {
         self.arguments.validate(&arguments).map_err(|error| mlua::Error::external(E::Arguments(error)))?;
         let connection = self.connection.upgrade().ok_or_else(|| mlua::Error::external(E::CallbackDisconnected))?;
         connection.host.kernel.check_service_scope(true).map_err(mlua::Error::external)?;
-        // the caller's owner record (CK-3 step 3: an owner id): the legacy layer's compat ctx and
-        // an old Ctx view both carry it as `id` (step 7/8 delete them)
+        // the caller's owner record, by id (rpc.lua's RpcService:provide; nil: the host)
         let owner = match &caller {
             Value::Nil => None,
-            Value::Table(compat) => Some(compat.raw_get::<u64>("id")?),
-            Value::UserData(ctx) => Some(ctx.borrow::<mare_kernel::Ctx>()?.id),
+            Value::Integer(owner) => Some(*owner as u64),
             _ => return Err(mlua::Error::external(E::CallerDisposed)),
         };
         let (caller_id, caller_cancel) = match owner {

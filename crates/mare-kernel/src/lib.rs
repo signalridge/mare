@@ -10,10 +10,9 @@ use std::collections::HashMap;
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex, Weak};
 
-use mlua::{Function, Lua, LuaSerdeExt, Table, Value};
+use mlua::{Function, Lua, LuaSerdeExt, Value};
 use tokio::task::AbortHandle;
 
-use crate::dispatch::services::PRELUDE;
 use crate::dispatch::tap::{HeadlessTap, ReliableTap, Tap};
 use crate::lua_env::modules::Modules;
 
@@ -46,10 +45,10 @@ pub use dispatch::tap::{
     TapEvent,
 };
 pub use dispatch::timing::{SLOW_CALLBACK, timed};
+pub use lua_env::cordis_host::test_ctx;
 pub use lua_env::modules::set_builtin_modules;
 pub use lua_env::watchdog::install_watchdog;
 pub use plugins::ESSENTIAL_SERVICES;
-pub use plugins::ctx_api::{legacy_ctx, root_ctx, test_ctx};
 pub use plugins::overrides::OverrideRefusal;
 pub use plugins::prims::DEFAULT_POLICY_TIMEOUT;
 pub use plugins::reload::ReloadHold;
@@ -109,7 +108,6 @@ struct CtxState {
     tasks: Vec<AbortHandle>,
     disposed: bool,
     cancel: tokio_util::sync::CancellationToken,
-    config: Option<Table>,
     /// disposers kept for JSON callers of registering service methods, by registration id; the
     /// lock serializes releases of one registration (release, retry, ctx disposal)
     registrations: std::collections::BTreeMap<String, Registration>,
@@ -166,12 +164,10 @@ pub struct KernelInner {
     modules: Mutex<Modules>,
     state: Mutex<State>,
     config: Mutex<serde_json::Value>,
-    make_proxy: Function,
     /// the poisoned-session admission barrier for service methods, `(service, method)`: raises
     /// unless the session is healthy or the method is one a poisoned session still allows
-    /// (diagnostics, abort); the kernel's proxies call it, and the tree's through `prims.barrier`
+    /// (diagnostics, abort); mare.Service's method wrappers call it through `prims.barrier`
     barrier_check: Function,
-    pinned_view: Function,
     /// number of reloads in progress: tool calls wait until it drops to 0 (SPEC §3.6)
     reloading: tokio::sync::watch::Sender<u32>,
     reload_gate: Arc<tokio::sync::Mutex<()>>,
@@ -228,8 +224,6 @@ impl Kernel {
             }
             Ok(())
         })?;
-        let (make_proxy, set_resolver, pinned_view): (Function, Function, Function) =
-            lua.load(PRELUDE).set_name("@kernel/prelude").call(check.clone())?;
         // !Send by design (actor model: one thread owns the VM); Arc for Weak back-references.
         #[allow(clippy::arc_with_non_send_sync)]
         let k = Self(Arc::new(KernelInner {
@@ -246,9 +240,7 @@ impl Kernel {
                 ..Default::default()
             }),
             config: Mutex::new(config),
-            make_proxy,
             barrier_check: check,
-            pinned_view,
             reloading: tokio::sync::watch::channel(0).0,
             reload_gate: Arc::new(tokio::sync::Mutex::new(())),
             reload_generation: AtomicU64::new(0),
@@ -258,25 +250,6 @@ impl Kernel {
         }));
         k.install_searcher()?;
         k.install_globals()?;
-        // proxies look up the current provider through this on every access (SPEC §3.2)
-        let w = k.weak();
-        let wg = k.weak();
-        set_resolver.call::<()>((
-            k.lua().create_function(move |_, name: String| {
-                Ok(Self::from_weak(&w).and_then(|k| k.service(&name)).unwrap_or(Value::Nil))
-            })?,
-            k.lua().create_function(move |_, (name, method, pinned): (String, Value, Value)| {
-                let pinned = (!pinned.is_nil()).then_some(pinned);
-                Ok(match (Self::from_weak(&wg), method) {
-                    (Some(kernel), Value::String(method)) => kernel.contract_guard(&name, &method.to_str()?, pinned),
-                    // a key that is not a string is never a declared method: under a full
-                    // contract it is undeclared (false), not "no contract"
-                    (Some(kernel), _) => kernel.contract_guard(&name, "", pinned),
-                    _ => Value::Nil,
-                })
-            })?,
-            k.lua().create_function(|_, ()| Ok(mare_shared::authority::restricted()))?,
-        ))?;
         Ok(k)
     }
 
@@ -302,17 +275,6 @@ impl Kernel {
 
     pub fn config(&self) -> serde_json::Value {
         self.0.config.lock().unwrap().clone()
-    }
-}
-
-pub struct Ctx {
-    pub id: u64,
-    pub kernel: Weak<KernelInner>,
-}
-
-impl Ctx {
-    fn k(&self) -> mlua::Result<Kernel> {
-        Kernel::from_weak(&self.kernel).ok_or_else(|| mlua::Error::runtime("kernel is gone"))
     }
 }
 

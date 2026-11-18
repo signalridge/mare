@@ -7,11 +7,9 @@ use crate::Host;
 
 impl Host {
     fn resolve_service_call(&self, service: &str, method: &str, args: MultiValue) -> Result<(Function, MultiValue)> {
-        // a mare.Service (CK-3) comes back from service_proxy as it is (no caller-inserting proxy):
-        // called on the service itself, its caller is the traced ctx (ck2-interface §14.4)
-        // a plain-table provider (an RPC connection's remote service) gets no caller from the host
-        let proxy = self.kernel.service_proxy(service, Value::Nil)?;
-        let Value::Table(t) = proxy else {
+        // a mare.Service, called on the service itself: its caller is the traced ctx
+        // (ck2-interface §14.4)
+        let Some(Value::Table(t)) = self.kernel.service(service) else {
             anyhow::bail!("service `{service}` is not available");
         };
         let f: Function = t.get(method).with_context(|| format!("{service}:{method}"))?;

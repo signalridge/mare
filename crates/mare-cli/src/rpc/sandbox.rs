@@ -2,23 +2,10 @@
 use super::*;
 
 /// `sandbox.method(...)` as the connection: its cells, runs and reset are the connection's, never
-/// another connection's (a-step3 #1). A mare.Service is read through the connection's fiber
-/// (`self.ctx` = the connection, as `terminal.*`); a plain-table provider gets the connection's
-/// owner as its caller in the old Ctx shape (step 7/8).
+/// another connection's (a-step3 #1). The mare.Service is read through the connection's fiber
+/// (`self.ctx` = the connection, as `terminal.*`).
 pub(super) async fn owned_call(conn: &Rc<Conn>, method: &str, args: MultiValue) -> Result<MultiValue> {
-    let kernel = &conn.host.kernel;
-    let native = kernel.service("sandbox").is_some_and(|service| kernel.is_cordis_service(&service));
-    if native {
-        return Ok(super::tree_hooks::connection_call::<MultiValue>(conn, "sandbox", method, args).await?);
-    }
-    let caller = mare_kernel::legacy_ctx(kernel, conn.ctx_id)?;
-    let proxy = kernel.service_proxy("sandbox", Value::UserData(caller))?;
-    let Value::Table(proxy) = proxy else { anyhow::bail!("sandbox service is unavailable") };
-    let function: Function = proxy.get(method)?;
-    let mut arguments = MultiValue::new();
-    arguments.push_back(Value::Table(proxy));
-    arguments.extend(args);
-    Ok(function.call_async::<MultiValue>(arguments).await?)
+    Ok(super::tree_hooks::connection_call::<MultiValue>(conn, "sandbox", method, args).await?)
 }
 
 pub(super) async fn owned_json(conn: &Rc<Conn>, method: &str, args: Vec<J>) -> Result<J> {

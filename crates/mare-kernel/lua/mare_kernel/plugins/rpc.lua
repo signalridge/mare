@@ -238,14 +238,14 @@ function RpcService:provide(id, name, impl, options)
 		fail("inactive_ctx", "the connection is closed")
 	end
 	local prims, ids = self.prims, self.ids
-	-- the caller a remote method answers for, as the Ctx handle the RPC side resolves (caller id,
+	-- the caller a remote method answers for, as the owner id the RPC side resolves (caller id,
 	-- its lifetime): the first fiber up the chain that is a connection (its id) or a plugin row (its
-	-- owner, also while its apply runs); the host (the root, a test's root ctx) is no caller
+	-- owner, also while its apply runs); the host (the root) is no caller
 	local function caller(svc)
 		for f in calls.fibers_up(svc.ctx and svc.ctx.fiber) do
 			local owner = ids[f] or calls.owners[f]
 			if owner then
-				return prims.contracts.caller(owner)
+				return owner
 			end
 		end
 		return nil

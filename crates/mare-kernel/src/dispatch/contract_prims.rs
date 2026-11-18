@@ -1,5 +1,5 @@
-//! `prims.contracts` (CK-2 interface §7 and §10, mare-api): what the `contracts` host plugin needs
-//! from Rust. Admission and the registry half of a provide are separate so the host plugin can run
+//! `prims.contracts` (CK-2 interface §7 and §10, mare-api): what mare.Service (mare_kernel/service.lua)
+//! needs from Rust. Admission and the registry half of a provide are separate so the service can run
 //! them inside one cordis effect; `permitted` / `validate` back the public `mare.contracts.*`.
 //!
 //!   prims.contracts.admit(name, value, options?) -> handle   contract selection + admission, for
@@ -13,12 +13,8 @@
 //!                                                         (mare.Service wraps with it, §11; a
 //!                                                         registration's disposer is returned as is)
 //!   prims.contracts.full(handle) -> bool                   whether the contract is a full one (guarded)
-//!   prims.contracts.view(name, impl, seq) -> view           the guarded view of that registration
-//!                                                         (contract guards; refused once withdrawn)
 //!   prims.contracts.withdraw(owner, seq) -> bool            remove that registration (idempotent,
 //!                                                         synchronous: it runs in effect cleanups)
-//!   prims.contracts.caller(owner) -> ctx                    the caller `owner` as a Ctx: its
-//!                                                         `call_service` is `ctx:call_service`
 //!   prims.contracts.permitted(service, method) -> bool
 //!   prims.contracts.validate(service, method, value) -> true, or raises `invalid_result: ...`
 
@@ -132,26 +128,11 @@ pub(crate) fn contracts_prim(lua: &Lua, kernel: std::sync::Weak<KernelInner>) ->
     )?;
     let k = kernel.clone();
     t.set(
-        "view",
-        lua.create_function(move |_, (name, implementation, seq): (String, Table, u64)| {
-            let kernel = Kernel::from_weak(&k).ok_or_else(gone)?;
-            kernel.0.pinned_view.call::<Value>((name, implementation, seq))
-        })?,
-    )?;
-    let k = kernel.clone();
-    t.set(
         "withdraw",
         lua.create_function(move |_, (owner, seq): (u64, u64)| match Kernel::from_weak(&k) {
             Some(kernel) => Ok(kernel.withdraw_now(owner, seq)),
             None => Ok(false),
         })?,
-    )?;
-    // ctx:call_service for the transition layer: the caller `owner` as a Ctx, whose `call_service`
-    // is the JSON-shaped call by name (same arguments, access and structured errors)
-    let k = kernel.clone();
-    t.set(
-        "caller",
-        lua.create_function(move |lua, owner: u64| lua.create_userdata(crate::Ctx { id: owner, kernel: k.clone() }))?,
     )?;
     let k = kernel.clone();
     t.set(

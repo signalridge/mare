@@ -1,7 +1,6 @@
 //! Plugin definitions and their life: evaluation, the same-name override rule, dependency
-//! order, apply / dispose, hot reload, and the `ctx` userdata a plugin works through.
+//! order, apply / dispose and hot reload.
 
-pub(crate) mod ctx_api;
 mod definitions;
 mod lifecycle;
 pub(crate) mod overrides;

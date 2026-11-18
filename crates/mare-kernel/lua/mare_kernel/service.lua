@@ -24,10 +24,10 @@ return function(prims)
 	prims.contracts.base(Service)
 
 	-- the wrapper of one declared method: session barrier, guard, owner switch, implementation,
-	-- result. A poisoned session refuses the method before anything runs (prims.barrier, the check
-	-- the kernel's proxies run: agent / session / tools, diagnostics allowed)
+	-- result. A poisoned session refuses the method before anything runs (prims.barrier: agent /
+	-- session / tools, diagnostics allowed)
 	-- `live`: this instance's provision ({ alive }); a reference kept past its withdrawal is refused
-	-- (`unavailable`, as a withdrawn pinned view), even once the same class is provided again.
+	-- (`unavailable`), even once the same class is provided again.
 	-- `registration`: what the method registers is an effect on the caller's fiber, so a caller
 	-- whose context has gone away is refused before the provider runs (`inactive_ctx`, M7-1 A4)
 	local function guarded(guard, owner, impl, method, name, live, registration)

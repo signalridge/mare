@@ -1,5 +1,4 @@
--- What the service guards share (contracts.lua for plain-table providers, service.lua for
--- mare.Service): coded error values (SPEC 5.8.1: `{ code, message }`, printed "code: message") and
+-- What the service guards share (service.lua for mare.Service, rpc.lua): coded error values (SPEC 5.8.1: `{ code, message }`, printed "code: message") and
 -- the caller's fiber, to refuse a call made through a context that has gone away.
 local cordis = require("cordis")
 
@@ -18,14 +17,12 @@ function M.coded(code, message)
 	return setmetatable({ code = code, message = message }, ERROR)
 end
 
----The caller's fiber and cordis ctx, when the caller is a plugin context (a legacy compat ctx or a
----cordis ctx).
+---The caller's fiber and cordis ctx, when the caller is a cordis ctx.
 function M.caller_fiber(caller)
-	if type(caller) ~= "table" then
+	if type(caller) ~= "table" or not cordis.Context.is(caller) then
 		return nil
 	end
-	local ctx = rawget(caller, "cordis") or (cordis.Context.is(caller) and caller) or nil
-	return ctx and ctx.fiber, ctx
+	return caller.fiber, caller
 end
 
 ---The fibers from `fiber` up, nearest first, as an iterator. The walk ends at `stop` (exclusive) and

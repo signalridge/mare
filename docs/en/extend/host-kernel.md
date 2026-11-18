@@ -1,8 +1,9 @@
 # The boot fragment and the `task` host plugin
 
 `crates/mare-kernel/lua/mare_kernel/boot.lua` builds the cordis host on `mare.task` and the root
-context, uses the host plugins (`task`, `loader`), and wraps old-style plugin definitions in the
-transition layer (`legacy.lua`). Types: `types/mare/host/kernel.lua`.
+context, uses the host plugins (`task`, `loader`), and turns each plugin definition into a cordis
+component (`component.lua`: its owner record, its `lua/` directory, the apply's outcome for the
+failure and reload reports). Types: `types/mare/host/kernel.lua`.
 
 ## Primitives
 
@@ -33,12 +34,13 @@ that caller's grant to the fibers it rebuilds (CK-1 M3).
 ## `task`
 
 `ctx:after(ms, fn)`, `ctx:every(ms, fn)` and `ctx:spawn(fn, ...)` start tasks owned by the
-caller's fiber; they are aborted when it unloads. Every plugin component injects `task`.
+caller's fiber; they are aborted when it unloads. A plugin that uses them declares
+`inject = { "task" }`.
 
 ## `kernel`
 
 The contracted service `kernel` (`mare_kernel.plugins.kernel`, a `mare.Service`). It replaces the
-old Ctx methods `plugins`, `problems`, `is_builtin`, `provides`, `reload` and `reload_barrier`. The
-transition layer routes those calls here, and every plugin component injects `kernel`.
+old Ctx methods `plugins`, `problems`, `is_builtin`, `provides`, `reload` and `reload_barrier`; a
+plugin that uses it declares `inject = { "kernel" }`.
 `kernel:reload(name?)` takes the full reload path (Rust prepares the definitions, then the tree
 switches), detached from the caller, which the reload may dispose.
