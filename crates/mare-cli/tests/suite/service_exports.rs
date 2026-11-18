@@ -983,3 +983,54 @@ async fn views_of_withdrawn_registrations_are_collected() {
     })
     .await
 }
+
+/// A plugin written against the public contracts checks a service's methods the way they were
+/// always documented: `type(ctx.agent.activity) == "function"` (mare-plugins session-search). A
+/// built-in published as a mare.Service (CK-3) keeps that, read through an old-style ctx and
+/// through a native one (cordis-lua D2: a traced method that is a Lua function reads as one),
+/// and calling the methods works.
+#[tokio::test]
+async fn a_plugin_checking_public_service_methods_sees_functions() {
+    local(async {
+        let env = TestEnv::new().await;
+        let dir = env.home.path().join("config/plugins");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("contract-probe.lua"),
+            r#"return { name = "contract-probe", inject = { "agent", "output", "session", "llm" },
+              apply = function(ctx)
+                assert(type(ctx.agent.activity) == "function", "agent.activity is not a function")
+                assert(type(ctx.output.save) == "function", "output.save is not a function")
+                assert(type(ctx.session.info) == "function", "session.info is not a function")
+                assert(type(ctx.llm.current) == "function", "llm.current is not a function")
+                assert(type(ctx.agent:activity()) == "table", "agent:activity() did not answer")
+                assert(type(ctx.session:info().id) == "string", "session:info() did not answer")
+                mare.g.contract_probe = true
+              end }"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("native-contract-probe.lua"),
+            r#"return { name = "native-contract-probe", cordis = true, inject = { "agent", "output", "session", "llm" },
+              apply = function(ctx)
+                assert(type(ctx.agent.activity) == "function", "agent.activity is not a function")
+                assert(type(ctx.output.save) == "function", "output.save is not a function")
+                assert(type(ctx.session.info) == "function", "session.info is not a function")
+                assert(type(ctx.llm.current) == "function", "llm.current is not a function")
+                assert(rawequal(ctx.agent.activity, ctx.agent.activity), "a method read twice is not the same")
+                assert(type(ctx.agent:activity()) == "table", "agent:activity() did not answer")
+                assert(type(ctx.session:info().id) == "string", "session:info() did not answer")
+                mare.g.native_contract_probe = true
+              end }"#,
+        )
+        .unwrap();
+        let h = env.host().faux(json!([])).user_plugins().build().await;
+        let problems = h.kernel.problems();
+        let (started, native): (bool, bool) =
+            eval(&h, "return mare.g.contract_probe == true, mare.g.native_contract_probe == true").await;
+        h.shutdown().await;
+        assert!(started, "the old-style plugin did not start: {problems:?}");
+        assert!(native, "the native plugin did not start: {problems:?}");
+    })
+    .await
+}

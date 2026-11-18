@@ -127,8 +127,19 @@ local function traceResults(ctx, first, ...)
 end
 
 -- a traced method: calling it with the outer proxy as receiver substitutes
--- the shadow (deviation D2: the receiver is the first argument)
+-- the shadow (deviation D2: the receiver is the first argument). A plain Lua
+-- function stays a function (upstream's Proxy of a function is still
+-- `typeof === "function"`; consumers check methods with `type(m) ==
+-- "function"`); a callable table keeps its other properties through a proxy
 local function createShadowMethod(ctx, value, outer, shadow)
+  if type(value) == "function" then
+    return function(thisArg, ...)
+      if rawequal(thisArg, outer) then
+        thisArg = shadow
+      end
+      return traceResults(ctx, value(thisArg, ...))
+    end
+  end
   return proto.proxy(value, {
     apply = function(target, _, thisArg, ...)
       if rawequal(thisArg, outer) then
