@@ -1199,3 +1199,65 @@ async fn ctrl_j_inserts_newline_in_main_input() {
     })
     .await
 }
+
+#[tokio::test]
+async fn backspace_steps_back_shell_mode_on_empty_main_input() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.type_str("!!");
+        t.step().await;
+        assert_eq!(t.vt.editor_text(), "!!", "!! enters shell mode level 2");
+        assert!(t.screen().contains("!!"), "shell level 2 prompt shown:\n{}", t.screen());
+        t.key(KeyCode::Backspace, Modifiers::NONE);
+        t.step().await;
+        assert_eq!(t.vt.editor_text(), "!", "first Backspace steps back to level 1");
+        assert!(!t.screen().contains("!!") && t.screen().contains("! "), "{}", t.screen());
+        t.key(KeyCode::Backspace, Modifiers::NONE);
+        t.step().await;
+        assert_eq!(t.vt.editor_text(), "", "second Backspace exits shell mode");
+        assert!(t.screen().contains("Ask mare"), "second Backspace exits shell mode:\n{}", t.screen());
+    })
+    .await
+}
+
+#[tokio::test]
+async fn backslash_enter_continues_line_in_main_input() {
+    local(async {
+        let mut t = Term::new(json!([{ "text": "ok" }]), 80, 24).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.type_str("hello\\");
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.step().await;
+        assert_eq!(t.vt.editor_text(), "hello\n", "trailing backslash + Enter inserts newline");
+        assert_eq!(t.vt.turns_ended(), 0, "did not submit on backslash continuation");
+        t.vt.type_str("world");
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.idle().await;
+        let h = t.history();
+        assert!(h.contains("hello") && h.contains("world") && h.contains("ok"), "{h}");
+    })
+    .await
+}
+
+/// Codex `codex-rs/tui/src/bottom_pane/textarea.rs:3560-3573`: Shift+Backspace/Delete still delete,
+/// and Shift+İ still inserts cleanly in the main input.
+#[tokio::test]
+async fn shift_backspace_and_shift_delete_edit_in_main_input() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.type_str("abc");
+        t.key(KeyCode::Backspace, Modifiers::SHIFT);
+        t.step().await;
+        assert_eq!(t.vt.editor_text(), "ab", "Shift+Backspace deletes backward");
+        t.key(KeyCode::Left, Modifiers::SHIFT);
+        t.key(KeyCode::Delete, Modifiers::SHIFT);
+        t.step().await;
+        assert_eq!(t.vt.editor_text(), "a", "Shift+Left + Shift+Delete deletes forward");
+        t.key(KeyCode::Char('İ'), Modifiers::SHIFT);
+        t.step().await;
+        assert_eq!(t.vt.editor_text(), "aİ", "Turkish capital İ inserts without being dropped");
+    })
+    .await
+}

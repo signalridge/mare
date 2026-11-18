@@ -7,10 +7,10 @@ pub fn is_ctrl_c(ev: &KeyEvent) -> bool {
     ev.code == KeyCode::Char('c') && ev.modifiers.contains(Modifiers::CONTROL) && !ev.modifiers.contains(Modifiers::ALT)
 }
 
-/// Printable character without Control or Alt modifiers (Shift and Super follow `is_printable_key_name`).
+/// Printable character without Control or Alt modifiers (`Shift` and `Super` are preserved).
 pub fn printable_char(ev: &KeyEvent) -> Option<char> {
     match ev.code {
-        KeyCode::Char(c) if mare_shared::bindings::is_printable_key_name(&key_to_string(ev)) => Some(c),
+        KeyCode::Char(c) if !ev.modifiers.intersects(Modifiers::CONTROL | Modifiers::ALT) => Some(c),
         _ => None,
     }
 }
@@ -200,5 +200,14 @@ mod tests {
         assert!(matches(&k(KeyCode::Char('P'), Modifiers::CONTROL | Modifiers::SHIFT), "ctrl+shift+p"));
         assert!(!matches(&k(KeyCode::Char('t'), Modifiers::NONE), "ctrl+t"));
         assert!(matches(&k(KeyCode::Escape, Modifiers::NONE), "Escape"));
+    }
+
+    #[test]
+    fn printable_char_keeps_turkish_capital_i_and_rejects_ctrl_alt() {
+        assert_eq!(printable_char(&k(KeyCode::Char('İ'), Modifiers::NONE)), Some('İ'));
+        assert_eq!(printable_char(&k(KeyCode::Char('İ'), Modifiers::SHIFT)), Some('İ'));
+        assert_eq!(printable_char(&k(KeyCode::Char('a'), Modifiers::SUPER)), Some('a'));
+        assert_eq!(printable_char(&k(KeyCode::Char('a'), Modifiers::CONTROL)), None);
+        assert_eq!(printable_char(&k(KeyCode::Char('a'), Modifiers::ALT)), None);
     }
 }

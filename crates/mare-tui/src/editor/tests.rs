@@ -463,3 +463,165 @@ fn kill_yank_preserves_element_id_and_undo_or_yank_across_submit_keeps_paste_con
     e2.handle_key(ctrl('y'));
     assert_eq!(e2.text(), big);
 }
+
+/// Exhaustive branch equivalence against `39f372c8:crates/mare-tui/src/editor/keymap.rs`
+/// (`handle_key` match vs `DEFAULT_TEXT_KEYS` + `apply` + `enter` + `insert_char`), plus the two
+/// intentional refinements (`Ctrl+H` shell-step; `DeleteForward` declining on empty input).
+/// Reference: Codex `codex-rs/tui/src/bottom_pane/textarea.rs:3560-3573`.
+#[test]
+fn handle_key_and_default_text_keys_cover_all_legacy_branches() {
+    let ev = |code: KeyCode, m: Modifiers| KeyEvent::new(code, m);
+    let release = KeyEvent { kind: KeyEventKind::Release, ..key(KeyCode::Char('a')) };
+
+    // 1. Key release -> None
+    let mut e = Editor::new();
+    assert_eq!(e.handle_key(release), EditorAction::None);
+
+    // 2. Enter variants: Shift+Enter, Alt+Enter, Alt+Shift+Enter, Ctrl+J, Enter backslash-continuation, plain Enter, Ctrl+Enter
+    for m in [Modifiers::SHIFT, Modifiers::ALT, Modifiers::ALT | Modifiers::SHIFT] {
+        let mut e = Editor::new();
+        typ(&mut e, "a");
+        assert_eq!(e.handle_key(ev(KeyCode::Enter, m)), EditorAction::Changed);
+        assert_eq!(e.raw_text(), "a\n");
+    }
+    {
+        let mut e = Editor::new();
+        typ(&mut e, "a");
+        assert_eq!(e.handle_key(ctrl('j')), EditorAction::Changed);
+        assert_eq!(e.raw_text(), "a\n");
+        e.handle_key(ev(KeyCode::Char('\\'), Modifiers::NONE));
+        assert_eq!(e.handle_key(key(KeyCode::Enter)), EditorAction::Changed);
+        assert_eq!(e.raw_text(), "a\n\n");
+        assert_eq!(e.handle_key(key(KeyCode::Enter)), EditorAction::Submit("a\n\n".into()));
+        assert_eq!(e.handle_key(ev(KeyCode::Enter, Modifiers::CONTROL)), EditorAction::Unhandled);
+    }
+
+    // 3. Word/char/line/vertical motions including Shift & Ctrl modifiers
+    {
+        let mut e = Editor::new();
+        typ(&mut e, "one two three");
+        assert_eq!(e.handle_key(ev(KeyCode::Left, Modifiers::CONTROL)), EditorAction::None);
+        assert_eq!(e.cursor().1, "one two ".len());
+        assert_eq!(e.handle_key(ev(KeyCode::Left, Modifiers::ALT)), EditorAction::None);
+        assert_eq!(e.cursor().1, "one ".len());
+        assert_eq!(e.handle_key(alt(KeyCode::Char('b'))), EditorAction::None);
+        assert_eq!(e.cursor().1, 0);
+        assert_eq!(e.handle_key(ev(KeyCode::Right, Modifiers::CONTROL)), EditorAction::None);
+        assert_eq!(e.cursor().1, "one".len());
+        assert_eq!(e.handle_key(ev(KeyCode::Right, Modifiers::ALT)), EditorAction::None);
+        assert_eq!(e.cursor().1, "one two".len());
+        assert_eq!(e.handle_key(alt(KeyCode::Char('f'))), EditorAction::None);
+        assert_eq!(e.cursor().1, "one two three".len());
+
+        // Plain, Shift, and Ctrl+B/F char movement
+        assert_eq!(e.handle_key(key(KeyCode::Left)), EditorAction::None);
+        assert_eq!(e.handle_key(ev(KeyCode::Left, Modifiers::SHIFT)), EditorAction::None);
+        assert_eq!(e.handle_key(ctrl('b')), EditorAction::None);
+        assert_eq!(e.cursor().1, "one two th".len());
+        assert_eq!(e.handle_key(key(KeyCode::Right)), EditorAction::None);
+        assert_eq!(e.handle_key(ev(KeyCode::Right, Modifiers::SHIFT)), EditorAction::None);
+        assert_eq!(e.handle_key(ctrl('f')), EditorAction::None);
+        assert_eq!(e.cursor().1, "one two three".len());
+
+        // Home / End (plain, Shift, Ctrl) & Ctrl+A / Ctrl+E
+        for hk in
+            [key(KeyCode::Home), ev(KeyCode::Home, Modifiers::SHIFT), ev(KeyCode::Home, Modifiers::CONTROL), ctrl('a')]
+        {
+            e.col = 5;
+            assert_eq!(e.handle_key(hk), EditorAction::None);
+            assert_eq!(e.cursor().1, 0);
+        }
+        for ek in
+            [key(KeyCode::End), ev(KeyCode::End, Modifiers::SHIFT), ev(KeyCode::End, Modifiers::CONTROL), ctrl('e')]
+        {
+            e.col = 0;
+            assert_eq!(e.handle_key(ek), EditorAction::None);
+            assert_eq!(e.cursor().1, "one two three".len());
+        }
+    }
+
+    // 4. Vertical Up/Down (plain, Shift, Ctrl+P/N)
+    {
+        let mut e = Editor::new();
+        for k in [key(KeyCode::Up), ev(KeyCode::Up, Modifiers::SHIFT), ctrl('p')] {
+            assert_eq!(e.handle_key(k), EditorAction::HistoryPrev);
+        }
+        for k in [key(KeyCode::Down), ev(KeyCode::Down, Modifiers::SHIFT), ctrl('n')] {
+            assert_eq!(e.handle_key(k), EditorAction::HistoryNext);
+        }
+        typ(&mut e, "top\nbot");
+        assert_eq!(e.handle_key(ev(KeyCode::Up, Modifiers::SHIFT)), EditorAction::None);
+        assert_eq!(e.cursor().0, 0);
+        assert_eq!(e.handle_key(ev(KeyCode::Down, Modifiers::SHIFT)), EditorAction::None);
+        assert_eq!(e.cursor().0, 1);
+        assert_eq!(e.handle_key(ctrl('p')), EditorAction::None);
+        assert_eq!(e.cursor().0, 0);
+        assert_eq!(e.handle_key(ctrl('n')), EditorAction::None);
+        assert_eq!(e.cursor().0, 1);
+    }
+
+    // 5. Backspace / Shift+Backspace / Ctrl+H (including shell-mode step back) & word deletes
+    {
+        let mut e = Editor::new();
+        e.enable_shell_mode();
+        assert_eq!(e.handle_key(key(KeyCode::Char('!'))), EditorAction::Changed);
+        assert_eq!(e.handle_key(key(KeyCode::Char('!'))), EditorAction::Changed);
+        assert_eq!(e.shell_level(), 2);
+        assert_eq!(e.handle_key(ev(KeyCode::Backspace, Modifiers::SHIFT)), EditorAction::Changed);
+        assert_eq!(e.shell_level(), 1);
+        // Intentional fix: Ctrl+H shares DeleteBack shell-level step.
+        assert_eq!(e.handle_key(ctrl('h')), EditorAction::Changed);
+        assert_eq!(e.shell_level(), 0);
+
+        // Codex textarea.rs:3560-3573: Shift+Backspace and Shift+Delete delete single graphemes
+        let mut e = Editor::new();
+        typ(&mut e, "abc");
+        e.handle_key(key(KeyCode::Left));
+        assert_eq!(e.handle_key(ev(KeyCode::Backspace, Modifiers::SHIFT)), EditorAction::Changed);
+        assert_eq!(e.raw_text(), "ac");
+        e.handle_key(key(KeyCode::Left));
+        assert_eq!(e.handle_key(ev(KeyCode::Delete, Modifiers::SHIFT)), EditorAction::Changed);
+        assert_eq!(e.raw_text(), "c");
+
+        let mut e = Editor::new();
+        typ(&mut e, "one two three four");
+        assert_eq!(e.handle_key(ev(KeyCode::Backspace, Modifiers::CONTROL)), EditorAction::Changed);
+        assert_eq!(e.handle_key(ev(KeyCode::Backspace, Modifiers::ALT)), EditorAction::Changed);
+        assert_eq!(e.handle_key(ctrl('w')), EditorAction::Changed);
+        assert_eq!(e.raw_text(), "one ");
+        e.col = 0;
+        assert_eq!(e.handle_key(ev(KeyCode::Delete, Modifiers::CONTROL)), EditorAction::Changed);
+        assert_eq!(e.raw_text(), " ");
+        typ(&mut e, "foo bar");
+        e.col = 0;
+        assert_eq!(e.handle_key(ev(KeyCode::Delete, Modifiers::ALT)), EditorAction::Changed);
+        assert_eq!(e.handle_key(alt(KeyCode::Char('d'))), EditorAction::Changed);
+        assert_eq!(e.raw_text(), " ");
+
+        // Ctrl+D & DeleteForward on empty -> Unhandled (decline), non-empty -> deletes forward
+        let mut empty = Editor::new();
+        assert_eq!(empty.handle_key(ctrl('d')), EditorAction::Unhandled);
+        assert_eq!(empty.handle_key(key(KeyCode::Delete)), EditorAction::Unhandled);
+    }
+
+    // 6. Kill/yank/undo & Turkish capital İ
+    {
+        let mut e = Editor::new();
+        typ(&mut e, "alpha beta");
+        e.col = 6;
+        assert_eq!(e.handle_key(ctrl('k')), EditorAction::Changed);
+        assert_eq!(e.raw_text(), "alpha ");
+        e.handle_key(key(KeyCode::Left));
+        e.col = 6;
+        assert_eq!(e.handle_key(ctrl('u')), EditorAction::Changed);
+        assert_eq!(e.raw_text(), "");
+        assert_eq!(e.handle_key(ctrl('y')), EditorAction::Changed);
+        assert_eq!(e.raw_text(), "alpha ");
+        assert_eq!(e.handle_key(alt(KeyCode::Char('y'))), EditorAction::Changed);
+        assert_eq!(e.raw_text(), "beta");
+        assert_eq!(e.handle_key(ctrl('z')), EditorAction::Changed);
+        assert_eq!(e.raw_text(), "");
+        assert_eq!(e.handle_key(ev(KeyCode::Char('İ'), Modifiers::NONE)), EditorAction::Changed);
+        assert_eq!(e.raw_text(), "İ");
+    }
+}
