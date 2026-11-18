@@ -244,6 +244,30 @@ async fn a_deferred_plugins_service_is_waited_for_not_missing() {
     .await
 }
 
+/// The confined and ephemeral entries (a host query under the session's sandbox / read-only) wait
+/// for a deferred plugin's service like `call_service` does.
+#[tokio::test]
+async fn the_confined_and_ephemeral_service_calls_wait_for_a_deferred_service() {
+    for confined in [true, false] {
+        local(async {
+            let env = TestEnv::new().await;
+            write_plugin(&env, "lazysvc", LAZY_SVC);
+            let h = host(&env).await;
+            let out = if confined {
+                h.call_service_confined("lazysvc", "ping", mlua::MultiValue::new()).await
+            } else {
+                h.call_service_ephemeral("lazysvc", "ping", mlua::MultiValue::new()).await
+            };
+            h.shutdown().await;
+            let out =
+                out.unwrap_or_else(|e| panic!("confined={confined}: the deferred service must be waited for: {e}"));
+            let v: String = mlua::FromLuaMulti::from_lua_multi(out, &mlua::Lua::new()).unwrap();
+            assert_eq!(v, "pong", "confined={confined}");
+        })
+        .await
+    }
+}
+
 #[tokio::test]
 async fn a_deferred_plugins_command_is_waited_for_not_unknown() {
     local(async {
