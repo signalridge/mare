@@ -409,6 +409,7 @@ fn approval_requested_precedes_the_wait_and_resolved_carries_the_same_id() {
     let mut requested_data: Option<Value> = None;
     let mut resolved_data: Option<Value> = None;
     let mut ask_call_id: Option<String> = None;
+    let mut ask_approval_id: Option<String> = None;
     loop {
         let m = next("approval lifecycle", Duration::from_secs(15));
         if m.get("method").and_then(|v| v.as_str()) == Some("event") {
@@ -432,6 +433,7 @@ fn approval_requested_precedes_the_wait_and_resolved_carries_the_same_id() {
                 "approval/requested must precede the approval.request callback (order={order:?})"
             );
             ask_call_id = m["params"]["callId"].as_str().map(str::to_string);
+            ask_approval_id = m["params"]["approvalId"].as_str().map(str::to_string);
             // Answer late (after observing requested -> callback).
             send(&mut input, json!({"jsonrpc":"2.0", "id":m["id"], "result":{"decision":"allow"}}));
         }
@@ -445,6 +447,7 @@ fn approval_requested_precedes_the_wait_and_resolved_carries_the_same_id() {
     let res = resolved_data.expect("approval/resolved event");
     let approval_id = req["approval_id"].as_str().expect("requested approval_id");
     assert!(!approval_id.is_empty());
+    assert_eq!(ask_approval_id.as_deref(), Some(approval_id));
     assert_eq!(req["category"], "tool");
     assert_eq!(req["call_id"], ask_call_id.as_deref().unwrap());
     assert_eq!(res["approval_id"], approval_id);

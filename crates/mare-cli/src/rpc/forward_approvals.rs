@@ -88,6 +88,12 @@ fn subscribe_approvals(conn: &Rc<Conn>) -> mlua::Result<()> {
                 let mut a = projected.json_args;
                 a.resize(3, J::Null);
                 let s = |v: &J, k: &str| v.get(k).and_then(|x| x.as_str()).map(str::to_string);
+                let approval_id = a[0]
+                    .get("approval_binding")
+                    .and_then(|binding| binding.get("request"))
+                    .and_then(|id| id.as_str())
+                    .filter(|id| !id.is_empty())
+                    .map(str::to_string);
                 let params = if kind == "tool" {
                     // (call, info, verdict)
                     let (call, info, verdict) = (&a[0], &a[1], &a[2]);
@@ -120,6 +126,7 @@ fn subscribe_approvals(conn: &Rc<Conn>) -> mlua::Result<()> {
                     };
                     proto::ApprovalRequestParams {
                         kind: kind.into(),
+                        approval_id,
                         call_id: s(call, "id"),
                         tool: s(call, "name"),
                         command: s(&args, "command"),
@@ -143,6 +150,7 @@ fn subscribe_approvals(conn: &Rc<Conn>) -> mlua::Result<()> {
                     };
                     proto::ApprovalRequestParams {
                         kind: kind.into(),
+                        approval_id,
                         host,
                         cwd: conn.host.cwd.to_string_lossy().into(),
                         reason: s(req, "reason"),

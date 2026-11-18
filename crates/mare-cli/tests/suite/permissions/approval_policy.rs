@@ -2729,3 +2729,177 @@ async fn failed_approval_record_write_fails_approval() {
     })
     .await
 }
+
+/// An internal `assert` failure in `pipeline_guard` after `approval/requested` must still emit
+/// a paired `approval/resolved` (`decision = "deny"`, `source = "error"`) and refuse execution.
+#[tokio::test]
+async fn pipeline_guard_assert_still_emits_paired_approval_resolved() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(&env, true, json!({"preset":"full-access"}), json!({})).await;
+        exec(&h, SETUP).await;
+        let out: mlua::Value = eval(
+            &h,
+            r#"
+            local requested, resolved = {}, {}
+            local unconf_ran = 0
+            T:register("unconf_assert", {
+                description = "unconfined assert test",
+                unconfined = true,
+                parameters = { type = "object" },
+                execute = function() unconf_ran = unconf_ran + 1; return { content = "ok" } end,
+            })
+            C.cordis:get("policy"):voter("tool/before", function(call)
+                if call.name == "unconf_assert" then return { decision = "ask", reason = "test" } end
+            end)
+            C.cordis:on("approval/requested", function(ev) requested[#requested + 1] = ev end)
+            C.cordis:on("approval/resolved", function(ev) resolved[#resolved + 1] = ev end)
+            local r = EXECUTE({id="assert-call", name="unconf_assert", arguments={}}, {
+                approve = function()
+                    return { decision = "allow", permissions = { read = { mare.cwd } } }
+                end,
+            })
+            return { refused = r.refused == true, ran = unconf_ran, content = tostring(r.content), requested = requested, resolved = resolved }
+        "#,
+        )
+        .await;
+        let out = mare_shared::lua::lua_to_json(h.lua(), out).unwrap();
+        assert_eq!(out["refused"], true, "assert failure must refuse execution: {out}");
+        assert_eq!(out["ran"], 0);
+        let reqs = out["requested"].as_array().expect("requested");
+        let ress = out["resolved"].as_array().expect("resolved");
+        assert_eq!(reqs.len(), 1, "expected 1 requested: {out}");
+        assert_eq!(ress.len(), 1, "expected 1 resolved: {out}");
+        assert_eq!(ress[0]["approval_id"], reqs[0]["approval_id"]);
+        assert_eq!(ress[0]["call_id"], "assert-call");
+        assert_eq!(ress[0]["result"]["decision"], "deny");
+        assert_eq!(ress[0]["result"]["source"], "error");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// A failed `approval/resolved` record write on the default `emit_resolved = true` path (e.g.
+/// `mcp_elicitation`) still emits `approval/resolved` (`decision = "deny"`, `source = "error"`)
+/// before propagating the persistence error.
+#[tokio::test]
+async fn default_emit_path_resolved_record_failure_still_emits_denied_resolved() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(&env, true, json!({"preset":"full-access"}), json!({})).await;
+        exec(&h, SETUP).await;
+        let out: mlua::Value = eval(
+            &h,
+            r#"
+            local requested, resolved = {}, {}
+            C.cordis:on("approval/requested", function(ev) requested[#requested + 1] = ev end)
+            C.cordis:on("approval/resolved", function(ev) resolved[#resolved + 1] = ev end)
+            local orig_record = S.record
+            S.record = function(self, kind, data, opts)
+                if kind == "approval/resolved" then
+                    return nil, "injected resolved write failure"
+                end
+                return orig_record(self, kind, data, opts)
+            end
+            local ok, err = pcall(function()
+                return Q:request("mcp_elicitation", { server = "srv" }, function()
+                    return { decision = "ask" }
+                end, function()
+                    return { decision = "allow" }
+                end)
+            end)
+            return { ok = ok, err = tostring(err), requested = requested, resolved = resolved }
+        "#,
+        )
+        .await;
+        let out = mare_shared::lua::lua_to_json(h.lua(), out).unwrap();
+        assert_eq!(out["ok"], false, "resolved record write failure must error: {out}");
+        let reqs = out["requested"].as_array().expect("requested");
+        let ress = out["resolved"].as_array().expect("resolved");
+        assert_eq!(reqs.len(), 1, "expected 1 requested: {out}");
+        assert_eq!(ress.len(), 1, "expected 1 resolved: {out}");
+        assert_eq!(ress[0]["approval_id"], reqs[0]["approval_id"]);
+        assert_eq!(reqs[0]["category"], "mcp_elicitation");
+        assert_eq!(ress[0]["result"]["decision"], "deny");
+        assert_eq!(ress[0]["result"]["source"], "error");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Hard-cancelling a suspended Lua approval task (`task:cancel()`) pairs the already-emitted
+/// `approval/requested` with a fallback `approval/resolved` (`decision = "deny"`,
+/// `source = "cancelled"`, `outcome = "cancelled"`) on both `approvals:request` and `pipeline_guard`.
+#[tokio::test]
+async fn hard_cancelled_lua_task_emits_paired_cancelled_resolved() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(&env, true, json!({"preset":"full-access"}), json!({})).await;
+        exec(&h, SETUP).await;
+        let out: mlua::Value = eval(
+            &h,
+            r#"
+            local function run_hard_cancel(fn_to_run)
+                local requested, resolved = {}, {}
+                local entered_tx, entered_rx = mare.task.channel()
+                local gate_tx, gate_rx = mare.task.channel()
+                local off_req = C.cordis:on("approval/requested", function(ev) requested[#requested + 1] = ev end)
+                local off_res = C.cordis:on("approval/resolved", function(ev) resolved[#resolved + 1] = ev end)
+                local task = mare.task.spawn(fn_to_run, entered_tx, gate_rx)
+                assert(entered_rx:recv() == true, "approval wait did not start")
+                for _ = 1, 20 do
+                    if #requested >= 1 then break end
+                    mare.task.yield()
+                end
+                assert(#requested == 1, "expected approval/requested before cancel")
+                task:abort()
+                for _ = 1, 40 do
+                    if #resolved >= 1 then break end
+                    mare.task.yield()
+                end
+                gate_rx:close()
+                off_req()
+                off_res()
+                return requested, resolved
+            end
+
+            local req1, res1 = run_hard_cancel(function(entered_tx, gate_rx)
+                return Q:request("mcp_elicitation", { server = "srv" }, function()
+                    return { decision = "ask" }
+                end, function()
+                    entered_tx:send(true)
+                    gate_rx:recv()
+                    return { decision = "allow" }
+                end)
+            end)
+
+            local req2, res2 = run_hard_cancel(function(entered_tx, gate_rx)
+                return EXECUTE({id="hard-cancel-tool", name="effect", arguments={}}, {
+                    approve = function()
+                        entered_tx:send(true)
+                        gate_rx:recv()
+                        return { decision = "allow" }
+                    end,
+                })
+            end)
+
+            return { req1 = req1, res1 = res1, req2 = req2, res2 = res2 }
+        "#,
+        )
+        .await;
+        let out = mare_shared::lua::lua_to_json(h.lua(), out).unwrap();
+        for (req_k, res_k, category) in [("req1", "res1", "mcp_elicitation"), ("req2", "res2", "tool")] {
+            let reqs = out[req_k].as_array().expect(req_k);
+            let ress = out[res_k].as_array().expect(res_k);
+            assert_eq!(reqs.len(), 1, "{req_k}: {out}");
+            assert_eq!(ress.len(), 1, "{res_k}: {out}");
+            assert_eq!(reqs[0]["category"], category);
+            assert_eq!(ress[0]["approval_id"], reqs[0]["approval_id"]);
+            assert_eq!(ress[0]["result"]["decision"], "deny");
+            assert_eq!(ress[0]["result"]["source"], "cancelled");
+            assert_eq!(ress[0]["result"]["outcome"], "cancelled");
+        }
+        h.shutdown().await;
+    })
+    .await
+}

@@ -14266,6 +14266,13 @@
             "description": "\"tool\" or \"network\"",
             "type": "string"
           },
+          "approvalId": {
+            "description": "unique approval lifecycle id (pairs with `approval/requested` and `approval/resolved`)",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "callId": {
             "description": "tool call id (kind = tool)",
             "type": [

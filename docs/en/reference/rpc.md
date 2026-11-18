@@ -1737,6 +1737,7 @@ No answer (timeout, disconnect, error, invalid result) counts as `deny`.
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `kind` | `string` | yes | "tool" or "network" |
+| `approvalId` | `string \| null` |  | unique approval lifecycle id (pairs with `approval/requested` and `approval/resolved`) |
 | `callId` | `string \| null` |  | tool call id (kind = tool) |
 | `tool` | `string \| null` |  | tool name (kind = tool) |
 | `arguments` | `any` |  | the call's arguments (kind = tool) |

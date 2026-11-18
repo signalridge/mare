@@ -234,194 +234,254 @@ return function(D, projection)
 				end
 				local permission_constraints, permission_scope, effective_permissions, approval_constraints, approval_sandbox, projection_authorization
 				if verdict.decision == "ask" then
-					local service = D.svc.permissions
-					if service and service.describe_request then
-						verdict.requested_permissions, verdict.permission_scope =
-							service:describe_request(frozen, expected_binding)
-					end
-					local a, human_receipt, approval_id =
-						approve(frozen, info, verdict, opts.approve, opts.cancel, snap.policy_version, schema:value())
-					if registry[call.name] ~= def or not definition_current(def) then
-						emit_approval_resolved(approval_id, frozen, {
-							call = frozen,
-							decision = "deny",
-							source = "policy",
-						})
-						return {
-							content = "Tool call blocked: declared tool definition changed",
-							is_error = true,
-							refused = true,
-						},
-							frozen
-					end
-					if a.decision ~= "retry" and policy_version() ~= snap.policy_version and granted(a.decision) then
-						local recheck = D.policy:decide(
-							"tool/approval",
-							table.pack(clone(frozen), clone(info), clone(verdict), opts.cancel)
-						)
-						if recheck.decision == "deny" then
-							a = {
-								decision = recheck.abort and "abort" or "deny",
-								reason = recheck.reason or "denied by policy",
-								source = recheck.source or "policy",
-							}
-						else
-							a = { decision = "retry", voided = true }
+					local req_opts = { emit_resolved = false }
+					-- Pair hard task cancellations (when pcall never resumes) with a fallback resolved.
+					local resolved_guard <close> = setmetatable({}, {
+						__close = function(_, err)
+							if req_opts.requested and req_opts.approval_id and not req_opts.resolved then
+								req_opts.resolved = true
+								local cancelled = (opts.cancel and opts.cancel:is_cancelled()) or err == nil
+								local fallback = {
+									call = frozen,
+									decision = "deny",
+									source = cancelled and "cancelled" or "error",
+									outcome = cancelled and "cancelled" or nil,
+								}
+								pcall(ctx.spawn, ctx, function()
+									emit_approval_resolved(req_opts.approval_id, frozen, fallback)
+								end)
+							end
+						end,
+					})
+					local ask_ok, ask_status, ask_v1, ask_v2 = pcall(function()
+						local service = D.svc.permissions
+						if service and service.describe_request then
+							verdict.requested_permissions, verdict.permission_scope =
+								service:describe_request(frozen, expected_binding)
 						end
-					end
-					-- Every answer, including opts.approve and child replies, meets here. Source
-					-- labels are display data; only native evidence can authorize hidden inputs.
-					local human, authorization
-					if human_receipt and human_receipt.binding.snapshot == snap.hash then
-						human, authorization = mare.approvals.consume_human(
-							human_receipt.token,
-							human_receipt.binding,
-							snap.arguments,
-							protected and snap.projection_version or nil,
-							human_receipt.decision
+						local a, human_receipt, approval_id = approve(
+							frozen,
+							info,
+							verdict,
+							opts.approve,
+							opts.cancel,
+							snap.policy_version,
+							schema:value(),
+							req_opts
 						)
-					end
-					if granted(a.decision) and protected then
-						if not human or not authorization then
-							a = {
+						if registry[call.name] ~= def or not definition_current(def) then
+							req_opts.resolved = true
+							emit_approval_resolved(approval_id, frozen, {
+								call = frozen,
 								decision = "deny",
-								reason = "hidden values require human approval for this exact action",
-								source = "approval-policy",
-							}
-						else
-							projection_authorization = authorization
-							a.decision = "allow"
-							a.amendment = nil
-							if a.scope == "session" then
-								a.scope = "turn"
+								source = "policy",
+							})
+							return "return",
+								{
+									content = "Tool call blocked: declared tool definition changed",
+									is_error = true,
+									refused = true,
+								},
+								frozen
+						end
+						if
+							a.decision ~= "retry"
+							and policy_version() ~= snap.policy_version
+							and granted(a.decision)
+						then
+							local recheck = D.policy:decide(
+								"tool/approval",
+								table.pack(clone(frozen), clone(info), clone(verdict), opts.cancel)
+							)
+							if recheck.decision == "deny" then
+								a = {
+									decision = recheck.abort and "abort" or "deny",
+									reason = recheck.reason or "denied by policy",
+									source = recheck.source or "policy",
+								}
+							else
+								a = { decision = "retry", voided = true }
 							end
 						end
-					end
-					if a.source == "user" and not human then
-						a.source = "policy"
-					end
-					if a.decision == "retry" then
-						emit_approval_resolved(approval_id, frozen, {
+						-- Every answer, including opts.approve and child replies, meets here. Source
+						-- labels are display data; only native evidence can authorize hidden inputs.
+						local human, authorization
+						if human_receipt and human_receipt.binding.snapshot == snap.hash then
+							human, authorization = mare.approvals.consume_human(
+								human_receipt.token,
+								human_receipt.binding,
+								snap.arguments,
+								protected and snap.projection_version or nil,
+								human_receipt.decision
+							)
+						end
+						if granted(a.decision) and protected then
+							if not human or not authorization then
+								a = {
+									decision = "deny",
+									reason = "hidden values require human approval for this exact action",
+									source = "approval-policy",
+								}
+							else
+								projection_authorization = authorization
+								a.decision = "allow"
+								a.amendment = nil
+								if a.scope == "session" then
+									a.scope = "turn"
+								end
+							end
+						end
+						if a.source == "user" and not human then
+							a.source = "policy"
+						end
+						if a.decision == "retry" then
+							req_opts.resolved = true
+							emit_approval_resolved(approval_id, frozen, {
+								call = frozen,
+								decision = "deny",
+								source = "policy",
+							})
+							if a.voided then
+								-- an approval was given under the old policy: it is void, start over
+								ctx.bus:emit("tool/snapshot-void", {
+									call = { id = frozen.id, name = frozen.name },
+									reason = "the permission policy changed before it ran",
+								})
+							end
+							return "retry"
+						end
+						if a.unavailable ~= nil then
+							assert(type(a.unavailable) == "boolean", "invalid approval unavailable flag")
+							if a.unavailable then
+								assert(not granted(a.decision), "contradictory approval unavailable flag")
+								a.decision = "unavailable"
+							end
+						end
+						if a.abort ~= nil then
+							assert(type(a.abort) == "boolean", "invalid approval abort flag")
+							if a.abort then
+								assert(not granted(a.decision), "contradictory approval abort flag")
+								a.decision = "abort"
+							end
+						end
+						if a.grant ~= nil then
+							assert(a.decision == "allow" and granted(a.grant), "invalid approval grant")
+							a.decision = a.grant
+						end
+						if snap_args.additional_permissions ~= nil or snap_args.sandbox_permissions ~= nil then
+							local fields = {
+								decision = true,
+								grant = true,
+								abort = true,
+								unavailable = true,
+								reason = true,
+								source = true,
+								amendment = true,
+								sandbox = true,
+								sandbox_constraints = true,
+								permissions = true,
+								permission_constraints = true,
+								scope = true,
+								outcome = true,
+							}
+							for key in pairs(a) do
+								assert(fields[key], "unknown permission approval field: " .. tostring(key))
+							end
+						end
+						approval_constraints = a.sandbox_constraints and clone(a.sandbox_constraints) or nil
+						approval_sandbox = a.sandbox ~= nil and clone(a.sandbox) or nil
+						permission_constraints = a.permission_constraints and clone(a.permission_constraints) or nil
+						if a.permissions then
+							permission_constraints = permission_constraints or {}
+							table.insert(permission_constraints, clone(a.permissions))
+						end
+						permission_scope = a.scope
+							or ((a.decision == "allow_session" or a.decision == "allow_amend") and "session" or nil)
+							or (
+								snap_args.additional_permissions ~= nil
+									and (info.permission_request or snap_args.scope ~= nil)
+									and "turn"
+								or nil
+							)
+						local permission_service = D.svc.permissions
+						local constrained_permissions = a.permissions ~= nil
+							or (
+								a.permission_constraints ~= nil
+								and (type(a.permission_constraints) ~= "table" or next(a.permission_constraints) ~= nil)
+							)
+						assert(
+							not (constrained_permissions and def.unconfined),
+							"partial permission constraints cannot confine an unconfined tool"
+						)
+						if constrained_permissions or info.permission_request then
+							assert(
+								permission_service and permission_service.resolve_request,
+								"permission resolver unavailable; refusing structured grant"
+							)
+						end
+						if granted(a.decision) and permission_service and permission_service.resolve_request then
+							local _sandbox, resolved_scope
+							effective_permissions, _sandbox, resolved_scope = permission_service:resolve_request(
+								frozen,
+								permission_constraints,
+								permission_scope,
+								expected_binding
+							)
+							if effective_permissions then
+								permission_scope = resolved_scope
+							end
+							if constrained_permissions or info.permission_request then
+								assert(
+									effective_permissions,
+									"permission approval requires a frozen permission request"
+								)
+							end
+						end
+						if
+							(
+								permission_scope == "turn"
+								and (a.decision == "allow_session" or a.decision == "allow_amend")
+							) or (protected and granted(a.decision))
+						then
+							a.decision, a.amendment = "allow", nil
+						end
+						local approval_event = {
 							call = frozen,
-							decision = "deny",
-							source = "policy",
-						})
-						if a.voided then
-							-- an approval was given under the old policy: it is void, start over
-							ctx.bus:emit("tool/snapshot-void", {
-								call = { id = frozen.id, name = frozen.name },
-								reason = "the permission policy changed before it ran",
+							info = info,
+							decision = a.decision,
+							outcome = a.outcome,
+							amendment = a.amendment,
+							source = a.source,
+							reason = a.reason,
+							snapshot = snap.hash,
+							permissions = (effective_permissions or a.permissions) and clone(
+								effective_permissions or a.permissions
+							) or nil,
+							permission_constraints = permission_constraints and clone(permission_constraints) or nil,
+							scope = permission_scope,
+						}
+						ctx.bus:emit("pipeline/approval-decided", approval_event)
+						req_opts.resolved = true
+						emit_approval_resolved(approval_id, frozen, approval_event)
+						return "done", a
+					end)
+					if not ask_ok then
+						if req_opts.requested and req_opts.approval_id and not req_opts.resolved then
+							req_opts.resolved = true
+							emit_approval_resolved(req_opts.approval_id, frozen, {
+								call = frozen,
+								decision = "deny",
+								source = "error",
 							})
 						end
+						error(ask_status)
+					end
+					if ask_status == "return" then
+						return ask_v1, ask_v2
+					elseif ask_status == "retry" then
 						goto retry
 					end
-					if a.unavailable ~= nil then
-						assert(type(a.unavailable) == "boolean", "invalid approval unavailable flag")
-						if a.unavailable then
-							assert(not granted(a.decision), "contradictory approval unavailable flag")
-							a.decision = "unavailable"
-						end
-					end
-					if a.abort ~= nil then
-						assert(type(a.abort) == "boolean", "invalid approval abort flag")
-						if a.abort then
-							assert(not granted(a.decision), "contradictory approval abort flag")
-							a.decision = "abort"
-						end
-					end
-					if a.grant ~= nil then
-						assert(a.decision == "allow" and granted(a.grant), "invalid approval grant")
-						a.decision = a.grant
-					end
-					if snap_args.additional_permissions ~= nil or snap_args.sandbox_permissions ~= nil then
-						local fields = {
-							decision = true,
-							grant = true,
-							abort = true,
-							unavailable = true,
-							reason = true,
-							source = true,
-							amendment = true,
-							sandbox = true,
-							sandbox_constraints = true,
-							permissions = true,
-							permission_constraints = true,
-							scope = true,
-							outcome = true,
-						}
-						for key in pairs(a) do
-							assert(fields[key], "unknown permission approval field: " .. tostring(key))
-						end
-					end
-					approval_constraints = a.sandbox_constraints and clone(a.sandbox_constraints) or nil
-					approval_sandbox = a.sandbox ~= nil and clone(a.sandbox) or nil
-					permission_constraints = a.permission_constraints and clone(a.permission_constraints) or nil
-					if a.permissions then
-						permission_constraints = permission_constraints or {}
-						table.insert(permission_constraints, clone(a.permissions))
-					end
-					permission_scope = a.scope
-						or ((a.decision == "allow_session" or a.decision == "allow_amend") and "session" or nil)
-						or (
-							snap_args.additional_permissions ~= nil
-								and (info.permission_request or snap_args.scope ~= nil)
-								and "turn"
-							or nil
-						)
-					local permission_service = D.svc.permissions
-					local constrained_permissions = a.permissions ~= nil
-						or (
-							a.permission_constraints ~= nil
-							and (type(a.permission_constraints) ~= "table" or next(a.permission_constraints) ~= nil)
-						)
-					assert(
-						not (constrained_permissions and def.unconfined),
-						"partial permission constraints cannot confine an unconfined tool"
-					)
-					if constrained_permissions or info.permission_request then
-						assert(
-							permission_service and permission_service.resolve_request,
-							"permission resolver unavailable; refusing structured grant"
-						)
-					end
-					if granted(a.decision) and permission_service and permission_service.resolve_request then
-						local _sandbox, resolved_scope
-						effective_permissions, _sandbox, resolved_scope = permission_service:resolve_request(
-							frozen,
-							permission_constraints,
-							permission_scope,
-							expected_binding
-						)
-						if effective_permissions then
-							permission_scope = resolved_scope
-						end
-						if constrained_permissions or info.permission_request then
-							assert(effective_permissions, "permission approval requires a frozen permission request")
-						end
-					end
-					if
-						(permission_scope == "turn" and (a.decision == "allow_session" or a.decision == "allow_amend"))
-						or (protected and granted(a.decision))
-					then
-						a.decision, a.amendment = "allow", nil
-					end
-					local approval_event = {
-						call = frozen,
-						info = info,
-						decision = a.decision,
-						outcome = a.outcome,
-						amendment = a.amendment,
-						source = a.source,
-						reason = a.reason,
-						snapshot = snap.hash,
-						permissions = (effective_permissions or a.permissions) and clone(
-							effective_permissions or a.permissions
-						) or nil,
-						permission_constraints = permission_constraints and clone(permission_constraints) or nil,
-						scope = permission_scope,
-					}
-					ctx.bus:emit("pipeline/approval-decided", approval_event)
-					emit_approval_resolved(approval_id, frozen, approval_event)
+					local a = ask_v1
 					if a.decision == "unavailable" then
 						local session = D.svc.session
 						if session then

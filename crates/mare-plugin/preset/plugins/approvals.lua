@@ -4,7 +4,7 @@ return {
 	-- in the minimal plugin set (`plugins.preset = "minimal"`, SPEC §5.8.2)
 	tags = { "minimal" },
 	provide = { "approvals" },
-	inject = { "bus", "policy" },
+	inject = { "bus", "policy", "task" },
 	config_schema = {
 		policy = {
 			type = "union",
@@ -430,11 +430,12 @@ return {
 				end
 			end
 			local opts_tbl = type(opts) == "table" and opts or nil
+			local emit_resolved = not (opts_tbl and opts_tbl.emit_resolved == false)
 			local id = (opts_tbl and type(opts_tbl.approval_id) == "string" and opts_tbl.approval_id ~= "")
 					and opts_tbl.approval_id
 				or mare.crypto.random_hex(16)
 			local call_id = action.call and action.call.id or nil
-			local snapshot = action.call and action.call.snapshot or (opts_tbl and opts_tbl.snapshot or nil)
+			local snapshot = action.call and action.call.snapshot or nil
 			if snapshot == nil and category == "network" and action.host ~= nil then
 				snapshot = { host = action.host, port = action.port }
 			end
@@ -445,6 +446,14 @@ return {
 				request = id,
 				snapshot = action.call and action.call.snapshot or mare.crypto.sha256(mare.json.encode(action)),
 			}
+			local function emit_resolved_event(event)
+				ctx.bus:emit("approval/resolved", {
+					approval_id = id,
+					category = category,
+					call_id = call_id,
+					result = mare.approvals.public_result(event),
+				})
+			end
 			record("approval/requested", {
 				approval_id = id,
 				category = category,
@@ -454,7 +463,42 @@ return {
 			})
 			if opts_tbl then
 				opts_tbl.approval_id = id
+				opts_tbl.requested = true
 			end
+			local resolved_emitted = false
+			-- Ensure default-emit callers (e.g. mcp_elicitation) pair hard cancellations with resolved.
+			local resolved_guard <close> = setmetatable({}, {
+				__close = function(_, err)
+					if emit_resolved and not resolved_emitted then
+						resolved_emitted = true
+						local cancelled = (cancel and cancel:is_cancelled()) or err == nil
+						local fallback = {
+							decision = "deny",
+							reason = cancelled and "approval cancelled" or tostring(err),
+							source = cancelled and "cancelled" or "error",
+							outcome = cancelled and "cancelled" or nil,
+						}
+						pcall(ctx.spawn, ctx, function()
+							if svc.session then
+								pcall(svc.session.record, svc.session, "approval/resolved", {
+									approval_id = id,
+									category = category,
+									call_id = call_id,
+									child_approval_id = child_approval_id,
+									result = fallback,
+								})
+							end
+							emit_resolved_event({
+								call = action.call or { id = call_id or "", name = category },
+								decision = fallback.decision,
+								source = fallback.source,
+								outcome = fallback.outcome,
+								child_approval_id = child_approval_id,
+							})
+						end)
+					end
+				end,
+			})
 			ctx.bus:emit("approval/requested", {
 				approval_id = id,
 				category = category,
@@ -462,9 +506,6 @@ return {
 				snapshot = snapshot ~= nil and mare.text.redact(snapshot) or nil,
 				child_approval_id = child_approval_id,
 			})
-			if opts_tbl then
-				opts_tbl.requested = true
-			end
 			local snapshot_lease <close> = mare.approvals.register_snapshot(binding, action)
 			local ok, result, receipt = pcall(decide, category, action, policy_check, answer, cancel, binding)
 			snapshot_lease:release()
@@ -516,32 +557,38 @@ return {
 				result =
 					{ decision = "deny", reason = "approval cancelled", source = "cancelled", outcome = "cancelled" }
 			end
-			record("approval/resolved", {
+			local rec_ok, rec_err = pcall(record, "approval/resolved", {
 				approval_id = id,
 				category = category,
 				call_id = call_id,
 				child_approval_id = child_approval_id,
 				result = result,
 			})
-			if not (opts_tbl and opts_tbl.emit_resolved == false) then
-				ctx.bus:emit("approval/resolved", {
-					approval_id = id,
-					category = category,
-					call_id = call_id,
-					result = mare.approvals.public_result({
-						call = action.call or { id = call_id or "", name = category },
-						decision = result.decision,
-						source = result.source,
-						outcome = result.outcome,
-						child_approval_id = child_approval_id,
-						scope = result.scope,
-					}),
+			if not rec_ok then
+				result = {
+					decision = "deny",
+					reason = tostring(rec_err),
+					source = "error",
+				}
+			end
+			if emit_resolved then
+				resolved_emitted = true
+				emit_resolved_event({
+					call = action.call or { id = call_id or "", name = category },
+					decision = result.decision,
+					source = result.source,
+					outcome = result.outcome,
+					child_approval_id = child_approval_id,
+					scope = result.scope,
 				})
+			end
+			if not rec_ok then
+				error(rec_err)
 			end
 			if not is_allow(result.decision) then
 				receipt = nil
 			end
-			return result, receipt, id
+			return result, receipt
 		end
 		require("mare_lib").service(ctx, "approvals", {
 			delegation_services = function()

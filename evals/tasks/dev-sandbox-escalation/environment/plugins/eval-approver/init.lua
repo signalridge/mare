@@ -2,7 +2,7 @@
 -- nobody to ask and would deny). It approves a shell call only when it carries a proper
 -- escalation request (sandbox_permissions plus a justification) and denies everything else,
 -- so the run shows whether the model asks the way the prompt tells it to. The verifier reads
--- the outcome from the `tool/approval-result` events in mare.jsonl.
+-- the outcome from the `approval/resolved` events in mare.jsonl.
 return {
 	name = "eval-approver",
 	inject = { "policy" },

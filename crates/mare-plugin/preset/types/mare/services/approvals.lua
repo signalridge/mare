@@ -96,10 +96,9 @@ function ApprovalsService:gate(category) end
 ---@param policy async fun(binding: mare.ApprovalBinding): table mandatory policy vote; deny is final and constraints intersect every answer. Use {decision="ask"} to abstain when no extra policy applies.
 ---@param answer async fun(binding: mare.ApprovalBinding): mare.ApprovalResult normal UI/RPC answerer
 ---@param cancel? mare.Token
----@param opts? {approval_id?: string, child_approval_id?: integer, emit_resolved?: boolean, snapshot?: any}
+---@param opts? {approval_id?: string, child_approval_id?: integer, emit_resolved?: boolean}
 ---@return mare.ApprovalResult result audit-safe; transient evidence removed
 ---@return mare.HumanApprovalReceipt? receipt must be consumed by the owning execution boundary
----@return string approval_id
 function ApprovalsService:request(category, action, policy, answer, cancel, opts) end
 --- Register a reviewer owned by the calling ctx; automatically withdrawn on dispose.
 ---@param name string unique name other than reserved user

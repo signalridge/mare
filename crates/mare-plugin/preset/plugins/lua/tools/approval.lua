@@ -227,7 +227,7 @@ return function(D)
 	-- one approval at a time: concurrent calls never stack prompts
 	local approval_tx, approval_rx = mare.task.channel()
 	approval_tx:send(true)
-	local function approve(call, info, verdict, custom, cancel, version, declaration)
+	local function approve(call, info, verdict, custom, cancel, version, declaration, provided_opts)
 		if cancel then
 			while not approval_rx:try_recv() do
 				if not mare.task.sleep(25, cancel) then
@@ -258,7 +258,8 @@ return function(D)
 		if version and policy_version() ~= version then
 			return { decision = "retry" }
 		end
-		local req_opts = { emit_resolved = false }
+		local req_opts = provided_opts or {}
+		req_opts.emit_resolved = false
 		local ok, a, human_receipt = pcall(function()
 			local copy = require("mare_lib").copy_deep
 			-- The compiled declaration is private to the execution pipeline. Policy observers

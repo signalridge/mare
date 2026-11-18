@@ -1639,6 +1639,9 @@ impl PermissionGrantScope {
 pub struct ApprovalRequestParams {
     /// "tool" or "network"
     pub kind: String,
+    /// unique approval lifecycle id (pairs with `approval/requested` and `approval/resolved`)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_id: Option<String>,
     /// tool call id (kind = tool)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub call_id: Option<String>,

@@ -410,35 +410,21 @@ impl Host {
             req_opts.as_ref().and_then(|t| t.get::<Option<bool>>("requested").ok().flatten()).unwrap_or(false);
         let call_id = call.get("id").and_then(|v| v.as_str()).map(str::to_string);
         if !requested_emitted {
-            self.kernel
-                .emit_json(
-                    "approval/requested",
-                    serde_json::json!({
-                        "approval_id": approval_id,
-                        "category": "tool",
-                        "call_id": call_id,
-                        "snapshot": call.get("snapshot").cloned(),
-                        "child_approval_id": ticket,
-                    }),
-                )
-                .await;
+            self.emit_approval_requested(
+                &approval_id,
+                "tool",
+                call_id.as_deref(),
+                call.get("snapshot").cloned(),
+                Some(ticket),
+            )
+            .await;
         }
         self.kernel.emit("pipeline/approval-decided", MultiValue::from_vec(vec![local_result])).await;
         // A rule no listener took is withdrawn; a taken one was persisted as approved.
         if let Some(token) = rule_token {
             proposed_rule::revoke(self.lua(), token);
         }
-        self.kernel
-            .emit_json(
-                "approval/resolved",
-                serde_json::json!({
-                    "approval_id": approval_id,
-                    "category": "tool",
-                    "call_id": call_id,
-                    "result": mare_binding::approval::public_result(&result_event),
-                }),
-            )
-            .await;
+        self.emit_approval_resolved(&approval_id, "tool", call_id.as_deref(), &result_event).await;
         vote["source"] = source.into();
         let _ = reply.send(child_events::ChildApprovalReply { vote, human_approved });
     }

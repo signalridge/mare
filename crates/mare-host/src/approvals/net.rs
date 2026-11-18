@@ -89,30 +89,20 @@ impl Host {
                     if vetoed {
                         let _ = ask.reply.send(false);
                         let approval_id = mare_binding::codec::random_hex(16);
-                        h.kernel
-                            .emit_json(
-                                "approval/requested",
-                                serde_json::json!({
-                                    "approval_id": approval_id,
-                                    "category": "network",
-                                    "snapshot": { "host": ask.host, "port": ask.port },
-                                }),
-                            )
-                            .await;
-                        h.kernel
-                            .emit_json(
-                                "approval/resolved",
-                                serde_json::json!({
-                                    "approval_id": approval_id,
-                                    "category": "network",
-                                    "result": mare_binding::approval::public_result(&serde_json::json!({
-                                        "call": { "id": "", "name": "network" },
-                                        "decision": "deny",
-                                        "source": "policy",
-                                    })),
-                                }),
-                            )
-                            .await;
+                        h.emit_approval_pair(
+                            &approval_id,
+                            "network",
+                            None,
+                            Some(serde_json::json!({ "host": ask.host, "port": ask.port })),
+                            None,
+                            false,
+                            &serde_json::json!({
+                                "call": { "id": "", "name": "network" },
+                                "decision": "deny",
+                                "source": "policy",
+                            }),
+                        )
+                        .await;
                         continue;
                     }
                     let _ = ask.reply.send(true);
@@ -160,32 +150,20 @@ impl Host {
                 }
                 let requested_emitted =
                     req_opts.as_ref().and_then(|t| t.get::<Option<bool>>("requested").ok().flatten()).unwrap_or(false);
-                if !requested_emitted {
-                    h.kernel
-                        .emit_json(
-                            "approval/requested",
-                            serde_json::json!({
-                                "approval_id": approval_id,
-                                "category": "network",
-                                "snapshot": { "host": ask.host, "port": ask.port },
-                            }),
-                        )
-                        .await;
-                }
-                h.kernel
-                    .emit_json(
-                        "approval/resolved",
-                        serde_json::json!({
-                            "approval_id": approval_id,
-                            "category": "network",
-                            "result": mare_binding::approval::public_result(&serde_json::json!({
-                                "call": { "id": "", "name": "network" },
-                                "decision": decision,
-                                "source": source,
-                            })),
-                        }),
-                    )
-                    .await;
+                h.emit_approval_pair(
+                    &approval_id,
+                    "network",
+                    None,
+                    Some(serde_json::json!({ "host": ask.host, "port": ask.port })),
+                    None,
+                    requested_emitted,
+                    &serde_json::json!({
+                        "call": { "id": "", "name": "network" },
+                        "decision": decision,
+                        "source": source,
+                    }),
+                )
+                .await;
             }
         });
     }
