@@ -1,6 +1,7 @@
 -- Generic web capabilities. Backends own retrieval; this service owns selection and tools.
 return {
 	name = "web",
+	cordis = true,
 	provide = { "web" },
 	inject = { "tools", "bus" },
 	config_schema = {
