@@ -87,6 +87,15 @@ impl TranscriptView {
         self.top.is_some()
     }
 
+    pub(in crate::app) fn cancel_typing_search(&mut self) -> bool {
+        if self.search.as_ref().is_some_and(|search| search.typing) {
+            self.search = None;
+            true
+        } else {
+            false
+        }
+    }
+
     /// Closed: everything but the last frame's width cleared. True when the overlay showed the
     /// terminal cursor (to hide again).
     fn reset(&mut self) -> bool {
@@ -333,12 +342,10 @@ impl App {
 
     pub(in crate::app) fn handle_transcript_key(&mut self, k: KeyEvent) {
         let page = self.height.saturating_sub(1).max(1);
-        let ctrl_c = k.code == KeyCode::Char('c') && k.modifiers.contains(Modifiers::CONTROL);
         // typing a search query: `/` opened it, Enter jumps to the first match, Esc cancels
         if self.transcript.search.as_ref().is_some_and(|se| se.typing) {
             match k.code {
                 KeyCode::Escape => self.transcript.search = None,
-                _ if ctrl_c => self.transcript.search = None,
                 KeyCode::Backspace => {
                     if let Some(se) = self.transcript.search.as_mut() {
                         se.query.pop();
@@ -396,7 +403,7 @@ impl App {
                     self.transcript.top = Some(m.saturating_sub(page / 3).min(max_top));
                 }
             }
-            // Esc / Ctrl+C: an active search is cleared first, then the overlay closes (SPEC
+            // Esc: an active search is cleared first, then the overlay closes (SPEC
             // §6.8.1 row 6); `q` / Ctrl+T close it at once
             "view.back" if self.transcript.search.is_some() => self.transcript.search = None,
             "view.back" | "view.close" => self.close_transcript(),

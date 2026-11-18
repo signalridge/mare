@@ -209,10 +209,20 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
     ui.set("normalize_key", lua.create_function(move |_, k: String| Ok(s.normalize_key(&k)))?)?;
     // _keymap_check(mode, key, when) -> all, none | nil, error — validates a binding before
     // mare.keymap.set stacks it: a known mode, known predicates, no sequence outside the editor
+    let s = sh!();
     ui.set(
         "_keymap_check",
-        lua.create_function(|_, (mode, key, when): (String, String, Value)| {
+        lua.create_function(move |_, (mode, key, when): (String, String, Value)| {
             let check = || -> Result<When, String> {
+                for token in key.split_whitespace() {
+                    let normalized = s.normalize_key(token);
+                    if normalized.strip_prefix("ctrl+").is_some_and(|tail| tail.len() == 1 && tail.starts_with('c')) {
+                        return Err(format!(
+                            "{} is reserved by the core and cannot be bound or unbound",
+                            mare_shared::bindings::key_label(&normalized)
+                        ));
+                    }
+                }
                 let layer = Layer::parse(&mode)?;
                 if layer != Layer::Editor && key.contains(' ') {
                     return Err(format!("key sequences work in the \"editor\" mode only, not \"{mode}\""));

@@ -1,6 +1,38 @@
 use crate::common::*;
 
 #[tokio::test]
+async fn ctrl_c_is_reserved() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        let results: Vec<String> = eval(
+            &h,
+            r#"
+            local calls = {
+              function() return mare.keymap.set('editor', '<C-c>', 'redraw') end,
+              function() return mare.keymap.del('editor', '<C-c>') end,
+              function() return mare.keymap.set('editor', '<C-x> <C-c>', 'redraw') end,
+              function() return mare.keymap.set('transcript', 'ctrl+c', 'view.close') end,
+              function() return mare.ui.select({ items = { 'x' }, keys = { 'ctrl+c' } }) end,
+            }
+            local results = {}
+            for _, call in ipairs(calls) do
+              local ok, err = pcall(call)
+              results[#results + 1] = ok and 'succeeded' or tostring(err)
+            end
+            return results
+        "#,
+        )
+        .await;
+        for (i, result) in results.iter().enumerate() {
+            assert!(result.contains("reserved"), "case {i}: {result}");
+        }
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
 async fn keymap_set_takes_modes_unique_and_returns_an_undo_handle() {
     local(async {
         let env = TestEnv::new().await;

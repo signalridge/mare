@@ -45,28 +45,6 @@ impl App {
                 let mode = if self.expand_all { "expanded" } else { "compact" };
                 self.notices.push((format!("Tool output: {mode}"), "info".into(), Instant::now()));
             }
-            // Ctrl+C (SPEC §6.8.1): clear, then interrupt, then exit — a menu closes first (row 7),
-            // a stop under way is forced (row 4), a draft is cleared (rows 2, 3, 11), running work
-            // is interrupted (rows 3, 4, 8, 9), and only then two presses within 2 s exit (row 1;
-            // with background jobs the exit guard asks first, row 10)
-            "clear-or-quit" => {
-                if self.completion.is_open() {
-                    self.completion.popup = None;
-                } else if self.stopping() {
-                    mare_binding::stopping::force();
-                    self.notices.push(("Force-stopping (SIGKILL)".into(), "warning".into(), Instant::now()));
-                } else if !self.editor.is_empty() {
-                    self.clear_draft();
-                } else if self.working.is_some() {
-                    self.interrupt();
-                } else if self.quit_armed.is_some_and(|t| t.elapsed() < QUIT_WINDOW) {
-                    self.quit_armed = None;
-                    self.request_quit();
-                } else {
-                    self.quit_armed = Some(Instant::now());
-                    self.notices.push_for(QUIT_HINT, "info", QUIT_WINDOW);
-                }
-            }
             // Ctrl+D (SPEC §6.8.1): nothing with a menu open (row 7); with a draft the editor
             // deletes the character after the cursor (rows 2, 11); while working it never exits
             // (rows 3, 4, 9 — Codex exits here, mare doesn't); on an empty input it exits
@@ -137,6 +115,10 @@ impl App {
         if key.kind == KeyEventKind::Release {
             return;
         }
+        if mare_tui::keys::is_ctrl_c(&key) {
+            self.handle_ctrl_c();
+            return;
+        }
         // an overlay (the transcript, a child's view) with a modal over it: the modal takes the
         // keys, Esc included; the overlay stays open underneath (SPEC §6.1)
         if self.transcript.is_open() {
@@ -153,12 +135,8 @@ impl App {
             self.handle_modal_key(key);
             return;
         }
-        // select mode: Ctrl+C copies a selection (and does nothing else: no clear, no interrupt);
-        // Esc leaves it; any other key leaves it and does what it does
+        // Esc leaves select mode; any other key leaves it and does what it does.
         if self.select.active() {
-            if key.code == KeyCode::Char('c') && key.modifiers == Modifiers::CONTROL && self.copy_selection() {
-                return;
-            }
             self.leave_select_mode();
             if key.code == KeyCode::Escape {
                 return;
@@ -193,6 +171,61 @@ impl App {
             return;
         }
         self.handle_editor_key(key);
+    }
+
+    /// The reserved interrupt key acts on the topmost focus before any keymap lookup.
+    fn handle_ctrl_c(&mut self) {
+        if let Some(modal) = self.modal.take() {
+            match modal {
+                Modal::Select { reply: Some(reply), .. } => {
+                    let _ = reply.send(Err(Dismissed::Interrupted));
+                }
+                Modal::Input { reply: Some(reply), .. } => {
+                    let _ = reply.send(Err(Dismissed::Interrupted));
+                }
+                _ => {}
+            }
+            self.modal = self.modal_stack.pop();
+            self.notify_highlight();
+            return;
+        }
+        if self.transcript.is_open() {
+            if !self.transcript.cancel_typing_search() {
+                self.close_transcript();
+            }
+            return;
+        }
+        if self.pending_prefix.take().is_some() {
+            return;
+        }
+        if self.completion.is_open() {
+            self.completion.popup = None;
+            return;
+        }
+        if self.select.active() {
+            if self.copy_selection() {
+                return;
+            }
+            self.leave_select_mode();
+        }
+        if self.ui.queue_mode.load(std::sync::atomic::Ordering::Relaxed) == mare_tui::queue_keys::SELECTING {
+            self.ui.queue_mode.store(mare_tui::queue_keys::OFF, std::sync::atomic::Ordering::Relaxed);
+            self.emit("input/queue-cancel", serde_json::json!({}));
+        }
+        if self.stopping() {
+            mare_binding::stopping::force();
+            self.notices.push(("Force-stopping (SIGKILL)".into(), "warning".into(), Instant::now()));
+        } else if !self.editor.is_empty() {
+            self.clear_draft();
+        } else if self.working.is_some() {
+            self.interrupt();
+        } else if self.quit_armed.is_some_and(|t| t.elapsed() < QUIT_WINDOW) {
+            self.quit_armed = None;
+            self.request_quit();
+        } else {
+            self.quit_armed = Some(Instant::now());
+            self.notices.push_for(QUIT_HINT, "info", QUIT_WINDOW);
+        }
     }
 
     /// Pastes the terminal didn't bracket arrive as fast key streams: an Enter inside one is a

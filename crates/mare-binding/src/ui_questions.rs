@@ -10,7 +10,7 @@ use mlua::{Lua, LuaSerdeExt, Table, Value};
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
-use mare_shared::ui::{SelectItem, UiCmd, UiShared};
+use mare_shared::ui::{Dismissed, SelectItem, UiCmd, UiShared};
 
 use crate::ui::{parse_cancel, render_node_text, wait_input, wait_select};
 
@@ -37,12 +37,13 @@ struct QuestionAnswer {
 
 enum StepError {
     Cancelled,
+    Dismissed(Dismissed),
     Unavailable,
 }
 
 enum StepOutcome {
     Answered(QuestionAnswer),
-    Dismissed,
+    Dismissed(Dismissed),
     Cancelled,
     Unavailable,
 }
@@ -60,7 +61,7 @@ pub(crate) async fn run_questions(lua: &Lua, s: &Arc<UiShared>, t: Table) -> mlu
     let total = questions.len();
 
     let mut answers: HashMap<String, QuestionAnswer> = HashMap::new();
-    let mut dismissed = false;
+    let mut dismissed = None;
 
     for (idx, q) in questions.iter().enumerate() {
         let q_title = match (&title, &q.header) {
@@ -97,8 +98,8 @@ pub(crate) async fn run_questions(lua: &Lua, s: &Arc<UiShared>, t: Table) -> mlu
             StepOutcome::Answered(ans) => {
                 answers.insert(q.id.clone(), ans);
             }
-            StepOutcome::Dismissed => {
-                dismissed = true;
+            StepOutcome::Dismissed(reason) => {
+                dismissed = Some(reason);
                 break;
             }
             StepOutcome::Cancelled => {
@@ -112,7 +113,7 @@ pub(crate) async fn run_questions(lua: &Lua, s: &Arc<UiShared>, t: Table) -> mlu
 
     let res = lua.create_table()?;
     let ans_tbl = lua.create_table()?;
-    if !dismissed {
+    if dismissed.is_none() {
         for (id, ans) in answers {
             let entry = lua.create_table()?;
             let sel = lua.create_table()?;
@@ -131,8 +132,9 @@ pub(crate) async fn run_questions(lua: &Lua, s: &Arc<UiShared>, t: Table) -> mlu
         }
     }
     res.set("answers", ans_tbl)?;
-    if dismissed {
+    if let Some(reason) = dismissed {
         res.set("dismissed", true)?;
+        res.set("reason", reason.as_str())?;
     }
     Ok((Value::Table(res), None))
 }
@@ -182,7 +184,7 @@ async fn send_select(
     items: Vec<SelectItem>,
     selected: usize,
     cancel: &Option<CancellationToken>,
-) -> Result<Option<usize>, StepError> {
+) -> Result<usize, StepError> {
     if !s.can_respond() {
         return Err(StepError::Unavailable);
     }
@@ -214,8 +216,8 @@ async fn send_select(
     }
     match wait_select(s, modal_id, rx, None, None, cancel.as_ref()).await {
         Err(()) => Err(StepError::Cancelled),
-        Ok(None) if !s.can_respond() => Err(StepError::Unavailable),
-        Ok(opt) => Ok(opt.map(|r| r.index)),
+        Ok(Ok(reply)) => Ok(reply.index),
+        Ok(Err(reason)) => Err(StepError::Dismissed(reason)),
     }
 }
 
@@ -245,11 +247,8 @@ async fn ask_custom_input(
         return StepOutcome::Unavailable;
     }
     match wait_input(s, modal_id, rx, cancel.as_ref()).await {
-        Ok(Some(text)) => {
-            StepOutcome::Answered(QuestionAnswer { selected: vec![], custom: Some(text), skipped: false })
-        }
-        Ok(None) if !s.can_respond() => StepOutcome::Unavailable,
-        Ok(None) => StepOutcome::Dismissed,
+        Ok(Ok(text)) => StepOutcome::Answered(QuestionAnswer { selected: vec![], custom: Some(text), skipped: false }),
+        Ok(Err(reason)) => StepOutcome::Dismissed(reason),
         Err(()) => StepOutcome::Cancelled,
     }
 }
@@ -272,14 +271,14 @@ async fn ask_single_select(
     match send_select(s, title.to_string(), body.to_vec(), items, 0, cancel).await {
         Err(StepError::Cancelled) => StepOutcome::Cancelled,
         Err(StepError::Unavailable) => StepOutcome::Unavailable,
-        Ok(None) => StepOutcome::Dismissed,
-        Ok(Some(i)) if i < q.options.len() => StepOutcome::Answered(QuestionAnswer {
+        Err(StepError::Dismissed(reason)) => StepOutcome::Dismissed(reason),
+        Ok(i) if i < q.options.len() => StepOutcome::Answered(QuestionAnswer {
             selected: vec![q.options[i].label.clone()],
             custom: None,
             skipped: false,
         }),
-        Ok(Some(i)) if i == q.options.len() => ask_custom_input(s, &q.question, "Enter custom answer...", cancel).await,
-        Ok(Some(_)) => StepOutcome::Answered(QuestionAnswer { selected: vec![], custom: None, skipped: true }),
+        Ok(i) if i == q.options.len() => ask_custom_input(s, &q.question, "Enter custom answer...", cancel).await,
+        Ok(_) => StepOutcome::Answered(QuestionAnswer { selected: vec![], custom: None, skipped: true }),
     }
 }
 
@@ -313,12 +312,12 @@ async fn ask_multi_select(
         match send_select(s, title.to_string(), body.to_vec(), items, cursor, cancel).await {
             Err(StepError::Cancelled) => return StepOutcome::Cancelled,
             Err(StepError::Unavailable) => return StepOutcome::Unavailable,
-            Ok(None) => return StepOutcome::Dismissed,
-            Ok(Some(i)) if i < q.options.len() => {
+            Err(StepError::Dismissed(reason)) => return StepOutcome::Dismissed(reason),
+            Ok(i) if i < q.options.len() => {
                 checked[i] = !checked[i];
                 cursor = i;
             }
-            Ok(Some(i)) if i == q.options.len() => {
+            Ok(i) if i == q.options.len() => {
                 let selected = q
                     .options
                     .iter()
@@ -328,7 +327,7 @@ async fn ask_multi_select(
                     .collect();
                 return StepOutcome::Answered(QuestionAnswer { selected, custom: None, skipped: false });
             }
-            Ok(Some(i)) if i == q.options.len() + 1 => {
+            Ok(i) if i == q.options.len() + 1 => {
                 return match ask_custom_input(s, &q.question, "Enter custom answer...", cancel).await {
                     StepOutcome::Answered(mut ans) => {
                         ans.selected = q
@@ -343,7 +342,7 @@ async fn ask_multi_select(
                     other => other,
                 };
             }
-            Ok(Some(_)) => {
+            Ok(_) => {
                 return StepOutcome::Answered(QuestionAnswer { selected: vec![], custom: None, skipped: true });
             }
         }

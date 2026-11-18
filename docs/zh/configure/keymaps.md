@@ -57,6 +57,17 @@ mare.keymap.set("editor", "<C-x>t", "transcript", { desc = "transcript (chord)" 
 
 `mode` 也可以是列表：`mare.keymap.set({ "editor", "transcript" }, "<F2>", "redraw")`。其他任何模式名都是错误。对话框的名称（`select`、`confirm`、`input`、`help`、`info`）是保留的，不能被绑定。
 
+## 保留键
+
+`Ctrl+C` 由核心保留，不能绑定或解绑。它只作用于最上层焦点：
+
+| 焦点 | 作用 |
+|---|---|
+| 模态框 | 关闭并返回原因 `interrupted`；Esc 等普通取消返回 `cancelled`。 |
+| 对话记录或插件视图 | 取消正在输入的搜索；否则关闭视图。 |
+| 等待中的前缀或补全 | 取消前缀或关闭补全菜单。 |
+| 输入框 | 复制选区、清除草稿、中断工作，或在第二次按下时退出。 |
+
 ## 条件
 
 `when` 让同一个按键做不同的事。谓词是固定的；插件不能添加更多。在名称前加 `!` 表示取反。
@@ -85,7 +96,6 @@ mare.keymap.set("editor", "?", "keymap-help", { when = { "editor_empty", "!compl
 | 动作 | 作用 |
 |---|---|
 | `interrupt` | 关闭补全，或停止正在运行的工作。空闲时连按两次：打开回退选择器。 |
-| `clear-or-quit` | 清空输入，然后中断，再在两秒内第二次按下时退出。 |
 | `quit-if-empty` | 输入为空时退出。 |
 | `quit` | 退出。 |
 | `transcript` | 打开对话记录浮层。 |
@@ -161,14 +171,13 @@ mare.keymap.set("editor", "<C-z>", false) -- disable suspend
 
 ## 默认键位
 
-核心动作的默认键由内置插件 `keymap-default` 登记。`mare.plugin("keymap-default", { enabled = false })` 会关闭这整套默认键；其他插件登记的按键不受影响。
+核心动作的默认键由内置插件 `keymap-default` 登记。`mare.plugin("keymap-default", { enabled = false })` 会关闭这整套默认键；其他插件登记的按键不受影响，保留键 `Ctrl+C` 照常可用。
 
 编辑器模式：
 
 | 按键 | 动作 |
 |---|---|
 | `Esc` | `interrupt` |
-| `Ctrl+C` | `clear-or-quit` |
 | `Ctrl+D` | `quit-if-empty` |
 | `Ctrl+O` | `toggle-expand` |
 | `Ctrl+T` | `transcript` |
@@ -201,7 +210,7 @@ mare.plugin("agents", { keys = { open = "<M-a>" } })
 | 按键 | 动作 |
 |---|---|
 | `q`、`Ctrl+T` | `view.close` |
-| `Esc`、`Ctrl+C` | `view.back`（先清除搜索） |
+| `Esc` | `view.back`（先清除搜索） |
 | `k`、`Up` / `j`、`Down` | `view.up` / `view.down` |
 | `b`、`PageUp` / `Space`、`f`、`PageDown` | `view.page_up` / `view.page_down` |
 | `g`、`Home` / `Shift+G`、`End` | `view.top` / `view.bottom` |

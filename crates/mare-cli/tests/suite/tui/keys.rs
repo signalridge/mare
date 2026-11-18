@@ -156,6 +156,68 @@ async fn ctrl_d_without_jobs_exits_at_once() {
 // SPEC §6.8.1: Esc, Ctrl+C and Ctrl+D in every state (one test per row group of the table)
 // ---------------------------------------------------------------------------------------------
 
+#[tokio::test]
+async fn ctrl_c_closes_a_transcript_with_a_committed_search() {
+    local(async {
+        let mut t = Term::new(json!([{ "text": "needle in the haystack" }]), 80, 24).await;
+        t.submit("find it").await;
+        t.idle().await;
+        let in_transcript = |s: &str| s.contains("Transcript (expanded)");
+        t.ctrl('t');
+        t.until("transcript open", in_transcript).await;
+        t.key(KeyCode::Char('/'), Modifiers::NONE);
+        t.vt.type_str("needle");
+        t.until("search being typed", |s| s.contains("/needle")).await;
+        t.ctrl('c');
+        t.until("typing search cancelled", |s| in_transcript(s) && !s.contains("/needle")).await;
+        t.key(KeyCode::Char('/'), Modifiers::NONE);
+        t.vt.type_str("needle");
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("search committed", |s| s.contains("/needle  1 of")).await;
+        t.ctrl('c');
+        t.step().await;
+        assert!(!in_transcript(&t.screen()), "Ctrl+C must close the transcript after a committed search");
+    })
+    .await
+}
+
+#[tokio::test]
+async fn ctrl_c_cancels_a_pending_prefix_and_keeps_the_draft() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        expose(&t.vt.host);
+        exec(&t.vt.host, "mare.keymap.set('editor', '<C-x>g', 'redraw')").await;
+        t.step().await; // deliver the new binding before testing the prefix
+        t.vt.type_str("abc");
+        t.ctrl('x');
+        t.ctrl('c');
+        t.step().await;
+        assert_eq!(t.vt.editor_text(), "abc");
+        assert!(!t.screen().contains("again to exit"));
+        t.ctrl('c');
+        assert_eq!(t.vt.editor_text(), "");
+    })
+    .await
+}
+
+/// SPEC §6.6: turning keymap-default off drops the core actions' default keys, not Ctrl+C.
+#[tokio::test]
+async fn ctrl_c_works_without_keymap_default() {
+    local(async {
+        let config = json!({"plugins": {"keymap-default": {"enabled": false}}});
+        let mut t = Term::with(json!([]), config, 80, 24).await;
+        t.vt.type_str("abc");
+        t.ctrl('c');
+        assert_eq!(t.vt.editor_text(), "", "Ctrl+C clears the draft");
+        t.ctrl('c');
+        t.until("the exit hint", |s| s.contains("Press Ctrl+C again to exit")).await;
+        assert!(!t.vt.quit_requested());
+        t.ctrl('c');
+        assert!(t.vt.quit_requested(), "two presses on an empty input exit");
+    })
+    .await
+}
+
 /// Rows 1, 2 and 11 (idle): Esc never clears a draft, single or multi-line; Ctrl+D deletes
 /// forward on a draft and exits on an empty input; Ctrl+C clears a draft into the history
 /// (the editor's undo, Ctrl+_, restores it) without arming the exit, and on an empty input exits on the second press.
@@ -378,10 +440,10 @@ async fn overlays_and_the_completion_menu_take_esc_and_ctrl_c_first() {
         let mut t = Term::new(json!([]), 80, 24).await;
         t.vt.dismiss_notices();
         t.key(KeyCode::Char('?'), Modifiers::NONE);
-        t.until("the key menu", |s| s.contains("clear-or-quit")).await;
+        t.until("the key menu", |s| s.contains("keymap-help")).await;
         t.ctrl('d');
         t.step().await;
-        assert!(t.screen().contains("clear-or-quit") && !t.vt.quit_requested(), "Ctrl+D does nothing over an overlay");
+        assert!(t.screen().contains("keymap-help") && !t.vt.quit_requested(), "Ctrl+D does nothing over an overlay");
         t.ctrl('c');
         t.until("the menu to close", |s| s.contains("Ask mare")).await;
         assert!(!t.screen().contains("again to exit"), "closing the overlay isn't half an exit");

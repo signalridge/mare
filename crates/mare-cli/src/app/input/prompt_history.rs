@@ -149,7 +149,7 @@ impl App {
         });
         let app_tx = self.app_tx.clone();
         tokio::task::spawn_local(async move {
-            if let Ok(Some(r)) = rx.await
+            if let Ok(Ok(r)) = rx.await
                 && let Some(text) = entries.get(r.index)
             {
                 let _ = app_tx.send(AppMsg::SetEditor(text.clone()));

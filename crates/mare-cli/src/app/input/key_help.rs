@@ -80,17 +80,21 @@ impl App {
     pub(super) fn open_keymap_help(&mut self) {
         let binds = self.keymap.bindings(Layer::Editor);
         let conflicts = self.key_conflicts();
-        let items = binds
-            .iter()
-            .map(|(key, action)| {
-                let mut detail = if action.starts_with("fn:") { "(lua function)".to_string() } else { action.clone() };
-                if let Some(c) = conflicts.iter().find(|c| &c.key == key) {
-                    let _ = std::fmt::Write::write_fmt(&mut detail, format_args!("  ⚠ taken by {} — {}", c.by, c.fix));
-                }
-                SelectItem { label: key.clone(), detail: Some(detail), ..Default::default() }
-            })
-            .collect();
-        let acts = binds.into_iter().map(|(_, a)| HelpAct::Action(a)).collect();
+        let reserved = mare_tui::keys::ctrl_c_event();
+        let mut items = vec![SelectItem {
+            label: mare_shared::bindings::key_label(&key_to_string(&reserved)),
+            detail: Some("interrupt / clear input · twice to exit (reserved)".into()),
+            ..Default::default()
+        }];
+        items.extend(binds.iter().map(|(key, action)| {
+            let mut detail = if action.starts_with("fn:") { "(lua function)".to_string() } else { action.clone() };
+            if let Some(c) = conflicts.iter().find(|c| &c.key == key) {
+                let _ = std::fmt::Write::write_fmt(&mut detail, format_args!("  ⚠ taken by {} — {}", c.by, c.fix));
+            }
+            SelectItem { label: key.clone(), detail: Some(detail), ..Default::default() }
+        }));
+        let mut acts = vec![HelpAct::Key(reserved)];
+        acts.extend(binds.into_iter().map(|(_, a)| HelpAct::Action(a)));
         self.modal = Some(Modal::Help { items, acts, filter: String::new(), selected: 0 });
     }
 }

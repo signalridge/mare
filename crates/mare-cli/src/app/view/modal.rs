@@ -34,7 +34,7 @@ pub(in crate::app) enum Modal {
         /// told the highlighted (tab, item) when it changes (lazily loaded previews)
         highlight: Option<tokio::sync::mpsc::UnboundedSender<(usize, usize)>>,
         last_hl: Option<(usize, usize)>,
-        reply: Option<oneshot::Sender<Option<SelectReply>>>,
+        reply: Option<oneshot::Sender<Result<SelectReply, Dismissed>>>,
         /// names it for `UiCmd::SelectUpdate` (0: none)
         token: u64,
         /// unique modal id for `UiCmd::CancelModal` (0: none)
@@ -52,7 +52,7 @@ pub(in crate::app) enum Modal {
         editor: Editor,
         secret: bool,
         placeholder: String,
-        reply: Option<oneshot::Sender<Option<String>>>,
+        reply: Option<oneshot::Sender<Result<String, Dismissed>>>,
         modal_id: u64,
     },
     Info {

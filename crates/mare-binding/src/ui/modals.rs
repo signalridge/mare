@@ -8,6 +8,7 @@ use mlua::{Lua, Table, Value};
 use tokio::sync::oneshot;
 
 use mare_shared::style::Span;
+use mare_shared::ui::Dismissed;
 
 use super::{SelectItem, UiCmd, UiShared, node_from, spans_from};
 
@@ -64,6 +65,13 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
                             ),
                             _ => continue,
                         };
+                        let normalized = s.normalize_key(&k);
+                        if normalized.strip_prefix("ctrl+").is_some_and(|tail| tail.len() == 1 && tail.starts_with('c'))
+                        {
+                            return Err(mlua::Error::runtime(format!(
+                                "mare.ui.select: {normalized} is reserved by the core"
+                            )));
+                        }
                         // "tab": Tab (works while searching too); "ctrl+d": kept as the control
                         // character (works while searching)
                         if k.eq_ignore_ascii_case("tab") {
@@ -120,10 +128,10 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
                 };
                 if !s.send(cmd) {
                     open.store(false, Ordering::SeqCst);
-                    return Ok((None, None, None, None));
+                    return Ok((None, Some(Value::String(lua.create_string("cancelled")?)), None, None));
                 }
                 let mut guard = ModalCancelGuard { ui: s.clone(), modal_id, armed: true, open: Some(open) };
-                let mut early_reply: Option<Result<Option<mare_shared::ui::SelectReply>, ()>> = None;
+                let mut early_reply: Option<Result<Result<mare_shared::ui::SelectReply, Dismissed>, ()>> = None;
                 if let Some(f) = &on_open {
                     let handle = crate::ui_select::SelectHandle {
                         token,
@@ -138,7 +146,7 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
                         }
                         r = &mut rx => {
                             guard.armed = false;
-                            early_reply = Some(Ok(r.ok().flatten()));
+                            early_reply = Some(Ok(r.unwrap_or(Err(Dismissed::Cancelled))));
                         }
                         res = open_fut => {
                             res?;
@@ -157,7 +165,7 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
                 // the search text then (re-open a picker after an action without losing it)
                 Ok(match reply_res {
                     Err(()) => (None, Some(Value::String(lua.create_string("cancelled")?)), None, None),
-                    Ok(Some(r)) => {
+                    Ok(Ok(r)) => {
                         // a Ctrl key comes back as "ctrl+d", the way it was asked for
                         let key = r.key.map(|c| {
                             if c == '\t' {
@@ -170,7 +178,7 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
                         });
                         (Some(r.index + 1), Some(Value::Integer((r.tab + 1) as i64)), key, Some(r.filter))
                     }
-                    Ok(None) => (None, None, None, None),
+                    Ok(Err(reason)) => (None, Some(Value::String(lua.create_string(reason.as_str())?)), None, None),
                 })
             }
         })?,
@@ -300,7 +308,7 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
                         "allow" => (
                             if scoped { "Allow requested access for this turn (y)" } else { "Allow once (y)" }
                                 .to_string(),
-                            'y',
+                            Some('y'),
                             if scoped { "this turn" } else { "allow once" }.to_string(),
                         ),
                         "allow_session" => (
@@ -310,24 +318,24 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
                                 "Allow for this session (a)"
                             }
                             .to_string(),
-                            'a',
+                            Some('a'),
                             "this session".to_string(),
                         ),
                         "allow_amend" => (
                             format!("Allow and remember (A): {}", amendment_desc.as_deref().unwrap_or("this rule")),
-                            'A',
+                            Some('A'),
                             "remember".to_string(),
                         ),
-                        "deny" => ("Deny, and tell the model why (n)".to_string(), 'n', "deny".to_string()),
-                        "abort" => {
-                            ("Deny and stop this turn (ctrl+c)".to_string(), '\x03', "deny and stop".to_string())
-                        }
+                        "deny" => ("Deny, and tell the model why (n)".to_string(), Some('n'), "deny".to_string()),
+                        "abort" => ("Deny and stop this turn (ctrl+c)".to_string(), None, "deny and stop".to_string()),
                         other => return Err(mlua::Error::runtime(format!("invalid approval choice: {other}"))),
                     };
                     choices.push(choice.clone());
                     items.push(SelectItem { label, preview: preview.clone(), ..Default::default() });
-                    keys.push((key_char, key_label));
-                    by_key.insert(key_char, choice);
+                    if let Some(key_char) = key_char {
+                        keys.push((key_char, key_label));
+                        by_key.insert(key_char, choice);
+                    }
                 }
                 let (tx, rx) = oneshot::channel();
                 let cmd = UiCmd::Select {
@@ -351,9 +359,10 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
                 if !s.send(cmd) {
                     return Ok((None::<String>, None::<String>));
                 }
-                let reply = rx.await.ok().flatten();
-                let Some(reply) = reply else {
-                    return Ok((None, None));
+                let reply = match rx.await.unwrap_or(Err(Dismissed::Cancelled)) {
+                    Ok(reply) => reply,
+                    Err(Dismissed::Interrupted) => return Ok((Some("abort".to_string()), None)),
+                    Err(Dismissed::Cancelled) => return Ok((None, None)),
                 };
                 let decision = if let Some(k) = reply.key {
                     by_key.get(&k).cloned().unwrap_or_else(|| "deny".into())
@@ -436,11 +445,11 @@ async fn cancel_or_pending(cancel: Option<&tokio_util::sync::CancellationToken>)
 pub(crate) async fn wait_select(
     s: &Arc<UiShared>,
     modal_id: u64,
-    rx: oneshot::Receiver<Option<mare_shared::ui::SelectReply>>,
+    rx: oneshot::Receiver<Result<mare_shared::ui::SelectReply, Dismissed>>,
     on_highlight: Option<&mlua::Function>,
     hrx: Option<tokio::sync::mpsc::UnboundedReceiver<(usize, usize)>>,
     cancel: Option<&tokio_util::sync::CancellationToken>,
-) -> Result<Option<mare_shared::ui::SelectReply>, ()> {
+) -> Result<Result<mare_shared::ui::SelectReply, Dismissed>, ()> {
     let mut guard = ModalCancelGuard { ui: s.clone(), modal_id, armed: true, open: None };
     wait_select_with_guard(s, &mut guard, rx, on_highlight, hrx, cancel).await
 }
@@ -448,16 +457,16 @@ pub(crate) async fn wait_select(
 async fn wait_select_with_guard(
     s: &Arc<UiShared>,
     guard: &mut ModalCancelGuard,
-    mut rx: oneshot::Receiver<Option<mare_shared::ui::SelectReply>>,
+    mut rx: oneshot::Receiver<Result<mare_shared::ui::SelectReply, Dismissed>>,
     on_highlight: Option<&mlua::Function>,
     mut hrx: Option<tokio::sync::mpsc::UnboundedReceiver<(usize, usize)>>,
     cancel: Option<&tokio_util::sync::CancellationToken>,
-) -> Result<Option<mare_shared::ui::SelectReply>, ()> {
+) -> Result<Result<mare_shared::ui::SelectReply, Dismissed>, ()> {
     loop {
         tokio::select! {
             r = &mut rx => {
                 guard.armed = false;
-                break Ok(r.ok().flatten());
+                break Ok(r.unwrap_or(Err(Dismissed::Cancelled)));
             }
             _ = cancel_or_pending(cancel) => {
                 break Err(());
@@ -479,7 +488,7 @@ async fn wait_select_with_guard(
                 tokio::select! {
                     r = &mut rx => {
                         guard.armed = false;
-                        break Ok(r.ok().flatten());
+                        break Ok(r.unwrap_or(Err(Dismissed::Cancelled)));
                     }
                     _ = cancel_or_pending(cancel) => {
                         break Err(());
@@ -503,14 +512,14 @@ async fn wait_select_with_guard(
 pub(crate) async fn wait_input(
     s: &Arc<UiShared>,
     modal_id: u64,
-    mut rx: oneshot::Receiver<Option<String>>,
+    mut rx: oneshot::Receiver<Result<String, Dismissed>>,
     cancel: Option<&tokio_util::sync::CancellationToken>,
-) -> Result<Option<String>, ()> {
+) -> Result<Result<String, Dismissed>, ()> {
     let mut guard = ModalCancelGuard { ui: s.clone(), modal_id, armed: true, open: None };
     let res = tokio::select! {
         r = &mut rx => {
             guard.armed = false;
-            Ok(r.ok().flatten())
+            Ok(r.unwrap_or(Err(Dismissed::Cancelled)))
         }
         _ = cancel_or_pending(cancel) => Err(()),
     };
@@ -545,10 +554,11 @@ async fn run_input_modal(
         modal_id,
     });
     if !ok {
-        return Ok((None, None));
+        return Ok((None, Some("cancelled".to_string())));
     }
     Ok(match wait_input(s, modal_id, rx, cancel.as_ref()).await {
-        Ok(text) => (text, None),
+        Ok(Ok(text)) => (Some(text), None),
+        Ok(Err(reason)) => (None, Some(reason.as_str().to_string())),
         Err(()) => (None, Some("cancelled".to_string())),
     })
 }

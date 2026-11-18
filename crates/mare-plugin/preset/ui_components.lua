@@ -714,8 +714,8 @@ function ui.confirm(prompt, default, opts)
 		selected = default == false and 2 or 1,
 		cancel = opts and opts.cancel or nil,
 	})
-	if i == nil and err == "cancelled" then
-		return nil, "cancelled"
+	if i == nil then
+		return nil, err or "cancelled"
 	end
 	return i == 1
 end

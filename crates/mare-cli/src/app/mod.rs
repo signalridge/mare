@@ -13,7 +13,7 @@ use tokio::sync::{mpsc, oneshot};
 use mare_host::{Host, HostOptions};
 use mare_shared::bindings::{Keymap, Layer};
 use mare_shared::style::*;
-use mare_shared::ui::{BlockPatch, Node, SelectItem, SelectReply, SelectTab, UiCmd, UiShared};
+use mare_shared::ui::{BlockPatch, Dismissed, Node, SelectItem, SelectReply, SelectTab, UiCmd, UiShared};
 use mare_tui::editor::{Editor, EditorAction, EditorRenderOpts};
 use mare_tui::frame;
 use mare_tui::keys::key_to_string;

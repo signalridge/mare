@@ -2,6 +2,16 @@
 
 use crate::tty::{KeyCode, KeyEvent, Modifiers};
 
+/// The reserved interrupt key, independent of the configured keymap.
+pub fn is_ctrl_c(ev: &KeyEvent) -> bool {
+    ev.code == KeyCode::Char('c') && ev.modifiers.contains(Modifiers::CONTROL) && !ev.modifiers.contains(Modifiers::ALT)
+}
+
+/// Event used when the reserved key is invoked from the key menu.
+pub fn ctrl_c_event() -> KeyEvent {
+    KeyEvent::new(KeyCode::Char('c'), Modifiers::CONTROL)
+}
+
 fn code_name(code: KeyCode) -> Option<String> {
     Some(match code {
         KeyCode::Escape => "esc".into(),

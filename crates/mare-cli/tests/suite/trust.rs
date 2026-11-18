@@ -374,6 +374,10 @@ fn the_trust_overlay_appears_after_the_first_frame_and_answers_take_effect() {
     assert!(all_null, "Esc saved a decision: {saved}");
     assert!(!loaded, "Esc (Not now) loaded the project plugin");
 
+    let (saved, loaded) = run_case(b"\x03");
+    assert!(saved.as_object().is_some_and(|m| m.is_empty()), "Ctrl+C saved a decision: {saved}");
+    assert!(!loaded, "Ctrl+C (Not now) loaded the project plugin");
+
     let (saved, loaded) = run_case(b"\r");
     let any_true = saved.as_object().is_some_and(|m| m.values().any(|v| v.as_bool() == Some(true)));
     assert!(any_true, "Trust and load wasn't saved: {saved}");

@@ -1,7 +1,7 @@
 ---@meta _
 -- LuaLS definitions: key bindings (entry: types/mare.lua)
 
----@alias mare.KeyAction "interrupt"|"transcript"|"clear-or-quit"|"quit-if-empty"|"quit"|"redraw"|"suspend"|"steer"|"history-search"|"external-editor"|"paste-image"|"follow-up"|"complete"|"newline"|string|fun()|false
+---@alias mare.KeyAction "interrupt"|"transcript"|"quit-if-empty"|"quit"|"redraw"|"suspend"|"steer"|"history-search"|"external-editor"|"paste-image"|"follow-up"|"complete"|"newline"|string|fun()|false
 --- A layer: "editor" (the input) or "transcript" (Ctrl+T and plugin views). Any other name is an
 --- error; the dialog names ("select", "confirm", "input", "help", "info") are reserved.
 ---@alias mare.KeyMode "editor"|"transcript"

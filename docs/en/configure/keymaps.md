@@ -57,6 +57,17 @@ Which keys reach mare at all depends on your terminal. `mare doctor` explains kn
 
 `mode` may also be a list: `mare.keymap.set({ "editor", "transcript" }, "<F2>", "redraw")`. Any other mode name is an error. The names of dialogs (`select`, `confirm`, `input`, `help`, `info`) are reserved and cannot be bound.
 
+## Reserved key
+
+`Ctrl+C` is reserved by the core and cannot be bound or unbound. It acts on the topmost focus:
+
+| Focus | Effect |
+|---|---|
+| Modal | Close it with reason `interrupted`; Esc and other ordinary dismissals give `cancelled`. |
+| Transcript or plugin view | Cancel a search being typed; otherwise close the view. |
+| Pending prefix or completion | Cancel the prefix or close the completion menu. |
+| Input | Copy a selection, clear a draft, interrupt work, or exit on a second press. |
+
 ## Conditions
 
 `when` lets one key do different things. The predicates are fixed; plugins cannot add more. Prefix a name with `!` to negate it.
@@ -85,7 +96,6 @@ Core actions in the `editor` mode:
 | Action | Does |
 |---|---|
 | `interrupt` | Close completion, or stop the running work. Twice when idle: the rewind picker. |
-| `clear-or-quit` | Clear the input, then interrupt, then quit on a second press within two seconds. |
 | `quit-if-empty` | Quit when the input is empty. |
 | `quit` | Quit. |
 | `transcript` | Open the transcript overlay. |
@@ -161,14 +171,13 @@ Some keys belong to the input editor itself (cursor movement, `Ctrl+W`, `Ctrl+U`
 
 ## Default bindings
 
-Core action defaults come from the built-in `keymap-default` plugin. `mare.plugin("keymap-default", { enabled = false })` disables all of them; bindings registered by other plugins remain.
+Core action defaults come from the built-in `keymap-default` plugin. `mare.plugin("keymap-default", { enabled = false })` disables all of them; bindings registered by other plugins remain, and the reserved `Ctrl+C` keeps working.
 
 Editor mode:
 
 | Key | Action |
 |---|---|
 | `Esc` | `interrupt` |
-| `Ctrl+C` | `clear-or-quit` |
 | `Ctrl+D` | `quit-if-empty` |
 | `Ctrl+O` | `toggle-expand` |
 | `Ctrl+T` | `transcript` |
@@ -201,7 +210,7 @@ Transcript mode:
 | Key | Action |
 |---|---|
 | `q`, `Ctrl+T` | `view.close` |
-| `Esc`, `Ctrl+C` | `view.back` (clears a search first) |
+| `Esc` | `view.back` (clears a search first) |
 | `k`, `Up` / `j`, `Down` | `view.up` / `view.down` |
 | `b`, `PageUp` / `Space`, `f`, `PageDown` | `view.page_up` / `view.page_down` |
 | `g`, `Home` / `Shift+G`, `End` | `view.top` / `view.bottom` |

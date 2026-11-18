@@ -151,11 +151,14 @@ fn handle_confirm_modal_key(
     selected: &mut usize,
     body_scroll: &mut usize,
     body_max: usize,
-    reply: &mut Option<oneshot::Sender<Option<SelectReply>>>,
+    reply: &mut Option<oneshot::Sender<Result<SelectReply, Dismissed>>>,
 ) -> bool {
-    let answer = |r: &mut Option<oneshot::Sender<Option<SelectReply>>>, i: Option<usize>| {
+    let answer = |r: &mut Option<oneshot::Sender<Result<SelectReply, Dismissed>>>, i: Option<usize>| {
         if let Some(r) = r.take() {
-            let _ = r.send(i.map(|index| SelectReply { index, tab: 0, key: None, filter: String::new() }));
+            let _ = r.send(
+                i.map(|index| SelectReply { index, tab: 0, key: None, filter: String::new() })
+                    .ok_or(Dismissed::Cancelled),
+            );
         }
     };
     match key.code {
@@ -176,10 +179,6 @@ fn handle_confirm_modal_key(
             answer(reply, None);
             true
         }
-        KeyCode::Char('c') if key.modifiers.contains(Modifiers::CONTROL) => {
-            answer(reply, None);
-            true
-        }
         _ => false,
     }
 }
@@ -190,7 +189,7 @@ fn handle_select_modal_key(
     items: &mut Vec<SelectItem>,
     filter: &mut String,
     selected: &mut usize,
-    reply: &mut Option<oneshot::Sender<Option<SelectReply>>>,
+    reply: &mut Option<oneshot::Sender<Result<SelectReply, Dismissed>>>,
     tabs: &mut Vec<SelectTab>,
     tab: &mut usize,
     searching: &mut bool,
@@ -259,10 +258,6 @@ fn handle_select_modal_key(
                 send_select_reply(reply, items, &visible, *selected, *tab, filter, Some(c));
                 outcome = SelectOutcome::Close;
             }
-        }
-        KeyCode::Char('c') if key.modifiers.contains(Modifiers::CONTROL) => {
-            cancel_select_reply(reply);
-            outcome = SelectOutcome::Close;
         }
         KeyCode::Char('?') if !*searching && filter.is_empty() => {
             outcome = SelectOutcome::OpenHelp;
@@ -419,14 +414,14 @@ fn switch_select_tab(
     filter.clear();
 }
 
-fn cancel_select_reply(reply: &mut Option<oneshot::Sender<Option<SelectReply>>>) {
+fn cancel_select_reply(reply: &mut Option<oneshot::Sender<Result<SelectReply, Dismissed>>>) {
     if let Some(r) = reply.take() {
-        let _ = r.send(None);
+        let _ = r.send(Err(Dismissed::Cancelled));
     }
 }
 
 fn send_select_reply(
-    reply: &mut Option<oneshot::Sender<Option<SelectReply>>>,
+    reply: &mut Option<oneshot::Sender<Result<SelectReply, Dismissed>>>,
     items: &[SelectItem],
     visible: &[usize],
     selected: usize,
@@ -441,7 +436,7 @@ fn send_select_reply(
             key,
             filter: filter.to_string(),
         });
-        let _ = r.send(pick);
+        let _ = r.send(pick.ok_or(Dismissed::Cancelled));
     }
 }
 
@@ -454,8 +449,6 @@ fn handle_help_modal_key(
     let visible = filter_items(items, filter);
     match key.code {
         KeyCode::Escape => return Some(None),
-        // Ctrl+C closes the topmost overlay like Esc (SPEC §6.8.1 row 6)
-        KeyCode::Char('c') if key.modifiers.contains(Modifiers::CONTROL) => return Some(None),
         KeyCode::Enter => return Some(visible.get(*selected).copied()),
         KeyCode::Up => *selected = selected.checked_sub(1).unwrap_or(visible.len().saturating_sub(1)),
         KeyCode::Down => *selected = (*selected + 1) % visible.len().max(1),
@@ -475,25 +468,19 @@ fn handle_help_modal_key(
 fn handle_input_modal_key(
     key: KeyEvent,
     editor: &mut Editor,
-    reply: &mut Option<oneshot::Sender<Option<String>>>,
+    reply: &mut Option<oneshot::Sender<Result<String, Dismissed>>>,
 ) -> bool {
     match key.code {
-        KeyCode::Char('c') if key.modifiers.contains(Modifiers::CONTROL) => {
-            if let Some(r) = reply.take() {
-                let _ = r.send(None);
-            }
-            true
-        }
         KeyCode::Escape => {
             if let Some(r) = reply.take() {
-                let _ = r.send(None);
+                let _ = r.send(Err(Dismissed::Cancelled));
             }
             true
         }
         _ => {
             if let EditorAction::Submit(t) = editor.handle_key(key) {
                 if let Some(r) = reply.take() {
-                    let _ = r.send(Some(t));
+                    let _ = r.send(Ok(t));
                 }
                 true
             } else {

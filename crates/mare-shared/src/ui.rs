@@ -211,6 +211,23 @@ pub struct SelectTab {
     pub selected: usize,
 }
 
+/// Why a modal ended without an answer (SPEC §6.6): `Interrupted` only for the reserved Ctrl+C;
+/// Esc, `q`, a cancel token, a closed front end and a dropped modal are `Cancelled`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dismissed {
+    Cancelled,
+    Interrupted,
+}
+
+impl Dismissed {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Cancelled => "cancelled",
+            Self::Interrupted => "interrupted",
+        }
+    }
+}
+
 /// What a select returns: the chosen item (0-based) and the tab it was in.
 #[derive(Clone, Debug, Default)]
 pub struct SelectReply {
@@ -322,7 +339,7 @@ pub enum UiCmd {
         /// told `(tab, item)` whenever the highlighted item changes: the owner answers with
         /// [`UiCmd::SelectPreview`] (lazily loaded preview panes)
         highlight: Option<UnboundedSender<(usize, usize)>>,
-        reply: oneshot::Sender<Option<SelectReply>>,
+        reply: oneshot::Sender<Result<SelectReply, Dismissed>>,
         /// names this select for [`UiCmd::SelectUpdate`] (0: no updates)
         token: u64,
         /// unique modal id for [`UiCmd::CancelModal`] (0: none)
@@ -346,7 +363,7 @@ pub enum UiCmd {
         placeholder: String,
         default: String,
         secret: bool,
-        reply: oneshot::Sender<Option<String>>,
+        reply: oneshot::Sender<Result<String, Dismissed>>,
         modal_id: u64,
     },
     /// Close an open modal if its `modal_id` matches (e.g. `cancel` token fired or caller dropped).

@@ -143,7 +143,7 @@ async fn required_mcp_request_waits_for_interactive_approval() {
         let prompt = tokio::task::spawn_local(async move { host.prompt("hello", json!({})).await });
         tokio::time::sleep(std::time::Duration::from_millis(150)).await;
         assert!(!prompt.is_finished(), "required server was refused before its approval decision");
-        reply.send(Some(mare_shared::ui::SelectReply { index: 0, tab: 0, key: None, filter: String::new() })).unwrap();
+        reply.send(Ok(mare_shared::ui::SelectReply { index: 0, tab: 0, key: None, filter: String::new() })).unwrap();
         let result =
             tokio::time::timeout(std::time::Duration::from_secs(WAIT_SECS), prompt).await.unwrap().unwrap().unwrap();
         assert_eq!(result["text"], "approved", "{result}");
@@ -182,7 +182,7 @@ async fn declined_required_mcp_approval_blocks_request_without_hanging() {
         let prompt = tokio::task::spawn_local(async move { host.prompt("hello", json!({})).await });
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         assert!(!prompt.is_finished());
-        reply.send(Some(mare_shared::ui::SelectReply { index: 1, tab: 0, key: None, filter: String::new() })).unwrap();
+        reply.send(Ok(mare_shared::ui::SelectReply { index: 1, tab: 0, key: None, filter: String::new() })).unwrap();
         // the ceiling only guards a hang; "without hanging" is the separate latency bound below
         let declined_at = std::time::Instant::now();
         let result =

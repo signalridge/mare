@@ -75,9 +75,13 @@ async fn ask_trust(host: &std::sync::Arc<Host>) -> Result<()> {
         token: 0,
         modal_id: 0,
     });
-    let choice = match if sent { rx.await.ok().flatten() } else { None } {
-        Some(r) if r.index == 0 => TrustChoice::Trust,
-        Some(r) if r.index == 1 => TrustChoice::DontTrust,
+    let choice = match if sent {
+        rx.await.unwrap_or(Err(mare_shared::ui::Dismissed::Cancelled))
+    } else {
+        Err(mare_shared::ui::Dismissed::Cancelled)
+    } {
+        Ok(r) if r.index == 0 => TrustChoice::Trust,
+        Ok(r) if r.index == 1 => TrustChoice::DontTrust,
         _ => TrustChoice::NotNow,
     };
     host.answer_trust(choice).await

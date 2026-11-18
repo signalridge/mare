@@ -15,7 +15,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use mare_host::{Host, HostOptions};
 use mare_shared::style::{Line, Theme};
-use mare_shared::ui::{Node, SelectReply, UiCmd, UiShared};
+use mare_shared::ui::{Dismissed, Node, SelectReply, UiCmd, UiShared};
 use mare_tui::markdown::StreamingMarkdown;
 use mare_tui::render::{STATIC_FRAME, render_node};
 
@@ -64,12 +64,12 @@ enum Pending {
         choices: Vec<usize>,
         default: usize,
         confirm: bool,
-        reply: oneshot::Sender<Option<SelectReply>>,
+        reply: oneshot::Sender<Result<SelectReply, Dismissed>>,
     },
     Input {
         modal_id: u64,
         default: String,
-        reply: oneshot::Sender<Option<String>>,
+        reply: oneshot::Sender<Result<String, Dismissed>>,
     },
 }
 
@@ -198,7 +198,7 @@ impl<W: Write> Plain<'_, W> {
                 if self.pending.is_some() {
                     // Plain mode has one response slot. Don't drop an older question by
                     // replacing it with a later dialog that arrived before EOF was observed.
-                    let _ = reply.send(None);
+                    let _ = reply.send(Err(Dismissed::Cancelled));
                     return;
                 }
                 // a tabbed select asks about its first (or initial) tab's items
@@ -243,7 +243,7 @@ impl<W: Write> Plain<'_, W> {
                     }
                     if choices.is_empty() {
                         self.say("(no selectable items)");
-                        let _ = reply.send(None);
+                        let _ = reply.send(Err(Dismissed::Cancelled));
                         return;
                     }
                     let _ = write!(self.out, "choose 1-{} (Enter: {}, q: cancel)> ", choices.len(), default + 1);
@@ -256,7 +256,7 @@ impl<W: Write> Plain<'_, W> {
             }
             UiCmd::Input { title, default, secret, reply, modal_id, .. } => {
                 if self.pending.is_some() {
-                    let _ = reply.send(None);
+                    let _ = reply.send(Err(Dismissed::Cancelled));
                     return;
                 }
                 if secret {
@@ -291,10 +291,10 @@ impl<W: Write> Plain<'_, W> {
         self.ui.responder.store(false, std::sync::atomic::Ordering::Relaxed);
         match self.pending.take() {
             Some(Pending::Input { reply, .. }) => {
-                let _ = reply.send(None);
+                let _ = reply.send(Err(Dismissed::Cancelled));
             }
             Some(Pending::Select { reply, .. }) => {
-                let _ = reply.send(None);
+                let _ = reply.send(Err(Dismissed::Cancelled));
             }
             None => {}
         }
@@ -307,7 +307,7 @@ impl<W: Write> Plain<'_, W> {
         match p {
             Pending::Input { default, reply, .. } => {
                 let out = if line.is_empty() && !default.is_empty() { default } else { line.to_string() };
-                let _ = reply.send(Some(out));
+                let _ = reply.send(Ok(out));
             }
             Pending::Select { confirm: true, reply, default, .. } => {
                 let pick = match t.to_ascii_lowercase().as_str() {
@@ -316,7 +316,8 @@ impl<W: Write> Plain<'_, W> {
                     "" => Some(default),
                     _ => None,
                 };
-                let _ = reply.send(pick.map(|index| SelectReply { index, ..Default::default() }));
+                let _ = reply
+                    .send(pick.map(|index| SelectReply { index, ..Default::default() }).ok_or(Dismissed::Cancelled));
             }
             Pending::Select { choices, default, reply, .. } => {
                 let pick = if t.is_empty() {
@@ -327,7 +328,8 @@ impl<W: Write> Plain<'_, W> {
                 if pick.is_none() && !matches!(t, "q" | "Q") {
                     let _ = writeln!(self.out, "(not a choice: cancelled)");
                 }
-                let _ = reply.send(pick.map(|index| SelectReply { index, ..Default::default() }));
+                let _ = reply
+                    .send(pick.map(|index| SelectReply { index, ..Default::default() }).ok_or(Dismissed::Cancelled));
             }
         }
         true
@@ -543,7 +545,7 @@ mod tests {
                             .await
                             .expect("a question arriving after EOF must cancel immediately")
                             .unwrap(),
-                        None,
+                        Err(Dismissed::Cancelled),
                         "a question arriving after EOF must cancel"
                     );
                 });
@@ -572,9 +574,12 @@ mod tests {
                     drive(host.clone(), ui, rx, EofInput(Some(eof_tx)), &mut out, None, false),
                 )
                 .await;
-                assert_eq!(input_rx.await.unwrap(), None, "EOF is not the input string q");
+                assert_eq!(input_rx.await.unwrap(), Err(Dismissed::Cancelled), "EOF is not the input string q");
                 finished.expect("plain frontend stalled after EOF");
-                assert!(select_rx.await.unwrap().is_none(), "a queued question must not replace the pending one");
+                assert!(
+                    matches!(select_rx.await.unwrap(), Err(Dismissed::Cancelled)),
+                    "a queued question must not replace the pending one"
+                );
                 late_question.await.expect("late question task failed");
                 host.shutdown().await;
             })
@@ -614,7 +619,7 @@ mod tests {
             modal_id: 43,
         });
         assert!(p.answer(""));
-        assert_eq!(rx2.try_recv().unwrap(), Some("prefilled".to_string()));
+        assert_eq!(rx2.try_recv().unwrap(), Ok("prefilled".to_string()));
         assert!(String::from_utf8_lossy(&out).contains("[default: prefilled]"));
     }
 }

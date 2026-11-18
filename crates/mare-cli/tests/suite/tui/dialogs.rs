@@ -407,6 +407,81 @@ async fn select_items_of_several_lines_scroll_and_search() {
     .await
 }
 
+/// Ctrl+C dismisses the top dialog with a reason, as in Codex bottom_pane/mod.rs:3153 and
+/// bottom_pane/mcp_server_elicitation.rs:2443. Esc remains an ordinary cancellation.
+#[tokio::test]
+async fn ctrl_c_interrupts_every_modal_and_esc_cancels() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        expose(&t.vt.host);
+        let cases = [
+            ("select empty", "local v, err = mare.ui.select({ title = 'ReservedModal', items = {} }); R = { v = v, err = err }", false, false),
+            ("select unselectable", "local v, err = mare.ui.select({ title = 'ReservedModal', items = { { label = 'h', header = true }, { label = 'x', disabled = true } } }); R = { v = v, err = err }", false, false),
+            ("select searching", "local v, err = mare.ui.select({ title = 'ReservedModal', items = { 'one' }, filter = 'zz' }); R = { v = v, err = err }", true, false),
+            ("select keys", "local v, err = mare.ui.select({ title = 'ReservedModal', items = { 'one' }, keys = { 'x' } }); R = { v = v, err = err }", false, false),
+            ("input", "local v, err = mare.ui.input({ title = 'ReservedModal' }); R = { v = v, err = err }", false, false),
+            ("editor", "local v, err = mare.ui.editor({ title = 'ReservedModal' }); R = { v = v, err = err }", false, false),
+            ("confirm", "local v, err = mare.ui.confirm('ReservedModal', true); R = { v = v, err = err }", false, false),
+            ("questions", "R = mare.ui.questions({ questions = { { id = 'q', question = 'ReservedModal', options = { { label = 'A' } } } } })", false, true),
+        ];
+        for (name, body, searching, questions) in cases {
+            for interrupted in [true, false] {
+                exec(&t.vt.host, &format!("R = 'pending'; mare.task.spawn(function() {body} end)")).await;
+                t.until("modal open", |s| s.contains("ReservedModal")).await;
+                if interrupted {
+                    t.ctrl('c');
+                } else {
+                    t.key(KeyCode::Escape, Modifiers::NONE);
+                    if searching {
+                        t.step().await;
+                        t.key(KeyCode::Escape, Modifiers::NONE);
+                    }
+                }
+                t.until("modal closed", |s| !s.contains("ReservedModal")).await;
+                let reason = if interrupted { "interrupted" } else { "cancelled" };
+                let check = if questions {
+                    format!("return type(R) == 'table' and R.dismissed == true and R.reason == '{reason}' and next(R.answers) == nil")
+                } else {
+                    format!("return type(R) == 'table' and R.v == nil and R.err == '{reason}'")
+                };
+                assert!(eval::<bool>(&t.vt.host, &check).await, "{name}: expected {reason}");
+            }
+        }
+
+        exec(&t.vt.host, "R = 'pending'; mare.task.spawn(function() local v, err = mare.ui.select({ title = 'ReservedModal', items = { 'one' } }); R = { v = v, err = err } end)").await;
+        t.until("select open", |s| s.contains("ReservedModal")).await;
+        t.key(KeyCode::Char('?'), Modifiers::NONE);
+        t.until("help open", |s| s.contains("─ Keys ─")).await;
+        t.ctrl('c');
+        t.until("select restored", |s| s.contains("ReservedModal") && !s.contains("─ Keys ─")).await;
+        assert!(eval::<bool>(&t.vt.host, "return R == 'pending'").await);
+        t.ctrl('c');
+        t.until("select closed", |s| !s.contains("ReservedModal")).await;
+        assert!(eval::<bool>(&t.vt.host, "return type(R) == 'table' and R.v == nil and R.err == 'interrupted'").await);
+    })
+    .await
+}
+
+#[tokio::test]
+async fn ctrl_c_closes_the_modal_then_the_transcript() {
+    local(async {
+        let mut t = Term::new(json!([]), 100, 30).await;
+        expose(&t.vt.host);
+        let in_transcript = |s: &str| s.contains("Transcript (expanded)");
+        t.ctrl('t');
+        t.until("transcript open", in_transcript).await;
+        exec(&t.vt.host, "R = 'pending'; mare.task.spawn(function() local v, err = mare.ui.select({ title = 'ReservedModal', items = { 'one' } }); R = { v = v, err = err } end)").await;
+        t.until("modal over transcript", |s| in_transcript(s) && s.contains("ReservedModal")).await;
+        t.ctrl('c');
+        t.until("modal closed", |s| in_transcript(s) && !s.contains("ReservedModal")).await;
+        assert!(eval::<bool>(&t.vt.host, "return type(R) == 'table' and R.v == nil and R.err == 'interrupted'").await);
+        t.ctrl('c');
+        t.until("transcript closed", |s| !in_transcript(s) && s.contains("Ask mare")).await;
+        assert!(!t.screen().contains("again to exit"));
+    })
+    .await
+}
+
 /// UI-CANCEL: `cancel` (`mare.Token`) closes open `ui.select`, `ui.input`, and `ui.confirm`
 /// dialogs (ref: Kimi `question-dialog.ts:665`, Codex `async_questions/input.rs:274-284`).
 #[tokio::test]

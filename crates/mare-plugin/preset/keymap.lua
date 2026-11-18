@@ -11,7 +11,7 @@ end
 
 ---------------------------------------------------------------------------
 -- keymaps (vim.keymap-style). Actions are core action names ("transcript", "interrupt",
--- "follow-up", "complete", "newline", "clear-or-quit", "quit-if-empty", "quit", "redraw",
+-- "follow-up", "complete", "newline", "quit-if-empty", "quit", "redraw",
 -- "suspend", "steer", "history-search", "external-editor", "paste-image", "select-mode")
 -- or Lua functions, or false to mask lower bindings. Modes are "editor" (the input) and "transcript" (Ctrl+T
 -- and plugin views); a binding's `when` names predicates the core evaluates (no Lua per key).

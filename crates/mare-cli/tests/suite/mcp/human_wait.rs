@@ -116,7 +116,7 @@ async fn registered_mcp_tool_keeps_agent_tui_input_outside_outer_timeout() {
                 match rx.recv().await.unwrap() {
                     mare_shared::ui::UiCmd::Select { reply, .. } => {
                         reply
-                            .send(Some(mare_shared::ui::SelectReply {
+                            .send(Ok(mare_shared::ui::SelectReply {
                                 index: 0,
                                 tab: 0,
                                 key: None,
@@ -133,7 +133,7 @@ async fn registered_mcp_tool_keeps_agent_tui_input_outside_outer_timeout() {
         .unwrap();
         tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
         assert!(!prompt.is_finished(), "outer tool timeout consumed human input time");
-        input.send(Some("Ada".into())).unwrap();
+        input.send(Ok("Ada".into())).unwrap();
         let result =
             tokio::time::timeout(std::time::Duration::from_secs(WAIT_SECS), prompt).await.unwrap().unwrap().unwrap();
         assert_eq!(result["text"], "completed", "{result}");
@@ -258,7 +258,7 @@ async fn aborting_agent_releases_registered_tool_input_before_next_turn() {
                 match rx.recv().await.unwrap() {
                     mare_shared::ui::UiCmd::Select { reply, .. } => {
                         reply
-                            .send(Some(mare_shared::ui::SelectReply {
+                            .send(Ok(mare_shared::ui::SelectReply {
                                 index: 0,
                                 tab: 0,
                                 key: None,
@@ -284,7 +284,7 @@ async fn aborting_agent_releases_registered_tool_input_before_next_turn() {
         let second_finished = tokio::time::timeout(std::time::Duration::from_secs(WAIT_SECS), second).await;
         if !input_closed {
             // Release the fixture even on the buggy baseline, so failure leaves no UI task behind.
-            let _ = input.send(None);
+            let _ = input.send(Err(mare_shared::ui::Dismissed::Cancelled));
         }
         let second_result =
             second_finished.expect("abandoned elicitation kept the next call's idle timer paused").unwrap().unwrap();

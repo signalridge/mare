@@ -57,6 +57,17 @@ mare.keymap.set("editor", "<C-x>t", "transcript", { desc = "transcript (chord)" 
 
 `mode` はリストでも構いません: `mare.keymap.set({ "editor", "transcript" }, "<F2>", "redraw")`。それ以外のモード名はエラーです。ダイアログの名前 (`select`、`confirm`、`input`、`help`、`info`) は予約されており、割り当てられません。
 
+## 予約キー
+
+`Ctrl+C` はコアの予約キーで、バインドや解除はできません。最上位のフォーカスに作用します。
+
+| フォーカス | 動作 |
+|---|---|
+| モーダル | 閉じて理由 `interrupted` を返します。Esc などの通常のキャンセルは `cancelled` です。 |
+| トランスクリプトまたはプラグインビュー | 入力中の検索を取り消し、それ以外ではビューを閉じます。 |
+| 待機中のプレフィックスまたは補完 | プレフィックスを取り消すか、補完メニューを閉じます。 |
+| 入力欄 | 選択範囲のコピー、下書きの消去、作業の中断、または 2 回目の押下で終了します。 |
+
 ## 条件
 
 `when` を使うと、1 つのキーに異なる動作をさせられます。述語は固定で、プラグインから追加することはできません。名前の前に `!` を付けると否定になります。
@@ -85,7 +96,6 @@ mare.keymap.set("editor", "?", "keymap-help", { when = { "editor_empty", "!compl
 | アクション | 動作 |
 |---|---|
 | `interrupt` | 補完を閉じる、または実行中の作業を停止します。アイドル時に 2 回押すと巻き戻しピッカー。 |
-| `clear-or-quit` | 入力を消去し、次に中断し、2 秒以内にもう一度押すと終了します。 |
 | `quit-if-empty` | 入力が空のとき、終了します。 |
 | `quit` | 終了します。 |
 | `transcript` | トランスクリプトのオーバーレイを開きます。 |
@@ -161,14 +171,13 @@ mare.keymap.set("editor", "<C-z>", false) -- disable suspend
 
 ## 既定のバインド
 
-コアアクションの既定キーは組み込みプラグイン `keymap-default` が登録します。`mare.plugin("keymap-default", { enabled = false })` でこの既定キーをすべて無効にできます。他のプラグインが登録したキーは変わりません。
+コアアクションの既定キーは組み込みプラグイン `keymap-default` が登録します。`mare.plugin("keymap-default", { enabled = false })` でこの既定キーをすべて無効にできます。他のプラグインが登録したキーは変わらず、予約キー `Ctrl+C` もそのまま使えます。
 
 エディターモード:
 
 | キー | アクション |
 |---|---|
 | `Esc` | `interrupt` |
-| `Ctrl+C` | `clear-or-quit` |
 | `Ctrl+D` | `quit-if-empty` |
 | `Ctrl+O` | `toggle-expand` |
 | `Ctrl+T` | `transcript` |
@@ -201,7 +210,7 @@ mare.plugin("agents", { keys = { open = "<M-a>" } })
 | キー | アクション |
 |---|---|
 | `q`、`Ctrl+T` | `view.close` |
-| `Esc`、`Ctrl+C` | `view.back` (先に検索を解除) |
+| `Esc` | `view.back` (先に検索を解除) |
 | `k`、`Up` / `j`、`Down` | `view.up` / `view.down` |
 | `b`、`PageUp` / `Space`、`f`、`PageDown` | `view.page_up` / `view.page_down` |
 | `g`、`Home` / `Shift+G`、`End` | `view.top` / `view.bottom` |

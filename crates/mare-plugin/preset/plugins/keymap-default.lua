@@ -9,7 +9,6 @@ return {
 		local handles = {}
 		local defaults = {
 			{ "<Esc>", "interrupt", "interrupt the agent · twice when idle: rewind picker (/undo)" },
-			{ "<C-c>", "clear-or-quit", "interrupt / clear input · twice to exit" },
 			{ "<C-d>", "quit-if-empty", "exit when the input is empty" },
 			{ "<C-o>", "toggle-expand", "toggle compact / expanded tool output and thinking" },
 			{ "<C-t>", "transcript", "expanded transcript" },
@@ -61,7 +60,7 @@ return {
 		-- there does nothing; while a search is being typed (`/`) the search input takes the keys.
 		local view_defaults = {
 			{ { "q", "<C-t>" }, "view.close", "close the transcript" },
-			{ { "<Esc>", "<C-c>" }, "view.back", "clear the search, else close the transcript" },
+			{ { "<Esc>" }, "view.back", "clear the search, else close the transcript" },
 			{ { "k", "<Up>" }, "view.up", "scroll up a line" },
 			{ { "j", "<Down>" }, "view.down", "scroll down a line" },
 			{ { "b", "<PageUp>" }, "view.page_up", "scroll up a page" },
