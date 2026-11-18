@@ -58,32 +58,6 @@ impl Kernel {
         self.0.policy_epoch.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
 
-    /// Whether `event`'s listeners take part in a security decision (see `bump_policy_epoch_for`).
-    pub(crate) fn is_policy_event(&self, event: &str) -> bool {
-        self.st().policy_events.contains(event)
-    }
-
-    /// An event is dispatched as policy or rewrite: its listeners now count for the policy epoch.
-    pub(crate) fn mark_policy_event(&self, event: &str) {
-        let mut st = self.st();
-        if !st.policy_events.contains(event) {
-            st.policy_events.insert(event.to_owned());
-        }
-    }
-
-    /// Listeners came or went on `events`: the policy epoch moves only if one of them takes part
-    /// in a security decision (a policy point or an event dispatched as policy/rewrite). An
-    /// ordinary listener (a plugin starting, a reload) leaves an approval valid.
-    pub(crate) fn bump_policy_epoch_for<'a>(&self, events: impl IntoIterator<Item = &'a str>) {
-        let policy = {
-            let st = self.st();
-            events.into_iter().any(|event| st.policy_events.contains(event))
-        };
-        if policy {
-            self.bump_policy_epoch();
-        }
-    }
-
     /// Live listeners of `event`: on the bus, plus the policy service's voters of a decision
     /// point.
     pub fn listener_count(&self, event: &str) -> usize {

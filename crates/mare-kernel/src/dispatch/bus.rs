@@ -105,20 +105,13 @@ impl Kernel {
         self.bus("listener_count").and_then(|f| f.call::<usize>(event).ok()).unwrap_or(0)
     }
 
-    /// Who would vote on decision point `point`: the policy service's voters of a listed point, or
-    /// the bus listeners of an unlisted one (they vote, bus.voters). Unlike `listener_count`, a
-    /// plain observer of a listed point (a native `ctx:on`, init.lua's `mare.on`) is not a voter
-    /// (a-rnh4: an observer of net/approval made its approval run an empty vote).
+    /// Who would vote on decision point `point`: the policy service's voters only. Unlike
+    /// `listener_count`, this excludes ordinary event listeners, including on listed points.
     pub fn voter_count(&self, point: &str) -> usize {
-        if super::policy::POLICY_POINTS.contains(&point) {
-            self.service_voter_count(point)
-        } else {
-            self.bus_listener_count(point)
-        }
+        self.service_voter_count(point)
     }
 
-    /// The policy service's live voters of `event` (0 if it is not one of its decision points;
-    /// an unlisted point's voters are the bus listeners, counted by [`Self::bus_listener_count`]).
+    /// The policy service's live voters of `event` (0 if it is not one of its decision points).
     pub(crate) fn service_voter_count(&self, event: &str) -> usize {
         if !super::policy::POLICY_POINTS.contains(&event) {
             return 0;

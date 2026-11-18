@@ -161,18 +161,6 @@ fn events_table(lua: &Lua, weak: &std::sync::Weak<crate::KernelInner>) -> mlua::
             }
         })?,
     )?;
-    // the bus (one bus): whether a listener of `event` takes part in a security decision, and a
-    // listener of it came or went (the policy epoch moves)
-    let w = weak.clone();
-    t.set("is_policy_event", lua.create_function(move |_, event: String| Ok(kernel(&w)?.is_policy_event(&event)))?)?;
-    let w = weak.clone();
-    t.set(
-        "policy_changed",
-        lua.create_function(move |_, event: String| {
-            kernel(&w)?.bump_policy_epoch_for([event.as_str()]);
-            Ok(())
-        })?,
-    )?;
     let w = weak.clone();
     // dispatch(mode, event, ...): the bus host plugin's modes (emit, emit_checked, bail, waterfall,
     // waterfall_checked; the waterfall forms take the value first). A decision is the policy

@@ -109,10 +109,8 @@ async fn voters_are_registrations_and_the_fold_is_fail_closed() {
 }
 
 /// The policy epoch (an approval's fingerprint, rechecked before an approved call runs) moves only
-/// when what a decision would answer may change: a voter or rewriter of the policy service, or a
-/// listener on a policy point or on an event dispatched as policy. An ordinary listener — a deferred
-/// plugin starting in the background, a reload — leaves an approval valid (flip F2: the first tool
-/// call of `-p` was refused with "approval changed before execution").
+/// when a policy service voter or rewriter comes or goes. An ordinary listener leaves an approval
+/// valid (flip F2: the first tool call of `-p` was refused with "approval changed before execution").
 #[tokio::test]
 async fn only_policy_relevant_registrations_move_the_policy_epoch() {
     local(async {
@@ -136,6 +134,39 @@ async fn only_policy_relevant_registrations_move_the_policy_epoch() {
         exec(&h, "mare._v()").await;
         assert!(epoch() > e3, "its disposal");
 
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn ordinary_listener_on_unlisted_point_does_not_vote() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(&env).await;
+        let point = "custom/unlisted-policy";
+        exec(&h, "C.cordis:on('custom/unlisted-policy', function() return { decision = 'deny' } end)").await;
+
+        let decision = h.kernel.policy(point, mlua::MultiValue::new()).await.unwrap();
+        assert_eq!(decision.get::<String>("decision").unwrap(), "allow", "an ordinary listener must not vote");
+        assert_eq!(h.kernel.voter_count(point), 0);
+        assert_eq!(h.kernel.listener_count(point), 1);
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn ordinary_listener_on_listed_point_does_not_move_policy_epoch() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(&env).await;
+        let before = h.kernel.policy_epoch();
+        exec(&h, "mare._listener = C.cordis:on('tool/before', function() end)").await;
+        let added = h.kernel.policy_epoch();
+        exec(&h, "mare._listener()").await;
+        let removed = h.kernel.policy_epoch();
+        assert_eq!((added, removed), (before, before), "ordinary listener registration and removal");
         h.shutdown().await;
     })
     .await

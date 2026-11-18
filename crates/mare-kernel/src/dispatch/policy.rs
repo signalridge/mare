@@ -6,7 +6,7 @@ use crate::dispatch::events::record_event;
 use crate::{Kernel, PolicyFold, PolicyMetadata};
 
 /// The decision points of the `policy` service (mare_kernel/plugins/policy.lua reads them as
-/// `prims.policy.points`): one list for the service's contract and the policy epoch.
+/// `prims.policy.points`): the list for the service's contract.
 pub(crate) const POLICY_POINTS: &[&str] = &[
     "agent/step-ready",
     "fs/edit-intent",
@@ -31,16 +31,16 @@ pub(crate) const REWRITE_POINTS: &[&str] = &["tool/rewrite"];
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PolicyOptions {
     /// Require at least one explicit `"allow"` vote (abstaining `nil` votes or
-    /// zero listeners produce an `unavailable` `"deny"`).
+    /// zero voters produce an `unavailable` `"deny"`).
     pub require_explicit_approval: bool,
 }
 
 impl Kernel {
     /// Security dispatch (SPEC §3.2 `policy`, §3.6 part three). Rules (oh-my-pi `runner.ts`,
     /// Codex `permission_request.rs`, pi `tool_call`):
-    /// * listeners run in order (priority, then registration); the **first `deny` stops** the
+    /// * voters run in order (prepend, then registration); the **first `deny` stops** the
     ///   dispatch and is final; otherwise the result folds `ask` > `allow`;
-    /// * an error, timeout (`on(..., {timeout_ms})`), cancellation or invalid vote is a `deny`;
+    /// * an error, timeout (`voter(..., {timeout_ms})`), cancellation or invalid vote is a `deny`;
     /// * a vote is `nil` (no objection), `"allow"`, `"deny"`, `"ask"`, or a table with exactly
     ///   these fields ([`parse_vote`], Cursor-style strict validation — unknown decisions or
     ///   fields make the vote invalid): `decision` (required) · `reason` · `grant` (with allow:
@@ -49,10 +49,10 @@ impl Kernel {
     ///   `sandbox` (a restriction), `sandbox_constraints` (additional restrictions) and
     ///   `sandbox_grant` (one explicit tool/before escalation candidate). Votes never rewrite: arguments are frozen before voting (an `arguments`
     ///   field is an invalid vote, i.e. deny) — rewriting happens earlier in [`Kernel::rewrite`];
-    /// * `net/approval` additionally requires an explicit `allow` vote: no listeners or only
+    /// * `net/approval` additionally requires an explicit `allow` vote: no voters or only
     ///   `nil` votes produce an unavailable denial; an `ask` never grants access;
     /// * stateful checks occupy one decision slot (`{slot = name}`): only the first registered
-    ///   listener of a slot runs (dsh `fs-observation-policy`).
+    ///   voter of a slot runs (dsh `fs-observation-policy`).
     ///
     /// Returns `{decision, reason?, reasons, grant?, abort?, unavailable?, amendment?, sandboxes,
     /// sandbox_grant?, sandbox?, block?}` (`block` = the deny reason, for older callers).
@@ -63,7 +63,6 @@ impl Kernel {
     /// Like [`Kernel::policy`], with producer-declared [`PolicyOptions`].
     pub async fn policy_with(&self, event: &str, args: MultiValue, options: PolicyOptions) -> mlua::Result<Table> {
         record_event(event);
-        self.mark_policy_event(event);
         let metadata = self.policy_metadata(event);
         // a security vote is never dropped from a tap: the producer waits for room
         // Policy callback inputs are a decision capability, not an observer event payload.
@@ -75,7 +74,7 @@ impl Kernel {
         let args: Vec<Value> =
             args.into_iter().map(|v| mare_shared::lua::deep_clone_value(&lua, v)).collect::<mlua::Result<_>>()?;
         let mut fold = PolicyFoldState::new(lua, event, metadata)?;
-        // the policy service's voters of this point (an unlisted point: its bus listeners)
+        // the policy service's voters of this point
         for voter in super::policy_prims::service_list(self, "voters", event)? {
             let vote = self.eval_voter(event, &voter, &args, &mut fold).await;
             if fold.apply_vote(&voter.owner, vote)? {
@@ -87,13 +86,12 @@ impl Kernel {
     }
 
     /// Strict rewrite chain (`tool/rewrite`, SPEC §3.2; Codex hook_runtime → exec_policy order):
-    /// listeners run in order (priority, then registration); each gets a copy of the call with
+    /// rewriters run in order (prepend, then registration); each gets a copy of the call with
     /// the arguments so far and returns `nil` (keep) or a table of new arguments, which the next
-    /// listener sees. An error, timeout or non-table result fails the whole rewrite (`Err`,
+    /// rewriter sees. An error, timeout or non-table result fails the whole rewrite (`Err`,
     /// the caller refuses the call) — a broken rewriter must not silently let the original run.
     pub async fn rewrite(&self, event: &str, call: Table) -> mlua::Result<std::result::Result<Value, String>> {
         record_event(event);
-        self.mark_policy_event(event);
         let mut tapped = MultiValue::new();
         tapped.push_back(Value::Table(call.clone()));
         self.tap_wait(event, &tapped).await;

@@ -5,8 +5,7 @@
 //!   prims.policy.rewrite(point, call) -> true, arguments | false, reason    (Kernel::rewrite)
 //!   prims.policy.changed()      a voter or rewriter came or went: the policy epoch moves
 //!   prims.policy.attach(lists)  the service's `lists(kind, point)` -> its live voters/rewriters of a
-//!                               point; `Kernel::policy_with` / `rewrite` fold them after the engine's
-//!                               listeners (one bus, until the engine's policy dispatch goes)
+//!                               point; `Kernel::policy_with` / `rewrite` fold them
 //!   prims.policy.points / prims.policy.rewrite_points   the service's points (dispatch/policy.rs)
 //!
 //! A list from `lists` = `{ {fn = f, owner = name, timeout_ms = n?}, ... }` in the order to run
@@ -42,18 +41,14 @@ fn voters(kernel: &Kernel, list: Table) -> mlua::Result<Vec<Voter>> {
 const LISTS: &str = "mare.policy.lists";
 
 /// The policy service's live `kind` ("voters" / "rewriters") of `point`, in the order to run;
-/// empty before the service is up.
+/// empty before the service is up or when the point is not listed.
 pub(crate) fn service_list(kernel: &Kernel, kind: &str, point: &str) -> mlua::Result<Vec<Voter>> {
     let listed = match kind {
         "voters" => super::policy::POLICY_POINTS.contains(&point),
         _ => super::policy::REWRITE_POINTS.contains(&point),
     };
-    // a point the service does not list: the bus's ordinary listeners of it take part
     if !listed {
-        return match kernel.bus("voters") {
-            Some(f) => voters(kernel, f.call::<Table>(point)?),
-            None => Ok(vec![]),
-        };
+        return Ok(vec![]);
     }
     let Ok(lists) = kernel.lua().named_registry_value::<mlua::Function>(LISTS) else { return Ok(vec![]) };
     match lists.call::<Option<Table>>((kind, point))? {
@@ -114,8 +109,7 @@ pub(crate) fn policy_prim(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> ml
                         .flatten()
                         .unwrap_or(false),
                 };
-                // the one decision path: this service's voters (or an unlisted point's bus
-                // listeners)
+                // the one decision path folds the policy service's voters
                 kernel.policy_with(&point, args, options).await
             }
         })?,

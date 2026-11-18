@@ -45,9 +45,6 @@ return function(root, prims)
 	local events = root.events
 	local host = root.host
 
-	-- the policy epoch (an approval's fingerprint): a listener coming or going on an event that takes
-	-- part in a security decision voids approvals taken before (an ordinary one does not)
-	local policy = prims and prims.events and prims.events.is_policy_event and prims.events
 	local timed = prims and prims.events and prims.events.timed
 
 	-- one listener call on `event`, awaited and timed like the engine's
@@ -62,23 +59,6 @@ return function(root, prims)
 		end
 		return timed(event, owner(hook), run)
 	end
-	if policy then
-		events:on("internal/listener", function(ctx, name, listener, options)
-			if type(name) ~= "string" or name:sub(1, 9) == "internal/" or not policy.is_policy_event(name) then
-				return nil
-			end
-			local dispose = ctx.events:register(("ctx.on(%q)"):format(name), name, listener, options)
-			policy.policy_changed(name)
-			return setmetatable({}, {
-				__call = function()
-					local result = dispose()
-					policy.policy_changed(name)
-					return result
-				end,
-			})
-		end)
-	end
-
 	-- every listener in order, each awaited, its result ignored (a notification, never a bail).
 	-- A failure goes to `onError(err, hook)`: true goes on with the rest, false stops and raises.
 	local function sequence(onError, event, ...)
@@ -147,24 +127,6 @@ return function(root, prims)
 			end
 		end
 		return n
-	end
-
-	-- an event used as a decision point the policy service does not list (a plugin's or a test's
-	-- own point): its ordinary listeners vote, each in the context it was registered in
-	function bus.voters(event)
-		local out = {}
-		for _, hook in ipairs(events._hooks[event] or {}) do
-			if not hook.removed then
-				out[#out + 1] = {
-					fn = function(...)
-						-- timed by the Rust fold (one record per voter call)
-						return cordis.await(invoke(host, hook, table.pack(...)))
-					end,
-					owner = owner(hook),
-				}
-			end
-		end
-		return out
 	end
 
 	function bus.emit(event, ...)
