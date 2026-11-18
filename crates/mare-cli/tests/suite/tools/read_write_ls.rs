@@ -110,27 +110,31 @@ async fn write_creates_parent_directories() {
 /// `fs/write-intent` is a decision point (dispatch/policy.rs POLICY_POINTS): with no voter the
 /// write goes through (decide = allow); a deny voter refuses it with its reason.
 #[tokio::test]
-async fn write_intent_is_decided_by_its_voters() {
+async fn edit_and_write_intents_are_decided_by_their_voters() {
     local(async {
         let env = TestEnv::new().await;
         let h = host(&env).await;
-        let r = call(&h, "write", json!({ "path": "free.txt", "content": "hi\n" })).await;
-        assert!(r["is_error"] != true, "{r}");
-        assert_eq!(std::fs::read_to_string(env.cwd.join("free.txt")).unwrap(), "hi\n");
-        exec(
-            &h,
-            r#"OFF = C:on("fs/write-intent", function(ev)
-                return { decision = "deny", reason = "org policy: no writes to " .. ev.path }
-            end)"#,
-        )
-        .await;
-        let r = call(&h, "write", json!({ "path": "blocked.txt", "content": "no\n" })).await;
-        assert!(r["is_error"] == true, "{r}");
-        assert!(text(&r).contains("org policy: no writes to"), "{r}");
-        assert!(!env.cwd.join("blocked.txt").exists());
-        exec(&h, "OFF()").await;
-        let r = call(&h, "write", json!({ "path": "again.txt", "content": "ok\n" })).await;
-        assert!(r["is_error"] != true, "{r}");
+        for (tool, point) in [("write", "fs/write-intent"), ("edit", "fs/edit-intent")] {
+            let (path, file) = (format!("{tool}.txt"), env.cwd.join(format!("{tool}.txt")));
+            std::fs::write(&file, "a\n").unwrap();
+            call(&h, "read", json!({ "path": path })).await;
+            let attempt = |to: &str| match tool {
+                "write" => json!({ "path": path, "content": format!("{to}\n") }),
+                _ => json!({ "path": path, "old_string": std::fs::read_to_string(&file).unwrap().trim(), "new_string": to }),
+            };
+            let r = call(&h, tool, attempt("b")).await;
+            assert!(r["is_error"] != true, "{tool} with no voter: {r}");
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), "b\n");
+            exec(&h, &format!(r#"OFF = C:on("{point}", function() return {{ decision = "deny", reason = "x" }} end)"#))
+                .await;
+            let r = call(&h, tool, attempt("c")).await;
+            assert!(r["is_error"] == true && text(&r).contains(": x"), "{tool} under a deny voter: {r}");
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), "b\n", "{tool}: a refused change leaves the file");
+            exec(&h, "OFF()").await;
+            let r = call(&h, tool, attempt("d")).await;
+            assert!(r["is_error"] != true, "{tool} after the voter is disposed: {r}");
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), "d\n");
+        }
         h.shutdown().await;
     })
     .await

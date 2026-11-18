@@ -1003,6 +1003,7 @@ fn inbound_message_approved_during_compaction_is_rejected_not_delivered() {
 }
 
 mod client;
+mod intent_hooks;
 
 /// rev-base p1 must-fix 2: a peer's `include` narrows its stream and never widens it. A peer
 /// allowed `events.subscribe` that names a non-public event (`context/transform` carries the
