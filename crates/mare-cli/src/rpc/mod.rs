@@ -349,27 +349,6 @@ impl Conn {
         self.call_with_timeout_tagged(method, None, params, Some(self.timeout.get())).await
     }
 
-    /// Drop pending host requests whose method matches `method_names` and send `$/cancelRequest`.
-    fn cancel_pending_methods(&self, method_names: &[&str]) {
-        let removed: Vec<(String, Option<String>)> = {
-            let mut pending = self.pending.borrow_mut();
-            let ids: Vec<String> = pending
-                .iter()
-                .filter(|(_, req)| method_names.contains(&req.method.as_str()))
-                .map(|(id, _)| id.clone())
-                .collect();
-            ids.into_iter().filter_map(|id| pending.remove(&id).map(|req| (id, req.tool_call_id))).collect()
-        };
-        for (id, call_id) in removed {
-            if let Some(call_id) = call_id {
-                self.active_tool_calls.borrow_mut().remove(&call_id);
-            }
-            if !self.closed.get() {
-                self.notify(methods::CANCEL_REQUEST, json!({ "id": id }));
-            }
-        }
-    }
-
     async fn call_tool(&self, method: &str, call_id: String, params: J) -> Option<J> {
         self.call_with_timeout_tagged(method, Some(call_id), params, Some(self.timeout.get())).await
     }

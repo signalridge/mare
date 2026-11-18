@@ -358,7 +358,8 @@ function ui.notify(text, level) end
 --- keeping the search text, the searching state and the highlighted item — found again by the
 --- item's `id`, else by its label. The index the select returns refers to the latest items.
 --- Dismissal returns `nil, "cancelled"`; Ctrl+C returns `nil, "interrupted"`. A `cancel` token
---- returns `nil, "cancelled"`. Ctrl+C cannot be declared in `keys`.
+--- returns `nil, "cancelled"`. When no UI responder is available, returns `nil, "unavailable"`.
+--- Ctrl+C cannot be declared in `keys`.
 ---@param t {title?: string, title_right?: string|mare.Line, split?: {ratio?: number, min?: integer}, items?: mare.SelectItem[], selected?: integer, filter?: string, tabs?: {name: string, items: mare.SelectItem[], selected?: integer}[], tab?: integer, kind?: "list"|"confirm", keys?: (string|{key: string, label?: string})[], body?: string|string[], vim?: boolean, cancel?: mare.Token, on_highlight?: (fun(index: integer, tab: integer): mare.Node|nil), on_open?: fun(sel: mare.SelectHandle), wait_kind?: string, wait_title?: string}
 ---@return integer|nil index, (integer|string)|nil tab_or_error, string|nil key, string|nil filter
 function ui.select(t) end
@@ -388,12 +389,14 @@ function SelectHandle:update(t) end
 ---@return boolean
 function SelectHandle:is_open() end
 ---@async
---- Returns `nil, "interrupted"` for Ctrl+C, or `nil, "cancelled"` for other dismissals and `cancel`.
+--- Returns `nil, "interrupted"` for Ctrl+C, `nil, "unavailable"` when no UI responder is available,
+--- or `nil, "cancelled"` for other dismissals and `cancel`.
 ---@param t {title?: string, placeholder?: string, default?: string, secret?: boolean, cancel?: mare.Token}
 ---@return string|nil, string? error
 function ui.input(t) end
 ---@async
---- Returns `nil, "interrupted"` for Ctrl+C, or `nil, "cancelled"` for other dismissals and `cancel`.
+--- Returns `nil, "interrupted"` for Ctrl+C, `nil, "unavailable"` when no UI responder is available,
+--- or `nil, "cancelled"` for other dismissals and `cancel`.
 ---@param t {title?: string, prefill?: string, cancel?: mare.Token}
 ---@return string|nil, string? error
 function ui.editor(t) end
@@ -415,11 +418,11 @@ function ui.editor(t) end
 ---@class mare.UiQuestionsResult
 ---@field answers table<string, mare.UiQuestionAnswer>
 ---@field dismissed? boolean
----@field reason? "cancelled"|"interrupted"
+---@field reason? "cancelled"|"interrupted"|"unavailable"
 ---@field note? string
 ---@async
---- Returns `{ answers = {}, dismissed = true, reason = "cancelled"|"interrupted" }` when dismissed, or `nil, "cancelled"`
---- when cancelled via `cancel`.
+--- Returns `{ answers = {}, dismissed = true, reason = "cancelled"|"interrupted" }` when dismissed,
+--- `nil, "cancelled"` when cancelled via `cancel`, or `nil, "unavailable"` when no UI responder is available.
 ---@param t {title?: string, questions: mare.UiQuestionItem[], cancel?: mare.Token}
 ---@return mare.UiQuestionsResult|nil, string? error
 function ui.questions(t) end
@@ -526,7 +529,7 @@ function ui.style_overrides() end
 ---@param name string
 ---@param spec? table
 function ui.reset_style(name, spec) end
---- Returns true for Yes, false for No, or nil and the dismissal reason (`"cancelled"` or `"interrupted"`).
+--- Returns true for Yes, false for No, or nil and the dismissal reason (`"cancelled"`, `"interrupted"`, or `"unavailable"`).
 ---@param prompt string|{prompt?: string, title?: string, default?: boolean, cancel?: mare.Token}
 ---@param default? boolean
 ---@param opts? {cancel?: mare.Token}

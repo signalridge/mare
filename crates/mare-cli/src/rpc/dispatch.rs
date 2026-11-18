@@ -770,13 +770,15 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             *conn.caps.borrow_mut() = caps;
             if withdraw_ui {
                 super::forward_ui::restore_ui(conn);
-                conn.cancel_pending_methods(&[
+                for m in [
                     methods::UI_SELECT,
                     methods::UI_INPUT,
                     methods::UI_CONFIRM,
                     methods::UI_EDITOR,
                     methods::UI_QUESTIONS,
-                ]);
+                ] {
+                    conn.cancel_pending(Some(m), "ui capability withdrawn");
+                }
             }
             if withdraw_hooks {
                 super::tree_hooks::withdraw_continuations(conn).await;

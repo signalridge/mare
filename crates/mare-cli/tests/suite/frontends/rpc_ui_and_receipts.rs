@@ -467,9 +467,31 @@ fn rpc_c9_ui_select_close_and_cancel_token_send_cancel_request() {
         assert(idx == nil and reason == "cancelled", "cancel token: " .. tostring(idx) .. ":" .. tostring(reason))
         ctx.ui:notify("cancel-token:ok", "info")
       end })
+      ctx.commands:register("c9-close-while-open-awaits", { run = function()
+        local handle
+        local _tx, rx = mare.task.channel()
+        local idx, reason = ctx.ui:select({
+          title = "Pick",
+          items = { "Alpha", "Beta" },
+          on_open = function(sel)
+            handle = sel
+            rx:recv()
+          end,
+          on_highlight = function()
+            assert(handle and handle:close() == true)
+            return mare.ui.Line("closing")
+          end,
+        })
+        assert(idx == nil and reason == "cancelled", "open await close: " .. tostring(idx) .. ":" .. tostring(reason))
+        ctx.ui:notify("open-await-close:ok", "info")
+      end })
       ctx.commands:register("c9-dismiss-null", { run = function()
         local idx, reason = ctx.ui:select({ title = "Pick", items = { "Alpha" } })
-        assert(idx == nil and reason == "cancelled", "dismiss null: " .. tostring(idx) .. ":" .. tostring(reason))
+        assert(idx == nil and reason == "cancelled", "dismiss select null: " .. tostring(idx) .. ":" .. tostring(reason))
+        local iv, ireason = ctx.ui:input({ title = "In" })
+        assert(iv == nil and ireason == "cancelled", "dismiss input null: " .. tostring(iv) .. ":" .. tostring(ireason))
+        local ev, ereason = ctx.ui:editor({ title = "Ed" })
+        assert(ev == nil and ereason == "cancelled", "dismiss editor null: " .. tostring(ev) .. ":" .. tostring(ereason))
         ctx.ui:notify("dismiss-null:ok", "info")
       end })
     end }"#,
@@ -546,12 +568,14 @@ fn rpc_c9_ui_select_close_and_cancel_token_send_cancel_request() {
 
     drive(&mut c, "/c9-close-on-open", false, true, "on-open-close:ok");
     drive(&mut c, "/c9-close-via-highlight", true, true, "highlight-close:ok");
+    drive(&mut c, "/c9-close-while-open-awaits", true, true, "open-await-close:ok");
     drive(&mut c, "/c9-cancel-token", true, false, "cancel-token:ok");
 
-    // Dismissing ui.select with {"index": null} must yield (nil, "cancelled").
-    let dismiss_res = c.call("command.run", json!({"text": "/c9-dismiss-null"}), |req| {
-        assert_eq!(req["method"], "ui.select", "unexpected server call: {req}");
-        json!({"index": null})
+    // Dismissing ui.select / ui.input / ui.editor with null must yield (nil, "cancelled").
+    let dismiss_res = c.call("command.run", json!({"text": "/c9-dismiss-null"}), |req| match req["method"].as_str() {
+        Some("ui.select") => json!({"index": null}),
+        Some("ui.input" | "ui.editor") => json!({"text": null}),
+        other => panic!("unexpected server call: {other:?}: {req}"),
     });
     assert!(dismiss_res.get("error").is_none(), "dismiss error: {dismiss_res}");
     assert_eq!(dismiss_res["result"]["ok"], true, "dismiss failed: {dismiss_res}");
@@ -720,4 +744,80 @@ end }}"#
         String::from_utf8_lossy(&out.stderr)
     );
     assert_eq!(std::fs::read_to_string(&headless_marker).unwrap(), "ok");
+}
+
+/// SPEC §5.8.1 & §6.9 (C9-1); adapted from dsh `packages/sdk/server/tests/user-questions.spec.ts:119-124`
+/// and Kimi Code `packages/node-sdk/test/session-question-handler.test.ts:48`: mid-call host EOF/disconnect
+/// and host JSON-RPC errors resolve pending UI calls to `(nil, "unavailable")`.
+#[test]
+fn rpc_c9_ui_mid_call_disconnect_and_rpc_error_return_unavailable() {
+    let home = tempfile::tempdir().unwrap();
+    let plugins = home.path().join("config/plugins");
+    std::fs::create_dir_all(&plugins).unwrap();
+    let marker = home.path().join("disconnect-probe.txt");
+    let marker_lua = marker.to_string_lossy().replace('\\', "/");
+    std::fs::write(
+        plugins.join("c9_disconnect_probe.lua"),
+        format!(
+            r#"local marker = "{marker_lua}"
+return {{ name = "c9-disconnect-probe", inject = {{ "commands", "ui" }}, apply = function(ctx)
+  ctx.commands:register("c9-error-prompts", {{ run = function()
+    local c, cerr = ctx.ui:confirm({{ title = "ConfirmErr" }})
+    assert(c == nil and cerr == "unavailable", "confirm err: " .. tostring(c) .. ":" .. tostring(cerr))
+    local q, qerr = ctx.ui:questions({{ title = "QErr", questions = {{ {{ id = "q1", header = "H", question = "?", options = {{ {{ label = "A" }} }} }} }} }})
+    assert(q == nil and qerr == "unavailable", "questions err: " .. tostring(q) .. ":" .. tostring(qerr))
+  end }})
+  ctx.commands:register("c9-disconnect-select", {{ run = function()
+    local idx, err = ctx.ui:select({{ title = "DisconnectPick", items = {{ "Alpha" }} }})
+    local f = assert(io.open(marker, "w"))
+    f:write(tostring(idx) .. ":" .. tostring(err))
+    f:close()
+  end }})
+end }}"#
+        ),
+    )
+    .unwrap();
+
+    let mut child = mare_cmd()
+        .args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
+        .env("MARE_HOME", home.path())
+        .current_dir(home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut c = TimedLineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    c.call("initialize", json!({"capabilities": {"ui": true}}), |_| json!(null));
+
+    // 1. Host RPC error on confirm/questions must yield (nil, "unavailable").
+    let err_cmd = c.request("command.run", json!({"text": "/c9-error-prompts"}));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let msg = c.read_timeout(deadline).unwrap_or_else(|e| panic!("c9-error-prompts stalled: {e}"));
+        match msg.get("method").and_then(Value::as_str) {
+            Some("ui.confirm" | "ui.questions") if msg.get("id").is_some() => {
+                c.send(json!({"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32000, "message": "host failed"}}));
+            }
+            None if msg["id"] == err_cmd => {
+                assert!(msg.get("error").is_none(), "rpc error: {msg}");
+                assert_eq!(msg["result"]["ok"], true, "c9-error-prompts failed: {msg}");
+                break;
+            }
+            _ => {}
+        }
+    }
+
+    // 2. Host disconnect (EOF) while ui.select is pending must yield (nil, "unavailable").
+    let _disc_cmd = c.request("command.run", json!({"text": "/c9-disconnect-select"}));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let msg = c.read_timeout(deadline).unwrap_or_else(|e| panic!("waiting for ui.select: {e}"));
+        if msg.get("method").and_then(Value::as_str) == Some("ui.select") && msg.get("id").is_some() {
+            break;
+        }
+    }
+    drop(c);
+    let _ = child.wait();
+    assert_eq!(std::fs::read_to_string(&marker).unwrap(), "nil:unavailable");
 }
