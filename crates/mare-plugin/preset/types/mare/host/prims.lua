@@ -17,11 +17,6 @@ function Owners.open(name, origin) end
 --- Drop the record and the listeners / local declarations still attributed to it. Idempotent.
 ---@param id integer
 function Owners.close(id) end
---- Record a problem of the owner's plugin (shown in /plugins and mare doctor).
----@param id integer
----@param message string
----@param phase? string
-function Owners.problem(id, message, phase) end
 --- The owner the running work acts for, or nil for the host.
 ---@return integer|nil
 function Owners.current() end
@@ -65,11 +60,6 @@ function Events.policy_epoch() end
 
 ---@class mare.host.Reload
 local Reload = {}
---- Run `fn(...)` holding the reload gate (single flight); raises when one is held.
----@async
----@param fn async fun(...): ...
----@return ...
-function Reload.gate(fn, ...) end
 --- Wait until no plugin reload is in progress.
 ---@async
 function Reload.barrier() end

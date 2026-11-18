@@ -1,6 +1,6 @@
 //! Kernel primitives for the boot fragment and the host plugins (batch-10 CK-2,
 //! handoff/ck2-interface.md §7): plugin owners (attribution only, no lifecycle), the event
-//! primitives used until CK-E, definitions and their module dirs, the reload gate. They are
+//! primitives used until CK-E, definitions and their module dirs, the reload barrier. They are
 //! fields of `prims`, which boot.lua gets as its argument and passes to host plugins as config;
 //! never a global or a requirable module.
 
@@ -198,21 +198,6 @@ fn owner_table(lua: &Lua, weak: &std::sync::Weak<crate::KernelInner>) -> mlua::R
         "close",
         lua.create_function(move |_, id: u64| {
             kernel(&w)?.owner_close(id);
-            Ok(())
-        })?,
-    )?;
-    let w = weak.clone();
-    t.set(
-        "problem",
-        lua.create_function(move |_, (id, message, phase): (u64, String, Option<String>)| {
-            let k = kernel(&w)?;
-            let plugin = k.ctx_plugin(id).unwrap_or_else(|| format!("<owner {id}>"));
-            let msg = match phase {
-                Some(phase) => format!("plugin {plugin} {phase} failed: {message}"),
-                None => format!("plugin {plugin}: {message}"),
-            };
-            tracing::warn!("{msg}");
-            k.add_problem(msg);
             Ok(())
         })?,
     )?;
@@ -422,21 +407,6 @@ pub(crate) fn add_prims(lua: &Lua, t: &Table, weak: std::sync::Weak<crate::Kerne
         })?,
     )?;
     let reload = lua.create_table()?;
-    let w = weak.clone();
-    // gate(fn, ...): run fn holding the reload gate (single flight); refused while one is held
-    reload.set(
-        "gate",
-        lua.create_async_function(move |lua, (f, args): (Function, MultiValue)| {
-            let w = w.clone();
-            async move {
-                let gate = kernel(&w)?.reload_gate();
-                let _held = gate.try_lock_owned().map_err(|_| {
-                    mlua::Error::runtime("reload or model request already in progress; retry afterwards")
-                })?;
-                mare_shared::lua::call_async::<MultiValue>(&lua, &f, args).await
-            }
-        })?,
-    )?;
     let w = weak.clone();
     reload.set(
         "barrier",

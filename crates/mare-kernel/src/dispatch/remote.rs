@@ -4,8 +4,6 @@
 //! participant may attach to (mare-protocol `REMOTE_HOOKS`, one source for both faces).
 //!
 //!   prims.rpc.remote_mode(event) -> mode | nil
-//!   prims.rpc.request(conn, method, params) -> result      a reverse request; waits for the answer
-//!   prims.rpc.notify(conn, method, params)                  one-way, nothing awaited
 //!   prims.rpc.call_hook(conn, params, ...) -> reply          `hook.call` with the event's arguments
 //!                                                           projected as for every remote hook
 //!                                                           (runtime-only fields out, SPEC 5.8.1);
@@ -174,31 +172,6 @@ pub(crate) fn rpc_prim(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> mlua:
                     .get(&key(&k))
                     .and_then(|r| r.hooks.iter().find(|(name, _)| *name == event).map(|(_, mode)| mode.clone()))
             }))
-        })?,
-    )?;
-    let k = kernel.clone();
-    t.set(
-        "notify",
-        lua.create_function(move |lua, (conn, method, params): (u64, String, Value)| {
-            let params = params_json(lua, params)?;
-            if let Some(channel) = channel(&k, conn) {
-                channel.notify(&method, params);
-            }
-            Ok(())
-        })?,
-    )?;
-    let k = kernel.clone();
-    t.set(
-        "request",
-        lua.create_async_function(move |lua, (conn, method, params): (u64, String, Value)| {
-            let k = k.clone();
-            async move {
-                let params = params_json(&lua, params)?;
-                let channel =
-                    channel(&k, conn).ok_or_else(|| mlua::Error::external(ServiceCallError::CallbackDisconnected))?;
-                let reply = channel.request(&method, params).await.map_err(mlua::Error::external)?;
-                mare_shared::lua::json_to_lua_lossless(&lua, &reply)
-            }
         })?,
     )?;
     Ok(t)
