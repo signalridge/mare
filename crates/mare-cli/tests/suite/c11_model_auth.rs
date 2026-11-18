@@ -235,7 +235,7 @@ async fn c11_capabilities_detach_param_functions_and_report_unavailable_models()
         )
         .await;
 
-        // by ref through the contract's JSON adapter (the RPC path), with no change of selection
+        // by ref through the Lua contract proxy, with no change of selection (the RPC path is in c11_get_model_by_ref_over_real_rpc)
         let by_ref = |r: &str| format!(r#"return mare.json.encode(C.cordis:get("llm"):get_model("{r}"))"#);
         let cap_json: String = eval(&host, &by_ref("probe/ready-model")).await;
         let cap: Value = serde_json::from_str(&cap_json).unwrap();
@@ -424,7 +424,7 @@ async fn c11_providers_login_logout_and_usage_through_contracts() {
             local st1_json = mare.json.encode(C.cordis:get("llm"):list_providers())
             assert(not st1_json:find(fake_secret, 1, true), "list_providers leaked secret")
 
-            -- Interactive login without key in RPC mode without capabilities.ui must fail closed.
+            -- Lua contract proxy check: interactive login without key in RPC mode without capabilities.ui fails closed.
             local prev_mode = mare.mode
             mare.mode = "rpc"
             local ok_rpc, err_rpc = pcall(function() return C.cordis:get("llm"):login("fakeauth") end)
@@ -442,7 +442,7 @@ async fn c11_providers_login_logout_and_usage_through_contracts() {
             assert(status().logged_in == true)
             P:logout("fakeauth")
 
-            -- Usage & rate_limits exports reflect session-owned usage state.
+            -- Lua contract proxy check: usage & rate_limits reflect session-owned usage state.
             C.cordis:get("bus"):emit("llm/rate-limits", {
                 provider = "fakeauth",
                 limits = { primary = { used_percent = 42, window_minutes = 60 }, credits = "unlimited" },
@@ -454,6 +454,19 @@ async fn c11_providers_login_logout_and_usage_through_contracts() {
             "#,
         )
         .await;
+
+        // JSON export entry point (`Kernel::call_service_export`): quota return value arrives with
+        // the exact contract wire shape without touching Lua callers.
+        let owner = host.kernel.open_owner("<root>", "root").unwrap();
+        let usage_json = host
+            .kernel
+            .call_service_export(owner, None, "usage", "get", json!({}), tokio_util::sync::CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(usage_json["rate_limits"]["fakeauth"]["primary"]["used_percent"], 42, "{usage_json}");
+        assert_eq!(usage_json["rate_limits"]["fakeauth"]["credits"], "unlimited", "{usage_json}");
+        assert_eq!(usage_json["totals"]["requests"], 0, "{usage_json}");
+        assert_eq!(usage_json["context_tokens"], 0, "{usage_json}");
 
         host.shutdown().await;
     })
@@ -528,6 +541,68 @@ fn c11_get_model_by_ref_over_real_rpc() {
         rpc.call("llm.get_model", json!({ "session_id": session, "ref": "nowhere/missing" }), |_| json!(null));
     assert!(unknown["error"].is_object(), "{unknown}");
     assert_eq!(get(&mut rpc, json!({ "session_id": session }))["ref"], "probe/ready-model", "selection unchanged");
+    let shutdown = rpc.call("shutdown", json!({}), |_| json!(null));
+    assert!(shutdown["error"].is_null(), "{shutdown}");
+    drop(rpc);
+    assert_eq!(child.wait().unwrap().code(), Some(0));
+}
+
+/// Real RPC (`mare --rpc`, no `capabilities.ui`): `llm.login` without an explicit key fails closed
+/// with `needs_ui`, and `usage.get` returns the session's rate limits and totals through the JSON
+/// adapter.
+#[test]
+fn c11_headless_login_and_usage_over_real_rpc() {
+    use std::io::BufReader;
+    use std::process::Stdio;
+    let home = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(home.path().join("config/plugins")).unwrap();
+    std::fs::write(
+        home.path().join("config/plugins/probe.lua"),
+        r#"
+        return { name = "probe", inject = { "llm", "bus", "usage" }, apply = function(ctx)
+            ctx.llm:register_provider({
+                name = "fakeauth",
+                label = "Fake Auth",
+                models = { { id = "m1" } },
+                is_configured = function() return ctx.llm:auth_get("fakeauth") ~= nil end,
+                login = function(io) ctx.llm:login_api_key("fakeauth", "Fake API key", io) end,
+                stream = function() return { role = "assistant", content = {}, stop_reason = "stop" } end,
+            })
+            ctx.bus:emit("llm/rate-limits", {
+                provider = "fakeauth",
+                limits = { primary = { used_percent = 42, window_minutes = 60 }, credits = "unlimited" },
+            })
+        end }
+        "#,
+    )
+    .unwrap();
+    let mut child = mare_cmd()
+        .args(["--rpc", "--model", "faux/echo"])
+        .env("MARE_HOME", home.path())
+        .current_dir(home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let init = rpc.call("initialize", json!({}), |_| json!(null));
+    let session = init["result"]["session_id"].clone();
+    assert!(session.is_string(), "{init}");
+
+    let login = rpc.call("llm.login", json!({ "provider": "fakeauth" }), |_| json!(null));
+    assert!(login["error"].is_object(), "headless rpc login must fail without UI: {login}");
+    let err_msg = login["error"]["message"].as_str().unwrap_or("");
+    assert!(err_msg.contains("connected UI"), "{login}");
+
+    let usage = rpc.call("usage.get", json!({ "session_id": session }), |_| json!(null));
+    assert!(usage["error"].is_null(), "{usage}");
+    let res = &usage["result"];
+    assert_eq!(res["rate_limits"]["fakeauth"]["primary"]["used_percent"], 42, "{usage}");
+    assert_eq!(res["rate_limits"]["fakeauth"]["credits"], "unlimited", "{usage}");
+    assert_eq!(res["totals"]["requests"], 0, "{usage}");
+    assert_eq!(res["context_tokens"], 0, "{usage}");
+
     let shutdown = rpc.call("shutdown", json!({}), |_| json!(null));
     assert!(shutdown["error"].is_null(), "{shutdown}");
     drop(rpc);
