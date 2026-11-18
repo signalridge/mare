@@ -249,7 +249,7 @@ fn image_block_from_url(url: &str) -> Result<J, proto::RpcError> {
     }
     Err(rpc_err(
         codes::INVALID_PARAMS,
-        "attachment `url` is not supported for non-video attachments; use `path` or base64 `data`",
+        "attachment `url` only supports `data:image/...` URIs; use `path` or base64 `data`",
     ))
 }
 
