@@ -70,6 +70,8 @@ return {
 	name = "context",
 	-- in the minimal plugin set (`plugins.preset = "minimal"`, SPEC §5.8.2)
 	tags = { "minimal" },
+	cordis = true,
+	inject = { "bus", "task" },
 	provide = { "context" },
 	config_schema = {
 		-- per directory, the first existing name wins: AGENTS.override.md (local override, Codex),
@@ -134,8 +136,12 @@ return {
 		-- structural submodules (plugins/lua/context/), loaded here in dependency order; they
 		-- share the file-level helpers above and the `context` service table
 		local D = { ctx = ctx, cfg = cfg, context = context }
-		-- the optional tools service, read on each call (ck2-interface §14.4)
-		D.tools = require("mare_lib").follow(ctx, "tools")
+		-- the optional services, read on each call (ck2-interface §14.4): D.svc.<name> is the
+		-- service while it is up, nil otherwise
+		D.svc = require("mare_lib").followers(ctx, { "tools", "agent", "compact", "llm" })
+		D.tools = function()
+			return D.svc.tools
+		end
 		D.invalidate = function()
 			cache = nil
 		end
@@ -233,7 +239,7 @@ return {
 			if not mare.ui.connected() then
 				announce()
 			end
-			text = ctx:waterfall("context/system", text, model) or text
+			text = ctx.bus:waterfall("context/system", text, model) or text
 			cache = { key = key, text = text }
 			return text
 		end
@@ -246,7 +252,7 @@ return {
 		function context.preview(_, caller, model, agent, opts)
 			agent = agent or own_agent
 			return registry.preview(caller, model, agent, opts, function(text)
-				return ctx:waterfall("context/system", text, model) or text
+				return ctx.bus:waterfall("context/system", text, model) or text
 			end)
 		end
 
@@ -298,7 +304,7 @@ return {
 			cache = nil
 		end)
 		-- plugins that own a section but apply before this one, or don't depend on it (tools,
-		-- permissions), follow this service with `ctx:with_service("context", ...)`: their sections
+		-- permissions), follow this service (`mare_lib.follow`, `ctx:inject({ "context" }, fn)`): their sections
 		-- are registered here, during `provide`. Not an optional dependency the other way:
 		-- `/reload context` must not reload them.
 		require("context.slash")(D)
@@ -309,6 +315,9 @@ return {
 		-- subdirectory instruction files (SPEC §3.3; context.instructions), registered here so
 		-- each listener keeps its place among this plugin's session/changed listeners
 		ctx:on("session/changed", D.instructions.reset_included)
-		ctx:on("tool/after", D.instructions.subdir_instructions)
+		-- tool/after is a bus waterfall: the around form passes the result on to the later listeners
+		ctx:on("tool/after", function(res, call, operation, next)
+			return next(D.instructions.subdir_instructions(res, call), call, operation)
+		end)
 	end,
 }

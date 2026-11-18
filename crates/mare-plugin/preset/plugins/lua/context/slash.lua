@@ -105,11 +105,12 @@ return function(D)
 			local desc = type(fm.description) == "string" and fm.description ~= "" and fm.description
 				or (body:match("^%s*([^\n]+)") or tp.name)
 			local function run_prompt(text)
-				if not ctx.agent then
+				local agent = D.svc.agent
+				if not agent then
 					return
 				end
 				ctx:spawn(function()
-					local res = ctx.agent:prompt(text)
+					local res = agent:prompt(text)
 					if type(res) == "table" and res.error then
 						ui.notify(res.error, "warning")
 					end
@@ -141,9 +142,10 @@ return function(D)
 					if args and args ~= "" then
 						text = text .. "\n\n" .. args
 					end
-					if ctx.agent then
+					local agent = D.svc.agent
+					if agent then
 						ctx:spawn(function()
-							local res = ctx.agent:prompt(text)
+							local res = agent:prompt(text)
 							if type(res) == "table" and res.error then
 								ui.notify(res.error, "warning")
 							end

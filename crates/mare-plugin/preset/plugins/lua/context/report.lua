@@ -8,8 +8,7 @@ return function(D)
 	-- files, skills, tool definitions, the largest messages). The numbers are compact's
 	-- measure({by_source}) — the same estimator as the compaction trigger.
 	local function svc(name)
-		local ok, s = pcall(ctx.inject, ctx, name)
-		return ok and s or nil
+		return D.svc[name]
 	end
 	local function tk(x)
 		return mare.text.tokens(x)
@@ -249,7 +248,7 @@ return function(D)
 	local function context_report(args)
 		local report = compute_report(args)
 		local b, window = report.breakdown, report.window
-		ctx:emit("context/report", b)
+		ctx.bus:emit("context/report", b)
 		if mare.ui.connected() then
 			ui.overlay(
 				("Context · %s%s"):format(
