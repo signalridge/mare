@@ -2,6 +2,8 @@
 -- It never runs tools and receives a detached action/history snapshot for every ask.
 return {
 	name = "approval-review-model",
+	-- a native Cordis plugin (CK-3, §14): llm and approvals are followed, nothing is required
+	cordis = true,
 	-- in the minimal plugin set (`plugins.preset = "minimal"`, SPEC §5.8.2)
 	tags = { "minimal" },
 	config_schema = {
