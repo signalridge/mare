@@ -1092,6 +1092,7 @@ Defined in `types/mare/task.lua`.
 | `mare.task.session_error()` | Current unrecoverable session publication diagnostic, or nil when healthy. |
 | `mare.task.spawn_completion(ctx, fn)` | Start a completion task owned by ctx. Registration failure poisons the Host synchronously. Refused in tool contexts, including full-access/inherited tools. |
 | `mare.task.clock()` |  |
+| `mare.task.id()` | Identifier of the running async task, or nil outside a Tokio task. |
 | `mare.task.is_token(value)` |  |
 | `mare.task.yield()` |  |
 

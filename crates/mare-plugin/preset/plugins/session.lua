@@ -68,7 +68,8 @@ return {
 			file = nil, -- store handle (created lazily on first message)
 			path = nil,
 			id = nil,
-			entries = {}, -- id -> entry
+			entries = {}, -- tree id -> entry
+			known_ids = {}, -- all entry ids (including non-tree records)
 			list = {}, -- append order
 			operations = {}, -- stable request_id -> committed generic operation receipt
 			leaf = nil,

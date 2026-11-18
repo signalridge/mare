@@ -29,6 +29,31 @@ local function is_transferred(st)
 	return not not (st.switch_lease and st.switch_lease.transferred)
 end
 
+local function completion_token(st)
+	local lease = st.switch_lease
+	local tid = mare.task.id()
+	if
+		lease
+		and lease.transferred
+		and lease.completion_token ~= nil
+		and lease.completion_task ~= nil
+		and tid == lease.completion_task
+	then
+		return lease.completion_token
+	end
+	return nil
+end
+
+local function matches_completion(st, token)
+	local lease = st.switch_lease
+	return token ~= nil
+		and lease ~= nil
+		and lease.transferred == true
+		and rawequal(lease.completion_token, token)
+		and lease.completion_task ~= nil
+		and mare.task.id() == lease.completion_task
+end
+
 local function release_switch(st, lease)
 	if st.switch_lease ~= lease then
 		return
@@ -169,6 +194,7 @@ local function new_snapshot(st)
 		created = mare.task.now(),
 		planned = require("mare_lib").session_file_path(st.dir, id),
 		entries = {},
+		known_ids = {},
 		list = {},
 		operations = {},
 		labels = {},
@@ -420,13 +446,18 @@ end
 
 local function finish_switch(st, lease, fn)
 	local tx, rx = mare.task.channel()
+	local token = {}
+	lease.completion_token = token
 	local ok, task = pcall(session_spawn, st.ctx, function()
 		local sent = false
 		if poison_reason() then
 			return
 		end
+		lease.completion_task = mare.task.id()
 		local finish <close> = setmetatable({}, {
 			__close = function()
+				lease.completion_task = nil
+				lease.completion_token = nil
 				if not sent then
 					poison("session completion was interrupted")
 					tx:send(table.pack(false, "session completion was interrupted"))
@@ -464,6 +495,7 @@ local function finish_switch(st, lease, fn)
 		tx:send(result)
 	end)
 	if not ok then
+		lease.completion_token = nil
 		poison("session committed but completion could not start: " .. tostring(task))
 		release_switch(st, lease)
 		error("session committed but completion could not start: " .. tostring(task), 0)
@@ -564,6 +596,12 @@ return function(opts)
 		end,
 		is_transferred = function()
 			return is_transferred(st)
+		end,
+		completion_token = function()
+			return completion_token(st)
+		end,
+		matches_completion = function(token)
+			return matches_completion(st, token)
 		end,
 	}
 end

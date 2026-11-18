@@ -119,6 +119,9 @@ function mare.task.spawn_completion(ctx, fn) end
 
 ---@return number monotonic ms
 function mare.task.clock() end
+--- Identifier of the running async task, or nil outside a Tokio task.
+---@return string?
+function mare.task.id() end
 ---@param value any
 ---@return boolean
 function mare.task.is_token(value) end

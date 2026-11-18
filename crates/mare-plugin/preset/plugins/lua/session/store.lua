@@ -26,6 +26,66 @@ return function(D)
 		end
 	end
 
+	local lib = require("mare_lib")
+	local STALE_OWNER_MSG = "the originating session changed before the record was saved"
+	local STALE_PERSIST_MSG = "session changed before the agent record could be persisted"
+
+	local function is_tree_entry(e)
+		return type(e) == "table" and (e.type == "message" or e.type == "compaction" or e.type == "branch_summary")
+	end
+
+	local function known_id(id)
+		return (S.known_ids and S.known_ids[id]) or S.entries[id]
+	end
+
+	local function check_new_id(ext_id, fail_on_err)
+		if ext_id == nil then
+			return true
+		end
+		local err
+		if type(ext_id) ~= "string" or ext_id == "" then
+			err = "entry id must be a nonempty string"
+		elseif known_id(ext_id) then
+			err = "duplicate entry id: " .. ext_id
+		end
+		if err then
+			if fail_on_err then
+				lib.fail("invalid_arguments", err)
+			end
+			return nil, err
+		end
+		return true
+	end
+
+	local function check_owner(ev, fail_on_stale)
+		if
+			(ev.session_id ~= nil or ev.generation ~= nil)
+			and (ev.session_id ~= S.id or ev.generation ~= S.generation)
+		then
+			if fail_on_stale then
+				lib.fail("stale_session", STALE_PERSIST_MSG)
+			end
+			return nil, "stale session record owner"
+		end
+		return { id = ev.session_id or S.id, generation = ev.generation or S.generation }
+	end
+
+	local function stale_result()
+		return nil, STALE_PERSIST_MSG, nil, nil, "stale_session"
+	end
+
+	local function fail_spi(err, qpath, qerr, quarantined_current, quarantined_initial_model, err_code)
+		if err_code == "stale_session" or err == STALE_OWNER_MSG or err == STALE_PERSIST_MSG then
+			lib.fail("stale_session", tostring(err))
+		end
+		lib.fail("persist_failed", "session write failed: " .. tostring(err), {
+			quarantine_path = qpath,
+			quarantine_error = qerr,
+			quarantined_current = quarantined_current == true,
+			quarantined_initial_model = quarantined_initial_model == true,
+		})
+	end
+
 	local function new_id()
 		-- 16 hex chars (64 bits), retried on a collision with a loaded entry (pi generateId).
 		-- A resumed session may have loaded only its tail, so the check can't see older
@@ -33,7 +93,7 @@ return function(D)
 		-- create) negligible on its own
 		for _ = 1, 16 do
 			local id = mare.crypto.random_hex(8)
-			if not S.entries[id] then
+			if not known_id(id) then
 				return id
 			end
 		end
@@ -97,7 +157,7 @@ return function(D)
 		S.unstable = nil
 		-- a new or loaded session ends a startup -c / --resume failure (the TUI unblocks)
 		S.resume_error = nil
-		S.file, S.path, S.entries, S.list, S.leaf, S.name = nil, nil, {}, {}, nil, nil
+		S.file, S.path, S.entries, S.known_ids, S.list, S.leaf, S.name = nil, nil, {}, {}, {}, nil, nil
 		S.step_boundary = nil
 		S.labels = {}
 		S.tool_states = {}
@@ -390,7 +450,7 @@ return function(D)
 				if type(entry.id) ~= "string" or entry.id == "" then
 					return nil, "entry id must be a nonempty string"
 				end
-				if seen_ids[entry.id] or S.entries[entry.id] then
+				if seen_ids[entry.id] or known_id(entry.id) then
 					return nil, "duplicate entry id: " .. entry.id
 				end
 				seen_ids[entry.id] = true
@@ -411,7 +471,7 @@ return function(D)
 			return S.id == owner and S.generation == generation and (not validate or validate())
 		end
 		if not current() then
-			return nil, "session transaction became stale"
+			return nil, "session transaction became stale", nil, nil, "stale_session"
 		end
 		local persisting = options.persist ~= false and not S.readonly
 		if persisting then
@@ -466,7 +526,11 @@ return function(D)
 				for _, entry in ipairs(entries) do
 					S.list[#S.list + 1] = entry
 					if entry.id then
-						S.entries[entry.id] = entry
+						S.known_ids = S.known_ids or {}
+						S.known_ids[entry.id] = true
+						if is_tree_entry(entry) then
+							S.entries[entry.id] = entry
+						end
 					end
 					if entry.type == "message" and entry.message and entry.message.role == "user" then
 						S.turn_id = entry.id
@@ -484,6 +548,9 @@ return function(D)
 		if not ok and needs_quarantine and persisting and not options.skip_quarantine then
 			local qpath, qerr = quarantine_failed(entries, err)
 			return nil, err, qpath, qerr
+		end
+		if not ok and err == "session transaction became stale" then
+			return nil, err, nil, nil, "stale_session"
 		end
 		return ok, err
 	end
@@ -526,16 +593,16 @@ return function(D)
 			end
 		end
 	end, "session writer queue")
-	local function host_valid(owner)
+	local function host_valid(owner, completion_token)
 		return not writer_closed
 			and not poison_reason()
-			-- Completion hooks (set_pending_request, orphans) invoke the SPI during
-			-- finish_switch with the newly published owner; still block un-owned calls.
-			and (not sw.is_transferred() or owner ~= nil)
+			-- During finish_switch (sw.is_transferred()), allow only writes originating from
+			-- the active completion coroutine's lease token; all other writes remain blocked.
+			and (not sw.is_transferred() or sw.matches_completion(completion_token))
 			and (not owner or (owner.id == S.id and owner.generation == S.generation))
 	end
 	local function valid(req)
-		return not req.cancelled and host_valid(req.owner)
+		return not req.cancelled and host_valid(req.owner, req.completion_token)
 	end
 	local function abandon(req)
 		if req.abandon and req.result and req.result[1] and req.result[2] then
@@ -558,7 +625,7 @@ return function(D)
 			elseif not writer_closed and pending[req] then
 				local result
 				if not valid(req) then
-					result = table.pack(true, nil, "the originating session changed before the record was saved")
+					result = table.pack(true, nil, STALE_OWNER_MSG, nil, nil, "stale_session")
 				else
 					result = table.pack(pcall(req.run, function()
 						return valid(req)
@@ -575,19 +642,26 @@ return function(D)
 		end
 	end)
 	local function run_host(fn, owner, on_abandon)
+		local completion_token = sw.completion_token()
 		if not mare.exec.current() then
-			if not host_valid(owner) then
-				return nil, "the originating session changed before the record was saved"
+			if not host_valid(owner, completion_token) then
+				return nil, STALE_OWNER_MSG, nil, nil, "stale_session"
 			end
 			return fn(function()
-				return host_valid(owner)
+				return host_valid(owner, completion_token)
 			end)
 		end
 		if writer_closed or not coroutine.isyieldable() then
 			return nil, "session writer is unavailable in this tool context"
 		end
 		local tx, rx = mare.task.channel()
-		local req = { run = fn, owner = owner, reply = tx, abandon = on_abandon }
+		local req = {
+			run = fn,
+			owner = owner,
+			completion_token = completion_token,
+			reply = tx,
+			abandon = on_abandon,
+		}
 		local guard <close> = setmetatable({}, {
 			__close = function()
 				if not req.delivered then
@@ -668,6 +742,11 @@ return function(D)
 		release_switch = sw.release_switch,
 		requests_pending = sw.requests_pending,
 		new_id = new_id,
+		is_tree_entry = is_tree_entry,
+		check_new_id = check_new_id,
+		check_owner = check_owner,
+		stale_result = stale_result,
+		fail_spi = fail_spi,
 		revision = sw.revision,
 		new_snapshot = sw.new_snapshot,
 		prepare_file = prepare_file,

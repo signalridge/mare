@@ -240,7 +240,9 @@ async fn pre_allocated_ids_are_not_leaves_until_committed() {
             &h,
             r#"
             local sess = C.cordis:get("session")
+            local ui = C.cordis:get("ui")
             local llm = C.cordis:get("llm")
+            local interleaved_id
             llm:register_provider({
                 name = "prealloc-probe",
                 is_configured = function() return true end,
@@ -248,6 +250,18 @@ async fn pre_allocated_ids_are_not_leaves_until_committed() {
                 stream = function(req, sink)
                     sink({ type = "text_delta", delta = "hello " })
                     sink({ type = "text_delta", delta = "world" })
+                    -- Insert another tree message before this turn commits so commit-time
+                    -- parent binding sees the moved leaf rather than the pre-stream leaf.
+                    local info = sess:info()
+                    interleaved_id = assert(sess:persist_message({
+                        message = {
+                            role = "user",
+                            content = { { type = "text", text = "interleaved" } },
+                            timestamp = mare.task.now(),
+                        },
+                        session_id = info.id,
+                        generation = info.generation,
+                    }))
                     return {
                         role = "assistant",
                         content = { { type = "text", text = "hello world" } },
@@ -259,17 +273,29 @@ async fn pre_allocated_ids_are_not_leaves_until_committed() {
             llm:set_model("prealloc-probe/m1")
 
             local observed = {}
+            C.cordis:on("ui/card", function(ev)
+                if ev.title == "StreamNotice" then
+                    observed.after_during_stream = ev.after_entry_id
+                end
+            end)
             C.cordis:on("agent/message-start", function(ev)
-                if ev.message and ev.message.role == "assistant" then
+                if ev.message and ev.message.role == "assistant" and not observed.pre_id then
                     observed.pre_id = ev.id
                     observed.leaf_during_stream = sess:leaf()
                     observed.entry_id_during_stream = sess:entry_id(ev.message)
-                    local ok_ui, card_id, card_after = pcall(function()
-                        -- Ensure default after_entry_id uses committed leaf, never uncommitted pre_id
-                        local leaf_now = sess:leaf()
-                        return leaf_now
-                    end)
-                    observed.after_during_stream = ok_ui and card_id or nil
+                    local leaf_ok, leaf_err = pcall(sess.set_leaf, sess, ev.id)
+                    observed.set_leaf_pre_ok = leaf_ok == true
+                    observed.set_leaf_pre_err = tostring(leaf_err)
+                    for _, e in ipairs(sess:entries({ expand = false })) do
+                        assert(e.id ~= ev.id, "pre_id must not be in entries during stream")
+                    end
+                    if ui and ui.card then
+                        assert(ui:card({
+                            title = "StreamNotice",
+                            markdown = "during stream",
+                            persist = true,
+                        }))
+                    end
                 end
             end)
 
@@ -285,6 +311,7 @@ async fn pre_allocated_ids_are_not_leaves_until_committed() {
             local user_msg = msgs[#msgs - 1]
             local asst_msg = msgs[#msgs]
             observed.user_id = sess:entry_id(user_msg)
+            observed.interleaved_id = interleaved_id
             observed.asst_id = sess:entry_id(asst_msg)
             observed.leaf_after_commit = sess:leaf()
             observed.path = sess:info().path
@@ -307,7 +334,12 @@ async fn pre_allocated_ids_are_not_leaves_until_committed() {
             "pre-allocated id must never be leaf before commit: {report}"
         );
         assert!(report["entry_id_during_stream"].is_null(), "uncommitted stream_message has no entry_id: {report}");
-        assert_eq!(report["after_during_stream"], report["user_id"]);
+        assert_eq!(report["set_leaf_pre_ok"], false, "uncommitted pre_id cannot become leaf: {report}");
+        assert_eq!(
+            report["after_during_stream"], report["user_id"],
+            "ui:card during stream defaults after_entry_id to committed leaf, never pre_id: {report}"
+        );
+        assert_ne!(report["interleaved_id"], report["user_id"], "interleaved message created new leaf: {report}");
         assert_eq!(report["asst_id"], pre_id, "committed entry uses pre-allocated id: {report}");
         assert_eq!(report["leaf_after_commit"], pre_id);
 
@@ -316,7 +348,10 @@ async fn pre_allocated_ids_are_not_leaves_until_committed() {
             .iter()
             .find(|e| e["type"] == "message" && e["id"] == pre_id)
             .expect("assistant entry persisted with pre_id");
-        assert_eq!(asst_entry["parent"], report["user_id"], "parent bound to leaf at commit time");
+        assert_eq!(
+            asst_entry["parent"], report["interleaved_id"],
+            "parent bound to interleaved leaf at commit time, not pre-stream leaf"
+        );
     })
     .await
 }
@@ -366,9 +401,16 @@ async fn a_retry_resets_the_id_and_an_aborted_empty_message_leaves_no_hole() {
             llm:set_model("retry-id-probe/m1")
 
             local start_ids = {}
+            local asst_lifecycle = {}
             C.cordis:on("agent/message-start", function(ev)
                 if ev.message and ev.message.role == "assistant" then
                     start_ids[#start_ids + 1] = ev.id
+                    asst_lifecycle[#asst_lifecycle + 1] = "start:" .. tostring(ev.id)
+                end
+            end)
+            C.cordis:on("agent/message-end", function(ev)
+                if ev.message and ev.message.role == "assistant" then
+                    asst_lifecycle[#asst_lifecycle + 1] = "end:" .. tostring(ev.id)
                 end
             end)
 
@@ -386,6 +428,7 @@ async fn a_retry_resets_the_id_and_an_aborted_empty_message_leaves_no_hole() {
 
             return mare.json.encode({
                 start_ids = start_ids,
+                asst_lifecycle = asst_lifecycle,
                 asst1_id = asst1_id,
                 leaf_after_empty = leaf_after_empty,
                 leaf_end = sess:leaf(),
@@ -405,6 +448,13 @@ async fn a_retry_resets_the_id_and_an_aborted_empty_message_leaves_no_hole() {
         assert!(!id1.is_empty() && !id2.is_empty());
         assert_ne!(id1, id2, "retry must reset pre-allocated id: {report}");
         assert_eq!(report["asst1_id"], id2, "committed entry keeps final attempt id: {report}");
+        let lifecycle: Vec<&str> =
+            report["asst_lifecycle"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
+        assert_eq!(
+            &lifecycle[..4],
+            &[format!("start:{id1}"), format!("end:{id1}"), format!("start:{id2}"), format!("end:{id2}")],
+            "failed streaming attempt must close with agent/message-end before retry start: {lifecycle:?}"
+        );
 
         let entries = mare_store::read_entries(std::path::Path::new(report["path"].as_str().unwrap())).unwrap();
         let msg_entries: Vec<_> = entries.iter().filter(|e| e["type"] == "message").collect();

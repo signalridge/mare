@@ -333,6 +333,7 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     // monotonic clock in ms (for durations)
     let start = std::time::Instant::now();
     t.set("clock", lua.create_function(move |_, ()| Ok(start.elapsed().as_secs_f64() * 1000.0))?)?;
+    t.set("id", lua.create_function(|_, ()| Ok(tokio::task::try_id().map(|id| id.to_string())))?)?;
     t.set(
         "yield",
         lua.create_async_function(|_, ()| async move {

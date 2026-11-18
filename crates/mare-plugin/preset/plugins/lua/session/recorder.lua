@@ -42,38 +42,25 @@ return function(D)
 						return nil, "session identity must be strings"
 					end
 				elseif key == "id" then
-					if type(value) ~= "string" or value == "" then
-						return nil, "session record id must be a nonempty string"
-					end
 					ext_id = value
 				elseif (key ~= "persist" and key ~= "sync") or type(value) ~= "boolean" then
 					return nil, "session record options accept boolean persist/sync and string id/session_id/generation"
 				end
 			end
-			if
-				(opts.session_id ~= nil or opts.generation ~= nil)
-				and (opts.session_id ~= S.id or opts.generation ~= S.generation)
-			then
-				return nil, "stale session record owner"
-			end
 		end
-		if ext_id ~= nil then
-			if S.entries[ext_id] then
-				return nil, "duplicate session record id: " .. ext_id
-			end
-			if S.partial and S.path then
-				D.history.ensure_full()
-				if S.entries[ext_id] then
-					return nil, "duplicate session record id: " .. ext_id
-				end
-			end
+		local ok_id, err_id = D.store.check_new_id(ext_id)
+		if not ok_id then
+			return nil, err_id
+		end
+		local owner, owner_err = D.store.check_owner(opts or {}, false)
+		if not owner then
+			return nil, owner_err
 		end
 		-- approval records pass the unified redactor before they're written (SPEC §3.3.1)
 		if type(kind) == "string" and (kind:find("^permission/") or kind:find("^approval/")) then
 			data = mare.text.redact(data)
 		end
 		data = D.store.copy_from_tool(data)
-		local owner = { id = S.id, generation = S.generation }
 		local sync = type(opts) == "table" and opts.sync == true
 		if sync and (D.disabled or S.readonly or S.unstable) then
 			return nil, "durable session writes are unavailable (disabled, read-only or unstable session)"
@@ -83,9 +70,6 @@ return function(D)
 		local ok, err = D.store.run_host(function(valid)
 			if sync and (D.disabled or S.readonly or S.unstable) then
 				return nil, "durable session writes are unavailable (disabled, read-only or unstable session)"
-			end
-			if ext_id ~= nil and S.entries[ext_id] then
-				return nil, "duplicate session record id: " .. ext_id
 			end
 			local e = {
 				type = "custom",
@@ -296,40 +280,6 @@ return function(D)
 			quarantined_initial_model = quarantined_initial_model == true,
 		}
 	end
-	local function check_spi_owner(ev)
-		if
-			(ev.session_id ~= nil or ev.generation ~= nil)
-			and (ev.session_id ~= S.id or ev.generation ~= S.generation)
-		then
-			lib.fail("stale_session", "session changed before the agent record could be persisted")
-		end
-	end
-	local function validate_spi_id(ext_id)
-		if ext_id == nil then
-			return nil
-		end
-		if type(ext_id) ~= "string" or ext_id == "" then
-			lib.fail("invalid_arguments", "entry id must be a nonempty string")
-		end
-		if S.entries[ext_id] then
-			lib.fail("invalid_arguments", "duplicate entry id: " .. ext_id)
-		end
-		if S.partial and S.path then
-			D.history.ensure_full()
-			if S.entries[ext_id] then
-				lib.fail("invalid_arguments", "duplicate entry id: " .. ext_id)
-			end
-		end
-		return ext_id
-	end
-	local function fail_spi_write(err, qpath, qerr, quarantined_current, quarantined_initial_model)
-		lib.fail("persist_failed", "session write failed: " .. tostring(err), {
-			quarantine_path = qpath,
-			quarantine_error = qerr,
-			quarantined_current = quarantined_current == true,
-			quarantined_initial_model = quarantined_initial_model == true,
-		})
-	end
 	local function has_model_entry()
 		for _, entry in ipairs(S.list) do
 			if entry.type == "model" then
@@ -352,14 +302,14 @@ return function(D)
 		if type(ev) ~= "table" or type(ev.message) ~= "table" then
 			lib.fail("invalid_arguments", "persist_message requires { message = table }")
 		end
-		check_spi_owner(ev)
-		local ext_id = validate_spi_id(ev.id)
-		local owner = { id = ev.session_id or S.id, generation = ev.generation or S.generation }
+		local owner = D.store.check_owner(ev, true)
+		D.store.check_new_id(ev.id, true)
+		local ext_id = ev.id
 		local readonly = S.readonly == true
 		if not S.initial_model_recorded then
 			local entry, recorded = initial_model_entry()
 			if entry then
-				local ok, err, qpath, qerr = add(
+				local ok, err, qpath, qerr, err_code = add(
 					entry,
 					not readonly and S.file ~= nil,
 					nil,
@@ -368,18 +318,15 @@ return function(D)
 					ev._skip_initial_model_quarantine and { skip_quarantine = true } or nil
 				)
 				if not ok then
-					fail_spi_write(err, qpath, qerr, false, qpath ~= nil)
+					D.store.fail_spi(err, qpath, qerr, false, qpath ~= nil, err_code)
 				end
 			end
 			S.initial_model_recorded = recorded
 		end
 		local id
-		local ok, err, qpath, qerr = D.store.run_host(function(valid)
+		local ok, err, qpath, qerr, err_code = D.store.run_host(function(valid)
 			if valid and not valid() then
-				return nil, "session changed before the agent record could be persisted"
-			end
-			if ext_id ~= nil and S.entries[ext_id] then
-				return nil, "duplicate entry id: " .. ext_id
+				return D.store.stale_result()
 			end
 			id = ext_id or new_id()
 			local e = {
@@ -395,7 +342,7 @@ return function(D)
 			if readonly then
 				persist_flag = false
 			end
-			local added, aerr, qp, qe = add(e, persist_flag, not readonly and ev.durable, valid, function()
+			local added, aerr, qp, qe, acode = add(e, persist_flag, not readonly and ev.durable, valid, function()
 				S.ids[ev.message] = id
 				S.leaf = id
 				S.msg_count = S.msg_count + 1
@@ -409,15 +356,12 @@ return function(D)
 				end
 			end, ev._skip_quarantine and { skip_quarantine = true } or nil)
 			if not added then
-				return nil, aerr, qp, qe
+				return nil, aerr, qp, qe, acode
 			end
 			return true
 		end, owner)
 		if not ok then
-			if tostring(err):find("session changed before", 1, true) then
-				lib.fail("stale_session", tostring(err))
-			end
-			fail_spi_write(err, qpath, qerr, qpath ~= nil)
+			D.store.fail_spi(err, qpath, qerr, qpath ~= nil, false, err_code)
 		end
 		if readonly then
 			return { status = "read_only", id = id }
@@ -433,22 +377,18 @@ return function(D)
 		if type(ev) ~= "table" or type(ev.request_id) ~= "string" or ev.request_id == "" then
 			lib.fail("invalid_arguments", kind .. " requires nonempty request_id")
 		end
-		check_spi_owner(ev)
-		local ext_id = validate_spi_id(ev.id)
-		local id = ext_id or new_id()
+		local owner = D.store.check_owner(ev, true)
+		D.store.check_new_id(ev.id, true)
+		local id = ev.id or new_id()
 		if S.readonly then
 			return { status = "read_only", id = id }
 		end
-		local owner = { id = ev.session_id or S.id, generation = ev.generation or S.generation }
 		local data = { request_id = ev.request_id, attempt = ev.attempt }
-		local ok, err, qpath, qerr = D.store.run_host(function(valid)
+		local ok, err, qpath, qerr, err_code = D.store.run_host(function(valid)
 			if valid and not valid() then
-				return nil, "session changed before the agent record could be persisted"
+				return D.store.stale_result()
 			end
-			if ext_id ~= nil and S.entries[ext_id] then
-				return nil, "duplicate entry id: " .. ext_id
-			end
-			local added, aerr, qp, qe = add(
+			local added, aerr, qp, qe, acode = add(
 				{ type = "custom", kind = kind, id = id, data = data, timestamp = mare.task.now() },
 				S.file ~= nil,
 				ev.durable,
@@ -457,15 +397,12 @@ return function(D)
 				ev._skip_quarantine and { skip_quarantine = true } or nil
 			)
 			if not added and S.file then
-				return nil, aerr, qp, qe
+				return nil, aerr, qp, qe, acode
 			end
 			return true
 		end, owner)
 		if not ok then
-			if tostring(err):find("session changed before", 1, true) then
-				lib.fail("stale_session", tostring(err))
-			end
-			fail_spi_write(err, qpath, qerr, qpath ~= nil)
+			D.store.fail_spi(err, qpath, qerr, qpath ~= nil, false, err_code)
 		end
 		return id
 	end

@@ -214,6 +214,10 @@ return function(D)
 			return pre_id
 		end
 		local function reset_id()
+			native:take_pending()
+			if message_started then
+				ctx.bus:emit("agent/message-end", { message = stream_message, id = pre_id })
+			end
 			pre_id = mare.crypto.random_hex(8)
 			message_started = false
 		end
@@ -357,18 +361,36 @@ return function(D)
 		return "proceed"
 	end
 
+	local function scan_message_call_ids(used, m)
+		if type(m) ~= "table" then
+			return
+		end
+		if m.role == "assistant" then
+			for _, b in ipairs(m.content or {}) do
+				if type(b) == "table" and b.type == "tool_call" and type(b.id) == "string" and b.id ~= "" then
+					used[b.id] = true
+				end
+			end
+		elseif m.role == "tool_result" and type(m.tool_call_id) == "string" and m.tool_call_id ~= "" then
+			used[m.tool_call_id] = true
+		end
+	end
+
+	local function scan_entry_call_ids(used, e)
+		if type(e) ~= "table" then
+			return
+		end
+		if e.type == "tool_state" and type(e.call_id) == "string" and e.call_id ~= "" then
+			used[e.call_id] = true
+		elseif e.type == "message" then
+			scan_message_call_ids(used, e.message)
+		end
+	end
+
 	local function collect_session_call_ids()
 		local used = {}
 		for _, m in ipairs(A.messages or {}) do
-			if m.role == "assistant" then
-				for _, b in ipairs(m.content or {}) do
-					if type(b) == "table" and b.type == "tool_call" and type(b.id) == "string" and b.id ~= "" then
-						used[b.id] = true
-					end
-				end
-			elseif m.role == "tool_result" and type(m.tool_call_id) == "string" and m.tool_call_id ~= "" then
-				used[m.tool_call_id] = true
-			end
+			scan_message_call_ids(used, m)
 		end
 		for cid in pairs(A.tool_states or {}) do
 			if type(cid) == "string" and cid ~= "" then
@@ -377,32 +399,30 @@ return function(D)
 		end
 		local session = D.follow.session and D.follow.session()
 		if session and session.entries then
-			local ok, entries = pcall(session.entries, session)
+			local ok, entries = pcall(session.entries, session, { expand = false })
 			if ok and type(entries) == "table" then
-				for _, e in ipairs(entries) do
-					if e.type == "tool_state" and type(e.call_id) == "string" and e.call_id ~= "" then
-						used[e.call_id] = true
-					elseif e.type == "message" and type(e.message) == "table" then
-						local m = e.message
-						if m.role == "assistant" then
-							for _, b in ipairs(m.content or {}) do
-								if
-									type(b) == "table"
-									and b.type == "tool_call"
-									and type(b.id) == "string"
-									and b.id ~= ""
-								then
-									used[b.id] = true
-								end
-							end
-						elseif
-							m.role == "tool_result"
-							and type(m.tool_call_id) == "string"
-							and m.tool_call_id ~= ""
-						then
-							used[m.tool_call_id] = true
-						end
-					end
+				local ok_info, info = pcall(function()
+					return session.info and session:info() or nil
+				end)
+				local sid = ok_info and type(info) == "table" and info.id or nil
+				local gen = ok_info and type(info) == "table" and info.generation or nil
+				local cache = A.entry_call_ids
+				if
+					not cache
+					or cache.session_id ~= sid
+					or cache.generation ~= gen
+					or not rawequal(cache.tbl, entries)
+					or #entries < cache.len
+				then
+					cache = { session_id = sid, generation = gen, tbl = entries, len = 0, ids = {} }
+					A.entry_call_ids = cache
+				end
+				for i = cache.len + 1, #entries do
+					scan_entry_call_ids(cache.ids, entries[i])
+				end
+				cache.len = #entries
+				for cid in pairs(cache.ids) do
+					used[cid] = true
 				end
 			end
 		end

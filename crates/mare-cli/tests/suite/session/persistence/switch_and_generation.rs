@@ -294,3 +294,87 @@ async fn tool_record_cannot_cross_a_reload_of_the_same_session() {
     })
     .await
 }
+
+#[tokio::test]
+async fn ordinary_writes_inside_finish_switch_window_are_rejected_without_completion_token() {
+    local(async {
+        let env = TestEnv::new().await;
+        let path = env.write_session("finish-window.jsonl", &[msg("m1", None, "user", "TARGET")]);
+        let h = env.host().faux(json!([{ "text": "ok" }])).build().await;
+        expose(&h);
+        global(&h, "TARGET", path.to_string_lossy().to_string());
+        let (switching_in_window, rec_ok, rec_err, pm_ok, pm_err, ts_ok, ts_err, hook_ok): (
+            bool,
+            bool,
+            String,
+            bool,
+            String,
+            bool,
+            String,
+            bool,
+        ) = eval(
+            &h,
+            r#"
+            local entered_tx, entered_rx = mare.task.channel()
+            local release_tx, release_rx = mare.task.channel()
+            local hook_ok = false
+            local switching_in_window = false
+            local new_id, new_gen
+            local off
+            off = C.cordis:on("session/loaded", function()
+                off()
+                switching_in_window = S:switching()
+                local info = S:info()
+                new_id, new_gen = info.id, info.generation
+                -- Synchronous completion-task write owns the lease token and succeeds
+                hook_ok = S:record("completion/probe", { ok = true }, { persist = true, session_id = new_id, generation = new_gen }) == true
+                entered_tx:send(true)
+                release_rx:recv()
+            end)
+            local done_tx, done_rx = mare.task.channel()
+            mare.task.spawn(function()
+                entered_rx:recv()
+                local r_ok, r_err = S:record("ordinary/probe", { x = 1 }, { persist = true, session_id = new_id, generation = new_gen })
+                local p_ok, p_err = pcall(S.persist_message, S, {
+                    message = { role = "user", content = { { type = "text", text = "intruder" } } },
+                    session_id = new_id,
+                    generation = new_gen,
+                })
+                local t_ok, t_err = pcall(S.record_tool_state, S, {
+                    call_id = "intruder-ts",
+                    name = "probe",
+                    state = "prepared",
+                    session_id = new_id,
+                    generation = new_gen,
+                })
+                release_tx:send(true)
+                done_tx:send({
+                    r_ok = r_ok == true,
+                    r_err = tostring(r_err),
+                    p_ok = p_ok == true,
+                    p_err = type(p_err) == "table" and (tostring(p_err.code) .. ":" .. tostring(p_err.message)) or tostring(p_err),
+                    t_ok = t_ok == true,
+                    t_err = type(t_err) == "table" and (tostring(t_err.code) .. ":" .. tostring(t_err.message)) or tostring(t_err),
+                })
+            end)
+            S:load(TARGET)
+            local out = done_rx:recv()
+            return switching_in_window, out.r_ok, out.r_err, out.p_ok, out.p_err, out.t_ok, out.t_err, hook_ok
+        "#,
+        )
+        .await;
+        assert!(switching_in_window);
+        assert!(hook_ok, "completion task's own write inside finish_switch must succeed");
+        assert!(!rec_ok && rec_err.contains("originating session changed"), "record rejected: {rec_err}");
+        assert!(
+            !pm_ok && pm_err.contains("stale_session") && pm_err.contains("originating session changed"),
+            "persist_message rejected: {pm_err}"
+        );
+        assert!(
+            !ts_ok && ts_err.contains("stale_session") && ts_err.contains("originating session changed"),
+            "record_tool_state rejected: {ts_err}"
+        );
+        h.shutdown().await;
+    })
+    .await
+}

@@ -190,7 +190,7 @@ return function(D)
 			end
 			return nil, err, handled, q_init
 		end
-		return true
+		return true, nil, nil, nil, type(r) == "string" and r ~= "" and r or nil
 	end
 
 	--- Re-write the records that failed, in order, durably. The fault is cleared only when all
@@ -230,7 +230,7 @@ return function(D)
 			A.quarantine = nil
 			ctx.bus:emit("agent/notice", { level = "info", text = "session writes recovered" })
 		end
-		return true
+		return true, nil, nil, nil, type(r) == "string" and r ~= "" and r or nil
 	end
 
 	--- persistence barrier (SPEC §3.6): every record goes through here, in order. During a
@@ -256,9 +256,9 @@ return function(D)
 		local quarantined = false
 		local initial_model_quarantined = false
 		if #A.pending == 0 then
-			local ok, err, q_now, q_init_now = write_record(rec, nil, record_owner, false, false)
+			local ok, err, q_now, q_init_now, persisted_id = write_record(rec, nil, record_owner, false, false)
 			if ok then
-				return true
+				return true, nil, persisted_id
 			end
 			quarantined = q_now == true
 			initial_model_quarantined = q_init_now == true
@@ -306,20 +306,25 @@ return function(D)
 		local id = (opts and opts.id) or mare.crypto.random_hex(8)
 		-- a failed write doesn't stop pure conversation, but no tool runs until the missing
 		-- records are written again (checked in run_tool)
-		local saved = persist({ kind = "message", id = id, msg = msg }, record_owner)
+		local saved, _, persisted_id = persist({ kind = "message", id = id, msg = msg }, record_owner)
 		if not same_owner(record_owner, owner()) then
 			return nil, "session changed while a message was being persisted", false
 		end
+		local entry_id = saved and (persisted_id or id) or nil
+		local event_id = entry_id or id
 		table.insert(A.messages, msg)
 		if A.run_msgs then
 			-- messages of the current run, tracked by identity (robust to mid-run compaction)
 			table.insert(A.run_msgs, msg)
 		end
 		if not (opts and opts.message_started) then
-			ctx.bus:emit("agent/message-start", { message = msg, id = id })
+			ctx.bus:emit("agent/message-start", { message = msg, id = event_id })
 		end
-		ctx.bus:emit("agent/message", { message = msg, entry_id = saved and id or nil })
-		ctx.bus:emit("agent/message-end", { message = msg, id = id })
+		ctx.bus:emit("agent/message", { message = msg, entry_id = entry_id })
+		ctx.bus:emit("agent/message-end", {
+			message = msg,
+			id = (opts and opts.message_started) and id or event_id,
+		})
 		return true, nil, saved == true
 	end
 

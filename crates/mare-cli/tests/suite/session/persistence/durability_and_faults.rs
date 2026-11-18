@@ -77,7 +77,7 @@ async fn third_party_session_providers_can_acknowledge_agent_records_via_spi() {
                  function S:child() return nil end
                  function S:transition() return { status = 'rejected', error = 'unsupported' } end
                  function S:persist_message(ev)
-                   local id = ev.id or next_id()
+                   local id = next_id()
                    mare._probe_records[#mare._probe_records + 1] = { method = 'persist_message', id = id }
                    return id
                  end
@@ -116,18 +116,32 @@ async fn third_party_session_providers_can_acknowledge_agent_records_via_spi() {
             .user_plugins()
             .build()
             .await;
+        expose(&h);
+        exec(
+            &h,
+            r#"EMITTED_IDS = {}
+               C.cordis:on("agent/message", function(ev)
+                   EMITTED_IDS[#EMITTED_IDS + 1] = ev.entry_id
+               end)"#,
+        )
+        .await;
         h.prompt("write the file", json!({})).await.unwrap();
         assert_eq!(std::fs::read_to_string(env.cwd.join("custom.txt")).unwrap(), "changed");
-        let states: String = eval(
+        let (states, all_probe_ids): (String, bool) = eval(
             &h,
             r#"local out = {}
                for _, record in ipairs(mare._probe_records) do
                  if record.method == 'record_tool_state' then out[#out + 1] = record.state end
                end
-               return table.concat(out, ',')"#,
+               local ok_ids = #EMITTED_IDS >= 4
+               for _, id in ipairs(EMITTED_IDS) do
+                 if type(id) ~= 'string' or not id:find('^probe%-') then ok_ids = false end
+               end
+               return table.concat(out, ','), ok_ids"#,
         )
         .await;
         assert_eq!(states, "prepared,started,completed");
+        assert!(all_probe_ids, "agent/message.entry_id must propagate SPI-returned provider id");
         // The probe intentionally acknowledges in memory: the host cannot verify that an
         // arbitrary third-party provider actually made its acknowledgement durable.
         h.shutdown().await;
@@ -905,7 +919,17 @@ async fn persistence_spi_returns_the_record_id_and_raises_on_write_failure() {
             })
             assert(type(req_id) == "string" and type(req_end_id) == "string" and type(req_abort_id) == "string")
 
-            -- Stale owner raises M8 error
+            -- Non-tree entries (tool_state, request markers) are rejected by set_leaf/label on LIVE state too
+            for _, non_tree_id in ipairs({ ts_id, req_id, req_abort_id }) do
+                local ok_leaf, err_leaf = sess:set_leaf(non_tree_id)
+                assert(not ok_leaf and tostring(err_leaf):find("no such session entry", 1, true),
+                    "live set_leaf must reject non-tree id " .. tostring(non_tree_id))
+                local ok_lbl, err_lbl = sess:label("x", { target = non_tree_id })
+                assert(not ok_lbl and tostring(err_lbl):find("no such session entry", 1, true),
+                    "live label must reject non-tree id " .. tostring(non_tree_id))
+            end
+
+            -- Stale owner raises M8 stale_session across both persist_message and record_tool_state
             local ok_stale, err_stale = pcall(sess.persist_message, sess, {
                 message = { role = "user", content = { { type = "text", text = "stale" } } },
                 session_id = info.id,
@@ -913,6 +937,15 @@ async fn persistence_spi_returns_the_record_id_and_raises_on_write_failure() {
             })
             assert(not ok_stale and type(err_stale) == "table" and err_stale.code == "stale_session",
                 "expected M8 stale_session error: " .. tostring(err_stale))
+            local ok_stale_ts, err_stale_ts = pcall(sess.record_tool_state, sess, {
+                call_id = "stale-ts-1",
+                name = "probe",
+                state = "prepared",
+                session_id = info.id,
+                generation = "wrong-gen",
+            })
+            assert(not ok_stale_ts and type(err_stale_ts) == "table" and err_stale_ts.code == "stale_session",
+                "expected M8 stale_session error on record_tool_state: " .. tostring(err_stale_ts))
 
             -- Write failure (duplicate id or attachment write error) raises M8 error
             local ok_dup, err_dup = pcall(sess.persist_message, sess, {
@@ -963,6 +996,66 @@ async fn persistence_spi_returns_the_record_id_and_raises_on_write_failure() {
         h.shutdown().await;
         assert_eq!(report["ro_msg_status"], "read_only", "{report}");
         assert_eq!(report["ro_req_status"], "read_only", "{report}");
+    })
+    .await
+}
+
+#[tokio::test]
+async fn partial_session_stays_unexpanded_across_agent_writes_and_tool_normalization() {
+    local(async {
+        let env = TestEnv::new().await;
+        let path = env.write_session(
+            "partial-lazy.jsonl",
+            &[
+                msg("u0", None, "user", "old turn"),
+                json!({
+                    "type": "message",
+                    "id": "a0",
+                    "parent": "u0",
+                    "message": { "role": "assistant", "content": [{ "type": "text", "text": "old reply" }] }
+                }),
+                json!({
+                    "type": "compaction",
+                    "id": "cmp1",
+                    "parent": "a0",
+                    "summary": "compacted summary",
+                    "first_kept": null,
+                    "tokens_before": 100
+                }),
+            ],
+        );
+        let script = json!([
+            { "tool_calls": [{ "name": "ls", "arguments": { "path": "." } }] },
+            { "text": "done" }
+        ]);
+        let h = env.host().faux(script).build().await;
+        expose(&h);
+        global(&h, "TARGET", path.to_string_lossy().to_string());
+        let (full_reads, tail_len, ok_dup, res_ok): (i64, i64, bool, bool) = eval(
+            &h,
+            r#"
+            assert(S:load(TARGET))
+            local full_reads = 0
+            local orig_snap = mare.store.read_snapshot
+            local orig_read = mare.store.read
+            mare.store.read_snapshot = function(...) full_reads = full_reads + 1; return orig_snap(...) end
+            mare.store.read = function(...) full_reads = full_reads + 1; return orig_read(...) end
+            local res = A:prompt("next turn with tool")
+            assert(S:record("lazy/probe", { x = 1 }, { id = "lazy-custom-1", persist = true }))
+            local ok_dup = S:record("lazy/probe", { x = 2 }, { id = "lazy-custom-1" }) == true
+            -- Partial entries remain tail-only when expand=false
+            local tail_len = #S:entries({ expand = false })
+            mare.store.read_snapshot = orig_snap
+            mare.store.read = orig_read
+            return full_reads, tail_len, ok_dup, res ~= nil and res.error == nil
+        "#,
+        )
+        .await;
+        assert!(res_ok, "turn with tool normalization and persistence must succeed");
+        assert!(!ok_dup, "duplicate id in known_ids must still fail");
+        assert_eq!(full_reads, 0, "agent persistence and tool normalization must not expand partial session");
+        assert!(tail_len >= 4, "tail entries accumulated locally without loading u0/a0: {tail_len}");
+        h.shutdown().await;
     })
     .await
 }

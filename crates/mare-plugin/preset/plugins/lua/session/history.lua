@@ -210,6 +210,7 @@ return function(D)
 	end
 
 	local function apply_entries(entries, defer_hydration)
+		S.known_ids = S.known_ids or {}
 		local consumed = {}
 		for _, e in ipairs(S.list) do
 			if e.queue_id then
@@ -222,6 +223,9 @@ return function(D)
 			end
 			if not defer_hydration then
 				hydrate(e, S.path)
+			end
+			if e.id then
+				S.known_ids[e.id] = true
 			end
 			if e.type == "session" then
 				S.id = e.id or S.id
@@ -265,8 +269,8 @@ return function(D)
 			elseif e.type == "tool_state" and e.call_id then
 				S.tool_states[e.call_id] = { state = e.state, side_effect = e.side_effect, idempotent = e.idempotent }
 			elseif e.id then
-				S.entries[e.id] = e
-				if e.type ~= "custom" then
+				if D.store.is_tree_entry(e) then
+					S.entries[e.id] = e
 					if e.type == "compaction" then
 						for id, content in pairs(e.projections or {}) do
 							S.prunes[id] = content
@@ -319,7 +323,7 @@ return function(D)
 		if not table_revision.unchanged(revision) then
 			require("mare_lib").fail("busy", "Cannot expand session history: the active session changed; retry")
 		end
-		S.entries, S.list = source.entries, source.list
+		S.entries, S.known_ids, S.list = source.entries, source.known_ids or {}, source.list
 		S.labels, S.model_recs, S.prunes, S.tool_states =
 			source.labels, source.model_recs, source.prunes, source.tool_states
 		S.operations = source.operations or {}
