@@ -81,19 +81,17 @@ function RpcService:connect(id)
 		return self.fibers[id]
 	end
 	local this = self
-	local fiber = self.ctx:plugin({
-		name = "rpc:" .. tostring(id),
-		apply = function(ctx)
-			ctx:effect(function()
-				return function()
-					this.contexts[id] = nil
-					this.nexts[id] = nil
-				end
-			end, "rpc connection")
-		end,
-	})
+	local fiber = self.ctx:plugin({ name = "rpc:" .. tostring(id), apply = function() end })
 	-- the fiber's ctx exists from its construction (its apply runs a job later): what the
-	-- connection registers right after connecting (initialize's subscriptions) has its fiber
+	-- connection registers right after connecting (initialize's subscriptions) has its fiber.
+	-- Its cleanup is attached before anything is published, so a connection closed before the
+	-- apply job ran leaves nothing behind either.
+	fiber.ctx:effect(function()
+		return function()
+			this.contexts[id] = nil
+			this.nexts[id] = nil
+		end
+	end, "rpc connection")
 	self.contexts[id] = fiber.ctx
 	self.nexts[id] = {}
 	self.fibers[id] = fiber
