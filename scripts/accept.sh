@@ -316,16 +316,55 @@ step "required tools" check_required_tools
 [ -f "$work/tools" ] && tools_line=$(cat "$work/tools")
 step "cargo fmt --check" cargo fmt --all --check
 step "stylua --check" stylua --check crates/mare-plugin/preset
+resolve_ratchet_base() {
+	[ "$no_git" -eq 0 ] && [ -e .git ] && have git || return 1
+	head_sha=$(git rev-parse --verify HEAD 2>/dev/null) || return 1
+	if [ -n "$sleep_base_arg" ]; then
+		if git rev-parse --verify "${sleep_base_arg}^{commit}" >/dev/null 2>&1; then
+			mb=$(git merge-base "$sleep_base_arg" "$head_sha" 2>/dev/null || true)
+			printf '%s\n' "${mb:-$sleep_base_arg}"
+			return 0
+		fi
+		return 1
+	fi
+	upstream=$(git rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' 2>/dev/null || true)
+	for ref in main "$upstream" origin/main; do
+		[ -n "$ref" ] || continue
+		git rev-parse --verify "${ref}^{commit}" >/dev/null 2>&1 || continue
+		mb=$(git merge-base "$ref" "$head_sha" 2>/dev/null || true)
+		if [ -n "$mb" ] && [ "$mb" != "$head_sha" ]; then
+			printf '%s\n' "$mb"
+			return 0
+		fi
+	done
+	if prev_sha=$(git rev-parse --verify HEAD~1 2>/dev/null); then
+		printf '%s\n' "$prev_sha"
+	else
+		printf '%s\n' "$head_sha"
+	fi
+}
+
 if [ "$is_windows" -eq 1 ]; then
 	na "lua public API selftest" "Linux/macOS only"
 	na "lua public API lint" "Linux/macOS only"
 	na "core service literals selftest" "Linux/macOS only"
 	na "core service literals" "Linux/macOS only"
 else
+	ratchet_base=""
+	if ratchet_base=$(resolve_ratchet_base); then
+		:
+	else
+		ratchet_base=""
+	fi
 	step "lua public API selftest" python3 scripts/check_lua_public_api.py --self-test
-	step "lua public API lint" python3 scripts/check_lua_public_api.py
 	step "core service literals selftest" python3 scripts/check_core_literals.py --self-test
-	step "core service literals" python3 scripts/check_core_literals.py
+	if [ -n "$ratchet_base" ]; then
+		step "lua public API lint" python3 scripts/check_lua_public_api.py --base "$ratchet_base"
+		step "core service literals" python3 scripts/check_core_literals.py --base "$ratchet_base"
+	else
+		step "lua public API lint" python3 scripts/check_lua_public_api.py
+		step "core service literals" python3 scripts/check_core_literals.py
+	fi
 fi
 resolve_evidence_range() {
 	have git || return 1

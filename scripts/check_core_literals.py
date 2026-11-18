@@ -12,25 +12,14 @@ import unittest
 from collections import Counter
 from pathlib import Path
 
-from check_lua_public_api import ast_grep_matches, rust_lua_string
+from check_lua_public_api import _init_temp_git, ast_grep_matches, baseline_growth_errors, read_git_baseline_text, rust_lua_string
 
 CONTRACTS = Path("crates/mare-plugin/preset/types/mare/services/contracts")
 SOURCES = (Path("crates/mare-kernel/src"), Path("crates/mare-host/src"))
 BASELINE = Path("scripts/baselines/core-service-literals.txt")
 CFG_TEST = {
-    "all": [
-        {"kind": "attribute_item"},
-        {"regex": r"^#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]$"},
-    ],
-    "stopBy": {
-        "not": {
-            "any": [
-                {"kind": "attribute_item"},
-                {"kind": "line_comment"},
-                {"kind": "block_comment"},
-            ]
-        }
-    },
+    "all": [{"kind": "attribute_item"}, {"regex": r"^#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]$"}],
+    "stopBy": {"not": {"any": [{"kind": "attribute_item"}, {"kind": "line_comment"}, {"kind": "block_comment"}]}},
 }
 
 
@@ -55,12 +44,7 @@ def service_names(root: Path) -> set[str]:
     rule = {
         "id": "contract-names",
         "language": "Lua",
-        "rule": {
-            "all": [
-                {"kind": "field"},
-                {"inside": {"kind": "table_constructor", "inside": {"kind": "expression_list", "inside": {"kind": "return_statement", "inside": {"kind": "chunk"}}}}},
-            ]
-        },
+        "rule": {"all": [{"kind": "field"}, {"inside": {"kind": "table_constructor", "inside": {"kind": "expression_list", "inside": {"kind": "return_statement", "inside": {"kind": "chunk"}}}}}]},
     }
     names: set[str] = set()
     table_rule = {
@@ -146,13 +130,7 @@ def collect_literals(root: Path) -> list[str]:
     inner_cfg = {
         "id": "test-files",
         "language": "Rust",
-        "rule": {
-            "all": [
-                {"kind": "inner_attribute_item"},
-                {"inside": {"kind": "source_file"}},
-                {"regex": r"^#!\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]$"},
-            ]
-        },
+        "rule": {"all": [{"kind": "inner_attribute_item"}, {"inside": {"kind": "source_file"}}, {"regex": r"^#!\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]$"}]},
     }
     excluded = excluded_external_modules(root, files)
     excluded.update(Path(match["file"]) for match in scan(root, files, inner_cfg, "test file scanner"))
@@ -162,12 +140,7 @@ def collect_literals(root: Path) -> list[str]:
     rule = {
         "id": "core-literal",
         "language": "Rust",
-        "rule": {
-            "all": [
-                {"any": [{"kind": "string_literal"}, {"kind": "raw_string_literal"}]},
-                {"not": {"inside": {"follows": CFG_TEST, "stopBy": "end"}}},
-            ]
-        },
+        "rule": {"all": [{"any": [{"kind": "string_literal"}, {"kind": "raw_string_literal"}]}, {"not": {"inside": {"follows": CFG_TEST, "stopBy": "end"}}}]},
     }
     found = []
     for match in scan(root, files, rule, "core literal scanner"):
@@ -180,13 +153,20 @@ def collect_literals(root: Path) -> list[str]:
     return sorted(found)
 
 
-def check_repo(root: Path) -> list[str]:
-    actual = Counter(collect_literals(root))
-    lines = (root / BASELINE).read_text(encoding="utf-8").splitlines()
+def parse_baseline(text: str, label: object) -> Counter[str]:
+    lines = text.splitlines()
     if lines != sorted(lines) or any(not line or ":" not in line for line in lines):
-        raise ValueError(f"{BASELINE} must contain sorted file:name entries")
-    baseline = Counter(lines)
+        raise ValueError(f"{label} must contain sorted file:name entries")
+    return Counter(lines)
+
+
+def check_repo(root: Path, base: str | None = None) -> list[str]:
+    actual = Counter(collect_literals(root))
+    baseline = parse_baseline((root / BASELINE).read_text(encoding="utf-8"), BASELINE)
     errors = []
+    if base is not None:
+        base_counts = parse_baseline(read_git_baseline_text(root, BASELINE, base), f"{base}:{BASELINE.as_posix()}")
+        errors.extend(baseline_growth_errors(baseline, base_counts, base, "core service literal"))
     for key in sorted(actual.keys() | baseline.keys()):
         if actual[key] > baseline[key]:
             errors.append(f"new core service literal {key}: found {actual[key]}, baseline {baseline[key]}")
@@ -272,14 +252,30 @@ class CoreLiteralTests(unittest.TestCase):
         self.assertTrue(any("probe.rs:agent" in error for error in check_repo(root)))
 
 
+    def test_base_monotonicity_rejects_growth_and_allows_shrink(self) -> None:
+        self.source.write_text('fn probe() { let _ = "agent"; }\n')
+        self.baseline.write_text('crates/mare-kernel/src/probe.rs:agent\n')
+        _init_temp_git(self.root, "base")
+        self.assertEqual(check_repo(self.root, base="HEAD"), [])
+        self.source.write_text('fn probe() { let _ = "agent"; let _ = "agent"; }\n')
+        self.baseline.write_text('crates/mare-kernel/src/probe.rs:agent\n' * 2)
+        self.assertTrue(any("grew" in e and "probe.rs:agent" in e for e in check_repo(self.root, base="HEAD")))
+        self.source.write_text('fn probe() {}\n')
+        self.baseline.write_text("")
+        self.assertEqual(check_repo(self.root, base="HEAD"), [])
+        with self.assertRaises(ValueError):
+            check_repo(self.root, base="nonexistent-ref")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--self-test", action="store_true")
+    parser.add_argument("--base", help="git ref whose baseline must not grow")
     args = parser.parse_args()
     if args.self_test:
         suite = unittest.defaultTestLoader.loadTestsFromTestCase(CoreLiteralTests)
         return int(not unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful())
-    errors = check_repo(Path(__file__).resolve().parents[1])
+    errors = check_repo(Path(__file__).resolve().parents[1], base=args.base)
     for error in errors:
         print(error)
     if not errors:

@@ -2018,6 +2018,9 @@ if "--rpc" in sys.argv:
             output = result.stdout + result.stderr
             self.assertEqual(result.returncode, 0, output)
             self.assertIn("| new sleeps | pass", output)
+            base_sha = subprocess.check_output(["git", "-C", str(cloned), "rev-parse", "HEAD~1"], text=True).strip()
+            self.assertIn(f"scripts/check_lua_public_api.py --base {base_sha}", output)
+            self.assertIn(f"scripts/check_core_literals.py --base {base_sha}", output)
             self.assertIn("(release): PASS", output)
             self.assertNotIn("PARTIAL", output)
             self.assertNotIn("historical.rs", output)

@@ -743,19 +743,78 @@ def preset_lua_string(text: str) -> str | None:
     return re.sub(r"\\(\d{1,3}|x[0-9a-fA-F]{2}|u\{[0-9a-fA-F]+\}|z\s*|\r?\n|.)", unescape, value)
 
 
-def preset_private_api_violations(root: Path) -> list[str]:
-    actual = preset_private_api_counts(root)
-    path = root / "scripts/baselines/preset-private-api.txt"
-    lines = path.read_text(encoding="utf-8").splitlines()
+def read_git_baseline_text(root: Path, rel_path: Path, base_ref: str) -> str:
+    """Resolve `base_ref` in `root` and return `rel_path`'s content at that commit."""
+    rev = subprocess.run(
+        ["git", "-C", str(root), "rev-parse", "--verify", f"{base_ref}^{{commit}}"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if rev.returncode != 0 or not rev.stdout.strip():
+        detail = rev.stderr.strip() or "not a valid commit"
+        raise ValueError(f"invalid --base git ref {base_ref!r}: {detail}")
+    base_sha = rev.stdout.strip()
+    posix_rel = rel_path.as_posix()
+    show = subprocess.run(
+        ["git", "-C", str(root), "show", f"{base_sha}:{posix_rel}"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if show.returncode != 0:
+        detail = show.stderr.strip() or f"missing `{posix_rel}`"
+        raise ValueError(f"cannot read {posix_rel} at --base {base_ref} ({base_sha[:8]}): {detail}")
+    return show.stdout
+
+
+def baseline_growth_errors(
+    current: dict[str, int] | Counter[str],
+    base: dict[str, int] | Counter[str],
+    base_ref: str,
+    label: str,
+) -> list[str]:
+    """Fail when total baseline entries or any individual entry grew relative to `base_ref`."""
+    errors: list[str] = []
+    cur_total = sum(current.values())
+    base_total = sum(base.values())
+    if cur_total > base_total:
+        errors.append(
+            f"{label} baseline grew vs --base {base_ref}: total {cur_total} > base {base_total}"
+        )
+    for key in sorted(current.keys()):
+        cur_n = current[key]
+        base_n = base.get(key, 0)
+        if cur_n > base_n:
+            errors.append(
+                f"{label} baseline entry grew vs --base {base_ref} for {key}: current {cur_n}, base {base_n}"
+            )
+    return errors
+
+
+def parse_preset_private_api_baseline(text: str, label: object) -> dict[str, int]:
+    lines = text.splitlines()
     if lines != sorted(lines):
-        raise ValueError(f"{path} must contain sorted file:name:count entries")
+        raise ValueError(f"{label} must contain sorted file:name:count entries")
     baseline: dict[str, int] = {}
     for line in lines:
         key, sep, count = line.rpartition(":")
         if not sep or ":" not in key or not count.isdecimal() or int(count) < 1 or key in baseline:
-            raise ValueError(f"invalid preset private API baseline entry: {line!r}")
+            raise ValueError(f"invalid preset private API baseline entry in {label}: {line!r}")
         baseline[key] = int(count)
+    return baseline
+
+
+def preset_private_api_violations(root: Path, base: str | None = None) -> list[str]:
+    actual = preset_private_api_counts(root)
+    rel = Path("scripts/baselines/preset-private-api.txt")
+    path = root / rel
+    baseline = parse_preset_private_api_baseline(path.read_text(encoding="utf-8"), path)
     errors = []
+    if base is not None:
+        base_text = read_git_baseline_text(root, rel, base)
+        base_counts = parse_preset_private_api_baseline(base_text, f"{base}:{rel.as_posix()}")
+        errors.extend(baseline_growth_errors(baseline, base_counts, base, "preset private API"))
     for key in sorted(actual.keys() | baseline.keys()):
         expected = baseline.get(key, 0)
         if actual[key] > expected:
@@ -763,6 +822,14 @@ def preset_private_api_violations(root: Path) -> list[str]:
         elif actual[key] < expected:
             errors.append(f"stale preset private API baseline {key}: found {actual[key]}, baseline {expected}")
     return errors
+
+
+def _init_temp_git(root: Path, message: str = "base") -> None:
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    subprocess.run(["git", "-C", str(root), "config", "user.email", "test@example.com"], check=True)
+    subprocess.run(["git", "-C", str(root), "config", "user.name", "Test"], check=True)
+    subprocess.run(["git", "-C", str(root), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(root), "commit", "-q", "-m", message], check=True)
 
 
 def self_test_preset_private_api(base_dir: Path | None = None) -> None:
@@ -801,6 +868,29 @@ def self_test_preset_private_api(base_dir: Path | None = None) -> None:
         config.write_text('ui["\\095fresh"]()\n')
         errors = preset_private_api_violations(root)
         assert any("probe.lua:ui._fresh" in error for error in errors), errors
+        # Git --base monotonicity checks: simultaneous code + baseline growth fails; shrink passes.
+        plugin.write_text('ui._existing()\n')
+        config.write_text('local x = 1\n')
+        baseline.write_text('crates/mare-plugin/preset/probe.lua:ui._existing:1\n')
+        _init_temp_git(root, "base")
+        assert preset_private_api_violations(root, base="HEAD") == []
+        plugin.write_text('ui._existing(); ui._existing()\n')
+        baseline.write_text('crates/mare-plugin/preset/probe.lua:ui._existing:2\n')
+        growth = preset_private_api_violations(root, base="HEAD")
+        assert any("grew" in error and "ui._existing" in error for error in growth), growth
+        config.write_text('mare._added()\n')
+        plugin.write_text('local x = 1\n')
+        baseline.write_text('crates/mare-config/preset/probe.lua:mare._added:1\n')
+        added_key = preset_private_api_violations(root, base="HEAD")
+        assert any("grew" in error and "mare._added" in error for error in added_key), added_key
+        config.write_text('local x = 1\n')
+        baseline.write_text('')
+        assert preset_private_api_violations(root, base="HEAD") == []
+        try:
+            preset_private_api_violations(root, base="nonexistent-ref")
+            raise AssertionError("expected ValueError for invalid --base ref")
+        except ValueError:
+            pass
 
 
 def self_test(base_dir: Path | None = None) -> None:
@@ -1704,6 +1794,7 @@ def main() -> int:
         "--plugin", action="append", help="audit only this builtin (repeatable)"
     )
     parser.add_argument("--self-test", action="store_true")
+    parser.add_argument("--base", help="git ref whose preset private API baseline must not grow")
     args = parser.parse_args()
     if not shutil.which("lua-language-server"):
         parser.error("lua-language-server is required")
@@ -1724,7 +1815,11 @@ def main() -> int:
             for error in legacy_api_violations(legacy_api_files()):
                 print(error)
                 count += 1
-            for error in preset_private_api_violations(ROOT):
+            for error in preset_private_api_violations(ROOT, base=args.base):
+                print(error)
+                count += 1
+        elif args.base is not None:
+            for error in preset_private_api_violations(ROOT, base=args.base):
                 print(error)
                 count += 1
         print(f"public Lua API: {count} diagnostics across {len(names)} builtin(s) and preset/tests")
