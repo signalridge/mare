@@ -618,7 +618,7 @@ async fn rpc_request_build_hooks_next_reads_next_id_and_returns_the_projected_in
                 .load(
                     r#"
                     SENT = {}
-                    rb_llm:register_provider(rb_ctx, {
+                    rb_llm:register_provider({
                         name = "primary",
                         is_configured = function() return true end,
                         models = { { id = "m", context_window = 100000, max_output = 4096 } },
@@ -627,10 +627,11 @@ async fn rpc_request_build_hooks_next_reads_next_id_and_returns_the_projected_in
                             return { role = "assistant", stop_reason = "stop", content = { { type = "text", text = "ok" } } }
                         end,
                     })
-                    rb_llm:set_model(nil, "primary/m", { save = false })
+                    rb_llm:set_model("primary/m", { save = false })
                     "#,
                 )
-                .exec()
+                .exec_async()
+                .await
                 .unwrap();
             let client = tokio::task::spawn_local(async move {
                 loop {
@@ -676,7 +677,7 @@ async fn hooks_next_after_the_client_revokes(revoke: &'static str) {
                 INNER_RAN = INNER_RAN + 1
                 req.messages[#req.messages + 1] = {{ role = "user", content = {{ {{ type = "text", text = "{MARKER}" }} }} }}
             end)
-            rb_llm:register_provider(rb_ctx, {{
+            rb_llm:register_provider({{
                 name = "primary",
                 is_configured = function() return true end,
                 models = {{ {{ id = "m", context_window = 100000, max_output = 4096 }} }},
@@ -684,10 +685,11 @@ async fn hooks_next_after_the_client_revokes(revoke: &'static str) {
                     return {{ role = "assistant", stop_reason = "stop", content = {{ {{ type = "text", text = "ok" }} }} }}
                 end,
             }})
-            rb_llm:set_model(nil, "primary/m", {{ save = false }})
+            rb_llm:set_model("primary/m", {{ save = false }})
             "#
         ))
-        .exec()
+        .exec_async()
+        .await
         .unwrap();
     // this test's hook runs first (`prepend`), the marker listener inside its step
     let sub = request(

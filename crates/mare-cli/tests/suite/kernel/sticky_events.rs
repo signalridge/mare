@@ -51,6 +51,8 @@ end }"#,
 async fn a_deferred_native_listener_receives_the_app_ready_payload_once() {
     local(async {
         let k = kernel();
+        // the test drives the deferred start through `mare_kernel.test` (a test host's module only)
+        k.expose_test_boot();
         let def = k
             .load_def(&src(
                 "deferred-native-payload",
