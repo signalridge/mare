@@ -638,3 +638,78 @@ async fn memory_add_appends_to_the_project_agents_md() {
     })
     .await
 }
+
+#[tokio::test]
+async fn cfg_root_config_command_has_project_tab_and_ignored_markers() {
+    local(async {
+        let env = TestEnv::new().await;
+        let repo = dunce::canonicalize(&env.cwd).unwrap();
+        let sub = repo.join("sub");
+        let dir = sub.join("dir");
+        std::fs::create_dir_all(repo.join(".git/objects")).unwrap();
+        std::fs::create_dir_all(repo.join(".git/refs")).unwrap();
+        std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::create_dir_all(repo.join(".mare")).unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let run_config = |cwd: &std::path::Path| {
+            let mut b = env.host().faux(json!([])).no_session();
+            b.opts.cwd = cwd.to_path_buf();
+            async move {
+                let h = b.build().await;
+                expose(&h);
+                fake_ui(&h).await;
+                global(&h, "CM", h.service_table("commands").unwrap());
+                exec(
+                    &h,
+                    r#"SEL = nil
+                       mare.ui.select = function(o) SEL = o return nil end
+                       CM:run("/config")"#,
+                )
+                .await;
+                wait_until(WAIT_SECS, "/config select opened", || {
+                    let h = h.clone();
+                    async move { eval::<bool>(&h, "return SEL ~= nil").await }
+                })
+                .await;
+                let tabs_json: String = eval(&h, "return mare.json.encode(SEL.tabs)").await;
+                h.shutdown().await;
+                let tabs: Value = serde_json::from_str(&tabs_json).unwrap();
+                tabs
+            }
+        };
+
+        // (a) Fixture with repo/.mare only -> resource root = repo, detail names started in dir, no ignored item.
+        let tabs_a = run_config(&dir).await;
+        let proj_a = tabs_a
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "Project")
+            .expect("Project tab missing in case (a)");
+        let items_a = proj_a["items"].as_array().unwrap();
+        let root_a = items_a.iter().find(|it| it["label"] == "resource root").expect("resource root item missing");
+        let detail_a = root_a["detail"].as_str().unwrap();
+        assert!(
+            detail_a.contains(&repo.display().to_string()) && detail_a.contains("started in"),
+            "unexpected detail_a: {detail_a}"
+        );
+        assert!(items_a.iter().all(|it| it["label"] != "ignored"), "no ignored expected: {items_a:?}");
+
+        // (b) Add repo/sub/.mcp.json -> resource root = repo/sub, ignored item names repo.
+        std::fs::write(sub.join(".mcp.json"), "{}").unwrap();
+        let tabs_b = run_config(&dir).await;
+        let proj_b = tabs_b
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "Project")
+            .expect("Project tab missing in case (b)");
+        let items_b = proj_b["items"].as_array().unwrap();
+        let root_b = items_b.iter().find(|it| it["label"] == "resource root").expect("resource root item missing");
+        assert!(root_b["detail"].as_str().unwrap().contains(&sub.display().to_string()), "{root_b}");
+        let ign_b = items_b.iter().find(|it| it["label"] == "ignored").expect("ignored item missing");
+        assert!(ign_b["detail"].as_str().unwrap().contains(&repo.display().to_string()), "{ign_b}");
+    })
+    .await
+}

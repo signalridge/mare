@@ -4,6 +4,7 @@ return function(D)
 	local cfg = D.cfg
 	local config_errors, codemode, read_json, TIERS = D.config_errors, D.codemode, D.read_json, D.TIERS
 	local enabled, approved = D.approvals.enabled, D.approvals.approved
+	local lib = require("mare_lib")
 
 	-- `${VAR}`, `${env:VAR}`, `${VAR:-default}` (SPEC §5.2.1); unknown variables are collected
 	local function expand(s, missing)
@@ -165,8 +166,14 @@ return function(D)
 		if envfile and envfile ~= "" then
 			add_file(envfile, "env")
 		end
-		add_file(mare.cwd .. "/.mcp.json", "project")
-		add_file(mare.cwd .. "/.mare/mcp.json", "project")
+		local root_mcp = lib.project_file(".mcp.json")
+		if root_mcp then
+			add_file(root_mcp, "project")
+		end
+		local dot_mcp = lib.project_file(".mare/mcp.json")
+		if dot_mcp then
+			add_file(dot_mcp, "project")
+		end
 	end
 
 	local function server_tier(name, srv)

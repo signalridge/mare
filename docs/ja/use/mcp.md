@@ -14,7 +14,7 @@ Model Context Protocol サーバーを mare に接続します。設定する場
 | 2 | `~/.config/mare/mcp.json` | ユーザーのファイル。 |
 | 3 | `$MARE_MCP_CONFIG` で指定されたファイル | 承認が必要 (後述)。 |
 | 4 | 作業ディレクトリの `.mcp.json` | プロジェクトのファイル。承認が必要。 |
-| 5 | 作業ディレクトリの `.mare/mcp.json` | プロジェクトのファイル。承認が必要。 |
+| 5 | プロジェクトリソースルートの `.mare/mcp.json` | プロジェクトのファイル (`.mare/` または `.mcp.json` を持つ最寄りのディレクトリ、git ルートまで)。承認が必要。 |
 
 JSON ファイルは一般的なレイアウト `{ "mcpServers": { ... } }` を使います (`mcp_servers` と `servers` も読み取られます)。他のクライアントが使うキャメルケースの表記 (`enabledTools`、`bearerTokenEnvVar`、`startupTimeoutMs` など) も受け付けます。
 

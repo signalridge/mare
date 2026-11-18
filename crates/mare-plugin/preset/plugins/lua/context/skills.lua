@@ -6,6 +6,7 @@ return function(D)
 	local frontmatter, name_problems = D.frontmatter, D.name_problems
 	local MAX_DESCRIPTION, MAX_COMPATIBILITY = D.MAX_DESCRIPTION, D.MAX_COMPATIBILITY
 	local xml = D.xml
+	local lib = require("mare_lib")
 
 	-- installed packages' `skills/` and `prompts/` (SPEC §3.3 part two); the package set
 	-- changes only on /reload, which applies this plugin again
@@ -28,7 +29,10 @@ return function(D)
 		for _, dir in ipairs(cfg.skill_dirs or {}) do
 			-- absolute on every platform: `~`, `/` and a Windows drive (`C:\`, `C:/`), as in slash.lua
 			local project = not dir:match("^~") and not dir:match("^/") and not dir:match("^%a:[/\\]")
-			out[#out + 1] = { root = mare.fs.resolve(dir), project = project }
+			local root = lib.resolve_project_dir(dir)
+			if root then
+				out[#out + 1] = { root = root, project = project }
+			end
 		end
 		for _, dir in ipairs(pkg_skill_dirs) do
 			out[#out + 1] = { root = dir, project = false }
@@ -66,7 +70,10 @@ return function(D)
 		end
 		for _, name in ipairs({ "SYSTEM.md", "APPEND_SYSTEM.md" }) do
 			stat(mare.paths.config .. "/" .. name)
-			stat(mare.cwd .. "/.mare/" .. name)
+			local proj_file = lib.project_file(".mare/" .. name)
+			if proj_file then
+				stat(proj_file)
+			end
 		end
 		for _, d in ipairs(skill_roots()) do
 			for _, e in ipairs(mare.fs.list(d.root) or {}) do

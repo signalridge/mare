@@ -9,7 +9,7 @@ mare は Lua で設定します。init.lua の場所、設定のレイヤーの�
 | `~/.config/mare/init.lua` | あなたの設定。`mare init` が作成します。 |
 | `~/.config/mare/lua/` | `init.lua` から `require` で読み込むモジュール。 |
 | `~/.config/mare/plugins/` | あなた自身のプラグイン。[プラグイン](../extend/plugins.md) を参照。 |
-| `<project>/.mare/init.lua` | プロジェクトの設定。信頼済みのプロジェクトでのみ実行されます。 |
+| `<project>/.mare/init.lua` | プロジェクトリソースルート (`.mare/` または `.mcp.json` を持つ最寄りのディレクトリ、git ルートまで) のプロジェクト設定。信頼済みのプロジェクトでのみ実行されます。 |
 | `<project>/.mare/lua/`、`<project>/.mare/plugins/` | プロジェクトのモジュールとプラグイン。 |
 | `~/.local/state/mare/state.json` | 実行時に行った選択 (`/model`、`/effort`、`/theme`、`/config` での編集)。手で編集しないでください。 |
 | `~/.config/mare/mare-lock.json` | パッケージのロックファイル。[パッケージ](packages.md) を参照。 |

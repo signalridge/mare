@@ -99,7 +99,7 @@ fn set_at(p: &Path, cwd: &Path, trusted: bool) -> Result<()> {
     Ok(())
 }
 
-/// Recorded decision under the CFG-ROOT rule (`start..=subject` deny, else `subject` allow).
+/// Recorded decision under the CFG-ROOT rule (`start..=bound` deny, else `subject` allow).
 pub fn decision(cwd: &Path) -> Option<bool> {
     decision_at(&mare_shared::paths::trust_file(), cwd)
 }

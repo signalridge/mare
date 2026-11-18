@@ -50,7 +50,7 @@ mare.plugin("context", {
 | `SYSTEM.md` | 既定のシステムプロンプト全体を置き換えます。 |
 | `APPEND_SYSTEM.md` | 既定のプロンプトの末尾にテキストを追加します。 |
 
-mare はまずプロジェクトの `.mare/` を探し (プロジェクトが信頼されている場合のみ)、次に `~/.config/mare/` を探します。プロンプトを置き換えると、サンドボックスやツールの説明を含め、既定のセクションがすべて削除され、モデルはそれらを見られなくなります。mare は起動時と `mare doctor` でそのことを知らせます。意図的な場合を除いて `APPEND_SYSTEM.md` を使ってください。
+mare はまずプロジェクトリソースルート (git ルートまで遡って最初に `.mare/` または `.mcp.json` を含むディレクトリ) の `.mare/` を探し (プロジェクトが信頼されている場合のみ)、次に `~/.config/mare/` を探します。プロンプトを置き換えると、サンドボックスやツールの説明を含め、既定のセクションがすべて削除され、モデルはそれらを見られなくなります。mare は起動時と `mare doctor` でそのことを知らせます。意図的な場合を除いて `APPEND_SYSTEM.md` を使ってください。
 
 同じことは `init.lua` やコマンドラインでも設定できます。
 
@@ -93,7 +93,7 @@ description: Draft release notes from the commits since the last tag. Use when a
 | --- | --- |
 | `~/.config/mare/skills` | ユーザー。 |
 | `~/.agents/skills` | ユーザー。他のエージェントと共有。 |
-| `.mare/skills` | プロジェクト。作業ディレクトリからの相対パス。信頼済みのプロジェクトのみ。 |
+| `.mare/skills` | プロジェクト。プロジェクトリソースルート (`.mare/` または `.mcp.json` を持つ最寄りのディレクトリ、git ルートまで)。信頼済みのプロジェクトのみ。 |
 | `.agents/skills` | プロジェクト。作業ディレクトリからの相対パス。信頼済みのプロジェクトのみ。 |
 | インストール済み [パッケージ](../configure/packages.md) の `skills/` | パッケージ。 |
 

@@ -9,7 +9,7 @@
 | `~/.config/mare/init.lua` | 你的配置。由 `mare init` 创建。 |
 | `~/.config/mare/lua/` | 你在 `init.lua` 中用 `require` 加载的模块。 |
 | `~/.config/mare/plugins/` | 你自己的插件。见[插件](../extend/plugins.md)。 |
-| `<project>/.mare/init.lua` | 项目配置。仅在受信任的项目中运行。 |
+| `<project>/.mare/init.lua` | 项目资源根（最近含 `.mare/` 或 `.mcp.json` 的目录，止于 git 根）中的项目配置。仅在受信任的项目中运行。 |
 | `<project>/.mare/lua/`、`<project>/.mare/plugins/` | 项目的模块和插件。 |
 | `~/.local/state/mare/state.json` | 运行时做出的选择（`/model`、`/effort`、`/theme`、`/config` 的编辑）。不要手动编辑。 |
 | `~/.config/mare/mare-lock.json` | 包锁定文件。见[包](packages.md)。 |

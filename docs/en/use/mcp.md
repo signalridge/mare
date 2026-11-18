@@ -14,7 +14,7 @@ Servers can come from five places. Later sources override earlier ones for a ser
 | 2 | `~/.config/mare/mcp.json` | User file. |
 | 3 | The file named by `$MARE_MCP_CONFIG` | Needs approval (below). |
 | 4 | `.mcp.json` in the working directory | Project file; needs approval. |
-| 5 | `.mare/mcp.json` in the working directory | Project file; needs approval. |
+| 5 | `.mare/mcp.json` in the project resource root | Project file (nearest `.mare/` or `.mcp.json`, up to the git root); needs approval. |
 
 JSON files use the common layout, `{ "mcpServers": { ... } }` (`mcp_servers` and `servers` are also read), and accept the camelCase spellings used by other clients (`enabledTools`, `bearerTokenEnvVar`, `startupTimeoutMs` and so on).
 

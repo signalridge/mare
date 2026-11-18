@@ -4,6 +4,7 @@ return function(D)
 	local ctx, cfg, context = D.ctx, D.cfg, D.context
 	local frontmatter, one_line = D.frontmatter, D.one_line
 	local load_skills, pkg_prompt_dirs = D.skills.load_skills, D.skills.pkg_prompt_dirs
+	local lib = require("mare_lib")
 
 	-- prompt templates (pi prompt-templates.md): `/name [args]` sends the template with
 	-- $1…, $@ / $ARGUMENTS, ${1:-default}, ${@:-default}, ${@:N}, ${@:N:L} filled in
@@ -66,8 +67,8 @@ return function(D)
 			local dir = d.dir
 			local project = not d.package and not dir:match("^~") and not dir:match("^/") and not dir:match("^%a:[/\\]")
 			if not project or mare.trusted then
-				local root = mare.fs.resolve(dir)
-				for _, e in ipairs(mare.fs.list(root) or {}) do
+				local root = d.package and mare.fs.resolve(dir) or lib.resolve_project_dir(dir)
+				for _, e in ipairs(root and mare.fs.list(root) or {}) do
 					local name = e.kind == "file" and e.name:match("^(.+)%.md$")
 					if name then
 						local path = root .. "/" .. e.name

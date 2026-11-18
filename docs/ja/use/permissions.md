@@ -105,7 +105,7 @@ mare.plugin("permissions", {
 
 ## プロジェクトの信頼
 
-プロジェクトには、mare が読み込みうるコードとプロンプトが含まれることがあります。ディレクトリ、または git ルートまでの祖先にある `.mare/plugins`、`.mare/init.lua`、`.mare/skills`、`.mare/prompts`、`.mare/SYSTEM.md`、`.mare/APPEND_SYSTEM.md`、`.agents/skills` です。これらは、そのディレクトリを信頼した場合にのみ読み込まれます。判断は `~/.local/state/mare/trust.json` に保存され、最も近い保存済みの判断 (そのディレクトリまたは親) が適用されます。
+プロジェクトには、mare が読み込みうるコードとプロンプトが含まれることがあります。プロジェクトリソースルート (git ルートまでの範囲で最も近い `.mare/` または `.mcp.json` を含むディレクトリ) にある `.mare/plugins`、`.mare/init.lua`、`.mare/skills`、`.mare/prompts`、`.mare/SYSTEM.md`、`.mare/APPEND_SYSTEM.md`、および作業ディレクトリから git ルートまでの `.agents/skills` です。これらはリソースルート自体が信頼されている場合 (かつ開始ディレクトリからルートまでの経路上に拒否がない場合) にのみ読み込まれます。判断は `~/.local/state/mare/trust.json` に保存されます。
 
 ```sh
 mare trust              # trust the current directory

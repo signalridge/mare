@@ -9,7 +9,7 @@ Configure mare with Lua: where init.lua lives, how configuration layers combine,
 | `~/.config/mare/init.lua` | Your configuration. Created by `mare init`. |
 | `~/.config/mare/lua/` | Modules you load with `require` from `init.lua`. |
 | `~/.config/mare/plugins/` | Your own plugins. See [Plugins](../extend/plugins.md). |
-| `<project>/.mare/init.lua` | Project configuration. Runs only in a trusted project. |
+| `<project>/.mare/init.lua` | Project configuration in the project resource root (nearest `.mare/` or `.mcp.json`, up to the git root). Runs only in a trusted project. |
 | `<project>/.mare/lua/`, `<project>/.mare/plugins/` | Project modules and plugins. |
 | `~/.local/state/mare/state.json` | Choices made at runtime (`/model`, `/effort`, `/theme`, `/config` edits). Never edit it by hand. |
 | `~/.config/mare/mare-lock.json` | Package lock file. See [Packages](packages.md). |

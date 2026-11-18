@@ -105,7 +105,7 @@ mare.plugin("permissions", {
 
 ## 项目信任
 
-项目可能带有 mare 会加载的代码和提示词：目录或其向上直到 git 根目录的祖先目录中的 `.mare/plugins`、`.mare/init.lua`、`.mare/skills`、`.mare/prompts`、`.mare/SYSTEM.md`、`.mare/APPEND_SYSTEM.md` 和 `.agents/skills`。只有你信任了该目录，它们才会加载。决定保存在 `~/.local/state/mare/trust.json` 中，最近的已保存决定（该目录或某个父目录的）生效。
+项目可能带有 mare 会加载的代码和提示词：来自项目资源根（向上直到 git 根最近的含 `.mare/` 或 `.mcp.json` 的目录）的 `.mare/plugins`、`.mare/init.lua`、`.mare/skills`、`.mare/prompts`、`.mare/SYSTEM.md`、`.mare/APPEND_SYSTEM.md`，以及当前目录或其向上直到 git 根中的 `.agents/skills`。只有资源根本身记录了信任（且启动目录到资源根路径上无拒绝），它们才会加载。决定保存在 `~/.local/state/mare/trust.json` 中。
 
 ```sh
 mare trust              # trust the current directory

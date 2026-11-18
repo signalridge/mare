@@ -1336,4 +1336,40 @@ function M.ordered()
 	return list
 end
 
+local function mare_dir_rejected(root)
+	if mare.project and mare.project.rejected then
+		for _, r in ipairs(mare.project.rejected) do
+			if r == root .. "/.mare" or r == root .. "\\.mare" then
+				return true
+			end
+		end
+	end
+	return false
+end
+
+--- Resolve `rel` inside `mare.project.root`, returning nil when no project resource root
+--- exists or when `rel` targets a rejected `.mare` symlink.
+function M.project_file(rel)
+	local root = mare.project and mare.project.root
+	if type(root) ~= "string" or root == "" or type(rel) ~= "string" or rel == "" then
+		return nil
+	end
+	if (rel == ".mare" or rel:match("^%.mare[/\\]")) and mare_dir_rejected(root) then
+		return nil
+	end
+	return root .. "/" .. rel
+end
+
+--- Resolve a directory option entry: `.mare/...` resolves inside `mare.project.root`
+--- (or nil when no root / rejected `.mare`), while all other entries resolve via `mare.fs.resolve`.
+function M.resolve_project_dir(entry)
+	if type(entry) ~= "string" or entry == "" then
+		return nil
+	end
+	if entry == ".mare" or entry:match("^%.mare[/\\]") then
+		return M.project_file(entry)
+	end
+	return mare.fs.resolve(entry)
+end
+
 return M

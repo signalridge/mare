@@ -223,6 +223,32 @@ return function(ctx, args)
 	if #warn_items > 0 then
 		tabs[#tabs + 1] = { name = "Warnings (" .. #warn_items .. ")", items = warn_items }
 	end
+	local proj = mare.project
+	if type(proj) == "table" and (proj.root or #(proj.ignored or {}) > 0 or #(proj.rejected or {}) > 0) then
+		local pitems = {}
+		local detail = proj.root or "none"
+		if proj.root and proj.start and proj.root ~= proj.start then
+			detail = detail .. " (started in " .. proj.start .. ")"
+		elseif not proj.root and proj.start then
+			detail = "none (started in " .. proj.start .. ")"
+		end
+		pitems[#pitems + 1] = { label = "resource root", detail = detail }
+		for _, p in ipairs(proj.ignored or {}) do
+			pitems[#pitems + 1] = {
+				label = "ignored",
+				detail = p,
+				preview = "a nearer directory with .mare/ or .mcp.json is the resource root; only one layer is read",
+			}
+		end
+		for _, p in ipairs(proj.rejected or {}) do
+			pitems[#pitems + 1] = {
+				label = "ignored symlink",
+				detail = p,
+				preview = "points outside the resource root",
+			}
+		end
+		tabs[#tabs + 1] = { name = "Project", items = pitems }
+	end
 	local i, tab = ui.select({ title = "Configuration", tabs = tabs })
 	if not i or tab ~= 1 then
 		return

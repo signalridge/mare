@@ -50,7 +50,7 @@ mare.plugin("context", {
 | `SYSTEM.md` | Replaces the whole default system prompt. |
 | `APPEND_SYSTEM.md` | Adds text at the end of the default prompt. |
 
-mare looks in `.mare/` of the project first (only if the project is trusted), then in `~/.config/mare/`. Replacing the prompt removes every default section, including the sandbox and tool descriptions, so the model no longer sees them. mare says so at startup and in `mare doctor`; use `APPEND_SYSTEM.md` unless you mean it.
+mare looks in `.mare/` of the project resource root (the nearest directory up to the git root containing `.mare/` or `.mcp.json`; only if the project is trusted), then in `~/.config/mare/`. Replacing the prompt removes every default section, including the sandbox and tool descriptions, so the model no longer sees them. mare says so at startup and in `mare doctor`; use `APPEND_SYSTEM.md` unless you mean it.
 
 The same can be set in `init.lua` or on the command line:
 
@@ -93,7 +93,7 @@ Skills are discovered in these directories; when two skills share a name the fir
 | --- | --- |
 | `~/.config/mare/skills` | User. |
 | `~/.agents/skills` | User, shared with other agents. |
-| `.mare/skills` | Project, relative to the working directory. Trusted projects only. |
+| `.mare/skills` | Project, in the project resource root (nearest `.mare/` or `.mcp.json`, up to the git root). Trusted projects only. |
 | `.agents/skills` | Project, relative to the working directory. Trusted projects only. |
 | `skills/` in installed [packages](../configure/packages.md) | Package. |
 

@@ -105,7 +105,7 @@ mare.plugin("permissions", {
 
 ## Project trust
 
-A project can ship code and prompts that mare would load: `.mare/plugins`, `.mare/init.lua`, `.mare/skills`, `.mare/prompts`, `.mare/SYSTEM.md`, `.mare/APPEND_SYSTEM.md` and `.agents/skills` in the directory or an ancestor up to the git root. These load only if you trusted the directory. Decisions are stored in `~/.local/state/mare/trust.json`, and the nearest saved decision (the directory or a parent) applies.
+A project can ship code and prompts that mare would load: `.mare/plugins`, `.mare/init.lua`, `.mare/skills`, `.mare/prompts`, `.mare/SYSTEM.md`, `.mare/APPEND_SYSTEM.md` from the project resource root (nearest directory with `.mare/` or `.mcp.json`, up to the git root) and `.agents/skills` in the directory or an ancestor up to the git root. These load only if you trusted the resource root (with no deny along the path to it). Decisions are stored in `~/.local/state/mare/trust.json`.
 
 ```sh
 mare trust              # trust the current directory

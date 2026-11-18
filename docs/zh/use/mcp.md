@@ -14,7 +14,7 @@
 | 2 | `~/.config/mare/mcp.json` | 用户文件。 |
 | 3 | `$MARE_MCP_CONFIG` 指定的文件 | 需要批准（见下文）。 |
 | 4 | 工作目录中的 `.mcp.json` | 项目文件；需要批准。 |
-| 5 | 工作目录中的 `.mare/mcp.json` | 项目文件；需要批准。 |
+| 5 | 项目资源根中的 `.mare/mcp.json` | 项目文件（最近含 `.mare/` 或 `.mcp.json` 的目录，止于 git 根）；需要批准。 |
 
 JSON 文件使用通用布局 `{ "mcpServers": { ... } }`（也会读取 `mcp_servers` 和 `servers`），并接受其他客户端使用的驼峰写法（`enabledTools`、`bearerTokenEnvVar`、`startupTimeoutMs` 等）。
 

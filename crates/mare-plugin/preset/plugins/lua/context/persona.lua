@@ -53,16 +53,19 @@ local DROPPED = "no default section is sent (sandbox, untrusted-content rule, to
 
 return function(D)
 	local ctx, cfg, context = D.ctx, D.cfg, D.context
+	local lib = require("mare_lib")
 
 	--- `SYSTEM.md` and `APPEND_SYSTEM.md` (pi): the user's in the config dir, the project's in
-	--- `.mare/` — the project's only in a trusted project (SPEC §3.3) and taking precedence over
-	--- the user's. -> text, path
+	--- `<resource root>/.mare/` — the project's only in a trusted project (SPEC §3.3) and taking
+	--- precedence over the user's. -> text, path
 	local function system_file(name)
 		if mare.trusted then
-			local path = mare.cwd .. "/.mare/" .. name
-			local s = mare.fs.read(path)
-			if s then
-				return s, path
+			local path = lib.project_file(".mare/" .. name)
+			if path then
+				local s = mare.fs.read(path)
+				if s then
+					return s, path
+				end
 			end
 		end
 		local path = mare.paths.config .. "/" .. name

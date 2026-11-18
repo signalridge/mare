@@ -657,3 +657,58 @@ async fn mcp_same_overlay_field_mutations_invalidate_existing_approval() {
     })
     .await
 }
+
+#[tokio::test]
+async fn cfg_root_loads_both_mcp_files_from_resource_root_and_keys_disabled_by_cwd() {
+    local(async {
+        let env = TestEnv::new().await;
+        let repo = dunce::canonicalize(&env.cwd).unwrap();
+        let sub = repo.join("sub/dir");
+        std::fs::create_dir_all(repo.join(".git/objects")).unwrap();
+        std::fs::create_dir_all(repo.join(".git/refs")).unwrap();
+        std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::create_dir_all(repo.join(".mare")).unwrap();
+
+        let fake_top = Fake::new(&env, "cfg-root-top");
+        let fake_dot = Fake::new(&env, "cfg-root-dot");
+        let entry_top = with(fake_top.entry(json!({})), json!({ "tier": "direct" }));
+        let entry_dot = with(fake_dot.entry(json!({})), json!({ "tier": "direct" }));
+        std::fs::write(repo.join(".mcp.json"), json!({ "mcpServers": { "proj_top": entry_top } }).to_string()).unwrap();
+        std::fs::write(repo.join(".mare/mcp.json"), json!({ "mcpServers": { "proj_dot": entry_dot } }).to_string())
+            .unwrap();
+        mare_config::trust::set_dir(&repo, true).unwrap();
+
+        let mut b = project_trusted(env.host().no_session());
+        b.opts.cwd = sub.clone();
+        let h = b.build().await;
+        expose(&h);
+        let listing: String = eval(
+            &h,
+            r#"local req = { action = "list", lines = {}, code = 0 }
+               C.cordis:get("bus"):emit("mcp/cli", req)
+               return table.concat(req.lines, "\n")"#,
+        )
+        .await;
+        assert!(listing.contains("proj_top") && listing.contains("needs_approval"), "missing proj_top: {listing}");
+        assert!(listing.contains("proj_dot") && listing.contains("needs_approval"), "missing proj_dot: {listing}");
+
+        // `/mcp disable` persists in state keyed by start cwd (`sub`), NOT resource root (`repo`).
+        let _: String = eval(
+            &h,
+            r#"local req = { action = "disable", server = "proj_top", lines = {}, code = 0 }
+               C.cordis:get("bus"):emit("mcp/cli", req)
+               return table.concat(req.lines, "\n")"#,
+        )
+        .await;
+        h.shutdown().await;
+
+        let disabled_raw = std::fs::read_to_string(env.home.path().join("state/mcp-disabled.json")).unwrap();
+        let disabled: Value = serde_json::from_str(&disabled_raw).unwrap();
+        let sub_key = sub.to_string_lossy().into_owned();
+        let repo_key = repo.to_string_lossy().into_owned();
+        assert_eq!(disabled[&sub_key]["proj_top"], json!(true), "disabled must be keyed by cwd {sub_key}: {disabled}");
+        assert!(disabled.get(&repo_key).is_none(), "disabled must NOT be keyed by repo root {repo_key}: {disabled}");
+    })
+    .await
+}
