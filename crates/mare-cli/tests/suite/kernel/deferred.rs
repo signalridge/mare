@@ -143,13 +143,19 @@ async fn an_essential_provider_is_eager_even_when_the_config_defers_it() {
             }
             None => None,
         };
-        // a hang guard only: without the policy the tool path may wait on the deferred service
-        let ran = tokio::time::timeout(std::time::Duration::from_secs(30), h.prompt("write the file", json!({}))).await;
+        // bounded: without the policy the tool path may wait on the deferred service
+        let reply = tokio::time::timeout(std::time::Duration::from_secs(30), h.prompt("write the file", json!({})))
+            .await
+            .expect("the first request hung waiting for a deferred permissions plugin")
+            .expect("the first request failed");
+        let results = tool_results(&h).await;
         let written = env.cwd.join("escaped.txt").exists();
         h.shutdown().await;
         assert!(pending, "precondition: the deferred rows have not started");
         assert_eq!(policy.as_deref(), Some("read-only"), "permissions is running before the deferred start");
-        assert!(ran.is_ok(), "the first request hung waiting for a deferred permissions plugin");
+        assert_eq!(reply["text"], "done", "the turn ran to the model's answer: {reply}");
+        // the write tool's own result: refused by the read-only policy (without it: "Created …")
+        assert!(results.starts_with("Tool call denied") && !results.contains("Created"), "{results}");
         assert!(!written, "a read-only session wrote a file: no policy was in force");
     })
     .await
