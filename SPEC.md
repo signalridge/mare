@@ -2082,7 +2082,7 @@ ctx:on("agent/progress", function(ev) update(state, ev); ctx.ui:invalidate("suba
 - **按键提示行**：浮层打开时，状态栏换成当前上下文的按键提示，比如 `Enter 打开 │ x 取消 │ / 搜索 │ ? 全部按键`，按键用强调色（照 lazygit 的 options bar 和 `optionsTextColor`）。按 `?` 弹出当前上下文的全部按键列表，可以搜索，选中直接执行（照 lazygit 的 keybindings 菜单和 Yazi 的 help）。
 - **which-key**：按下前缀键（比如 leader）后，在输入框上方弹出接下来能按的键和说明（照 Yazi 的 `which`）。
 - **状态栏**：照 Yazi 的 status 组件。
-  - **左边是模式胶囊**，显示当前权限预设：`READ`、`AUTO`、`FULL`、`CUSTOM` 各一种颜色，`FULL` 用醒目的红色，作用类似 Yazi 的 normal、select、unset 模式块。后面依次跟 `ephemeral` / `read-only`（只读查看，见第 3.6 节）标记、MCP 服务器连接中的数量（`MCP connecting N`，读 `mcp` 服务的 `status()` 里 `state == "connecting"` 的个数，随 `mcp/changed`、`mcp/ready`、`mcp/error`、`mcp/loaded` 事件重绘，不轮询，没有在连接的就不显示）、workflow 标记和后台任务数。
+  - **左边是模式胶囊**，显示当前权限预设：`READ`、`AUTO`、`FULL`、`CUSTOM` 各一种颜色，`FULL` 用醒目的红色，作用类似 Yazi 的 normal、select、unset 模式块。后面依次跟 `ephemeral` / `read-only`（只读查看，见第 3.6 节）标记、MCP 服务器连接中的数量（`MCP connecting N`，读 `mcp` 服务的 `status()` 里 `state == "connecting"` 的个数，随 `mcp/changed`、`mcp/ready`、`mcp/error`、`tools/loaded` 事件重绘，不轮询，没有在连接的就不显示）、workflow 标记和后台任务数。
   - **右边**是模型和 effort、上下文用量（带一个小进度条）、git 分支。
   - **分段之间**用 Powerline 半圆分隔符 ``（照 Yazi 的 `sep_left`、`sep_right`）。没有 Nerd Font 时，退回到空格加背景色。
 - **通知**：圆角卡片，显示在活动区右侧，标题按级别着色，带图标（info 绿、warn 黄、error 红），几秒后自动消失，可以叠放好几条（照 Yazi 的 `notify`）。卡片**不盖住工作行，也不盖住正在流式输出的内容**：盖住一行一半以上宽度的卡片（窄终端，或加宽到整行的首次启动卡片）不叠在流式内容上，而是放在它上方新加的行里，只在活动区仍放得下整屏时这样做；放不下就先等着（不计时），流式内容提交到滚动历史后再显示。参考：Codex 的提示是插进历史的单元格（`tui/src/chatwidget/turn_runtime.rs:480-486`、`chatwidget.rs:1212-1234`），Claude Code 的通知放在底栏模式指示那一行，都不叠在对话上。
