@@ -217,12 +217,12 @@ pub(crate) fn checked_spill_path(
     let p = std::path::PathBuf::from(path);
     let p = if p.is_absolute() { p } else { std::env::current_dir().map_err(rt_err)?.join(p) };
     if call.is_some_and(|c| !c.can_write_deny_read(&p)) {
-        return Err(rt_err("sandbox: spill path intersects deny_read"));
+        return Err(rt_err("sandbox: spill path intersects a protected or deny_read path"));
     }
     let Some(a) = crate::exec_ctx::active(lua)? else { return Ok(p) };
     if prefix.is_some() {
         if !a.policy.can_write_deny_read(&p) {
-            return Err(rt_err("sandbox: spill path intersects deny_read"));
+            return Err(rt_err("sandbox: spill path intersects a protected or deny_read path"));
         }
     } else {
         crate::exec_ctx::check_with(lua, &a, "write", &p.to_string_lossy())?;
@@ -333,7 +333,8 @@ pub fn install(lua: &Lua, mare: &Table, cwd: String) -> mlua::Result<()> {
     run::register_run(lua, &t, cwd.clone())?;
     t.set(
         "open",
-        lua.create_function(|_, url: String| {
+        lua.create_function(|lua, url: String| {
+            crate::exec_ctx::refuse_unconfinable(lua, "mare.proc.open")?;
             open::that_detached(&url).map_err(rt_err)?;
             Ok(())
         })?,
@@ -356,6 +357,90 @@ mod which_tests {
     use super::which_path;
     use std::ffi::OsString;
     use std::path::Path;
+
+    #[tokio::test]
+    async fn protected_host_spill_is_refused_before_running() {
+        const CHILD: &str = "MARE_TEST_PROC_HOST_SPILL";
+        let Ok(workspace) = std::env::var(CHILD) else {
+            let ws = tempfile::tempdir().unwrap();
+            let home = ws.path().join("mare-home");
+            std::fs::create_dir_all(&home).unwrap();
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "proc::which_tests::protected_host_spill_is_refused_before_running", "--nocapture"])
+                .env(CHILD, ws.path())
+                .env("MARE_HOME", &home)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "child failed: {}\n{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert!(String::from_utf8_lossy(&out.stdout).contains("HOST_SPILL_VERIFIED"));
+            return;
+        };
+
+        let host = mare_shared::paths::host_token_file().parent().unwrap().to_path_buf();
+        let spill = host.join("out.log");
+        let marker = Path::new(&workspace).join("command-ran");
+        assert!(!host.exists());
+        let lua = mlua::Lua::new();
+        let mare = lua.create_table().unwrap();
+        lua.globals().set("mare", mare.clone()).unwrap();
+        crate::exec_ctx::install(&lua, &mare).unwrap();
+        super::install(&lua, &mare, workspace.clone()).unwrap();
+        let spec: mlua::Value = lua
+            .load(
+                r#"return {level = "workspace-write", network = true,
+                accept_partial = {"fs_protect", "fs_host_protect"}}"#,
+            )
+            .eval()
+            .unwrap();
+        let policy = crate::ossandbox::Policy::from_lua(&lua, &spec, Path::new(&workspace)).unwrap().unwrap();
+        let error = super::checked_spill_path(&lua, &spill.to_string_lossy(), Some(&policy)).unwrap_err();
+        assert!(error.to_string().contains("sandbox: spill path intersects a protected or deny_read path"), "{error}");
+        lua.load(
+            r#"
+            local cwd, spill, windows = ...
+            -- This probe checks the in-process spill gate even on a backend that cannot
+            -- protect workspace metadata itself; the command must never be started.
+            local policy = {level = "workspace-write", network = true,
+                accept_partial = {"fs_protect", "fs_host_protect"}}
+            local no_backend = mare.proc.sandbox.capabilities(cwd).mechanism == "none"
+            local function run(sandbox)
+                return mare.proc.run({
+                    cmd = windows and "cmd" or "sh",
+                    args = { windows and "/c" or "-c",
+                        windows and "type nul > command-ran" or "touch command-ran" },
+                    cwd = cwd, spill = spill, sandbox = sandbox,
+                })
+            end
+            local function refused(sandbox, allow_preflight)
+                local ok, err = pcall(run, sandbox)
+                local text = tostring(err)
+                assert(not ok and (text:find("sandbox: spill path intersects a protected or deny_read path", 1, true)
+                    or (allow_preflight and (text:find("SANDBOX_UNAVAILABLE", 1, true)
+                        or text:find("SANDBOX_INSUFFICIENT", 1, true)))), text)
+            end
+            refused("workspace-write", true)
+            refused(policy, no_backend)
+            mare.exec.run({cwd = cwd, sandbox = policy}, function()
+                refused("workspace-write", true)
+                refused(policy, no_backend)
+            end)
+        "#,
+        )
+        .call_async::<()>((workspace, spill.to_string_lossy().to_string(), cfg!(windows)))
+        .await
+        .unwrap();
+        assert!(!marker.exists(), "command ran");
+        assert!(!spill.exists(), "spill file was created under the protected host directory");
+        if host.exists() {
+            assert_eq!(std::fs::read_dir(&host).unwrap().count(), 0, "protected host directory contains a file");
+        }
+        println!("HOST_SPILL_VERIFIED");
+    }
 
     fn exe(dir: &Path, name: &str) -> std::path::PathBuf {
         let p = dir.join(name);

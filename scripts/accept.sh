@@ -395,6 +395,8 @@ else
 	# shellcheck disable=SC2016
 	advisory_step "commit evidence" sh -c 'printf "accept: failed to resolve commit evidence range (MARE_EVIDENCE_BASE=%s)\n" "$1" >&2; exit 2' - "${MARE_EVIDENCE_BASE:-}"
 fi
+step "exec ctx ratchet selftest" python3 scripts/check_exec_ctx_ratchet.py --self-test
+step "exec ctx ratchet" python3 scripts/check_exec_ctx_ratchet.py
 advisory_step "ui ratchet selftest" python3 scripts/check_ui_ratchet.py --self-test
 if [ -n "${MARE_UI_RATCHET_BASE:-}" ]; then
 	advisory_step "ui ratchet lint" python3 scripts/check_ui_ratchet.py --base "$MARE_UI_RATCHET_BASE"

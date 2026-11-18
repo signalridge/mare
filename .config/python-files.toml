@@ -18,6 +18,11 @@ category = "check"
 max_lines = 1043
 
 [[file]]
+path = "scripts/check_exec_ctx_ratchet.py"
+category = "check"
+max_lines = 100
+
+[[file]]
 path = "scripts/check_file_size.py"
 category = "check"
 max_lines = 421

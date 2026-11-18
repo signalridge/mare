@@ -222,7 +222,7 @@ async fn call_sandbox_deny_read_refuses_spill_without_exec_context() {
             local errors = {}
             for _, probe in ipairs(probes) do
                 local ok, e = pcall(probe[2], SECRET)
-                local refused = not ok and tostring(e):find("sandbox: spill path intersects deny_read", 1, true) ~= nil
+                local refused = not ok and tostring(e):find("sandbox: spill path intersects a protected or deny_read path", 1, true) ~= nil
                 errors[#errors + 1] = probe[1] .. "=" .. tostring(refused and unchanged())
             end
             local r = mare.proc.run({ cmd = "printf", args = { "ok" }, sandbox = sandbox, spill = ALLOWED })

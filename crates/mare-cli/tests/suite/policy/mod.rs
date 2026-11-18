@@ -4,6 +4,7 @@
 
 use crate::common::*;
 
+mod exec_entries;
 mod fs;
 mod nested_denials;
 mod rewrites_and_schemas;

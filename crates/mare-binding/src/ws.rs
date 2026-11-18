@@ -189,6 +189,11 @@ pub fn install(lua: &Lua, http: &Table) -> mlua::Result<()> {
         "websocket",
         lua.create_async_function(|lua, opts: Table| {
             let barrier = crate::exec_gate::check_unpoisoned(&lua);
+            let network = if mare_shared::exec_ctx::current(&lua).is_some() {
+                opts.get::<String>("url").and_then(|url| crate::exec_ctx::check(&lua, "network", &url))
+            } else {
+                Ok(())
+            };
             // a restricted network inside a tool call: refuse (fail closed, SPEC §3.6 part 2.5)
             let restricted = crate::exec_ctx::active(&lua)
                 .ok()
@@ -196,6 +201,7 @@ pub fn install(lua: &Lua, http: &Table) -> mlua::Result<()> {
                 .is_some_and(|a| !matches!(a.policy.network, crate::ossandbox::Network::Open));
             async move {
                 barrier?;
+                network?;
                 if restricted {
                     return Err(rt_err("sandbox: WebSockets aren't available under a restricted network"));
                 }
