@@ -208,7 +208,7 @@ strip = false
 
 | 模块 | 能力 |
 |---|---|
-| `mare.proc` | spawn（异步读写 stdin/stdout）、信号、退出码、打开浏览器；PTY（阶段二，给插件仓库的 `terminal` 用） |
+| `mare.proc` | spawn（异步读写 stdin/stdout）、信号、退出码、打开浏览器；`which(name)` 在 PATH 里找可执行文件（Windows 按 PATHEXT 匹配；带路径分隔符的按工作目录解析并检查可执行），返回绝对路径或 nil，不启动子进程——插件据此只在装了某工具时才提供它（§5.6 grep/find 由用户或插件包装 rg/fd）；PTY（阶段二，给插件仓库的 `terminal` 用） |
 | `mare.fs` | 读写、遍历、glob |
 | `mare.http` | request，支持流式 body 和 SSE 迭代器；一次性的本地回调监听（只给 OAuth 登录用） |
 | `mare.json` | 编码和解码 |

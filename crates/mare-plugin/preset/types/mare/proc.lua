@@ -318,8 +318,13 @@ function mare.proc.sandbox.capabilities(cwd) end
 function mare.proc.start(opts) end
 ---@param url string
 function mare.proc.open(url) end
----@param name string
----@return string|nil
+--- The absolute path of an executable, or nil; starts no process (Neovim `exepath()`). A bare
+--- name is looked up in PATH (on Windows with the PATHEXT extensions, so `rg` finds `rg.exe`); a
+--- name containing a path separator is a path, relative to the working directory, and is
+--- returned only when it is an executable file. Plugins use it to offer a tool only when it is
+--- installed.
+---@param name string a command name (`"rg"`) or a path (`"./bin/tool"`)
+---@return string|nil path absolute path, or nil when not found or not executable
 function mare.proc.which(name) end
 
 --- coroutines it starts) is checked by core against the sandbox policy.

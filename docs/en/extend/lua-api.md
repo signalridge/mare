@@ -855,7 +855,7 @@ Defined in `types/mare/proc.lua`.
 | `mare.proc.run(opts)` | `sandbox_failed`/`sandbox_marker` "[sandbox: failed to start (...)]" = the sandbox itself could not start (not a denial); `sandbox_denied`/`denial`/`sandbox_marker` = the sandbox refused the command. |
 | `mare.proc.start(opts)` | Start a long-running process whose output goes to a bounded ring buffer (SPEC §5.7). `spill` additionally receives the complete output. |
 | `mare.proc.open(url)` |  |
-| `mare.proc.which(name)` |  |
+| `mare.proc.which(name)` | The absolute path of an executable, or nil; starts no process (Neovim `exepath()`). A bare name is looked up in PATH (on Windows with the PATHEXT extensions, so `rg` finds `rg.exe`); a name containing a path separator is a path, relative to the working directory, and is returned only when it is an executable file. Plugins use it to offer a tool only when it is installed. |
 
 ## mare.proc.sandbox
 

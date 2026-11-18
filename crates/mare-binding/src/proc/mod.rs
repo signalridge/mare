@@ -296,6 +296,20 @@ fn register_spawn(lua: &Lua, t: &Table, cwd: String) -> mlua::Result<()> {
     )
 }
 
+/// `mare.proc.which(name)`: the absolute path of an executable, or nil; no process is started
+/// (Neovim `exepath()`). A bare name is looked up in `path_env` (PATH; on Windows with the
+/// PATHEXT extensions); a name with a path separator is a path, relative to `cwd`, and is returned
+/// only when it is an executable file.
+pub(crate) fn which_path(name: &str, path_env: Option<std::ffi::OsString>, cwd: &std::path::Path) -> Option<String> {
+    if name.is_empty() {
+        return None;
+    }
+    which::which_in(name, path_env, cwd).ok().map(|p| {
+        let p = if p.is_absolute() { p } else { cwd.join(p) };
+        p.to_string_lossy().into_owned()
+    })
+}
+
 pub fn install(lua: &Lua, mare: &Table, cwd: String) -> mlua::Result<()> {
     let t = lua.create_table()?;
     // alive(pid) -> whether a process with this pid exists (spill-file cleanup, stale records)
@@ -311,12 +325,95 @@ pub fn install(lua: &Lua, mare: &Table, cwd: String) -> mlua::Result<()> {
             Ok(())
         })?,
     )?;
+    let which_cwd = cwd.clone();
     t.set(
         "which",
-        lua.create_function(|_, name: String| Ok(which::which(name).ok().map(|p| p.to_string_lossy().into_owned())))?,
+        lua.create_function(move |_, name: String| {
+            Ok(which_path(&name, std::env::var_os("PATH"), std::path::Path::new(&which_cwd)))
+        })?,
     )?;
     super::ossandbox::install(lua, &t, cwd)?;
     super::shell::install(lua, &t)?;
     mare.set("proc", t)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod which_tests {
+    use super::which_path;
+    use std::ffi::OsString;
+    use std::path::Path;
+
+    fn exe(dir: &Path, name: &str) -> std::path::PathBuf {
+        let p = dir.join(name);
+        std::fs::write(&p, "#!/bin/sh\nexit 0\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        p
+    }
+
+    #[test]
+    fn finds_an_executable_on_path() {
+        let dir = tempfile::tempdir().unwrap();
+        #[cfg(windows)]
+        let file = "mare-which-probe.exe";
+        #[cfg(not(windows))]
+        let file = "mare-which-probe";
+        let p = exe(dir.path(), file);
+        let found = which_path("mare-which-probe", Some(OsString::from(dir.path())), dir.path()).unwrap();
+        assert_eq!(dunce::canonicalize(std::path::PathBuf::from(found)).unwrap(), dunce::canonicalize(&p).unwrap());
+    }
+
+    #[test]
+    fn missing_name_is_nil() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(which_path("mare-which-missing", Some(OsString::from(dir.path())), dir.path()), None);
+        assert_eq!(which_path("", Some(OsString::from(dir.path())), dir.path()), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_executable_file_is_nil() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("plain-file");
+        std::fs::write(&p, "data").unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(which_path("plain-file", Some(OsString::from(dir.path())), dir.path()), None);
+        // as a path too
+        assert_eq!(which_path("./plain-file", None, dir.path()), None);
+    }
+
+    #[test]
+    fn a_path_is_checked_directly_relative_to_cwd() {
+        let dir = tempfile::tempdir().unwrap();
+        #[cfg(windows)]
+        let file = "tool.exe";
+        #[cfg(not(windows))]
+        let file = "tool";
+        let p = exe(dir.path(), file);
+        let rel = format!(".{}{}", std::path::MAIN_SEPARATOR, file);
+        // no PATH at all: a path never goes through PATH
+        let found = which_path(&rel, None, dir.path()).unwrap();
+        assert!(Path::new(&found).is_absolute(), "{found}");
+        assert_eq!(dunce::canonicalize(Path::new(&found)).unwrap(), dunce::canonicalize(&p).unwrap());
+        let abs = which_path(p.to_str().unwrap(), None, Path::new("/")).unwrap();
+        assert_eq!(dunce::canonicalize(Path::new(&abs)).unwrap(), dunce::canonicalize(&p).unwrap());
+    }
+
+    // PATHEXT only applies on Windows (the which crate matches a bare name against PATH entries
+    // with each PATHEXT extension there); on other systems an extension is part of the name.
+    #[cfg(windows)]
+    #[test]
+    fn pathext_matches_a_bare_name_on_windows() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = exe(dir.path(), "batchtool.cmd");
+        // SAFETY: test-local; PATHEXT is read by the which crate in this call
+        unsafe { std::env::set_var("PATHEXT", ".COM;.EXE;.BAT;.CMD") };
+        let found = which_path("batchtool", Some(OsString::from(dir.path())), dir.path()).unwrap();
+        assert_eq!(dunce::canonicalize(Path::new(&found)).unwrap(), dunce::canonicalize(&p).unwrap());
+    }
 }
