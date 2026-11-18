@@ -23,6 +23,10 @@ async fn init_lua_listeners_are_native_and_vote_only_through_policy_voter() {
             "#,
         )
         .unwrap();
+        // a short-lived VM (mare pkg / sandbox / doctor, flag discovery) evaluates the same config
+        // without the host's decision points: the valid voters load there too (a-rnh4-q #1)
+        let short = mare_plugin::config_load::load(&env.cwd, true).await;
+        assert!(short.is_ok(), "a short VM refused the config's voters: {:?}", short.err());
         let h = env.host().user_config(true).no_session().build().await;
         expose(&h);
         let (wf, blocked, other): (String, String, String) = eval(

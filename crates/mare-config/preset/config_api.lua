@@ -1170,9 +1170,15 @@ mare.policy = {}
 function mare.policy.voter(point, fn, opts)
 	-- checked here, as it is called: an error is the config evaluation's (rolled back, the old
 	-- voters stay), never found only after the commit withdrew them
-	local points = rawget(mare, "_policy_points") or {}
-	if type(point) ~= "string" or not points[point] then
-		error(("mare.policy.voter: `%s` is not a decision point"):format(tostring(point)), 2)
+	-- the decision points are known to a full host only (it sets `_policy_points` before
+	-- init.lua runs); a short-lived VM (mare pkg / sandbox / doctor, flag discovery) evaluates the
+	-- config without them and only collects the declaration
+	if type(point) ~= "string" or point == "" then
+		error("mare.policy.voter: the point must be a non-empty string", 2)
+	end
+	local points = rawget(mare, "_policy_points")
+	if points and not points[point] then
+		error(("mare.policy.voter: `%s` is not a decision point"):format(point), 2)
 	end
 	if type(fn) ~= "function" then
 		error("mare.policy.voter: the voter must be a function", 2)

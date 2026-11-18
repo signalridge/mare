@@ -132,7 +132,7 @@ end)
 | 策略 | `ctx:policy`、`ctx:policy_with` | 按顺序。 | 一票。见下文。`ctx:policy_with(event, opts, ...)` 接受生产者选项：设了 `require_explicit_approval` 时，没有监听者或全部投 `nil`，结果是 `unavailable` 的拒绝。 |
 | 重写 | `ctx:rewrite` | 按顺序。 | `nil` 表示保持参数，或新的参数表。 |
 
-插件用同样的调用发出自己的事件。使用 `name/verb` 形式的名称，并保证它们在你的插件内唯一。不在公开事件列表（mare-protocol headless）上的事件留在进程内，不会进入 RPC 和 JSON 事件流；没有单独的本地通道。
+插件用同样的调用发出自己的事件。使用 `name/verb` 形式的名称，并保证它们在你的插件内唯一。默认只有公开事件列表（mare-protocol headless）上的事件会进入 RPC 和 JSON 事件流。插件或 `init.lua` 的 `public_events`（精确名称或 `prefix*`）可以扩大这个列表，主 RPC 连接还能用 `include` 选择其它事件，所以不列入列表并不构成保密边界。绝不能离开进程的事件属于仅限进程内的列表（`is_process_only`：原本地事件以及 `pipeline/` 下的所有名称），任何设置或订阅都不会让它们出去。没有单独的本地通道。
 
 ### 策略事件
 

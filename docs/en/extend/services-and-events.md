@@ -132,7 +132,7 @@ The producer chooses the dispatch style. It decides what your return value means
 | Policy | `ctx:policy`, `ctx:policy_with` | In order. | A vote. See below. `ctx:policy_with(event, opts, ...)` takes producer options: with `require_explicit_approval`, no listeners or only `nil` votes give an `unavailable` deny. |
 | Rewrite | `ctx:rewrite` | In order. | `nil` to keep the arguments, or a new arguments table. |
 
-Plugins emit their own events with the same calls. Use `name/verb` names and keep them unique to your plugin. An event stays inside the process when it is not on the public event list (mare-protocol headless): it never reaches the RPC and JSON event streams. There is no separate local channel.
+Plugins emit their own events with the same calls. Use `name/verb` names and keep them unique to your plugin. By default only the events on the public list (mare-protocol headless) reach the RPC and JSON event streams. A plugin's or `init.lua`'s `public_events` (exact names or `prefix*`) widens that list, and the primary RPC connection can select other events with `include`, so leaving a name off the list is not a confidentiality boundary. An event that must never leave the process belongs on the process-only list (`is_process_only`: the former local events and every name under `pipeline/`): no setting or subscription lets those out. There is no separate local channel.
 
 ### Policy events
 
