@@ -484,11 +484,11 @@ Subagent run completed.
 }
 ```
 
-## tool
+## approval
 
-### `tool/approval-result`
+### `approval/requested`
 
-Audit outcome of a tool approval decision.
+Approval prompt opened or requested for an action.
 
 | 模式 | 投递 | 可忽略 | 保留快照 | 出错时 |
 |---|---|---|---|---|
@@ -496,23 +496,104 @@ Audit outcome of a tool approval decision.
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `call` | `ApprovalAuditCall` | 是 |  |
-| `decision` | `ApprovalAuditDecision` | 是 |  |
-| `source` | `ApprovalAuditSource \| null` |  |  |
-| `outcome` | `ApprovalAuditOutcome \| null` |  |  |
+| `approval_id` | `string` | 是 |  |
+| `category` | `string` | 是 |  |
+| `call_id` | `string \| null` |  |  |
+| `snapshot` | `any` |  |  |
 | `child_approval_id` | `integer \| null` |  |  |
-| `scope` | `PermissionGrantScope \| null` |  |  |
 
 **示例**
 
 ```json
 {
-  "call": {
-    "id": "c-1",
-    "name": "write"
-  },
-  "decision": "allow",
-  "source": "user"
+  "approval_id": "ap-1",
+  "category": "tool",
+  "call_id": "c-1",
+  "snapshot": "snap-1"
+}
+```
+
+### `approval/resolved`
+
+Approval prompt resolved with its decision outcome.
+
+| 模式 | 投递 | 可忽略 | 保留快照 | 出错时 |
+|---|---|---|---|---|
+| `emit` | `required` | 否 | 否 | `continue` |
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `approval_id` | `string` | 是 |  |
+| `category` | `string` | 是 |  |
+| `call_id` | `string \| null` |  |  |
+| `result` | `ApprovalResult` | 是 |  |
+
+**示例**
+
+```json
+{
+  "approval_id": "ap-1",
+  "category": "tool",
+  "call_id": "c-1",
+  "result": {
+    "call": {
+      "id": "c-1",
+      "name": "write"
+    },
+    "decision": "allow",
+    "source": "user"
+  }
+}
+```
+
+### `approval/changed`
+
+Approval policy or revision changed.
+
+| 模式 | 投递 | 可忽略 | 保留快照 | 出错时 |
+|---|---|---|---|---|
+| `emit` | `lossy` | 否 | 是 | `continue` |
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `policy` | `any` | 是 |  |
+| `revision` | `integer ≥ 0` | 是 |  |
+
+**示例**
+
+```json
+{
+  "policy": "ask",
+  "revision": 1
+}
+```
+
+### `approval/review-result`
+
+Automated approval reviewer outcome.
+
+| 模式 | 投递 | 可忽略 | 保留快照 | 出错时 |
+|---|---|---|---|---|
+| `emit` | `lossy` | 否 | 否 | `continue` |
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `category` | `string` | 是 |  |
+| `result` | `ApprovalResult` | 是 |  |
+
+**示例**
+
+```json
+{
+  "category": "exec",
+  "result": {
+    "call": {
+      "id": "c-1",
+      "name": "exec"
+    },
+    "decision": "allow",
+    "source": "reviewer"
+  }
 }
 ```
 
@@ -810,59 +891,6 @@ Active permission preset or policy state changed.
 {
   "preset": "default",
   "label": "DEFAULT"
-}
-```
-
-## approval
-
-### `approval/changed`
-
-Approval policy or revision changed.
-
-| 模式 | 投递 | 可忽略 | 保留快照 | 出错时 |
-|---|---|---|---|---|
-| `emit` | `lossy` | 否 | 是 | `continue` |
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `policy` | `any` | 是 |  |
-| `revision` | `integer ≥ 0` | 是 |  |
-
-**示例**
-
-```json
-{
-  "policy": "ask",
-  "revision": 1
-}
-```
-
-### `approval/review-result`
-
-Automated approval reviewer outcome.
-
-| 模式 | 投递 | 可忽略 | 保留快照 | 出错时 |
-|---|---|---|---|---|
-| `emit` | `lossy` | 否 | 否 | `continue` |
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `category` | `string` | 是 |  |
-| `result` | `ApprovalResult` | 是 |  |
-
-**示例**
-
-```json
-{
-  "category": "exec",
-  "result": {
-    "call": {
-      "id": "c-1",
-      "name": "exec"
-    },
-    "decision": "allow",
-    "source": "reviewer"
-  }
 }
 ```
 

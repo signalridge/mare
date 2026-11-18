@@ -484,11 +484,11 @@ Subagent run completed.
 }
 ```
 
-## tool
+## approval
 
-### `tool/approval-result`
+### `approval/requested`
 
-Audit outcome of a tool approval decision.
+Approval prompt opened or requested for an action.
 
 | モード | 配信 | 無視可能 | 保持 | エラー時 |
 |---|---|---|---|---|
@@ -496,23 +496,104 @@ Audit outcome of a tool approval decision.
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
-| `call` | `ApprovalAuditCall` | はい |  |
-| `decision` | `ApprovalAuditDecision` | はい |  |
-| `source` | `ApprovalAuditSource \| null` |  |  |
-| `outcome` | `ApprovalAuditOutcome \| null` |  |  |
+| `approval_id` | `string` | はい |  |
+| `category` | `string` | はい |  |
+| `call_id` | `string \| null` |  |  |
+| `snapshot` | `any` |  |  |
 | `child_approval_id` | `integer \| null` |  |  |
-| `scope` | `PermissionGrantScope \| null` |  |  |
 
 **例**
 
 ```json
 {
-  "call": {
-    "id": "c-1",
-    "name": "write"
-  },
-  "decision": "allow",
-  "source": "user"
+  "approval_id": "ap-1",
+  "category": "tool",
+  "call_id": "c-1",
+  "snapshot": "snap-1"
+}
+```
+
+### `approval/resolved`
+
+Approval prompt resolved with its decision outcome.
+
+| モード | 配信 | 無視可能 | 保持 | エラー時 |
+|---|---|---|---|---|
+| `emit` | `required` | いいえ | いいえ | `continue` |
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `approval_id` | `string` | はい |  |
+| `category` | `string` | はい |  |
+| `call_id` | `string \| null` |  |  |
+| `result` | `ApprovalResult` | はい |  |
+
+**例**
+
+```json
+{
+  "approval_id": "ap-1",
+  "category": "tool",
+  "call_id": "c-1",
+  "result": {
+    "call": {
+      "id": "c-1",
+      "name": "write"
+    },
+    "decision": "allow",
+    "source": "user"
+  }
+}
+```
+
+### `approval/changed`
+
+Approval policy or revision changed.
+
+| モード | 配信 | 無視可能 | 保持 | エラー時 |
+|---|---|---|---|---|
+| `emit` | `lossy` | いいえ | はい | `continue` |
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `policy` | `any` | はい |  |
+| `revision` | `integer ≥ 0` | はい |  |
+
+**例**
+
+```json
+{
+  "policy": "ask",
+  "revision": 1
+}
+```
+
+### `approval/review-result`
+
+Automated approval reviewer outcome.
+
+| モード | 配信 | 無視可能 | 保持 | エラー時 |
+|---|---|---|---|---|
+| `emit` | `lossy` | いいえ | いいえ | `continue` |
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `category` | `string` | はい |  |
+| `result` | `ApprovalResult` | はい |  |
+
+**例**
+
+```json
+{
+  "category": "exec",
+  "result": {
+    "call": {
+      "id": "c-1",
+      "name": "exec"
+    },
+    "decision": "allow",
+    "source": "reviewer"
+  }
 }
 ```
 
@@ -810,59 +891,6 @@ Active permission preset or policy state changed.
 {
   "preset": "default",
   "label": "DEFAULT"
-}
-```
-
-## approval
-
-### `approval/changed`
-
-Approval policy or revision changed.
-
-| モード | 配信 | 無視可能 | 保持 | エラー時 |
-|---|---|---|---|---|
-| `emit` | `lossy` | いいえ | はい | `continue` |
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `policy` | `any` | はい |  |
-| `revision` | `integer ≥ 0` | はい |  |
-
-**例**
-
-```json
-{
-  "policy": "ask",
-  "revision": 1
-}
-```
-
-### `approval/review-result`
-
-Automated approval reviewer outcome.
-
-| モード | 配信 | 無視可能 | 保持 | エラー時 |
-|---|---|---|---|---|
-| `emit` | `lossy` | いいえ | いいえ | `continue` |
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `category` | `string` | はい |  |
-| `result` | `ApprovalResult` | はい |  |
-
-**例**
-
-```json
-{
-  "category": "exec",
-  "result": {
-    "call": {
-      "id": "c-1",
-      "name": "exec"
-    },
-    "decision": "allow",
-    "source": "reviewer"
-  }
 }
 ```
 

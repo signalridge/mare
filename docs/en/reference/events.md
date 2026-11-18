@@ -484,11 +484,11 @@ Subagent run completed.
 }
 ```
 
-## tool
+## approval
 
-### `tool/approval-result`
+### `approval/requested`
 
-Audit outcome of a tool approval decision.
+Approval prompt opened or requested for an action.
 
 | Mode | Delivery | Ignorable | Retain | On error |
 |---|---|---|---|---|
@@ -496,23 +496,104 @@ Audit outcome of a tool approval decision.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `call` | `ApprovalAuditCall` | yes |  |
-| `decision` | `ApprovalAuditDecision` | yes |  |
-| `source` | `ApprovalAuditSource \| null` |  |  |
-| `outcome` | `ApprovalAuditOutcome \| null` |  |  |
+| `approval_id` | `string` | yes |  |
+| `category` | `string` | yes |  |
+| `call_id` | `string \| null` |  |  |
+| `snapshot` | `any` |  |  |
 | `child_approval_id` | `integer \| null` |  |  |
-| `scope` | `PermissionGrantScope \| null` |  |  |
 
 **Example**
 
 ```json
 {
-  "call": {
-    "id": "c-1",
-    "name": "write"
-  },
-  "decision": "allow",
-  "source": "user"
+  "approval_id": "ap-1",
+  "category": "tool",
+  "call_id": "c-1",
+  "snapshot": "snap-1"
+}
+```
+
+### `approval/resolved`
+
+Approval prompt resolved with its decision outcome.
+
+| Mode | Delivery | Ignorable | Retain | On error |
+|---|---|---|---|---|
+| `emit` | `required` | no | no | `continue` |
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `approval_id` | `string` | yes |  |
+| `category` | `string` | yes |  |
+| `call_id` | `string \| null` |  |  |
+| `result` | `ApprovalResult` | yes |  |
+
+**Example**
+
+```json
+{
+  "approval_id": "ap-1",
+  "category": "tool",
+  "call_id": "c-1",
+  "result": {
+    "call": {
+      "id": "c-1",
+      "name": "write"
+    },
+    "decision": "allow",
+    "source": "user"
+  }
+}
+```
+
+### `approval/changed`
+
+Approval policy or revision changed.
+
+| Mode | Delivery | Ignorable | Retain | On error |
+|---|---|---|---|---|
+| `emit` | `lossy` | no | yes | `continue` |
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `policy` | `any` | yes |  |
+| `revision` | `integer ≥ 0` | yes |  |
+
+**Example**
+
+```json
+{
+  "policy": "ask",
+  "revision": 1
+}
+```
+
+### `approval/review-result`
+
+Automated approval reviewer outcome.
+
+| Mode | Delivery | Ignorable | Retain | On error |
+|---|---|---|---|---|
+| `emit` | `lossy` | no | no | `continue` |
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `category` | `string` | yes |  |
+| `result` | `ApprovalResult` | yes |  |
+
+**Example**
+
+```json
+{
+  "category": "exec",
+  "result": {
+    "call": {
+      "id": "c-1",
+      "name": "exec"
+    },
+    "decision": "allow",
+    "source": "reviewer"
+  }
 }
 ```
 
@@ -810,59 +891,6 @@ Active permission preset or policy state changed.
 {
   "preset": "default",
   "label": "DEFAULT"
-}
-```
-
-## approval
-
-### `approval/changed`
-
-Approval policy or revision changed.
-
-| Mode | Delivery | Ignorable | Retain | On error |
-|---|---|---|---|---|
-| `emit` | `lossy` | no | yes | `continue` |
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `policy` | `any` | yes |  |
-| `revision` | `integer ≥ 0` | yes |  |
-
-**Example**
-
-```json
-{
-  "policy": "ask",
-  "revision": 1
-}
-```
-
-### `approval/review-result`
-
-Automated approval reviewer outcome.
-
-| Mode | Delivery | Ignorable | Retain | On error |
-|---|---|---|---|---|
-| `emit` | `lossy` | no | no | `continue` |
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `category` | `string` | yes |  |
-| `result` | `ApprovalResult` | yes |  |
-
-**Example**
-
-```json
-{
-  "category": "exec",
-  "result": {
-    "call": {
-      "id": "c-1",
-      "name": "exec"
-    },
-    "decision": "allow",
-    "source": "reviewer"
-  }
 }
 ```
 

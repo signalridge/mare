@@ -290,7 +290,6 @@ const INTERNAL_EMITTED_EVENTS: &[&str] = &[
     "mcp/codemode",
     "mcp/error",
     "mcp/ready",
-    "net/approval-result",
     "option/apply",
     "option/changed",
     "option/current",
