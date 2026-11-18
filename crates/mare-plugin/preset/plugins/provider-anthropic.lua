@@ -10,7 +10,9 @@ local M = {}
 
 return {
 	name = "provider-anthropic",
-	inject = { "llm" },
+	-- a native Cordis plugin (CK-3, §14); its provider/* hooks go through ctx.bus (§14.12 ①)
+	cordis = true,
+	inject = { "llm", "bus" },
 	-- a provider: the minimal profile keeps it (SPEC §3.5.1)
 	tags = { "provider" },
 	-- the llm wire it registers (llm:register_wire), known even while this plugin is off

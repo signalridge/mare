@@ -10,9 +10,6 @@
 --   replay_unsigned_thinking = replay unsigned thinking within the current tool loop }
 return function(D)
 	local ctx, cfg, llm, M = D.ctx, D.cfg, D.llm, D.M
-	ctx:declare_local("provider/request")
-	ctx:declare_local("provider/event")
-	ctx:declare_local("provider/transport")
 
 	local function stream(endpoint, req, sink)
 		local model = req.model
@@ -151,10 +148,10 @@ return function(D)
 			body = body,
 			model = model.id,
 		}
-		wire = ctx:waterfall_local("provider/request", wire) or wire
+		wire = ctx.bus:waterfall("provider/request", wire) or wire
 		guard_tools(wire)
 		local function dispatch(w)
-			local custom = ctx:bail_local(
+			local custom = ctx.bus:bail(
 				"provider/transport",
 				{ provider = endpoint.provider, transport = endpoint.transport, request = w, cancel = req.cancel }
 			)
@@ -239,8 +236,11 @@ return function(D)
 				wire.url
 			),
 		})
-		-- raw stream events for observers, only dispatched when someone listens (per chunk)
-		local hook_events = ctx:has_local_listeners("provider/event")
+		-- raw stream events for observers; the bus returns at once when nobody listens or streams it
+		-- (plugins/bus.lua): this runs per stream chunk
+		-- the bus and its waterfall method, read once for the stream: a traced read costs per access
+		local bus = ctx.bus
+		local waterfall = bus.waterfall
 		-- closed on every exit (end, error, cancel): the connection is released now, not at GC
 		return require("mare_lib").with_response(llm, resp, function()
 			while true do
@@ -248,9 +248,7 @@ return function(D)
 				if not ev then
 					break
 				end
-				if hook_events then
-					ev = ctx:waterfall_local("provider/event", ev, { provider = endpoint.provider }) or ev
-				end
+				ev = waterfall(bus, "provider/event", ev, { provider = endpoint.provider }) or ev
 				if P.feed(ev) then
 					break
 				end
