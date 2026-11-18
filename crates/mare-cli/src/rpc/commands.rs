@@ -162,22 +162,10 @@ async fn register(conn: &Rc<Conn>, def: proto::CommandRegisterParams) -> mlua::R
     })?;
     table.set("run", run_fn)?;
 
-    // the connection is the caller (CK-3): on the cordis tree the service is read through the
-    // connection fiber's ctx, so the registration is an effect of that fiber, withdrawn when the
-    // connection ends
-    // (without a connection ctx the service itself is called); the release is wrapped as a plain
-    // function: the effect disposer is a callable table
-    let target: Value = match super::tree_hooks::connection_ctx(conn) {
-        Some(cctx) => {
-            lua.load("local c, n = ... return c:get(n)").set_name("=rpc/commands.service").call((cctx, "commands"))?
-        }
-        None => Value::Table(svc),
-    };
-    let call: Function = lua
-        .load("local s, name, def = ... local r = s:register(name, def) return function() r() end")
-        .set_name("=rpc/commands.register")
-        .into_function()?;
-    let remove: Function = call.call_async((target, def.name.clone(), table)).await?;
+    // Read the service through the connection's ctx so the registration belongs to its fiber.
+    let release: Value =
+        super::tree_hooks::connection_call(conn, "commands", "register", (def.name.clone(), table)).await?;
+    let remove = super::tree_hooks::release_fn(lua, release)?;
     conn.command_registrations.borrow_mut().insert(id.clone(), Registration { remove, cancel });
     Ok(json!({ "id": id, "name": def.name }))
 }

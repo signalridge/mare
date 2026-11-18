@@ -434,7 +434,7 @@ fn remotely_implementable(service: &str, contract: &mare_kernel::ServiceContract
         ("returns a registration, which cannot cross the wire before the unified registration model", |spec| {
             spec.registration
         }),
-        ("has no wire form", |spec| !spec.typed),
+        ("has no wire form", |spec| !spec.typed || !spec.callbacks.is_empty()),
     ];
     for (reason, blocks) in blockers {
         if let Some((method, _)) = contract.methods.iter().find(|(_, spec)| blocks(spec)) {
@@ -589,4 +589,30 @@ async fn register(conn: &Rc<Conn>, definition: proto::services::RegisterParams) 
         .borrow_mut()
         .insert(id.clone(), Registration { remove, cancel, name: definition.name.clone() });
     Ok(json!({"id":id,"name":definition.name}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remote_provider_refuses_typed_methods_with_lua_callbacks() {
+        let lua = mlua::Lua::new();
+        for extra in
+            ["callbacks = { sink = 'fun()' }, order = { '...' }", "lua = { sink = 'fun()' }, order = { 'sink' }"]
+        {
+            let declaration: Value = lua
+                .load(format!(
+                    "return {{ probe = {{ methods = {{ call = {{ params = {{type = 'object', properties = {{}}, \
+                     additionalProperties = false}}, {extra} }} }} }} }}"
+                ))
+                .eval()
+                .unwrap();
+            let contracts = mare_kernel::contracts::parse_contracts(&lua, declaration).unwrap();
+            let contract = &contracts["probe"];
+            assert!(contract.methods["call"].typed);
+            let error = remotely_implementable("probe", contract).expect_err("Lua callbacks have no wire form");
+            assert!(error.contains("call"), "{error}");
+        }
+    }
 }

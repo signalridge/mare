@@ -4,7 +4,7 @@ local cordis = require("cordis")
 
 local M = {}
 
-local UNLOADING, DISPOSED = 5, 4
+local UNLOADING, DISPOSED = cordis.FiberState.UNLOADING, cordis.FiberState.DISPOSED
 
 local ERROR = {
 	__tostring = function(e)

@@ -154,7 +154,7 @@ pub(super) fn release_fn(lua: &mlua::Lua, release: mlua::Value) -> mlua::Result<
     match release {
         mlua::Value::Function(f) => Ok(f),
         mlua::Value::Nil => Err(mlua::Error::runtime("the registration returned no release")),
-        other => lua.load("local r = ... return function() r() end").set_name("=release").call(other),
+        other => lua.load("local r = ... return function() return r() end").set_name("=release").call(other),
     }
 }
 
@@ -326,4 +326,32 @@ pub(super) async fn next(conn: &Rc<Conn>, params: proto::HooksNextParams) -> Res
     .map_err(|error| internal(error.to_string()))?;
     let value = projected.json_args.into_iter().next().unwrap_or(J::Null);
     Ok(serde_json::to_value(proto::HooksNextResult { value: Some(value) }).unwrap_or(J::Null))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn release_fn_preserves_a_callable_disposers_future() {
+        let lua = mlua::Lua::new();
+        let disposer: mlua::Value = lua
+            .load(
+                r#"
+                CLEANED = false
+                package.loaded.cordis = {
+                    future = { isThenable = function(v) return type(v) == 'table' and v.await ~= nil end },
+                    await = function(v) v:await() end,
+                }
+                return setmetatable({}, { __call = function()
+                    return { await = function() CLEANED = true end }
+                end })
+            "#,
+            )
+            .eval()
+            .unwrap();
+        let release = release_fn(&lua, disposer).unwrap();
+        mare_kernel::release_disposer(&lua, release).await.unwrap();
+        assert!(lua.globals().get::<bool>("CLEANED").unwrap(), "the disposer future was not awaited");
+    }
 }

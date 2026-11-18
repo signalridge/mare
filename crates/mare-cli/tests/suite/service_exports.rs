@@ -355,6 +355,41 @@ async fn remote_only_methods_are_not_lua_api() {
     .await
 }
 
+#[tokio::test]
+async fn remote_only_registration_holds_and_releases_a_callable_effect() {
+    local(async {
+        let env = TestEnv::new().await;
+        svc_plugins(&env, &["remote-reg"]);
+        let host = env.host().user_plugins().faux(json!([])).build().await;
+        expose(&host);
+        svc(&host).await;
+        let (caller, owner) = json_caller_as_owner(&host);
+        global(&host, "RC", caller);
+        exec(
+            &host,
+            r#"
+            RELEASED = 0
+            PROVIDE('remote-reg', { add = function(_, caller)
+                return caller:effect(function()
+                    return function() mare.task.sleep(5); RELEASED = RELEASED + 1 end
+                end, 'remote registration')
+            end }, { contract = { methods = {
+                add = { doc = 'register', expose = 'remote', registration = true }
+            } } })
+            HELD = RC:call_service('remote-reg', 'add', {}).registration_id
+            assert(type(HELD) == 'string')
+        "#,
+        )
+        .await;
+        let id: String = eval(&host, "return HELD").await;
+        assert!(host.kernel.release_registration(owner, &id).await.unwrap());
+        assert!(!host.kernel.release_registration(owner, &id).await.unwrap());
+        assert_eq!(eval::<i64>(&host, "return RELEASED").await, 1);
+        host.shutdown().await;
+    })
+    .await
+}
+
 /// The JSON export's permit for a remote-only method is its own target's, taken on entry: a method
 /// that export runs, calling another service's remote-only method from Lua, is refused like any
 /// Lua caller (a-contracts review should-fix 1).

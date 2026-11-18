@@ -287,14 +287,7 @@ fn guard(
                     // a cordis EffectDisposer is a callable table: normalized here, once, to the
                     // function every later consumer (the Lua release, the JSON hold) expects. A Lua
                     // closure, so a cleanup that waits (I/O) can yield through it
-                    let value = match value {
-                        Value::Table(table)
-                            if table.metatable().is_some_and(|m| m.contains_key("__call").unwrap_or(false)) =>
-                        {
-                            Value::Function(forward_callable(lua)?.call::<Function>(table)?)
-                        }
-                        other => other,
-                    };
+                    let value = normalize_callable(lua, value)?;
                     return match value {
                         Value::Function(_) => Ok((value, Value::Nil)),
                         _ => Ok((
@@ -603,6 +596,7 @@ impl Kernel {
     /// A JSON caller keeps a Lua disposer by id. It belongs to the caller's ctx: the kernel
     /// calls every disposer it still holds when that ctx is disposed (connection close).
     fn hold_registration(&self, caller: u64, value: Value) -> Result<Json, ServiceCallError> {
+        let value = normalize_callable(self.lua(), value).map_err(|e| ServiceCallError::Result(e.to_string()))?;
         let Value::Function(dispose) = value else {
             return Err(ServiceCallError::Result("registration did not return a disposer".into()));
         };
@@ -666,6 +660,15 @@ impl Kernel {
             }
         }
         self.st().pending_releases.len()
+    }
+}
+
+fn normalize_callable(lua: &Lua, value: Value) -> mlua::Result<Value> {
+    match value {
+        Value::Table(table) if table.metatable().is_some_and(|m| m.contains_key("__call").unwrap_or(false)) => {
+            Ok(Value::Function(forward_callable(lua)?.call::<Function>(table)?))
+        }
+        other => Ok(other),
     }
 }
 
