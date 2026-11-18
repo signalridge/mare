@@ -475,6 +475,8 @@ return function(prims)
 			-- reported in `pending` with what it waits for (an inject cycle never gets here: the
 			-- host refuses it before the switch). Rows are taken in order: putting one back can let
 			-- a later one start on its own.
+			-- one snapshot, read again after each restore: putting a row back can start a later one
+			-- that waited for it, and that one may fail on its new definition in turn
 			local now = states()
 			for _, row in ipairs(list) do
 				local id = row.id
@@ -485,7 +487,8 @@ return function(prims)
 					pcall(function()
 						loader():replace(id, prev[id]):await()
 					end)
-					if stateOf(id) == "ACTIVE" then
+					now = states()
+					if now[id] == "ACTIVE" then
 						components[id] = prev[id]
 						restored[#restored + 1] = id
 						-- the fingerprint it ran under before this reload: the next rows-driven

@@ -178,6 +178,45 @@ const NEEDS_ECHO: &str = r#"return { name = "needs-echo", inject = { "echo" }, a
   mare._needs = ctx.echo:who()
 end }"#;
 
+/// SPEC §3.6 (the last good definition keeps running), for two dependent plugins whose new
+/// definitions both fail in one reload: the dependent waits (PENDING) while its provider is down,
+/// starts on its new definition once the provider is put back, fails, and is put back too: both
+/// run on their previous definitions (review 1734: the restore read one state snapshot taken before
+/// any restore).
+#[tokio::test]
+async fn a_dependent_that_fails_once_its_provider_is_put_back_is_put_back_too() {
+    local(async {
+        let env = TestEnv::new().await;
+        write_plugin(&env, "echo-a", ECHO_A);
+        write_plugin(&env, "needs-echo", NEEDS_ECHO);
+        let h = host(&env).await;
+        assert_eq!(eval::<Option<String>>(&h, "return mare._needs").await.as_deref(), Some("a"));
+
+        exec(&h, "mare._needs = nil").await;
+        write_plugin(
+            &env,
+            "echo-a",
+            r#"return { name = "echo-a", provide = { "echo" }, apply = function(ctx) error("echo v2 broken") end }"#,
+        );
+        write_plugin(
+            &env,
+            "needs-echo",
+            r#"return { name = "needs-echo", inject = { "echo" }, apply = function(ctx) error("needs v2 broken") end }"#,
+        );
+        let out = h.reload_all().await.unwrap();
+        let notices = out["notices"].to_string();
+        let (who, needs): (Option<String>, Option<String>) =
+            eval(&h, r#"local e = C.cordis:get("echo") return e and e:who(), mare._needs"#).await;
+        let active = (plugin_active(&h.kernel, "echo-a"), plugin_active(&h.kernel, "needs-echo"));
+        h.shutdown().await;
+        assert!(notices.contains("echo v2 broken") && notices.contains("needs v2 broken"), "{notices}");
+        assert_eq!(who.as_deref(), Some("a"), "the provider runs on its previous definition");
+        assert_eq!(needs.as_deref(), Some("a"), "the dependent runs on its previous definition: {notices}");
+        assert_eq!(active, (true, true));
+    })
+    .await
+}
+
 /// A plugin whose `inject` has no provider is not a failure: it waits, the host reports what it
 /// waits for, and it starts as soon as a provider appears (batch 10 §2.6, PENDING).
 #[tokio::test]
