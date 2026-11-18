@@ -82,8 +82,13 @@ return { name = "late", cordis = true, apply = function(ctx)
   local Echo = require("cordis").class("Echo", mare.Service)
   function Echo:constructor(c) Echo.super.constructor(self, c, "echo", ECHO_CONTRACT) end
   function Echo:who() return "late" end
-  local ok, err = pcall(ctx.plugin, ctx, Echo)
-  mare._late = ok and "provided" or (type(err) == "table" and err.code) or tostring(err)
+  -- the rows start concurrently: the attempt is made once echo is provided, so it is a run-time
+  -- provide into a taken slot (refused, coded), never a race for an empty one
+  ctx:inject({ "echo" }, function(sub)
+    if mare._late ~= nil then return end
+    local ok, err = pcall(Echo.new, sub)
+    mare._late = ok and "provided" or (type(err) == "table" and err.code) or tostring(err)
+  end)
 end }"#
 );
 
