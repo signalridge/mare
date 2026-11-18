@@ -281,13 +281,20 @@ impl Kernel {
     /// The contract a new provider of `name` must implement: built in, declared by a plugin, or
     /// the one the current runtime provider registered. None when the name is new.
     pub fn declared_contract(&self, name: &str) -> Option<ServiceContract> {
-        let st = self.st();
-        st.contracts.get(name).or_else(|| st.defs.iter().find_map(|d| d.contracts.get(name))).cloned().or_else(|| {
-            st.services
+        self.static_contract(name).or_else(|| {
+            self.st()
+                .services
                 .get(name)
                 .and_then(|entries| entries.iter().rev().find(|entry| !entry.lifetime.is_cancelled()))
                 .map(|entry| entry.contract.clone())
         })
+    }
+
+    /// The contract declared for `name` (installed or in a plugin definition), not the runtime
+    /// one a live provider brought: what a replacement of that provider is held to.
+    pub fn static_contract(&self, name: &str) -> Option<ServiceContract> {
+        let st = self.st();
+        st.contracts.get(name).or_else(|| st.defs.iter().find_map(|d| d.contracts.get(name))).cloned()
     }
 
     pub fn provide(&self, ctx: u64, name: &str, value: Value) -> mlua::Result<()> {

@@ -464,25 +464,26 @@ async fn register(conn: &Rc<Conn>, definition: proto::services::RegisterParams) 
         return Err(invalid("service already has a provider; replacement must be explicit"));
     }
     // the cordis tree has one slot per service (SPEC 3.2): an explicit replacement withdraws this
-    // connection's own earlier provision first; another owner's provision stays and the provide is
-    // refused (already_provided)
-    if definition.replace {
-        let own: Vec<String> = conn
-            .service_registrations
+    // connection's own earlier provision, once the new definition has passed every check that does
+    // not need the slot (a refused replacement leaves the old one serving); another owner's
+    // provision stays and the provide is refused (already_provided)
+    let own: Vec<String> = if definition.replace {
+        conn.service_registrations
             .borrow()
             .iter()
             .filter(|(_, registration)| registration.name == definition.name)
             .map(|(id, _)| id.clone())
-            .collect();
-        for id in own {
-            let registration = conn.service_registrations.borrow_mut().remove(&id);
-            if let Some(registration) = registration {
-                registration.cancel.cancel();
-                registration.remove.call_async::<bool>(()).await?;
-            }
-        }
-    }
-    let declared = conn.host.kernel.declared_contract(&definition.name);
+            .collect()
+    } else {
+        vec![]
+    };
+    // the replaced provision's runtime contract goes with it: the new one is held to a declared
+    // contract only
+    let declared = if own.is_empty() {
+        conn.host.kernel.declared_contract(&definition.name)
+    } else {
+        conn.host.kernel.static_contract(&definition.name)
+    };
     if let Some(contract) = &declared {
         remotely_implementable(&definition.name, contract).map_err(mlua::Error::runtime)?;
     }
@@ -556,9 +557,20 @@ async fn register(conn: &Rc<Conn>, definition: proto::services::RegisterParams) 
     if declared.is_none() {
         let contract = lua.create_table()?;
         contract.set("methods", methods)?;
+        // parsed as the provide will parse it, before anything is withdrawn
+        let named = lua.create_table()?;
+        named.set(definition.name.as_str(), contract.clone())?;
+        mare_kernel::contracts::parse_contracts(lua, mlua::Value::Table(named))?;
         options.set("contract", contract)?;
     }
     options.set("unconfined", true)?;
+    for id in own {
+        let registration = conn.service_registrations.borrow_mut().remove(&id);
+        if let Some(registration) = registration {
+            registration.cancel.cancel();
+            registration.remove.call_async::<bool>(()).await?;
+        }
+    }
     // the cordis tree: provided from the connection's fiber through the contracts host plugin
     let remove: Function =
         super::tree_hooks::provide(conn, &definition.name, mlua::Value::Table(implementation), options)?;

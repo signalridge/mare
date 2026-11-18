@@ -642,3 +642,87 @@ end}
     assert_eq!(err["data"]["code"], json!("svc-probe.refused"), "{err}");
     client.shutdown_and_wait();
 }
+
+/// A follower of the remote service `b4-svc` whose cleanup takes a while, and a probe that says
+/// how often it started and finished cleaning up (CK-2 audit B4 #6/#7).
+const B4_DEPENDENT: &str = r#"return {name="b4-dep",provide={"b4-probe"},contracts={["b4-probe"]={methods={state={doc="state",
+    expose="both",params={type="object",properties={},additionalProperties=false},order={},result={type="object"}}}}},
+apply=function(ctx)
+    local state = {started=0, cleaned=0}
+    ctx:inject({"b4-svc"}, function(sub)
+        state.started = state.started + 1
+        sub:effect(function() return function() mare.task.sleep(300); state.cleaned = state.cleaned + 1 end end, "slow")
+    end)
+    require("mare_lib").service(ctx, "b4-probe", {state=function() return {started=state.started, cleaned=state.cleaned} end})
+end}
+"#;
+
+/// `mare --rpc` with [`B4_DEPENDENT`] installed, initialized with `capabilities.services`, answering
+/// every reverse `service.call` with "pong".
+fn b4_client() -> (crate::common::rpc::RpcClient, tempfile::TempDir) {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    std::fs::create_dir_all(home.join("config/plugins")).unwrap();
+    std::fs::write(home.join("config/plugins/b4-dep.lua"), B4_DEPENDENT).unwrap();
+    let faux = root.path().join("faux.json");
+    std::fs::write(&faux, "[]").unwrap();
+    let env = std::collections::BTreeMap::from([
+        ("MARE_HOME".to_string(), home.display().to_string()),
+        ("MARE_FAUX_SCRIPT".to_string(), faux.display().to_string()),
+    ]);
+    let mut client = crate::common::rpc::RpcClient::spawn(
+        &["--rpc", "--yolo", "--model", "faux/echo", "--no-session"],
+        &env,
+        root.path(),
+    );
+    client.on_method = Some(Box::new(|c, msg| {
+        if msg["method"] == "service.call" {
+            c.send(json!({ "id": msg["id"], "result": "pong" }));
+            return true;
+        }
+        false
+    }));
+    client.call("initialize", json!({ "capabilities": { "services": true } }));
+    (client, root)
+}
+
+fn b4_service(extra: Value) -> Value {
+    let mut echo = json!({
+        "parameters": { "type": "object", "properties": {}, "additionalProperties": false },
+        "result": { "type": "string" },
+    });
+    for (k, v) in extra.as_object().unwrap() {
+        echo[k] = v.clone();
+    }
+    json!({ "name": "b4-svc", "methods": { "echo": echo } })
+}
+
+/// The probe's state once its follower has started `started` times.
+fn b4_probe(client: &mut crate::common::rpc::RpcClient, started: u64) -> Value {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let state = client.call("services.call", json!({ "service": "b4-probe", "method": "state", "arguments": {} }));
+        if state["started"] == started || std::time::Instant::now() > deadline {
+            return state;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+/// CK-2 audit B4 #7: an explicit replacement whose new contract is invalid is refused before the
+/// old provision is withdrawn: the old service keeps answering and its dependents keep running.
+#[test]
+fn rpc_service_invalid_replacement_keeps_the_old_service() {
+    let (mut client, _root) = b4_client();
+    client.call("services.register", b4_service(json!({})));
+    assert_eq!(b4_probe(&mut client, 1)["started"], 1);
+    let mut bad = b4_service(json!({ "expose": "nowhere" }));
+    bad["replace"] = json!(true);
+    let err = client.call_err("services.register", bad);
+    assert!(err.to_string().contains("expose"), "{err}");
+    let answer = client.call("services.call", json!({ "service": "b4-svc", "method": "echo", "arguments": {} }));
+    assert_eq!(answer, json!("pong"), "the old service no longer answers");
+    let state = client.call("services.call", json!({ "service": "b4-probe", "method": "state", "arguments": {} }));
+    assert_eq!(state, json!({ "started": 1, "cleaned": 0 }), "the old provision was withdrawn: {state}");
+    client.shutdown_and_wait();
+}
