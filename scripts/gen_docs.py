@@ -401,7 +401,7 @@ def service_fields(types: Path) -> dict[str, str]:
     (from ctx.lua)."""
     ctx = (types / "mare/services/ctx.lua").read_text(encoding="utf-8")
     fields = {cls: f"ctx.{field}" for field, cls in SERVICE_FIELD.findall(ctx)}
-    # ctx itself: its methods (`ctx:policy_with`) are in-process plugin API too
+    # ctx itself: its methods (`ctx:after`, `ctx:get`, ...) are in-process plugin API too
     fields["mare.Ctx"] = "ctx"
     return fields
 

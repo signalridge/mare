@@ -178,6 +178,7 @@ class AcceptanceTempTests(unittest.TestCase):
                             leak in ("hidden", "askpass", "symlink"),
                         )
                         self.assertIn("acceptance selftests", result.stdout)
+                        self.assertIn("gen_docs selftests", result.stdout)
                         # doctest totals come from the doctest step, not a later one
                         self.assertIn("- doctests: 3 passed, 0 failed, 1 ignored", result.stdout)
                         self.assertEqual(
@@ -193,6 +194,7 @@ class AcceptanceTempTests(unittest.TestCase):
                         self.assertIn("(standard):", result.stdout)
                         invocations = (root / "commands").read_text().splitlines()
                         self.assertIn("scripts/test_accept.py", invocations)
+                        self.assertIn("scripts/test_gen_docs.py", invocations)
                         # the docs check runs with the binary cargo built, never a stale guess
                         docs = [i for i in invocations if i.startswith("scripts/gen_docs.py")]
                         self.assertEqual(
