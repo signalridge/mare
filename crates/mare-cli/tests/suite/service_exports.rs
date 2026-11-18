@@ -54,9 +54,41 @@ async fn svc(host: &mare_host::Host) {
     exec(host, SVC_LUA).await;
 }
 
-/// Install the JSON caller `RC` (a Rust root Ctx: waits for the Rust-side successor).
+/// A caller of the JSON export surface with its own owner record (`<root>` / `root`: what a root
+/// Ctx was, without the userdata; `dispose_ctx(owner)` releases what it holds). Its
+/// `call_service(name, method, args, opts)` goes through `Kernel::call_export_from_lua`, the one
+/// Lua-side conversion, and raises the call's mare.Error value as the old Ctx method did.
+fn json_caller_as_owner(host: &mare_host::Host) -> (mlua::Table, u64) {
+    let owner = host.kernel.open_owner("<root>", "root").unwrap();
+    let kernel = host.kernel.clone();
+    let raw = host
+        .lua()
+        .create_async_function(
+            move |_, (name, method, args, opts): (String, String, mlua::Value, Option<mlua::Table>)| {
+                let kernel = kernel.clone();
+                async move { kernel.call_export_from_lua(owner, &name, &method, args, opts).await }
+            },
+        )
+        .unwrap();
+    let caller: mlua::Table = host
+        .lua()
+        .load(
+            r#"local raw = ...
+            return { call_service = function(_, name, method, args, opts)
+                local ok, value = raw(name, method, args, opts)
+                if not ok then error(value, 2) end
+                return value
+            end }"#,
+        )
+        .call(raw)
+        .unwrap();
+    (caller, owner)
+}
+
+/// Install the JSON caller `RC` (its own owner record).
 fn json_caller(host: &mare_host::Host) {
-    global(host, "RC", mare_kernel::root_ctx(&host.kernel).unwrap());
+    let (caller, _) = json_caller_as_owner(host);
+    global(host, "RC", caller);
 }
 
 #[tokio::test]
@@ -228,8 +260,7 @@ async fn lua_proxies_registrations_and_results_follow_the_contract() {
         expose(&host);
         svc(&host).await;
         json_caller(&host);
-        let owner = mare_kernel::root_ctx(&host.kernel).unwrap();
-        let owner_id = owner.borrow::<mare_kernel::Ctx>().unwrap().id;
+        let (owner, owner_id) = json_caller_as_owner(&host);
         global(&host, "OWNER", owner);
         exec(
             &host,
@@ -274,11 +305,11 @@ async fn lua_proxies_registrations_and_results_follow_the_contract() {
         assert_eq!(host.kernel.retry_releases().await, 0, "nothing left pending after the retry");
         assert_eq!(eval::<i64>(&host, "return RELEASED").await, 1, "the registration was finally released");
         exec(&host, "RELEASED = 0").await;
-        // a held registration survives a failed release and can be released again (a Rust root Ctx
-        // as the JSON caller: release_registration is the kernel's per-Ctx release, the RPC path)
-        let caller = mare_kernel::root_ctx(&host.kernel).unwrap();
-        let caller_id = caller.borrow::<mare_kernel::Ctx>().unwrap().id;
-        global(&host, "RC", caller.clone());
+        // a held registration survives a failed release and can be released again (a second owner
+        // record as the JSON caller: release_registration is the kernel's per-owner release, the
+        // RPC path)
+        let (caller, caller_id) = json_caller_as_owner(&host);
+        global(&host, "RC", caller);
         let id: String = eval(&host, "return HELD").await;
         assert!(!host.kernel.release_registration(caller_id, &id).await.unwrap(), "foreign id is not released");
         exec(&host, "FAILS = 1; HELD2 = RC:call_service('guard-probe', 'reg', {}).registration_id").await;
@@ -442,11 +473,11 @@ async fn concurrent_releases_of_one_registration_run_its_disposer_once() {
         let host = env.host().user_plugins().faux(json!([])).build().await;
         expose(&host);
         svc(&host).await;
-        json_caller(&host);
-        // the registration is made and released by a Rust root Ctx: release_registration is the
-        // kernel's per-Ctx release (the path RPC callers take); on the tree `C` is the transition
+        // the registration is made and released by an owner record: release_registration is the
+        // kernel's per-owner release (the path RPC callers take); on the tree `C` is the transition
         // layer's table, whose registrations the contracts host plugin holds
-        global(&host, "RC", mare_kernel::root_ctx(&host.kernel).unwrap());
+        let (caller, caller_id) = json_caller_as_owner(&host);
+        global(&host, "RC", caller);
         exec(
             &host,
             r#"
@@ -458,8 +489,6 @@ async fn concurrent_releases_of_one_registration_run_its_disposer_once() {
         "#,
         )
         .await;
-        let caller: mlua::AnyUserData = host.lua().globals().get("RC").unwrap();
-        let caller_id = caller.borrow::<mare_kernel::Ctx>().unwrap().id;
         let id: String = eval(&host, "return HELD").await;
         let (first, second) = tokio::join!(
             host.kernel.release_registration(caller_id, &id),
@@ -900,8 +929,7 @@ async fn a_cancelled_release_keeps_its_handles_for_the_retry() {
         expose(&host);
         svc(&host).await;
         json_caller(&host);
-        let owner = mare_kernel::root_ctx(&host.kernel).unwrap();
-        let owner_id = owner.borrow::<mare_kernel::Ctx>().unwrap().id;
+        let (owner, owner_id) = json_caller_as_owner(&host);
         global(&host, "OWNER", owner);
         exec(
             &host,
