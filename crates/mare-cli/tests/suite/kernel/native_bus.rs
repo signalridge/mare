@@ -250,6 +250,36 @@ async fn a_native_bus_emit_follows_a_live_tap_filter() {
     .await
 }
 
+#[tokio::test]
+async fn a_native_bus_emit_follows_a_live_headless_tap_filter() {
+    local(async {
+        let env = TestEnv::new().await;
+        write_plugin(env.home.path(), "nat", NATIVE);
+        let h = mare_host::Host::new(env.host().user_plugins().no_session().opts).await.unwrap();
+        expose(&h);
+        let subscribed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let live = subscribed.clone();
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        let _tap = h.kernel.add_headless_tap(
+            tx,
+            std::sync::Arc::new(move |name| {
+                (name == "probe/live-headless" && live.load(std::sync::atomic::Ordering::SeqCst))
+                    .then_some(mare_kernel::HeadlessSelection { selected: true, required: false })
+            }),
+        );
+        exec(&h, r#"mare._nat_bus("emit", "probe/live-headless", { n = 1 })"#).await;
+        assert!(rx.try_recv().is_err(), "not subscribed yet");
+        subscribed.store(true, std::sync::atomic::Ordering::SeqCst);
+        exec(&h, r#"mare._nat_bus("emit", "probe/live-headless", { n = 2 })"#).await;
+        let ev = rx.try_recv().expect("delivered once the live headless filter takes it");
+        let mare_kernel::HeadlessRecord::Event(ev) = ev.record else { panic!("expected event") };
+        assert_eq!(ev.name, "probe/live-headless");
+        assert_eq!(ev.payload["n"], 2);
+        h.shutdown().await;
+    })
+    .await
+}
+
 /// A listener of every mare event (`internal/dispatch`, cordis' full stream) gets events nobody
 /// listens to by name: two such events, emitted through ctx.bus, both reach it, so the bus's
 /// quiet return never skips them (ported from Kimi Code

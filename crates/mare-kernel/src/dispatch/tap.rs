@@ -340,11 +340,12 @@ impl Kernel {
             || st.taps.iter().any(|t| t.wants(event))
     }
 
-    /// Whether a tap's filter may answer differently over time (an RPC connection's reliable tap
-    /// reads its subscription, grants and configuration on each event): the bus then asks
+    /// Whether a tap's filter may answer differently over time (reliable and headless taps use
+    /// closures): the bus then asks
     /// [`Self::tapped`] every time instead of caching the answer per event name.
     pub(crate) fn taps_dynamic(&self) -> bool {
-        !self.st().reliable_taps.is_empty()
+        let st = self.st();
+        !st.reliable_taps.is_empty() || !st.headless_taps.is_empty()
     }
 
     /// A tap was added: the bus forgets the per-event answers it cached (a new tap may want an
@@ -538,6 +539,29 @@ mod admission_tests {
     use std::future::Future;
     use std::pin::Pin;
     use std::task::{Context, Poll, Waker};
+
+    #[tokio::test]
+    async fn headless_filter_can_select_a_later_event() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let kernel = Kernel::new(mlua::Lua::new(), serde_json::json!({})).unwrap();
+        let selected = Arc::new(AtomicBool::new(false));
+        let filter = selected.clone();
+        let (tx, mut rx) = tokio::sync::mpsc::channel(2);
+        let _tap = kernel.add_headless_tap(
+            tx,
+            Arc::new(move |_| {
+                filter.load(Ordering::SeqCst).then_some(HeadlessSelection { selected: true, required: false })
+            }),
+        );
+        assert!(!kernel.tapped("probe/dynamic"));
+        assert!(kernel.taps_dynamic(), "the bus must recheck a headless filter on each event");
+        selected.store(true, Ordering::SeqCst);
+        assert!(kernel.tapped("probe/dynamic"));
+        kernel.tap_event("probe/dynamic", &mlua::MultiValue::new()).await;
+        let event = rx.try_recv().expect("the later event was selected");
+        let HeadlessRecord::Event(event) = event.record else { panic!("expected event") };
+        assert_eq!(event.name, "probe/dynamic");
+    }
 
     fn poll_once<F: Future>(future: Pin<&mut F>) -> Poll<F::Output> {
         future.poll(&mut Context::from_waker(Waker::noop()))
