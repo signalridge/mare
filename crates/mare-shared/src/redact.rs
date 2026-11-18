@@ -35,6 +35,15 @@ const REDACTED_KEYS: &[(&str, bool)] = &[
 /// `input_tokens` survive (pi `bug-report.ts` redactJsonValue; Kimi formatter substring match).
 const REDACTED_FRAGMENTS: &[&str] = &["apikey", "token", "secret", "authorization", "password", "passwd", "cookie"];
 
+const QUERY_KEY_PATTERN: &str = r"(?:[a-z0-9_-]*(?:key|token|secret|password|auth)|sig|signature|code)";
+
+// A decoded form key can itself contain query delimiters. Preserve the query rule's behavior
+// for those keys too, including a key followed by an embedded `=` and a value.
+static FORM_QUERY_KEY: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(r#"(?i)(?:\A|[?&]){QUERY_KEY_PATTERN}(?:\z|=(?:\z|[^&#\s"']))"#))
+        .expect("form query key pattern")
+});
+
 static PATTERNS: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
     let re = |p: &str| Regex::new(p).expect("redaction pattern");
     vec![
@@ -55,10 +64,7 @@ static PATTERNS: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
         (re(r"(?i)\b((?:set-)?cookie\s*[:=]\s*)[^\r\n]+"), "${1}[REDACTED]"),
         // pi bug-report.ts redactUrl: credentials in a URL's userinfo and secret query params
         (re(r"(?i)\b([a-z][a-z0-9+.-]*://)[^/\s@?#]+@"), "${1}[REDACTED]@"),
-        (
-            re(r#"(?i)([?&](?:[a-z0-9_-]*(?:key|token|secret|password|auth)|sig|signature|code)=)[^&#\s"']+"#),
-            "${1}[REDACTED]",
-        ),
+        (re(&format!(r#"(?i)([?&]{QUERY_KEY_PATTERN}=)[^&#\s"']+"#)), "${1}[REDACTED]"),
         // Codex sanitizer.rs, plus well-known token shapes (JWT, GitHub, Google).
         // Match `Bearer <token>` (RFC 6750 b64token charset) before embedded token shapes
         // (`sk-`, `AKIA`, …) so a Bearer token containing one does not leave its prefix/suffix
@@ -100,7 +106,10 @@ fn sensitive_fragment(k: &str) -> bool {
 
 /// Whether a URL-encoded form field name is credential-like.
 pub fn sensitive_form_key(k: &str) -> bool {
-    sensitive_key(k, true) || sensitive_fragment(k)
+    if matches!(k, "subject_token_type" | "requested_token_type") {
+        return false;
+    }
+    sensitive_key(k, true) || sensitive_fragment(k) || FORM_QUERY_KEY.is_match(k)
 }
 
 /// Redact a JSON value: sensitive keys lose their values, strings go through [`redact_str`].

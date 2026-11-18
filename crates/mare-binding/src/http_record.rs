@@ -223,11 +223,8 @@ fn redact_body(body: &[u8], content_type: Option<&str>) -> (String, bool) {
         let mut changed = false;
         let mut form = url::form_urlencoded::Serializer::new(String::new());
         for (key, value) in url::form_urlencoded::parse(body) {
-            // Keep the pre-existing text redactor's query-key rules too, without applying its
-            // whole-line cookie rule across subsequent form fields.
-            let probe = format!("?{key}=placeholder");
             let redacted_key = redact_str(&key);
-            let redacted_value = if sensitive_form_key(&key) || redact_str(&probe) != probe {
+            let redacted_value = if sensitive_form_key(&key) || redacted_key != key.as_ref() {
                 REDACTED.to_string()
             } else {
                 redact_str(&value)
@@ -633,6 +630,79 @@ mod tests {
         assert_eq!(fields.get("redirect_uri").map(String::as_str), Some("http://localhost:1455/auth/callback"));
     }
 
+    // Codex codex-rs/rmcp-client/src/ema_exchange_tests.rs:251-257 checks this exchange's token
+    // and both public type URNs; login/src/server.rs:1052-1057 also sends an ID-token exchange.
+    #[test]
+    fn an_oauth_token_exchange_form_keeps_token_types_without_credentials() {
+        let form = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("grant_type", "urn:ietf:params:oauth:grant-type:token-exchange")
+            .append_pair("subject_token", "subject-token-fixture-6712")
+            .append_pair("subject_token_type", "urn:ietf:params:oauth:token-type:refresh_token")
+            .append_pair("requested_token_type", "urn:ietf:params:oauth:token-type:id-jag")
+            .append_pair("subject_token_type_secret", "near-match-fixture-5834")
+            .append_pair("subject-token-type", "separator-variant-fixture-3791")
+            .finish();
+        let req = RequestSnapshot {
+            method: "POST".into(),
+            url: "https://auth.example.com/oauth/token".into(),
+            headers: vec![("Content-Type".into(), "application/x-www-form-urlencoded".into())],
+            body: Some(form.into_bytes()),
+        };
+        let it = interaction(&req, 200, Some("application/json"), &[(0, Bytes::from_static(b"{}"))], None).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("oauth-token-exchange.json");
+        append(&path, it, None).unwrap();
+        let written = std::fs::read_to_string(path).unwrap();
+        for secret in ["subject-token-fixture-6712", "near-match-fixture-5834", "separator-variant-fixture-3791"] {
+            assert!(!written.contains(secret), "cassette leaked {secret}: {written}");
+        }
+
+        let cassette: Value = serde_json::from_str(&written).unwrap();
+        let body = cassette["interactions"][0]["request"]["body"].as_str().unwrap();
+        let fields =
+            url::form_urlencoded::parse(body.as_bytes()).into_owned().collect::<std::collections::HashMap<_, _>>();
+        assert_eq!(fields.get("subject_token").map(String::as_str), Some(REDACTED));
+        assert_eq!(
+            fields.get("subject_token_type").map(String::as_str),
+            Some("urn:ietf:params:oauth:token-type:refresh_token")
+        );
+        assert_eq!(
+            fields.get("requested_token_type").map(String::as_str),
+            Some("urn:ietf:params:oauth:token-type:id-jag")
+        );
+        assert_eq!(fields.get("subject_token_type_secret").map(String::as_str), Some(REDACTED));
+        assert_eq!(fields.get("subject-token-type").map(String::as_str), Some(REDACTED));
+        assert_eq!(
+            fields.get("grant_type").map(String::as_str),
+            Some("urn:ietf:params:oauth:grant-type:token-exchange")
+        );
+    }
+
+    #[test]
+    fn oauth_token_type_form_values_still_use_text_redaction() {
+        let form = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("subject_token_type", "Bearer abcdefghijklmnop")
+            .append_pair("requested_token_type", "token=fixture-secret")
+            .finish();
+        let (body, changed) = redact_body(form.as_bytes(), Some("application/x-www-form-urlencoded"));
+        assert!(changed);
+        let fields =
+            url::form_urlencoded::parse(body.as_bytes()).into_owned().collect::<std::collections::HashMap<_, _>>();
+        assert_eq!(fields.get("subject_token_type").map(String::as_str), Some("Bearer [REDACTED]"));
+        assert_eq!(fields.get("requested_token_type").map(String::as_str), Some("token=[REDACTED]"));
+    }
+
+    #[test]
+    fn form_field_with_a_secret_in_its_name_masks_the_value() {
+        let form = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("Bearer abcdefghijklmnop", "fixture-secret")
+            .finish();
+        let (body, changed) = redact_body(form.as_bytes(), Some("application/x-www-form-urlencoded"));
+        assert!(changed);
+        let fields = url::form_urlencoded::parse(body.as_bytes()).into_owned().collect::<Vec<_>>();
+        assert_eq!(fields, vec![("Bearer [REDACTED]".into(), REDACTED.into())]);
+    }
+
     #[test]
     fn form_fields_use_the_shared_json_credential_rules() {
         let keys = [
@@ -658,6 +728,9 @@ mod tests {
             "signature",
             "sig",
             "custom_key",
+            "custom_auth",
+            "prefix&sig",
+            "signature=embedded",
         ];
         let mut serializer = url::form_urlencoded::Serializer::new(String::new());
         for (index, key) in keys.iter().enumerate() {
@@ -686,7 +759,17 @@ mod tests {
         assert!(fields.contains(&("note".into(), "Bearer [REDACTED]".into())));
 
         for key in keys {
-            if matches!(key, "code" | "code_verifier" | "signature" | "sig" | "custom_key") {
+            if matches!(
+                key,
+                "code"
+                    | "code_verifier"
+                    | "signature"
+                    | "sig"
+                    | "custom_key"
+                    | "custom_auth"
+                    | "prefix&sig"
+                    | "signature=embedded"
+            ) {
                 continue;
             }
             let mut object = serde_json::Map::new();
