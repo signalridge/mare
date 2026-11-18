@@ -4,6 +4,9 @@
 -- a one-line note says why and points at the read tool (pi file-processor, dsh file-reference).
 return {
 	name = "file-ref",
+	-- a native Cordis plugin (CK-3, §14); `policy` decides whether a referenced file may be read
+	cordis = true,
+	inject = { "policy" },
 	config_schema = {
 		max_bytes = { type = "integer", default = 100 * 1024, desc = "Byte cap per referenced file." },
 		max_total_bytes = {
@@ -116,12 +119,15 @@ return {
 				return true
 			end
 			local okp, verdict = pcall(function()
-				return ctx:policy("tool/before", {
-					id = "file-ref",
-					name = "read",
-					arguments = { path = target },
-					cwd = mare.cwd,
-				}, { side_effect = "read", read_only = true, unconfined = false })
+				return ctx.policy:decide(
+					"tool/before",
+					table.pack({
+						id = "file-ref",
+						name = "read",
+						arguments = { path = target },
+						cwd = mare.cwd,
+					}, { side_effect = "read", read_only = true, unconfined = false })
+				)
 			end)
 			if not okp or type(verdict) ~= "table" then
 				return false, tostring(verdict)
@@ -260,7 +266,7 @@ return {
 		end
 
 		-- attach referenced files' contents to the user message
-		ctx:on("input/transform", function(msg)
+		local function transform(msg)
 			local seen, attached = {}, {}
 			local unescape_peer = { quot = '"', apos = "'", lt = "<", gt = ">", amp = "&" }
 			local mention_only = msg.source == "peer"
@@ -306,6 +312,15 @@ return {
 			end
 			if #attached > 0 then
 				table.insert(msg.content, { type = "text", text = table.concat(attached, "\n\n") })
+			end
+			return msg
+		end
+		-- input/transform is a bus waterfall: a native listener takes part in its around form
+		-- (`next` last) and passes the transformed message on
+		ctx:on("input/transform", function(msg, next)
+			msg = transform(msg)
+			if type(next) == "function" then
+				return next(msg)
 			end
 			return msg
 		end)
