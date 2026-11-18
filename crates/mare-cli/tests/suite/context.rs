@@ -109,6 +109,24 @@ async fn skills_follow_the_agent_skills_spec_leniently() {
         let sent: String = eval(&h, "return A:messages()[1].content[1].text").await;
         assert!(!sent.contains("argument-hint") && sent.ends_with("42"), "{sent}");
 
+        // the skill commands follow the commands service: a new one (/reload commands) gets them
+        // again, though context (its optional dependent) does not restart
+        wait_until(WAIT_SECS, "the skill prompt's turn to end", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return not A:busy()").await }
+        })
+        .await;
+        h.kernel.reload(Some("commands")).await.unwrap();
+        global(&h, "CMD", h.service_table("commands").unwrap());
+        // context's follower registers them on the new service (reading the files may yield)
+        wait_until(WAIT_SECS, "/skill:<name> after /reload commands", || {
+            let h = h.clone();
+            async move {
+                eval::<bool>(&h, r#"return CMD:get("skill:full-spec") ~= nil and CMD:get("skills") ~= nil"#).await
+            }
+        })
+        .await;
+
         // `mare doctor` lists the problems and fails because skills were dropped
         let check: mlua::Value = eval(
             &h,
