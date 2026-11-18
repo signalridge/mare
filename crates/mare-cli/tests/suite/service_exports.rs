@@ -7,7 +7,7 @@ use serde_json::json;
 /// starts. `PROVIDE(name, impl, opts, parent?)` stores the spec (methods `function(self, caller, ...)`
 /// as before, `opts.contract`, an optional parent class) in `mare._specs` and re-applies that plugin
 /// (admission needs a running owner, which a plugin's apply has); it raises when nothing was
-/// published and returns the disposer (drop the spec, re-apply: the plugin's fibers go).
+/// published and returns the native service fiber's disposer.
 const SVC_LUA: &str = r#"
     function PROVIDE(name, impl, opts, parent)
         mare._specs = mare._specs or {}
@@ -20,15 +20,7 @@ const SVC_LUA: &str = r#"
             mare._specs[name] = nil
             error("provide refused: " .. name .. " :: " .. table.concat(kernel:problems(), " ; "), 0)
         end
-        return function()
-            -- idempotent, and an old disposer leaves a newer provider alone
-            if mare._specs[name] == spec then
-                mare._specs[name] = nil
-                kernel:reload("p-" .. name)
-                kernel:reload_barrier()
-            end
-            return true
-        end
+        return mare._handles[spec].dispose
     end
 "#;
 
@@ -42,7 +34,8 @@ fn svc_plugin_source(name: &str) -> String {
     Class.super.constructor(self, c, "{name}", spec.opts and {{ contract = spec.opts.contract }} or nil)
   end
   for k, v in pairs(spec.impl) do Class[k] = function(self, ...) return v(self, self.ctx, ...) end end
-  ctx:plugin(Class)
+  mare._handles = mare._handles or {{}}
+  mare._handles[spec] = ctx:plugin(Class)
 end }}"#
     )
 }
@@ -90,6 +83,8 @@ async fn service_exports_validate_arguments_results_and_exact_registration_dispo
                 end},{contract=echo_contract()})
             end
             REMOVE_OLD=provide('old:')
+            local old_handle = (mare._handles or {})[mare._specs['export-probe']]
+            assert(old_handle and rawequal(REMOVE_OLD, old_handle.dispose), 'the remover is not the native registration disposer')
             assert(RC:call_service('export-probe','echo',{text='one'})=='old:one')
             assert(not pcall(RC.call_service,RC,'export-probe','echo',{text=42}))
             assert(not pcall(RC.call_service,RC,'export-probe','echo',{text='one',unknown=true}))
@@ -99,11 +94,13 @@ async fn service_exports_validate_arguments_results_and_exact_registration_dispo
             assert(CALLS==1,'invalid or cancelled input reached the handler')
             -- the remover is the registration's effect disposer (SPEC 5.8.1, ck2-interface §14.x):
             -- idempotent — calling it again is no error and does nothing more — and the provider is
-            -- gone after the first call
-            REMOVE_OLD(); REMOVE_OLD()
+            -- gone after the first call. Native disposal is asynchronous (upstream Cordis yields a tick
+            -- before tearing down, fiber.lua:730; dsh awaits provider.dispose(),
+            -- loader-volatile-update.spec.ts:164): await the disposer (its `await`) before asserting
+            REMOVE_OLD(); REMOVE_OLD(); REMOVE_OLD:await()
             assert(not pcall(RC.call_service,RC,'export-probe','echo',{text='gone'}),'a removed provider still answers')
             REMOVE_NEW=provide('new:')
-            REMOVE_OLD()
+            REMOVE_OLD(); REMOVE_OLD:await()
             assert(RC:call_service('export-probe','echo',{text='two'})=='new:two','an old remover touched the new provider')
             assert(not pcall(PROVIDE,'bad-export',{echo=function()end},{contract={methods={
                 echo={doc='bad',expose='both',params={type='object',unknownKeyword=true},result={}}}}}))
