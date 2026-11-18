@@ -925,7 +925,6 @@ async fn a_cancelled_release_keeps_its_handles_for_the_retry() {
 /// replacement provider that overrides set_model but not select_model would leave restoration
 /// and tree navigation unconstrained: such a provider is refused at registration (API2c 8).
 #[tokio::test]
-#[ignore = "BUG: admission does not enforce `authorizes` for a replacement that inherits select_mode from a parent class (class methods are not checked by admission) — owner cordis-core"]
 async fn a_replacement_overriding_only_the_public_setter_is_refused() {
     // The admission rule llm's set_model / select_model rely on (`authorizes`: select_model performs
     // set_model, and restoration and tree navigation go through it): a provider defining the public
@@ -997,6 +996,46 @@ async fn views_of_withdrawn_registrations_are_collected() {
         assert!(same_proxy, "a kernel-held reader got a new view per registration");
         assert!(answers, "the reader's view does not reach the current registration");
         host.shutdown().await;
+    })
+    .await
+}
+
+/// The `authorizes` rule by class layer (CK-3 kernel contracts): the class that defines the public
+/// method must define a performer too, or a more derived one must. Refused: the public setter
+/// overridden with no performer anywhere. Admitted: both overridden in the subclass; both inherited
+/// together from the parent.
+#[tokio::test]
+async fn the_authorizes_rule_follows_the_class_that_overrides_the_setter() {
+    local(async {
+        let env = TestEnv::new().await;
+        svc_plugins(&env, &["setter-none", "setter-both", "setter-inherited"]);
+        let host = env.host().user_plugins().faux(json!([])).build().await;
+        expose(&host);
+        svc(&host).await;
+        let (none, both, inherited): (String, String, String) = eval(
+            &host,
+            r#"local contract = { contract = { methods = {
+                   set_mode = { doc = 'public setter', expose = 'both', params = { type = 'object', properties = {}, additionalProperties = false }, order = {}, result = { type = 'object' } },
+                   select_mode = { doc = 'performs set_mode', authorizes = 'set_mode', optional = true },
+               } } }
+               local function try(name, impl, parent)
+                 local ok, e = pcall(PROVIDE, name, impl, contract, parent)
+                 return ok and 'accepted' or tostring(e)
+               end
+               local Bare = require('cordis').class('SetterBare', mare.Service)
+               function Bare:set_mode() return {} end
+               local Full = require('cordis').class('SetterFull', mare.Service)
+               function Full:set_mode() return {} end
+               function Full:select_mode() return {} end
+               return try('setter-none', { set_mode = function() return {} end }, Bare),
+                 try('setter-both', { set_mode = function() return {} end, select_mode = function() return {} end }, Full),
+                 try('setter-inherited', {}, Full)"#,
+        )
+        .await;
+        host.shutdown().await;
+        assert!(none.contains("overrides `set_mode` without `select_mode`"), "no performer anywhere: {none}");
+        assert_eq!(both, "accepted", "both overridden in the subclass");
+        assert_eq!(inherited, "accepted", "both inherited from the parent");
     })
     .await
 }

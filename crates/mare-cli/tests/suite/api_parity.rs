@@ -462,7 +462,6 @@ async fn a_full_contract_refuses_methods_it_does_not_declare() {
 /// contract does not declare is refused through the service view for every caller, not only for
 /// work done for a peer.
 #[tokio::test]
-#[ignore = "BUG: mare.Service admission does not refuse a class method the full contract does not declare (class methods are not checked by admission: mare_kernel/service.lua constructor / contracts.admit look at the instance) — owner cordis-core"]
 async fn a_full_contract_refuses_a_class_method_it_does_not_declare() {
     local(async {
         let env = TestEnv::new().await;

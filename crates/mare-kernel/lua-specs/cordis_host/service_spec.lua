@@ -46,6 +46,8 @@ local function stubPrims(contracts)
 		end
 		return table.unpack(r, 2, r.n)
 	end
+	-- mare.Service hands its class to the kernel once (the admission walk's stop); nothing to do here
+	function prims.contracts.base() end
 	function prims.contracts.admit(name, value)
 		local c = contracts[name]
 		if not c then

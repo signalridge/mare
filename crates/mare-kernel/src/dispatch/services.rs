@@ -402,10 +402,50 @@ impl Kernel {
                     }
                 }
             }
+            // the provider's layers, most derived first: the table, then (a mare.Service) its class
+            // and the class's `super` chain up to mare.Service, or (a plain table) the prototype
+            // tables its `__index` chain names. A cordis class's `__index` is a function (its
+            // accessors), so the class chain is followed through `super`; it stops at mare.Service by
+            // identity (the table, rawequal), never by name. In a class layer the
+            // framework's own keys (`__*`, `new`, `is`, `constructor`) are not methods
+            let base: Option<Table> = self.lua().named_registry_value(super::contract_prims::SERVICE_BASE).ok();
+            let mut layers: Vec<(Table, bool)> = vec![(table.clone(), false)];
+            let class =
+                table.metatable().filter(|meta| meta.raw_get::<Option<Table>>("super").ok().flatten().is_some());
+            if let Some(class) = class {
+                let mut current = Some(class);
+                while let Some(layer) = current.take() {
+                    if base.as_ref().is_some_and(|base| base.to_pointer() == layer.to_pointer()) || layers.len() > 16 {
+                        break;
+                    }
+                    current = layer.raw_get::<Option<Table>>("super").ok().flatten();
+                    layers.push((layer, true));
+                }
+            } else {
+                let mut current =
+                    table.metatable().and_then(|meta| meta.raw_get::<Option<Table>>("__index").ok().flatten());
+                while let Some(layer) = current.take() {
+                    if layers.len() > 16 {
+                        break;
+                    }
+                    current =
+                        layer.metatable().and_then(|meta| meta.raw_get::<Option<Table>>("__index").ok().flatten());
+                    layers.push((layer, false));
+                }
+            }
+            // ... and a `_`-prefixed method is the provider's own helper (the private-name convention
+            // of SPEC 5.8.1), not public surface
+            let framework = |key: &str| key.starts_with('_') || matches!(key, "new" | "is" | "constructor");
+            // the depth of the most derived layer defining `key` as a function
+            let depth = |key: &str| {
+                layers.iter().position(|(layer, _)| matches!(layer.raw_get::<Value>(key), Ok(Value::Function(_))))
+            };
             // a method that performs another's operation (`authorizes`: select_model performs
             // set_model, and restoration and tree navigation use it) is where a provider puts its
-            // constraint: overriding the public one alone would leave those paths unconstrained
-            let own = |key: &str| matches!(table.raw_get::<Value>(key), Ok(Value::Function(_)));
+            // constraint: overriding the public one alone would leave those paths unconstrained.
+            // The layer that defines the public method must define a performer too, or a more
+            // derived one must: one inherited from a parent class does not see the override's
+            // constraint.
             let mut performers: std::collections::BTreeMap<&str, Vec<&str>> = Default::default();
             for (method, spec) in &contract.methods {
                 if let Some(public) = &spec.authorizes {
@@ -413,7 +453,8 @@ impl Kernel {
                 }
             }
             for (public, methods) in performers {
-                if own(public) && !methods.iter().any(|method| own(method)) {
+                let Some(at) = depth(public) else { continue };
+                if !methods.iter().any(|method| depth(method).is_some_and(|d| d <= at)) {
                     let list = methods.join("`, `");
                     return Err(mlua::Error::runtime(format!(
                         "service `{name}` overrides `{public}` without `{list}`: every `{public}` goes through them (restoration and tree navigation too), so a constraint belongs there"
@@ -424,22 +465,16 @@ impl Kernel {
             // either declared (lua/spi) or kept local to the provider (SPEC 5.8.1 part one)
             if contract.full {
                 let mut undeclared = BTreeSet::new();
-                // the table and the prototype tables its `__index` chain names (a function
-                // `__index` cannot be enumerated; the proxy still refuses undeclared keys)
-                let mut layer = Some(table.clone());
-                for _ in 0..16 {
-                    let Some(current) = layer.take() else { break };
-                    for pair in current.clone().pairs::<Value, Value>() {
+                for (layer, class) in &layers {
+                    for pair in layer.clone().pairs::<Value, Value>() {
                         let (key, value) = pair?;
                         if let (Value::String(key), Value::Function(_)) = (&key, &value) {
                             let key = key.to_string_lossy();
-                            if !contract.methods.contains_key(&key) {
+                            if !(*class && framework(&key)) && !contract.methods.contains_key(&key) {
                                 undeclared.insert(format!("`{key}`"));
                             }
                         }
                     }
-                    layer =
-                        current.metatable().and_then(|meta| meta.raw_get::<Option<Table>>("__index").ok().flatten());
                 }
                 if !undeclared.is_empty() {
                     let one = undeclared.len() == 1;

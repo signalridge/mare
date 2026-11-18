@@ -29,6 +29,9 @@ use mlua::{AnyUserData, Lua, Table, UserData, Value};
 use super::services::Admitted;
 use crate::{Kernel, KernelInner};
 
+/// The registry key of mare.Service's class table (`prims.contracts.base`).
+pub(crate) const SERVICE_BASE: &str = "mare.service_base";
+
 /// What `admit` admitted, for one `export`.
 struct Handle {
     owner: u64,
@@ -41,6 +44,9 @@ impl UserData for Handle {}
 pub(crate) fn contracts_prim(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> mlua::Result<Table> {
     let t = lua.create_table()?;
     let gone = || mlua::Error::runtime("kernel is gone");
+    // base(class): mare.Service's class table, once (service.lua): admission's walk over a
+    // provider's class chain stops at it, by identity
+    t.set("base", lua.create_function(|lua, class: Table| lua.set_named_registry_value(SERVICE_BASE, class))?)?;
     let k = kernel.clone();
     t.set(
         "admit",

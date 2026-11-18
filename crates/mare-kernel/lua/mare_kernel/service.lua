@@ -20,6 +20,7 @@ return function(prims)
 	local cordis = require("cordis")
 
 	local Service = cordis.class("mare.Service", cordis.Service)
+	prims.contracts.base(Service)
 
 	-- the wrapper of one declared method: session barrier, guard, owner switch, implementation,
 	-- result. A poisoned session refuses the method before anything runs (prims.barrier, the check

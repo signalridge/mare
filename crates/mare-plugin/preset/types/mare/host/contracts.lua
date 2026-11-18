@@ -9,6 +9,11 @@
 ---@class mare.host.Contracts
 local Contracts = {}
 
+--- mare.Service's class table, handed once by service.lua: admission's walk over a provider's class
+--- chain stops at it, by identity.
+---@param class table
+function Contracts.base(class) end
+
 --- Contract selection and admission for the running owner (`prims.owner.current()`): the declared
 --- contract, or the runtime one in `options.contract`, never replaced by a different one; the value
 --- implements every required method, optional ones are functions or absent, a full contract
