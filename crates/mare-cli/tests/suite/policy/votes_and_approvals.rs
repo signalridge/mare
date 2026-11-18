@@ -11,19 +11,20 @@ async fn policy_reasons_retain_each_ask_proposal_in_either_order() {
         let (first, second): (String, String) = eval(
             &h,
             r#"
-            local function add(event, kind)
-              C:on(event, function() return { decision = "ask", reason = "ask",
-                amendment = { kind = kind } } end)
-            end
-            add("test/ask-first", "marker")
-            add("test/ask-first", "other")
-            add("test/ask-last", "other")
-            add("test/ask-last", "marker")
-            local function kinds(event)
-              local v = C:policy(event, {})
+            -- tool/before folds several asks into one verdict (the permissions plugin's ask meets
+            -- other voters' asks there); each case's voters are disposed before the next
+            local policy = C.cordis:get("policy")
+            local function kinds(first, second)
+              local offs = {}
+              for _, kind in ipairs({ first, second }) do
+                offs[#offs + 1] = policy:voter("tool/before", function() return { decision = "ask", reason = "ask",
+                  amendment = { kind = kind } } end)
+              end
+              local v = policy:decide("tool/before", { {} })
+              for _, off in ipairs(offs) do off() end
               return v.amendment.kind .. ":" .. v.reasons[1].amendment.kind .. ":" .. v.reasons[2].amendment.kind
             end
-            return kinds("test/ask-first"), kinds("test/ask-last")"#,
+            return kinds("marker", "other"), kinds("other", "marker")"#,
         )
         .await;
         assert_eq!(first, "marker:marker:other");
@@ -423,11 +424,13 @@ async fn net_approval_needs_an_affirmative_vote_instead_of_an_observer() {
                C.cordis:get("policy"):voter("net/approval", function() return "deny" end)
                local denied = C.cordis:get("policy"):decide("net/approval", { {} }, { require_explicit_approval = true }).decision
                C.cordis:get("policy"):voter("tool/before", function() return nil end)
-               local custom_empty = C:policy_with("custom/approval", { require_explicit_approval = true }, {}).decision
-               C:on("custom/approval", function() return nil end)
-               local custom_observer = C:policy_with("custom/approval", { require_explicit_approval = true }, {}).decision
-               C:on("custom/approval", function() return "allow" end)
-               local custom_allow = C:policy_with("custom/approval", { require_explicit_approval = true }, {}).decision
+               -- the producer's option on a point whose fold is not affirmative: tool/approval-host,
+               -- which the product decides with require_explicit_approval (approvals/child.rs)
+               local custom_empty = C.cordis:get("policy"):decide("tool/approval-host", { {} }, { require_explicit_approval = true }).decision
+               C.cordis:get("policy"):voter("tool/approval-host", function() return nil end)
+               local custom_observer = C.cordis:get("policy"):decide("tool/approval-host", { {} }, { require_explicit_approval = true }).decision
+               C.cordis:get("policy"):voter("tool/approval-host", function() return "allow" end)
+               local custom_allow = C.cordis:get("policy"):decide("tool/approval-host", { {} }, { require_explicit_approval = true }).decision
                return empty, observer, approved, denied, C.cordis:get("policy"):decide("tool/before", { {} }).decision, custom_empty, custom_observer, custom_allow"#,
         )
         .await;

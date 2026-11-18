@@ -497,8 +497,15 @@ async fn nested_policy_categories_are_all_required_and_invalid_arrays_deny() {
             local denied=EXECUTE(call,{approve=function() error("organization category disabled") end})
             Q:set({mode="granular",categories={tool=true,sandbox=true,organization=true}})
             local allowed=EXECUTE(call,{approve=function() return {decision="allow"} end})
-            C:on("test/categories",function() return {decision="ask",categories={value="invalid"}} end)
-            local bad=C:policy("test/categories",{}).decision
+            -- a categories list that is not a string array is an invalid vote: deny (tool/before,
+            -- where the permissions plugin's asks carry `categories`); the control shows the
+            -- same call is not denied without it
+            local probe={name="categories_probe",arguments={}}
+            local control=C.cordis:get("policy"):decide("tool/before",{ probe }).decision
+            assert(control ~= "deny", "control: " .. tostring(control))
+            local off_bad=C.cordis:get("policy"):voter("tool/before",function() return {decision="ask",categories={value="invalid"}} end)
+            local bad=C.cordis:get("policy"):decide("tool/before",{ probe }).decision
+            off_bad()
             return denied.refused == true,not allowed.is_error,bad
         "#,
         )
