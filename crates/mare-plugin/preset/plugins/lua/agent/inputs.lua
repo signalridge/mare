@@ -165,8 +165,10 @@ return function(D)
 			if changed ~= false or operation ~= nil then
 				commit(q, {}, cancel, expected, operation)
 				did_commit = true
+				if changed ~= false then
+					enqueue_pub(snapshot())
+				end
 			end
-			enqueue_pub(snapshot())
 		end
 		if did_commit and on_commit then
 			on_commit()
@@ -229,14 +231,23 @@ return function(D)
 		return msg
 	end
 
+	--- Project queued input text and media metadata through the shared projection path.
+	local function project_entry_fields(text, images, image_markers)
+		return mare.projection.project(text),
+			array_copy(images and mare.projection.project(images)),
+			array_copy(image_markers and mare.projection.project(image_markers))
+	end
+
 	--- steer(text, opts?) / follow_up(text, opts?) — opts.images: image blocks
 	local function entry(text, opts)
+		local safe_text, safe_images, safe_markers =
+			project_entry_fields(text, opts and opts.images, opts and opts.image_markers)
 		return {
 			id = mare.crypto.random_hex(16),
-			text = mare.projection.project(text),
-			images = array_copy(opts and opts.images),
+			text = safe_text,
+			images = safe_images,
 			content = array_copy(opts and opts.content and mare.projection.project(opts.content)),
-			image_markers = array_copy(opts and opts.image_markers and mare.projection.project(opts.image_markers)),
+			image_markers = safe_markers,
 			source = opts and opts.source or nil,
 			peer_message = opts and opts.peer_message == true or nil,
 			custom_message = opts and opts.custom_message and mare.projection.project(copy(opts.custom_message)) or nil,
@@ -304,5 +315,6 @@ return function(D)
 		build_queued = build_queued,
 		note_message = note_message,
 		entry = entry,
+		project_entry_fields = project_entry_fields,
 	}
 end

@@ -2903,3 +2903,85 @@ async fn hard_cancelled_lua_task_emits_paired_cancelled_resolved() {
     })
     .await
 }
+
+/// `agent.edit_queued` must project `text`, `images`, and `image_markers` before entering
+/// `session/commit-ready` or `agent:queued()`, and no-op edits (`changed == false`) must not emit
+/// spurious `agent/queue` events.
+#[tokio::test]
+async fn edit_queued_projects_registered_values_before_commit_ready_and_noop_skips_queue_event() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().build().await;
+        expose(&h);
+        let raw: String = eval(
+            &h,
+            r#"
+            local secret = "EDIT_QUEUED_SECRET_47"
+            local kept = mare.projection.register(secret)
+            local commit_ready = {}
+            local queues = {}
+            C.cordis:get("policy"):voter("session/commit-ready", function(batch)
+                table.insert(commit_ready, mare.json.encode(batch))
+            end)
+            C.cordis:on("agent/queue", function(q)
+                table.insert(queues, mare.json.encode(q))
+            end)
+
+            assert(A:follow_up("initial queued item"))
+            local queued = A:queued()
+            assert(#queued.follow == 1)
+            local id = queued.follow[1].id
+            local commits_before_edit = #commit_ready
+            local queues_before_edit = #queues
+
+            local ok = A:edit_queued(
+                id,
+                "edited [marker " .. secret .. "] " .. secret,
+                { { type = "image", mime = "image/png", data = "ZGF0YQ==", metadata = { tag = secret } } },
+                { { text = "[marker " .. secret .. "]", offset = 7 } }
+            )
+            assert(ok == true)
+            local commits_after_edit = #commit_ready
+            local queues_after_edit = #queues
+
+            local missing_ok = A:edit_queued("missing-id", "noop")
+            assert(missing_ok == false)
+            local commits_after_noop = #commit_ready
+            local queues_after_noop = #queues
+
+            return mare.json.encode({
+                reference = kept.reference,
+                commits_before_edit = commits_before_edit,
+                commits_after_edit = commits_after_edit,
+                commits_after_noop = commits_after_noop,
+                queues_before_edit = queues_before_edit,
+                queues_after_edit = queues_after_edit,
+                queues_after_noop = queues_after_noop,
+                edit_commit = commit_ready[commits_after_edit] or "",
+                edit_queue = queues[queues_after_edit] or "",
+                snapshot = mare.json.encode(A:queued()),
+            })
+        "#,
+        )
+        .await;
+        let report: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        let reference = report["reference"].as_str().unwrap();
+        assert_eq!(report["commits_before_edit"].as_i64().unwrap(), 1);
+        assert_eq!(report["commits_after_edit"].as_i64().unwrap(), 2);
+        assert_eq!(report["commits_after_noop"].as_i64().unwrap(), 2);
+        assert_eq!(report["queues_before_edit"].as_i64().unwrap(), 1);
+        assert_eq!(report["queues_after_edit"].as_i64().unwrap(), 2);
+        for field in ["edit_commit", "edit_queue", "snapshot"] {
+            let body = report[field].as_str().unwrap();
+            assert!(!body.contains("EDIT_QUEUED_SECRET_47"), "raw secret leaked in {field}: {body}");
+            assert!(body.contains(reference), "projected reference missing in {field}: {body}");
+        }
+        assert_eq!(
+            report["queues_after_noop"].as_i64().unwrap(),
+            2,
+            "changed == false edit_queued must not emit agent/queue"
+        );
+        h.shutdown().await;
+    })
+    .await
+}

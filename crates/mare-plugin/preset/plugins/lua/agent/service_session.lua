@@ -175,8 +175,11 @@ return function(S)
 						if text == nil then
 							table.remove(q[kind], i)
 						else
-							-- Clear any stale prebuilt `content` blocks so `build_user` rebuilds from the edited text/images.
-							item.text, item.images, item.image_markers, item.content = text, images, image_markers, nil
+							-- Project edited fields along the same path as `entry` before `session/commit-ready`
+							-- or `queued()` observes them, and drop stale prebuilt `content`.
+							item.text, item.images, item.image_markers =
+								D.inputs.project_entry_fields(text, images, image_markers)
+							item.content = nil
 						end
 						return true
 					end
