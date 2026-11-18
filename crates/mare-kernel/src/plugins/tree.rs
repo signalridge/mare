@@ -87,6 +87,11 @@ impl Kernel {
 
     /// Whether plugin `name`'s fiber is ACTIVE in the tree.
     pub fn plugin_active(&self, name: &str) -> bool {
-        self.plugin_tree().is_ok_and(|rows| rows.iter().any(|r| r.id == name && r.refused.is_none() && r.active()))
+        self.plugin_tree().is_ok_and(|rows| Self::active_in(&rows, name))
+    }
+
+    /// [`Self::plugin_active`] over a tree snapshot the caller already took.
+    pub fn active_in(tree: &[PluginTreeRow], name: &str) -> bool {
+        tree.iter().any(|r| r.id == name && r.refused.is_none() && r.active())
     }
 }

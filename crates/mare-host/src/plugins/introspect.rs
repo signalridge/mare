@@ -26,16 +26,22 @@ pub(crate) fn install(host: &Arc<Host>, mare: &Table) -> mlua::Result<()> {
     })?;
     let weak = Arc::downgrade(host);
     let status = lua.create_function(move |lua, name: String| match weak.upgrade() {
-        Some(host) => status_row(lua, &host, &name, &host.failures()),
+        Some(host) => {
+            // one tree snapshot for the failures and the row (plugins read this on their events,
+            // also while a reload restarts them)
+            let tree = host.kernel.plugin_tree().unwrap_or_default();
+            status_row(lua, &host, &name, &host.failures_in(&tree), &tree)
+        }
         None => lua.create_table(),
     })?;
     let weak = Arc::downgrade(host);
     let list = lua.create_function(move |lua, ()| {
         let out = lua.create_table()?;
         if let Some(host) = weak.upgrade() {
-            let failed = host.failures();
+            let tree = host.kernel.plugin_tree().unwrap_or_default();
+            let failed = host.failures_in(&tree);
             for name in host.kernel.def_names() {
-                out.push(status_row(lua, &host, &name, &failed)?)?;
+                out.push(status_row(lua, &host, &name, &failed, &tree)?)?;
             }
         }
         Ok(out)
@@ -54,21 +60,28 @@ pub(crate) fn install(host: &Arc<Host>, mare: &Table) -> mlua::Result<()> {
 }
 
 /// Turned off explicitly by the current config (`enabled = false`) and not running.
-fn is_disabled_now(host: &Host, name: &str) -> bool {
-    !host.kernel.plugin_active(name) && disabled(&host.kernel.config(), name)
+fn is_disabled_now(host: &Host, name: &str, active: bool) -> bool {
+    !active && disabled(&host.kernel.config(), name)
 }
 
 /// `mare.PluginStatus` of plugin `name`: {name, defined, active, disabled, origin?, overrides?,
 /// provide, tags, wires, sources, failure?}; `sources` lists every read definition of the name. An unknown name is `defined = false`; `tags` and `wires`
 /// also come from a definition turned off by the config.
-fn status_row(lua: &Lua, host: &Host, name: &str, failed: &[PluginFailure]) -> mlua::Result<Table> {
+fn status_row(
+    lua: &Lua,
+    host: &Host,
+    name: &str,
+    failed: &[PluginFailure],
+    tree: &[mare_kernel::PluginTreeRow],
+) -> mlua::Result<Table> {
     let k = &host.kernel;
     let t = lua.create_table()?;
     t.set("name", name)?;
     let def = k.def(name);
     t.set("defined", def.is_some())?;
-    t.set("active", k.plugin_active(name))?;
-    t.set("disabled", is_disabled_now(host, name))?;
+    let active = mare_kernel::Kernel::active_in(tree, name);
+    t.set("active", active)?;
+    t.set("disabled", is_disabled_now(host, name, active))?;
     if let Some(d) = &def {
         t.set("origin", d.source.origin.as_str())?;
         if let Some(o) = d.replaced {

@@ -87,7 +87,7 @@ struct ServiceEntry {
     value: Value,
     contract: ServiceContract,
     lifetime: tokio_util::sync::CancellationToken,
-    exports: Option<dispatch::service_rpc::ServiceExports>,
+    exports: Option<std::rc::Rc<dispatch::service_rpc::ServiceExports>>,
     /// backend runs outside local confinement (a remote provider)
     unconfined: bool,
     /// contract methods the provider implements, read once at registration with the same
@@ -110,6 +110,10 @@ struct CtxState {
 #[derive(Default)]
 struct State {
     next_id: u64,
+    /// service name -> the contract its exports were last derived for and that derivation: a
+    /// provider of the same contract (every reload re-provides every service) shares it instead
+    /// of compiling its schemas and adapters again (the guards are stateless)
+    derived: HashMap<String, (ServiceContract, std::rc::Rc<dispatch::service_rpc::ServiceExports>)>,
     defs: Vec<PluginDef>,
     /// `/reload config`: the definitions [`Kernel::prepare_changed_defs`] replaced, until the
     /// rows are applied — one whose new definition fails runs on its previous one again

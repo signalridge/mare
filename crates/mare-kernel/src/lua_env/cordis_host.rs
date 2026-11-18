@@ -250,6 +250,17 @@ fn kernel_prims(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> mlua::Result
         })?,
     )?;
     let k = kernel.clone();
+    let k_row = kernel.clone();
+    // plugin_row(name) -> plugin `name`'s position in plugins() (definition order), 0 if none: the
+    // definitions alone, no tree read (the tools registry asks once per registration)
+    t.set(
+        "plugin_row",
+        lua.create_function(move |_, name: String| {
+            Ok(Kernel::from_weak(&k_row)
+                .and_then(|k| k.st().defs.iter().position(|d| d.name == name))
+                .map_or(0, |i| i + 1))
+        })?,
+    )?;
     // plugins() -> { {name, origin, active, overrides?}, ... } in definition order
     t.set(
         "plugins",

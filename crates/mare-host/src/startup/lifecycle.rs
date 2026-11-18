@@ -230,7 +230,10 @@ impl Host {
         let t_plugins = std::time::Instant::now();
         kernel.start().await.context("starting plugins")?;
         mare_shared::profile::record("plugins (all)", t_plugins.elapsed());
-        for f in failures.iter().chain(plugin_failures::start_failures(&kernel).iter()) {
+        for f in failures
+            .iter()
+            .chain(plugin_failures::start_failures(&kernel, &kernel.plugin_tree().unwrap_or_default()).iter())
+        {
             tracing::warn!("{}", f.notice());
         }
         for n in pkg_notices {

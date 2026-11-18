@@ -81,12 +81,7 @@ return function(prims, Service)
 	end
 
 	function Kernel:plugin_row(name)
-		for i, p in ipairs(k.plugins()) do
-			if p.name == name then
-				return i
-			end
-		end
-		return 0
+		return k.plugin_row(name)
 	end
 
 	function Kernel:is_builtin(name)

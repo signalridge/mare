@@ -91,6 +91,46 @@ fn json_caller(host: &mare_host::Host) {
     global(host, "RC", caller);
 }
 
+/// A provider's exports are derived once per contract and shared by the next provider of the same
+/// contract (every reload re-provides every service): a provider of the same name under another
+/// contract gets its own derivation, so its schema, not the earlier one, checks the calls.
+#[tokio::test]
+async fn a_new_contract_under_a_name_is_derived_again() {
+    local(async {
+        let env = TestEnv::new().await;
+        svc_plugins(&env, &["derive-probe"]);
+        let host = env.host().user_plugins().faux(json!([])).build().await;
+        expose(&host);
+        svc(&host).await;
+        json_caller(&host);
+        exec(
+            &host,
+            r#"
+            local function provide(kind)
+                return PROVIDE('derive-probe', {f = function(_, _, x) return type(x) end}, {contract = {methods = {
+                    f = {doc = 'f', expose = 'both', order = {'x'}, result = {type = 'string'},
+                        params = {type = 'object', properties = {x = {type = kind}}, required = {'x'},
+                            additionalProperties = false}}}}})
+            end
+            local remove = provide('string')
+            assert(RC:call_service('derive-probe', 'f', {x = 'a'}) == 'string')
+            assert(not pcall(RC.call_service, RC, 'derive-probe', 'f', {x = 1}))
+            remove()
+            remove = provide('number')
+            assert(RC:call_service('derive-probe', 'f', {x = 1}) == 'number', 'the earlier contract still checks the calls')
+            assert(not pcall(RC.call_service, RC, 'derive-probe', 'f', {x = 'a'}))
+            remove()
+            remove = provide('number')
+            assert(RC:call_service('derive-probe', 'f', {x = 2}) == 'number')
+            remove()
+        "#,
+        )
+        .await;
+        host.shutdown().await;
+    })
+    .await
+}
+
 #[tokio::test]
 async fn service_exports_validate_arguments_results_and_exact_registration_disposal() {
     local(async {

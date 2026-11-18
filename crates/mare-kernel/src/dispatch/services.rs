@@ -9,7 +9,7 @@ use crate::{Kernel, Origin, ServiceContract, ServiceEntry};
 /// A value admitted under its contract, not registered yet ([`Kernel::admit_service`]).
 pub(crate) struct Admitted {
     contract: ServiceContract,
-    exports: Option<super::service_rpc::ServiceExports>,
+    exports: Option<std::rc::Rc<super::service_rpc::ServiceExports>>,
     unconfined: bool,
     implemented: BTreeSet<String>,
 }
@@ -185,7 +185,7 @@ impl Kernel {
                 return Err(mlua::Error::runtime(message));
             }
         };
-        let exports = super::service_rpc::ServiceExports::derive(self.lua(), name, &contract)?;
+        let exports = self.derived_exports(name, &contract)?;
         // Table::get performs Lua indexing, including __index. Do not hold the kernel lock:
         // an __index function may call back into the kernel.
         let validate = || -> mlua::Result<BTreeSet<String>> {
@@ -315,6 +315,25 @@ impl Kernel {
         };
         self.contract_problem(&plugin, name, None);
         Ok(Admitted { contract, exports, unconfined: options.unconfined, implemented })
+    }
+
+    /// [`super::service_rpc::ServiceExports::derive`] once per contract of a service name.
+    fn derived_exports(
+        &self,
+        name: &str,
+        contract: &ServiceContract,
+    ) -> mlua::Result<Option<std::rc::Rc<super::service_rpc::ServiceExports>>> {
+        if let Some((derived_for, exports)) = self.st().derived.get(name)
+            && derived_for == contract
+        {
+            return Ok(Some(exports.clone()));
+        }
+        let Some(exports) = super::service_rpc::ServiceExports::derive(self.lua(), name, contract)? else {
+            return Ok(None);
+        };
+        let exports = std::rc::Rc::new(exports);
+        self.st().derived.insert(name.to_string(), (contract.clone(), exports.clone()));
+        Ok(Some(exports))
     }
 
     /// The registry half: `name` is provided by `ctx` with what [`Kernel::admit_service`] admitted.

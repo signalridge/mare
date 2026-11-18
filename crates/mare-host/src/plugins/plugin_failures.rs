@@ -182,19 +182,16 @@ pub(crate) fn error_location(error: &str) -> (Option<&str>, Option<u32>, &str) {
 /// The plugins that are defined but not active — after startup or after any reload — with the
 /// phase that failed ("start": a missing dependency, "setup": `apply`) and their latest error
 /// from the kernel's problems. Computed when asked, so it always matches the running plugins.
-pub(crate) fn start_failures(kernel: &Kernel) -> Vec<PluginFailure> {
+pub(crate) fn start_failures(kernel: &Kernel, tree: &[mare_kernel::PluginTreeRow]) -> Vec<PluginFailure> {
     let problems = kernel.problems();
     let mut out = vec![];
-    // one tree snapshot for the statuses and what each waits for (a dump per plugin made a reload
-    // spend most of its time here)
-    let tree = kernel.plugin_tree().unwrap_or_default();
-    for (name, _, _) in kernel.plugin_status_in(&tree).into_iter().filter(|(_, _, active)| !active) {
+    for (name, _, _) in kernel.plugin_status_in(tree).into_iter().filter(|(_, _, active)| !active) {
         let prefix = format!("plugin {name} ");
         let error = match problems.iter().rev().find_map(|p| p.strip_prefix(&prefix)) {
             Some(recorded) => recorded.to_string(),
             // a PENDING plugin waits for a service it injects (#8: not started, not failed) — also
             // after a reload, which records no problem for it: name what it waits for, as startup does
-            None => match Kernel::missing_in(&tree, &name).as_slice() {
+            None => match Kernel::missing_in(tree, &name).as_slice() {
                 [] => "failed: unknown error".to_string(),
                 missing => format!(
                     "not started: required service {} is not available",
@@ -313,7 +310,7 @@ pub(crate) fn running_def(kernel: &Kernel, src: &mare_kernel::PluginSource) -> O
 /// notice (blocking or not), one that kept or got back its previous definition as the first
 /// line of the kernel's report.
 pub(crate) fn reload_notices(kernel: &Kernel, report_failures: &[String]) -> Vec<String> {
-    let inactive = start_failures(kernel);
+    let inactive = start_failures(kernel, &kernel.plugin_tree().unwrap_or_default());
     let mut out: Vec<String> = report_failures
         .iter()
         .filter(|f| !inactive.iter().any(|i| f.starts_with(&format!("plugin {} ", i.plugin))))

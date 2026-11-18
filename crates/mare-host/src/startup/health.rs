@@ -24,8 +24,13 @@ impl Host {
     /// Every failure that counts now: the recorded config files and definitions, and the
     /// defined plugins that aren't active (after startup or any reload).
     pub(crate) fn failures(&self) -> Vec<PluginFailure> {
+        self.failures_in(&self.kernel.plugin_tree().unwrap_or_default())
+    }
+
+    /// [`Self::failures`] over a plugin tree snapshot the caller already took.
+    pub(crate) fn failures_in(&self, tree: &[mare_kernel::PluginTreeRow]) -> Vec<PluginFailure> {
         let mut out = self.plugin_failures.borrow().clone();
-        out.extend(plugin_failures::start_failures(&self.kernel));
+        out.extend(plugin_failures::start_failures(&self.kernel, tree));
         out
     }
 
