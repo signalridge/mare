@@ -18,6 +18,7 @@
 -- `owner` (mare-fix). boot.lua builds the class once: `require("mare_kernel.service")(prims)`.
 return function(prims)
 	local cordis = require("cordis")
+	local calls = require("mare_kernel.calls")
 
 	local Service = cordis.class("mare.Service", cordis.Service)
 	prims.contracts.base(Service)
@@ -25,18 +26,44 @@ return function(prims)
 	-- the wrapper of one declared method: session barrier, guard, owner switch, implementation,
 	-- result. A poisoned session refuses the method before anything runs (prims.barrier, the check
 	-- the kernel's proxies run: agent / session / tools, diagnostics allowed)
-	local function guarded(guard, owner, impl, method, name)
+	-- `live`: this instance's provision ({ alive }); a reference kept past its withdrawal is refused
+	-- (`unavailable`, as a withdrawn pinned view), even once the same class is provided again.
+	-- `registration`: what the method registers is an effect on the caller's fiber, so a caller
+	-- whose context has gone away is refused before the provider runs (`inactive_ctx`, M7-1 A4)
+	local function guarded(guard, owner, impl, method, name, live, registration)
+		local function refuse_stale(svc)
+			if registration then
+				local fiber = calls.caller_fiber(svc.ctx)
+				if fiber and calls.inactive(fiber) then
+					error(
+						calls.coded("inactive_ctx", ("%s.%s: the caller's context was disposed"):format(name, method)),
+						3
+					)
+				end
+			end
+			if not live.alive then
+				error(
+					calls.coded(
+						"unavailable",
+						("service `%s` was withdrawn; this view is no longer valid"):format(name)
+					),
+					3
+				)
+			end
+		end
 		if guard == nil and owner == nil then
-			-- a name-only contract's method: the barrier, then the implementation as it is (its
-			-- results and errors unchanged)
+			-- a name-only contract's method: the barrier and the stale-reference refusals, then the
+			-- implementation as it is (its results and errors unchanged)
 			return function(svc, ...)
 				prims.barrier(name, method)
+				refuse_stale(svc)
 				return impl(svc, ...)
 			end
 		end
 		guard = guard or {}
 		return function(svc, ...)
 			prims.barrier(name, method)
+			refuse_stale(svc)
 			if guard.enter then
 				local err = guard.enter(...)
 				if err ~= nil then
@@ -79,20 +106,40 @@ return function(prims)
 		-- a name-only contract's methods get the session barrier only: no typed guard and no owner
 		-- switch (they run in their caller's context, as they did before they were wrapped)
 		local switch = prims.contracts.full(handle) and owner or nil
+		local live = { alive = true }
+		local registers = {}
+		for _, method in ipairs(prims.contracts.registrations(handle)) do
+			registers[method] = true
+		end
 		for _, method in ipairs(prims.contracts.methods(handle)) do
 			local impl = self[method]
 			if type(impl) == "function" then
-				rawset(
-					self,
-					method,
-					(guarded(prims.contracts.method_guard(handle, method), switch, impl, method, name))
-				)
+				local guard = prims.contracts.method_guard(handle, method)
+				rawset(self, method, (guarded(guard, switch, impl, method, name, live, registers[method])))
+			end
+		end
+		-- a remote-only method is not Lua API: it answers the JSON export path only
+		for _, method in ipairs(prims.contracts.remote_methods(handle)) do
+			local impl = self[method]
+			if type(impl) == "function" then
+				rawset(self, method, function(svc, ...)
+					if not prims.contracts.exporting() then
+						error(calls.coded("method_not_found", ("%s.%s is remote only"):format(name, method)), 2)
+					end
+					return impl(svc, ...)
+				end)
 			end
 		end
 		Service.super.constructor(self, ctx, name)
 		ctx:effect(function()
+			-- live while exported. Cordis may run this effect again before the previous run's
+			-- cleanup has run: only the cleanup of the current run ends the provision
 			local seq = prims.contracts.export(handle, self)
+			live.alive, live.seq = true, seq
 			return function()
+				if live.seq == seq then
+					live.alive = false
+				end
 				prims.contracts.withdraw(owner, seq)
 			end
 		end, "mare.Service export " .. name)

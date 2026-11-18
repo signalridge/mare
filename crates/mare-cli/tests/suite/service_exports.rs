@@ -297,7 +297,6 @@ async fn lua_proxies_registrations_and_results_follow_the_contract() {
 /// It was part of lua_proxies_registrations_and_results_follow_the_contract; on a native
 /// mare.Service the class method is reachable from Lua.
 #[tokio::test]
-#[ignore = "BUG: a native mare.Service's remote-only method is callable from Lua (mare_kernel/service.lua constructor guards only the methods the contract lists for Lua callers) — owner cordis-core"]
 async fn remote_only_methods_are_not_lua_api() {
     local(async {
         let env = TestEnv::new().await;
@@ -305,13 +304,16 @@ async fn remote_only_methods_are_not_lua_api() {
         let host = env.host().user_plugins().faux(json!([])).build().await;
         expose(&host);
         svc(&host).await;
+        json_caller(&host);
         exec(
             &host,
             r#"
-            PROVIDE('remote-probe', { remote = function() return {} end },
+            PROVIDE('remote-probe', { remote = function() return { from = 'remote' } end },
                 { contract = { methods = { remote = { doc = 'r', expose = 'remote', result = { type = 'object' } } } } })
             local probe = C.cordis:get('remote-probe')
-            assert(not pcall(probe.remote, probe), 'remote-only methods are not Lua API')
+            local ok, e = pcall(probe.remote, probe)
+            assert(not ok and e.code == 'method_not_found', 'remote-only methods are not Lua API: ' .. tostring(e))
+            assert(RC:call_service('remote-probe', 'remote', {}).from == 'remote', 'the JSON export path still calls it')
         "#,
         )
         .await;
@@ -1126,7 +1128,6 @@ async fn optional_methods_exist_for_lua_and_json_alike() {
 /// A registration's reference belongs to it: once withdrawn it stays refused, even when the same
 /// implementation is provided again (terra api2 r4 #4).
 #[tokio::test]
-#[ignore = "BUG: a reference to a withdrawn native mare.Service stays callable after the same impl is provided again (the instance is not guarded once its fiber is disposed) — owner cordis-core"]
 async fn a_withdrawn_registrations_reference_stays_refused_when_the_impl_is_provided_again() {
     local(async {
         let env = TestEnv::new().await;

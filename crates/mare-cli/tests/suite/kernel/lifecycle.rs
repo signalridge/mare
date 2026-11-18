@@ -19,8 +19,12 @@ async fn dispose_reclaims_everything_inner() {
         k.problems()
     );
     let lua = k.lua().clone();
-    let count = || -> i64 { lua.load("return _G.__reg:count()").eval().unwrap() };
-    lua.globals().set("__reg", k.service("test-registry").unwrap()).unwrap();
+    // the provider as it is now: a reference kept across a restart of its fiber is refused
+    // (`unavailable`), so each count reads the current one
+    let count = || -> i64 {
+        lua.globals().set("__reg", k.service("test-registry").unwrap()).unwrap();
+        lua.load("return _G.__reg:count()").eval().unwrap()
+    };
     assert_eq!(count(), 2);
 
     // events: emit / bail / waterfall
@@ -57,7 +61,6 @@ async fn dispose_reclaims_everything_inner() {
     k.sync_defs(defs).await;
     k.reload(None).await.unwrap();
     assert!(crate::common::plugin_active(&k, "consumer"), "{:?}", k.problems());
-    lua.globals().set("__reg", k.service("test-registry").unwrap()).unwrap();
     assert_eq!(count(), 2);
     k.shutdown().await;
     assert_eq!(listeners(), 0);

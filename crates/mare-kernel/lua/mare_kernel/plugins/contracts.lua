@@ -10,8 +10,7 @@
 -- the same value, nothing hooks `internal/get`. Unloading the provider withdraws all three.
 local cordis = require("cordis")
 local symbols = require("cordis.symbols")
-
-local UNLOADING, DISPOSED = 5, 4
+local calls = require("mare_kernel.calls")
 
 local ContractsService = cordis.class("ContractsService", cordis.Service)
 
@@ -23,24 +22,7 @@ function ContractsService:constructor(ctx, config)
 	mare.contracts = { permitted = contracts.permitted, validate = contracts.validate }
 end
 
-local ERROR = {
-	__tostring = function(e)
-		return e.code .. ": " .. e.message
-	end,
-}
-
--- the caller's fiber, when the caller is a plugin context (legacy compat ctx or a cordis ctx)
-local function caller_fiber(caller)
-	if type(caller) ~= "table" then
-		return nil
-	end
-	local ctx = rawget(caller, "cordis") or (cordis.Context.is(caller) and caller) or nil
-	return ctx and ctx.fiber, ctx
-end
-
-local function inactive(fiber)
-	return fiber.uid == nil or fiber.state == UNLOADING or fiber.state == DISPOSED
-end
+local ERROR, caller_fiber, inactive = calls.ERROR, calls.caller_fiber, calls.inactive
 
 -- `method` of the guarded view, for a registration method: the caller must be active before the
 -- provider runs (M7-1 A4), the provider's disposer becomes an effect on the caller's fiber (released

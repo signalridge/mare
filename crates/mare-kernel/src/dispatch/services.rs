@@ -36,6 +36,20 @@ impl Admitted {
             .collect()
     }
 
+    /// The methods a full contract exposes to remote callers only: not Lua API (a Lua caller is
+    /// refused; the JSON export path calls them, [`super::service_rpc::exporting`]).
+    pub(crate) fn remote_methods(&self) -> Vec<String> {
+        if !self.contract.full {
+            return vec![];
+        }
+        self.contract
+            .methods
+            .iter()
+            .filter(|(_, spec)| spec.expose == super::contracts::Expose::Remote)
+            .map(|(name, _)| name.clone())
+            .collect()
+    }
+
     /// The per-method guard the proxy prelude uses (`service_rpc.rs` `guard()`): `typed`,
     /// `registration`, `enter(...)`, `leave(packed)`, `fail(err)`. None for a name-only contract.
     pub(crate) fn method_guard(&self, method: &str) -> Option<Table> {

@@ -207,7 +207,6 @@ end }"#;
 /// tied it to the caller; an explicit release is not released again; a proxy kept past its
 /// owner's end is refused (`inactive_ctx`) before the provider runs.
 #[tokio::test]
-#[ignore = "BUG: a stale native service proxy returns internal instead of inactive_ctx — owner cordis-core"]
 async fn a_callers_registrations_are_its_own_and_end_with_it() {
     local(async {
         let env = TestEnv::new().await;

@@ -60,6 +60,16 @@ local function stubPrims(contracts)
 		end
 		return { name = name, contract = c }
 	end
+	-- no registration or remote-only methods in these specs; nothing calls through the JSON path
+	function prims.contracts.registrations()
+		return {}
+	end
+	function prims.contracts.remote_methods()
+		return {}
+	end
+	function prims.contracts.exporting()
+		return false
+	end
 	function prims.contracts.methods(handle)
 		return handle.contract.methods
 	end

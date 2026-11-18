@@ -92,6 +92,20 @@ pub(crate) fn contracts_prim(lua: &Lua, kernel: std::sync::Weak<KernelInner>) ->
             lua.create_sequence_from(admitted.lua_methods())
         })?,
     )?;
+    // remote_methods(handle): the methods a Lua caller is refused (expose = "remote")
+    t.set(
+        "remote_methods",
+        lua.create_function(move |lua, handle: AnyUserData| {
+            let handle = handle.borrow::<Handle>()?;
+            let admitted = handle.admitted.borrow();
+            let admitted = admitted
+                .as_ref()
+                .ok_or_else(|| mlua::Error::runtime("prims.contracts.remote_methods: already exported"))?;
+            lua.create_sequence_from(admitted.remote_methods())
+        })?,
+    )?;
+    // exporting(): whether a JSON export is calling the method that runs now
+    t.set("exporting", lua.create_function(|_, ()| Ok(super::service_rpc::exporting()))?)?;
     t.set(
         "method_guard",
         lua.create_function(move |_, (handle, method): (AnyUserData, String)| {

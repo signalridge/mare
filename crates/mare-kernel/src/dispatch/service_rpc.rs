@@ -8,6 +8,17 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{Kernel, ServiceContract};
 
+tokio::task_local! {
+    /// Set while a JSON export runs its method (Kernel::call_service_export): a mare.Service's
+    /// remote-only method answers only then (service.lua; a Lua caller is refused).
+    static EXPORT_CALL: ();
+}
+
+/// Whether the running work is a JSON export's method call ([`EXPORT_CALL`]).
+pub(crate) fn exporting() -> bool {
+    EXPORT_CALL.try_with(|_| ()).is_ok()
+}
+
 pub use super::contracts::SERVICE_SCHEMA_MAX_BYTES;
 
 #[derive(Clone)]
@@ -428,7 +439,7 @@ impl Kernel {
             _ = cancel.cancelled() => return Err(ServiceCallError::Cancelled),
             _ = caller_cancel.cancelled() => return Err(ServiceCallError::CallerDisposed),
             _ = provider_cancel.cancelled() => return Err(ServiceCallError::Unavailable),
-            result = mare_shared::lua::call_async::<(bool, Value)>(self.lua(), &definition.invoke, (bind,definition.handler,implementation,caller_argument,arguments)) => result?,
+            result = EXPORT_CALL.scope((), mare_shared::lua::call_async::<(bool, Value)>(self.lua(), &definition.invoke, (bind,definition.handler,implementation,caller_argument,arguments))) => result?,
         };
         let result = match result {
             (true, value) => value,
