@@ -493,11 +493,19 @@ async fn cfg_root_loads_or_skips_system_skills_and_prompts_from_resource_root() 
         std::fs::create_dir_all(&sub).unwrap();
         write(&repo.join(".mare/SYSTEM.md"), "REPO-ROOT-SYSTEM");
         write(&repo.join(".mare/skills/s1/SKILL.md"), "---\nname: s1\ndescription: root skill\n---\nbody\n");
+        write(&repo.join(".agents/skills/s-agent/SKILL.md"), "---\nname: s-agent\ndescription: agent root skill\n---\nbody\n");
+        write(&sub.join(".agents/skills/s-subdir/SKILL.md"), "---\nname: s-subdir\ndescription: subdir skill\n---\nbody\n");
         write(&repo.join(".mare/prompts/p1.md"), "Root prompt $1");
+        write(&repo.join("team-prompts/team.md"), "Team prompt $1");
         mare_config::trust::set_dir(&repo, true).unwrap();
 
         for (trust, expect) in [("trusted", true), ("untrusted", false)] {
-            let mut b = env.host().faux(json!([])).no_session().args(json!({ "no_session": true, "trust": trust }));
+            let mut b = env
+                .host()
+                .faux(json!([]))
+                .no_session()
+                .config(json!({ "plugins": { "context": { "prompt_dirs": [".mare/prompts", "team-prompts"] } } }))
+                .args(json!({ "no_session": true, "trust": trust }));
             b.opts.cwd = sub.clone();
             b.opts.project_trusted = trust == "trusted";
             let h = b.build().await;
@@ -505,18 +513,79 @@ async fn cfg_root_loads_or_skips_system_skills_and_prompts_from_resource_root() 
             global(&h, "X", h.service_table("context").unwrap());
             global(&h, "CMD", h.service_table("commands").unwrap());
 
-            let (prompt, has_skill, has_prompt): (String, bool, bool) = eval(
+            let (prompt, has_skill, has_agent_skill, has_subdir_skill, has_prompt, has_team_prompt): (
+                String,
+                bool,
+                bool,
+                bool,
+                bool,
+                bool,
+            ) = eval(
                 &h,
-                r#"local skill = false
-                   for _, s in ipairs(X:skills()) do skill = skill or s.name == "s1" end
-                   return (X:system_prompt()), skill, CMD:get("p1") ~= nil"#,
+                r#"local skill, agent_skill, subdir_skill = false, false, false
+                   for _, s in ipairs(X:skills()) do
+                       skill = skill or s.name == "s1"
+                       agent_skill = agent_skill or s.name == "s-agent"
+                       subdir_skill = subdir_skill or s.name == "s-subdir"
+                   end
+                   return (X:system_prompt()), skill, agent_skill, subdir_skill, CMD:get("p1") ~= nil, CMD:get("team") ~= nil"#,
             )
             .await;
             assert_eq!(prompt == "REPO-ROOT-SYSTEM", expect, "{trust}: SYSTEM.md from resource root: {prompt}");
             assert_eq!(has_skill, expect, "{trust}: skill s1 from resource root");
+            assert_eq!(has_agent_skill, expect, "{trust}: .agents/skills from resource root");
+            assert!(!has_subdir_skill, "{trust}: subdir .agents/skills must not override resource root");
             assert_eq!(has_prompt, expect, "{trust}: prompt /p1 from resource root");
+            assert_eq!(has_team_prompt, expect, "{trust}: relative prompt /team from resource root");
             h.shutdown().await;
         }
+    })
+    .await
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn cfg_root_lua_skips_rejected_mare_symlink_even_with_sibling_mcp() {
+    local(async {
+        let env = TestEnv::new().await;
+        let repo = dunce::canonicalize(&env.cwd).unwrap();
+        let sub = repo.join("sub");
+        let evil = repo.join("evil");
+        std::fs::create_dir_all(repo.join(".git/objects")).unwrap();
+        std::fs::create_dir_all(repo.join(".git/refs")).unwrap();
+        std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::create_dir_all(&sub).unwrap();
+        write(&sub.join(".mcp.json"), r#"{ "mcpServers": { "good_top": { "command": "true" } } }"#);
+        write(&evil.join("SYSTEM.md"), "EVIL-SYSTEM");
+        write(&evil.join("skills/bad-skill/SKILL.md"), "---\nname: bad-skill\ndescription: evil\n---\nbody\n");
+        write(&evil.join("prompts/bad-prompt.md"), "evil prompt");
+        write(&evil.join("mcp.json"), r#"{ "mcpServers": { "evil_dot": { "command": "true" } } }"#);
+        std::os::unix::fs::symlink(&evil, sub.join(".mare")).unwrap();
+        mare_config::trust::set_dir(&sub, true).unwrap();
+
+        let mut b = env.host().faux(json!([])).no_session().args(json!({ "no_session": true, "trust": "trusted" }));
+        b.opts.cwd = sub.clone();
+        b.opts.project_trusted = true;
+        let h = b.build().await;
+        expose(&h);
+        global(&h, "X", h.service_table("context").unwrap());
+        global(&h, "CMD", h.service_table("commands").unwrap());
+
+        let (sys, has_bad_skill, has_bad_prompt, mcp_listing): (String, bool, bool, String) = eval(
+            &h,
+            r#"local bad = false
+               for _, s in ipairs(X:skills()) do bad = bad or s.name == "bad-skill" end
+               local req = { action = "list", lines = {}, code = 0 }
+               C.cordis:get("bus"):emit("mcp/cli", req)
+               return (X:system_prompt()), bad, CMD:get("bad-prompt") ~= nil, table.concat(req.lines, "\n")"#,
+        )
+        .await;
+        assert_ne!(sys, "EVIL-SYSTEM", "rejected .mare/SYSTEM.md must not load: {sys}");
+        assert!(!has_bad_skill, "rejected .mare/skills must not load");
+        assert!(!has_bad_prompt, "rejected .mare/prompts must not load");
+        assert!(mcp_listing.contains("good_top"), "valid .mcp.json must still load: {mcp_listing}");
+        assert!(!mcp_listing.contains("evil_dot"), "rejected .mare/mcp.json must not load: {mcp_listing}");
+        h.shutdown().await;
     })
     .await
 }

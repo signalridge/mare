@@ -65,7 +65,7 @@ return function(D)
 		end
 		for _, d in ipairs(dirs) do
 			local dir = d.dir
-			local project = not d.package and not dir:match("^~") and not dir:match("^/") and not dir:match("^%a:[/\\]")
+			local project = not d.package and lib.is_project_relative(dir)
 			if not project or mare.trusted then
 				local root = d.package and mare.fs.resolve(dir) or lib.resolve_project_dir(dir)
 				for _, e in ipairs(root and mare.fs.list(root) or {}) do

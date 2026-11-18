@@ -314,14 +314,19 @@ function M.estimate_messages(msgs) end
 ---@return boolean
 function M.session_usage_stale(session, ev) end
 
+--- True when `path` is project-relative (not `~...`, `/...`, or a Windows drive `X:\`/`X:/`).
+---@param path string
+---@return boolean
+function M.is_project_relative(path) end
+
 --- Resolve `rel` inside `mare.project.root`, or nil when there is no resource root or when
 --- `rel` targets a rejected `.mare` symlink.
 ---@param rel string
 ---@return string|nil
 function M.project_file(rel) end
 
---- Resolve a directory option entry: `.mare/...` resolves inside `mare.project.root` (or nil),
---- while other entries resolve via `mare.fs.resolve`.
+--- Resolve a directory option entry: project-relative entries resolve inside `mare.project.root`
+--- (or nil), while `~` and absolute entries resolve via `mare.fs.resolve`.
 ---@param entry string
 ---@return string|nil
 function M.resolve_project_dir(entry) end

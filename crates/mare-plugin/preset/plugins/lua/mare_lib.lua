@@ -1336,6 +1336,20 @@ function M.ordered()
 	return list
 end
 
+--- True when `path` is project-relative (not `~...`, `/...`, `\\...` on Windows, or a drive path `X:\`/`X:/`).
+function M.is_project_relative(path)
+	if type(path) ~= "string" or path == "" then
+		return false
+	end
+	if path:match("^~") or path:match("^/") or path:match("^%a:[/\\]") then
+		return false
+	end
+	if mare.os == "windows" and path:match("^\\") then
+		return false
+	end
+	return true
+end
+
 local function mare_dir_rejected(root)
 	if mare.project and mare.project.rejected then
 		for _, r in ipairs(mare.project.rejected) do
@@ -1354,19 +1368,20 @@ function M.project_file(rel)
 	if type(root) ~= "string" or root == "" or type(rel) ~= "string" or rel == "" then
 		return nil
 	end
-	if (rel == ".mare" or rel:match("^%.mare[/\\]")) and mare_dir_rejected(root) then
+	local norm = rel:gsub("^%.[/\\]", "")
+	if (norm == ".mare" or norm:match("^%.mare[/\\]")) and mare_dir_rejected(root) then
 		return nil
 	end
 	return root .. "/" .. rel
 end
 
---- Resolve a directory option entry: `.mare/...` resolves inside `mare.project.root`
---- (or nil when no root / rejected `.mare`), while all other entries resolve via `mare.fs.resolve`.
+--- Resolve a directory option entry: project-relative entries resolve inside `mare.project.root`
+--- (or nil when no root / rejected `.mare`), while `~`/absolute entries resolve via `mare.fs.resolve`.
 function M.resolve_project_dir(entry)
 	if type(entry) ~= "string" or entry == "" then
 		return nil
 	end
-	if entry == ".mare" or entry:match("^%.mare[/\\]") then
+	if M.is_project_relative(entry) then
 		return M.project_file(entry)
 	end
 	return mare.fs.resolve(entry)

@@ -1,6 +1,7 @@
 -- Structured increments share the ordinary frozen tool/policy/approval pipeline.
 return function(D)
 	local E, P = D.escalation, D.P
+	local lib = require("mare_lib")
 	local function clean(inc)
 		for _, kind in ipairs({ "read", "write", "network" }) do
 			if type(inc[kind]) == "table" then
@@ -34,8 +35,7 @@ return function(D)
 					assert(type(path) == "string" and path:match("%S"), "permission entries must be nonempty strings")
 					local resolved = path
 					if kind ~= "network" then
-						local rooted = path:match("^/") or (mare.os == "windows" and path:match("^[/\\]"))
-						if cwd and not rooted and not path:match("^%a:[/\\]") and not path:match("^~") then
+						if cwd and lib.is_project_relative(path) then
 							path = cwd .. "/" .. path
 						end
 						resolved = mare.fs.resolve(path)

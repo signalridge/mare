@@ -27,8 +27,7 @@ return function(D)
 	local function skill_roots()
 		local out = {}
 		for _, dir in ipairs(cfg.skill_dirs or {}) do
-			-- absolute on every platform: `~`, `/` and a Windows drive (`C:\`, `C:/`), as in slash.lua
-			local project = not dir:match("^~") and not dir:match("^/") and not dir:match("^%a:[/\\]")
+			local project = lib.is_project_relative(dir)
 			local root = lib.resolve_project_dir(dir)
 			if root then
 				out[#out + 1] = { root = root, project = project }
