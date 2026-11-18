@@ -196,16 +196,19 @@ pub(crate) async fn resume_error(host: &Host) -> Option<String> {
     }
 }
 
-/// Whether a public event goes to the `--json` stream (`--stream-deltas` includes ignorable
+const DELTA_EVENTS: &[&str] =
+    &["agent/stream", "agent/message-update", "agent/tool-update", "realtime/audio-delta", "realtime/transcript-delta"];
+
+/// Whether a public event goes to the `--json` stream (`--stream-deltas` includes streaming
 /// delta events; plain `--json` is item level per Codex `exec --json` / Claude Code).
 pub(crate) fn json_event(name: &str, extra: &[String], stream_deltas: bool) -> bool {
-    headless::is_public_with(name, extra) && (stream_deltas || !mare_protocol::event_registry::is_ignorable(name))
+    headless::is_public_with(name, extra) && (stream_deltas || !DELTA_EVENTS.contains(&name))
 }
 
-/// These selected records define the transcript/result projection; best-effort events may be
-/// omitted only with an ordered Lagged marker.
+/// These selected records define the transcript/result projection; delivery policy comes from the
+/// protocol event registry.
 fn required_event(name: &str) -> bool {
-    matches!(name, "agent/stream" | "agent/message" | "agent/tool-result" | "agent/turn-end" | "agent/end")
+    mare_protocol::event_registry::delivery_of(name) == Some(mare_protocol::event_registry::EventDelivery::Required)
 }
 
 /// The deadline covers output acknowledgement and final draining as well as agent work.
@@ -286,9 +289,15 @@ impl HeadlessRunState {
     ) -> Result<()> {
         let selected = record.selected;
         let ev = match record.record {
-            mare_kernel::HeadlessRecord::Lagged { skipped } => {
+            mare_kernel::HeadlessRecord::Lagged { from_seq, to_seq } => {
                 if self.json {
-                    write_line(output, "lagged", serde_json::to_value(headless::Lagged { skipped })?).await;
+                    write_line(output, "lagged", serde_json::to_value(headless::Lagged { from_seq, to_seq })?).await;
+                }
+                return Ok(());
+            }
+            mare_kernel::HeadlessRecord::Dropped { count } => {
+                if self.json {
+                    write_line(output, "dropped", serde_json::to_value(headless::Dropped { count })?).await;
                 }
                 return Ok(());
             }
@@ -334,12 +343,12 @@ impl HeadlessRunState {
             }
         }
         if self.json && selected {
-            if matches!(ev.name.as_str(), "session" | "turn.failed" | "settled" | "lagged") {
+            if matches!(ev.name.as_str(), "session" | "turn.failed" | "settled" | "lagged" | "dropped") {
                 anyhow::bail!("plugin event {} conflicts with a headless lifecycle record", ev.name);
             }
             mare_protocol::events::validate_builtin(&ev.name, &ev.payload)
                 .map_err(|e| anyhow::anyhow!("invalid built-in event {}: {e}", ev.name))?;
-            write_line(output, &ev.name, ev.payload).await;
+            write_out(output, &serde_json::to_string(&ev.to_wire())?).await;
         }
         Ok(())
     }
@@ -374,30 +383,25 @@ fn setup_tap(
     host: &Host,
     json: bool,
     stream_deltas: bool,
-) -> (mare_kernel::HeadlessTapHandle, tokio::sync::mpsc::Receiver<mare_kernel::HeadlessEvent>) {
-    let (tx, rx) = tokio::sync::mpsc::channel(mare_kernel::TAP_CAPACITY);
+) -> (mare_kernel::HeadlessTapHandle, mare_kernel::HeadlessCursor) {
     // Even text mode observes approvals and usage; JSON mode also selects its public events.
     let filter_extra = public_extra(host);
-    let tap = host.kernel.add_headless_tap(
-        tx,
-        Arc::new(move |name| {
-            let output = json && json_event(name, &filter_extra, stream_deltas);
-            let tracking = matches!(name, "approval/resolved" | "usage/changed");
-            let cache = name == "agent/message";
-            (output || tracking || cache).then_some(mare_kernel::HeadlessSelection {
-                selected: output,
-                required: tracking || (output && required_event(name)),
-            })
-        }),
-    );
-    (tap, rx)
+    host.kernel.open_headless_cursor(Arc::new(move |name| {
+        let output = json && json_event(name, &filter_extra, stream_deltas);
+        let tracking = matches!(name, "approval/resolved" | "usage/changed");
+        let cache = name == "agent/message";
+        (output || tracking || cache).then_some(mare_kernel::HeadlessSelection {
+            selected: output,
+            required: tracking || (output && required_event(name)),
+        })
+    }))
 }
 
 async fn run_turn_loop(
     host: &Arc<Host>,
     prompt: String,
     output_schema: Option<serde_json::Value>,
-    rx: &mut tokio::sync::mpsc::Receiver<mare_kernel::HeadlessEvent>,
+    rx: &mut mare_kernel::HeadlessCursor,
     tap_failure: &mut tokio::sync::watch::Receiver<Option<String>>,
     state: &mut HeadlessRunState,
     output: &crate::headless_output::Output,
@@ -493,7 +497,7 @@ async fn run_turn_loop(
 
 async fn drain_abort(
     mut abort_done: tokio::sync::oneshot::Receiver<()>,
-    rx: &mut tokio::sync::mpsc::Receiver<mare_kernel::HeadlessEvent>,
+    rx: &mut mare_kernel::HeadlessCursor,
     tap_failure: &mut tokio::sync::watch::Receiver<Option<String>>,
     state: &mut HeadlessRunState,
     output: &crate::headless_output::Output,
@@ -534,12 +538,12 @@ async fn drain_abort(
 }
 
 async fn drain_ready(
-    rx: &mut tokio::sync::mpsc::Receiver<mare_kernel::HeadlessEvent>,
+    rx: &mut mare_kernel::HeadlessCursor,
     state: &mut HeadlessRunState,
     output: &crate::headless_output::Output,
     res: &mut Result<Value>,
 ) {
-    while let Ok(record) = rx.try_recv() {
+    while let Some(record) = rx.try_recv() {
         if let Err(error) = state.handle_record(output, record).await {
             *res = Err(error);
             rx.close();
@@ -550,7 +554,7 @@ async fn drain_ready(
 
 async fn drain_shutdown(
     host: Arc<Host>,
-    rx: &mut tokio::sync::mpsc::Receiver<mare_kernel::HeadlessEvent>,
+    rx: &mut mare_kernel::HeadlessCursor,
     tap_failure: &mut tokio::sync::watch::Receiver<Option<String>>,
     state: &mut HeadlessRunState,
     output: &crate::headless_output::Output,
@@ -595,7 +599,7 @@ async fn drain_shutdown(
 
 async fn drain_flush_lagged(
     tap: &mare_kernel::HeadlessTapHandle,
-    rx: &mut tokio::sync::mpsc::Receiver<mare_kernel::HeadlessEvent>,
+    rx: &mut mare_kernel::HeadlessCursor,
     tap_failure: &mut tokio::sync::watch::Receiver<Option<String>>,
     state: &mut HeadlessRunState,
     output: &crate::headless_output::Output,

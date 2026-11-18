@@ -326,7 +326,8 @@ impl Host {
             .ok()
             .flatten()
             .and_then(|info| info.get::<Option<String>>("id").ok().flatten());
-        mare_binding::peers::session_cell(host.lua()).set(id);
+        mare_binding::peers::session_cell(host.lua()).set(id.clone());
+        host.kernel.set_session_identity(id);
         host.forward_child_events();
         // The interactive TUI emits app/ready itself *after* its first frame, so session restore
         // (-c / -r) and other app/ready work never delay the input box (SPEC §3.2.1).

@@ -55,7 +55,7 @@ pub struct EventDefinition {
 }
 
 impl EventDefinition {
-    /// Materialize this static declaration into an `events.list` entry with `$ref` expanded.
+    /// Materialize this static declaration into an `events.list` entry.
     pub fn to_info(&self) -> EventInfo {
         EventInfo {
             name: self.name.to_string(),
@@ -195,9 +195,10 @@ macro_rules! protocol_events {
 }
 
 protocol_events! {
+    // Lifecycle boundaries & non-delta agent items: Required (`ignorable: false, retain: false`, SPEC §5.8.3).
     "agent/start" => AgentStart(events::AgentStart) {
         mode: Emit,
-        delivery: Lossy, // delivery 由 api-m4-1 按 SPEC 5.8.3 重定
+        delivery: Required,
         ignorable: false,
         retain: false,
         on_error: Continue,
@@ -206,7 +207,7 @@ protocol_events! {
     },
     "agent/turn-start" => TurnStart(events::TurnStart) {
         mode: Emit,
-        delivery: Lossy, // delivery 由 api-m4-1 按 SPEC 5.8.3 重定
+        delivery: Required,
         ignorable: false,
         retain: false,
         on_error: Continue,
@@ -224,7 +225,7 @@ protocol_events! {
     },
     "agent/message-start" => MessageStart(events::MessageStart) {
         mode: Emit,
-        delivery: Lossy, // delivery 由 api-m4-1 按 SPEC 5.8.3 重定
+        delivery: Required,
         ignorable: false,
         retain: false,
         on_error: Continue,
@@ -242,7 +243,7 @@ protocol_events! {
     },
     "agent/message" => Message(events::Message) {
         mode: Emit,
-        delivery: Lossy, // delivery 由 api-m4-1 按 SPEC 5.8.3 重定
+        delivery: Required,
         ignorable: false,
         retain: false,
         on_error: Continue,
@@ -251,7 +252,7 @@ protocol_events! {
     },
     "agent/message-end" => MessageEnd(events::MessageEnd) {
         mode: Emit,
-        delivery: Lossy, // delivery 由 api-m4-1 按 SPEC 5.8.3 重定
+        delivery: Required,
         ignorable: false,
         retain: false,
         on_error: Continue,
@@ -260,7 +261,7 @@ protocol_events! {
     },
     "agent/tool-start" => ToolStart(events::ToolStart) {
         mode: Emit,
-        delivery: Lossy, // delivery 由 api-m4-1 按 SPEC 5.8.3 重定
+        delivery: Required,
         ignorable: false,
         retain: false,
         on_error: Continue,
@@ -278,7 +279,7 @@ protocol_events! {
     },
     "agent/tool-end" => ToolEnd(events::ToolEnd) {
         mode: Emit,
-        delivery: Lossy, // delivery 由 api-m4-1 按 SPEC 5.8.3 重定
+        delivery: Required,
         ignorable: false,
         retain: false,
         on_error: Continue,
@@ -287,7 +288,7 @@ protocol_events! {
     },
     "agent/tool-result" => ToolResult(events::ToolResult) {
         mode: Emit,
-        delivery: Lossy, // delivery 由 api-m4-1 按 SPEC 5.8.3 重定
+        delivery: Required,
         ignorable: false,
         retain: false,
         on_error: Continue,
@@ -310,7 +311,7 @@ protocol_events! {
     },
     "agent/end" => AgentEnd(events::AgentEnd) {
         mode: Emit,
-        delivery: Lossy, // delivery 由 api-m4-1 按 SPEC 5.8.3 重定
+        delivery: Required,
         ignorable: false,
         retain: false,
         on_error: Continue,
@@ -319,7 +320,7 @@ protocol_events! {
     },
     "agent/error" => AgentError(events::AgentError) {
         mode: Emit,
-        delivery: Lossy, // delivery 由 api-m4-1 按 SPEC 5.8.3 重定
+        delivery: Required,
         ignorable: false,
         retain: false,
         on_error: Continue,
@@ -328,17 +329,18 @@ protocol_events! {
     },
     "agent/request-error" => RequestError(events::RequestError) {
         mode: Emit,
-        delivery: Lossy, // delivery 由 api-m4-1 按 SPEC 5.8.3 重定
+        delivery: Required,
         ignorable: false,
         retain: false,
         on_error: Continue,
         doc: "Model request error emitted before retry or failure.",
         example: json!({"error": "bad", "kind": "provider"}),
     },
+    // Advisory UI/diagnostic notices: unknown clients may skip (`ignorable: true`) and bursts drop under pressure (`Lossy`).
     "agent/notice" => Notice(events::Notice) {
         mode: Emit,
-        delivery: Lossy, // delivery 由 api-m4-1 按 SPEC 5.8.3 重定
-        ignorable: false,
+        delivery: Lossy,
+        ignorable: true,
         retain: false,
         on_error: Continue,
         doc: "Informational or warning notice from the agent.",
@@ -347,7 +349,7 @@ protocol_events! {
     },
     "agent/steer" => Steer(events::Steer) {
         mode: Emit,
-        delivery: Lossy, // delivery 由 api-m4-1 按 SPEC 5.8.3 重定
+        delivery: Required,
         ignorable: false,
         retain: false,
         on_error: Continue,
@@ -356,7 +358,7 @@ protocol_events! {
     },
     "agent/child-start" => AgentChildStart(events::AgentChildStart) {
         mode: Emit,
-        delivery: Lossy, // delivery 由 api-m4-1 按 SPEC 5.8.3 重定
+        delivery: Required,
         ignorable: false,
         retain: false,
         on_error: Continue,
@@ -366,7 +368,7 @@ protocol_events! {
     },
     "agent/child-end" => AgentChildEnd(events::AgentChildEnd) {
         mode: Emit,
-        delivery: Lossy, // delivery 由 api-m4-1 按 SPEC 5.8.3 重定
+        delivery: Required,
         ignorable: false,
         retain: false,
         on_error: Continue,
@@ -399,16 +401,17 @@ protocol_events! {
     },
     "llm/retry" => Retry(events::Retry) {
         mode: Emit,
-        delivery: Lossy, // delivery 由 api-m4-1 按 SPEC 5.8.3 重定
+        delivery: Required,
         ignorable: false,
         retain: false,
         on_error: Continue,
         doc: "Model request retry scheduled after a transient failure.",
         example: json!({"attempt": 1, "delay_ms": 100.0, "error": "rate", "reset": false}),
     },
+    // Compaction boundaries & summaries: low-rate non-delta events, promoted to Required (`ignorable: false`).
     "compact/start" => CompactStart(events::CompactStart) {
         mode: Emit,
-        delivery: Lossy, // delivery 由 api-m4-1 按 SPEC 5.8.3 重定
+        delivery: Required,
         ignorable: false,
         retain: false,
         on_error: Continue,
@@ -417,7 +420,7 @@ protocol_events! {
     },
     "compact/pruned" => CompactPruned(events::CompactPruned) {
         mode: Emit,
-        delivery: Lossy, // delivery 由 api-m4-1 按 SPEC 5.8.3 重定
+        delivery: Required,
         ignorable: false,
         retain: false,
         on_error: Continue,
@@ -426,7 +429,7 @@ protocol_events! {
     },
     "compact/offloaded" => CompactOffloaded(events::CompactOffloaded) {
         mode: Emit,
-        delivery: Lossy, // delivery 由 api-m4-1 按 SPEC 5.8.3 重定
+        delivery: Required,
         ignorable: false,
         retain: false,
         on_error: Continue,
@@ -435,7 +438,7 @@ protocol_events! {
     },
     "compact/stage" => CompactStage(events::CompactStage) {
         mode: Emit,
-        delivery: Lossy, // delivery 由 api-m4-1 按 SPEC 5.8.3 重定
+        delivery: Required,
         ignorable: false,
         retain: false,
         on_error: Continue,
@@ -444,7 +447,7 @@ protocol_events! {
     },
     "compact/end" => CompactEnd(events::CompactEnd) {
         mode: Emit,
-        delivery: Lossy, // delivery 由 api-m4-1 按 SPEC 5.8.3 重定
+        delivery: Required,
         ignorable: false,
         retain: false,
         on_error: Continue,
@@ -453,7 +456,7 @@ protocol_events! {
     },
     "compact/after" => CompactAfter(events::CompactAfter) {
         mode: Emit,
-        delivery: Lossy, // delivery 由 api-m4-1 按 SPEC 5.8.3 重定
+        delivery: Required,
         ignorable: false,
         retain: false,
         on_error: Continue,
@@ -462,7 +465,7 @@ protocol_events! {
     },
     "compact/stalled" => CompactStalled(events::CompactStalled) {
         mode: Emit,
-        delivery: Lossy, // delivery 由 api-m4-1 按 SPEC 5.8.3 重定
+        delivery: Required,
         ignorable: false,
         retain: false,
         on_error: Continue,
@@ -516,7 +519,7 @@ protocol_events! {
     },
     "approval/review-result" => ApprovalReviewResult(events::ApprovalReviewResult) {
         mode: Emit,
-        delivery: Lossy, // delivery 由 api-m4-1 按 SPEC 5.8.3 重定
+        delivery: Required,
         ignorable: false,
         retain: false,
         on_error: Continue,
@@ -611,7 +614,7 @@ protocol_events! {
     },
     "ui/card" => UiCard(events::UiCard) {
         mode: Emit,
-        delivery: Lossy,
+        delivery: Required,
         ignorable: false,
         retain: false,
         on_error: Continue,
@@ -714,35 +717,69 @@ mod tests {
                 def.name
             );
             let example = (def.example)();
-            events::validate_builtin(def.name, &example)
-                .unwrap_or_else(|e| panic!("{} example must pass validate_builtin: {e}", def.name));
-            schema::validate_schema_at(&data_schema, "#", &example)
-                .unwrap_or_else(|e| panic!("{} example must validate against its data_schema: {e}", def.name));
-            schema::validate_schema_at(&info.data_schema, "#", &example)
-                .unwrap_or_else(|e| panic!("{} example must validate against expanded data_schema: {e}", def.name));
-            let envelope = json!({ "type": def.name, "data": example });
-            for pointer in ["#/notifications/event", "#/headless/line", "#/headless/builtinEvent"] {
-                schema::validate_schema_at(&catalog, pointer, &envelope)
-                    .unwrap_or_else(|e| panic!("{} example failed {pointer}: {e}", def.name));
+            assert!(
+                events::validate_builtin(def.name, &example).is_ok(),
+                "{} example must pass validate_builtin",
+                def.name
+            );
+            assert!(
+                schema::validate_schema_at(&data_schema, "#", &example).is_ok(),
+                "{} example must validate against its data_schema",
+                def.name
+            );
+            assert!(
+                schema::validate_schema_at(&info.data_schema, "#", &example).is_ok(),
+                "{} example must validate against expanded data_schema",
+                def.name
+            );
+            let envelope = json!({ "type": def.name, "seq": 1, "data": example });
+            for pointer in ["#/notifications/event", "#/headless/line"] {
+                assert!(
+                    schema::validate_schema_at(&catalog, pointer, &envelope).is_ok(),
+                    "{} example failed {pointer}",
+                    def.name
+                );
+            }
+            let builtin = json!({ "type": def.name, "data": (def.example)() });
+            assert!(
+                schema::validate_schema_at(&catalog, "#/headless/builtinEvent", &builtin).is_ok(),
+                "{} example failed #/headless/builtinEvent",
+                def.name
+            );
+            assert!(contains_schema_keyword(&json!({"$ref": "#/$defs/X"}), "$ref"));
+            // SPEC §5.8.3: `lossy` is only permitted when `retain` or `ignorable` is true.
+            if def.delivery == EventDelivery::Lossy {
+                assert!(
+                    def.retain || def.ignorable,
+                    "{} violates SPEC §5.8.3: Lossy requires retain or ignorable",
+                    def.name
+                );
             }
             let expected_delivery = if matches!(
                 def.name,
-                "agent/turn-end"
-                    | "approval/requested"
-                    | "approval/resolved"
-                    | "session/changed"
-                    | "session/entry"
-                    | "interaction/requested"
-                    | "interaction/resolved"
+                "agent/stream"
+                    | "agent/message-update"
+                    | "agent/tool-update"
+                    | "agent/notice"
+                    | "jobs/changed"
+                    | "status/changed"
+                    | "permission/changed"
+                    | "approval/changed"
+                    | "model/changed"
+                    | "usage/changed"
+                    | "web/providers-changed"
+                    | "ui/print"
             ) {
-                EventDelivery::Required
-            } else {
                 EventDelivery::Lossy
+            } else {
+                EventDelivery::Required
             };
             assert_eq!(def.delivery, expected_delivery, "{} delivery mismatch", def.name);
             assert_eq!(delivery_of(def.name), Some(expected_delivery));
-            let expected_ignorable =
-                matches!(def.name, "agent/stream" | "agent/message-update" | "agent/tool-update" | "ui/print");
+            let expected_ignorable = matches!(
+                def.name,
+                "agent/stream" | "agent/message-update" | "agent/tool-update" | "agent/notice" | "ui/print"
+            );
             assert_eq!(def.ignorable, expected_ignorable, "{} ignorable mismatch", def.name);
             assert_eq!(is_ignorable(def.name), expected_ignorable);
         }
@@ -767,7 +804,7 @@ mod tests {
 
         let card = find("ui/card").expect("ui/card must be registered");
         assert_eq!(card.mode, EventMode::Emit);
-        assert_eq!(card.delivery, EventDelivery::Lossy);
+        assert_eq!(card.delivery, EventDelivery::Required);
         assert!(!card.ignorable);
     }
 }

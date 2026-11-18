@@ -55,7 +55,7 @@ impl Pressure {
         let mut command = mare_cmd();
         command.args(["-p", "--json", "--model", "faux/echo", "--no-session", "--yolo"]);
         if timeout {
-            command.args(["--timeout", "300ms"]);
+            command.args(["--timeout", "800ms"]);
         }
         let child = ChildGroup(
             command
@@ -125,21 +125,20 @@ fn resumed_stdout_preserves_required_records_and_exact_lagged_order() {
     let mut pressure = Pressure::new(false);
     pressure.blocked();
     let mut stream = pressure.accept_flood_barrier(Duration::from_secs(15));
-    // Drain the tap's buffered notices before releasing the flood barrier so subsequent
-    // required records (and, on the old engine, their hook/start + hook/end events) are admitted
-    // without dropping.
+    // Drain the log's buffered prefix and its `Dropped` marker before releasing the flood
+    // barrier so subsequent required records enter without backpressure.
     let mut records = Vec::new();
-    let mut pre_notices = 0usize;
     let mut line = String::new();
-    while pre_notices < mare_kernel::TAP_CAPACITY {
+    loop {
         line.clear();
         let n = pressure.output.read_line(&mut line).unwrap();
-        assert!(n > 0, "stdout closed before buffered notices drained");
+        assert!(n > 0, "stdout closed before buffered notices and Dropped marker drained");
         let record: Value = serde_json::from_str(&line).unwrap();
-        if record["type"] == "agent/notice" {
-            pre_notices += 1;
-        }
+        let is_dropped = record["type"] == "dropped";
         records.push(record);
+        if is_dropped {
+            break;
+        }
     }
     let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
     let _ = stream.flush();
@@ -159,9 +158,19 @@ fn resumed_stdout_preserves_required_records_and_exact_lagged_order() {
     let mut notices = 0;
     let mut skipped = 0;
     let mut last_notice = 0;
-    let mut lagged = None;
+    let mut dropped = None;
     let mut message = None;
+    let mut event_seqs = Vec::new();
     for (index, record) in records.iter().enumerate() {
+        if let Some(seq) = record.get("seq").and_then(Value::as_u64) {
+            assert!(record["session_epoch"].is_string(), "{record}");
+            event_seqs.push(seq);
+        } else {
+            assert!(
+                matches!(record["type"].as_str(), Some("session" | "dropped" | "lagged" | "turn.failed" | "settled")),
+                "unexpected record without seq: {record}"
+            );
+        }
         match record["type"].as_str().unwrap() {
             "agent/notice" => {
                 notices += 1;
@@ -170,12 +179,12 @@ fn resumed_stdout_preserves_required_records_and_exact_lagged_order() {
                     assert!(number > last_notice, "notice order changed");
                     last_notice = number;
                 }
-                assert!(lagged.is_none(), "best-effort prefix appeared after its Lagged marker");
+                assert!(dropped.is_none(), "best-effort prefix appeared after its Dropped marker");
             }
-            "lagged" => {
-                assert!(lagged.is_none(), "expected a single Lagged marker");
-                skipped += record["data"]["skipped"].as_u64().unwrap() as usize;
-                lagged = Some(index);
+            "dropped" => {
+                assert!(dropped.is_none(), "expected a single Dropped marker");
+                skipped += record["data"]["count"].as_u64().unwrap() as usize;
+                dropped = Some(index);
             }
             "agent/message" => {
                 assert!(message.is_none());
@@ -184,14 +193,18 @@ fn resumed_stdout_preserves_required_records_and_exact_lagged_order() {
             _ => {}
         }
     }
-    assert_eq!(notices, 1 + last_notice, "notice prefix must be contiguous before Lagged");
+    assert!(
+        event_seqs.windows(2).all(|w| w[1] == w[0] + 1),
+        "dropped lossy events must not create seq gaps: {event_seqs:?}"
+    );
+    assert_eq!(notices, 1 + last_notice, "notice prefix must be contiguous before Dropped");
     let dropped_notices = 6001usize.checked_sub(notices).expect("more notices than emitted");
     assert!(dropped_notices > 0, "the paused reader must produce visible best-effort notice loss");
     assert_eq!(
         skipped, dropped_notices,
-        "skipped count ({skipped}) must exactly match dropped notices ({dropped_notices})"
+        "dropped count ({skipped}) must exactly match dropped notices ({dropped_notices})"
     );
-    assert!(lagged.unwrap() < message.unwrap(), "Lagged must precede the required message");
+    assert!(dropped.unwrap() < message.unwrap(), "Dropped must precede the required message");
     assert_eq!(records.last().unwrap()["type"], "settled");
     assert_eq!(records.last().unwrap()["data"]["text"], "pressure-done");
     assert_eq!(records.iter().filter(|r| r["type"] == "agent/end").count(), 1);

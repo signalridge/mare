@@ -501,6 +501,8 @@ pub mod methods {
 
     /// mare → host notifications
     pub const EVENT: &str = "event";
+    pub const LAGGED: &str = "lagged";
+    pub const DROPPED: &str = "dropped";
     pub const STREAM_FAILED: &str = "stream.failed";
     pub const UI_NOTIFY: &str = "ui.notify";
     pub const UI_SELECT_UPDATE: &str = "ui.select.update";
@@ -1048,22 +1050,29 @@ pub struct StreamFailedParams {
     pub error: String,
 }
 
+/// Envelope of an `event` notification (`SPEC §5.8.3`): unified across RPC and headless streams.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct EventParams {
     /// kernel event name, e.g. `agent/start`, `agent/stream`, `agent/tool-end`, `agent/end`
     #[serde(rename = "type")]
     pub kind: String,
-    #[serde(default)]
-    pub data: Value,
     /// session the event belongs to
-    #[serde(default, skip_serializing_if = "Option::is_none", rename = "sessionId")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
-    /// run (prompt) the event belongs to — matches `PromptResult.turnId`
-    #[serde(default, skip_serializing_if = "Option::is_none", rename = "turnId")]
-    pub turn_id: Option<String>,
-    /// per-connection sequence number, strictly increasing
+    /// opaque in-memory epoch identifier that rotates on every session create, load, or switch
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_epoch: Option<String>,
+    /// per-session, per-epoch sequence number (1-based, contiguous)
     #[serde(default)]
     pub seq: u64,
+    /// run (prompt) the event belongs to — matches `PromptResult.turnId`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<String>,
+    /// whether a client that does not recognize this event type may skip it
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ignorable: Option<bool>,
+    #[serde(default)]
+    pub data: Value,
 }
 
 // ---------------------------------------------------------------------------

@@ -769,10 +769,9 @@ pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
                         let _ = reply.send(Err(AcpErr::InvalidParams(msg)));
                         return;
                     }
-                    let (etx, erx) = mpsc::channel(mare_kernel::TAP_CAPACITY);
-                    host.kernel.add_tap(etx);
+                    let cursor = host.kernel.open_cursor(std::sync::Arc::new(|_| Some(true)));
                     let stop_tap = CancellationToken::new();
-                    let fwd = spawn_prompt_forwarder(erx, updates, stop_tap.clone());
+                    let fwd = spawn_prompt_forwarder(cursor, updates, stop_tap.clone());
                     let mut prompt_opts = json!({ "source": "acp" });
                     if !images.is_empty() {
                         prompt_opts["images"] = json!(images);

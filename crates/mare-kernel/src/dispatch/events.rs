@@ -40,15 +40,27 @@ impl Kernel {
         }
     }
 
-    /// Notify every listener in order; return values are ignored, a failure is reported and the
-    /// rest still run.
+    /// Notify every listener in order; log admission errors are reported to `kernel/error` and
+    /// stop dispatch so invalid/oversized events never enter the log.
     pub async fn emit(&self, event: &str, args: MultiValue) {
+        if let Err(e) = self.emit_dispatch(event, args).await {
+            self.handler_failed("kernel", &format!("event tap for `{event}`"), None, &e.to_string());
+        }
+    }
+
+    /// Like `emit`, but propagate event-log admission errors (oversized / unencodable) to the caller.
+    pub async fn try_emit(&self, event: &str, args: MultiValue) -> mlua::Result<()> {
+        self.emit_dispatch(event, args).await
+    }
+
+    async fn emit_dispatch(&self, event: &str, args: MultiValue) -> mlua::Result<()> {
         if self.blocked_turn(event).is_some() {
-            return;
+            return Ok(());
         }
         record_event(event);
-        self.tap_event(event, &args).await;
+        self.tap_event(event, &args).await?;
         self.tree_emit(event, args).await;
+        Ok(())
     }
 
     /// Like `emit`, but stop and return an error when a listener fails. Use this for preparation
@@ -59,27 +71,62 @@ impl Kernel {
             return Err(mlua::Error::runtime(reason));
         }
         record_event(event);
-        self.tap_event(event, &args).await;
+        self.tap_event(event, &args).await?;
         self.tree_emit_checked(event, args).await
     }
 
     /// First listener returning a non-nil value wins.
     pub async fn bail(&self, event: &str, args: MultiValue) -> Value {
+        match self.bail_dispatch(event, args).await {
+            Ok(v) => v,
+            Err(e) => {
+                self.handler_failed("kernel", &format!("event tap for `{event}`"), None, &e.to_string());
+                self.persistence_dispatch_error(&e)
+            }
+        }
+    }
+
+    pub async fn try_bail(&self, event: &str, args: MultiValue) -> mlua::Result<Value> {
+        self.bail_dispatch(event, args).await
+    }
+
+    async fn bail_dispatch(&self, event: &str, args: MultiValue) -> mlua::Result<Value> {
         if let Some(reason) = self.blocked_turn(event) {
             if let Ok(result) = self.lua().create_table() {
                 let _ = result.set("error", reason);
-                return Value::Table(result);
+                return Ok(Value::Table(result));
             }
-            return Value::Nil;
+            return Ok(Value::Nil);
         }
         record_event(event);
-        self.tap_event(event, &args).await;
-        self.tree_bail(event, None, args).await
+        self.tap_event(event, &args).await?;
+        Ok(self.tree_bail(event, None, args).await)
+    }
+
+    fn persistence_dispatch_error(&self, error: &mlua::Error) -> Value {
+        match self.lua().create_table() {
+            Ok(result) => {
+                let _ = result.raw_set("error", error.to_string());
+                Value::Table(result)
+            }
+            Err(_) => Value::Nil, // no acknowledgement, so persistent writes fail closed
+        }
     }
 
     /// Each listener receives the current value (plus extra args) and may pass on a replacement.
     pub async fn waterfall(&self, event: &str, value: Value, extra: MultiValue) -> Value {
-        self.waterfall_dispatch(event, value, extra, false).await.unwrap_or(Value::Nil)
+        match self.waterfall_dispatch(event, value.clone(), extra, false).await {
+            Ok(v) => v,
+            Err(e) => {
+                self.handler_failed("kernel", &format!("event tap for `{event}`"), None, &e.to_string());
+                value
+            }
+        }
+    }
+
+    /// Like `waterfall`, propagating log admission errors to callers.
+    pub async fn try_waterfall(&self, event: &str, value: Value, extra: MultiValue) -> mlua::Result<Value> {
+        self.waterfall_dispatch(event, value, extra, false).await
     }
 
     /// Like `waterfall`, but stop and return an error when a listener fails so callers can fail
@@ -98,8 +145,14 @@ impl Kernel {
         record_event(event);
         let mut tapped = MultiValue::new();
         tapped.push_back(value.clone());
-        self.tap_event(event, &tapped).await;
+        self.tap_event(event, &tapped).await?;
         self.tree_waterfall(event, value, extra, checked).await
+    }
+
+    /// Convenience for Rust frontends: emit with a JSON payload, propagating admission errors.
+    pub async fn try_emit_json(&self, event: &str, payload: serde_json::Value) -> mlua::Result<()> {
+        let v = json_to_lua(self.lua(), &payload)?;
+        self.try_emit(event, MultiValue::from_vec(vec![v])).await
     }
 
     /// Convenience for Rust frontends: emit with a JSON payload.

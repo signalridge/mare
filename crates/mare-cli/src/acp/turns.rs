@@ -58,26 +58,33 @@ impl TurnCancels {
 }
 
 pub(super) fn spawn_prompt_forwarder(
-    mut erx: mpsc::Receiver<mare_kernel::TapEvent>,
+    mut cursor: mare_kernel::EventCursor,
     updates: mpsc::Sender<J>,
     stop_tap: CancellationToken,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        let mut closing = false;
         loop {
             tokio::select! {
                 biased;
-                ev = erx.recv() => {
-                    let Some(ev) = ev else { break; };
-                    if let Some(u) = to_update(&ev.name, &ev.payload)
+                rec = cursor.recv() => {
+                    let Some(rec) = rec else { break; };
+                    if let mare_kernel::CursorRecord::Event { event, .. } = rec
+                        && let Some(u) = to_update(&event.name, &event.payload)
                         && updates.send(u).await.is_err()
                     {
                         break;
                     }
                 }
-                _ = stop_tap.cancelled(), if !closing => {
-                    closing = true;
-                    erx.close();
+                _ = stop_tap.cancelled() => {
+                    while let Ok(Some(rec)) = cursor.try_recv() {
+                        if let mare_kernel::CursorRecord::Event { event, .. } = rec
+                            && let Some(u) = to_update(&event.name, &event.payload)
+                            && updates.send(u).await.is_err()
+                        {
+                            break;
+                        }
+                    }
+                    break;
                 }
             }
         }
@@ -133,23 +140,21 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn text_event(i: usize) -> mare_kernel::TapEvent {
-        mare_kernel::TapEvent {
-            name: "agent/stream".into(),
-            payload: json!({ "type": "text_delta", "delta": format!("chunk-{i}") }),
-        }
+    async fn push_text_event(log: &mare_kernel::EventLog, i: usize) {
+        log.admit_json("agent/stream", json!({ "type": "text_delta", "delta": format!("chunk-{i}") })).await.unwrap();
     }
 
     #[tokio::test]
     async fn prompt_forwarder_drains_all_updates_when_update_queue_is_full() {
-        let (etx, erx) = mpsc::channel::<mare_kernel::TapEvent>(32);
+        let log = mare_kernel::EventLog::new();
+        let cursor = log.open_cursor(std::sync::Arc::new(|_| Some(true)));
         // Bounded updates channel with capacity 2 so the forwarder blocks on send().
         let (utx, mut urx) = mpsc::channel::<J>(2);
         let stop_tap = CancellationToken::new();
-        let fwd = spawn_prompt_forwarder(erx, utx, stop_tap.clone());
+        let fwd = spawn_prompt_forwarder(cursor, utx, stop_tap.clone());
         let total = 12usize;
         for i in 0..total {
-            etx.send(text_event(i)).await.unwrap();
+            push_text_event(&log, i).await;
         }
         let drain_task =
             tokio::spawn(async move { drain_prompt_forwarder(&stop_tap, fwd, PROMPT_DRAIN_TIMEOUT).await });
@@ -168,12 +173,13 @@ mod tests {
     /// silent success over lost output. Virtual time: the deadline passes without waiting.
     #[tokio::test(start_paused = true)]
     async fn drain_reports_updates_still_blocked_at_the_deadline() {
-        let (etx, erx) = mpsc::channel::<mare_kernel::TapEvent>(8);
+        let log = mare_kernel::EventLog::new();
+        let cursor = log.open_cursor(std::sync::Arc::new(|_| Some(true)));
         let (utx, _urx_never_read) = mpsc::channel::<J>(1);
         let stop_tap = CancellationToken::new();
-        let fwd = spawn_prompt_forwarder(erx, utx, stop_tap.clone());
+        let fwd = spawn_prompt_forwarder(cursor, utx, stop_tap.clone());
         for i in 0..3 {
-            etx.send(text_event(i)).await.unwrap();
+            push_text_event(&log, i).await;
         }
         let res = drain_prompt_forwarder(&stop_tap, fwd, Duration::from_millis(50)).await;
         let err = res.expect_err("a drain that timed out must not report success");
@@ -182,11 +188,12 @@ mod tests {
 
     #[tokio::test]
     async fn prompt_forwarder_exits_promptly_on_disconnect() {
-        let (etx, erx) = mpsc::channel::<mare_kernel::TapEvent>(8);
+        let log = mare_kernel::EventLog::new();
+        let cursor = log.open_cursor(std::sync::Arc::new(|_| Some(true)));
         let (utx, urx) = mpsc::channel::<J>(1);
         let stop_tap = CancellationToken::new();
-        let fwd = spawn_prompt_forwarder(erx, utx, stop_tap.clone());
-        etx.send(text_event(0)).await.unwrap();
+        let fwd = spawn_prompt_forwarder(cursor, utx, stop_tap.clone());
+        push_text_event(&log, 0).await;
         drop(urx);
         let res =
             tokio::time::timeout(Duration::from_secs(1), drain_prompt_forwarder(&stop_tap, fwd, PROMPT_DRAIN_TIMEOUT))

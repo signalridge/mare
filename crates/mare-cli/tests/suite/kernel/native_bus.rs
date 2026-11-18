@@ -76,8 +76,8 @@ async fn a_native_bus_turn_event_is_refused_while_turns_are_blocked() {
     .await
 }
 
-/// A must_deliver event emitted through ctx.bus waits for room in a full tap (the RPC/headless
-/// stream's backpressure), and goes on once the tap drains.
+/// A required event emitted through ctx.bus waits for room in a full fixed-cursor stream
+/// (headless backpressure), and goes on once the cursor drains.
 #[tokio::test]
 async fn a_native_bus_emit_of_a_must_deliver_event_waits_for_a_full_tap() {
     local(async {
@@ -85,25 +85,38 @@ async fn a_native_bus_emit_of_a_must_deliver_event_waits_for_a_full_tap() {
         write_plugin(env.home.path(), "nat", NATIVE);
         let h = mare_host::Host::new(env.host().user_plugins().no_session().opts).await.unwrap();
         expose(&h);
-        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
-        h.kernel.add_tap(tx);
-        // fill the tap
-        h.kernel.emit_json("probe/filler", serde_json::json!({})).await;
+        h.kernel.set_event_log_limits(mare_kernel::EventLogLimits {
+            capacity: 1,
+            ..mare_kernel::EventLogLimits::default()
+        });
+        let (_tap, mut hcursor) = h.kernel.open_headless_cursor(std::sync::Arc::new(|name| {
+            Some(mare_kernel::HeadlessSelection {
+                required: mare_protocol::event_registry::delivery_of(name)
+                    == Some(mare_protocol::event_registry::EventDelivery::Required),
+                selected: true,
+            })
+        }));
+        // fill the capacity-1 event log
+        h.kernel.emit_json("agent/notice", serde_json::json!({ "level": "info", "text": "filler" })).await;
         let lua = h.lua().clone();
         let emitted = tokio::task::spawn_local(async move {
-            lua.load(r#"mare._nat_bus("emit", "session/probe-must-deliver", { n = 1 }) return true"#)
-                .eval_async::<bool>()
-                .await
-                .unwrap()
+            lua.load(
+                r#"mare._nat_bus("emit", "agent/turn-end", { message = { role = "assistant" }, results = {}, usage = { input = 1 } }) return true"#,
+            )
+            .eval_async::<bool>()
+            .await
+            .unwrap()
         });
-        // sleep-ok: negative window: a must_deliver emit is still pending after 200 ms while the full tap blocks
+        // sleep-ok: negative window: a required emit is still pending after 200 ms while the fixed cursor blocks
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         assert!(!emitted.is_finished(), "a must_deliver emit did not wait for the full tap");
-        let first = rx.recv().await.unwrap();
-        assert_eq!(first.name, "probe/filler");
+        let first = hcursor.recv().await.unwrap();
+        let mare_kernel::HeadlessRecord::Event(first) = first.record else { panic!("expected event") };
+        assert_eq!(first.name, "agent/notice");
         assert!(emitted.await.unwrap());
-        let second = rx.recv().await.unwrap();
-        assert_eq!(second.name, "session/probe-must-deliver");
+        let second = hcursor.recv().await.unwrap();
+        let mare_kernel::HeadlessRecord::Event(second) = second.record else { panic!("expected event") };
+        assert_eq!(second.name, "agent/turn-end");
         h.shutdown().await;
     })
     .await
@@ -259,16 +272,12 @@ async fn a_native_bus_emit_follows_a_live_headless_tap_filter() {
         expose(&h);
         let subscribed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let live = subscribed.clone();
-        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-        let _tap = h.kernel.add_headless_tap(
-            tx,
-            std::sync::Arc::new(move |name| {
-                (name == "probe/live-headless" && live.load(std::sync::atomic::Ordering::SeqCst))
-                    .then_some(mare_kernel::HeadlessSelection { selected: true, required: false })
-            }),
-        );
+        let (_tap, mut rx) = h.kernel.open_headless_cursor(std::sync::Arc::new(move |name| {
+            (name == "probe/live-headless" && live.load(std::sync::atomic::Ordering::SeqCst))
+                .then_some(mare_kernel::HeadlessSelection { selected: true, required: false })
+        }));
         exec(&h, r#"mare._nat_bus("emit", "probe/live-headless", { n = 1 })"#).await;
-        assert!(rx.try_recv().is_err(), "not subscribed yet");
+        assert!(rx.try_recv().is_none(), "not subscribed yet");
         subscribed.store(true, std::sync::atomic::Ordering::SeqCst);
         exec(&h, r#"mare._nat_bus("emit", "probe/live-headless", { n = 2 })"#).await;
         let ev = rx.try_recv().expect("delivered once the live headless filter takes it");

@@ -202,10 +202,8 @@ struct Conn {
     idle_subscriptions: RefCell<std::collections::HashSet<String>>,
     idle_retired: RefCell<std::collections::HashSet<String>>,
     peer_clients: RefCell<HashMap<String, mare_binding::peer_client::PeerClient>>,
-    /// event notifications: per-connection sequence number, current session / turn ids
-    seq: Cell<u64>,
+    /// current session id tracked by request handlers (`initialize`, `session.new`, `session.resume`, `session.delete`)
     session_id: RefCell<Option<String>>,
-    turn_id: RefCell<Option<String>>,
     /// active in-flight `tool.call` entries owned by this connection (keyed by `callId`)
     active_tool_calls: RefCell<HashMap<String, host_tools::ActiveToolCall>>,
     /// active filesystem watches owned by this connection

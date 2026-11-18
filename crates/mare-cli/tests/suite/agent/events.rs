@@ -274,23 +274,29 @@ async fn background_job_uses_private_handle_and_public_json_events() {
 async fn non_json_public_plugin_extension_fails_its_subscription() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().no_session().build().await;
+        let h = env.host().config(json!({ "public_events": ["myplugin/event"] })).no_session().build().await;
         expose(&h);
-        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-        let mut failure = h.kernel.add_reliable_tap(
-            tx,
-            65536,
-            65536,
-            std::sync::Arc::new(|name| (name == "myplugin/event").then_some(true)),
-        );
+        let mut cursor = h.kernel.open_cursor(std::sync::Arc::new(|name| (name == "myplugin/event").then_some(true)));
         exec(&h, r#"C.cordis:get("bus"):emit("myplugin/event", { extra = { answer = 42 }, kept = "value" })"#).await;
-        let good = rx.recv().await.unwrap().event;
+        let Some(mare_kernel::CursorRecord::Event { event: good, .. }) = cursor.recv().await else {
+            panic!("expected good event")
+        };
         assert_eq!(good.payload["extra"]["answer"], 42);
         assert_eq!(good.payload["kept"], "value");
-        exec(&h, r#"C.cordis:get("bus"):emit("myplugin/event", { extra = function() end, kept = "value" })"#).await;
-        tokio::time::timeout(std::time::Duration::from_secs(1), failure.changed()).await.unwrap().unwrap();
-        assert!(failure.borrow().as_deref().unwrap().contains("conversion"));
-        assert!(rx.recv().await.is_none());
+        let err = h
+            .kernel
+            .lua()
+            .load(r#"C.cordis:get("bus"):emit("myplugin/event", { extra = function() end, kept = "value" })"#)
+            .eval_async::<()>()
+            .await
+            .expect_err("non-JSON public plugin event must be refused to emitter");
+        assert!(err.to_string().contains("unsupported JSON value"), "{err}");
+        exec(&h, r#"C.cordis:get("bus"):emit("myplugin/event", { extra = { answer = 43 }, kept = "after" })"#).await;
+        let Some(mare_kernel::CursorRecord::Event { event: after, .. }) = cursor.recv().await else {
+            panic!("healthy cursor must keep receiving after emitter refusal")
+        };
+        assert_eq!(after.seq, good.seq + 1, "refused event must not allocate seq");
+        assert!(cursor.failure().borrow().is_none());
         h.shutdown().await;
     })
     .await;

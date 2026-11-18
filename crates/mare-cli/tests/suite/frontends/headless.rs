@@ -310,9 +310,13 @@ fn headless_invalid_builtin_event_reports_failure() {
 
 #[test]
 fn headless_plugin_events_cannot_impersonate_lifecycle_records() {
-    for (name, selection) in
-        [("session", "session"), ("turn.failed", "turn.failed"), ("settled", "sett*"), ("lagged", "lagged")]
-    {
+    for (name, selection) in [
+        ("session", "session"),
+        ("turn.failed", "turn.failed"),
+        ("settled", "sett*"),
+        ("lagged", "lagged"),
+        ("dropped", "dropped"),
+    ] {
         let home = tempfile::tempdir().unwrap();
         let plugins = home.path().join("config/plugins");
         std::fs::create_dir_all(&plugins).unwrap();

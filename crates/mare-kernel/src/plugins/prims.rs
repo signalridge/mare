@@ -195,14 +195,14 @@ async fn dispatch(k: &Kernel, mode: &str, event: &str, rest: MultiValue) -> mlua
     let mut first = || rest.pop_front().unwrap_or(Value::Nil);
     match mode {
         "emit" => {
-            k.emit(event, rest).await;
+            k.try_emit(event, rest).await?;
             none()
         }
         "emit_checked" => k.emit_checked(event, rest).await.and_then(|()| none()),
-        "bail" => one(k.bail(event, rest).await),
+        "bail" => one(k.try_bail(event, rest).await?),
         "waterfall" => {
             let value = first();
-            one(k.waterfall(event, value, rest).await)
+            one(k.try_waterfall(event, value, rest).await?)
         }
         "waterfall_checked" => {
             let value = first();

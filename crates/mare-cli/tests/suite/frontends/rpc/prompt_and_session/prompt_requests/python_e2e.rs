@@ -231,7 +231,7 @@ fn rpc_python_client_end_to_end() {
         "{tool_updates:?}"
     );
     let turn = r["turnId"].clone();
-    assert!(c.events.iter().any(|e| e["turnId"] == turn && e["type"] == "agent/start"));
+    assert!(c.events.iter().any(|e| e["turn_id"] == turn && e["type"] == "agent/start"));
     let eseq: Vec<u64> = c.events.iter().map(|e| e["seq"].as_u64().unwrap()).collect();
     assert!(eseq.windows(2).all(|w| w[0] < w[1]), "{eseq:?}");
 

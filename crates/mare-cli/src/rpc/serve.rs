@@ -188,9 +188,7 @@ async fn serve_inner<R, W>(
         idle_subscriptions: RefCell::new(std::collections::HashSet::new()),
         idle_retired: RefCell::new(std::collections::HashSet::new()),
         peer_clients: RefCell::new(HashMap::new()),
-        seq: Cell::new(0),
         session_id: RefCell::new(None),
-        turn_id: RefCell::new(None),
         active_tool_calls: RefCell::new(HashMap::new()),
         fs_watches: RefCell::new(HashMap::new()),
         fs_watches_reserved: Cell::new(0),
@@ -203,38 +201,82 @@ async fn serve_inner<R, W>(
     // the cordis tree: this connection is a fiber of the rpc host plugin (remote hooks hang on it)
     super::tree_hooks::connect(&conn).await;
 
-    // event stream → `event` notifications (same shape as `mare -p --json`)
-    let (tap_tx, mut tap_rx) = mpsc::channel(mare_kernel::TAP_CAPACITY);
+    // event stream → `event` / `lagged` / `dropped` notifications over shared session event log
     let filter = conn.event_filter.clone();
-    let tap_host = Arc::downgrade(&host);
-    let mut tap_failure = host.kernel.add_reliable_tap(
-        tap_tx,
-        64 * 1024 * 1024,
-        64 * 1024 * 1024,
-        Arc::new(move |name| {
-            let tap_host = tap_host.upgrade()?;
-            let allowed = primary
-                || access::peer_allow(&tap_host).iter().any(|pat| {
+    let tap_config = Arc::downgrade(&host.kernel.shared_config());
+    let mut cursor = host.kernel.open_cursor(Arc::new(move |name| {
+        let tap_config = tap_config.upgrade()?;
+        let cfg = tap_config.lock().unwrap_or_else(|e| e.into_inner());
+        let allowed = primary
+            || cfg
+                .get("peer")
+                .and_then(|p| p.get("allow"))
+                .and_then(|a| a.as_array())
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v.as_str())
+                .any(|pat| {
                     ["events", methods::EVENTS_SUBSCRIBE].iter().any(|method| match pat.strip_suffix('*') {
                         Some(prefix) => method.starts_with(prefix),
-                        None => pat == method,
+                        None => pat == *method,
                     })
                 });
-            let extra = crate::headless::public_extra(&tap_host);
-            // A peer's `include` narrows, never widens: it only ever selects public events (the
-            // built-in set plus configured `public_events`, until the event registry decides it).
-            let selected = allowed
-                && (primary || proto::headless::is_public_with(name, &extra))
-                && filter.read().expect("event filter poisoned").wants(name, &extra);
-            let tracking = matches!(
-                name,
-                "status/changed" | "app/shutdown" | "session/changed" | "session/start" | "agent/start" | "agent/end"
-            );
-            (selected || tracking).then_some(selected)
-        }),
-    );
+        let extra: Vec<String> = cfg
+            .get("public_events")
+            .and_then(|v| v.as_array())
+            .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+            .unwrap_or_default();
+        drop(cfg);
+        // A peer's `include` narrows, never widens: it only ever selects public events.
+        let selected = allowed
+            && (primary || proto::headless::is_public_with(name, &extra))
+            && filter.read().expect("event filter poisoned").wants(name, &extra);
+        let tracking = matches!(name, "status/changed" | "app/shutdown");
+        (selected || tracking).then_some(selected)
+    }));
+    let mut tap_failure = cursor.failure();
     *conn.tap_failure.borrow_mut() = Some(tap_failure.clone());
     let ev_conn = conn.clone();
+    let forward_record = |ev_conn: &Rc<Conn>, rec: mare_kernel::CursorRecord| -> bool {
+        match rec {
+            mare_kernel::CursorRecord::Lagged { from_seq, to_seq } => {
+                ev_conn.notify(
+                    methods::LAGGED,
+                    serde_json::to_value(proto::headless::Lagged { from_seq, to_seq }).unwrap_or(J::Null),
+                );
+                true
+            }
+            mare_kernel::CursorRecord::Dropped { count } => {
+                ev_conn.notify(
+                    methods::DROPPED,
+                    serde_json::to_value(proto::headless::Dropped { count }).unwrap_or(J::Null),
+                );
+                true
+            }
+            mare_kernel::CursorRecord::Event { event: ev, selected } => {
+                if (selected || ev.name == methods::STATUS_CHANGED)
+                    && let Err(error) = proto::events::validate_builtin(&ev.name, &ev.payload)
+                {
+                    tracing::warn!("rpc: invalid built-in event {}: {error}", ev.name);
+                    ev_conn.fail_stream();
+                    return false;
+                }
+                if ev.name == methods::STATUS_CHANGED {
+                    ev_conn.notify(methods::STATUS_CHANGED, ev.payload.clone());
+                    if ev.payload.get("state").and_then(J::as_str) == Some("idle") {
+                        fire_idle(ev_conn, "idle");
+                    }
+                }
+                if ev.name == "app/shutdown" {
+                    fire_idle(ev_conn, "exited");
+                }
+                if selected {
+                    ev_conn.notify(methods::EVENT, serde_json::to_value(ev.to_wire()).unwrap_or(J::Null));
+                }
+                true
+            }
+        }
+    };
     let events = tokio::task::spawn_local(async move {
         loop {
             let record = tokio::select! {
@@ -245,8 +287,13 @@ async fn serve_inner<R, W>(
                     }
                     break;
                 }
-                record = tap_rx.recv() => match record { Some(record) => record, None => break },
+                rec = cursor.recv() => match rec { Some(r) => r, None => break },
                 barrier = event_barriers.recv() => {
+                    while let Ok(Some(rec)) = cursor.try_recv() {
+                        if !forward_record(&ev_conn, rec) {
+                            return;
+                        }
+                    }
                     if let Some(barrier) = barrier { let _ = barrier.send(()); }
                     continue;
                 },
@@ -255,51 +302,8 @@ async fn serve_inner<R, W>(
                 ev_conn.fail_stream();
                 break;
             }
-            let selected = record.selected;
-            let ev = record.event;
-            if (selected || ev.name == methods::STATUS_CHANGED)
-                && let Err(error) = proto::events::validate_builtin(&ev.name, &ev.payload)
-            {
-                tracing::warn!("rpc: invalid built-in event {}: {error}", ev.name);
-                ev_conn.fail_stream();
+            if !forward_record(&ev_conn, record) {
                 break;
-            }
-            if ev.name == methods::STATUS_CHANGED {
-                ev_conn.notify(methods::STATUS_CHANGED, ev.payload.clone());
-                if ev.payload.get("state").and_then(J::as_str) == Some("idle") {
-                    fire_idle(&ev_conn, "idle");
-                }
-            }
-            if ev.name == "app/shutdown" {
-                fire_idle(&ev_conn, "exited");
-            }
-            // track the ids every event is tagged with
-            match ev.name.as_str() {
-                "session/changed" | "session/start" => {
-                    if let Some(id) = ev.payload.get("id").and_then(|v| v.as_str()) {
-                        *ev_conn.session_id.borrow_mut() = Some(id.to_string());
-                    }
-                }
-                "agent/start" => {
-                    *ev_conn.turn_id.borrow_mut() =
-                        ev.payload.get("turn_id").and_then(|v| v.as_str()).map(str::to_string);
-                }
-                _ => {}
-            }
-            if selected {
-                let seq = ev_conn.seq.get() + 1;
-                ev_conn.seq.set(seq);
-                let p = proto::EventParams {
-                    kind: ev.name.clone(),
-                    data: ev.payload.clone(),
-                    session_id: ev_conn.session_id.borrow().clone(),
-                    turn_id: ev_conn.turn_id.borrow().clone(),
-                    seq,
-                };
-                ev_conn.notify(methods::EVENT, serde_json::to_value(p).unwrap_or(J::Null));
-            }
-            if ev.name == "agent/end" {
-                *ev_conn.turn_id.borrow_mut() = None;
             }
         }
     });

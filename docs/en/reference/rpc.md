@@ -1756,15 +1756,27 @@ Cancels an outstanding mare-to-host request. Late replies to this ID are ignored
 |---|---|---|---|
 | `id` | `RequestId` | yes |  |
 
+### `dropped`
+
+Drop count for unretained `lossy` events omitted while the event log could not evict.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `count` | `integer ≥ 0` | yes |  |
+
 ### `event`
+
+Envelope of an `event` notification (`SPEC §5.8.3`): unified across RPC and headless streams.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `type` | `string` | yes | kernel event name, e.g. `agent/start`, `agent/stream`, `agent/tool-end`, `agent/end` |
+| `session_id` | `string \| null` |  | session the event belongs to |
+| `session_epoch` | `string \| null` |  | opaque in-memory epoch identifier that rotates on every session create, load, or switch |
+| `seq` | `integer ≥ 0` |  | per-session, per-epoch sequence number (1-based, contiguous) (default `0`) |
+| `turn_id` | `string \| null` |  | run (prompt) the event belongs to — matches `PromptResult.turnId` |
+| `ignorable` | `boolean \| null` |  | whether a client that does not recognize this event type may skip it |
 | `data` | `any` |  |  |
-| `sessionId` | `string \| null` |  | session the event belongs to |
-| `turnId` | `string \| null` |  | run (prompt) the event belongs to — matches `PromptResult.turnId` |
-| `seq` | `integer ≥ 0` |  | per-connection sequence number, strictly increasing (default `0`) |
 
 ### `fs/changed`
 
@@ -1785,6 +1797,15 @@ Cancels an outstanding mare-to-host request. Late replies to this ID are ignored
 | `args` | `any[]` | yes | the event arguments (for waterfall: the current value first) |
 | `hook` | `string \| null` |  | the cordis tree: the hook's id (from `hooks.subscribe`) |
 | `nextId` | `string \| null` |  | the cordis tree, an asynchronous waterfall: a one-time id for `hooks.next` (a rewrite point, `tool/rewrite`, refuses `hooks.next`: answer `{ next: true }` or `{ value: call }`) |
+
+### `lagged`
+
+Sequence range omitted when an ordinary consumer cursor fell behind the bounded event log.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `from_seq` | `integer ≥ 0` | yes |  |
+| `to_seq` | `integer ≥ 0` | yes |  |
 
 ### `peer.idle`
 

@@ -13,7 +13,6 @@ use std::sync::{Arc, Mutex, Weak};
 
 use mlua::{Function, Lua, LuaSerdeExt, Value};
 
-use crate::dispatch::tap::{HeadlessTap, ReliableTap, Tap};
 use crate::lua_env::modules::Modules;
 
 mod bytecode;
@@ -41,8 +40,9 @@ pub use dispatch::service_rpc::{
     ErrorValue, SERVICE_SCHEMA_MAX_BYTES, ServiceCallError, internal_error, release_disposer,
 };
 pub use dispatch::tap::{
-    HeadlessEvent, HeadlessFilter, HeadlessRecord, HeadlessSelection, HeadlessTapHandle, ReliableEvent, TAP_CAPACITY,
-    TapEvent,
+    CursorRecord, EVENT_MAX_BYTES, EventCursor, EventLog, EventLogLimits, HeadlessCursor, HeadlessEvent,
+    HeadlessFilter, HeadlessRecord, HeadlessSelection, HeadlessTapHandle, ReliableEvent, ReliableFilter,
+    SESSION_LOG_CAPACITY, SESSION_LOG_MAX_BYTES, TAP_BLOCK_LIMIT, TAP_CAPACITY, TapEvent,
 };
 pub use dispatch::timing::{SLOW_CALLBACK, timed};
 pub use lua_env::cordis_host::test_ctx;
@@ -133,9 +133,6 @@ struct State {
     /// core service (dsh/cordis marks a provider when `ctx.provide` runs)
     provided: HashMap<String, Vec<String>>,
     ctxs: HashMap<u64, CtxState>,
-    taps: Vec<Tap>,
-    reliable_taps: Vec<ReliableTap>,
-    headless_taps: Vec<HeadlessTap>,
     event_metadata: HashMap<String, PolicyMetadata>,
     /// failures / skips for diagnostics
     problems: Vec<String>,
@@ -153,7 +150,8 @@ pub struct KernelInner {
     /// searched by `require`, and which plugin owns each loaded module (cleared on dispose)
     modules: Mutex<Modules>,
     state: Mutex<State>,
-    config: Mutex<serde_json::Value>,
+    config: Arc<Mutex<serde_json::Value>>,
+    event_log: EventLog,
     /// number of reloads in progress: tool calls wait until it drops to 0 (SPEC §3.6)
     reloading: tokio::sync::watch::Sender<u32>,
     reload_gate: Arc<tokio::sync::Mutex<()>>,
@@ -174,7 +172,15 @@ impl Kernel {
             lua,
             modules: Mutex::new(Modules::default()),
             state: Mutex::new(State { next_id: 1, event_metadata: builtin_event_metadata(), ..Default::default() }),
-            config: Mutex::new(config),
+            config: Arc::new(Mutex::new(config.clone())),
+            event_log: {
+                let log = EventLog::new();
+                let extra = extract_public_extra(&config);
+                if !extra.is_empty() {
+                    log.set_public_extra(extra);
+                }
+                log
+            },
             reloading: tokio::sync::watch::channel(0).0,
             reload_gate: Arc::new(tokio::sync::Mutex::new(())),
             reload_generation: AtomicU64::new(0),
@@ -204,12 +210,26 @@ impl Kernel {
     }
 
     pub fn set_config(&self, t: serde_json::Value) {
+        self.0.event_log.set_public_extra(extract_public_extra(&t));
         *self.0.config.lock().unwrap() = t;
+        self.taps_changed();
     }
 
     pub fn config(&self) -> serde_json::Value {
         self.0.config.lock().unwrap().clone()
     }
+
+    pub fn shared_config(&self) -> Arc<Mutex<serde_json::Value>> {
+        self.0.config.clone()
+    }
+}
+
+fn extract_public_extra(config: &serde_json::Value) -> Vec<String> {
+    config
+        .get("public_events")
+        .and_then(|v| v.as_array())
+        .map(|items| items.iter().filter_map(|item| item.as_str().map(str::to_string)).collect())
+        .unwrap_or_default()
 }
 
 pub fn lua_serde_check(lua: &Lua) -> mlua::Result<()> {

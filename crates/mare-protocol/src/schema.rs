@@ -104,11 +104,12 @@ fn event_line_schema(headless: bool) -> Value {
     let mut variants = builtin.get_mut("oneOf").and_then(Value::as_array_mut).map(std::mem::take).unwrap_or_default();
     let mut excluded: Vec<&str> = headless::PUBLIC_EVENTS.to_vec();
     if headless {
-        excluded.extend(["session", "turn.failed", "settled", "lagged"]);
+        excluded.extend(["session", "turn.failed", "settled", "lagged", "dropped"]);
         for (name, data) in [
             ("session", s::<headless::SessionRecord>()),
             ("turn.failed", s::<headless::TurnFailed>()),
             ("lagged", s::<headless::Lagged>()),
+            ("dropped", s::<headless::Dropped>()),
             ("settled", s::<headless::Settled>()),
         ] {
             variants.push(serde_json::json!({"type":"object", "properties":{"type":{"const":name}, "data":data}, "required":["type","data"]}));
@@ -260,6 +261,8 @@ pub fn schema() -> Value {
         "notifications": {
             CANCEL_REQUEST: s::<CancelRequestParams>(),
             EVENT: rpc_event_schema(),
+            LAGGED: s::<headless::Lagged>(),
+            DROPPED: s::<headless::Dropped>(),
             STREAM_FAILED: s::<StreamFailedParams>(),
             UI_NOTIFY: s::<UiNotifyParams>(),
             UI_SELECT_UPDATE: s::<UiSelectUpdateParams>(),
@@ -305,6 +308,7 @@ pub fn schema() -> Value {
             "session": s::<headless::SessionRecord>(),
             "turnFailed": s::<headless::TurnFailed>(),
             "lagged": s::<headless::Lagged>(),
+            "dropped": s::<headless::Dropped>(),
             "settled": s::<headless::Settled>(),
             "publicEvents": headless::PUBLIC_EVENTS,
         },

@@ -129,10 +129,17 @@ pub struct TurnFailed {
     pub error: String,
 }
 
-/// Loss count for selected best-effort events omitted from the headless stream.
+/// Sequence range omitted when an ordinary consumer cursor fell behind the bounded event log.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct Lagged {
-    pub skipped: u64,
+    pub from_seq: u64,
+    pub to_seq: u64,
+}
+
+/// Drop count for unretained `lossy` events omitted while the event log could not evict.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct Dropped {
+    pub count: u64,
 }
 
 /// Last line (`type = "settled"`): nothing else follows.
