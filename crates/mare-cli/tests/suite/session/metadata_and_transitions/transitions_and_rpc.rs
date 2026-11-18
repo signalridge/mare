@@ -25,35 +25,35 @@ async fn before_switch_before_fork_and_before_tree_policy_hooks_can_cancel() {
                 return { decision = DENY_TREE and 'deny' or 'allow', reason = 'tree blocked' }
             end)
 
-            local info = C.session:info()
-            local first_entry = C.session:entries()[1].id
-            local leaf_before = C.session:leaf()
+            local info = C.cordis:get("session"):info()
+            local first_entry = C.cordis:get("session"):entries()[1].id
+            local leaf_before = C.cordis:get("session"):leaf()
 
-            local ok_tree, err_tree = C.session:set_leaf(first_entry)
+            local ok_tree, err_tree = C.cordis:get("session"):set_leaf(first_entry)
             assert(not ok_tree and tostring(err_tree):find('tree blocked', 1, true), tostring(err_tree))
-            assert(C.session:leaf() == leaf_before)
+            assert(C.cordis:get("session"):leaf() == leaf_before)
 
-            local ok_fork, err_fork = pcall(function() C.session:fork(nil, true) end)
+            local ok_fork, err_fork = pcall(function() C.cordis:get("session"):fork(nil, true) end)
             assert(not ok_fork and tostring(err_fork):find('fork blocked', 1, true), tostring(err_fork))
-            assert(C.session:info().id == info.id)
+            assert(C.cordis:get("session"):info().id == info.id)
 
-            local ok_new, err_new = pcall(function() C.session:new() end)
+            local ok_new, err_new = pcall(function() C.cordis:get("session"):new() end)
             assert(not ok_new and tostring(err_new):find('switch blocked', 1, true), tostring(err_new))
-            assert(C.session:info().id == info.id)
+            assert(C.cordis:get("session"):info().id == info.id)
 
-            local ok_load, err_load = pcall(function() C.session:load(info.path) end)
+            local ok_load, err_load = pcall(function() C.cordis:get("session"):load(info.path) end)
             assert(not ok_load and tostring(err_load):find('switch blocked', 1, true), tostring(err_load))
-            assert(C.session:info().id == info.id)
+            assert(C.cordis:get("session"):info().id == info.id)
 
             DENY_TREE, DENY_FORK, DENY_SWITCH = false, false, false
-            assert(C.session:set_leaf(first_entry))
-            assert(C.session:leaf() == first_entry)
-            assert(C.session:set_leaf(leaf_before))
-            C.session:fork(nil, true)
-            assert(C.session:info().id ~= info.id)
-            local forked_id = C.session:info().id
-            C.session:new()
-            assert(C.session:info().id ~= forked_id)
+            assert(C.cordis:get("session"):set_leaf(first_entry))
+            assert(C.cordis:get("session"):leaf() == first_entry)
+            assert(C.cordis:get("session"):set_leaf(leaf_before))
+            C.cordis:get("session"):fork(nil, true)
+            assert(C.cordis:get("session"):info().id ~= info.id)
+            local forked_id = C.cordis:get("session"):info().id
+            C.cordis:get("session"):new()
+            assert(C.cordis:get("session"):info().id ~= forked_id)
         "#,
         )
         .await;
@@ -75,34 +75,34 @@ async fn session_metadata_public_apis_return_version_leaf_and_errors() {
         exec(
             &h,
             r#"
-            local info = C.session:info()
-            local first_user_id = C.session:entries()[1].id
+            local info = C.cordis:get("session"):info()
+            local first_user_id = C.cordis:get("session"):entries()[1].id
 
-            local ren, rerr = C.session:rename('renamed-session')
+            local ren, rerr = C.cordis:get("session"):rename('renamed-session')
             assert(ren and ren.id == info.id and ren.generation == info.generation and ren.name == 'renamed-session' and ren.leaf == info.leaf, rerr)
-            assert(C.session:info().name == 'renamed-session')
+            assert(C.cordis:get("session"):info().name == 'renamed-session')
 
-            local lbl, lerr = C.session:label('checkpoint-1')
+            local lbl, lerr = C.cordis:get("session"):label('checkpoint-1')
             assert(lbl and lbl.id == info.id and lbl.generation == info.generation and lbl.leaf == info.leaf and lbl.label == 'checkpoint-1', lerr)
 
-            local _, bad_lbl = C.session:label('nope', { target = 'missing-entry-id' })
+            local _, bad_lbl = C.cordis:get("session"):label('nope', { target = 'missing-entry-id' })
             assert(bad_lbl and tostring(bad_lbl):find('no such session entry', 1, true), tostring(bad_lbl))
 
-            local rew, rwerr = C.session:rewind(first_user_id)
+            local rew, rwerr = C.cordis:get("session"):rewind(first_user_id)
             assert(rew and rew.id == info.id and rew.generation == info.generation and rew.leaf == first_user_id, rwerr)
 
-            local arch, aerr = C.session:archive()
+            local arch, aerr = C.cordis:get("session"):archive()
             assert(arch and arch.archived_id == info.id and arch.id ~= info.id and arch.generation ~= info.generation, aerr)
             local archived_id = arch.archived_id
             local archived_path = arch.archived_path
 
-            local unarch, uerr = C.session:unarchive(archived_id)
+            local unarch, uerr = C.cordis:get("session"):unarchive(archived_id)
             assert(unarch and unarch.id == archived_id and unarch.archived == false, uerr)
 
-            local del, derr = C.session:delete(archived_id)
+            local del, derr = C.cordis:get("session"):delete(archived_id)
             assert(del and del.deleted_id == archived_id and not mare.fs.exists(archived_path), derr)
 
-            local _, missing_err = C.session:delete('nonexistent-session-id')
+            local _, missing_err = C.cordis:get("session"):delete('nonexistent-session-id')
             assert(missing_err and tostring(missing_err):find('no session matches', 1, true), tostring(missing_err))
         "#,
         )
@@ -154,14 +154,14 @@ async fn clean_context_new_transition_commits_records_and_runs_initial_input() {
                 CLEAN_SETTLED = true
                 SIGNAL_SETTLED()
             end)
-            C.tools:register('handoff-tool', {
+            C.cordis:get("tools"):register('handoff-tool', {
                 description = 'request clean-context transition',
                 side_effect = 'read',
                 parameters = { type = 'object' },
                 execute = function(_, tctx)
-                    local info = C.session:info()
+                    local info = C.cordis:get("session"):info()
                     SOURCE_ID = info.id
-                    local res = C.session:transition({
+                    local res = C.cordis:get("session"):transition({
                         mode = 'new',
                         records = { { kind = 'handoff/context', data = { plan = 'step 1' }, scope = 'session' } },
                         initial = { kind = 'input', content = { { type = 'text', text = 'execute clean plan' } }, source = 'handoff' }
@@ -189,9 +189,9 @@ async fn clean_context_new_transition_commits_records_and_runs_initial_input() {
         let detail: String = eval(
             &h,
             r#"
-            local info = C.session:info()
-            local recs = C.session:records('handoff/context')
-            local msgs = C.agent:messages()
+            local info = C.cordis:get("session"):info()
+            local recs = C.cordis:get("session"):records('handoff/context')
+            local msgs = C.cordis:get("agent"):messages()
             if TRANSITION_EVENT ~= nil
                 and TRANSITION_EVENT.mode == 'new'
                 and TRANSITION_EVENT.initial_status == 'settled'
@@ -255,19 +255,19 @@ async fn deferred_transition_is_cancelled_when_turn_aborts_even_without_explicit
                 FAILED_EV = ev
                 SIGNAL_FAILED()
             end)
-            C.tools:register('handoff-no-cancel', {
+            C.cordis:get("tools"):register('handoff-no-cancel', {
                 description = 'schedule deferred handoff without explicit cancel, then abort',
                 side_effect = 'read',
                 parameters = { type = 'object' },
                 execute = function()
-                    local info = C.session:info()
+                    local info = C.cordis:get("session"):info()
                     SOURCE_ID = info.id
-                    local res = C.session:transition({
+                    local res = C.cordis:get("session"):transition({
                         mode = 'new',
                         records = { { kind = 'handoff/context', data = { plan = 'aborted' }, scope = 'session' } },
                     }, { session_id = info.id, generation = info.generation, defer = true })
                     assert(res.status == 'deferred', tostring(res.error))
-                    C.agent:abort()
+                    C.cordis:get("agent"):abort()
                     return { content = 'aborted turn' }
                 end
             })
@@ -290,7 +290,7 @@ async fn deferred_transition_is_cancelled_when_turn_aborts_even_without_explicit
                 and FAILED_EV ~= nil
                 and FAILED_EV.status == 'rejected'
                 and tostring(FAILED_EV.error):find('cancelled', 1, true) ~= nil
-                and C.session:info().id == SOURCE_ID
+                and C.cordis:get("session"):info().id == SOURCE_ID
         "#,
         )
         .await;
@@ -321,8 +321,8 @@ async fn initial_handoff_failure_surfaces_as_rejected_and_does_not_emit_finished
                 return { error = 'provider unavailable', not_sent = true }
             end
 
-            local info = C.session:info()
-            local res = C.session:transition({
+            local info = C.cordis:get("session"):info()
+            local res = C.cordis:get("session"):transition({
                 mode = 'new',
                 initial = { kind = 'input', content = 'implement plan', source = 'handoff' },
             }, { session_id = info.id, generation = info.generation })
@@ -333,7 +333,7 @@ async fn initial_handoff_failure_surfaces_as_rejected_and_does_not_emit_finished
             assert(COMMITTED_EV ~= nil and COMMITTED_EV.has_initial == true)
             assert(FINISHED_EV == nil, 'transition-finished must not fire on initial failure')
             assert(FAILED_EV ~= nil and FAILED_EV.status == 'rejected')
-            local recs = C.session:records('session/transition-initial')
+            local recs = C.cordis:get("session"):records('session/transition-initial')
             assert(#recs == 2 and recs[1].status == 'pending' and recs[2].status == 'failed', 'expected durable pending -> failed records')
         "#,
         )

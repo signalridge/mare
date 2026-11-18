@@ -11,8 +11,8 @@ async fn initial_handoff_settled_and_failed_require_sync_and_recover_after_resta
             &h1,
             r#"
             -- Verify sync=true barrier is wired in session:record.
-            assert(C.session:record('sync-probe', { ok = true }, { sync = true }))
-            assert(#C.session:records('sync-probe') == 1)
+            assert(C.cordis:get("session"):record('sync-probe', { ok = true }, { sync = true }))
+            assert(#C.cordis:get("session"):records('sync-probe') == 1)
 
             local orig_record = S.record
             S.record = function(self, kind, data, opts)
@@ -23,8 +23,8 @@ async fn initial_handoff_settled_and_failed_require_sync_and_recover_after_resta
                 return orig_record(self, kind, data, opts)
             end
 
-            local info = C.session:info()
-            local res = C.session:transition({
+            local info = C.cordis:get("session"):info()
+            local res = C.cordis:get("session"):transition({
                 mode = 'new',
                 initial = { kind = 'input', content = 'implement plan', source = 'handoff' },
             }, { session_id = info.id, generation = info.generation })
@@ -32,9 +32,9 @@ async fn initial_handoff_settled_and_failed_require_sync_and_recover_after_resta
 
             assert(res.status == 'rejected', tostring(res.status))
             assert(tostring(res.error):find('injected settled sync failure', 1, true), tostring(res.error))
-            local recs = C.session:records('session/transition-initial')
+            local recs = C.cordis:get("session"):records('session/transition-initial')
             assert(#recs == 1 and recs[1].status == 'pending', 'settled failure must leave only pending')
-            return C.session:info().path
+            return C.cordis:get("session"):info().path
         "#,
         )
         .await;
@@ -66,7 +66,7 @@ async fn initial_handoff_settled_and_failed_require_sync_and_recover_after_resta
                 RECOVERED_EV = ev
                 SIGNAL_RECOVERED()
             end)
-            assert(C.session:load(TARGET_PATH))
+            assert(C.cordis:get("session"):load(TARGET_PATH))
         "#,
         )
         .await;
@@ -78,8 +78,8 @@ async fn initial_handoff_settled_and_failed_require_sync_and_recover_after_resta
         let ok_a: bool = eval(
             &h2,
             r#"
-            local recs = C.session:records('session/transition-initial')
-            local msgs = C.agent:messages()
+            local recs = C.cordis:get("session"):records('session/transition-initial')
+            local msgs = C.cordis:get("agent"):messages()
             return RECOVERED_EV ~= nil
                 and RECOVERED_EV.recovered == true
                 and RECOVERED_EV.initial_status == 'settled'
@@ -115,17 +115,17 @@ async fn initial_handoff_settled_and_failed_require_sync_and_recover_after_resta
                 return orig_record(self, kind, data, opts)
             end
 
-            local info = C.session:info()
-            local res = C.session:transition({
+            local info = C.cordis:get("session"):info()
+            local res = C.cordis:get("session"):transition({
                 mode = 'new',
                 initial = { kind = 'input', content = 'retryable plan', source = 'handoff' },
             }, { session_id = info.id, generation = info.generation })
             S.record = orig_record
 
             assert(res.status == 'rejected', tostring(res.status))
-            local recs = C.session:records('session/transition-initial')
+            local recs = C.cordis:get("session"):records('session/transition-initial')
             assert(#recs == 1 and recs[1].status == 'pending', 'failed sync failure must leave only pending')
-            return C.session:info().path
+            return C.cordis:get("session"):info().path
         "#,
         )
         .await;
@@ -157,7 +157,7 @@ async fn initial_handoff_settled_and_failed_require_sync_and_recover_after_resta
                 RECOVERED_B_EV = ev
                 SIGNAL_RECOVERED_B()
             end)
-            assert(C.session:load(TARGET_PATH_B))
+            assert(C.cordis:get("session"):load(TARGET_PATH_B))
         "#,
         )
         .await;
@@ -169,8 +169,8 @@ async fn initial_handoff_settled_and_failed_require_sync_and_recover_after_resta
         let ok_b: bool = eval(
             &h4,
             r#"
-            local recs = C.session:records('session/transition-initial')
-            local msgs = C.agent:messages()
+            local recs = C.cordis:get("session"):records('session/transition-initial')
+            local msgs = C.cordis:get("agent"):messages()
             return RECOVERED_B_EV ~= nil
                 and RECOVERED_B_EV.recovered == true
                 and RECOVERED_B_EV.initial_status == 'settled'
@@ -206,17 +206,17 @@ async fn recovery_does_not_skip_initial_handoff_when_unrelated_message_is_presen
             C.cordis:on('session/transition-committed', function()
                 if not injected then
                     injected = true
-                    local r = C.agent:prompt('unrelated message', {})
+                    local r = C.cordis:get("agent"):prompt('unrelated message', {})
                     assert(not r.error, tostring(r.error))
                 end
             end)
-            local info = C.session:info()
-            local res = C.session:transition({
+            local info = C.cordis:get("session"):info()
+            local res = C.cordis:get("session"):transition({
                 mode = 'new',
                 initial = { kind = 'input', content = 'run handoff', source = 'handoff' },
             }, { session_id = info.id, generation = info.generation })
             assert(res.status == 'applied' and res.initial_status == 'settled', mare.json.encode(res))
-            local msgs = C.agent:messages()
+            local msgs = C.cordis:get("agent"):messages()
             return #msgs == 4
                 and msgs[1].content[1].text == 'unrelated message'
                 and msgs[2].content[1].text == 'unrelated-reply'
@@ -236,10 +236,10 @@ async fn recovery_does_not_skip_initial_handoff_when_unrelated_message_is_presen
         let (sid, sgen, saved_path): (String, String, String) = eval(
             &h2,
             r#"
-            C.session:new()
-            local r = C.agent:prompt('unrelated before restart', {})
+            C.cordis:get("session"):new()
+            local r = C.cordis:get("agent"):prompt('unrelated before restart', {})
             assert(not r.error, tostring(r.error))
-            local info = C.session:info()
+            local info = C.cordis:get("session"):info()
             return info.id, info.generation, info.path
         "#,
         )
@@ -287,7 +287,7 @@ async fn recovery_does_not_skip_initial_handoff_when_unrelated_message_is_presen
                 LZ11_EV = ev
                 SIGNAL_LZ11()
             end)
-            assert(C.session:load(LZ11_PATH))
+            assert(C.cordis:get("session"):load(LZ11_PATH))
         "#,
         )
         .await;
@@ -299,8 +299,8 @@ async fn recovery_does_not_skip_initial_handoff_when_unrelated_message_is_presen
         let ok_recovery: bool = eval(
             &h3,
             r#"
-            local msgs = C.agent:messages()
-            local recs = C.session:records('session/transition-initial')
+            local msgs = C.cordis:get("agent"):messages()
+            local recs = C.cordis:get("session"):records('session/transition-initial')
             return LZ11_EV ~= nil
                 and LZ11_EV.recovered == true
                 and LZ11_EV.initial_status == 'settled'

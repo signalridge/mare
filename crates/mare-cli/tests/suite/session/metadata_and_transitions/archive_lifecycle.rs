@@ -9,9 +9,9 @@ async fn rejected_archive_switch_leaves_zero_archive_records() {
         let (path, blocked_err, archived_after_allow): (String, String, bool) = eval(
             &h,
             r#"
-            local r = C.agent:prompt('save me before archive', {})
+            local r = C.cordis:get("agent"):prompt('save me before archive', {})
             assert(not r.error, tostring(r.error))
-            local before = C.session:info()
+            local before = C.cordis:get("session"):info()
 
             local block = true
             C.cordis:get("policy"):voter('session/before-switch', function()
@@ -21,18 +21,18 @@ async fn rejected_archive_switch_leaves_zero_archive_records() {
                 return { decision = 'allow' }
             end)
 
-            local res, err = C.session:archive()
+            local res, err = C.cordis:get("session"):archive()
             assert(res == nil, 'rejected archive switch must fail')
-            local after_reject = C.session:info()
+            local after_reject = C.cordis:get("session"):info()
             assert(after_reject.id == before.id and after_reject.path == before.path, 'session must stay active on rejection')
             local archived_rows = mare.store.index_read({ id = before.id, archived = true })
             assert(#archived_rows == 0, 'rejected archive must not mark index archived')
 
             block = false
-            local ok_res, ok_err = C.session:archive()
+            local ok_res, ok_err = C.cordis:get("session"):archive()
             assert(ok_res ~= nil, tostring(ok_err))
             assert(ok_res.archived_id == before.id and ok_res.archived_path == before.path)
-            assert(C.session:info().id ~= before.id)
+            assert(C.cordis:get("session"):info().id ~= before.id)
             local archived_now = mare.store.index_read({ id = before.id, archived = true })
             return before.path, tostring(err), #archived_now == 1
         "#,
@@ -60,9 +60,9 @@ async fn archive_and_delete_rollback_bypass_before_switch_policy() {
         let (arch_err, del_err, arch_path): (String, String, String) = eval(
             &h,
             r#"
-            local r = C.agent:prompt('keep me across rollback', {})
+            local r = C.cordis:get("agent"):prompt('keep me across rollback', {})
             assert(not r.error, tostring(r.error))
-            local before = C.session:info()
+            local before = C.cordis:get("session"):info()
 
             -- Deny resume switches (which a naive session.load rollback would hit),
             -- and allow toggling denial of new switches to verify archive rejection.
@@ -79,10 +79,10 @@ async fn archive_and_delete_rollback_bypass_before_switch_policy() {
 
             -- If session.new is rejected before close_file, current-session archive
             -- must fail cleanly with zero archive records written.
-            local arch_res, arch_err = C.session:archive()
+            local arch_res, arch_err = C.cordis:get("session"):archive()
             block_new = false
             assert(arch_res == nil, 'archive must fail when switch is rejected')
-            local after_arch = C.session:info()
+            local after_arch = C.cordis:get("session"):info()
             assert(after_arch.id == before.id and after_arch.path == before.path, 'archive failure must keep active session')
             local archived_rows = mare.store.index_read({ id = before.id, archived = true })
             assert(#archived_rows == 0, 'failed archive must not mark index archived')
@@ -91,10 +91,10 @@ async fn archive_and_delete_rollback_bypass_before_switch_policy() {
             mare.store.delete = function()
                 return nil, 'injected delete failure'
             end
-            local del_res, del_err = C.session:delete()
+            local del_res, del_err = C.cordis:get("session"):delete()
             mare.store.delete = orig_delete
             assert(del_res == nil, 'delete must fail when store.delete fails')
-            local after_del = C.session:info()
+            local after_del = C.cordis:get("session"):info()
             assert(after_del.id == before.id and after_del.path == before.path, 'delete rollback must restore session')
 
             return tostring(arch_err), tostring(del_err), before.path
@@ -125,32 +125,32 @@ async fn archive_rejects_concurrent_switch_during_before_switch_policy() {
         let (path_a, path_b, err): (String, String, String) = eval(
             &h,
             r#"
-            local r_a = C.agent:prompt('session A', {})
+            local r_a = C.cordis:get("agent"):prompt('session A', {})
             assert(not r_a.error, tostring(r_a.error))
-            local info_a = C.session:info()
+            local info_a = C.cordis:get("session"):info()
 
-            C.session:new()
-            local r_b = C.agent:prompt('session B', {})
+            C.cordis:get("session"):new()
+            local r_b = C.cordis:get("agent"):prompt('session B', {})
             assert(not r_b.error, tostring(r_b.error))
-            local info_b = C.session:info()
+            local info_b = C.cordis:get("session"):info()
 
-            local loaded, lerr = C.session:load(info_a.path)
+            local loaded, lerr = C.cordis:get("session"):load(info_a.path)
             assert(loaded, tostring(lerr))
-            assert(C.session:info().id == info_a.id)
+            assert(C.cordis:get("session"):info().id == info_a.id)
 
             local switched_concurrently = false
             C.cordis:get("policy"):voter('session/before-switch', function()
                 if not switched_concurrently then
                     switched_concurrently = true
-                    local ok, serr = C.session:load(info_b.path)
+                    local ok, serr = C.cordis:get("session"):load(info_b.path)
                     assert(ok, tostring(serr))
                 end
                 return { decision = 'allow' }
             end)
 
-            local res, aerr = C.session:archive()
+            local res, aerr = C.cordis:get("session"):archive()
             assert(res == nil, 'archive must reject when session changed during before-switch')
-            local active = C.session:info()
+            local active = C.cordis:get("session"):info()
             assert(active.id == info_b.id and active.path == info_b.path, 'session B must remain active')
             return info_a.path, info_b.path, tostring(aerr)
         "#,
@@ -205,19 +205,19 @@ async fn archive_close_entry_write_failure_poisons_and_leaves_zero_archive_recor
                 return f
             end
 
-            local r = C.agent:prompt('keep me before write failure', {})
+            local r = C.cordis:get("agent"):prompt('keep me before write failure', {})
             mare.store.open = orig_open
             assert(not r.error, tostring(r.error))
-            local before = C.session:info()
+            local before = C.cordis:get("session"):info()
 
-            local arch_res, arch_err = C.session:archive()
+            local arch_res, arch_err = C.cordis:get("session"):archive()
             assert(arch_res == nil, 'archive must fail when close_file extra_entries append fails')
-            local after_arch = C.session:info()
+            local after_arch = C.cordis:get("session"):info()
             assert(after_arch.id == before.id and after_arch.path == before.path, 'failed archive must keep session id/path')
             local archived_rows = mare.store.index_read({ id = before.id, archived = true })
             assert(#archived_rows == 0, 'failed archive must not mark index archived')
 
-            return tostring(arch_err), before.path, C.session:switching()
+            return tostring(arch_err), before.path, C.cordis:get("session"):switching()
         "#,
         )
         .await;
@@ -250,9 +250,9 @@ async fn archive_and_unarchive_recursively_update_child_agent_sessions() {
         let (parent_id, child_archived_after_arch, child_archived_after_unarch): (String, bool, bool) = eval(
             &h,
             r#"
-            local s = C.session:info()
-            C.session:record("sync-probe", { ok = true }, { sync = true })
-            s = C.session:info()
+            local s = C.cordis:get("session"):info()
+            C.cordis:get("session"):record("sync-probe", { ok = true }, { sync = true })
+            s = C.cordis:get("session"):info()
             local child_path = string.gsub(s.path, "/[^/]+$", "/agents/run-1/000-explore.jsonl")
             local cf = mare.store.open(child_path)
             cf:append({
@@ -268,10 +268,10 @@ async fn archive_and_unarchive_recursively_update_child_agent_sessions() {
             cf:close()
             mare.store.index_append({ path = child_path })
 
-            local res, err = C.session:archive()
+            local res, err = C.cordis:get("session"):archive()
             assert(res, tostring(err))
             local arch_rows = mare.store.index_read({ scope = "all", kind = "agent", parent = s.id, archived = true })
-            local ures, uerr = C.session:unarchive(s.id)
+            local ures, uerr = C.cordis:get("session"):unarchive(s.id)
             assert(ures, tostring(uerr))
             local unarch_rows = mare.store.index_read({ scope = "all", kind = "agent", parent = s.id, archived = false })
             return s.id, #arch_rows == 1, #unarch_rows == 1
@@ -309,9 +309,9 @@ async fn archive_and_unarchive_report_partial_failure_when_child_fails() {
         ) = eval(
             &h,
             r#"
-            local s = C.session:info()
-            C.session:record("sync-probe", { ok = true }, { sync = true })
-            s = C.session:info()
+            local s = C.cordis:get("session"):info()
+            C.cordis:get("session"):record("sync-probe", { ok = true }, { sync = true })
+            s = C.cordis:get("session"):info()
 
             local function make_child(id, rel)
                 local path = string.gsub(s.path, "/[^/]+$", rel)
@@ -342,11 +342,11 @@ async fn archive_and_unarchive_report_partial_failure_when_child_fails() {
                 return orig_open(path, opts)
             end
 
-            local res, err = C.session:archive()
+            local res, err = C.cordis:get("session"):archive()
             assert(res ~= nil, "parent archive must still return result table on child failure")
             local ok_arch_rows = mare.store.index_read({ scope = "all", kind = "agent", id = "child-ok", archived = true })
 
-            local ures, uerr = C.session:unarchive(s.id)
+            local ures, uerr = C.cordis:get("session"):unarchive(s.id)
             mare.store.open = orig_open
             assert(ures ~= nil, "parent unarchive must still return result table on child failure")
             local ok_unarch_rows = mare.store.index_read({ scope = "all", kind = "agent", id = "child-ok", archived = false })
@@ -402,7 +402,7 @@ async fn archive_and_unarchive_cascade_to_real_unindexed_subagent_session() {
         let (parent_id, child_id, archived_count, unarchived_count): (String, String, usize, usize) = eval(
             &h,
             r#"
-            local pinfo = C.session:info()
+            local pinfo = C.cordis:get("session"):info()
             -- Spawn a real subagent via mare.agent.spawn (creates child transcript via child_transcript.rs
             -- without manual mare.store.index_append).
             local spawned = mare.agent.spawn({
@@ -417,11 +417,11 @@ async fn archive_and_unarchive_cascade_to_real_unindexed_subagent_session() {
             assert(not waited.timed_out, "child agent timed out")
             assert(waited.status == "completed", "child status: " .. tostring(waited.status))
 
-            local ares, aerr = C.session:archive()
+            local ares, aerr = C.cordis:get("session"):archive()
             assert(ares, tostring(aerr))
             local arch_rows = mare.store.index_read({ scope = "all", kind = "agent", parent = pinfo.id, archived = true })
 
-            local ures, uerr = C.session:unarchive(pinfo.id)
+            local ures, uerr = C.cordis:get("session"):unarchive(pinfo.id)
             assert(ures, tostring(uerr))
             local unarch_rows = mare.store.index_read({ scope = "all", kind = "agent", parent = pinfo.id, archived = false })
             return pinfo.id, tostring(arch_rows[1] and arch_rows[1].id or ""), #arch_rows, #unarch_rows
@@ -483,11 +483,11 @@ async fn archive_reports_partial_failure_when_index_reconcile_fails_or_is_incomp
                 return orig_reconcile()
             end
 
-            local r1, e1 = C.session:archive({ session = "p-throw" })
+            local r1, e1 = C.cordis:get("session"):archive({ session = "p-throw" })
             mode = "failed"
-            local r2, e2 = C.session:archive({ session = "p-failed" })
+            local r2, e2 = C.cordis:get("session"):archive({ session = "p-failed" })
             mode = "pending"
-            local r3, e3 = C.session:archive({ session = "p-pending" })
+            local r3, e3 = C.cordis:get("session"):archive({ session = "p-pending" })
             mare.store.index_reconcile = orig_reconcile
 
             return r1 and r1.partial == true, tostring(e1),

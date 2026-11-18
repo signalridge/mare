@@ -9,12 +9,12 @@ async fn transition_rejects_reserved_internal_record_kinds() {
         let (err1, err2): (String, String) = eval(
             &h,
             r#"
-            local info = C.session:info()
-            local r1 = C.session:transition({
+            local info = C.cordis:get("session"):info()
+            local r1 = C.cordis:get("session"):transition({
                 mode = 'new',
                 records = { { kind = 'permission/preset', data = { preset = 'full-access' } } },
             }, { session_id = info.id, generation = info.generation })
-            local r2 = C.session:transition({
+            local r2 = C.cordis:get("session"):transition({
                 mode = 'new',
                 records = { { kind = 'agent/queue', data = { steer = {}, follow = {} } } },
             }, { session_id = info.id, generation = info.generation })
@@ -89,13 +89,13 @@ async fn resume_ignores_forged_reserved_records_and_restores_trusted_baseline() 
             &h,
             &format!(
                 r#"
-                C.session:load({path})
-                while C.agent:busy() do mare.task.yield() end
-                local r = C.agent:prompt('follow prompt', {{}})
+                C.cordis:get("session"):load({path})
+                while C.cordis:get("agent"):busy() do mare.task.yield() end
+                local r = C.cordis:get("agent"):prompt('follow prompt', {{}})
                 assert(not r.error, tostring(r.error))
-                while C.agent:busy() do mare.task.yield() end
+                while C.cordis:get("agent"):busy() do mare.task.yield() end
                 local cur = mare.proc.sandbox.current()
-                return C.permissions:preset(), cur and cur.level or 'none', mare.json.encode(C.agent:messages())
+                return C.cordis:get("permissions"):preset(), cur and cur.level or 'none', mare.json.encode(C.cordis:get("agent"):messages())
                 "#,
                 path = serde_json::to_string(&sess_path.to_string_lossy().into_owned()).unwrap(),
             ),
@@ -170,10 +170,10 @@ async fn hydrate_refuses_symlinked_attachments_dir_and_tampered_hash() {
             &h,
             &format!(
                 r#"
-                C.session:load({pa})
-                local ma = mare.json.encode(C.agent:messages())
-                C.session:load({pb})
-                local mb = mare.json.encode(C.agent:messages())
+                C.cordis:get("session"):load({pa})
+                local ma = mare.json.encode(C.cordis:get("agent"):messages())
+                C.cordis:get("session"):load({pb})
+                local mb = mare.json.encode(C.cordis:get("agent"):messages())
                 return ma, mb
                 "#,
                 pa = serde_json::to_string(&sess_a.to_string_lossy().into_owned()).unwrap(),
@@ -214,9 +214,9 @@ async fn file_ref_directory_filters_deny_read_and_respects_budget() {
             &h,
             r#"
             mare.proc.sandbox.set_current({ level = 'workspace-write', deny_read = { 'sub/hidden.txt' } })
-            local r = C.agent:prompt('check @sub', {})
+            local r = C.cordis:get("agent"):prompt('check @sub', {})
             assert(not r.error, tostring(r.error))
-            return mare.json.encode(C.agent:messages())
+            return mare.json.encode(C.cordis:get("agent"):messages())
             "#,
         )
         .await;
