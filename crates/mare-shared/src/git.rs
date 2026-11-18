@@ -3,61 +3,103 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+/// What a directory's `.git` entry means to Git's upward discovery (setup.c
+/// `setup_git_directory_gently_1`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Marker {
+    /// No `.git`, or one discovery passes over: a directory that is not a Git directory (an empty
+    /// mount point), something neither a file nor a directory, or one that cannot be stat'ed.
+    Skip,
+    /// A valid repository: its (worktree-specific) Git directory.
+    Found(PathBuf),
+    /// A regular `.git` file that is not a gitfile naming a valid Git directory: Git stops here
+    /// (`GIT_DIR_INVALID_GITFILE`, "not a git repository") instead of looking further up.
+    Stop,
+}
+
 /// Return a worktree's validated Git directory, without consulting Git environment overrides.
 pub fn git_dir(root: &Path) -> Option<PathBuf> {
     git_dir_checked(root, |_| true)
 }
 
 /// Like [`git_dir`], but check every path before accessing it (for sandboxed callers).
-pub fn git_dir_checked(root: &Path, mut can_read: impl FnMut(&Path) -> bool) -> Option<PathBuf> {
-    fn read(path: &Path, limit: u64) -> Option<Vec<u8>> {
-        let mut bytes = Vec::new();
-        std::fs::File::open(path).ok()?.take(limit + 1).read_to_end(&mut bytes).ok()?;
-        (bytes.len() as u64 <= limit).then_some(bytes)
+pub fn git_dir_checked(root: &Path, can_read: impl FnMut(&Path) -> bool) -> Option<PathBuf> {
+    match marker_checked(root, can_read) {
+        Marker::Found(dir) => Some(dir),
+        Marker::Skip | Marker::Stop => None,
     }
+}
 
-    fn path(bytes: &[u8]) -> Option<PathBuf> {
-        if bytes.contains(&0) {
-            return None;
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::ffi::OsStrExt;
-            Some(PathBuf::from(std::ffi::OsStr::from_bytes(bytes)))
-        }
-        #[cfg(not(unix))]
-        {
-            Some(PathBuf::from(std::str::from_utf8(bytes).ok()?))
-        }
-    }
+/// The meaning of `root/.git` for discovery, without consulting Git environment overrides.
+pub fn marker(root: &Path) -> Marker {
+    marker_checked(root, |_| true)
+}
 
-    fn trim_newlines(mut bytes: &[u8]) -> &[u8] {
-        while bytes.last().is_some_and(|c| *c == b'\n' || *c == b'\r') {
-            bytes = &bytes[..bytes.len() - 1];
-        }
-        bytes
-    }
+/// Whether `dir/.git` is there at all (or cannot be told apart from missing): the guard for code
+/// that must not replace or delete a directory holding any `.git` entry, valid or not.
+pub fn marker_present(dir: &Path) -> bool {
+    !matches!(std::fs::symlink_metadata(dir.join(".git")), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+}
 
+/// Like [`marker`], but check every path before accessing it (for sandboxed callers).
+pub fn marker_checked(root: &Path, mut can_read: impl FnMut(&Path) -> bool) -> Marker {
     let marker = root.join(".git");
     if !can_read(&marker) {
+        return Marker::Skip;
+    }
+    let Ok(meta) = std::fs::metadata(&marker) else { return Marker::Skip };
+    if meta.is_dir() {
+        return if is_git_directory(&marker, &mut can_read) { Marker::Found(marker) } else { Marker::Skip };
+    }
+    if !meta.is_file() {
+        return Marker::Skip;
+    }
+    // a regular file: a gitfile naming a valid Git directory, or the end of the walk
+    let named = (meta.len() <= 1 << 20).then(|| read(&marker, 1 << 20)).flatten().and_then(|bytes| {
+        let name = trim_newlines(bytes.strip_prefix(b"gitdir: ")?);
+        if name.is_empty() { None } else { path(name).map(|p| root.join(p)) }
+    });
+    match named {
+        Some(gitdir) if is_git_directory(&gitdir, &mut can_read) => Marker::Found(gitdir),
+        _ => Marker::Stop,
+    }
+}
+
+fn read(path: &Path, limit: u64) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    std::fs::File::open(path).ok()?.take(limit + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() as u64 <= limit).then_some(bytes)
+}
+
+fn path(bytes: &[u8]) -> Option<PathBuf> {
+    if bytes.contains(&0) {
         return None;
     }
-    let meta = std::fs::metadata(&marker).ok()?;
-    let gitdir = if meta.is_dir() {
-        marker
-    } else if meta.is_file() && meta.len() <= 1 << 20 {
-        let bytes = read(&marker, 1 << 20)?;
-        let name = trim_newlines(bytes.strip_prefix(b"gitdir: ")?);
-        if name.is_empty() {
-            return None;
-        }
-        root.join(path(name)?)
-    } else {
-        return None;
-    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        Some(PathBuf::from(std::ffi::OsStr::from_bytes(bytes)))
+    }
+    #[cfg(not(unix))]
+    {
+        Some(PathBuf::from(std::str::from_utf8(bytes).ok()?))
+    }
+}
 
-    // Git setup.c validates HEAD in the worktree-specific directory, then objects and refs in
-    // its common directory (which may be named by a worktree's relative `commondir` file).
+fn trim_newlines(mut bytes: &[u8]) -> &[u8] {
+    while bytes.last().is_some_and(|c| *c == b'\n' || *c == b'\r') {
+        bytes = &bytes[..bytes.len() - 1];
+    }
+    bytes
+}
+
+/// Git setup.c `is_git_directory`: a valid HEAD in the worktree-specific directory, then `objects`
+/// and `refs` in its common directory (named by a worktree's relative `commondir` file).
+fn is_git_directory(gitdir: &Path, can_read: &mut impl FnMut(&Path) -> bool) -> bool {
+    is_git_directory_inner(gitdir, can_read).is_some()
+}
+
+fn is_git_directory_inner(gitdir: &Path, can_read: &mut impl FnMut(&Path) -> bool) -> Option<()> {
     let head = gitdir.join("HEAD");
     if !can_read(&head) {
         return None;
@@ -94,14 +136,22 @@ pub fn git_dir_checked(root: &Path, mut can_read: impl FnMut(&Path) -> bool) -> 
         }
         gitdir.join(path(name)?)
     } else {
-        gitdir.clone()
+        gitdir.to_path_buf()
     };
     let objects = common.join("objects");
     let refs = common.join("refs");
-    (can_read(&objects) && objects.join(".").is_dir() && can_read(&refs) && refs.join(".").is_dir()).then_some(gitdir)
+    (can_read(&objects) && objects.join(".").is_dir() && can_read(&refs) && refs.join(".").is_dir()).then_some(())
 }
 
-/// Return the nearest containing worktree, skipping invalid markers.
+/// The nearest containing worktree, as Git discovers it: an invalid `.git` directory is passed
+/// over, an invalid `.git` file ends the walk with no repository ([`Marker::Stop`]).
 pub fn git_root(cwd: &Path) -> Option<PathBuf> {
-    cwd.ancestors().find(|dir| git_dir(dir).is_some()).map(Path::to_path_buf)
+    for dir in cwd.ancestors() {
+        match marker(dir) {
+            Marker::Found(_) => return Some(dir.to_path_buf()),
+            Marker::Stop => return None,
+            Marker::Skip => {}
+        }
+    }
+    None
 }

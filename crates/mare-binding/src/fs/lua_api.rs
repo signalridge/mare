@@ -60,7 +60,7 @@ fn install_path_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
         lua.create_function(move |lua, p: String| {
             let path = resolve(&c, &p);
             let mut denied = None;
-            let found = mare_shared::git::git_dir_checked(&path, |p| {
+            let found = mare_shared::git::marker_checked(&path, |p| {
                 let Some(p) = p.to_str() else {
                     denied = Some(rt_err("sandbox: Git metadata path is not valid UTF-8"));
                     return false;
@@ -72,9 +72,16 @@ fn install_path_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
                         false
                     }
                 }
+            });
+            if let Some(e) = denied {
+                return Err(e);
+            }
+            // nil, "invalid gitfile": a `.git` file where Git's discovery stops (no repository)
+            Ok(match found {
+                mare_shared::git::Marker::Found(dir) => (Some(dir.to_string_lossy().into_owned()), None),
+                mare_shared::git::Marker::Stop => (None, Some("invalid gitfile")),
+                mare_shared::git::Marker::Skip => (None, None),
             })
-            .map(|p| p.to_string_lossy().into_owned());
-            if let Some(e) = denied { Err(e) } else { Ok(found) }
         })?,
     )?;
     // stat(path) -> {kind, size, mtime} | nil

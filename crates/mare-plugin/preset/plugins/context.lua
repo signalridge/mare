@@ -146,6 +146,17 @@ return {
 		end
 		D.frontmatter, D.lossy, D.one_line, D.xml = frontmatter, lossy, one_line, xml
 		D.name_problems, D.MAX_DESCRIPTION, D.MAX_COMPATIBILITY = name_problems, MAX_DESCRIPTION, MAX_COMPATIBILITY
+		-- a project root marker at `d` (instructions and the skills freshness stamp walk up to the
+		-- first); `.git` as Git's discovery reads it: a valid repository, or an invalid `.git`
+		-- file where that discovery stops (dsh agent-instructions: a `.git` file is a root marker
+		-- and nothing above it is searched)
+		function D.root_marker(d, m)
+			if m == ".git" then
+				local gitdir, stop = mare.fs.git_dir(d)
+				return gitdir ~= nil or stop ~= nil
+			end
+			return mare.fs.exists(d .. "/" .. m)
+		end
 		-- the section registry (SPEC §5.5, dsh-style): every plugin registers its own sections
 		local registry = require("context.registry")(D)
 		D.registry = registry

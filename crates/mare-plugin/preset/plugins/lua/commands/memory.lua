@@ -14,8 +14,11 @@ local PARENT = mare.os == "windows" and "^(.*)[/\\][^/\\]+$" or "^(.*)/[^/]+$"
 local function project_root()
 	local d = mare.cwd
 	while d and d ~= "" do
-		if mare.fs.git_dir(d) then
+		local gitdir, stop = mare.fs.git_dir(d)
+		if gitdir then
 			return d
+		elseif stop then
+			break -- an invalid `.git` file: not a repository, as Git's discovery sees it
 		end
 		d = string.match(d, PARENT)
 	end

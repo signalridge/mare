@@ -41,9 +41,14 @@ function mare.fs.realpath(p) end
 ---@param p string
 ---@return boolean
 function mare.fs.exists(p) end
---- Return the validated Git directory for this worktree, or nil when its marker is invalid.
+--- Return the validated Git directory of the worktree at `p` (Git's rules: a `.git` directory or
+--- gitfile naming one with a valid HEAD, objects and refs). nil when there is none or the `.git`
+--- directory is not valid (discovery goes on upward); nil, "invalid gitfile" for a `.git` file
+--- that names no valid Git directory (Git's discovery stops there: not a repository). Inside a
+--- tool call, an unreadable metadata path raises like the other fs functions.
 ---@param p string
----@return string|nil
+---@return string|nil gitdir
+---@return "invalid gitfile"|nil stop
 function mare.fs.git_dir(p) end
 ---@param p string
 ---@return {kind: "file"|"dir"|"other", size: integer, mtime: number, mode?: integer, nlink?: integer}|nil `mode`: Unix permission bits (absent on Windows); `nlink`: hard-link count (Unix)

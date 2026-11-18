@@ -30,8 +30,17 @@ fn trust_clean_does_not_traverse_an_invalid_git_marker() {
     let nested = dir.join("nested");
     std::fs::create_dir_all(&nested).unwrap();
     git_cmd(&nested, &["init", "-q"]);
-    clean_only(&serde_json::json!({ "packages": [] }), None, &mut |_| {}).unwrap();
+    let mut lines = vec![];
+    clean_only(&serde_json::json!({ "packages": [] }), None, &mut |l| lines.push(l)).unwrap();
     assert!(nested.join(".git").is_dir(), "clean removed a repository inside an invalid checkout");
+    // kept for its invalid `.git`, not for a dirty status (the old code ran `git status` in it,
+    // which fails outside a repository and only looked dirty by accident)
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains(&format!("kept {} — its .git entry is invalid or inaccessible", dir.display()))),
+        "{lines:?}"
+    );
 }
 
 #[test]

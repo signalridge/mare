@@ -130,7 +130,7 @@ fn safe_clone(o: &PkgOptions, s: &PackageSpec, dir: &Path) -> Result<()> {
         let _ = std::fs::remove_dir_all(&tmp);
         return Err(remote_error(e, &s.url));
     }
-    if !matches!(std::fs::symlink_metadata(dir.join(".git")), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
+    if mare_shared::git::marker_present(dir) {
         let _ = std::fs::remove_dir_all(&tmp);
         bail!("{} has an invalid or newly created .git entry; refusing to replace it", dir.display());
     }
@@ -157,7 +157,7 @@ pub(crate) fn ensure_clone(o: &PkgOptions, s: &PackageSpec, log: Log) -> Result<
         bail!("{}: checkout directory {} is outside the packages directory", s.url, dir.display());
     }
     if mare_shared::git::git_dir(&dir).is_none() {
-        if !matches!(std::fs::symlink_metadata(dir.join(".git")), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
+        if mare_shared::git::marker_present(&dir) {
             bail!("{} has an invalid .git entry; refusing to replace it", dir.display());
         }
         log(format!("  cloning {} …", s.url));

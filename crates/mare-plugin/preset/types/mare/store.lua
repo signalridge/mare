@@ -185,7 +185,7 @@ function mare.store.search(path, query) end
 ---@field path string
 ---@field kind "main"|"fork"|"agent"
 ---@field cwd string
----@field project_root? string nearest ancestor of `cwd` holding `.git`
+---@field project_root? string the repository root Git discovers from `cwd` (the nearest ancestor with a valid `.git` directory or gitfile), else `cwd`
 ---@field parent_session? string the fork origin / the sub-agent's owner
 ---@field run_id? string sub-agent run
 ---@field title? string the last `name` entry (a sub-agent: its label)

@@ -263,11 +263,7 @@ impl Policy {
         let mut out = vec![];
         for root in self.workspace_roots() {
             let git = root.join(".git");
-            let exists_or_unknown = |p: &Path| match std::fs::symlink_metadata(p) {
-                Ok(_) => true,
-                Err(e) => e.kind() != std::io::ErrorKind::NotFound,
-            };
-            if exists_or_unknown(&git) {
+            if mare_shared::git::marker_present(&root) {
                 if git.is_file()
                     && let Some(gitdir) = gitdir_from_file(&git)
                 {

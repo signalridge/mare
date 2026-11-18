@@ -64,8 +64,7 @@ pub fn clean_only(cfg: &serde_json::Value, only: Option<&str>, log: Log) -> Resu
                 log(format!("removing {}", p.display()));
                 std::fs::remove_dir_all(&p)?;
                 prune_empty_parents(&p);
-            } else if !matches!(std::fs::symlink_metadata(p.join(".git")), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
-            {
+            } else if mare_shared::git::marker_present(&p) {
                 log(format!("kept {} — its .git entry is invalid or inaccessible", p.display()));
             } else if !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.')) {
                 walk(o, &p, keep, target, log)?;

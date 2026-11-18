@@ -51,7 +51,7 @@ return function(D)
 			dirs[#dirs + 1] = d
 			local root = false
 			for _, m in ipairs(cfg.project_root_markers or {}) do
-				root = root or (m == ".git" and mare.fs.git_dir(d)) or (m ~= ".git" and mare.fs.exists(d .. "/" .. m))
+				root = root or D.root_marker(d, m)
 			end
 			if root then
 				break

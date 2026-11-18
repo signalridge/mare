@@ -33,10 +33,15 @@ pub struct Extra {
     pub news: Option<String>,
 }
 
-/// A marker file of the project, from `cwd` up to the filesystem root.
+/// A marker file of the project, from `cwd` up to the filesystem root; `.git` as Git discovers a
+/// repository (an invalid `.git` file means none).
 fn has_root_marker(cwd: &Path, markers: &[String]) -> bool {
-    cwd.ancestors().any(|d| {
-        markers.iter().any(|m| if m == ".git" { mare_shared::git::git_dir(d).is_some() } else { d.join(m).exists() })
+    markers.iter().any(|m| {
+        if m == ".git" {
+            mare_shared::git::git_root(cwd).is_some()
+        } else {
+            cwd.ancestors().any(|d| d.join(m).exists())
+        }
     })
 }
 

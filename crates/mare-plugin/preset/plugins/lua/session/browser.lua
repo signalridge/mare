@@ -38,7 +38,8 @@ return function(deps)
 	end
 
 	--- index rows (newest first) of this directory (`project`: of the project root — the
-	--- nearest ancestor holding `.git`, else the directory itself; Claude Code lists the sessions
+	--- repository root Git discovers (nearest ancestor with a valid Git marker), else the
+	--- directory itself; Claude Code lists the sessions
 	--- of the repository's other worktrees too, CHANGELOG v2.1.94 "resume sessions from other
 	--- worktrees of the same repo"), or of all with `all`: sessions and forks with messages
 	--- (`any`: empty and archived ones too — resolving an id or a name), one page
@@ -318,7 +319,7 @@ return function(deps)
 		return found
 	end
 
-	--- the root of this project (the nearest ancestor holding `.git`, else the directory itself —
+	--- the root of this project (the repository root Git discovers, else the directory itself —
 	--- the index's `project_root` rule): "This project" rows show only where they differ from it
 	local root_cache
 	project_root = function()
@@ -326,9 +327,12 @@ return function(deps)
 			local d = mare.cwd
 			root_cache = d
 			while d and d ~= "" do
-				if mare.fs.git_dir(d) then
+				local gitdir, stop = mare.fs.git_dir(d)
+				if gitdir then
 					root_cache = d
 					break
+				elseif stop then
+					break -- an invalid `.git` file: no repository (the index's project_root rule)
 				end
 				local up = d:match("^(.*)[/\\][^/\\]+$")
 				if not up or up == d then

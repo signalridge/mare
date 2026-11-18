@@ -128,7 +128,9 @@ pub fn protected_resources(cwd: &Path) -> Vec<std::path::PathBuf> {
         if p.is_dir() && user_skills.as_ref() != Some(&canon(&p)) {
             out.push(p);
         }
-        if mare_shared::git::git_dir(dir).is_some() {
+        // the walk ends at the repository's root, or where Git's discovery stops (an invalid
+        // `.git` file: the same boundary context/skills.lua loads `.agents/skills` up to)
+        if mare_shared::git::marker(dir) != mare_shared::git::Marker::Skip {
             break;
         }
         d = dir.parent();
@@ -341,29 +343,31 @@ mod tests {
         assert_eq!(git_root(&child).as_deref(), Some(worktree.as_path()));
     }
 
+    // Git setup.c: an invalid `.git` file ends discovery (GIT_DIR_INVALID_GITFILE, "not a git
+    // repository") — the repository around it is not used (Codex trust.rs resolve_root stops at a
+    // `.git` file too; dsh agent-instructions.spec.ts:525 searches nothing above one)
     #[test]
-    fn git_root_accepts_git_directory_with_head_past_invalid_gitfile() {
+    fn git_root_stops_at_an_invalid_gitfile() {
         let temp = tempfile::tempdir().unwrap();
         let repo = temp.path().join("repo");
         let child = repo.join("nested");
+        let below = child.join("src");
         git_dir(&repo.join(".git"));
-        std::fs::create_dir_all(&child).unwrap();
-        std::fs::write(child.join(".git"), "not a gitfile\n").unwrap();
-        assert_eq!(git_root(&child).as_deref(), Some(repo.as_path()));
+        std::fs::create_dir_all(&below).unwrap();
+        for content in ["not a gitfile\n", "gitdir: missing\n", "gitdir: \n", "gitdir: .\n", "gitdir:../.git\n"] {
+            std::fs::write(child.join(".git"), content).unwrap();
+            assert_eq!(git_root(&child), None, "{content:?}");
+            assert_eq!(git_root(&below), None, "{content:?} (from below)");
+        }
     }
 
     #[test]
-    fn git_root_skips_invalid_gitfiles_and_git_directories() {
+    fn git_root_passes_over_invalid_git_directories() {
         let temp = tempfile::tempdir().unwrap();
         let repo = temp.path().join("repo");
         let child = repo.join("nested");
         git_dir(&repo.join(".git"));
         std::fs::create_dir_all(&child).unwrap();
-        for content in ["not a gitfile\n", "gitdir: missing\n", "gitdir: \n", "gitdir: .\n"] {
-            std::fs::write(child.join(".git"), content).unwrap();
-            assert_eq!(git_root(&child).as_deref(), Some(repo.as_path()), "{content:?}");
-        }
-        std::fs::remove_file(child.join(".git")).unwrap();
         std::fs::create_dir(child.join(".git")).unwrap();
         std::fs::write(child.join(".git/HEAD"), "invalid HEAD\n").unwrap();
         assert_eq!(git_root(&child).as_deref(), Some(repo.as_path()));
@@ -371,6 +375,19 @@ mod tests {
         assert_eq!(git_root(&child).as_deref(), Some(repo.as_path()), "missing objects and refs");
         std::fs::create_dir(child.join(".git/objects")).unwrap();
         assert_eq!(git_root(&child).as_deref(), Some(repo.as_path()), "missing refs");
+    }
+
+    #[test]
+    fn trust_project_skills_stop_at_an_invalid_gitfile() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("repo");
+        let child = repo.join("worktree");
+        git_dir(&repo.join(".git"));
+        std::fs::create_dir_all(repo.join(".agents/skills")).unwrap();
+        std::fs::create_dir_all(child.join(".agents/skills")).unwrap();
+        std::fs::write(child.join(".git"), "gitdir: ../.git/worktrees/gone\n").unwrap();
+        // the walk ends where context/skills.lua stops loading: the worktree, not the outer repo
+        assert_eq!(protected_resources(&child.join("src")), vec![child.join(".agents/skills")]);
     }
 
     #[test]
