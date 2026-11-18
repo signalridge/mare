@@ -32,6 +32,8 @@ return function(D)
 		refresh_token_expired = "Your access token could not be refreshed because your refresh token has expired. Please log out and sign in again.",
 		refresh_token_reused = "Your access token could not be refreshed because your refresh token was already used. Please log out and sign in again.",
 		refresh_token_invalidated = "Your access token could not be refreshed because your refresh token was revoked. Please log out and sign in again.",
+		invalid_grant = "Your access token could not be refreshed because your refresh token was revoked. Please log out and sign in again.",
+		revoked = "Your access token could not be refreshed because your refresh token was revoked. Please log out and sign in again.",
 	}
 	local function auth_http_opts(req_opts)
 		local pc = llm:provider_config("openai") or {}
@@ -58,7 +60,8 @@ return function(D)
 		if not r.ok or type(body) ~= "table" or not body.access_token then
 			local code = type(body) == "table"
 				and (type(body.error) == "table" and body.error.code or body.error or body.code)
-			local known = code and REFRESH_FAILED[string.lower(tostring(code))]
+			local normalized = code and string.lower(tostring(code))
+			local known = normalized and REFRESH_FAILED[normalized]
 			-- only a 401 or a known refresh-token code is permanent (log in again); 408, 429,
 			-- 5xx and other failures are transient: reported, retried by the next request
 			-- (Codex login/src/auth/manager.rs:1367-1376)
@@ -66,6 +69,11 @@ return function(D)
 				error({
 					message = known or "Your access token could not be refreshed. Please log out and sign in again.",
 					kind = "auth",
+					revoked = (
+						normalized == "refresh_token_invalidated"
+						or normalized == "invalid_grant"
+						or normalized == "revoked"
+					) or nil,
 				})
 			elseif form.grant_type == "refresh_token" then
 				local kind = (r.status == 429 and "rate_limit")
@@ -99,87 +107,49 @@ return function(D)
 		}
 	end
 
-	--- A valid ChatGPT token, refreshed when needed (pi ai/src/auth/resolve.ts:102-156, Codex
-	--- manager.rs): refresh 5 minutes early; several mare processes (sub-agents) share auth.json,
-	--- so the refresh runs under a cross-process lock and re-checks inside it — another process
-	--- may have refreshed already (its token is used, the refresh token is not spent twice). A
-	--- cancel only ends the wait for the lock, never a refresh in flight (the server would have
-	--- rotated the token and the new one would be lost). The refresh itself has 15 s.
+	--- A valid ChatGPT token, refreshed 5 minutes early. The shared credential owner keeps the
+	--- cross-process lock and persists a dispatched exchange even if its waiter is cancelled.
 	local EARLY_MS = 5 * 60 * 1000
 	local function fresh_oauth(force, cancel, req_opts)
-		local a = oauth()
-		if not a then
-			return nil
-		end
-		local function valid(t)
-			return t and t.expires and t.expires - EARLY_MS > mare.task.now()
-		end
-		if not force and valid(a) then
-			return a
-		end
-		-- A cancelled admission withdraws its waiter, not an already dispatched rotation.
-		-- The independent owner keeps the existing lock and 15s exchange through persistence.
-		-- Codex @336b19ab26e0d4e36b16d8a21d668632cd800207 manager.rs:3744-3816,
-		-- :1760-1802: refresh+persist one attempted generation; reject a changed login.
-		local waiting = cancel and cancel:child() or mare.task.token()
-		local withdraw <close> = setmetatable({}, {
-			__close = function()
-				waiting:cancel()
+		local cred, err = llm:refresh_credential("openai", "openai-codex", function(current)
+			local ok, result = pcall(
+				token_request,
+				{ grant_type = "refresh_token", refresh_token = current.refresh, client_id = CLIENT_ID },
+				15000,
+				req_opts
+			)
+			if not ok then
+				if type(result) == "table" and result.revoked then
+					result.revoked = nil
+					if llm:auth_set("openai-codex", nil, { locked = true, expected = current }) then
+						mare.log("warn", result.message)
+						if mare.ui.connected() then
+							mare.ui.notify(result.message, "warning")
+						end
+					end
+				end
+				error(result, 0)
+			end
+			result.refresh = result.refresh or current.refresh
+			result.account_id = result.account_id or current.account_id
+			return result
+		end, {
+			force = force,
+			cancel = cancel,
+			valid = function(t)
+				return t.expires and t.expires - EARLY_MS > mare.task.now()
+			end,
+			same_account = function(a, b)
+				return not (a.account_id and b.account_id and b.account_id ~= a.account_id)
+			end,
+			refreshed = function(a, b)
+				return a.access ~= b.access
 			end,
 		})
-		local owner = mare.task.spawn(function()
-			local guard
-			local release <close> = setmetatable({}, {
-				__close = function()
-					if guard then
-						guard:release()
-					end
-				end,
-			})
-			local ok, res = pcall(function()
-				guard = mare.lock.file(mare.paths.auth .. ".lock", { cancel = waiting, timeout_ms = 30000 })
-				if waiting:is_cancelled() then
-					error("OAuth preparation cancelled before dispatch", 0)
-				end
-				local d = oauth()
-				if not d then
-					return nil
-				end
-				if a.account_id and d.account_id and d.account_id ~= a.account_id then
-					-- Codex manager.rs:1715: logged out / into another account meanwhile
-					error({
-						message = "Your access token could not be refreshed because you have since logged out or signed in to another account. Please sign in again.",
-						kind = "auth",
-					})
-				end
-				if d.access ~= a.access and valid(d) then
-					return d -- refreshed by another process while we waited
-				end
-				if not force and valid(d) then
-					return d
-				end
-				if waiting:is_cancelled() then
-					error("OAuth preparation cancelled before dispatch", 0)
-				end
-				local n = token_request(
-					{ grant_type = "refresh_token", refresh_token = d.refresh, client_id = CLIENT_ID },
-					15000,
-					req_opts
-				)
-				n.refresh = n.refresh or d.refresh
-				n.account_id = n.account_id or d.account_id
-				if not llm:auth_set("openai-codex", n, { locked = true, expected = d }) then
-					error({ message = "Account credentials changed during refresh.", kind = "auth" }, 0)
-				end
-				return n
-			end)
-			return ok, res
-		end)
-		local ok, res = owner:wait()
-		if not ok then
-			error(res, 0)
+		if err ~= nil then
+			error(err, 0)
 		end
-		return res
+		return cred
 	end
 
 	return {

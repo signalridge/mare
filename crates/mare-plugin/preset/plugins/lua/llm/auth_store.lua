@@ -98,5 +98,5 @@ return function(D)
 		return err
 	end
 
-	return { read_auth = read_auth }
+	return { read_auth = read_auth, same = same }
 end

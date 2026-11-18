@@ -452,6 +452,14 @@ function LlmService:auth_get(key) end
 ---@param opts? {locked?: boolean, expected?: table} expected compares the current persisted record under the same lock; mismatch writes nothing
 ---@return boolean committed
 function LlmService:auth_set(key, value, opts) end
+--- Refresh a stored credential under the auth lock, sharing one owner per key.
+---@async
+---@param provider string
+---@param key string
+---@param refresh_fn fun(credential: table): table
+---@param opts {cancel?: mare.Token, force?: boolean, valid: (fun(credential: table): boolean), same_account?: (fun(previous: table, current: table): boolean), refreshed?: (fun(previous: table, current: table): boolean)}
+---@return table|nil, any|nil
+function LlmService:refresh_credential(provider, key, refresh_fn, opts) end
 --- Providers with something stored in auth.json.
 ---@return string[]
 function LlmService:logged_in() end

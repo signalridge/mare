@@ -256,6 +256,7 @@ Defined in `types/mare/services/llm.gen.lua`, `types/mare/services/llm.lua`.
 | `ctx.llm:text_of(msg)` |  |
 | `ctx.llm:auth_get(key)` |  |
 | `ctx.llm:auth_set(key, value, opts)` |  |
+| `ctx.llm:refresh_credential(provider, key, refresh_fn, opts)` | Refresh a stored credential under the auth lock, sharing one owner per key. |
 | `ctx.llm:logged_in()` | Providers with something stored in auth.json. |
 | `ctx.llm:credential_sources(provider)` | Every credential present for a provider, the one in use first (never the secret). |
 | `ctx.llm:status_lines()` | One line per provider (method, masked account, OAuth expiry) plus warnings for overridden sources. |

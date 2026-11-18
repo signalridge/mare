@@ -223,3 +223,312 @@ return ASK()"#,
     })
     .await
 }
+
+/// The file lock coordinates distinct processes; an out-of-band writer must win the CAS.
+/// Codex login/src/auth/storage_commit_tests.rs:92,151 pauses competing processes at the lock.
+#[tokio::test]
+async fn refresh_credential_is_single_flight_across_processes_and_cas_protected() {
+    const CHILD_HOME: &str = "MARE_TEST_REFRESH_CHILD_HOME";
+    const CHILD_SERVER: &str = "MARE_TEST_REFRESH_CHILD_SERVER";
+    const REFRESH: &str = r#"
+local function valid(a) return a.expires > mare.task.now() end
+local function same_account(a,b) return a.account_id == b.account_id end
+return LLM:refresh_credential('example', 'shared', function(a)
+    local response = mare.http.request({url=MOCK .. '/refresh', method='POST'})
+    assert(response.ok)
+    return {access='rotated', refresh='rotated-refresh', expires=mare.task.now()+3600000, account_id=a.account_id}
+end, {force=true, valid=valid, same_account=same_account})
+"#;
+    local(async {
+        if let Some(shared_home) = std::env::var_os(CHILD_HOME) {
+            let server = std::env::var(CHILD_SERVER).unwrap();
+            let mut env = TestEnv::new().await;
+            env.set_var("MARE_HOME", shared_home);
+            let h = env.host().no_session().build().await;
+            global(&h, "LLM", h.service_table("llm").unwrap());
+            global(&h, "MOCK", server);
+            exec(
+                &h,
+                r#"
+                local file = mare.lock.file
+                mare.lock.file = function(...)
+                    assert(mare.http.request({url=MOCK .. '/attempt'}).ok)
+                    return file(...)
+                end
+            "#,
+            )
+            .await;
+            let result: mlua::Table = eval(&h, REFRESH).await;
+            assert_eq!(result.get::<String>("access").unwrap(), "rotated");
+            h.shutdown().await;
+            return;
+        }
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let first_release = Arc::new(tokio::sync::Notify::new());
+        let cas_release = Arc::new(tokio::sync::Notify::new());
+        server.route(
+            "/refresh",
+            vec![
+                Resp::status(200, "{}").hold(first_release.clone()),
+                Resp::status(200, "{}").hold(cas_release.clone()),
+            ],
+        );
+        server.route("/attempt", vec![Resp::status(200, "{}")]);
+        let h = provider_host(&mut env, &server, json!({})).await;
+        global(&h, "MOCK", server.base.clone());
+        exec(&h, "assert(type(LLM.refresh_credential)=='function', 'llm:refresh_credential is missing')").await;
+        exec(&h, r#"LLM:auth_set('shared',{access='old',refresh='r1',expires=0,account_id='acct'})"#).await;
+        let refresh = format!("REFRESH = mare.task.spawn(function() RESULT = (function() {REFRESH} end)() end)");
+        exec(&h, &refresh).await;
+        wait_until(10, "first process entered fake refresh", || async { server.count("/refresh") == 1 }).await;
+        let child = tokio::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "suite::providers::auth::refresh_credential_is_single_flight_across_processes_and_cas_protected",
+                "--nocapture",
+            ])
+            .env(CHILD_HOME, env.home.path())
+            .env(CHILD_SERVER, &server.base)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        wait_until(10, "second process attempted the lock", || async { server.count("/attempt") == 1 }).await;
+        first_release.notify_one();
+        exec(&h, "REFRESH:wait(); assert(RESULT.access=='rotated')").await;
+        let output =
+            tokio::time::timeout(std::time::Duration::from_secs(20), child.wait_with_output()).await.unwrap().unwrap();
+        assert!(
+            output.status.success(),
+            "child failed: {}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(server.count("/refresh"), 1, "the second process must reuse the rotated token");
+
+        // Deliberately bypass the lock, like an external editor, while the response is held.
+        exec(&h, "LLM:auth_set('shared',{access='old',refresh='r1',expires=0,account_id='acct'})").await;
+        exec(&h, &refresh).await;
+        wait_until(10, "second fake refresh reached the server", || async { server.count("/refresh") == 2 }).await;
+        exec(
+            &h,
+            r#"
+            mare.fs.write(mare.paths.auth, mare.json.encode({shared={access='external',refresh='other',
+                expires=mare.task.now()+3600000,account_id='acct'}}), {mode=384})
+        "#,
+        )
+        .await;
+        cas_release.notify_one();
+        exec(
+            &h,
+            r#"
+            REFRESH:wait()
+            assert(RESULT.access=='external', 'CAS conflict must re-read the current credential')
+            assert(LLM:auth_get('shared').refresh=='other', 'CAS must not overwrite the external writer')
+        "#,
+        )
+        .await;
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn revoked_refresh_removes_only_the_rejected_credential_and_warns_once() {
+    local(async {
+        for code in ["refresh_token_invalidated", "invalid_grant"] {
+            let mut env = TestEnv::new().await;
+            let server = MockServer::start().await;
+            server.route("/auth/oauth/token", vec![Resp::status(400, format!(r#"{{"error":"{code}"}}"#))]);
+            let h = codex_host(&mut env, &server).await;
+            exec(&h, WRITE_LOGIN).await;
+            let (reason, gone, warnings): (String, bool, String) = eval(
+                &h,
+                r#"
+                LOGIN('expired','rejected',0,'acct')
+                LLM:auth_set('unrelated',{type='api_key',key='still-present'})
+                local warn = {}
+                local log = mare.log
+                mare.log = function(level, message)
+                    if level == 'warn' then warn[#warn+1] = message end
+                end
+                local ok, why = LLM:prepare(LLM:resolve('openai/gpt-6.1-terra'))
+                assert(not ok)
+                local gone = LLM:auth_get('openai-codex') == nil and LLM:auth_get('unrelated').key == 'still-present'
+                LLM:prepare(LLM:resolve('openai/gpt-6.1-terra'))
+                mare.log = log
+                return why, gone, table.concat(warn, '\n')
+            "#,
+            )
+            .await;
+            assert!(gone, "{code}: revoked credential remains");
+            assert_eq!(warnings.lines().count(), 1, "{code}: {warnings}");
+            assert!(warnings.to_lowercase().contains("revoked"), "{code}: {warnings}");
+            assert!(reason.contains("sign in again"), "{code}: {reason}");
+            assert_eq!(server.count("/auth/oauth/token"), 1);
+            h.shutdown().await;
+        }
+    })
+    .await
+}
+
+#[tokio::test]
+async fn device_login_then_expiry_refreshes_the_stored_credential() {
+    const ACCESS: &str = "eyJhbGciOiAibm9uZSJ9.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOiB7ImNoYXRncHRfYWNjb3VudF9pZCI6ICJhY2N0LTEifX0.sig";
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        server.route(
+            "/auth/api/accounts/deviceauth/usercode",
+            vec![Resp::status(200, r#"{"device_auth_id":"dev-1","user_code":"ABCD-EFGH","interval":"1"}"#)],
+        );
+        server.route(
+            "/auth/api/accounts/deviceauth/token",
+            vec![Resp::status(200, r#"{"authorization_code":"auth-code","code_verifier":"ver"}"#)],
+        );
+        server.route(
+            "/auth/oauth/token",
+            vec![
+                Resp::status(
+                    200,
+                    format!(r#"{{"access_token":"{ACCESS}","refresh_token":"login-refresh","expires_in":3600}}"#),
+                ),
+                Resp::status(
+                    200,
+                    format!(r#"{{"access_token":"{ACCESS}","refresh_token":"rotated-refresh","expires_in":3600}}"#),
+                ),
+            ],
+        );
+        server.route("/codex", vec![Resp::sse(fixture("openai-responses.sse"))]);
+        let h = codex_host(&mut env, &server).await;
+        exec(&h, WRITE_LOGIN).await;
+        let result: String = eval(
+            &h,
+            r#"
+            LLM:login('openai',{method='device',say=function() end,ask=function() end})
+            local a = assert(LLM:auth_get('openai-codex'))
+            assert(a.account_id=='acct-1' and a.refresh=='login-refresh')
+            a.expires = 0
+            LLM:auth_set('openai-codex',a)
+            local response = ASK()
+            assert(LLM:auth_get('openai-codex').refresh=='rotated-refresh')
+            return response
+        "#,
+        )
+        .await;
+        assert_eq!(result, "ok");
+        let requests: Vec<_> =
+            server.requests().into_iter().filter(|r| r.path.starts_with("/auth/oauth/token")).collect();
+        assert_eq!(requests.len(), 2);
+        assert!(requests[0].body.contains("grant_type=authorization_code"));
+        assert!(
+            requests[1].body.contains("grant_type=refresh_token")
+                && requests[1].body.contains("refresh_token=login-refresh")
+        );
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn concurrent_waiters_share_a_failed_refresh_owner_and_can_cancel_independently() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let h = provider_host(&mut env, &server, json!({})).await;
+        exec(
+            &h,
+            r#"
+            LLM:auth_set('shared',{access='old',expires=0,account_id='acct'})
+            local entered_tx,entered_rx=mare.task.channel()
+            local release_tx,release_rx=mare.task.channel()
+            local joined_tx,joined_rx=mare.task.channel()
+            local select_task=mare.task.select
+            mare.task.select=function(...)
+                joined_tx:send(true)
+                return select_task(...)
+            end
+            local calls=0
+            local function exchange()
+                calls=calls+1
+                if calls==1 then entered_tx:send(true); release_rx:recv() end
+                error({message='exchange rejected',kind='auth'},0)
+            end
+            local function options(cancel)
+                return {force=true,cancel=cancel,valid=function() return false end}
+            end
+            local first_cancel=mare.task.token()
+            local second_cancel=mare.task.token()
+            local first=mare.task.spawn(function()
+                local cred,err=LLM:refresh_credential('example','shared',exchange,options(first_cancel))
+                return cred~=nil,err
+            end)
+            joined_rx:recv()
+            entered_rx:recv()
+            local second=mare.task.spawn(function()
+                local cred,err=LLM:refresh_credential('example','shared',exchange,options(second_cancel))
+                return cred~=nil,err
+            end)
+            joined_rx:recv()
+            first_cancel:cancel()
+            local first_ok,first_error=first:wait()
+            assert(not first_ok and tostring(first_error):find('cancelled',1,true))
+            release_tx:send(true)
+            local second_ok,second_error=second:wait()
+            mare.task.select=select_task
+            assert(not second_ok and second_error.message=='exchange rejected')
+            assert(calls==1,'concurrent waiters must share the failed refresh owner: '..calls)
+        "#,
+        )
+        .await;
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn revoked_refresh_cannot_delete_or_warn_about_a_replacement_login() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let release = Arc::new(tokio::sync::Notify::new());
+        server
+            .route("/auth/oauth/token", vec![Resp::status(400, r#"{"error":"invalid_grant"}"#).hold(release.clone())]);
+        let h = codex_host(&mut env, &server).await;
+        exec(&h, WRITE_LOGIN).await;
+        exec(
+            &h,
+            r#"
+            LOGIN('expired','rejected',0,'original')
+            WARNINGS={}
+            local log=mare.log
+            mare.log=function(level,message)
+                if level=='warn' then WARNINGS[#WARNINGS+1]=message end
+                log(level,message)
+            end
+            PREPARE=mare.task.spawn(function()
+                READY=LLM:prepare(LLM:resolve('openai/gpt-6.1-terra'))
+            end)
+        "#,
+        )
+        .await;
+        wait_until(WAIT_SECS, "revoked refresh dispatched", || async { server.count("/auth/oauth/token") == 1 }).await;
+        exec(&h, "LOGIN('replacement','replacement-refresh',mare.task.now()+3600000,'new-account')").await;
+        release.notify_one();
+        exec(
+            &h,
+            r#"
+            PREPARE:wait()
+            local current=LLM:auth_get('openai-codex')
+            assert(current and current.refresh=='replacement-refresh','replacement login must survive revocation')
+            assert(#WARNINGS==0,'a replaced credential must not generate a revoked warning')
+        "#,
+        )
+        .await;
+        assert_eq!(server.count("/auth/oauth/token"), 1);
+        h.shutdown().await;
+    })
+    .await
+}

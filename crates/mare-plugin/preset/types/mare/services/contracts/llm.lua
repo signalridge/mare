@@ -194,6 +194,7 @@ return {
 			text_of = { access = "peer" },
 			auth_get = {},
 			auth_set = {},
+			refresh_credential = {},
 			logged_in = { access = "peer" },
 			credential_sources = {},
 			status_lines = { access = "peer" },

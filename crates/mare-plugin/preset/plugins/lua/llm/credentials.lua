@@ -7,6 +7,137 @@ return function(D)
 	local read_auth = D.auth_store.read_auth
 	local provider_cfg, is_env_name, known_envs = D.api_keys.provider_cfg, D.api_keys.is_env_name, D.api_keys.known_envs
 
+	-- One owner per auth.json key in this VM; other processes coordinate through the file lock.
+	local refreshes = {}
+	function llm.refresh_credential(_, caller, _provider, key, refresh_fn, opts)
+		opts = opts or {}
+		local initial = llm.auth_get(llm, caller, key)
+		if not initial then
+			return nil
+		end
+		local function valid(credential)
+			return credential and opts.valid and opts.valid(credential)
+		end
+		local function same_account(a, b)
+			return not opts.same_account or opts.same_account(a, b)
+		end
+		local function account_changed_error()
+			return {
+				message = "Your access token could not be refreshed because you have since logged out or signed in to another account. Please sign in again.",
+				kind = "auth",
+			}
+		end
+		if not opts.force and valid(initial) then
+			return initial
+		end
+		if opts.cancel and opts.cancel:is_cancelled() then
+			return nil, "OAuth preparation cancelled before dispatch"
+		end
+
+		local flight = refreshes[key]
+		if not flight then
+			flight = { done = mare.task.token(), admission = mare.task.token(), waiters = {} }
+			refreshes[key] = flight
+			local spawned, owner = pcall(mare.task.spawn, function()
+				local guard
+				local release <close> = setmetatable({}, {
+					__close = function()
+						if guard then
+							guard:release()
+						end
+					end,
+				})
+				local function has_waiter()
+					for waiter in pairs(flight.waiters) do
+						if not waiter.cancel or not waiter.cancel:is_cancelled() then
+							return true
+						end
+					end
+					return false
+				end
+				local ok, result = pcall(function()
+					guard =
+						mare.lock.file(mare.paths.auth .. ".lock", { cancel = flight.admission, timeout_ms = 30000 })
+					if not has_waiter() then
+						error("OAuth preparation cancelled before dispatch", 0)
+					end
+					local current = llm.auth_get(llm, caller, key)
+					if not current then
+						return nil
+					end
+					if not same_account(initial, current) then
+						error(account_changed_error(), 0)
+					end
+					local refreshed
+					if opts.refreshed then
+						refreshed = opts.refreshed(initial, current)
+					else
+						refreshed = not D.auth_store.same(initial, current)
+					end
+					if valid(current) and (not opts.force or refreshed) then
+						return current
+					end
+					if not has_waiter() then
+						error("OAuth preparation cancelled before dispatch", 0)
+					end
+					flight.dispatched = true
+					local next_credential = refresh_fn(current)
+					if not llm.auth_set(llm, caller, key, next_credential, { locked = true, expected = current }) then
+						local latest = llm.auth_get(llm, caller, key)
+						if latest and same_account(current, latest) and valid(latest) then
+							return latest
+						end
+						error({ message = "Account credentials changed during refresh.", kind = "auth" }, 0)
+					end
+					return next_credential
+				end)
+				flight.ok, flight.result = ok, result
+				if refreshes[key] == flight then
+					refreshes[key] = nil
+				end
+				flight.done:cancel()
+			end)
+			if not spawned then
+				refreshes[key] = nil
+				return nil, owner
+			end
+			flight.owner = owner
+		end
+
+		local waiter = { cancel = opts.cancel }
+		flight.waiters[waiter] = true
+		local withdraw <close> = setmetatable({}, {
+			__close = function()
+				flight.waiters[waiter] = nil
+				if not next(flight.waiters) and not flight.dispatched then
+					if refreshes[key] == flight then
+						refreshes[key] = nil
+					end
+					flight.admission:cancel()
+				end
+			end,
+		})
+		if opts.cancel then
+			local selected = mare.task.select(function()
+				flight.done:wait()
+			end, function()
+				opts.cancel:wait()
+			end)
+			if selected == 2 then
+				return nil, "OAuth preparation cancelled before dispatch"
+			end
+		else
+			flight.done:wait()
+		end
+		if not flight.ok then
+			return nil, flight.result
+		end
+		if flight.result and not same_account(initial, flight.result) then
+			return nil, account_changed_error()
+		end
+		return flight.result
+	end
+
 	---------------------------------------------------------------------------
 	-- login, logout and credential status (SPEC §3.3.2)
 	---------------------------------------------------------------------------
