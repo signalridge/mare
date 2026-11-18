@@ -858,9 +858,23 @@ pub async fn call_async<R: mlua::FromLuaMulti>(
     args: impl mlua::IntoLuaMulti,
 ) -> mlua::Result<R> {
     if matches!(lua.named_registry_value::<Value>(COV_TARGET_REGISTRY), Ok(Value::LightUserData(_))) {
-        let th = lua.create_thread(f.clone())?;
-        attach_cov_hook(lua, &th);
-        th.into_async::<R>(args)?.await
+        const KEY: &str = "mare.cov_call_wrapper";
+        let wrapper = match lua.named_registry_value::<mlua::Function>(KEY) {
+            Ok(wrapper) => wrapper,
+            Err(_) => {
+                let attach = lua.create_function(|lua, ()| {
+                    attach_cov_hook(lua, &lua.current_thread());
+                    Ok(())
+                })?;
+                let wrapper: mlua::Function = lua
+                    .load("local attach = ...; return function(f, ...) attach(); return f(...) end")
+                    .set_name("=mare.cov_call_wrapper")
+                    .call(attach)?;
+                lua.set_named_registry_value(KEY, &wrapper)?;
+                wrapper
+            }
+        };
+        wrapper.call_async::<R>((f.clone(), args)).await
     } else {
         f.call_async::<R>(args).await
     }
@@ -1401,6 +1415,55 @@ fn mark(lua: &Lua, value: &Value, shaped: &serde_json::Value, marks: &mut ShapeM
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn cancelled_nested_call_closes_scopes_with_and_without_coverage() {
+        use std::future::Future;
+        use std::task::{Context, Waker};
+
+        for coverage in [false, true] {
+            let mut ctx = 0_u8;
+            let lua = mlua::Lua::new();
+            if coverage {
+                fn noop(_: *mut std::ffi::c_void, _: &str, _: usize) {}
+                // The context outlives the Lua VM and the callback does not dereference it.
+                unsafe { super::install_cov_hook(&lua, noop, (&mut ctx as *mut u8).cast()).unwrap() };
+            }
+            let globals = lua.globals();
+            globals.set("CLOSED", false).unwrap();
+            globals.set("STARTED", false).unwrap();
+            globals
+                .set("pending", lua.create_async_function(|_, ()| std::future::pending::<mlua::Result<()>>()).unwrap())
+                .unwrap();
+            let g: mlua::Function = lua
+                .load(
+                    r#"return function()
+                        local c <close> = setmetatable({}, {__close = function() CLOSED = true end})
+                        STARTED = true
+                        pending()
+                    end"#,
+                )
+                .eval()
+                .unwrap();
+            globals
+                .set(
+                    "nested",
+                    lua.create_async_function(move |lua, ()| {
+                        let g = g.clone();
+                        async move { super::call_async::<()>(&lua, &g, ()).await }
+                    })
+                    .unwrap(),
+                )
+                .unwrap();
+            let f: mlua::Function = lua.load("return function() return nested() end").eval().unwrap();
+            let mut call = Box::pin(super::call_async::<()>(&lua, &f, ()));
+            assert!(call.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending());
+            assert!(globals.get::<bool>("STARTED").unwrap());
+            assert!(!globals.get::<bool>("CLOSED").unwrap());
+            drop(call);
+            assert!(globals.get::<bool>("CLOSED").unwrap(), "scope not closed with coverage={coverage}");
+        }
+    }
+
     #[cfg(debug_assertions)]
     #[test]
     fn spawn_aborts_its_task_when_the_handle_allocation_fails() {
