@@ -22,7 +22,8 @@ return {
 	-- started after the first frame (SPEC 3.2.1 deferred startup): neither it nor the first request needs it
 	startup = "deferred",
 	provide = { "review" },
-	inject = { "ui", "bus" },
+	cordis = true,
+	inject = { "ui", "bus", "task" },
 	config_schema = {
 		key = { type = "string", default = "<C-r>", desc = "Key that opens the review." },
 		collapse_lines = {

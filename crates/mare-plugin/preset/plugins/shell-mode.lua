@@ -4,7 +4,8 @@
 
 return {
 	name = "shell-mode",
-	inject = { "tools" },
+	cordis = true,
+	inject = { "tools", "task" },
 	config_schema = {
 		timeout_ms = { type = "integer", default = 600000, desc = "Timeout of a `!cmd` command." },
 		-- what the model sees of the output (middle-truncated beyond this)
