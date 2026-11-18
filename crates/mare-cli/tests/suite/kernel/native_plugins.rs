@@ -150,7 +150,7 @@ async fn a_native_listener_hears_a_cordis_side_emit() {
 /// A native registration method returns what `self.ctx:effect` returns (a callable
 /// EffectDisposer, not a function): the contract guard accepts it, and the release the caller gets
 /// runs the effect's cleanup once, waiting for it when it yields.
-const REGISTRAR: &str = r#"return { name = "registrar", cordis = true, provide = { "registrar" },
+const REGISTRAR: &str = r#"return { name = "registrar", provide = { "registrar" },
   contracts = { registrar = { methods = {
     add = { doc = "register an item", expose = "both", registration = true },
   } } },

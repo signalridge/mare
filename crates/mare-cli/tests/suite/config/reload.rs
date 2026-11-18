@@ -526,7 +526,7 @@ async fn a_config_reload_reports_a_dependent_that_lost_its_provider() {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
             dir.join("lostprov.lua"),
-            r#"return { name = "lostprov", cordis = true, provide = { "lostsvc" },
+            r#"return { name = "lostprov", provide = { "lostsvc" },
   contracts = { lostsvc = { methods = {
     who = { doc = "who", expose = "lua", params = { type = "object", properties = {}, additionalProperties = false }, order = {} },
   } } },

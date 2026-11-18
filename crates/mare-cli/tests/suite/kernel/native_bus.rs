@@ -109,13 +109,12 @@ async fn a_native_bus_emit_of_a_must_deliver_event_waits_for_a_full_tap() {
     .await
 }
 
-/// B1: the listeners after a native one run in the emitter's context, not in the context the native
-/// one registered in (X1). A native listener registered unrestricted and put first calls `next`
-/// from a waterfall emitted inside a restricted tool context (a deny_read); the legacy listener
-/// after it must still be denied — the RPC client's prepended tool/result hook and the spill
-/// plugin after it.
+/// B1 on the native bus (X1): a listener reached through another one's `next` runs in the context it
+/// registered in, not in its caller's. An unrestricted listener put first calls `next`; the one after
+/// it registered inside a restricted tool context (a deny_read), so its read is still denied — the
+/// chain hands on neither the first listener's rights nor the emitter's.
 #[tokio::test]
-async fn the_listeners_after_a_native_ones_next_keep_the_emitters_restricted_context() {
+async fn a_listener_reached_through_next_keeps_its_own_registration_context() {
     local(async {
         let env = TestEnv::new().await;
         let h = env.host().no_session().build().await;
@@ -126,30 +125,24 @@ async fn the_listeners_after_a_native_ones_next_keep_the_emitters_restricted_con
             ITEM = mare.spill.save("owner", "secret")
             C.cordis:on("probe/wf-x1", function(value, next) return next(value .. "N") end, { prepend = true })
             INNER = {}
-            C:on("probe/wf-x1", function(value)
-                INNER[#INNER + 1] = pcall(mare.spill.read, "owner", ITEM.handle)
-                return value .. "L"
-            end)
             local restricted = {sandbox={level="read-only",network=true,
                 deny_read={mare.paths.state .. "/spill-results"}, accept_partial={"fs_deny_read"}}}
             assert(mare.exec.run(restricted, function()
-                OUT = C.cordis.bus:waterfall("probe/wf-x1", "s")
-                OUT_CHECKED = C.cordis.bus:waterfall_checked("probe/wf-x1", "s")
+                C.cordis:on("probe/wf-x1", function(value, next)
+                    INNER[#INNER + 1] = pcall(mare.spill.read, "owner", ITEM.handle)
+                    return next(value .. "L")
+                end)
                 return true
             end))
+            OUT = C.cordis.bus:waterfall("probe/wf-x1", "s")
+            OUT_CHECKED = C.cordis.bus:waterfall_checked("probe/wf-x1", "s")
             "#,
         )
         .await;
-        let owners = h.kernel.listener_owners("probe/wf-x1");
         let (out, checked, inner): (String, String, Vec<bool>) = eval(&h, "return OUT, OUT_CHECKED, INNER").await;
         h.shutdown().await;
-        assert_eq!((out.as_str(), checked.as_str()), ("sNL", "sNL"), "the native one first: {owners:?}");
-        // one read per entry, each in the emitter's restricted context
-        assert_eq!(
-            inner,
-            [false, false],
-            "the legacy listener's reads (waterfall, waterfall_checked) were allowed: {inner:?}"
-        );
+        assert_eq!((out.as_str(), checked.as_str()), ("sNL", "sNL"), "the unrestricted one first");
+        assert_eq!(inner, [false, false], "the listener after next read what its registrant may not: {inner:?}");
     })
     .await
 }

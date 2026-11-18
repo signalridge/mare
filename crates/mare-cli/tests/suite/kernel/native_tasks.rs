@@ -14,7 +14,7 @@ async fn host(env: &TestEnv) -> Arc<mare_host::Host> {
 
 /// A native plugin that creates its mare.Service only after an await, inside `ctx:spawn`: the
 /// service is attributed to the plugin (its owner), and goes with it.
-const LATE_SERVICE: &str = r#"return { name = "latesvc", cordis = true, inject = { "task" }, provide = { "latesvc" },
+const LATE_SERVICE: &str = r#"return { name = "latesvc", inject = { "task" }, provide = { "latesvc" },
   contracts = { latesvc = { methods = {
     who = { doc = "who", expose = "lua", params = { type = "object", properties = {}, additionalProperties = false }, order = {} },
   } } },
@@ -57,7 +57,7 @@ async fn a_service_created_after_an_await_in_spawn_belongs_to_its_plugin() {
 
 /// Tasks that return, raise or are aborted all leave no effect behind; a task that returns is not
 /// aborted by its own cleanup, and its values (nil in the middle included) come back whole.
-const TASKS: &str = r#"return { name = "tasks", cordis = true, inject = { "task" }, apply = function(ctx)
+const TASKS: &str = r#"return { name = "tasks", inject = { "task" }, apply = function(ctx)
   mare._ctx = ctx
   mare._effects = function() return #ctx.fiber._disposables:values() end
   mare._stuck = ctx:spawn(function() mare.task.sleep(60000) end)

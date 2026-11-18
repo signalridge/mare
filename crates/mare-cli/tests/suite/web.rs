@@ -1707,7 +1707,7 @@ async fn a_reload_during_a_turn_keeps_the_turn_cancellable_and_completes() {
     std::fs::create_dir_all(&plugins).unwrap();
     std::fs::write(
         plugins.join("slow-cleanup.lua"),
-        r#"return { name = "slow-cleanup", cordis = true, apply = function(ctx)
+        r#"return { name = "slow-cleanup", apply = function(ctx)
   ctx:effect(function() return function() mare.task.sleep(3000) end end)
 end }"#,
     )
