@@ -253,7 +253,7 @@ function M.is_declared_provider(caller_plugin, pname)
 	if mare.config and type(mare.config.providers) == "table" and type(mare.config.providers[pname]) == "table" then
 		return true
 	end
-	if caller_plugin == "provider-openai-compat" and mare.config and type(mare.config.plugins) == "table" then
+	if mare.config and type(mare.config.plugins) == "table" then
 		local eps = type(mare.config.plugins[caller_plugin]) == "table" and mare.config.plugins[caller_plugin].endpoints
 		if type(eps) == "table" and type(eps[pname]) == "table" then
 			return true
