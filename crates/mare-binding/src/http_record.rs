@@ -159,11 +159,26 @@ fn interaction(
             response["body"] = Value::String(body);
         }
         Err(e) => {
-            // not UTF-8 (binary, or text cut mid-character): stored as base64, where the write-time
-            // scan cannot see a secret — its text form is checked first, and a credential refuses it
-            let lossy = String::from_utf8_lossy(e.as_bytes()).into_owned();
-            if redact_body(lossy.as_bytes(), content_type).1 || !find_secrets(&lossy).is_empty() {
-                return Err("refused: a response body that is not UTF-8 holds a credential".into());
+            // not UTF-8 (binary, text cut mid-character, or UTF-16 text): stored as base64, where the
+            // write-time scan cannot see a secret — its text form is checked first (what a BOM says
+            // the text is, else lossy UTF-8), and a credential refuses it
+            let bytes = e.as_bytes();
+            let text = match encoding_rs::Encoding::for_bom(bytes) {
+                Some((encoding, bom)) => encoding.decode_without_bom_handling(&bytes[bom..]).0.into_owned(),
+                None => String::from_utf8_lossy(bytes).into_owned(),
+            };
+            let mut hits = vec![];
+            decoded_secrets(&Value::String(text.clone()), 0, &mut hits);
+            if redact_body(text.as_bytes(), content_type).1 {
+                hits.push("a credential-named field".into());
+            }
+            if !hits.is_empty() {
+                hits.sort();
+                hits.dedup();
+                return Err(format!(
+                    "refused: a response body that is not UTF-8 holds a credential ({})",
+                    hits.join(", ")
+                ));
             }
             response["body"] = Value::String(base64::engine::general_purpose::STANDARD.encode(e.as_bytes()));
             response["bodyEncoding"] = Value::String("base64".into());
@@ -253,7 +268,8 @@ pub(crate) fn find_secrets(text: &str) -> Vec<String> {
     static PATTERNS: std::sync::OnceLock<Vec<(regex::Regex, &str)>> = std::sync::OnceLock::new();
     let patterns = PATTERNS.get_or_init(|| {
         [
-            (r"(?i)bearer\s+[A-Za-z0-9._~+/=-]{12,}", "bearer token"),
+            // the shared redactor's rule (mare-shared redact.rs): spaces or tabs, never a line break
+            (r"(?i:\bBearer)[ \t]+[A-Za-z0-9._~+/-]{16,}=*", "bearer token"),
             (r"\bsk-(?:ant-)?[A-Za-z0-9_-]{16,}", "sk- key"),
             (r"\bAIza[0-9A-Za-z_-]{30,}", "Google API key"),
             (r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b", "AWS access key"),
@@ -277,23 +293,42 @@ pub(crate) fn find_secrets(text: &str) -> Vec<String> {
     hits
 }
 
-/// Secrets in what `value` decodes to: every JSON string as it is (no JSON escapes), its form /
-/// percent-decoded keys and values (a form body re-encoded after a field was redacted, or kept in
-/// the client's encoding; a re-encoded URL query), and the strings of a body that is JSON itself.
-/// The serialized cassette holds these only in encoded form, where a known credential is not
-/// found verbatim.
+/// How many decoding layers one string goes through (a form / percent layer, a string that is JSON
+/// itself): the encodings the recorder writes and the ones its inputs carry, each a layer.
+const DECODE_DEPTH: usize = 4;
+
+/// One form-urlencoded component (no `&`): `+` is a space, `%XX` a byte.
+fn form_decode(raw: &str) -> String {
+    url::form_urlencoded::parse(format!("k={raw}").as_bytes()).next().map(|(_, v)| v.into_owned()).unwrap_or_default()
+}
+
+/// Secrets in what `value` decodes to: every JSON string as it is (no JSON escapes); each form /
+/// percent-decoded component that decoding changed (a form body re-encoded after a field was
+/// redacted, or kept in the client's encoding; a re-encoded URL query; a value that is itself
+/// encoded, as a whole URL in one query value), scanned again as a string; and a string that is
+/// JSON itself (an object, an array or a string literal). The serialized cassette holds these only
+/// in encoded form, where a known credential is not found verbatim.
 fn decoded_secrets(value: &Value, depth: usize, hits: &mut Vec<String>) {
     match value {
         Value::String(s) => {
             hits.extend(find_secrets(s));
-            if s.contains(['%', '+', '&', '=']) {
-                for (key, value) in url::form_urlencoded::parse(s.as_bytes()) {
-                    hits.extend(find_secrets(&key));
-                    hits.extend(find_secrets(&value));
+            if depth >= DECODE_DEPTH {
+                return;
+            }
+            // `&` and `=` alone decode nothing: the whole string was scanned already
+            if s.contains(['%', '+']) {
+                for pair in s.split('&') {
+                    let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+                    for raw in [key, value] {
+                        let decoded = form_decode(raw);
+                        if decoded != raw {
+                            decoded_secrets(&Value::String(decoded), depth + 1, hits);
+                        }
+                    }
                 }
             }
-            if depth < 4
-                && let Ok(inner @ (Value::Object(_) | Value::Array(_))) = serde_json::from_str::<Value>(s)
+            if let Ok(inner @ (Value::Object(_) | Value::Array(_) | Value::String(_))) =
+                serde_json::from_str::<Value>(s)
             {
                 decoded_secrets(&inner, depth + 1, hits);
             }
@@ -493,18 +528,33 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("encoded.json");
         append(&path, json!({ "id": 1 }), None).unwrap();
-        let encoded: String = url::form_urlencoded::byte_serialize(VALUE.as_bytes()).collect();
+        let encode = |s: &str| url::form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>();
+        let encoded = encode(VALUE);
         let form = "application/x-www-form-urlencoded";
         let query_url = format!("https://example.com/token?note={encoded}&token=t");
+        // review b-http-secret ②: a query value that is itself percent-encoded (a whole target URL)
+        let nested_url = format!("https://example.com/probe?target={}", encode(&format!("https://u:{encoded}@h/")));
+        // review b-http-secret ①: a tool result that is a JSON string (the credential serialized)
+        let json_string = json!({ "messages": [{ "content": serde_json::to_string(VALUE).unwrap() }] }).to_string();
+        // review b-http-secret ③: a UTF-16LE text response (BOM first), which the recorder stores as base64
+        let utf16: Vec<u8> = [0xFF, 0xFE]
+            .into_iter()
+            .chain(format!("password: {VALUE}").encode_utf16().flat_map(u16::to_le_bytes))
+            .collect();
+        let none: &[(u64, Bytes)] = &[];
+        let utf16_chunks = [(0, Bytes::from(utf16))];
         let cases = [
-            ("redacted form", "https://example.com/token", form, format!("password=hunter2&note={encoded}")),
-            ("kept form", "https://example.com/token", form, format!("note={encoded}&model=demo")),
-            ("json", "https://example.com/token", "application/json", json!({ "note": VALUE }).to_string()),
-            ("query", query_url.as_str(), form, "model=demo".to_string()),
+            ("redacted form", "https://example.com/token", form, format!("password=hunter2&note={encoded}"), none),
+            ("kept form", "https://example.com/token", form, format!("note={encoded}&model=demo"), none),
+            ("json", "https://example.com/token", "application/json", json!({ "note": VALUE }).to_string(), none),
+            ("query", query_url.as_str(), form, "model=demo".to_string(), none),
+            ("json string", "https://example.com/token", "application/json", json_string, none),
+            ("nested query", nested_url.as_str(), form, "model=demo".to_string(), none),
+            ("utf-16 response", "https://example.com/doc", form, "model=demo".to_string(), &utf16_chunks[..]),
         ];
         // every case is tried, so a failure names each one that got through
         let mut leaked = vec![];
-        for (case, url, content_type, body) in cases {
+        for (case, url, content_type, body, chunks) in cases {
             let before = std::fs::read(&path).unwrap();
             let req = RequestSnapshot {
                 method: "POST".into(),
@@ -512,8 +562,9 @@ mod tests {
                 headers: vec![("content-type".into(), content_type.into())],
                 body: Some(body.into_bytes()),
             };
-            let it = interaction(&req, 200, None, &[], None).unwrap();
-            match append(&path, it, None) {
+            // refused while the interaction is built (a body stored as base64) or when it is written
+            let response_type = (!chunks.is_empty()).then_some("text/plain; charset=utf-16");
+            match interaction(&req, 200, response_type, chunks, None).and_then(|it| append(&path, it, None)) {
                 Err(error) if error.contains(&format!("value of ${KEY}")) => {
                     assert_eq!(std::fs::read(&path).unwrap(), before, "{case}: the cassette changed");
                 }
@@ -521,6 +572,16 @@ mod tests {
             }
         }
         assert!(leaked.is_empty(), "not refused for the credential: {leaked:?}");
+    }
+
+    // Review b-http-secret ④: `Bearer` and the next line are not a credential (the shared redactor's
+    // rule, mare-shared redact.rs; Codex secrets/src/sanitizer.rs:72 avoids_bearer_false_positives).
+    #[test]
+    fn find_secrets_does_not_join_bearer_across_a_line() {
+        for text in ["Bearer\nabcdefghijklmnop", "Bearer of good news", "NotABearer abcdefghijklmnop"] {
+            assert!(!find_secrets(text).iter().any(|hit| hit == "bearer token"), "{text:?}");
+        }
+        assert!(find_secrets("Bearer \tabcdefghijklmnop").iter().any(|hit| hit == "bearer token"));
     }
 
     #[test]
