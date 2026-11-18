@@ -153,7 +153,7 @@ impl SessionHold {
         let hold = session
             .get::<Function>("hold")
             .map_err(|_| unavailable("the session service cannot bind a call to its session (no `hold`)".into()))?;
-        hold.call::<Function>((session, conn.ctx.clone()))
+        hold.call::<Function>(session)
             .map(|release| Self(Some(release)))
             .map_err(|e| failure("stale_session", e.to_string()))
     }

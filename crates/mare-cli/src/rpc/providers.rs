@@ -219,7 +219,7 @@ async fn register(conn: &Rc<Conn>, def: proto::ProviderRegisterParams) -> mlua::
     let llm = conn.host.service_table("llm").ok_or_else(|| mlua::Error::runtime("llm service is not available"))?;
     if !def.replace {
         let get_fn: Function = llm.get("provider")?;
-        let existing: Value = get_fn.call_async((llm.clone(), conn.ctx.clone(), def.name.clone())).await?;
+        let existing: Value = get_fn.call_async((llm.clone(), def.name.clone())).await?;
         if !existing.is_nil() {
             return Err(mlua::Error::runtime("provider already registered; replacement must be explicit"));
         }
@@ -364,8 +364,10 @@ async fn register(conn: &Rc<Conn>, def: proto::ProviderRegisterParams) -> mlua::
     })?;
     provider_table.set("stream", stream_fn)?;
 
+    // CK-3: llm's methods take no caller; the registration is the llm service's, and this
+    // connection removes it (unregister, or closing: provider_registrations)
     let register_fn: Function = llm.get("register_provider")?;
-    let remove: Function = register_fn.call_async((llm, conn.ctx.clone(), provider_table)).await?;
+    let remove: Function = register_fn.call_async((llm, provider_table)).await?;
     conn.provider_registrations.borrow_mut().insert(id.clone(), Registration { remove, cancel });
     Ok(json!({ "id": id, "name": def.name }))
 }
