@@ -28,10 +28,11 @@
 
 return {
 	name = "permissions",
+	cordis = true,
 	-- in the minimal plugin set (`plugins.preset = "minimal"`, SPEC §5.8.2)
 	tags = { "minimal" },
 	provide = { "permissions" },
-	inject = { "bus" },
+	inject = { "bus", "policy" },
 	config_schema = {
 		preset = {
 			type = "string",

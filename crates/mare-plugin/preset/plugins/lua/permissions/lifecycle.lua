@@ -265,7 +265,9 @@ return function(D)
 			end
 		end
 	end)
-	ctx:on("request/ready", function()
+	-- mare.Ctx still types `policy` as the transition layer's method
+	local policy = ctx.policy --[[@as mare.PolicyService]]
+	policy:voter("request/ready", function()
 		if not P.sandbox_ready then
 			return {
 				decision = "deny",

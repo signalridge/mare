@@ -2,6 +2,8 @@
 -- and hints after a denial; part of the `permissions` plugin (plugins/permissions.lua), loaded at the start of its apply (SPEC §3.2.1).
 return function(D)
 	local ctx, cfg = D.ctx, D.cfg
+	-- mare.Ctx still types `policy` as the transition layer's method
+	local policy = ctx.policy --[[@as mare.PolicyService]]
 	local P, child, copy = D.P, D.child, D.copy
 	local shared, record, persist_rule = D.shared, D.record, D.persist_rule
 	local LIKE, LEVEL = D.presets.LIKE, D.presets.LEVEL
@@ -16,7 +18,7 @@ return function(D)
 		end
 		return (type(call) == "table" and call.id) or call
 	end
-	ctx:on("tool/before", function(call, info)
+	policy:voter("tool/before", function(call, info)
 		if not P.sandbox_ready then
 			return {
 				decision = "deny",
@@ -29,8 +31,10 @@ return function(D)
 		-- other plugins (org policy…) vote on the verdict: a policy event, so they can only
 		-- tighten it (allow → ask → deny); an error, timeout or invalid vote counts as deny
 		-- (SPEC §3.2: security-relevant extension points never use waterfall/bail)
-		local extra =
-			ctx:policy("permission/verdict", { call = call, info = info, preset = P.preset, verdict = copy(v) })
+		local extra = policy:decide(
+			"permission/verdict",
+			table.pack({ call = call, info = info, preset = P.preset, verdict = copy(v) })
+		)
 		if extra.decision == "deny" then
 			v = { decision = "deny", reason = extra.reason or extra.block, abort = extra.abort }
 			record("result", {
@@ -132,7 +136,7 @@ return function(D)
 		end
 	end
 	-- Audit after both Lua and host scope stores committed without yielding.
-	ctx:on_local("tool/authorized", function(ev)
+	ctx:on("tool/authorized", function(ev)
 		local key = pending_key(ev.call)
 		local v = pending[key]
 		if type(key) == "string" then
@@ -159,7 +163,7 @@ return function(D)
 		invalidate_context()
 	end)
 
-	ctx:on_local("pipeline/approval-decided", function(ev)
+	ctx:on("pipeline/approval-decided", function(ev)
 		local call, d = ev.call, ev.decision
 		local key = call and pending_key(call)
 		local v = key and pending[key]
