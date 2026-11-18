@@ -338,34 +338,34 @@ Result: `InitializeResult`
 |---|---|---|---|
 | `id` | `string` | yes |  |
 
-Result: `OkResult`
+Result: `object`
 
 #### `jobs.kill`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `id` | `string` | yes |  |
-| `reason` | `string \| null` |  |  |
-| `silent` | `boolean \| null` |  |  |
+| `reason` | `string` |  |  |
+| `silent` | `boolean` |  |  |
 
-Result: `JobsKillResult`
+Result: `object`
 
 #### `jobs.list`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `owner` | `string \| null` |  |  |
+| `owner` | `string` |  |  |
 
-Result: `JobsListResult`
+Result: `object`
 
 #### `jobs.read`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `id` | `string` | yes |  |
-| `maxBytes` | `integer \| null` |  |  |
+| `max_bytes` | `integer` |  |  |
 
-Result: `JobsReadResult`
+Result: `object`
 
 ### llm
 

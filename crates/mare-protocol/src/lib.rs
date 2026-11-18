@@ -499,11 +499,6 @@ pub mod methods {
     pub const AGENT_WAIT: &str = "agent.wait";
     pub const AGENT_STEER: &str = "agent.steer";
     pub const AGENT_CANCEL: &str = "agent.cancel";
-    /// background job control
-    pub const JOBS_LIST: &str = "jobs.list";
-    pub const JOBS_READ: &str = "jobs.read";
-    pub const JOBS_BACKGROUND: &str = "jobs.background";
-    pub const JOBS_KILL: &str = "jobs.kill";
     pub const UI_SELECT_HIGHLIGHT: &str = "ui.select.highlight";
 
     /// host → mare notifications

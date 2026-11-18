@@ -24,17 +24,21 @@ return function(D)
 		end
 	end
 
+	local function public_job(job)
+		local out = {}
+		for key, value in pairs(job) do
+			if key ~= "handle" then
+				out[key] = value
+			end
+		end
+		return out
+	end
+
 	local function changed(job)
 		sync_exit_guard()
 		-- Local listeners retain the process handle; the public event is a separate JSON payload.
 		ctx.bus:emit("jobs/internal-changed", { job = job })
-		local public_job = {}
-		for key, value in pairs(job) do
-			if key ~= "handle" then
-				public_job[key] = value
-			end
-		end
-		ctx.bus:emit("jobs/changed", { job = public_job })
+		ctx.bus:emit("jobs/changed", { job = public_job(job) })
 	end
 
 	local function record(data)
@@ -219,8 +223,7 @@ return function(D)
 		return nil
 	end
 
-	--- list(owner?) -> jobs in start order
-	function service.list(_, _, owner)
+	local function raw_list(owner)
 		local out = {}
 		for _, id in ipairs(order) do
 			local j = jobs[id]
@@ -231,16 +234,27 @@ return function(D)
 		return out
 	end
 
+	--- list(owner?) -> { data = jobs in start order (without internal handle) }
+	function service.list(_, _, owner)
+		local data = {}
+		for _, j in ipairs(raw_list(owner)) do
+			data[#data + 1] = public_job(j)
+		end
+		return { data = mare.json.array(data) }
+	end
+
 	--- background(id): from now on, finishing sends a notification
 	function service.background(_, _, id)
 		local j = jobs[id]
-		if j then
-			j.background = true
-			changed(j)
-			if j.status ~= "running" and not j.notified then
-				notify_tx:send(j)
-			end
+		if not j then
+			require("mare_lib").fail("jobs.unknown_job", "unknown job: " .. tostring(id))
 		end
+		j.background = true
+		changed(j)
+		if j.status ~= "running" and not j.notified then
+			notify_tx:send(j)
+		end
+		return {}
 	end
 
 	--- kill(id, reason?, opts?) — SIGTERM the process group, SIGKILL after kill_grace_ms.
@@ -248,7 +262,7 @@ return function(D)
 	function service.kill(_, _, id, reason, opts)
 		local j = jobs[id]
 		if not j or j.status ~= "running" then
-			return false
+			return { killed = false }
 		end
 		j.kill_requested = true
 		j.kill_reason = reason
@@ -265,15 +279,15 @@ return function(D)
 			end
 		end)
 		changed(j)
-		return true
+		return { killed = true }
 	end
 
-	--- read(id, opts?) -> text with [status: ...] footer: new output since the last read
-	--- (consumed). opts.max_bytes: at most this much (capped at read_max_bytes).
+	--- read(id, opts?) -> { text, dropped?, done? }: new output since the last read (consumed)
+	--- with a trailing [status: ...] line. opts.max_bytes: at most this much (capped at read_max_bytes).
 	function service.read(_, _, id, opts)
 		local j = jobs[id]
 		if not j then
-			return nil
+			require("mare_lib").fail("jobs.unknown_job", "unknown job: " .. tostring(id))
 		end
 		local max = cfg.read_max_bytes
 		local req_max = opts and tonumber(opts.max_bytes)
@@ -305,7 +319,11 @@ return function(D)
 			parts[#parts + 1] = "[more output: call job_output again]"
 		end
 		parts[#parts + 1] = ("[status: %s]"):format(status_text(j))
-		return table.concat(parts, "\n"), r
+		return {
+			text = table.concat(parts, "\n"),
+			dropped = r.dropped,
+			done = r.done,
+		}
 	end
 
 	--- write(id, data, opts?) -> ok, err: write to a running job's stdin (or PTY) and optionally
@@ -424,8 +442,10 @@ return function(D)
 					id = id,
 					kind = r.kind or "job",
 					description = r.description,
+					label = r.description or r.kind or "job",
 					owner = owner_of(nil),
 					status = "interrupted",
+					background = false,
 					started = now(),
 					ended = now(),
 					notified = true,
@@ -473,5 +493,5 @@ return function(D)
 		return fn()
 	end
 
-	return { service = service, with_reader = with_reader }
+	return { service = service, with_reader = with_reader, raw_list = raw_list }
 end

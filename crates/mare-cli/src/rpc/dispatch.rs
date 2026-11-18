@@ -1802,11 +1802,7 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
         | methods::AGENT_GET
         | methods::AGENT_WAIT
         | methods::AGENT_STEER
-        | methods::AGENT_CANCEL
-        | methods::JOBS_LIST
-        | methods::JOBS_READ
-        | methods::JOBS_BACKGROUND
-        | methods::JOBS_KILL => super::agent_jobs::handle(conn, method, p).await,
+        | methods::AGENT_CANCEL => super::agent_jobs::handle(conn, method, p).await,
         methods::UI_SELECT_HIGHLIGHT => {
             let hp: proto::UiSelectHighlightParams = params_req(p).map_err(invalid)?;
             let cb = conn.active_selects.borrow().get(&hp.select_id).cloned();

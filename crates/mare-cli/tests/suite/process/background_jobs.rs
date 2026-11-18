@@ -183,7 +183,7 @@ async fn finished_jobs_beyond_the_cap_are_pruned_least_recently_used_first() {
                local a, b = run(1), run(2)
                J:get(a.id) -- a used more recently than b
                local c = run(3)
-               return #J:list(), J:get(b.id) == nil, J:get(a.id) ~= nil"#,
+               return #J:list().data, J:get(b.id) == nil, J:get(a.id) ~= nil"#,
         )
         .await;
         assert_eq!(kept, 2);
@@ -300,7 +300,7 @@ async fn a_backgrounded_persistent_command_ends_with_the_command() {
         let (status, running): (String, i64) = eval(
             &h,
             r#"local n = 0
-               for _, j in ipairs(J:list()) do if j.status == "running" then n = n + 1 end end
+               for _, j in ipairs(J:list().data) do if j.status == "running" then n = n + 1 end end
                return J:get(ID).status, n"#,
         )
         .await;
@@ -423,7 +423,7 @@ async fn a_timed_out_shell_keeps_running_as_a_job_beyond_the_cap() {
         let (status, running): (String, i64) = eval(
             &h,
             r#"local n = 0
-               for _, j in ipairs(J:list()) do if j.status == "running" then n = n + 1 end end
+               for _, j in ipairs(J:list().data) do if j.status == "running" then n = n + 1 end end
                return J:get(ID).status, n"#,
         )
         .await;

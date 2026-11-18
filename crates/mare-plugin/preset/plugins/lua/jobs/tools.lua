@@ -134,7 +134,7 @@ return function(D)
 				if re and not matched then
 					matched = match_unread()
 				end
-				local text = service.read(service, ctx, j.id, { max_bytes = max })
+				local text = service.read(service, ctx, j.id, { max_bytes = max }).text
 				if re then
 					text = (matched and "[until: matched]\n" or "[until: no match yet]\n") .. text
 				end
@@ -153,7 +153,7 @@ return function(D)
 		end,
 		execute = function(_, t)
 			local lines = {}
-			for _, j in ipairs(service.list(service, ctx, owner_of(t))) do
+			for _, j in ipairs(D.registry.raw_list(owner_of(t))) do
 				lines[#lines + 1] = ("%s [%s] %s — %s"):format(j.id, j.kind, status_text(j), j.description or "")
 			end
 			return { content = #lines > 0 and table.concat(lines, "\n") or "No background jobs." }
@@ -213,7 +213,7 @@ return function(D)
 						is_error = true,
 					}
 				end
-				return { content = service.read(service, ctx, j.id, { max_bytes = max }) }
+				return { content = service.read(service, ctx, j.id, { max_bytes = max }).text }
 			end
 			return with_reader(j, function()
 				if data ~= "" or want_eof then
@@ -236,11 +236,11 @@ return function(D)
 					pcall(j.handle.wait, j.handle, { timeout_ms = ms, cancel = tok })
 					off()
 					if t.cancel and t.cancel:is_cancelled() then
-						local text = service.read(service, ctx, j.id, { max_bytes = max })
+						local text = service.read(service, ctx, j.id, { max_bytes = max }).text
 						return { content = "[cancelled]\n" .. text, is_error = true }
 					end
 				end
-				return { content = service.read(service, ctx, j.id, { max_bytes = max }) }
+				return { content = service.read(service, ctx, j.id, { max_bytes = max }).text }
 			end)
 		end,
 	})

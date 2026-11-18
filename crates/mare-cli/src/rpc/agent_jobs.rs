@@ -1,4 +1,4 @@
-//! RPC handlers for `agent.*` (subagent control) and `jobs.*` (background job control).
+//! RPC handlers for `agent.*` (subagent control).
 
 use super::*;
 
@@ -12,26 +12,6 @@ fn invalid(message: impl Into<String>) -> proto::RpcError {
 
 fn internal(err: anyhow::Error) -> proto::RpcError {
     super::failure(err)
-}
-
-fn jobs_service(host: &Host) -> Result<Table, proto::RpcError> {
-    host.service_table("jobs").ok_or_else(|| rpc_err(codes::INTERNAL_ERROR, "jobs service unavailable"))
-}
-
-fn sanitize_job_table(lua: &mlua::Lua, t: &Table) -> Result<J, proto::RpcError> {
-    let mut map = serde_json::Map::new();
-    for pair in t.pairs::<Value, Value>() {
-        let (k, v) = pair.map_err(|e| internal(e.into()))?;
-        let Some(key) = k.as_string() else { continue };
-        let key = key.to_str().map_err(|e| internal(e.into()))?.to_string();
-        if key == "handle" {
-            continue;
-        }
-        if let Ok(json_v) = lua_to_json(lua, v) {
-            map.insert(key, json_v);
-        }
-    }
-    Ok(J::Object(map))
 }
 
 pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Result<J, proto::RpcError> {
@@ -75,78 +55,6 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             let cp: proto::AgentCancelParams = params_req(p).map_err(invalid)?;
             let cancelled = host.agent_cancel(&cp.id).map_err(invalid)?;
             Ok(json!({ "cancelled": cancelled }))
-        }
-        methods::JOBS_LIST => {
-            let lp: proto::JobsListParams = params(p).map_err(invalid)?;
-            let lua = host.lua();
-            let svc = jobs_service(host)?;
-            let f: Function = svc.get("list").map_err(|e| internal(e.into()))?;
-            let owner_val = match lp.owner {
-                Some(o) => Value::String(lua.create_string(&o).map_err(|e| internal(e.into()))?),
-                None => Value::Nil,
-            };
-            let list: Table = f.call_async((svc.clone(), owner_val)).await.map_err(|e| internal(e.into()))?;
-            let mut jobs = Vec::new();
-            for pair in list.sequence_values::<Table>() {
-                let job_t = pair.map_err(|e| internal(e.into()))?;
-                jobs.push(sanitize_job_table(lua, &job_t)?);
-            }
-            Ok(json!({ "jobs": jobs }))
-        }
-        methods::JOBS_READ => {
-            let rp: proto::JobsReadParams = params_req(p).map_err(invalid)?;
-            let lua = host.lua();
-            let svc = jobs_service(host)?;
-            let f: Function = svc.get("read").map_err(|e| internal(e.into()))?;
-            let opts = if let Some(max) = rp.max_bytes {
-                let t = lua.create_table().map_err(|e| internal(e.into()))?;
-                t.set("max_bytes", max).map_err(|e| internal(e.into()))?;
-                Value::Table(t)
-            } else {
-                Value::Nil
-            };
-            let res: MultiValue =
-                f.call_async((svc.clone(), rp.id.clone(), opts)).await.map_err(|e| internal(e.into()))?;
-            let mut it = res.into_iter();
-            let Some(Value::String(text)) = it.next() else {
-                return Err(invalid(format!("unknown job: {}", rp.id)));
-            };
-            let meta = it.next().and_then(|v| lua_to_json(lua, v).ok());
-            let dropped = meta.as_ref().and_then(|m| m.get("dropped").and_then(J::as_u64));
-            let done = meta.as_ref().and_then(|m| m.get("done").and_then(J::as_bool));
-            Ok(json!({
-                "text": text.to_str().map_err(|e| internal(e.into()))?.to_string(),
-                "dropped": dropped,
-                "done": done,
-            }))
-        }
-        methods::JOBS_BACKGROUND => {
-            let bp: proto::JobsBackgroundParams = params_req(p).map_err(invalid)?;
-            let svc = jobs_service(host)?;
-            let get_fn: Function = svc.get("get").map_err(|e| internal(e.into()))?;
-            let found: Value = get_fn.call_async((svc.clone(), bp.id.clone())).await.map_err(|e| internal(e.into()))?;
-            if found.is_nil() {
-                return Err(invalid(format!("unknown job: {}", bp.id)));
-            }
-            let bg_fn: Function = svc.get("background").map_err(|e| internal(e.into()))?;
-            bg_fn.call_async::<Value>((svc.clone(), bp.id)).await.map_err(|e| internal(e.into()))?;
-            Ok(ok())
-        }
-        methods::JOBS_KILL => {
-            let kp: proto::JobsKillParams = params_req(p).map_err(invalid)?;
-            let lua = host.lua();
-            let svc = jobs_service(host)?;
-            let f: Function = svc.get("kill").map_err(|e| internal(e.into()))?;
-            let opts = if let Some(silent) = kp.silent {
-                let t = lua.create_table().map_err(|e| internal(e.into()))?;
-                t.set("silent", silent).map_err(|e| internal(e.into()))?;
-                Value::Table(t)
-            } else {
-                Value::Nil
-            };
-            let killed: bool =
-                f.call_async((svc.clone(), kp.id, kp.reason, opts)).await.map_err(|e| internal(e.into()))?;
-            Ok(json!({ "killed": killed }))
         }
         other => Err(rpc_err(codes::METHOD_NOT_FOUND, format!("unknown method `{other}`"))),
     }

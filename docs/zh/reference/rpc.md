@@ -338,34 +338,34 @@ rewrite point (`tool/rewrite`): it has no inner value, and the call is refused.
 |---|---|---|---|
 | `id` | `string` | 是 |  |
 
-结果: `OkResult`
+结果: `object`
 
 #### `jobs.kill`
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `id` | `string` | 是 |  |
-| `reason` | `string \| null` |  |  |
-| `silent` | `boolean \| null` |  |  |
+| `reason` | `string` |  |  |
+| `silent` | `boolean` |  |  |
 
-结果: `JobsKillResult`
+结果: `object`
 
 #### `jobs.list`
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `owner` | `string \| null` |  |  |
+| `owner` | `string` |  |  |
 
-结果: `JobsListResult`
+结果: `object`
 
 #### `jobs.read`
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `id` | `string` | 是 |  |
-| `maxBytes` | `integer \| null` |  |  |
+| `max_bytes` | `integer` |  |  |
 
-结果: `JobsReadResult`
+结果: `object`
 
 ### llm
 

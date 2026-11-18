@@ -271,7 +271,7 @@ return function(ctx, svc)
 		end
 		local jobs = {}
 		if svc.jobs then
-			for _, j in ipairs(svc.jobs:list()) do
+			for _, j in ipairs(svc.jobs:list().data) do
 				-- sub-agents tracked as jobs are listed as members already
 				if not tostring(j.kind or ""):find("agent", 1, true) then
 					jobs[#jobs + 1] = j

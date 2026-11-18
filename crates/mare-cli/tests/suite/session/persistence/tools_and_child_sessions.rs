@@ -22,7 +22,7 @@ async fn tool_owned_cwd_and_background_job_records_are_persisted() {
         wait_until(5, "the background job to finish", || {
             let h = h.clone();
             async move {
-                eval::<bool>(&h, r#"local jobs = J:list() return #jobs > 0 and jobs[1].status ~= "running""#).await
+                eval::<bool>(&h, r#"local jobs = J:list().data return #jobs > 0 and jobs[1].status ~= "running""#).await
             }
         })
         .await;

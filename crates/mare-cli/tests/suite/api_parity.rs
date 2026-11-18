@@ -142,10 +142,6 @@ const AWAITING_CONTRACT: &[&str] = &[
     // the inner value of a remote waterfall step (a continuation of a reverse request, CK-E)
     "hooks.next",
     "hooks.unsubscribe",
-    "jobs.background",
-    "jobs.kill",
-    "jobs.list",
-    "jobs.read",
     "markdown.register_transform",
     "markdown.transform",
     "mcp.connect",
@@ -1168,6 +1164,33 @@ fn generated_declarations_keep_lua_only_types() {
         "reached?: string".to_owned(),
     ] {
         assert!(usage.contains(&field), "usage.gen.lua lost `{field}`");
+    }
+    let jobs = std::fs::read_to_string(dir.join("jobs.gen.lua")).unwrap();
+    for method in ["background", "kill", "list", "read"] {
+        let declaration = jobs.split("\nfunction M:").find(|d| d.starts_with(&format!("{method}("))).map(|_| ());
+        assert!(declaration.is_some(), "jobs.gen.lua has no {method}");
+    }
+}
+
+#[test]
+fn jobs_contract_declares_derived_rpc_and_access_levels() {
+    use mare_kernel::contracts::{Access, Expose};
+    let all = contracts();
+    let jobs = all.get("jobs").expect("jobs contract must exist");
+    assert!(jobs.full, "jobs must have a full contract, not name-only");
+    for method in ["start", "track", "get", "write", "list", "read", "background", "kill"] {
+        assert!(jobs.methods.contains_key(method), "jobs contract missing `{method}`");
+    }
+    for (method, expected_access) in
+        [("list", Access::Peer), ("read", Access::Peer), ("background", Access::Primary), ("kill", Access::Primary)]
+    {
+        let spec = &jobs.methods[method];
+        assert_eq!(spec.expose, Expose::Both, "jobs.{method} must be expose = both");
+        assert_eq!(spec.access, expected_access, "jobs.{method} access mismatch");
+        assert!(
+            !AWAITING_CONTRACT.contains(&format!("jobs.{method}").as_str()),
+            "jobs.{method} must leave AWAITING_CONTRACT"
+        );
     }
 }
 

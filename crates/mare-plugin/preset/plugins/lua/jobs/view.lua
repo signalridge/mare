@@ -8,7 +8,7 @@ return function(D)
 
 	local function running_jobs()
 		local out = {}
-		for _, j in ipairs(service.list(service, ctx)) do
+		for _, j in ipairs(D.registry.raw_list()) do
 			if j.status == "running" and j.background then
 				out[#out + 1] = j
 			end
@@ -99,7 +99,7 @@ return function(D)
 		ctx.commands:register("jobs", {
 			description = "Background jobs: view output or stop one",
 			run = function()
-				local list = service.list(service, ctx)
+				local list = D.registry.raw_list()
 				if #list == 0 then
 					ui.notify("No background jobs")
 					return

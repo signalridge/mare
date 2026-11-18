@@ -156,17 +156,18 @@ Defined in `types/mare/services/extras.lua`.
 
 ## ctx.jobs
 
-Defined in `types/mare/services/agent.lua`.
+Defined in `types/mare/services/agent.lua`, `types/mare/services/jobs.gen.lua`.
 
 | | |
 |---|---|
 | `ctx.jobs:start(spec)` |  |
 | `ctx.jobs:track(spec)` | Track anything with the mare.Job interface (sub-agents, terminals) as a job. |
 | `ctx.jobs:get(id, owner)` |  |
-| `ctx.jobs:list(owner)` |  |
-| `ctx.jobs:background(id)` |  |
-| `ctx.jobs:kill(id, reason, opts)` |  |
-| `ctx.jobs:read(id)` | New output with a trailing "[status: ...]" line (consumes it). |
+| `ctx.jobs:write(id, data, opts)` |  |
+| `ctx.jobs:background(id)` | Mark a job as backgrounded so completion emits a notification. |
+| `ctx.jobs:kill(id, reason, opts)` | Request a running job to stop (SIGTERM, then SIGKILL after kill_grace_ms). |
+| `ctx.jobs:list(owner)` | Background jobs in start order, optionally filtered by owner. |
+| `ctx.jobs:read(id, opts)` | Read new output from a job since the last read (consumes it), with a trailing [status: ...] line. |
 
 ## ctx.kernel
 

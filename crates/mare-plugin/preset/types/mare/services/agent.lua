@@ -422,17 +422,8 @@ function JobsService:track(spec) end
 ---@param owner? string
 ---@return mare.JobInfo|nil
 function JobsService:get(id, owner) end
----@param owner? string
----@return mare.JobInfo[]
-function JobsService:list(owner) end
 ---@param id string
-function JobsService:background(id) end
----@param id string
----@param reason? string
----@param opts? {silent?: boolean}
----@return boolean
-function JobsService:kill(id, reason, opts) end
---- New output with a trailing "[status: ...]" line (consumes it).
----@param id string
----@return string|nil
-function JobsService:read(id) end
+---@param data? string
+---@param opts? {eof?: boolean}
+---@return boolean ok, string? err
+function JobsService:write(id, data, opts) end

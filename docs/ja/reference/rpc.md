@@ -338,34 +338,34 @@ rewrite point (`tool/rewrite`): it has no inner value, and the call is refused.
 |---|---|---|---|
 | `id` | `string` | はい |  |
 
-結果: `OkResult`
+結果: `object`
 
 #### `jobs.kill`
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
 | `id` | `string` | はい |  |
-| `reason` | `string \| null` |  |  |
-| `silent` | `boolean \| null` |  |  |
+| `reason` | `string` |  |  |
+| `silent` | `boolean` |  |  |
 
-結果: `JobsKillResult`
+結果: `object`
 
 #### `jobs.list`
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
-| `owner` | `string \| null` |  |  |
+| `owner` | `string` |  |  |
 
-結果: `JobsListResult`
+結果: `object`
 
 #### `jobs.read`
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
 | `id` | `string` | はい |  |
-| `maxBytes` | `integer \| null` |  |  |
+| `max_bytes` | `integer` |  |  |
 
-結果: `JobsReadResult`
+結果: `object`
 
 ### llm
 

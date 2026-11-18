@@ -148,13 +148,14 @@ fn rpc_jobs_list_read_background_and_kill() {
 
     let listed = rpc.call("jobs.list", json!({}), |_| json!(null));
     assert!(listed.get("error").is_none(), "{listed}");
-    let jobs = listed["result"]["jobs"].as_array().unwrap();
+    let jobs = listed["result"]["data"].as_array().unwrap();
     assert_eq!(jobs.len(), 1, "{listed}");
     let job_id = jobs[0]["id"].as_str().unwrap().to_string();
     assert_eq!(jobs[0]["status"], "running", "{listed}");
 
     let bg = rpc.call("jobs.background", json!({ "id": job_id }), |_| json!(null));
-    assert_eq!(bg["result"]["ok"], true, "{bg}");
+    assert!(bg.get("error").is_none(), "{bg}");
+    assert_eq!(bg["result"], json!({}), "{bg}");
 
     let read = rpc.call("jobs.read", json!({ "id": job_id }), |_| json!(null));
     assert!(read.get("error").is_none(), "{read}");
@@ -167,6 +168,85 @@ fn rpc_jobs_list_read_background_and_kill() {
     assert!(shutdown.get("error").is_none(), "{shutdown}");
     drop(rpc);
     assert_eq!(child.wait().unwrap().code(), Some(0));
+}
+
+#[cfg(unix)]
+#[test]
+fn rpc_jobs_peer_access_and_error_contracts() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    std::fs::create_dir_all(home.join("config")).unwrap();
+    std::fs::write(home.join("config/init.lua"), r#"mare.setup { peer = { allow = { "jobs.*" } } }"#).unwrap();
+    let faux = root.path().join("faux.json");
+    std::fs::write(
+        &faux,
+        json!([
+            { "tool_calls": [{ "name": "bash", "arguments": { "command": "echo peer-hello; sleep 30", "run_in_background": true } }] },
+            { "text": "started" }
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    let env = std::collections::BTreeMap::from([
+        ("MARE_HOME".to_string(), home.display().to_string()),
+        ("MARE_FAUX_SCRIPT".to_string(), faux.display().to_string()),
+    ]);
+    let mut client = crate::common::rpc::RpcClient::spawn(
+        &["--rpc", "--peer", "--yolo", "--model", "faux/echo", "--no-session"],
+        &env,
+        root.path(),
+    );
+    let init = client.call("initialize", json!({ "capabilities": {} }));
+    client.call("prompt", json!({ "text": "start job", "wait": true }));
+
+    let mut peer = crate::common::rpc::PeerClient::connect(&home, client.pid());
+    let peer_init = peer.call("initialize", json!({ "protocolVersion": init["protocolVersion"] }));
+    let peer_methods = peer_init["result"]["capabilities"]["methods"].as_array().unwrap();
+    assert!(peer_methods.iter().any(|m| m == "jobs.list"), "peer should see jobs.list: {peer_methods:?}");
+    assert!(peer_methods.iter().any(|m| m == "jobs.read"), "peer should see jobs.read: {peer_methods:?}");
+    assert!(
+        !peer_methods.iter().any(|m| m == "jobs.background"),
+        "peer must not be granted primary-only jobs.background: {peer_methods:?}"
+    );
+    assert!(
+        !peer_methods.iter().any(|m| m == "jobs.kill"),
+        "peer must not be granted primary-only jobs.kill: {peer_methods:?}"
+    );
+
+    let listed = peer.call("jobs.list", json!({}));
+    assert!(listed.get("error").is_none(), "{listed}");
+    let jobs = listed["result"]["data"].as_array().unwrap();
+    assert_eq!(jobs.len(), 1, "{listed}");
+    assert!(jobs[0].get("handle").is_none(), "jobs.list must strip internal handle: {listed}");
+    let job_id = jobs[0]["id"].as_str().unwrap().to_string();
+
+    let read = peer.call("jobs.read", json!({ "id": job_id, "max_bytes": 4096 }));
+    assert!(read.get("error").is_none(), "{read}");
+    assert!(read["result"]["text"].as_str().unwrap_or_default().contains("[status:"), "{read}");
+
+    let missing_read = peer.call("jobs.read", json!({ "id": "job-missing" }));
+    assert_eq!(missing_read["error"]["data"]["code"], "jobs.unknown_job", "{missing_read}");
+
+    let bg_denied = peer.call("jobs.background", json!({ "id": job_id }));
+    assert_eq!(bg_denied["error"]["data"]["code"], "denied", "{bg_denied}");
+
+    let kill_denied = peer.call("jobs.kill", json!({ "id": job_id, "reason": "peer attempt" }));
+    assert_eq!(kill_denied["error"]["data"]["code"], "denied", "{kill_denied}");
+
+    let missing_bg = client.call_err("jobs.background", json!({ "id": "job-missing" }));
+    assert_eq!(missing_bg["data"]["code"], "jobs.unknown_job", "{missing_bg}");
+
+    let bg = client.call("jobs.background", json!({ "id": job_id }));
+    assert_eq!(bg, json!({}), "jobs.background returns {{}} without ok flag: {bg}");
+
+    let not_killed = client.call("jobs.kill", json!({ "id": "job-missing" }));
+    assert_eq!(not_killed, json!({ "killed": false }), "{not_killed}");
+
+    let killed = client.call("jobs.kill", json!({ "id": job_id, "reason": "rpc test" }));
+    assert_eq!(killed, json!({ "killed": true }), "{killed}");
+
+    drop(peer);
+    client.shutdown_and_wait();
 }
 
 #[test]
