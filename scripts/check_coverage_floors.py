@@ -534,6 +534,31 @@ def check_coverage(
     return failures, median_floor
 
 
+def toml_basic_string(text: str) -> str:
+    """`text` as a TOML basic string: quote, backslash and every control character except tab
+    escaped (TOML 1.0 basic strings), so any valid reason — multi-line included — reads back
+    unchanged."""
+    out = ['"']
+    for ch in text:
+        code = ord(ch)
+        if ch == '"':
+            out.append('\\"')
+        elif ch == "\\":
+            out.append("\\\\")
+        elif ch == "\n":
+            out.append("\\n")
+        elif ch == "\r":
+            out.append("\\r")
+        elif ch == "\t":
+            out.append("\\t")
+        elif code < 0x20 or code == 0x7F:
+            out.append(f"\\u{code:04X}")
+        else:
+            out.append(ch)
+    out.append('"')
+    return "".join(out)
+
+
 def write_floors_toml(
     floors_path: Path,
     floors: dict[str, float],
@@ -561,8 +586,10 @@ def write_floors_toml(
     if median_waivers:
         lines.extend(["", "[median_waivers]"])
         for path in sorted(median_waivers):
-            reason = str(median_waivers[path]).replace("\\", "\\\\").replace('"', '\\"')
-            lines.append(f'"{path}" = "{reason}"')
+            reason = median_waivers[path]
+            if not isinstance(reason, str) or not reason.strip():
+                raise ValueError(f"median_waivers: {path} has no reason (a non-blank string is required)")
+            lines.append(f'"{path}" = {toml_basic_string(reason)}')
     lines.extend(["", "[files]"])
     for path in sorted(floors):
         val = math.floor(floors[path] * 100.0) / 100.0
@@ -898,6 +925,27 @@ class CoverageFloorsSelfTests(unittest.TestCase):
                 for c in ("a", "b", "c")
             ],
         )
+
+    def test_write_floors_round_trips_waiver_reasons_and_refuses_invalid_ones(self) -> None:
+        reasons = {
+            "crates/a/src/a.rs": "plain reason",
+            "crates/b/src/b.rs": 'quote " and backslash \\ and tab\tinside',
+            "crates/c/src/c.rs": "first line\nsecond line\r\nthird \u007f del",
+        }
+        floors = {p: 10.0 for p in reasons}
+        with tempfile.TemporaryDirectory() as tmp:
+            floors_path = Path(tmp) / "coverage-floors.toml"
+            write_floors_toml(floors_path, floors, median_waivers=reasons)
+            # read back through the config-reading entry point: same reasons, valid file
+            self.assertEqual(load_median_waivers(floors_path), reasons)
+            self.assertEqual(check_median_waivers(load_median_waivers(floors_path), load_floors(floors_path)), [])
+            # write back what was read: unchanged again
+            write_floors_toml(floors_path, load_floors(floors_path), median_waivers=load_median_waivers(floors_path))
+            self.assertEqual(load_median_waivers(floors_path), reasons)
+            # a non-string or blank reason is never written back as a string
+            for bad in (False, [], "  "):
+                with self.assertRaises(ValueError):
+                    write_floors_toml(floors_path, floors, median_waivers={"crates/a/src/a.rs": bad})
 
     def test_parse_llvm_cov_json_and_luacov(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1837,6 +1885,13 @@ def main(argv: list[str] | None = None, repo_root: Path | None = None) -> int:
         for path in all_sources:
             pct = math.floor(measured.get(path, 0.0) * 100.0) / 100.0
             merged[path] = max(pct, existing.get(path, 0.0))
+        # a waiver is written back only if it is valid; an invalid one fails, it is never "repaired"
+        waiver_errors = check_median_waivers(median_waivers, merged)
+        if waiver_errors:
+            print("coverage floors FAILED: --write-floors refuses invalid median waivers:", file=sys.stderr)
+            for err in waiver_errors:
+                print(f"  - {err}", file=sys.stderr)
+            return 1
         write_floors_toml(
             args.floors,
             merged,
