@@ -404,16 +404,21 @@ fn query_service_and_agent_activity_contracts_work_across_tools_and_rpc() {
 return {
 	name = "query-activity-probe",
 	cordis = true,
-	inject = { "query", "agent", "tools" },
+	inject = { "query", "agent", "tools", "commands" },
 	apply = function(ctx)
 		ctx.agent:register_activity("probe", function()
 			return { ok = true, nested = { count = 2 } }
 		end)
-		ctx.query:register("probe-mut", {
+		local release
+		release = ctx.query:register("probe-mut", {
 			source = { capability = "in-process" },
 			operations = {
 				["probe.mutate"] = function()
 					mare.exec.check_mutation("probe mutation")
+					return {}
+				end,
+				["probe.unregister"] = function()
+					release()
 					return {}
 				end,
 				["probe.activity"] = function()
@@ -426,6 +431,11 @@ return {
 					}
 				end,
 			},
+		})
+		ctx.commands:register("probe-release", {
+			run = function()
+				release()
+			end,
 		})
 	end,
 }
@@ -493,11 +503,24 @@ return {
     let mut_err = c.call("query.call", json!({ "operation": "probe.mutate", "arguments": {} }), |_| json!(null));
     assert!(mut_err["error"]["message"].as_str().unwrap_or("").contains("ephemeral-read-only"), "{mut_err}");
 
+    // a read-only query cannot release a provider registration (the release runs in the caller's
+    // execution context, not the registrant's), a command can
+    let listed = |c: &mut LineRpc<_, _>| {
+        let providers = c.call("query.providers", json!({}), |_| json!(null));
+        providers["result"].as_array().unwrap().iter().any(|p| p["name"] == "probe-mut")
+    };
+    let revoke = c.call("query.call", json!({ "operation": "probe.unregister", "arguments": {} }), |_| json!(null));
+    assert!(revoke["error"]["message"].as_str().unwrap_or("").contains("ephemeral-read-only"), "{revoke}");
+    assert!(listed(&mut c), "a refused release keeps the provider");
+
     let act = c.call("query.call", json!({ "operation": "probe.activity", "arguments": {} }), |_| json!(null));
     assert_eq!(act["result"]["version"], 1, "{act}");
     assert_eq!(act["result"]["busy"], false, "{act}");
     assert!(act["result"]["session_id"].as_str().is_some_and(|s| !s.is_empty()), "{act}");
     assert_eq!(act["result"]["extra"]["probe"]["ok"], true, "{act}");
+
+    c.call("command.run", json!({ "text": "/probe-release" }), |_| json!(null));
+    assert!(!listed(&mut c), "a command releases the provider");
 
     c.call("shutdown", json!({}), |_| json!(null));
     let _ = child.wait();
