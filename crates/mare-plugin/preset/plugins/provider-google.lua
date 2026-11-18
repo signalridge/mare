@@ -566,7 +566,9 @@ end
 
 return {
 	name = "provider-google",
-	inject = { "llm" },
+	-- a native Cordis plugin (CK-3, §14); its provider/* hooks go through ctx.bus (§14.12 ①)
+	cordis = true,
+	inject = { "llm", "bus" },
 	-- a provider: the minimal profile keeps it (SPEC §3.5.1)
 	tags = { "provider" },
 	config_schema = {
@@ -584,9 +586,6 @@ return {
 	},
 	M = M,
 	apply = function(ctx, cfg)
-		ctx:declare_local("provider/request")
-		ctx:declare_local("provider/event")
-		ctx:declare_local("provider/transport")
 		local llm = ctx.llm
 
 		local function api_key()
@@ -641,9 +640,9 @@ return {
 				headers[k] = v
 			end
 			local wire = { provider = "google", url = url, headers = headers, body = body, model = model.id }
-			wire = ctx:waterfall_local("provider/request", wire) or wire
+			wire = ctx.bus:waterfall("provider/request", wire) or wire
 			guard_tools(wire)
-			local custom = ctx:bail_local(
+			local custom = ctx.bus:bail(
 				"provider/transport",
 				{ provider = "google", transport = cfg.transport, request = wire, cancel = req.cancel }
 			)
@@ -689,8 +688,11 @@ return {
 			local P = M.new_parser(sink, function(e)
 				return llm:stream_error("Google", e, err_opts)
 			end)
-			-- raw stream events for observers, only dispatched when someone listens (per chunk)
-			local hook_events = ctx:has_local_listeners("provider/event")
+			-- raw stream events for observers; the bus returns at once when nobody listens or streams it
+			-- (plugins/bus.lua): this runs per stream chunk
+			-- the bus and its waterfall method, read once for the stream: a traced read costs per access
+			local bus = ctx.bus
+			local waterfall = bus.waterfall
 			-- closed on every exit (end, error, cancel): the connection is released now, not at GC
 			return require("mare_lib").with_response(llm, resp, function()
 				local ctype = string.lower(tostring(resp.headers and resp.headers["content-type"] or ""))
@@ -712,9 +714,7 @@ return {
 					if not ev then
 						break
 					end
-					if hook_events then
-						ev = ctx:waterfall_local("provider/event", ev, { provider = "google" }) or ev
-					end
+					ev = waterfall(bus, "provider/event", ev, { provider = "google" }) or ev
 					P.feed(ev)
 				end
 				return P.finish_message()
