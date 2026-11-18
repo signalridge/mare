@@ -648,6 +648,32 @@ end }"#;
     assert!(!json_path.exists(), "the registration outlived the session");
 }
 
+/// a-step3 #1: sandbox calls belong to the connection that makes them. A peer allowed to reset its
+/// sandbox resets its own, not the primary's: the primary's running cell is still there.
+#[test]
+fn a_peers_sandbox_reset_leaves_the_primarys_cells() {
+    let mut s = session(json!([]), r#"allow = { "sandbox.reset", "sandbox.list" }"#);
+    let _wd = watchdog(s.child.id(), 60);
+    let started = s.primary.call(
+        "sandbox.start",
+        json!({ "id": "cell-a", "code": "yield_control(); sleep(20000); return 'done'", "yieldTimeMs": 1000 }),
+        |_| json!(null),
+    );
+    assert_eq!(started["result"]["status"], "running", "{started}");
+    let mut b = s.peer_with(json!({}));
+    let reset = b.call("sandbox.reset", json!({}), |_| json!(null));
+    assert_eq!(reset["result"]["ok"], true, "{reset}");
+    let listed = s.primary.call("sandbox.list", json!({}), |_| json!(null));
+    let cells = listed["result"].as_array().cloned().unwrap_or_default();
+    assert!(
+        cells.iter().any(|c| c["cellId"] == "cell-a" && c["status"] == "running"),
+        "the peer's reset cleared the primary's cell: {listed}"
+    );
+    s.primary.call("sandbox.cancel", json!({ "id": "cell-a" }), |_| json!(null));
+    drop(b);
+    s.shutdown();
+}
+
 #[test]
 fn notify_when_idle_fires_once_then_on_exit() {
     let mut s = session(json!([{ "text": "one" }, { "text": "two" }]), "");

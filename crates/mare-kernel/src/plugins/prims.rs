@@ -132,16 +132,11 @@ fn origin_rank(origin: &str) -> mlua::Result<u8> {
 }
 
 impl Kernel {
-    /// `prims.owner.open(name, origin)`: a record that attributes listeners, problems, timing
-    /// and RPC registration ids to plugin `name`. It has no lifecycle: the fiber that opened it
-    /// closes it.
-    pub(crate) fn owner_open(&self, name: &str, origin: &str) -> mlua::Result<u64> {
-        self.open_owner(name, origin)
-    }
-
-    /// An owner record for a Rust-side identity that is not a plugin (CK-3 step 3: an RPC
-    /// connection's, `<root>` / `root`): what it provides, registers and holds is attributed to it,
-    /// and Kernel::dispose_ctx releases it. The successor of `root_ctx` without the Ctx userdata.
+    /// An owner record (`prims.owner.open(name, origin)` and the Rust side): it attributes
+    /// listeners, problems, timing and RPC registration ids to `name`: a plugin (the fiber that
+    /// opened it closes it), or a Rust-side identity that is not one (an RPC connection's,
+    /// `<root>` / `root`, released by Kernel::dispose_ctx; the successor of `root_ctx` without the
+    /// Ctx userdata).
     pub fn open_owner(&self, name: &str, origin: &str) -> mlua::Result<u64> {
         let rank = origin_rank(origin)?;
         let config = match self.def(name) {
@@ -201,7 +196,7 @@ fn owner_table(lua: &Lua, weak: &std::sync::Weak<crate::KernelInner>) -> mlua::R
     let w = weak.clone();
     t.set(
         "open",
-        lua.create_function(move |_, (name, origin): (String, String)| kernel(&w)?.owner_open(&name, &origin))?,
+        lua.create_function(move |_, (name, origin): (String, String)| kernel(&w)?.open_owner(&name, &origin))?,
     )?;
     let w = weak.clone();
     t.set(

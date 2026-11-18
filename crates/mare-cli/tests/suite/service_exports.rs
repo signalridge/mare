@@ -297,6 +297,14 @@ async fn lua_proxies_registrations_and_results_follow_the_contract() {
         "#,
         )
         .await;
+        // another owner record as the JSON caller (release_registration is the kernel's per-owner
+        // release, the RPC path) cannot release OWNER's registration while it is live: a lookup
+        // across owners would find it here (a-step3 #2)
+        let (caller, caller_id) = json_caller_as_owner(&host);
+        global(&host, "RC", caller);
+        let id: String = eval(&host, "return HELD").await;
+        assert!(!host.kernel.release_registration(caller_id, &id).await.unwrap(), "foreign id is not released");
+        assert!(eval::<bool>(&host, "return FAIL_ONCE").await, "the foreign release ran OWNER's disposer");
         host.kernel.dispose_ctx(owner_id).await;
         assert!(!eval::<bool>(&host, "return FAIL_ONCE").await, "disposing the owner did not call its disposer");
         // failed at disposal and at the immediate retry: kept pending, not dropped
@@ -305,13 +313,7 @@ async fn lua_proxies_registrations_and_results_follow_the_contract() {
         assert_eq!(host.kernel.retry_releases().await, 0, "nothing left pending after the retry");
         assert_eq!(eval::<i64>(&host, "return RELEASED").await, 1, "the registration was finally released");
         exec(&host, "RELEASED = 0").await;
-        // a held registration survives a failed release and can be released again (a second owner
-        // record as the JSON caller: release_registration is the kernel's per-owner release, the
-        // RPC path)
-        let (caller, caller_id) = json_caller_as_owner(&host);
-        global(&host, "RC", caller);
-        let id: String = eval(&host, "return HELD").await;
-        assert!(!host.kernel.release_registration(caller_id, &id).await.unwrap(), "foreign id is not released");
+        // a held registration survives a failed release and can be released again
         exec(&host, "FAILS = 1; HELD2 = RC:call_service('guard-probe', 'reg', {}).registration_id").await;
         let held: String = eval(&host, "return HELD2").await;
         assert!(host.kernel.release_registration(caller_id, &held).await.is_err(), "the disposer failed");
