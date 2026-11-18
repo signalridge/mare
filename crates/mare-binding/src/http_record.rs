@@ -301,6 +301,221 @@ fn append(path: &std::path::Path, interaction: Value, phase: Option<String>) -> 
 mod tests {
     use super::*;
 
+    // Run env-sensitive tests in a fresh process, including under plain `cargo test`.
+    fn run_isolated(test: &str, vars: &[(&str, &std::ffi::OsStr)]) {
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command
+            .arg("--exact")
+            .arg(test)
+            .arg("--nocapture")
+            .env("MARE_COV_HTTP_RECORD_CHILD", test)
+            .env_remove("MARE_RECORD_CASSETTE")
+            .env_remove("MARE_RECORD_PHASE");
+        for (key, value) in vars {
+            command.env(key, value);
+        }
+        let output = command.output().unwrap();
+        assert!(
+            output.status.success(),
+            "child test {test} failed:\n{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"), "child did not run {test}");
+    }
+
+    #[test]
+    fn append_creates_a_cassette_and_pads_missing_phases() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("recording.json");
+        append(&path, json!({ "id": 1 }), None).unwrap();
+        append(&path, json!({ "id": 2 }), Some("start".into())).unwrap();
+        append(&path, json!({ "id": 3 }), None).unwrap();
+        append(&path, json!({ "id": 4 }), Some("finish".into())).unwrap();
+
+        let cassette: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(cassette["version"], 1);
+        assert_eq!(cassette["metadata"]["name"], "recording");
+        assert_eq!(cassette["metadata"]["source"], "mare-record");
+        assert!(cassette["metadata"]["recordedAt"].as_str().is_some_and(|s| !s.is_empty()));
+        assert_eq!(cassette["interactions"], json!([{ "id": 1 }, { "id": 2 }, { "id": 3 }, { "id": 4 }]));
+        assert_eq!(cassette["metadata"]["phases"], json!(["", "start", "", "finish"]));
+    }
+
+    #[test]
+    fn append_refuses_non_json_without_changing_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("broken.json");
+        let original = "this is not a cassette\n";
+        std::fs::write(&path, original).unwrap();
+        let error = append(&path, json!({ "id": 1 }), Some("phase".into())).unwrap_err();
+        assert!(error.starts_with("existing cassette is not JSON:"), "{error}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+    }
+
+    // Like Codex login/src/oauth/diagnostics_tests.rs:7, check sensitive and safe URL parts together.
+    #[test]
+    fn redact_url_masks_userinfo_and_each_sensitive_query_name() {
+        let keys = [
+            "key",
+            "api_key",
+            "api-key",
+            "apikey",
+            "token",
+            "access_token",
+            "signature",
+            "sig",
+            "code",
+            "API-KEY",
+            "x-amz-Credential",
+            "X-AmZ-Signature",
+        ];
+        let query = keys.iter().map(|key| format!("{key}=value-{key}")).collect::<Vec<_>>().join("&");
+        let redacted = redact_url(&format!("https://alice:password@example.com/v1?{query}&model=demo"));
+        let parsed = url::Url::parse(&redacted).unwrap();
+        assert_eq!(parsed.username(), "%5BREDACTED%5D");
+        assert_eq!(parsed.password(), None);
+        assert_eq!(parsed.host_str(), Some("example.com"));
+        assert_eq!(parsed.path(), "/v1");
+        let pairs = parsed.query_pairs().into_owned().collect::<std::collections::HashMap<_, _>>();
+        assert_eq!(pairs.len(), keys.len() + 1);
+        for key in keys {
+            assert_eq!(pairs.get(key).map(String::as_str), Some("[REDACTED]"), "{key}: {redacted}");
+        }
+        assert_eq!(pairs.get("model").map(String::as_str), Some("demo"));
+    }
+
+    #[test]
+    fn redact_url_uses_text_redaction_for_an_invalid_url() {
+        let input = "not a url?token=hidden-value&model=demo";
+        assert_eq!(redact_url(input), "not a url?token=[REDACTED]&model=demo");
+    }
+
+    #[test]
+    fn find_secrets_recognizes_each_supported_pattern() {
+        for (sample, expected) in [
+            ("Bearer abcdefghijklmnop", "bearer token"),
+            ("sk-abcdefghijklmnopqrst", "sk- key"),
+            ("AIza012345678901234567890123456789", "Google API key"),
+            ("AKIA0123456789ABCDEF", "AWS access key"),
+            ("ghp_012345678901234567890123456789", "GitHub token"),
+            ("-----BEGIN RSA PRIVATE KEY-----", "private key"),
+            ("eyJabcdefgh.abcdefghij.klmnopqrst", "JWT"),
+        ] {
+            let hits = find_secrets(sample);
+            assert!(hits.iter().any(|hit| hit == expected), "expected {expected}: {hits:?}");
+        }
+    }
+
+    #[test]
+    fn find_secrets_detects_a_credential_environment_value() {
+        const TEST: &str = "http_record::tests::find_secrets_detects_a_credential_environment_value";
+        const KEY: &str = "MARE_COV_RECORD_SECRET_2D09C1";
+        const VALUE: &str = "cov-record-env-fixture-2d09c1";
+        if std::env::var("MARE_COV_HTTP_RECORD_CHILD").as_deref() != Ok(TEST) {
+            run_isolated(TEST, &[(KEY, std::ffi::OsStr::new(VALUE))]);
+            return;
+        }
+        let hits = find_secrets(&format!("prefix {VALUE} suffix"));
+        assert!(hits.iter().any(|hit| hit == &format!("value of ${KEY}")), "{hits:?}");
+    }
+
+    #[test]
+    fn interaction_keeps_plain_chunks_and_their_times() {
+        let req =
+            RequestSnapshot { method: "GET".into(), url: "https://example.com/".into(), headers: vec![], body: None };
+        let chunks = [(11, Bytes::from_static(b"hello ")), (27, Bytes::from_static(b"world"))];
+        let it = interaction(&req, 200, None, &chunks, Some("close")).unwrap();
+        assert_eq!(it["response"]["body"], "hello world");
+        assert_eq!(
+            it["response"]["chunks"],
+            json!([{ "t_ms": 11, "text": "hello " }, { "t_ms": 27, "text": "world" }])
+        );
+        assert!(it["response"].get("end").is_none());
+    }
+
+    #[test]
+    fn interaction_encodes_binary_chunks_and_records_abnormal_ends() {
+        let req =
+            RequestSnapshot { method: "GET".into(), url: "https://example.com/".into(), headers: vec![], body: None };
+        let chunks = [(3, Bytes::from_static(b"hello")), (8, Bytes::from_static(b"\xff\0"))];
+        for end in ["reset", "truncate"] {
+            let it = interaction(&req, 206, Some("application/octet-stream"), &chunks, Some(end)).unwrap();
+            assert_eq!(it["response"]["end"], end);
+            assert_eq!(it["response"]["bodyEncoding"], "base64");
+            let body =
+                base64::engine::general_purpose::STANDARD.decode(it["response"]["body"].as_str().unwrap()).unwrap();
+            assert_eq!(body, b"hello\xff\0");
+            assert_eq!(it["response"]["chunks"], json!([{ "t_ms": 3, "text": "hello" }, { "t_ms": 8, "b64": "/wA=" }]));
+        }
+    }
+
+    #[tokio::test]
+    async fn tee_preserves_stream_items_and_records_close_reset_and_truncate() {
+        use futures_util::{StreamExt, stream};
+
+        const TEST: &str = "http_record::tests::tee_preserves_stream_items_and_records_close_reset_and_truncate";
+        if std::env::var("MARE_COV_HTTP_RECORD_CHILD").as_deref() != Ok(TEST) {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("stream.json");
+            run_isolated(TEST, &[("MARE_RECORD_CASSETTE", path.as_os_str())]);
+            return;
+        }
+
+        let request = || snapshot("POST", "https://example.com/stream", &[], Some(b"request body")).unwrap();
+        let headers = [("content-type".into(), "text/plain".into())];
+        let mut closed = tee(
+            request(),
+            200,
+            &headers,
+            Box::pin(stream::iter(vec![Ok(Bytes::from_static(b"first")), Ok(Bytes::from_static(b"second"))])),
+        );
+        assert_eq!(closed.next().await.unwrap().unwrap(), Bytes::from_static(b"first"));
+        assert_eq!(closed.next().await.unwrap().unwrap(), Bytes::from_static(b"second"));
+        assert!(closed.next().await.is_none());
+        drop(closed);
+
+        let response = reqwest::Response::from(::http::Response::builder().status(502).body("").unwrap());
+        let error = response.error_for_status().unwrap_err();
+        let error_message = error.to_string();
+        let mut reset = tee(
+            request(),
+            502,
+            &headers,
+            Box::pin(stream::iter(vec![Ok(Bytes::from_static(b"before-error")), Err(error)])),
+        );
+        assert_eq!(reset.next().await.unwrap().unwrap(), Bytes::from_static(b"before-error"));
+        assert_eq!(reset.next().await.unwrap().unwrap_err().to_string(), error_message);
+        assert!(reset.next().await.is_none());
+        drop(reset);
+
+        let mut truncated = tee(
+            request(),
+            200,
+            &headers,
+            Box::pin(stream::iter(vec![Ok(Bytes::from_static(b"visible")), Ok(Bytes::from_static(b"unseen"))])),
+        );
+        assert_eq!(truncated.next().await.unwrap().unwrap(), Bytes::from_static(b"visible"));
+        drop(truncated);
+
+        let cassette: Value = serde_json::from_slice(&std::fs::read(target().unwrap()).unwrap()).unwrap();
+        let interactions = cassette["interactions"].as_array().unwrap();
+        assert_eq!(interactions.len(), 3);
+        assert_eq!(interactions[0]["request"]["body"], "request body");
+        assert_eq!(interactions[0]["response"]["headers"]["content-type"], "text/plain");
+        assert_eq!(interactions[0]["response"]["body"], "firstsecond");
+        assert!(interactions[0]["response"].get("end").is_none());
+        let chunks = interactions[0]["response"]["chunks"].as_array().unwrap();
+        assert_eq!(chunks.len(), 2);
+        assert_eq!(chunks[0]["text"], "first");
+        assert_eq!(chunks[1]["text"], "second");
+        assert!(chunks[0]["t_ms"].as_u64().unwrap() <= chunks[1]["t_ms"].as_u64().unwrap());
+        assert_eq!(interactions[1]["response"]["body"], "before-error");
+        assert_eq!(interactions[1]["response"]["end"], "reset");
+        assert_eq!(interactions[2]["response"]["body"], "visible");
+        assert_eq!(interactions[2]["response"]["end"], "truncate");
+    }
+
     /// opencode http-recorder test/redaction: credentials in headers, query and JSON fields never
     /// reach the cassette, and a secret that survives redaction refuses the write.
     #[test]
