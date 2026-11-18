@@ -12,9 +12,11 @@
 -- answer is the listener's result), an asynchronous `waterfall` a request with a one-time `nextId`:
 -- the remote answers `{ next = true }` (pass on), `{ value = v }` (short-circuit), or first sends
 -- `hooks.next { nextId }` for the inner value and then answers `{ value = v }` (rewrite). A rewrite
--- point (`tool/rewrite`, the policy service's) has no inner value: `hooks.next` is refused there. Which
--- events allow which mode is the protocol's table (`prims.rpc.remote_mode(event)`), one source for
--- both faces.
+-- point (`tool/rewrite`, the policy service's) has no inner value: `hooks.next` is refused there. A
+-- continuation is invalidated by whatever revokes it (a withdrawn grant or publicity, an
+-- unsubscribed hook, a withdrawn capabilities.hooks) and then refused, and an inner value is never
+-- handed out once its connection may no longer receive the event. Which events allow which mode is
+-- the protocol's table (`prims.rpc.remote_mode(event)`), one source for both faces.
 local cordis = require("cordis")
 
 local RpcService = cordis.class("RpcService", cordis.Service)
@@ -26,6 +28,29 @@ function RpcService:constructor(ctx, config)
 	self.contexts = {}
 	self.nexts = {} -- [connection id] = { [nextId] = slot }
 	self.serial = 0
+	-- a withdrawn grant or publicity takes back what the peer holds, not only what it is sent
+	-- later: every pending continuation of an event no longer delivered to its connection is
+	-- invalidated at once (a later `hooks.next` on it is refused, the inner chain never runs for
+	-- it); one that is running is refused when it ends (RpcService:next)
+	ctx:on("option/changed", function()
+		self:invalidate()
+	end)
+end
+
+---Invalidate pending continuation slots (`hooks.next`). With `why`: every slot of connection `id`
+---(only hook `hook`'s when given), revoked by the caller (an unsubscribed hook, a withdrawn
+---capabilities.hooks). Without: every slot whose event its connection may no longer receive.
+function RpcService:invalidate(id, hook, why)
+	local rpc = self.prims.rpc
+	for conn, slots in pairs(self.nexts) do
+		if id == nil or conn == id then
+			for _, slot in pairs(slots) do
+				if slot.event and not slot.revoked and (hook == nil or slot.hook == hook) then
+					slot.revoked = why or rpc.revoked(conn, slot.event)
+				end
+			end
+		end
+	end
 end
 
 -- a coded error value ({ code, message }); it reads as "<code>: <message>" wherever it is shown
@@ -148,7 +173,7 @@ function RpcService:hook(id, hook, event, mode, prepend)
 							event
 						),
 					}
-				or { next = next, event = event }
+				or { next = next, event = event, hook = hook }
 			local ok, reply = pcall(
 				rpc.call_hook,
 				id,
@@ -198,7 +223,12 @@ function RpcService:hook(id, hook, event, mode, prepend)
 			end, { prepend = prepend == true })
 		end)
 	end
-	return ctx:on(event, listener, prepend == true)
+	local dispose = ctx:on(event, listener, prepend == true)
+	-- an unsubscribed hook's pending continuations go with it
+	return function(...)
+		this:invalidate(id, hook, "the hook was unsubscribed")
+		return dispose(...)
+	end
 end
 
 ---`services.register` on the tree: provide `impl` as service `name` from the connection's fiber, admitted
@@ -272,12 +302,21 @@ function RpcService:next(id, next_id)
 	if not slot or slot.used then
 		fail("invalid_arguments", "unknown, used or foreign nextId")
 	end
+	if slot.revoked then
+		fail("denied", slot.revoked)
+	end
 	slot.used = true
 	local value = slot.next()
 	if cordis.future.isThenable(value) then
 		value = cordis.await(value)
 	end
+	-- the step goes on with the inner value either way; the client gets it only if it may still
+	-- receive the event (it may have been revoked while the chain ran)
 	slot.value = value
+	local why = slot.revoked or self.prims.rpc.revoked(id, slot.event)
+	if why then
+		fail("denied", why)
+	end
 	return value, slot.event
 end
 

@@ -745,7 +745,11 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             let withdraw_services = conn.caps.borrow().services && !caps.services;
             let withdraw_commands = conn.caps.borrow().commands && !caps.commands;
             let withdraw_providers = conn.caps.borrow().providers && !caps.providers;
+            let withdraw_hooks = conn.caps.borrow().hooks && !caps.hooks;
             *conn.caps.borrow_mut() = caps;
+            if withdraw_hooks {
+                super::tree_hooks::withdraw_continuations(conn).await;
+            }
             // Admit subsequent pipelined requests before the best-effort session lookup awaits.
             conn.initialized.set(true);
             if let Ok(info) = call_service(host, "session", "info", vec![]).await {

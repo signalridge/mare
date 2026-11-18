@@ -1193,6 +1193,110 @@ fn a_withdrawn_grant_stops_an_already_registered_peer_hook() {
     answering.join().unwrap();
 }
 
+/// CK-2 quick review #1: the continuation of a waterfall step is a second delivery to the peer.
+/// The peer holds a `request/build` callback (its hook runs first, `prepend`) and an inner
+/// listener adds a message to the request, as the goal plugin does. The owner withdraws the
+/// event's publicity either before the peer asks `hooks.next` (`during_inner = false`: the pending
+/// continuation is invalidated and refused outright, the inner chain does not run for it) or while
+/// the inner chain runs for it (`during_inner = true`: refused when it ends). Either way the inner
+/// listener's message never reaches the peer, and the turn still completes.
+fn hooks_next_after_publicity_is_withdrawn(during_inner: bool) {
+    const MARKER: &str = "inner-listener-marker-ck2q1";
+    let gate = tempfile::tempdir().unwrap();
+    let (entered, release) = (gate.path().join("entered"), gate.path().join("release"));
+    let inner = format!(
+        r#"return {{ name = "inner-marker", apply = function(ctx)
+  ctx:on("request/build", function(req)
+    local gate = os.getenv("CK2Q1_GATE")
+    local f = assert(io.open(gate .. "/entered", "w"))
+    f:close()
+    if os.getenv("CK2Q1_HOLD") == "1" then
+      for _ = 1, 6000 do
+        if mare.fs.exists(gate .. "/release") then break end
+        mare.task.sleep(10)
+      end
+    end
+    req.messages[#req.messages + 1] = {{ role = "user", content = {{ {{ type = "text", text = "{MARKER}" }} }} }}
+  end)
+end }}"#
+    );
+    let gate_dir = gate.path().to_string_lossy().to_string();
+    let hold = if during_inner { "1" } else { "0" };
+    let mut s = session_env(
+        json!([{ "text": "1" }]),
+        r#"allow = { "hooks.subscribe", "hooks.next" } }, public_events = { "request/build""#,
+        false,
+        &[("CK2Q1_GATE", gate_dir.as_str()), ("CK2Q1_HOLD", hold)],
+        &[("inner_marker.lua", inner.as_str())],
+    );
+    let _wd = watchdog(s.child.id(), 90);
+    let mut peer = s.peer_with(json!({ "hooks": true }));
+    let sub = peer.call(
+        "hooks.subscribe",
+        json!({ "hooks": [{ "event": "request/build", "mode": "waterfall", "prepend": true }] }),
+        |_| json!(null),
+    );
+    assert!(sub["error"].is_null(), "{sub}");
+    let (called_tx, called_rx) = std::sync::mpsc::channel::<()>();
+    let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+    let entered_seen = entered.clone();
+    let answering = std::thread::spawn(move || {
+        let call = loop {
+            let m = peer.read();
+            if m["method"] == "hook.call" && m["params"]["event"] == "request/build" {
+                break m;
+            }
+        };
+        assert!(!call.to_string().contains(MARKER), "the marker listener runs inside the peer's step: {call}");
+        called_tx.send(()).unwrap();
+        go_rx.recv().unwrap();
+        let next = peer.call("hooks.next", json!({ "nextId": call["params"]["nextId"] }), |_| json!(null));
+        // refused outright: the inner chain did not run for the invalidated continuation
+        let inner_ran = entered_seen.exists();
+        peer.send(json!({ "jsonrpc": "2.0", "id": call["id"], "result": { "next": true } }));
+        (next, inner_ran, peer)
+    });
+    let prompt = s.primary.request("prompt", json!({ "text": "go", "wait": true }));
+    called_rx.recv_timeout(Duration::from_secs(60)).expect("the peer's hook was never called");
+    let withdraw = |s: &mut Session| {
+        let r = s.primary.call("options.set", json!({ "values": { "public_events": [] } }), |_| json!(null));
+        assert!(r["error"].is_null(), "{r}");
+    };
+    if during_inner {
+        go_tx.send(()).unwrap();
+        let t0 = Instant::now();
+        while !entered.exists() {
+            assert!(t0.elapsed() < Duration::from_secs(60), "hooks.next never reached the inner listener");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        withdraw(&mut s);
+        std::fs::write(&release, "").unwrap();
+    } else {
+        withdraw(&mut s);
+        go_tx.send(()).unwrap();
+    }
+    let (next, inner_ran, _peer) = answering.join().unwrap();
+    let done = s.primary.wait(prompt, |_| json!(null));
+    assert!(done["error"].is_null() && done["result"]["result"]["error"].is_null(), "{done}");
+    assert!(!next.to_string().contains(MARKER), "the inner listener's message reached the peer: {next}");
+    let message = next["error"]["message"].as_str().unwrap_or_else(|| panic!("hooks.next was not refused: {next}"));
+    assert!(message.contains("no longer public"), "{next}");
+    if !during_inner {
+        assert!(!inner_ran, "the inner chain ran for a continuation invalidated before it was asked");
+    }
+    s.shutdown();
+}
+
+#[test]
+fn a_peer_hooks_next_after_the_event_stops_being_public_is_refused_without_the_inner_value() {
+    hooks_next_after_publicity_is_withdrawn(false);
+}
+
+#[test]
+fn a_peer_hooks_next_whose_inner_chain_outlives_the_events_publicity_is_refused_without_its_value() {
+    hooks_next_after_publicity_is_withdrawn(true);
+}
+
 /// CK-2 audit B4 #3: a peer granted `hooks.subscribe` registers a remote voter on a decision point
 /// the owner made public (`tool/before`). The rpc layer registers it under its own identity (the
 /// peer's grant is checked by the protocol, not by the policy contract), the peer is asked on the

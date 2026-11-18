@@ -127,6 +127,25 @@ pub(super) fn provide(
     invoker(conn)?.call((rpc, "provide", conn.ctx_id, name, implementation, options))
 }
 
+/// The connection withdrew capabilities.hooks: every continuation it holds (`hooks.next`) is
+/// invalidated at once, as for any other revocation (`rpc:invalidate`).
+pub(super) async fn withdraw_continuations(conn: &Conn) {
+    if let Some(rpc) = rpc_service(conn)
+        && let Ok(invoke) = invoker(conn)
+        && let Err(error) = invoke
+            .call_async::<mlua::Value>((
+                rpc,
+                "invalidate",
+                conn.ctx_id,
+                mlua::Value::Nil,
+                "the client withdrew capabilities.hooks",
+            ))
+            .await
+    {
+        tracing::warn!("rpc continuation invalidate: {error}");
+    }
+}
+
 /// Withdraw a hook (cordis's effect disposer), its cleanup done before this returns.
 pub(super) async fn dispose(conn: &Conn, disposer: mlua::Value) {
     if let Err(error) = mare_kernel::release_disposer(conn.host.lua(), disposer).await {

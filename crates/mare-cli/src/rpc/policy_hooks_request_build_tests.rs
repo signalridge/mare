@@ -658,6 +658,104 @@ async fn rpc_request_build_hooks_next_reads_next_id_and_returns_the_projected_in
         .await;
 }
 
+/// CK-2 quick review #1: a continuation goes with whatever revokes the hook, not only a withdrawn
+/// grant or publicity: the client unsubscribes the hook, or withdraws `capabilities.hooks`, while it
+/// holds a `request/build` callback. Its `hooks.next` is then refused, the inner listener (which
+/// adds a message, as the goal plugin does) does not run for it and nothing of it reaches the
+/// client.
+async fn hooks_next_after_the_client_revokes(revoke: &'static str) {
+    const MARKER: &str = "inner-listener-marker-ck2q1";
+    let _host_guard = HOST_LOCK.lock().await;
+    let Rig { host, server, mut cr, mut cw, _dir } = rig(None).await;
+    host.lua()
+        .load(format!(
+            r#"
+            INNER_RAN = 0
+            rb_ctx:on("request/build", function(req)
+                INNER_RAN = INNER_RAN + 1
+                req.messages[#req.messages + 1] = {{ role = "user", content = {{ {{ type = "text", text = "{MARKER}" }} }} }}
+            end)
+            rb_llm:register_provider(rb_ctx, {{
+                name = "primary",
+                is_configured = function() return true end,
+                models = {{ {{ id = "m", context_window = 100000, max_output = 4096 }} }},
+                stream = function()
+                    return {{ role = "assistant", stop_reason = "stop", content = {{ {{ type = "text", text = "ok" }} }} }}
+                end,
+            }})
+            rb_llm:set_model(nil, "primary/m", {{ save = false }})
+            "#
+        ))
+        .exec()
+        .unwrap();
+    // this test's hook runs first (`prepend`), the marker listener inside its step
+    let sub = request(
+        &mut cr,
+        &mut cw,
+        "sub",
+        methods::HOOKS_SUBSCRIBE,
+        json!({"hooks":[{"event":"request/build","mode":"waterfall","prepend":true}]}),
+    )
+    .await;
+    let mine = sub["result"]["ids"][0].clone();
+    assert!(mine.is_string(), "{sub}");
+    let lua = host.lua().clone();
+    let (seen_tx, seen_rx) = tokio::sync::oneshot::channel();
+    let client = tokio::task::spawn_local(async move {
+        let mut seen_tx = Some(seen_tx);
+        while let Some(call) = read_until_eof(&mut cr).await {
+            if call["method"] != methods::HOOK_CALL {
+                continue;
+            }
+            let Some(seen) = seen_tx.take_if(|_| call["params"]["hook"] == mine) else {
+                // the rig's own hook: pass on
+                rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":call["id"],"result":{"next":true}})).await;
+                continue;
+            };
+            assert!(!call.to_string().contains(MARKER), "the inner listener runs inside the client's step: {call}");
+            let revoked = match revoke {
+                "unsubscribe" => {
+                    request(&mut cr, &mut cw, "revoke", methods::HOOKS_UNSUBSCRIBE, json!({"ids": [mine.clone()]}))
+                        .await
+                }
+                _ => {
+                    request(&mut cr, &mut cw, "revoke", methods::INITIALIZE, json!({"capabilities": {"hooks": false}}))
+                        .await
+                }
+            };
+            assert!(revoked["error"].is_null(), "{revoked}");
+            let next =
+                request(&mut cr, &mut cw, "next", methods::HOOKS_NEXT, json!({"nextId": call["params"]["nextId"]}))
+                    .await;
+            let inner_ran: i64 = lua.load("return INNER_RAN").eval().unwrap();
+            let _ = seen.send((next, inner_ran));
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":call["id"],"result":{"next":true}})).await;
+        }
+    });
+    // without capabilities.hooks the rig's own hook fails the checked waterfall: the turn's
+    // outcome is not what this checks
+    let _ = host.prompt("hello", json!({})).await.unwrap();
+    let (next, inner_ran) =
+        tokio::time::timeout(std::time::Duration::from_secs(30), seen_rx).await.unwrap().expect("no hook.call");
+    assert!(!next.to_string().contains(MARKER), "{revoke}: the inner listener's message reached the client: {next}");
+    assert_eq!(inner_ran, 0, "{revoke}: the inner chain ran for a revoked continuation");
+    let why = if revoke == "unsubscribe" { "the hook was unsubscribed" } else { "withdrew capabilities.hooks" };
+    let message = next["error"]["message"].as_str().unwrap_or_default();
+    assert!(message.contains(why), "{revoke}: hooks.next was not refused as revoked: {next}");
+    client.abort();
+    finish(host, server).await;
+}
+
+#[tokio::test]
+async fn rpc_hooks_next_after_the_hook_is_unsubscribed_is_refused_without_the_inner_value() {
+    tokio::task::LocalSet::new().run_until(hooks_next_after_the_client_revokes("unsubscribe")).await;
+}
+
+#[tokio::test]
+async fn rpc_hooks_next_after_capabilities_hooks_is_withdrawn_is_refused_without_the_inner_value() {
+    tokio::task::LocalSet::new().run_until(hooks_next_after_the_client_revokes("initialize")).await;
+}
+
 /// CK-2 audit B4 #5: a rewrite point (`tool/rewrite`) has no inner value to hand out: `hooks.next`
 /// on its step is refused with an error that says so, and passing on keeps the arguments.
 #[tokio::test]
