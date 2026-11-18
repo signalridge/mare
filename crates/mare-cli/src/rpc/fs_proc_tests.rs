@@ -47,6 +47,15 @@ async fn call_rpc_with_buf(
     }
 }
 
+/// The next message: first the notifications a `*_with_buf` call buffered while it waited for
+/// its reply (in arrival order), then the stream.
+async fn next_msg(cr: &mut (impl AsyncBufReadExt + Unpin), buf: &mut Vec<J>) -> J {
+    if !buf.is_empty() {
+        return buf.remove(0);
+    }
+    rpc_read(cr).await
+}
+
 async fn next_notification_with_buf(cr: &mut (impl AsyncBufReadExt + Unpin), method: &str, buf: &mut Vec<J>) -> J {
     if let Some(idx) = buf.iter().position(|m| m.get("method").and_then(J::as_str) == Some(method)) {
         return buf.remove(idx)["params"].clone();
@@ -339,6 +348,8 @@ async fn rpc_process_piped_pty_sandbox_and_cleanup() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let _host_guard = HOST_LOCK.lock().await;
+            // notifications that arrive before a reply are kept, not dropped (see next_msg)
+            let mut pending: Vec<J> = Vec::new();
             let ws = tempfile::tempdir().unwrap();
             let outside = tempfile::tempdir().unwrap();
             let outside_target = outside.path().join("escape.txt");
@@ -365,24 +376,27 @@ async fn rpc_process_piped_pty_sandbox_and_cleanup() {
             let (cr, mut cw) = tokio::io::split(client);
             let mut cr = BufReader::new(cr);
 
-            let _ = call_rpc(&mut cw, &mut cr, 1, "initialize", json!({"capabilities": {}})).await;
+            let _ =
+                call_rpc_with_buf(&mut cw, &mut cr, 1, "initialize", json!({"capabilities": {}}), &mut pending).await;
 
             // 1. Piped process: write stdin + closeStdin -> stdout/stderr deltas + exit 0.
-            let sp = call_rpc(
+            let sp = call_rpc_with_buf(
                 &mut cw,
                 &mut cr,
                 2,
                 "process.spawn",
                 json!({"processHandle": "p1", "command": ["sh", "-c", "cat; echo errline >&2"], "tty": false}),
+                &mut pending,
             )
             .await;
             assert!(sp.get("error").is_none(), "{sp}");
-            let pw = call_rpc(
+            let pw = call_rpc_with_buf(
                 &mut cw,
                 &mut cr,
                 3,
                 "process.write",
                 json!({"processHandle": "p1", "dataBase64": STANDARD.encode(b"piped-in\n"), "closeStdin": true}),
+                &mut pending,
             )
             .await;
             assert!(pw.get("error").is_none(), "{pw}");
@@ -390,7 +404,7 @@ async fn rpc_process_piped_pty_sandbox_and_cleanup() {
             let mut out = String::new();
             let mut err = String::new();
             loop {
-                let msg = rpc_read(&mut cr).await;
+                let msg = next_msg(&mut cr, &mut pending).await;
                 match msg.get("method").and_then(J::as_str) {
                     Some("process/outputDelta") if msg["params"]["processHandle"] == "p1" => {
                         let chunk = String::from_utf8_lossy(
@@ -415,17 +429,18 @@ async fn rpc_process_piped_pty_sandbox_and_cleanup() {
 
             // 2. Sandbox enforcement: spawned child cannot write outside writable roots.
             let escape_cmd = format!("echo x > '{}'", outside_target.display());
-            let sb_sp = call_rpc(
+            let sb_sp = call_rpc_with_buf(
                 &mut cw,
                 &mut cr,
                 4,
                 "process.spawn",
                 json!({"processHandle": "p-sb", "command": ["sh", "-c", escape_cmd], "tty": false}),
+                &mut pending,
             )
             .await;
             assert!(sb_sp.get("error").is_none(), "{sb_sp}");
             loop {
-                let msg = rpc_read(&mut cr).await;
+                let msg = next_msg(&mut cr, &mut pending).await;
                 if msg.get("method").and_then(J::as_str) == Some("process/exited")
                     && msg["params"]["processHandle"] == "p-sb"
                 {
@@ -436,7 +451,7 @@ async fn rpc_process_piped_pty_sandbox_and_cleanup() {
             assert!(!outside_target.exists(), "outside file must not be written by sandboxed process");
 
             // 3. PTY process: resize + write + output + exit.
-            let pty_sp = call_rpc(
+            let pty_sp = call_rpc_with_buf(
                 &mut cw,
                 &mut cr,
                 5,
@@ -447,30 +462,33 @@ async fn rpc_process_piped_pty_sandbox_and_cleanup() {
                     "tty": true,
                     "size": {"rows": 24, "cols": 80}
                 }),
+                &mut pending,
             )
             .await;
             assert!(pty_sp.get("error").is_none(), "{pty_sp}");
-            let rz = call_rpc(
+            let rz = call_rpc_with_buf(
                 &mut cw,
                 &mut cr,
                 6,
                 "process.resize",
                 json!({"processHandle": "p-pty", "size": {"rows": 40, "cols": 120}}),
+                &mut pending,
             )
             .await;
             assert!(rz.get("error").is_none(), "{rz}");
-            let pty_w = call_rpc(
+            let pty_w = call_rpc_with_buf(
                 &mut cw,
                 &mut cr,
                 7,
                 "process.write",
                 json!({"processHandle": "p-pty", "dataBase64": STANDARD.encode(b"hi-pty\n")}),
+                &mut pending,
             )
             .await;
             assert!(pty_w.get("error").is_none(), "{pty_w}");
             let mut pty_out = String::new();
             loop {
-                let msg = rpc_read(&mut cr).await;
+                let msg = next_msg(&mut cr, &mut pending).await;
                 match msg.get("method").and_then(J::as_str) {
                     Some("process/outputDelta") if msg["params"]["processHandle"] == "p-pty" => {
                         let bytes = STANDARD.decode(msg["params"]["dataBase64"].as_str().unwrap()).unwrap();
@@ -486,27 +504,37 @@ async fn rpc_process_piped_pty_sandbox_and_cleanup() {
             assert!(pty_out.contains("pty:hi-pty"), "pty output: {pty_out:?}");
 
             // 4. process.kill terminates a running process.
-            let kill_sp = call_rpc(
+            let kill_sp = call_rpc_with_buf(
                 &mut cw,
                 &mut cr,
                 8,
                 "process.spawn",
                 json!({"processHandle": "p-kill", "command": ["cat"], "tty": false}),
+                &mut pending,
             )
             .await;
             assert!(kill_sp.get("error").is_none(), "{kill_sp}");
-            let kl = call_rpc(&mut cw, &mut cr, 9, "process.kill", json!({"processHandle": "p-kill"})).await;
+            let kl = call_rpc_with_buf(
+                &mut cw,
+                &mut cr,
+                9,
+                "process.kill",
+                json!({"processHandle": "p-kill"}),
+                &mut pending,
+            )
+            .await;
             assert!(kl.get("error").is_none(), "{kl}");
-            let exited = next_notification(&mut cr, "process/exited").await;
+            let exited = next_notification_with_buf(&mut cr, "process/exited", &mut pending).await;
             assert_eq!(exited["processHandle"], "p-kill");
 
             // 5. Disconnect kills and reaps lingering processes cleanly.
-            let linger = call_rpc(
+            let linger = call_rpc_with_buf(
                 &mut cw,
                 &mut cr,
                 10,
                 "process.spawn",
                 json!({"processHandle": "p-linger", "command": ["sh", "-c", "echo ready; exec cat"], "tty": false}),
+                &mut pending,
             )
             .await;
             assert!(linger.get("error").is_none(), "{linger}");
@@ -515,7 +543,7 @@ async fn rpc_process_piped_pty_sandbox_and_cleanup() {
             assert_eq!(proc_rpc::active_proc_count(), 1);
             let mut linger_out = String::new();
             loop {
-                let msg = rpc_read(&mut cr).await;
+                let msg = next_msg(&mut cr, &mut pending).await;
                 if msg.get("method").and_then(J::as_str) == Some("process/outputDelta")
                     && msg["params"]["processHandle"] == "p-linger"
                 {
@@ -827,6 +855,8 @@ async fn rpc_process_write_pty_close_stdin_writes_zero_bytes_on_error() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let _host_guard = HOST_LOCK.lock().await;
+            // notifications that arrive before a reply are kept, not dropped (see next_msg)
+            let mut pending: Vec<J> = Vec::new();
             let ws = tempfile::tempdir().unwrap();
             let host = Host::new(mare_host::HostOptions {
                 cwd: ws.path().to_owned(),
@@ -846,9 +876,10 @@ async fn rpc_process_write_pty_close_stdin_writes_zero_bytes_on_error() {
             let (cr, mut cw) = tokio::io::split(client);
             let mut cr = BufReader::new(cr);
 
-            let _ = call_rpc(&mut cw, &mut cr, 1, "initialize", json!({"capabilities": {}})).await;
+            let _ =
+                call_rpc_with_buf(&mut cw, &mut cr, 1, "initialize", json!({"capabilities": {}}), &mut pending).await;
 
-            let sp = call_rpc(
+            let sp = call_rpc_with_buf(
                 &mut cw,
                 &mut cr,
                 2,
@@ -859,12 +890,13 @@ async fn rpc_process_write_pty_close_stdin_writes_zero_bytes_on_error() {
                     "tty": true,
                     "size": {"rows": 24, "cols": 80}
                 }),
+                &mut pending,
             )
             .await;
             assert!(sp.get("error").is_none(), "{sp}");
 
             // Failing write with closeStdin=true on a PTY must not write any bytes.
-            let bad_w = call_rpc(
+            let bad_w = call_rpc_with_buf(
                 &mut cw,
                 &mut cr,
                 3,
@@ -874,12 +906,13 @@ async fn rpc_process_write_pty_close_stdin_writes_zero_bytes_on_error() {
                     "dataBase64": STANDARD.encode(b"forbidden\n"),
                     "closeStdin": true
                 }),
+                &mut pending,
             )
             .await;
             assert!(bad_w.get("error").is_some(), "closeStdin=true on PTY must fail: {bad_w}");
 
             // Subsequent valid write must be the first data the child receives.
-            let ok_w = call_rpc(
+            let ok_w = call_rpc_with_buf(
                 &mut cw,
                 &mut cr,
                 4,
@@ -888,13 +921,14 @@ async fn rpc_process_write_pty_close_stdin_writes_zero_bytes_on_error() {
                     "processHandle": "p-pty-err",
                     "dataBase64": STANDARD.encode(b"allowed\n")
                 }),
+                &mut pending,
             )
             .await;
             assert!(ok_w.get("error").is_none(), "{ok_w}");
 
             let mut pty_out = String::new();
             loop {
-                let msg = rpc_read(&mut cr).await;
+                let msg = next_msg(&mut cr, &mut pending).await;
                 match msg.get("method").and_then(J::as_str) {
                     Some("process/outputDelta") if msg["params"]["processHandle"] == "p-pty-err" => {
                         let bytes = STANDARD.decode(msg["params"]["dataBase64"].as_str().unwrap()).unwrap();
@@ -953,6 +987,8 @@ async fn rpc_process_spawn_non_pty_exits_and_frees_slot_when_descendant_inherits
     tokio::task::LocalSet::new()
         .run_until(async {
             let _host_guard = HOST_LOCK.lock().await;
+            // notifications that arrive before a reply are kept, not dropped (see next_msg)
+            let mut pending: Vec<J> = Vec::new();
             let ws = tempfile::tempdir().unwrap();
             let marker = ws.path().join("child.pid");
             let host = Host::new(mare_host::HostOptions {
@@ -973,18 +1009,20 @@ async fn rpc_process_spawn_non_pty_exits_and_frees_slot_when_descendant_inherits
             let (cr, mut cw) = tokio::io::split(client);
             let mut cr = BufReader::new(cr);
 
-            let init = call_rpc(&mut cw, &mut cr, 1, "initialize", json!({"capabilities": {}})).await;
+            let init =
+                call_rpc_with_buf(&mut cw, &mut cr, 1, "initialize", json!({"capabilities": {}}), &mut pending).await;
             assert_eq!(init["result"]["protocolVersion"], proto::PROTOCOL_VERSION);
 
             // Spawn a non-PTY process that starts a long-lived background child inheriting
             // stdout/stderr and exits immediately.
             let cmd = format!("sleep 30 & echo $! > '{}'; echo complete", marker.display());
-            let sp = call_rpc(
+            let sp = call_rpc_with_buf(
                 &mut cw,
                 &mut cr,
                 2,
                 "process.spawn",
                 json!({"processHandle": "p-bg", "command": ["sh", "-c", cmd], "tty": false}),
+                &mut pending,
             )
             .await;
             assert!(sp.get("error").is_none(), "{sp}");
@@ -992,7 +1030,7 @@ async fn rpc_process_spawn_non_pty_exits_and_frees_slot_when_descendant_inherits
             let mut out = String::new();
             let exited = tokio::time::timeout(std::time::Duration::from_secs(5), async {
                 loop {
-                    let msg = rpc_read(&mut cr).await;
+                    let msg = next_msg(&mut cr, &mut pending).await;
                     match msg.get("method").and_then(J::as_str) {
                         Some("process/outputDelta") if msg["params"]["processHandle"] == "p-bg" => {
                             let bytes = STANDARD.decode(msg["params"]["dataBase64"].as_str().unwrap()).unwrap();
@@ -1015,17 +1053,18 @@ async fn rpc_process_spawn_non_pty_exits_and_frees_slot_when_descendant_inherits
             // Handle and slot must be released so reusing the handle succeeds.
             tokio::task::yield_now().await;
             assert_eq!(proc_rpc::active_proc_count(), 0);
-            let reuse = call_rpc(
+            let reuse = call_rpc_with_buf(
                 &mut cw,
                 &mut cr,
                 3,
                 "process.spawn",
                 json!({"processHandle": "p-bg", "command": ["sh", "-c", "echo reused"], "tty": false}),
+                &mut pending,
             )
             .await;
             assert!(reuse.get("error").is_none(), "slot/handle must be released: {reuse}");
             loop {
-                let msg = rpc_read(&mut cr).await;
+                let msg = next_msg(&mut cr, &mut pending).await;
                 if msg.get("method").and_then(J::as_str) == Some("process/exited")
                     && msg["params"]["processHandle"] == "p-bg"
                 {
@@ -1060,6 +1099,8 @@ async fn rpc_peer_disconnect_cleans_up_lingering_non_pty_descendants() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let _host_guard = HOST_LOCK.lock().await;
+            // notifications that arrive before a reply are kept, not dropped (see next_msg)
+            let mut pending: Vec<J> = Vec::new();
             let ws = tempfile::tempdir().unwrap();
             let marker = ws.path().join("peer_child.pid");
             let host = Host::new(mare_host::HostOptions {
@@ -1084,18 +1125,20 @@ async fn rpc_peer_disconnect_cleans_up_lingering_non_pty_descendants() {
             let (cr, mut cw) = tokio::io::split(client);
             let mut cr = BufReader::new(cr);
 
-            let init = call_rpc(&mut cw, &mut cr, 1, "initialize", json!({"capabilities": {}})).await;
+            let init =
+                call_rpc_with_buf(&mut cw, &mut cr, 1, "initialize", json!({"capabilities": {}}), &mut pending).await;
             assert_eq!(init["result"]["protocolVersion"], proto::PROTOCOL_VERSION);
 
             // Peer spawns a non-PTY process that starts a long-lived background child inheriting
             // stdout/stderr and exits immediately.
             let cmd = format!("sleep 30 & echo $! > '{}'; echo complete", marker.display());
-            let sp = call_rpc(
+            let sp = call_rpc_with_buf(
                 &mut cw,
                 &mut cr,
                 2,
                 "process.spawn",
                 json!({"processHandle": "p-peer-bg", "command": ["sh", "-c", cmd], "tty": false}),
+                &mut pending,
             )
             .await;
             assert!(sp.get("error").is_none(), "{sp}");
@@ -1103,7 +1146,7 @@ async fn rpc_peer_disconnect_cleans_up_lingering_non_pty_descendants() {
             let mut out = String::new();
             let exited = tokio::time::timeout(std::time::Duration::from_secs(5), async {
                 loop {
-                    let msg = rpc_read(&mut cr).await;
+                    let msg = next_msg(&mut cr, &mut pending).await;
                     match msg.get("method").and_then(J::as_str) {
                         Some("process/outputDelta") if msg["params"]["processHandle"] == "p-peer-bg" => {
                             let bytes = STANDARD.decode(msg["params"]["dataBase64"].as_str().unwrap()).unwrap();
@@ -1126,17 +1169,18 @@ async fn rpc_peer_disconnect_cleans_up_lingering_non_pty_descendants() {
             // Handle and slot must be released so reusing the handle succeeds.
             tokio::task::yield_now().await;
             assert_eq!(proc_rpc::active_proc_count(), 0);
-            let reuse = call_rpc(
+            let reuse = call_rpc_with_buf(
                 &mut cw,
                 &mut cr,
                 3,
                 "process.spawn",
                 json!({"processHandle": "p-peer-bg", "command": ["sh", "-c", "echo reused"], "tty": false}),
+                &mut pending,
             )
             .await;
             assert!(reuse.get("error").is_none(), "slot/handle must be released: {reuse}");
             loop {
-                let msg = rpc_read(&mut cr).await;
+                let msg = next_msg(&mut cr, &mut pending).await;
                 if msg.get("method").and_then(J::as_str) == Some("process/exited")
                     && msg["params"]["processHandle"] == "p-peer-bg"
                 {
@@ -1173,6 +1217,8 @@ async fn rpc_process_spawn_non_pty_single_open_pipe_times_out_within_single_dead
     tokio::task::LocalSet::new()
         .run_until(async {
             let _host_guard = HOST_LOCK.lock().await;
+            // notifications that arrive before a reply are kept, not dropped (see next_msg)
+            let mut pending: Vec<J> = Vec::new();
             let ws = tempfile::tempdir().unwrap();
             let marker = ws.path().join("single_pipe.pid");
             let host = Host::new(mare_host::HostOptions {
@@ -1197,21 +1243,23 @@ async fn rpc_process_spawn_non_pty_single_open_pipe_times_out_within_single_dead
             let (cr, mut cw) = tokio::io::split(client);
             let mut cr = BufReader::new(cr);
 
-            let init = call_rpc(&mut cw, &mut cr, 1, "initialize", json!({"capabilities": {}})).await;
+            let init =
+                call_rpc_with_buf(&mut cw, &mut cr, 1, "initialize", json!({"capabilities": {}}), &mut pending).await;
             assert_eq!(init["result"]["protocolVersion"], proto::PROTOCOL_VERSION);
 
             // Short-lived descendant holds stdout open for ~160ms (> half of the 250ms drain
             // timeout) before exiting, while the lingering child redirects stdout to /dev/null
-            // and keeps stderr open past the deadline. Two sequential 250ms deadlines would take
-            // >= 410ms, whereas a single shared deadline takes ~250ms.
+            // and keeps stderr open past the deadline. Measured from the shell's exit (the drain
+            // starts when it exits; it writes the marker just before), two sequential 250ms
+            // deadlines take >= 410ms, a single shared deadline ~250ms.
             let cmd = format!("sleep 0.16 & sleep 30 >/dev/null & echo $! > '{}'; echo complete", marker.display());
-            let started = tokio::time::Instant::now();
-            let sp = call_rpc(
+            let sp = call_rpc_with_buf(
                 &mut cw,
                 &mut cr,
                 2,
                 "process.spawn",
                 json!({"processHandle": "p-single-pipe", "command": ["sh", "-c", cmd], "tty": false}),
+                &mut pending,
             )
             .await;
             assert!(sp.get("error").is_none(), "{sp}");
@@ -1219,7 +1267,7 @@ async fn rpc_process_spawn_non_pty_single_open_pipe_times_out_within_single_dead
             let mut out = String::new();
             let exited = tokio::time::timeout(std::time::Duration::from_secs(5), async {
                 loop {
-                    let msg = rpc_read(&mut cr).await;
+                    let msg = next_msg(&mut cr, &mut pending).await;
                     match msg.get("method").and_then(J::as_str) {
                         Some("process/outputDelta") if msg["params"]["processHandle"] == "p-single-pipe" => {
                             let bytes = STANDARD.decode(msg["params"]["dataBase64"].as_str().unwrap()).unwrap();
@@ -1234,14 +1282,20 @@ async fn rpc_process_spawn_non_pty_single_open_pipe_times_out_within_single_dead
             })
             .await
             .expect("process/exited must arrive promptly");
-            let elapsed = started.elapsed();
+            let exited_at = std::time::SystemTime::now();
 
             assert_eq!(exited["exitCode"], 0, "{exited}");
             assert_eq!(exited["outputDrainTimedOut"], true, "{exited}");
             assert!(out.contains("complete"), "stdout: {out:?}");
+            // timed from the shell's exit, not from the request: the spawn and the reply can be slow
+            // on a loaded runner without saying anything about the drain (a hang is caught by the
+            // 5s bound above, like Codex's IO_DRAIN_TIMEOUT_MS * 3 guard, exec_tests.rs:308)
+            let shell_exit = std::fs::metadata(&marker).unwrap().modified().unwrap();
+            let drained = exited_at.duration_since(shell_exit).unwrap_or_default();
             assert!(
-                elapsed < std::time::Duration::from_millis(350),
-                "process/exited must share a single ~250ms deadline across stdout/stderr, took {elapsed:?}"
+                drained < std::time::Duration::from_millis(400),
+                "process/exited must share a single ~250ms deadline across stdout/stderr (two take >= 410ms \
+                 from the shell's exit), took {drained:?}"
             );
 
             let child_pid: u32 = std::fs::read_to_string(&marker).unwrap().trim().parse().unwrap();
@@ -1263,6 +1317,8 @@ async fn rpc_peer_disconnect_during_pipe_drain_terminates_lingering_descendant()
     tokio::task::LocalSet::new()
         .run_until(async {
             let _host_guard = HOST_LOCK.lock().await;
+            // notifications that arrive before a reply are kept, not dropped (see next_msg)
+            let mut pending: Vec<J> = Vec::new();
             let ws = tempfile::tempdir().unwrap();
             let marker = ws.path().join("in_flight_drain.pid");
             let host = Host::new(mare_host::HostOptions {
@@ -1287,16 +1343,18 @@ async fn rpc_peer_disconnect_during_pipe_drain_terminates_lingering_descendant()
             let (cr, mut cw) = tokio::io::split(client);
             let mut cr = BufReader::new(cr);
 
-            let init = call_rpc(&mut cw, &mut cr, 1, "initialize", json!({"capabilities": {}})).await;
+            let init =
+                call_rpc_with_buf(&mut cw, &mut cr, 1, "initialize", json!({"capabilities": {}}), &mut pending).await;
             assert_eq!(init["result"]["protocolVersion"], proto::PROTOCOL_VERSION);
 
             let cmd = format!("sleep 30 & echo $! > '{}'; echo complete", marker.display());
-            let sp = call_rpc(
+            let sp = call_rpc_with_buf(
                 &mut cw,
                 &mut cr,
                 2,
                 "process.spawn",
                 json!({"processHandle": "p-drain-dc", "command": ["sh", "-c", cmd], "tty": false}),
+                &mut pending,
             )
             .await;
             assert!(sp.get("error").is_none(), "{sp}");
@@ -1306,7 +1364,7 @@ async fn rpc_peer_disconnect_during_pipe_drain_terminates_lingering_descendant()
             tokio::time::timeout(std::time::Duration::from_secs(5), async {
                 let mut out = String::new();
                 loop {
-                    let msg = rpc_read(&mut cr).await;
+                    let msg = next_msg(&mut cr, &mut pending).await;
                     if msg.get("method").and_then(J::as_str) == Some("process/outputDelta")
                         && msg["params"]["processHandle"] == "p-drain-dc"
                     {
@@ -1348,6 +1406,8 @@ async fn rpc_lingering_tree_reaped_naturally_without_further_rpc_calls() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let _host_guard = HOST_LOCK.lock().await;
+            // notifications that arrive before a reply are kept, not dropped (see next_msg)
+            let mut pending: Vec<J> = Vec::new();
             let ws = tempfile::tempdir().unwrap();
             let marker = ws.path().join("natural_exit.pid");
             let host = Host::new(mare_host::HostOptions {
@@ -1372,24 +1432,26 @@ async fn rpc_lingering_tree_reaped_naturally_without_further_rpc_calls() {
             let (cr, mut cw) = tokio::io::split(client);
             let mut cr = BufReader::new(cr);
 
-            let init = call_rpc(&mut cw, &mut cr, 1, "initialize", json!({"capabilities": {}})).await;
+            let init =
+                call_rpc_with_buf(&mut cw, &mut cr, 1, "initialize", json!({"capabilities": {}}), &mut pending).await;
             assert_eq!(init["result"]["protocolVersion"], proto::PROTOCOL_VERSION);
 
             // Descendant outlives the root shell by ~800ms, then exits naturally.
             let cmd = format!("sleep 0.8 >/dev/null 2>&1 & echo $! > '{}'; echo complete", marker.display());
-            let sp = call_rpc(
+            let sp = call_rpc_with_buf(
                 &mut cw,
                 &mut cr,
                 2,
                 "process.spawn",
                 json!({"processHandle": "p-natural-reap", "command": ["sh", "-c", cmd], "tty": false}),
+                &mut pending,
             )
             .await;
             assert!(sp.get("error").is_none(), "{sp}");
 
             let exited = tokio::time::timeout(std::time::Duration::from_secs(5), async {
                 loop {
-                    let msg = rpc_read(&mut cr).await;
+                    let msg = next_msg(&mut cr, &mut pending).await;
                     if msg.get("method").and_then(J::as_str) == Some("process/exited")
                         && msg["params"]["processHandle"] == "p-natural-reap"
                     {
@@ -2350,6 +2412,8 @@ async fn rpc_process_spawn_pipe_and_pty_apply_net_fake_ip_off() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let _host_guard = HOST_LOCK.lock().await;
+            // notifications that arrive before a reply are kept, not dropped (see next_msg)
+            let mut pending: Vec<J> = Vec::new();
             mare_binding::netauth::set_resolver_override(Some(std::collections::HashMap::from([(
                 "fake.test".to_string(),
                 vec!["198.18.0.5".parse().unwrap()],
@@ -2387,13 +2451,13 @@ async fn rpc_process_spawn_pipe_and_pty_apply_net_fake_ip_off() {
             let (cr, mut cw) = tokio::io::split(client);
             let mut cr = BufReader::new(cr);
 
-            let _ = call_rpc(&mut cw, &mut cr, 1, "initialize", json!({"capabilities": {}})).await;
+            let _ = call_rpc_with_buf(&mut cw, &mut cr, 1, "initialize", json!({"capabilities": {}}), &mut pending).await;
 
             let py = "import os, socket, urllib.parse; u = urllib.parse.urlparse(os.environ['HTTP_PROXY']); s = socket.create_connection((u.hostname, u.port), 5); s.sendall(b'CONNECT fake.test:80 HTTP/1.1\\r\\nHost: fake.test:80\\r\\n\\r\\n'); print(s.recv(4096).decode(errors='replace'))";
 
             for (idx, tty) in [(2u64, false), (3u64, true)] {
                 let handle = if tty { "p-pty-off" } else { "p-pipe-off" };
-                let sp = call_rpc(
+                let sp = call_rpc_with_buf(
                     &mut cw,
                     &mut cr,
                     idx,
@@ -2403,13 +2467,12 @@ async fn rpc_process_spawn_pipe_and_pty_apply_net_fake_ip_off() {
                         "command": ["python3", "-c", py],
                         "tty": tty,
                         "size": {"rows": 24, "cols": 80}
-                    }),
-                )
+                    }), &mut pending)
                 .await;
                 assert!(sp.get("error").is_none(), "{sp}");
                 let mut out = String::new();
                 loop {
-                    let msg = rpc_read(&mut cr).await;
+                    let msg = next_msg(&mut cr, &mut pending).await;
                     match msg.get("method").and_then(J::as_str) {
                         Some("process/outputDelta") if msg["params"]["processHandle"] == handle => {
                             let chunk = String::from_utf8_lossy(
