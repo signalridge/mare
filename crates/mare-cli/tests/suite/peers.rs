@@ -1193,6 +1193,51 @@ fn a_withdrawn_grant_stops_an_already_registered_peer_hook() {
     answering.join().unwrap();
 }
 
+/// CK-2 audit B4 #3: a peer granted `hooks.subscribe` registers a remote voter on a decision point
+/// the owner made public (`tool/before`). The rpc layer registers it under its own identity (the
+/// peer's grant is checked by the protocol, not by the policy contract), the peer is asked on the
+/// model's tool call, and once the owner withdraws the grant it is asked no more.
+#[test]
+fn a_granted_peer_registers_a_remote_voter_and_a_withdrawn_grant_stops_it() {
+    let call = json!({ "tool_calls": [{ "name": "read", "arguments": { "path": "a.txt" } }] });
+    let turns = json!([call, { "text": "1" }, call, { "text": "2" }]);
+    let mut s = session(turns, r#"allow = { "hooks.subscribe" } }, public_events = { "tool/before""#);
+    let _wd = watchdog(s.child.id(), 90);
+    let mut peer = s.peer_with(json!({ "hooks": true }));
+    let sub = peer
+        .call("hooks.subscribe", json!({ "hooks": [{ "event": "tool/before", "mode": "policy" }] }), |_| json!(null));
+    assert!(sub["error"].is_null(), "a granted peer's voter on a public point: {sub}");
+    let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = asked.clone();
+    let answering = std::thread::spawn(move || {
+        use std::io::BufRead;
+        let mut line = String::new();
+        while {
+            line.clear();
+            peer.r.read_line(&mut line).map(|n| n > 0).unwrap_or(false)
+        } {
+            let m: Value = serde_json::from_str(&line).unwrap();
+            if m["method"] == "hook.call" && m["params"]["event"] == "tool/before" {
+                assert_eq!(m["params"]["mode"], "policy", "{m}");
+                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                peer.send(json!({ "jsonrpc": "2.0", "id": m["id"], "result": { "value": { "decision": "allow" } } }));
+            }
+        }
+    });
+    let turn = |s: &mut Session| {
+        let before = asked.load(std::sync::atomic::Ordering::SeqCst);
+        let r = s.primary.call("prompt", json!({ "text": "go", "wait": true }), |_| json!(null));
+        assert!(r["error"].is_null() && r["result"]["result"]["error"].is_null(), "{r}");
+        asked.load(std::sync::atomic::Ordering::SeqCst) - before
+    };
+    assert_eq!(turn(&mut s), 1, "the peer's voter is asked on the tool call");
+    let r = s.primary.call("options.set", json!({ "values": { "peer": { "allow": [] } } }), |_| json!(null));
+    assert!(r["error"].is_null(), "{r}");
+    assert_eq!(turn(&mut s), 0, "a voter whose hooks.subscribe was withdrawn is not asked");
+    s.shutdown();
+    answering.join().unwrap();
+}
+
 /// The same per-delivery check for a peer's notification (a protocol emit): a registered
 /// `status/changed` hook is told while hooks.subscribe is granted, and nothing once the owner
 /// withdraws it.

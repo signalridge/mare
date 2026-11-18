@@ -410,11 +410,15 @@ fn theme_rpc_lifecycle_and_faux_continuity() {
     let layer =
         client.call("theme.override", json!({ "id": "layer", "styles": { "RpcOverrideOnly": { "fg": "#abcdef" } } }));
     assert!(client.call("theme.get", json!({}))["styles"].get("RpcOverrideOnly").is_some());
-    assert_eq!(client.call("registrations.release", json!({ "registration_id": layer["registration_id"] })), json!({}));
+    // CK-2 §14.x: `removed` says whether this caller's registration existed (CK-2 audit B4 #8)
+    assert_eq!(
+        client.call("registrations.release", json!({ "registration_id": layer["registration_id"] })),
+        json!({ "removed": true })
+    );
     assert!(client.call("theme.get", json!({}))["styles"].get("RpcOverrideOnly").is_none());
     assert_eq!(
         client.call("registrations.release", json!({ "registration_id": layer["registration_id"] })),
-        json!({}),
+        json!({ "removed": false }),
         "release is idempotent"
     );
 

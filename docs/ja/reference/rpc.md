@@ -923,13 +923,13 @@ Generic query operation selected from a lifecycle-owned provider registry.
 
 #### `registrations.release`
 
-Release one registration this connection holds (`{}` also for an unknown id).
+Release one registration this connection holds; answered once it is withdrawn.
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
 | `registration_id` | `string` | はい |  |
 
-結果: `EmptyParams`
+結果: `ReleaseResult`
 
 ### sandbox
 

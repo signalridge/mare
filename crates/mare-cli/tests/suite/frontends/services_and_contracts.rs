@@ -709,6 +709,24 @@ fn b4_probe(client: &mut crate::common::rpc::RpcClient, started: u64) -> Value {
     }
 }
 
+/// CK-2 audit B4 #6/#8: `services.unregister` answers once the withdrawal is done (the dependents'
+/// asynchronous cleanup included), and `removed` says whether this connection's registration
+/// existed: true for a live one, false when released again.
+#[test]
+fn rpc_service_unregister_awaits_the_cleanup_and_answers_whether_it_existed() {
+    let (mut client, _root) = b4_client();
+    let registered = client.call("services.register", b4_service(json!({})));
+    let state = b4_probe(&mut client, 1);
+    assert_eq!(state, json!({ "started": 1, "cleaned": 0 }), "the follower started on the remote service");
+    let removed = client.call("services.unregister", json!({ "id": registered["id"] }));
+    assert_eq!(removed, json!({ "removed": true }));
+    let state = client.call("services.call", json!({ "service": "b4-probe", "method": "state", "arguments": {} }));
+    assert_eq!(state["cleaned"], 1, "services.unregister answered before the cleanup finished: {state}");
+    let again = client.call("services.unregister", json!({ "id": registered["id"] }));
+    assert_eq!(again, json!({ "removed": false }));
+    client.shutdown_and_wait();
+}
+
 /// CK-2 audit B4 #7: an explicit replacement whose new contract is invalid is refused before the
 /// old provision is withdrawn: the old service keeps answering and its dependents keep running.
 #[test]

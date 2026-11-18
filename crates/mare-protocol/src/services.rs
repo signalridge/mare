@@ -68,11 +68,19 @@ pub struct ServiceInfo {
     pub methods: BTreeMap<String, MethodInfo>,
 }
 
-/// Release one registration this connection holds (`{}` also for an unknown id).
+/// Release one registration this connection holds; answered once it is withdrawn.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReleaseParams {
     pub registration_id: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReleaseResult {
+    /// this connection held the registration and it is withdrawn now (false for an unknown,
+    /// foreign or already released id)
+    pub removed: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]

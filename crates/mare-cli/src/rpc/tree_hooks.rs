@@ -3,8 +3,8 @@
 //! ordinary listener on it whose body is one reverse request through this connection's
 //! [`mare_kernel::RemoteChannel`]. Remote participants attach to asynchronous dispatch only: an
 //! event the protocol does not list for remote participants (mare-protocol `REMOTE_HOOKS`), or a
-//! synchronous mode, is refused with `invalid_arguments`. Policy-mode hooks keep the Rust engine
-//! until the `policy` service replaces them.
+//! synchronous mode, is refused with `invalid_arguments`. A policy-mode hook is a voter of the
+//! `policy` service.
 
 use super::*;
 
@@ -104,7 +104,6 @@ fn mode_name(mode: proto::HookMode) -> Option<&'static str> {
     }
 }
 
-/// One non-policy hook on the tree: `rpc:hook(...)`, returning its dispose function.
 /// The connection fiber's cordis ctx on the tree (`rpc:context(id)`), or None (the Rust engine,
 /// or the connection is closed). Calling a service with it makes the connection the caller; what a
 /// call registers is an effect of the connection's fiber, withdrawn when the connection ends.
@@ -116,45 +115,60 @@ pub(super) fn connection_ctx(conn: &Rc<Conn>) -> Option<mlua::Value> {
     }
 }
 
-/// `services.register` on the tree: `rpc:provide(...)` from the connection's fiber, returning a
-/// `remove()` that disposes the provision and answers true.
+/// `services.register` on the tree: `rpc:provide(...)` from the connection's fiber, returning the
+/// provision's disposer (released with [`mare_kernel::release_disposer`]).
 pub(super) fn provide(
     conn: &Rc<Conn>,
     name: &str,
     implementation: mlua::Value,
     options: Table,
-) -> mlua::Result<Function> {
+) -> mlua::Result<mlua::Value> {
     let rpc = rpc_service(conn).ok_or_else(|| mlua::Error::runtime("the rpc host plugin is not running"))?;
-    let disposer: mlua::Value = invoker(conn)?.call((rpc, "provide", conn.ctx_id, name, implementation, options))?;
-    conn.host
-        .lua()
-        .load("local d = ...; return function() d(); return true end")
-        .set_name("=rpc-unprovide")
-        .call::<Function>(disposer)
+    invoker(conn)?.call((rpc, "provide", conn.ctx_id, name, implementation, options))
 }
 
-/// Dispose a hook (cordis's effect disposer: a callable table).
-pub(super) fn dispose(conn: &Conn, disposer: mlua::Value) {
-    if let Ok(call) = conn.host.lua().load("local d = ...; d()").set_name("=rpc-dispose").into_function() {
-        let _ = call.call::<()>(disposer);
+/// Withdraw a hook (cordis's effect disposer), its cleanup done before this returns.
+pub(super) async fn dispose(conn: &Conn, disposer: mlua::Value) {
+    if let Err(error) = mare_kernel::release_disposer(conn.host.lua(), disposer).await {
+        tracing::warn!("rpc hook dispose: {error}");
     }
 }
 
-pub(super) fn subscribe(conn: &Rc<Conn>, id: &str, hook: &proto::HookSpec) -> Result<mlua::Value, (i64, String)> {
-    let invalid = |message: String| (codes::INVALID_PARAMS, message);
-    let mode = mode_name(hook.mode).ok_or_else(|| {
-        invalid(format!(
-            "`{}`: a remote hook attaches to asynchronous dispatch only (emit, parallel, serial, waterfall)",
-            hook.event
-        ))
-    })?;
+/// One remote hook on the tree, returning its dispose: `rpc:voter` for a policy-mode hook (a voter
+/// of the policy service), else `rpc:hook` (a listener on the connection's fiber, or a rewriter on
+/// a rewrite point).
+///
+/// The protocol layer has authorized it (capabilities.hooks; for a peer, its `hooks.subscribe`
+/// grant and the event's publicity), so it is registered under the rpc layer's own identity, not
+/// the restricted grant a peer's request runs under: the policy contract refuses a voter or a
+/// rewriter from any restricted work (contracts::admits), as it must for a tool's sandboxed code.
+/// What it registers is still the connection's: an effect of its fiber under its owner id,
+/// withdrawn with the connection or by `hooks.unsubscribe`, and every delivery checks the grant
+/// again ([`ConnRemote::revoked`]).
+pub(super) async fn subscribe(conn: &Rc<Conn>, id: &str, hook: &proto::HookSpec) -> Result<mlua::Value, (i64, String)> {
+    use mlua::IntoLuaMulti;
+    let internal = |error: mlua::Error| (codes::INTERNAL_ERROR, error.to_string());
+    let lua = conn.host.lua();
     let rpc = rpc_service(conn).ok_or_else(|| (codes::INTERNAL_ERROR, "the rpc host plugin is not running".into()))?;
-    let call = invoker(conn).map_err(|e| (codes::INTERNAL_ERROR, e.to_string()))?;
+    let call = invoker(conn).map_err(internal)?;
+    let event = hook.event.as_str();
+    let (method, args) = if hook.mode == proto::HookMode::Policy {
+        ("voter", (call, rpc, "voter", conn.ctx_id, id, event, hook.prepend).into_lua_multi(lua))
+    } else {
+        let mode = mode_name(hook.mode).ok_or_else(|| {
+            (
+                codes::INVALID_PARAMS,
+                format!(
+                    "`{event}`: a remote hook attaches to asynchronous dispatch only (emit, parallel, serial, waterfall)"
+                ),
+            )
+        })?;
+        ("hook", (call, rpc, "hook", conn.ctx_id, id, event, mode, hook.prepend).into_lua_multi(lua))
+    };
     // the plugin raises coded values ({code, message}): read the code off the value, never the text
-    let pcall: Function = conn.host.lua().globals().get("pcall").map_err(|e| (codes::INTERNAL_ERROR, e.to_string()))?;
-    let (ok, value): (bool, mlua::Value) = pcall
-        .call((call, rpc, "hook", conn.ctx_id, id, hook.event.as_str(), mode, hook.prepend))
-        .map_err(|e| (codes::INTERNAL_ERROR, e.to_string()))?;
+    let pcall: Function = lua.globals().get("pcall").map_err(internal)?;
+    let (ok, value): (bool, mlua::Value) =
+        mare_shared::authority::act_for(None, pcall.call_async(args.map_err(internal)?)).await.map_err(internal)?;
     match (ok, value) {
         (true, disposer @ (mlua::Value::Function(_) | mlua::Value::Table(_))) => Ok(disposer),
         (false, mlua::Value::Table(error)) => {
@@ -162,31 +176,8 @@ pub(super) fn subscribe(conn: &Rc<Conn>, id: &str, hook: &proto::HookSpec) -> Re
             let message: String = error.get("message").unwrap_or_default();
             Err((if code == "invalid_arguments" { codes::INVALID_PARAMS } else { codes::INTERNAL_ERROR }, message))
         }
-        (_, other) => Err((codes::INTERNAL_ERROR, format!("rpc:hook returned {}", other.type_name()))),
-    }
-}
-
-/// A remote policy hook on the tree: a voter registered with the policy service from the
-/// connection's fiber (`rpc:voter`); returns its dispose.
-pub(super) fn subscribe_policy(
-    conn: &Rc<Conn>,
-    id: &str,
-    hook: &proto::HookSpec,
-) -> Result<mlua::Value, (i64, String)> {
-    let rpc = rpc_service(conn).ok_or_else(|| (codes::INTERNAL_ERROR, "the rpc host plugin is not running".into()))?;
-    let call = invoker(conn).map_err(|e| (codes::INTERNAL_ERROR, e.to_string()))?;
-    let pcall: Function = conn.host.lua().globals().get("pcall").map_err(|e| (codes::INTERNAL_ERROR, e.to_string()))?;
-    let (ok, value): (bool, mlua::Value) = pcall
-        .call((call, rpc, "voter", conn.ctx_id, id, hook.event.as_str(), hook.prepend))
-        .map_err(|e| (codes::INTERNAL_ERROR, e.to_string()))?;
-    match (ok, value) {
-        (true, disposer @ (mlua::Value::Function(_) | mlua::Value::Table(_))) => Ok(disposer),
-        (false, mlua::Value::Table(error)) => {
-            let code: String = error.get("code").unwrap_or_default();
-            let message: String = error.get("message").unwrap_or_default();
-            Err((if code == "invalid_arguments" { codes::INVALID_PARAMS } else { codes::INTERNAL_ERROR }, message))
-        }
-        (_, other) => Err((codes::INTERNAL_ERROR, format!("rpc:voter returned {other:?}"))),
+        (false, error) => Err((codes::INTERNAL_ERROR, error.to_string().unwrap_or_default())),
+        (true, other) => Err((codes::INTERNAL_ERROR, format!("rpc:{method} returned {}", other.type_name()))),
     }
 }
 

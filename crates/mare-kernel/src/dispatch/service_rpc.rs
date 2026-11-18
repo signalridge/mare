@@ -54,6 +54,23 @@ fn invalid(message: impl ToString) -> mlua::Error {
     mlua::Error::runtime(message.to_string())
 }
 
+/// Call a registration's disposer and wait until the withdrawal is done (CK-2 §14.x: on the tree
+/// the disposer returns a Future that settles once the effect's cleanup, asynchronous parts
+/// included, has run). A plain function's return value is ignored.
+pub async fn release_disposer(lua: &Lua, disposer: impl mlua::IntoLua) -> mlua::Result<()> {
+    let settle = lua
+        .load(
+            r#"local d = ...
+local r = d()
+local ok, cordis = pcall(require, "cordis")
+if ok and cordis.future.isThenable(r) then cordis.await(r) end"#,
+        )
+        .set_name("=release")
+        .into_function()?;
+    let disposer = disposer.into_lua(lua)?;
+    mare_shared::lua::call_async::<()>(lua, &settle, disposer).await
+}
+
 pub(crate) fn parse_options(lua: &mlua::Lua, name: &str, options: Option<Table>) -> mlua::Result<ProvideOptions> {
     let Some(options) = options else { return Ok(ProvideOptions { contract: None, unconfined: false }) };
     for key in options.clone().pairs::<String, Value>() {
@@ -576,7 +593,7 @@ impl Kernel {
         let Some(handle) = handle else { return Ok(false) };
         let mut held = handle.lock().await;
         let Some(dispose) = held.clone() else { return Ok(false) };
-        dispose.call_async::<Value>(()).await?;
+        release_disposer(self.lua(), dispose).await?;
         *held = None;
         drop(held);
         if let Some(context) = self.st().ctxs.get_mut(&owner) {
@@ -599,7 +616,7 @@ impl Kernel {
     async fn release_held(&self, handle: &crate::Registration) -> mlua::Result<()> {
         let mut held = handle.lock().await;
         if let Some(dispose) = held.clone() {
-            dispose.call_async::<Value>(()).await?;
+            release_disposer(self.lua(), dispose).await?;
             *held = None;
         }
         Ok(())

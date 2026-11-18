@@ -4,7 +4,8 @@ use tokio_util::sync::CancellationToken;
 use super::*;
 
 pub(super) struct Registration {
-    remove: Function,
+    /// the provision's disposer ([`mare_kernel::release_disposer`])
+    remove: mlua::Value,
     cancel: CancellationToken,
     /// the service name (an explicit replacement on the cordis tree withdraws this connection's own)
     name: String,
@@ -30,7 +31,7 @@ pub(super) async fn withdraw_all(conn: &Rc<Conn>) {
         registration.cancel.cancel();
     }
     for (_, registration) in entries {
-        if let Err(error) = registration.remove.call_async::<bool>(()).await {
+        if let Err(error) = mare_kernel::release_disposer(conn.host.lua(), registration.remove).await {
             tracing::warn!("RPC service cleanup: {error}");
         }
     }
@@ -210,11 +211,12 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, params: &Option<J>) ->
             let registration = conn.service_registrations.borrow_mut().remove(&request.id);
             let removed = if let Some(registration) = registration {
                 registration.cancel.cancel();
-                registration.remove.call_async::<bool>(()).await.map_err(|error| {
+                mare_kernel::release_disposer(conn.host.lua(), registration.remove).await.map_err(|error| {
                     // the original stays in the log (SPEC 5.8.1)
                     tracing::warn!("services.unregister: {error}");
                     failure("internal", "services.unregister failed (details are in the log)")
-                })?
+                })?;
+                true
             } else {
                 false
             };
@@ -222,8 +224,10 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, params: &Option<J>) ->
         }
         methods::REGISTRATIONS_RELEASE => {
             let request: proto::services::ReleaseParams = params_req(params).map_err(invalid)?;
-            conn.host.kernel.release_registration(&conn.ctx, &request.registration_id).await.map_err(error)?;
-            Ok(json!({}))
+            // `removed`: this caller's registration existed (and is withdrawn now), CK-2 §14.x
+            let removed =
+                conn.host.kernel.release_registration(&conn.ctx, &request.registration_id).await.map_err(error)?;
+            Ok(serde_json::to_value(proto::services::ReleaseResult { removed }).unwrap_or_else(|_| json!({})))
         }
         _ => Err(failure("method_not_found", "unknown service operation")),
     }
@@ -568,12 +572,11 @@ async fn register(conn: &Rc<Conn>, definition: proto::services::RegisterParams) 
         let registration = conn.service_registrations.borrow_mut().remove(&id);
         if let Some(registration) = registration {
             registration.cancel.cancel();
-            registration.remove.call_async::<bool>(()).await?;
+            mare_kernel::release_disposer(conn.host.lua(), registration.remove).await?;
         }
     }
     // the cordis tree: provided from the connection's fiber through the contracts host plugin
-    let remove: Function =
-        super::tree_hooks::provide(conn, &definition.name, mlua::Value::Table(implementation), options)?;
+    let remove = super::tree_hooks::provide(conn, &definition.name, mlua::Value::Table(implementation), options)?;
     conn.service_registrations
         .borrow_mut()
         .insert(id.clone(), Registration { remove, cancel, name: definition.name.clone() });

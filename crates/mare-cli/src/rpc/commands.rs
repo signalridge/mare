@@ -19,7 +19,7 @@ pub(super) async fn withdraw_all(conn: &Rc<Conn>) {
         registration.cancel.cancel();
     }
     for (_, registration) in entries {
-        if let Err(error) = registration.remove.call_async::<bool>(()).await {
+        if let Err(error) = mare_kernel::release_disposer(conn.host.lua(), registration.remove).await {
             tracing::warn!("RPC command cleanup: {error}");
         }
     }
@@ -41,7 +41,10 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, params: &Option<J>) ->
             let registration = conn.command_registrations.borrow_mut().remove(&req.id);
             let removed = if let Some(registration) = registration {
                 registration.cancel.cancel();
-                registration.remove.call_async::<bool>(()).await.map_err(|e| (codes::INTERNAL_ERROR, e.to_string()))?
+                mare_kernel::release_disposer(conn.host.lua(), registration.remove)
+                    .await
+                    .map_err(|e| (codes::INTERNAL_ERROR, e.to_string()))?;
+                true
             } else {
                 false
             };

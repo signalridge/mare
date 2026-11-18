@@ -923,13 +923,13 @@ Result: `RealtimeStopResult`
 
 #### `registrations.release`
 
-Release one registration this connection holds (`{}` also for an unknown id).
+Release one registration this connection holds; answered once it is withdrawn.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `registration_id` | `string` | yes |  |
 
-Result: `EmptyParams`
+Result: `ReleaseResult`
 
 ### sandbox
 

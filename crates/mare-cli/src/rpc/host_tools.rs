@@ -280,7 +280,7 @@ fn err_result(lua: &mlua::Lua, msg: &str) -> mlua::Result<Table> {
 }
 
 /// Atomically subscribe a batch of host hooks, rolling back prior listeners if any item fails.
-pub(super) fn subscribe_hooks_batch(
+pub(super) async fn subscribe_hooks_batch(
     conn: &Rc<Conn>,
     hooks: Vec<proto::HookSpec>,
 ) -> Result<Vec<String>, (i64, String)> {
@@ -299,64 +299,39 @@ pub(super) fn subscribe_hooks_batch(
             return Err((codes::INVALID_PARAMS, format!("not a public event for a peer hook: {}", h.event)));
         }
     }
-    // the cordis tree: a remote hook is a listener on the connection's fiber (policy mode keeps the
-    // Rust engine until the policy service replaces it)
+    // the cordis tree: a remote hook is a listener on the connection's fiber, a policy voter or a
+    // rewriter of the policy service; a failed item disposes the ones before it
     let mut tree: Vec<(String, mlua::Value)> = vec![];
-    let engine: Vec<(String, u64)> = vec![];
-    let undo = |tree: Vec<(String, mlua::Value)>, engine: Vec<(String, u64)>| {
-        for (_, disposer) in tree.into_iter().rev() {
-            super::tree_hooks::dispose(conn, disposer);
-        }
-        for (_, listener_id) in engine.into_iter().rev() {
-            conn.host.kernel.off(listener_id);
-        }
-    };
     for h in hooks {
         let id = alloc_reg_id(conn, "hook");
-        if h.mode == proto::HookMode::Policy {
-            // a voter of the policy service, from the connection's fiber (batch-10 §2.4.3)
-            match super::tree_hooks::subscribe_policy(conn, &id, &h) {
-                Ok(dispose) => tree.push((id, dispose)),
-                Err(err) => {
-                    undo(tree, engine);
-                    return Err(err);
+        match super::tree_hooks::subscribe(conn, &id, &h).await {
+            Ok(dispose) => tree.push((id, dispose)),
+            Err(err) => {
+                for (_, disposer) in tree.into_iter().rev() {
+                    super::tree_hooks::dispose(conn, disposer).await;
                 }
-            }
-        } else {
-            match super::tree_hooks::subscribe(conn, &id, &h) {
-                Ok(dispose) => tree.push((id, dispose)),
-                Err(err) => {
-                    undo(tree, engine);
-                    return Err(err);
-                }
+                return Err(err);
             }
         }
     }
-    let mut ids = vec![];
-    for (id, dispose) in tree {
-        ids.push(id.clone());
-        conn.tree_hooks.borrow_mut().insert(id, dispose);
-    }
-    for (id, listener_id) in engine {
-        ids.push(id.clone());
-        conn.hook_registrations.borrow_mut().insert(id, listener_id);
-    }
-    Ok(ids)
+    let mut hooks = conn.tree_hooks.borrow_mut();
+    Ok(tree
+        .into_iter()
+        .map(|(id, dispose)| {
+            hooks.insert(id.clone(), dispose);
+            id
+        })
+        .collect())
 }
 
-/// Unsubscribe connection-owned host hooks by registration ID.
-pub(super) fn unsubscribe_hooks(conn: &Conn, ids: Vec<String>) -> Vec<String> {
-    let mut map = conn.hook_registrations.borrow_mut();
+/// Unsubscribe connection-owned host hooks by registration ID; each is withdrawn (its cleanup
+/// done) before the answer.
+pub(super) async fn unsubscribe_hooks(conn: &Conn, ids: Vec<String>) -> Vec<String> {
     let mut removed = Vec::new();
     for id in ids {
-        let tree = conn.tree_hooks.borrow_mut().remove(&id);
-        if let Some(disposer) = tree {
-            super::tree_hooks::dispose(conn, disposer);
-            removed.push(id);
-            continue;
-        }
-        if let Some(listener_id) = map.remove(&id) {
-            conn.host.kernel.off(listener_id);
+        let disposer = conn.tree_hooks.borrow_mut().remove(&id);
+        if let Some(disposer) = disposer {
+            super::tree_hooks::dispose(conn, disposer).await;
             removed.push(id);
         }
     }

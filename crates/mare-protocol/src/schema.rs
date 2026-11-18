@@ -99,7 +99,7 @@ pub fn schema() -> Value {
             SERVICES_CALL: m(s::<services::CallParams>(), serde_json::json!({})),
             SERVICES_REGISTER: m(s::<services::RegisterParams>(), s::<services::Registration>()),
             SERVICES_UNREGISTER: m(s::<services::UnregisterParams>(), s::<services::UnregisterResult>()),
-            REGISTRATIONS_RELEASE: m(s::<services::ReleaseParams>(), s::<EmptyParams>()),
+            REGISTRATIONS_RELEASE: m(s::<services::ReleaseParams>(), s::<services::ReleaseResult>()),
             COMMANDS_REGISTER: m(s::<CommandRegisterParams>(), s::<CommandRegistration>()),
             COMMANDS_LIST: m(s::<EmptyParams>(), s::<Vec<CommandInfo>>()),
             COMMANDS_UNREGISTER: m(s::<CommandUnregisterParams>(), s::<CommandUnregisterResult>()),

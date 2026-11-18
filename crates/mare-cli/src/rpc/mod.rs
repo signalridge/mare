@@ -155,7 +155,6 @@ struct Conn {
     active_provider_streams: RefCell<HashMap<String, providers::ActiveStream>>,
     owned_disposers: RefCell<HashMap<String, Function>>,
     tool_registrations: RefCell<HashMap<String, Function>>,
-    hook_registrations: RefCell<HashMap<String, u64>>,
     /// remote hooks on the cordis tree: registration id -> the listener's dispose
     tree_hooks: RefCell<HashMap<String, mlua::Value>>,
     sandbox_runs: RefCell<HashMap<String, mare_binding::task::Token>>,

@@ -704,3 +704,48 @@ async fn rpc_rewrite_point_refuses_hooks_next() {
         })
         .await;
 }
+
+/// CK-2 audit B4 #3 (the design constraint): a restricted context outside the RPC layer (a peer's
+/// grant, as a model tool's sandboxed work carries) still cannot register a policy voter or
+/// rewriter, neither with the policy service nor through the `rpc` service's own methods.
+#[tokio::test]
+async fn restricted_context_cannot_register_a_voter_directly_or_through_the_rpc_service() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let Rig { host, server, _dir, .. } = rig(None).await;
+            let lua = host.lua();
+            lua.globals().set("rs_policy", host.service_table("policy").unwrap()).unwrap();
+            lua.globals().set("rs_rpc", host.service_table("rpc").unwrap()).unwrap();
+            let deny: mare_shared::authority::Grant = std::rc::Rc::new(|_, _, _| false);
+            let refused: Vec<String> = mare_shared::authority::scope(deny, async {
+                lua.load(
+                    r#"
+                    -- the rig's own (primary) connection: a live one, never revoked
+                    local id = next(rs_rpc.contexts)
+                    assert(id ~= nil, "no live RPC connection")
+                    local out = {}
+                    for _, try in ipairs({
+                        function() return rs_policy:voter("tool/before", function() return "allow" end) end,
+                        function() return rs_policy:rewriter("tool/rewrite", function() end) end,
+                        function() return rs_rpc:voter(id, "h", "tool/before") end,
+                        function() return rs_rpc:hook(id, "h", "tool/rewrite", "waterfall") end,
+                    }) do
+                        local ok, err = pcall(try)
+                        out[#out + 1] = ok and "registered" or tostring(err)
+                    end
+                    return out
+                    "#,
+                )
+                .eval_async()
+                .await
+                .unwrap()
+            })
+            .await;
+            for (i, why) in refused.iter().enumerate() {
+                assert_ne!(why, "registered", "#{i}: a restricted context registered a policy participant");
+            }
+            finish(host, server).await;
+        })
+        .await;
+}

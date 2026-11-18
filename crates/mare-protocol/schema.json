@@ -325,7 +325,7 @@
       "params": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "title": "ReleaseParams",
-        "description": "Release one registration this connection holds (`{}` also for an unknown id).",
+        "description": "Release one registration this connection holds; answered once it is withdrawn.",
         "type": "object",
         "properties": {
           "registration_id": {
@@ -339,8 +339,18 @@
       },
       "result": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "EmptyParams",
-        "type": "object"
+        "title": "ReleaseResult",
+        "type": "object",
+        "properties": {
+          "removed": {
+            "description": "this connection held the registration and it is withdrawn now (false for an unknown,\nforeign or already released id)",
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "removed"
+        ]
       }
     },
     "commands.register": {

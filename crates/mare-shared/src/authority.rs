@@ -21,8 +21,9 @@ pub async fn scope<F: Future>(grant: Grant, f: F) -> F::Output {
 /// Run `f` acting for exactly `grant`: a peer's (`Some`) or the host's (`None`), even inside a
 /// peer's scope. Unlike [`inherit`], `None` here sheds the surrounding scope. Only the kernel's
 /// cordis host uses it (`mare-kernel` `lua_env/cordis_host.rs`): a callback runs with the rights
-/// of whoever registered it, not of whoever triggers it (batch-10 §2.7.1). Not reachable from
-/// plugins.
+/// of whoever registered it, not of whoever triggers it (batch-10 §2.7.1); and the RPC frontend
+/// registers a remote hook the protocol has already authorized under its own identity
+/// (`mare-cli` `rpc/tree_hooks.rs` `subscribe`). Not reachable from plugins.
 pub async fn act_for<F: Future>(grant: Option<Grant>, f: F) -> F::Output {
     GRANT.scope(grant, f).await
 }

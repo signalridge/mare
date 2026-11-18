@@ -1695,7 +1695,7 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
         }
         methods::HOOKS_SUBSCRIBE => {
             let hp: proto::HooksSubscribeParams = params_req(p).map_err(invalid)?;
-            let ids = subscribe_hooks_batch(conn, hp.hooks).map_err(|(code, msg)| rpc_err(code, msg))?;
+            let ids = subscribe_hooks_batch(conn, hp.hooks).await.map_err(|(code, msg)| rpc_err(code, msg))?;
             Ok(serde_json::to_value(proto::HooksSubscribeResult { ok: true, ids }).unwrap_or_else(|_| ok()))
         }
         methods::HOOKS_NEXT => {
@@ -1704,7 +1704,7 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
         }
         methods::HOOKS_UNSUBSCRIBE => {
             let up: proto::HooksUnsubscribeParams = params_req(p).map_err(invalid)?;
-            let removed = unsubscribe_hooks(conn, up.ids);
+            let removed = unsubscribe_hooks(conn, up.ids).await;
             Ok(serde_json::to_value(proto::HooksUnsubscribeResult { ok: true, removed }).unwrap_or_else(|_| ok()))
         }
         methods::PEER_CLIENT_LIST

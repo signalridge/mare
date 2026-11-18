@@ -158,7 +158,6 @@ async fn serve_inner<R, W>(
         active_provider_streams: RefCell::new(HashMap::new()),
         owned_disposers: RefCell::new(HashMap::new()),
         tool_registrations: RefCell::new(HashMap::new()),
-        hook_registrations: RefCell::new(HashMap::new()),
         tree_hooks: RefCell::new(HashMap::new()),
         sandbox_runs: RefCell::new(HashMap::new()),
         next_id: Cell::new(1),
