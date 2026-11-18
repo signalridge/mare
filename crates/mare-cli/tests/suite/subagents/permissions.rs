@@ -90,7 +90,7 @@ async fn a_child_approval_reaches_the_parent_with_its_origin_and_allow_runs() {
         ) = eval(
             &h,
             r#"local result
-               C:on("pipeline/approval-decided", function(ev) result = ev end)
+               C.cordis:on("pipeline/approval-decided", function(ev) result = ev end)
                LISTEN()
                SPAWN({ prompt = "write the a file\nmore detail", label = "explorer", permission = "read-only" })
                local o = ASKED[1].origin
@@ -119,7 +119,7 @@ async fn parent_approval_sandbox_constraints_are_enforced_in_the_child() {
             &h,
             r#"
             local n, seen = 0, {}
-            C:on("tool/approval", function(call)
+            C.cordis:get("policy"):voter("tool/approval", function(call)
                 if not seen[call.id] then seen[call.id] = true; n = n + 1 end
                 return { decision = "allow", sandbox = "read-only" }
             end)
@@ -280,7 +280,7 @@ async fn headless_with_nobody_to_answer_denies_a_child_approval() {
         let (decision, origin): (String, String) = eval(
             &h,
             r#"local result
-               C:on("pipeline/approval-decided", function(ev) result = ev end)
+               C.cordis:on("pipeline/approval-decided", function(ev) result = ev end)
                SPAWN({ prompt = "write h", label = "explorer" })
                return result.decision, result.origin.label"#,
         )
@@ -302,7 +302,7 @@ async fn concurrent_child_approvals_are_queued_not_lost() {
         let (asked, max_open, labels): (usize, usize, String) = eval(
             &h,
             r#"local open, max_open, labels = 0, 0, {}
-               C:on("tool/approval-host", function(call)
+               C.cordis:get("policy"):voter("tool/approval-host", function(call)
                    open = open + 1
                    max_open = math.max(max_open, open)
                    labels[#labels + 1] = call.origin.label

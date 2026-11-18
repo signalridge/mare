@@ -24,7 +24,7 @@ async fn mcp_project_servers_need_approval_keyed_by_config_hash() {
             eval::<String>(
                 &h,
                 r#"local req = { action = "list", lines = {}, code = 0 }
-                   C:emit("mcp/cli", req) return table.concat(req.lines, "\n")"#,
+                   C.cordis:get("bus"):emit("mcp/cli", req) return table.concat(req.lines, "\n")"#,
             )
             .await
         };
@@ -82,7 +82,7 @@ async fn mcp_disabled_state_lives_in_the_state_dir_not_the_config() {
         let cli = |action: &'static str| {
             format!(
                 r#"local req = {{ action = "{action}", server = "usr", lines = {{}}, code = 0 }}
-                   C:emit("mcp/cli", req) return table.concat(req.lines, "\n")"#
+                   C.cordis:get("bus"):emit("mcp/cli", req) return table.concat(req.lines, "\n")"#
             )
         };
         let h = env.host().no_session().build().await;
@@ -212,7 +212,7 @@ async fn mcp_changing_env_include_invalidates_approval() {
             eval::<String>(
                 &h,
                 r#"local req = { action = "list", lines = {}, code = 0 }
-                   C:emit("mcp/cli", req) return table.concat(req.lines, "\n")"#,
+                   C.cordis:get("bus"):emit("mcp/cli", req) return table.concat(req.lines, "\n")"#,
             )
             .await
         };
@@ -255,7 +255,7 @@ async fn mcp_changing_tool_exposure_fields_invalidates_approval() {
             eval::<String>(
                 &h,
                 r#"local req = { action = "list", lines = {}, code = 0 }
-                   C:emit("mcp/cli", req) return table.concat(req.lines, "\n")"#,
+                   C.cordis:get("bus"):emit("mcp/cli", req) return table.concat(req.lines, "\n")"#,
             )
             .await
         };
@@ -313,7 +313,7 @@ async fn mcp_corrupt_disabled_and_approval_files_fail_closed() {
         let out: String = eval(
             &h,
             r#"local req = { action = "list", lines = {}, code = 0 }
-               C:emit("mcp/cli", req)
+               C.cordis:get("bus"):emit("mcp/cli", req)
                return req.code .. "\n" .. table.concat(req.lines, "\n")"#,
         )
         .await;
@@ -325,7 +325,7 @@ async fn mcp_corrupt_disabled_and_approval_files_fail_closed() {
         let dout: String = eval(
             &h,
             r#"local req = { action = "disable", server = "usr", lines = {}, code = 0 }
-               C:emit("mcp/cli", req)
+               C.cordis:get("bus"):emit("mcp/cli", req)
                return req.code .. "\n" .. table.concat(req.lines, "\n")"#,
         )
         .await;
@@ -344,13 +344,13 @@ async fn mcp_corrupt_disabled_and_approval_files_fail_closed() {
         let aout: String = eval(
             &h,
             r#"local req = { action = "list", lines = {}, code = 0 }
-               C:emit("mcp/cli", req)
+               C.cordis:get("bus"):emit("mcp/cli", req)
                return req.code .. "\n" .. table.concat(req.lines, "\n")"#,
         )
         .await;
         assert!(aout.starts_with("1\n"), "list on corrupt mcp-approvals.json must fail: {aout}");
         assert!(aout.contains("invalid JSON") || aout.contains("error"), "{aout}");
-        let _: () = eval(&h, r#"C:inject("commands"):run("/mcp approve proj")"#).await;
+        let _: () = eval(&h, r#"C.cordis:get("commands"):run("/mcp approve proj")"#).await;
         assert_eq!(std::fs::read_to_string(&approvals_path).unwrap(), "{corrupt");
         assert!(eval::<bool>(&h, "return T:get('mcp__proj__echo') == nil").await);
         h.shutdown().await;
@@ -390,14 +390,14 @@ async fn mcp_concurrent_disable_and_approve_writes_preserve_all_entries() {
                 &h,
                 &format!(
                     r#"local req = {{ action = "{action}", server = "{server}", lines = {{}}, code = 0 }}
-                       C:emit("mcp/cli", req)
+                       C.cordis:get("bus"):emit("mcp/cli", req)
                        return req.code"#
                 ),
             )
             .await
         };
         let run_approve = |h: std::sync::Arc<mare_host::Host>, server: &'static str| async move {
-            eval::<bool>(&h, &format!(r#"return C:inject("commands"):run("/mcp approve {server}") ~= nil"#)).await
+            eval::<bool>(&h, &format!(r#"return C.cordis:get("commands"):run("/mcp approve {server}") ~= nil"#)).await
         };
 
         let (c1, c2, a1, a2) = tokio::join!(
@@ -458,7 +458,7 @@ async fn mcp_false_approval_record_does_not_grant_approval() {
         let listing: String = eval(
             &h,
             r#"local req = { action = "list", lines = {}, code = 0 }
-               C:emit("mcp/cli", req)
+               C.cordis:get("bus"):emit("mcp/cli", req)
                return table.concat(req.lines, "\n")"#,
         )
         .await;
@@ -492,7 +492,7 @@ async fn mcp_project_partial_override_on_user_server_requires_approval_and_trust
             eval::<String>(
                 &h,
                 r#"local req = { action = "list", lines = {}, code = 0 }
-                   C:emit("mcp/cli", req)
+                   C.cordis:get("bus"):emit("mcp/cli", req)
                    return table.concat(req.lines, "\n")"#,
             )
             .await
@@ -567,7 +567,7 @@ async fn mcp_overlay_of_enabled_or_required_invalidates_existing_approval() {
             eval::<String>(
                 &h,
                 r#"local req = { action = "list", lines = {}, code = 0 }
-                   C:emit("mcp/cli", req) return table.concat(req.lines, "\n")"#,
+                   C.cordis:get("bus"):emit("mcp/cli", req) return table.concat(req.lines, "\n")"#,
             )
             .await
         };
@@ -620,7 +620,7 @@ async fn mcp_same_overlay_field_mutations_invalidate_existing_approval() {
             eval::<String>(
                 &h,
                 r#"local req = { action = "list", lines = {}, code = 0 }
-                   C:emit("mcp/cli", req) return table.concat(req.lines, "\n")"#,
+                   C.cordis:get("bus"):emit("mcp/cli", req) return table.concat(req.lines, "\n")"#,
             )
             .await
         };

@@ -44,13 +44,13 @@ async fn mcp_resources_prompts_instructions_and_result_shaping() {
         assert!(texts[1].contains("mem://a") && texts[1].contains("read_mcp_resource"), "{}", texts[1]);
         assert!(texts[2].contains("audio") && !texts[2].contains("AAAA"), "{}", texts[2]);
         assert!(texts[3].contains("{\"n\":1}"), "{}", texts[3]);
-        let system: String = eval(&h, "return C:inject('context'):system_prompt()").await;
+        let system: String = eval(&h, "return C.cordis:get('context'):system_prompt()").await;
         assert!(system.contains("- fake: Docs search. (tools listed below)"), "{system}");
         let submitted: String = eval(
             &h,
             r#"local got
-               C:on("input/submit", function(ev) got = ev.text end)
-               C:inject("commands"):run("/mcp__fake__greet world")
+               C.cordis:on("input/submit", function(ev) got = ev.text end)
+               C.cordis:get("commands"):run("/mcp__fake__greet world")
                return got"#,
         )
         .await;
@@ -107,9 +107,9 @@ async fn mcp_resource_errors_and_prompt_unregistration() {
             r#"
             local l = T:execute({ id = "r1", name = "list_mcp_resources", arguments = { server = "broken" } }, {})
             local lt = T:execute({ id = "r2", name = "list_mcp_resource_templates", arguments = { server = "broken" } }, {})
-            local cmd = C:inject("commands")
+            local cmd = C.cordis:get("commands")
             local before = cmd:get("mcp__fake__greet") ~= nil
-            C:inject("commands"):run("/mcp disable fake")
+            C.cordis:get("commands"):run("/mcp disable fake")
             local after = cmd:get("mcp__fake__greet") ~= nil
             return l.is_error == true, tostring(l.content), lt.is_error == true, before, after
             "#,
@@ -240,17 +240,17 @@ async fn mcp_prompt_image_preserves_type_and_reaches_provider_request() {
             r#"
             local seen_type = ""
             local agent_err = ""
-            local off_err = C:on("agent/end", function(ev)
+            local off_err = C.cordis:on("agent/end", function(ev)
                 if ev.error then agent_err = tostring(ev.error) end
             end)
-            local off = C:on("input/submit", function(ev)
+            local off = C.cordis:on("input/submit", function(ev)
                 if ev.images and ev.images[1] then
                     seen_type = tostring(ev.images[1].type)
                 end
                 ev.handled = true
-                C:inject("agent"):prompt(ev.text, { images = ev.images })
+                C.cordis:get("agent"):prompt(ev.text, { images = ev.images })
             end)
-            assert(C:inject("commands"):run("/mcp__fake__img_prompt"))
+            assert(C.cordis:get("commands"):run("/mcp__fake__img_prompt"))
             off()
             off_err()
             return seen_type .. "|" .. agent_err

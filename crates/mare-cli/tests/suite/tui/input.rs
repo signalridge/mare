@@ -254,7 +254,7 @@ async fn a_refused_prompt_goes_back_into_the_input_box() {
         exec(
             &t.vt.host,
             r#"mare._veto = true
-               C:on("request/ready", function()
+               C.cordis:get("policy"):voter("request/ready", function()
                  if mare._veto then return { decision = "deny", reason = "held by the test hook" } end
                end)"#,
         )

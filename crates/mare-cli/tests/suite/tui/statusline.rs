@@ -99,11 +99,11 @@ async fn the_statusline_shows_mcp_servers_that_are_connecting() {
                  for i = 1, 3 do servers[i] = { name = "s" .. i, state = i <= CONNECTING and "connecting" or "connected" } end
                  return { servers = servers, errors = {} }
                end
-               C:emit("mcp/changed", { server = "s1" })"#,
+               C.cordis:get("bus"):emit("mcp/changed", { server = "s1" })"#,
         )
         .await;
         t.until("the segment", |s| s.contains("MCP connecting 2")).await;
-        exec(&t.vt.host, r#"CONNECTING = 0 C:emit("mcp/ready", { server = "s1" })"#).await;
+        exec(&t.vt.host, r#"CONNECTING = 0 C.cordis:get("bus"):emit("mcp/ready", { server = "s1" })"#).await;
         t.until("the segment to go", |s| !s.contains("MCP connecting")).await;
     })
     .await
@@ -125,12 +125,12 @@ async fn the_statusline_says_compaction_is_approaching() {
                LLM.current = function() return { id = "m", name = "m", context_window = 100000 } end
                USAGE.context_tokens = function() return USED end
                COMPACT.threshold = function() return 80000 end
-               C:emit("usage/changed", {})"#,
+               C.cordis:get("bus"):emit("usage/changed", {})"#,
         )
         .await;
         t.until("the gauge", |s| s.contains("50k/100k")).await;
         assert!(!t.screen().contains("compacts soon"), "{}", t.screen());
-        exec(&t.vt.host, r#"USED = 75000 C:emit("usage/changed", {})"#).await;
+        exec(&t.vt.host, r#"USED = 75000 C.cordis:get("bus"):emit("usage/changed", {})"#).await;
         t.until("the hint", |s| s.contains("75k/100k") && s.contains("compacts soon")).await;
     })
     .await
@@ -154,7 +154,7 @@ async fn optional_compact_threshold_keeps_the_statusline_visible() {
                USAGE.context_tokens = function() return 50000 end
                -- no threshold reported (a mare.Service method cannot be removed from the instance)
                COMPACT.threshold = function() return nil end
-               C:emit("usage/changed", {})"#,
+               C.cordis:get("bus"):emit("usage/changed", {})"#,
             )
             .await;
             t.until("model and context without threshold", |s| {
@@ -163,7 +163,7 @@ async fn optional_compact_threshold_keeps_the_statusline_visible() {
             })
             .await;
             assert!(!t.screen().contains("compacts soon"), "{}", t.screen());
-            exec(&t.vt.host, r#"COMPACT.threshold = true C:emit("usage/changed", {})"#).await;
+            exec(&t.vt.host, r#"COMPACT.threshold = true C.cordis:get("bus"):emit("usage/changed", {})"#).await;
             t.until("invalid optional capability diagnostic", |s| s.contains("compact.threshold must be a function"))
                 .await;
         }
@@ -180,9 +180,9 @@ async fn a_four_method_compact_replacement_preserves_the_statusline_after_a_repl
             std::fs::write(
                 plugin,
                 r#"
-                return { name = "compact", override = true, provide = { "compact" },
+                return { name = "compact", cordis = true, override = true, provide = { "compact" },
                   apply = function(ctx)
-                    ctx:provide("compact", { run = function() return true end, abort = function() end,
+                    require("mare_lib").service(ctx, "compact", { run = function() return true end, abort = function() end,
                       register_stage = function() end, measure = function() return 0 end })
                   end }
             "#,

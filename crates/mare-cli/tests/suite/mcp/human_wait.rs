@@ -107,7 +107,8 @@ async fn registered_mcp_tool_keeps_agent_tui_input_outside_outer_timeout() {
         *ui.tx.write().unwrap() = Some(tx);
         let h = mare_host::Host::with_ui(opts, ui).await.unwrap();
         expose(&h);
-        exec(&h, "C:on('tool/after', function(result) TOOL_RESULT = result; return result end)").await;
+        exec(&h, "C.cordis:on('tool/after', function(result, call, op, next) TOOL_RESULT = result; return next() end)")
+            .await;
         let host = h.clone();
         let prompt = tokio::task::spawn_local(async move { host.prompt("ask for my name", json!({})).await });
         let input = tokio::time::timeout(std::time::Duration::from_secs(WAIT_SECS), async {

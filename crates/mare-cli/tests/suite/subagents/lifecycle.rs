@@ -44,7 +44,7 @@ async fn child_transcript_disk_failure_after_tool_start_is_reported_without_clai
             &h,
             r#"
             ASKED, RELEASE, DONE, DONE_OK, DONE_ERROR = false, false, false, nil, nil
-            C:on("tool/approval", function()
+            C.cordis:get("policy"):voter("tool/approval", function()
               ASKED = true
               while not RELEASE do mare.task.sleep(10) end
               return {decision="allow", grant="allow"}
@@ -108,7 +108,7 @@ async fn killed_child_host_leaves_no_false_tool_recovery_evidence() {
             std::fs::write(
                 home.join("config/plugins/crash-probe.lua"),
                 r#"
-              return {name="crash-probe", inject={"tools"}, apply=function(ctx)
+              return {name="crash-probe", cordis=true, inject={"tools"}, apply=function(ctx)
                 if mare.mode == "child" then
                   ctx.tools:register("crash_probe", {description="crash probe", side_effect="write",
                     idempotent=false, parameters={type="object", properties={}}, execute=function()
@@ -207,12 +207,12 @@ async fn cancelling_child_clears_its_pending_parent_approval() {
                 &h,
                 r#"
             local asked, result = false, nil
-            C:on("tool/approval", function()
+            C.cordis:get("policy"):voter("tool/approval", function()
                 asked = true
                 mare.task.sleep(60000)
                 return { decision = "allow", grant = "allow_session" }
-            end, { timeout_ms = false })
-            C:on("pipeline/approval-decided", function(ev) result = ev end)
+            end, { timeout_ms = 0 })
+            C.cordis:on("pipeline/approval-decided", function(ev) result = ev end)
             local child = mare.agent.spawn({ prompt = "touch", cwd = CWD, no_session = true })
             while not asked do mare.task.sleep(5) end
             child:cancel()
@@ -274,7 +274,7 @@ async fn shutdown_drains_real_grandchildren_and_child_config_cannot_raise_depth(
         std::fs::write(
             pdir.join("tree-probe.lua"),
             r#"
-          return {name="tree-probe", apply=function(ctx)
+          return {name="tree-probe", cordis=true, apply=function(ctx)
             if mare.mode ~= "child" then return end
             local depth = mare.config.probe_depth or 1
             ctx:on("agent/start", function()
@@ -442,7 +442,7 @@ async fn model_subagent_wait_returns_only_the_childs_last_answer() {
         expose(&h);
         exec(
             &h,
-            r#"SUB = {} C:on("agent/tool-result", function(ev)
+            r#"SUB = {} C.cordis:on("agent/tool-result", function(ev)
                  if ev.message.tool_name == "subagent" then SUB[#SUB + 1] = mare.json.encode(ev.message.content) end
                end)"#,
         )

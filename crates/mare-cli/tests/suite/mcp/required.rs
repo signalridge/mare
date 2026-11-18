@@ -12,7 +12,7 @@ async fn required_server_failure_blocks_every_request_before_provider() {
         } } } } });
         let h = env.host().faux(json!([{ "text": "provider must not run" }])).config(cfg).no_session().build().await;
         expose(&h);
-        exec(&h, "REQUEST_BUILDS = 0; C:on('request/build', function(req) REQUEST_BUILDS = REQUEST_BUILDS + 1; return req end)").await;
+        exec(&h, "REQUEST_BUILDS = 0; C.cordis:on('request/build', function(req, next) REQUEST_BUILDS = REQUEST_BUILDS + 1; return next() end)").await;
         for text in ["first", "second"] {
             let result = h.prompt(text, json!({})).await.unwrap();
             let error = result["error"].as_str().unwrap_or("");
@@ -77,7 +77,7 @@ async fn required_mcp_waits_until_tool_registration_finishes() {
         "#).unwrap();
         let h = env.host().user_config(false).faux(json!([{ "text": "ok" }, { "text": "ok again" }])).no_session().build().await;
         expose(&h);
-        exec(&h, "DECLARED = false; C:on('request/build', function(req) for _, t in ipairs(req.tools) do if t.name == 'mcp__delayed__ready_tool' then DECLARED = true end end; return req end)").await;
+        exec(&h, "DECLARED = false; C.cordis:on('request/build', function(req, next) for _, t in ipairs(req.tools) do if t.name == 'mcp__delayed__ready_tool' then DECLARED = true end end; return next() end)").await;
         let result = h.prompt("hello", json!({})).await.unwrap();
         assert_eq!(result["text"], "ok", "{result}");
         assert!(eval::<bool>(&h, "return DECLARED").await, "required tool was absent from the first request");
@@ -117,7 +117,7 @@ async fn slow_direct_mcp_does_not_delay_first_request_and_joins_later() {
         "#).unwrap();
         let h = env.host().user_config(false).faux(json!([{ "text": "one" }, { "text": "two" }])).no_session().build().await;
         expose(&h);
-        exec(&h, "SEEN = {}; C:on('request/build', function(req) local f = false; for _, t in ipairs(req.tools) do if t.name == 'mcp__slow__late_tool' then f = true end end; SEEN[#SEEN + 1] = f; return req end)").await;
+        exec(&h, "SEEN = {}; C.cordis:on('request/build', function(req, next) local f = false; for _, t in ipairs(req.tools) do if t.name == 'mcp__slow__late_tool' then f = true end end; SEEN[#SEEN + 1] = f; return next() end)").await;
         // the server never finishes connecting until released: the first prompt completing at all
         // proves it did not wait (the timeout is only a hang guard, not a timing assertion)
         let first = tokio::time::timeout(std::time::Duration::from_secs(60), h.prompt("hello", json!({})))
@@ -125,9 +125,9 @@ async fn slow_direct_mcp_does_not_delay_first_request_and_joins_later() {
             .expect("the first request waited for the connecting server")
             .unwrap();
         assert_eq!(first["text"], "one", "{first}");
-        assert_eq!(eval::<String>(&h, "return C:inject('mcp'):status().servers[1].state").await, "connecting");
+        assert_eq!(eval::<String>(&h, "return C.cordis:get('mcp'):status().servers[1].state").await, "connecting");
         exec(&h, "RELEASE = true").await;
-        wait_until(30, "slow MCP to connect", || { let h = h.clone(); async move { eval::<bool>(&h, "return C:inject('mcp'):status().servers[1].state == 'connected'").await } }).await;
+        wait_until(30, "slow MCP to connect", || { let h = h.clone(); async move { eval::<bool>(&h, "return C.cordis:get('mcp'):status().servers[1].state == 'connected'").await } }).await;
         let second = h.prompt("again", json!({})).await.unwrap();
         assert_eq!(second["text"], "two", "{second}");
         let seen: Vec<bool> = eval(&h, "return SEEN").await;
@@ -145,8 +145,8 @@ async fn readiness_listener_error_fails_closed_before_provider() {
         exec(
             &h,
             r#"REQUEST_BUILDS = 0
-            C:on('request/ready', function() error('readiness sentinel') end)
-            C:on('request/build', function(req) REQUEST_BUILDS = REQUEST_BUILDS + 1; return req end)"#,
+            C.cordis:get("policy"):voter('request/ready', function() error('readiness sentinel') end)
+            C.cordis:on('request/build', function(req, next) REQUEST_BUILDS = REQUEST_BUILDS + 1; return next() end)"#,
         )
         .await;
         let result = h.prompt("hello", json!({})).await.unwrap();
@@ -173,7 +173,7 @@ async fn cancelling_while_required_mcp_connects_stops_before_provider() {
         "#).unwrap();
         let h = env.host().user_config(false).faux(json!([{ "text": "must not run" }])).no_session().build().await;
         expose(&h);
-        exec(&h, "REQUEST_BUILDS = 0; C:on('request/build', function(req) REQUEST_BUILDS = REQUEST_BUILDS + 1; return req end)").await;
+        exec(&h, "REQUEST_BUILDS = 0; C.cordis:on('request/build', function(req, next) REQUEST_BUILDS = REQUEST_BUILDS + 1; return next() end)").await;
         let worker = h.clone();
         let prompt = tokio::task::spawn_local(async move { worker.prompt("cancel me", json!({})).await });
         wait_until(WAIT_SECS, "required MCP to start", || { let h = h.clone(); async move { eval::<bool>(&h, "return mare._mcp_waiting == true and A:busy()").await } }).await;
@@ -198,8 +198,8 @@ async fn request_preparation_failure_blocks_provider_request() {
         exec(
             &h,
             r#"REQUEST_BUILDS = 0
-            C:on('request/prepare', function() error('preparation sentinel') end)
-            C:on('request/build', function(req) REQUEST_BUILDS = REQUEST_BUILDS + 1; return req end)"#,
+            C.cordis:on('request/prepare', function() error('preparation sentinel') end)
+            C.cordis:on('request/build', function(req, next) REQUEST_BUILDS = REQUEST_BUILDS + 1; return next() end)"#,
         )
         .await;
         let result = h.prompt("hello", json!({})).await.unwrap();
@@ -219,11 +219,14 @@ async fn request_preparation_listener_timeout_blocks_provider() {
         exec(
             &h,
             r#"REQUEST_BUILDS = 0
-            C:on('request/prepare', function() mare.task.sleep(600000) end, { timeout_ms = 50 })
-            C:on('request/build', function(req) REQUEST_BUILDS = REQUEST_BUILDS + 1; return req end)"#,
+            -- a hung preparation step under its owner's ordered registration (llm readiness; native
+            -- listeners have no per-listener timeout): its 50 ms limit blocks the request
+            C.cordis:get('llm'):readiness('test-hang', { order = 40, timeout_ms = 50,
+              prepare = function() mare.task.sleep(600000) end })
+            C.cordis:on('request/build', function(req, next) REQUEST_BUILDS = REQUEST_BUILDS + 1; return next() end)"#,
         )
         .await;
-        // the 50 ms listener timeout must end the wait promptly: the ceiling only guards a hang,
+        // the 50 ms step timeout must end the wait promptly: the ceiling only guards a hang,
         // the latency is asserted separately
         let started = std::time::Instant::now();
         let result = tokio::time::timeout(std::time::Duration::from_secs(WAIT_SECS), h.prompt("hello", json!({})))
@@ -233,7 +236,7 @@ async fn request_preparation_listener_timeout_blocks_provider() {
         let took = started.elapsed();
         assert!(
             took < std::time::Duration::from_secs(5),
-            "the 50 ms listener timeout took {took:?} to block the request"
+            "the 50 ms preparation timeout took {took:?} to block the request"
         );
         assert!(result["error"].as_str().unwrap_or("").contains("timed out"), "{result}");
         assert_eq!(eval::<i64>(&h, "return REQUEST_BUILDS").await, 0);
@@ -265,7 +268,7 @@ async fn required_mcp_metadata_failure_never_marks_server_ready() {
         "#).unwrap();
         let h = env.host().user_config(false).faux(json!([{ "text": "must not run" }])).no_session().build().await;
         expose(&h);
-        exec(&h, "REQUEST_BUILDS = 0; C:on('request/build', function(req) REQUEST_BUILDS = REQUEST_BUILDS + 1; return req end)").await;
+        exec(&h, "REQUEST_BUILDS = 0; C.cordis:on('request/build', function(req, next) REQUEST_BUILDS = REQUEST_BUILDS + 1; return next() end)").await;
         for _ in 0..2 {
             let result = h.prompt("hello", json!({})).await.unwrap();
             let error = result["error"].as_str().unwrap_or("");

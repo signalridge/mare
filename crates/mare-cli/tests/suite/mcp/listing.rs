@@ -67,7 +67,7 @@ async fn mcp_tool_names_are_hashed_and_colliding_servers_rejected() {
         let out: String = eval(
             &h,
             r#"local req = { action = "list", lines = {}, code = 0 }
-               C:emit("mcp/cli", req) return table.concat(req.lines, "\n")"#,
+               C.cordis:get("bus"):emit("mcp/cli", req) return table.concat(req.lines, "\n")"#,
         )
         .await;
         assert!(out.contains("a_b") && out.contains("collides with a-b"), "{out}");
@@ -152,7 +152,7 @@ async fn mcp_direct_tools_of_a_deferred_server_are_declared_at_startup() {
         expose(&h);
         let (echo, other): (bool, bool) = eval(
             &h,
-            r#"C:emit("request/prepare", {})
+            r#"C.cordis:get("bus"):emit("request/prepare", {})
                local deadline = mare.task.clock() + 10000
                while not T:get('mcp__fake__echo') and mare.task.clock() < deadline do mare.task.sleep(25) end
                return T:get('mcp__fake__echo') ~= nil, T:get('mcp__fake__other') ~= nil"#,

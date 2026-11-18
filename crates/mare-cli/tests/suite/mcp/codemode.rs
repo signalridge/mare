@@ -63,8 +63,8 @@ async fn mcp_codemode_tier_isolates_top_level_and_obeys_disabled_list() {
                for _, d in ipairs(T:definitions(nil, { "mcp__cm__echo" })) do
                  if d.name == "mcp__cm__echo" then explicit = true end
                end
-               local ctx_svc = C:inject("context")
-               local sp = ctx_svc:system_prompt(C:inject("llm"):current())
+               local ctx_svc = C.cordis:get("context")
+               local sp = ctx_svc:system_prompt(C.cordis:get("llm"):current())
                return top.mcp__cm__echo == true, explicit, sp:find("from codemode scripts", 1, true) ~= nil"#,
         )
         .await;
@@ -99,8 +99,8 @@ async fn mcp_codemode_tier_falls_back_to_deferred_without_executor() {
         let (cat_len, has_search, prompt_deferred): (usize, bool, bool) = eval(
             &h,
             r#"local cat = M:catalog("codemode")
-               local ctx_svc = C:inject("context")
-               local sp = ctx_svc:system_prompt(C:inject("llm"):current())
+               local ctx_svc = C.cordis:get("context")
+               local sp = ctx_svc:system_prompt(C.cordis:get("llm"):current())
                return #cat, T:get("tool_search") ~= nil, sp:find("find its tools with tool_search", 1, true) ~= nil"#,
         )
         .await;

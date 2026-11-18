@@ -48,7 +48,7 @@ async fn parent_with(env: &TestEnv, preset: &str, script: Value, disabled: Value
            ANSWER = "allow"
            function LISTEN()
                local seen = {}
-               C:on("tool/approval", function(call, info)
+               C.cordis:get("policy"):voter("tool/approval", function(call, info)
                    local key = call.id or #ASKED + 1
                    if not seen[key] then
                        seen[key] = true

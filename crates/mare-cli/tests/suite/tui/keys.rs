@@ -546,18 +546,18 @@ async fn queue_menu_moves_and_sends_original_identities_through_the_durable_inbo
             exec(&t.vt.host,r#"
                 local moved_tx,moved_rx=mare.task.channel()
                 MOVED=moved_rx
-                C:on('agent/queue',function() if MENU_PENDING then MENU_PENDING=false;moved_tx:send(true) end end,{priority=1000})
+                C.cordis:on('agent/queue',function() if MENU_PENDING then MENU_PENDING=false;moved_tx:send(true) end end,{prepend = true})
                 local ready_tx,ready_rx=mare.task.channel()
                 local release_tx,release_rx=mare.task.channel()
                 READY,RELEASE=ready_rx,release_tx
                 local first=true
-                C:on('request/ready',function()
+                C.cordis:get("policy"):voter('request/ready',function()
                     if first then first=false;ready_tx:send(true);release_rx:recv() end
                 end)
                 local consume_tx,consume_rx=mare.task.channel()
                 local accept_tx,accept_rx=mare.task.channel()
                 CONSUME,ACCEPT=consume_rx,accept_tx
-                C:on('session/commit-ready',function(batch)
+                C.cordis:get("policy"):voter('session/commit-ready',function(batch)
                     if #batch.messages>0 then
                         CONSUMING=batch.messages
                         consume_tx:send(true)

@@ -407,7 +407,7 @@ async fn a_failing_hook_is_shown_under_each_prompt() {
     local(async {
         let mut t = Term::new(json!([{ "text": "one" }, { "text": "two" }]), 90, 30).await;
         expose(&t.vt.host);
-        exec(&t.vt.host, r#"C:on("agent/start", function() error("hook boom") end)"#).await;
+        exec(&t.vt.host, r#"C.cordis:on("agent/start", function() error("hook boom") end)"#).await;
         for prompt in ["first", "second"] {
             t.submit(prompt).await;
             t.idle().await;
@@ -416,7 +416,7 @@ async fn a_failing_hook_is_shown_under_each_prompt() {
         let screen = t.screen();
         assert!(screen.contains("⎿  plugin `") && screen.contains("hook boom"), "{screen}");
         assert!(!screen.contains("see /plugins") && !screen.contains("traceback"), "no card, no traceback:\n{screen}");
-        exec(&t.vt.host, r#"C:on("probe/idle", function() error("idle boom") end)"#).await;
+        exec(&t.vt.host, r#"C.cordis:on("probe/idle", function() error("idle boom") end)"#).await;
         t.vt.host.kernel.emit("probe/idle", mlua::MultiValue::new()).await;
         t.until("the notice outside a turn", |s| s.contains("idle boom") && s.contains("see /plugins")).await;
     })

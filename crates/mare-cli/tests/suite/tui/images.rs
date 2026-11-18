@@ -262,7 +262,7 @@ async fn interrupted_queued_images_are_restored_with_the_draft() {
         expose(&t.vt.host);
         exec(
             &t.vt.host,
-            r#"REFUSE_QUEUED = true; C:on("request/ready", function()
+            r#"REFUSE_QUEUED = true; C.cordis:get("policy"):voter("request/ready", function()
             if REFUSE_QUEUED then return {decision="deny",reason="queued draft refused"} end
         end)"#,
         )
@@ -299,7 +299,7 @@ async fn refused_image_submission_restores_text_and_attachment_for_retry() {
         exec(
             &t.vt.host,
             r#"mare._veto = true
-            C:on("request/ready", function()
+            C.cordis:get("policy"):voter("request/ready", function()
                 if mare._veto then return { decision = "deny", reason = "image veto" } end
             end)"#,
         )
@@ -363,11 +363,11 @@ async fn failed_queued_image_submission_restores_old_and_new_drafts_for_every_se
                 local queue_release,queue_wait=mare.task.channel()
                 INITIAL_RX,INITIAL_RELEASE,QUEUE_RX,QUEUE_RELEASE=initial_rx,initial_release,queue_rx,queue_release
                 local first=true
-                C:on('request/ready',function()
+                C.cordis:get("policy"):voter('request/ready',function()
                     if first then first=false;initial_tx:send(true);initial_wait:recv() end
                 end)
                 local queue_first=true
-                C:on('session/commit-ready',function()
+                C.cordis:get("policy"):voter('session/commit-ready',function()
                     if queue_first then queue_first=false;queue_tx:send(true);queue_wait:recv() end
                 end)
             "#).await;
@@ -412,7 +412,7 @@ async fn deleting_the_actual_restored_image_marker_does_not_bind_to_lookalike_pr
         expose(&t.vt.host);
         exec(&t.vt.host,r#"
             REFUSE_MARKER=true
-            C:on('request/ready',function() if REFUSE_MARKER then return {decision='deny',reason='marker refusal'} end end)
+            C.cordis:get("policy"):voter('request/ready',function() if REFUSE_MARKER then return {decision='deny',reason='marker refusal'} end end)
         "#).await;
         let image=t._env.cwd.join("marker.png");
         std::fs::write(&image,TINY_PNG).unwrap();

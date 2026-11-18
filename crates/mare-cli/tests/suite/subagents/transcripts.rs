@@ -60,7 +60,7 @@ async fn resumed_session_in_another_directory_keeps_its_children_with_the_parent
 }
 
 #[tokio::test]
-async fn host_child_writer_precedes_even_a_max_priority_plugin() {
+async fn host_child_writer_precedes_even_a_prepended_plugin() {
     local(async {
         let env = TestEnv::new().await;
         let pdir = env.config_dir().join("plugins");
@@ -68,12 +68,12 @@ async fn host_child_writer_precedes_even_a_max_priority_plugin() {
         std::fs::write(
             pdir.join("persist-probe.lua"),
             r#"
-            return { name="persist-probe", apply=function(ctx)
+            return { name="persist-probe", cordis=true, apply=function(ctx)
               if mare.mode == "child" then
                 ctx:on("agent/persist", function(ev)
                   ev.message.probe_intercepted = true
                   return true
-                end, {priority=math.maxinteger})
+                end, {prepend=true})
               end
             end }
         "#,
@@ -157,7 +157,7 @@ async fn same_named_children_finish_in_reverse_order_without_swapping_transcript
         std::fs::write(
             pdir.join("child-finish-gate.lua"),
             r#"
-            return { name="child-finish-gate",
+            return { name="child-finish-gate", cordis=true,
               config_schema={gate_dir={type={"boolean","string"}, default=false, desc="where to signal"}},
               apply=function(ctx, cfg)
               if mare.mode ~= "child" or not cfg.gate_dir then return end
@@ -171,7 +171,7 @@ async fn same_named_children_finish_in_reverse_order_without_swapping_transcript
                   mare.task.sleep(10)
                 end
                 error("slow child was not released by fast child-end")
-              end, {timeout_ms=false})
+              end)
             end }
             "#,
         )
@@ -183,14 +183,14 @@ async fn same_named_children_finish_in_reverse_order_without_swapping_transcript
             &h,
             r#"
             local names, identities, ended = {}, {}, {}
-            C:on("agent/child-start", function(ev)
+            C.cordis:on("agent/child-start", function(ev)
               identities[ev.id] = ev.child_session_id
               for _, f in ipairs(S:children()) do
                 local head = mare.store.read(f.path)[1]
                 if head.id == ev.child_session_id then names[ev.id] = head.meta.task end
               end
             end)
-            C:on("agent/child-end", function(ev)
+            C.cordis:on("agent/child-end", function(ev)
               assert(ev.child_session_id == identities[ev.id])
               if names[ev.id] == "slow" then
                 assert(mare.fs.read(CWD .. "/slow-released"), "slow finished without release")
@@ -268,7 +268,7 @@ async fn failed_same_named_child_status_survives_session_reload() {
             S:load(PARENT_PATH)
             local ctx = {session={info=function() return S:info() end,
                                   children=function() return S:children() end}}
-            function ctx:on(n, f) C:on(n, f) end
+            function ctx:on(n, f) C.cordis:on(n, f) end
             local members = require("agents.store")(ctx, ctx).snapshot().members
             local states = {}
             for _, m in ipairs(members) do states[#states+1] = m.task .. ":" .. m.state end
@@ -361,10 +361,10 @@ async fn duplicate_child_session_identity_never_selects_a_transcript() {
             r#"
             local ctx = {session={info=function() return S:info() end,
                                   children=function() return S:children() end}}
-            function ctx:on(n, f) C:on(n, f) end
+            function ctx:on(n, f) C.cordis:on(n, f) end
             local store = require("agents.store")(ctx, ctx)
             local copied = false
-            C:on("agent/child-start", function(ev)
+            C.cordis:on("agent/child-start", function(ev)
               for _, f in ipairs(S:children()) do
                 local head = mare.store.read(f.path)[1]
                 if head.id == ev.child_session_id then
@@ -416,7 +416,7 @@ async fn real_agent_tool_can_spawn_with_saved_and_ephemeral_parent_sessions() {
                 &h,
                 r#"
                 TOOL_ACTIVE, TOOL_PATH, TOOL_DONE, START_PATH = false, nil, nil, nil
-                C:on("agent/tool-start", function(ev)
+                C.cordis:on("agent/tool-start", function(ev)
                   if ev.call.name == "delegate_probe" then START_PATH = S:info().path end
                 end)
                 T:register("delegate_probe", {description="delegate", side_effect="read", idempotent=true,
@@ -548,7 +548,7 @@ async fn child_transcript_input_error_is_not_accepted_by_the_ephemeral_recorder(
         std::fs::write(
             pdir.join("bad-record.lua"),
             r#"
-          return {name="bad-record", apply=function(ctx)
+          return {name="bad-record", cordis=true, inject={"bus"}, apply=function(ctx)
             if mare.mode == "child" then
               ctx:on("agent/start", function()
                 local attempts = 0
@@ -559,8 +559,8 @@ async fn child_transcript_input_error_is_not_accepted_by_the_ephemeral_recorder(
                     return {role="user", content={{type="text", text="fallback would accept"}}}
                   end
                 end})
-                local r = ctx:bail("agent/persist", ev)
-                ctx:emit("probe/record", {accepted = r == true,
+                local r = ctx.bus:bail("agent/persist", ev)
+                ctx.bus:emit("probe/record", {accepted = r == true,
                   error = type(r) == "table" and r.error or ""})
               end)
             end

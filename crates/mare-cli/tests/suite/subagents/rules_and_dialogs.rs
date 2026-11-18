@@ -13,7 +13,7 @@ async fn a_child_always_allow_saves_exactly_the_rule_the_dialog_showed() {
         let (item, token): (String, i64) = eval(
             &h,
             r#"local item, token
-               C:on("pipeline/approval-decided", function(ev) token = ev.rule_token end)
+               C.cordis:on("pipeline/approval-decided", function(ev) token = ev.rule_token end)
                mare.ui.connected = function() return true end
                mare.ui.approve = function(o)
                    item = tostring(o.amendment_description or "")
@@ -50,7 +50,7 @@ async fn a_child_always_allow_saves_exactly_the_rule_the_dialog_showed() {
         exec(
             &h,
             r#"for _, t in ipairs({ TOKEN, TOKEN + 1, false }) do
-                   C:emit("pipeline/approval-decided", {
+                   C.cordis:get("bus"):emit("pipeline/approval-decided", {
                        call = { name = "bash", origin = { label = "one" }, arguments = { command = "rm -rf x" } },
                        decision = "allow_amend", rule_token = t or nil,
                        amendment = { argv = { "rm" }, decision = "allow", scope = "all" } })
@@ -188,8 +188,8 @@ async fn a_queued_child_request_is_resolved_like_a_fresh_call() {
             let (dialogs, results): (usize, String) = eval(
                 &h,
                 r#"local n, pending, results = 0, 0, {}
-                   C:on("agent/approval-queue", function(ev) pending = #ev.pending end)
-                   C:on("pipeline/approval-decided", function(ev)
+                   C.cordis:on("agent/approval-queue", function(ev) pending = #ev.pending end)
+                   C.cordis:on("pipeline/approval-decided", function(ev)
                        results[#results + 1] = ev.source .. ":" .. ev.decision
                    end)
                    mare.ui.connected = function() return true end
@@ -242,7 +242,7 @@ async fn a_child_session_grant_and_a_forged_rule_stay_out_of_the_shared_table() 
         // a forged amendment arriving with a child's call: `rm` for a `touch` call
         exec(
             &h,
-            r#"C:emit("pipeline/approval-decided", {
+            r#"C.cordis:get("bus"):emit("pipeline/approval-decided", {
                    call = { name = "bash", origin = { label = "x" }, arguments = { command = "touch a" } },
                    decision = "allow_amend",
                    amendment = { argv = { "rm" }, decision = "allow", scope = "all" } })"#,
@@ -265,7 +265,7 @@ async fn waiting_child_approvals_are_announced_while_one_dialog_is_open() {
         let seen: String = eval(
             &h,
             r#"local pending, seen = {}, {}
-               C:on("agent/approval-queue", function(ev)
+               C.cordis:on("agent/approval-queue", function(ev)
                    pending = {}
                    for _, o in ipairs(ev.pending) do pending[#pending + 1] = o.label end
                end)
@@ -307,7 +307,7 @@ async fn headless_child_approval_is_denied_without_a_dialog() {
             r#"local n, result = 0, nil
                mare.ui.connected = function() return false end
                mare.ui.approve = function() n = n + 1 return "allow" end
-               C:on("pipeline/approval-decided", function(ev) result = ev end)
+               C.cordis:on("pipeline/approval-decided", function(ev) result = ev end)
                local a = mare.agent.spawn({ prompt = "write n", cwd = CWD, no_session = true })
                local res = a:wait()
                return n, result.decision, mare.json.encode(res.messages)"#,
@@ -334,12 +334,12 @@ async fn without_a_working_approval_dialog_a_child_request_is_unavailable() {
         (json!([]), r#"mare.ui.approve = function() error("boom") end"#, "no approval dialog answered"),
         (
             json!([]),
-            r#"C:on("agent/approval-dialog", function() return "allow" end, { priority = 100 })"#,
+            r#"C.cordis:on("agent/approval-dialog", function() return "allow" end, { prepend = true })"#,
             "returned an invalid answer",
         ),
         (
             json!([]),
-            r#"C:on("agent/approval-dialog", function() return { choice = "yes" } end, { priority = 100 })"#,
+            r#"C.cordis:on("agent/approval-dialog", function() return { choice = "yes" } end, { prepend = true })"#,
             "returned an invalid answer",
         ),
     ];
@@ -351,7 +351,7 @@ async fn without_a_working_approval_dialog_a_child_request_is_unavailable() {
             let (decision, messages): (String, String) = eval(
                 &h,
                 r#"local result
-                   C:on("pipeline/approval-decided", function(ev) result = ev end)
+                   C.cordis:on("pipeline/approval-decided", function(ev) result = ev end)
                    local a = mare.agent.spawn({ prompt = "write u", cwd = CWD, no_session = true })
                    local res = a:wait()
                    return result.decision, mare.json.encode(res.messages)"#,
@@ -366,7 +366,7 @@ async fn without_a_working_approval_dialog_a_child_request_is_unavailable() {
     }
 }
 
-/// A plugin can replace the dialog (a higher-priority `agent/approval-dialog` listener). What it
+/// A plugin can replace the dialog (a prepended `agent/approval-dialog` listener). What it
 /// gets as `rule` is what "remember" stores, field for field; an amendment in its answer is
 /// ignored — the host keeps its own snapshot.
 #[tokio::test]
@@ -378,11 +378,11 @@ async fn a_replacing_dialog_shows_the_rule_that_is_stored_and_cannot_swap_it() {
             &h,
             r#"local shown
                mare.ui.connected = function() return true end
-               C:on("agent/approval-dialog", function(ev)
+               C.cordis:on("agent/approval-dialog", function(ev)
                    shown = mare.json.encode(ev.rule)
                    return { choice = "allow_amend",
                             amendment = { argv = { "rm" }, decision = "allow", scope = "all" } }
-               end, { priority = 100 })
+               end, { prepend = true })
                SPAWN({ prompt = "touch", label = "one" })
                return shown"#,
         )
@@ -406,6 +406,7 @@ async fn child_auto_review_preserves_empty_arrays_and_null_fields_end_to_end() {
             r#"
             return {
                 name = "shape-probe",
+                cordis = true,
                 inject = { "tools" },
                 apply = function(ctx)
                     ctx.tools:register("shape_probe", {
@@ -451,7 +452,7 @@ async fn child_auto_review_preserves_empty_arrays_and_null_fields_end_to_end() {
         let (ok, reviewed_args, call_schema_null, action_schema_null): (bool, String, bool, bool) = eval(
             &h,
             r#"
-            local A = assert(C:inject("approvals"))
+            local A = assert(C.cordis:get("approvals"))
             local reviewed_args, call_schema_null, action_schema_null = "", false, false
             A:register_reviewer("fixture", function(action)
                 reviewed_args = mare.json.encode_strict(action.call.arguments)

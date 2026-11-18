@@ -22,12 +22,12 @@ async fn same_named_children_keep_their_transcript_and_approval_identity() {
               info = function() return S:info() end,
               children = function() return S:children() end,
             } }
-            function ctx:on(n, f) C:on(n, f) end
+            function ctx:on(n, f) C.cordis:on(n, f) end
             local store = require("agents.store")(ctx, ctx)
             local one = S:child({run_id="r1", seq=1, label="same"})
             local two = S:child({run_id="r1", seq=2, label="same"})
             local seen = {}
-            C:on("tool/approval", function(call)
+            C.cordis:get("policy"):voter("tool/approval", function(call)
               local snap = store.snapshot()
               local origin = call.origin
               assert(origin.parent_session == S:info().id)
@@ -66,17 +66,17 @@ async fn approval_without_identity_is_shown_separately_and_cleared_by_request_id
             &h,
             r#"
             local ctx = {}
-            function ctx:on(n, f) C:on(n, f) end
+            function ctx:on(n, f) C.cordis:on(n, f) end
             local store = require("agents.store")(ctx, ctx)
-            C:emit("agent/child-start", {id=1, label="same"})
-            C:emit("agent/child-approval", {origin={label="same", run_id="r1"}, request_id=10})
+            C.cordis:get("bus"):emit("agent/child-start", {id=1, label="same"})
+            C.cordis:get("bus"):emit("agent/child-approval", {origin={label="same", run_id="r1"}, request_id=10})
             local snap = store.snapshot()
             assert(#snap.members == 2 and snap.waiting == 1)
             assert(snap.members[1].waiting == nil)
             assert(snap.members[2].waiting == 0 and snap.members[2].unassociated)
-            C:emit("pipeline/approval-decided", {child_approval_id=11, call={id="same-call", origin={label="same"}}})
+            C.cordis:get("bus"):emit("pipeline/approval-decided", {child_approval_id=11, call={id="same-call", origin={label="same"}}})
             assert(store.snapshot().waiting == 1)
-            C:emit("pipeline/approval-decided", {child_approval_id=10, call={id="same-call", origin={label="same"}}})
+            C.cordis:get("bus"):emit("pipeline/approval-decided", {child_approval_id=10, call={id="same-call", origin={label="same"}}})
             assert(store.snapshot().waiting == 0)
         "#,
         )
@@ -99,17 +99,17 @@ async fn duplicate_workflow_coordinates_do_not_merge_or_assign_outcomes() {
               info = function() return S:info() end,
               children = function() return S:children() end,
             }}
-            function ctx:on(n, f) C:on(n, f) end
+            function ctx:on(n, f) C.cordis:on(n, f) end
             local store = require("agents.store")(ctx, ctx)
             local one = S:child({run_id="r1", seq=1, label="one"})
             local two = S:child({run_id="r1", seq=1, label="two"})
             local three = S:child({run_id="r2", seq=1, label="one"})
             one.close() two.close() three.close()
-            C:emit("workflow/agent-end", {run_id="r1", seq=1, ok=false})
+            C.cordis:get("bus"):emit("workflow/agent-end", {run_id="r1", seq=1, ok=false})
             local parent = S:info()
-            C:emit("agent/child-start", {id=20, label="one", run_id="r1", seq=1,
+            C.cordis:get("bus"):emit("agent/child-start", {id=20, label="one", run_id="r1", seq=1,
                 child_session_id=one.id, parent_session=parent.id, parent_generation=parent.generation})
-            C:emit("agent/child-end", {id=20, ok=false,
+            C.cordis:get("bus"):emit("agent/child-end", {id=20, ok=false,
                 parent_session=parent.id, parent_generation=parent.generation})
             local snap = store.snapshot()
             assert(#snap.members == 4)
@@ -138,15 +138,15 @@ async fn late_child_events_stay_with_the_session_that_started_them() {
             local sid, gen = "old", "old-gen"
             local ctx = {session = {info = function() return {id=sid, generation=gen} end,
                                     children = function() return {} end}}
-            function ctx:on(n, f) C:on(n, f) end
+            function ctx:on(n, f) C.cordis:on(n, f) end
             local store = require("agents.store")(ctx, ctx)
-            C:emit("agent/child-start", {id=100, label="same", parent_session="old", parent_generation="old-gen"})
+            C.cordis:get("bus"):emit("agent/child-start", {id=100, label="same", parent_session="old", parent_generation="old-gen"})
             sid, gen = "new", "new-gen"
-            C:emit("agent/child-start", {id=101, label="same", parent_session="new", parent_generation="new-gen"})
-            C:emit("agent/child-start", {id=102, label="same", parent_session="old", parent_generation="old-gen"})
-            C:emit("agent/child-end", {id=100, ok=false})
-            C:emit("agent/child-approval", {origin={id=100, label="same", parent_session="old", parent_generation="old-gen"}, request_id=9})
-            C:emit("agent/approval-queue", {pending={{id=102, label="same", parent_session="old", parent_generation="old-gen"}}})
+            C.cordis:get("bus"):emit("agent/child-start", {id=101, label="same", parent_session="new", parent_generation="new-gen"})
+            C.cordis:get("bus"):emit("agent/child-start", {id=102, label="same", parent_session="old", parent_generation="old-gen"})
+            C.cordis:get("bus"):emit("agent/child-end", {id=100, ok=false})
+            C.cordis:get("bus"):emit("agent/child-approval", {origin={id=100, label="same", parent_session="old", parent_generation="old-gen"}, request_id=9})
+            C.cordis:get("bus"):emit("agent/approval-queue", {pending={{id=102, label="same", parent_session="old", parent_generation="old-gen"}}})
             local snap = store.snapshot()
             assert(#snap.members == 1 and snap.members[1].live_id == 101)
             assert(snap.members[1].state == "running" and snap.waiting == 0)
@@ -182,11 +182,11 @@ async fn host_records_and_binds_same_named_concurrent_children() {
             r#"
             local ctx = {session = {info=function() return S:info() end,
                                     children=function() return S:children() end}}
-            function ctx:on(n, f) C:on(n, f) end
+            function ctx:on(n, f) C.cordis:on(n, f) end
             local store = require("agents.store")(ctx, ctx)
             local seen = {}
             assert(S:info().path == nil)
-            C:on("tool/approval", function(call)
+            C.cordis:get("policy"):voter("tool/approval", function(call)
               local origin = call.origin
               assert(origin.child_session_id and origin.child_session_id ~= "forged")
               for _, m in ipairs(store.snapshot().members) do
@@ -241,10 +241,10 @@ async fn real_child_approval_and_end_do_not_cross_a_session_switch() {
             r#"
             local ctx = {session = {info=function() return S:info() end,
                                     children=function() return S:children() end}}
-            function ctx:on(n, f) C:on(n, f) end
+            function ctx:on(n, f) C.cordis:on(n, f) end
             local store = require("agents.store")(ctx, ctx)
             local awaiting, release = false, false
-            C:on("tool/approval", function()
+            C.cordis:get("policy"):voter("tool/approval", function()
               awaiting = true
               while not release do mare.task.sleep(10) end
               return {decision="deny"}

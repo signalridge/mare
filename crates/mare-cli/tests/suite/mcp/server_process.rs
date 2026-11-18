@@ -146,7 +146,7 @@ async fn mcp_environment_policy_expansion_and_values() {
         let out: String = eval(
             &h,
             r#"local req = { action = "list", lines = {}, code = 0 }
-               C:emit("mcp/cli", req) return table.concat(req.lines, "\n")"#,
+               C.cordis:get("bus"):emit("mcp/cli", req) return table.concat(req.lines, "\n")"#,
         )
         .await;
         assert!(out.contains("missing variables: MCPT_MISSING"), "{out}");
