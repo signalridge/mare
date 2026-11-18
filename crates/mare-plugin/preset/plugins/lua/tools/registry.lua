@@ -20,7 +20,9 @@ return function(D)
 	local order = {}
 	local placed = {} -- name -> { row, seq }
 	local function row_of(caller)
-		local name = caller and caller.name
+		-- an old-style ctx's name or a cordis ctx's fiber name (a mare.Service method's caller is the
+		-- traced cordis ctx, which has no `name`)
+		local name = require("mare_lib").caller_name(caller)
 		-- kernel:plugin_row, not kernel:plugins: allowed while registering for a peer
 		local row = name and ctx.kernel:plugin_row(name) or 0
 		return row > 0 and row or math.huge -- not a row (a test or host ctx): after the rows, in arrival order
