@@ -172,9 +172,6 @@
 --   payload; peer/message = handed to the agent inside a <peer-message> data boundary; SPEC §5.11),
 -- status/changed / status/session / status/exit {mare.Status} (the unified state, SPEC §5.10),
 -- key/<action> (a bound name that is neither a core nor a Lua action), kernel/reloaded,
--- hook/start {id, event, plugin, mode = "emit"|"bail"|"waterfall"|"policy"|"rewrite"},
--- hook/end {id, event, plugin, mode, status = "completed"|"error"|"timeout"|"denied"|"bailed",
---   duration_ms, error?},
 -- kernel/error {message, plugin, event, what, error} (a plugin's listener, task, timer or dispose
 --   hook failed, every time: `what` is "hook `<event>`" for a listener, else "task", "timer", …;
 --   `error` is the first line without the traceback; ctx:problems() keeps the latest per handler.

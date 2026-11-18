@@ -522,4 +522,22 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn removed_hook_events_are_valid_extensions() {
+        let catalog = schema();
+        for (event, data) in [
+            ("hook/start", serde_json::json!({"id":"x", "event":"e", "plugin":"p", "mode":"emit"})),
+            (
+                "hook/end",
+                serde_json::json!({"id":"x", "event":"e", "plugin":"p", "mode":"emit", "status":"completed", "duration_ms":1.0}),
+            ),
+        ] {
+            let envelope = serde_json::json!({"type": event, "data": data});
+            for target in ["#/notifications/event", "#/headless/line"] {
+                validate_schema_at(&catalog, target, &envelope)
+                    .unwrap_or_else(|error| panic!("{event} at {target}: {error}"));
+            }
+        }
+    }
 }

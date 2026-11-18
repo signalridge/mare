@@ -77,14 +77,6 @@ function Contracts.take_export(service, method) end
 ---@return integer seq the registration
 function Contracts.export(handle, value) end
 
---- The guarded view of registration `seq`: undeclared keys refused before the value is read,
---- arguments and results checked, errors structured; refused (`unavailable`) once withdrawn.
----@param name string
----@param value table
----@param seq integer
----@return table
-function Contracts.view(name, value, seq) end
-
 --- Remove registration `seq` of `owner` at once (idempotent, synchronous: it runs in effect
 --- cleanups). In-flight JSON calls end `unavailable`.
 ---@param owner integer

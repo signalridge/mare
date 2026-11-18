@@ -14,6 +14,7 @@ local cordis = {}
 ---@field logger cordis.LoggerService the plugin's logger (`ctx.logger:warn(...)`, or `ctx.logger(name)`)
 ---@field policy mare.PolicyService the policy service (`inject = { "policy" }`, §14.12 ④)
 ---@field bus mare.BusService mare events (`inject = { "bus" }`, §14.12 ①)
+---@field kernel mare.host.KernelService kernel introspection and reload (`inject = { "kernel" }`)
 local Context = {}
 
 --- An effect of this context's fiber: `execute` runs now and returns its cleanup, which runs when
@@ -23,61 +24,78 @@ local Context = {}
 ---@return fun() dispose
 function Context:effect(execute, label) end
 
---- Listen to `name` for this fiber's lifetime; `{ prepend = true }` puts the listener first.
+--- Listen to `name` for this fiber's lifetime; a boolean is shorthand for `prepend`.
 ---@param name string
 ---@param listener function
----@param options? { prepend?: boolean }
+---@param options? boolean|{ prepend?: boolean, global?: boolean }
 ---@return fun() dispose
 function Context:on(name, listener, options) end
 
 --- `on`, removed after the first call.
 ---@param name string
 ---@param listener function
+---@param options? boolean|{ prepend?: boolean, global?: boolean }
 ---@return fun() dispose
-function Context:once(name, listener) end
+function Context:once(name, listener, options) end
 
 --- Call every listener of `name` (Cordis `emit`).
+---@overload fun(self: cordis.Context, thisArg: table|function, name: string, ...: any)
 ---@param name string
 ---@param ... any
 function Context:emit(name, ...) end
 
 --- Call the listeners of `name` concurrently; settles when all did.
+---@overload fun(self: cordis.Context, thisArg: table|function, name: string, ...: any): cordis.Future
 ---@param name string
 ---@param ... any
----@return any future
+---@return cordis.Future future
 function Context:parallel(name, ...) end
 
---- Call the listeners of `name` one after another; settles when all did.
+--- Call listeners in order until one returns a value other than nil, false, or cordis.null.
+---@overload fun(self: cordis.Context, thisArg: table|function, name: string, ...: any): cordis.Future
 ---@param name string
 ---@param ... any
----@return any future
+---@return cordis.Future future
 function Context:serial(name, ...) end
 
---- The first non-nil value a listener of `name` returns.
+--- The first value other than nil, false, or cordis.null a listener of `name` returns.
+---@overload fun(self: cordis.Context, thisArg: table|function, name: string, ...: any): any
 ---@param name string
 ---@param ... any
 ---@return any
 function Context:bail(name, ...) end
 
---- Wrap-around listeners `fn(value, next)` of `name` around `value`.
+--- Call wrap-around listeners `fn(..., next)` with the event arguments, ending at the final
+--- callback. `next()` invokes the next listener with the original arguments.
+---@overload fun(self: cordis.Context, thisArg: table|function, name: string, ...: any): any
 ---@param name string
----@param value any
----@param ... any
+---@param ... any event arguments followed by the terminal callback
 ---@return any
-function Context:waterfall(name, value, ...) end
+function Context:waterfall(name, ...) end
 
 --- A child fiber that runs `apply(sub)` while every named service is up, and is undone when one
 --- goes or is replaced (the way to use an optional service).
 ---@param names string[]
 ---@param apply fun(sub: cordis.Context)
----@return any fiber
+---@return cordis.Fiber fiber
 function Context:inject(names, apply) end
 
+---@overload fun(self: cordis.Context, name: "bus"): mare.BusService|nil
+---@overload fun(self: cordis.Context, name: "kernel"): mare.host.KernelService|nil
+---@overload fun(self: cordis.Context, name: "policy"): mare.PolicyService|nil
 --- The service `name` as this context reads it (traced: a method's `self.ctx` is this context),
 --- or nil when it is not up. For a service not declared in `inject` (an optional one, §14).
 ---@param name string
----@return any|nil
+---@return mare.InjectedService|nil
 function Context:get(name) end
+
+--- A child fiber returned by `inject`.
+---@class cordis.Fiber
+---@field dispose fun(self: cordis.Fiber): cordis.Future
+---@field await fun(self: cordis.Fiber): cordis.Future
+
+---@class cordis.Future
+---@field await fun(self: cordis.Future): any
 
 --- Use a component (a `cordis.class` such as a `mare.Service` subclass, or a definition table) as
 --- a child of this context; returns its fiber.
@@ -99,7 +117,7 @@ function Context:plugin(component, config) end
 
 --- A service provided by a fiber: the base class of `mare.Service`.
 ---@class cordis.Service
----@field ctx cordis.Context the context the current call comes from (the caller, in a method)
+---@field ctx mare.Ctx the context the current call comes from (the caller, in a method)
 cordis.Service = {}
 
 --- Create a class `name` deriving from `parent`; instances are made with `Class.new(...)` or used

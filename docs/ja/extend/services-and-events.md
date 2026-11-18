@@ -159,11 +159,11 @@ ctx:on("model/changed", function(ev)
 end)
 ```
 
-waterfall のリスナーは、現在の値とイベントのその他の引数を受け取り、最後に `next` を受け取ります。`next(value)` はその値で後のリスナーを実行し (`next()` は現在の値を保ちます)、その結果を返します。リスナーの戻り値が結果になります。`next` を呼ばないリスナーは、そこでチェーンを終わらせます。
+waterfall のリスナーは、現在の値とイベントのその他の引数を受け取り、最後に `next` を受け取ります。引数付きの `next(...)` は後続リスナーに渡す引数全体を置き換え、`next()` は現在の引数を保ちます。後続の結果が返され、リスナーの戻り値が結果になります。`next` を呼ばないリスナーは、そこでチェーンを終わらせます。
 
 ```lua
 ctx:on("context/system", function(text, model, next)
-  return next(text .. "\nAnswer in English.")
+  return next(text .. "\nAnswer in English.", model)
 end)
 ```
 

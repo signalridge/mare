@@ -1264,16 +1264,16 @@ end
 --- cordis ctx (`self.ctx`). Returns the disposer to call for an early withdrawal (it ends the effect
 --- too). Without a caller (a JSON caller through the bridge) `cleanup` is returned as it is.
 ---@param caller table|nil
----@param cleanup fun()
+---@param cleanup fun(): any
 ---@param label? string
----@return fun()
+---@return fun(): any
 function M.owned(caller, cleanup, label)
 	if type(caller) == "table" and caller.effect then
 		local dispose = caller:effect(function()
 			return cleanup
 		end, label)
 		return function()
-			dispose()
+			return dispose()
 		end
 	end
 	return cleanup

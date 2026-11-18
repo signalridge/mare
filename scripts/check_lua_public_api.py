@@ -729,6 +729,20 @@ def self_test(base_dir: Path | None = None) -> None:
             "local function rooted(ctx) return ctx.root end",  # 37: import (ctx.root)
             'local function rooted2(ctx) return ctx["root"] end',  # 38: import (ctx["root"])
             "local opts = {root = '/tmp'}; assert(opts.root)",  # 39: ok (not a ctx)
+            "---@param ctx mare.Ctx",  # 40
+            "local function public_service_types(ctx)",  # 41
+            '  local b = ctx:get("bus"); if b then b:emit("agent/start", {}) end',  # 42: ok
+            '  local k = ctx:get("kernel"); if k then k:plugins() end',  # 43: ok
+            '  local p = ctx:get("policy"); if p then p:has_voters("request/ready") end',  # 44: ok
+            '  local f = ctx:inject({"bus"}, function(sub) end); f:await(); f:dispose()',  # 45: ok
+            "end",  # 46
+            "---@param svc cordis.Service",  # 47
+            "local function caller_service_types(svc)",  # 48
+            '  svc.ctx.kernel:plugins(); svc.ctx.policy:has_voters("request/ready")',  # 49: ok
+            '  local k = svc.ctx:get("kernel"); if k then k:plugins() end',  # 50: ok
+            '  local p = svc.ctx:get("policy"); if p then p:has_voters("request/ready") end',  # 51: ok
+            '  local u = svc.ctx:get("undeclared"); if u then u:secret() end',  # 52: undefined-field
+            "end",  # 53
         ]
         (workspace / "probe.lua").write_text("\n".join(probe_lines) + "\n")
         owned = workspace / "lua/probe/private.lua"
@@ -776,7 +790,7 @@ def self_test(base_dir: Path | None = None) -> None:
             for diagnostic in diagnostics
             if diagnostic["code"] == "undefined-field"
         }
-        expected_fields = {3, 5, 9, 10, 11, 12, 13, 15, 16, 17}
+        expected_fields = {3, 5, 9, 10, 11, 12, 13, 15, 16, 17, 52}
         if fields != expected_fields:
             raise RuntimeError(
                 f"boundary checker regression: expected lines {sorted(expected_fields)}, got {sorted(fields)}"
@@ -1153,6 +1167,9 @@ LEGACY_PATTERNS = [
     (re.compile(LEGACY_RECEIVER + r"\s*:\s*inject\s*\(\s*[\"']"), "the old single-name `inject(\"x\")`"),
     (re.compile(r"\bcordis\s*=\s*true\b"), "the removed `cordis = true` switch"),
 ]
+LEGACY_DOC_MEMBER = re.compile(
+    r"`(" + LEGACY_RECEIVER + r"\s*:\s*(?:" + "|".join(sorted(LEGACY_CTX_NAMES, key=len, reverse=True)) + r"))`"
+)
 LEGACY_SCAN = [
     ("crates/mare-cli/tests", ".rs"),
     # the docs show plugin code too (a Lua block, or a name in the prose): the same names are gone
@@ -1307,6 +1324,9 @@ def legacy_api_violations(files: list[Path]) -> list[str]:
             for pattern, what in LEGACY_PATTERNS:
                 for match in pattern.finditer(line):
                     found.append((number, match.start() + 1, what.format(*match.groups())))
+            if path.suffix == ".md":
+                for match in LEGACY_DOC_MEMBER.finditer(line):
+                    found.append((number, match.start() + 1, f"the old Ctx member `{match.group(1)}`"))
         found += [
             (line, column, "a numeric `priority` (listeners run in registration order)")
             for line, column in legacy_on_priority_positions(path, source)
@@ -1352,6 +1372,15 @@ def self_test_legacy_api(base_dir: Path | None = None) -> None:
         finally:
             ROOT = saved
         assert lines == ["1", "3", "5", "6", "9"], lines
+
+        doc_probe = Path(directory) / "probe.md"
+        doc_probe.write_text("Use `ctx:service` here.\nUse `ctx:get` instead.\n")
+        saved, ROOT = ROOT, Path(directory)
+        try:
+            lines = [error.split(":")[1] for error in legacy_api_violations([doc_probe])]
+        finally:
+            ROOT = saved
+        assert lines == ["1"], lines
 
         priority_probe = Path(directory) / "priority.lua"
         priority_probe.write_text(

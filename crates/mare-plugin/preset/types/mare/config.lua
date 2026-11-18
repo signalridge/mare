@@ -126,10 +126,10 @@ function mare.on(event, fn) end
 
 mare.policy = {}
 --- Vote on a decision point (`tool/before`, `tool/approval`, …) from init.lua, as a plugin's
---- `ctx.policy:voter`: return nil to abstain, or a vote `{ decision = "allow"|"deny"|"ask", ... }`.
+--- `ctx.policy:voter`: return nil to abstain, `"allow"`, `"ask"`, `"deny"`, or a vote table.
 --- Dropped and re-registered on `/reload config`.
 ---@param point string
----@param fn fun(...): table|nil
+---@param fn fun(...): mare.PolicyVote|"allow"|"ask"|"deny"|nil
 ---@param opts? { timeout_ms?: number } `timeout_ms`: the answer time, 0 = none. Voters run in their declaration order, after the host's readiness vote
 function mare.policy.voter(point, fn, opts) end
 

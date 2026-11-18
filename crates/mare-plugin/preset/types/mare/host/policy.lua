@@ -2,10 +2,15 @@
 -- LuaLS types for security decisions as a service (batch-10 §2.4.3; mare_kernel/plugins/policy.lua) and its
 -- host primitive. A plugin reaches it as `ctx.policy` (`inject = { "policy" }`).
 
---- A voter or rewriter's options.
+--- A voter's options.
 ---@class mare.PolicyRegisterOptions
 ---@field timeout_ms? number a vote not given in time is a deny
 ---@field slot? string one decision slot: only the earliest registered voter of a slot runs
+---@field prepend? boolean run before the ones registered earlier
+
+--- A rewriter's options.
+---@class mare.PolicyRewriteOptions
+---@field timeout_ms? number a rewrite not given in time is a failure
 ---@field prepend? boolean run before the ones registered earlier
 
 ---@class mare.PolicyService
@@ -15,7 +20,7 @@ local PolicyService = {}
 --- The voter gets the decision's arguments (frozen) and returns nil (no objection), "allow", "deny",
 --- "ask" or a vote table (SPEC 3.2).
 ---@param point string
----@param fn fun(...): any
+---@param fn fun(...): mare.PolicyVote|"allow"|"ask"|"deny"|nil
 ---@param opts? mare.PolicyRegisterOptions
 ---@return fun() dispose
 function PolicyService:voter(point, fn, opts) end
@@ -24,7 +29,7 @@ function PolicyService:voter(point, fn, opts) end
 --- arguments so far and returns nil (keep) or a table of new arguments.
 ---@param point string
 ---@param fn fun(call: table): table?
----@param opts? mare.PolicyRegisterOptions
+---@param opts? mare.PolicyRewriteOptions
 ---@return fun() dispose
 function PolicyService:rewriter(point, fn, opts) end
 

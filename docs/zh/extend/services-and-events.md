@@ -159,11 +159,11 @@ ctx:on("model/changed", function(ev)
 end)
 ```
 
-waterfall 的监听器收到当前值和事件的其他参数，最后一个参数是 `next`。`next(value)` 用该值运行后面的监听器（`next()` 保持当前值）并返回它们的结果；监听器的返回值就是结果。不调用 `next` 的监听器在此结束整条链。
+waterfall 的监听器收到当前值和事件的其他参数，最后一个参数是 `next`。带参数的 `next(...)` 会替换传给后续监听器的整组参数，`next()` 则保留当前参数。它返回后续监听器的结果；监听器的返回值就是结果。不调用 `next` 的监听器在此结束整条链。
 
 ```lua
 ctx:on("context/system", function(text, model, next)
-  return next(text .. "\nAnswer in English.")
+  return next(text .. "\nAnswer in English.", model)
 end)
 ```
 

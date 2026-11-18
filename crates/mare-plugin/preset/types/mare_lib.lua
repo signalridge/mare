@@ -103,11 +103,11 @@ function M.follow(ctx, name) end
 function M.followers(ctx, names) end
 
 --- A registration owned by `caller`: `cleanup` runs when the caller's fiber ends or when the
---- returned release is called (CK-3 migration scaffolding for legacy callers inside).
+--- returned release is called. An asynchronous cleanup returns its settlement handle.
 ---@param caller any
----@param cleanup fun()
+---@param cleanup fun(): any
 ---@param label? string
----@return fun()
+---@return fun(): any
 function M.owned(caller, cleanup, label) end
 
 ---@class mare_lib.Ordered
@@ -164,13 +164,6 @@ function M.save_state(ctx, key, value, notify) end
 ---@param ctx mare.Ctx
 ---@param def mare.PromptSection
 function M.prompt_section(ctx, def) end
-
---- Follow the optional service `name` from `apply`: a getter for it while it is up, nil otherwise
---- (a follower fiber holds it).
----@param ctx table
----@param name string
----@return fun(): table|nil
-function M.follow(ctx, name) end
 
 --- The steps' order in llm's readiness chain (`llm:readiness`, ascending): llm 10, mcp 20, context 30.
 ---@type {llm: integer, mcp: integer, context: integer}

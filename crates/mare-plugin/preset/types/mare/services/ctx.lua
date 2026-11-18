@@ -9,7 +9,9 @@
 --- `inject({ names }, fn)` (Cordis): run `fn(ctx)` while the named optional services are up — a
 --- child fiber on the cordis tree, undone when one goes away or is replaced; the plugin itself does
 --- not restart. Use it for registrations into an optional service made at apply time.
----@field inject fun(self: mare.Ctx, names: string[], fn: fun(ctx: mare.Ctx)): fun()
+---@field inject fun(self: mare.Ctx, names: string[], fn: fun(ctx: mare.Ctx)): cordis.Fiber
+---@field kernel mare.host.KernelService
+---@field policy mare.PolicyService
 ---@field llm mare.LlmService
 ---@field tools mare.ToolsService
 ---@field agent mare.AgentService
@@ -60,12 +62,14 @@ function Ctx:spawn(fn, ...) end
 ---@overload fun(self: mare.Ctx, name: "copy"): CopyService|nil
 ---@overload fun(self: mare.Ctx, name: "images"): ImagesService|nil
 ---@overload fun(self: mare.Ctx, name: "jobs"): mare.JobsService|nil
+---@overload fun(self: mare.Ctx, name: "kernel"): mare.host.KernelService|nil
 ---@overload fun(self: mare.Ctx, name: "llm"): mare.LlmService|nil
 ---@overload fun(self: mare.Ctx, name: "mcp"): mare.McpService|nil
 ---@overload fun(self: mare.Ctx, name: "message"): mare.MessageService|nil
 ---@overload fun(self: mare.Ctx, name: "output"): mare.OutputService|nil
 ---@overload fun(self: mare.Ctx, name: "permissions"): mare.PermissionsService|nil
 ---@overload fun(self: mare.Ctx, name: "pkg"): PkgService|nil
+---@overload fun(self: mare.Ctx, name: "policy"): mare.PolicyService|nil
 ---@overload fun(self: mare.Ctx, name: "query"): mare.QueryService|nil
 ---@overload fun(self: mare.Ctx, name: "review"): ReviewService|nil
 ---@overload fun(self: mare.Ctx, name: "sandbox"): mare.SandboxService|nil

@@ -325,28 +325,6 @@ pub enum HookMode {
     Rewrite,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum HookStatus {
-    Completed,
-    Error,
-    Timeout,
-    Denied,
-    Bailed,
-}
-
-payload!(HookStart { id: NonEmptyString, event: NonEmptyString, plugin: String, mode: HookMode });
-
-payload!(HookEnd {
-    id: NonEmptyString,
-    event: NonEmptyString,
-    plugin: String,
-    mode: HookMode,
-    status: HookStatus,
-    duration_ms: f64,
-    error: Option<String>
-});
-
 /// Provider-defined stream values are open, but known incremental variants have a
 /// checked shape; unknown variants are preserved exactly.
 #[derive(Debug, Clone, Serialize)]
@@ -430,10 +408,6 @@ pub enum BuiltinEvent {
     AgentChildStart(AgentChildStart),
     #[serde(rename = "agent/child-end")]
     AgentChildEnd(AgentChildEnd),
-    #[serde(rename = "hook/start")]
-    HookStart(HookStart),
-    #[serde(rename = "hook/end")]
-    HookEnd(HookEnd),
     #[serde(rename = "tool/approval-result")]
     ApprovalResult(ApprovalResult),
     #[serde(rename = "llm/retry")]

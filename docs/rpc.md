@@ -312,9 +312,9 @@ theme.override) returns a disposer in Lua and {registration_id} to JSON callers;
 registrations.release {registration_id} releases it and answers {removed} once it is withdrawn
 (false for an unknown or already released id), and closing the connection releases all of them. Values that cannot be encoded fail the call.
 
-Lua callers go through the same contract: the ctx:inject proxy (and ctx:service for a plugin
-that does not provide the service) checks typed methods against their schemas, resolves the
-check with the provider it calls, refuses remote-only methods, and raises errors as values
+Lua callers go through the same contract: service methods reached through injected fields or
+`ctx:get` are checked against their schemas and resolved with the provider they call. The guard refuses
+remote-only methods and raises errors as values
 {code, message, data?} that print as "code: message" (a Lua call of the method and calls
 inside mare.exec.run raise the same value). spi methods are provider plumbing, not shipped with the
 public types. Service errors carry error.data.code from the one vocabulary in `errors` below

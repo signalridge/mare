@@ -11296,38 +11296,6 @@
               "properties": {
                 "type": {
                   "type": "string",
-                  "const": "hook/start"
-                },
-                "data": {
-                  "$ref": "#/notifications/event/$defs/HookStart"
-                }
-              },
-              "required": [
-                "type",
-                "data"
-              ]
-            },
-            {
-              "type": "object",
-              "properties": {
-                "type": {
-                  "type": "string",
-                  "const": "hook/end"
-                },
-                "data": {
-                  "$ref": "#/notifications/event/$defs/HookEnd"
-                }
-              },
-              "required": [
-                "type",
-                "data"
-              ]
-            },
-            {
-              "type": "object",
-              "properties": {
-                "type": {
-                  "type": "string",
                   "const": "tool/approval-result"
                 },
                 "data": {
@@ -12379,93 +12347,6 @@
             "ok"
           ],
           "additionalProperties": true
-        },
-        "HookStart": {
-          "type": "object",
-          "properties": {
-            "id": {
-              "type": "string",
-              "minLength": 1
-            },
-            "event": {
-              "type": "string",
-              "minLength": 1
-            },
-            "plugin": {
-              "type": "string"
-            },
-            "mode": {
-              "$ref": "#/notifications/event/$defs/HookMode"
-            }
-          },
-          "required": [
-            "id",
-            "event",
-            "plugin",
-            "mode"
-          ],
-          "additionalProperties": true
-        },
-        "HookMode": {
-          "type": "string",
-          "enum": [
-            "emit",
-            "bail",
-            "waterfall",
-            "policy",
-            "rewrite"
-          ]
-        },
-        "HookEnd": {
-          "type": "object",
-          "properties": {
-            "id": {
-              "type": "string",
-              "minLength": 1
-            },
-            "event": {
-              "type": "string",
-              "minLength": 1
-            },
-            "plugin": {
-              "type": "string"
-            },
-            "mode": {
-              "$ref": "#/notifications/event/$defs/HookMode"
-            },
-            "status": {
-              "$ref": "#/notifications/event/$defs/HookStatus"
-            },
-            "duration_ms": {
-              "type": "number",
-              "format": "double"
-            },
-            "error": {
-              "type": [
-                "string",
-                "null"
-              ]
-            }
-          },
-          "required": [
-            "id",
-            "event",
-            "plugin",
-            "mode",
-            "status",
-            "duration_ms"
-          ],
-          "additionalProperties": true
-        },
-        "HookStatus": {
-          "type": "string",
-          "enum": [
-            "completed",
-            "error",
-            "timeout",
-            "denied",
-            "bailed"
-          ]
         },
         "ApprovalResult": {
           "type": "object",
@@ -15786,38 +15667,6 @@
           "properties": {
             "type": {
               "type": "string",
-              "const": "hook/start"
-            },
-            "data": {
-              "$ref": "#/headless/line/$defs/HookStart"
-            }
-          },
-          "required": [
-            "type",
-            "data"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "type": {
-              "type": "string",
-              "const": "hook/end"
-            },
-            "data": {
-              "$ref": "#/headless/line/$defs/HookEnd"
-            }
-          },
-          "required": [
-            "type",
-            "data"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "type": {
-              "type": "string",
               "const": "tool/approval-result"
             },
             "data": {
@@ -17049,93 +16898,6 @@
           ],
           "additionalProperties": true
         },
-        "HookStart": {
-          "type": "object",
-          "properties": {
-            "id": {
-              "type": "string",
-              "minLength": 1
-            },
-            "event": {
-              "type": "string",
-              "minLength": 1
-            },
-            "plugin": {
-              "type": "string"
-            },
-            "mode": {
-              "$ref": "#/headless/line/$defs/HookMode"
-            }
-          },
-          "required": [
-            "id",
-            "event",
-            "plugin",
-            "mode"
-          ],
-          "additionalProperties": true
-        },
-        "HookMode": {
-          "type": "string",
-          "enum": [
-            "emit",
-            "bail",
-            "waterfall",
-            "policy",
-            "rewrite"
-          ]
-        },
-        "HookEnd": {
-          "type": "object",
-          "properties": {
-            "id": {
-              "type": "string",
-              "minLength": 1
-            },
-            "event": {
-              "type": "string",
-              "minLength": 1
-            },
-            "plugin": {
-              "type": "string"
-            },
-            "mode": {
-              "$ref": "#/headless/line/$defs/HookMode"
-            },
-            "status": {
-              "$ref": "#/headless/line/$defs/HookStatus"
-            },
-            "duration_ms": {
-              "type": "number",
-              "format": "double"
-            },
-            "error": {
-              "type": [
-                "string",
-                "null"
-              ]
-            }
-          },
-          "required": [
-            "id",
-            "event",
-            "plugin",
-            "mode",
-            "status",
-            "duration_ms"
-          ],
-          "additionalProperties": true
-        },
-        "HookStatus": {
-          "type": "string",
-          "enum": [
-            "completed",
-            "error",
-            "timeout",
-            "denied",
-            "bailed"
-          ]
-        },
         "ApprovalResult": {
           "type": "object",
           "properties": {
@@ -18242,38 +18004,6 @@
           "properties": {
             "type": {
               "type": "string",
-              "const": "hook/start"
-            },
-            "data": {
-              "$ref": "#/headless/builtinEvent/$defs/HookStart"
-            }
-          },
-          "required": [
-            "type",
-            "data"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "type": {
-              "type": "string",
-              "const": "hook/end"
-            },
-            "data": {
-              "$ref": "#/headless/builtinEvent/$defs/HookEnd"
-            }
-          },
-          "required": [
-            "type",
-            "data"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "type": {
-              "type": "string",
               "const": "tool/approval-result"
             },
             "data": {
@@ -19263,93 +18993,6 @@
             "ok"
           ],
           "additionalProperties": true
-        },
-        "HookStart": {
-          "type": "object",
-          "properties": {
-            "id": {
-              "type": "string",
-              "minLength": 1
-            },
-            "event": {
-              "type": "string",
-              "minLength": 1
-            },
-            "plugin": {
-              "type": "string"
-            },
-            "mode": {
-              "$ref": "#/headless/builtinEvent/$defs/HookMode"
-            }
-          },
-          "required": [
-            "id",
-            "event",
-            "plugin",
-            "mode"
-          ],
-          "additionalProperties": true
-        },
-        "HookMode": {
-          "type": "string",
-          "enum": [
-            "emit",
-            "bail",
-            "waterfall",
-            "policy",
-            "rewrite"
-          ]
-        },
-        "HookEnd": {
-          "type": "object",
-          "properties": {
-            "id": {
-              "type": "string",
-              "minLength": 1
-            },
-            "event": {
-              "type": "string",
-              "minLength": 1
-            },
-            "plugin": {
-              "type": "string"
-            },
-            "mode": {
-              "$ref": "#/headless/builtinEvent/$defs/HookMode"
-            },
-            "status": {
-              "$ref": "#/headless/builtinEvent/$defs/HookStatus"
-            },
-            "duration_ms": {
-              "type": "number",
-              "format": "double"
-            },
-            "error": {
-              "type": [
-                "string",
-                "null"
-              ]
-            }
-          },
-          "required": [
-            "id",
-            "event",
-            "plugin",
-            "mode",
-            "status",
-            "duration_ms"
-          ],
-          "additionalProperties": true
-        },
-        "HookStatus": {
-          "type": "string",
-          "enum": [
-            "completed",
-            "error",
-            "timeout",
-            "denied",
-            "bailed"
-          ]
         },
         "ApprovalResult": {
           "type": "object",

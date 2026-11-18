@@ -743,12 +743,12 @@ mod tests {
         assert!(events_lua.contains("agent/settled {turn_id, busy}"));
         assert!(events_lua.contains("permission/changed {preset?, label?, partial?}"));
         // session/changed reasons: what the session store emits (791eba2f dropped "start": nothing emitted it)
-        assert!(events_lua.contains("reason =\n--   \"resume\"|\"new\"|\"fork\"}"));
-        assert!(!events_lua.contains("\"start\"|\"resume\""));
+        let session = events_lua.split("session/changed {").nth(1).unwrap().split('}').next().unwrap();
+        let reasons: std::collections::BTreeSet<_> =
+            session.split("reason").nth(1).unwrap().split('"').skip(1).step_by(2).collect();
+        assert_eq!(reasons, std::collections::BTreeSet::from(["resume", "new", "fork"]));
         assert!(events_lua.contains("agent/message-start {message}"));
         assert!(events_lua.contains("agent/message-update {message?, event}"));
         assert!(events_lua.contains("agent/message-end {message}"));
-        assert!(events_lua.contains("hook/start {id, event, plugin, mode ="));
-        assert!(events_lua.contains("hook/end {id, event, plugin, mode, status ="));
     }
 }

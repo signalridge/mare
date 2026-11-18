@@ -162,6 +162,21 @@ Defined in `types/mare/services/agent.lua`.
 | `ctx.jobs:kill(id, reason, opts)` |  |
 | `ctx.jobs:read(id)` | New output with a trailing "[status: ...]" line (consumes it). |
 
+## ctx.kernel
+
+Defined in `types/mare/host/kernel.lua`.
+
+| | |
+|---|---|
+| `ctx.kernel:plugins()` | The plugin rows in definition order. |
+| `ctx.kernel:problems()` | The current problem lines. |
+| `ctx.kernel:is_builtin(name)` |  |
+| `ctx.kernel:plugin_row(name)` | Plugin `name`'s row (its position in `plugins()`), 0 if it has none. Allowed while working for a peer (the position only, not the rows' origin / active / overrides). |
+| `ctx.kernel:provides(name)` | Whether the caller's fiber provides `name`. |
+| `ctx.kernel:reload(name)` | Reload plugin `name`, or every plugin (definitions prepared in Rust, then the tree switches). |
+| `ctx.kernel:reload_barrier()` | Wait until no reload is running. |
+| `ctx.kernel:reload_generation()` | The running (or latest) reload's generation: one more per plugin reload (`/reload`, `/reload <name>`) and per config row update (`/reload config`). Read inside a reload, it names that reload until its `kernel/reloaded`. |
+
 ## ctx.llm
 
 Defined in `types/mare/services/llm.gen.lua`, `types/mare/services/llm.lua`.
@@ -310,6 +325,19 @@ Defined in `types/mare/services/extras.lua`.
 | | |
 |---|---|
 | `ctx.pkg:news()` | Show NEWS.md sections for mare / enabled extras whose version changed since last seen. |
+
+## ctx.policy
+
+Defined in `types/mare/host/policy.lua`.
+
+| | |
+|---|---|
+| `ctx.policy:voter(point, fn, opts)` | Register a voter for decision point `point`; an effect of the caller's fiber (it goes with it). The voter gets the decision's arguments (frozen) and returns nil (no objection), "allow", "deny", "ask" or a vote table (SPEC 3.2). |
+| `ctx.policy:rewriter(point, fn, opts)` | Register a rewriter for rewrite point `point` (`tool/rewrite`): it gets a copy of the call with the arguments so far and returns nil (keep) or a table of new arguments. |
+| `ctx.policy:decide(point, args, options)` | Decide `point` over `args`: the voters in order, the first deny stops, an error, timeout or invalid vote is a deny. Returns the folded decision `{decision, reason?, reasons, grant?, ...}`. |
+| `ctx.policy:rewrite(point, call)` | Rewrite `call` through `point`'s rewriters: `{ok = true, arguments}`, or `{ok = false, reason}` (the owner of the point refuses what it was about to run). |
+| `ctx.policy:epoch()` | The policy epoch: it moves when what a decision would answer may change (an approval's fingerprint). |
+| `ctx.policy:has_voters(point)` | Whether any voter (rewriter) takes part in `point` now. |
 
 ## ctx.query
 
@@ -830,7 +858,7 @@ Defined in `types/mare/config.lua`.
 
 | | |
 |---|---|
-| `mare.policy.voter(point, fn, opts)` | Vote on a decision point (`tool/before`, `tool/approval`, …) from init.lua, as a plugin's `ctx.policy:voter`: return nil to abstain, or a vote `{ decision = "allow"\|"deny"\|"ask", ... }`. Dropped and re-registered on `/reload config`. |
+| `mare.policy.voter(point, fn, opts)` | Vote on a decision point (`tool/before`, `tool/approval`, …) from init.lua, as a plugin's `ctx.policy:voter`: return nil to abstain, `"allow"`, `"ask"`, `"deny"`, or a vote table. Dropped and re-registered on `/reload config`. |
 
 ## mare.proc
 

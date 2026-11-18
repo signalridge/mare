@@ -73,7 +73,7 @@ After the plugin is installed, `init.lua` can call `mare.greeting.set("hi")`, an
 ## Lifecycle
 
 1. mare reads every definition. A file that cannot be read is reported and skipped.
-2. Plugins start in dependency order: a plugin waits until every service in its `inject` is provided, so the providers start first, then the rest in source order. Plugins caught in a cycle of `inject` edges keep waiting; the others start. Waiting is not a failure.
+2. Plugins start in dependency order: a plugin waits until every service in its `inject` is provided, so the providers start first, then the rest in source order. A missing provider leaves its dependents waiting; plugins in a dependency cycle are rejected with `not loaded: dependency cycle`.
 3. For each plugin, mare builds `cfg` and calls `apply(ctx, cfg)`.
 4. Everything registered through `ctx` belongs to the plugin: listeners, services, timers, tasks, tools, commands, key bindings, status segments, and every `ctx:effect`.
 5. On a reload or at exit, mare disposes the plugin, which withdraws all of that, and for a reload applies it again. The plugins that inject a service it provides restart with it.

@@ -159,11 +159,11 @@ ctx:on("model/changed", function(ev)
 end)
 ```
 
-A listener of a waterfall gets the current value and the event's other arguments, and `next` last. `next(value)` runs the later listeners with that value (`next()` keeps the current one) and returns their result; what the listener returns is the result. A listener that does not call `next` ends the chain there.
+A listener of a waterfall gets the current value and the event's other arguments, and `next` last. `next(...)` with arguments replaces the entire argument list for later listeners; `next()` keeps the current arguments. It returns their result, and what the listener returns is the result. A listener that does not call `next` ends the chain there.
 
 ```lua
 ctx:on("context/system", function(text, model, next)
-  return next(text .. "\nAnswer in English.")
+  return next(text .. "\nAnswer in English.", model)
 end)
 ```
 
