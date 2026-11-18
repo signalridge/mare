@@ -62,7 +62,14 @@ return function(prims)
 				if scope:is_current() then
 					return fn(...)
 				end
-				return scope:run(fn, ...)
+				-- Keep raised Lua values intact across the Rust scope boundary.
+				local results = scope:run(function(...)
+					return table.pack(pcall(fn, ...))
+				end, ...)
+				if not results[1] then
+					error(results[2], 0)
+				end
+				return table.unpack(results, 2, results.n)
 			end,
 			-- cordis-lua X3: a handle that can cancel the task (a fiber disposed while applying)
 			spawn = function(fn)
@@ -125,6 +132,40 @@ return function(prims)
 	})
 
 	-- CK-2: host plugins, outside the plugin tree
+	local calls = require("mare_kernel.calls")
+	local proto = require("cordis.proto")
+	root:on("internal/provide", function(ctx, name, value)
+		if type(name) ~= "string" then
+			return
+		end
+		-- a provide through a traced ctx hands over a traced proxy of the instance mare.Service
+		-- admitted (an inline `Class.new(ctx)` in an apply): the admitted mark is on its target
+		local raw = value
+		while proto.isProxy(raw) do
+			raw = proto.proxyTarget(raw)
+		end
+		if calls.admitted[raw] then
+			return
+		end
+		-- A named child service can sit below the row, so identify the owning row first.
+		for fiber in calls.fibers_up(ctx.fiber, root.fiber) do
+			if calls.owners[fiber] then
+				local plugin = calls.plugin_of(fiber, root.fiber)
+				if plugin and prims.definition(plugin) and prims.contracts.declared(name) then
+					error(
+						calls.coded(
+							"invalid_arguments",
+							("service `%s` is declared: provide it through mare.Service (mare_lib.service)"):format(
+								name
+							)
+						),
+						0
+					)
+				end
+				return
+			end
+		end
+	end, { global = true })
 	-- mare.Service (mare-fix, ck2-interface.md §11): built once over prims and reachable to
 	-- plugins as `mare.Service` (`cordis.class("X", mare.Service)`)
 	booted.Service = require("mare_kernel.service")(prims)

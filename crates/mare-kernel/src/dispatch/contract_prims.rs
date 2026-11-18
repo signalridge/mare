@@ -4,6 +4,7 @@
 //!
 //!   prims.contracts.admit(name, value, options?) -> handle   contract selection + admission, for
 //!                                                         the running owner; raises when refused
+//!   prims.contracts.declared(name) -> bool                 any definition declares the name
 //!   prims.contracts.export(handle, value) -> seq            register what was admitted (JSON
 //!                                                         export, catalog, permitted/validate)
 //!   prims.contracts.registrations(handle) -> {method...}   the contract's `registration = true` methods
@@ -40,6 +41,16 @@ impl UserData for Handle {}
 pub(crate) fn contracts_prim(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> mlua::Result<Table> {
     let t = lua.create_table()?;
     let gone = || mlua::Error::runtime("kernel is gone");
+    let k = kernel.clone();
+    t.set(
+        "declared",
+        lua.create_function(move |_, name: String| {
+            let kernel = Kernel::from_weak(&k).ok_or_else(gone)?;
+            let st = kernel.st();
+            Ok(st.defs.iter().any(|def| def.provide.contains(&name) || def.contracts.contains_key(&name))
+                || st.declared.iter().any(|def| def.provide.contains(&name) || def.contracts.contains(&name)))
+        })?,
+    )?;
     // base(class): mare.Service's class table, once (service.lua): admission's walk over a
     // provider's class chain stops at it, by identity
     t.set("base", lua.create_function(|lua, class: Table| lua.set_named_registry_value(SERVICE_BASE, class))?)?;

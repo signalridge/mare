@@ -290,6 +290,10 @@ function ReflectService:provide(name, value, check)
   local this = self
   local ctx = self.ctx
   return ctx.fiber:effect(function()
+    local hooks = ctx.events._hooks["internal/provide"]
+    if hooks and #hooks > 0 then
+      ctx.events:emit(ctx, "internal/provide", name, value)
+    end
     local props = this.props
     if not props[name] then
       props[name] = { type = "service" }

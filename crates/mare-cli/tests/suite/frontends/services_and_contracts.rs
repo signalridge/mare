@@ -479,13 +479,15 @@ fn a_native_lua_provider_calls_a_service_a_client_registered() {
     end
     function Probe:from_row(text) return ctx:get("rpc-demo"):echo(text) end
     ctx:plugin(Probe)
-    local Status=require("cordis").class("Status",require("cordis").Service)
-    -- The host reads this Cordis service in the root context.
+    local Status=require("cordis").class("Status",mare.Service)
+    function Status:constructor(c) Status.super.constructor(self,c,"status") end
+    -- Exercise an RPC service read from the root context.
     function Status:get()
-        local rpc=self.ctx:get("rpc-demo")
+        local root=self.ctx[require("cordis").Context.root]
+        local rpc=root:get("rpc-demo")
         return {state="idle",message=rpc and rpc:echo("root") or "",session={},cwd="",pid=0,seq=0}
     end
-    ctx:plugin(Status,"status")
+    ctx:plugin(Status)
 end}
 "#,
     )

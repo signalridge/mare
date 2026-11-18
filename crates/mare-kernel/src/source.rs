@@ -125,6 +125,8 @@ pub struct Declared {
     pub origin: String,
     pub path: Option<std::path::PathBuf>,
     pub provide: Vec<String>,
+    /// Service names declared by contracts, retained when this definition is disabled.
+    pub contracts: Vec<String>,
     /// `override = true`
     pub overrides: bool,
     /// the one the same-name rule picks for the name (not a refused twin or a refused
@@ -142,6 +144,7 @@ impl PluginDef {
             origin: self.source.origin.as_str().to_string(),
             path: self.source.path.clone(),
             provide: self.provide.clone(),
+            contracts: self.contracts.keys().cloned().collect(),
             overrides: self.overrides,
             effective: false,
         }

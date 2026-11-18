@@ -59,7 +59,7 @@ async fn tool_list_follows_plugin_rows_not_activation_order() {
         plugin(
             "b-late",
             &format!(
-                r#"return {{ name = "b-late", inject = {{ "tools" }}, provide = {{ "late-svc" }}, contracts = {{ ["late-svc"] = {{ required = {{ "v" }} }} }}, apply = function(ctx) ctx:provide("late-svc", {{ v = function() end }}) {} end }}"#,
+                r#"return {{ name = "b-late", inject = {{ "tools" }}, provide = {{ "late-svc" }}, contracts = {{ ["late-svc"] = {{ required = {{ "v" }} }} }}, apply = function(ctx) require("mare_lib").service(ctx, "late-svc", {{ v = function() end }}) {} end }}"#,
                 tool("late_tool")
             ),
         );

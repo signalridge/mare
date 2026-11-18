@@ -4,6 +4,9 @@ local cordis = require("cordis")
 
 local M = {}
 
+-- Service instances that have passed contract admission; do not extend their lifetime.
+M.admitted = setmetatable({}, { __mode = "k" })
+
 local UNLOADING, DISPOSED = cordis.FiberState.UNLOADING, cordis.FiberState.DISPOSED
 
 local ERROR = {

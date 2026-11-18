@@ -20,6 +20,7 @@ mod native_plugins;
 mod native_tasks;
 mod one_bus;
 mod policy_service;
+mod raw_provide;
 mod services;
 mod taps;
 

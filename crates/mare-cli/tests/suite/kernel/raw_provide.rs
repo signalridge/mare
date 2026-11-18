@@ -1,0 +1,168 @@
+use super::{kernel, src};
+
+const OBSERVER: &str = r#"return { name = "raw-observer", apply = function(ctx)
+    mare._raw_observer = ctx
+end }"#;
+
+async fn refuses(source: &'static str, service: &str) {
+    let k = kernel();
+    k.set_defs(vec![
+        k.load_def(&src("raw-provider", source)).unwrap(),
+        k.load_def(&src("raw-observer", OBSERVER)).unwrap(),
+    ]);
+    k.start().await.unwrap();
+    let (code, message, absent): (Option<String>, Option<String>, bool) = k
+        .lua()
+        .load("return mare._raw_code, mare._raw_message, mare._raw_observer:get(...) == nil")
+        .call(service)
+        .unwrap();
+    assert_eq!(code.as_deref(), Some("invalid_arguments"), "{}", k.problems().join("\n"));
+    assert_eq!(
+        message.as_deref(),
+        Some(format!("service `{service}` is declared: provide it through mare.Service (mare_lib.service)").as_str())
+    );
+    assert!(!crate::common::plugin_active(&k, "raw-provider"));
+    assert!(absent, "another plugin must not see the rejected value");
+    assert!(k.service(service).is_none(), "the host must not reach the rejected value");
+}
+
+#[tokio::test]
+async fn raw_provide_declared_by_provide_is_refused() {
+    tokio::task::LocalSet::new()
+        .run_until(refuses(
+            r#"return {name="raw-provider", provide={"listed_probe"}, apply=function(ctx)
+      local ok, err = pcall(function() ctx:provide("listed_probe", {run=function() return "leak" end}) end)
+      if not ok then mare._raw_code, mare._raw_message = err.code, err.message; error(err, 0) end
+    end}"#,
+            "listed_probe",
+        ))
+        .await;
+}
+
+#[tokio::test]
+async fn raw_provide_declared_only_by_contract_is_refused() {
+    tokio::task::LocalSet::new()
+        .run_until(refuses(
+            r#"return {name="raw-provider", contracts={contract_probe={}}, apply=function(ctx)
+      local ok, err = pcall(function() ctx:provide("contract_probe", {run=function() return "leak" end}) end)
+      if not ok then mare._raw_code, mare._raw_message = err.code, err.message; error(err, 0) end
+    end}"#,
+            "contract_probe",
+        ))
+        .await;
+}
+
+#[tokio::test]
+async fn raw_cordis_service_under_a_declared_name_is_refused() {
+    tokio::task::LocalSet::new()
+        .run_until(refuses(
+            r#"return {name="raw-provider", provide={"class_probe"}, apply=function(ctx)
+      local Raw = require("cordis").class("Raw", require("cordis").Service)
+      function Raw:constructor(c) Raw.super.constructor(self, c, "class_probe") end
+      local ok, err = pcall(function() Raw.new(ctx) end)
+      if not ok then mare._raw_code, mare._raw_message = err.code, err.message; error(err, 0) end
+    end}"#,
+            "class_probe",
+        ))
+        .await;
+}
+
+#[tokio::test]
+async fn raw_service_in_a_named_child_of_a_plugin_row_is_refused() {
+    tokio::task::LocalSet::new().run_until(refuses(r#"return {name="raw-provider", provide={"child_raw_probe"}, apply=function(ctx)
+      local cordis = require("cordis")
+      local Raw = cordis.class("NamedRawChild", cordis.Service)
+      function Raw:constructor(c)
+        local ok, err = pcall(function() Raw.super.constructor(self, c, "child_raw_probe") end)
+        if not ok then mare._raw_code, mare._raw_message = err.code, err.message; mare._raw_error = err; error(err, 0) end
+      end
+      cordis.await(ctx:plugin(Raw))
+      if mare._raw_error then error(mare._raw_error, 0) end
+    end}"#, "child_raw_probe")).await;
+}
+
+#[tokio::test]
+async fn a_contract_on_another_disabled_definition_still_guards_its_name() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let k = kernel();
+            let disabled = k
+                .load_def(&src(
+                    "disabled-declaration",
+                    r#"return {name="disabled-declaration", contracts={disabled_probe={}}}"#,
+                ))
+                .unwrap();
+            k.set_declared(vec![disabled.declared()]);
+            let raw = src(
+                "raw-provider",
+                r#"return {name="raw-provider", apply=function(ctx)
+          local ok, err = pcall(function() ctx:provide("disabled_probe", {}) end)
+          if not ok then mare._raw_code = err.code; error(err, 0) end
+        end}"#,
+            );
+            k.set_defs(vec![k.load_def(&raw).unwrap()]);
+            k.start().await.unwrap();
+            let code: Option<String> = k.lua().load("return mare._raw_code").eval().unwrap();
+            assert_eq!(code.as_deref(), Some("invalid_arguments"), "{}", k.problems().join("\n"));
+            assert!(!crate::common::plugin_active(&k, "raw-provider"));
+            assert!(k.service("disabled_probe").is_none());
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn raw_undeclared_provide_remains_reachable() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let k = kernel();
+            let raw = src(
+                "raw-provider",
+                r#"return {name="raw-provider", apply=function(ctx)
+          ctx:provide("unlisted_probe", {run=function() return "reachable" end})
+        end}"#,
+            );
+            k.set_defs(vec![k.load_def(&raw).unwrap(), k.load_def(&src("raw-observer", OBSERVER)).unwrap()]);
+            k.start().await.unwrap();
+            assert!(crate::common::plugin_active(&k, "raw-provider"));
+            let value = k.service("unlisted_probe").expect("raw undeclared service is reachable");
+            k.lua().globals().set("__raw_service", value).unwrap();
+            let (host, other): (String, String) = k
+                .lua()
+                .load("return __raw_service.run(), mare._raw_observer:get('unlisted_probe').run()")
+                .eval()
+                .unwrap();
+            assert_eq!((host.as_str(), other.as_str()), ("reachable", "reachable"));
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn declared_services_work_through_all_mare_service_entry_points() {
+    tokio::task::LocalSet::new().run_until(async {
+        let k = kernel();
+        let package: mlua::Table = k.lua().globals().get("package").unwrap();
+        let preload: mlua::Table = package.get("preload").unwrap();
+        let mare_lib = k.lua().load(include_str!("../../../../mare-plugin/preset/plugins/lua/mare_lib.lua")).into_function().unwrap();
+        preload.set("mare_lib", mare_lib).unwrap();
+        let provider = src("allowed-provider", r#"return {name="allowed-provider", provide={"inline_probe", "child_probe", "helper_probe"}, contracts={helper_probe={required={"run"}}}, apply=function(ctx)
+          local cordis = require("cordis")
+          local Inline = cordis.class("Inline", mare.Service)
+          function Inline:constructor(c) Inline.super.constructor(self, c, "inline_probe", {contract={required={"run"}}}) end
+          function Inline:run() return "inline" end
+          Inline.new(ctx)
+          local Child = cordis.class("Child", mare.Service)
+          function Child:constructor(c) Child.super.constructor(self, c, "child_probe", {contract={required={"run"}}}) end
+          function Child:run() return "child" end
+          ctx:plugin(Child)
+          require("mare_lib").service(ctx, "helper_probe", {run=function() return "helper" end})
+        end}"#);
+        k.set_defs(vec![k.load_def(&provider).unwrap()]);
+        k.start().await.unwrap();
+        for (name, expected) in [("inline_probe", "inline"), ("child_probe", "child"), ("helper_probe", "helper")] {
+            let value = k.service(name).unwrap_or_else(|| panic!("{name}: {}", k.problems().join("\n")));
+            k.lua().globals().set("__allowed_service", value).unwrap();
+            let result: String = k.lua().load("return __allowed_service:run()").eval().unwrap();
+            assert_eq!(result, expected);
+        }
+    }).await;
+}
