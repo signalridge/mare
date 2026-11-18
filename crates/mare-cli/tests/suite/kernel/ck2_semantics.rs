@@ -395,11 +395,12 @@ const CYCLE_B: &str = r#"return { name = "cyc-b", provide = { "y" }, inject = { 
   apply = function(ctx) ctx:provide("y", {}) end }"#;
 const INDEPENDENT: &str = r#"return { name = "indep", apply = function() mare._indep = true end }"#;
 
-/// A dependency cycle is two plugins waiting for each other (batch 10 §2.6: "循环依赖表现为相关
-/// fiber 一直 PENDING"): neither runs, neither is a failure, and an independent plugin still
-/// starts. (Was kernel/lifecycle.rs cycles_only_fail_their_members: "circular" problem.)
+/// An inject cycle (two plugins each needing a service only the other provides) is refused
+/// statically, as a second provider is (flip checklist R8, coordinator's ruling; Cordis would leave
+/// both PENDING for good): neither member runs, the problem names the cycle, and an independent
+/// plugin still starts normally. (Was kernel/lifecycle.rs cycles_only_fail_their_members.)
 #[tokio::test]
-async fn a_dependency_cycle_waits_and_the_rest_starts() {
+async fn an_inject_cycle_is_refused_statically_and_the_rest_starts() {
     local(async {
         let env = TestEnv::new().await;
         write_plugin(&env, "cyc-a", CYCLE_A);
@@ -409,10 +410,19 @@ async fn a_dependency_cycle_waits_and_the_rest_starts() {
         let (indep, x, y): (bool, bool, bool) =
             eval(&h, r#"return mare._indep == true, C:inject("x") ~= nil, C:inject("y") ~= nil"#).await;
         let p = problems(&h);
+        let active =
+            (plugin_active(&h.kernel, "indep"), plugin_active(&h.kernel, "cyc-a"), plugin_active(&h.kernel, "cyc-b"));
         h.shutdown().await;
-        assert!(indep, "an independent plugin starts");
+        assert!(indep, "an independent plugin starts: {p}");
+        assert_eq!(active, (true, false, false), "only the independent plugin is active: {p}");
         assert!(!x && !y, "neither member of the cycle runs");
-        assert!(!p.contains("failed") && !p.contains("circular"), "waiting is not a failure: {p}");
+        for member in ["cyc-a", "cyc-b"] {
+            assert!(
+                p.lines().any(|l| l.contains(member) && l.contains("not loaded: dependency cycle")),
+                "{member} must be refused with the cycle diagnostic: {p}"
+            );
+        }
+        assert!(!p.lines().any(|l| l.contains("indep")), "the independent plugin has no problem: {p}");
     })
     .await
 }
