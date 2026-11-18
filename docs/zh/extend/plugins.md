@@ -95,7 +95,7 @@ config_api = {
 | `ctx:reload(name)` | 重新加载一个插件，或全部。 |
 | `ctx:plugins()`、`ctx:problems()` | 插件列表和已记录的失败。 |
 
-已应用的插件也可以通过 `mare.plugins.status(name)` 和 `mare.plugins.list()` 查看。`mare.plugins.failures()` 返回启动时或上次完整重新加载中失败的内容。
+已应用的插件也可以通过 `mare.plugins.status(name)` 和 `mare.plugins.list()` 查看。`mare.plugins.failures()` 返回启动时或上次完整重新加载中失败的内容。`startup = "deferred"` 的插件在第一帧之后启动：`mare.plugins.deferred()` 表示它们是否还在等待，`mare.plugins.wait_deferred()` 等它们启动（任何插件都可用，例如在报告它们的命令不存在之前）。发起模型请求的 agent 在准备第一个请求之前调用 `mare.plugins.start_deferred(token)`，就像它在构建请求之前取得 `mare.request_lease()` 一样。
 
 ## 开关内置插件
 

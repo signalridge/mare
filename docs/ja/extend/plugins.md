@@ -95,7 +95,7 @@ config_api = {
 | `ctx:reload(name)` | 1 つのプラグイン、またはすべてを再読み込みします。 |
 | `ctx:plugins()`、`ctx:problems()` | プラグインの一覧と、記録された失敗。 |
 
-適用済みのプラグインは、`mare.plugins.status(name)` と `mare.plugins.list()` でも確認できます。`mare.plugins.failures()` は、起動時または直近の完全な再読み込みで失敗したものを返します。
+適用済みのプラグインは、`mare.plugins.status(name)` と `mare.plugins.list()` でも確認できます。`mare.plugins.failures()` は、起動時または直近の完全な再読み込みで失敗したものを返します。`startup = "deferred"` のプラグインは最初のフレームの後に起動します。`mare.plugins.deferred()` はまだ待機中かどうかを返し、`mare.plugins.wait_deferred()` は起動を待ちます（どのプラグインからも使えます。たとえば、そのコマンドを不明と報告する前に）。モデルへのリクエストを送る agent は、最初のリクエストを準備する前に `mare.plugins.start_deferred(token)` を呼びます。リクエストを組み立てる前に `mare.request_lease()` を取るのと同じです。
 
 ## 組み込みプラグインのオンとオフ
 

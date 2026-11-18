@@ -95,7 +95,7 @@ After the plugin is installed, `init.lua` can call `mare.greeting.set("hi")`, an
 | `ctx:reload(name)` | Reload one plugin, or all. |
 | `ctx:plugins()`, `ctx:problems()` | Plugin list and recorded failures. |
 
-A plugin that is applied is also described by `mare.plugins.status(name)` and `mare.plugins.list()`. `mare.plugins.failures()` returns what failed at startup or in the last full reload.
+A plugin that is applied is also described by `mare.plugins.status(name)` and `mare.plugins.list()`. `mare.plugins.failures()` returns what failed at startup or in the last full reload. Plugins with `startup = "deferred"` start after the first frame: `mare.plugins.deferred()` says whether they are still waiting and `mare.plugins.wait_deferred()` waits for them (any plugin, e.g. before reporting a command of theirs as unknown). An agent that makes model requests calls `mare.plugins.start_deferred(token)` before preparing its first request, as it takes `mare.request_lease()` before building one.
 
 ## Turn built-ins on and off
 

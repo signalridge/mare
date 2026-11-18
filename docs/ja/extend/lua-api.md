@@ -857,6 +857,7 @@
 | `mare.plugins.declaring(field, value)` | The plugins whose definition declares `value` in `field` ("tags" or "wires"): the defined ones in definition order, then the ones turned off by the config (`enabled = false`, `plugins.preset`). Read from the definitions, so a plugin that is off or failed still counts. |
 | `mare.plugins.deferred()` | Whether plugins with `startup = "deferred"` have not started yet (they start after the TUI's first frame, in the background after `app/ready` in `-p`; never pending under RPC/ACP). |
 | `mare.plugins.wait_deferred()` | Wait until the plugins with `startup = "deferred"` have started (at once when none is pending), e.g. before reporting a command or a service of theirs as missing. |
+| `mare.plugins.start_deferred(token)` | A model request's wait for the plugins with `startup = "deferred"` (they postpone the first frame, never the first request): starts them when nobody has yet, or joins the start under way, and returns once they have started (at once when none is pending). An agent calls it before preparing its request and voting on readiness. Returns false when `token` is cancelled first; the start itself continues. |
 
 ## mare.proc
 
