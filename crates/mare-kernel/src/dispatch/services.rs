@@ -37,7 +37,7 @@ impl Admitted {
     }
 
     /// The methods a full contract exposes to remote callers only: not Lua API (a Lua caller is
-    /// refused; the JSON export path calls them, [`super::service_rpc::exporting`]).
+    /// refused; the JSON export path calls them, [`super::service_rpc::take_export`]).
     pub(crate) fn remote_methods(&self) -> Vec<String> {
         if !self.contract.full {
             return vec![];
@@ -422,30 +422,37 @@ impl Kernel {
             // accessors), so the class chain is followed through `super`; it stops at mare.Service by
             // identity (the table, rawequal), never by name. In a class layer the
             // framework's own keys (`__*`, `new`, `is`, `constructor`) are not methods
+            // A chain that repeats a table ends there; one deeper than LAYERS is refused, never
+            // admitted unchecked.
+            const LAYERS: usize = 16;
             let base: Option<Table> = self.lua().named_registry_value(super::contract_prims::SERVICE_BASE).ok();
             let mut layers: Vec<(Table, bool)> = vec![(table.clone(), false)];
+            let mut seen = std::collections::HashSet::from([table.to_pointer()]);
+            let too_deep =
+                || mlua::Error::runtime(format!("service `{name}`: its class chain is deeper than {LAYERS} layers"));
+            // a cordis class is marked `__class` (cordis.class)
             let class =
-                table.metatable().filter(|meta| meta.raw_get::<Option<Table>>("super").ok().flatten().is_some());
-            if let Some(class) = class {
-                let mut current = Some(class);
-                while let Some(layer) = current.take() {
-                    if base.as_ref().is_some_and(|base| base.to_pointer() == layer.to_pointer()) || layers.len() > 16 {
-                        break;
-                    }
-                    current = layer.raw_get::<Option<Table>>("super").ok().flatten();
-                    layers.push((layer, true));
+                table.metatable().filter(|meta| matches!(meta.raw_get::<Value>("__class"), Ok(Value::Boolean(true))));
+            let is_class = class.is_some();
+            let mut current = match class {
+                Some(class) => Some(class),
+                None => table.metatable().and_then(|meta| meta.raw_get::<Option<Table>>("__index").ok().flatten()),
+            };
+            while let Some(layer) = current.take() {
+                if base.as_ref().is_some_and(|base| base.to_pointer() == layer.to_pointer())
+                    || !seen.insert(layer.to_pointer())
+                {
+                    break;
                 }
-            } else {
-                let mut current =
-                    table.metatable().and_then(|meta| meta.raw_get::<Option<Table>>("__index").ok().flatten());
-                while let Some(layer) = current.take() {
-                    if layers.len() > 16 {
-                        break;
-                    }
-                    current =
-                        layer.metatable().and_then(|meta| meta.raw_get::<Option<Table>>("__index").ok().flatten());
-                    layers.push((layer, false));
+                if layers.len() > LAYERS {
+                    return Err(too_deep());
                 }
+                current = if is_class {
+                    layer.raw_get::<Option<Table>>("super").ok().flatten()
+                } else {
+                    layer.metatable().and_then(|meta| meta.raw_get::<Option<Table>>("__index").ok().flatten())
+                };
+                layers.push((layer, is_class));
             }
             // ... and a `_`-prefixed method is the provider's own helper (the private-name convention
             // of SPEC 5.8.1), not public surface

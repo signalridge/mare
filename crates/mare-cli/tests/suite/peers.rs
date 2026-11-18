@@ -368,10 +368,16 @@ fn peer_gets_only_the_default_methods() {
 /// without the allow is refused session.new itself (peer_gets_only_the_default_methods).
 #[test]
 fn a_peer_allowed_session_new_starts_a_session_and_nothing_else() {
-    let s = session(json!([]), r#"allow = { "session.new" }"#);
+    let mut s = session(json!([]), r#"allow = { "session.new" }"#);
+    let before = s.primary.call("state.get", json!({}), |_| json!(null));
+    let before = before["result"]["session_id"].as_str().expect("a session id").to_string();
     let mut c = s.peer();
     let r = c.call("session.new", json!({}), |_| json!(null));
     assert!(r.get("error").is_none(), "the allowed session.new was refused: {r}");
+    // a new session, not the current one handed back
+    let after = s.primary.call("state.get", json!({}), |_| json!(null));
+    let after = after["result"]["session_id"].as_str().expect("a session id").to_string();
+    assert_ne!(after, before, "session.new left the session as it was: {r}");
     assert_eq!(err_code(&c.call("options.set", json!({ "key": "x", "value": 1 }), |_| json!(null))), METHOD_NOT_FOUND);
     s.shutdown();
 }

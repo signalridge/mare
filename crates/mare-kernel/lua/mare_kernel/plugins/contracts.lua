@@ -22,7 +22,7 @@ function ContractsService:constructor(ctx, config)
 	mare.contracts = { permitted = contracts.permitted, validate = contracts.validate }
 end
 
-local ERROR, caller_fiber, inactive = calls.ERROR, calls.caller_fiber, calls.inactive
+local caller_fiber, inactive = calls.caller_fiber, calls.inactive
 
 -- `method` of the guarded view, for a registration method: the caller must be active before the
 -- provider runs (M7-1 A4), the provider's disposer becomes an effect on the caller's fiber (released
@@ -32,13 +32,7 @@ local function registering(name, method, call, live)
 	return function(self, caller, ...)
 		local fiber, cctx = caller_fiber(caller)
 		if fiber and inactive(fiber) then
-			error(
-				setmetatable({
-					code = "inactive_ctx",
-					message = ("%s.%s: the caller's context was disposed"):format(name, method),
-				}, ERROR),
-				2
-			)
+			error(calls.coded("inactive_ctx", ("%s.%s: the caller's context was disposed"):format(name, method)), 2)
 		end
 		local dispose = call(self, caller, ...)
 		if not cctx or type(dispose) ~= "function" then
@@ -82,10 +76,10 @@ local function guarded(name, view, registrations, live, impl)
 			-- provider (a peer must not reach `impl[1]` or `impl[true]`)
 			if type(k) ~= "string" then
 				error(
-					setmetatable({
-						code = "invalid_arguments",
-						message = ("service `%s`: a %s key is not a method of its contract"):format(name, type(k)),
-					}, ERROR),
+					calls.coded(
+						"invalid_arguments",
+						("service `%s`: a %s key is not a method of its contract"):format(name, type(k))
+					),
 					0
 				)
 			end
@@ -116,13 +110,7 @@ end
 function ContractsService:provide(pctx, name, impl, opts)
 	-- one slot per service (SPEC 3.2): refused here with a code, never by cordis's message text
 	if pctx.reflect:_getImpl(name, false) then
-		error(
-			setmetatable(
-				{ code = "already_provided", message = ("service `%s` is already provided"):format(name) },
-				ERROR
-			),
-			0
-		)
+		error(calls.coded("already_provided", ("service `%s` is already provided"):format(name)), 0)
 	end
 	local contracts = self.prims.contracts
 	local owner = self.prims.owner.current()

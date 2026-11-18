@@ -355,6 +355,40 @@ async fn remote_only_methods_are_not_lua_api() {
     .await
 }
 
+/// The JSON export's permit for a remote-only method is its own target's, taken on entry: a method
+/// that export runs, calling another service's remote-only method from Lua, is refused like any
+/// Lua caller (a-contracts review should-fix 1).
+#[tokio::test]
+async fn a_remote_only_permit_does_not_reach_a_nested_call() {
+    local(async {
+        let env = TestEnv::new().await;
+        svc_plugins(&env, &["outer-probe", "inner-probe"]);
+        let host = env.host().user_plugins().faux(json!([])).build().await;
+        expose(&host);
+        svc(&host).await;
+        json_caller(&host);
+        exec(
+            &host,
+            r#"
+            local remote = function(doc) return { contract = { methods = {
+                [doc] = { doc = doc, expose = 'remote', result = { type = 'object' } } } } } end
+            PROVIDE('inner-probe', { inner = function() return { from = 'inner' } end }, remote('inner'))
+            PROVIDE('outer-probe', { outer = function()
+                local inner = C.cordis:get('inner-probe')
+                local ok, e = pcall(inner.inner, inner)
+                return { nested = ok and 'reached' or tostring(e and e.code or e) }
+            end }, remote('outer'))
+            local r = RC:call_service('outer-probe', 'outer', {})
+            assert(r.nested == 'method_not_found', 'the export permit reached a nested call: ' .. tostring(r.nested))
+            assert(RC:call_service('inner-probe', 'inner', {}).from == 'inner', 'its own export still reaches it')
+        "#,
+        )
+        .await;
+        host.shutdown().await;
+    })
+    .await
+}
+
 /// Work a peer starts indirectly acts for that peer, also in every task it starts (spawn, timer,
 /// select branch), and default deny applies to internal methods not marked for peers.
 #[tokio::test]
@@ -1068,6 +1102,31 @@ async fn the_authorizes_rule_follows_the_class_that_overrides_the_setter() {
         assert!(none.contains("overrides `set_mode` without `select_mode`"), "no performer anywhere: {none}");
         assert_eq!(both, "accepted", "both overridden in the subclass");
         assert_eq!(inherited, "accepted", "both inherited from the parent");
+    })
+    .await
+}
+
+/// Admission walks a provider's class chain to mare.Service; a chain deeper than its limit is
+/// refused, never admitted unchecked (a-contracts review should-fix 3).
+#[tokio::test]
+async fn a_class_chain_deeper_than_the_limit_is_refused() {
+    local(async {
+        let env = TestEnv::new().await;
+        svc_plugins(&env, &["deep-probe"]);
+        let host = env.host().user_plugins().faux(json!([])).build().await;
+        expose(&host);
+        svc(&host).await;
+        let refused: String = eval(
+            &host,
+            r#"local parent = mare.Service
+               for i = 1, 20 do parent = require('cordis').class('Deep' .. i, parent) end
+               local ok, e = pcall(PROVIDE, 'deep-probe', { f = function() return {} end },
+                 { contract = { methods = { f = { doc = 'f', expose = 'both', result = { type = 'object' } } } } }, parent)
+               return ok and 'accepted' or tostring(e)"#,
+        )
+        .await;
+        host.shutdown().await;
+        assert!(refused.contains("deeper than"), "{refused}");
     })
     .await
 }

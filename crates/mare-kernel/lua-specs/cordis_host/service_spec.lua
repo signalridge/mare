@@ -67,7 +67,7 @@ local function stubPrims(contracts)
 	function prims.contracts.remote_methods()
 		return {}
 	end
-	function prims.contracts.exporting()
+	function prims.contracts.take_export()
 		return false
 	end
 	function prims.contracts.methods(handle)

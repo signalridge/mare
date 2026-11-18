@@ -9,14 +9,24 @@ use tokio_util::sync::CancellationToken;
 use crate::{Kernel, ServiceContract};
 
 tokio::task_local! {
-    /// Set while a JSON export runs its method (Kernel::call_service_export): a mare.Service's
-    /// remote-only method answers only then (service.lua; a Lua caller is refused).
-    static EXPORT_CALL: ();
+    /// The target of the JSON export running now (Kernel::call_service_export): `(service,
+    /// method)`, until that method's wrapper takes it. A mare.Service's remote-only method answers
+    /// only with it (service.lua); a Lua caller, and anything the method itself calls, is refused.
+    static EXPORT_CALL: RefCell<Option<(String, String)>>;
 }
 
-/// Whether the running work is a JSON export's method call ([`EXPORT_CALL`]).
-pub(crate) fn exporting() -> bool {
-    EXPORT_CALL.try_with(|_| ()).is_ok()
+/// Take the export permit for `service.method`: true once, for the export's own target.
+pub(crate) fn take_export(service: &str, method: &str) -> bool {
+    EXPORT_CALL
+        .try_with(|slot| {
+            let mut slot = slot.borrow_mut();
+            let hit = slot.as_ref().is_some_and(|(s, m)| s == service && m == method);
+            if hit {
+                *slot = None;
+            }
+            hit
+        })
+        .unwrap_or(false)
 }
 
 pub use super::contracts::SERVICE_SCHEMA_MAX_BYTES;
@@ -489,7 +499,7 @@ impl Kernel {
             _ = cancel.cancelled() => return Err(ServiceCallError::Cancelled),
             _ = caller_cancel.cancelled() => return Err(ServiceCallError::CallerDisposed),
             _ = provider_cancel.cancelled() => return Err(ServiceCallError::Unavailable),
-            result = EXPORT_CALL.scope((), mare_shared::lua::call_async::<(bool, Value)>(self.lua(), &definition.invoke, (bind,definition.handler,implementation,caller_argument,arguments))) => result?,
+            result = EXPORT_CALL.scope(RefCell::new(Some((name.to_string(), method.to_string()))), mare_shared::lua::call_async::<(bool, Value)>(self.lua(), &definition.invoke, (bind,definition.handler,implementation,caller_argument,arguments))) => result?,
         };
         let result = match result {
             (true, value) => value,

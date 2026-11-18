@@ -57,6 +57,19 @@ function Contracts.registrations(handle) end
 ---@return boolean
 function Contracts.full(handle) end
 
+--- The methods the admitted contract exposes to remote callers only (`expose = "remote"`): not Lua
+--- API, a Lua caller is refused.
+---@param handle mare.host.ContractHandle
+---@return string[]
+function Contracts.remote_methods(handle) end
+
+--- Take the running JSON export's permit for `service.method`: true once, for the export's own
+--- target (what a remote-only method answers to); false for a Lua caller or a nested call.
+---@param service string
+---@param method string
+---@return boolean
+function Contracts.take_export(service, method) end
+
 --- Register what `handle` admitted: the JSON export, the catalog, `permitted` / `validate`. Once
 --- per handle.
 ---@param handle mare.host.ContractHandle

@@ -123,7 +123,7 @@ return function(prims)
 			local impl = self[method]
 			if type(impl) == "function" then
 				rawset(self, method, function(svc, ...)
-					if not prims.contracts.exporting() then
+					if not prims.contracts.take_export(name, method) then
 						error(calls.coded("method_not_found", ("%s.%s is remote only"):format(name, method)), 2)
 					end
 					return impl(svc, ...)
@@ -132,14 +132,11 @@ return function(prims)
 		end
 		Service.super.constructor(self, ctx, name)
 		ctx:effect(function()
-			-- live while exported. Cordis may run this effect again before the previous run's
-			-- cleanup has run: only the cleanup of the current run ends the provision
+			-- live while exported (the admission handle exports once: one run of this effect)
 			local seq = prims.contracts.export(handle, self)
-			live.alive, live.seq = true, seq
+			live.alive = true
 			return function()
-				if live.seq == seq then
-					live.alive = false
-				end
+				live.alive = false
 				prims.contracts.withdraw(owner, seq)
 			end
 		end, "mare.Service export " .. name)

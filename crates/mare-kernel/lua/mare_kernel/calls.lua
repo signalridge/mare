@@ -12,7 +12,6 @@ local ERROR = {
 		return e.code .. ": " .. e.message
 	end,
 }
-M.ERROR = ERROR
 
 ---A coded error value.
 function M.coded(code, message)

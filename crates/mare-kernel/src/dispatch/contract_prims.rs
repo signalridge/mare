@@ -104,8 +104,13 @@ pub(crate) fn contracts_prim(lua: &Lua, kernel: std::sync::Weak<KernelInner>) ->
             lua.create_sequence_from(admitted.remote_methods())
         })?,
     )?;
-    // exporting(): whether a JSON export is calling the method that runs now
-    t.set("exporting", lua.create_function(|_, ()| Ok(super::service_rpc::exporting()))?)?;
+    // take_export(service, method): the running JSON export's permit for this target, taken once
+    t.set(
+        "take_export",
+        lua.create_function(|_, (service, method): (String, String)| {
+            Ok(super::service_rpc::take_export(&service, &method))
+        })?,
+    )?;
     t.set(
         "method_guard",
         lua.create_function(move |_, (handle, method): (AnyUserData, String)| {
