@@ -35,25 +35,25 @@ async fn anthropic_cache_retention_tiers_and_precedence() {
         exec(
             &h,
             r#"
-            local m55 = assert(LLM:resolve(nil, "anthropic/claude-sonnet-5-5"))
-            local m45 = assert(LLM:resolve(nil, "anthropic/claude-sonnet-4-5"))
-            local mhk = assert(LLM:resolve(nil, "anthropic/claude-haiku-4-5"))
+            local m55 = assert(LLM:resolve("anthropic/claude-sonnet-5-5"))
+            local m45 = assert(LLM:resolve("anthropic/claude-sonnet-4-5"))
+            local mhk = assert(LLM:resolve("anthropic/claude-haiku-4-5"))
             local msgs = { { role = "user", content = { { type = "text", text = "hi" } } } }
 
             -- 1. Plugin config "long" -> cache_control.ttl = "1h"
-            LLM:stream(nil, { model = m55, system = "S", messages = msgs }, function() end)
+            LLM:stream({ model = m55, system = "S", messages = msgs }, function() end)
             -- 2. Model override "short" beats plugin "long" -> no ttl
-            LLM:stream(nil, { model = m45, system = "S", messages = msgs }, function() end)
+            LLM:stream({ model = m45, system = "S", messages = msgs }, function() end)
             -- 3. Per-request "long" beats model "short" -> ttl = "1h"
-            LLM:stream(nil, { model = m45, system = "S", messages = msgs, cache_retention = "long" }, function() end)
+            LLM:stream({ model = m45, system = "S", messages = msgs, cache_retention = "long" }, function() end)
             -- 4. Per-request "none" omits cache_control
-            LLM:stream(nil, { model = m55, system = "S", messages = msgs, cache_retention = "none" }, function() end)
+            LLM:stream({ model = m55, system = "S", messages = msgs, cache_retention = "none" }, function() end)
             -- 5. Legacy req.cache = false beats req.cache_retention = "long"
-            LLM:stream(nil, { model = m55, system = "S", messages = msgs, cache = false, cache_retention = "long" }, function() end)
+            LLM:stream({ model = m55, system = "S", messages = msgs, cache = false, cache_retention = "long" }, function() end)
             -- 6. Legacy req.cache = "read" omits cache_control even with "long"
-            LLM:stream(nil, { model = m55, system = "S", messages = msgs, cache = "read", cache_retention = "long" }, function() end)
+            LLM:stream({ model = m55, system = "S", messages = msgs, cache = "read", cache_retention = "long" }, function() end)
             -- 7. supports_long_cache_retention = false omits ttl even with "long"
-            LLM:stream(nil, { model = mhk, system = "S", messages = msgs, cache_retention = "long" }, function() end)
+            LLM:stream({ model = mhk, system = "S", messages = msgs, cache_retention = "long" }, function() end)
             "#,
         )
         .await;
@@ -134,35 +134,35 @@ async fn openai_responses_cache_retention_tiers_and_caps() {
                 if orig_notify then pcall(orig_notify, msg, level) end
             end
 
-            local oa = assert(LLM:resolve(nil, "openai/gpt-6.1-terra"))
-            local oa_legacy = assert(LLM:resolve(nil, "openai/gpt-6.1-luna"))
-            local oa_55 = assert(LLM:resolve(nil, "openai/gpt-5.5"))
-            local oa_dyn = assert(LLM:resolve(nil, "openai/gpt-6-astra"))
-            local other = assert(LLM:resolve(nil, "myresp/some-model"))
+            local oa = assert(LLM:resolve("openai/gpt-6.1-terra"))
+            local oa_legacy = assert(LLM:resolve("openai/gpt-6.1-luna"))
+            local oa_55 = assert(LLM:resolve("openai/gpt-5.5"))
+            local oa_dyn = assert(LLM:resolve("openai/gpt-6-astra"))
+            local other = assert(LLM:resolve("myresp/some-model"))
             local msgs = { { role = "user", content = { { type = "text", text = "hi" } } } }
 
             -- 1. Explicit-mode model default ("short"): sends prompt_cache_key, omits prompt_cache_options/retention
-            LLM:stream(nil, { model = oa, system = "S", session_id = "sess-1", messages = msgs }, function() end)
+            LLM:stream({ model = oa, system = "S", session_id = "sess-1", messages = msgs }, function() end)
             -- 2. Explicit-mode model "long": sends prompt_cache_key AND prompt_cache_options = { ttl = "12h" } (distinct from short 30m default)
-            LLM:stream(nil, { model = oa, system = "S", session_id = "sess-2", messages = msgs, cache_retention = "long" }, function() end)
+            LLM:stream({ model = oa, system = "S", session_id = "sess-2", messages = msgs, cache_retention = "long" }, function() end)
             -- 3. Explicit-mode model "none": omits prompt_cache_key AND sends prompt_cache_options = { mode = "explicit" }
-            LLM:stream(nil, { model = oa, system = "S", session_id = "sess-3", messages = msgs, cache_retention = "none" }, function() end)
+            LLM:stream({ model = oa, system = "S", session_id = "sess-3", messages = msgs, cache_retention = "none" }, function() end)
             -- 4. req.cache = "read" with "long": keeps prompt_cache_key, omits prompt_cache_options/retention
-            LLM:stream(nil, { model = oa, system = "S", session_id = "sess-4", messages = msgs, cache = "read", cache_retention = "long" }, function() end)
+            LLM:stream({ model = oa, system = "S", session_id = "sess-4", messages = msgs, cache = "read", cache_retention = "long" }, function() end)
             -- 5. Non-explicit OpenAI model with supports_in_memory_cache_retention=true "short": sends prompt_cache_retention = "in_memory"
-            LLM:stream(nil, { model = oa_legacy, system = "S", session_id = "sess-5", messages = msgs, cache_retention = "short" }, function() end)
+            LLM:stream({ model = oa_legacy, system = "S", session_id = "sess-5", messages = msgs, cache_retention = "short" }, function() end)
             -- 6. Non-explicit OpenAI model "long": sends prompt_cache_retention = "24h"
-            LLM:stream(nil, { model = oa_legacy, system = "S", session_id = "sess-6", messages = msgs, cache_retention = "long" }, function() end)
+            LLM:stream({ model = oa_legacy, system = "S", session_id = "sess-6", messages = msgs, cache_retention = "long" }, function() end)
             -- 7. Provider with supports_long_cache_retention = false omits prompt_cache_retention
-            LLM:stream(nil, { model = other, system = "S", session_id = "sess-7", messages = msgs, cache_retention = "long" }, function() end)
+            LLM:stream({ model = other, system = "S", session_id = "sess-7", messages = msgs, cache_retention = "long" }, function() end)
             -- 8. Per-request cache_retention applies only to that request (Codex turn_input_submission.rs:67-97)
-            LLM:stream(nil, { model = oa, system = "S", session_id = "sess-8", messages = msgs }, function() end)
+            LLM:stream({ model = oa, system = "S", session_id = "sess-8", messages = msgs }, function() end)
             -- 9. Non-explicit OpenAI model with "none" omits prompt_cache_key and emits caller-visible warning
-            LLM:stream(nil, { model = oa_legacy, system = "S", session_id = "sess-9", messages = msgs, cache_retention = "none" }, function() end)
+            LLM:stream({ model = oa_legacy, system = "S", session_id = "sess-9", messages = msgs, cache_retention = "none" }, function() end)
             -- 10. GPT-5.5 default ("short") must NOT send unsupported prompt_cache_retention = "in_memory"
-            LLM:stream(nil, { model = oa_55, system = "S", session_id = "sess-10", messages = msgs }, function() end)
+            LLM:stream({ model = oa_55, system = "S", session_id = "sess-10", messages = msgs }, function() end)
             -- 11. Dynamic model without cost metadata (gpt-6-astra) with "none" sends prompt_cache_options = { mode = "explicit" }
-            LLM:stream(nil, { model = oa_dyn, system = "S", session_id = "sess-11", messages = msgs, cache_retention = "none" }, function() end)
+            LLM:stream({ model = oa_dyn, system = "S", session_id = "sess-11", messages = msgs, cache_retention = "none" }, function() end)
             "#,
         )
         .await;
@@ -268,16 +268,16 @@ async fn opencode_go_routes_preserve_cache_retention_and_precedence() {
         exec(
             &h1,
             r#"
-            local og_resp = assert(LLM:resolve(nil, "opencode-go/crouton-alpha-free"))
-            local og_anth = assert(LLM:resolve(nil, "opencode-go/glm-5.3-flash"))
+            local og_resp = assert(LLM:resolve("opencode-go/crouton-alpha-free"))
+            local og_anth = assert(LLM:resolve("opencode-go/glm-5.3-flash"))
             local msgs = { { role = "user", content = { { type = "text", text = "hi" } } } }
 
             -- 1. provider "none" beats plugin "long" on responses -> omits prompt_cache_key
-            LLM:stream(nil, { model = og_resp, system = "S", session_id = "sess-og1", messages = msgs }, function() end)
+            LLM:stream({ model = og_resp, system = "S", session_id = "sess-og1", messages = msgs }, function() end)
             -- 2. per-request "long" with route supports_long_cache_retention = false -> omits prompt_cache_retention
-            LLM:stream(nil, { model = og_resp, system = "S", session_id = "sess-og2", messages = msgs, cache_retention = "long" }, function() end)
+            LLM:stream({ model = og_resp, system = "S", session_id = "sess-og2", messages = msgs, cache_retention = "long" }, function() end)
             -- 3. provider "none" beats plugin "long" on anthropic -> omits cache_control
-            LLM:stream(nil, { model = og_anth, system = "S", messages = msgs }, function() end)
+            LLM:stream({ model = og_anth, system = "S", messages = msgs }, function() end)
             "#,
         )
         .await;
@@ -308,14 +308,14 @@ async fn opencode_go_routes_preserve_cache_retention_and_precedence() {
         exec(
             &h2,
             r#"
-            local og_resp = assert(LLM:resolve(nil, "opencode-go/crouton-alpha-free"))
-            local og_anth = assert(LLM:resolve(nil, "opencode-go/glm-5.3-flash"))
+            local og_resp = assert(LLM:resolve("opencode-go/crouton-alpha-free"))
+            local og_anth = assert(LLM:resolve("opencode-go/glm-5.3-flash"))
             local msgs = { { role = "user", content = { { type = "text", text = "hi" } } } }
 
             -- 4. provider "long" beats plugin "none" on responses -> sends prompt_cache_retention = "24h"
-            LLM:stream(nil, { model = og_resp, system = "S", session_id = "sess-og3", messages = msgs }, function() end)
+            LLM:stream({ model = og_resp, system = "S", session_id = "sess-og3", messages = msgs }, function() end)
             -- 5. provider "long" beats plugin "none" on anthropic -> sends ttl = "1h"
-            LLM:stream(nil, { model = og_anth, system = "S", messages = msgs }, function() end)
+            LLM:stream({ model = og_anth, system = "S", messages = msgs }, function() end)
             "#,
         )
         .await;
@@ -348,14 +348,14 @@ async fn opencode_go_routes_preserve_cache_retention_and_precedence() {
             mare.ui.notify = function(msg, level)
                 OG_WARNS[#OG_WARNS + 1] = { msg = tostring(msg), level = tostring(level) }
             end
-            local og_resp = assert(LLM:resolve(nil, "opencode-go/crouton-alpha-free"))
-            local og_anth = assert(LLM:resolve(nil, "opencode-go/glm-5.3-flash"))
+            local og_resp = assert(LLM:resolve("opencode-go/crouton-alpha-free"))
+            local og_anth = assert(LLM:resolve("opencode-go/glm-5.3-flash"))
             local msgs = { { role = "user", content = { { type = "text", text = "hi" } } } }
 
             -- 6. route-level "none" beats plugin "long" on responses -> omits prompt_cache_key and notifies caller
-            LLM:stream(nil, { model = og_resp, system = "S", session_id = "sess-og4", messages = msgs }, function() end)
+            LLM:stream({ model = og_resp, system = "S", session_id = "sess-og4", messages = msgs }, function() end)
             -- 7. route-level "none" beats plugin "long" on anthropic -> omits cache_control
-            LLM:stream(nil, { model = og_anth, system = "S", messages = msgs }, function() end)
+            LLM:stream({ model = og_anth, system = "S", messages = msgs }, function() end)
             "#,
         )
         .await;
@@ -424,12 +424,12 @@ async fn custom_responses_provider_respects_runtime_updates() {
         exec(
             &h,
             r#"
-            local m = assert(LLM:resolve(nil, "myresp/some-model"))
+            local m = assert(LLM:resolve("myresp/some-model"))
             local msgs = { { role = "user", content = { { type = "text", text = "hi" } } } }
 
-            LLM:stream(nil, { model = m, system = "S", session_id = "sess-rt1", messages = msgs }, function() end)
+            LLM:stream({ model = m, system = "S", session_id = "sess-rt1", messages = msgs }, function() end)
             mare.config.providers.myresp.cache_retention = "none"
-            LLM:stream(nil, { model = m, system = "S", session_id = "sess-rt2", messages = msgs }, function() end)
+            LLM:stream({ model = m, system = "S", session_id = "sess-rt2", messages = msgs }, function() end)
             "#,
         )
         .await;
@@ -559,33 +559,33 @@ async fn openai_compat_cache_retention_and_openrouter_anthropic() {
         exec(
             &h,
             r#"
-            local ds = assert(LLM:resolve(nil, "deepseek/deepseek-reasoner"))
-            local or_anth = assert(LLM:resolve(nil, "openrouter/anthropic/claude-sonnet-4-5"))
-            local work_or = assert(LLM:resolve(nil, "work-openrouter/anthropic/claude-sonnet-4-5"))
-            local oac = assert(LLM:resolve(nil, "oac/gpt-4o"))
-            local oac_nokey = assert(LLM:resolve(nil, "oac/no-key-model"))
+            local ds = assert(LLM:resolve("deepseek/deepseek-reasoner"))
+            local or_anth = assert(LLM:resolve("openrouter/anthropic/claude-sonnet-4-5"))
+            local work_or = assert(LLM:resolve("work-openrouter/anthropic/claude-sonnet-4-5"))
+            local oac = assert(LLM:resolve("oac/gpt-4o"))
+            local oac_nokey = assert(LLM:resolve("oac/no-key-model"))
             local msgs = { { role = "user", content = { { type = "text", text = "hi" } } } }
 
             -- 1. DeepSeek default ("short"): no prompt_cache_key / prompt_cache_retention
-            LLM:stream(nil, { model = ds, system = "S", session_id = "sess-ds", messages = msgs }, function() end)
+            LLM:stream({ model = ds, system = "S", session_id = "sess-ds", messages = msgs }, function() end)
             -- 2. Custom chat provider with supports_prompt_cache_key + "short": sends prompt_cache_key only
-            LLM:stream(nil, { model = oac, system = "S", session_id = "sess-oac1", messages = msgs, cache_retention = "short" }, function() end)
+            LLM:stream({ model = oac, system = "S", session_id = "sess-oac1", messages = msgs, cache_retention = "short" }, function() end)
             -- 3. Custom chat provider with supports_long_cache_retention + "long": sends both
-            LLM:stream(nil, { model = oac, system = "S", session_id = "sess-oac2", messages = msgs, cache_retention = "long" }, function() end)
+            LLM:stream({ model = oac, system = "S", session_id = "sess-oac2", messages = msgs, cache_retention = "long" }, function() end)
             -- 4. Custom chat provider with "none": omits both
-            LLM:stream(nil, { model = oac, system = "S", session_id = "sess-oac3", messages = msgs, cache_retention = "none" }, function() end)
+            LLM:stream({ model = oac, system = "S", session_id = "sess-oac3", messages = msgs, cache_retention = "none" }, function() end)
             -- 5. Model supports_prompt_cache_key = false overrides provider true
-            LLM:stream(nil, { model = oac_nokey, system = "S", session_id = "sess-nk", messages = msgs, cache_retention = "short" }, function() end)
+            LLM:stream({ model = oac_nokey, system = "S", session_id = "sess-nk", messages = msgs, cache_retention = "short" }, function() end)
             -- 6. OpenRouter endpoint cache_retention="none" NOT shadowed by unrelated providers.openrouter.base_url
-            LLM:stream(nil, { model = or_anth, system = "S", session_id = "sess-or0", messages = msgs }, function() end)
+            LLM:stream({ model = or_anth, system = "S", session_id = "sess-or0", messages = msgs }, function() end)
             -- 7. OpenRouter anthropic/* with "short": adds cache_control { type = "ephemeral" }
-            LLM:stream(nil, { model = or_anth, system = "S", session_id = "sess-or1", messages = msgs, cache_retention = "short" }, function() end)
+            LLM:stream({ model = or_anth, system = "S", session_id = "sess-or1", messages = msgs, cache_retention = "short" }, function() end)
             -- 8. OpenRouter anthropic/* with "long": adds cache_control { type = "ephemeral", ttl = "1h" }
-            LLM:stream(nil, { model = or_anth, system = "S", session_id = "sess-or2", messages = msgs, cache_retention = "long" }, function() end)
+            LLM:stream({ model = or_anth, system = "S", session_id = "sess-or2", messages = msgs, cache_retention = "long" }, function() end)
             -- 9. Custom-named OpenRouter provider gets Anthropic cache_control
-            LLM:stream(nil, { model = work_or, system = "S", session_id = "sess-wor1", messages = msgs, cache_retention = "long" }, function() end)
+            LLM:stream({ model = work_or, system = "S", session_id = "sess-wor1", messages = msgs, cache_retention = "long" }, function() end)
             -- 10. Custom-named OpenRouter provider with mixed-case host https://API.OpenRouter.ai gets Anthropic cache_control
-            local work_or_case = assert(LLM:resolve(nil, "work-openrouter-case/anthropic/claude-sonnet-4-5"))
+            local work_or_case = assert(LLM:resolve("work-openrouter-case/anthropic/claude-sonnet-4-5"))
             CAPTURED_CASE_BODY = nil
             local orig_req = mare.http.request
             mare.http.request = function(o)
@@ -610,7 +610,7 @@ async fn openai_compat_cache_retention_and_openrouter_anthropic() {
                 end
                 return orig_req(o)
             end
-            LLM:stream(nil, { model = work_or_case, system = "S", messages = msgs, cache_retention = "long" }, function() end)
+            LLM:stream({ model = work_or_case, system = "S", messages = msgs, cache_retention = "long" }, function() end)
             mare.http.request = orig_req
             "#,
         )
@@ -676,8 +676,8 @@ async fn invalid_cache_retention_is_rejected() {
             .lua()
             .load(
                 r#"
-            local m = assert(LLM:resolve(nil, "anthropic/claude-sonnet-5-5"))
-            return LLM:stream(nil, {
+            local m = assert(LLM:resolve("anthropic/claude-sonnet-5-5"))
+            return LLM:stream({
                 model = m,
                 system = "S",
                 messages = { { role = "user", content = { { type = "text", text = "hi" } } } },
@@ -737,10 +737,10 @@ async fn openai_responses_compact_omits_12h_ttl_with_long_retention() {
                 if orig_notify then pcall(orig_notify, msg, level) end
             end
 
-            local oa = assert(LLM:resolve(nil, "openai/gpt-6.1-terra"))
+            local oa = assert(LLM:resolve("openai/gpt-6.1-terra"))
             local msgs = { { role = "user", content = { { type = "text", text = "hi" } } } }
 
-            local res, err = LLM:compact_remote(nil, {
+            local res, err = LLM:compact_remote({
                 model = oa,
                 system = "S",
                 session_id = "sess-compact",
@@ -748,7 +748,7 @@ async fn openai_responses_compact_omits_12h_ttl_with_long_retention() {
             })
             assert(res, tostring(err))
 
-            LLM:stream(nil, {
+            LLM:stream({
                 model = oa,
                 system = "S",
                 session_id = "sess-stream",
@@ -847,13 +847,13 @@ async fn openai_host_compat_prompt_cache_key_honors_none_and_explicit_false() {
             end)
             local function go(ref, extra)
                 local req = {
-                    model = assert(LLM:resolve(nil, ref)),
+                    model = assert(LLM:resolve(ref)),
                     system = "S",
                     session_id = "sess-oai",
                     messages = { { role = "user", content = { { type = "text", text = "hi" } } } },
                 }
                 for k, v in pairs(extra or {}) do req[k] = v end
-                LLM:stream(nil, req, function() end)
+                LLM:stream(req, function() end)
             end
             go("custom_oai/gpt-4o")
             go("custom_oai/gpt-4o", { cache_retention = "none" })

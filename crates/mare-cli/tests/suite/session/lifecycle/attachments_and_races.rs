@@ -311,13 +311,17 @@ async fn yielding_agent_method_lookup_cannot_cross_publication_boundary() {
         wait_until(5, "target read", || { let h = h.clone(); async move { eval::<bool>(&h, "return READ_WAITING").await } }).await;
         exec(&h, r#"
             ORIGINAL_ADOPT = A.adopt_session
+            ORIGINAL_MT = getmetatable(A)
             A.adopt_session = nil
-            setmetatable(A, {__index = function(_, key)
+            setmetatable(A, setmetatable({__index = function(t, key)
                 if key == 'adopt_session' then mare.task.sleep(100); return ORIGINAL_ADOPT end
-            end})
+                local index = ORIGINAL_MT.__index
+                if type(index) == 'function' then return index(t, key) end
+                return index[key]
+            end}, {__index = ORIGINAL_MT}))
         "#).await;
         let (ok, err) = loading.await.unwrap();
-        exec(&h, "setmetatable(A, nil); A.adopt_session = ORIGINAL_ADOPT").await;
+        exec(&h, "setmetatable(A, ORIGINAL_MT); A.adopt_session = ORIGINAL_ADOPT").await;
         assert!(!ok && err.contains("yield"), "{err}");
         assert_eq!(eval::<String>(&h, "return S:info().id").await, id);
         assert_eq!(std::fs::read(target).unwrap(), original);

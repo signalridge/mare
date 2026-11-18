@@ -454,7 +454,7 @@ async fn rpc_request_build_hook_and_tap_handle_primary_and_fallback_requests() {
             lua.load(
                 r#"
                 SEEN_SYSTEMS = {}
-                rb_llm:register_provider(rb_ctx, {
+                rb_llm:register_provider({
                     name = "primary-probe",
                     is_configured = function() return true end,
                     models = { { id = "m", context_window = 100000, max_output = 4096 } },
@@ -463,7 +463,7 @@ async fn rpc_request_build_hook_and_tap_handle_primary_and_fallback_requests() {
                         error({ message = "quota exhausted", kind = "quota", retryable = false })
                     end,
                 })
-                rb_llm:register_provider(rb_ctx, {
+                rb_llm:register_provider({
                     name = "fallback-probe",
                     is_configured = function() return true end,
                     models = { { id = "m", context_window = 100000, max_output = 4096 } },
@@ -472,7 +472,7 @@ async fn rpc_request_build_hook_and_tap_handle_primary_and_fallback_requests() {
                         return { role = "assistant", stop_reason = "stop", content = { { type = "text", text = "ok-from-fallback" } } }
                     end,
                 })
-                rb_llm:set_model(nil, "primary-probe/m", { save = false })
+                rb_llm:set_model("primary-probe/m", { save = false })
                 "#,
             )
             .exec()

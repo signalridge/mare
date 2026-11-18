@@ -9,7 +9,7 @@ async fn probe_cancelled_tool_writer_requests(nested: bool) {
         expose(&h);
         h.prompt("seed", json!({})).await.unwrap();
         global(&h, "NESTED", nested);
-        let (queued_record, queued_child, running_closed, delivered_closed, attaching_closed): (i64, i64, bool, bool, bool) = eval(&h, r#"
+        let (queued_record, queued_child, running_closed, delivered_closed): (i64, i64, bool, bool) = eval(&h, r#"
             local open = mare.store.open
             local entered_tx, entered_rx = mare.task.channel()
             local release_tx, release_rx = mare.task.channel()
@@ -81,25 +81,9 @@ async fn probe_cancelled_tool_writer_requests(nested: bool) {
                 end
               end
             end
-            local attaching_tx, attaching_rx = channel()
-            local attaching = launch('attaching', function()
-              local caller = {on_dispose=function() attaching_tx:send(true); mare.task.sleep(10000) end}
-              return S:child(caller, {run_id='cancel', seq=4, label='attaching'})
-            end)
-            assert(mare.task.timeout(2000, function() attaching_rx:recv() end), 'caller registration did not start')
-            attaching:abort(); pcall(attaching.wait, attaching)
-            mare.task.sleep(50)
-            local attaching_closed = false
-            for _, c in ipairs(S:children('cancel')) do
-              if c.path:find('004%-attaching') then
-                for _, e in ipairs(mare.store.read(c.path)) do
-                  if e.type == 'state' and e.state == 'closed' then attaching_closed = true end
-                end
-              end
-            end
-            return #S:records('cancel-queued'), queued_child, running_closed, delivered_closed, attaching_closed
+            return #S:records('cancel-queued'), queued_child, running_closed, delivered_closed
         "#).await;
-        assert_eq!((queued_record, queued_child, running_closed, delivered_closed, attaching_closed), (0, 0, true, true, true));
+        assert_eq!((queued_record, queued_child, running_closed, delivered_closed), (0, 0, true, true));
         h.shutdown().await;
     }).await
 }

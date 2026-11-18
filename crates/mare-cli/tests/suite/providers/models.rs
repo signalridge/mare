@@ -868,18 +868,18 @@ async fn anthropic_models_discovery_rejects_error_and_non_array_data_and_preserv
         ): (bool, String, String, String, String, String, String, bool, bool) = eval(
             &h,
             r#"
-local out1 = LLM:refresh_catalog(nil, { name = "anthropic", force = true })
-local ok1 = type(out1.anthropic) == "number" and out1.anthropic >= 1 and LLM:resolve(nil, "anthropic/claude-cached-api") ~= nil
-local out2 = LLM:refresh_catalog(nil, { name = "anthropic", force = true })
-local out3 = LLM:refresh_catalog(nil, { name = "anthropic", force = true })
-local out4 = LLM:refresh_catalog(nil, { name = "anthropic", force = true })
-local out5 = LLM:refresh_catalog(nil, { name = "anthropic", force = true })
-local out6 = LLM:refresh_catalog(nil, { name = "anthropic", force = true })
-local out7 = LLM:refresh_catalog(nil, { name = "anthropic", force = true })
-local r = LLM:resolve(nil, "anthropic/claude-cached-api")
-local r_top = LLM:resolve(nil, "anthropic/claude-top-err")
-local r_elem = LLM:resolve(nil, "anthropic/claude-elem-ok")
-local r_null = LLM:resolve(nil, "anthropic/claude-after-null")
+local out1 = LLM:refresh_catalog({ name = "anthropic", force = true })
+local ok1 = type(out1.anthropic) == "number" and out1.anthropic >= 1 and LLM:resolve("anthropic/claude-cached-api") ~= nil
+local out2 = LLM:refresh_catalog({ name = "anthropic", force = true })
+local out3 = LLM:refresh_catalog({ name = "anthropic", force = true })
+local out4 = LLM:refresh_catalog({ name = "anthropic", force = true })
+local out5 = LLM:refresh_catalog({ name = "anthropic", force = true })
+local out6 = LLM:refresh_catalog({ name = "anthropic", force = true })
+local out7 = LLM:refresh_catalog({ name = "anthropic", force = true })
+local r = LLM:resolve("anthropic/claude-cached-api")
+local r_top = LLM:resolve("anthropic/claude-top-err")
+local r_elem = LLM:resolve("anthropic/claude-elem-ok")
+local r_null = LLM:resolve("anthropic/claude-after-null")
 return ok1,
   tostring(out2.anthropic),
   tostring(out3.anthropic),
@@ -996,15 +996,15 @@ async fn catalog_input_modalities_derive_image_capability_and_respect_overrides(
         ) = eval(
             &h,
             r#"
-local out = LLM:refresh_catalog(nil, { name = "localcompat", force = true })
+local out = LLM:refresh_catalog({ name = "localcompat", force = true })
 assert(type(out.localcompat) == "number" and out.localcompat >= 3, "expected listed models, got: " .. tostring(out.localcompat))
 
-local d_text = LLM:get_model(nil, "localcompat/text-only")
-local d_vision = LLM:get_model(nil, "localcompat/vision-model")
-local d_unknown = LLM:get_model(nil, "localcompat/unknown-model")
-local r_unknown = assert(LLM:resolve(nil, "localcompat/unknown-model"))
-local d_ov_text = LLM:get_model(nil, "localcompat/overridden-text")
-local d_ov_vision = LLM:get_model(nil, "localcompat/overridden-vision")
+local d_text = LLM:get_model("localcompat/text-only")
+local d_vision = LLM:get_model("localcompat/vision-model")
+local d_unknown = LLM:get_model("localcompat/unknown-model")
+local r_unknown = assert(LLM:resolve("localcompat/unknown-model"))
+local d_ov_text = LLM:get_model("localcompat/overridden-text")
+local d_ov_vision = LLM:get_model("localcompat/overridden-vision")
 
 local history = {
   { role = "user", content = { { type = "text", text = "look" }, { type = "image", data = "AAAA", mime = "image/png", path = "/tmp/shot.png" } } },
@@ -1013,7 +1013,7 @@ local history = {
   { role = "tool_result", tool_call_id = "call_1", tool_name = "read", content = {
       { type = "image", data = "AAAA", mime = "image/png", path = "/tmp/tool.png" } } },
 }
-local converted = LLM:transform_messages(nil, history, { id = "raw", provider = "localcompat", input = { "text" } })
+local converted = LLM:transform_messages(history, { id = "raw", provider = "localcompat", input = { "text" } })
 local raw_has_image = false
 for _, m in ipairs(converted) do
   for _, b in ipairs(m.content or {}) do
@@ -1023,11 +1023,11 @@ for _, m in ipairs(converted) do
   end
 end
 
-local m_text = assert(LLM:resolve(nil, "localcompat/text-only"))
-LLM:stream(nil, { model = m_text, messages = history }, function() end)
+local m_text = assert(LLM:resolve("localcompat/text-only"))
+LLM:stream({ model = m_text, messages = history }, function() end)
 
-local m_ov = assert(LLM:resolve(nil, "localcompat/overridden-text"))
-LLM:stream(nil, { model = m_ov, messages = history }, function() end)
+local m_ov = assert(LLM:resolve("localcompat/overridden-text"))
+LLM:stream({ model = m_ov, messages = history }, function() end)
 
 return d_text.images, d_vision.images, d_unknown.images, r_unknown.images == nil, d_ov_text.images, d_ov_vision.images, not raw_has_image
 "#,
@@ -1087,7 +1087,7 @@ async fn catalog_listed_images_false_is_preserved_over_input_modalities() {
         ) = eval(
             &h,
             r#"
-LLM:register_provider({ on_dispose = function() end }, {
+LLM:register_provider({
   name = "listed-images-test",
   is_configured = function() return true end,
   list_models = function()
@@ -1101,11 +1101,11 @@ LLM:register_provider({ on_dispose = function() end }, {
     }
   end,
 })
-local out = LLM:refresh_catalog(nil, { name = "listed-images-test", force = true })
+local out = LLM:refresh_catalog({ name = "listed-images-test", force = true })
 assert(out["listed-images-test"] == 1, "expected 1 listed model, got: " .. tostring(out["listed-images-test"]))
 
-local d = LLM:get_model(nil, "listed-images-test/vision-disabled")
-local r = assert(LLM:resolve(nil, "listed-images-test/vision-disabled"))
+local d = LLM:get_model("listed-images-test/vision-disabled")
+local r = assert(LLM:resolve("listed-images-test/vision-disabled"))
 
 local history = {
   { role = "user", content = { { type = "text", text = "look" }, { type = "image", data = "AAAA", mime = "image/png", path = "/tmp/shot.png" } } },
@@ -1114,7 +1114,7 @@ local history = {
   { role = "tool_result", tool_call_id = "call_1", tool_name = "read", content = {
       { type = "image", data = "AAAA", mime = "image/png", path = "/tmp/tool.png" } } },
 }
-local converted = LLM:transform_messages(nil, history, r)
+local converted = LLM:transform_messages(history, r)
 local has_image, has_attachment = false, false
 for _, m in ipairs(converted) do
   for _, b in ipairs(m.content or {}) do

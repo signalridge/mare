@@ -81,20 +81,32 @@ fn order_of(owners: &[String], wanted: &[&str]) -> Vec<String> {
     owners.iter().filter(|o| wanted.contains(&o.as_str())).cloned().collect()
 }
 
+/// Whether `seen` lists its owners in `order`'s order (each at most once; absent ones allowed).
+fn in_order(seen: &[String], order: &[&str]) -> bool {
+    let pos: Vec<usize> = seen.iter().filter_map(|o| order.iter().position(|w| w == o)).collect();
+    pos.len() == seen.len() && pos.windows(2).all(|w| w[0] < w[1])
+}
+
 /// The ordered chains the old engine kept by numeric priority (priority-sites.md) keep that order on
-/// the bus until CK-3 moves them to their owners' ordered registrations: request/prepare and the
-/// request/ready voters llm → mcp → context (after the host's vote), input/submit commands →
-/// shell-mode, key/interrupt review and shell-mode before compact.
+/// the bus until CK-3 moves them to their owners' ordered registrations: request/ready voters
+/// llm → mcp → context (after the host's vote), input/submit commands → shell-mode, key/interrupt
+/// review and shell-mode before compact. Readiness preparation is llm's ordered chain
+/// (llm:readiness, READY_ORDER) and no longer an event of llm's: what is still on request/prepare
+/// and request/ready keeps the old order until it moves to the chain too.
 #[tokio::test]
 async fn the_old_engines_ordered_chains_keep_their_order_on_the_bus() {
     local(async {
         let env = TestEnv::new().await;
         let h = env.host().faux(serde_json::json!([])).build().await;
         let owners = |e: &str| h.kernel.listener_owners(e);
-        assert_eq!(order_of(&owners("request/prepare"), &["llm", "mcp", "context"]), ["llm", "mcp", "context"]);
+        let prepare = order_of(&owners("request/prepare"), &["llm", "mcp", "context"]);
+        assert!(!prepare.iter().any(|o| o == "llm"), "llm prepares through its chain: {prepare:?}");
+        assert!(in_order(&prepare, &["mcp", "context"]), "{prepare:?}");
         let ready = owners("request/ready");
         assert_eq!(ready.first().map(String::as_str), Some("<root>"), "the host's vote first: {ready:?}");
-        assert_eq!(order_of(&ready, &["llm", "mcp", "context"]), ["llm", "mcp", "context"]);
+        let voters = order_of(&ready, &["llm", "mcp", "context"]);
+        assert_eq!(voters.first().map(String::as_str), Some("llm"), "{ready:?}");
+        assert!(in_order(&voters, &["llm", "mcp", "context"]), "{ready:?}");
         assert_eq!(order_of(&owners("input/submit"), &["commands", "shell-mode"]), ["commands", "shell-mode"]);
         let interrupt = order_of(&owners("key/interrupt"), &["review", "shell-mode", "compact"]);
         assert_eq!(interrupt.len(), 3, "{interrupt:?}");

@@ -50,7 +50,7 @@ async fn a_tool_constraint_narrows_every_provider_attempt_until_removed() {
             &h,
             r#"
             local infos = {}
-            local remove = LLM:constrain_tools(nil, function(info)
+            local remove = LLM:constrain_tools(function(info)
                 infos[#infos + 1] = info.purpose
                 return { "read", "no-such-tool" }
             end)
@@ -104,7 +104,7 @@ async fn a_retried_request_declares_what_its_binding_allows() {
             &h,
             r#"
             local calls = 0
-            LLM:constrain_tools(nil, function()
+            LLM:constrain_tools(function()
                 calls = calls + 1
                 -- the first application allows two tools; a later one would allow only one
                 return calls == 1 and { "read", "bash" } or { "read" }

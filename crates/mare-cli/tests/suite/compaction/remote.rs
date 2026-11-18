@@ -47,7 +47,7 @@ async fn remote_with_image(supported: bool) -> (bool, String, String) {
              L.supports_remote_compact = function() return true end
            end
            local called, sent = false, nil
-           L.compact_remote = function(_, _, req)
+           L.compact_remote = function(_, req)
              called, sent = true, mare.json.encode(req.messages)
              return nil, "server down", "server"
            end

@@ -247,7 +247,7 @@ async fn inputs_lock_cancel_race_does_not_leak_lock_token() {
             for _, order in ipairs({ "cancel_first", "release_first" }) do
                 block_commit = true
                 local holder = mare.task.spawn(function()
-                    A:follow_up(nil, "holder-" .. order)
+                    A:follow_up("holder-" .. order)
                 end)
                 assert(entered_rx:recv() == true)
                 block_commit = false
@@ -259,7 +259,7 @@ async fn inputs_lock_cancel_race_does_not_leak_lock_token() {
                 local racer = mare.task.spawn(function()
                     racer_started_tx:send(true)
                     racer_ok, racer_err = pcall(function()
-                        A:follow_up(nil, "racer-" .. order, { cancel = tok })
+                        A:follow_up("racer-" .. order, { cancel = tok })
                     end)
                     racer_done = true
                 end)
@@ -287,7 +287,7 @@ async fn inputs_lock_cancel_race_does_not_leak_lock_token() {
 
                 -- Subsequent queue mutation must still acquire the lock without deadlocking.
                 local after_ok = mare.task.timeout(1000, function()
-                    A:follow_up(nil, "after-" .. order)
+                    A:follow_up("after-" .. order)
                 end)
                 assert(after_ok, "inputs lock token leaked after cancel race: " .. order)
 

@@ -304,11 +304,11 @@ async fn spi_setters_need_the_public_operation_and_share_its_constraints() {
             &host,
             r#"
             local select = L.select_model
-            L.select_model = function(self, caller, ref, opts)
+            L.select_model = function(self, ref, opts)
                 if ref == 'faux/echo2' then
                     error({ code = 'llm.model_unavailable', message = 'model refused by the provider' }, 0)
                 end
-                return select(self, caller, ref, opts)
+                return select(self, ref, opts)
             end
             local ok, err = pcall(P.set_model, P, 'faux/echo2', {save = false})
             assert(not ok and tostring(err):find('refused by the provider', 1, true), tostring(err))
@@ -382,7 +382,7 @@ async fn session_restoration_needs_the_model_operations_and_changes_nothing_when
             std::rc::Rc::new(|_, method, access| access == "peer" && !method.starts_with("set_"));
         let run = host
             .lua()
-            .load("local ok, err = pcall(S.load, S, nil, TARGET); return ok, type(err) == 'table' and tostring(err.code) or tostring(err)")
+            .load("local ok, err = pcall(S.load, S, TARGET); return ok, type(err) == 'table' and tostring(err.code) or tostring(err)")
             .into_function()
             .unwrap();
         let (ok, code): (bool, String) = mare_shared::authority::scope(deny.clone(), run.call_async(())).await.unwrap();
@@ -452,12 +452,12 @@ async fn one_validation_point_refuses_a_model_on_the_setter_restoration_and_tree
             assert(not ok and type(err) == 'table' and err.code == 'llm.unknown_model', tostring(err))
             assert(P:current().ref == 'faux/echo', 'the setter changed the model')
             -- session restoration
-            assert(S:load(nil, TARGET))
+            assert(S:load(TARGET))
             assert(refused_notes() == 1, 'restoration did not refuse through select_model: ' .. table.concat(NOTES, ' ; '))
             assert(P:current().ref == 'faux/echo', 'restoration went around the check')
             -- tree navigation: the leaf moves, the refused model does not come with it
-            assert(S:load(nil, TREE))
-            local ok3, err3 = pcall(S.set_leaf, S, nil, 'm2')
+            assert(S:load(TREE))
+            local ok3, err3 = pcall(S.set_leaf, S, 'm2')
             assert(ok3, 'set_leaf failed: ' .. tostring(err3))
             assert(refused_notes() == 2, 'tree navigation did not refuse through select_model: ' .. table.concat(NOTES, ' ; '))
             assert(P:current().ref == 'faux/echo', 'tree navigation went around the check')

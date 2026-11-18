@@ -276,7 +276,7 @@ async fn replacement_session_setter_restores_saved_read_and_auto_presets() {
                 &h,
                 r#"
                 local host_set = mare.proc.sandbox.set_current
-                S.set_sandbox_mode = function(_, _, spec) return host_set(spec) end
+                S.set_sandbox_mode = function(_, spec) return host_set(spec) end
                 local ok, err = pcall(S.load, S, TARGET)
                 local current = mare.proc.sandbox.current()
                 return ok, tostring(err), current and current.level or '', P:preset()

@@ -238,17 +238,17 @@ async fn opencode_gemini_compat_thought_signature_is_replayed() {
         let _: mlua::Value = eval(
             &h,
             r#"
-local m = assert(LLM:resolve(nil, "deepseek/deepseek-chat"))
+local m = assert(LLM:resolve("deepseek/deepseek-chat"))
 local tools = { { name = "get_weather", description = "Get weather", parameters = { type = "object", properties = { city = { type = "string" } } } } }
 local user = { role = "user", content = { { type = "text", text = "What is the weather in Paris and in Tokyo?" } } }
-local m1 = LLM:stream(nil, { model = m, tools = tools, messages = { user } }, function() end)
+local m1 = LLM:stream({ model = m, tools = tools, messages = { user } }, function() end)
 local history = { user, m1 }
 for _, b in ipairs(m1.content) do
   if b.type == "tool_call" then
     history[#history + 1] = { role = "tool_result", tool_call_id = b.id, tool_name = b.name, content = { { type = "text", text = "{}" } } }
   end
 end
-return LLM:stream(nil, { model = m, tools = tools, messages = history }, function() end)
+return LLM:stream({ model = m, tools = tools, messages = history }, function() end)
 "#,
         )
         .await;

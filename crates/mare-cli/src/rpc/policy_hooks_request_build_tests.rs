@@ -114,7 +114,7 @@ async fn rpc_request_build_preserves_model_functional_rules_and_streams_events()
                 .load(
                     r#"
                     SEEN = {}
-                    rb_llm:register_provider(rb_ctx, {
+                    rb_llm:register_provider({
                         name = "primary",
                         is_configured = function() return true end,
                         models = { {
@@ -148,7 +148,7 @@ async fn rpc_request_build_preserves_model_functional_rules_and_streams_events()
                             error({ message = "quota exhausted", kind = "quota", retryable = false })
                         end,
                     })
-                    rb_llm:register_provider(rb_ctx, {
+                    rb_llm:register_provider({
                         name = "fallback",
                         is_configured = function() return true end,
                         models = { {
@@ -162,7 +162,7 @@ async fn rpc_request_build_preserves_model_functional_rules_and_streams_events()
                             return { role = "assistant", stop_reason = "stop", content = { { type = "text", text = "ok" } } }
                         end,
                     })
-                    rb_llm:set_model(nil, "primary/m", { save = false })
+                    rb_llm:set_model("primary/m", { save = false })
                     "#,
                 )
                 .exec()
@@ -232,7 +232,7 @@ async fn rpc_request_build_conversion_failure_stops_primary_and_fallback_request
                         r#"
                         SENT = {}
                         for _, name in ipairs({ "primary", "fallback" }) do
-                            rb_llm:register_provider(rb_ctx, {
+                            rb_llm:register_provider({
                                 name = name,
                                 is_configured = function() return true end,
                                 models = { { id = "m", context_window = 100000, max_output = 4096 } },
@@ -251,7 +251,7 @@ async fn rpc_request_build_conversion_failure_stops_primary_and_fallback_request
                             end
                             return req
                         end, { priority = 20000 })
-                        rb_llm:set_model(nil, "primary/m", { save = false })
+                        rb_llm:set_model("primary/m", { save = false })
                         "#,
                     )
                     .exec()
@@ -296,7 +296,7 @@ async fn peer_deep_output_schema_stops_request_build_without_provider_requests()
                     r#"
                     SENT = {}
                     for _, name in ipairs({ "primary", "fallback" }) do
-                        rb_llm:register_provider(rb_ctx, {
+                        rb_llm:register_provider({
                             name = name,
                             is_configured = function() return true end,
                             models = { { id = "m", context_window = 100000, max_output = 4096 } },
@@ -306,7 +306,7 @@ async fn peer_deep_output_schema_stops_request_build_without_provider_requests()
                             end,
                         })
                     end
-                    rb_llm:set_model(nil, "primary/m", { save = false })
+                    rb_llm:set_model("primary/m", { save = false })
                     "#,
                 )
                 .exec()
@@ -449,7 +449,7 @@ async fn rpc_policy_vote_allows_a_request_whose_model_rules_hold_functions() {
             host.lua()
                 .load(
                     r#"
-                    rb_llm:register_provider(rb_ctx, {
+                    rb_llm:register_provider({
                         name = "primary",
                         is_configured = function() return true end,
                         models = { { id = "m", context_window = 100000, max_output = 4096,
@@ -458,7 +458,7 @@ async fn rpc_policy_vote_allows_a_request_whose_model_rules_hold_functions() {
                             return { role = "assistant", stop_reason = "stop", content = { { type = "text", text = "sent" } } }
                         end,
                     })
-                    rb_llm:set_model(nil, "primary/m", { save = false })
+                    rb_llm:set_model("primary/m", { save = false })
                     "#,
                 )
                 .exec()
@@ -518,7 +518,7 @@ async fn rpc_policy_voter_on_request_ready_is_asked_and_its_deny_stops_the_turn(
             host.lua()
                 .load(
                     r#"
-                    rb_llm:register_provider(rb_ctx, {
+                    rb_llm:register_provider({
                         name = "primary",
                         is_configured = function() return true end,
                         models = { { id = "m", context_window = 100000, max_output = 4096 } },
@@ -527,7 +527,7 @@ async fn rpc_policy_voter_on_request_ready_is_asked_and_its_deny_stops_the_turn(
                             return { role = "assistant", stop_reason = "stop", content = { { type = "text", text = "sent" } } }
                         end,
                     })
-                    rb_llm:set_model(nil, "primary/m", { save = false })
+                    rb_llm:set_model("primary/m", { save = false })
                     "#,
                 )
                 .exec()

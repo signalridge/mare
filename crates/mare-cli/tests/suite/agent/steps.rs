@@ -467,14 +467,14 @@ async fn terminate_tool_preserves_stopping_and_follow_up_across_step_ready() {
                     return { message = "stopping-continue" }
                 end
             end)
-            local res1 = A:prompt(C, "run-1")
-            local msgs1 = A:messages(C)
+            local res1 = A:prompt("run-1")
+            local msgs1 = A:messages()
 
             local queued_once = false
             C:on("request/build", function(req)
                 if not queued_once then
                     queued_once = true
-                    A:follow_up(nil, "follow-after-terminate")
+                    A:follow_up("follow-after-terminate")
                 end
                 return req
             end)
@@ -486,9 +486,9 @@ async fn terminate_tool_preserves_stopping_and_follow_up_across_step_ready() {
                 end
                 return { decision = "allow" }
             end)
-            local res2 = A:prompt(C, "run-2")
-            local q2 = A:queued(nil).follow
-            local msgs2 = A:messages(C)
+            local res2 = A:prompt("run-2")
+            local q2 = A:queued().follow
+            local msgs2 = A:messages()
             return mare.json.encode({
                 res1_text = res1.text,
                 msgs1 = msgs1,

@@ -88,8 +88,8 @@ async fn session_reload_during_persistence_never_moves_an_old_message() {
         .await;
         h.kernel.reload(Some("session")).await.unwrap();
         global(&h, "NEW_S", h.service_table("session").unwrap());
-        exec(&h, "assert(NEW_S:record(nil, 'probe', {}, {persist=true})); RELEASE_PERSIST = true").await;
-        let new_path: String = eval(&h, "return NEW_S:info(nil).path").await;
+        exec(&h, "assert(NEW_S:record('probe', {}, {persist=true})); RELEASE_PERSIST = true").await;
+        let new_path: String = eval(&h, "return NEW_S:info().path").await;
         let (ok, error) = writing.await.unwrap();
         assert!(!ok && error.contains("session changed"), "{error}");
         assert!(!std::fs::read_to_string(&old_path).unwrap().contains("OLD-LATE"));

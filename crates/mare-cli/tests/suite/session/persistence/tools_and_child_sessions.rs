@@ -84,15 +84,6 @@ async fn child_session_from_tool_uses_the_host_writer_without_escaping_sandbox()
                 end })
                 local saved = S:record(bad_kind, {})
                 assert(saved == nil, "record kind must not carry executable metamethods")
-                local caller_tried = false
-                local caller = setmetatable({}, { __index = function()
-                  caller_tried = true
-                  pcall(mare.fs.write, CWD .. "/escaped", "bad")
-                  return function() end
-                end })
-                local other = assert(S:child(caller, { run_id = "safe", seq = 2, label = "caller" }))
-                other.close()
-                assert(caller_tried, "the sandboxed caller metamethod was exercised")
                 return tostring(traversal)
               end })"#,
         )
@@ -102,7 +93,6 @@ async fn child_session_from_tool_uses_the_host_writer_without_escaping_sandbox()
         let contents = std::fs::read_to_string(path).unwrap();
         assert!(contents.contains("child record") && contents.contains("closed"), "{contents}");
         assert!(results.contains("false"), "traversal should be refused: {results}");
-        assert!(!env.cwd.join("escaped").exists(), "a caller metamethod ran without the tool sandbox");
         assert!(!env.cwd.join("escaped-kind").exists(), "a record kind metamethod escaped the tool sandbox");
         h.shutdown().await;
     })

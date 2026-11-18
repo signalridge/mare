@@ -473,8 +473,8 @@ async fn persist_failure_in_on_attempt_stops_without_retrying() {
         let v_false: mlua::Value = eval(
             &h,
             r#"
-local m = assert(LLM:resolve(nil, "google/gemini-2.5-pro"))
-return LLM:stream(nil, {
+local m = assert(LLM:resolve("google/gemini-2.5-pro"))
+return LLM:stream({
     model = m,
     messages = { { role = "user", content = { { type = "text", text = "hi" } } } },
     on_attempt = function() return false end,
@@ -490,8 +490,8 @@ return LLM:stream(nil, {
         let v_err: mlua::Value = eval(
             &h,
             r#"
-local m = assert(LLM:resolve(nil, "deepseek/deepseek-reasoner"))
-return LLM:stream(nil, {
+local m = assert(LLM:resolve("deepseek/deepseek-reasoner"))
+return LLM:stream({
     model = m,
     messages = { { role = "user", content = { { type = "text", text = "hi" } } } },
     on_attempt = function() error("disk full") end,
@@ -593,7 +593,7 @@ async fn prepare_backoff_sequence_and_budget_are_pinned_with_paused_time() {
             &h,
             r#"
 mare.fs.write(mare.paths.auth, mare.json.encode({ ["openai-codex"] = { type = "oauth", access = "old", refresh = "r1", expires = 0, account_id = "acct" } }), { mode = 384 })
-local ok = LLM:prepare(nil, assert(LLM:resolve(nil, "openai/gpt-6.1-terra")))
+local ok = LLM:prepare(assert(LLM:resolve("openai/gpt-6.1-terra")))
 return ok == true
 "#,
         )
@@ -616,7 +616,7 @@ return ok == true
             &h,
             r#"
 mare.fs.write(mare.paths.auth, mare.json.encode({ ["openai-codex"] = { type = "oauth", access = "old", refresh = "r1", expires = 0, account_id = "acct" } }), { mode = 384 })
-local ok = LLM:prepare(nil, assert(LLM:resolve(nil, "openai/gpt-6.1-terra")))
+local ok = LLM:prepare(assert(LLM:resolve("openai/gpt-6.1-terra")))
 return ok == true
 "#,
         )

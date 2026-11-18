@@ -192,9 +192,16 @@ async fn abort_cancels_active_token_even_when_queue_clear_is_refused() {
         let h = env.host().build().await;
         let result: (bool, bool, i64) = eval(&h, r#"
             local state={steer={},follow={{id='pending',text='keep'}},token=mare.task.token()}
+            -- the internal agent table, before agent.service_events publishes it (CK-3: mare_lib.service)
             local service
-            local ctx={on=function() end,on_local=function() end,on_dispose=function() end,with_service=function() end,provide=function(_,_,s) service=s end}
-            require('agent.service')({ctx=ctx,cfg={},A=state,persist={},inputs={mutate=function() error('disk failure') end},loop={}})
+            local loaded=package.loaded
+            local events,session=loaded['agent.service_events'],loaded['agent.service_session']
+            loaded['agent.service_events']=function(d) service=d.agent end
+            loaded['agent.service_session']=function() end
+            local ctx={on=function() end,on_local=function() end,on_dispose=function() end,with_service=function() end,inject=function() end}
+            local built,err=pcall(require('agent.service'),{ctx=ctx,cfg={},A=state,persist={},inputs={mutate=function() error('disk failure') end},loop={}})
+            loaded['agent.service_events'],loaded['agent.service_session']=events,session
+            assert(built,err)
             local ok=pcall(service.abort,service,nil)
             return ok,state.token:is_cancelled(),#state.follow
         "#).await;
@@ -226,10 +233,10 @@ async fn concurrent_inbox_acceptance_is_ordered_and_broadcast_to_all_observers()
             local notifications=0
             C:on('agent/queue',function() notifications=notifications+1; return true end,{priority=1000})
             C:on('agent/queue',function() notifications=notifications+1 end,{priority=-1000})
-            local a=mare.task.spawn(function() done_tx:send(pcall(A.follow_up,A,nil,'A')) end)
+            local a=mare.task.spawn(function() done_tx:send(pcall(A.follow_up, A, 'A')) end)
             entered_rx:recv()
             local started_tx,started_rx=mare.task.channel()
-            local b=mare.task.spawn(function() started_tx:send(true); done_tx:send(pcall(A.follow_up,A,nil,'B')) end)
+            local b=mare.task.spawn(function() started_tx:send(true); done_tx:send(pcall(A.follow_up, A, 'B')) end)
             started_rx:recv()
             release_tx:send(true)
             local first,second=done_rx:recv(),done_rx:recv()
@@ -378,7 +385,7 @@ async fn steering_waiting_at_commit_cannot_cross_into_a_new_turn() {
             local old=mare.task.spawn(function() A:prompt('old turn') end)
             first_rx:recv()
             local reply_tx,reply_rx=mare.task.channel()
-            local steering=mare.task.spawn(function() reply_tx:send(table.pack(pcall(A.steer,A,nil,'old-turn-only input'))) end)
+            local steering=mare.task.spawn(function() reply_tx:send(table.pack(pcall(A.steer, A, 'old-turn-only input'))) end)
             queue_rx:recv()
             A:abort({keep_inbox=true})
             release1:send(true)
@@ -415,7 +422,7 @@ async fn malformed_attachment_marker_identity_is_rejected_before_queue_acceptanc
                 {{text='[Image #99]',offset=0}},
                 {},
             }) do
-                local ok=pcall(A.follow_up,A,nil,'[Image #1]',{images={{type='image',mime='image/png',data='AQID'}},image_markers=markers})
+                local ok=pcall(A.follow_up,A,'[Image #1]',{images={{type='image',mime='image/png',data='AQID'}},image_markers=markers})
                 assert(not ok,'malformed marker identity must not be accepted')
                 rejected=rejected+1
             end

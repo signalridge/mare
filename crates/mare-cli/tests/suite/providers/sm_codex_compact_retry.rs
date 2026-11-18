@@ -308,7 +308,7 @@ async fn remote_compact_trims_trailing_tool_outputs_to_window() {
         global(&h, "K", h.service_table("compact").unwrap());
         exec(
             &h,
-            r#"A:set_messages(nil, {
+            r#"A:set_messages({
                 { role = "user", content = { { type = "text", text = "first user" } } },
                 { role = "assistant", content = { { type = "tool_call", id = "retained-call", name = "bash", arguments = { cmd = "ls" } } } },
                 { role = "tool_result", tool_call_id = "retained-call", content = { { type = "text", text = "retained tool output" } } },
@@ -386,7 +386,7 @@ async fn manual_compact_retries_after_server_context_window_error() {
         global(&h, "K", h.service_table("compact").unwrap());
         exec(
             &h,
-            r#"A:set_messages(nil, {
+            r#"A:set_messages({
                 { role = "user", content = { { type = "text", text = "OLD-TURN-1" } } },
                 { role = "assistant", content = { { type = "text", text = "OLD-REPLY-1 " .. string.rep("detail ", 100) } } },
                 { role = "user", content = { { type = "text", text = "MID-TURN-2" } } },
@@ -397,7 +397,7 @@ async fn manual_compact_retries_after_server_context_window_error() {
         )
         .await;
         let (ok, err, summary): (bool, String, String) =
-            eval(&h, "local ok, err = K:run(); return ok == true, tostring(err), mare.json.encode(A:messages(nil))").await;
+            eval(&h, "local ok, err = K:run(); return ok == true, tostring(err), mare.json.encode(A:messages())").await;
         assert!(ok, "compaction should recover after dropping oldest unit: {err}");
         assert!(summary.contains("COMPACT_OK"), "{summary}");
         h.shutdown().await;
@@ -437,7 +437,7 @@ async fn manual_compact_server_error_retries_then_preserves_history() {
         global(&h, "K", h.service_table("compact").unwrap());
         exec(
             &h,
-            r#"A:set_messages(nil, {
+            r#"A:set_messages({
                 { role = "user", content = { { type = "text", text = "KEEP-ME-USER" } } },
                 { role = "assistant", content = { { type = "text", text = "KEEP-ME-ASSISTANT " .. string.rep("detail ", 500) } } },
                 { role = "user", content = { { type = "text", text = "KEEP-ME-USER-2" } } },
@@ -446,7 +446,7 @@ async fn manual_compact_server_error_retries_then_preserves_history() {
         )
         .await;
         let (ok, msgs): (bool, String) =
-            eval(&h, "local ok = K:run(); return ok == true, mare.json.encode(A:messages(nil))").await;
+            eval(&h, "local ok = K:run(); return ok == true, mare.json.encode(A:messages())").await;
         assert!(!ok, "compaction should fail after retries are exhausted");
         assert!(msgs.contains("KEEP-ME-USER") && msgs.contains("KEEP-ME-ASSISTANT"), "history must be preserved: {msgs}");
         h.shutdown().await;
@@ -489,7 +489,7 @@ async fn manual_compact_non_retryable_invalid_request_does_not_retry() {
         global(&h, "K", h.service_table("compact").unwrap());
         exec(
             &h,
-            r#"A:set_messages(nil, {
+            r#"A:set_messages({
                 { role = "user", content = { { type = "text", text = "USER-1" } } },
                 { role = "assistant", content = { { type = "text", text = "ASSISTANT-1 " .. string.rep("detail ", 500) } } },
                 { role = "user", content = { { type = "text", text = "USER-2" } } },
@@ -498,7 +498,7 @@ async fn manual_compact_non_retryable_invalid_request_does_not_retry() {
         )
         .await;
         let (ok, msgs): (bool, String) =
-            eval(&h, "local ok = K:run(); return ok == true, mare.json.encode(A:messages(nil))").await;
+            eval(&h, "local ok = K:run(); return ok == true, mare.json.encode(A:messages())").await;
         assert!(!ok);
         assert!(msgs.contains("USER-1") && msgs.contains("ASSISTANT-1"), "{msgs}");
         h.shutdown().await;

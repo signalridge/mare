@@ -531,7 +531,7 @@ async fn pi_anthropic_empty_thinking_signature_dropped_on_cross_provider_handoff
         let res = eval::<mlua::Value>(
             &h,
             r#"
-            local m = assert(LLM:resolve(nil, "anthropic/claude-sonnet-5-5"))
+            local m = assert(LLM:resolve("anthropic/claude-sonnet-5-5"))
             local history = {
                 { role = "user", content = { { type = "text", text = "hi" } } },
                 {
@@ -544,7 +544,7 @@ async fn pi_anthropic_empty_thinking_signature_dropped_on_cross_provider_handoff
                 },
                 { role = "user", content = { { type = "text", text = "continue" } } },
             }
-            return LLM:stream(nil, { model = m, messages = history }, function() end)
+            return LLM:stream({ model = m, messages = history }, function() end)
             "#,
         )
         .await;
