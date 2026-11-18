@@ -66,13 +66,16 @@ return function(prims)
 		assert(type(name) == "string", "mare.Service needs the service name")
 		local handle = prims.contracts.admit(name, self, options)
 		local owner = prims.owner.current()
+		-- a name-only contract's methods get the session barrier only: no typed guard and no owner
+		-- switch (they run in their caller's context, as they did before they were wrapped)
+		local switch = prims.contracts.full(handle) and owner or nil
 		for _, method in ipairs(prims.contracts.methods(handle)) do
 			local impl = self[method]
 			if type(impl) == "function" then
 				rawset(
 					self,
 					method,
-					(guarded(prims.contracts.method_guard(handle, method) or {}, owner, impl, method, name))
+					(guarded(prims.contracts.method_guard(handle, method) or {}, switch, impl, method, name))
 				)
 			end
 		end

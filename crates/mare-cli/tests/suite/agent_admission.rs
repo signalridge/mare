@@ -271,7 +271,13 @@ async fn idle_admission_refuses_readonly_and_poisoned_sessions() {
             S:new()
             local i = S:info()
             mare.task.fail_session("disk full")
-            return mare.json.encode(A:try_prompt("after poison", {session_id=i.id, generation=i.generation}))
+            -- refused at the published agent's call boundary (raised, the barrier's error) or by
+            -- the admission itself (status rejected): either way the provider does not run
+            local ok, res = pcall(A.try_prompt, A, "after poison", {session_id=i.id, generation=i.generation})
+            if not ok then
+                res = { status = "rejected", error = tostring(res) }
+            end
+            return mare.json.encode(res)
         "#,
         )
         .await;

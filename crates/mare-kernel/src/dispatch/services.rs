@@ -21,8 +21,13 @@ impl Admitted {
         self.contract.full
     }
 
-    /// The methods the contract declares for Lua callers (lua, spi, both; not remote-only).
+    /// The methods the contract declares for Lua callers (lua, spi, both; not remote-only). A
+    /// name-only contract's methods are all Lua methods: mare.Service wraps them with the session
+    /// barrier only (no typed guard, no owner switch).
     pub(crate) fn lua_methods(&self) -> Vec<String> {
+        if !self.contract.full {
+            return self.contract.required.iter().chain(&self.contract.optional).cloned().collect();
+        }
         self.contract
             .methods
             .iter()

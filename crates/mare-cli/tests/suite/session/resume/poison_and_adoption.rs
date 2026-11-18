@@ -19,9 +19,9 @@ async fn completion_notification_failure_still_delivers_commit_events() {
             &h,
             r#"
             EVENTS = {}
-            C:on('agent/messages-replaced', function() EVENTS[#EVENTS + 1] = 'messages' end)
-            C:on('session/changed', function(e) if e.reason == 'resume' then EVENTS[#EVENTS + 1] = 'changed' end end)
-            C:on('session/loaded', function() EVENTS[#EVENTS + 1] = 'loaded' end)
+            C.cordis:on('agent/messages-replaced', function() EVENTS[#EVENTS + 1] = 'messages' end)
+            C.cordis:on('session/changed', function(e) if e.reason == 'resume' then EVENTS[#EVENTS + 1] = 'changed' end end)
+            C.cordis:on('session/loaded', function() EVENTS[#EVENTS + 1] = 'loaded' end)
             local notify = mare.ui.notify
             mare.ui.notify = function() error('injected notification failure') end
             local ok, err = pcall(S.load, S, TARGET)
@@ -52,7 +52,7 @@ async fn assert_partial_adoption_poisoned(mode: &str) {
         &h,
         r#"
         TURN_STARTED = false
-        C:on('agent/turn-start', function() TURN_STARTED = true end, {priority=math.maxinteger})
+        C.cordis:on('agent/turn-start', function() TURN_STARTED = true end, {prepend=true})
     "#,
     )
     .await;
@@ -107,25 +107,26 @@ async fn assert_partial_adoption_poisoned(mode: &str) {
         (bool, String, String, bool, bool, bool, bool, bool, bool, String) = eval(&h, r#"
         INPUT_ESCAPED = false
         TURN_STARTED = false
-        C:on('input/submit', function() INPUT_ESCAPED = true end, {priority=math.maxinteger})
-        C:on('frontend/prompt', function() error('blocked event was dispatched') end, {priority=math.maxinteger})
-        local proxy = C:inject('agent')
-        local prompt_method, mt = A.prompt, getmetatable(A)
-        local looked_up = false
-        A.prompt = nil
-        setmetatable(A, {__index=function() looked_up = true; return prompt_method end})
-        local proxy_ok = pcall(function() return proxy:prompt('must not run') end)
-        setmetatable(A, mt)
-        A.prompt = prompt_method
-        assert(not looked_up, 'blocked proxy lookup reached provider')
-        local event = C:bail('frontend/prompt', {text='must not run'})
-        local prompt = A:prompt('must not run')
+        C.cordis:on('input/submit', function() INPUT_ESCAPED = true end, {prepend=true})
+        C.cordis:on('frontend/prompt', function() error('blocked event was dispatched') end, {prepend=true})
+        -- the property: the poisoned session's provider is not executed (whoever looks the method
+        -- up, a proxied call is refused with the barrier's error before the provider runs)
+        local proxy = C.cordis:get('agent')
+        local before = mare.json.encode(A:messages())
+        local proxy_ok, proxy_err = pcall(function() return proxy:prompt('must not run') end)
+        assert(tostring(proxy_err):find('restart', 1, true), 'not the barrier: ' .. tostring(proxy_err))
+        assert(mare.json.encode(A:messages()) == before, 'the provider ran: the agent context changed')
+        local event = C.cordis.bus:bail('frontend/prompt', {text='must not run'})
+        -- the published agent refuses at its call boundary (raised, the barrier's error)
+        local prompt_ok, prompt_raised = pcall(A.prompt, A, 'must not run')
+        local prompt = prompt_ok and prompt_raised or { error = prompt_raised }
         local lease, lease_err = mare.request_lease()
         local exec_ok = pcall(mare.exec.run, {call_id='bad'}, function() error('executed') end)
         local append_ok = pcall(J.append, J, {type='custom', kind='bad'})
         local open_ok = pcall(mare.store.open, PROBE, {existing=true, auxiliary=true})
         local http_ok = pcall(mare.http.request, {url='http://127.0.0.1:1'})
-        local record_ok = S:record('bad', {})
+        local record_called, record_result = pcall(S.record, S, 'bad', {})
+        local record_ok = record_called and record_result
         return S:switching(), tostring(prompt.error), tostring(lease_err), exec_ok, append_ok, open_ok, http_ok, record_ok == true, proxy_ok, tostring(event and event.error)
     "#).await;
     assert!(switching && prompt_err.contains("restart") && lease_err.contains("restart"), "{prompt_err}; {lease_err}");
@@ -145,7 +146,11 @@ async fn assert_partial_adoption_poisoned(mode: &str) {
         &h,
         r#"
         local before = mare.json.encode(mare.proc.sandbox.current())
-        local result, reason = S:set_sandbox_mode('read-only')
+        -- refused at the published session's call boundary (raised) or by the method (nil, reason)
+        local called, result, reason = pcall(S.set_sandbox_mode, S, 'read-only')
+        if not called then
+            result, reason = nil, result
+        end
         return result ~= nil, tostring(reason), mare.json.encode(mare.proc.sandbox.current()) == before
     "#,
     )
@@ -245,9 +250,9 @@ async fn completion_spawn_failure_poison_barrier_blocks_new_work() {
                 &h,
                 r#"
             EVENTS = {}
-            C:on('agent/messages-replaced', function() EVENTS[#EVENTS + 1] = 'messages' end)
-            C:on('session/changed', function(e) if e.reason == 'resume' then EVENTS[#EVENTS + 1] = 'changed' end end)
-            C:on('session/loaded', function() EVENTS[#EVENTS + 1] = 'loaded' end)
+            C.cordis:on('agent/messages-replaced', function() EVENTS[#EVENTS + 1] = 'messages' end)
+            C.cordis:on('session/changed', function(e) if e.reason == 'resume' then EVENTS[#EVENTS + 1] = 'changed' end end)
+            C.cordis:on('session/loaded', function() EVENTS[#EVENTS + 1] = 'loaded' end)
         "#,
             )
             .await;
@@ -305,10 +310,10 @@ async fn disposing_session_during_completion_poison_barrier_survives_reload() {
             &h,
             r#"
             COMPLETION_WAITING = false
-            C:on('agent/messages-replaced', function()
+            C.cordis:on('agent/messages-replaced', function()
                 COMPLETION_WAITING = true
                 mare.task.sleep(10000)
-            end, {priority=math.maxinteger})
+            end, {prepend=true})
         "#,
         )
         .await;
@@ -352,9 +357,9 @@ async fn pre_mutation_sandbox_restore_failure_falls_back_and_keeps_the_session_u
             global(&h, "FAIL_MODE", mode);
             let (ok, err, active, switching, events, level): (bool, String, String, bool, String, String) = eval(&h, r#"
                 EVENTS = {}
-                C:on('agent/messages-replaced', function() EVENTS[#EVENTS + 1] = 'messages' end)
-                C:on('session/changed', function(e) if e.reason == 'resume' then EVENTS[#EVENTS + 1] = 'changed' end end)
-                C:on('session/loaded', function() EVENTS[#EVENTS + 1] = 'loaded' end)
+                C.cordis:on('agent/messages-replaced', function() EVENTS[#EVENTS + 1] = 'messages' end)
+                C.cordis:on('session/changed', function(e) if e.reason == 'resume' then EVENTS[#EVENTS + 1] = 'changed' end end)
+                C.cordis:on('session/loaded', function() EVENTS[#EVENTS + 1] = 'loaded' end)
                 mare.proc.sandbox.set_current({level='read-only'})
                 local sandbox = mare.proc.sandbox.set_current
                 local function fail()
@@ -572,9 +577,9 @@ async fn reported_request_recovery_failure_blocks_turns_and_preserves_events() {
             global(&h, "MODE", mode);
             let (ok, err, switching, events): (bool, String, bool, String) = eval(&h, r#"
                 EVENTS = {}
-                C:on('agent/messages-replaced', function() EVENTS[#EVENTS + 1] = 'messages' end)
-                C:on('session/changed', function(e) if e.reason == 'resume' then EVENTS[#EVENTS + 1] = 'changed' end end)
-                C:on('session/loaded', function() EVENTS[#EVENTS + 1] = 'loaded' end)
+                C.cordis:on('agent/messages-replaced', function() EVENTS[#EVENTS + 1] = 'messages' end)
+                C.cordis:on('session/changed', function(e) if e.reason == 'resume' then EVENTS[#EVENTS + 1] = 'changed' end end)
+                C.cordis:on('session/loaded', function() EVENTS[#EVENTS + 1] = 'loaded' end)
                 local original = A.set_pending_request
                 A.set_pending_request = function()
                     if MODE == 'nil' then return nil, 'recovery refused' end
