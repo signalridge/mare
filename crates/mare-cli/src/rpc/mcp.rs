@@ -163,9 +163,7 @@ pub(super) fn subscribe_elicitation(conn: &Rc<Conn>) -> mlua::Result<()> {
         }
     })?;
     // a listener of the connection's fiber (CK-3 step 4), withdrawn with it
-    let ctx = super::tree_hooks::connection_ctx(conn)
-        .and_then(|v| v.as_table().cloned())
-        .ok_or_else(|| mlua::Error::runtime("the connection is closed"))?;
+    let ctx = super::tree_hooks::connection_table(conn)?;
     conn.host.kernel.host_on(&ctx, conn.ctx_id, "mcp/elicit", f, mare_kernel::HostOn::default())?;
     Ok(())
 }

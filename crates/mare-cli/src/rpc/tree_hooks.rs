@@ -115,6 +115,14 @@ pub(super) fn connection_ctx(conn: &Rc<Conn>) -> Option<mlua::Value> {
     }
 }
 
+/// [`connection_ctx`] as the table a host registration takes (`Kernel::host_on` / `host_voter`):
+/// an error once the connection is closed.
+pub(super) fn connection_table(conn: &Rc<Conn>) -> mlua::Result<Table> {
+    connection_ctx(conn)
+        .and_then(|v| v.as_table().cloned())
+        .ok_or_else(|| mlua::Error::runtime("the connection is closed"))
+}
+
 /// A registration's release as a plain function: the Lua release of a tree registration is the
 /// effect's disposer, a callable table (ck2-interface §14.x), which Rust keeps and calls later.
 pub(super) fn release_fn(lua: &mlua::Lua, release: mlua::Value) -> mlua::Result<Function> {

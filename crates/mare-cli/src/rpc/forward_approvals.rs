@@ -28,6 +28,8 @@ pub(super) fn set_approvals(conn: &Rc<Conn>, on: bool) -> mlua::Result<()> {
 /// Fail-closed: no answer / invalid answer / disconnect = deny (SPEC §3.6).
 fn subscribe_approvals(conn: &Rc<Conn>) -> mlua::Result<()> {
     let lua = conn.host.lua();
+    // voters of the connection's fiber (CK-3 step 4), withdrawn with it; they wait for a person
+    let ctx = super::tree_hooks::connection_table(conn)?;
     for (event, kind) in [("tool/approval-host", "tool"), ("net/approval-host", "network")] {
         let weak = Rc::downgrade(conn);
         let f = lua.create_async_function(move |lua, args: MultiValue| {
@@ -204,10 +206,6 @@ fn subscribe_approvals(conn: &Rc<Conn>) -> mlua::Result<()> {
                 }
             }
         })?;
-        // a voter of the connection's fiber (CK-3 step 4), withdrawn with it; it waits for a person
-        let ctx = super::tree_hooks::connection_ctx(conn)
-            .and_then(|v| v.as_table().cloned())
-            .ok_or_else(|| mlua::Error::runtime("the connection is closed"))?;
         let opts = mare_kernel::HostVoter { timeout: Some(std::time::Duration::ZERO), ..Default::default() };
         let release = conn.host.kernel.host_voter(&ctx, conn.ctx_id, event, f, opts)?;
         conn.approval_voters.borrow_mut().push(release);

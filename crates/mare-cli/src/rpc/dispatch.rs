@@ -1279,12 +1279,10 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
                 })
                 .map_err(|e| rpc_err(codes::INTERNAL_ERROR, e.to_string()))?;
             // a listener of the connection's fiber (CK-3 step 4)
-            let c_ctx = super::tree_hooks::connection_ctx(conn)
-                .and_then(|v| v.as_table().cloned())
-                .ok_or_else(|| rpc_err(codes::INTERNAL_ERROR, "the connection is closed"))?;
-            let c_release = host
-                .kernel
-                .host_on(&c_ctx, conn.ctx_id, "agent/commit", c_fn, mare_kernel::HostOn::default())
+            let c_release = super::tree_hooks::connection_table(conn)
+                .and_then(|c_ctx| {
+                    host.kernel.host_on(&c_ctx, conn.ctx_id, "agent/commit", c_fn, mare_kernel::HostOn::default())
+                })
                 .map_err(|e| rpc_err(codes::INTERNAL_ERROR, e.to_string()))?;
             // owned from registration on: a cancel that aborts the task before its first poll
             // drops the unpolled future, and with it this guard
