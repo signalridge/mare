@@ -1145,8 +1145,10 @@ mare.o = setmetatable({}, {
 	end,
 })
 
---- mare.on(event, fn): subscribe from init.lua (e.g. "model/changed" for per-model options);
---- registered on the host once the kernel exists
+--- mare.on(event, fn): subscribe from init.lua (e.g. "model/changed" for per-model options); a
+--- native listener on the host's fiber once the kernel exists (CK-3), as a plugin's `ctx:on`:
+--- a waterfall listener is `fn(value, ..., next)` and passes on with `next(...)`; a decision point
+--- is voted on with `mare.policy.voter`, not listened to
 function mare.on(event, fn)
 	local in_config = mare._in_config and mare._config_coroutine == coroutine.running()
 	if not in_config and mare._on_now then
@@ -1155,13 +1157,16 @@ function mare.on(event, fn)
 	table.insert(mare._pending_on, { event, fn })
 end
 
---- Subscribe to a process-local channel; these values never enter frontend streams.
-function mare.on_local(event, fn)
+mare.policy = {}
+--- mare.policy.voter(point, fn, opts?): vote on a decision point (tool/before, tool/approval, …)
+--- from init.lua, as a plugin's `ctx.policy:voter`; `opts` = { prepend?, timeout_ms? }
+function mare.policy.voter(point, fn, opts)
+	opts = opts or {}
 	local in_config = mare._in_config and mare._config_coroutine == coroutine.running()
 	if not in_config and mare._on_now then
-		return mare._on_now(event, fn, true)
+		return mare._on_now(point, fn, opts)
 	end
-	table.insert(mare._pending_on, { event, fn, true })
+	table.insert(mare._pending_on, { point, fn, opts })
 end
 
 -- Feature-specific config functions (mare.tool.command, mare.model, …) are not defined

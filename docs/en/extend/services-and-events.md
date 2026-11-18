@@ -111,7 +111,7 @@ The Lua type files in the runtime directory (`mare runtime`) give the full signa
 
 ### Listening
 
-`ctx:on(event, fn, opts)` subscribes. `opts` has `priority` (higher runs first, default 0, ties in registration order), `timeout_ms`, `slot` and `once`. It returns a function that unsubscribes. `ctx:once` is `ctx:on` with `once = true`. In `init.lua` use `mare.on(event, fn)`.
+`ctx:on(event, fn, opts)` subscribes. `opts` has `priority` (higher runs first, default 0, ties in registration order), `timeout_ms`, `slot` and `once`. It returns a function that unsubscribes. `ctx:once` is `ctx:on` with `once = true`. In `init.lua` use `mare.on(event, fn)`: a native listener, so a waterfall handler takes the `fn(value, ..., next)` form; to vote on a decision point such as `tool/before`, use `mare.policy.voter(point, fn, opts)`.
 
 ```lua
 ctx:on("model/changed", function(ev)

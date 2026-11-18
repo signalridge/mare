@@ -1834,7 +1834,7 @@ async fn child_and_net_approvals_consult_registered_rpc_host_even_after_policy_a
                 return { decision = "deny", reason = "host denied child", source = "host" }
             end)
             C.cordis:get("policy"):voter("net/approval", function() return { decision = "allow", source = "policy" } end)
-            C.cordis:on("net/approval-host", function()
+            C.cordis:get("policy"):voter("net/approval-host", function()
                 HOST_NET_CALLED = HOST_NET_CALLED + 1
                 return { decision = "deny", reason = "host denied net", source = "host" }
             end)
@@ -2175,7 +2175,7 @@ async fn mandatory_veto_registered_while_waiting_blocks_main_and_net() {
             r#"
             NET_WAIT_TX, NET_WAIT_RX = mare.task.channel()
             NET_REL_TX, NET_REL_RX = mare.task.channel()
-            C.cordis:on("net/approval-host", function()
+            C.cordis:get("policy"):voter("net/approval-host", function()
                 NET_WAIT_TX:send(true)
                 NET_REL_RX:recv()
                 return { decision = "allow", source = "host" }

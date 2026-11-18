@@ -102,10 +102,10 @@ pub fn install(host: &Host, transcript: Rc<RefCell<Transcript>>) -> mlua::Result
             }
         }
     })?;
-    let ctx = host.root.borrow::<mare_kernel::Ctx>()?.id;
     // agent/persist is a bail (the first answer wins): the host's child-transcript writer answers
     // before the session recorder, which answers in a child VM too (prepend, §14)
-    host.kernel.listen(ctx, "agent/persist", f, mare_kernel::ListenOptions { prepend: true, ..Default::default() })?;
+    let (ctx, owner) = (host.kernel.host_ctx()?, host.kernel.host_owner()?);
+    host.kernel.host_on(&ctx, owner, "agent/persist", f, mare_kernel::HostOn { prepend: true })?;
     Ok(())
 }
 

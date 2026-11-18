@@ -111,7 +111,7 @@ return {
 
 ### 监听
 
-`ctx:on(event, fn, opts)` 订阅事件。`opts` 有 `priority`（越高越先运行，默认 0，相同时按注册顺序）、`timeout_ms`、`slot` 和 `once`。它返回一个取消订阅的函数。`ctx:once` 就是 `once = true` 的 `ctx:on`。在 `init.lua` 中使用 `mare.on(event, fn)`。
+`ctx:on(event, fn, opts)` 订阅事件。`opts` 有 `priority`（越高越先运行，默认 0，相同时按注册顺序）、`timeout_ms`、`slot` 和 `once`。它返回一个取消订阅的函数。`ctx:once` 就是 `once = true` 的 `ctx:on`。在 `init.lua` 中使用 `mare.on(event, fn)`：它是原生监听者，所以 waterfall 处理函数采用 `fn(value, ..., next)` 的形式；要对 `tool/before` 这类决定点投票，使用 `mare.policy.voter(point, fn, opts)`。
 
 ```lua
 ctx:on("model/changed", function(ev)

@@ -25,12 +25,85 @@ pub struct ListenOptions {
     pub timeout: Option<std::time::Duration>,
 }
 
+/// A Rust host listener's options (`Kernel::host_on`, CK-3 step 4).
+#[derive(Default, Clone, Copy)]
+pub struct HostOn {
+    /// before the listeners registered earlier (cordis `prepend`, §14: no numeric order)
+    pub prepend: bool,
+}
+
+/// A Rust host voter's options (`Kernel::host_voter`).
+#[derive(Default, Clone, Copy)]
+pub struct HostVoter {
+    pub prepend: bool,
+    /// the answer time: `None` = the default policy timeout, `Some(Duration::ZERO)` = none (a
+    /// host that waits for a person)
+    pub timeout: Option<std::time::Duration>,
+}
+
 impl Kernel {
+    /// `booted.hostFiber` (mare_kernel/host_fiber.lua): the host's own fiber on the tree.
+    fn host_fiber(&self) -> mlua::Result<Table> {
+        self.cordis_boot()?.get("hostFiber")
+    }
+
+    /// The host fiber's cordis ctx (`<root>`): the native successor of the old root Ctx.
+    pub fn host_ctx(&self) -> mlua::Result<Table> {
+        self.host_fiber()?.get::<Function>("ctx")?.call(())
+    }
+
+    /// The host's owner record (`<root>`): what the host's listeners and registrations are
+    /// attributed to.
+    pub fn host_owner(&self) -> mlua::Result<u64> {
+        self.host_fiber()?.get::<Function>("owner")?.call(())
+    }
+
+    /// The old-style ctx over the host fiber: the caller of a plain-table (legacy) service.
+    /// Step 7 deletes it with legacy.
+    pub fn host_compat(&self) -> mlua::Result<Table> {
+        self.host_fiber()?.get::<Function>("compat")?.call(())
+    }
+
+    /// A Rust host listener (CK-3 step 4): `ctx:on` on `ctx` — the host's fiber
+    /// ([`Kernel::host_ctx`]) or an RPC connection's — made as `owner`. It runs in the context it
+    /// registered in (X1) whoever emits and goes with its fiber. Returns its release.
+    pub fn host_on(
+        &self,
+        ctx: &Table,
+        owner: u64,
+        event: &str,
+        func: Function,
+        opts: HostOn,
+    ) -> mlua::Result<Function> {
+        let o = self.lua().create_table()?;
+        o.set("prepend", opts.prepend)?;
+        self.host_fiber()?.get::<Function>("on")?.call((ctx.clone(), owner, event, func, o))
+    }
+
+    /// A Rust host voter: `policy:voter(point, ...)` read through `ctx`, made as `owner`. Returns
+    /// its release.
+    pub fn host_voter(
+        &self,
+        ctx: &Table,
+        owner: u64,
+        point: &str,
+        func: Function,
+        opts: HostVoter,
+    ) -> mlua::Result<Function> {
+        let o = self.lua().create_table()?;
+        o.set("prepend", opts.prepend)?;
+        if let Some(t) = opts.timeout {
+            o.set("timeout_ms", t.as_millis() as f64)?;
+        }
+        self.host_fiber()?.get::<Function>("voter")?.call((ctx.clone(), owner, point, func, o))
+    }
+
     /// Listen to `event` on the tree's bus for `ctx` (its plugin is named in reports): on a
     /// decision point a voter / rewriter of the policy service, otherwise a listener of the
     /// event's channel. Returns the id [`Kernel::off`] withdraws; closing `ctx` withdraws it too.
-    /// A registration made here is the host's (Rust callers only): on a decision point it votes in
-    /// the policy service's front segment, ahead of every plugin's voter.
+    /// Its registrants run in the emitter's context (bus.lua's legacy branch). No production caller
+    /// is left (CK-3 step 4: [`Kernel::host_on`] / [`Kernel::host_voter`]); the tests remain (B8),
+    /// and step 7 deletes it.
     pub fn listen(&self, ctx: u64, event: &str, func: Function, opts: ListenOptions) -> mlua::Result<u64> {
         self.listen_ordered(ctx, event, func, opts, None)
     }

@@ -2763,7 +2763,7 @@ end
 | UI | 组件、样式、渲染器、主题（第 6.6 节） |
 | 快捷键 | `mare.keymap.set` / `del` / `action` / `keys_for`，按层（`editor`、`transcript`）绑定，可带 `when` 条件；默认快捷键也能改和删 |
 | 斜杠命令 | 注册、覆盖、删除；可以给命令起别名：`mare.command.alias("m", "model")` |
-| 事件 | 所有内置事件都能监听，用来插入自己的逻辑 |
+| 事件 | 所有内置事件都能监听，用来插入自己的逻辑：`mare.on(event, fn)` 是宿主 fiber 上的原生监听者，和插件的 `ctx:on` 同一语义（waterfall 写成 `fn(value, ..., next)` 环绕形式，用 `next(...)` 往下传）；决定点（`tool/before`、`tool/approval` 等）不靠监听，用 `mare.policy.voter(point, fn, opts)` 显式投票（同插件的 `ctx.policy:voter`）；`/reload config` 时撤销后重新登记 |
 | 按条件配置 | Lua 本身就能写条件：按主机名、按项目路径、按环境变量、按当前模型 |
 
 **四、改了马上生效**

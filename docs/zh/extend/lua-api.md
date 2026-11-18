@@ -552,8 +552,7 @@
 | `mare.config_sensitive_paths()` |  |
 | `mare.config_is_sensitive(path)` | Whether a dotted configuration path is sensitive (via `mare.config_sensitive`, `mare.options[k].sensitive`, or sensitive key/segment names such as `api_key`, `headers`, `query`). |
 | `mare.config_redact(path, value)` | Redact sensitive values in a configuration value at `path`: the one redactor for every way a config value leaves (`/config`, RPC `options.get` / `config.describe`, `option/changed`). It knows every rule — `mare.config_sensitive` marks, `sensitive` in core options and in plugins' `config_schema` (at the path or a parent), key-name rules. |
-| `mare.on(event, fn)` | Subscribe to a kernel event from init.lua, e.g. `mare.on("model/changed", function(e) ... end)`. Handlers are dropped and re-registered on `/reload config`. |
-| `mare.on_local(event, fn)` | Subscribe to a process-local channel (excludes frontend event taps). |
+| `mare.on(event, fn)` | Subscribe to a kernel event from init.lua, e.g. `mare.on("model/changed", function(e) ... end)`: a native listener (a plugin's `ctx:on`). A waterfall listener is `fn(value, ..., next)` and passes on with `next(...)`; a decision point is voted on with `mare.policy.voter`. Handlers are dropped and re-registered on `/reload config`. |
 | `mare.packages(list)` | A package declaration (SPEC §3.3, lazy.nvim spec). `"owner/repo"`, `"owner/repo:subdir"` or a table; with no version field the newest semver tag is used, else the default branch. A package declared more than once is merged: the last write wins for single values and `opts` (deep merge); `dependencies` and `only` are merged; any `enabled = false` disables it (and the dependencies only it needs); a package only declared `optional = true` is dropped. |
 | `mare.model(def)` | a provider with several routes (opencode-go): this model's route, above every other layer Anthropic route: replay unsigned thinking within the current tool loop (overrides the route) this model's parameters: a definition (mare.ParamDef) adds or changes one, a plain value is its default (or, with `alias`, the value the alias pins) Add a model or override fields of a built-in one. |
 | `mare.params(rule)` | a route some plugin provides: a registered wire's `describe.route`, a provider's route, or one a plugin's own rules map (a third-party wire's route included); another one never matches and `/doctor` names it Model parameters and their wire mappings (SPEC §3.3.2 模型参数). Layers, low → high: built-in &lt; provider &lt; model &lt; user (init.lua; provider &lt; route &lt; family/glob &lt; one model; state.json's remembered values below init.lua's) &lt; trusted project (.mare/init.lua) &lt; agent &lt; session (/model, /effort, keys) &lt; request. Function mappings run with the trust of provider/request hooks; from project scope they can't write authorization / x-api-key. |
@@ -863,6 +862,14 @@
 | `mare.plugins.deferred()` | Whether plugins with `startup = "deferred"` have not started yet (they start after the TUI's first frame, in the background after `app/ready` in `-p`; never pending under RPC/ACP). |
 | `mare.plugins.wait_deferred()` | Wait until the plugins with `startup = "deferred"` have started (at once when none is pending), e.g. before reporting a command or a service of theirs as missing. |
 | `mare.plugins.start_deferred(token)` | A model request's wait for the plugins with `startup = "deferred"` (they postpone the first frame, never the first request): starts them when nobody has yet, or joins the start under way, and returns once they have started (at once when none is pending). An agent calls it before preparing its request and voting on readiness. Returns false when `token` is cancelled first; the start itself continues. |
+
+## mare.policy
+
+定义于 `types/mare/config.lua`.
+
+| | |
+|---|---|
+| `mare.policy.voter(point, fn, opts)` | Vote on a decision point (`tool/before`, `tool/approval`, …) from init.lua, as a plugin's `ctx.policy:voter`: return nil to abstain, or a vote `{ decision = "allow"\|"deny"\|"ask", ... }`. Dropped and re-registered on `/reload config`. |
 
 ## mare.proc
 

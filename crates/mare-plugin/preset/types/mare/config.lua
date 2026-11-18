@@ -116,16 +116,22 @@ mare.options = {}
 ---@type mare.SetupOpts
 mare.o = {}
 
---- Subscribe to a kernel event from init.lua, e.g. `mare.on("model/changed", function(e) ... end)`.
---- Handlers are dropped and re-registered on `/reload config`.
+--- Subscribe to a kernel event from init.lua, e.g. `mare.on("model/changed", function(e) ... end)`:
+--- a native listener (a plugin's `ctx:on`). A waterfall listener is `fn(value, ..., next)` and
+--- passes on with `next(...)`; a decision point is voted on with `mare.policy.voter`. Handlers are
+--- dropped and re-registered on `/reload config`.
 ---@param event string
----@param fn fun(payload: any): any
+---@param fn fun(...): any
 function mare.on(event, fn) end
 
---- Subscribe to a process-local channel (excludes frontend event taps).
----@param event string
----@param fn function
-function mare.on_local(event, fn) end
+mare.policy = {}
+--- Vote on a decision point (`tool/before`, `tool/approval`, …) from init.lua, as a plugin's
+--- `ctx.policy:voter`: return nil to abstain, or a vote `{ decision = "allow"|"deny"|"ask", ... }`.
+--- Dropped and re-registered on `/reload config`.
+---@param point string
+---@param fn fun(...): table|nil
+---@param opts? { prepend?: boolean, timeout_ms?: number } `timeout_ms`: the answer time, 0 = none
+function mare.policy.voter(point, fn, opts) end
 
 ---@class mare.prompt
 mare.prompt = {}

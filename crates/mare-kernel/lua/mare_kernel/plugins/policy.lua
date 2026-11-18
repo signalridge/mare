@@ -112,10 +112,15 @@ return function(prims, Service, bus)
 	-- ck2-interface §11): it goes with the registrant. `by` = { ctx, owner } for a registration
 	-- the bus makes for a Rust-side registrant (an effect of this service, disposed by its owner)
 	-- Whether a registration is the host's own: its voters form the front segment, ahead of every
-	-- plugin's. The one place this is decided (not an option a plugin can pass): today a Rust-side
-	-- registration through Kernel::listen, which sets `host` in Rust (bus.rs listen_ordered).
-	local function from_host(by, opts)
-		return by ~= nil and opts.host == true
+	-- plugin's. The one place this is decided (not an option a plugin can pass): the registrant's
+	-- fiber is the host's (`<root>`, mare_kernel/host_fiber.lua: Kernel::host_voter). Until the
+	-- tests leave it (B8), a Rust-side registration through Kernel::listen counts too (`host`, set in
+	-- Rust: bus.rs listen_ordered); step 7 deletes that clause.
+	local function from_host(caller, by, opts)
+		if by ~= nil then
+			return opts.host == true
+		end
+		return bus ~= nil and bus.is_host_fiber ~= nil and bus.is_host_fiber(caller.fiber)
 	end
 
 	local function register(self, lists, point, fn, opts, by)
@@ -139,7 +144,7 @@ return function(prims, Service, bus)
 			end or fn,
 			-- the bus's transitional order for legacy / Rust-side registrants (bus.position)
 			priority = by and (opts.prepend and math.huge or opts.priority or 0) or nil,
-			host = from_host(by, opts) or nil,
+			host = from_host(caller, by, opts) or nil,
 			owner = by and by.owner or caller.fiber and caller.fiber.name or "?",
 			owner_id = owner,
 			timeout_ms = opts.timeout_ms == false and 0 or opts.timeout_ms,

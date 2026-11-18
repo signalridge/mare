@@ -218,7 +218,7 @@ fn headless_unrelated_abort_after_a_denial_exits_1_and_still_lists_the_denial() 
         json!({ "tool_calls": [{ "name": "bash", "arguments": {
             "command": cmd, "sandbox_permissions": "all", "justification": "test" } }] })
     };
-    let init = r#"mare.on("tool/before", function(call)
+    let init = r#"mare.policy.voter("tool/before", function(call)
   if call.arguments.command == "touch two" then return { decision = "deny", abort = true, reason = "policy stop" } end
 end)
 "#;
@@ -242,7 +242,7 @@ fn headless_run_aborted_by_an_approval_exits_3_with_the_error_and_the_denial_lin
             "command": cmd, "sandbox_permissions": "all", "justification": "test" } }] })
     };
     let init = r#"local n = 0
-mare.on("tool/approval", function()
+mare.policy.voter("tool/approval", function()
   n = n + 1
   if n == 1 then return { decision = "deny", unavailable = true, reason = "nobody here" } end
   return { decision = "deny", abort = true, reason = "stop the turn" }

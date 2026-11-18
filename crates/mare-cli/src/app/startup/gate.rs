@@ -11,8 +11,9 @@ pub(in crate::app) struct StartupGate {
     /// input box when startup is blocked
     pub(in crate::app) prompt: Option<String>,
     pub(in crate::app) error: Option<String>,
-    /// listeners waiting for what lifts a startup block ([`watch_startup_recovery`])
-    pub(in crate::app) watch: Vec<u64>,
+    /// the releases of the listeners waiting for what lifts a startup block
+    /// ([`watch_startup_recovery`])
+    pub(in crate::app) watch: Vec<mlua::Function>,
     /// startup stopped at a failure before `ui/ready`: lifting the block finishes it
     /// ([`finish_startup`]), or the deferred plugins never start
     pub(in crate::app) unfinished: bool,
@@ -26,14 +27,14 @@ impl StartupGate {
 }
 
 /// Listen for what lifts a startup block (see [`StartupFailure`]): sends
-/// [`AppMsg::StartupRecovered`]. Returns the listener ids (removed once recovered).
+/// [`AppMsg::StartupRecovered`]. Returns the listeners' releases (called once recovered).
 fn watch_startup_recovery(
     host: &Arc<Host>,
     tx: mpsc::UnboundedSender<AppMsg>,
     kind: StartupFailure,
-) -> mlua::Result<Vec<u64>> {
-    let root = mare_kernel::root_ctx(&host.kernel)?;
-    let root_id = root.borrow::<mare_kernel::Ctx>()?.id;
+) -> mlua::Result<Vec<mlua::Function>> {
+    // listeners of the host's fiber (CK-3 step 4)
+    let (ctx, owner) = (host.kernel.host_ctx()?, host.kernel.host_owner()?);
     let events: &[&str] = match kind {
         StartupFailure::Resume => &["session/new", "session/loaded"],
         StartupFailure::Trust => &["reload/done"],
@@ -57,7 +58,7 @@ fn watch_startup_recovery(
             Ok(())
         })?;
         // it only posts to the app's loop, which handles it after this dispatch: no order needed
-        ids.push(host.kernel.on(root_id, event, f)?);
+        ids.push(host.kernel.host_on(&ctx, owner, event, f, mare_kernel::HostOn::default())?);
     }
     Ok(ids)
 }
@@ -126,8 +127,10 @@ impl App {
 
     /// The startup block lifted: prompts may be sent again; nothing is sent on its own.
     pub(in crate::app) fn startup_recovered(&mut self) {
-        for id in self.startup.watch.drain(..) {
-            self.host.kernel.off(id);
+        for release in self.startup.watch.drain(..) {
+            if let Err(e) = release.call::<()>(()) {
+                tracing::warn!("startup recovery: {e}");
+            }
         }
         if self.startup.error.take().is_some() {
             self.notices.push(("Startup unblocked".into(), "info".into(), Instant::now()));

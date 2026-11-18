@@ -179,7 +179,12 @@ pub(super) fn subscribe_approvals(conn: &Rc<Conn>) -> mlua::Result<()> {
                 }
             }
         })?;
-        conn.host.kernel.on(conn.ctx_id, event, f)?;
+        // a voter of the connection's fiber (CK-3 step 4), withdrawn with it; it waits for a person
+        let ctx = super::tree_hooks::connection_ctx(conn)
+            .and_then(|v| v.as_table().cloned())
+            .ok_or_else(|| mlua::Error::runtime("the connection is closed"))?;
+        let opts = mare_kernel::HostVoter { timeout: Some(std::time::Duration::ZERO), ..Default::default() };
+        conn.host.kernel.host_voter(&ctx, conn.ctx_id, event, f, opts)?;
     }
     Ok(())
 }

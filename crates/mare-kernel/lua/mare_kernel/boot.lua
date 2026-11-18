@@ -195,6 +195,8 @@ return function(prims)
 
 	local legacy = require("mare_kernel.legacy")(prims, hooks)
 	booted.legacy = legacy
+	-- the host's own fiber: the Rust host's native registrations (CK-3 steps 3, 4)
+	booted.hostFiber = require("mare_kernel.host_fiber")(root, prims, legacy, booted.bus)
 
 	-- a row's component: its lua/ dir first (now at row time, batch-10 §2.8), then the definition
 	-- wrapped by the transition layer (ck2-interface.md §2)

@@ -339,8 +339,9 @@ impl Host {
             }
             Ok(())
         })?;
-        let root_id = self.root.borrow::<mare_kernel::Ctx>()?.id;
-        self.kernel.on(root_id, "session/changed", cb)?;
+        // a listener of the host's fiber (CK-3 step 4)
+        let (ctx, owner) = (self.kernel.host_ctx()?, self.kernel.host_owner()?);
+        self.kernel.host_on(&ctx, owner, "session/changed", cb, mare_kernel::HostOn::default())?;
         Ok(())
     }
 

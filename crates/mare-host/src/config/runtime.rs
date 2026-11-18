@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use anyhow::Result;
-use mlua::{Function, ObjectLike, Table, Value};
+use mlua::{Function, Table, Value};
 
 use crate::Host;
 
@@ -16,10 +16,23 @@ impl Host {
         let mare: Table = lua.globals().get("mare")?;
         mare.set("_layer", "runtime")?;
         mare.set("_layer_runtime", "runtime")?;
-        let root = self.root.clone();
-        let on_now = lua.create_function(move |_, (event, f, local_only): (String, Function, Option<bool>)| {
-            let on: Function = root.get(if local_only.unwrap_or(false) { "on_local" } else { "on" })?;
-            on.call::<Function>((root.clone(), event, f))
+        // init.lua's `mare.on` / `mare.policy.voter`: native registrations on the host's fiber
+        // (CK-3), a voter when it comes with its options
+        let k = self.kernel.clone();
+        let on_now = lua.create_function(move |_, (event, f, voter): (String, Function, Option<Table>)| {
+            let (ctx, owner) = (k.host_ctx()?, k.host_owner()?);
+            match voter {
+                None => k.host_on(&ctx, owner, &event, f, mare_kernel::HostOn::default()),
+                Some(o) => {
+                    let opts = mare_kernel::HostVoter {
+                        prepend: o.get::<Option<bool>>("prepend")?.unwrap_or(false),
+                        timeout: o
+                            .get::<Option<f64>>("timeout_ms")?
+                            .map(|ms| std::time::Duration::from_millis(ms.max(0.0) as u64)),
+                    };
+                    k.host_voter(&ctx, owner, &event, f, opts)
+                }
+            }
         })?;
         mare.set("_on_now", on_now.clone())?;
         let unsubs = lua.create_table()?;
@@ -27,7 +40,7 @@ impl Host {
             for e in pending.sequence_values::<Table>() {
                 let e = e?;
                 let off: Function =
-                    on_now.call((e.get::<String>(1)?, e.get::<Function>(2)?, e.get::<Option<bool>>(3)?))?;
+                    on_now.call((e.get::<String>(1)?, e.get::<Function>(2)?, e.get::<Option<Table>>(3)?))?;
                 unsubs.push(off)?;
             }
             mare.set("_pending_on", lua.create_table()?)?;

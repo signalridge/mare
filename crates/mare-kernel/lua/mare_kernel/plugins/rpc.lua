@@ -84,8 +84,6 @@ function RpcService:connect(id)
 	local fiber = self.ctx:plugin({
 		name = "rpc:" .. tostring(id),
 		apply = function(ctx)
-			this.contexts[id] = ctx
-			this.nexts[id] = {}
 			ctx:effect(function()
 				return function()
 					this.contexts[id] = nil
@@ -94,6 +92,10 @@ function RpcService:connect(id)
 			end, "rpc connection")
 		end,
 	})
+	-- the fiber's ctx exists from its construction (its apply runs a job later): what the
+	-- connection registers right after connecting (initialize's subscriptions) has its fiber
+	self.contexts[id] = fiber.ctx
+	self.nexts[id] = {}
 	self.fibers[id] = fiber
 	return fiber
 end

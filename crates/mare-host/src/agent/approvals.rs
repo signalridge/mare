@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use mlua::{Function, Lua, MultiValue, ObjectLike, Table, Value};
+use mlua::{Function, Lua, MultiValue, Table, Value};
 use tokio::sync::{mpsc, oneshot};
 
 use super::{ChildApproval, ChildEvent};
@@ -41,7 +41,7 @@ pub(super) fn bridge_approvals(
             approvals.get::<Function>("review_required").and_then(|f| f.call::<bool>(approvals)).unwrap_or(true)
         })
         .unwrap_or(false);
-    let permission_grants = crate::approvals::permission_grants::install(lua, &host.root)?;
+    let permission_grants = crate::approvals::permission_grants::install(lua, &host.kernel)?;
     if shares_rules {
         crate::approvals::shared_rule::install(lua, tx.clone())?;
     }
@@ -130,11 +130,10 @@ pub(super) fn bridge_approvals(
             json_to_lua(&lua, &vote)
         }
     })?;
-    let on: Function = host.root.get("on")?;
-    // This listener waits for a person in the parent, not an ordinary policy callback.
-    let options = lua.create_table()?;
-    options.set("timeout_ms", false)?;
-    on.call::<Value>((host.root.clone(), "tool/approval-host", f, options))?;
+    // a voter of the host's fiber (CK-3 step 4) that waits for a person in the parent: no answer time
+    let (ctx, owner) = (host.kernel.host_ctx()?, host.kernel.host_owner()?);
+    let opts = mare_kernel::HostVoter { timeout: Some(std::time::Duration::ZERO), ..Default::default() };
+    host.kernel.host_voter(&ctx, owner, "tool/approval-host", f, opts)?;
     Ok(())
 }
 

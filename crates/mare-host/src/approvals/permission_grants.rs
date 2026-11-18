@@ -1,7 +1,7 @@
 //! Child permission increments are recorded by the host, never granted by a child Lua VM.
 use mare_binding::ossandbox::{Network, Policy};
 use mare_shared::lua::{json_to_lua, lua_to_json};
-use mlua::{AnyUserData, Lua, ObjectLike, Table, Value};
+use mlua::{Lua, Table, Value};
 use serde_json::{Value as J, json};
 use std::{cell::RefCell, path::PathBuf, rc::Rc};
 
@@ -187,7 +187,10 @@ pub(crate) struct Grants {
 }
 pub(crate) type Store = Rc<RefCell<Grants>>;
 
-pub(crate) fn install(lua: &Lua, root: &AnyUserData) -> mlua::Result<Store> {
+pub(crate) fn install(lua: &Lua, kernel: &mare_kernel::Kernel) -> mlua::Result<Store> {
+    // listeners of the host's fiber (CK-3 step 4)
+    let (ctx, owner) = (kernel.host_ctx()?, kernel.host_owner()?);
+    let on = |event: &str, f: mlua::Function| kernel.host_on(&ctx, owner, event, f, mare_kernel::HostOn::default());
     let store = Rc::new(RefCell::new(Grants::default()));
     let s = store.clone();
     let end = lua.create_function(move |lua, _: Value| {
@@ -198,7 +201,7 @@ pub(crate) fn install(lua: &Lua, root: &AnyUserData) -> mlua::Result<Store> {
         mare_binding::ossandbox::set_permission_reads(lua, g.session.read.clone());
         Ok(())
     })?;
-    root.get::<mlua::Function>("on")?.call::<Value>((root.clone(), "agent/end", end))?;
+    on("agent/end", end)?;
     let s = store.clone();
     let reset = lua.create_function(move |lua, _: Value| {
         *s.borrow_mut() = Grants::default();
@@ -206,9 +209,9 @@ pub(crate) fn install(lua: &Lua, root: &AnyUserData) -> mlua::Result<Store> {
         mare_binding::ossandbox::revoke_permission_lifts(lua);
         Ok(())
     })?;
-    root.get::<mlua::Function>("on")?.call::<Value>((root.clone(), "permission/changed", reset.clone()))?;
-    root.get::<mlua::Function>("on")?.call::<Value>((root.clone(), "approval/changed", reset.clone()))?;
-    root.get::<mlua::Function>("on")?.call::<Value>((root.clone(), "sandbox/changed", reset))?;
+    on("permission/changed", reset.clone())?;
+    on("approval/changed", reset.clone())?;
+    on("sandbox/changed", reset)?;
     let s = store.clone();
     let lift = lua.create_function(move |lua, call: Table| {
         let Some(base) = mare_binding::ossandbox::ceiling(lua) else { return Ok(false) };

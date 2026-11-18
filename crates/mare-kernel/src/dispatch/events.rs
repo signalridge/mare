@@ -47,13 +47,16 @@ impl RecordOwner {
 }
 
 impl Kernel {
-    /// A listener of `event` for `ctx`, after the ones registered before it.
+    /// A listener of `event` for `ctx`, after the ones registered before it. No production caller
+    /// is left (CK-3 step 4: [`Kernel::host_on`] / [`Kernel::host_voter`]); the tests move off it in
+    /// B8, and step 7 deletes it with legacy.
     pub fn on(&self, ctx: u64, event: &str, func: Function) -> mlua::Result<u64> {
         self.listen(ctx, event, func, ListenOptions::default())
     }
 
     /// `on` with a voter's answer time (SPEC §3.6: a voter that doesn't answer in time denies;
-    /// `None` = none, one that waits for a person).
+    /// `None` = none, one that waits for a person). Tests only (B8 → [`Kernel::host_voter`]); step
+    /// 7 deletes it.
     pub fn on_with(
         &self,
         ctx: u64,

@@ -111,7 +111,7 @@ return {
 
 ### リッスン
 
-`ctx:on(event, fn, opts)` で購読します。`opts` には `priority` (大きいほど先に実行。既定は 0、同じ場合は登録順)、`timeout_ms`、`slot`、`once` があります。購読を解除する関数を返します。`ctx:once` は `once = true` を付けた `ctx:on` です。`init.lua` では `mare.on(event, fn)` を使います。
+`ctx:on(event, fn, opts)` で購読します。`opts` には `priority` (大きいほど先に実行。既定は 0、同じ場合は登録順)、`timeout_ms`、`slot`、`once` があります。購読を解除する関数を返します。`ctx:once` は `once = true` を付けた `ctx:on` です。`init.lua` では `mare.on(event, fn)` を使います。これはネイティブのリスナーなので、waterfall のハンドラーは `fn(value, ..., next)` の形を取ります。`tool/before` のような決定点に投票するには `mare.policy.voter(point, fn, opts)` を使います。
 
 ```lua
 ctx:on("model/changed", function(ev)

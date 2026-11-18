@@ -160,12 +160,14 @@ async fn run(live: &Live, task: &str) -> Run {
     std::fs::write(
         env.config_dir().join("init.lua"),
         format!(
-            r#"mare.on_local("provider/request", function(w)
+            r#"-- a waterfall: a native listener passes the wire on with next
+mare.on("provider/request", function(w, next)
   local b = type(w.body) == "table" and w.body or {{}}
   local effort = type(b.reasoning) == "table" and b.reasoning.effort or b.reasoning_effort or ""
   local f = io.open({log:?}, "a")
   f:write(tostring(w.headers and w.headers["x-opencode-session"] or ""), "\t", tostring(effort), "\n")
   f:close()
+  return next(w)
 end)
 "#,
             log = headers_log.display().to_string()

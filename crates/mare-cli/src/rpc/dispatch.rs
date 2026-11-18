@@ -1238,11 +1238,13 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
                 }
             };
 
-            struct ListenerGuard(mare_kernel::Kernel, Option<u64>);
+            struct ListenerGuard(Option<mlua::Function>);
             impl Drop for ListenerGuard {
                 fn drop(&mut self) {
-                    if let Some(id) = self.1.take() {
-                        self.0.off(id);
+                    if let Some(release) = self.0.take()
+                        && let Err(e) = release.call::<()>(())
+                    {
+                        tracing::warn!("agent/commit listener: {e}");
                     }
                 }
             }
@@ -1277,13 +1279,17 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
                     Ok(mlua::Value::Nil)
                 })
                 .map_err(|e| rpc_err(codes::INTERNAL_ERROR, e.to_string()))?;
-            let c_id = host
+            // a listener of the connection's fiber (CK-3 step 4)
+            let c_ctx = super::tree_hooks::connection_ctx(conn)
+                .and_then(|v| v.as_table().cloned())
+                .ok_or_else(|| rpc_err(codes::INTERNAL_ERROR, "the connection is closed"))?;
+            let c_release = host
                 .kernel
-                .listen(conn.ctx_id, "agent/commit", c_fn, mare_kernel::ListenOptions::default())
+                .host_on(&c_ctx, conn.ctx_id, "agent/commit", c_fn, mare_kernel::HostOn::default())
                 .map_err(|e| rpc_err(codes::INTERNAL_ERROR, e.to_string()))?;
             // owned from registration on: a cancel that aborts the task before its first poll
             // drops the unpolled future, and with it this guard
-            let c_guard = ListenerGuard(host.kernel.clone(), Some(c_id));
+            let c_guard = ListenerGuard(Some(c_release));
 
             let h = host.clone();
             let t = text;

@@ -86,8 +86,8 @@ pub(super) fn install(
     session_cancel: CancellationToken,
 ) -> anyhow::Result<()> {
     let lua = host.lua();
-    let ctx = mare_kernel::root_ctx(&host.kernel)?;
-    let ctx_id = ctx.borrow::<mare_kernel::Ctx>()?.id;
+    // voters of the host's fiber (CK-3 steps 3, 4)
+    let (ctx, owner) = (host.kernel.host_ctx()?, host.kernel.host_owner()?);
     for (event, kind) in [("tool/approval-host", "tool"), ("net/approval-host", "network")] {
         let conn = conn.clone();
         let sid = session_id.to_string();
@@ -198,7 +198,9 @@ pub(super) fn install(
                 }
             }
         })?;
-        host.kernel.on(ctx_id, event, f)?;
+        // it waits for a person: no answer time
+        let opts = mare_kernel::HostVoter { timeout: Some(std::time::Duration::ZERO), ..Default::default() };
+        host.kernel.host_voter(&ctx, owner, event, f, opts)?;
     }
     Ok(())
 }

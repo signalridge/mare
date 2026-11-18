@@ -26,7 +26,7 @@ mod resources;
 mod source;
 
 pub use bytecode::{compile_cached, loader_prune, loader_prune_if_due, loader_prune_if_due_at, loader_reset};
-pub use dispatch::bus::ListenOptions;
+pub use dispatch::bus::{HostOn, HostVoter, ListenOptions};
 pub use dispatch::contracts;
 pub use dispatch::events::recent_events;
 pub use dispatch::policy::PolicyOptions;
