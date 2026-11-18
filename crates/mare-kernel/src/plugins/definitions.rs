@@ -384,7 +384,6 @@ impl Kernel {
     /// several readings).
     pub fn plugin_status_in(&self, tree: &[crate::PluginTreeRow]) -> Vec<(String, String, bool)> {
         let active = |name: &str| Self::active_in(tree, name);
-        let defs = self.st().defs.clone();
-        defs.iter().map(|d| (d.name.clone(), d.source.origin.as_str().to_string(), active(&d.name))).collect()
+        self.st().defs.iter().map(|d| (d.name.clone(), d.source.origin.as_str().to_string(), active(&d.name))).collect()
     }
 }

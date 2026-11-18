@@ -104,47 +104,50 @@ impl Kernel {
     /// `{ { id, origin, path, refused }, ... }`. Same-name refusals (C9 `override`) are not
     /// definitions in the merged set; they stay in [`Kernel::problems`].
     pub(crate) fn refused_definitions(&self) -> mlua::Result<Table> {
+        // read under the borrow, copying out only the strings (every loader dump asks: cloning the
+        // definitions, contracts and Lua tables included, was most of a dump's cost)
+        let refused: Vec<(String, String, Option<String>, String)> = {
+            let st = self.st();
+            let mut refused = vec![];
+            for (name, _, reason) in provide_check::refusals(&st.defs) {
+                let Some(d) = st.defs.iter().find(|d| d.name == name) else { continue };
+                refused.push((d.name.clone(), d.source.origin.as_str().to_string(), path_of(&d.source.path), reason));
+            }
+            // a definition refused by the same-name rule (no `override = true`): declared but not
+            // the effective one while a same-name definition runs. The kernel's problem carries the
+            // full warning; `--dump` / `mare plugins` list it too (flip diagnostics, checklist §7.4)
+            for d in st.declared.iter().filter(|d| !d.effective) {
+                let Some(kept) = st.defs.iter().find(|k| k.name == d.name) else { continue };
+                if kept.source.path.is_some() && kept.source.path == d.path {
+                    continue;
+                }
+                let reason = format!(
+                    "name collides with the {} `{}`; add `override = true` to replace it, or rename it",
+                    if kept.source.origin.as_str() == "builtin" { "built-in" } else { kept.source.origin.as_str() },
+                    d.name
+                );
+                refused.push((d.name.clone(), d.origin.as_str().to_string(), path_of(&d.path), reason));
+            }
+            refused
+        };
         let lua = self.lua();
-        let defs = self.st().defs.clone();
         let out = lua.create_table()?;
-        for (name, _, reason) in provide_check::refusals(&defs) {
-            let Some(d) = defs.iter().find(|d| d.name == name) else { continue };
+        for (id, origin, path, reason) in refused {
             let item = lua.create_table()?;
-            item.set("id", d.name.as_str())?;
-            item.set("origin", d.source.origin.as_str())?;
-            if let Some(p) = &d.source.path {
-                item.set("path", p.display().to_string())?;
+            item.set("id", id)?;
+            item.set("origin", origin)?;
+            if let Some(path) = path {
+                item.set("path", path)?;
             }
             item.set("refused", reason)?;
             out.push(item)?;
         }
-        // a definition refused by the same-name rule (no `override = true`): declared but not the
-        // effective one while a same-name definition runs. The kernel's problem carries the full
-        // warning; `--dump` / `mare plugins` list it too (flip diagnostics, checklist §7.4)
-        let declared = self.st().declared.clone();
-        for d in declared.iter().filter(|d| !d.effective) {
-            let Some(kept) = defs.iter().find(|k| k.name == d.name) else { continue };
-            if kept.source.path.is_some() && kept.source.path == d.path {
-                continue;
-            }
-            let item = lua.create_table()?;
-            item.set("id", d.name.as_str())?;
-            item.set("origin", d.origin.as_str())?;
-            if let Some(p) = &d.path {
-                item.set("path", p.display().to_string())?;
-            }
-            item.set(
-                "refused",
-                format!(
-                    "name collides with the {} `{}`; add `override = true` to replace it, or rename it",
-                    if kept.source.origin.as_str() == "builtin" { "built-in" } else { kept.source.origin.as_str() },
-                    d.name
-                ),
-            )?;
-            out.push(item)?;
-        }
         Ok(out)
     }
+}
+
+fn path_of(path: &Option<std::path::PathBuf>) -> Option<String> {
+    path.as_ref().map(|p| p.display().to_string())
 }
 
 impl Kernel {
