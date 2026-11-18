@@ -205,9 +205,14 @@ pub fn service_name(value: &str) -> bool {
         && bytes[0].is_ascii_lowercase()
         && bytes.iter().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"_-".contains(b))
 }
+/// A contract method name. `constructor` and `super` are the fields the class machinery reads off a
+/// provider's class (cordis class.lua `construct`, the class chain), so no provider can have them as
+/// methods: a remote one would replace its class's constructor (`new` is a method like any other,
+/// cordis-lua D4).
 pub fn method_name(value: &str) -> bool {
     let bytes = value.as_bytes();
-    !bytes.is_empty()
+    !matches!(value, "constructor" | "super")
+        && !bytes.is_empty()
         && bytes.len() <= 64
         && bytes[0].is_ascii_lowercase()
         && bytes.iter().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'_')

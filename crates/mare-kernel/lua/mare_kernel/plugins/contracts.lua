@@ -108,10 +108,7 @@ end
 
 ---Admit `impl` as service `name` under its contract and provide its guarded value from `pctx`.
 function ContractsService:provide(pctx, name, impl, opts)
-	-- one slot per service (SPEC 3.2): refused here with a code, never by cordis's message text
-	if pctx.reflect:_getImpl(name, false) then
-		error(calls.coded("already_provided", ("service `%s` is already provided"):format(name)), 0)
-	end
+	calls.refuse_taken(pctx, name, 0)
 	local contracts = self.prims.contracts
 	local owner = self.prims.owner.current()
 	-- refused here (missing method, contract replaced, undeclared provide): the caller's error

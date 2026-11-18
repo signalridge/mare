@@ -101,11 +101,7 @@ return function(prims)
 	function Service:constructor(ctx, name, options)
 		name = name or self.provide
 		assert(type(name) == "string", "mare.Service needs the service name")
-		-- one slot per service (SPEC 3.2): refused here with a code, never by cordis's message text
-		-- (as contracts.lua refuses a plain provider)
-		if ctx.reflect:_getImpl(name, false) then
-			error(calls.coded("already_provided", ("service `%s` is already provided"):format(name)), 2)
-		end
+		calls.refuse_taken(ctx, name, 2)
 		local handle = prims.contracts.admit(name, self, options)
 		local owner = prims.owner.current()
 		-- a name-only contract's methods get the session barrier only: no typed guard and no owner

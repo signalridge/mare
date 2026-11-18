@@ -239,12 +239,16 @@ function RpcService:provide(id, name, impl, options)
 	end
 	local prims, ids = self.prims, self.ids
 	-- the caller a remote method answers for, as the Ctx handle the RPC side resolves (caller id,
-	-- its lifetime): another connection by its id, a plugin by its row's active owner; the host
-	-- (the root, a test's root ctx) is no caller
+	-- its lifetime): the first fiber up the chain that is a connection (its id) or a plugin row (its
+	-- owner, also while its apply runs); the host (the root, a test's root ctx) is no caller
 	local function caller(svc)
-		local fiber = svc.ctx and svc.ctx.fiber
-		local owner = fiber and (ids[fiber] or prims.contracts.owner_of(calls.plugin_of(fiber)))
-		return owner and prims.contracts.caller(owner) or nil
+		for f in calls.fibers_up(svc.ctx and svc.ctx.fiber) do
+			local owner = ids[f] or calls.owners[f]
+			if owner then
+				return prims.contracts.caller(owner)
+			end
+		end
+		return nil
 	end
 	-- the client's service is a mare.Service (CK-3 kernel contracts item 6): native callers call it
 	-- `svc:m(...)`, the caller being the traced `self.ctx`, as every native service; the methods
@@ -262,10 +266,16 @@ function RpcService:provide(id, name, impl, options)
 	-- it, and the refusal is the provide's error
 	return as_owner(prims, id, function()
 		local fiber = ctx:plugin(Remote)
-		cordis.await(fiber)
-		if fiber.state ~= cordis.FiberState.ACTIVE then
-			local err = fiber._error
-			fiber:dispose()
+		-- a refused admission fails the fiber (and may raise out of the await): the failed child is
+		-- disposed either way before the refusal is the provide's error, so a client retrying a
+		-- refused registration leaves nothing behind
+		local ok, raised = pcall(cordis.await, fiber)
+		if not ok or fiber.state ~= cordis.FiberState.ACTIVE then
+			local err = (not ok and raised) or fiber._error
+			local done = fiber:dispose()
+			if done then
+				done:await()
+			end
 			error(err or ("service `" .. name .. "` did not start"), 0)
 		end
 		-- awaited: an unregister is done when the service is withdrawn (a register right after it

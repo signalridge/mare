@@ -1093,6 +1093,34 @@ async fn a_class_chain_deeper_than_the_limit_is_refused() {
     .await
 }
 
+/// A class chain that comes back to a table it already passed is refused, not admitted with the
+/// layers seen before the repeat checked (review a-contracts-q 3).
+#[tokio::test]
+async fn a_class_chain_that_repeats_a_table_is_refused() {
+    local(async {
+        let env = TestEnv::new().await;
+        svc_plugins(&env, &["loop-probe"]);
+        let host = env.host().user_plugins().faux(json!([])).build().await;
+        expose(&host);
+        svc(&host).await;
+        let refused: String = eval(
+            &host,
+            r#"local cordis = require('cordis')
+               local A = cordis.class('LoopA', mare.Service)
+               function A:constructor(c, ...) mare.Service.constructor(self, c, ...) end
+               local B = cordis.class('LoopB', A)
+               rawset(A, 'super', B)
+               local ok, e = pcall(PROVIDE, 'loop-probe', { f = function() return {} end },
+                 { contract = { methods = { f = { doc = 'f', expose = 'both', result = { type = 'object' } } } } }, B)
+               return ok and 'accepted' or tostring(e)"#,
+        )
+        .await;
+        host.shutdown().await;
+        assert!(refused.contains("repeats a table"), "{refused}");
+    })
+    .await
+}
+
 /// A provider whose method is inherited from a parent class is one provider: the methods Lua
 /// callers can reach are the methods JSON callers see listed and can call (one way of reading it).
 #[tokio::test]

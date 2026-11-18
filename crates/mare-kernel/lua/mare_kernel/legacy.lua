@@ -5,6 +5,7 @@
 -- cordis fiber, so they go when it unloads. Every old name used is counted
 -- (`legacy.hits`), the count CK-3 and CK-5 drive to zero.
 local cordis = require("cordis")
+local calls = require("mare_kernel.calls")
 
 -- cordis' own context properties: the old Ctx had none of these, so they are returned as they
 -- are, never given the old calling convention (`ctx.logger(name)`, `ctx.events`, …)
@@ -410,8 +411,12 @@ return function(prims, hooks)
 					prims.module_dir(def.name)
 				end
 				local owner = prims.owner.open(def.name, origin or "builtin")
+				-- the row's fiber acts for this owner from now on (calls.owners: a remote service
+				-- called during the apply already sees its caller)
+				calls.owners[ctx.fiber] = owner
 				ctx:effect(function()
 					return function()
+						calls.owners[ctx.fiber] = nil
 						prims.owner.close(owner)
 						-- its modules go with it (the next apply requires their current files)
 						if prims.unload_modules then

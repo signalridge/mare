@@ -422,8 +422,8 @@ impl Kernel {
             // accessors), so the class chain is followed through `super`; it stops at mare.Service by
             // identity (the table, rawequal), never by name. In a class layer the
             // framework's own keys (`__*`, `new`, `is`, `constructor`) are not methods
-            // A chain that repeats a table ends there; one deeper than LAYERS is refused, never
-            // admitted unchecked.
+            // A chain that repeats a table, or one deeper than LAYERS, is refused: never admitted
+            // with only the layers seen so far checked.
             const LAYERS: usize = 16;
             let base: Option<Table> = self.lua().named_registry_value(super::contract_prims::SERVICE_BASE).ok();
             let mut layers: Vec<(Table, bool)> = vec![(table.clone(), false)];
@@ -439,10 +439,11 @@ impl Kernel {
                 None => table.metatable().and_then(|meta| meta.raw_get::<Option<Table>>("__index").ok().flatten()),
             };
             while let Some(layer) = current.take() {
-                if base.as_ref().is_some_and(|base| base.to_pointer() == layer.to_pointer())
-                    || !seen.insert(layer.to_pointer())
-                {
+                if base.as_ref().is_some_and(|base| base.to_pointer() == layer.to_pointer()) {
                     break;
+                }
+                if !seen.insert(layer.to_pointer()) {
+                    return Err(mlua::Error::runtime(format!("service `{name}`: its class chain repeats a table")));
                 }
                 if layers.len() > LAYERS {
                     return Err(too_deep());

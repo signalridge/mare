@@ -28,19 +28,46 @@ function M.caller_fiber(caller)
 	return ctx and ctx.fiber, ctx
 end
 
+---The fibers from `fiber` up, nearest first, as an iterator. The walk ends at `stop` (exclusive) and
+---at the root: a fiber without a runtime, or one whose parent context's fiber is itself (cordis'
+---root, fiber.lua `Fiber.__get.name`).
+function M.fibers_up(fiber, stop)
+	return function()
+		local current = fiber
+		if not current or current == stop or not current.runtime then
+			return nil
+		end
+		local parent = current.parent and current.parent.fiber
+		fiber = not rawequal(parent, current) and parent or nil
+		return current
+	end
+end
+
 ---The name of the plugin a fiber belongs to: the nearest fiber up to `stop` (exclusive) whose
 ---runtime is named (a row, a host plugin, an rpc connection); an anonymous fiber (an inject
 ---follower, a with_service scope, a child service) is its plugin's.
 function M.plugin_of(fiber, stop)
-	while fiber and fiber ~= stop do
-		local rt = fiber.runtime
-		local name = rt and (rt.name or (type(rt.callback) == "table" and rawget(rt.callback, "name")))
+	for f in M.fibers_up(fiber, stop) do
+		local rt = f.runtime
+		local name = rt.name or (type(rt.callback) == "table" and rawget(rt.callback, "name"))
 		if type(name) == "string" then
 			return name
 		end
-		fiber = fiber.parent and fiber.parent.fiber
 	end
 	return nil
+end
+
+---The owner record of each plugin row's fiber, from the row's `prims.owner.open` (before its
+---apply runs) to its close; weak, a disposed fiber drops out. A caller's owner is the first fiber
+---up its chain (fibers_up) that has one: a child service or follower is its row's.
+M.owners = setmetatable({}, { __mode = "k" })
+
+---One slot per service (SPEC 3.2): a name already provided in `ctx` is refused with a code, never
+---with cordis's message text (mare.Service and contracts.lua's plain providers alike).
+function M.refuse_taken(ctx, name, level)
+	if ctx.reflect:_getImpl(name, false) then
+		error(M.coded("already_provided", ("service `%s` is already provided"):format(name)), level + 1)
+	end
 end
 
 ---Whether a fiber has gone (or is going) away.

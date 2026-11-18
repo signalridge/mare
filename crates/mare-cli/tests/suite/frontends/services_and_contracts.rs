@@ -460,7 +460,11 @@ fn a_native_lua_provider_calls_a_service_a_client_registered() {
   ["forward-probe"]={methods={forward={doc="call a remote provider",expose="both",result={type="object"}}}},
   ["lua-probe"]={methods={run={doc="probe",expose="both",
     params={type="object",properties={text={type="string"},confined={type="boolean"}},required={"text"},additionalProperties=false},
-    order={"..."},result={type="string"}}}}},apply=function(ctx)
+    order={"..."},result={type="string"}},
+    from_root={doc="call the remote service from the root context",expose="both",
+    params={type="object",properties={text={type="string"}},required={"text"},additionalProperties=false},
+    order={"text"},result={type="string"}},
+    held={doc="what the client connections hold",expose="both",result={type="integer"}}}}},apply=function(ctx)
     local Forward=require("cordis").class("Forward",mare.Service)
     function Forward:constructor(c) Forward.super.constructor(self,c,"forward-probe") end
     function Forward:forward() return ctx:get("rpc-array"):take({}) end
@@ -474,7 +478,26 @@ fn a_native_lua_provider_calls_a_service_a_client_registered() {
         end
         return invoke()
     end
+    -- the host's own call (the root context: no plugin, no caller; review a-contracts-q must-fix)
+    function Probe:from_root(text)
+        local root=ctx[require("cordis").Context.root]
+        return root:get("rpc-demo"):echo(text)
+    end
+    function Probe:held()
+        local n=0
+        for _,f in pairs(ctx:get("rpc").fibers) do n=n+f._disposables:length() end
+        return n
+    end
     ctx:plugin(Probe)
+end}
+"#,
+    )
+    .unwrap();
+    // a remote service called while the caller's apply runs: its row's owner is the caller already
+    std::fs::write(
+        home.join("config/plugins/apply-caller.lua"),
+        r#"return {name="apply-caller",cordis=true,inject={"rpc-demo"},apply=function(ctx)
+    ctx["rpc-demo"]:echo("apply")
 end}
 "#,
     )
@@ -534,10 +557,40 @@ end}
         "param_order": ["text"],
         "access": "peer",
     });
+    let held = client.call("services.call", json!({ "service": "lua-probe", "method": "held", "arguments": {} }));
+    // a refused registration (an explicit replacement of another owner's provision: refused when its
+    // service starts) leaves nothing on the connection, however often a client retries it
+    let forward = json!({});
+    for _ in 0..3 {
+        let err = client.call_err(
+            "services.register",
+            json!({ "name": "forward-probe", "replace": true, "methods": { "forward": forward.clone() } }),
+        );
+        assert!(err.to_string().contains("already_provided"), "{err}");
+    }
+    assert_eq!(
+        client.call("services.call", json!({ "service": "lua-probe", "method": "held", "arguments": {} })),
+        held,
+        "a refused registration's failed service stayed on the connection"
+    );
+    // a method named `constructor` would be the provider class's constructor (the class machinery
+    // reads it): refused as a method name, like any name that is not one
+    let ctor = client
+        .call_err("services.register", json!({ "name": "ctor-probe", "methods": { "constructor": items.clone() } }));
+    assert!(ctor.to_string().contains("invalid service method"), "{ctor}");
     let first = client.call("services.register", json!({ "name": "rpc-demo", "methods": { "echo": echo } }));
     let first_id = first["id"].as_str().unwrap().to_string();
     client.call("services.call", json!({ "service": "rpc-demo", "method": "echo", "arguments": { "text": "hello" } }));
     let rpc_caller = callbacks.borrow().last().unwrap()["params"]["caller_id"].clone();
+    let during_apply = callbacks
+        .borrow()
+        .iter()
+        .find(|m| m["params"]["arguments"]["text"] == "apply")
+        .map(|m| m["params"]["caller_id"].clone());
+    assert!(
+        during_apply.as_ref().is_some_and(|id| id.is_string() && *id != rpc_caller),
+        "a call from a plugin's apply reached the client without its caller: {during_apply:?}"
+    );
     assert_eq!(
         client
             .call("services.call", json!({ "service": "lua-probe", "method": "run", "arguments": { "text": "Lua" } })),
@@ -555,6 +608,16 @@ end}
     );
     assert!(err.to_string().contains("unconfined"), "expected \"unconfined\" in {err}");
     assert_eq!(callbacks.borrow().len(), count, "a local wrapper bypassed remote-backend confinement");
+    // from the root context the caller lookup ends at the root (whose parent context is its own):
+    // the call reaches the client with no caller instead of spinning the runtime
+    assert_eq!(
+        client.call(
+            "services.call",
+            json!({ "service": "lua-probe", "method": "from_root", "arguments": { "text": "root" } })
+        ),
+        json!(format!("{first_id}:root"))
+    );
+    assert!(callbacks.borrow().last().unwrap()["params"]["caller_id"].is_null(), "the host is no caller");
     client.shutdown_and_wait();
 }
 

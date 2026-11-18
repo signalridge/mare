@@ -146,16 +146,6 @@ pub(crate) fn contracts_prim(lua: &Lua, kernel: std::sync::Weak<KernelInner>) ->
             None => Ok(false),
         })?,
     )?;
-    // owner_of(plugin): the active owner of a plugin row, nil if it is not running (a native
-    // caller's identity, resolved from its fiber's plugin, CK-3 kernel contracts item 6)
-    let k = kernel.clone();
-    t.set(
-        "owner_of",
-        lua.create_function(move |_, name: Option<String>| {
-            let Some(kernel) = Kernel::from_weak(&k) else { return Ok(None) };
-            Ok(name.and_then(|name| kernel.st().active.get(&name).copied()))
-        })?,
-    )?;
     // ctx:call_service for the transition layer: the caller `owner` as a Ctx, whose `call_service`
     // is the JSON-shaped call by name (same arguments, access and structured errors)
     let k = kernel.clone();
