@@ -59,7 +59,7 @@ async fn settled_reports_busy_while_an_outer_end_dispatch_is_still_running() {
               if not NESTED then
                 NESTED = true
                 -- an end listener that runs a whole follow-up prompt before returning
-                local r = C.agent:prompt("again")
+                local r = C.cordis:get("agent"):prompt("again")
                 assert(not r.error, tostring(r.error))
               end
             end)
@@ -111,14 +111,14 @@ async fn deferred_transition_waits_while_busy_at_end_and_runs_once_idle() {
             BUSY_AT_END = nil
             FOLLOWED = false
             C.cordis:on("session/transition-finished", function(ev) FINISHED = ev; SIGNAL_FINISHED() end)
-            C.tools:register("defer_handoff", {
+            C.cordis:get("tools"):register("defer_handoff", {
               description = "request a deferred clean-context handoff",
               side_effect = "read",
               parameters = { type = "object" },
               execute = function()
-                local info = C.session:info()
+                local info = C.cordis:get("session"):info()
                 SOURCE_ID = info.id
-                local res = C.session:transition({
+                local res = C.cordis:get("session"):transition({
                   mode = "new",
                   records = { { kind = "handoff/context", data = { plan = "p" }, scope = "session" } },
                 }, { session_id = info.id, generation = info.generation, defer = true })
@@ -141,9 +141,9 @@ async fn deferred_transition_waits_while_busy_at_end_and_runs_once_idle() {
             C.cordis:on("agent/end", function()
               if not FOLLOWED then
                 FOLLOWED = true
-                mare.task.spawn(function() FOLLOW_RES = C.agent:prompt("follow") end)
+                mare.task.spawn(function() FOLLOW_RES = C.cordis:get("agent"):prompt("follow") end)
                 started_rx:recv()
-                BUSY_AT_END = C.agent:busy()
+                BUSY_AT_END = C.cordis:get("agent"):busy()
               end
             end)"#,
         )
@@ -157,7 +157,7 @@ async fn deferred_transition_waits_while_busy_at_end_and_runs_once_idle() {
         let ok: bool = eval(
             &h,
             r#"return BUSY_AT_END == true and FINISHED ~= nil and FINISHED.mode == "new"
-                and C.session:info().id ~= SOURCE_ID"#,
+                and C.cordis:get("session"):info().id ~= SOURCE_ID"#,
         )
         .await;
         assert!(ok);
