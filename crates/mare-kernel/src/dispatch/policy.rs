@@ -674,7 +674,11 @@ impl Kernel {
             }
             Err(e) => {
                 self.report(point, &voter.owner, &e);
-                Vote::deny(format!("policy check by {} failed: {e}", voter.owner))
+                Vote::deny(format!(
+                    "policy check by {} failed: {}",
+                    voter.owner,
+                    mare_shared::errors::internal_message(&e.to_string())
+                ))
             }
         }
     }

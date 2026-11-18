@@ -59,16 +59,19 @@ async fn policy_hook_error_or_invalid_vote_denies() {
         let env = TestEnv::new().await;
         let h = env.host().no_session().build().await;
         expose(&h);
-        let (on_error, on_invalid): (String, String) = eval(
+        let (on_error, reason, on_invalid): (String, String, String) = eval(
             &h,
             r#"local off = C:on("tool/before", function() error("boom") end)
-               local v1 = C:policy("tool/before", { name = "x" }).decision
+               local v1 = C:policy("tool/before", { name = "x" })
                off()
                C:on("tool/before", function() return 42 end)
-               return v1, C:policy("tool/before", { name = "x" }).decision"#,
+               return v1.decision, v1.reason, C:policy("tool/before", { name = "x" }).decision"#,
         )
         .await;
         assert_eq!((on_error.as_str(), on_invalid.as_str()), ("deny", "deny"));
+        // the reason reaches the model and the transcript: the error's message, not its traceback
+        assert!(reason.contains("boom"), "{reason}");
+        assert!(!reason.contains("stack traceback") && !reason.contains('\n'), "{reason}");
         h.shutdown().await;
     })
     .await
