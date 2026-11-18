@@ -686,6 +686,12 @@ pub struct SessionListParams {
     /// every project instead of the current working directory
     #[serde(default)]
     pub all: bool,
+    /// archived sessions instead of active ones
+    #[serde(default)]
+    pub archived: bool,
+    /// maximum number of sessions to return
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<usize>,
 }
 
 /// Session description (`session.new` / `resume` / `fork` results, `session.list` items carry

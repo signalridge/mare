@@ -432,12 +432,12 @@ async fn unsupported_session_warns_in_resume_and_can_be_deleted_by_path() {
         std::fs::write(&bad, &body).unwrap();
         global(&h, "CM", h.service_table("commands").unwrap());
         global(&h, "BAD", bad.to_string_lossy().to_string());
-        let listed: String = eval(&h, r#"return mare.json.encode(S:list(false))"#).await;
+        let listed: String = eval(&h, r#"return mare.json.encode(S:list({}))"#).await;
         assert!(listed.contains("good.jsonl") && !listed.contains("future.jsonl"), "{listed}");
         let listed_notices = notices(&h).await;
         assert!(listed_notices.contains("future.jsonl"), "the plain list must warn");
         assert_eq!(listed_notices.matches("future.jsonl").count(), 1, "{listed_notices}");
-        eval::<String>(&h, "return mare.json.encode(S:list(false))").await;
+        eval::<String>(&h, "return mare.json.encode(S:list({}))").await;
         let repeated_list_notices = notices(&h).await;
         assert_eq!(repeated_list_notices.matches("future.jsonl").count(), 1, "{repeated_list_notices}");
         // pickers open on the index as it is; it was reconciled at startup, before the file existed

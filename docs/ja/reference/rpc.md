@@ -1051,6 +1051,8 @@ Controlled script request; capabilities are existing tool names, never executabl
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
 | `all` | `boolean` |  | every project instead of the current working directory (default `false`) |
+| `archived` | `boolean` |  | archived sessions instead of active ones (default `false`) |
+| `limit` | `integer \| null` |  | maximum number of sessions to return |
 
 結果: `object[]`
 

@@ -1051,6 +1051,8 @@ Result: `SessionLabelResult`
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `all` | `boolean` |  | every project instead of the current working directory (default `false`) |
+| `archived` | `boolean` |  | archived sessions instead of active ones (default `false`) |
+| `limit` | `integer \| null` |  | maximum number of sessions to return |
 
 Result: `object[]`
 

@@ -1,18 +1,18 @@
 //! CLI `mare session <subcommand>` handlers, sharing the session service and address resolver.
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::Result;
 use mare_host::{Host, HostOptions};
-use mare_shared::lua::{json_to_lua, lua_to_json};
 use mare_shared::ui::Mode;
-use mlua::{MultiValue, Value};
 use serde_json::{Value as J, json};
 
 use crate::cli::SessionCmd;
+use crate::rpc::call_service;
 use crate::session_addr::{SelectorError, resolve_session};
 
 pub(crate) async fn run(action: &SessionCmd, cwd: &Path, name: Option<String>) -> Result<i32> {
@@ -39,42 +39,26 @@ async fn session_host(cwd: &Path, args: J) -> Result<Arc<Host>> {
     .await
 }
 
-async fn call_session(host: &Host, method: &str, args: Vec<J>) -> Result<J> {
-    let lua = host.lua();
-    let mut mv = MultiValue::new();
-    for a in args {
-        mv.push_back(json_to_lua(lua, &a)?);
-    }
-    let result = host.call_service("session", method, mv).await?;
-    let mut iter = result.into_iter();
-    let first = iter.next();
-    let second = iter.next();
-    if matches!(first, None | Some(Value::Nil) | Some(Value::Boolean(false)))
-        && let Some(Value::String(err)) = second
-    {
-        anyhow::bail!("{}", err.to_string_lossy());
-    }
-    match first {
-        Some(Value::Nil) | None => Ok(J::Null),
-        Some(v) => Ok(lua_to_json(lua, v)?),
-    }
-}
-
-async fn resolve_or_exit(
-    host: &Host,
-    session: &str,
-    include_archived: bool,
-) -> Result<std::result::Result<String, i32>> {
-    match resolve_session(host, session, true, include_archived).await {
-        Ok(path) => Ok(Ok(path)),
+async fn with_resolved_session<F, Fut>(cwd: &Path, session: &str, include_archived: bool, op: F) -> Result<i32>
+where
+    F: FnOnce(Arc<Host>, String) -> Fut,
+    Fut: Future<Output = Result<i32>>,
+{
+    let host = session_host(cwd, json!({})).await?;
+    let path = match resolve_session(&host, session, true, include_archived).await {
+        Ok(p) => p,
         Err(err) => {
+            host.shutdown().await;
             if let Some(sel) = err.downcast_ref::<SelectorError>() {
                 eprintln!("mare: {}", sel.detail);
-                return Ok(Err(2));
+                return Ok(2);
             }
-            Err(err)
+            return Err(err);
         }
-    }
+    };
+    let res = op(Arc::clone(&host), path).await;
+    host.shutdown().await;
+    res
 }
 
 /// `mare session new`: the session plugin creates the session file (header only) and indexes it;
@@ -82,7 +66,7 @@ async fn resolve_or_exit(
 async fn session_new(cwd: &Path, name: Option<String>) -> Result<i32> {
     let host = session_host(cwd, json!({ "session_new": true, "name": name })).await?;
     let mut id = None;
-    if let Ok(info) = call_session(&host, "info", vec![]).await
+    if let Ok(info) = call_service(&host, "session", "info", vec![]).await
         && info.get("path").and_then(J::as_str).is_some()
     {
         id = info.get("id").and_then(J::as_str).map(str::to_owned);
@@ -160,7 +144,8 @@ async fn session_list(cwd: &Path, all: bool, archived: bool, limit: Option<usize
         return Ok(2);
     }
     let host = session_host(cwd, json!({})).await?;
-    let list = call_session(&host, "list", vec![json!({ "all": all, "archived": archived, "limit": limit })]).await;
+    let list =
+        call_service(&host, "session", "list", vec![json!({ "all": all, "archived": archived, "limit": limit })]).await;
     host.shutdown().await;
     let list = list?;
 
@@ -210,93 +195,70 @@ async fn session_list(cwd: &Path, all: bool, archived: bool, limit: Option<usize
 }
 
 async fn session_fork(cwd: &Path, session: &str, name: Option<String>) -> Result<i32> {
-    let host = session_host(cwd, json!({})).await?;
-    let path = match resolve_or_exit(&host, session, false).await? {
-        Ok(p) => p,
-        Err(code) => {
-            host.shutdown().await;
-            return Ok(code);
-        }
-    };
-    let res = async {
-        call_session(&host, "load", vec![J::String(path)]).await?;
+    with_resolved_session(cwd, session, false, |host, path| async move {
+        call_service(&host, "session", "load", vec![J::String(path)]).await?;
         let opts = name.map(|n| json!({ "name": n })).unwrap_or(J::Null);
-        call_session(&host, "fork", vec![J::Null, J::Bool(true), opts]).await?;
-        let info = call_session(&host, "info", vec![]).await?;
+        call_service(&host, "session", "fork", vec![J::Null, J::Bool(true), opts]).await?;
+        let info = call_service(&host, "session", "info", vec![]).await?;
         let id = info.get("id").and_then(J::as_str).ok_or_else(|| anyhow::anyhow!("forked session has no id"))?;
-        Ok::<String, anyhow::Error>(id.to_string())
-    }
-    .await;
-    host.shutdown().await;
-    let id = res?;
-    println!("{id}");
-    Ok(0)
+        println!("{id}");
+        Ok(0)
+    })
+    .await
 }
 
 async fn session_archive(cwd: &Path, session: &str) -> Result<i32> {
-    let host = session_host(cwd, json!({})).await?;
-    let path = match resolve_or_exit(&host, session, false).await? {
-        Ok(p) => p,
-        Err(code) => {
-            host.shutdown().await;
-            return Ok(code);
-        }
-    };
-    let res = call_session(&host, "archive", vec![json!({ "session": path })]).await;
-    host.shutdown().await;
-    let out = res?;
-    let id = out.get("archived_id").and_then(J::as_str).unwrap_or(session);
-    println!("archived {id}");
-    Ok(0)
+    let target = session.to_string();
+    with_resolved_session(cwd, session, false, |host, path| async move {
+        let out = call_service(&host, "session", "archive", vec![json!({ "session": path })]).await?;
+        let id = out.get("archived_id").and_then(J::as_str).unwrap_or(&target);
+        println!("archived {id}");
+        Ok(0)
+    })
+    .await
 }
 
 async fn session_unarchive(cwd: &Path, session: &str) -> Result<i32> {
-    let host = session_host(cwd, json!({})).await?;
-    let path = match resolve_or_exit(&host, session, true).await? {
-        Ok(p) => p,
-        Err(code) => {
-            host.shutdown().await;
-            return Ok(code);
-        }
-    };
-    let res = call_session(&host, "unarchive", vec![J::String(path)]).await;
-    host.shutdown().await;
-    let out = res?;
-    let id = out.get("id").and_then(J::as_str).unwrap_or(session);
-    println!("unarchived {id}");
-    Ok(0)
+    let target = session.to_string();
+    with_resolved_session(cwd, session, true, |host, path| async move {
+        let out = call_service(&host, "session", "unarchive", vec![J::String(path)]).await?;
+        let id = out.get("id").and_then(J::as_str).unwrap_or(&target);
+        println!("unarchived {id}");
+        Ok(0)
+    })
+    .await
+}
+
+fn confirm_delete(session: &str, yes: bool) -> Result<Option<i32>> {
+    if yes {
+        return Ok(None);
+    }
+    if !std::io::stdin().is_terminal() {
+        eprintln!("mare: session delete requires --yes when stdin is not a terminal");
+        return Ok(Some(2));
+    }
+    eprint!("Delete session `{session}`? [y/N] ");
+    std::io::stderr().flush()?;
+    let mut answer = String::new();
+    std::io::stdin().lock().read_line(&mut answer)?;
+    let reply = answer.trim().to_ascii_lowercase();
+    if reply != "y" && reply != "yes" {
+        eprintln!("cancelled");
+        return Ok(Some(1));
+    }
+    Ok(None)
 }
 
 async fn session_delete(cwd: &Path, session: &str, yes: bool) -> Result<i32> {
-    let host = session_host(cwd, json!({})).await?;
-    let path = match resolve_or_exit(&host, session, true).await? {
-        Ok(p) => p,
-        Err(code) => {
-            host.shutdown().await;
+    let target = session.to_string();
+    with_resolved_session(cwd, session, true, |host, path| async move {
+        if let Some(code) = confirm_delete(&target, yes)? {
             return Ok(code);
         }
-    };
-    if !yes {
-        if !std::io::stdin().is_terminal() {
-            eprintln!("mare: session delete requires --yes when stdin is not a terminal");
-            host.shutdown().await;
-            return Ok(2);
-        }
-        eprint!("Delete session `{session}`? [y/N] ");
-        std::io::stderr().flush()?;
-        let mut answer = String::new();
-        std::io::stdin().lock().read_line(&mut answer)?;
-        let reply = answer.trim().to_ascii_lowercase();
-        if reply != "y" && reply != "yes" {
-            eprintln!("cancelled");
-            host.shutdown().await;
-            return Ok(1);
-        }
-    }
-    let res = call_session(&host, "delete", vec![J::String(path)]).await;
-    host.shutdown().await;
-    let out = res?;
-    let id = out.get("deleted_id").and_then(J::as_str).unwrap_or(session);
-    println!("deleted {id}");
-    Ok(0)
+        let out = call_service(&host, "session", "delete", vec![J::String(path)]).await?;
+        let id = out.get("deleted_id").and_then(J::as_str).unwrap_or(&target);
+        println!("deleted {id}");
+        Ok(0)
+    })
+    .await
 }

@@ -93,8 +93,10 @@ fn cli_session_list_json_matches_rpc_session_list() {
     let s = Sessions::new();
     let id = s.create(&s.work, "rpc parity");
     s.turn(&s.work, &id);
+    let second = s.create(&s.work, "rpc second");
+    s.turn(&s.work, &second);
     let cli = s.list(&s.work, &[]);
-    assert_eq!(ids(&cli), vec![id.as_str()]);
+    assert_eq!(ids(&cli), vec![second.as_str(), id.as_str()]);
 
     let mut child = mare_cmd()
         .args(["--rpc", "--model", "faux/echo"])
@@ -110,6 +112,17 @@ fn cli_session_list_json_matches_rpc_session_list() {
     assert!(init["result"]["protocolVersion"].is_string(), "{init}");
     let result = rpc.call("session.list", json!({}), |_| Value::Null);
     assert_eq!(Value::Array(cli), result["result"], "{result}");
+
+    let limited = rpc.call("session.list", json!({"limit": 1}), |_| Value::Null);
+    assert_eq!(limited["result"].as_array().unwrap().len(), 1, "{limited}");
+
+    s.ok(&s.work, &["session", "archive", &id]);
+    let active_after = rpc.call("session.list", json!({}), |_| Value::Null);
+    assert!(!active_after["result"].to_string().contains(&id), "{active_after}");
+    let archived = rpc.call("session.list", json!({"archived": true}), |_| Value::Null);
+    assert!(archived["result"].to_string().contains(&id), "{archived}");
+    assert_eq!(Value::Array(s.list(&s.work, &["--archived"])), archived["result"], "{archived}");
+
     drop(rpc);
     let _ = child.kill();
     child.wait().unwrap();

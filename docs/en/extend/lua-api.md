@@ -393,7 +393,7 @@ Defined in `types/mare/services/session.lua`.
 | `ctx.session:rewind(before, opts)` | Rewind the conversation to `before` (entry id or nil/false for start) and return updated version/leaf metadata. |
 | `ctx.session:fork(before_id, keep_all, opts)` | New session with the path before `before_id` (or the whole current path with `keep_all`), with the copied entries' labels, prunes, model record and the sandbox mode. `opts.id` / `opts.name`: the new session's id and name (--fork-session --session-id / --name). |
 | `ctx.session:rewind_conversation(before, opts)` | Move back to `before` (an entry id; false/nil = the start), put `text` in the input unless a draft is there, and with `summarize` carry a summary of what was left onto the new position (/rewind "files and conversation" / "summarize from here"). Refused while a turn runs. |
-| `ctx.session:list(all)` |  |
+| `ctx.session:list(opts)` |  |
 | `ctx.session:switching()` | True while a session switch is preparing or finishing, or after an indeterminate failure. Agent providers must reject prompt/continue and defer notification wakes during this interval. An indeterminate failure requires a new host/VM; plugin reload does not clear it. |
 | `ctx.session:commit(batch, opts)` | Atomically append accepted user messages and the complete remaining identified inbox. |
 | `ctx.session:append_compaction(summary, first_kept_msg, tokens_before, details, extra)` | Record a compaction entry and return the updated context. |

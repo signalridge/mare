@@ -8,12 +8,12 @@
 //! Ambiguous matches and path substrings are rejected; archived sessions are rejected unless
 //! `include_archived` is true.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
 
 use anyhow::Result;
 use mare_host::Host;
-use serde_json::Value as J;
+use serde_json::{Value as J, json};
 
 pub(crate) enum IndexResolution {
     Exact(Box<mare_store::index::Row>),
@@ -245,9 +245,25 @@ pub(crate) async fn resolve_session(host: &Host, s: &str, allow_path: bool, incl
         Some((ref name, mare_kernel::Origin::Builtin)) if name == "session"
     );
     if !is_builtin {
-        let list = crate::rpc::call_service(host, "session", "list", vec![J::Bool(true)]).await?;
-        let entries = list.as_array().map(Vec::as_slice).unwrap_or(&[]);
-        return resolve_session_from_service_entries(entries, s, include_archived);
+        let mut entries = match crate::rpc::call_service(host, "session", "list", vec![json!({ "all": true })]).await? {
+            J::Array(a) => a,
+            _ => vec![],
+        };
+        if include_archived
+            && let J::Array(archived) =
+                crate::rpc::call_service(host, "session", "list", vec![json!({ "all": true, "archived": true })])
+                    .await?
+        {
+            let mut seen: BTreeSet<String> =
+                entries.iter().filter_map(|e| e.get("path").and_then(J::as_str).map(str::to_owned)).collect();
+            for entry in archived {
+                let path = entry.get("path").and_then(J::as_str).unwrap_or("");
+                if path.is_empty() || seen.insert(path.to_owned()) {
+                    entries.push(entry);
+                }
+            }
+        }
+        return resolve_session_from_service_entries(&entries, s, include_archived);
     }
     #[cfg(test)]
     let root = TEST_SESSIONS_ROOT

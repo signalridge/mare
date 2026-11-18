@@ -62,18 +62,14 @@ return function(D)
 	function session.entry_id(_, _, msg)
 		return S.ids[msg]
 	end
-	function session.list(_, _, arg)
-		local all, archived, limit
-		if type(arg) == "table" then
-			all = arg.all == true
-			archived = arg.archived == true
-			if type(arg.limit) == "number" and arg.limit >= 1 then
-				limit = math.floor(arg.limit)
-			end
-		else
-			all = arg == true
-			archived = false
-		end
+	function session.list(_, _, opts)
+		local all = type(opts) == "table" and opts.all == true or false
+		local archived = type(opts) == "table" and opts.archived == true or false
+		local limit = type(opts) == "table"
+				and type(opts.limit) == "number"
+				and opts.limit >= 1
+				and math.floor(opts.limit)
+			or nil
 		local warnings = {}
 		local function listed(path)
 			local rows, unsupported = mare.store.list(path)

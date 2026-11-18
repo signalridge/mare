@@ -490,7 +490,15 @@ pub(crate) async fn call_service(host: &Host, service: &str, method: &str, args:
         mv.push_back(json_to_lua(lua, &a)?);
     }
     let r = host.call_service(service, method, mv).await.map_err(|error| coded(lua, error))?;
-    Ok(match r.into_iter().next() {
+    let mut iter = r.into_iter();
+    let first = iter.next();
+    let second = iter.next();
+    if matches!(first, None | Some(Value::Nil) | Some(Value::Boolean(false)))
+        && let Some(Value::String(err)) = second
+    {
+        anyhow::bail!("{}", err.to_string_lossy());
+    }
+    Ok(match first {
         Some(Value::Nil) | None => J::Null,
         Some(v) => lua_to_json(lua, v)?,
     })

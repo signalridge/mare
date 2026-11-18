@@ -796,7 +796,17 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
         }
         methods::SESSION_LIST => {
             let lp: proto::SessionListParams = params(p).map_err(invalid)?;
-            call_service(host, "session", "list", vec![J::Bool(lp.all)]).await.map_err(internal)
+            if lp.limit == Some(0) {
+                return Err(invalid("limit must be a positive integer".into()));
+            }
+            call_service(
+                host,
+                "session",
+                "list",
+                vec![json!({ "all": lp.all, "archived": lp.archived, "limit": lp.limit })],
+            )
+            .await
+            .map_err(internal)
         }
         methods::QUERY_CALL => {
             let qp: proto::QueryCallParams = params_req(p).map_err(invalid)?;

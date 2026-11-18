@@ -1451,6 +1451,20 @@
             "description": "every project instead of the current working directory",
             "type": "boolean",
             "default": false
+          },
+          "archived": {
+            "description": "archived sessions instead of active ones",
+            "type": "boolean",
+            "default": false
+          },
+          "limit": {
+            "description": "maximum number of sessions to return",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint",
+            "minimum": 0
           }
         }
       },

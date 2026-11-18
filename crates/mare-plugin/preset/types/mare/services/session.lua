@@ -136,9 +136,9 @@ function SessionService:fork(before_id, keep_all, opts) end
 ---@param opts? {text?: string, summarize?: boolean}
 ---@return boolean|nil ok, string? err, {rewound?: boolean, leaf?: string, summarize_error?: string}? detail
 function SessionService:rewind_conversation(before, opts) end
----@param all? boolean
+---@param opts? { all?: boolean, archived?: boolean, limit?: integer }
 ---@return table[]
-function SessionService:list(all) end
+function SessionService:list(opts) end
 
 --- `status` service (built-in `status` plugin, SPEC §5.10): the unified agent state. Replaceable
 --- as a whole; a replacement provides the same method.
