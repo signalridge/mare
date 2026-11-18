@@ -108,7 +108,8 @@ return {
 			end
 			run_external()
 		end
-		ctx:on("llm/model-changed", refresh)
+		-- the local channel while statusline is in the transition layer (§14.12 ②: on goes native)
+		ctx:on_local("llm/model-changed", refresh)
 		ctx:on("llm/providers-changed", refresh)
 		ctx:on("usage/changed", refresh)
 		ctx:on("agent/end", function()
