@@ -88,7 +88,9 @@ async fn the_trust_overlay_asks_about_a_folder_with_project_resources() {
         // a git repository without project resources is asked too (Codex onboarding): the
         // question is about the read-only start
         let mut t = Term::build(json!([]), json!({}), json!({ "trust_pending": true }), 80, 24, |env| {
-            std::fs::create_dir_all(env.cwd.join(".git")).unwrap();
+            std::fs::create_dir_all(env.cwd.join(".git/objects")).unwrap();
+            std::fs::create_dir_all(env.cwd.join(".git/refs")).unwrap();
+            std::fs::write(env.cwd.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
         })
         .await;
         t.until("the trust overlay", |s| s.contains("Trust this folder?") && s.contains("start each session")).await;

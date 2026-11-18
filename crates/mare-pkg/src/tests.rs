@@ -4,6 +4,37 @@ use crate::effective::specs::declared_names;
 use crate::spec::{dirs_home, expand_home};
 
 #[test]
+fn trust_checkout_detection_rejects_empty_git_directory() {
+    let _g = TEST_HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let home = tempfile::tempdir().unwrap();
+    unsafe { std::env::set_var("MARE_HOME", home.path()) };
+    let url = "https://example.com/me/empty.git";
+    let dir = checkout_dir(url);
+    std::fs::create_dir_all(dir.join(".git")).unwrap();
+    std::fs::write(dir.join("keep.txt"), "local data").unwrap();
+    let cfg = serde_json::json!({ "packages": [{ "name": "me/empty", "url": url }] });
+    assert!(crate::effective::health::needs_install(&cfg));
+    let spec = specs(&cfg).remove(0);
+    let err = crate::repo::checkout::ensure_clone(&PkgOptions::default(), &spec, &mut |_| {}).unwrap_err();
+    assert!(err.to_string().contains("invalid .git"), "{err:#}");
+    assert_eq!(std::fs::read_to_string(dir.join("keep.txt")).unwrap(), "local data");
+}
+
+#[test]
+fn trust_clean_does_not_traverse_an_invalid_git_marker() {
+    let _g = TEST_HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let home = tempfile::tempdir().unwrap();
+    unsafe { std::env::set_var("MARE_HOME", home.path()) };
+    let dir = checkout_dir("https://example.com/me/broken.git");
+    std::fs::create_dir_all(dir.join(".git")).unwrap();
+    let nested = dir.join("nested");
+    std::fs::create_dir_all(&nested).unwrap();
+    git_cmd(&nested, &["init", "-q"]);
+    clean_only(&serde_json::json!({ "packages": [] }), None, &mut |_| {}).unwrap();
+    assert!(nested.join(".git").is_dir(), "clean removed a repository inside an invalid checkout");
+}
+
+#[test]
 fn specs_parse_targets_subdirs_local_dirs_and_order_dependencies_first() {
     let cfg = serde_json::json!({ "packages": [
         { "name": "a/app", "dependencies": ["b/lib"], "version": "^1.2" },

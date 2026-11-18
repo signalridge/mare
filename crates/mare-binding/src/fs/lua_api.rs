@@ -54,6 +54,29 @@ fn install_path_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
             Ok(path.exists())
         })?,
     )?;
+    let c = cwd.to_path_buf();
+    t.set(
+        "git_dir",
+        lua.create_function(move |lua, p: String| {
+            let path = resolve(&c, &p);
+            let mut denied = None;
+            let found = mare_shared::git::git_dir_checked(&path, |p| {
+                let Some(p) = p.to_str() else {
+                    denied = Some(rt_err("sandbox: Git metadata path is not valid UTF-8"));
+                    return false;
+                };
+                match crate::exec_ctx::check(lua, "read", p) {
+                    Ok(()) => true,
+                    Err(e) => {
+                        denied = Some(e);
+                        false
+                    }
+                }
+            })
+            .map(|p| p.to_string_lossy().into_owned());
+            if let Some(e) = denied { Err(e) } else { Ok(found) }
+        })?,
+    )?;
     // stat(path) -> {kind, size, mtime} | nil
     let c = cwd.to_path_buf();
     t.set(

@@ -326,7 +326,7 @@ return function(deps)
 			local d = mare.cwd
 			root_cache = d
 			while d and d ~= "" do
-				if mare.fs.exists(d .. "/.git") then
+				if mare.fs.git_dir(d) then
 					root_cache = d
 					break
 				end

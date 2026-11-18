@@ -28,7 +28,7 @@ pub fn clean_only(cfg: &serde_json::Value, only: Option<&str>, log: Log) -> Resu
                 Ok(s) => checkout_dir(&s.url),
                 Err(_) => {
                     let expanded = checkout_dir(&source::expand(n, &o.url_format));
-                    if expanded.join(".git").exists() {
+                    if mare_shared::git::git_dir(&expanded).is_some() {
                         expanded
                     } else {
                         bail!("no declared or removable package named {n}");
@@ -48,12 +48,12 @@ pub fn clean_only(cfg: &serde_json::Value, only: Option<&str>, log: Log) -> Resu
             if !e.file_type().is_ok_and(|t| t.is_dir()) {
                 continue;
             }
-            if p.join(".git").exists() {
+            if mare_shared::git::git_dir(&p).is_some() {
                 if keep.iter().any(|k| k.starts_with(&p)) || target.is_some_and(|t| t != p) {
                     continue;
                 }
                 let _pkg_lock = checkout_lock(&p)?;
-                if !p.join(".git").exists() {
+                if mare_shared::git::git_dir(&p).is_none() {
                     continue;
                 }
                 let dirty = o.git(Some(&p), &["status", "--porcelain"]).unwrap_or_else(|_| "?".into());
@@ -64,6 +64,9 @@ pub fn clean_only(cfg: &serde_json::Value, only: Option<&str>, log: Log) -> Resu
                 log(format!("removing {}", p.display()));
                 std::fs::remove_dir_all(&p)?;
                 prune_empty_parents(&p);
+            } else if !matches!(std::fs::symlink_metadata(p.join(".git")), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+            {
+                log(format!("kept {} — its .git entry is invalid or inaccessible", p.display()));
             } else if !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.')) {
                 walk(o, &p, keep, target, log)?;
             }

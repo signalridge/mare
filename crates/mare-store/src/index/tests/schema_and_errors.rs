@@ -1,6 +1,18 @@
 use super::*;
 
 #[test]
+fn trust_project_root_skips_empty_git_directory() {
+    let dir = OwnedTempDir::new();
+    let repo = dir.path().join("repo");
+    let child = repo.join("nested");
+    std::fs::create_dir_all(repo.join(".git/objects")).unwrap();
+    std::fs::create_dir_all(repo.join(".git/refs")).unwrap();
+    std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    std::fs::create_dir_all(child.join(".git")).unwrap();
+    assert_eq!(project_root(&child.to_string_lossy()), repo.to_string_lossy());
+}
+
+#[test]
 fn a_schema_v3_index_is_rebuilt_with_physical_file_identity() {
     let _serial = crate::FORK_GUARD.lock().unwrap_or_else(|e| e.into_inner());
     let dir = OwnedTempDir::new();
@@ -119,7 +131,9 @@ fn project_scope_includes_subdirectories_of_the_repository() {
     let repo = dir.path().join("repo");
     let sub = repo.join("crates/x");
     std::fs::create_dir_all(&sub).unwrap();
-    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    std::fs::create_dir_all(repo.join(".git/objects")).unwrap();
+    std::fs::create_dir_all(repo.join(".git/refs")).unwrap();
+    std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
     let other = dir.path().join("other");
     std::fs::create_dir_all(&other).unwrap();
     let root = dir.path().join("sessions");

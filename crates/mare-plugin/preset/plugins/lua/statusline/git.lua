@@ -5,16 +5,11 @@ local M = {}
 function M.branch()
 	local dir = mare.cwd
 	while dir and dir ~= "" do
-		local head = mare.fs.read(dir .. "/.git/HEAD")
-		if head then
-			return string.match(head, "ref: refs/heads/(%S+)") or string.sub(head, 1, 7)
-		end
-		local gitfile = mare.fs.read(dir .. "/.git")
-		if gitfile then
-			local gd = string.match(gitfile, "gitdir: (%S+)")
-			local h = gd and mare.fs.read(mare.fs.resolve(gd) .. "/HEAD")
-			if h then
-				return string.match(h, "ref: refs/heads/(%S+)") or string.sub(h, 1, 7)
+		local gitdir = mare.fs.git_dir(dir)
+		if gitdir then
+			local head = mare.fs.read(gitdir .. "/HEAD")
+			if head then
+				return string.match(head, "ref: refs/heads/(%S+)") or string.sub(head, 1, 7)
 			end
 		end
 		-- the parent: Windows paths use `\` (and may mix in `/`), as in context/instructions.lua

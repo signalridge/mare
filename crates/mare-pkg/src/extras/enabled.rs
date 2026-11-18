@@ -35,7 +35,9 @@ pub struct Extra {
 
 /// A marker file of the project, from `cwd` up to the filesystem root.
 fn has_root_marker(cwd: &Path, markers: &[String]) -> bool {
-    cwd.ancestors().any(|d| markers.iter().any(|m| d.join(m).exists()))
+    cwd.ancestors().any(|d| {
+        markers.iter().any(|m| if m == ".git" { mare_shared::git::git_dir(d).is_some() } else { d.join(m).exists() })
+    })
 }
 
 fn on_path(cmd: &str) -> bool {
@@ -249,4 +251,23 @@ pub(crate) fn implicit_extra_specs(cfg: &serde_json::Value) -> (Vec<PackageSpec>
         }
     }
     (out, notices)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trust_git_recommendation_requires_a_real_marker() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("project");
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        assert!(!has_root_marker(&root, &[".git".into()]));
+        std::fs::write(root.join("custom.marker"), "").unwrap();
+        assert!(has_root_marker(&root, &["custom.marker".into()]));
+        std::fs::create_dir_all(root.join(".git/objects")).unwrap();
+        std::fs::create_dir_all(root.join(".git/refs")).unwrap();
+        std::fs::write(root.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        assert!(has_root_marker(&root, &[".git".into()]));
+    }
 }

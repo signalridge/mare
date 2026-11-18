@@ -128,7 +128,7 @@ pub fn protected_resources(cwd: &Path) -> Vec<std::path::PathBuf> {
         if p.is_dir() && user_skills.as_ref() != Some(&canon(&p)) {
             out.push(p);
         }
-        if dir.join(".git").exists() {
+        if mare_shared::git::git_dir(dir).is_some() {
             break;
         }
         d = dir.parent();
@@ -273,10 +273,9 @@ fn resolve_with_default_at(p: &Path, cwd: &Path, interactive: bool, cli: Option<
     by_default(if interactive { Source::Pending } else { Source::Undecided })
 }
 
-/// The git work tree `cwd` is in: the nearest directory (cwd or an ancestor) with a `.git`
-/// entry (a directory, or the pointer file of a worktree / submodule).
+/// The nearest Git worktree containing `cwd`, skipping invalid `.git` markers.
 pub fn git_root(cwd: &Path) -> Option<std::path::PathBuf> {
-    cwd.ancestors().find(|d| d.join(".git").exists()).map(Path::to_path_buf)
+    mare_shared::git::git_root(cwd)
 }
 
 /// The protected resources in `cwd`, counted by category for the trust overlay:
@@ -309,6 +308,82 @@ pub fn resolve(cwd: &Path, interactive: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn git_dir(dir: &Path) {
+        std::fs::create_dir_all(dir.join("objects")).unwrap();
+        std::fs::create_dir_all(dir.join("refs")).unwrap();
+        std::fs::write(dir.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    }
+
+    #[test]
+    fn git_root_skips_empty_git_directory_to_reach_parent_repository() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("repo");
+        let child = repo.join("nested");
+        git_dir(&repo.join(".git"));
+        std::fs::create_dir_all(child.join(".git")).unwrap();
+        assert_eq!(git_root(&child).as_deref(), Some(repo.as_path()));
+    }
+
+    #[test]
+    fn git_root_accepts_linked_worktree_past_empty_git_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        let common = temp.path().join("main/.git");
+        git_dir(&common);
+        let worktree_git = common.join("worktrees/my worktree");
+        std::fs::create_dir_all(&worktree_git).unwrap();
+        std::fs::write(worktree_git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::write(worktree_git.join("commondir"), "../..\n").unwrap();
+        let worktree = temp.path().join("worktree");
+        let child = worktree.join("nested");
+        std::fs::create_dir_all(child.join(".git")).unwrap();
+        std::fs::write(worktree.join(".git"), "gitdir: ../main/.git/worktrees/my worktree\n").unwrap();
+        assert_eq!(git_root(&child).as_deref(), Some(worktree.as_path()));
+    }
+
+    #[test]
+    fn git_root_accepts_git_directory_with_head_past_invalid_gitfile() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("repo");
+        let child = repo.join("nested");
+        git_dir(&repo.join(".git"));
+        std::fs::create_dir_all(&child).unwrap();
+        std::fs::write(child.join(".git"), "not a gitfile\n").unwrap();
+        assert_eq!(git_root(&child).as_deref(), Some(repo.as_path()));
+    }
+
+    #[test]
+    fn git_root_skips_invalid_gitfiles_and_git_directories() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("repo");
+        let child = repo.join("nested");
+        git_dir(&repo.join(".git"));
+        std::fs::create_dir_all(&child).unwrap();
+        for content in ["not a gitfile\n", "gitdir: missing\n", "gitdir: \n", "gitdir: .\n"] {
+            std::fs::write(child.join(".git"), content).unwrap();
+            assert_eq!(git_root(&child).as_deref(), Some(repo.as_path()), "{content:?}");
+        }
+        std::fs::remove_file(child.join(".git")).unwrap();
+        std::fs::create_dir(child.join(".git")).unwrap();
+        std::fs::write(child.join(".git/HEAD"), "invalid HEAD\n").unwrap();
+        assert_eq!(git_root(&child).as_deref(), Some(repo.as_path()));
+        std::fs::write(child.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        assert_eq!(git_root(&child).as_deref(), Some(repo.as_path()), "missing objects and refs");
+        std::fs::create_dir(child.join(".git/objects")).unwrap();
+        assert_eq!(git_root(&child).as_deref(), Some(repo.as_path()), "missing refs");
+    }
+
+    #[test]
+    fn trust_project_skills_walk_past_empty_git_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("repo");
+        let child = repo.join("nested");
+        git_dir(&repo.join(".git"));
+        std::fs::create_dir_all(child.join(".git")).unwrap();
+        std::fs::create_dir_all(repo.join(".agents/skills")).unwrap();
+        std::fs::create_dir_all(temp.path().join(".agents/skills")).unwrap();
+        assert_eq!(protected_resources(&child), vec![repo.join(".agents/skills")]);
+    }
 
     #[test]
     fn decisions_inherit_and_override() {
@@ -352,7 +427,7 @@ mod tests {
         // a new git repository without protected resources: the TUI asks on its first run
         // (Codex onboarding); headless has nothing to skip and says nothing
         let repo = root.path().join("repo");
-        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        git_dir(&repo.join(".git"));
         std::fs::create_dir_all(repo.join("src")).unwrap();
         assert_eq!(git_root(&repo.join("src")).as_deref(), Some(repo.as_path()));
         assert_eq!(resolve_with(&repo.join("src"), true, None), Trust { trusted: false, source: Source::Pending });
@@ -398,7 +473,7 @@ mod tests {
         let above = home.path().join("work");
         std::fs::create_dir_all(above.join(".agents/skills")).unwrap();
         let repo = above.join("repo");
-        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        git_dir(&repo.join(".git"));
         std::fs::create_dir_all(repo.join("src")).unwrap();
         assert!(protected_resources(&repo.join("src")).is_empty(), "{:?}", protected_resources(&repo.join("src")));
         // inside the repo, project skills still count

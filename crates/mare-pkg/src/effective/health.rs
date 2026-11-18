@@ -69,7 +69,7 @@ fn hash_problems(cfg: &serde_json::Value) -> Vec<String> {
     for s in specs(cfg).into_iter().filter(|s| s.dir.is_none()) {
         let Some(e) = lock.packages.get(&s.name).filter(|e| e.url == s.url && e.hash.is_some()) else { continue };
         let dir = checkout_dir(&s.url);
-        if !dir.join(".git").exists() || !seen.insert(dir.clone()) {
+        if mare_shared::git::git_dir(&dir).is_none() || !seen.insert(dir.clone()) {
             continue;
         }
         if let HashCheck::Mismatch(msg) = verify_hash(&o, &dir, e) {
@@ -83,7 +83,7 @@ fn hash_problems(cfg: &serde_json::Value) -> Vec<String> {
 /// filesystem checks; callers can use it to show the first frame before starting network work.
 pub fn needs_install(cfg: &serde_json::Value) -> bool {
     let all = specs(cfg);
-    all.into_iter().any(|s| s.dir.is_none() && !checkout_dir(&s.url).join(".git").exists())
+    all.into_iter().any(|s| s.dir.is_none() && mare_shared::git::git_dir(&checkout_dir(&s.url)).is_none())
 }
 
 /// Enabled packages which cannot currently be loaded, including missing or incompatible ones.

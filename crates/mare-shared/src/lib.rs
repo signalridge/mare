@@ -9,6 +9,7 @@ pub mod config_schema;
 pub mod errors;
 pub mod exec_ctx;
 pub mod flags;
+pub mod git;
 pub mod logfile;
 pub mod lua;
 pub mod lua_error;

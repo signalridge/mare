@@ -618,7 +618,9 @@ async fn per_turn_diffs_show_each_turns_own_change() {
 async fn memory_add_appends_to_the_project_agents_md() {
     local(async {
         let env = TestEnv::new().await;
-        std::fs::create_dir_all(env.cwd.join(".git")).unwrap();
+        std::fs::create_dir_all(env.cwd.join(".git/objects")).unwrap();
+        std::fs::create_dir_all(env.cwd.join(".git/refs")).unwrap();
+        std::fs::write(env.cwd.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
         std::fs::write(env.cwd.join("AGENTS.md"), "# Rules\n- old").unwrap();
         let h = env.host().faux(json!([])).no_session().build().await;
         expose(&h);

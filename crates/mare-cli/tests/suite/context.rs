@@ -268,7 +268,9 @@ async fn agents_md_budget_keeps_the_nearest_file_and_skips_blank_bom_duplicate_a
     local(async {
         let env = TestEnv::new().await;
         let root = env.cwd.clone();
-        std::fs::create_dir_all(root.join(".git")).unwrap();
+        std::fs::create_dir_all(root.join(".git/objects")).unwrap();
+        std::fs::create_dir_all(root.join(".git/refs")).unwrap();
+        write(&root.join(".git/HEAD"), "ref: refs/heads/main\n");
         write(&root.join("AGENTS.md"), format!("ROOT-DOC {}", "中".repeat(100)));
         write(&root.join("a/AGENTS.md"), "\u{feff}A-DOC");
         write(&root.join("a/b/AGENTS.md"), "  \n\t\n");

@@ -58,12 +58,37 @@ async fn untrusted_projects_skip_project_skills_templates_and_system_prompt() {
 }
 
 #[tokio::test]
+async fn trust_instructions_cross_empty_git_directory_to_real_project_root() {
+    local(async {
+        let env = TestEnv::new().await;
+        let root = env.cwd.clone();
+        std::fs::create_dir_all(root.join(".git/objects")).unwrap();
+        std::fs::create_dir_all(root.join(".git/refs")).unwrap();
+        write(&root.join(".git/HEAD"), "ref: refs/heads/main\n");
+        write(&root.join("AGENTS.md"), "REAL-ROOT-DOC");
+        let cwd = root.join("nested");
+        std::fs::create_dir_all(cwd.join(".git")).unwrap();
+        write(&cwd.join("AGENTS.md"), "CHILD-DOC");
+        let mut b = env.host().no_session().args(json!({ "no_session": true, "trust": "untrusted" }));
+        b.opts.cwd = cwd;
+        let h = b.build().await;
+        global(&h, "X", h.service_table("context").unwrap());
+        let prompt: String = eval(&h, "return (X:system_prompt(nil))").await;
+        assert!(prompt.contains("REAL-ROOT-DOC") && prompt.contains("CHILD-DOC"), "{prompt}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
 async fn agents_md_loads_root_to_cwd_with_the_user_file_capped_and_labelled_when_untrusted() {
     local(async {
         let env = TestEnv::new().await;
         // project root = the directory with .git; cwd is one level below it
         let root = env.cwd.clone();
-        std::fs::create_dir_all(root.join(".git")).unwrap();
+        std::fs::create_dir_all(root.join(".git/objects")).unwrap();
+        std::fs::create_dir_all(root.join(".git/refs")).unwrap();
+        write(&root.join(".git/HEAD"), "ref: refs/heads/main\n");
         write(&root.join("AGENTS.md"), "ROOT-DOC");
         write(&root.join("app/CLAUDE.md"), "APP-DOC");
         write(&env.config_dir().join("AGENTS.md"), "USER-DOC");
@@ -193,7 +218,7 @@ async fn trust_resolve_plugins_and_the_default_settle_the_decision() {
                 write(
                     &env.config_dir().join("plugins/policy.lua"),
                     &format!(
-                        "return {{ name = 'policy', apply = function(ctx) ctx:on('trust/resolve', function(ev, next)
+                        "return {{ name = 'policy', inject = {{ 'bus' }}, apply = function(ctx) ctx:on('trust/resolve', function(ev, next)
                            assert(ev.resources.plugins == 1, 'resources are listed')
                            ev.decision = {p}; return next(ev) end) end }}"
                     ),

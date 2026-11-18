@@ -22,8 +22,10 @@ pub fn install_missing_with_progress(
 ) -> Vec<String> {
     let o = PkgOptions::from_config(cfg);
     let all = specs(cfg);
-    let missing: Vec<PackageSpec> =
-        all.into_iter().filter(|s| s.dir.is_none() && !checkout_dir(&s.url).join(".git").exists()).collect();
+    let missing: Vec<PackageSpec> = all
+        .into_iter()
+        .filter(|s| s.dir.is_none() && mare_shared::git::git_dir(&checkout_dir(&s.url)).is_none())
+        .collect();
     if missing.is_empty() {
         return vec![];
     }

@@ -48,7 +48,7 @@ pub fn status(cfg: &serde_json::Value) -> Result<Vec<Status>> {
         let dir = s.root();
         let installed = dir.exists();
         let checkout = checkout_dir(&s.url);
-        let git_checkout = installed && s.dir.is_none() && checkout.join(".git").exists();
+        let git_checkout = installed && s.dir.is_none() && mare_shared::git::git_dir(&checkout).is_some();
         let entry = lock.packages.get(&s.name);
         let mut problem = if installed && !disabled { blocked(&dir) } else { None };
         if !disabled && let Some(dp) = dep_problem(&s.name) {
@@ -111,7 +111,7 @@ pub fn log_of(cfg: &serde_json::Value, name: &str, log: Log) -> Result<()> {
     let lock = read_lock()?;
     let s = find_spec(cfg, name)?;
     let dir = checkout_dir(&s.url);
-    if !dir.join(".git").exists() {
+    if mare_shared::git::git_dir(&dir).is_none() {
         bail!("{name} is not installed");
     }
     let locked = lock.packages.get(name).map(|e| e.commit.clone());
@@ -131,7 +131,7 @@ pub fn diff_of(cfg: &serde_json::Value, name: &str, log: Log) -> Result<()> {
     let lock = read_lock()?;
     let s = find_spec(cfg, name)?;
     let dir = checkout_dir(&s.url);
-    if !dir.join(".git").exists() {
+    if mare_shared::git::git_dir(&dir).is_none() {
         bail!("{name} is not installed");
     }
     let local = o.git(Some(&dir), &["diff", "--stat", "--no-color", "HEAD"])?;

@@ -41,6 +41,10 @@ function mare.fs.realpath(p) end
 ---@param p string
 ---@return boolean
 function mare.fs.exists(p) end
+--- Return the validated Git directory for this worktree, or nil when its marker is invalid.
+---@param p string
+---@return string|nil
+function mare.fs.git_dir(p) end
 ---@param p string
 ---@return {kind: "file"|"dir"|"other", size: integer, mtime: number, mode?: integer, nlink?: integer}|nil `mode`: Unix permission bits (absent on Windows); `nlink`: hard-link count (Unix)
 function mare.fs.stat(p) end

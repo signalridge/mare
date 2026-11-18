@@ -29,7 +29,8 @@ async fn session_browser_loads_on_use_and_is_cleared_on_reload() {
 async fn the_picker_lists_the_project_and_shows_the_git_branch() {
     local(async {
         let env = TestEnv::new().await;
-        std::fs::create_dir_all(env.cwd.join(".git")).unwrap();
+        std::fs::create_dir_all(env.cwd.join(".git/objects")).unwrap();
+        std::fs::create_dir_all(env.cwd.join(".git/refs")).unwrap();
         std::fs::write(env.cwd.join(".git/HEAD"), "ref: refs/heads/feature-x\n").unwrap();
         let sub = env.cwd.join("crates/sub");
         let dir = env.home.path().join("state/sessions");

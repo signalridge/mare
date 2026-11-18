@@ -70,7 +70,7 @@ pub(crate) struct PreCheckout {
 impl PreCheckout {
     pub(crate) fn capture(o: &PkgOptions, dir: PathBuf) -> Self {
         let dir_existed = dir.exists();
-        let has_git = dir.join(".git").exists();
+        let has_git = mare_shared::git::git_dir(&dir).is_some();
         let head = has_git.then(|| head(o, &dir)).flatten();
         let origin = has_git.then(|| o.git(Some(&dir), &["remote", "get-url", "origin"]).ok()).flatten();
         Self { dir, dir_existed, has_git, head, origin }
@@ -130,6 +130,10 @@ fn safe_clone(o: &PkgOptions, s: &PackageSpec, dir: &Path) -> Result<()> {
         let _ = std::fs::remove_dir_all(&tmp);
         return Err(remote_error(e, &s.url));
     }
+    if !matches!(std::fs::symlink_metadata(dir.join(".git")), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
+        let _ = std::fs::remove_dir_all(&tmp);
+        bail!("{} has an invalid or newly created .git entry; refusing to replace it", dir.display());
+    }
     if dir.exists() {
         // a leftover without .git (an interrupted older clone): replaced
         let _ = std::fs::remove_dir_all(dir);
@@ -152,7 +156,10 @@ pub(crate) fn ensure_clone(o: &PkgOptions, s: &PackageSpec, log: Log) -> Result<
     if !source::under_packages(&dir) {
         bail!("{}: checkout directory {} is outside the packages directory", s.url, dir.display());
     }
-    if !dir.join(".git").exists() {
+    if mare_shared::git::git_dir(&dir).is_none() {
+        if !matches!(std::fs::symlink_metadata(dir.join(".git")), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
+            bail!("{} has an invalid .git entry; refusing to replace it", dir.display());
+        }
         log(format!("  cloning {} …", s.url));
         safe_clone(o, s, &dir)?;
         return Ok((dir, false));

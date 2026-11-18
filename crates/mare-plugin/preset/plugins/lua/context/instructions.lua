@@ -80,7 +80,7 @@ return function(D)
 		while d and d ~= "" do
 			table.insert(chain, 1, d)
 			for _, m in ipairs(cfg.project_root_markers or {}) do
-				if mare.fs.exists(d .. "/" .. m) then
+				if (m == ".git" and mare.fs.git_dir(d)) or (m ~= ".git" and mare.fs.exists(d .. "/" .. m)) then
 					root = d
 				end
 			end

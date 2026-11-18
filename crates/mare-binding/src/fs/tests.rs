@@ -2,6 +2,50 @@ use super::dir::list_dir_entries;
 use super::read::read_capped;
 use super::write::{WriteOptions, capture_directory_sync_plan, sync_parent_dirs, write_file};
 
+#[tokio::test]
+async fn trust_git_dir_checks_read_policy_for_gitfile_target() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = dir.path().join("ws");
+    std::fs::create_dir_all(ws.join("gitdata/objects")).unwrap();
+    std::fs::create_dir_all(ws.join("gitdata/refs")).unwrap();
+    std::fs::write(ws.join("gitdata/HEAD"), "ref: refs/heads/main\n").unwrap();
+    std::fs::write(ws.join(".git"), "gitdir: gitdata\n").unwrap();
+    let lua = mlua::Lua::new();
+    let mare = lua.create_table().unwrap();
+    crate::exec_ctx::install(&lua, &mare).unwrap();
+    crate::proc::install(&lua, &mare, ws.to_string_lossy().into_owned()).unwrap();
+    super::install(&lua, &mare, ws.clone()).unwrap();
+    lua.globals().set("mare", mare).unwrap();
+    let (found, denied, error): (bool, bool, String) = lua
+        .load(
+            r#"
+            local found = mare.fs.git_dir('.') ~= nil
+            mare.proc.sandbox.set_current({ level = 'workspace-write', deny_read = { 'gitdata/HEAD' },
+                accept_partial = { 'fs_deny_read' } })
+            return found, mare.exec.run({ tool = 'read' }, function()
+                local ok, err = pcall(mare.fs.git_dir, '.')
+                return not ok, tostring(err)
+            end)
+        "#,
+        )
+        .eval_async()
+        .await
+        .unwrap();
+    assert!(found && denied && error.contains("denied"), "{found} {denied} {error}");
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        let gitdir = ws.join(std::ffi::OsString::from_vec(b"git\xffdata".to_vec()));
+        std::fs::create_dir_all(gitdir.join("objects")).unwrap();
+        std::fs::create_dir_all(gitdir.join("refs")).unwrap();
+        std::fs::write(gitdir.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::write(ws.join(".git"), b"gitdir: git\xffdata\n").unwrap();
+        let (ok, error): (bool, String) =
+            lua.load("local ok, err = pcall(mare.fs.git_dir, '.'); return ok, tostring(err)").eval().unwrap();
+        assert!(!ok && error.contains("UTF-8"), "{ok} {error}");
+    }
+}
+
 #[test]
 fn atomic_write_validates_boundary_and_propagates_directory_sync_failure() {
     use std::os::unix::fs::PermissionsExt;

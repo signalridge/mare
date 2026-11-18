@@ -115,28 +115,15 @@ fn place(path: &Path) -> (bool, bool) {
     (named(dir.and_then(Path::parent), "agents"), named(dir, "archive"))
 }
 
-/// The nearest ancestor of `cwd` holding `.git` (Codex project-root marker), else `cwd`.
+/// The nearest Git worktree containing `cwd`, else `cwd`.
 pub fn project_root(cwd: &str) -> String {
-    let start = Path::new(cwd);
-    for d in start.ancestors() {
-        if d.join(".git").exists() {
-            return d.to_string_lossy().into_owned();
-        }
-    }
-    cwd.to_string()
+    mare_shared::git::git_root(Path::new(cwd)).map_or_else(|| cwd.to_string(), |d| d.to_string_lossy().into_owned())
 }
 
 /// The checked-out branch of the repository at `root` (`.git/HEAD`, following a worktree's
 /// `.git` file); `None` when detached or not a repository.
 pub fn git_branch(root: &str) -> Option<String> {
-    let dot = Path::new(root).join(".git");
-    let git_dir = if dot.is_file() {
-        let s = std::fs::read_to_string(&dot).ok()?;
-        let d = PathBuf::from(s.trim().strip_prefix("gitdir:")?.trim());
-        if d.is_absolute() { d } else { Path::new(root).join(d) }
-    } else {
-        dot
-    };
+    let git_dir = mare_shared::git::git_dir(Path::new(root))?;
     let head = std::fs::read_to_string(git_dir.join("HEAD")).ok()?;
     head.trim().strip_prefix("ref: refs/heads/").map(str::to_string)
 }

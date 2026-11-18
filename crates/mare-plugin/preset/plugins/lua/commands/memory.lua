@@ -14,7 +14,7 @@ local PARENT = mare.os == "windows" and "^(.*)[/\\][^/\\]+$" or "^(.*)/[^/]+$"
 local function project_root()
 	local d = mare.cwd
 	while d and d ~= "" do
-		if mare.fs.exists(d .. "/.git") then
+		if mare.fs.git_dir(d) then
 			return d
 		end
 		d = string.match(d, PARENT)
