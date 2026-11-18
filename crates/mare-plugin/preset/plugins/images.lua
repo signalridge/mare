@@ -10,7 +10,7 @@
 return {
 	name = "images",
 	provide = { "images" },
-	desc = "show pasted images and images from read / tool results inline (SPEC §6.5.1)",
+	-- show pasted images and images from read / tool results inline (SPEC §6.5.1)
 	config_schema = {
 		user = { type = "boolean", default = true, desc = "Show images pasted / attached to a prompt." },
 		read = { type = "boolean", default = true, desc = "Show images returned by the read tool." },

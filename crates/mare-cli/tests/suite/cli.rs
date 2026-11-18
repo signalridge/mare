@@ -239,6 +239,27 @@ fn headless_prints_config_warnings_and_strict_config_refuses() {
     assert!(err.contains("--strict-config") && err.contains("scrol_lines"), "{err}");
 }
 
+/// A plugin definition's removed field is a configuration warning like an unknown option: on
+/// stderr in a headless run (which still answers), refused under `--strict-config`.
+#[test]
+fn headless_warns_about_a_removed_definition_field_and_strict_config_refuses() {
+    let home = tempfile::tempdir().unwrap();
+    let plugins = home.path().join("config/plugins");
+    std::fs::create_dir_all(&plugins).unwrap();
+    std::fs::write(
+        plugins.join("legacy-def.lua"),
+        "return { name = 'legacy-def', optional = { 'jobs' }, apply = function() end }",
+    )
+    .unwrap();
+    let (code, out, err) = headless(home.path(), &["hi"], None);
+    assert_eq!(code, Some(0), "{err}");
+    assert_eq!(out.trim_end(), "echo: hi");
+    assert!(err.contains("config warning") && err.contains("`legacy-def`") && err.contains("`optional`"), "{err}");
+    let (code, _, err) = headless(home.path(), &["--strict-config", "hi"], None);
+    assert_eq!(code, Some(2), "{err}");
+    assert!(err.contains("--strict-config") && err.contains("`optional`"), "{err}");
+}
+
 /// Invocation overrides obey the same soft contract as Lua files, including strict exit 2.
 #[test]
 fn invocation_config_overrides_warn_and_strict_config_refuses() {

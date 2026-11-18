@@ -204,6 +204,9 @@ function Ctx:get(name) end
 --- and the checks every entry point runs (init.lua, --set, MARE_*, runtime writes).
 ---@field config_schema? table<string, mare.ConfigEntry>
 ---@field apply? async fun(ctx: mare.Ctx, cfg: table)
+--- A built-in's module table, exposed so an override reaches its internals (SPEC §3.5; the
+--- providers' wire functions). Any other field is warned about and ignored.
+---@field M? table
 
 --- One option of a `config_schema`.
 ---@class mare.ConfigEntry

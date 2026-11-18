@@ -16,7 +16,7 @@ return {
 	-- `task` gives ctx:spawn, `bus` the mare events; agent and
 	-- commands are optional (read / followed when used)
 	inject = { "llm", "task", "bus" },
-	desc = "/copy: the last response (or a code block) to the clipboard (SPEC §6.5.2)",
+	-- /copy: the last response (or a code block) to the clipboard (SPEC §6.5.2)
 	config_schema = {
 		-- also settable as mare.o.copy = { always_full = true }; `a` in the picker saves it
 		always_full = { type = "boolean", default = false, desc = "Always copy the full text." },

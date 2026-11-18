@@ -322,7 +322,9 @@ fn osa_distance(a: &str, b: &str) -> usize {
     prev[m]
 }
 
-fn closest_match<'a>(input: &str, candidates: &[&'a str]) -> Option<&'a str> {
+/// The candidate nearest to `input` within a small edit distance, for a "did you mean" hint (also
+/// the kernel's unknown plugin-definition fields).
+pub fn closest_match<'a>(input: &str, candidates: &[&'a str]) -> Option<&'a str> {
     if input.len() > MAX_REGION_NAME_LEN {
         return None;
     }

@@ -109,6 +109,85 @@ fn parse_flags(plugin_name: &str, value: Value) -> anyhow::Result<Vec<mare_share
     }
 }
 
+/// The fields a definition has: what the loader, the rows and config_load read (`mare.PluginDef` in
+/// preset/types/mare/services/ctx.lua), plus `M`, the module table a built-in exposes so an
+/// override reaches its internals (SPEC §3.5).
+const DEF_FIELDS: &[&str] = &[
+    "name",
+    "inject",
+    "provide",
+    "contracts",
+    "tags",
+    "wires",
+    "flags",
+    "required",
+    "override",
+    "startup",
+    "config_api",
+    "config_schema",
+    "apply",
+    "M",
+];
+
+/// Fields the CK-3 legacy removal took away (step 9), with what replaces each.
+const REMOVED_FIELDS: &[(&str, &str)] = &[
+    (
+        "optional",
+        "a service the plugin can run without stays out of `inject`: read it with `ctx:get(name)`, \
+         or register into it with `ctx:inject({ name }, fn)` (`mare_lib.follow` follows one)",
+    ),
+    ("cordis", "every plugin is native now; delete the field"),
+];
+
+/// A removed or unknown field is ignored, and said so the way an unknown option is: on the config
+/// warning list (`mare._warnings`: stderr in headless / RPC / ACP, an error under `--strict-config`,
+/// listed by /config and doctor). Nothing is translated: the definition loads as written.
+fn warn_unread_fields(lua: &Lua, table: &Table, name: &str, file: &str) -> anyhow::Result<()> {
+    let mut warnings = vec![];
+    for pair in table.pairs::<Value, Value>() {
+        let (key, _) = pair?;
+        let Value::String(key) = key else { continue };
+        let key = key.to_str()?.to_string();
+        if DEF_FIELDS.contains(&key.as_str()) {
+            continue;
+        }
+        warnings.push(match REMOVED_FIELDS.iter().find(|(field, _)| *field == key) {
+            Some((field, instead)) => {
+                format!("plugin `{name}` ({file}): field `{field}` was removed and is ignored; {instead}")
+            }
+            None => format!(
+                "plugin `{name}` ({file}): unknown field `{key}` is ignored{}",
+                mare_shared::layout::closest_match(&key, DEF_FIELDS)
+                    .map(|near| format!(" — did you mean `{near}`?"))
+                    .unwrap_or_default()
+            ),
+        });
+    }
+    if warnings.is_empty() {
+        return Ok(());
+    }
+    warnings.sort();
+    let Ok(Value::Table(mare)) = lua.globals().raw_get::<Value>("mare") else { return Ok(()) };
+    let list = match mare.raw_get::<Value>("_warnings")? {
+        Value::Table(list) => list,
+        _ => {
+            let list = lua.create_table()?;
+            mare.raw_set("_warnings", &list)?;
+            list
+        }
+    };
+    // a definition is loaded more than once per evaluation (config discovery, rows, a reload's
+    // prepare): each warning once
+    let seen: Vec<String> = list.sequence_values::<String>().filter_map(Result::ok).collect();
+    for warning in warnings {
+        if !seen.contains(&warning) {
+            tracing::warn!("{warning}");
+            list.raw_push(warning)?;
+        }
+    }
+    Ok(())
+}
+
 impl Kernel {
     /// Evaluate a plugin source into a definition.
     pub fn load_def(&self, src: &PluginSource) -> anyhow::Result<PluginDef> {
@@ -153,6 +232,7 @@ impl Kernel {
                 old.join("` and `")
             );
         }
+        warn_unread_fields(lua, &table, &name, file)?;
         let list = |key: &str| -> anyhow::Result<Vec<String>> {
             Ok(match table.get::<Value>(key)? {
                 Value::Table(t) => t.sequence_values::<String>().collect::<mlua::Result<Vec<_>>>()?,

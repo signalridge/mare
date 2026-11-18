@@ -12,7 +12,7 @@
 return {
 	name = "agents",
 	inject = { "ui", "task" },
-	desc = "/agents: sub-agents, workflow members, jobs and other sessions (← on an empty input)",
+	-- /agents: sub-agents, workflow members, jobs and other sessions (← on an empty input)
 	config_schema = {
 		-- open: the editor, on an empty input only; back / prev / next: the agent views (the
 		-- transcript layer); false = unbound

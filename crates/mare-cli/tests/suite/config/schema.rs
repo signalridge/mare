@@ -449,6 +449,73 @@ async fn a_definition_with_the_old_config_fields_is_refused() {
     .await
 }
 
+/// A field the CK-3 legacy removal took away is ignored, not translated, and said so on the config
+/// warning list (the channel unknown options use) with the plugin, the field and what replaces it;
+/// the plugin still starts. Once per field however often the definition is loaded (a reload too).
+/// The declaration is built from `field` and `value` (the source then names no removed field itself,
+/// which the legacy-api lint would refuse).
+async fn removed_field_is_warned(field: &str, value: &str, instead: &str) {
+    let env = TestEnv::new().await;
+    std::fs::create_dir_all(env.config_dir().join("plugins")).unwrap();
+    std::fs::write(
+        env.config_dir().join("plugins/legacy-def.lua"),
+        format!(
+            "return {{ name = 'legacy-def', {field} = {value}, apply = function() mare.g.legacy_def_ran = true end }}"
+        ),
+    )
+    .unwrap();
+    let opts = env.host().user_plugins().no_session().opts;
+    let h = mare_host::Host::new(opts).await.unwrap();
+    assert!(eval::<bool>(&h, "return mare.g.legacy_def_ran == true").await, "the plugin still starts");
+    let about = |warnings: &[String]| -> Vec<String> {
+        warnings.iter().filter(|w| w.contains("`legacy-def`") && w.contains(&format!("`{field}`"))).cloned().collect()
+    };
+    let warnings: Vec<String> = eval(&h, "return mare.config_warnings()").await;
+    let found = about(&warnings);
+    assert_eq!(found.len(), 1, "one warning for `{field}`: {warnings:?}");
+    assert!(found[0].contains("was removed") && found[0].contains(instead), "{}", found[0]);
+    h.reload_all().await.unwrap();
+    let warnings: Vec<String> = eval(&h, "return mare.config_warnings()").await;
+    assert_eq!(about(&warnings).len(), 1, "still one after a reload: {warnings:?}");
+    h.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_definition_with_the_removed_optional_field_is_warned() {
+    local(removed_field_is_warned("optional", "{ 'plan_mode' }", "ctx:inject")).await
+}
+
+#[tokio::test]
+async fn a_definition_with_the_removed_cordis_field_is_warned() {
+    local(removed_field_is_warned("cordis", "true", "delete the field")).await
+}
+
+/// A field no definition has is ignored and warned about with the nearest field it may mean.
+#[tokio::test]
+async fn a_definition_with_an_unknown_field_is_warned_with_a_hint() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.config_dir().join("plugins")).unwrap();
+        std::fs::write(
+            env.config_dir().join("plugins/typo-def.lua"),
+            "return { name = 'typo-def', inejct = { 'llm' }, apply = function() mare.g.typo_def_ran = true end }",
+        )
+        .unwrap();
+        let opts = env.host().user_plugins().no_session().opts;
+        let h = mare_host::Host::new(opts).await.unwrap();
+        assert!(eval::<bool>(&h, "return mare.g.typo_def_ran == true").await);
+        let warnings: Vec<String> = eval(&h, "return mare.config_warnings()").await;
+        assert!(
+            warnings.iter().any(|w| w.contains("`typo-def`")
+                && w.contains("unknown field `inejct`")
+                && w.contains("did you mean `inject`")),
+            "{warnings:?}"
+        );
+        h.shutdown().await;
+    })
+    .await
+}
+
 const GUARD: &str = r#"
 return { name = "guard",
   config_schema = {
