@@ -20,8 +20,8 @@ local function report(ctx, err)
 end
 
 -- a task owned by `ctx`'s fiber: aborted when the fiber unloads; its effect is undone when the
--- task ends however it ends (returns, raises, is aborted: a to-be-closed variable of the task's
--- thread), and a normal end never aborts the task it ends. The task acts for the owner its
+-- task ends however it ends (returns, raises, is aborted — also before it ever ran: a watcher
+-- waits for it), and a normal end never aborts the task it ends. The task acts for the owner its
 -- caller acts for (prims.owner.current(): a service it creates, an event it emits is
 -- attributed to that plugin), on top of the grant and tool context mare.task.spawn carries.
 local function owned(service, ctx, body)
@@ -29,19 +29,17 @@ local function owned(service, ctx, body)
 	local owner = prims.owner.current()
 	local handle, dispose
 	local ended = false
-	local function finish()
-		if not ended then
-			ended = true
-			dispose()
-		end
-	end
 	dispose = ctx:effect(function()
 		handle = mare.task.spawn(function()
-			local _ <close> = setmetatable({}, { __close = finish })
 			if owner then
 				return prims.owner.enter(owner, body)
 			end
 			return body()
+		end)
+		mare.task.spawn(function()
+			pcall(handle.wait, handle)
+			ended = true
+			dispose()
 		end)
 		return function()
 			if not ended and not handle:done() then

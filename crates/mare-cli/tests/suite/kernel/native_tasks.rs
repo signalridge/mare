@@ -96,3 +96,33 @@ async fn a_task_ends_cleanly_however_it_ends() {
     })
     .await
 }
+
+/// A task aborted before it ever ran leaves no effect either, and a second waiter on a task gets
+/// its values too (audit quick review).
+#[tokio::test]
+async fn a_task_aborted_before_it_ran_leaves_no_effect() {
+    local(async {
+        let env = TestEnv::new().await;
+        write_plugin(&env, "tasks", TASKS);
+        let h = host(&env).await;
+        let (base, after, first, second): (i64, i64, Option<i64>, Option<i64>) = eval(
+            &h,
+            r#"local base = mare._effects()
+               local t = mare._ctx:spawn(function() return 1 end)
+               t:abort()
+               mare.task.sleep(20)
+               local after = mare._effects()
+               local v = mare._ctx:spawn(function() mare.task.sleep(5) return 7 end)
+               -- the task's own watcher waits first; the waiters after it get the values too
+               mare.task.sleep(0)
+               local other = mare.task.spawn(function() return (v:wait()) end)
+               local first = v:wait()
+               return base, after, first, (other:wait())"#,
+        )
+        .await;
+        h.shutdown().await;
+        assert_eq!(after, base, "a task aborted before it ran left its effect");
+        assert_eq!((first, second), (Some(7), Some(7)), "every waiter gets the task's values");
+    })
+    .await
+}

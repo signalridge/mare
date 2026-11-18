@@ -1238,12 +1238,17 @@ impl UserData for TaskHandle {
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
         // task:wait() -> results... (raises the task's error)
         m.add_async_method("wait", |_, this, ()| async move {
+            // every waiter gets the result: the first takes the receiver and stores it, the others
+            // (waiting on that lock meanwhile) read what it stored
             if let Some(rx) = this.result_rx.lock().await.take() {
                 let r = rx.await.unwrap_or_else(|_| Err(mlua::Error::runtime("cancelled")));
                 *this.result.lock().unwrap() = Some(r);
-            } else if let Some(h) = this.handle.lock().await.take() {
-                let _ = h.await;
-                return Ok(MultiValue::new());
+            } else {
+                let stored = this.result.lock().unwrap().is_some();
+                if !stored && let Some(h) = this.handle.lock().await.take() {
+                    let _ = h.await;
+                    return Ok(MultiValue::new());
+                }
             }
             match this.result.lock().unwrap().as_ref() {
                 Some(Ok(v)) => Ok(v.clone()),
