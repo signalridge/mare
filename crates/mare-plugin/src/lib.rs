@@ -698,6 +698,20 @@ mod tests {
                     o = {{ slow_callback_ms = 5, slow_callback_record_ms = 500, slow_callback_table_rows = 2 }},
                     task = {{ now = function() return 0 end }},
                     date = function(fmt) return fmt end,
+                    -- the native plugin reads the profile through mare.profile (3c2d3be7)
+                    profile = {{
+                        report = function()
+                            return {{ {{ at = 1.0, took = 2.0, label = "plugin profile" }} }}
+                        end,
+                        slow_callbacks = function() return {{}} end,
+                        callback_timings = function(limit)
+                            assert(limit == 2, "expected table_rows limit 2, got " .. tostring(limit))
+                            return {{
+                                {{ plugin = "p_fast_many", event = "ev/a", count = 5, total_ms = 120.5, max_ms = 30.0 }},
+                                {{ plugin = "p_slow_one", event = "ev/b", count = 1, total_ms = 80.0, max_ms = 80.0 }},
+                            }}
+                        end,
+                    }},
                     crypto = {{ sha256 = function(s) return s end }},
                     json = {{ encode = function() return "{{}}" end }},
                 }}
@@ -722,25 +736,20 @@ mod tests {
                     end,
                 }}
                 local registered_run
+                -- the native plugin's ctx: bus injected, commands followed (`ctx:inject({{ "commands" }}, fn)`)
                 local ctx = {{
-                    commands = {{
-                        register = function(_, name, def)
-                            if name == "profile" then registered_run = def.run end
-                        end,
-                    }},
+                    bus = {{ emit = function() end }},
                     on = function() end,
-                    profile = function()
-                        return {{ {{ at = 1.0, took = 2.0, label = "plugin profile" }} }}
+                    inject = function(_, names, fn)
+                        assert(names[1] == "commands" and #names == 1, "only commands is followed")
+                        fn({{
+                            commands = {{
+                                register = function(_, name, def)
+                                    if name == "profile" then registered_run = def.run end
+                                end,
+                            }},
+                        }})
                     end,
-                    slow_callbacks = function() return {{}} end,
-                    callback_timings = function(_, limit)
-                        assert(limit == 2, "expected table_rows limit 2, got " .. tostring(limit))
-                        return {{
-                            {{ plugin = "p_fast_many", event = "ev/a", count = 5, total_ms = 120.5, max_ms = 30.0 }},
-                            {{ plugin = "p_slow_one", event = "ev/b", count = 1, total_ms = 80.0, max_ms = 80.0 }},
-                        }}
-                    end,
-                    inject = function() error("no llm") end,
                 }}
                 local mod = (function() {profile_src} end)()
                 mod.apply(ctx)
@@ -776,7 +785,9 @@ mod tests {
         ));
         assert!(events_lua.contains("agent/settled {turn_id, busy}"));
         assert!(events_lua.contains("permission/changed {preset?, label?, partial?}"));
-        assert!(events_lua.contains("\"start\"|\"resume\"|\"new\"|\"fork\""));
+        // session/changed reasons: what the session store emits (791eba2f dropped "start": nothing emitted it)
+        assert!(events_lua.contains("reason =\n--   \"resume\"|\"new\"|\"fork\"}"));
+        assert!(!events_lua.contains("\"start\"|\"resume\""));
         assert!(events_lua.contains("agent/message-start {message}"));
         assert!(events_lua.contains("agent/message-update {message?, event}"));
         assert!(events_lua.contains("agent/message-end {message}"));

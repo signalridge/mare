@@ -12,7 +12,8 @@ fn tool_constraints_intersect_fail_closed_and_follow_owner_lifetime() -> mlua::R
     lua.load(
         r#"
         local disposers = {}
-        local owner = { on_dispose = function(_, fn) disposers[#disposers+1] = fn end }
+        -- the caller's cordis effect (af6484ed): run now, its cleanup kept for disposal
+        local owner = { effect = function(_, fn) disposers[#disposers+1] = fn() end }
         local req = {model={ref="test/model"},purpose="agent",tools={{name="read"},{name="write"}}}
         local off = llm:constrain_tools(owner, function(info)
             assert(info.model_ref == "test/model" and info.tools == nil)
