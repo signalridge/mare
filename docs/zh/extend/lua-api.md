@@ -325,6 +325,7 @@
 | | |
 |---|---|
 | `ctx.pkg:news()` | Show NEWS.md sections for mare / enabled extras whose version changed since last seen. |
+| `ctx.pkg:choose_extras()` | Offer the optional extras, install selected packages, and return the outcome; nil when the offer is not due (answered already, or an extras.json shows extras were chosen: recorded as chosen). |
 
 ## ctx.policy
 

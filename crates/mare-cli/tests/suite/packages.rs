@@ -25,7 +25,7 @@ fn git(dir: &Path, args: &[&str]) {
 
 /// A package repo with one plugin `<plugin>` (sets `mare.g[plugin] = true` when applied),
 /// optional manifest, tagged `tag`.
-fn package_repo(plugin: &str, manifest: Option<&str>, tag: &str) -> tempfile::TempDir {
+pub(super) fn package_repo(plugin: &str, manifest: Option<&str>, tag: &str) -> tempfile::TempDir {
     let d = tempfile::tempdir().unwrap();
     let p = d.path().join("plugins").join(plugin);
     std::fs::create_dir_all(&p).unwrap();
@@ -46,6 +46,46 @@ fn package_repo(plugin: &str, manifest: Option<&str>, tag: &str) -> tempfile::Te
     git(d.path(), &["add", "-A"]);
     git(d.path(), &["commit", "-q", "-m", "newer"]);
     d
+}
+
+/// A fake extras catalog (SPEC §3.3 part 3.5 tests): a git repository in a temporary directory,
+/// reached through a `file://` address — git's `url.<file://…>.insteadOf` stands in for
+/// signalridge/mare-plugins — and fetched the way `/pkg` does. Keep the returned directory alive.
+pub(super) fn catalog(env: &mut TestEnv) -> tempfile::TempDir {
+    let repo = tempfile::tempdir().unwrap();
+    let root = repo.path();
+    for (name, toml) in [
+        (
+            "rust",
+            "category = \"lang\"\ndescription = \"Rust\"\nconflicts = [\"lang.alt\"]\n[packages]\nrequired = [\"someone/rust-tools\"]\n[recommended]\nroot = [\"Cargo.toml\"]\n",
+        ),
+        ("alt", "category = \"lang\"\ndescription = \"another Rust setup\"\n[recommended]\nroot = [\"alt.marker\"]\n"),
+        ("docs", "category = \"tools\"\ndescription = \"docs\"\nversion = \"1.1.0\"\n"),
+    ] {
+        let d = root.join("plugins").join(name);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("mare-pkg.toml"), toml).unwrap();
+        std::fs::write(d.join("init.lua"), format!("return {{ name = {name:?} }}\n")).unwrap();
+    }
+    std::fs::write(root.join("plugins/docs/NEWS.md"), "## 1.1.0\n- docs got better\n").unwrap();
+    std::fs::write(
+        root.join("extras.toml"),
+        "[renamed]\n\"lang.rusty\" = \"lang.rust\"\n[deprecated]\n\"tools.old\" = \"merged into tools.docs\"\n",
+    )
+    .unwrap();
+    git(root, &["init", "-q", "-b", "main"]);
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "-q", "-m", "catalog"]);
+    let url = format!("file://{}", root.display());
+    env.set_var("GIT_CONFIG_COUNT", "1");
+    env.set_var("GIT_CONFIG_KEY_0", format!("url.{url}.insteadOf"));
+    env.set_var("GIT_CONFIG_VALUE_0", "https://github.com/signalridge/mare-plugins.git");
+    let mut log = vec![];
+    let r = mare_pkg::fetch_catalog(&mut |l| log.push(l));
+    assert!(r.is_ok(), "{r:?} {log:?}");
+    let checkout = env.home.path().join("data/packages/github.com/signalridge/mare-plugins");
+    assert!(checkout.join(".git").exists() && checkout.join("plugins/rust/mare-pkg.toml").exists(), "{log:?}");
+    repo
 }
 
 /// The `request/ready` deny reason (startup or reload incomplete), or None when requests may run.

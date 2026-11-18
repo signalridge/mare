@@ -42,7 +42,12 @@ async fn startup_input_is_not_sent_while_project_trust_is_undecided() {
         let env = TestEnv::new().await;
         std::fs::create_dir_all(env.cwd.join(".mare")).unwrap();
         std::fs::write(env.cwd.join(".mare/init.lua"), "mare.setup { notify = 'never' }").unwrap();
-        let mut opts = env.host().faux(json!([])).args(json!({ "trust_pending": true })).opts;
+        let mut opts = env
+            .host()
+            .faux(json!([]))
+            .config(json!({ "plugins": { "onboarding": { "extras": false } } }))
+            .args(json!({ "trust_pending": true }))
+            .opts;
         opts.mode = Mode::Tui;
         let mut vt = OwnedVt::new(env, opts, 80, 24).await;
         vt.type_str("typed while trusting");
@@ -285,7 +290,12 @@ async fn a_startup_refusal_is_not_the_retried_config_refusal() {
         let env = TestEnv::new().await;
         std::fs::create_dir_all(env.config_dir()).unwrap();
         std::fs::write(env.config_dir().join("init.lua"), "error('BROKEN config line')").unwrap();
-        let mut opts = env.host().user_config(false).faux(json!([])).config(json!({ "logo": false })).opts;
+        let mut opts = env
+            .host()
+            .user_config(false)
+            .faux(json!([]))
+            .config(json!({ "logo": false, "plugins": { "onboarding": { "extras": false } } }))
+            .opts;
         opts.mode = Mode::Tui;
         let mut vt = OwnedVt::new(env, opts, 100, 30).await;
         expose(&vt.host);

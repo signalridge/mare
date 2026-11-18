@@ -195,7 +195,7 @@ async fn a_four_method_compact_replacement_preserves_the_statusline_after_a_repl
             .host()
             .user_plugins()
             .faux(json!([{ "text": "ACK" }]))
-            .config(json!({ "logo": false, "plugins": { "permissions": { "enabled": true } } }));
+            .config(json!({ "logo": false, "plugins": { "permissions": { "enabled": true }, "onboarding": { "extras": false } } }));
         b.opts.mode = Mode::Tui;
         let vt = OwnedVt::new(env, b.opts, 120, 20).await;
         let mut t = Term { owned: vt, parser: vt100::Parser::new(nz(20), nz(120), 2000), ended: 0 };

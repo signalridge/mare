@@ -2,6 +2,8 @@
 
 从全新安装走到得到有用的结果：登录 provider，在项目中启动 mare，提一个问题，批准一次工具调用，并写出你的第一个 `init.lua`。
 
+首次打开时，你可以选择可选 extras，也可以跳过并在以后通过 `/pkg` → Extras 选择。
+
 ## 登录 provider
 
 mare 需要一个模型 provider。内置的 provider 如下：

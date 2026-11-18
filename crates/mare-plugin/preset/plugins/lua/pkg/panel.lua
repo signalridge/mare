@@ -1,20 +1,7 @@
 -- pkg.panel: package & extras interactive panel and git operation runner;
 -- part of the `pkg` plugin (plugins/pkg.lua).
 local M = {}
-
-local function show_log(title, r)
-	local lines = {}
-	for _, l in ipairs(r.log or {}) do
-		lines[#lines + 1] = ui.Line({ ui.Span(l) })
-	end
-	if r.error then
-		lines[#lines + 1] = ui.Line({ ui.Span(r.error):hl("MareError") })
-	end
-	if #lines == 0 then
-		lines[1] = ui.Line({ ui.Span("nothing to do"):hl("MareDim") })
-	end
-	mare.ui.overlay(title, ui.Lines(lines))
-end
+local extras_list = require("pkg.extras_list")
 
 local function short(c)
 	return c and c:sub(1, 12) or nil
@@ -43,39 +30,6 @@ local function state(p)
 	return s
 end
 
---- extras whose recommendation is a Lua function (mare-pkg.toml `recommended.lua`); never
---- one in conflict with an enabled extra, whichever side declares the conflict (the same
---- check as mare-pkg's `extras`)
-local function lua_recommends(e, enabled, list)
-	if not e.recommend_lua or e.enabled then
-		return false
-	end
-	for _, c in ipairs(e.conflicts or {}) do
-		if enabled[c] then
-			return false
-		end
-	end
-	for _, other in ipairs(list) do
-		if other.enabled then
-			for _, c in ipairs(other.conflicts or {}) do
-				if c == e.name then
-					return false
-				end
-			end
-		end
-	end
-	local chunk = loadfile(e.recommend_lua)
-	if not chunk then
-		return false
-	end
-	local ok, fn = pcall(chunk)
-	if not ok or type(fn) ~= "function" then
-		return false
-	end
-	local ok2, v = pcall(fn, { cwd = mare.cwd, name = e.name })
-	return ok2 and v == true
-end
-
 local function extras_items()
 	local ok, list = pcall(mare.pkg.extras)
 	if not ok then
@@ -98,7 +52,7 @@ local function extras_items()
 	end
 	local groups = { {}, {}, {} } -- enabled, recommended, available
 	for _, e in ipairs(list) do
-		local rec = e.recommended or lua_recommends(e, enabled, list)
+		local rec = e.recommended or extras_list.lua_recommends(e, enabled, list)
 		local g = e.enabled and 1 or (rec and 2 or 3)
 		local mark = ({ "✓ ", "★ ", "· " })[g]
 		local detail = e.description or ""
@@ -198,39 +152,8 @@ local function row_actions(p)
 	return acts
 end
 
-function M.create(ctx)
-	local running -- the cancel token of the operation in progress
-
-	local function run(action, name)
-		local what = action .. (name and (" " .. name) or "")
-		running = mare.task.token()
-		mare.ui.working("pkg " .. what)
-		local ok, r = pcall(mare.pkg.run, action, name, {
-			cancel = running,
-			on_line = function(line)
-				mare.ui.working("pkg " .. what, line)
-			end,
-		})
-		running = nil
-		mare.ui.working(nil)
-		if not ok then
-			r = { ok = false, log = {}, error = tostring(r) }
-		end
-		ctx.bus:emit("pkg/done", { action = action, name = name, ok = r.ok })
-		show_log(("pkg %s — %s"):format(what, r.ok and "done" or "failed"), r)
-		if action == "sync" or action == "upgrade" or action == "restore" or action == "clean" then
-			ui.notify("Package changes load on /reload (new packages are installed and loaded, removed ones unloaded)")
-		end
-		return r
-	end
-
-	-- Esc / Ctrl-C (interrupt) also stops a package operation; nil keeps the dispatch going (its
-	-- place among the listeners doesn't matter: it only cancels its own operation)
-	ctx:on("frontend/abort", function()
-		if running then
-			running:cancel()
-		end
-	end)
+function M.create(ctx, run)
+	run = run or extras_list.runner(ctx)
 
 	local function panel(tab)
 		local pkgs, extras = packages_items(), extras_items()
@@ -253,7 +176,7 @@ function M.create(ctx)
 			local r = mare.pkg.fetch_catalog()
 			mare.ui.working(nil)
 			if not r.ok then
-				show_log("extras catalog — failed", r)
+				extras_list.show_log("extras catalog — failed", r)
 				return
 			end
 			return panel(2)
@@ -266,12 +189,13 @@ function M.create(ctx)
 				return panel(2)
 			end
 			ctx.bus:emit("pkg/extra", { name = e.name, enabled = on })
+			local sync
 			if on then
-				run("sync")
+				sync = run("sync")
 			else
 				ui.notify(("Extra %s turned off — /reload unloads it"):format(e.name))
 			end
-			return
+			return on and e.name or nil, sync
 		elseif it.action == "package" then
 			local p = it.pkg
 			if p["local"] then

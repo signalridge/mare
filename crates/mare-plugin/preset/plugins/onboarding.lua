@@ -16,6 +16,7 @@ return {
 			default = true,
 			desc = "Offer the guided first-run login when no credentials exist.",
 		},
+		extras = { type = "boolean", default = true, desc = "Offer optional extras on first open." },
 	},
 	apply = function(ctx, cfg)
 		local function needed()
@@ -101,11 +102,32 @@ return {
 		end
 
 		ctx:on("ui/ready", function()
-			if not needed() then
+			if mare.mode ~= "tui" or not mare.ui.connected() then
 				return
 			end
 			ctx:spawn(function()
-				run()
+				if needed() then
+					run()
+				end
+				local args = mare.args or {}
+				if cfg.extras == false or args.continue or args.resume ~= nil then
+					return
+				end
+				local pkg = ctx:get("pkg")
+				if not pkg or not pkg.choose_extras then
+					return
+				end
+				-- pkg decides whether the offer is due (state key, extras.json): nil when it is not
+				local result = pkg:choose_extras()
+				if result and #result.enabled > 0 then
+					-- the last step, the same entry as a bare `/reload` (commands/reload.lua): the full
+					-- reload installs and loads the new packages (a kernel reload does not rescan them)
+					-- and restarts this plugin too; the state key is written already
+					local ok, err = pcall(mare.reload)
+					if not ok then
+						mare.ui.notify("Reload failed: " .. tostring(err), "error")
+					end
+				end
 			end)
 		end)
 	end,

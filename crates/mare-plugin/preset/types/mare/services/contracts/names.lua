@@ -118,7 +118,7 @@ return {
 		},
 		optional = {},
 	},
-	["pkg"] = { required = { "news" }, optional = {} },
+	["pkg"] = { required = { "news" }, optional = { "choose_extras" } },
 	["review"] = { required = { "run", "viewer" }, optional = {} },
 	["session"] = {
 		required = {

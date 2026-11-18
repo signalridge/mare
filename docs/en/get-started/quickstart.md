@@ -2,6 +2,8 @@
 
 Go from a fresh install to a useful result: log in to a provider, start mare in a project, ask a question, approve a tool call and write your first `init.lua`.
 
+On first open, you can choose optional extras or skip and return to them later in `/pkg` → Extras.
+
 ## Log in to a provider
 
 mare needs one model provider. The built-in providers are:

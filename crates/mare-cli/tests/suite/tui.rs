@@ -25,6 +25,8 @@ mod images;
 mod input;
 mod keys;
 mod layout;
+#[path = "onboarding_extras.rs"]
+mod onboarding_extras;
 mod overlays;
 mod resume;
 mod screen;
@@ -172,7 +174,7 @@ impl Term {
         let mut b = env
             .host()
             .faux(script)
-            .config(json!({ "logo": false, "plugins": { "permissions": { "enabled": true } } }))
+			.config(json!({ "logo": false, "plugins": { "permissions": { "enabled": true }, "onboarding": { "extras": false } } }))
             .config(config)
             .args(args);
         b.opts.mode = Mode::Tui;

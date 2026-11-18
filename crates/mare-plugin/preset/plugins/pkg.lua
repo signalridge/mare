@@ -31,7 +31,9 @@ return {
 		watch_ms = { type = "integer", default = 2000, desc = "Poll interval of the package watcher." },
 	},
 	apply = function(ctx, cfg)
-		local panel = require("pkg.panel").create(ctx)
+		local run = require("pkg.extras_list").runner(ctx)
+		local panel = require("pkg.panel").create(ctx, run)
+		local choose = require("pkg.choose").create(ctx, panel, run)
 		local news = require("pkg.news")
 
 		local pkg = {}
@@ -44,6 +46,9 @@ return {
 		--- `util/news.lua`), whether seen or not
 		function pkg.all_news(_)
 			return news.all_news()
+		end
+		function pkg.choose_extras(_, _)
+			return choose()
 		end
 		-- a mare.Service (SPEC 3.2, CK-3)
 		require("mare_lib").service(ctx, "pkg", pkg)
@@ -91,6 +96,11 @@ return {
 			local ok, list = pcall(mare.pkg.doctor)
 			for _, c in ipairs(ok and list or { { name = "packages", ok = false, detail = tostring(list) } }) do
 				table.insert(checks, c)
+			end
+			-- the first-open offer still due (the same check the offer makes, pkg.choose)
+			local config = mare.config.plugins and mare.config.plugins.onboarding
+			if (not config or config.extras ~= false) and require("pkg.choose").due() then
+				table.insert(checks, { name = "extras", ok = true, detail = "not chosen yet (/pkg → Extras)" })
 			end
 		end)
 

@@ -109,6 +109,8 @@ mare pkg list
 
 在 TUI 内，`/pkg` 打开一个面板，提供针对全部或某一个包的相同操作，另外有日志和差异视图，以及一个用于开关目录中包的 Extras 标签页（保存在 `~/.config/mare/extras.json`）。它还会报告每一行的状态：已安装、落后或领先于锁定、有本地更改、缺失、已禁用、本地目录，或未加载及原因。`pkg` 选项见[选项](options.md)：
 
+首次交互式打开时，mare 会提议获取官方 extras 目录并选择可选插件；默认没有勾选任何项。可以跳过，以后在 `/pkg` → Extras 中选择。用 `mare.plugin("onboarding", { extras = false })` 关闭引导；当 `extras.json` 不存在时，删除 `state.json` 中的 `onboarding.extras` 可以重新引导。
+
 ```lua
 mare.setup {
   pkg = { url_format = "https://git.example.com/%s.git", timeout = 60, concurrency = 4 },

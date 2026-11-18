@@ -319,7 +319,11 @@ async fn a_card_on_a_narrow_terminal_never_covers_the_streaming_answer() {
 async fn the_dumb_terminal_session_is_plain_text() {
     local(async {
         let env = TestEnv::new().await;
-        let mut b = env.host().faux(json!([{ "text": "Hello **there**\n\n- one\n- two" }]));
+        // the first-open extras offer would take the first input line (the plain frontend asks it too)
+        let mut b = env
+            .host()
+            .faux(json!([{ "text": "Hello **there**\n\n- one\n- two" }]))
+            .config(json!({ "plugins": { "onboarding": { "extras": false } } }));
         b.opts.mode = Mode::Tui;
         let out = mare_cli::testkit::plain_session(b.opts, 60, "hi\n").await.unwrap();
         assert!(!out.contains('\x1b'), "no escape sequences: {out:?}");

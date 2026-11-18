@@ -109,6 +109,8 @@ mare pkg list
 
 TUI 内では、`/pkg` が、すべてまたは 1 つのパッケージに対する同じ操作に加え、ログと差分のビュー、カタログ化されたパッケージのオンとオフを切り替える Extras タブ (`~/.config/mare/extras.json` に保存) を備えたパネルを開きます。各行の状態も報告されます。インストール済み、ロックより遅れている、または進んでいる、ローカルの変更、欠落、無効、ローカルディレクトリ、または未読み込みとその理由です。`pkg` のオプションは [オプション](options.md) にあります。
 
+初めて対話モードで開くと、mare は公式 extras カタログの取得と任意のプラグインの選択を提案します。最初から選択されている項目はありません。スキップして後から `/pkg` → Extras で選ぶこともできます。`mare.plugin("onboarding", { extras = false })` で案内を無効にできます。`extras.json` がない場合は、`state.json` の `onboarding.extras` を削除すると再び案内されます。
+
 ```lua
 mare.setup {
   pkg = { url_format = "https://git.example.com/%s.git", timeout = 60, concurrency = 4 },

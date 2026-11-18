@@ -523,6 +523,7 @@ LazyVim 在 lazy.nvim 之上分两层：默认全开的核心插件，加上一�
 - **目录**：插件仓库里每个插件的 `mare-pkg.toml` 除了上面的字段，再写 `category`（`agent`、`coding`、`lang`、`tools`、`integration`、`ui`）、一句话简介、启用后会装哪些包（必需和可选分开列，照 `:LazyExtras` 每项列出的插件）、`conflicts`（互斥的 extras，比如两个 `plan-mode` 实现）、`recommended`；extras 的名字写成 `类别.名字`（`lang.rust`、`agent.subagents`）；
 - **按项目推荐**（照 LazyVim 的 `recommended`：`util/extras.lua:43` 的 `wants({ ft, root })`，`plugins/extras/lang/rust.lua:12` 用 `root = { "Cargo.toml", "rust-project.json" }`）：`recommended = { root = { ... }, cmd = { ... } }`，`root` 是从当前目录往上找的项目标记文件，`cmd` 是 `PATH` 里有某个程序（mare 自己加的，LazyVim 用的是文件类型 `ft`，coding agent 没有“当前文件”）；也可以写成 Lua 函数；**只在面板里标成“推荐”，从不自动安装**；和已启用的 extra 冲突的不推荐（照 `util/extras.lua:118`）；
 - **`/pkg` 面板加一个 Extras 标签**（照 `:LazyExtras`，界面照第 6.3.1 节的列表风格）：分“已启用 / 推荐 / 可用”三栏，按键开关；每项显示简介、会装的包、冲突；开关后照常走自动安装和 lock；
+- **首次打开时的引导**：这是 Extras 面板的另一个入口，不是默认安装；没有任何 extra 预先勾选，推荐只影响排序和标记。安装前列出包和来源，说明插件以用户权限运行。离线取不到目录时提示一行，之后再问，最多问 3 次；
 - **测试**：端到端测试用一个本地的假插件仓库（临时目录里的 git 仓库，用 `file://` 地址，带 `mare-pkg.toml` 元数据），覆盖目录、推荐、开关、改名迁移和更新说明；`signalridge/mare-plugins` 建好之后再加真实仓库的测试；
 - **启用列表存在 `~/.config/mare/extras.json`**（照 LazyVim 的 `lazyvim.json`：放配置目录，能和 dotfiles 一起管理；不手写进 `init.lua`）：`{ version, extras = [...] }`；extras 改名或废弃时，插件仓库里的改名表在启动时自动迁移这份列表并写回（照 `plugins/xtras.lua` 处理 `renamed_extras` 和 `deprecated_extras`）；`init.lua` 里显式写的包声明照常有效，两者合并，`init.lua` 里 `enabled = false` 的优先；
 - **升级后显示一次更新说明**（照 LazyVim 的 `news`：`config/init.lua` 用 `lazyvim.json` 记录看过的版本）：mare 本身或已启用的 extras 升级后，下次启动在滚动历史里显示一次更新说明（mare 读运行时目录里的 `NEWS.md`，extras 读各自包里的 `NEWS.md`），看过的版本记在 `$XDG_STATE_HOME/mare/news.json`；`mare.o.news = false` 可以关；
@@ -550,6 +551,7 @@ LazyVim 在 lazy.nvim 之上分两层：默认全开的核心插件，加上一�
 ### 3.3.1 首次运行、登录和隐私
 
 - **首次运行**（没有 `init.lua`）：不强制生成配置；进入一个简短的引导：选 provider → 登录（订阅 OAuth，或者输入 API key）→ 选默认模型；结果写进 `state.json`，`init.lua` 只在用户执行 `mare init` 时生成（照 Codex 首次运行的登录引导和 pi 的 `/login`）；
+- **首次选择 extras**：登录之后（凭据已来自环境变量或命令时直接从这里开始），交互会话会问一次要不要挑选 extras（第 3.3 节第三点五）：同意后取官方目录，按类别多选，推荐项排在前面、标成推荐，但默认不勾；确认后写入 `extras.json`、安装所需的包、重新加载。这一步可跳过，只问一次（`state.json` 的 `onboarding.extras` 记录结果，带步骤版本，以后加步骤按版本补问）；续接会话时不问；已有 `extras.json` 时不问。`-p`、RPC、子代理和没有终端时既不问也不输出，`mare doctor` 列出“尚未选择”。
 - **`/login [provider]` 和 `/logout`**：订阅类走 OAuth；API key 用掩码输入，写进 `auth.json`（0600），也可以在 `init.lua` 里写 `{ cmd = "..." }` 从密码管理器取；凭据顺序是 `init.lua` 的 `api_key` → `auth.json` → 环境变量（`OPENAI_API_KEY`、`ANTHROPIC_API_KEY` 等，最低），所有 provider 一致，没有按认证种类的例外（`init.lua` 写了 key 时，它优先于已存的订阅登录）；`mare doctor` 按 provider 列出凭据来源，不显示值；改 `auth.json` 时加跨进程锁；解析不了的 `auth.json` 不覆盖：备份成 `auth.json.bak`、拒绝写入，`mare doctor` 报告文件损坏；
 - **不收集遥测**：mare 不发送任何使用数据；需要联网的只有 provider 请求、包管理和 `update-check` 插件的版本检查（可关）；文中提到的“后台队列”只用于本地的索引和日志；
 - **脱敏**：日志、会话文件里的审批记录、崩溃报告写入前都过同一个脱敏器：去掉 `Authorization`、`Cookie` 等请求头，URL 里的凭据和查询参数里像密钥的值，以及看起来像密钥的字符串（照 pi `core/bug-report.ts` 的 `redactUrl` / `redactJsonValue`，Claude Code 对 MCP 日志的凭据脱敏）；`tracing` 默认不记请求头和请求体；脱敏覆盖崩溃报告、`tracing` 日志和审批记录；键名按子串匹配（`apikey`、`token`、`secret`、`authorization`、`password`、`cookie`，只对字符串值）；另外覆盖 URL 里的凭据、像密钥的查询参数、JWT（`eyJ…`）、GitHub（`ghp_`、`github_pat_`）和 Google（`AIza`）的 key；

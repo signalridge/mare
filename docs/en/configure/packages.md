@@ -109,6 +109,8 @@ Fetches run in parallel (`pkg.concurrency`, default 8), each git operation has a
 
 Inside the TUI, `/pkg` opens a panel with the same operations for everything or for one package, plus log and diff views, and an Extras tab to turn catalogued packages on and off (stored in `~/.config/mare/extras.json`). It also reports the state of each row: installed, behind or ahead of the lock, local changes, missing, disabled, local directory, or not loaded and why. The `pkg` options are in [Options](options.md):
 
+On the first interactive open, mare offers to fetch the official extras catalog and let you choose optional plugins; nothing is preselected. You can skip and use `/pkg` → Extras later. Disable this offer with `mare.plugin("onboarding", { extras = false })`; delete `onboarding.extras` from `state.json` to offer it again when `extras.json` is absent.
+
 ```lua
 mare.setup {
   pkg = { url_format = "https://git.example.com/%s.git", timeout = 60, concurrency = 4 },
