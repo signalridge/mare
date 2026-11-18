@@ -9,12 +9,11 @@ use serde_json::json;
 
 const MODEL: &str = r#"{ id = "echo", provider = "faux", ref = "faux/echo", name = "Faux Echo" }"#;
 
-/// A host with `CX` (the context service as the test ctx `C` reaches it) and `RC` (a root ctx) exposed.
+/// A host with `CX` (the context service as the test ctx `C` reaches it) exposed.
 async fn host(env: &TestEnv) -> std::sync::Arc<mare_host::Host> {
     let h = env.host().faux(json!([{ "text": "answered" }])).no_session().build().await;
     expose(&h);
-    exec(&h, "CX = C:inject('context')").await;
-    global(&h, "RC", mare_kernel::root_ctx(&h.kernel).unwrap());
+    exec(&h, "CX = C.cordis:get('context')").await;
     h
 }
 
@@ -168,8 +167,7 @@ async fn a_sub_agent_has_its_own_scoped_sections() {
         .build()
         .await;
         global(&h, "C", mare_kernel::test_ctx(&h.kernel).unwrap());
-        exec(&h, "CX = C:inject('context')").await;
-        global(&h, "RC", mare_kernel::root_ctx(&h.kernel).unwrap());
+        exec(&h, "CX = C.cordis:get('context')").await;
         let (ok, text) = try_prompt(&h, "").await;
         assert!(ok, "{text}");
         // `extra` sorts beside the default `approach` (both order 50, then by tag)
@@ -187,8 +185,7 @@ async fn a_sub_agent_has_its_own_scoped_sections() {
         // `system` is the whole prompt, verbatim
         let h = child(json!({ "no_session": true, "system": "WHOLE {{x}}" })).build().await;
         global(&h, "C", mare_kernel::test_ctx(&h.kernel).unwrap());
-        exec(&h, "CX = C:inject('context')").await;
-        global(&h, "RC", mare_kernel::root_ctx(&h.kernel).unwrap());
+        exec(&h, "CX = C.cordis:get('context')").await;
         let (ok, text) = try_prompt(&h, "").await;
         assert!(ok && text == "WHOLE {{x}}", "{text}");
         h.shutdown().await;
@@ -216,10 +213,9 @@ async fn reloads_re_register_sections() {
             .args(json!({ "no_session": true }));
         b.opts.project_trusted = true;
         let h = b.build().await;
-        global(&h, "RC", mare_kernel::root_ctx(&h.kernel).unwrap());
         let prompt = |h: std::sync::Arc<mare_host::Host>| async move {
             global(&h, "C", mare_kernel::test_ctx(&h.kernel).unwrap());
-            exec(&h, "CX = C:inject('context')").await;
+            exec(&h, "CX = C.cordis:get('context')").await;
             let (ok, text) = try_prompt(&h, "").await;
             assert!(ok, "{text}");
             text
@@ -354,7 +350,7 @@ async fn preview_builds_candidates_without_publishing_and_reports_each_section()
             &h,
             &format!(
                 r#"-- another plugin's live section (a child fiber of the test ctx)
-                   C:plugin({{ name = "other-plugin", apply = function(ctx) OTHER = ctx end }})
+                   C.cordis:plugin({{ name = "other-plugin", apply = function(ctx) OTHER = ctx end }})
                    while not OTHER do mare.task.sleep(5) end
                    OTHER:get("context"):section({{ name = "other_sec", text = "OTHER_LIVE" }})
                    CX:section({{ name = "persona", text = "LIVE_CALLER_PERSONA", scope = "user" }})
@@ -376,8 +372,8 @@ async fn preview_builds_candidates_without_publishing_and_reports_each_section()
                        end
                    end
                    -- the post-hook drops one candidate's text: preserved = false for it
-                   C:on("context/system", function(text)
-                       return (text:gsub("<dropped_by_hook>.-</dropped_by_hook>", "")) .. "\nHOOK_TAIL"
+                   C.cordis:on("context/system", function(text, model, next)
+                       return next((text:gsub("<dropped_by_hook>.-</dropped_by_hook>", "")) .. "\nHOOK_TAIL")
                    end)
                    local p2 = CX:preview({MODEL}, nil, {{
                        replace = true,

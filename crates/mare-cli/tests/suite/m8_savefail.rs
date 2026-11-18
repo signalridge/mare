@@ -113,10 +113,10 @@ fn run_end_save_failure_after_response_outputs_answer_quarantines_and_exits_5() 
         plugins.join("fail_run_end.lua"),
         r#"return {
   name = "fail_run_end",
-  apply = function(ctx)
+  cordis = true,  apply = function(ctx)
     ctx:on("agent/run-end", function()
       return { error = "run-end disk full" }
-    end, { priority = 1000 })
+    end, { prepend = true })
   end
 }"#,
     )
@@ -163,12 +163,12 @@ fn save_failure_does_not_override_max_turns_and_still_warns() {
         plugins.join("fail_tool_result.lua"),
         r#"return {
   name = "fail_tool_result",
-  apply = function(ctx)
+  cordis = true,  apply = function(ctx)
     ctx:on("agent/persist", function(ev)
       if ev.message and ev.message.role == "tool_result" then
         return { error = "tool_result disk full" }
       end
-    end, { priority = 1000 })
+    end, { prepend = true })
   end
 }"#,
     )

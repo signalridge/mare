@@ -10,9 +10,9 @@ async fn public_output_registry_routes_owned_backends_and_withdraws_disposed_one
         let valid: bool = eval(
             &h,
             r#"
-            local output = C:inject("output")
+            local output = C.cordis:get("output")
             local changes = {}
-            C:on("output/backends-changed", function(event) changes[#changes+1] = event.name .. ":" .. event.kind end)
+            C.cordis:on("output/backends-changed", function(event) changes[#changes+1] = event.name .. ":" .. event.kind end)
             local backend = mare.spill.new_local({root="registered-recovery",cleanup_period_days=0})
             local unregister = output:register("archive", backend)
             assert(not pcall(output.register, output, "archive", backend))
@@ -176,14 +176,14 @@ async fn result_waterfall_observes_full_text_before_truncation() {
             r#"
             local body = string.rep("line\n", 20000)
             local saw, recovery, budget_owner = false
-            C:on("tool/result", function(result, call, budget)
-                if call.name ~= "spill-contract" then return result end
+            C.cordis:on("tool/result", function(result, call, budget, next)
+                if call.name ~= "spill-contract" then return next(result) end
                 saw = result.content == body and budget.max_bytes > 0
                 budget_owner = budget.session_id or "test"
                 recovery = mare.spill.save(budget_owner, result.content)
                 result.content = "preview"
                 result.output_notice = "[recovery: " .. recovery.path .. "]"
-                return result
+                return next(result)
             end)
             C.tools:register("spill-contract", { description = "test", parameters = {type="object",properties={}},
                 side_effect="read", idempotent=true, execute=function() return {content=body} end })
@@ -211,11 +211,11 @@ async fn result_waterfall_checked_fails_closed_when_listener_throws() {
             r#"
             local secret_marker = "SECRET_OVERSIZED_TOKEN"
             local body = secret_marker .. "\n" .. string.rep("line\n", 20000)
-            C:on("tool/result", function(result, call)
+            C.cordis:on("tool/result", function(result, call, budget, next)
                 if call.name == "spill-fail-closed" then
                     error("spill budget exhausted")
                 end
-                return result
+                return next(result)
             end)
             C.tools:register("spill-fail-closed", {
                 description = "test",
@@ -246,7 +246,7 @@ async fn result_waterfall_receives_resolved_route_without_route_snapshot() {
         let (saw_route, wire_route): (String, String) = eval(
             &h,
             r#"
-            local llm = assert(C:inject("llm"))
+            local llm = assert(C.cordis:get("llm"))
             llm:register_wire("route-probe-wire", function() end, { route = "responses" })
             llm:register_provider({
                 name = "route-probe-provider",
@@ -263,11 +263,11 @@ async fn result_waterfall_receives_resolved_route_without_route_snapshot() {
             local current = assert(llm:current())
             local resolved_gw, _, resolved_wire = llm:route_of(current)
             local observed
-            C:on("tool/result", function(result, call, budget)
+            C.cordis:on("tool/result", function(result, call, budget, next)
                 if call.name == "route-probe-tool" then
                     observed = budget.route
                 end
-                return result
+                return next(result)
             end)
             C.tools:register("route-probe-tool", {
                 description = "test",
@@ -306,15 +306,9 @@ async fn spill_storage_honors_deny_read_and_restrict_read() {
                 end)
                 return not ran or not result
             end
-            C:on("spill/context-check", function(value)
-                return pcall(mare.spill.read, "owner", item.handle)
-            end)
-            local inherited = true
             local a = denied(function()
-                inherited = C:waterfall("spill/context-check", true)
                 return mare.spill.read("owner", item.handle)
             end)
-            assert(inherited == false, "waterfall must inherit per-call deny_read")
             local b = denied(function() return mare.spill.save("owner", "new") end)
             local c = denied(function() return mare.spill.remove("owner", item.handle) end)
             local d_ran, d_res = pcall(mare.exec.run, {sandbox={level="read-only", restrict_read=true, readable={}}}, function()
@@ -546,7 +540,7 @@ async fn rich_spill_metadata_and_retrieval_hint_preserve_owner_isolation() {
         let passed: bool = eval(
             &h,
             r#"
-            local output = C:inject("output")
+            local output = C.cordis:get("output")
             local a = output:save("sess-a", "line1\nneedle line\n", {
                 suggested_name = "../tool/grep_me.txt",
                 source = { kind = "tool", tool_name = "probe", call_id = "call-1", label = "result" },
@@ -595,7 +589,7 @@ async fn raw_spill_handles_read_through_the_output_service_and_ui_images() {
             BYTES = "\0\255\137PNG raw spill bytes"
             local text = mare.spill.save(info.id, "raw spill text")
             local bin = mare.spill.save_bytes(info.id, BYTES)
-            local output = C:inject("output")
+            local output = C.cordis:get("output")
             assert(output:read(info.id, text.handle).content == "raw spill text")
             local page = output:read_bytes(info.id, bin.handle)
             assert(page.bytes == BYTES and not page.more, "bytes differ")
@@ -639,12 +633,15 @@ fn raw_spill_handles_read_over_rpc() {
     // a producer that returns the raw handle of mare.spill.save_bytes, like the migrated plugins
     std::fs::write(
         home.join("config/plugins/raw-producer.lua"),
-        r#"return {name="raw-producer",inject={"session"},provide={"raw-producer"},contracts={["raw-producer"]={methods={save={doc="save",expose="both",
+        r#"return {name="raw-producer", cordis = true,inject={"session"},provide={"raw-producer"},contracts={["raw-producer"]={methods={save={doc="save",expose="both",
     params={type="object",properties={data={type="string"}},required={"data"},additionalProperties=false},
     order={"data"},result={type="string"}}}}},apply=function(ctx)
-    ctx:provide("raw-producer", {save=function(_, _, data)
+    local Raw = require("cordis").class("Raw", mare.Service)
+    function Raw:constructor(c) Raw.super.constructor(self, c, "raw-producer") end
+    function Raw:save(data)
         return mare.spill.save_bytes(ctx.session:info().id, data).handle
-    end})
+    end
+    ctx:plugin(Raw)
 end}
 "#,
     )

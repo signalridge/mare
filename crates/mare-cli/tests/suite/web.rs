@@ -97,7 +97,7 @@ async fn web_registry_selects_at_execution_and_revokes_inflight_calls() {
         std::fs::write(
             dir.join("init.lua"),
             r#"return {
- name="web-probe", inject={"web","tools"}, apply=function(ctx)
+ name="web-probe",cordis=true, inject={"web","tools"}, apply=function(ctx)
   ctx:on("doctor",function(checks)
    local function check()
     assert(ctx.web:selection("fetch").reason=="unavailable")
@@ -145,7 +145,7 @@ async fn web_registry_selects_at_execution_and_revokes_inflight_calls() {
             &h,
             r#"
             local checks={}
-            C:emit("doctor",checks)
+            C.cordis:get("bus"):emit("doctor",checks)
             for _,c in ipairs(checks) do if c.name=="web registry contracts" then assert(c.ok,c.detail);return true end end
             error("missing web check")
         "#,
@@ -166,7 +166,7 @@ async fn web_configured_selection_and_backend_reload_are_explicit() {
         std::fs::write(
             dir.join("init.lua"),
             r#"return {
- name="web-choice",inject={"web"},apply=function(ctx)
+ name="web-choice",cordis=true,inject={"web"},apply=function(ctx)
   assert(ctx.web:selection("fetch").reason=="configured_missing")
   local ready=false
   ctx.web:register_fetch({id="chosen",available=function() return ready end,fetch=function() return {content="chosen"} end})
@@ -653,14 +653,14 @@ async fn web_fetch_model_tool_enforces_readonly_approvals_ssrf_and_redirects() {
                 &h,
                 r#"
                 APPROVAL_CALLS = 0
-                C:on("tool/approval", function()
+                C.cordis:get("policy"):voter("tool/approval", function()
                     APPROVAL_CALLS = APPROVAL_CALLS + 1
                     if APPROVAL_CALLS == 1 then
                         return { decision = "deny", reason = "test-deny" }
                     end
                     return { decision = "allow" }
                 end)
-                C:on("net/approval", function()
+                C.cordis:get("policy"):voter("net/approval", function()
                     return { decision = "allow" }
                 end)
             "#,

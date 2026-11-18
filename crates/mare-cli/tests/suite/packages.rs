@@ -31,7 +31,7 @@ fn package_repo(plugin: &str, manifest: Option<&str>, tag: &str) -> tempfile::Te
     std::fs::create_dir_all(&p).unwrap();
     std::fs::write(
         p.join("init.lua"),
-        format!("return {{ name = {plugin:?}, apply = function() mare.g[{plugin:?}] = true end }}\n"),
+        format!("return {{ name = {plugin:?}, cordis = true, apply = function() mare.g[{plugin:?}] = true end }}\n"),
     )
     .unwrap();
     if let Some(m) = manifest {
@@ -50,8 +50,8 @@ fn package_repo(plugin: &str, manifest: Option<&str>, tag: &str) -> tempfile::Te
 
 /// The `request/ready` deny reason (startup or reload incomplete), or None when requests may run.
 async fn blocked_reason(h: &mare_host::Host) -> Option<String> {
-    global(h, "RC", mare_kernel::root_ctx(&h.kernel).unwrap());
+    let verdict = h.kernel.policy("request/ready", mlua::MultiValue::new()).await.unwrap();
     let (decision, reason): (String, Option<String>) =
-        eval(h, "local v = RC:policy('request/ready', {}); return v.decision, v.reason").await;
+        (verdict.get("decision").unwrap(), verdict.get("reason").unwrap());
     (decision == "deny").then(|| reason.unwrap_or_default())
 }

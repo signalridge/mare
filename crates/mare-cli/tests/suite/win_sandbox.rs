@@ -124,7 +124,7 @@ async fn default_tier_runs_restricted_network_as_partial_via_permissions() {
         let (code, enforcement, label): (i64, String, String) = eval(
             &h,
             r#"local label
-               C:on("permission/changed", function(ev) label = ev.label end)
+               C.cordis:on("permission/changed", function(ev) label = ev.label end)
                P:set("read-only")
                local r = mare.proc.run({ cmd = "cmd.exe", args = { "/c", "exit 0" }, sandbox = "current", timeout_ms = 60000 })
                return r.code, r.sandbox.enforcement, tostring(label)"#,

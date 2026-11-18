@@ -78,10 +78,10 @@ async fn owned_fenced_presenters_snapshot_deduplicate_and_restore_on_dispose() {
             local themed = doc_wait(O,"same-id", before_theme + 1)
             assert(last_theme.active == "light" and last_theme.code_background)
             local stable_revision = themed.revision
-            C:emit("ui/reflow", {rows=0})
+            C.cordis:get("bus"):emit("ui/reflow", {rows=0})
             assert(O.ui:markdown_snapshot("same-id").revision == stable_revision, "unchanged reflow must not loop")
             mare.ui.style("MareCodeBlock", {bg="#123456"})
-            C:emit("ui/reflow", {rows=0})
+            C.cordis:get("bus"):emit("ui/reflow", {rows=0})
             assert(doc_wait(O,"same-id", stable_revision + 1).revision > stable_revision and last_theme.code_background == "#123456")
             assert(not pcall(function() O.ui:markdown_document("bad", "x", {viewport={width=0}}) end))
             assert(not pcall(function() O.ui:markdown_document("bad", "x", {surprise=true}) end))
@@ -164,7 +164,7 @@ async fn supersede_cancel_timeout_and_invalid_nodes_keep_source() {
             O.ui:markdown_document("cancel", "```delayed\nold\n```", {on_update=watch_doc()})
             assert(entered_rx:recv())
             assert(O.ui:markdown_cancel("cancel"))
-            C:emit("ui/presentation-invalidate", {})
+            C.cordis:get("bus"):emit("ui/presentation-invalidate", {})
             release_tx:send(true)
             assert(done_rx:recv())
             local cancelled = wait("cancel")
@@ -222,7 +222,7 @@ async fn render_done_correlates_unique_requests_across_same_block_rerender() {
             local release_a_tx, release_a_rx = mare.task.channel()
             local release_b_tx, release_b_rx = mare.task.channel()
             local done_tx, done_rx = mare.task.channel()
-            C:on("ui/presentation-render-done", function(ev)
+            C.cordis:on("ui/presentation-render-done", function(ev)
                 done_tx:send(ev)
             end)
             local reqs = {}
@@ -348,8 +348,8 @@ fn real_rpc_frontend_consumes_native_positions_and_png_descriptions() {
     std::fs::write(
         plugins_dir.join("presentation-fixture.lua"),
         format!(
-            "return {{name='presentation-fixture',inject={{'ui','session'}},apply=function(ctx)\n\
-            ctx:on('ui/caps',function(c) local p=mare.env('PRESENTATION_CAPS_REPORT'); if p then mare.fs.write(p,mare.json.encode({{mode=mare.mode,caps=c}})) end; return c end)\n\
+            "return {{name='presentation-fixture', cordis = true,inject={{'ui','session'}},apply=function(ctx)\n\
+            ctx:on('ui/caps',function(c, next) local p=mare.env('PRESENTATION_CAPS_REPORT'); if p then mare.fs.write(p,mare.json.encode({{mode=mare.mode,caps=c}})) end; return next(c) end)\n\
             ctx:on('agent/end',function() local p=mare.env('PRESENTATION_SESSION_REPORT'); if p then mare.fs.write(p,mare.json.encode(ctx.session:info())) end end)\n\
             local slow_done_tx, slow_done_rx = mare.task.channel()\n\
             ctx.ui:markdown_presenter('drawing',{{render=function(r)\n\

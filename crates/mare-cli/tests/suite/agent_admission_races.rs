@@ -22,13 +22,13 @@ async fn aborting_the_prompt_caller_before_agent_start_finishes_the_turn() {
             r#"
             GATE_TX, GATE_RX = mare.task.channel()
             ENTERED = false; ENDS = {}
-            C:on("agent/start", function()
+            C.cordis:on("agent/start", function()
                 if not ENTERED then
                     ENTERED = true
                     GATE_RX:recv()
                 end
             end)
-            C:on("agent/end", function(e) ENDS[#ENDS + 1] = e end)
+            C.cordis:on("agent/end", function(e) ENDS[#ENDS + 1] = e end)
             CALLER = mare.task.spawn(function() RES = A:prompt("first") end)
         "#,
         )
@@ -79,8 +79,8 @@ async fn wake_notification_deferred_by_summarize_only_runs_after_it_releases() {
                     r###"
                 STARTS = {{}}; ENDS = {{}}; FAIL = {fail}; IN_SUMMARY = false
                 GATE_TX, GATE_RX = mare.task.channel()
-                C:on("agent/start", function(e) STARTS[#STARTS + 1] = e end)
-                C:on("agent/end", function(e) ENDS[#ENDS + 1] = e end)
+                C.cordis:on("agent/start", function(e) STARTS[#STARTS + 1] = e end)
+                C.cordis:on("agent/end", function(e) ENDS[#ENDS + 1] = e end)
                 local calls = 0
                 L:provider("faux").stream = function(req, sink)
                     calls = calls + 1
@@ -159,11 +159,16 @@ async fn wake_notification_deferred_by_a_replacement_compact_service_runs_on_com
         std::fs::create_dir_all(plugin.parent().unwrap()).unwrap();
         std::fs::write(
             plugin,
-            r#"return { name = "compact", override = true, provide = { "compact" },
+            r#"return { name = "compact", cordis = true, override = true, provide = { "compact" },
                  apply = function(ctx)
-                   ctx:provide("compact", { busy = function() return mare.g.fake_busy == true end,
-                     run = function() return true end, abort = function() end,
-                     register_stage = function() end, measure = function() return 0 end })
+                   local Compact = require("cordis").class("Compact", mare.Service)
+                   function Compact:constructor(c) Compact.super.constructor(self, c, "compact") end
+                   function Compact:busy() return mare.g.fake_busy == true end
+                   function Compact:run() return true end
+                   function Compact:abort() end
+                   function Compact:register_stage() end
+                   function Compact:measure() return 0 end
+                   ctx:plugin(Compact)
                  end }"#,
         )
         .unwrap();
@@ -179,8 +184,8 @@ async fn wake_notification_deferred_by_a_replacement_compact_service_runs_on_com
             &h,
             r#"
             STARTS = {}; ENDS = {}
-            C:on("agent/start", function(e) STARTS[#STARTS + 1] = e end)
-            C:on("agent/end", function(e) ENDS[#ENDS + 1] = e end)
+            C.cordis:on("agent/start", function(e) STARTS[#STARTS + 1] = e end)
+            C.cordis:on("agent/end", function(e) ENDS[#ENDS + 1] = e end)
             mare.g.fake_busy = true
             A:notify("background job finished", { wake = true })
             -- a run would start right away (asynchronously): give it the time to show
@@ -194,7 +199,7 @@ async fn wake_notification_deferred_by_a_replacement_compact_service_runs_on_com
             &h,
             r#"
             mare.g.fake_busy = false
-            C:emit("compact/after", { reason = "manual", ok = true, tokens_before = 10, tokens_after = 5 })
+            C.cordis:get("bus"):emit("compact/after", { reason = "manual", ok = true, tokens_before = 10, tokens_after = 5 })
         "#,
         )
         .await;
@@ -204,7 +209,7 @@ async fn wake_notification_deferred_by_a_replacement_compact_service_runs_on_com
         })
         .await;
         // a second, unrelated compaction signal must not start another run of the same notes
-        exec(&h, r#"C:emit("compact/after", { reason = "manual", ok = true, tokens_before = 5, tokens_after = 5 })"#)
+        exec(&h, r#"C.cordis:get("bus"):emit("compact/after", { reason = "manual", ok = true, tokens_before = 5, tokens_after = 5 })"#)
             .await;
         let (starts, text): (usize, String) = eval(&h, "return #STARTS, ENDS[1].text").await;
         assert_eq!((starts, text.as_str()), (1, "noted"));
@@ -240,18 +245,17 @@ fn rpc_prompt_is_refused_when_the_session_changes_before_admission() {
             r#"
             return {{
                 name = "prompt-gate-test",
+                cordis = true,
                 apply = function(ctx)
                     local fired = false
                     -- the pause point is this plugin's own frontend/prompt listener, ordered before every other one
-                    -- (CK-E condition 2: `priority` while ctx:on is on the Rust engine, `prepend` on
-                    -- cordis events; each side ignores the other key). hook/* is gone on the tree.
                     -- frontend/prompt is a bail: returning nothing passes the prompt on unchanged
                     ctx:on("frontend/prompt", function()
                         if not fired then
                             fired = true
                             mare.http.request({{ url = "{url}", timeout_ms = 10000 }})
                         end
-                    end, {{ priority = 1000000, prepend = true }})
+                    end, {{ prepend = true }})
                 end,
             }}
             "#
@@ -346,11 +350,10 @@ fn rpc_with_nth_prompt_gate(
             r#"
             return {{
                 name = "nth-prompt-gate-test",
+                cordis = true,
                 apply = function(ctx)
                     local seen = 0
                     -- the pause point is this plugin's own frontend/prompt listener, ordered before every other one
-                    -- (CK-E condition 2: `priority` while ctx:on is on the Rust engine, `prepend` on
-                    -- cordis events; each side ignores the other key). hook/* is gone on the tree.
                     -- frontend/prompt is a bail: returning nothing passes the prompt on unchanged;
                     -- this listener runs once per prompt, so `seen` counts prompts
                     ctx:on("frontend/prompt", function()
@@ -358,7 +361,7 @@ fn rpc_with_nth_prompt_gate(
                         if seen == {nth} then
                             mare.http.request({{ url = "{url}", timeout_ms = 20000 }})
                         end
-                    end, {{ priority = 1000000, prepend = true }})
+                    end, {{ prepend = true }})
                 end,
             }}
             "#
@@ -510,8 +513,10 @@ fn rpc_prompt_queue_write_failure_is_masked_internal() {
         r#"
         return {
             name = "deny-queue-test",
+            cordis = true,
+            inject = { "policy" },
             apply = function(ctx)
-                ctx:on("session/commit-ready", function(ev)
+                ctx.policy:voter("session/commit-ready", function(ev)
                     for _, item in ipairs((ev and ev.inbox and ev.inbox.follow) or {}) do
                         if item.text == "follow" then
                             return { decision = "deny", reason = "SECRET-MARKER-41c output_schema write failed at /secret/session/path" }

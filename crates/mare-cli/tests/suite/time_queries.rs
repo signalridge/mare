@@ -3,7 +3,7 @@
 use crate::common::*;
 use serde_json::{Value, json};
 const PROBE: &str = r#"
-return {name='time-probe',inject={'tools'},apply=function(ctx)
+return {name='time-probe', cordis = true,inject={'tools'},apply=function(ctx)
     ctx.tools:register('query_time_probe',{description='Check deterministic recurrence',side_effect='read',idempotent=true,
         parameters={type='object',properties={}},execute=function()
             local v,e=mare.time.query({action='resolve',pattern={kind='interval',anchor_ms=0,every_ms=60000},scheduled_ms=60000,accepted_ms=255000})

@@ -17,7 +17,7 @@ const TOOLS: &str = r#"
             execute = function() return { content = name, terminate = name == "finish" } end })
     end
     TURNS = 0
-    C:on("agent/turn-start", function() TURNS = TURNS + 1 end)
+    C.cordis:on("agent/turn-start", function() TURNS = TURNS + 1 end)
 "#;
 
 async fn turns(calls: serde_json::Value, extra: &str) -> i64 {
@@ -39,7 +39,7 @@ async fn a_batch_whose_results_all_terminate_ends_without_another_request() {
         assert_eq!(turns(mixed, "").await, 2);
         // the stopping path is the usual one: agent/turn-stopping may keep the run going
         let one = json!([{ "id": "c1", "name": "finish", "arguments": {} }]);
-        let keep = "local once = false C:on('agent/turn-stopping', function() if not once then once = true return 'continue' end end)";
+        let keep = "local once = false C.cordis:on('agent/turn-stopping', function() if not once then once = true return 'continue' end end)";
         assert_eq!(turns(one, keep).await, 2);
     })
     .await

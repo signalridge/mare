@@ -220,7 +220,7 @@ async fn final_termination_reason_uses_structured_outcome() {
                 .build()
                 .await;
             expose(&h);
-            exec(&h, r#"C:on("agent/end", function(res) FINAL_END = res end)"#).await;
+            exec(&h, r#"C.cordis:on("agent/end", function(res) FINAL_END = res end)"#).await;
             let res = h.prompt("hi", json!({})).await.unwrap();
             assert_eq!(res["termination_reason"], reason, "{res}");
             assert_eq!(res["error_kind"], kind, "{res}");
@@ -242,7 +242,7 @@ async fn final_termination_reason_uses_structured_outcome() {
                 .build()
                 .await;
             expose(&h);
-            exec(&h, r#"C:on("agent/turn-stopping", function() return "again" end)"#).await;
+            exec(&h, r#"C.cordis:on("agent/turn-stopping", function() return "again" end)"#).await;
             let res = h.prompt("hi", json!({})).await.unwrap();
             assert_eq!(res["termination_reason"], "turn_limit", "{res}");
             assert_eq!(res["error"], "max turns exceeded");

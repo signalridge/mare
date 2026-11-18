@@ -142,6 +142,7 @@ fn lz120_subagent_utf8_cut() {
     let plugin = r#"
 return {
 	name = "repro",
+	cordis = true,
 	inject = { "agent", "tools" },
 	apply = function(ctx)
 		local tx, rx = mare.task.channel()
@@ -190,6 +191,7 @@ fn lz133_archive_rollback_on_write_failure() {
     let plugin = r#"
 return {
 	name = "repro",
+	cordis = true,
 	inject = { "session", "agent" },
 	apply = function(ctx)
 		ctx:on("app/ready", function()
@@ -246,7 +248,8 @@ fn lz161_archive_rollback_bypasses_before_switch_policy() {
     let plugin = r#"
 return {
 	name = "repro",
-	inject = { "session", "agent" },
+	cordis = true,
+	inject = { "session", "agent" , "policy"},
 	apply = function(ctx)
 		ctx:on("app/ready", function()
 			local orig_open = mare.store.open
@@ -279,7 +282,7 @@ return {
 			mare.store.open = orig_open
 			assert(not p.error, tostring(p.error))
 			local before = ctx.session:info()
-			ctx:on("session/before-switch", function(ev)
+			ctx.policy:voter("session/before-switch", function(ev)
 				if ev and ev.reason == "resume" then
 					return { decision = "deny", reason = "policy blocks resume" }
 				end
@@ -310,6 +313,7 @@ fn lz57_handoff_recovery_tool_call_persisted_before_execution() {
     let plugin = r#"
 return {
 	name = "repro",
+	cordis = true,
 	inject = { "session", "agent" },
 	apply = function(ctx)
 		ctx:on("app/ready", function()
@@ -387,6 +391,7 @@ fn lz57_handoff_recovery_interrupted_assistant_not_settled() {
     let plugin = r#"
 return {
 	name = "repro",
+	cordis = true,
 	inject = { "session", "agent" },
 	apply = function(ctx)
 		ctx:on("app/ready", function()

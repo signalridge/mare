@@ -13,8 +13,8 @@ async fn idle_admission_reserves_before_spawn_and_never_queues_busy_work() {
             r#"
             local info = S:info()
             OWNER = { session_id = info.id, generation = info.generation }
-            STARTS = {}; C:on("agent/start", function(e) STARTS[#STARTS+1] = e end)
-            ENDS = {}; C:on("agent/end", function(e) ENDS[#ENDS+1] = e end)
+            STARTS = {}; C.cordis:on("agent/start", function(e) STARTS[#STARTS+1] = e end)
+            ENDS = {}; C.cordis:on("agent/end", function(e) ENDS[#ENDS+1] = e end)
             FIRST = A:try_prompt("automatic", OWNER, {source="test"})
             SECOND = A:try_prompt("must never queue", OWNER)
             return mare.json.encode({ first=FIRST, second=SECOND, busy=A:busy() })
@@ -84,8 +84,8 @@ async fn idle_admission_owned_turn_can_be_cancelled_and_re_admitted_after_settle
             &h,
             r#"
             ENDS = {}; STREAM = false
-            C:on("agent/stream", function() STREAM = true end)
-            C:on("agent/end", function(e)
+            C.cordis:on("agent/stream", function() STREAM = true end)
+            C.cordis:on("agent/end", function(e)
                 ENDS[#ENDS + 1] = e
                 if #ENDS == 1 then
                     local i = S:info()
@@ -102,9 +102,9 @@ async fn idle_admission_owned_turn_can_be_cancelled_and_re_admitted_after_settle
             async move { eval::<bool>(&h, "return STREAM").await }
         })
         .await;
-        exec(&h, r#"C:emit("frontend/abort-turn", {turn_id="wrong"})"#).await;
+        exec(&h, r#"C.cordis:get("bus"):emit("frontend/abort-turn", {turn_id="wrong"})"#).await;
         assert!(eval::<bool>(&h, "return A:busy()").await);
-        exec(&h, r#"C:emit("frontend/abort-turn", {turn_id=START.turn_id})"#).await;
+        exec(&h, r#"C.cordis:get("bus"):emit("frontend/abort-turn", {turn_id=START.turn_id})"#).await;
         wait_until(10, "cancelled run", || {
             let h = h.clone();
             async move { eval::<bool>(&h, "return #ENDS >= 1").await }
@@ -211,7 +211,7 @@ async fn idle_admission_freezes_images_before_async_execution() {
         exec(
             &h,
             r#"
-            IMAGE_END=nil; C:on("agent/end",function(e) IMAGE_END=e end)
+            IMAGE_END=nil; C.cordis:on("agent/end",function(e) IMAGE_END=e end)
             local i=S:info()
             local images={{type="image",data="original",mime="image/png"}}
             local result=A:try_prompt("image input",{session_id=i.id,generation=i.generation},{images=images})
@@ -358,8 +358,8 @@ async fn compaction_and_agent_turn_are_mutually_exclusive() {
             A:set_messages(msgs)
             STREAM = false
             ENDS = {}
-            C:on("agent/stream", function() STREAM = true end)
-            C:on("agent/end", function(e) ENDS[#ENDS + 1] = e end)
+            C.cordis:on("agent/stream", function() STREAM = true end)
+            C.cordis:on("agent/end", function(e) ENDS[#ENDS + 1] = e end)
             local info = S:info()
             OWNER = { session_id = info.id, generation = info.generation }
             START = A:try_prompt("busy turn", OWNER)
@@ -416,8 +416,8 @@ async fn compaction_and_agent_turn_are_mutually_exclusive() {
             A:set_messages(msgs)
             COMPACT_STARTED = false
             COMPACT_ENDS = {}
-            C:on("compact/start", function() COMPACT_STARTED = true end)
-            C:on("compact/end", function(e) COMPACT_ENDS[#COMPACT_ENDS + 1] = e end)
+            C.cordis:on("compact/start", function() COMPACT_STARTED = true end)
+            C.cordis:on("compact/end", function(e) COMPACT_ENDS[#COMPACT_ENDS + 1] = e end)
             mare.task.spawn(function() K:run() end)
         "#,
         )
@@ -494,8 +494,8 @@ async fn agent_abort_cancels_in_progress_compaction() {
             A:set_messages(msgs)
             COMPACT_STARTED = false
             COMPACT_ENDS = {}
-            C:on("compact/start", function() COMPACT_STARTED = true end)
-            C:on("compact/end", function(e) COMPACT_ENDS[#COMPACT_ENDS + 1] = e end)
+            C.cordis:on("compact/start", function() COMPACT_STARTED = true end)
+            C.cordis:on("compact/end", function(e) COMPACT_ENDS[#COMPACT_ENDS + 1] = e end)
             mare.task.spawn(function()
                 COMPACT_OK, COMPACT_ERR, COMPACT_KIND = K:run()
             end)
@@ -858,7 +858,7 @@ async fn overlapping_compaction_in_end_listener_is_not_clobbered_by_old_cleanup(
             SECOND_BUSY_IN_LISTENER = nil
             SECOND_DONE = false
             local seen = 0
-            C:on("compact/end", function()
+            C.cordis:on("compact/end", function()
                 seen = seen + 1
                 if seen == 1 then
                     seed_msgs()
@@ -874,7 +874,7 @@ async fn overlapping_compaction_in_end_listener_is_not_clobbered_by_old_cleanup(
                     SECOND_BUSY_IN_LISTENER = K:busy()
                 end
             end)
-            C:on("compact/start", function()
+            C.cordis:on("compact/start", function()
                 if seen == 1 then
                     SECOND_STARTED = true
                 end
@@ -944,13 +944,13 @@ async fn cancel_during_compact_before_hook_skips_pruning_and_stages() {
             })
             STAGES_RAN = 0
             ENDS = {}
-            C:on("compact/before", function()
+            C.cordis:on("compact/before", function()
                 K:abort()
             end)
-            C:on("compact/stage", function()
+            C.cordis:on("compact/stage", function()
                 STAGES_RAN = STAGES_RAN + 1
             end)
-            C:on("compact/end", function(e)
+            C.cordis:on("compact/end", function(e)
                 ENDS[#ENDS + 1] = e
             end)
             OK, ERR, KIND = K:run()
@@ -1011,8 +1011,8 @@ async fn ui_input_submit_during_compaction_notifies_and_restores_draft() {
             r#"
             COMPACT_STARTED = false
             COMPACT_ENDS = {}
-            C:on("compact/start", function() COMPACT_STARTED = true end)
-            C:on("compact/end", function(e) COMPACT_ENDS[#COMPACT_ENDS + 1] = e end)
+            C.cordis:on("compact/start", function() COMPACT_STARTED = true end)
+            C.cordis:on("compact/end", function(e) COMPACT_ENDS[#COMPACT_ENDS + 1] = e end)
             mare.task.spawn(function() K:run() end)
         "#,
         )
@@ -1024,7 +1024,7 @@ async fn ui_input_submit_during_compaction_notifies_and_restores_draft() {
         .await;
         // only the notices the submit causes: a reloaded ui plugin may repeat its startup notices
         // (on the cordis tree the reload re-applies it, permissions-off warning included)
-        exec(&h, r#"NOTIFIED = {}; C:emit("input/submit", { text = "do not drop me" })"#).await;
+        exec(&h, r#"NOTIFIED = {}; C.cordis:get("bus"):emit("input/submit", { text = "do not drop me" })"#).await;
         wait_until(10, "input rejection notified and draft restored", || {
             let h = h.clone();
             async move { eval::<bool>(&h, "return #NOTIFIED >= 1 and #RESTORED >= 1").await }
@@ -1076,8 +1076,8 @@ async fn ui_input_execution_failure_does_not_restore_draft() {
         exec(
             &h,
             r#"
-            C:on("agent/end", function(e) AGENT_ENDS[#AGENT_ENDS + 1] = e end)
-            C:emit("input/submit", { text = "admitted prompt that fails mid-run" })
+            C.cordis:on("agent/end", function(e) AGENT_ENDS[#AGENT_ENDS + 1] = e end)
+            C.cordis:get("bus"):emit("input/submit", { text = "admitted prompt that fails mid-run" })
         "#,
         )
         .await;
@@ -1115,9 +1115,11 @@ fn rpc_concurrent_retry_during_commit_ready_waits_for_admission_and_reflects_pol
             r#"
             return {{
                 name = "commit-gate-test",
+                cordis = true,
+                inject = {{ "policy" }},
                 apply = function(ctx)
                     local gated = false
-                    ctx:on("session/commit-ready", function(ev)
+                    ctx.policy:voter("session/commit-ready", function(ev)
                         if not gated and ev and ev.inbox and ev.inbox.follow then
                             for _, item in ipairs(ev.inbox.follow) do
                                 if item.text == "follow" then
@@ -1236,6 +1238,7 @@ fn rpc_wait_false_cancel_during_agent_queue_preserves_idempotent_receipt() {
             r#"
             return {{
                 name = "queue-gate-test",
+                cordis = true,
                 apply = function(ctx)
                     ctx:on("agent/queue", function()
                         mare.http.request({{ url = "{url}", timeout_ms = 10000 }})
@@ -1341,17 +1344,16 @@ fn rpc_cancel_wait_true_before_agent_start_does_not_leak_busy() {
             r#"
             return {{
                 name = "hook-gate-start-test",
+                cordis = true,
                 apply = function(ctx)
                     local fired = false
                     -- the pause point is this plugin's own agent/start listener, ordered before every other one
-                    -- (CK-E condition 2: `priority` while ctx:on is on the Rust engine, `prepend` on
-                    -- cordis events; each side ignores the other key). hook/* is gone on the tree.
                     ctx:on("agent/start", function()
                         if not fired then
                             fired = true
                             mare.http.request({{ url = "{url}", timeout_ms = 10000 }})
                         end
-                    end, {{ priority = 1000000, prepend = true }})
+                    end, {{ prepend = true }})
                 end,
             }}
             "#
@@ -1450,17 +1452,16 @@ fn rpc_wait_false_cancel_in_hook_start_before_agent_queue_preserves_receipt() {
             r#"
             return {{
                 name = "hook-gate-queue-test",
+                cordis = true,
                 apply = function(ctx)
                     local fired = false
                     -- the pause point is this plugin's own agent/queue listener, ordered before every other one
-                    -- (CK-E condition 2: `priority` while ctx:on is on the Rust engine, `prepend` on
-                    -- cordis events; each side ignores the other key). hook/* is gone on the tree.
                     ctx:on("agent/queue", function()
                         if not fired then
                             fired = true
                             mare.http.request({{ url = "{url}", timeout_ms = 10000 }})
                         end
-                    end, {{ priority = 1000000, prepend = true }})
+                    end, {{ prepend = true }})
                 end,
             }}
             "#
@@ -1563,19 +1564,19 @@ fn rpc_cross_request_agent_start_does_not_forge_started_receipt() {
             r#"
             return {{
                 name = "cross-gate-test",
+                cordis = true,
+                inject = {{ "policy" }},
                 apply = function(ctx)
                     local blocked = false
                     -- the pause point is this plugin's own frontend/prompt listener, ordered before every other one
-                    -- (CK-E condition 2: `priority` while ctx:on is on the Rust engine, `prepend` on
-                    -- cordis events; each side ignores the other key). hook/* is gone on the tree.
                     -- frontend/prompt is a bail: returning nothing passes the prompt on unchanged
                     ctx:on("frontend/prompt", function()
                         if not blocked then
                             blocked = true
                             mare.http.request({{ url = "{url}", timeout_ms = 10000 }})
                         end
-                    end, {{ priority = 1000000, prepend = true }})
-                    ctx:on("session/commit-ready", function(ev)
+                    end, {{ prepend = true }})
+                    ctx.policy:voter("session/commit-ready", function(ev)
                         if ev and ev.inbox and ev.inbox.follow then
                             for _, item in ipairs(ev.inbox.follow) do
                                 if item.text == "req-A" then

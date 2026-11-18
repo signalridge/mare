@@ -162,8 +162,8 @@ async fn state_transitions_drive_coalesced_hooks_and_exit_always_fires() {
             &h,
             r#"local n0 = #mare._seen
                for i = 1, 10 do
-                 C:emit("ui/wait-start", { kind = "input", title = "burst " .. i })
-                 C:emit("ui/wait-end", {})
+                 C.cordis:get("bus"):emit("ui/wait-start", { kind = "input", title = "burst " .. i })
+                 C.cordis:get("bus"):emit("ui/wait-end", {})
                end
                return #mare._seen - n0"#,
         )

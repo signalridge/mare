@@ -286,7 +286,7 @@ async fn usage_is_recounted_per_session_and_subscriptions_are_not_billed() {
         let (input, req): (u64, u64) = eval(&h, "local t = U:totals() return t.input, t.requests").await;
         assert_eq!((input, req), (4000, 2), "nothing carried over from the session before");
         // a compaction summary request reported by llm counts (outside the conversation)
-        exec(&h, r#"C:emit("llm/usage", { usage = { input = 50, output = 5 }, model = "faux/echo", purpose = "compact" })"#)
+        exec(&h, r#"C.cordis:get("bus"):emit("llm/usage", { usage = { input = 50, output = 5 }, model = "faux/echo", purpose = "compact" })"#)
             .await;
         let (input, side): (u64, u64) = eval(&h, "local t = U:totals() return t.input, t.side_requests").await;
         assert_eq!((input, side), (4050, 1));
@@ -297,7 +297,7 @@ async fn usage_is_recounted_per_session_and_subscriptions_are_not_billed() {
         // subscription-only: not "$0.0000"
         exec(
             &h,
-            r#"C:emit("agent/message", { message = { role = "assistant", provider = "openai", model = "x",
+            r#"C.cordis:get("bus"):emit("agent/message", { message = { role = "assistant", provider = "openai", model = "x",
                  subscription = true, usage = { input = 10, output = 1 } } })"#,
         )
         .await;
@@ -306,7 +306,7 @@ async fn usage_is_recounted_per_session_and_subscriptions_are_not_billed() {
         // quota windows from the rate-limit headers
         exec(
             &h,
-            r#"C:emit("llm/rate-limits", { provider = "openai", limits = {
+            r#"C.cordis:get("bus"):emit("llm/rate-limits", { provider = "openai", limits = {
                  primary = { used_percent = 42, window_minutes = 300 },
                  secondary = { used_percent = 95, window_minutes = 10080 } } })"#,
         )
@@ -377,7 +377,7 @@ async fn status_lists_tokens_context_permissions_and_quota() {
         global(&h, "CM", h.service_table("commands").unwrap());
         exec(
             &h,
-            r#"C:emit("llm/rate-limits", { provider = "openai", limits = { primary = { used_percent = 10, window_minutes = 300 } } })
+            r#"C.cordis:get("bus"):emit("llm/rate-limits", { provider = "openai", limits = { primary = { used_percent = 10, window_minutes = 300 } } })
                CM:run("/status")"#,
         )
         .await;
@@ -401,7 +401,7 @@ async fn status_works_before_and_after_a_provider_reports_quota() {
         expose(&h);
         fake_ui(&h).await;
         global(&h, "CM", h.service_table("commands").unwrap());
-        let empty: String = eval(&h, r#"return mare.json.encode(C:inject("usage"):quota_lines())"#).await;
+        let empty: String = eval(&h, r#"return mare.json.encode(C.cordis:get("usage"):quota_lines())"#).await;
         assert_eq!(empty, "[]");
         exec(&h, r#"CM:run("/status")"#).await;
         let ov = last_overlay(&h).await;
@@ -409,7 +409,7 @@ async fn status_works_before_and_after_a_provider_reports_quota() {
         assert!(!notices(&h).await.contains("invalid_result"));
         exec(
             &h,
-            r#"C:emit("llm/rate-limits", { provider = "openai", limits = { primary = { used_percent = 10, window_minutes = 300 } } })
+            r#"C.cordis:get("bus"):emit("llm/rate-limits", { provider = "openai", limits = { primary = { used_percent = 10, window_minutes = 300 } } })
                CM:run("/status")"#,
         )
         .await;

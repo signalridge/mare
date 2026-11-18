@@ -10,9 +10,9 @@ mod selected_prepare;
 
 /// The `request/ready` deny reason, or None when requests may run.
 async fn blocked_reason(h: &mare_host::Host) -> Option<String> {
-    global(h, "RC", mare_kernel::root_ctx(&h.kernel).unwrap());
+    let verdict = h.kernel.policy("request/ready", mlua::MultiValue::new()).await.unwrap();
     let (decision, reason): (String, Option<String>) =
-        eval(h, "local v = RC:policy('request/ready', {}); return v.decision, v.reason").await;
+        (verdict.get("decision").unwrap(), verdict.get("reason").unwrap());
     (decision == "deny").then(|| reason.unwrap_or_default())
 }
 
@@ -92,7 +92,7 @@ async fn cancelling_during_the_prepare_backoff_stops_at_once() {
         exec(&h, "local p = require('llm.prepare'); p.MAX_WAIT_MS, p.BUDGET_MS = 600000, 600000").await;
         let slow = "{ message = 'rate limited', kind = 'rate_limit', retryable = true, retry_after_ms = 30000 }";
         stub_prepare(&h, slow, "true").await;
-        exec(&h, "REQUEST_BUILDS = 0; C:on('request/build', function(req) REQUEST_BUILDS = REQUEST_BUILDS + 1; return req end)").await;
+        exec(&h, "REQUEST_BUILDS = 0; C.cordis:on('request/build', function(req, next) REQUEST_BUILDS = REQUEST_BUILDS + 1; return next() end)").await;
         let worker = h.clone();
         let prompt = tokio::task::spawn_local(async move { worker.prompt("cancel me", json!({})).await });
         wait_until(WAIT_SECS, "the first prepare", || {
@@ -275,12 +275,12 @@ async fn the_minimal_profile_keeps_every_builtin_provider() {
     .await
 }
 
-const STEP_LATE: &str = r#"return { name = "step-late", inject = { "llm" }, apply = function(ctx)
+const STEP_LATE: &str = r#"return { name = "step-late", cordis = true, inject = { "llm" }, apply = function(ctx)
   ctx.llm:readiness("step-late", { order = 25,
     prepare = function() table.insert(mare._steps, "late") end,
     ready = function() return { decision = "deny", reason = "late step refuses" } end })
 end }"#;
-const STEP_EARLY: &str = r#"return { name = "step-early", inject = { "llm" }, apply = function(ctx)
+const STEP_EARLY: &str = r#"return { name = "step-early", cordis = true, inject = { "llm" }, apply = function(ctx)
   ctx.llm:readiness("step-early", { order = 15,
     prepare = function() table.insert(mare._steps, "early") end,
     ready = function() return { decision = "allow" } end })

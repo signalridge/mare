@@ -180,7 +180,7 @@ async fn theme_palette_is_extendable_and_hookable() {
             assert_eq!(got.to_lowercase(), "#123456", "colors option overrides a palette key");
         }
         expose(&h);
-        exec(&h, r##"C:on("theme/palette", function(c) c.accent = "#abcdef"; return c end)"##).await;
+        exec(&h, r##"C.cordis:on("theme/palette", function(c, next) c.accent = "#abcdef"; return next(c) end)"##).await;
         h.emit_json("ui/background", serde_json::json!({ "dark": true, "r": 0, "g": 0, "b": 0 })).await;
         let accent: String = eval(&h, r#"return tostring((mare.ui.style("MareAccent") or {}).fg)"#).await;
         assert_eq!(accent.to_lowercase(), "#abcdef", "theme/palette hook applied");
@@ -219,11 +219,11 @@ async fn theme_auto_uses_configured_pair_and_tracks_runtime_changes() {
         })
         .await;
         expose(&h);
-        exec(&h, r#"C:inject("theme"):select("day")"#).await;
+        exec(&h, r#"C.cordis:get("theme"):select("day")"#).await;
         assert_eq!(accent().await, "#abcdef", "fixed selection ignores the pair");
-        exec(&h, r#"assert(not pcall(function() C:inject("theme"):select("missing") end))"#).await;
+        exec(&h, r#"assert(not pcall(function() C.cordis:get("theme"):select("missing") end))"#).await;
         assert_eq!(accent().await, "#abcdef", "unknown selection is rejected without changing styles");
-        exec(&h, r#"mare.o.flavor_dark = "day"; C:inject("theme"):select("auto")"#).await;
+        exec(&h, r#"mare.o.flavor_dark = "day"; C.cordis:get("theme"):select("auto")"#).await;
         h.emit_json("ui/background", serde_json::json!({ "dark": true })).await;
         assert_eq!(accent().await, "#abcdef");
         exec(&h, r##"mare.ui.style("MareAccent", { fg = "#987654" }); mare.o.flavor_dark = "night""##).await;
@@ -344,7 +344,7 @@ async fn theme_registry_preview_cancel_and_owned_layers() {
         let h = env.host().user_plugins().no_session().build().await;
         expose(&h);
         exec(&h, r##"
-            local theme = C:inject("theme")
+            local theme = C.cordis:get("theme")
             assert(theme, "public theme contract available")
             local discovered = false
             for _, d in ipairs(theme:list().data) do if d.name == "custom syntax" then discovered = true end end
@@ -390,7 +390,7 @@ async fn bundled_codex_themes_aliases_and_owned_icon_withdrawal() {
         let h = env.host().user_plugins().no_session().build().await;
         expose(&h);
         exec(&h, r##"
-            local theme = C:inject("theme")
+            local theme = C.cordis:get("theme")
             local defaults = require("theme-default.defaults")
             local listed = {}
             for _, d in ipairs(theme:list().data) do
@@ -475,7 +475,7 @@ async fn codex_model_themes_accents_terminal_default_diff_and_custom_override() 
         let h = env.host().user_plugins().no_session().build().await;
         expose(&h);
         exec(&h, r##"
-            local theme = C:inject("theme")
+            local theme = C.cordis:get("theme")
             local listed = {}
             for _, d in ipairs(theme:list().data) do
                 listed[d.name] = d
@@ -518,7 +518,7 @@ async fn codex_model_themes_accents_terminal_default_diff_and_custom_override() 
         let h2 = env.host().user_plugins().no_session().build().await;
         expose(&h2);
         exec(&h2, r##"
-            local theme = C:inject("theme")
+            local theme = C.cordis:get("theme")
             local after = {}
             for _, d in ipairs(theme:list().data) do
                 after[d.name] = d
@@ -545,16 +545,16 @@ async fn a_reload_drops_a_deleted_theme_file_and_its_choice() {
         let h = env.host().user_plugins().no_session().build().await;
         expose(&h);
         let listed = r#"local names = {}
-            for _, d in ipairs(C:inject("theme"):list().data) do names[d.name] = true end
+            for _, d in ipairs(C.cordis:get("theme"):list().data) do names[d.name] = true end
             return names["temporary-user"] == true"#;
         assert!(eval::<bool>(&h, listed).await, "the user theme is listed before the reload");
-        exec(&h, r#"C:inject("theme"):select("temporary-user")"#).await;
+        exec(&h, r#"C.cordis:get("theme"):select("temporary-user")"#).await;
         std::fs::remove_file(&file).unwrap();
         h.kernel.reload(None).await.unwrap();
         assert!(!eval::<bool>(&h, listed).await, "the deleted theme is still listed after the reload");
         let after: (String, bool) = eval(
             &h,
-            r#"local t = C:inject("theme"):get()
+            r#"local t = C.cordis:get("theme"):get()
             return t.active, t.styles.TemporaryToken ~= nil"#,
         )
         .await;

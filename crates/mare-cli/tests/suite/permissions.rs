@@ -62,7 +62,7 @@ const SHELL_WRITE: &str = r#"
 
 /// the vote for a call through the real `tool/before` dispatch
 const VOTE: &str = r#"
-    function VOTE(call, info) return C:policy("tool/before", call, info or { side_effect = "external" }) end
+    function VOTE(call, info) return C.cordis:get("policy"):decide("tool/before", { call, info or { side_effect = "external" } }) end
     -- a no-op program that starts inside every sandbox tier: Windows' msys `true.exe` can't
     -- start in the default-tier sandbox (SANDBOX_MSYS_UNSUPPORTED), cmd.exe can
     function TRUE(spec)

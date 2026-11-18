@@ -15,7 +15,7 @@ async fn stream_coalescing_keeps_event_order_and_event_driven_timing() {
             r#"
             CLOCK, EVENTS = 100, {}
             mare.task.clock = function() return CLOCK end
-            C:on("agent/stream", function(e)
+            C.cordis:on("agent/stream", function(e)
                 EVENTS[#EVENTS + 1] = {type=e.type, id=e.id, delta=e.delta}
             end)
             L:register_provider({ name = "p1-order", is_configured = function() return true end,
@@ -67,7 +67,7 @@ async fn stream_coalescing_preserves_reentrant_listener_and_string_ids() {
             r#"
             CLOCK, EVENTS, REENTERED = 100, {}, false
             mare.task.clock = function() return CLOCK end
-            C:on("agent/stream", function(e)
+            C.cordis:on("agent/stream", function(e)
                 EVENTS[#EVENTS + 1] = {type=e.type, id=type(e.id)=="table" and "table" or e.id, delta=e.delta}
                 if e.type == "text_delta" and e.delta == "b" and not REENTERED then
                     REENTERED = true
@@ -125,7 +125,7 @@ async fn stream_listener_mutation_is_read_after_key_change_flush() {
               {value="changed", nested=true},
             }
             local active, target, feed
-            C:on("agent/stream", function(e)
+            C.cordis:on("agent/stream", function(e)
               EVENTS[#EVENTS + 1] = {type=e.type, id=e.id, delta=e.delta}
               if e.type == "text_delta" and e.delta == "b" then
                 target.id, target.delta = active.id, active.value

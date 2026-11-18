@@ -214,7 +214,7 @@ async fn custom_entry_stays_out_of_model_context_and_replays_via_entry_renderer(
             &h,
             r#"
             ENTRY_EVENTS = {}
-            C:on("session/entry", function(ev)
+            C.cordis:on("session/entry", function(ev)
                 table.insert(ENTRY_EVENTS, ev.entry)
             end)
             U:entry_renderer("milestone/v1", {
@@ -473,6 +473,7 @@ async fn rpc_schema_events_and_custom_message_vs_entry_parity() {
             r#"
             return {
                 name = "c10_test",
+                cordis = true,
                 inject = { "message", "ui" },
                 apply = function(ctx)
                     ctx.message:register_type("rpc/card", {

@@ -101,8 +101,8 @@ async fn wait_events_wrap_outermost_ui_prompts_including_replacements() {
             &h,
             r#"
             local log = {}
-            C:on("ui/wait-start", function(e) log[#log + 1] = "start:" .. e.kind .. ":" .. tostring(e.title) end)
-            C:on("ui/wait-end", function(e) log[#log + 1] = "end:" .. e.kind end)
+            C.cordis:on("ui/wait-start", function(e) log[#log + 1] = "start:" .. e.kind .. ":" .. tostring(e.title) end)
+            C.cordis:on("ui/wait-end", function(e) log[#log + 1] = "end:" .. e.kind end)
             mare.ui.select = function(opts) return 1 end
             assert(mare.ui.confirm("Push?") == true)           -- confirm → select is one wait
             local saved = mare.ui.input                         -- what a frontend saves before forwarding

@@ -17,7 +17,7 @@ async fn host_with_responses(env: &TestEnv) -> std::sync::Arc<mare_host::Host> {
              COPIED[#COPIED + 1] = text
              return { ok = true, method = "native", verified = true, bytes = #text }
            end
-           C:on("copy/done", function(ev) DONE[#DONE + 1] = ev end)
+           C.cordis:on("copy/done", function(ev) DONE[#DONE + 1] = ev end)
            local function a(text) return { role = "assistant", content = { { type = "text", text = text } } } end
            local function u(text) return { role = "user", content = { { type = "text", text = text } } } end
            A:set_messages({
@@ -110,7 +110,11 @@ async fn other_views_ask_for_a_copy_with_copy_request() {
     local(async {
         let env = TestEnv::new().await;
         let h = host_with_responses(&env).await;
-        exec(&h, r#"C:emit("copy/request", { text = "a single message", kind = "user", from = "tree" })"#).await;
+        exec(
+            &h,
+            r#"C.cordis:get("bus"):emit("copy/request", { text = "a single message", kind = "user", from = "tree" })"#,
+        )
+        .await;
         wait_until(WAIT_SECS, "the copy/request to be copied", || {
             let h = h.clone();
             async move { eval::<bool>(&h, r#"return COPIED[1] == "a single message""#).await }

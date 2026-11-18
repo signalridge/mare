@@ -98,7 +98,7 @@ async fn c11_capabilities_detach_param_functions_and_report_unavailable_models()
         .await;
 
         // by ref through the contract's JSON adapter (the RPC path), with no change of selection
-        let by_ref = |r: &str| format!(r#"return mare.json.encode(C:call_service("llm", "get_model", {{ ref = "{r}" }}))"#);
+        let by_ref = |r: &str| format!(r#"return mare.json.encode(C.cordis:get("llm"):get_model("{r}"))"#);
         let cap_json: String = eval(&host, &by_ref("probe/ready-model")).await;
         let cap: Value = serde_json::from_str(&cap_json).unwrap();
         assert_eq!(cap["ref"], "probe/ready-model");
@@ -138,7 +138,7 @@ async fn c11_capabilities_detach_param_functions_and_report_unavailable_models()
         // without listing it
         let listed: String = eval(
             &host,
-            r#"local refs = {} for _, m in ipairs(C:call_service("llm", "list_models", {}).data) do refs[#refs + 1] = m.ref end return table.concat(refs, ",")"#,
+            r#"local refs = {} for _, m in ipairs(C.cordis:get("llm"):list_models().data) do refs[#refs + 1] = m.ref end return table.concat(refs, ",")"#,
         )
         .await;
         assert!(!listed.contains("probe/secret-model") && !listed.contains("probe/unlisted"), "{listed}");
@@ -147,13 +147,13 @@ async fn c11_capabilities_detach_param_functions_and_report_unavailable_models()
         let unlisted: Value = serde_json::from_str(&eval::<String>(&host, &by_ref("probe/unlisted-1")).await).unwrap();
         assert_eq!((unlisted["ref"].clone(), unlisted["provider"].clone()), (json!("probe/unlisted-1"), json!("probe")), "{unlisted}");
         let unknown_described: bool =
-            eval(&host, r#"return pcall(C.call_service, C, "llm", "get_model", { ref = "nonexistent/missing" })"#).await;
+            eval(&host, r#"return pcall(function() return C.cordis:get("llm"):get_model("nonexistent/missing") end)"#).await;
         assert!(!unknown_described, "a ref no provider resolves is an error");
-        let current: String = eval(&host, r#"return C:call_service("llm", "get_model", {}).ref"#).await;
+        let current: String = eval(&host, r#"return C.cordis:get("llm"):get_model().ref"#).await;
         assert_eq!(current, "probe/ready-model", "describing models never changes the selection");
 
         let unknown_ok: bool =
-            eval(&host, r#"return pcall(C.call_service, C, "llm", "set_model", { ref = "nonexistent/missing" })"#)
+            eval(&host, r#"return pcall(function() return C.cordis:get("llm"):set_model("nonexistent/missing") end)"#)
                 .await;
         assert!(!unknown_ok, "unknown model ref must fail");
 
@@ -183,7 +183,7 @@ async fn c11_scoped_model_and_effort_selection_validate_and_preserve_global_defa
                 stream = function() return { role = "assistant", content = {}, stop_reason = "stop" } end,
             })
             -- through the Lua proxy, as plugins call it (the contract checks the options)
-            local P = C:inject("llm")
+            local P = C.cordis:get("llm")
             P:set_model("probe/m1", { scope = "global" })
             P:set_effort("high", { persistence = "global" })
 
@@ -196,11 +196,11 @@ async fn c11_scoped_model_and_effort_selection_validate_and_preserve_global_defa
             assert(not pcall(P.set_model, P, "probe/m2", { restoring = true }), "restoration flags are spi only")
 
             -- Session-scoped model & effort through the contract do not overwrite state.json defaults.
-            local m_res = C:call_service("llm", "set_model", { ref = "probe/m2", scope = "session" })
+            local m_res = C.cordis:get("llm"):set_model("probe/m2", { scope = "session" })
             assert(m_res.ref == "probe/m2" and m_res.provider == "probe")
-            assert(next(C:call_service("llm", "set_effort", { effort = "low", persistence = "session" })) == nil)
+            assert(next(C.cordis:get("llm"):set_effort("low", { persistence = "session" })) == nil)
             assert(LLM:effort() == "low")
-            assert(C:call_service("llm", "get_model", {}).ref == "probe/m2")
+            assert(C.cordis:get("llm"):get_model().ref == "probe/m2")
             "#,
         )
         .await;
@@ -222,9 +222,9 @@ async fn c11_scoped_model_and_effort_selection_validate_and_preserve_global_defa
         exec(
             &host,
             r#"
-            local m_res = C:call_service("llm", "set_model", { ref = "probe/m2", scope = "global" })
+            local m_res = C.cordis:get("llm"):set_model("probe/m2", { scope = "global" })
             assert(m_res.ref == "probe/m2")
-            C:call_service("llm", "set_effort", { effort = "low", persistence = "global" })
+            C.cordis:get("llm"):set_effort("low", { persistence = "global" })
             assert(LLM:effort() == "low")
             "#,
         )
@@ -272,48 +272,44 @@ async fn c11_providers_login_logout_and_usage_through_contracts() {
             })
 
             local function status()
-                for _, p in ipairs(C:call_service("llm", "list_providers", {}).data) do
+                for _, p in ipairs(C.cordis:get("llm"):list_providers().data) do
                     if p.provider == "fakeauth" then return p end
                 end
             end
             local st0 = mare.json.encode(status())
             assert(not st0:find(fake_secret, 1, true))
 
-            local login_res = C:call_service("llm", "login", {
-                provider = "fakeauth",
-                method = "api_key",
-                key = fake_secret,
-            })
+            local login_res = C.cordis:get("llm"):login("fakeauth", { method = "api_key", key = fake_secret })
             assert(next(login_res) == nil)
             local st1 = status()
             assert(st1.logged_in == true and st1.account == "sk-…3210")
-            local st1_json = mare.json.encode(C:call_service("llm", "list_providers", {}))
+            local st1_json = mare.json.encode(C.cordis:get("llm"):list_providers())
             assert(not st1_json:find(fake_secret, 1, true), "list_providers leaked secret")
 
             -- Interactive login without key in RPC mode without capabilities.ui must fail closed.
             local prev_mode = mare.mode
             mare.mode = "rpc"
-            local ok_rpc, err_rpc = pcall(C.call_service, C, "llm", "login", { provider = "fakeauth" })
+            local ok_rpc, err_rpc = pcall(function() return C.cordis:get("llm"):login("fakeauth") end)
             mare.mode = prev_mode
             assert(not ok_rpc and tostring(err_rpc):find("connected UI", 1, true), tostring(err_rpc))
 
-            local out = C:call_service("llm", "logout", { provider = "fakeauth" })
+            local out = C.cordis:get("llm"):logout("fakeauth")
             assert(#out.removed == 1 and out.removed[1] == "fakeauth")
             assert(status().logged_in == false)
 
             -- Lua callers keep passing their own I/O functions through the proxy
-            local P = C:inject("llm")
+            local P = C.cordis:get("llm")
             local said = {}
             P:login("fakeauth", { method = "api_key", key = fake_secret, say = function(t) said[#said + 1] = t end })
             assert(status().logged_in == true)
             P:logout("fakeauth")
 
             -- Usage & rate_limits exports reflect session-owned usage state.
-            C:emit("llm/rate-limits", {
+            C.cordis:get("bus"):emit("llm/rate-limits", {
                 provider = "fakeauth",
                 limits = { primary = { used_percent = 42, window_minutes = 60 }, credits = "unlimited" },
             })
-            local usage = C:call_service("usage", "get", {})
+            local usage = C.cordis:get("usage"):get()
             assert(usage.rate_limits.fakeauth.primary.used_percent == 42)
             assert(usage.rate_limits.fakeauth.credits == "unlimited")
             assert(usage.totals.requests == 0 and usage.context_tokens == 0)
@@ -338,7 +334,7 @@ fn c11_get_model_by_ref_over_real_rpc() {
     std::fs::write(
         home.path().join("config/plugins/probe.lua"),
         r#"
-        return { name = "probe", inject = { "llm" }, apply = function(ctx)
+        return { name = "probe", cordis = true, inject = { "llm" }, apply = function(ctx)
             ctx.llm:register_provider({
                 name = "probe", no_key = true,
                 models = {

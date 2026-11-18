@@ -15,7 +15,7 @@ async fn shutdown_grace_ms_does_not_truncate_process_tree_termination() {
         exec(
             &h,
             r#"
-            C:on("app/shutdown", function()
+            C.cordis:on("app/shutdown", function()
                 local _, never_rx = mare.task.channel()
                 never_rx:recv()
             end)
@@ -229,20 +229,20 @@ async fn inputs_lock_cancel_race_does_not_leak_lock_token() {
             local release_tx, release_rx = mare.task.channel()
             local queued_texts = {}
 
-            C:on("agent/queue", function(snap)
+            C.cordis:on("agent/queue", function(snap)
                 queued_texts = {}
                 for _, item in ipairs(snap.follow or {}) do
                     queued_texts[item.text] = true
                 end
             end)
 
-            C:on("session/commit-ready", function()
+            C.cordis:get("policy"):voter("session/commit-ready", function()
                 if block_commit then
                     entered_tx:send(true)
                     release_rx:recv()
                 end
                 return { decision = "allow" }
-            end, { priority = 1000 })
+            end, { prepend = true })
 
             for _, order in ipairs({ "cancel_first", "release_first" }) do
                 block_commit = true
@@ -317,10 +317,11 @@ async fn shutdown_hook_timeout_does_not_skip_plugin_release() {
             r#"
             return {
                 name = "test_release",
+                cordis = true,
                 apply = function(ctx)
                     mare._plugin_released = false
-                    ctx:on_dispose(function()
-                        mare._plugin_released = true
+                    ctx:effect(function()
+                        return function() mare._plugin_released = true end
                     end)
                 end,
             }
@@ -334,7 +335,7 @@ async fn shutdown_hook_timeout_does_not_skip_plugin_release() {
         exec(
             &h,
             r#"
-            C:on("app/shutdown", function()
+            C.cordis:on("app/shutdown", function()
                 local _, never_rx = mare.task.channel()
                 never_rx:recv()
             end)
@@ -358,16 +359,16 @@ fn stuck_and_released_plugins(env: &TestEnv) {
     std::fs::create_dir_all(&plugins_dir).unwrap();
     std::fs::write(
         plugins_dir.join("a_released.lua"),
-        r#"return { name = "a_released", apply = function(ctx)
+        r#"return { name = "a_released", cordis = true, apply = function(ctx)
             mare._a_released = false
-            ctx:on_dispose(function() mare._a_released = true end)
+            ctx:effect(function() return function() mare._a_released = true end end)
         end }"#,
     )
     .unwrap();
     std::fs::write(
         plugins_dir.join("z_stuck.lua"),
-        r#"return { name = "z_stuck", apply = function(ctx)
-            ctx:on_dispose(function() local _, never = mare.task.channel() never:recv() end)
+        r#"return { name = "z_stuck", cordis = true, apply = function(ctx)
+            ctx:effect(function() return function() local _, never = mare.task.channel() never:recv() end end)
         end }"#,
     )
     .unwrap();
@@ -402,7 +403,8 @@ async fn shutdown_grace_is_one_budget_for_all_cooperative_stages() {
         let h = env.host().user_plugins().no_session().config(json!({ "shutdown_grace_ms": 1000 })).build().await;
         expose(&h);
         // a second stage that also never finishes
-        exec(&h, r#"C:on("app/shutdown", function() local _, never = mare.task.channel() never:recv() end)"#).await;
+        exec(&h, r#"C.cordis:on("app/shutdown", function() local _, never = mare.task.channel() never:recv() end)"#)
+            .await;
         let t0 = std::time::Instant::now();
         let report = h.shutdown_report().await;
         let elapsed = t0.elapsed();

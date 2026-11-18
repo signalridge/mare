@@ -110,8 +110,14 @@ fn doctor_identifies_a_replacement_permission_provider_without_claiming_its_guar
     std::fs::write(config.join("init.lua"), "mare.plugin('permissions', { enabled = false })\n").unwrap();
     std::fs::write(
         plugin.join("init.lua"),
-        r#"return { name = 'custom-permissions', provide = { 'permissions' }, apply = function(ctx)
-             ctx:provide('permissions', { preset = function() return 'custom' end, set = function() end, presets = function() end, rules = function() end, check = function() end, rule_verdict = function() end, describe = function() end, add_rules = function() end, request = function() end, grants = function() end, describe_request = function() end, resolve_request = function() end, commit_request = function() end, policy_revision = function() end, is_partial = function() end })
+        r#"return { name = 'custom-permissions', cordis = true, provide = { 'permissions' }, apply = function(ctx)
+             local Perm = require('cordis').class('Perm', mare.Service)
+             function Perm:constructor(c) Perm.super.constructor(self, c, 'permissions') end
+             function Perm:preset() return 'custom' end
+             for _, m in ipairs({ 'set', 'presets', 'rules', 'check', 'rule_verdict', 'describe', 'add_rules', 'request', 'grants', 'describe_request', 'resolve_request', 'commit_request', 'policy_revision', 'is_partial' }) do
+               Perm[m] = function() end
+             end
+             ctx:plugin(Perm)
            end }"#,
     )
     .unwrap();
@@ -199,7 +205,7 @@ async fn context_breakdown_counts_each_source() {
                  { role = "tool_result", tool_call_id = "1", content = { { type = "text", text = string.rep("file ", 100) } } },
                })
                REPORT = nil
-               C:on("context/report", function(b) REPORT = b end)"#,
+               C.cordis:on("context/report", function(b) REPORT = b end)"#,
         )
         .await;
         global(&h, "K", h.service_table("compact").unwrap());
@@ -300,7 +306,7 @@ async fn branch_summary_interrupt_cancels_the_request_and_allows_another_run() {
             &h,
             r#"local msgs = {{ role = "user", content = {{ type = "text", text = "branch history" }} }}
                local event = {}
-               local t = mare.task.spawn(function() mare.task.sleep(20) C:emit("key/interrupt", event) end)
+               local t = mare.task.spawn(function() mare.task.sleep(20) C.cordis:get("bus"):emit("key/interrupt", event) end)
                local s, _, kind = K:run("summarize", { summarize_only = true, messages = msgs })
                t:wait()
                local next_summary = K:run("summarize", { summarize_only = true, messages = msgs })
@@ -325,12 +331,12 @@ async fn status_is_working_while_sub_agents_and_workflows_run() {
         let seen: Vec<String> = eval(
             &h,
             r#"local seen = {}
-               C:on("status/changed", function(s) seen[#seen + 1] = s.state .. "|" .. s.message end)
-               C:emit("agent/child-start", { id = 7, label = "explorer" })
-               C:emit("agent/child-end", { id = 7, ok = true })
-               C:emit("workflow/start", { run_id = "r1", total = 3, name = "review" })
-               C:emit("workflow/agent-end", { run_id = "r1" })
-               C:emit("workflow/end", { run_id = "r1" })
+               C.cordis:on("status/changed", function(s) seen[#seen + 1] = s.state .. "|" .. s.message end)
+               C.cordis:get("bus"):emit("agent/child-start", { id = 7, label = "explorer" })
+               C.cordis:get("bus"):emit("agent/child-end", { id = 7, ok = true })
+               C.cordis:get("bus"):emit("workflow/start", { run_id = "r1", total = 3, name = "review" })
+               C.cordis:get("bus"):emit("workflow/agent-end", { run_id = "r1" })
+               C.cordis:get("bus"):emit("workflow/end", { run_id = "r1" })
                mare.task.sleep(50)
                return seen"#,
         )
@@ -351,7 +357,8 @@ async fn tool_table_changes_are_recorded_for_profile() {
         let env = TestEnv::new().await;
         let h = env.host().faux(json!([{ "text": "a" }, { "text": "b" }])).no_session().build().await;
         expose(&h);
-        exec(&h, r#"CHANGES = {} C:on("profile/tools-changed", function(r) CHANGES[#CHANGES + 1] = r end)"#).await;
+        exec(&h, r#"CHANGES = {} C.cordis:on("profile/tools-changed", function(r) CHANGES[#CHANGES + 1] = r end)"#)
+            .await;
         h.prompt("one", json!({})).await.unwrap();
         exec(&h, r#"T:command({ name = "fmtcheck", description = "format check", command = { "true" } })"#).await;
         h.prompt("two", json!({})).await.unwrap();
@@ -462,7 +469,7 @@ fn concurrent_auth_writes_from_two_processes_keep_both() {
     std::fs::create_dir_all(&plugins).unwrap();
     std::fs::write(
         plugins.join("authwriter.lua"),
-        r#"return { name = "authwriter", inject = { "llm" }, apply = function(ctx)
+        r#"return { name = "authwriter", cordis = true, inject = { "llm" }, apply = function(ctx)
              local who = mare.env("WRITER")
              if not who then return end
              for i = 1, 20 do ctx.llm:auth_set(who .. "-" .. i, { key = "k" }) end

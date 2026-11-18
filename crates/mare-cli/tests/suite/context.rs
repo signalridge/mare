@@ -130,7 +130,7 @@ async fn skills_follow_the_agent_skills_spec_leniently() {
         // `mare doctor` lists the problems and fails because skills were dropped
         let check: mlua::Value = eval(
             &h,
-            r#"local checks = {} C:emit("doctor", checks)
+            r#"local checks = {} C.cordis:get("bus"):emit("doctor", checks)
                for _, c in ipairs(checks) do if c.name == "skills" then return c end end"#,
         )
         .await;
@@ -410,12 +410,12 @@ async fn context_file_refs_obey_tool_before_when_permissions_disabled() {
         write(&env.cwd.join("allowed.txt"), "ALLOWED-CONTENT");
         let h = env.host().faux(json!([{ "text": "ok" }])).no_session().build().await;
         expose(&h);
-        let has_perms: bool = eval(&h, r#"return C:inject("permissions") ~= nil"#).await;
+        let has_perms: bool = eval(&h, r#"return C.cordis:get("permissions") ~= nil"#).await;
         assert!(!has_perms, "TestEnv::host() should disable permissions");
         exec(
             &h,
             r#"
-            C:on("tool/before", function(call)
+            C.cordis:get("policy"):voter("tool/before", function(call)
                 local p = call.arguments and call.arguments.path or ""
                 if p:find("denied.txt", 1, true) then
                     return { decision = "deny", reason = "blocked by custom policy" }

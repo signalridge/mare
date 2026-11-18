@@ -342,7 +342,7 @@ async fn a_child_escalation_keeps_the_ceiling_denied_reads() {
                 // tool/approval is a policy vote, consulted again by the post-answer checks:
                 // count the calls it was asked about, not its invocations
                 r#"local asked, seen = 0, {}
-                   C:on("tool/approval", function(call)
+                   C.cordis:get("policy"):voter("tool/approval", function(call)
                        if not seen[call.id] then seen[call.id] = true; asked = asked + 1 end
                        return { decision = "allow" }
                    end)
