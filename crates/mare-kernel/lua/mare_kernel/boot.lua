@@ -170,6 +170,28 @@ return function(prims)
 			end, { owner = "boot" })
 		end, "sticky " .. event)
 	end
+	-- the same for a native listener (`ctx:on` on a cordis ctx, ck2-interface §14.10): one
+	-- registered after the event fired runs once, now, with its latest arguments; a failure is
+	-- reported like a listener's. Returns nil: the registration itself goes on as usual.
+	root:effect(function()
+		return root.events:on("internal/listener", function(ctx, name, listener)
+			-- nil once the deferred rows started (booted.end_sticky): no replay after that
+			local fired = type(name) == "string" and hooks.sticky and hooks.sticky[name]
+			if fired then
+				local ok, err = pcall(listener, table.unpack(fired, 1, fired.n))
+				if not ok and prims.handler_failed then
+					local fiber = ctx and ctx.fiber
+					pcall(
+						prims.handler_failed,
+						fiber and fiber.name or "?",
+						"listener for `" .. name .. "`",
+						tostring(err)
+					)
+				end
+			end
+			return nil
+		end)
+	end, "sticky replay")
 
 	local legacy = require("mare_kernel.legacy")(prims, hooks)
 	booted.legacy = legacy

@@ -42,6 +42,46 @@ end }"#,
     .await
 }
 
+const LATE_NATIVE: &str = r#"return { name = "late-native", cordis = true, apply = function(ctx)
+  mare._late_native = {}
+  ctx:on("app/ready", function() table.insert(mare._late_native, "app/ready") end)
+end }"#;
+
+/// The same for a native plugin (`ctx:on` on a cordis ctx, ck2-interface §14.10): a deferred native
+/// plugin's late listener runs once with the arguments app/ready had — also one that yields; once
+/// the deferred rows started (booted.end_sticky), a native plugin added later gets nothing.
+#[tokio::test]
+async fn a_deferred_native_plugin_gets_the_replay_and_a_later_one_does_not() {
+    local(async {
+        let env = TestEnv::new().await;
+        let dir = env.home.path().join("config/plugins");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("deferred-native.lua"),
+            r#"return { name = "deferred-native", cordis = true, startup = "deferred", apply = function(ctx)
+  mare._deferred_native = {}
+  ctx:on("app/ready", function()
+    mare.task.sleep(1)
+    table.insert(mare._deferred_native, "app/ready")
+  end)
+  ctx:on("probe/plain", function() table.insert(mare._deferred_native, "probe/plain") end)
+end }"#,
+        )
+        .unwrap();
+        let h = env.host().user_plugins().no_session().build().await;
+        expose(&h);
+        let deferred: Vec<String> = eval(&h, "return mare._deferred_native").await;
+        let problems = h.kernel.problems();
+        assert_eq!(deferred, ["app/ready"], "the deferred native plugin got app/ready once: {problems:?}");
+        std::fs::write(dir.join("late-native.lua"), LATE_NATIVE).unwrap();
+        h.reload_all().await.unwrap();
+        let seen: Vec<String> = eval(&h, "return mare._late_native").await;
+        h.shutdown().await;
+        assert!(seen.is_empty(), "no replay after the deferred start: {seen:?}");
+    })
+    .await
+}
+
 const STUCK: &str = r#"return { name = "stuck", cordis = true, apply = function(ctx)
   ctx:effect(function() return function() mare.task.sleep(1500) end end)
 end }"#;
