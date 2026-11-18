@@ -254,12 +254,13 @@ async fn final_termination_reason_uses_structured_outcome() {
         {
             let env = TestEnv::new().await;
             let h = env.host().faux(json!([{ "text": "slow reply", "delay_ms": 5000 }])).no_session().build().await;
-            let (tap_tx, mut tap_rx) = tokio::sync::mpsc::channel(256);
-            h.kernel.add_tap(tap_tx);
+            let mut cursor = h.kernel.open_cursor(std::sync::Arc::new(|_| Some(true)));
             let h_prompt = h.clone();
             let prompt = tokio::task::spawn_local(async move { h_prompt.prompt("hi", json!({})).await.unwrap() });
-            while let Some(ev) = tap_rx.recv().await {
-                if ev.name == "agent/turn-start" {
+            while let Some(rec) = cursor.recv().await {
+                if let mare_kernel::CursorRecord::Event { event: ev, .. } = rec
+                    && ev.name == "agent/turn-start"
+                {
                     break;
                 }
             }

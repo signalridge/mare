@@ -472,8 +472,7 @@ async fn rpc_request_build_hook_and_tap_handle_primary_and_fallback_requests() {
             .await
             .unwrap();
 
-            let (tap_tx, mut tap_rx) = tokio::sync::mpsc::channel(256);
-            host.kernel.add_tap(tap_tx);
+            let mut tap_cursor = host.kernel.open_cursor(Arc::new(|_| Some(true)));
 
             let (client, server) = tokio::io::duplex(65536);
             let (sr, sw) = tokio::io::split(server);
@@ -568,8 +567,10 @@ async fn rpc_request_build_hook_and_tap_handle_primary_and_fallback_requests() {
             assert_eq!(seen_providers, vec!["primary-probe", "fallback-probe"]);
 
             let mut tapped_builds = Vec::new();
-            while let Ok(ev) = tap_rx.try_recv() {
-                if ev.name == "request/build" {
+            while let Ok(Some(rec)) = tap_cursor.try_recv() {
+                if let mare_kernel::CursorRecord::Event { event: ev, .. } = rec
+                    && ev.name == "request/build"
+                {
                     tapped_builds.push(ev.payload);
                 }
             }

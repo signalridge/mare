@@ -228,6 +228,11 @@ fn tool_call_update_end(id: &J, failed: bool, content: &J) -> J {
     })
 }
 
+/// Events translated into ACP `SessionUpdate` notifications by [`to_update`].
+pub(super) fn handles_event(name: &str) -> bool {
+    matches!(name, "agent/stream" | "agent/tool-start" | "agent/tool-end" | "usage/changed")
+}
+
 /// Map a mare kernel event to an ACP `SessionUpdate` (as JSON).
 pub(super) fn to_update(name: &str, p: &J) -> Option<J> {
     match name {

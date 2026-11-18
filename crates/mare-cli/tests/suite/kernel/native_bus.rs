@@ -215,10 +215,11 @@ async fn a_native_bus_emit_to_nobody_skips_the_rust_entry_until_a_tap_takes_the_
             !recent.iter().any(|e| e == "probe/quiet" || e == "probe/quiet-wf"),
             "an event to nobody entered the Rust entry: {recent:?}"
         );
-        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-        h.kernel.add_tap_filtered(tx, |e| e == "probe/quiet");
+        let mut cursor = h.kernel.open_cursor(std::sync::Arc::new(|e| (e == "probe/quiet").then_some(true)));
         exec(&h, r#"mare._nat_bus("emit", "probe/quiet", { n = 2 })"#).await;
-        let ev = rx.try_recv().expect("a tap added later takes the event");
+        let Some(mare_kernel::CursorRecord::Event { event: ev, .. }) = cursor.try_recv().unwrap() else {
+            panic!("a tap added later takes the event");
+        };
         assert_eq!(ev.name, "probe/quiet");
         assert_eq!(ev.payload["n"], 2);
         // a listener on the tree gets it too, the tap still does
@@ -226,7 +227,10 @@ async fn a_native_bus_emit_to_nobody_skips_the_rust_entry_until_a_tap_takes_the_
             .await;
         let got: i64 = eval(&h, "return GOT").await;
         assert_eq!(got, 3);
-        assert_eq!(rx.try_recv().unwrap().payload["n"], 3);
+        let Some(mare_kernel::CursorRecord::Event { event: ev3, .. }) = cursor.try_recv().unwrap() else {
+            panic!("expected probe/quiet n=3 event");
+        };
+        assert_eq!(ev3.payload["n"], 3);
         h.shutdown().await;
     })
     .await
@@ -243,21 +247,17 @@ async fn a_native_bus_emit_follows_a_live_tap_filter() {
         expose(&h);
         let subscribed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let live = subscribed.clone();
-        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-        let _failure = h.kernel.add_reliable_tap(
-            tx,
-            1 << 20,
-            1 << 20,
-            std::sync::Arc::new(move |name| {
-                (name == "probe/live" && live.load(std::sync::atomic::Ordering::SeqCst)).then_some(true)
-            }),
-        );
+        let mut cursor = h.kernel.open_cursor(std::sync::Arc::new(move |name| {
+            (name == "probe/live" && live.load(std::sync::atomic::Ordering::SeqCst)).then_some(true)
+        }));
         exec(&h, r#"mare._nat_bus("emit", "probe/live", { n = 1 })"#).await;
-        assert!(rx.try_recv().is_err(), "not subscribed yet");
+        assert!(cursor.try_recv().unwrap().is_none(), "not subscribed yet");
         subscribed.store(true, std::sync::atomic::Ordering::SeqCst);
         exec(&h, r#"mare._nat_bus("emit", "probe/live", { n = 2 })"#).await;
-        let ev = rx.try_recv().expect("delivered once the live filter takes it");
-        assert_eq!(ev.event.name, "probe/live");
+        let Some(mare_kernel::CursorRecord::Event { event: ev, .. }) = cursor.try_recv().unwrap() else {
+            panic!("expected event delivered once the live filter takes it");
+        };
+        assert_eq!(ev.name, "probe/live");
         h.shutdown().await;
     })
     .await

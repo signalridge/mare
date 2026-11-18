@@ -69,9 +69,7 @@ impl Kernel {
         // All policy operations use the same audit envelope; authorized hooks still get args.
         let audit = self.lua().create_table()?;
         audit.set("dispatch", "policy")?;
-        if let Err(e) = self.tap_event(event, &MultiValue::from_vec(vec![Value::Table(audit)])).await {
-            self.handler_failed("kernel", &format!("event tap for `{event}`"), None, &e.to_string());
-        }
+        self.tap_event(event, &MultiValue::from_vec(vec![Value::Table(audit)])).await;
         let lua = self.lua().clone();
         let args: Vec<Value> =
             args.into_iter().map(|v| mare_shared::lua::deep_clone_value(&lua, v)).collect::<mlua::Result<_>>()?;
@@ -96,9 +94,7 @@ impl Kernel {
         record_event(event);
         let mut tapped = MultiValue::new();
         tapped.push_back(Value::Table(call.clone()));
-        if let Err(e) = self.tap_event(event, &tapped).await {
-            self.handler_failed("kernel", &format!("event tap for `{event}`"), None, &e.to_string());
-        }
+        self.tap_event(event, &tapped).await;
         let rewriters = super::policy_prims::service_list(self, "rewriters", event)?;
         self.rewrite_chain(event, rewriters, call).await
     }

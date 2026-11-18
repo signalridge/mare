@@ -162,16 +162,18 @@ pub(super) const ALL_METHODS: &[&str] = &[
     methods::TERMINAL_LIST,
 ];
 
-/// The session's `peer.allow` list, read live from the effective config (a change applies to the
-/// next call). Entries are method names, `prefix*`, or `"events"` for the event stream.
-pub(super) fn peer_allow(host: &Host) -> Vec<String> {
-    host.kernel
-        .config()
-        .get("peer")
+pub(super) fn peer_allow_in(cfg: &serde_json::Value) -> Vec<String> {
+    cfg.get("peer")
         .and_then(|p| p.get("allow"))
         .and_then(|a| a.as_array())
         .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
         .unwrap_or_default()
+}
+
+/// The session's `peer.allow` list, read live from the effective config (a change applies to the
+/// next call). Entries are method names, `prefix*`, or `"events"` for the event stream.
+pub(super) fn peer_allow(host: &Host) -> Vec<String> {
+    peer_allow_in(&host.kernel.config())
 }
 
 impl Conn {

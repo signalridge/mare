@@ -229,13 +229,12 @@ async fn process_only_events_reach_every_listener_once_and_no_tap() {
                 .unwrap();
             k.set_defs(vec![def]);
             k.start().await.unwrap();
-            let (tx, mut rx) = tokio::sync::mpsc::channel(4);
-            let failure = k.add_reliable_tap(tx, 4096, 4096, std::sync::Arc::new(|_| Some(true)));
+            let mut cursor = k.open_cursor(std::sync::Arc::new(|_| Some(true)));
             let value = k.lua().create_table().unwrap();
             value.set("callback", k.lua().create_function(|_, ()| Ok(())).unwrap()).unwrap();
             k.emit("extension/shared", mlua::MultiValue::from_vec(vec![mlua::Value::Table(value)])).await;
-            assert!(rx.try_recv().is_err());
-            assert!(failure.borrow().is_none());
+            assert!(cursor.try_recv().unwrap().is_none());
+            assert!(cursor.failure().borrow().is_none());
             let counts: (i64, i64) = k.lua().load("return mare._local_count, mare._public_count").eval().unwrap();
             assert_eq!(counts, (2, 2), "each listener once per emit (the apply's emit and this one)");
         })
@@ -324,26 +323,22 @@ async fn a_listener_failure_reaches_no_public_event() {
                 .unwrap();
             k.set_defs(vec![def]);
             k.start().await.unwrap();
-            let (tx, mut rx) = tokio::sync::mpsc::channel(256);
-            let failure = k.add_reliable_tap(
-                tx,
-                1 << 20,
-                1 << 20,
-                std::sync::Arc::new(|e| mare_protocol::headless::is_public(e).then_some(true)),
-            );
+            let mut cursor =
+                k.open_cursor(std::sync::Arc::new(|e| mare_protocol::headless::is_public(e).then_some(true)));
             k.emit_json("test/leak", serde_json::json!({})).await;
             tokio::task::yield_now().await;
-            assert!(failure.borrow().is_none());
+            assert!(cursor.failure().borrow().is_none());
             let seen: Vec<String> = k.lua().load("return mare._seen").eval().unwrap();
             assert_eq!(seen, ["test/leak"], "the failure is reported in-process");
-            while let Ok(ev) = rx.try_recv() {
-                let text = ev.event.payload.to_string();
+            while let Ok(Some(rec)) = cursor.try_recv() {
+                let mare_kernel::CursorRecord::Event { event, .. } = rec else { continue };
+                let text = event.payload.to_string();
                 assert!(
                     !text.contains("INTERNAL_LISTENER_SECRET")
                         && !text.contains("secret-123")
                         && !text.contains("stack traceback"),
                     "raw listener failure leaked into public {}: {text}",
-                    ev.event.name
+                    event.name
                 );
             }
         })
@@ -355,13 +350,16 @@ async fn ordinary_tap_reports_conversion_error_instead_of_emitting_null() {
     crate::common::local(async {
         let lua = mlua::Lua::new();
         let k = Kernel::new(lua, serde_json::json!({})).unwrap();
-        let (tx, mut rx) = tokio::sync::mpsc::channel(16);
-        k.add_tap(tx);
+        let mut cursor = k.open_cursor(std::sync::Arc::new(|_| Some(true)));
         let bad = k.lua().create_string(b"\xff").unwrap();
         let mut args = mlua::MultiValue::new();
         args.push_back(mlua::Value::String(bad));
         k.emit("test/bad-tap", args).await;
-        assert!(rx.try_recv().is_err(), "tap must not emit silently degraded null payload");
+        assert!(
+            matches!(cursor.try_recv().unwrap(), Some(mare_kernel::CursorRecord::Dropped { count: 1 })),
+            "unencodable event must emit Dropped instead of null payload"
+        );
+        assert!(cursor.try_recv().unwrap().is_none());
         let problems = k.problems();
         assert!(
             problems.iter().any(|p| p.contains("event tap for `test/bad-tap`")),
@@ -376,8 +374,7 @@ async fn ordinary_tap_rejects_function_userdata_and_cyclic_tables() {
     crate::common::local(async {
         let lua = mlua::Lua::new();
         let k = Kernel::new(lua, serde_json::json!({})).unwrap();
-        let (tx, mut rx) = tokio::sync::mpsc::channel(16);
-        k.add_tap(tx);
+        let mut cursor = k.open_cursor(std::sync::Arc::new(|_| Some(true)));
 
         for (event, expr) in [
             ("test/fn-tap", "return { f = function() end }"),
@@ -392,7 +389,11 @@ async fn ordinary_tap_rejects_function_userdata_and_cyclic_tables() {
             let mut args = mlua::MultiValue::new();
             args.push_back(v);
             k.emit(event, args).await;
-            assert!(rx.try_recv().is_err(), "{event} must not emit degraded payload");
+            assert!(
+                matches!(cursor.try_recv().unwrap(), Some(mare_kernel::CursorRecord::Dropped { count: 1 })),
+                "{event} must emit Dropped instead of degraded payload"
+            );
+            assert!(cursor.try_recv().unwrap().is_none(), "{event} must not emit event payload");
             let expected = format!("event tap for `{event}`");
             let problems = k.problems();
             assert!(
@@ -409,8 +410,7 @@ async fn ordinary_tap_projects_request_prepare_cancel_token_and_real_prompt_has_
     crate::common::local(async {
         let lua = mlua::Lua::new();
         let k = Kernel::new(lua, serde_json::json!({})).unwrap();
-        let (tx, mut rx) = tokio::sync::mpsc::channel(16);
-        k.add_tap(tx);
+        let mut cursor = k.open_cursor(std::sync::Arc::new(|_| Some(true)));
 
         // 1. `request/prepare` with a Task Token `cancel` field projects `cancel` away and succeeds.
         let token = mare_binding::task::Token(tokio_util::sync::CancellationToken::new());
@@ -419,18 +419,24 @@ async fn ordinary_tap_projects_request_prepare_cancel_token_and_real_prompt_has_
         let mut args = mlua::MultiValue::new();
         args.push_back(valid);
         k.emit_checked("request/prepare", args).await.unwrap();
-        let ev = rx.try_recv().expect("expected request/prepare tap event");
+        let Some(mare_kernel::CursorRecord::Event { event: ev, .. }) = cursor.try_recv().unwrap() else {
+            panic!("expected request/prepare tap event");
+        };
         assert_eq!(ev.name, "request/prepare");
         assert_eq!(ev.payload, serde_json::json!({ "model": "m" }));
         assert!(k.problems().is_empty(), "unexpected problems: {:?}", k.problems());
 
-        // 2. Non-token userdata in `request/prepare.cancel` is still rejected.
+        // 2. Non-token userdata in `request/prepare.cancel` is still rejected and records a refusal drop.
         k.lua().globals().set("tap_test_ctx", k.lua().load("return io.stdout").eval::<mlua::Value>().unwrap()).unwrap();
         let invalid: mlua::Value = k.lua().load(r#"return { model = "m", cancel = tap_test_ctx }"#).eval().unwrap();
         let mut bad_args = mlua::MultiValue::new();
         bad_args.push_back(invalid);
         k.emit_checked("request/prepare", bad_args).await.unwrap();
-        assert!(rx.try_recv().is_err(), "non-token cancel must not emit degraded payload");
+        assert!(
+            matches!(cursor.try_recv().unwrap(), Some(mare_kernel::CursorRecord::Dropped { count: 1 })),
+            "non-token cancel must drop without emitting degraded payload"
+        );
+        assert!(cursor.try_recv().unwrap().is_none());
         assert!(
             k.problems().iter().any(|p| p.contains("event tap for `request/prepare`")),
             "expected tap error for non-token cancel: {:?}",
@@ -444,13 +450,14 @@ async fn ordinary_tap_projects_request_prepare_cancel_token_and_real_prompt_has_
     crate::common::local(async {
         let env = crate::common::TestEnv::new().await;
         let h = env.host().faux(serde_json::json!([{ "text": "ok" }])).no_session().build().await;
-        let (tx, mut rx) = tokio::sync::mpsc::channel(4096);
-        h.kernel.add_tap(tx);
+        let mut cursor = h.kernel.open_cursor(std::sync::Arc::new(|_| Some(true)));
         let res = h.prompt("hello", serde_json::json!({})).await.unwrap();
         assert!(res["error"].is_null(), "{res}");
         let mut events = Vec::new();
-        while let Ok(ev) = rx.try_recv() {
-            events.push(ev);
+        while let Ok(Some(rec)) = cursor.try_recv() {
+            if let mare_kernel::CursorRecord::Event { event, .. } = rec {
+                events.push(event);
+            }
         }
         let prep = events.iter().find(|e| e.name == "request/prepare").expect("expected request/prepare event");
         assert!(prep.payload.get("cancel").is_none(), "cancel token must be projected out: {}", prep.payload);
@@ -468,8 +475,7 @@ async fn ordinary_tap_handles_large_history_above_10k_nodes() {
         .run_until(async {
             let k = kernel();
             k.start().await.unwrap();
-            let (tx, mut rx) = tokio::sync::mpsc::channel(16);
-            k.add_tap(tx);
+            let mut cursor = k.open_cursor(std::sync::Arc::new(|_| Some(true)));
 
             // >10,000 JSON nodes (2,500 messages * 7 nodes = 17,500+ nodes) plus runtime-only fields.
             let large_req: mlua::Value = k
@@ -495,7 +501,9 @@ async fn ordinary_tap_handles_large_history_above_10k_nodes() {
             args.push_back(large_req);
             k.emit_checked("request/build", args).await.unwrap();
 
-            let ev = rx.try_recv().expect("expected large request/build tap event");
+            let Some(mare_kernel::CursorRecord::Event { event: ev, .. }) = cursor.try_recv().unwrap() else {
+                panic!("expected large request/build tap event");
+            };
             assert_eq!(ev.name, "request/build");
             assert_eq!(ev.payload["messages"].as_array().map(|a| a.len()), Some(2500));
             assert!(ev.payload.get("cancel").is_none());

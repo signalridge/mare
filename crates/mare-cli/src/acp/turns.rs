@@ -63,13 +63,28 @@ pub(super) fn spawn_prompt_forwarder(
     stop_tap: CancellationToken,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
+        let forward = |rec: mare_kernel::CursorRecord| -> Option<J> {
+            match rec {
+                mare_kernel::CursorRecord::Event { event, selected } if selected => {
+                    to_update(&event.name, &event.payload)
+                }
+                mare_kernel::CursorRecord::Event { .. } => None,
+                mare_kernel::CursorRecord::Lagged { from_seq, to_seq } => {
+                    tracing::warn!(from_seq, to_seq, "acp cursor lagged behind event log");
+                    None
+                }
+                mare_kernel::CursorRecord::Dropped { count } => {
+                    tracing::warn!(count, "acp cursor dropped events under backpressure");
+                    None
+                }
+            }
+        };
         loop {
             tokio::select! {
                 biased;
                 rec = cursor.recv() => {
                     let Some(rec) = rec else { break; };
-                    if let mare_kernel::CursorRecord::Event { event, .. } = rec
-                        && let Some(u) = to_update(&event.name, &event.payload)
+                    if let Some(u) = forward(rec)
                         && updates.send(u).await.is_err()
                     {
                         break;
@@ -77,8 +92,7 @@ pub(super) fn spawn_prompt_forwarder(
                 }
                 _ = stop_tap.cancelled() => {
                     while let Ok(Some(rec)) = cursor.try_recv() {
-                        if let mare_kernel::CursorRecord::Event { event, .. } = rec
-                            && let Some(u) = to_update(&event.name, &event.payload)
+                        if let Some(u) = forward(rec)
                             && updates.send(u).await.is_err()
                         {
                             break;

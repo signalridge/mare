@@ -265,7 +265,25 @@ async fn run_child_host(mut args: ChildHostArgs) -> Result<serde_json::Value, su
             tracing::warn!("sub-agent approvals: {e}");
         }
     }
-    host.kernel.add_tap(args.ev_tx);
+    let mut ev_cursor = host.kernel.open_cursor(std::sync::Arc::new(|_| Some(true)));
+    let ev_tx = args.ev_tx;
+    let ev_task = tokio::task::spawn_local(async move {
+        while let Some(rec) = ev_cursor.recv().await {
+            match rec {
+                mare_kernel::CursorRecord::Event { event, .. } => {
+                    if ev_tx.send(event).await.is_err() {
+                        break;
+                    }
+                }
+                mare_kernel::CursorRecord::Lagged { from_seq, to_seq } => {
+                    tracing::warn!(from_seq, to_seq, "sub-agent event cursor lagged");
+                }
+                mare_kernel::CursorRecord::Dropped { count } => {
+                    tracing::warn!(count, "sub-agent event cursor dropped events");
+                }
+            }
+        }
+    });
     let h2 = host.clone();
     let steer_task = tokio::task::spawn_local(async move {
         while let Some((s, source)) = args.steer_rx.recv().await {
@@ -297,6 +315,8 @@ async fn run_child_host(mut args: ChildHostArgs) -> Result<serde_json::Value, su
         .service_table("agent")
         .and_then(|svc| svc.get::<Function>("persist_error").ok()?.call::<Option<String>>(svc.clone()).ok().flatten());
     host.shutdown().await;
+    tokio::task::yield_now().await;
+    ev_task.abort();
     if let Some(error) = persist_error {
         return Err(super::ChildError::Failed(format!("child transcript persistence failed: {error}")));
     }

@@ -372,12 +372,13 @@ async fn tool_error_is_reported_to_the_model() {
             { "text": "handled" }
         ]);
         let h = env.host().faux(script).no_session().build().await;
-        let (tx, mut rx) = tokio::sync::mpsc::channel(4096);
-        h.kernel.add_tap(tx);
+        let mut cursor = h.kernel.open_cursor(std::sync::Arc::new(|_| Some(true)));
         let res = h.prompt("go", json!({})).await.unwrap();
         let mut terminal = Vec::new();
-        while let Ok(ev) = rx.try_recv() {
-            if ev.name == "agent/tool-result" {
+        while let Ok(Some(rec)) = cursor.try_recv() {
+            if let mare_kernel::CursorRecord::Event { event: ev, .. } = rec
+                && ev.name == "agent/tool-result"
+            {
                 terminal.push(ev.payload);
             }
         }

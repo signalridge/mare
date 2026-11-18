@@ -41,8 +41,8 @@ pub use dispatch::service_rpc::{
 };
 pub use dispatch::tap::{
     CursorRecord, EVENT_MAX_BYTES, EventCursor, EventLog, EventLogLimits, HeadlessCursor, HeadlessEvent,
-    HeadlessFilter, HeadlessRecord, HeadlessSelection, HeadlessTapHandle, ReliableEvent, ReliableFilter,
-    SESSION_LOG_CAPACITY, SESSION_LOG_MAX_BYTES, TAP_BLOCK_LIMIT, TAP_CAPACITY, TapEvent,
+    HeadlessFilter, HeadlessRecord, HeadlessSelection, HeadlessTapHandle, ReliableFilter, SESSION_LOG_CAPACITY,
+    SESSION_LOG_MAX_BYTES, TAP_BLOCK_LIMIT, TapEvent,
 };
 pub use dispatch::timing::{SLOW_CALLBACK, timed};
 pub use lua_env::cordis_host::test_ctx;
@@ -175,7 +175,7 @@ impl Kernel {
             config: Arc::new(Mutex::new(config.clone())),
             event_log: {
                 let log = EventLog::new();
-                let extra = extract_public_extra(&config);
+                let extra = mare_protocol::headless::extract_public_extra(&config);
                 if !extra.is_empty() {
                     log.set_public_extra(extra);
                 }
@@ -210,7 +210,7 @@ impl Kernel {
     }
 
     pub fn set_config(&self, t: serde_json::Value) {
-        self.0.event_log.set_public_extra(extract_public_extra(&t));
+        self.0.event_log.set_public_extra(mare_protocol::headless::extract_public_extra(&t));
         *self.0.config.lock().unwrap() = t;
         self.taps_changed();
     }
@@ -222,14 +222,6 @@ impl Kernel {
     pub fn shared_config(&self) -> Arc<Mutex<serde_json::Value>> {
         self.0.config.clone()
     }
-}
-
-fn extract_public_extra(config: &serde_json::Value) -> Vec<String> {
-    config
-        .get("public_events")
-        .and_then(|v| v.as_array())
-        .map(|items| items.iter().filter_map(|item| item.as_str().map(str::to_string)).collect())
-        .unwrap_or_default()
 }
 
 pub fn lua_serde_check(lua: &Lua) -> mlua::Result<()> {

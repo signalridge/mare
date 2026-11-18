@@ -24,16 +24,17 @@ async fn settled_follows_yielding_end_listeners_once_per_run() {
             end)"#,
         )
         .await;
-        let (tx, mut rx) = tokio::sync::mpsc::channel(4096);
-        h.kernel.add_tap(tx);
+        let mut cursor = h.kernel.open_cursor(std::sync::Arc::new(|_| Some(true)));
         let res = h.prompt("go", json!({})).await.unwrap();
         assert!(res["error"].is_null(), "{res}");
         let turn: String = res["turn_id"].as_str().expect("turn_id").to_string();
         let order: Vec<String> = eval(&h, "return ORDER").await;
         assert_eq!(order, vec![format!("end-listener:{turn}"), format!("settled:{turn}:false")]);
         let mut names = Vec::new();
-        while let Ok(ev) = rx.try_recv() {
-            names.push(ev.name.clone());
+        while let Ok(Some(rec)) = cursor.try_recv() {
+            if let mare_kernel::CursorRecord::Event { event: ev, .. } = rec {
+                names.push(ev.name);
+            }
         }
         let end = names.iter().position(|n| n == "agent/end").expect("agent/end");
         let settled: Vec<usize> =

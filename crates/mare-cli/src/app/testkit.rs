@@ -8,7 +8,7 @@ pub struct Vt {
     pub host: Arc<Host>,
     started: bool,
     startup: Option<tokio::task::JoinHandle<()>>,
-    taps: mpsc::Receiver<mare_kernel::TapEvent>,
+    taps: mare_kernel::EventCursor,
     turns_ended: usize,
     _lock: std::sync::MutexGuard<'static, ()>,
 }
@@ -30,8 +30,7 @@ impl Vt {
         ui.width.store(w, std::sync::atomic::Ordering::Relaxed);
         ui.height.store(h, std::sync::atomic::Ordering::Relaxed);
         let host = Host::with_ui(opts, ui.clone()).await?;
-        let (tap_tx, taps) = mpsc::channel(mare_kernel::TAP_CAPACITY);
-        host.kernel.add_tap(tap_tx);
+        let taps = host.kernel.open_cursor(Arc::new(|_| Some(true)));
         let (app_tx, app_rx) = mpsc::unbounded_channel();
         let mut app = App::new(host.clone(), ui.clone(), app_tx, w, h);
         app.renderer.anchor(0);
@@ -92,8 +91,10 @@ impl Vt {
 
     /// How many agent runs have ended (`agent/end`) so far.
     pub fn turns_ended(&mut self) -> usize {
-        while let Ok(ev) = self.taps.try_recv() {
-            if ev.name == "agent/end" {
+        while let Ok(Some(rec)) = self.taps.try_recv() {
+            if let mare_kernel::CursorRecord::Event { event, .. } = rec
+                && event.name == "agent/end"
+            {
                 self.turns_ended += 1;
             }
         }

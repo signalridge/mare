@@ -13208,7 +13208,7 @@
     "dropped": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "title": "Dropped",
-      "description": "Drop count for unretained `lossy` events omitted while the event log could not evict.",
+      "description": "Drop count for unretained `lossy` or refused events omitted from external stream consumers.",
       "type": "object",
       "properties": {
         "count": {
@@ -16097,7 +16097,7 @@
             "data": {
               "$schema": "https://json-schema.org/draft/2020-12/schema",
               "title": "Dropped",
-              "description": "Drop count for unretained `lossy` events omitted while the event log could not evict.",
+              "description": "Drop count for unretained `lossy` or refused events omitted from external stream consumers.",
               "type": "object",
               "properties": {
                 "count": {
@@ -19409,7 +19409,7 @@
     "dropped": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "title": "Dropped",
-      "description": "Drop count for unretained `lossy` events omitted while the event log could not evict.",
+      "description": "Drop count for unretained `lossy` or refused events omitted from external stream consumers.",
       "type": "object",
       "properties": {
         "count": {

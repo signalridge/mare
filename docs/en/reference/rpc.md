@@ -1758,7 +1758,7 @@ Cancels an outstanding mare-to-host request. Late replies to this ID are ignored
 
 ### `dropped`
 
-Drop count for unretained `lossy` events omitted while the event log could not evict.
+Drop count for unretained `lossy` or refused events omitted from external stream consumers.
 
 | Field | Type | Required | Description |
 |---|---|---|---|

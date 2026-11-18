@@ -99,5 +99,16 @@ pub(crate) fn install(host: &Arc<Host>, mare: &Table) -> Result<()> {
             }
         })?,
     )?;
+    let weak: Weak<Host> = Arc::downgrade(host);
+    mare.set(
+        "set_session_identity",
+        lua.create_function(move |lua, id: Option<String>| {
+            if let Some(host) = weak.upgrade() {
+                mare_binding::peers::session_cell(lua).set(id.clone());
+                host.kernel.switch_session_identity(id);
+            }
+            Ok(())
+        })?,
+    )?;
     Ok(())
 }

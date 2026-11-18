@@ -84,12 +84,7 @@ async fn session_record(host: &Host) -> headless::SessionRecord {
 
 /// extra public event names from the `public_events` option (SPEC §1 "能增补")
 pub(crate) fn public_extra(host: &Host) -> Vec<String> {
-    host.kernel
-        .config()
-        .get("public_events")
-        .and_then(|v| v.as_array())
-        .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
-        .unwrap_or_default()
+    headless::extract_public_extra(&host.kernel.config())
 }
 
 /// How a headless run ended (SPEC §5.1 exit codes).
@@ -196,13 +191,10 @@ pub(crate) async fn resume_error(host: &Host) -> Option<String> {
     }
 }
 
-const DELTA_EVENTS: &[&str] =
-    &["agent/stream", "agent/message-update", "agent/tool-update", "realtime/audio-delta", "realtime/transcript-delta"];
-
-/// Whether a public event goes to the `--json` stream (`--stream-deltas` includes streaming
-/// delta events; plain `--json` is item level per Codex `exec --json` / Claude Code).
+/// Whether a public event goes to the `--json` stream (`--stream-deltas` includes ignorable
+/// events from the protocol event registry; plain `--json` keeps only non-ignorable records).
 pub(crate) fn json_event(name: &str, extra: &[String], stream_deltas: bool) -> bool {
-    headless::is_public_with(name, extra) && (stream_deltas || !DELTA_EVENTS.contains(&name))
+    headless::is_public_with(name, extra) && (stream_deltas || !mare_protocol::event_registry::is_ignorable(name))
 }
 
 /// These selected records define the transcript/result projection; delivery policy comes from the
@@ -348,7 +340,7 @@ impl HeadlessRunState {
             }
             mare_protocol::events::validate_builtin(&ev.name, &ev.payload)
                 .map_err(|e| anyhow::anyhow!("invalid built-in event {}: {e}", ev.name))?;
-            write_out(output, &serde_json::to_string(&ev.to_wire())?).await;
+            write_out(output, &ev.wire_json).await;
         }
         Ok(())
     }

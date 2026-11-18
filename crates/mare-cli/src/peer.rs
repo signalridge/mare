@@ -19,7 +19,6 @@ use mare_binding::peers;
 use mare_binding::platform::{Ipc, IpcBackend};
 use mare_host::Host;
 use serde_json::{Value as J, json};
-use tokio::sync::mpsc;
 
 /// How often the registry file is rewritten at most while the status or published fields change.
 const STATUS_WRITE_INTERVAL: Duration = Duration::from_millis(200);
@@ -142,17 +141,20 @@ pub fn start(host: &Arc<Host>) -> Result<bool> {
     });
 
     // keep the registry's status and published fields current (throttled; the last change is
-    // always written); the tap carries only `status/changed`, so no other event is converted
-    let (tx, mut rx) = mpsc::channel(mare_kernel::TAP_CAPACITY);
-    host.kernel.add_tap_filtered(tx, |e| e == "status/changed");
+    // always written); the cursor carries only `status/changed`, so no other event is converted
+    let mut cursor = host.kernel.open_cursor(Arc::new(|e| (e == "status/changed").then_some(true)));
     let e2 = entry.clone();
     let status = tokio::task::spawn_local(async move {
-        // `None` = the tap closed (shutting down)
-        let status_of =
-            |ev: Option<mare_kernel::TapEvent>| ev.map(|ev| (ev.name == "status/changed").then_some(ev.payload));
+        let status_of = |rec: Option<mare_kernel::CursorRecord>| match rec {
+            None => None,
+            Some(mare_kernel::CursorRecord::Event { event, selected }) => {
+                Some((selected && event.name == "status/changed").then_some(event.payload))
+            }
+            Some(mare_kernel::CursorRecord::Lagged { .. } | mare_kernel::CursorRecord::Dropped { .. }) => Some(None),
+        };
         loop {
             let mut latest = tokio::select! {
-                ev = rx.recv() => match status_of(ev) {
+                rec = cursor.recv() => match status_of(rec) {
                     None => break,
                     Some(None) => continue,
                     Some(s) => s,
@@ -168,7 +170,7 @@ pub fn start(host: &Arc<Host>) -> Result<bool> {
             loop {
                 tokio::select! {
                     _ = &mut deadline => break,
-                    ev = rx.recv() => match status_of(ev) {
+                    rec = cursor.recv() => match status_of(rec) {
                         None => break,
                         Some(s) => latest = s.or(latest),
                     },

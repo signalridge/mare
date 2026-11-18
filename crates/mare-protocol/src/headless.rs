@@ -136,10 +136,18 @@ pub struct Lagged {
     pub to_seq: u64,
 }
 
-/// Drop count for unretained `lossy` events omitted while the event log could not evict.
+/// Drop count for unretained `lossy` or refused events omitted from external stream consumers.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct Dropped {
     pub count: u64,
+}
+
+/// Extract additional public event names/globs from config `public_events`.
+pub fn extract_public_extra(cfg: &Value) -> Vec<String> {
+    cfg.get("public_events")
+        .and_then(Value::as_array)
+        .map(|items| items.iter().filter_map(|item| item.as_str().map(str::to_string)).collect())
+        .unwrap_or_default()
 }
 
 /// Last line (`type = "settled"`): nothing else follows.
@@ -179,5 +187,10 @@ mod tests {
         assert!(super::is_public_with("myplugin/done", &extra));
         assert!(super::is_public_with("workflow/phase", &extra));
         assert!(!super::is_public_with("kernel/reloaded", &extra));
+        assert!(super::extract_public_extra(&serde_json::json!({})).is_empty());
+        assert_eq!(
+            super::extract_public_extra(&serde_json::json!({ "public_events": ["workflow/*", 123, "custom/ev"] })),
+            vec!["workflow/*".to_string(), "custom/ev".to_string()]
+        );
     }
 }

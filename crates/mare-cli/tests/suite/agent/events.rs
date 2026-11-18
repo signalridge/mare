@@ -3,6 +3,20 @@
 use crate::common::*;
 use serde_json::json;
 
+fn drain_cursor_no_loss(cursor: &mut mare_kernel::EventCursor) -> Vec<mare_kernel::TapEvent> {
+    assert!(cursor.failure().borrow().is_none(), "{:?}", *cursor.failure().borrow());
+    let mut out = Vec::new();
+    while let Ok(Some(rec)) = cursor.try_recv() {
+        match rec {
+            mare_kernel::CursorRecord::Event { event, selected } if selected => out.push(event),
+            mare_kernel::CursorRecord::Event { .. } => {}
+            mare_kernel::CursorRecord::Dropped { count } => panic!("unexpected dropped count {count}"),
+            mare_kernel::CursorRecord::Lagged { from_seq, to_seq } => panic!("unexpected lagged {from_seq}..={to_seq}"),
+        }
+    }
+    out
+}
+
 #[tokio::test]
 
 async fn refused_tool_still_reports_a_model_visible_terminal_result() {
@@ -24,13 +38,9 @@ async fn refused_tool_still_reports_a_model_visible_terminal_result() {
             end)"#,
         )
         .await;
-        let (tx, mut rx) = tokio::sync::mpsc::channel(4096);
-        h.kernel.add_tap(tx);
+        let mut cursor = h.kernel.open_cursor(std::sync::Arc::new(|_| Some(true)));
         let res = h.prompt("go", json!({})).await.unwrap();
-        let mut events = Vec::new();
-        while let Ok(ev) = rx.try_recv() {
-            events.push(ev);
-        }
+        let events = drain_cursor_no_loss(&mut cursor);
         let item = events.iter().find(|e| e.name == "agent/tool-result").unwrap();
         assert_eq!(item.payload["result_status"], "denied");
         assert_eq!(item.payload["execution_status"], "unknown");
@@ -57,8 +67,7 @@ async fn cancelled_tool_result_does_not_claim_execution_state() {
               execute = function() STARTED = true; mare.task.sleep(60000); return "done" end })"#,
         )
         .await;
-        let (tx, mut rx) = tokio::sync::mpsc::channel(4096);
-        h.kernel.add_tap(tx);
+        let mut cursor = h.kernel.open_cursor(std::sync::Arc::new(|_| Some(true)));
         let other = h.clone();
         let run = tokio::task::spawn_local(async move { other.prompt("go", json!({})).await.unwrap() });
         wait_until(60, "tool to start", || {
@@ -69,10 +78,7 @@ async fn cancelled_tool_result_does_not_claim_execution_state() {
         h.abort().await.unwrap();
         let res = tokio::time::timeout(std::time::Duration::from_secs(10), run).await.unwrap().unwrap();
         assert_eq!(res["error"], "aborted", "{res}");
-        let mut events = Vec::new();
-        while let Ok(ev) = rx.try_recv() {
-            events.push(ev);
-        }
+        let events = drain_cursor_no_loss(&mut cursor);
         let item = events.iter().find(|e| e.name == "agent/tool-result").unwrap();
         assert_eq!(item.payload["result_status"], "cancelled");
         assert_eq!(item.payload["execution_status"], "unknown");
@@ -91,25 +97,19 @@ async fn real_faux_tool_events_can_be_strictly_serialized() {
             { "text": "done" }
         ]);
         let h = env.host().faux(script).no_session().build().await;
-        let (tx, mut rx) = tokio::sync::mpsc::channel(4096);
-        let failure = h.kernel.add_reliable_tap(
-            tx,
-            1 << 20,
-            1 << 20,
-            std::sync::Arc::new(|e| mare_protocol::headless::is_public(e).then_some(true)),
-        );
+        let mut cursor =
+            h.kernel.open_cursor(std::sync::Arc::new(|e| mare_protocol::headless::is_public(e).then_some(true)));
         let res = h.prompt("go", json!({})).await.unwrap();
         assert!(res["error"].is_null(), "{res}");
-        assert!(failure.borrow().is_none(), "{:?}", *failure.borrow());
         let catalog = mare_protocol::schema();
         let mut names = Vec::new();
-        while let Ok(ev) = rx.try_recv() {
-            mare_protocol::events::validate_builtin(&ev.event.name, &ev.event.payload)
-                .unwrap_or_else(|e| panic!("{}: {e}: {}", ev.event.name, ev.event.payload));
-            if ev.event.name == "agent/tool-result" {
-                crate::suite::tool_result_schema::assert_valid_tool_result_payload(&catalog, &ev.event.payload);
+        for ev in drain_cursor_no_loss(&mut cursor) {
+            mare_protocol::events::validate_builtin(&ev.name, &ev.payload)
+                .unwrap_or_else(|e| panic!("{}: {e}: {}", ev.name, ev.payload));
+            if ev.name == "agent/tool-result" {
+                crate::suite::tool_result_schema::assert_valid_tool_result_payload(&catalog, &ev.payload);
             }
-            names.push(ev.event.name);
+            names.push(ev.name);
         }
         for name in [
             "agent/start",
@@ -166,22 +166,14 @@ async fn message_lifecycle_events_emit_in_order_and_listener_calls_are_timed() {
             "#,
         )
         .await;
-        let (tx, mut rx) = tokio::sync::mpsc::channel(4096);
-        let failure = h.kernel.add_reliable_tap(
-            tx,
-            1 << 20,
-            1 << 20,
-            std::sync::Arc::new(|e| mare_protocol::headless::is_public(e).then_some(true)),
-        );
+        let mut cursor = h.kernel.open_cursor(std::sync::Arc::new(|e| mare_protocol::headless::is_public(e).then_some(true)));
         let res = h.prompt("go", json!({})).await.unwrap();
         assert!(res["error"].is_null(), "{res}");
-        assert!(failure.borrow().is_none(), "{:?}", *failure.borrow());
 
-        let mut tapped = Vec::new();
-        while let Ok(ev) = rx.try_recv() {
-            mare_protocol::events::validate_builtin(&ev.event.name, &ev.event.payload)
-                .unwrap_or_else(|e| panic!("{}: {e}: {}", ev.event.name, ev.event.payload));
-            tapped.push(ev.event);
+        let tapped = drain_cursor_no_loss(&mut cursor);
+        for ev in &tapped {
+            mare_protocol::events::validate_builtin(&ev.name, &ev.payload)
+                .unwrap_or_else(|e| panic!("{}: {e}: {}", ev.name, ev.payload));
         }
 
         // Verify message lifecycle ordering on tapped public stream:
@@ -250,20 +242,17 @@ async fn background_job_uses_private_handle_and_public_json_events() {
 			"SAW_HANDLE = false; C.cordis:on('jobs/internal-changed', function(e) SAW_HANDLE = type(e.job.handle.wait) == 'function' end)",
 		)
 		.await;
-        let (tx, mut rx) = tokio::sync::mpsc::channel(16);
-        let failure = h.kernel.add_reliable_tap(
-            tx,
-            65536,
-            65536,
-			std::sync::Arc::new(|event| matches!(event, "jobs/changed" | "jobs/internal-changed").then_some(true)),
-        );
+        let mut cursor = h.kernel.open_cursor(std::sync::Arc::new(|event| {
+            matches!(event, "jobs/changed" | "jobs/internal-changed").then_some(true)
+        }));
         exec(&h, r#"JOBS:start({cmd = "true", kind = "test"})"#).await;
-        assert!(failure.borrow().is_none(), "{:?}", *failure.borrow());
-        let event = rx.recv().await.unwrap().event;
+        let Some(mare_kernel::CursorRecord::Event { event, .. }) = cursor.recv().await else {
+            panic!("expected jobs/changed event");
+        };
         assert_eq!(event.name, "jobs/changed");
         assert_eq!(event.payload["job"]["kind"], "test");
         assert!(event.payload["job"].get("handle").is_none());
-		assert!(rx.try_recv().is_err(), "process-local job event leaked to a frontend tap");
+        assert!(cursor.try_recv().unwrap().is_none(), "process-local job event leaked to a frontend cursor");
 		assert!(eval::<bool>(&h, "return SAW_HANDLE").await);
         h.shutdown().await;
     })
@@ -283,17 +272,16 @@ async fn non_json_public_plugin_extension_fails_its_subscription() {
         };
         assert_eq!(good.payload["extra"]["answer"], 42);
         assert_eq!(good.payload["kept"], "value");
-        let err = h
-            .kernel
+        h.kernel
             .lua()
             .load(r#"C.cordis:get("bus"):emit("myplugin/event", { extra = function() end, kept = "value" })"#)
             .eval_async::<()>()
             .await
-            .expect_err("non-JSON public plugin event must be refused to emitter");
-        assert!(err.to_string().contains("unsupported JSON value"), "{err}");
+            .expect("unencodable public event must never throw to emitter");
+        assert!(matches!(cursor.recv().await, Some(mare_kernel::CursorRecord::Dropped { count: 1 })));
         exec(&h, r#"C.cordis:get("bus"):emit("myplugin/event", { extra = { answer = 43 }, kept = "after" })"#).await;
         let Some(mare_kernel::CursorRecord::Event { event: after, .. }) = cursor.recv().await else {
-            panic!("healthy cursor must keep receiving after emitter refusal")
+            panic!("healthy cursor must keep receiving after dropped refusal")
         };
         assert_eq!(after.seq, good.seq + 1, "refused event must not allocate seq");
         assert!(cursor.failure().borrow().is_none());
@@ -325,22 +313,20 @@ async fn model_changed_is_json_and_model_routes_stay_process_local() {
               stream = function() return {role = "assistant", stop_reason = "stop", content = {}} end })"#,
         )
         .await;
-        let (tx, mut rx) = tokio::sync::mpsc::channel(16);
-        let failure = h.kernel.add_reliable_tap(
-            tx,
-            65536,
-            65536,
-            std::sync::Arc::new(|name| matches!(name, "model/changed" | "llm/model-changed").then_some(true)),
-        );
+        let mut cursor = h.kernel.open_cursor(std::sync::Arc::new(|name| {
+            matches!(name, "model/changed" | "llm/model-changed").then_some(true)
+        }));
         exec(&h, r#"L:set_model("map-probe/m", {save = false})"#).await;
-        assert!(failure.borrow().is_none(), "{:?}", *failure.borrow());
-        let event = rx.recv().await.unwrap().event;
+        let Some(mare_kernel::CursorRecord::Event { event, .. }) = cursor.recv().await else {
+            panic!("expected model/changed event");
+        };
         mare_protocol::events::validate_builtin(&event.name, &event.payload).unwrap();
         assert_eq!(event.payload["ref"], "map-probe/m");
         assert_eq!(event.payload["provider"], "map-probe");
         assert_eq!(event.payload["id"], "m");
         assert!(event.payload.get("model").is_none());
-        assert!(rx.try_recv().is_err(), "process-local model event leaked to a frontend tap");
+        assert!(cursor.try_recv().unwrap().is_none(), "process-local model event leaked to a frontend cursor");
+        assert!(cursor.failure().borrow().is_none());
         assert!(eval::<bool>(&h, "return SAW_MAPPING").await);
         h.shutdown().await;
     })
@@ -352,16 +338,10 @@ async fn exception_fallback_has_an_empty_messages_array() {
     local(async {
         let env = TestEnv::new().await;
         let h = env.host().faux(json!([{ "text": "unused" }])).no_session().build().await;
-        let (tx, mut rx) = tokio::sync::mpsc::channel(4096);
-        h.kernel.add_tap(tx);
+        let mut cursor = h.kernel.open_cursor(std::sync::Arc::new(|_| Some(true)));
         let result = h.prompt("go", json!({"messages": 42})).await.unwrap();
         assert!(result["error"].is_string(), "{result}");
-        let mut end = None;
-        while let Ok(ev) = rx.try_recv() {
-            if ev.name == "agent/end" {
-                end = Some(ev.payload);
-            }
-        }
+        let end = drain_cursor_no_loss(&mut cursor).into_iter().rfind(|ev| ev.name == "agent/end").map(|ev| ev.payload);
         let end = end.expect("missing agent/end");
         assert_eq!(end["messages"], json!([]), "{end}");
         mare_protocol::events::validate_builtin("agent/end", &end).unwrap();
@@ -383,13 +363,8 @@ async fn agent_start_projects_registered_secrets_inside_images() {
             "#,
         )
         .await;
-        let (tx, mut rx) = tokio::sync::mpsc::channel(4096);
-        let failure = h.kernel.add_reliable_tap(
-            tx,
-            1 << 20,
-            1 << 20,
-            std::sync::Arc::new(|e| mare_protocol::headless::is_public(e).then_some(true)),
-        );
+        let mut cursor =
+            h.kernel.open_cursor(std::sync::Arc::new(|e| mare_protocol::headless::is_public(e).then_some(true)));
         let res = h
             .prompt(
                 "go",
@@ -404,13 +379,8 @@ async fn agent_start_projects_registered_secrets_inside_images() {
             .await
             .unwrap();
         assert!(res["error"].is_null(), "{res}");
-        assert!(failure.borrow().is_none(), "{:?}", *failure.borrow());
-        let mut start = None;
-        while let Ok(ev) = rx.try_recv() {
-            if ev.event.name == "agent/start" {
-                start = Some(ev.event.payload);
-            }
-        }
+        let start =
+            drain_cursor_no_loss(&mut cursor).into_iter().find(|ev| ev.name == "agent/start").map(|ev| ev.payload);
         let start = start.expect("missing agent/start");
         mare_protocol::events::validate_builtin("agent/start", &start).unwrap();
         let serialized = start.to_string();
@@ -428,24 +398,13 @@ async fn agent_start_preserves_turn_id_when_secret_matches_field_name() {
         let env = TestEnv::new().await;
         let h = env.host().faux(json!([{ "text": "done" }])).no_session().build().await;
         exec(&h, r#"KEEP_FIELD_NAME_SECRET = mare.projection.register("turn_id")"#).await;
-        let (tx, mut rx) = tokio::sync::mpsc::channel(4096);
-        let failure = h.kernel.add_reliable_tap(
-            tx,
-            1 << 20,
-            1 << 20,
-            std::sync::Arc::new(|e| mare_protocol::headless::is_public(e).then_some(true)),
-        );
+        let mut cursor =
+            h.kernel.open_cursor(std::sync::Arc::new(|e| mare_protocol::headless::is_public(e).then_some(true)));
         let res = h.prompt("go", json!({})).await.unwrap();
         assert!(res["error"].is_null(), "{res}");
-        assert!(failure.borrow().is_none(), "{:?}", *failure.borrow());
-        let (mut start, mut end) = (None, None);
-        while let Ok(ev) = rx.try_recv() {
-            if ev.event.name == "agent/start" {
-                start = Some(ev.event.payload);
-            } else if ev.event.name == "agent/end" {
-                end = Some(ev.event.payload);
-            }
-        }
+        let events = drain_cursor_no_loss(&mut cursor);
+        let start = events.iter().find(|ev| ev.name == "agent/start").map(|ev| ev.payload.clone());
+        let end = events.iter().find(|ev| ev.name == "agent/end").map(|ev| ev.payload.clone());
         let start = start.expect("missing agent/start");
         let end = end.expect("missing agent/end");
         mare_protocol::events::validate_builtin("agent/start", &start).unwrap();

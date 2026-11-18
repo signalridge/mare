@@ -29,7 +29,7 @@ async fn tap_inner() {
     k.emit("agent/notice", mlua::MultiValue::new()).await;
     let k2 = k.clone();
     let done = tokio::task::spawn_local(async move { k2.emit("agent/turn-end", mlua::MultiValue::new()).await });
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    tokio::task::yield_now().await;
     assert!(!done.is_finished(), "the producer waits while the fixed cursor holds the log full");
     assert!(hcursor.try_recv().is_some());
     done.await.unwrap();
@@ -44,15 +44,18 @@ async fn a_filtered_tap_gets_only_the_events_it_wants() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let k = kernel();
-            let (tx, mut only) = tokio::sync::mpsc::channel(8);
-            k.add_tap_filtered(tx, |e| e == "status/changed");
-            let (tx, mut all) = tokio::sync::mpsc::channel(8);
-            k.add_tap(tx);
+            let mut only = k.open_cursor(std::sync::Arc::new(|e| (e == "status/changed").then_some(true)));
+            let mut all = k.open_cursor(std::sync::Arc::new(|_| Some(true)));
             for ev in ["agent/turn-end", "status/changed", "ui/notify"] {
                 k.emit(ev, mlua::MultiValue::new()).await;
             }
-            let names = |rx: &mut tokio::sync::mpsc::Receiver<mare_kernel::TapEvent>| {
-                std::iter::from_fn(|| rx.try_recv().ok()).map(|ev| ev.name).collect::<Vec<_>>()
+            let names = |c: &mut mare_kernel::EventCursor| {
+                std::iter::from_fn(|| c.try_recv().ok().flatten())
+                    .filter_map(|rec| match rec {
+                        mare_kernel::CursorRecord::Event { event, selected } if selected => Some(event.name),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
             };
             assert_eq!(names(&mut only), ["status/changed"]);
             assert_eq!(names(&mut all), ["agent/turn-end", "status/changed", "ui/notify"]);
@@ -80,10 +83,8 @@ async fn provider_hooks_remain_internal_even_for_unfiltered_taps() {
                 .unwrap();
             k.set_defs(vec![def]);
             k.start().await.unwrap();
-            let (tx, mut all) = tokio::sync::mpsc::channel(16);
-            k.add_tap(tx);
-            let (tx, mut filtered) = tokio::sync::mpsc::channel(16);
-            k.add_tap_filtered(tx, |_| true);
+            let mut all = k.open_cursor(std::sync::Arc::new(|_| Some(true)));
+            let mut filtered = k.open_cursor(std::sync::Arc::new(|_| Some(true)));
             let lua = k.lua();
             let wire: mlua::Value =
                 lua.load(r#"return {headers = {authorization = "synthetic-secret"}}"#).eval().unwrap();
@@ -94,8 +95,13 @@ async fn provider_hooks_remain_internal_even_for_unfiltered_taps() {
             k.emit("provider/event", mlua::MultiValue::from_vec(vec![wire])).await;
             assert!(lua.globals().get::<mlua::Table>("mare").unwrap().get::<bool>("_provider_event").unwrap());
             k.emit("status/changed", mlua::MultiValue::new()).await;
-            for rx in [&mut all, &mut filtered] {
-                let events = std::iter::from_fn(|| rx.try_recv().ok()).map(|e| e.name).collect::<Vec<_>>();
+            for c in [&mut all, &mut filtered] {
+                let events = std::iter::from_fn(|| c.try_recv().ok().flatten())
+                    .filter_map(|rec| match rec {
+                        mare_kernel::CursorRecord::Event { event, selected } if selected => Some(event.name),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>();
                 assert_eq!(events, ["status/changed"]);
             }
         })
@@ -145,14 +151,12 @@ async fn reliable_tap_captures_the_filter_at_admission() {
             let k = kernel();
             let selected = std::sync::Arc::new(AtomicBool::new(true));
             let filter = selected.clone();
-            let (tx, mut rx) = tokio::sync::mpsc::channel(4);
-            let _failure =
-                k.add_reliable_tap(tx, 4096, 4096, std::sync::Arc::new(move |_| Some(filter.load(Ordering::SeqCst))));
+            let mut cursor = k.open_cursor(std::sync::Arc::new(move |_| Some(filter.load(Ordering::SeqCst))));
             k.emit_json("test/event", serde_json::json!({"n": 1})).await;
             selected.store(false, Ordering::SeqCst);
             k.emit_json("test/event", serde_json::json!({"n": 2})).await;
-            assert!(rx.recv().await.unwrap().selected);
-            assert!(!rx.recv().await.unwrap().selected);
+            assert!(matches!(cursor.recv().await.unwrap(), mare_kernel::CursorRecord::Event { selected: true, .. }));
+            assert!(matches!(cursor.recv().await.unwrap(), mare_kernel::CursorRecord::Event { selected: false, .. }));
         })
         .await;
 }
@@ -172,19 +176,20 @@ async fn headless_tap_flushes_trailing_dropped_and_respects_event_max_bytes() {
             k.emit_json("best-effort", serde_json::json!({"n": 1})).await;
             k.emit_json("best-effort", serde_json::json!({"n": 2})).await;
             let first = rx.recv().await.unwrap();
-            assert!(matches!(first.record, mare_kernel::HeadlessRecord::Event(_)));
+            let mare_kernel::HeadlessRecord::Event(first_ev) = first.record else { panic!("expected event") };
             tap.flush_lagged().await.unwrap();
             let marker = rx.recv().await.unwrap();
             let mare_kernel::HeadlessRecord::Dropped { count } = marker.record else { panic!("expected dropped") };
             assert_eq!(count, 1);
 
             let too_large = "x".repeat(mare_kernel::EVENT_MAX_BYTES + 1);
-            let err = k
-                .try_emit_json("agent/turn-end", serde_json::json!({"text": too_large}))
-                .await
-                .expect_err("event over 1 MiB must be refused");
-            assert!(err.to_string().contains("event_too_large"), "{err}");
-            assert!(rx.try_recv().is_none());
+            k.emit_json("agent/turn-end", serde_json::json!({"text": too_large})).await;
+            let drop_marker = rx.try_recv().expect("oversized event must record Dropped");
+            assert!(matches!(drop_marker.record, mare_kernel::HeadlessRecord::Dropped { count: 1 }));
+            k.emit_json("agent/turn-end", serde_json::json!({"text": "ok"})).await;
+            let next = rx.try_recv().expect("healthy event after oversized");
+            let mare_kernel::HeadlessRecord::Event(next_ev) = next.record else { panic!("expected event") };
+            assert_eq!(next_ev.seq, first_ev.seq + 1, "oversized event must consume no seq");
         })
         .await;
 }
@@ -263,20 +268,30 @@ fn seq_is_per_session_contiguous_and_shared_by_every_cursor() {
     }
 
     let mut peer_events = Vec::new();
+    let mut peer_loss_markers = Vec::new();
     while peer_events.len() < 2 {
         let mut line = String::new();
         peer_reader.read_line(&mut line).unwrap();
         let v: Value = serde_json::from_str(&line).unwrap();
-        if v.get("method").and_then(Value::as_str) == Some("event") {
-            peer_events.push(v["params"].clone());
+        match v.get("method").and_then(Value::as_str) {
+            Some("event") => peer_events.push(v["params"].clone()),
+            Some("lagged" | "dropped") => peer_loss_markers.push(v),
+            _ => {}
         }
     }
 
     let p_start = rpc.events.iter().find(|e| e["type"] == "agent/start").unwrap().clone();
+    let p_stream = rpc.events.iter().find(|e| e["type"] == "agent/stream").unwrap().clone();
     let p_end = rpc.events.iter().find(|e| e["type"] == "agent/end").unwrap().clone();
     assert!(p_start["session_id"].is_string(), "expected snake_case session_id: {p_start}");
     assert!(p_start["session_epoch"].is_string(), "expected session_epoch: {p_start}");
     assert!(p_start["turn_id"].is_string(), "expected snake_case turn_id: {p_start}");
+    assert!(p_start.get("ignorable").is_none(), "required event must omit ignorable: {p_start}");
+    assert_eq!(
+        p_stream.get("ignorable"),
+        Some(&json!(true)),
+        "lossy ignorable event must carry ignorable=true: {p_stream}"
+    );
 
     let epoch_1 = p_start["session_epoch"].as_str().unwrap().to_string();
     let seqs: Vec<u64> =
@@ -291,6 +306,14 @@ fn seq_is_per_session_contiguous_and_shared_by_every_cursor() {
     assert_eq!(
         peer_events[1]["seq"], p_end["seq"],
         "filtered peer must share seq with primary: peer={peer_events:?} end={p_end}"
+    );
+    assert!(
+        peer_events[1]["seq"].as_u64().unwrap() > peer_events[0]["seq"].as_u64().unwrap() + 1,
+        "filtered peer sees seq gap across filtered events: {peer_events:?}"
+    );
+    assert!(
+        peer_loss_markers.is_empty(),
+        "filtered gaps must not produce lagged/dropped markers: {peer_loss_markers:?}"
     );
 
     rpc.events.clear();
@@ -319,6 +342,8 @@ async fn oversized_or_unencodable_events_are_refused_without_a_seq_gap() {
         std::fs::write(
             env2.home.path().join("config/plugins/refusal_probe.lua"),
             r#"return { name = "refusal_probe", inject = { "bus" }, apply = function(ctx)
+                mare._inproc_notices = 0
+                ctx:on("agent/notice", function() mare._inproc_notices = mare._inproc_notices + 1 end)
                 mare._probe_emit = function(name, val)
                     return pcall(function() ctx.bus:emit(name, val) end)
                 end
@@ -337,6 +362,7 @@ async fn oversized_or_unencodable_events_are_refused_without_a_seq_gap() {
             .unwrap();
         assert!(ok0);
 
+        // Oversized (> 1 MiB) and unencodable events never throw to emitter and still run in-process listeners.
         let (ok1, err1): (bool, String) = h2
             .kernel
             .lua()
@@ -344,8 +370,7 @@ async fn oversized_or_unencodable_events_are_refused_without_a_seq_gap() {
             .eval_async()
             .await
             .unwrap();
-        assert!(!ok1, "oversized event (> 1 MiB) must be refused to emitter, got ok");
-        assert!(err1.contains("event_too_large") || err1.contains("1048576"), "{err1}");
+        assert!(ok1, "oversized event must never throw to emitter: {err1}");
 
         let (ok2, err2): (bool, String) = h2
             .kernel
@@ -354,8 +379,7 @@ async fn oversized_or_unencodable_events_are_refused_without_a_seq_gap() {
             .eval_async()
             .await
             .unwrap();
-        assert!(!ok2, "unencodable event must be refused to emitter, got ok");
-        assert!(!err2.is_empty());
+        assert!(ok2, "unencodable event must never throw to emitter: {err2}");
 
         let (ok3, _): (bool, String) = h2
             .kernel
@@ -366,9 +390,16 @@ async fn oversized_or_unencodable_events_are_refused_without_a_seq_gap() {
             .unwrap();
         assert!(ok3);
 
+        let inproc: i64 = h2.kernel.lua().load("return mare._inproc_notices").eval().unwrap();
+        assert_eq!(inproc, 4, "in-process listeners must still run for every emitted event");
+
         let mare_kernel::CursorRecord::Event { event: first, .. } = cursor.try_recv().unwrap().unwrap() else {
             panic!("expected first notice")
         };
+        let mare_kernel::CursorRecord::Dropped { count: dropped } = cursor.try_recv().unwrap().unwrap() else {
+            panic!("expected Dropped {{ count: 2 }} for refused events")
+        };
+        assert_eq!(dropped, 2);
         let mare_kernel::CursorRecord::Event { event: second, .. } = cursor.try_recv().unwrap().unwrap() else {
             panic!("expected second notice")
         };
@@ -443,4 +474,173 @@ async fn evicted_cursor_gets_lagged_with_seq_range() {
             assert!(matches!(e5, mare_kernel::CursorRecord::Event { event, .. } if event.seq == 5));
         })
         .await;
+}
+
+fn crc32_ieee(bytes: &[u8]) -> u32 {
+    let mut crc = 0xffff_ffffu32;
+    for &b in bytes {
+        crc ^= u32::from(b);
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 { (crc >> 1) ^ 0xedb8_8320 } else { crc >> 1 };
+        }
+    }
+    !crc
+}
+
+fn push_png_chunk(out: &mut Vec<u8>, tag: &[u8; 4], data: &[u8]) {
+    out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    out.extend_from_slice(tag);
+    out.extend_from_slice(data);
+    let mut check = Vec::with_capacity(4 + data.len());
+    check.extend_from_slice(tag);
+    check.extend_from_slice(data);
+    out.extend_from_slice(&crc32_ieee(&check).to_be_bytes());
+}
+
+fn build_large_png(width: u32, height: u32, min_disk_bytes: usize) -> Vec<u8> {
+    // Build a valid RGBA PNG using uncompressed zlib stored blocks so `mare.image.load` decodes it cleanly.
+    let stride = 1 + (width as usize) * 3;
+    let mut raw = Vec::with_capacity(stride * (height as usize));
+    let mut state = 0x1234_5678_9abc_def0u64;
+    for _y in 0..height {
+        raw.push(0); // filter: None
+        for _x in 0..width {
+            for _ in 0..3 {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                raw.push((state & 0xff) as u8);
+            }
+        }
+    }
+    let mut zlib = vec![0x78, 0x01]; // CMF/FLG
+    let mut s1: u32 = 1;
+    let mut s2: u32 = 0;
+    for &b in &raw {
+        s1 = (s1 + u32::from(b)) % 65521;
+        s2 = (s2 + s1) % 65521;
+    }
+    for (idx, chunk) in raw.chunks(65535).enumerate() {
+        let is_last = (idx + 1) * 65535 >= raw.len();
+        zlib.push(u8::from(is_last));
+        let len = chunk.len() as u16;
+        zlib.extend_from_slice(&len.to_le_bytes());
+        zlib.extend_from_slice(&(!len).to_le_bytes());
+        zlib.extend_from_slice(chunk);
+    }
+    zlib.extend_from_slice(&((s2 << 16) | s1).to_be_bytes());
+
+    let mut png = vec![137, 80, 78, 71, 13, 10, 26, 10];
+    let mut ihdr = Vec::with_capacity(13);
+    ihdr.extend_from_slice(&width.to_be_bytes());
+    ihdr.extend_from_slice(&height.to_be_bytes());
+    ihdr.extend_from_slice(&[8, 2, 0, 0, 0]); // 8-bit RGB
+    push_png_chunk(&mut png, b"IHDR", &ihdr);
+    push_png_chunk(&mut png, b"IDAT", &zlib);
+    if png.len() + 12 < min_disk_bytes {
+        let pad_len = min_disk_bytes - png.len() - 12;
+        let mut text = Vec::with_capacity(pad_len.max(8));
+        text.extend_from_slice(b"pad\0");
+        text.resize(text.len() + pad_len.saturating_sub(4), b'A');
+        push_png_chunk(&mut png, b"tEXt", &text);
+    }
+    push_png_chunk(&mut png, b"IEND", &[]);
+    png
+}
+
+#[tokio::test]
+async fn large_png_read_turn_succeeds_with_and_without_stream_consumers() {
+    crate::common::local(async {
+        let png = build_large_png(650, 650, 1_520_000);
+        assert!(png.len() >= 1_500_000, "disk PNG must be >= 1.5MB ({})", png.len());
+
+        // 1. Without any external stream consumer: turn must succeed without event_too_large.
+        {
+            let env = crate::common::TestEnv::new().await;
+            std::fs::write(env.cwd.join("shot.png"), &png).unwrap();
+            let script = serde_json::json!([
+                { "tool_calls": [{ "name": "read", "arguments": { "path": "shot.png" } }] },
+                { "text": "seen" }
+            ]);
+            let h = env.host().faux(script).no_session().build().await;
+            let res = h.prompt("inspect image", serde_json::json!({})).await.unwrap();
+            assert!(res["error"].is_null(), "turn without consumers must succeed: {res}");
+            assert_eq!(res["text"], "seen", "{res}");
+            h.shutdown().await;
+        }
+
+        // 2. With an external stream consumer subscribed to public events: turn succeeds and consumer gets `dropped`.
+        {
+            let env = crate::common::TestEnv::new().await;
+            std::fs::write(env.cwd.join("shot.png"), &png).unwrap();
+            let script = serde_json::json!([
+                { "tool_calls": [{ "name": "read", "arguments": { "path": "shot.png" } }] },
+                { "text": "seen" }
+            ]);
+            let h = env.host().faux(script).no_session().build().await;
+            let mut cursor =
+                h.kernel.open_cursor(std::sync::Arc::new(|name| Some(mare_protocol::headless::is_public(name))));
+            let res = h.prompt("inspect image", serde_json::json!({})).await.unwrap();
+            assert!(res["error"].is_null(), "turn with consumer must succeed: {res}");
+            assert_eq!(res["text"], "seen", "{res}");
+
+            let mut drops = 0u64;
+            let mut seqs = Vec::new();
+            let mut saw_tool_result = false;
+            while let Ok(Some(rec)) = cursor.try_recv() {
+                match rec {
+                    mare_kernel::CursorRecord::Dropped { count } => drops += count,
+                    mare_kernel::CursorRecord::Event { event, selected } => {
+                        seqs.push(event.seq);
+                        if selected && event.name == "agent/tool-result" {
+                            saw_tool_result = true;
+                        }
+                    }
+                    mare_kernel::CursorRecord::Lagged { .. } => {}
+                }
+            }
+            assert!(!saw_tool_result, "oversized >1MiB tool-result must not enter the log");
+            assert!(drops >= 1, "oversized public event must emit Dropped to subscribed consumer");
+            assert!(seqs.windows(2).all(|w| w[1] == w[0] + 1), "refused events must leave no seq gap: {seqs:?}");
+            h.shutdown().await;
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn session_switch_rotates_epoch_once_even_with_unfiltered_cursor() {
+    crate::common::local(async {
+        let env = crate::common::TestEnv::new().await;
+        let script = serde_json::json!([{ "text": "ok" }]);
+        let h = env.host().faux(script).build().await;
+        let mut cursor = h.kernel.open_cursor(std::sync::Arc::new(|_| Some(true)));
+
+        let _ = h.call_service("session", "new", mlua::MultiValue::new()).await.unwrap();
+        let res = h.prompt("after new", serde_json::json!({})).await.unwrap();
+        assert!(res["error"].is_null(), "{res}");
+
+        let mut changed_epoch = None;
+        let mut end_epoch = None;
+        let mut epochs = Vec::new();
+        while let Ok(Some(rec)) = cursor.try_recv() {
+            if let mare_kernel::CursorRecord::Event { event, .. } = rec {
+                epochs.push((event.name.clone(), event.session_epoch.clone(), event.seq));
+                if event.name == "session/changed" {
+                    changed_epoch = Some(event.session_epoch.clone());
+                    assert_eq!(event.seq, 1, "session/changed must start at seq 1: {epochs:?}");
+                }
+                if event.name == "agent/end" {
+                    end_epoch = Some(event.session_epoch);
+                }
+            }
+        }
+        assert!(changed_epoch.is_some(), "missing session/changed: {epochs:?}");
+        assert_eq!(
+            changed_epoch, end_epoch,
+            "session/changed and following agent/* events must share one epoch (no double rotation): {epochs:?}"
+        );
+        h.shutdown().await;
+    })
+    .await;
 }

@@ -4,15 +4,15 @@
 //! `SESSION_LOG_MAX_BYTES` encoded bytes), encoded to JSON once at admission and assigned a
 //! contiguous `seq` starting at 1 per `(session_id, session_epoch)`.
 //!
-//! Wire consumers (RPC, headless, ACP, and kernel taps) read by cursor without duplicating logs:
+//! Wire consumers (RPC, headless, ACP, and kernel cursors) read by cursor without duplicating logs:
 //! - Ordinary cursors receive `Lagged { from_seq, to_seq }` if evicted before reading.
 //! - Fixed cursors (`headless`) pin the ring tail: `Required` events wait up to
 //!   `TAP_BLOCK_LIMIT` before failing only that lagging stream; `Lossy` events never wait,
 //!   updating `retain` latest state or counting `Dropped { count }` for later delivery.
+//! - Oversized (`> EVENT_MAX_BYTES`) or unencodable events never enter the log, take no `seq`,
+//!   record `Dropped { count }` on matching external consumers, and never throw to the emitter.
 
-use std::collections::{HashMap, VecDeque};
-use std::io::Write;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -20,7 +20,7 @@ use mare_protocol::event_registry::{self, EventDelivery};
 use mare_protocol::{EventParams, headless};
 use mlua::MultiValue;
 use serde_json::Value;
-use tokio::sync::{Notify, mpsc, watch};
+use tokio::sync::{Notify, watch};
 
 use crate::Kernel;
 use crate::dispatch::runtime_fields::project_tap_arg;
@@ -36,9 +36,6 @@ pub const EVENT_MAX_BYTES: usize = 1024 * 1024;
 
 /// Default maximum time a `required` event waits when a fixed-cursor consumer holds the log full.
 pub const TAP_BLOCK_LIMIT: Duration = Duration::from_secs(5);
-
-/// Channel capacity exported for legacy tap channels (`peer`, `acp`, `testkit`).
-pub const TAP_CAPACITY: usize = SESSION_LOG_CAPACITY;
 
 /// Configurable bounds for a session event log (production uses the module defaults).
 #[derive(Clone, Copy, Debug)]
@@ -60,7 +57,7 @@ impl Default for EventLogLimits {
     }
 }
 
-/// An admitted event stored in the session log with its unified envelope metadata.
+/// An admitted event materialized for a cursor with both its pre-encoded wire JSON and payload.
 #[derive(Clone, Debug)]
 pub struct TapEvent {
     pub name: String,
@@ -70,6 +67,8 @@ pub struct TapEvent {
     pub seq: u64,
     pub turn_id: Option<String>,
     pub ignorable: bool,
+    /// Serialized [`EventParams`] JSON encoded once at admission.
+    pub wire_json: Arc<str>,
 }
 
 impl TapEvent {
@@ -85,13 +84,6 @@ impl TapEvent {
             data: self.payload.clone(),
         }
     }
-}
-
-/// What a subscriber filter selects for a non-fixed cursor.
-#[derive(Clone, Debug)]
-pub struct ReliableEvent {
-    pub event: TapEvent,
-    pub selected: bool,
 }
 
 /// Headless filter decision: whether an event is emitted (`selected`) and whether delivery is
@@ -116,6 +108,18 @@ pub struct HeadlessEvent {
     pub selected: bool,
 }
 
+impl From<CursorRecord> for HeadlessEvent {
+    fn from(rec: CursorRecord) -> Self {
+        match rec {
+            CursorRecord::Event { event, selected } => Self { record: HeadlessRecord::Event(event), selected },
+            CursorRecord::Lagged { from_seq, to_seq } => {
+                Self { record: HeadlessRecord::Lagged { from_seq, to_seq }, selected: true }
+            }
+            CursorRecord::Dropped { count } => Self { record: HeadlessRecord::Dropped { count }, selected: true },
+        }
+    }
+}
+
 /// A record read from an ordinary event log cursor.
 #[derive(Clone, Debug)]
 pub enum CursorRecord {
@@ -124,14 +128,11 @@ pub enum CursorRecord {
     Dropped { count: u64 },
 }
 
-pub type TapFilter = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 pub type ReliableFilter = Arc<dyn Fn(&str) -> Option<bool> + Send + Sync>;
 pub type HeadlessFilter = Arc<dyn Fn(&str) -> Option<HeadlessSelection> + Send + Sync>;
 
 #[derive(Clone)]
-pub(crate) enum ConsumerFilter {
-    All,
-    Bool(TapFilter),
+enum ConsumerFilter {
     Reliable(ReliableFilter),
     Headless(HeadlessFilter),
 }
@@ -139,34 +140,46 @@ pub(crate) enum ConsumerFilter {
 impl ConsumerFilter {
     fn select(&self, event: &str) -> Option<(bool, Option<bool>)> {
         match self {
-            Self::All => Some((true, None)),
-            Self::Bool(f) => f(event).then_some((true, None)),
             Self::Reliable(f) => f(event).map(|selected| (selected, None)),
             Self::Headless(f) => f(event).map(|sel| (sel.selected, Some(sel.required))),
         }
     }
-
-    fn is_dynamic(&self) -> bool {
-        matches!(self, Self::Bool(_) | Self::Reliable(_) | Self::Headless(_))
-    }
-}
-
-enum DeliverySink {
-    Cursor,
-    Plain(mpsc::Sender<TapEvent>),
-    Reliable(mpsc::Sender<ReliableEvent>),
 }
 
 struct LogEntry {
     offset: u64,
-    event: TapEvent,
-    encoded_bytes: usize,
+    name: String,
+    session_id: Option<String>,
+    session_epoch: String,
+    seq: u64,
+    turn_id: Option<String>,
+    ignorable: bool,
+    wire_json: Arc<str>,
+}
+
+impl LogEntry {
+    fn encoded_bytes(&self) -> usize {
+        self.wire_json.len()
+    }
+
+    fn to_tap_event(&self) -> TapEvent {
+        let payload = serde_json::from_str::<EventParams>(&self.wire_json).map(|e| e.data).unwrap_or(Value::Null);
+        TapEvent {
+            name: self.name.clone(),
+            payload,
+            session_id: self.session_id.clone(),
+            session_epoch: self.session_epoch.clone(),
+            seq: self.seq,
+            turn_id: self.turn_id.clone(),
+            ignorable: self.ignorable,
+            wire_json: Arc::clone(&self.wire_json),
+        }
+    }
 }
 
 struct PendingRetained {
     name: String,
     payload: Value,
-    session_id: Option<String>,
     session_epoch: String,
     turn_id: Option<String>,
     ignorable: bool,
@@ -186,7 +199,6 @@ struct ConsumerSlot {
     error: Option<String>,
     failure_tx: watch::Sender<Option<String>>,
     filter: ConsumerFilter,
-    sink: DeliverySink,
     wake: Arc<Notify>,
 }
 
@@ -197,6 +209,26 @@ impl ConsumerSlot {
             self.error = Some(reason.clone());
             self.failure_tx.send_replace(Some(reason));
             self.wake.notify_waiters();
+        }
+    }
+
+    fn record_drop(&mut self, at_offset: u64) {
+        if self.dropped == 0 {
+            self.dropped_at_offset = at_offset;
+        }
+        self.dropped = self.dropped.saturating_add(1);
+        if !self.fixed {
+            self.wake.notify_waiters();
+        }
+    }
+
+    fn take_pending_drop(&mut self) -> Option<CursorRecord> {
+        if self.dropped > 0 && self.next_offset >= self.dropped_at_offset {
+            let count = self.dropped;
+            self.dropped = 0;
+            Some(CursorRecord::Dropped { count })
+        } else {
+            None
         }
     }
 }
@@ -241,20 +273,7 @@ impl Default for EventLogState {
     }
 }
 
-struct ByteCounter(usize);
-
-impl Write for ByteCounter {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0 += buf.len();
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-fn measure_wire_bytes(
+fn encode_wire_event(
     kind: &str,
     session_id: Option<&str>,
     session_epoch: &str,
@@ -262,35 +281,37 @@ fn measure_wire_bytes(
     turn_id: Option<&str>,
     ignorable: bool,
     data: &Value,
-) -> Result<usize, String> {
-    let mut counter = ByteCounter(0);
-    let write_str = |c: &mut ByteCounter, v: &str| {
-        serde_json::to_writer(c, v).map_err(|e| format!("JSON serialization failed: {e}"))
+) -> Result<Arc<str>, String> {
+    let mut buf = Vec::with_capacity(128);
+    let write_field = |buf: &mut Vec<u8>, key: &str, val: &str| -> Result<(), serde_json::Error> {
+        buf.extend_from_slice(key.as_bytes());
+        serde_json::to_writer(buf, val)
     };
-    // Exact byte count of `EventParams` serialization (`{"type":...,"data":...}`).
-    counter.0 += 8; // {"type":
-    write_str(&mut counter, kind)?;
-    if let Some(sid) = session_id {
-        counter.0 += 14; // ,"session_id":
-        write_str(&mut counter, sid)?;
-    }
-    counter.0 += 17; // ,"session_epoch":
-    write_str(&mut counter, session_epoch)?;
-    counter.0 += 7 + seq.max(1).ilog10() as usize + 1; // ,"seq":N
-    if let Some(tid) = turn_id {
-        counter.0 += 11; // ,"turn_id":
-        write_str(&mut counter, tid)?;
-    }
-    if ignorable {
-        counter.0 += 17; // ,"ignorable":true
-    }
-    counter.0 += 8; // ,"data":
-    serde_json::to_writer(&mut counter, data).map_err(|e| format!("JSON serialization failed: {e}"))?;
-    counter.0 += 1; // }
-    Ok(counter.0)
+    (|| -> Result<(), serde_json::Error> {
+        buf.push(b'{');
+        write_field(&mut buf, "\"type\":", kind)?;
+        if let Some(id) = session_id {
+            write_field(&mut buf, ",\"session_id\":", id)?;
+        }
+        write_field(&mut buf, ",\"session_epoch\":", session_epoch)?;
+        buf.extend_from_slice(format!(",\"seq\":{seq}").as_bytes());
+        if let Some(tid) = turn_id {
+            write_field(&mut buf, ",\"turn_id\":", tid)?;
+        }
+        if ignorable {
+            buf.extend_from_slice(b",\"ignorable\":true");
+        }
+        buf.extend_from_slice(b",\"data\":");
+        serde_json::to_writer(&mut buf, data)?;
+        buf.push(b'}');
+        Ok(())
+    })()
+    .map_err(|e| format!("JSON serialization failed: {e}"))?;
+    let json = String::from_utf8(buf).map_err(|e| format!("UTF-8 serialization failed: {e}"))?;
+    Ok(Arc::<str>::from(json))
 }
 
-/// Shared bounded per-session event log backing all stream cursors and legacy tap sinks.
+/// Shared bounded per-session event log backing all wire stream cursors.
 #[derive(Clone)]
 pub struct EventLog {
     inner: Arc<EventLogInner>,
@@ -300,7 +321,6 @@ struct EventLogInner {
     state: Mutex<EventLogState>,
     required_gate: tokio::sync::Mutex<()>,
     space_wake: Arc<Notify>,
-    dropped_epoch_seq: AtomicU64,
 }
 
 impl Default for EventLog {
@@ -320,7 +340,6 @@ impl EventLog {
                 state: Mutex::new(EventLogState { limits, ..EventLogState::default() }),
                 required_gate: tokio::sync::Mutex::new(()),
                 space_wake: Arc::new(Notify::new()),
-                dropped_epoch_seq: AtomicU64::new(0),
             }),
         }
     }
@@ -344,12 +363,21 @@ impl EventLog {
         self.lock().public_extra = extra;
     }
 
-    /// Update the active session id, rotating `session_epoch` and restarting `seq` at 1 if changed.
+    /// Initialize or update session identity at startup (`#1` reused if log is still empty at seq 1).
     pub fn set_session(&self, session_id: Option<String>) {
         let mut st = self.lock();
-        if st.session_id != session_id {
+        if st.entries.is_empty() && st.next_seq == 1 {
+            st.session_id = session_id;
+            st.session_epoch = format!("{}#{}", st.session_id.as_deref().unwrap_or(""), st.epoch_counter);
+        } else if st.session_id != session_id {
             rotate_epoch(&mut st, session_id);
         }
+    }
+
+    /// Unconditionally rotate `session_epoch` and reset `seq` to 1 on session create/load/switch.
+    pub fn switch_session(&self, session_id: Option<String>) {
+        let mut st = self.lock();
+        rotate_epoch(&mut st, session_id);
     }
 
     pub fn session_identity(&self) -> (Option<String>, String) {
@@ -375,50 +403,25 @@ impl EventLog {
 
     pub fn taps_dynamic(&self) -> bool {
         let st = self.lock();
-        st.consumers.iter().any(|c| c.alive && c.filter.is_dynamic())
+        st.consumers.iter().any(|c| c.alive)
     }
 
     /// Open an ordinary (`fixed = false`) cursor starting at the current log tail.
     pub fn open_cursor(&self, wants: ReliableFilter) -> EventCursor {
-        let (cursor, _) = self.register_cursor(false, ConsumerFilter::Reliable(wants), DeliverySink::Cursor);
+        let (cursor, _) = self.register_cursor(false, ConsumerFilter::Reliable(wants));
         cursor
     }
 
     /// Open a fixed-cursor (`fixed = true`) headless stream starting at the current log tail.
     pub fn open_headless_cursor(&self, wants: HeadlessFilter) -> (HeadlessTapHandle, HeadlessCursor) {
-        let (cursor, failure) = self.register_cursor(true, ConsumerFilter::Headless(wants), DeliverySink::Cursor);
+        let (cursor, failure) = self.register_cursor(true, ConsumerFilter::Headless(wants));
         let id = cursor.id;
         let handle = HeadlessTapHandle { failure, log: self.clone(), consumer_id: id };
         let hcursor = HeadlessCursor { inner: cursor };
         (handle, hcursor)
     }
 
-    /// Attach a legacy unfiltered plain `mpsc` tap backed by an ordinary cursor.
-    pub fn add_tap(&self, tx: mpsc::Sender<TapEvent>) {
-        self.register_cursor(false, ConsumerFilter::All, DeliverySink::Plain(tx));
-    }
-
-    /// Attach a legacy filtered plain `mpsc` tap backed by an ordinary cursor.
-    pub fn add_tap_filtered(&self, tx: mpsc::Sender<TapEvent>, f: impl Fn(&str) -> bool + Send + Sync + 'static) {
-        self.register_cursor(false, ConsumerFilter::Bool(Arc::new(f)), DeliverySink::Plain(tx));
-    }
-
-    /// Attach a legacy reliable `mpsc` tap backed by an ordinary cursor.
-    pub fn add_reliable_tap(
-        &self,
-        tx: mpsc::Sender<ReliableEvent>,
-        wants: ReliableFilter,
-    ) -> watch::Receiver<Option<String>> {
-        let (_, failure) = self.register_cursor(false, ConsumerFilter::Reliable(wants), DeliverySink::Reliable(tx));
-        failure
-    }
-
-    fn register_cursor(
-        &self,
-        fixed: bool,
-        filter: ConsumerFilter,
-        sink: DeliverySink,
-    ) -> (EventCursor, watch::Receiver<Option<String>>) {
+    fn register_cursor(&self, fixed: bool, filter: ConsumerFilter) -> (EventCursor, watch::Receiver<Option<String>>) {
         let mut st = self.lock();
         let id = st.next_consumer_id;
         st.next_consumer_id += 1;
@@ -427,7 +430,6 @@ impl EventLog {
         let next_offset = st.tail_offset;
         let last_epoch = st.session_epoch.clone();
         let last_seq = st.next_seq.saturating_sub(1);
-        let active = matches!(sink, DeliverySink::Cursor);
         st.consumers.push(ConsumerSlot {
             id,
             fixed,
@@ -441,23 +443,30 @@ impl EventLog {
             error: None,
             failure_tx,
             filter,
-            sink,
             wake: wake.clone(),
         });
         drop(st);
-        let cursor = EventCursor { log: self.clone(), id, wake, failure: failure_rx.clone(), active };
+        let cursor = EventCursor { log: self.clone(), id, wake, failure: failure_rx.clone(), active: true };
         (cursor, failure_rx)
     }
 
-    /// Admit an already-encoded JSON event into the session log.
+    fn record_refusal_drop(&self, event: &str) {
+        let mut st = self.lock();
+        record_drop_for_matching_locked(&mut st, event);
+    }
+
+    /// Admit an already-projected JSON event into the session log.
     ///
-    /// Rejects oversized or non-serializable events before assigning `seq` or changing epoch.
+    /// Oversized or unencodable events never enter the log and take no `seq`: instead every
+    /// matching external stream consumer receives `Dropped { count }`, and `Err` is returned only
+    /// on JSON serialization failure so the kernel can record a diagnostic without throwing to
+    /// the emitter.
     pub async fn admit_json(&self, event: &str, payload: Value) -> Result<(), String> {
         if headless::is_process_only(event) {
             return Ok(());
         }
-        let (required, retain, ignorable, encoded_bytes, max_event_bytes) = {
-            let st = self.lock();
+        let encoded = {
+            let mut st = self.lock();
             let public = headless::is_public_with(event, &st.public_extra);
             let mut filter_wants = false;
             let mut headless_required = false;
@@ -479,61 +488,61 @@ impl EventLog {
             let required = def.map(|d| d.delivery == EventDelivery::Required).unwrap_or(headless_required);
             let retain = def.is_some_and(|d| d.retain);
             let ignorable = def.is_some_and(|d| d.ignorable);
-            let (tentative_sid, tentative_epoch, tentative_seq, tentative_turn) =
-                compute_envelope_fields(&st, event, &payload);
-            let encoded_bytes = measure_wire_bytes(
+            let turn_id = derive_turn_id(&st, event, &payload);
+            let wire_json = match encode_wire_event(
                 event,
-                tentative_sid.as_deref(),
-                &tentative_epoch,
-                tentative_seq,
-                tentative_turn.as_deref(),
+                st.session_id.as_deref(),
+                &st.session_epoch,
+                st.next_seq,
+                turn_id.as_deref(),
                 ignorable,
                 &payload,
-            )?;
-            (required, retain, ignorable, encoded_bytes, st.limits.max_event_bytes)
+            ) {
+                Ok(wire_json) => wire_json,
+                Err(err) => {
+                    record_drop_for_matching_locked(&mut st, event);
+                    return Err(err);
+                }
+            };
+            if wire_json.len() > st.limits.max_event_bytes {
+                record_drop_for_matching_locked(&mut st, event);
+                return Ok(());
+            }
+            (required, retain, ignorable, st.session_epoch.clone(), st.next_seq, wire_json)
         };
-        if encoded_bytes > max_event_bytes {
-            return Err(format!("event_too_large: `{event}` is {encoded_bytes} bytes (max {max_event_bytes})"));
-        }
+        let (required, retain, ignorable, encoded_epoch, encoded_seq, wire_json) = encoded;
 
-        let delivery = if required { EventDelivery::Required } else { EventDelivery::Lossy };
-        if delivery == EventDelivery::Lossy {
-            self.admit_lossy(event, payload, encoded_bytes, retain, ignorable)?;
+        if !required {
+            self.admit_lossy(event, payload, wire_json, retain, ignorable);
             return Ok(());
         }
 
         let _req_guard = self.inner.required_gate.lock().await;
-        self.admit_required(event, payload, encoded_bytes, retain, ignorable).await
+        self.admit_required(event, &payload, wire_json, encoded_epoch, encoded_seq, ignorable).await
     }
 
-    fn admit_lossy(
-        &self,
-        event: &str,
-        payload: Value,
-        encoded_bytes: usize,
-        retain: bool,
-        ignorable: bool,
-    ) -> Result<(), String> {
+    fn admit_lossy(&self, event: &str, payload: Value, wire_json: Arc<str>, retain: bool, ignorable: bool) {
         let mut st = self.lock();
+        let encoded_bytes = wire_json.len();
         let limit_cap = st.limits.capacity;
         let limit_bytes = st.limits.max_bytes;
-        if encoded_bytes > limit_bytes {
-            return Err(format!("event_too_large: `{event}` is {encoded_bytes} bytes (max {limit_bytes})"));
-        }
-        evict_unpinned(&mut st, encoded_bytes, limit_cap, limit_bytes);
-        if has_room(&st, encoded_bytes, limit_cap, limit_bytes) {
-            flush_retained_locked(&mut st, Some(encoded_bytes));
+        // S4: yield ring capacity to waiting Required events rather than stealing slots on wake.
+        if st.pending_required_waiters == 0 && encoded_bytes <= limit_bytes {
+            evict_unpinned(&mut st, encoded_bytes, limit_cap, limit_bytes);
             if has_room(&st, encoded_bytes, limit_cap, limit_bytes) {
-                commit_entry_locked(&mut st, event, payload, encoded_bytes, ignorable);
-                return Ok(());
+                flush_retained_locked(&mut st, Some(encoded_bytes));
+                if has_room(&st, encoded_bytes, limit_cap, limit_bytes) {
+                    commit_entry_locked(&mut st, event, &payload, ignorable, Some(wire_json));
+                    return;
+                }
             }
         }
-        // Full & pinned by an unread fixed-cursor consumer: never wait and never consume `seq`.
-        let (session_id, session_epoch, _, turn_id) = compute_envelope_fields(&st, event, &payload);
+        // Full, pinned, or yielding to Required: never wait and never consume `seq`.
+        let session_epoch = st.session_epoch.clone();
+        let turn_id = derive_turn_id(&st, event, &payload);
         if retain {
             if let Some(existing) = st.pending_retained.iter_mut().find(|r| r.name == event) {
                 existing.payload = payload;
-                existing.session_id = session_id;
                 existing.session_epoch = session_epoch;
                 existing.turn_id = turn_id;
                 existing.ignorable = ignorable;
@@ -542,7 +551,6 @@ impl EventLog {
                 st.pending_retained.push(PendingRetained {
                     name: event.to_string(),
                     payload,
-                    session_id,
                     session_epoch,
                     turn_id,
                     ignorable,
@@ -550,32 +558,17 @@ impl EventLog {
                 });
             }
         } else {
-            let tail = st.tail_offset;
-            for c in &mut st.consumers {
-                if !c.alive {
-                    continue;
-                }
-                if c.filter.select(event).is_some_and(|(selected, _)| selected) {
-                    if c.dropped == 0 {
-                        c.dropped_at_offset = tail;
-                    }
-                    c.dropped = c.dropped.saturating_add(1);
-                    if !c.fixed {
-                        c.wake.notify_waiters();
-                    }
-                }
-            }
+            record_drop_for_matching_locked(&mut st, event);
         }
-        let _ = self.inner.dropped_epoch_seq.fetch_add(1, Ordering::Relaxed);
-        Ok(())
     }
 
     async fn admit_required(
         &self,
         event: &str,
-        payload: Value,
-        encoded_bytes: usize,
-        _retain: bool,
+        payload: &Value,
+        wire_json: Arc<str>,
+        encoded_epoch: String,
+        encoded_seq: u64,
         ignorable: bool,
     ) -> Result<(), String> {
         struct WaiterGuard<'a> {
@@ -593,6 +586,7 @@ impl EventLog {
         let block_limit = self.lock().limits.block_limit;
         let deadline = tokio::time::Instant::now() + block_limit;
         let mut waiter = WaiterGuard { log: self, active: false };
+        let encoded_bytes = wire_json.len();
         loop {
             let notified = self.inner.space_wake.notified();
             {
@@ -600,7 +594,8 @@ impl EventLog {
                 let limit_cap = st.limits.capacity;
                 let limit_bytes = st.limits.max_bytes;
                 if encoded_bytes > limit_bytes {
-                    return Err(format!("event_too_large: `{event}` is {encoded_bytes} bytes (max {limit_bytes})"));
+                    record_drop_for_matching_locked(&mut st, event);
+                    return Ok(());
                 }
                 evict_unpinned(&mut st, encoded_bytes, limit_cap, limit_bytes);
                 if has_room(&st, encoded_bytes, limit_cap, limit_bytes) {
@@ -608,7 +603,8 @@ impl EventLog {
                         st.pending_required_waiters = st.pending_required_waiters.saturating_sub(1);
                         waiter.active = false;
                     }
-                    commit_entry_locked(&mut st, event, payload, encoded_bytes, ignorable);
+                    let pre = (st.session_epoch == encoded_epoch && st.next_seq == encoded_seq).then_some(wire_json);
+                    commit_entry_locked(&mut st, event, payload, ignorable, pre);
                     flush_retained_locked(&mut st, None);
                     return Ok(());
                 }
@@ -617,10 +613,24 @@ impl EventLog {
                         st.pending_required_waiters = st.pending_required_waiters.saturating_sub(1);
                         waiter.active = false;
                     }
-                    fail_blocking_fixed_consumers(&mut st);
+                    // Fail blocking fixed consumers until unpinned eviction frees enough room.
+                    while !has_room(&st, encoded_bytes, limit_cap, limit_bytes) {
+                        evict_unpinned(&mut st, encoded_bytes, limit_cap, limit_bytes);
+                        if has_room(&st, encoded_bytes, limit_cap, limit_bytes)
+                            || !fail_next_blocking_fixed_consumer(&mut st)
+                        {
+                            break;
+                        }
+                    }
                     evict_unpinned(&mut st, encoded_bytes, limit_cap, limit_bytes);
-                    commit_entry_locked(&mut st, event, payload, encoded_bytes, ignorable);
-                    flush_retained_locked(&mut st, None);
+                    if has_room(&st, encoded_bytes, limit_cap, limit_bytes) {
+                        let pre =
+                            (st.session_epoch == encoded_epoch && st.next_seq == encoded_seq).then_some(wire_json);
+                        commit_entry_locked(&mut st, event, payload, ignorable, pre);
+                        flush_retained_locked(&mut st, None);
+                    } else {
+                        record_drop_for_matching_locked(&mut st, event);
+                    }
                     return Ok(());
                 }
                 if !waiter.active {
@@ -649,10 +659,9 @@ impl EventLog {
 
     fn next_for_cursor(&self, consumer_id: u64) -> Result<Option<CursorRecord>, String> {
         let mut st = self.lock();
-        // Flush any pending retained state that now has room cleanly.
         flush_retained_locked(&mut st, None);
         let head_offset = st.entries.front().map_or(st.tail_offset, |e| e.offset);
-        let head_epoch_seq = st.entries.front().map(|e| (e.event.session_epoch.clone(), e.event.seq));
+        let head_epoch_seq = st.entries.front().map(|e| (e.session_epoch.clone(), e.seq));
 
         let idx = match st.consumers.iter().position(|c| c.id == consumer_id) {
             Some(i) => i,
@@ -664,7 +673,7 @@ impl EventLog {
             return Err(err);
         }
 
-        // Check if an ordinary cursor fell behind the evicted ring head.
+        // Ordinary cursor fell behind the evicted ring head -> emit `Lagged { from_seq, to_seq }`.
         if !st.consumers[idx].fixed && st.consumers[idx].next_offset < head_offset {
             let (from_seq, to_seq, new_epoch, new_last_seq) =
                 compute_lag_range(&st, &st.consumers[idx], head_epoch_seq);
@@ -684,11 +693,8 @@ impl EventLog {
             }
         }
 
-        // Check if accumulated unretained drops occurred at or before the current cursor offset.
-        if st.consumers[idx].dropped > 0 && st.consumers[idx].next_offset >= st.consumers[idx].dropped_at_offset {
-            let count = st.consumers[idx].dropped;
-            st.consumers[idx].dropped = 0;
-            return Ok(Some(CursorRecord::Dropped { count }));
+        if let Some(dropped) = st.consumers[idx].take_pending_drop() {
+            return Ok(Some(dropped));
         }
 
         let start_offset = st.consumers[idx].next_offset;
@@ -699,13 +705,13 @@ impl EventLog {
         let mut advanced_fixed = false;
         while scan < st.entries.len() {
             let entry_offset = st.entries[scan].offset;
-            let entry_epoch = st.entries[scan].event.session_epoch.clone();
-            let entry_seq = st.entries[scan].event.seq;
-            let entry_event = st.entries[scan].event.clone();
+            let entry_name = st.entries[scan].name.clone();
+            let entry_epoch = st.entries[scan].session_epoch.clone();
+            let entry_seq = st.entries[scan].seq;
 
             let decision = {
                 let c = &mut st.consumers[idx];
-                let d = pop_decision(c, entry_offset).or_else(|| c.filter.select(&entry_event.name).map(|(s, _)| s));
+                let d = pop_decision(c, entry_offset).or_else(|| c.filter.select(&entry_name).map(|(s, _)| s));
                 c.next_offset = entry_offset + 1;
                 c.last_epoch = entry_epoch;
                 c.last_seq = entry_seq;
@@ -716,21 +722,19 @@ impl EventLog {
             };
 
             if let Some(selected) = decision {
+                let tap_event = st.entries[scan].to_tap_event();
                 if advanced_fixed {
                     flush_retained_locked(&mut st, None);
                     self.inner.space_wake.notify_waiters();
                 }
-                return Ok(Some(CursorRecord::Event { event: entry_event, selected }));
+                return Ok(Some(CursorRecord::Event { event: tap_event, selected }));
             }
-            // Filtered out: if drops were queued at or before the new offset, stop so next poll or now emits Dropped.
-            if st.consumers[idx].dropped > 0 && st.consumers[idx].next_offset >= st.consumers[idx].dropped_at_offset {
-                let count = st.consumers[idx].dropped;
-                st.consumers[idx].dropped = 0;
+            if let Some(dropped) = st.consumers[idx].take_pending_drop() {
                 if advanced_fixed {
                     flush_retained_locked(&mut st, None);
                     self.inner.space_wake.notify_waiters();
                 }
-                return Ok(Some(CursorRecord::Dropped { count }));
+                return Ok(Some(dropped));
             }
             scan += 1;
         }
@@ -739,12 +743,7 @@ impl EventLog {
             flush_retained_locked(&mut st, None);
             self.inner.space_wake.notify_waiters();
         }
-        if st.consumers[idx].dropped > 0 && st.consumers[idx].next_offset >= st.consumers[idx].dropped_at_offset {
-            let count = st.consumers[idx].dropped;
-            st.consumers[idx].dropped = 0;
-            return Ok(Some(CursorRecord::Dropped { count }));
-        }
-        Ok(None)
+        Ok(st.consumers[idx].take_pending_drop())
     }
 
     fn close_cursor(&self, consumer_id: u64) {
@@ -752,10 +751,20 @@ impl EventLog {
         if let Some(pos) = st.consumers.iter().position(|c| c.id == consumer_id) {
             let was_fixed = st.consumers[pos].fixed;
             st.consumers.remove(pos);
+            prune_stale_evicted_epochs(&mut st);
             if was_fixed {
                 flush_retained_locked(&mut st, None);
                 self.inner.space_wake.notify_waiters();
             }
+        }
+    }
+}
+
+fn record_drop_for_matching_locked(st: &mut EventLogState, event: &str) {
+    let tail = st.tail_offset;
+    for c in &mut st.consumers {
+        if c.alive && c.filter.select(event).is_some_and(|(selected, _)| selected) {
+            c.record_drop(tail);
         }
     }
 }
@@ -803,28 +812,12 @@ fn compute_lag_range(
     }
 }
 
-fn compute_envelope_fields(
-    st: &EventLogState,
-    event: &str,
-    payload: &Value,
-) -> (Option<String>, String, u64, Option<String>) {
-    let payload_id = payload.get("id").and_then(Value::as_str).map(str::to_string);
-    let rotates = matches!(event, "session/changed" | "session/new")
-        || (event == "session/start" && payload_id.is_some() && payload_id != st.session_id);
-    let (session_id, session_epoch, seq) = if rotates {
-        let next_sid = payload_id.or_else(|| st.session_id.clone());
-        let next_cnt = st.epoch_counter + 1;
-        let next_ep = format!("{}#{next_cnt}", next_sid.as_deref().unwrap_or(""));
-        (next_sid, next_ep, 1)
-    } else {
-        (st.session_id.clone(), st.session_epoch.clone(), st.next_seq)
-    };
-    let turn_id = payload
+fn derive_turn_id(st: &EventLogState, event: &str, payload: &Value) -> Option<String> {
+    payload
         .get("turn_id")
         .and_then(Value::as_str)
         .map(str::to_string)
-        .or_else(|| (!rotates).then(|| st.active_turn_id.clone()).flatten());
-    (session_id, session_epoch, seq, turn_id)
+        .or_else(|| (event != "agent/start").then(|| st.active_turn_id.clone()).flatten())
 }
 
 fn rotate_epoch(st: &mut EventLogState, next_session_id: Option<String>) {
@@ -834,6 +827,21 @@ fn rotate_epoch(st: &mut EventLogState, next_session_id: Option<String>) {
     st.next_seq = 1;
     st.active_turn_id = None;
     st.pending_retained.clear();
+    prune_stale_evicted_epochs(st);
+}
+
+fn prune_stale_evicted_epochs(st: &mut EventLogState) {
+    let mut keep: HashSet<&str> = HashSet::new();
+    keep.insert(st.session_epoch.as_str());
+    for entry in &st.entries {
+        keep.insert(entry.session_epoch.as_str());
+    }
+    for c in &st.consumers {
+        if c.alive {
+            keep.insert(c.last_epoch.as_str());
+        }
+    }
+    st.last_evicted_seq_by_epoch.retain(|epoch, _| keep.contains(epoch.as_str()));
 }
 
 fn has_room(st: &EventLogState, needed_bytes: usize, limit_cap: usize, limit_bytes: usize) -> bool {
@@ -849,8 +857,8 @@ fn evict_unpinned(st: &mut EventLogState, needed_bytes: usize, limit_cap: usize,
             break;
         }
         let evicted = st.entries.pop_front().expect("checked front");
-        st.total_bytes = st.total_bytes.saturating_sub(evicted.encoded_bytes);
-        st.last_evicted_seq_by_epoch.insert(evicted.event.session_epoch.clone(), evicted.event.seq);
+        st.total_bytes = st.total_bytes.saturating_sub(evicted.encoded_bytes());
+        st.last_evicted_seq_by_epoch.insert(evicted.session_epoch, evicted.seq);
         for c in &mut st.consumers {
             while let Some((off, _)) = c.decisions.front() {
                 if *off <= evicted.offset {
@@ -861,15 +869,19 @@ fn evict_unpinned(st: &mut EventLogState, needed_bytes: usize, limit_cap: usize,
             }
         }
     }
+    prune_stale_evicted_epochs(st);
 }
 
-fn fail_blocking_fixed_consumers(st: &mut EventLogState) {
-    let Some(front_offset) = st.entries.front().map(|e| e.offset) else { return };
+fn fail_next_blocking_fixed_consumer(st: &mut EventLogState) -> bool {
+    let Some(front_offset) = st.entries.front().map(|e| e.offset) else { return false };
+    let mut failed_any = false;
     for c in &mut st.consumers {
         if c.alive && c.fixed && c.next_offset <= front_offset {
             c.fail("event stream timed out waiting for slow consumer".to_string());
+            failed_any = true;
         }
     }
+    failed_any
 }
 
 fn flush_retained_locked(st: &mut EventLogState, reserve_bytes: Option<usize>) {
@@ -880,114 +892,88 @@ fn flush_retained_locked(st: &mut EventLogState, reserve_bytes: Option<usize>) {
     let current_epoch = st.session_epoch.clone();
     let limit_cap = st.limits.capacity;
     let limit_bytes = st.limits.max_bytes;
-    let i = 0;
-    while i < st.pending_retained.len() {
-        if st.pending_retained[i].session_epoch != current_epoch {
-            st.pending_retained.remove(i);
+    let extra_slot = usize::from(reserve_bytes.is_some());
+    while let Some(head) = st.pending_retained.first() {
+        if head.session_epoch != current_epoch {
+            st.pending_retained.remove(0);
             continue;
         }
-        let needed = st.pending_retained[i].encoded_bytes + reserve;
-        let extra_slot = usize::from(reserve_bytes.is_some());
+        let needed = head.encoded_bytes + reserve;
         evict_unpinned(st, needed, limit_cap.saturating_sub(extra_slot), limit_bytes);
         if st.entries.len() + extra_slot < limit_cap && st.total_bytes.saturating_add(needed) <= limit_bytes {
-            let item = st.pending_retained.remove(i);
-            commit_entry_locked(st, &item.name, item.payload, item.encoded_bytes, item.ignorable);
+            let item = st.pending_retained.remove(0);
+            commit_entry_locked(st, &item.name, &item.payload, item.ignorable, None);
         } else {
             break;
         }
     }
 }
 
-fn commit_entry_locked(st: &mut EventLogState, event: &str, payload: Value, encoded_bytes: usize, ignorable: bool) {
-    let payload_id = payload.get("id").and_then(Value::as_str).map(str::to_string);
-    let rotates = matches!(event, "session/changed" | "session/new")
-        || (event == "session/start" && payload_id.is_some() && payload_id != st.session_id);
-    if rotates {
-        rotate_epoch(st, payload_id.or_else(|| st.session_id.clone()));
-    }
+fn commit_entry_locked(
+    st: &mut EventLogState,
+    event: &str,
+    payload: &Value,
+    ignorable: bool,
+    pre_encoded: Option<Arc<str>>,
+) {
     if event == "agent/start" {
         st.active_turn_id = payload.get("turn_id").and_then(Value::as_str).map(str::to_string);
     }
 
     let seq = st.next_seq;
+    let turn_id = derive_turn_id(st, event, payload);
+    let wire_json = match pre_encoded {
+        Some(wire) => wire,
+        None => {
+            match encode_wire_event(
+                event,
+                st.session_id.as_deref(),
+                &st.session_epoch,
+                seq,
+                turn_id.as_deref(),
+                ignorable,
+                payload,
+            ) {
+                Ok(wire) => wire,
+                Err(_) => {
+                    record_drop_for_matching_locked(st, event);
+                    return;
+                }
+            }
+        }
+    };
+
     st.next_seq += 1;
     let offset = st.tail_offset;
     st.tail_offset += 1;
+    if event == "agent/end" {
+        st.active_turn_id = None;
+    }
 
-    let turn_id =
-        payload.get("turn_id").and_then(Value::as_str).map(str::to_string).or_else(|| st.active_turn_id.clone());
-
-    let tap_event = TapEvent {
+    st.total_bytes += wire_json.len();
+    st.entries.push_back(LogEntry {
+        offset,
         name: event.to_string(),
-        payload,
         session_id: st.session_id.clone(),
         session_epoch: st.session_epoch.clone(),
         seq,
         turn_id,
         ignorable,
-    };
+        wire_json,
+    });
 
-    if event == "agent/end" {
-        st.active_turn_id = None;
-    }
-
-    st.total_bytes += encoded_bytes;
-    st.entries.push_back(LogEntry { offset, event: tap_event.clone(), encoded_bytes });
-
-    // Capture admission-time filter decisions & immediately notify/deliver synchronous sinks.
     for c in &mut st.consumers {
         if !c.alive {
             continue;
         }
         let decision = c.filter.select(event).map(|(sel, _)| sel);
-        match &c.sink {
-            DeliverySink::Cursor => {
-                if let Some(sel) = decision {
-                    if c.decisions.len() < st.limits.capacity + 64 {
-                        c.decisions.push_back((offset, Some(sel)));
-                    }
-                    c.wake.notify_waiters();
-                } else if c.decisions.len() < st.limits.capacity + 64 {
-                    c.decisions.push_back((offset, None));
-                }
-            }
-            DeliverySink::Plain(tx) => {
-                if decision == Some(true) {
-                    match tx.try_send(tap_event.clone()) {
-                        Ok(()) => {
-                            c.next_offset = offset + 1;
-                            c.last_epoch = tap_event.session_epoch.clone();
-                            c.last_seq = seq;
-                        }
-                        Err(mpsc::error::TrySendError::Full(_)) => {}
-                        Err(mpsc::error::TrySendError::Closed(_)) => {
-                            c.alive = false;
-                        }
-                    }
-                } else if decision.is_none() && c.next_offset == offset {
-                    c.next_offset = offset + 1;
-                }
-            }
-            DeliverySink::Reliable(tx) => {
-                if let Some(sel) = decision {
-                    match tx.try_send(ReliableEvent { event: tap_event.clone(), selected: sel }) {
-                        Ok(()) => {
-                            c.next_offset = offset + 1;
-                            c.last_epoch = tap_event.session_epoch.clone();
-                            c.last_seq = seq;
-                        }
-                        Err(mpsc::error::TrySendError::Full(_)) => {}
-                        Err(mpsc::error::TrySendError::Closed(_)) => {
-                            c.alive = false;
-                        }
-                    }
-                } else if c.next_offset == offset {
-                    c.next_offset = offset + 1;
-                }
-            }
+        if c.decisions.len() < st.limits.capacity + 64 {
+            c.decisions.push_back((offset, decision));
+        }
+        if decision.is_some() {
+            c.wake.notify_waiters();
         }
     }
-    st.consumers.retain(|c| c.alive || !matches!(c.sink, DeliverySink::Plain(_)));
 }
 
 /// Cursor reading events, `Lagged`, and `Dropped` notifications from the shared `EventLog`.
@@ -1053,31 +1039,11 @@ impl HeadlessCursor {
     }
 
     pub fn try_recv(&mut self) -> Option<HeadlessEvent> {
-        match self.inner.try_recv().ok().flatten()? {
-            CursorRecord::Event { event, selected } => {
-                Some(HeadlessEvent { record: HeadlessRecord::Event(event), selected })
-            }
-            CursorRecord::Lagged { from_seq, to_seq } => {
-                Some(HeadlessEvent { record: HeadlessRecord::Lagged { from_seq, to_seq }, selected: true })
-            }
-            CursorRecord::Dropped { count } => {
-                Some(HeadlessEvent { record: HeadlessRecord::Dropped { count }, selected: true })
-            }
-        }
+        self.inner.try_recv().ok().flatten().map(HeadlessEvent::from)
     }
 
     pub async fn recv(&mut self) -> Option<HeadlessEvent> {
-        match self.inner.recv().await? {
-            CursorRecord::Event { event, selected } => {
-                Some(HeadlessEvent { record: HeadlessRecord::Event(event), selected })
-            }
-            CursorRecord::Lagged { from_seq, to_seq } => {
-                Some(HeadlessEvent { record: HeadlessRecord::Lagged { from_seq, to_seq }, selected: true })
-            }
-            CursorRecord::Dropped { count } => {
-                Some(HeadlessEvent { record: HeadlessRecord::Dropped { count }, selected: true })
-            }
-        }
+        self.inner.recv().await.map(HeadlessEvent::from)
     }
 }
 
@@ -1112,6 +1078,10 @@ impl Kernel {
         self.0.event_log.set_session(session_id);
     }
 
+    pub fn switch_session_identity(&self, session_id: Option<String>) {
+        self.0.event_log.switch_session(session_id);
+    }
+
     pub fn open_cursor(&self, wants: ReliableFilter) -> EventCursor {
         let cursor = self.0.event_log.open_cursor(wants);
         self.taps_changed();
@@ -1122,29 +1092,6 @@ impl Kernel {
         let pair = self.0.event_log.open_headless_cursor(wants);
         self.taps_changed();
         pair
-    }
-
-    pub fn add_tap(&self, tx: mpsc::Sender<TapEvent>) {
-        self.0.event_log.add_tap(tx);
-        self.taps_changed();
-    }
-
-    pub fn add_tap_filtered(&self, tx: mpsc::Sender<TapEvent>, f: impl Fn(&str) -> bool + Send + Sync + 'static) {
-        self.0.event_log.add_tap_filtered(tx, f);
-        self.taps_changed();
-    }
-
-    /// Add a legacy reliable `mpsc` tap (backed by an ordinary cursor on the shared event log).
-    pub fn add_reliable_tap(
-        &self,
-        tx: mpsc::Sender<ReliableEvent>,
-        _max_bytes: usize,
-        _max_item: usize,
-        wants: ReliableFilter,
-    ) -> watch::Receiver<Option<String>> {
-        let rx = self.0.event_log.add_reliable_tap(tx, wants);
-        self.taps_changed();
-        rx
     }
 
     pub(crate) fn tapped(&self, event: &str) -> bool {
@@ -1163,25 +1110,22 @@ impl Kernel {
 
     /// Encode Lua arguments once and admit the event into the bounded session event log.
     ///
-    /// Public events propagate entry refusals (`event_too_large` / JSON encode error) back to the
-    /// emitter (`SPEC §5.8.3`); non-public events observed by unfiltered internal taps record a
-    /// tap problem without aborting internal dispatch.
-    pub(crate) async fn tap_event(&self, event: &str, args: &MultiValue) -> mlua::Result<()> {
-        let (wanted, is_public) = self.0.event_log.tapped_status(event);
-        if !wanted {
-            return Ok(());
+    /// Oversized or unencodable events never enter the log and take no `seq`: instead matching
+    /// external stream consumers record `Dropped`, and errors are never thrown back to the emitter.
+    pub(crate) async fn tap_event(&self, event: &str, args: &MultiValue) {
+        if !self.0.event_log.tapped(event) {
+            return;
         }
-        let res = match project_tap_arg(self.lua(), args) {
-            Ok(payload) => self.0.event_log.admit_json(event, payload).await,
-            Err(e) => Err(e.to_string()),
-        };
-        match res {
-            Ok(()) => Ok(()),
-            Err(err) if is_public => Err(mlua::Error::runtime(err)),
+        let payload = match project_tap_arg(self.lua(), args) {
+            Ok(payload) => payload,
             Err(err) => {
-                self.handler_failed("kernel", &format!("event tap for `{event}`"), None, &err);
-                Ok(())
+                self.0.event_log.record_refusal_drop(event);
+                self.handler_failed("kernel", &format!("event tap for `{event}`"), None, &err.to_string());
+                return;
             }
+        };
+        if let Err(err) = self.0.event_log.admit_json(event, payload).await {
+            self.handler_failed("kernel", &format!("event tap for `{event}`"), None, &err);
         }
     }
 }
@@ -1205,7 +1149,7 @@ mod event_log_tests {
         assert!(kernel.taps_dynamic(), "the bus must recheck a headless filter on each event");
         selected.store(true, Ordering::SeqCst);
         assert!(kernel.tapped("probe/dynamic"));
-        kernel.tap_event("probe/dynamic", &mlua::MultiValue::new()).await.unwrap();
+        kernel.tap_event("probe/dynamic", &mlua::MultiValue::new()).await;
         let event = rx.try_recv().expect("the later event was selected");
         let HeadlessRecord::Event(event) = event.record else { panic!("expected event") };
         assert_eq!(event.name, "probe/dynamic");
@@ -1216,12 +1160,12 @@ mod event_log_tests {
     }
 
     #[tokio::test]
-    async fn single_log_assigns_contiguous_seq_and_rotates_epoch_on_session_change() {
+    async fn single_log_assigns_contiguous_seq_and_rotates_epoch_on_session_switch() {
         let log = EventLog::new();
         let mut all = log.open_cursor(Arc::new(|_| Some(true)));
         let mut only_end = log.open_cursor(Arc::new(|name| Some(name == "agent/end")));
 
-        log.admit_json("session/start", serde_json::json!({"id": "sess-1", "resumed": false})).await.unwrap();
+        log.set_session(Some("sess-1".into()));
         log.admit_json("agent/start", serde_json::json!({"turn_id": "t-1", "text": "hi"})).await.unwrap();
         log.admit_json(
             "agent/end",
@@ -1232,24 +1176,23 @@ mod event_log_tests {
 
         let Some(CursorRecord::Event { event: e1, .. }) = all.try_recv().unwrap() else { panic!() };
         let Some(CursorRecord::Event { event: e2, .. }) = all.try_recv().unwrap() else { panic!() };
-        let Some(CursorRecord::Event { event: e3, .. }) = all.try_recv().unwrap() else { panic!() };
-        assert_eq!((e1.seq, e2.seq, e3.seq), (1, 2, 3));
+        assert_eq!((e1.seq, e2.seq), (1, 2));
         assert_eq!(e1.session_id.as_deref(), Some("sess-1"));
+        assert_eq!(e1.turn_id.as_deref(), Some("t-1"));
         assert_eq!(e2.turn_id.as_deref(), Some("t-1"));
-        assert_eq!(e3.turn_id.as_deref(), Some("t-1"));
+        assert_eq!(e1.session_epoch, "sess-1#1");
 
         let Some(CursorRecord::Event { selected: s1, .. }) = only_end.try_recv().unwrap() else { panic!() };
-        let Some(CursorRecord::Event { selected: s2, .. }) = only_end.try_recv().unwrap() else { panic!() };
-        let Some(CursorRecord::Event { event: s3, selected: sel3 }) = only_end.try_recv().unwrap() else { panic!() };
-        assert!(!s1 && !s2 && sel3);
-        assert_eq!(s3.seq, 3);
+        let Some(CursorRecord::Event { event: s2, selected: sel2 }) = only_end.try_recv().unwrap() else { panic!() };
+        assert!(!s1 && sel2);
+        assert_eq!(s2.seq, 2);
 
-        let ep1 = e1.session_epoch.clone();
+        log.switch_session(Some("sess-2".into()));
         log.admit_json("session/changed", serde_json::json!({"id": "sess-2", "reason": "new"})).await.unwrap();
-        let Some(CursorRecord::Event { event: e4, .. }) = all.try_recv().unwrap() else { panic!() };
-        assert_ne!(e4.session_epoch, ep1);
-        assert_eq!(e4.seq, 1);
-        assert_eq!(e4.session_id.as_deref(), Some("sess-2"));
+        let Some(CursorRecord::Event { event: e3, .. }) = all.try_recv().unwrap() else { panic!() };
+        assert_ne!(e3.session_epoch, e1.session_epoch);
+        assert_eq!(e3.seq, 1);
+        assert_eq!(e3.session_id.as_deref(), Some("sess-2"));
     }
 
     #[tokio::test]
@@ -1265,7 +1208,6 @@ mod event_log_tests {
 
         log.admit_json("agent/start", serde_json::json!({"turn_id": "t1", "text": "a"})).await.unwrap();
         log.admit_json("agent/turn-start", serde_json::json!({"turn": 1})).await.unwrap();
-        // Full now (`next_offset == 0`): lossy unretained drops and counts, lossy retain keeps latest.
         log.admit_json("agent/notice", serde_json::json!({"level": "info", "text": "n1"})).await.unwrap();
         log.admit_json("agent/notice", serde_json::json!({"level": "info", "text": "n2"})).await.unwrap();
         log.admit_json(
@@ -1284,12 +1226,15 @@ mod event_log_tests {
         ));
         assert!(poll_once(req_fut.as_mut()).is_pending(), "required event must wait when fixed cursor stalls");
 
+        // While Required waits, a concurrent Lossy event must yield and count Dropped instead of stealing the slot.
+        log.admit_json("agent/notice", serde_json::json!({"level": "info", "text": "yield-to-req"})).await.unwrap();
+
         assert!(matches!(hcursor.try_recv().unwrap().record, HeadlessRecord::Event(ev) if ev.name == "agent/start"));
         req_fut.await.unwrap();
         assert!(
             matches!(hcursor.try_recv().unwrap().record, HeadlessRecord::Event(ev) if ev.name == "agent/turn-start")
         );
-        assert!(matches!(hcursor.try_recv().unwrap().record, HeadlessRecord::Dropped { count: 2 }));
+        assert!(matches!(hcursor.try_recv().unwrap().record, HeadlessRecord::Dropped { count: 3 }));
         handle.flush_lagged().await.unwrap();
         assert!(matches!(hcursor.try_recv().unwrap().record, HeadlessRecord::Event(ev) if ev.name == "agent/end"));
         let last = hcursor.try_recv().unwrap();
@@ -1299,7 +1244,7 @@ mod event_log_tests {
     }
 
     #[tokio::test]
-    async fn stalled_fixed_cursor_fails_only_itself_while_ordinary_cursor_lags() {
+    async fn stalled_fixed_cursor_fails_only_itself_while_ordinary_cursor_lags_and_prunes_epochs() {
         let log = EventLog::with_limits(EventLogLimits {
             capacity: 2,
             max_bytes: 1024 * 1024,
@@ -1317,12 +1262,20 @@ mod event_log_tests {
         assert!(handle.failed().is_some());
         assert!(hcursor.try_recv().is_none());
 
-        // Add more events so ordinary cursor gets evicted across [1..=2] and receives Lagged {1, 2}.
         log.admit_json("agent/turn-end", serde_json::json!({"n": 4})).await.unwrap();
         assert!(ord.failure().borrow().is_none());
         let lag = ord.try_recv().unwrap().unwrap();
         assert!(matches!(lag, CursorRecord::Lagged { from_seq: 1, to_seq: 2 }), "got {lag:?}");
         let next = ord.try_recv().unwrap().unwrap();
         assert!(matches!(next, CursorRecord::Event { event, .. } if event.seq == 3));
+        let last = ord.try_recv().unwrap().unwrap();
+        assert!(matches!(last, CursorRecord::Event { event, .. } if event.seq == 4));
+
+        // Rotating away and flushing entries prunes unreachable evicted epochs cleanly.
+        log.switch_session(Some("s2".into()));
+        log.admit_json("agent/turn-end", serde_json::json!({"n": 5})).await.unwrap();
+        log.admit_json("agent/turn-end", serde_json::json!({"n": 6})).await.unwrap();
+        while let Ok(Some(_)) = ord.try_recv() {}
+        assert!(log.lock().last_evicted_seq_by_epoch.len() <= 2);
     }
 }

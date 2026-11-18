@@ -208,24 +208,13 @@ async fn serve_inner<R, W>(
         let tap_config = tap_config.upgrade()?;
         let cfg = tap_config.lock().unwrap_or_else(|e| e.into_inner());
         let allowed = primary
-            || cfg
-                .get("peer")
-                .and_then(|p| p.get("allow"))
-                .and_then(|a| a.as_array())
-                .into_iter()
-                .flatten()
-                .filter_map(|v| v.as_str())
-                .any(|pat| {
-                    ["events", methods::EVENTS_SUBSCRIBE].iter().any(|method| match pat.strip_suffix('*') {
-                        Some(prefix) => method.starts_with(prefix),
-                        None => pat == *method,
-                    })
-                });
-        let extra: Vec<String> = cfg
-            .get("public_events")
-            .and_then(|v| v.as_array())
-            .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
-            .unwrap_or_default();
+            || super::access::peer_allow_in(&cfg).iter().any(|pat| {
+                ["events", methods::EVENTS_SUBSCRIBE].iter().any(|method| match pat.strip_suffix('*') {
+                    Some(prefix) => method.starts_with(prefix),
+                    None => pat == *method,
+                })
+            });
+        let extra = proto::headless::extract_public_extra(&cfg);
         drop(cfg);
         // A peer's `include` narrows, never widens: it only ever selects public events.
         let selected = allowed
@@ -271,7 +260,7 @@ async fn serve_inner<R, W>(
                     fire_idle(ev_conn, "exited");
                 }
                 if selected {
-                    ev_conn.notify(methods::EVENT, serde_json::to_value(ev.to_wire()).unwrap_or(J::Null));
+                    ev_conn.send_raw_event(&ev.wire_json);
                 }
                 true
             }

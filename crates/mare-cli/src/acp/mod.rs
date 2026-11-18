@@ -364,7 +364,7 @@ async fn serve(tx: mpsc::Sender<Req>, cancels: TurnCancels) -> agent_client_prot
                 // taken in dispatch order: a later `session/cancel` covers this prompt even before
                 // the session actor starts it; an unknown session gets a token nobody cancels
                 let turn_cancel = prompt_cancels.current(&session).unwrap_or_default();
-                let (utx, mut urx) = mpsc::channel::<J>(mare_kernel::TAP_CAPACITY);
+                let (utx, mut urx) = mpsc::channel::<J>(mare_kernel::SESSION_LOG_CAPACITY);
                 let (rtx, mut rrx) = oneshot::channel();
                 let Some(responder) = try_enqueue_req(
                     &tx_prompt,
@@ -769,7 +769,9 @@ pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
                         let _ = reply.send(Err(AcpErr::InvalidParams(msg)));
                         return;
                     }
-                    let cursor = host.kernel.open_cursor(std::sync::Arc::new(|_| Some(true)));
+                    let cursor = host
+                        .kernel
+                        .open_cursor(std::sync::Arc::new(|name| helpers::handles_event(name).then_some(true)));
                     let stop_tap = CancellationToken::new();
                     let fwd = spawn_prompt_forwarder(cursor, updates, stop_tap.clone());
                     let mut prompt_opts = json!({ "source": "acp" });

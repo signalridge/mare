@@ -25,6 +25,10 @@ function mare.request_lease() end
 --- cached decision (e.g. a tool approval) predates a reload. `"closed"` once the host is gone.
 ---@return string
 function mare.reload_version() end
+--- Notify the host that the active session identity switched, rotating `session_epoch` once
+--- and resetting the session event log `seq` to 1.
+---@param id? string
+function mare.set_session_identity(id) end
 --- Bytecode cache (Neovim `vim.loader`, ~/.cache/mare/luac).
 ---@class mare.loader
 mare.loader = {}

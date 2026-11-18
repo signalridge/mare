@@ -287,6 +287,20 @@ impl Conn {
         }
     }
 
+    fn send_raw_event(&self, params_json: &str) {
+        let tap_failed = self.tap_failure.borrow().as_ref().is_some_and(|rx| rx.borrow().is_some());
+        if tap_failed {
+            self.fail_stream();
+        }
+        if self.overflowed.get() {
+            return;
+        }
+        let line = format!(r#"{{"jsonrpc":"2.0","method":"event","params":{params_json}}}"#);
+        if !self.queue_line(line) {
+            self.fail_stream();
+        }
+    }
+
     fn queue_line(&self, text: String) -> bool {
         let Some(bytes) = text.len().checked_add(1).and_then(|n| u32::try_from(n).ok()) else { return false };
         let Ok(slot) = self.out_slots.clone().try_acquire_owned() else { return false };

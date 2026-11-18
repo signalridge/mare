@@ -85,13 +85,14 @@ end }"#,
             .no_session()
             .build()
             .await;
-        let (tx, mut rx) = tokio::sync::mpsc::channel(4096);
-        h.kernel.add_tap(tx);
+        let mut cursor = h.kernel.open_cursor(std::sync::Arc::new(|_| Some(true)));
         let turn = h.prompt("go", serde_json::json!({})).await.unwrap();
         assert!(turn["error"].is_null(), "{turn}");
         let mut tool_result = None;
-        while let Ok(event) = rx.try_recv() {
-            if event.name == "agent/tool-result" {
+        while let Ok(Some(rec)) = cursor.try_recv() {
+            if let mare_kernel::CursorRecord::Event { event, .. } = rec
+                && event.name == "agent/tool-result"
+            {
                 assert!(tool_result.is_none(), "expected one tool result");
                 tool_result = Some(event.payload);
             }

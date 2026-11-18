@@ -30,6 +30,7 @@ impl Pressure {
         std::fs::create_dir_all(config.join("plugins")).unwrap();
         std::fs::write(config.join("init.lua"), "mare.setup { plugins = { agent = { enabled = false }, status = { enabled = false }, jobs = { enabled = false } } }").unwrap();
         let prepare = configure(home.path());
+        let notice_count = if timeout { "16" } else { "6000" };
         std::fs::write(config.join("plugins/pressure.lua"), r#"
             return { name = "pressure", inject = { "bus" }, apply = function(ctx)
                 ctx:on("frontend/abort", function() return {ok=true,cancelled=mare.json.array()} end)
@@ -39,7 +40,7 @@ impl Pressure {
                     __PREPARE__
                     ctx.bus:emit("agent/start", {turn_id=req.opts.turn_id or "pressure-turn",text=req.text})
                     ctx.bus:emit("agent/notice", {level="info",text="pressure-block:" .. string.rep("x",524288)})
-                    for i=1,6000 do ctx.bus:emit("agent/notice", {level="info",text="pressure:" .. i}) end
+                    for i=1,__NOTICE_COUNT__ do ctx.bus:emit("agent/notice", {level="info",text="pressure:" .. i}) end
                     mare.http.request({ url = __FLOOD_BARRIER__, timeout_ms = 15000 })
                     local message = {id="pressure-final",role="assistant",content=mare.json.array({{type="text",text="pressure-done"}})}
                     ctx.bus:emit("agent/message", {message=message})
@@ -47,13 +48,13 @@ impl Pressure {
                     return {text="pressure-done",messages=mare.json.array({message}),usage={},termination_reason="completed"}
                 end)
             end }
-        "# .replace("__PREPARE__", &prepare).replace("__FLOOD_BARRIER__", &json!(flood_url).to_string())).unwrap();
+        "# .replace("__PREPARE__", &prepare).replace("__NOTICE_COUNT__", notice_count).replace("__FLOOD_BARRIER__", &json!(flood_url).to_string())).unwrap();
         let mut fds = [0; 2];
         assert_eq!(unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) }, 0);
         let reader = unsafe { std::fs::File::from_raw_fd(fds[0]) };
         let writer = unsafe { std::fs::File::from_raw_fd(fds[1]) };
         let mut command = mare_cmd();
-        command.args(["-p", "--json", "--model", "faux/echo", "--no-session", "--yolo"]);
+        command.args(["-p", "--json", "--stream-deltas", "--model", "faux/echo", "--no-session", "--yolo"]);
         if timeout {
             command.args(["--timeout", "800ms"]);
         }
