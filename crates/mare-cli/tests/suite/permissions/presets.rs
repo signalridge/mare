@@ -435,3 +435,39 @@ async fn an_untrusted_project_init_lua_cannot_widen_permissions() {
     })
     .await
 }
+
+/// A targeted reload of `permissions` keeps the preset the session recorded. Its restore runs in
+/// `apply` before the session follower is filled; it reads the active session, and applies the
+/// sandbox through that same instance, instead of falling back to the configured preset (dsh
+/// sandbox-policy policy.spec.ts:115: a session's own read-only wins over the default). The
+/// rules file's stat / read answer at once during the reload: today they are the only thing that
+/// yields before the restore (permissions/rules_file.lua refresh), and the restore must not
+/// depend on that.
+#[tokio::test]
+async fn a_targeted_reload_of_permissions_keeps_the_sessions_preset() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(&env, true, json!({ "preset": "auto" }), json!({})).await;
+        let (before, preset, level): (String, String, String) = eval(
+            &h,
+            r#"
+            assert(P:set("read-only"))
+            local before = P:preset()
+            local kernel = C.cordis:get("kernel")
+            local stat, read = mare.fs.stat, mare.fs.read
+            mare.fs.stat, mare.fs.read = function() return nil end, function() return nil end
+            local ok, err = pcall(function()
+                kernel:reload("permissions")
+                kernel:reload_barrier()
+            end)
+            mare.fs.stat, mare.fs.read = stat, read
+            assert(ok, err)
+            return before, C.cordis:get("permissions"):preset(), mare.proc.sandbox.current().level
+            "#,
+        )
+        .await;
+        assert_eq!((before.as_str(), preset.as_str(), level.as_str()), ("read-only", "read-only", "read-only"));
+        h.shutdown().await;
+    })
+    .await
+}

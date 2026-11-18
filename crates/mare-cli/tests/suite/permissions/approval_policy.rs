@@ -2660,3 +2660,38 @@ async fn parent_review_all_cannot_be_disabled_by_child() {
     })
     .await
 }
+
+/// A targeted reload of `approvals` (`/reload approvals`) keeps the policy the session recorded.
+/// The reloaded plugin restores in `apply`, before its session follower is filled, and a targeted
+/// reload sends no `session/loaded`; it reads the active session instead. Same host, same
+/// session: the tool entry still asks after the reload (Codex thread_resume.rs:1352, an explicit
+/// saved policy wins over the default; Kimi agentLifecycle.test.ts:1187).
+#[tokio::test]
+async fn a_targeted_reload_of_approvals_keeps_the_sessions_policy() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(&env, true, json!({"preset":"full-access"}), json!({})).await;
+        exec(&h, SETUP).await;
+        let (before, after, refused, wrote): (String, String, bool, i64) = eval(
+            &h,
+            r#"
+            local wrote = 0
+            T:register("write_note", {description = "write", side_effect = "write", parameters = {type="object"},
+                execute = function() wrote = wrote + 1; return {content="wrote"} end})
+            Q:set("untrusted")
+            local before = Q:policy()
+            local kernel = C.cordis:get("kernel")
+            kernel:reload("approvals")
+            kernel:reload_barrier()
+            Q = C.cordis:get("approvals")
+            local after = Q:policy()
+            local r = EXECUTE({id="after-reload", name="write_note", arguments={}}, {})
+            return before, after, r.refused == true, wrote
+        "#,
+        )
+        .await;
+        assert_eq!((before.as_str(), after.as_str(), refused, wrote), ("untrusted", "untrusted", true, 0));
+        h.shutdown().await;
+    })
+    .await
+}

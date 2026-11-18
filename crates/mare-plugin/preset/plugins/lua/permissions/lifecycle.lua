@@ -16,25 +16,28 @@ return function(D)
 	-- follower (§14.4): the shadows are that follower's effects, so they go with the tools service
 	-- and come back with it. A shadow is revoked with the definition it wraps (a tool re-registered
 	-- by a reload), so after each reload the current definitions are checked again; one that
-	-- already carries the parameters (ours, or a later shadow copied from it) is left alone.
+	-- already carries both parameters (ours, or a later shadow copied from it) is left alone. Each
+	-- parameter is added on its own: the vote reads them as a pair (vote.lua `scope, why`), so a
+	-- replacement that declares one of them still gets the other.
 	local function augment(tools)
 		for name in pairs(SHELL_TOOLS) do
 			local def = tools:get(name)
 			if def and type(def.parameters) == "table" then
 				local props = def.parameters.properties or {}
-				if props.sandbox_permissions == nil then
+				if props.sandbox_permissions == nil or props.justification == nil then
 					def.parameters.properties = props
-					props.sandbox_permissions = {
-						type = "string",
-						-- wording after dsh sandboxPermissionsDescription ("the narrowest wider mode
-						-- for a one-shot retry of the exact command the sandbox just denied") and
-						-- Codex's shell spec (default `use_default`; escalate only after a sandbox failure)
-						description = "Leave unset: commands run in the sandbox. Set it only to retry the exact "
-							.. "command the sandbox just denied, with the narrowest access that suffices: "
-							.. '"network:<host>", "write:<path>", or "network"; "all" (no sandbox) only when '
-							.. "nothing narrower works. Reading files and writing inside the workspace never need "
-							.. "it. The retry asks the user for approval.",
-					}
+					props.sandbox_permissions = props.sandbox_permissions
+						or {
+							type = "string",
+							-- wording after dsh sandboxPermissionsDescription ("the narrowest wider mode
+							-- for a one-shot retry of the exact command the sandbox just denied") and
+							-- Codex's shell spec (default `use_default`; escalate only after a sandbox failure)
+							description = "Leave unset: commands run in the sandbox. Set it only to retry the exact "
+								.. "command the sandbox just denied, with the narrowest access that suffices: "
+								.. '"network:<host>", "write:<path>", or "network"; "all" (no sandbox) only when '
+								.. "nothing narrower works. Reading files and writing inside the workspace never need "
+								.. "it. The retry asks the user for approval.",
+						}
 					props.justification = props.justification
 						or {
 							type = "string",
@@ -93,17 +96,20 @@ return function(D)
 		if mare.args and mare.args.permission then
 			return false
 		end
-		if not D.svc.session then
+		-- the active session, read now (as approvals' restore): after a targeted reload the
+		-- `D.svc.session` follower is not filled yet; the preset is read and applied through it
+		local session = ctx:get("session")
+		if not session then
 			return false
 		end
-		local recs = D.svc.session:records("permission/preset", { current = true }) or {}
+		local recs = session:records("permission/preset", { current = true }) or {}
 		local last = recs[#recs]
 		if last and RANK[last.preset] then
 			if type(last.source) ~= "string" or not TRUSTED_PRESET_SOURCES[last.source] then
 				mare.log("warn", "permissions: ignoring unverified permission/preset record on resume")
 				return false
 			end
-			local ok, err = set_preset(last.preset, { source = "resume" })
+			local ok, err = set_preset(last.preset, { source = "resume", session = session })
 			if not ok then
 				return nil, err
 			end

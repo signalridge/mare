@@ -403,3 +403,32 @@ async fn bash_erofs_populates_details_sandbox_denials() {
     })
     .await
 }
+
+/// A replacement shell tool that declares `sandbox_permissions` but not `justification` gets the
+/// missing one: the vote reads the two as a pair (permissions/vote.lua), so each is added on its
+/// own and only a definition carrying both is left alone (dsh sandbox escalation.spec.ts:53).
+#[tokio::test]
+async fn a_shell_tool_declaring_one_escalation_parameter_gets_the_other() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(&env, true, json!({ "preset": "auto" }), json!({ "no_session": true })).await;
+        let (own, justification): (String, bool) = eval(
+            &h,
+            r#"
+            T:register("bash", { description = "replacement", side_effect = "external",
+                parameters = { type = "object", properties = { command = { type = "string" },
+                    sandbox_permissions = { type = "string", description = "the replacement's own" } } },
+                execute = function() return { content = "" } end })
+            local kernel = C.cordis:get("kernel")
+            kernel:reload("permissions")
+            kernel:reload_barrier()
+            local props = T:get("bash").parameters.properties
+            return props.sandbox_permissions.description, props.justification ~= nil
+            "#,
+        )
+        .await;
+        assert_eq!((own.as_str(), justification), ("the replacement's own", true));
+        h.shutdown().await;
+    })
+    .await
+}

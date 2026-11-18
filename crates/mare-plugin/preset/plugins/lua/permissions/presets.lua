@@ -169,7 +169,7 @@ return function(D)
 		return sandbox_current() or false
 	end
 
-	local function apply_sandbox(spec)
+	local function apply_sandbox(spec, via)
 		local captured, previous, previous_snapshot = pcall(snapshot_current)
 		if not captured then
 			return false, "could not capture the current host sandbox policy: " .. tostring(previous)
@@ -182,8 +182,9 @@ return function(D)
 		end
 		P.applying = true
 		local result = table.pack(pcall(function()
-			if D.svc.session and D.svc.session.set_sandbox_mode then
-				return D.svc.session:set_sandbox_mode(spec)
+			local session = via or D.svc.session
+			if session and session.set_sandbox_mode then
+				return session:set_sandbox_mode(spec)
 			else
 				return host_set_current(spec)
 			end
@@ -247,7 +248,8 @@ return function(D)
 		})
 	end
 
-	--- switch preset. opts: {source = "user"|"cli"|"rpc"|"resume"|"init", confirm = bool}
+	--- switch preset. opts: {source = "user"|"cli"|"rpc"|"resume"|"init", confirm = bool,
+	--- session = the session service to apply the sandbox through (restore: the active one)}
 	local function set_preset(name, opts)
 		opts = opts or {}
 		if name == "yolo" then
@@ -278,7 +280,7 @@ return function(D)
 				lib.save_state(ctx, "full_access_confirmed", true)
 			end
 		end
-		local ok, err = apply_sandbox(spec_for(name))
+		local ok, err = apply_sandbox(spec_for(name), opts.session)
 		if not ok then
 			P.sandbox_ready = false
 			P.sandbox_error = "permission sandbox could not be restored: " .. tostring(err)
