@@ -254,13 +254,14 @@ return function(prims)
 	-- refused same-name definition is listed after the rows (diagnostics, no state) and must not
 	-- erase the running row's state (an `override = true` replacement leaves one)
 	local function states(dump)
-		local out = {}
+		local out, errs = {}, {}
 		for _, item in ipairs(dump or loader():dump()) do
 			if not item.refused then
 				out[item.id] = item.state
+				errs[item.id] = item.error
 			end
 		end
-		return out
+		return out, errs
 	end
 	local function stateOf(id)
 		return states()[id]
@@ -269,7 +270,7 @@ return function(prims)
 		local out = {}
 		for _, item in ipairs(dump or loader():dump()) do
 			if item.state == "FAILED" then
-				local err = components_of.errors[item.id]
+				local err = components_of.errors[item.id] or item.error
 				out[#out + 1] = "plugin " .. item.id .. " failed" .. (err and (": " .. err) or "")
 			end
 		end
@@ -523,7 +524,7 @@ return function(prims)
 			-- each restore the tree settles and the states are read again, and the rows are scanned
 			-- again while a restore was made; each row is put back at most once.
 			local tried = {}
-			local now = states()
+			local now, itemErrors = states()
 			local again = true
 			while again do
 				again = false
@@ -532,13 +533,13 @@ return function(prims)
 					if restart[id] and not tried[id] and now[id] == "FAILED" and prev[id] and not row.disabled then
 						tried[id] = true
 						again = true
-						local err = components_of.errors[id]
+						local err = components_of.errors[id] or itemErrors[id]
 						failures[#failures + 1] = "plugin " .. id .. " failed" .. (err and (": " .. err) or "")
 						pcall(function()
 							loader():replace(id, prev[id]):await()
 						end)
 						loader():await():await()
-						now = states()
+						now, itemErrors = states()
 						if now[id] == "ACTIVE" then
 							components[id] = prev[id]
 							restored[#restored + 1] = id

@@ -14,6 +14,8 @@
 local cordis = require("cordis")
 local L = require("cordis.loader")
 
+local Entry = L.Entry
+local Future = cordis.Future
 local proto = cordis.proto
 local FiberState = cordis.FiberState
 
@@ -114,6 +116,42 @@ local function disposed(host, fiber)
 	end
 end
 
+-- Wait for every entry task and any in-flight descendant fiber belonging to an entry of this
+-- loader (e.g. `ctx:plugin(S)` whose `inject` became ready after another row provided it),
+-- looping until quiet because a settling child can wake another entry or child.
+local function settle(self)
+	local host = self.ctx.host
+	while true do
+		self:await():await()
+		local pending = {}
+		for _, rt in self.ctx.registry._internal:pairs() do
+			for _, fiber in ipairs(rt.fibers:values()) do
+				local entry = fiber.ctx[Entry.key]
+				if entry and entry.loader == self and fiber.inertia then
+					pending[#pending + 1] = fiber.inertia
+				end
+			end
+		end
+		if #pending == 0 then
+			return
+		end
+		Future.allSettled(host, pending):await()
+	end
+end
+
+-- Descendant fibers belonging to `entry` (other than its outerFiber).
+local function entryDescendants(self, entry)
+	local out = {}
+	for _, rt in self.ctx.registry._internal:pairs() do
+		for _, f in ipairs(rt.fibers:values()) do
+			if f.ctx[Entry.key] == entry and f ~= entry.outerFiber and f ~= entry.innerFiber then
+				out[#out + 1] = f
+			end
+		end
+	end
+	return out
+end
+
 -- The whole tree follows `rows`. Review A6 (dsh V25): the tree's own `await` only sees entries
 -- still in the store, so the cleanup of a removed entry may still run when it returns; a FAILED
 -- fiber is not retried by an update whose config did not change (upstream: a failed fiber
@@ -130,7 +168,7 @@ function MareLoader:apply_rows(rows)
 			end
 		end
 		self.root:update(rows):await()
-		self:await():await()
+		settle(self)
 		for _, item in ipairs(before) do
 			if released(self, item.entry, item.fiber) then
 				disposed(self.ctx.host, item.fiber)
@@ -147,7 +185,7 @@ function MareLoader:apply_rows(rows)
 			end
 		end
 		if retried then
-			self:await():await()
+			settle(self)
 		end
 	end)
 end
@@ -209,6 +247,18 @@ function MareLoader:replace(name, component)
 				failure = failure or err
 			end
 		end
+		settle(self)
+		if failure == nil then
+			local entry = self.store[name]
+			if entry then
+				for _, desc in ipairs(entryDescendants(self, entry)) do
+					if desc.state == FiberState.FAILED then
+						failure = desc._error or cordis.Error.new("child component failed")
+						break
+					end
+				end
+			end
+		end
 		if failure ~= nil then
 			-- the new definition did not apply: the old one runs again
 			for _, f in ipairs(registry:replace(component, old)) do
@@ -216,6 +266,7 @@ function MareLoader:replace(name, component)
 					cordis.await(f:await())
 				end)
 			end
+			settle(self)
 			error(failure, 0)
 		end
 	end)
@@ -244,7 +295,8 @@ function MareLoader:dump()
 			refused = row.refused,
 			disabled = row.disabled == true,
 		}
-		local fiber = fiberOf(self, row.id)
+		local entry = self.store[row.id]
+		local fiber = entry and entry.innerFiber
 		if row.config_error then
 			item.state = "FAILED"
 			item.error = row.config_error
@@ -254,8 +306,22 @@ function MareLoader:dump()
 				item.missing = missing(fiber)
 			end
 			local provides = {}
-			for _, impl in ipairs(fiber.provisions:values()) do
-				provides[#provides + 1] = impl.name
+			local seen = {}
+			local function addProvisions(f)
+				for _, impl in ipairs(f.provisions:values()) do
+					if not seen[impl.name] then
+						seen[impl.name] = true
+						provides[#provides + 1] = impl.name
+					end
+				end
+			end
+			addProvisions(fiber)
+			for _, desc in ipairs(entryDescendants(self, entry)) do
+				addProvisions(desc)
+				if desc.state == FiberState.FAILED and item.state ~= "FAILED" then
+					item.state = "FAILED"
+					item.error = tostring(type(desc._error) == "table" and desc._error.message or desc._error)
+				end
 			end
 			item.provides = provides
 			item.effects = #fiber:getEffects()

@@ -721,3 +721,223 @@ async fn a_removed_plugin_is_not_the_rollback_of_a_new_one_with_its_name() {
     })
     .await
 }
+
+#[tokio::test]
+async fn a_plugin_providing_through_ctx_plugin_serves_immediately_at_startup() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.config_dir()).unwrap();
+        std::fs::write(
+            env.config_dir().join("init.lua"),
+            "mare.setup { model = 'faux/echo' }\nmare.plugin('llm', { enabled = false })\n",
+        )
+        .unwrap();
+        write_plugin(
+            &env,
+            "my-extra",
+            r#"return {
+  name = "my-extra",
+  provide = { "extra" },
+  contracts = { extra = { methods = { ping = { doc = "ping", expose = "lua", params = { type = "object", properties = {}, additionalProperties = false }, order = {} } } } },
+  apply = function(ctx)
+    local S = require("cordis").class("S", mare.Service)
+    function S:constructor(c) S.super.constructor(self, c, "extra") end
+    function S:ping() return "pong" end
+    ctx:plugin(S)
+  end,
+}"#,
+        );
+        // stand-in for built-in `llm` implementing all required methods of the built-in `llm` contract
+        let lua = mlua::Lua::new();
+        let val: mlua::Value = lua.load(mare_plugin::service_contracts_lua().as_ref()).eval().unwrap();
+        let contracts = mare_kernel::contracts::parse_contracts(&lua, val).unwrap();
+        let llm_methods = contracts
+            .get("llm")
+            .unwrap()
+            .methods
+            .iter()
+            .filter(|(_, spec)| !spec.optional)
+            .map(|(m, _)| format!("'{m}'"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        write_plugin(
+            &env,
+            "my-llm",
+            &format!(
+                "return {{ name = 'my-llm', provide = {{ 'llm' }}, apply = function(ctx)\n\
+                 local S = require('cordis').class('S', mare.Service)\n\
+                 function S:constructor(c) S.super.constructor(self, c, 'llm') end\n\
+                 for _, m in ipairs({{ {llm_methods} }}) do S[m] = function() end end\n\
+                 ctx:plugin(S) end }}"
+            ),
+        );
+        let opts = env.host().user_config(false).no_session().opts;
+        let h = mare_host::Host::new(opts).await.unwrap();
+        // Immediate synchronous check before any Lua eval yields to Tokio.
+        let has_extra = h.service_table("extra").is_some();
+        let has_llm = h.service_table("llm").is_some();
+        let tree = h.kernel.plugin_tree().unwrap();
+        let extra_row = tree.into_iter().find(|r| r.id == "my-extra").unwrap();
+        let agent_active = plugin_active(&h.kernel, "agent");
+        let p = problems(&h);
+        h.shutdown().await;
+        assert!(has_extra, "extra service must be registered before Host::new returns: {p}");
+        assert!(extra_row.provides.iter().any(|s| s == "extra"), "tree row reports provided service: {:?}", extra_row.provides);
+        assert!(has_llm, "llm replacement must be registered before Host::new returns: {p}");
+        assert!(agent_active, "dependents of llm must start once llm is provided: {p}");
+        assert!(!p.contains("required service `llm` is not available"), "no false pending warning: {p}");
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_failing_ctx_plugin_service_fails_its_owning_plugin_and_rolls_back_on_reload() {
+    local(async {
+        {
+            let env = TestEnv::new().await;
+            // 1. Undeclared service via ctx:plugin(S) fails the owning row and records the reason.
+            write_plugin(
+                &env,
+                "undecl",
+                r#"return {
+  name = "undecl",
+  apply = function(ctx)
+    local S = require("cordis").class("S", mare.Service)
+    function S:constructor(c) S.super.constructor(self, c, "extra") end
+    ctx:plugin(S)
+  end,
+}"#,
+            );
+            let h = host(&env).await;
+            let active = plugin_active(&h.kernel, "undecl");
+            let p = problems(&h);
+            h.shutdown().await;
+            assert!(!active, "undeclared ctx:plugin(S) must fail its owning plugin row: {p}");
+            assert!(p.contains("undecl") && p.contains("does not declare it"), "{p}");
+        }
+
+        // 2. Valid ctx:plugin(S) edited to fail in S:constructor rolls back on reload.
+        let env2 = TestEnv::new().await;
+        let path = write_plugin(
+            &env2,
+            "extra-plug",
+            r#"return {
+  name = "extra-plug",
+  provide = { "extra" },
+  contracts = { extra = { methods = { ping = { doc = "ping", expose = "lua", params = { type = "object", properties = {}, additionalProperties = false }, order = {} } } } },
+  apply = function(ctx)
+    local S = require("cordis").class("S", mare.Service)
+    function S:constructor(c) S.super.constructor(self, c, "extra") end
+    function S:ping() return "v1" end
+    ctx:plugin(S)
+  end,
+}"#,
+        );
+        let h = host(&env2).await;
+        assert_eq!(eval::<String>(&h, r#"return C.cordis:get("extra"):ping()"#).await, "v1");
+        std::fs::write(
+            &path,
+            r#"return {
+  name = "extra-plug",
+  provide = { "extra" },
+  contracts = { extra = { methods = { ping = { doc = "ping", expose = "lua", params = { type = "object", properties = {}, additionalProperties = false }, order = {} } } } },
+  apply = function(ctx)
+    local S = require("cordis").class("S", mare.Service)
+    function S:constructor(c) S.super.constructor(self, c, "extra") end
+    ctx:plugin(S) -- missing required method `ping`: S:constructor fails
+  end,
+}"#,
+        )
+        .unwrap();
+        h.reload_all().await.unwrap();
+        let active = plugin_active(&h.kernel, "extra-plug");
+        let ping = eval::<String>(&h, r#"return C.cordis:get("extra"):ping()"#).await;
+        let p = problems(&h);
+        h.shutdown().await;
+        assert!(active, "rollback keeps extra-plug active: {p}");
+        assert_eq!(ping, "v1", "previous definition stays serving: {p}");
+        assert!(p.contains("extra-plug") && p.contains("requires method `ping`"), "{p}");
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_delayed_ctx_plugin_service_settles_at_startup_and_propagates_failure() {
+    local(async {
+        {
+            let env = TestEnv::new().await;
+            write_plugin(
+                &env,
+                "a-late",
+                r#"return {
+  name = "a-late",
+  provide = { "late" },
+  contracts = { late = { methods = { ping = { doc = "ping", expose = "lua", params = { type = "object", properties = {}, additionalProperties = false }, order = {} } } } },
+  apply = function(ctx)
+    local S = require("cordis").class("S", mare.Service)
+    S.inject = { "dep" }
+    function S:constructor(c) S.super.constructor(self, c, "late") end
+    function S:ping() return "late-ok" end
+    ctx:plugin(S)
+  end,
+}"#,
+            );
+            write_plugin(
+                &env,
+                "z-dep",
+                r#"return {
+  name = "z-dep",
+  provide = { "dep" },
+  contracts = { dep = { methods = {} } },
+  apply = function(ctx)
+    require("mare_lib").service(ctx, "dep", {})
+  end,
+}"#,
+            );
+            let h = host(&env).await;
+            let has_late = h.service_table("late").is_some();
+            let p = problems(&h);
+            h.shutdown().await;
+            assert!(has_late, "delayed child service must settle before startup finishes: {p}");
+        }
+
+        // Failure case: delayed child fails once `dep` arrives -> owning row is reported failed.
+        let env2 = TestEnv::new().await;
+        write_plugin(
+            &env2,
+            "a-late",
+            r#"return {
+  name = "a-late",
+  provide = { "late" },
+  contracts = { late = { methods = { ping = { doc = "ping", expose = "lua", params = { type = "object", properties = {}, additionalProperties = false }, order = {} } } } },
+  apply = function(ctx)
+    local S = require("cordis").class("S", mare.Service)
+    S.inject = { "dep" }
+    function S:constructor(c)
+      error("DELAYED-BOOM")
+    end
+    ctx:plugin(S)
+  end,
+}"#,
+        );
+        write_plugin(
+            &env2,
+            "z-dep",
+            r#"return {
+  name = "z-dep",
+  provide = { "dep" },
+  contracts = { dep = { methods = {} } },
+  apply = function(ctx)
+    require("mare_lib").service(ctx, "dep", {})
+  end,
+}"#,
+        );
+        let h = host(&env2).await;
+        let active = plugin_active(&h.kernel, "a-late");
+        let p = problems(&h);
+        h.shutdown().await;
+        assert!(!active, "a delayed child failure must mark owning plugin inactive: {p}");
+        assert!(p.contains("a-late") && p.contains("DELAYED-BOOM"), "{p}");
+    })
+    .await
+}

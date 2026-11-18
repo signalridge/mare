@@ -7,7 +7,31 @@
 --   applies[name]  successful applies (a fiber keeps its uid across reloads: this is how a restarted
 --                  dependent shows up in the reload report's `applied`)
 -- `inject` is the definition's: every name is required (an optional service is ctx:inject({ name }, fn)).
+local cordis = require("cordis")
 local calls = require("mare_kernel.calls")
+
+local function isIter(v)
+	local mt = type(v) == "table" and getmetatable(v)
+	local name = type(mt) == "table" and rawget(mt, "__name")
+	return name == "cordis.Iter" or name == "cordis.AsyncIter"
+end
+
+local function loadingChildren(parentFiber, rootFiber)
+	local out = {}
+	for _, rt in rootFiber.ctx.registry._internal:pairs() do
+		for _, fiber in ipairs(rt.fibers:values()) do
+			if fiber ~= parentFiber and fiber.inertia then
+				for ancestor in calls.fibers_up(fiber, rootFiber) do
+					if ancestor == parentFiber then
+						out[#out + 1] = fiber
+						break
+					end
+				end
+			end
+		end
+	end
+	return out
+end
 
 return function(prims)
 	local errors, applies = {}, {}
@@ -38,6 +62,18 @@ return function(prims)
 						end
 					end
 				end, "owner")
+				local function activate()
+					applies[def.name] = (applies[def.name] or 0) + 1
+					-- the kernel's active set follows the fiber
+					if prims.mark_active then
+						prims.mark_active(def.name, owner, config)
+						ctx:effect(function()
+							return function()
+								prims.mark_active(def.name, nil)
+							end
+						end, "active")
+					end
+				end
 				local result
 				if apply then
 					errors[def.name] = nil
@@ -48,17 +84,39 @@ return function(prims)
 					end
 					result = value
 				end
-				applies[def.name] = (applies[def.name] or 0) + 1
-				-- the kernel's active set follows the fiber
-				if prims.mark_active then
-					prims.mark_active(def.name, owner, config)
-					ctx:effect(function()
-						return function()
-							prims.mark_active(def.name, nil)
-						end
-					end, "active")
+				local rootFiber = ctx[cordis.Context.root].fiber
+				local children = loadingChildren(ctx.fiber, rootFiber)
+				if (#children == 0 and not cordis.future.isThenable(result)) or isIter(result) then
+					activate()
+					return result
 				end
-				return result
+				-- Await an async apply or in-flight child fibers (`ctx:plugin(S)` inside `apply`)
+				-- before marking this plugin active: a failing child rolls back and fails this row.
+				return cordis.future.AsyncFunction
+					.spawn(
+						cordis.async(function()
+							local value = result
+							if cordis.future.isThenable(value) then
+								value = cordis.await(value)
+							end
+							while true do
+								local pending = loadingChildren(ctx.fiber, rootFiber)
+								if #pending == 0 then
+									break
+								end
+								for _, child in ipairs(pending) do
+									child:await():await()
+								end
+							end
+							activate()
+							return value
+						end),
+						ctx.host
+					)
+					:_catch(function(err)
+						errors[def.name] = tostring(type(err) == "table" and err.message or err)
+						error(err, 0)
+					end)
 			end,
 		}
 	end
