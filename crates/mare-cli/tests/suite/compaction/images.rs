@@ -11,7 +11,8 @@ async fn optional_image_offload_preserves_the_provider_error_and_diagnoses_inval
             let h = env.host().faux(json!([refused])).no_session().build().await;
             expose(&h);
             global(&h, "K", h.service_table("compact").unwrap());
-            exec(&h, r#"NOTICES = {} C:on("agent/notice", function(ev) NOTICES[#NOTICES + 1] = ev.text end)"#).await;
+            exec(&h, r#"NOTICES = {} C.cordis:on("agent/notice", function(ev) NOTICES[#NOTICES + 1] = ev.text end)"#)
+                .await;
             exec(&h, if invalid { "K.offload_images = true" } else { "K.offload_images = nil" }).await;
             let res = h.prompt("look", json!({})).await.unwrap();
             assert!(res.to_string().contains("Too many images in request"), "{res}");

@@ -71,11 +71,11 @@ async fn mid_turn_compaction_puts_the_summary_last() {
         exec(
             &h,
             r#"PURPOSES, ORDER = {}, nil
-               C:on("llm/usage", function(ev) PURPOSES[#PURPOSES + 1] = ev.purpose end)
+               C.cordis:on("llm/usage", function(ev) PURPOSES[#PURPOSES + 1] = ev.purpose end)
                -- compact right before the request that follows the tool results (an overflow
                -- there runs the same staged compaction)
-               C:on("context/transform", function(msgs)
-                   if msgs[#msgs].role ~= "tool_result" or DONE then return msgs end
+               C.cordis:on("context/transform", function(msgs, model, next)
+                   if msgs[#msgs].role ~= "tool_result" or DONE then return next() end
                    DONE = true
                    assert(K:run(nil, { reason = "overflow" }))
                    local roles = {}
@@ -83,8 +83,8 @@ async fn mid_turn_compaction_puts_the_summary_last() {
                        roles[#roles + 1] = m.compaction and "summary" or m.role
                    end
                    ORDER = table.concat(roles, ",")
-                   return table.copy(A:messages())
-               end, { priority = -10 })"#,
+                   return next(table.copy(A:messages()), model)
+               end)"#,
         )
         .await;
         let res = h.prompt("go", json!({})).await.unwrap();
@@ -425,7 +425,7 @@ async fn summary_model_window_or_limit_failure_falls_back_to_current_model_and_r
                m[#m + 1] = { role = "user", content = { { type = "text", text = "TAIL" } } }
                A:set_messages(m)
                MODELS, USAGES, MODE = {}, {}, "rate_limit"
-               C:on("llm/usage", function(ev)
+               C.cordis:on("llm/usage", function(ev)
                    USAGES[#USAGES + 1] = { model = ev.model, purpose = ev.purpose, input = ev.usage and ev.usage.input }
                end)
                local fp = L:provider("faux")

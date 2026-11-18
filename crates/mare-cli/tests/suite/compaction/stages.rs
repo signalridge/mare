@@ -27,8 +27,8 @@ async fn auto_compaction_summarizes_and_resume_sees_the_same_context() {
         expose(&h);
         exec(
             &h,
-            r#"COMPACTED = 0 C:on("compact/end", function(ev) if not ev.error then COMPACTED = COMPACTED + 1 end end)
-               C:on("request/build", function(req) LAST = mare.json.encode(req.messages) end)"#,
+            r#"COMPACTED = 0 C.cordis:on("compact/end", function(ev) if not ev.error then COMPACTED = COMPACTED + 1 end end)
+               C.cordis:on("request/build", function(req, next) LAST = mare.json.encode(req.messages) return next() end)"#,
         )
         .await;
         h.prompt("hi", json!({})).await.unwrap();
@@ -103,8 +103,8 @@ async fn stages_run_in_order_and_stop_once_below_the_threshold() {
         let h = env.host().faux(script).config(cfg).build().await;
         expose(&h);
         exec(&h, r#"STAGES, SUMMARIZED = {}, 0
-            C:on("compact/stage", function(ev) if ev.phase == "after" then STAGES[#STAGES + 1] = ev.stage .. (ev.changed and "+" or "-") end end)
-            C:on("compact/start", function() SUMMARIZED = SUMMARIZED + 1 end)"#).await;
+            C.cordis:on("compact/stage", function(ev) if ev.phase == "after" then STAGES[#STAGES + 1] = ev.stage .. (ev.changed and "+" or "-") end end)
+            C.cordis:on("compact/start", function() SUMMARIZED = SUMMARIZED + 1 end)"#).await;
         h.prompt("read big.txt", json!({})).await.unwrap();
         // the next prompt crosses the threshold; the (now old) big output is pruned instead
         let res = h.prompt(&"please answer now ".repeat(1000), json!({})).await.unwrap();
@@ -174,8 +174,8 @@ async fn auto_compaction_impossible_budget_stalls_without_summary_requests() {
                 if req.purpose == "compact" then REQUESTS = REQUESTS + 1 end
                 return complete(self, req)
             end
-            C:on("compact/start", function() ATTEMPTS = ATTEMPTS + 1 end)
-            C:on("compact/stalled", function(ev) STALLED = ev end)"#,
+            C.cordis:on("compact/start", function() ATTEMPTS = ATTEMPTS + 1 end)
+            C.cordis:on("compact/stalled", function(ev) STALLED = ev end)"#,
         )
         .await;
         let res = h.prompt("read notes.txt in steps", json!({})).await.unwrap();
@@ -227,7 +227,7 @@ async fn no_summary_is_requested_when_even_minimal_user_retention_cannot_fit() {
             REQUESTS, STALLED = 0, false
             L.complete = function() REQUESTS = REQUESTS + 1; return { stop_reason = "stop", content = {
                 { type = "text", text = "summary" } } } end
-            C:on("compact/stalled", function() STALLED = true end)
+            C.cordis:on("compact/stalled", function() STALLED = true end)
             A:set_messages({
                 { role = "user", content = { { type = "text", text = string.rep("first ", 1000) } } },
                 { role = "assistant", content = { { type = "text", text = string.rep("answer ", 1000) } } },
@@ -262,7 +262,7 @@ async fn a_nonshrinking_mid_turn_summary_stops_without_repeated_requests() {
                 return { role = "assistant", stop_reason = "stop", content = {
                     { type = "text", text = string.rep("long summary ", 500) } } }
             end
-            C:on("compact/stalled", function(ev) STALLED = ev end)
+            C.cordis:on("compact/stalled", function(ev) STALLED = ev end)
             A:set_messages({
                 { role = "user", content = { { type = "text", text = string.rep("request ", 400) } } },
                 { role = "assistant", content = { { type = "tool_call", id = "call-1", name = "read",
@@ -294,7 +294,7 @@ async fn provider_usage_is_void_after_compaction() {
         exec(&h, &long_history(4)).await;
         global(&h, "K", h.service_table("compact").unwrap());
         // the provider reported a nearly full window for the current context
-        exec(&h, r#"C:emit("agent/message", { message = { role = "assistant", usage = { input = 90000, output = 0, cache_read = 0, cache_write = 0 } } })"#).await;
+        exec(&h, r#"C.cordis:get("bus"):emit("agent/message", { message = { role = "assistant", usage = { input = 90000, output = 0, cache_read = 0, cache_write = 0 } } })"#).await;
         let stale: i64 = eval(&h, "return K:measure()").await;
         assert!(stale >= 90000, "usage of the current context counts: {stale}");
         let (ok, fresh): (bool, i64) = eval(&h, "local ok = K:run(); return ok == true, K:measure()").await;
@@ -347,7 +347,7 @@ async fn a_model_without_a_pressure_budget_is_a_configuration_error() {
         let cfg = json!({ "plugins": { "compact": { "headroom_tokens": 99_000 } } });
         let h = env.host().faux(json!([])).config(cfg).no_session().build().await;
         expose(&h);
-        exec(&h, r#"NOTICES = {} C:on("agent/notice", function(ev) NOTICES[#NOTICES + 1] = ev.text end)"#).await;
+        exec(&h, r#"NOTICES = {} C.cordis:on("agent/notice", function(ev) NOTICES[#NOTICES + 1] = ev.text end)"#).await;
         global(&h, "L", h.service_table("llm").unwrap());
         exec(&h, &long_history(3)).await;
         global(&h, "K", h.service_table("compact").unwrap());
@@ -472,14 +472,14 @@ async fn auto_compaction_waits_for_context_growth() {
             K:register_stage("local", function() COUNT = COUNT + 1 return true end, { summary = true })
             A:set_messages({ { role = "user", content = { { type = "text", text = string.rep("x", 400) } } } })
             local m = L:current()
-            C:waterfall("context/transform", A:messages(), m)
+            C.cordis:get("bus"):waterfall("context/transform", A:messages(), m)
             local initial = COUNT
-            C:waterfall("context/transform", A:messages(), m)
+            C.cordis:get("bus"):waterfall("context/transform", A:messages(), m)
             local unchanged = COUNT
             local messages = A:messages()
             messages[#messages + 1] = { role = "assistant", content = { { type = "text", text = string.rep("y", 100) } } }
             A:set_messages(messages)
-            C:waterfall("context/transform", A:messages(), m)
+            C.cordis:get("bus"):waterfall("context/transform", A:messages(), m)
             return initial, unchanged, COUNT"#).await;
         assert_eq!((initial, unchanged, grown), (1, 1, 2));
         h.shutdown().await;
@@ -504,8 +504,8 @@ async fn provider_failure_does_not_trip_compaction_circuit_breaker() {
                 CALLS = CALLS + 1
                 return { stop_reason = "error", error = "AUTH-FAIL-SENTINEL", error_kind = "auth" }
             end
-            C:on("compact/stalled", function() STALLED = true end)
-            C:on("compact/end", function(ev) LAST_ERROR = ev.error end)
+            C.cordis:on("compact/stalled", function() STALLED = true end)
+            C.cordis:on("compact/end", function(ev) LAST_ERROR = ev.error end)
             A:set_messages({
                 { role = "user", content = { { type = "text", text = string.rep("first ", 1600) } } },
                 { role = "assistant", content = { { type = "text", text = string.rep("answer ", 1600) } } },
@@ -513,9 +513,9 @@ async fn provider_failure_does_not_trip_compaction_circuit_breaker() {
             })
             local before = mare.json.encode(A:messages())
             local model = L:current()
-            C:waterfall("context/transform", A:messages(), model)
+            C.cordis:get("bus"):waterfall("context/transform", A:messages(), model)
             local first = CALLS
-            C:waterfall("context/transform", A:messages(), model)
+            C.cordis:get("bus"):waterfall("context/transform", A:messages(), model)
             return CALLS, STALLED, before ~= mare.json.encode(A:messages()), tostring(LAST_ERROR), first, CALLS"#,
         )
         .await;
@@ -544,7 +544,7 @@ async fn oversized_retention_converges_before_the_persisted_summary() {
         h.prompt(&"second request ".repeat(400), json!({})).await.unwrap();
         expose(&h);
         global(&h, "K", h.service_table("compact").unwrap());
-        exec(&h, r#"ATTEMPTS = 0 C:on("compact/start", function() ATTEMPTS = ATTEMPTS + 1 end)"#).await;
+        exec(&h, r#"ATTEMPTS = 0 C.cordis:on("compact/start", function() ATTEMPTS = ATTEMPTS + 1 end)"#).await;
         let (ok, attempts, used, path): (bool, i64, i64, String) = eval(
             &h,
             r#"
@@ -646,16 +646,16 @@ async fn mid_turn_reuses_a_summary_when_only_user_retention_changes() {
                 end
                 return complete(self, req)
             end
-            C:on("compact/start", function() STARTS = STARTS + 1 end)
-            C:on("context/transform", function(msgs)
-                if msgs[#msgs].role ~= "tool_result" or DONE then return msgs end
+            C.cordis:on("compact/start", function() STARTS = STARTS + 1 end)
+            C.cordis:on("context/transform", function(msgs, model, next)
+                if msgs[#msgs].role ~= "tool_result" or DONE then return next() end
                 DONE = true
                 COMPACT_OK, COMPACT_ERROR = K:run(nil, { reason = "overflow" })
                 for _, m in ipairs(A:messages()) do
                     if m.preserved and m.role == "user" then KEPT = m.content[1].text end
                 end
-                return COMPACT_OK and table.copy(A:messages()) or msgs
-            end, { priority = -10 })"#,
+                return next(COMPACT_OK and table.copy(A:messages()) or msgs, model)
+            end)"#,
         )
         .await;
         let prompt = format!("MID-USER-START {}", "user ".repeat(1000));
@@ -707,12 +707,12 @@ async fn in_place_history_change_discards_the_stale_summary() {
                 end
                 return complete(self, req)
             end
-            C:on("context/transform", function(msgs)
-                if msgs[#msgs].role ~= "tool_result" or DONE then return msgs end
+            C.cordis:on("context/transform", function(msgs, model, next)
+                if msgs[#msgs].role ~= "tool_result" or DONE then return next() end
                 DONE = true
                 COMPACT_OK, COMPACT_ERROR = K:run(nil, { reason = "overflow" })
-                return COMPACT_OK and table.copy(A:messages()) or msgs
-            end, { priority = -10 })"#,
+                return next(COMPACT_OK and table.copy(A:messages()) or msgs, model)
+            end)"#,
         )
         .await;
         let prompt = format!("MID-USER-START {}", "user ".repeat(1000));
@@ -846,8 +846,8 @@ async fn a_later_custom_stage_can_recover_after_local_candidates_fail() {
                 if req.purpose == "compact" then requests[#requests + 1] = mare.json.encode(req.messages) end
                 return complete(self, req)
             end
-            C:on("compact/start", function() ATTEMPTS = ATTEMPTS + 1 end)
-            C:on("compact/stalled", function() STALLED = true end)
+            C.cordis:on("compact/start", function() ATTEMPTS = ATTEMPTS + 1 end)
+            C.cordis:on("compact/stalled", function() STALLED = true end)
             K:register_stage("rescue", function()
                 RESCUED = true
                 A:set_messages({})
@@ -1013,7 +1013,7 @@ async fn overflow_reports_a_stage_exception_even_after_persisted_progress() {
                    if req.purpose == "agent" then AGENT_REQUESTS = AGENT_REQUESTS + 1 end
                    return stream(self, req, sink)
                end
-               C:on("compact/after", function(e) AFTER[#AFTER + 1] = e end)
+               C.cordis:on("compact/after", function(e) AFTER[#AFTER + 1] = e end)
                K:register_stage("boom", function() error("mkdir: permission denied", 0) end)"#,
         )
         .await;

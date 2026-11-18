@@ -19,7 +19,7 @@ async fn refused_tool_still_reports_a_model_visible_terminal_result() {
             r#"RAN = false
             T:register("probe_refusal", { parameters = { type = "object" },
               execute = function() RAN = true; return "ran" end })
-            C:on("tool/before", function(call)
+            C.cordis:get("policy"):voter("tool/before", function(call)
               if call.name == "probe_refusal" then return {decision = "deny", reason = "test refusal"} end
             end)"#,
         )
@@ -150,19 +150,19 @@ async fn message_lifecycle_events_emit_in_order_and_listener_calls_are_timed() {
             &h,
             r#"
             MSG_SEQ = {}
-            C:on("agent/message-start", function(ev)
+            C.cordis:on("agent/message-start", function(ev)
                 MSG_SEQ[#MSG_SEQ + 1] = { kind = "start", role = ev.message and ev.message.role }
             end)
-            C:on("agent/message-update", function(ev)
+            C.cordis:on("agent/message-update", function(ev)
                 MSG_SEQ[#MSG_SEQ + 1] = { kind = "update", role = ev.message and ev.message.role, etype = ev.event and ev.event.type }
             end)
-            C:on("agent/message", function(ev)
+            C.cordis:on("agent/message", function(ev)
                 MSG_SEQ[#MSG_SEQ + 1] = { kind = "message", role = ev.message and ev.message.role }
             end)
-            C:on("agent/message-end", function(ev)
+            C.cordis:on("agent/message-end", function(ev)
                 MSG_SEQ[#MSG_SEQ + 1] = { kind = "end", role = ev.message and ev.message.role }
             end)
-            C:on("tool/before", function() return "allow" end)
+            C.cordis:get("policy"):voter("tool/before", function() return "allow" end)
             "#,
         )
         .await;
@@ -247,7 +247,7 @@ async fn background_job_uses_private_handle_and_public_json_events() {
         global(&h, "JOBS", h.service_table("jobs").unwrap());
 		exec(
 			&h,
-			"SAW_HANDLE = false; C:on('jobs/internal-changed', function(e) SAW_HANDLE = type(e.job.handle.wait) == 'function' end)",
+			"SAW_HANDLE = false; C.cordis:on('jobs/internal-changed', function(e) SAW_HANDLE = type(e.job.handle.wait) == 'function' end)",
 		)
 		.await;
         let (tx, mut rx) = tokio::sync::mpsc::channel(16);
@@ -283,11 +283,11 @@ async fn non_json_public_plugin_extension_fails_its_subscription() {
             65536,
             std::sync::Arc::new(|name| (name == "myplugin/event").then_some(true)),
         );
-        exec(&h, r#"C:emit("myplugin/event", { extra = { answer = 42 }, kept = "value" })"#).await;
+        exec(&h, r#"C.cordis:get("bus"):emit("myplugin/event", { extra = { answer = 42 }, kept = "value" })"#).await;
         let good = rx.recv().await.unwrap().event;
         assert_eq!(good.payload["extra"]["answer"], 42);
         assert_eq!(good.payload["kept"], "value");
-        exec(&h, r#"C:emit("myplugin/event", { extra = function() end, kept = "value" })"#).await;
+        exec(&h, r#"C.cordis:get("bus"):emit("myplugin/event", { extra = function() end, kept = "value" })"#).await;
         tokio::time::timeout(std::time::Duration::from_secs(1), failure.changed()).await.unwrap().unwrap();
         assert!(failure.borrow().as_deref().unwrap().contains("conversion"));
         assert!(rx.recv().await.is_none());
@@ -306,7 +306,7 @@ async fn model_changed_is_json_and_model_routes_stay_process_local() {
         exec(
             &h,
             r#"SAW_MAPPING = false
-			C:on("llm/model-changed", function(e)
+			C.cordis:on("llm/model-changed", function(e)
               if e.model.provider == "map-probe" then
                 SAW_MAPPING = type(e.model.params.custom.wire.responses) == "function"
               end

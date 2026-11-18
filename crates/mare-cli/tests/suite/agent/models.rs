@@ -83,7 +83,7 @@ async fn dynamic_declarations_follow_same_ref_model_changes_between_turns() {
             T:register("same_ref_probe", { parameters = function(model)
                 return { type = "object", properties = { v = { type = model.choice.kind } }, required = { "v" } }
             end, execute = function(a) RAN = RAN + 1 return a.v end })
-            C:on("request/build", function(req) REQUEST_DEFS[#REQUEST_DEFS + 1] = req.tools return req end)
+            C.cordis:on("request/build", function(req, next) REQUEST_DEFS[#REQUEST_DEFS + 1] = req.tools return next() end)
             L:set_model("same-ref/m", { save = false })"#).await;
         let result = h.prompt("go", json!({})).await.unwrap();
         let (first, second, third, rebuilt, reused, ran): (String, String, String, bool, bool, i64) =
@@ -107,7 +107,7 @@ async fn fallback_request_hook_cannot_change_model_after_declarations() {
             L:register_provider({ name = "guard-fallback", is_configured = function() return true end,
                 models = { { id = "m", context_window = 100000, max_output = 4096 } },
                 stream = function() SENT = SENT + 1 return { role = "assistant", stop_reason = "stop", content = {} } end })
-            C:on("request/build", function(req) if req.model.provider == "guard-fallback" then req.model.id = "changed" end return req end)
+            C.cordis:on("request/build", function(req, next) if req.model.provider == "guard-fallback" then req.model.id = "changed" end return next() end)
             L:set_model("guard-primary/m", { save = false })"#).await;
         let result = h.prompt("go", json!({})).await.unwrap();
         assert_eq!(eval::<i64>(&h, "return SENT").await, 0, "{result}");
@@ -132,7 +132,7 @@ async fn faux_provider_rejects_missing_and_non_object_tool_arguments() {
             expose(&h);
             exec(&h, r#"RAN, VOTES = 0, 0
                 T:register("root_args_probe", { description = "probe", parameters = { type = "object" }, execute = function() RAN = RAN + 1 return "ran" end })
-                C:on("tool/before", function(call) if call.name == "root_args_probe" then VOTES = VOTES + 1 end end)"#).await;
+                C.cordis:get("policy"):voter("tool/before", function(call) if call.name == "root_args_probe" then VOTES = VOTES + 1 end end)"#).await;
             let result = h.prompt("go", json!({})).await.unwrap();
             let (ran, votes): (i64, i64) = eval(&h, "return RAN, VOTES").await;
             assert_eq!((ran, votes), (0, 0), "{label}: {result}");
@@ -155,10 +155,10 @@ async fn primary_request_hook_cannot_change_or_mutate_shared_model() {
                 L:register_provider({ name = "guard-main", is_configured = function() return true end,
                     models = { { id = "m", context_window = 100000, max_output = 4096 } },
                     stream = function() SENT = SENT + 1 return { role = "assistant", stop_reason = "stop", content = { { type = "text", text = "done" } } } end })
-                C:on("request/build", function(req)
+                C.cordis:on("request/build", function(req, next)
                     if REPLACE then req.model = { id = "changed", provider = "guard-main", ref = "guard-main/m", context_window = 100000, max_output = 4096 }
                     else req.model.id = "changed" end
-                    return req
+                    return next()
                 end)
                 L:set_model("guard-main/m", { save = false })"#).await;
             let result = h.prompt("go", json!({})).await.unwrap();
@@ -252,7 +252,7 @@ async fn media_support_checks_all_fields_across_nil_holes_and_video_flag() {
             assert(not ok_follow, 'follow_up with video must fail')
 
             -- Even when model.video == true, agent has no video transport and must reject explicitly.
-            local llm = C:inject('llm')
+            local llm = C.cordis:get('llm')
             local orig_current = llm.current
             llm.current = function(self)
                 local m = orig_current(self) or {}

@@ -29,13 +29,13 @@ async fn step_participants_preview_and_commit_atomically() {
                     disclosures = { { source = "demo.tx", text = "step disclosure " .. tostring(step.step) } },
                 }
             end, { output = "transaction" })
-            C:on("agent/turn-start", function(ev)
+            C.cordis:on("agent/turn-start", function(ev)
                 STARTS[#STARTS + 1] = { step_id = ev.step_id, turn_id = ev.turn_id, turn = ev.turn }
                 local p, err = A:step_preview("demo.state", ev.step_id)
                 local bad, bad_err = A:step_preview("demo.state", "wrong-step-id")
                 PREVIEWS[#PREVIEWS + 1] = { preview = p, err = err, bad = bad, bad_err = bad_err }
             end)
-            C:on("request/build", function(req)
+            C.cordis:on("request/build", function(req, next)
                 local seen = {}
                 for _, m in ipairs(req.messages) do
                     if m.context_disclosure then
@@ -43,6 +43,7 @@ async fn step_participants_preview_and_commit_atomically() {
                     end
                 end
                 REQUESTS[#REQUESTS + 1] = { step_id = req.step_id, disclosures = seen }
+                return next()
             end)
             local res = A:prompt("hello step")
             local st = A:step_state("demo.state")
@@ -107,11 +108,11 @@ async fn step_ready_denial_stops_the_run_before_any_request() {
             &h,
             r#"
             BUILT = 0
-            C:on("agent/step-ready", function(ev)
+            C.cordis:get("policy"):voter("agent/step-ready", function(ev)
                 assert(type(ev.id) == "string" and ev.step == 1)
                 return { decision = "deny", reason = "STEP_POLICY_REFUSAL" }
             end)
-            C:on("request/build", function() BUILT = BUILT + 1 end)
+            C.cordis:on("request/build", function(req, next) BUILT = BUILT + 1 return next() end)
             local res = A:prompt("hello")
             return mare.json.encode({ error = res.error, built = BUILT,
                 records = #S:records("agent/step-state") })
@@ -137,7 +138,7 @@ async fn required_participant_failure_fails_the_step_and_defer_failure_does_not(
             &h,
             r#"
             BUILT = 0
-            C:on("request/build", function() BUILT = BUILT + 1 end)
+            C.cordis:on("request/build", function(req, next) BUILT = BUILT + 1 return next() end)
             local rm = A:step_participant("demo.required", function() error("PREPARE_BROKE") end)
             local failed = A:prompt("first")
             rm()
@@ -213,7 +214,7 @@ async fn disclosure_and_step_state_project_registered_secrets() {
                 r#"
                 local KEEP = mare.projection.register("{raw_secret}")
                 local emitted = {{}}
-                C:on("agent/message", function(ev)
+                C.cordis:on("agent/message", function(ev)
                     emitted[#emitted + 1] = ev.message
                 end)
                 local rm = A:step_participant("demo.secret", function()
@@ -259,11 +260,11 @@ async fn step_ready_denial_keeps_rejected_prompt_and_queue_out_of_history() {
             r#"
             local allow = false
             local seen_prompts = {}
-            C:on("request/build", function(req)
+            C.cordis:on("request/build", function(req, next)
                 seen_prompts[#seen_prompts + 1] = req.messages
-                return req
+                return next()
             end)
-            C:on("agent/step-ready", function()
+            C.cordis:get("policy"):voter("agent/step-ready", function()
                 if not allow then
                     return { decision = "deny", reason = "env not ready" }
                 end
@@ -303,7 +304,7 @@ async fn step_committed_sees_disclosure_state_and_fires_for_pure_state_tx() {
             &h,
             r#"
             local seen_in_committed = {}
-            C:on("agent/step-committed", function(ev)
+            C.cordis:on("agent/step-committed", function(ev)
                 seen_in_committed[#seen_in_committed + 1] = {
                     step = ev.step,
                     tx = A:step_state("demo.tx"),
@@ -403,14 +404,14 @@ async fn step_ready_denial_on_second_step_preserves_follow_up_in_queue() {
             &h,
             r#"
             local queued_once = false
-            C:on("request/build", function(req)
+            C.cordis:on("request/build", function(req, next)
                 if not queued_once then
                     queued_once = true
                     A:follow_up("queued-follow-up")
                 end
-                return req
+                return next()
             end)
-            C:on("agent/step-ready", function(ev)
+            C.cordis:get("policy"):voter("agent/step-ready", function(ev)
                 if ev.step >= 2 then
                     return { decision = "deny", reason = "step 2 denied" }
                 end
@@ -462,7 +463,7 @@ async fn terminate_tool_preserves_stopping_and_follow_up_across_step_ready() {
                     return { content = "ok", terminate = true }
                 end,
             })
-            C:on("agent/turn-stopping", function(ev)
+            C.cordis:on("agent/turn-stopping", function(ev)
                 if ev.turn == 1 then
                     return { message = "stopping-continue" }
                 end
@@ -471,15 +472,15 @@ async fn terminate_tool_preserves_stopping_and_follow_up_across_step_ready() {
             local msgs1 = A:messages()
 
             local queued_once = false
-            C:on("request/build", function(req)
+            C.cordis:on("request/build", function(req, next)
                 if not queued_once then
                     queued_once = true
                     A:follow_up("follow-after-terminate")
                 end
-                return req
+                return next()
             end)
             local saw_deny = false
-            C:on("agent/step-ready", function(ev)
+            C.cordis:get("policy"):voter("agent/step-ready", function(ev)
                 if not saw_deny and ev.step >= 2 then
                     saw_deny = true
                     return { decision = "deny", reason = "deny after terminate" }

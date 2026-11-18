@@ -30,7 +30,7 @@ async fn setup(h: &Host, base: i64) {
             REQUEST_TOKENS[#REQUEST_TOKENS + 1] = tokens
             return stream(req, sink)
         end
-        C:on("model/changed", function() CHANGES = CHANGES + 1 end)
+        C.cordis:on("model/changed", function() CHANGES = CHANGES + 1 end)
     "#,
     )
     .await;
@@ -273,7 +273,7 @@ fn process_config(home: &std::path::Path) {
     std::fs::write(
         plugins.join("switch-trace.lua"),
         r#"
-        return { name = "switch-trace", inject = { "llm" }, apply = function(ctx)
+        return { name = "switch-trace", inject = { "llm" }, cordis = true, apply = function(ctx)
             local models = {}
             local provider = ctx.llm:provider("faux")
             local stream = provider.stream
@@ -434,11 +434,11 @@ async fn child_fork_to_a_smaller_model_passes_admission_before_its_first_request
             let plugins = env.config_dir().join("plugins");
             std::fs::create_dir_all(&plugins).unwrap();
             std::fs::write(plugins.join("child-switch-trace.lua"), r#"
-                return { name = "child-switch-trace", inject = { "llm" }, apply = function(ctx)
+                return { name = "child-switch-trace", inject = { "llm", "bus" }, cordis = true, apply = function(ctx)
                     local provider = ctx.llm:provider("faux")
                     local stream = provider.stream
                     provider.stream = function(req, sink)
-                        ctx:emit("probe/provider-request", { model = req.model.ref, messages = req.messages })
+                        ctx.bus:emit("probe/provider-request", { model = req.model.ref, messages = req.messages })
                         return stream(req, sink)
                     end
                 end }
@@ -854,14 +854,14 @@ async fn compaction_observers_can_yield_after_context_and_model_are_published() 
             &h,
             r#"
             OBSERVED_MESSAGES, OBSERVED_USAGE = false, false
-            C:on("agent/messages-replaced", function(event)
+            C.cordis:on("agent/messages-replaced", function(event)
                 assert(L:current().ref == "faux/echo2", "observer ran before model publication")
                 assert(mare.json.encode(event.messages):find("OBSERVED%-PUBLISHED%-SUMMARY"))
                 OBSERVED_MESSAGES = true
                 mare.task.sleep(1)
                 error("message observer failure must not veto the durable commit")
             end)
-            C:on("usage/changed", function()
+            C.cordis:on("usage/changed", function()
                 if L:current().ref == "faux/echo2" then
                     assert(mare.json.encode(A:messages()):find("OBSERVED%-PUBLISHED%-SUMMARY"))
                     OBSERVED_USAGE = true
@@ -891,7 +891,7 @@ fn rpc_model_switch_hides_a_compaction_stage_exception() {
     process_config(home.path());
     std::fs::write(
         home.path().join("config/plugins/crash-stage.lua"),
-        r#"return { name = "crash-stage", requires = { "compact" }, apply = function(ctx)
+        r#"return { name = "crash-stage", inject = { "compact" }, cordis = true, apply = function(ctx)
              for _, name in ipairs({ "prune", "offload", "remote", "local" }) do
                ctx.compact:register_stage(name, function() error("stage crashed s3cret") end)
              end

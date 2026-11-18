@@ -15,11 +15,11 @@ async fn settled_follows_yielding_end_listeners_once_per_run() {
         exec(
             &h,
             r#"ORDER = {}
-            C:on("agent/end", function(ev)
+            C.cordis:on("agent/end", function(ev)
               mare.task.yield()
               ORDER[#ORDER + 1] = "end-listener:" .. tostring(ev.turn_id)
             end)
-            C:on("agent/settled", function(ev)
+            C.cordis:on("agent/settled", function(ev)
               ORDER[#ORDER + 1] = "settled:" .. tostring(ev.turn_id) .. ":" .. tostring(ev.busy)
             end)"#,
         )
@@ -55,7 +55,7 @@ async fn settled_reports_busy_while_an_outer_end_dispatch_is_still_running() {
             &h,
             r#"SETTLED = {}
             NESTED = false
-            C:on("agent/end", function()
+            C.cordis:on("agent/end", function()
               if not NESTED then
                 NESTED = true
                 -- an end listener that runs a whole follow-up prompt before returning
@@ -63,7 +63,7 @@ async fn settled_reports_busy_while_an_outer_end_dispatch_is_still_running() {
                 assert(not r.error, tostring(r.error))
               end
             end)
-            C:on("agent/settled", function(ev)
+            C.cordis:on("agent/settled", function(ev)
               SETTLED[#SETTLED + 1] = ev.busy
             end)"#,
         )
@@ -110,7 +110,7 @@ async fn deferred_transition_waits_while_busy_at_end_and_runs_once_idle() {
             r#"FINISHED = nil
             BUSY_AT_END = nil
             FOLLOWED = false
-            C:on("session/transition-finished", function(ev) FINISHED = ev; SIGNAL_FINISHED() end)
+            C.cordis:on("session/transition-finished", function(ev) FINISHED = ev; SIGNAL_FINISHED() end)
             C.tools:register("defer_handoff", {
               description = "request a deferred clean-context handoff",
               side_effect = "read",
@@ -132,13 +132,13 @@ async fn deferred_transition_waits_while_busy_at_end_and_runs_once_idle() {
             local started_tx, started_rx = mare.task.channel()
             local release_tx, release_rx = mare.task.channel()
             RELEASE = release_tx
-            C:on("agent/start", function(ev)
+            C.cordis:on("agent/start", function(ev)
               if ev.text == "follow" then
                 started_tx:send(true)
                 release_rx:recv()
               end
             end)
-            C:on("agent/end", function()
+            C.cordis:on("agent/end", function()
               if not FOLLOWED then
                 FOLLOWED = true
                 mare.task.spawn(function() FOLLOW_RES = C.agent:prompt("follow") end)

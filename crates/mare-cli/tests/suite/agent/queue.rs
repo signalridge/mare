@@ -26,7 +26,7 @@ async fn durable_queue_atomic_consume_survives_restart_and_append_failure() {
         assert_eq!((count,text,image),(1,"queued".into(),"AQID".into()));
         exec(&h, r#"
             FAIL_QUEUE_APPEND=true
-            C:on('session/commit-ready',function(e) if FAIL_QUEUE_APPEND and #e.messages>0 then return {decision='deny',reason='injected queue append failure'} end end,{priority=1000})
+            C.cordis:get('policy'):voter('session/commit-ready',function(e) if FAIL_QUEUE_APPEND and #e.messages>0 then return {decision='deny',reason='injected queue append failure'} end end)
         "#).await;
         let result = h.prompt("trigger", json!({})).await.unwrap();
         assert!(result["error"].is_string(), "{result}");
@@ -52,11 +52,11 @@ async fn durable_queue_rejects_unacknowledged_enqueue() {
         let env = TestEnv::new().await;
         let h = env.host().build().await;
         expose(&h);
-        exec(&h,"C:on('session/commit-ready',function() return {decision='deny',reason='injected queue failure'} end,{priority=1000})").await;
+        exec(&h,"C.cordis:get('policy'):voter('session/commit-ready',function() return {decision='deny',reason='injected queue failure'} end)").await;
         let (ok,error,count): (bool,String,i64) = eval(&h,"local ok,err=pcall(function() A:follow_up('must reject') end); return ok,tostring(err),#A:queued().follow").await;
         assert!(!ok && error.contains("injected queue failure"),"{error}");
         assert_eq!(count,0);
-        exec(&h, "C:on('agent/start',function() REJECTED=A:prompt('busy reject') end)").await;
+        exec(&h, "C.cordis:on('agent/start',function() REJECTED=A:prompt('busy reject') end)").await;
         let _ = h.prompt("start",json!({})).await.unwrap();
         let (queued,error): (bool,String) = eval(&h,"return REJECTED.queued==true,tostring(REJECTED.error)").await;
         assert!(!queued && error.contains("injected queue failure"),"{error}");
@@ -76,7 +76,7 @@ async fn frontend_queue_acknowledges_errors_and_returns_cancelled_inputs() {
         let reply = h.abort_with_inputs().await.unwrap();
         assert_eq!(reply["cancelled"][0]["text"], "recover me");
         assert_eq!(reply["cancelled"][0]["images"][0]["data"], "bytes");
-        exec(&h, "C:on('session/commit-ready', function() return {decision='deny',reason='frontend disk failure'} end,{priority=1000})").await;
+        exec(&h, "C.cordis:get('policy'):voter('session/commit-ready', function() return {decision='deny',reason='frontend disk failure'} end)").await;
         let err = h.follow_up("must reject").await.unwrap_err();
         assert!(err.to_string().contains("frontend disk failure"), "{err}");
         assert!(h.steer("must reject too").await.is_err());
@@ -97,8 +97,8 @@ async fn frontend_queue_rejects_missing_or_invalid_acknowledgements() {
             &h,
             r#"
             REPLY = {}
-            C:on('frontend/follow-up', function() return REPLY end, {priority=1000})
-            C:on('frontend/abort', function() return REPLY end, {priority=1000})
+            C.cordis:on('frontend/follow-up', function() return REPLY end, {prepend=true})
+            C.cordis:on('frontend/abort', function() return REPLY end, {prepend=true})
         "#,
         )
         .await;
@@ -152,7 +152,7 @@ async fn abort_queue_write_failure_retains_full_inputs() {
             A:follow_up("two [Image #1]", {images={{type="image",mime="image/gif",data="second",metadata={source="two"}}},image_markers={{text="[Image #1]",offset=4}}})
             BEFORE_ABORT = mare.json.encode(A:queued())
             REJECT_QUEUE = true
-            C:on("session/commit-ready", function() if REJECT_QUEUE then return {decision="deny",reason="queue clear refused"} end end, {priority=1000})
+            C.cordis:get("policy"):voter("session/commit-ready", function() if REJECT_QUEUE then return {decision="deny",reason="queue clear refused"} end end)
             EDITOR_CALLS = 0
             mare.ui.connected = function() return true end
             mare.ui.set_editor = function(text, opts) EDITOR_CALLS=EDITOR_CALLS+1; EDITOR_TEXT=text; EDITOR_IMAGES=opts.images end
@@ -223,7 +223,7 @@ async fn concurrent_inbox_acceptance_is_ordered_and_broadcast_to_all_observers()
             local release_tx,release_rx=mare.task.channel()
             local done_tx,done_rx=mare.task.channel()
             local gate=true
-            C:on('session/commit-ready',function(event)
+            C.cordis:get('policy'):voter('session/commit-ready',function(event)
                 if gate and #event.inbox.follow==1 then
                     gate=false
                     entered_tx:send(true)
@@ -231,8 +231,8 @@ async fn concurrent_inbox_acceptance_is_ordered_and_broadcast_to_all_observers()
                 end
             end)
             local notifications=0
-            C:on('agent/queue',function() notifications=notifications+1; return true end,{priority=1000})
-            C:on('agent/queue',function() notifications=notifications+1 end,{priority=-1000})
+            C.cordis:on('agent/queue',function() notifications=notifications+1; return true end)
+            C.cordis:on('agent/queue',function() notifications=notifications+1 end)
             local a=mare.task.spawn(function() done_tx:send(pcall(A.follow_up, A, 'A')) end)
             entered_rx:recv()
             local started_tx,started_rx=mare.task.channel()
@@ -272,7 +272,7 @@ async fn abort_during_input_commit_returns_the_uncommitted_image_once() {
             A:follow_up('image waiting',{images={{type='image',mime='image/png',data='AQID'}}})
             local blocked_tx,blocked_rx=mare.task.channel()
             local release_tx,release_rx=mare.task.channel()
-            C:on('session/commit-ready',function(event)
+            C.cordis:get('policy'):voter('session/commit-ready',function(event)
                 if #event.messages>0 then blocked_tx:send(true);release_rx:recv() end
             end)
             local run=mare.task.spawn(function() A:prompt('trigger') end)
@@ -349,7 +349,7 @@ async fn inbox_commit_from_a_tool_reuses_the_session_owned_writer() {
         let h=env.host().build().await;
         expose(&h);
         let text:String=eval(&h,r#"
-            assert(C:bail('agent/tool-state',{call_id='queue-from-tool',name='probe',state='started',durable=true})==true)
+            assert(C.cordis:get('bus'):bail('agent/tool-state',{call_id='queue-from-tool',name='probe',state='started',durable=true})==true)
             mare.exec.run({tool='probe',call_id='queue-from-tool'},function()
                 A:follow_up('accepted from protected tool context')
             end)
@@ -372,14 +372,14 @@ async fn steering_waiting_at_commit_cannot_cross_into_a_new_turn() {
             local release1,wait1=mare.task.channel()
             local release2,wait2=mare.task.channel()
             local requests=0
-            C:on('request/ready',function()
+            C.cordis:get('policy'):voter('request/ready',function()
                 requests=requests+1
                 if requests==1 then first_tx:send(true);wait1:recv()
                 elseif requests==2 then second_tx:send(true);wait2:recv() end
             end)
             local queue_tx,queue_rx=mare.task.channel()
             local release_queue,wait_queue=mare.task.channel()
-            C:on('session/commit-ready',function(batch)
+            C.cordis:get('policy'):voter('session/commit-ready',function(batch)
                 if #batch.inbox.steer>0 then queue_tx:send(true);wait_queue:recv() end
             end)
             local old=mare.task.spawn(function() A:prompt('old turn') end)
@@ -460,10 +460,10 @@ async fn abort_keep_inbox_during_consume_retains_queued_followup_across_restart(
             local started_tx, started_rx = mare.task.channel()
             local done_tx, done_rx = mare.task.channel()
             local delivered = 0
-            C:on("agent/turn-start", function()
+            C.cordis:on("agent/turn-start", function()
                 delivered = delivered + 1
             end)
-            C:on("session/commit-ready", function(ev)
+            C.cordis:get("policy"):voter("session/commit-ready", function(ev)
                 for _, m in ipairs(ev.messages or {}) do
                     if m._queue_id then
                         at_commit_tx:send(true)
@@ -535,10 +535,10 @@ async fn abort_keep_inbox_during_turn_stopping_stops_before_next_turn() {
             local started_tx, started_rx = mare.task.channel()
             local done_tx, done_rx = mare.task.channel()
             local turns = 0
-            C:on("agent/turn-start", function()
+            C.cordis:on("agent/turn-start", function()
                 turns = turns + 1
             end)
-            C:on("agent/turn-stopping", function()
+            C.cordis:on("agent/turn-stopping", function()
                 stopping_tx:send(true)
                 release_rx:recv()
                 return "continue"
@@ -597,10 +597,10 @@ async fn frontend_abort_turn_retains_queued_followup_across_restart() {
             local started_tx, started_rx = mare.task.channel()
             local done_tx, done_rx = mare.task.channel()
             local delivered = 0
-            C:on("agent/turn-start", function()
+            C.cordis:on("agent/turn-start", function()
                 delivered = delivered + 1
             end)
-            C:on("session/commit-ready", function(ev)
+            C.cordis:get("policy"):voter("session/commit-ready", function(ev)
                 for _, m in ipairs(ev.messages or {}) do
                     if m._queue_id then
                         at_commit_tx:send(true)
@@ -616,7 +616,7 @@ async fn frontend_abort_turn_retains_queued_followup_across_restart() {
             assert(at_commit_rx:recv())
             local abort_task = mare.task.spawn(function()
                 started_tx:send(true)
-                assert(C:bail("frontend/abort-turn", {
+                assert(C.cordis:get("bus"):bail("frontend/abort-turn", {
                     turn_id = A:state().turn_id,
                     cause = "user",
                     keep_inbox = true,
@@ -665,7 +665,7 @@ async fn queued_prompt_refused_by_readiness_preserves_queue_without_persisting()
             &h,
             r#"
             local refuse = true
-            C:on('request/ready', function()
+            C.cordis:get('policy'):voter('request/ready', function()
                 if refuse then
                     return { decision = 'deny', reason = 'not ready yet' }
                 end
@@ -770,16 +770,16 @@ async fn concurrent_queue_observer_notifications_arrive_in_commit_order() {
             local release_tx, release_rx = mare.task.channel()
             local gate = true
             local order = {}
-            C:on('agent/queue', function(ev)
+            C.cordis:on('agent/queue', function(ev)
                 if gate and #(ev.follow or {}) == 1 then
                     gate = false
                     entered_tx:send(true)
                     release_rx:recv()
                 end
-            end, { priority = 1000 })
-            C:on('agent/queue', function(ev)
+            end)
+            C.cordis:on('agent/queue', function(ev)
                 order[#order + 1] = tostring(#(ev.follow or {}))
-            end, { priority = -1000 })
+            end)
 
             local t1 = mare.task.spawn(function() assert(A:follow_up('first')) end)
             entered_rx:recv()
