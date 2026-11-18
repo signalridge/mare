@@ -9,6 +9,7 @@ local future = require("cordis.future")
 local Future = future.Future
 local Set = require("cordis.ordered").Set
 local injectIndex = require("cordis.inject_index")
+local resolveEpoch = require("cordis.resolve_epoch")
 
 local get, set, has = proto.get, proto.set, proto.has
 local getTraceable = trace.getTraceable
@@ -98,11 +99,33 @@ function M.locate(ctx, name)
 end
 local locate = M.locate
 
+-- P6: the provision a property read through a context resolved to, per reader
+-- (`ctx`, weak) and property: { target, epoch, hooks, impl }. Reused while the
+-- resolution epoch is unchanged (cordis/resolve_epoch.lua lists what bumps it)
+-- and no `internal/get` listener exists; the value is read from the provision
+-- and the traceable made per read. An entry holds nothing strongly (weak
+-- values): a provision gone from the store, the fibers and every committed set
+-- is not kept alive by a reader that read it.
+local resolved = setmetatable({}, { __mode = "k" })
+local WEAK_VALUES = { __mode = "v" }
+
 M.handler = {
   get = function(target, prop, ctx)
+    -- P6: a remembered read first (only a non-special property is ever remembered)
+    local byProp = resolved[ctx]
+    local hit = byProp and byProp[prop]
+    local impl = hit and hit[4]
+    if impl and hit[2] == resolveEpoch.n and rawequal(hit[1], target) then
+      local hooks = hit[3]["internal/get"]
+      if hooks == nil or #hooks == 0 then
+        return getTraceable(ctx, impl.value)
+      end
+    end
     if isSpecialProperty(prop) then
       return get(target, prop, ctx)
     end
+    -- the state this read sees; it is remembered only if nothing changed while resolving
+    local epoch = resolveEpoch.n
     if has(target, prop) then
       return getTraceable(ctx, get(target, prop, ctx))
     end
@@ -126,12 +149,23 @@ M.handler = {
       if not defSite.fiber.runtime then
         return ctx.reflect:get(prop, false)
       end
+      local allHooks = ctx.events._hooks
       local function fallback()
         local r = locate(defSite, prop)
         if not r then
           error(err, 0)
         end
         if r.impl then
+          -- P6: remember what the read resolved to (only from the plain lookup, never from an
+          -- `internal/get` listener's answer)
+          if resolveEpoch.n == epoch then
+            byProp = resolved[ctx]
+            if not byProp then
+              byProp = {}
+              resolved[ctx] = byProp
+            end
+            byProp[prop] = setmetatable({ target, epoch, allHooks, r.impl }, WEAK_VALUES)
+          end
           return getTraceable(ctx, r.impl.value)
         end
         err.message = string.format('cannot get required service "%s" in inactive context', prop)
@@ -139,7 +173,7 @@ M.handler = {
       end
       -- P1: with no `internal/get` listener the waterfall's result is the fallback's (an
       -- internal event is never dispatched to `internal/dispatch`), so it is called directly
-      local hooks = ctx.events._hooks["internal/get"]
+      local hooks = allHooks["internal/get"]
       if hooks == nil or #hooks == 0 then
         return fallback()
       end
@@ -289,6 +323,7 @@ function ReflectService:provide(name, value, check)
     end
     this.store[key] = impl
     ctx.fiber.provisions:add(impl)
+    resolveEpoch.bump() -- P6: `locate` reads provisions
     if ctx.fiber.state == state().ACTIVE then
       this:notify({ name })
     end
@@ -316,6 +351,7 @@ function ReflectService:provide(name, value, check)
           impl.release = nil
           -- ensure self access before dependencies cleanup
           ctx.fiber.provisions:delete(impl)
+          resolveEpoch.bump() -- P6
         end)
     end)
   end, label("ctx.provide(%s)", name))

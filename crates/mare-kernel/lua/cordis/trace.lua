@@ -11,6 +11,8 @@ local errors = require("cordis.error")
 local M = {}
 
 local get, set, has = proto.get, proto.set, proto.has
+-- the metatable of every proto object (proto.lua creates each one with its state)
+local OBJ = proto.OBJ
 
 local function isObject(value)
   local t = type(value)
@@ -23,8 +25,44 @@ function M.isConstructor(fn)
   return class.isClass(fn)
 end
 
+local classLookup = class.lookup
+local SHADOW, TRACKER, NULL = S.shadow, S.tracker, symbols.null
+local ORIGINAL, CALLER = S.original, S.caller
+
 function M.getTraceable(ctx, value)
-  if not isObject(value) or type(value) == "function" then
+  if type(value) ~= "table" then
+    return value
+  end
+  -- P7: a plain table or a class instance keeps its own fields in the table itself, where
+  -- `proto.hasOwn` and `proto.get` read them (a class instance's inherited fields through its
+  -- class chain), so they are read directly; proto objects, symbols and null take the general path
+  local mt = getmetatable(value)
+  if mt == nil then
+    -- no metatable: indexing reads the table's own fields
+    if value[SHADOW] ~= nil then
+      return proto.getPrototypeOf(value)
+    end
+    local tracker = value[TRACKER]
+    if not tracker then
+      return value
+    end
+    return M.createTraceable(ctx, value, tracker)
+  end
+  -- (the null comparison is the one isObject makes: a class may define __eq)
+  if type(mt) == "table" and mt ~= OBJ and rawget(mt, "__class") == true and value ~= NULL then
+    if rawget(value, SHADOW) ~= nil then
+      return proto.getPrototypeOf(value)
+    end
+    local tracker = rawget(value, TRACKER)
+    if tracker == nil then
+      tracker = classLookup(mt, TRACKER, value)
+    end
+    if not tracker then
+      return value
+    end
+    return M.createTraceable(ctx, value, tracker)
+  end
+  if not isObject(value) then
     return value
   end
   if proto.hasOwn(value, S.shadow) then
@@ -65,8 +103,36 @@ local function withProp(target, prop, value)
 end
 M.withProp = withProp
 
+-- the plain (non-getter) value of `prop` along a class chain: per class its getter first, then its
+-- member, then the parent class
+local function classDataValue(cls, prop)
+  local c = cls
+  while c do
+    local getters = rawget(c, "__get")
+    if getters and rawget(getters, prop) then
+      return nil, false
+    end
+    local cv = rawget(c, prop)
+    if cv ~= nil then
+      return cv, true
+    end
+    c = rawget(c, "super")
+  end
+  return nil, false
+end
+
 -- own or inherited plain (non-getter) value of `prop` on `target`
 local function getDataValue(target, prop)
+  -- P7: a class instance (the receiver of a service method) is read in place: its own field, then
+  -- its class chain, as the loop below does for it
+  local mt = type(target) == "table" and getmetatable(target)
+  if type(mt) == "table" and mt ~= OBJ and rawget(mt, "__class") == true then
+    local v = rawget(target, prop)
+    if v ~= nil then
+      return v, true
+    end
+    return classDataValue(mt, prop)
+  end
   local cur = target
   while cur ~= nil do
     if proto.is(cur) then
@@ -87,19 +153,7 @@ local function getDataValue(target, prop)
       if not cls then
         return nil, false
       end
-      local c = cls
-      while c do
-        local getters = rawget(c, "__get")
-        if getters and rawget(getters, prop) then
-          return nil, false
-        end
-        local cv = rawget(c, prop)
-        if cv ~= nil then
-          return cv, true
-        end
-        c = rawget(c, "super")
-      end
-      return nil, false
+      return classDataValue(cls, prop)
     else
       return nil, false
     end
@@ -213,35 +267,85 @@ function buildTraceable(ctx, value, tracker)
   end
   local assocPrefix = tracker.associate and (tracker.associate .. ".")
   local assocProps
+  -- P7: the associated key of the last property read (repeated reads of one method build it once;
+  -- the props table is still read live)
+  local lastProp, lastKey
   local function associated(prop)
     if not assocPrefix then
       return false
     end
     assocProps = assocProps or useSite.reflect.props
-    return assocProps[assocPrefix .. prop] ~= nil
+    if prop ~= lastProp then
+      lastProp, lastKey = prop, assocPrefix .. prop
+    end
+    return assocProps[lastKey] ~= nil
+  end
+  -- the def site a method's shadow carries: the value of `tracker.property`. P7: an own field is
+  -- what getDataValue returns first, so it is read raw (a proto object's raw table is empty)
+  local function siteOf(target)
+    local key = tracker.property
+    if not key then
+      return nil
+    end
+    local site = rawget(target, key)
+    if site == nil then
+      site = getDataValue(target, key)
+    end
+    return site
+  end
+  -- a new shadow method, remembered for the receiver and name (P4)
+  local function newShadowMethod(target, receiver, prop, innerValue, site, byName)
+    local method = createShadowMethod(useSite, innerValue, receiver, shadowOf(target, receiver))
+    if not byName then
+      byName = {}
+      methods[receiver] = byName
+    end
+    byName[prop] = { innerValue, site, method }
+    return method
+  end
+  local function shadowMethod(target, receiver, prop, innerValue)
+    local site = siteOf(target)
+    local byName = methods[receiver]
+    local hit = byName and byName[prop]
+    if hit and rawequal(hit[1], innerValue) and rawequal(hit[2], site) then
+      return hit[3]
+    end
+    return newShadowMethod(target, receiver, prop, innerValue, site, byName)
   end
   local proxy
   proxy = proto.proxy(value, {
     get = function(target, prop, receiver)
-      if prop == S.original then
+      if prop == ORIGINAL then
         return target
       end
-      if prop == S.caller then
+      if prop == CALLER then
         return defSite
       end
       if prop == tracker.property then
         return useSite
       end
-      if symbols.isSymbol(prop) or type(prop) ~= "string" then
+      if type(prop) ~= "string" then
         return get(target, prop, receiver)
       end
       -- `ctx` rather than `useSite`, so that `ctx.foo.bar` and `ctx['foo.bar']`
       -- are governed by the same def site
-      if associated(prop) then
+      if assocPrefix and associated(prop) then
         return get(ctx, tracker.associate .. "." .. prop, withProp(ctx, S.receiver, receiver))
       end
       local shadow, innerValue
       local v, isData = getDataValue(target, prop)
+      -- P7: a method that is a Lua function (the common case) goes straight to its shadow method;
+      -- the general path below reaches the same branch (a function has no tracker, is callable
+      -- and is not a symbol). The P4 hit is checked here (a function compares raw with `==`).
+      if isData and type(v) == "function" and not tracker.noShadow and type(receiver) == "table" then
+        local site = siteOf(target)
+        local byName = methods[receiver]
+        local hit = byName and byName[prop]
+        if hit and hit[1] == v and rawequal(hit[2], site) then
+          return hit[3]
+        end
+        return newShadowMethod(target, receiver, prop, v, site, byName)
+      end
       if isData then
         innerValue = v
       else
@@ -255,19 +359,7 @@ function buildTraceable(ctx, value, tracker)
         return M.createTraceable(useSite, innerValue, innerTracker)
       elseif not tracker.noShadow and proto.callable(innerValue) and not symbols.isSymbol(innerValue) then
         if isData and type(receiver) == "table" then
-          local site = tracker.property and getDataValue(target, tracker.property) or nil
-          local byName = methods[receiver]
-          local hit = byName and byName[prop]
-          if hit and rawequal(hit[1], innerValue) and rawequal(hit[2], site) then
-            return hit[3]
-          end
-          local method = createShadowMethod(useSite, innerValue, receiver, shadowOf(target, receiver))
-          if not byName then
-            byName = {}
-            methods[receiver] = byName
-          end
-          byName[prop] = { innerValue, site, method }
-          return method
+          return shadowMethod(target, receiver, prop, innerValue)
         end
         shadow = shadow or shadowOf(target, receiver)
         return createShadowMethod(useSite, innerValue, receiver, shadow)
@@ -276,10 +368,10 @@ function buildTraceable(ctx, value, tracker)
       end
     end,
     set = function(target, prop, v, receiver)
-      if prop == S.original then
+      if prop == ORIGINAL then
         return false
       end
-      if prop == S.caller then
+      if prop == CALLER then
         return false
       end
       if prop == tracker.property then

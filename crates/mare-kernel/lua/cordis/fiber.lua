@@ -15,6 +15,7 @@ local trace = require("cordis.trace")
 local Set = require("cordis.ordered").Set
 local DisposableList = require("cordis.list")
 local injectIndex = require("cordis.inject_index")
+local resolveEpoch = require("cordis.resolve_epoch")
 
 local M = {}
 
@@ -585,6 +586,8 @@ function Fiber:_replace(runtime, inject)
   end
   self.inject = inject
   injectIndex.set(self, inject)
+  -- P6: `locate` reads runtime and inject
+  resolveEpoch.bump()
   self.context:emit("internal/replace", self)
   self._store = proto.create(nil)
   for _, name in ipairs(proto.ownKeys(self.inject)) do
@@ -638,6 +641,7 @@ end
 function Fiber:_reload()
   local host = self.ctx.host
   self.committed = proto.create(nil, self._store)
+  resolveEpoch.bump() -- P6: `locate` reads committed
   for _, name in ipairs(proto.ownKeys(self.committed)) do
     local impl = self.committed[name]
     if impl.ctx.fiber ~= self then
@@ -719,6 +723,7 @@ function Fiber:_unload()
       end
     end
     self.committed = nil
+    resolveEpoch.bump() -- P6: `locate` reads committed
     self:_updateState(function()
       if self._runner.epoch == INACTIVE then
         self.inertia = nil

@@ -8,6 +8,8 @@
 -- the receiver, like JS accessors.
 local class = require("cordis.class")
 local Map = require("cordis.ordered").Map
+-- P6: every write to an existing object bumps the resolution epoch (cordis/resolve_epoch.lua)
+local epoch = require("cordis.resolve_epoch")
 
 local M = {}
 
@@ -85,6 +87,7 @@ function get(o, k, receiver)
 end
 
 function defineOwn(o, k, v)
+  epoch.n = epoch.n + 1
   local s = state[o]
   if s then
     if s.kind == "plain" then
@@ -109,6 +112,7 @@ function defineOwn(o, k, v)
 end
 
 function set(o, k, v, receiver)
+  epoch.n = epoch.n + 1
   local s = state[o]
   if s then
     if s.kind == "plain" then
@@ -216,6 +220,7 @@ function M.getOwn(o, k)
 end
 
 function M.delete(o, k)
+  epoch.n = epoch.n + 1
   local s = state[o]
   if s then
     if s.kind == "plain" then
@@ -249,6 +254,7 @@ function M.getPrototypeOf(o)
 end
 
 function M.setPrototypeOf(o, p)
+  epoch.n = epoch.n + 1
   local s = state[o]
   assert(s and s.kind == "plain", "setPrototypeOf: not a plain object")
   s.proto = p
@@ -410,6 +416,14 @@ end
 M.apply = apply
 
 OBJ.__index = function(o, k)
+  -- P7: a proxy's get trap is called here, as `get` would as its first step
+  local s = state[o]
+  if s.kind == "proxy" then
+    local trap = s.handler.get
+    if trap then
+      return trap(s.target, k, o)
+    end
+  end
   return get(o, k, o)
 end
 OBJ.__newindex = function(o, k, v)
