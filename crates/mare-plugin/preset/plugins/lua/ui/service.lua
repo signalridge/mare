@@ -331,7 +331,7 @@ return function(D)
 		local layout = type(o.ui) == "table" and plain_copy(o.ui.layout) or nil
 		local ok, err = pcall(U._apply_layout, layout)
 		if not ok then
-			ctx.logger:error("ui.layout: " .. tostring(err))
+			mare.log("error", "ui.layout: " .. tostring(err))
 			U.notify("ui.layout: " .. tostring(err), "error")
 		end
 		redraw_all()
@@ -400,7 +400,7 @@ return function(D)
 			local msg = ("ambiguous key binding in `keys`: %s are the same key — neither is bound"):format(
 				table.concat(spell, ", ")
 			)
-			ctx.logger:error(msg)
+			mare.log("error", msg)
 			U.notify(msg, "error")
 		else
 			local action = list[1].action
