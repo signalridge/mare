@@ -107,8 +107,7 @@ async fn resume_after_prune_invalidates_stale_pre_prune_usage() {
         h.prompt("read the big file", json!({})).await.unwrap();
         let pre_prune_context: i64 = eval(&h, "return U:get().context_tokens").await;
         let (ok, err): (bool, String) =
-            eval(&h, "local ok, err = K:run(nil, { reason = 'overflow' }); return ok == true, tostring(err)")
-                .await;
+            eval(&h, "local ok, err = K:run(nil, { reason = 'overflow' }); return ok == true, tostring(err)").await;
         assert!(ok, "prune compaction failed: {err}");
         let (post_prune_usage, post_prune_measure): (i64, i64) =
             eval(&h, "return U:get().context_tokens, K:measure()").await;
@@ -121,8 +120,7 @@ async fn resume_after_prune_invalidates_stale_pre_prune_usage() {
         global(&h, "K", h.service_table("compact").unwrap());
         global(&h, "U", h.service_table("usage").unwrap());
 
-        let (resumed_usage, resumed_measure): (i64, i64) =
-            eval(&h, "return U:get().context_tokens, K:measure()").await;
+        let (resumed_usage, resumed_measure): (i64, i64) = eval(&h, "return U:get().context_tokens, K:measure()").await;
         assert_eq!(resumed_usage, resumed_measure);
         assert!(
             resumed_usage < pre_prune_context,
@@ -169,7 +167,7 @@ async fn fork_after_prune_then_reply_keeps_the_reply_usage() {
         assert_eq!(reply_context, reply_usage, "precondition: the new reply's provider usage is current");
         assert_ne!(reply_usage, eval::<i64>(&h, "return K:measure()").await, "the estimate must be distinguishable");
 
-        let forked: i64 = eval(&h, "S:fork(nil, nil, true); return U:get().context_tokens").await;
+        let forked: i64 = eval(&h, "S:fork(nil, true); return U:get().context_tokens").await;
         assert_eq!(forked, reply_usage, "fork must keep the post-prune reply's provider usage");
         h.shutdown().await;
 
