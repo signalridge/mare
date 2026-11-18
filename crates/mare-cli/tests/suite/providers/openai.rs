@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// The turn-state token is replayed within a turn and dropped when the next prompt starts (the
+/// plugin's agent/start listener; ported from Codex
+/// codex-rs/core/tests/suite/turn_state.rs:24 responses_turn_state_persists_within_turn_and_resets_after).
 #[tokio::test]
 async fn openai_sends_codex_session_headers_and_replays_turn_state() {
     local(async {
@@ -12,10 +15,13 @@ async fn openai_sends_codex_session_headers_and_replays_turn_state() {
             vec![
                 Resp::sse(fixture("openai-responses.sse")).header("x-codex-turn-state", "ts-abc"),
                 Resp::sse(fixture("openai-responses.sse")),
+                Resp::sse(fixture("openai-responses.sse")),
             ],
         );
         let h = provider_host(&mut env, &server, json!({})).await;
         openai_call(&h).await.unwrap();
+        openai_call(&h).await.unwrap();
+        h.emit_json("agent/start", json!({ "turn_id": "turn-2" })).await;
         openai_call(&h).await.unwrap();
         let reqs = server.requests();
         let first = &reqs[0];
@@ -25,6 +31,7 @@ async fn openai_sends_codex_session_headers_and_replays_turn_state() {
         assert_eq!(first.header("session_id"), None, "the old underscore header is gone");
         assert_eq!(first.header("x-codex-turn-state"), None);
         assert_eq!(reqs[1].header("x-codex-turn-state"), Some("ts-abc"), "sticky routing token replayed");
+        assert_eq!(reqs[2].header("x-codex-turn-state"), None, "a new prompt starts without the last turn's token");
         h.shutdown().await;
     })
     .await
