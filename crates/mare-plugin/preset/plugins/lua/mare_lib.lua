@@ -1153,7 +1153,24 @@ function M.service(ctx, name, impl)
 	end
 	-- a transition-layer ctx carries its cordis ctx as a raw field; a native ctx is the cordis ctx
 	-- (reading `.cordis` on it is an undeclared-property error)
-	return construct(type(ctx) == "table" and rawget(ctx, "cordis") or ctx)
+	local svc = construct(type(ctx) == "table" and rawget(ctx, "cordis") or ctx)
+	-- One method table, as when the published table was the implementation: a method replaced on
+	-- the published service (`svc.record = fn`, a test seam or a wrapping plugin) is also what the
+	-- provider's own calls (`impl.record(impl, caller, ...)`) run. Until then they run the original,
+	-- unguarded, as before.
+	for k, v in pairs(impl) do
+		if type(v) == "function" then
+			local published = rawget(svc, k)
+			impl[k] = function(self, caller, ...)
+				local current = rawget(svc, k)
+				if current ~= nil and current ~= published then
+					return current(svc, ...)
+				end
+				return v(self, caller, ...)
+			end
+		end
+	end
+	return svc
 end
 
 --- The plugin a caller ctx belongs to: an old-style ctx's `name`, a cordis ctx's fiber name, else
