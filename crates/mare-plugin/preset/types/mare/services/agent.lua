@@ -169,6 +169,14 @@ function AgentService:follow_up(text, opts) end
 ---@return mare.QueuedInput[]
 ---@param opts? {keep_inbox?: boolean} cancel work while retaining the durable inbox for send-now
 function AgentService:abort(opts) end
+--- Cancel the active turn only when it is `turn_id` (Codex `turn/interrupt { turnId }`): a caller
+--- holding an older turn's id (a goal round, a scheduled task) never cancels a newer one. Queued
+--- input stays; the turn ends interrupted. `false` with the reason when no turn is active or the
+--- active one is another.
+---@param req {turn_id: string}
+---@return boolean cancelled
+---@return string? reason
+function AgentService:abort_turn(req) end
 --- A detached deep snapshot; mutations use edit_queued or move_queued.
 ---@return {steer: mare.QueuedInput[], follow: mare.QueuedInput[]}
 function AgentService:queued() end

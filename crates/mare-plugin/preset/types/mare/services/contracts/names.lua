@@ -13,6 +13,10 @@ return {
 			"steer",
 			"follow_up",
 			"abort",
+			-- Lua only, like every method of this name-only contract (no RPC is derived from it): RPC
+			-- keeps its protocol `abort` (the whole run, idempotent requestId); a turn-scoped RPC
+			-- method would be a protocol addition (Codex turn/interrupt), not a derivation
+			"abort_turn",
 			"queued",
 			"edit_queued",
 			"move_queued",

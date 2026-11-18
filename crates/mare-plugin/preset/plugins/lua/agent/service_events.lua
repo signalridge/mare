@@ -11,6 +11,24 @@ return function(S)
 		end
 	end, "agent running turn")
 
+	--- abort_turn({turn_id}) -> true | false, reason: cancel the active turn only when it is
+	--- `turn_id` (Codex turn/interrupt { turnId }: a caller holding an older turn's id never cancels
+	--- a newer one). The durable inbox stays, as for a disconnect; the turn ends interrupted.
+	function agent.abort_turn(_, _, req)
+		local turn_id = type(req) == "table" and req.turn_id or nil
+		if type(turn_id) ~= "string" or turn_id == "" then
+			error("agent.abort_turn needs { turn_id = <string> }", 2)
+		end
+		if not (A.busy and A.token) then
+			return false, "no active turn to interrupt"
+		end
+		if A.turn_id ~= turn_id then
+			return false, ("expected active turn id %s but found %s"):format(turn_id, tostring(A.turn_id))
+		end
+		A.token:cancel()
+		return true
+	end
+
 	-- a mare.Service (SPEC 3.2, CK-3)
 	require("mare_lib").service(ctx, "agent", agent)
 
@@ -55,11 +73,11 @@ return function(S)
 			return { ok = true, cancelled = mare.json.array(cancelled), replayed = replayed or nil }
 		end)
 	end)
-	-- The ID check prevents a disconnect from cancelling a different, newer turn.
+	-- A disconnect cancels its own turn only (agent.abort_turn's ID check); transport loss cannot
+	-- return drafts to its caller, so the durable inbox stays.
 	ctx:on("frontend/abort-turn", function(req)
-		if A.busy and req.turn_id == A.turn_id and A.token then
-			-- Transport loss cannot return drafts to its caller. Retain the durable inbox.
-			A.token:cancel()
+		if type(req) == "table" and type(req.turn_id) == "string" and req.turn_id ~= "" then
+			agent.abort_turn(agent, ctx, req)
 		end
 		return true
 	end)

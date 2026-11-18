@@ -652,3 +652,70 @@ async fn a_request_interrupted_by_a_crash_is_retried_with_the_same_id_and_counte
     })
     .await
 }
+
+/// agent:abort_turn({turn_id}) (Codex `turn/interrupt { turnId }`, app-server
+/// turn_interrupt.rs: turn_interrupt_aborts_running_turn, turn_interrupt_rejects_completed_turn):
+/// it cancels the active turn only when the id is that turn's — a stale id (another turn, a
+/// finished one, none running) is refused with the reason and changes nothing; queued input stays.
+#[tokio::test]
+async fn abort_turn_cancels_only_the_named_active_turn() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{ "text": "first turn" }, { "text": "should not run" }])).build().await;
+        expose(&h);
+        let r: serde_json::Value = eval::<String>(
+            &h,
+            r#"
+            local out = {}
+            out.idle_ok, out.idle_reason = A:abort_turn({ turn_id = "t-none" })
+            out.bad_args = not pcall(A.abort_turn, A, {})
+            local at_commit_tx, at_commit_rx = mare.task.channel()
+            local release_tx, release_rx = mare.task.channel()
+            local done_tx, done_rx = mare.task.channel()
+            local delivered = 0
+            C:on("agent/turn-start", function() delivered = delivered + 1 end)
+            C:on("session/commit-ready", function(ev)
+                for _, m in ipairs(ev.messages or {}) do
+                    if m._queue_id then
+                        at_commit_tx:send(true)
+                        release_rx:recv()
+                        break
+                    end
+                end
+            end)
+            assert(A:follow_up("keep me"))
+            local run = mare.task.spawn(function() done_tx:send(A:prompt("go")) end)
+            assert(at_commit_rx:recv())
+            local turn_id = A:state().turn_id
+            out.wrong_ok, out.wrong_reason = A:abort_turn({ turn_id = "t-other" })
+            out.busy_after_wrong = A:busy()
+            out.right_ok = A:abort_turn({ turn_id = turn_id })
+            release_tx:send(true)
+            run:wait()
+            out.result_error = done_rx:recv().error
+            out.stale_ok, out.stale_reason = A:abort_turn({ turn_id = turn_id })
+            local q = A:queued()
+            out.follow = q.follow and q.follow[1] and q.follow[1].text or ""
+            out.delivered = delivered
+            return mare.json.encode(out)
+        "#,
+        )
+        .await
+        .parse()
+        .unwrap();
+        h.shutdown().await;
+        assert_eq!(r["idle_ok"], false, "{r}");
+        assert_eq!(r["idle_reason"], "no active turn to interrupt", "{r}");
+        assert_eq!(r["bad_args"], true, "{r}");
+        assert_eq!(r["wrong_ok"], false, "{r}");
+        assert!(r["wrong_reason"].as_str().unwrap().starts_with("expected active turn id t-other but found "), "{r}");
+        assert_eq!(r["busy_after_wrong"], true, "a stale id leaves the turn running: {r}");
+        assert_eq!(r["right_ok"], true, "{r}");
+        assert_eq!(r["result_error"], "aborted", "{r}");
+        assert_eq!(r["stale_ok"], false, "a finished turn is refused: {r}");
+        assert_eq!(r["stale_reason"], "no active turn to interrupt", "{r}");
+        assert_eq!(r["follow"], "keep me", "queued input stays: {r}");
+        assert_eq!(r["delivered"], 1, "the queued follow-up did not run: {r}");
+    })
+    .await
+}
