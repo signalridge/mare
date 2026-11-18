@@ -42,7 +42,7 @@ async fn required_server_failure_blocks_the_first_request_when_mcp_is_deferred()
         let h = mare_host::Host::new(b.opts).await.unwrap();
         expose(&h);
         let waiting = h.kernel.deferred_waiting("mcp");
-        exec(&h, "REQUEST_BUILDS = 0; C:on('request/build', function(req) REQUEST_BUILDS = REQUEST_BUILDS + 1; return req end)").await;
+        exec(&h, "REQUEST_BUILDS = 0; C.cordis:on('request/build', function(req, next) REQUEST_BUILDS = REQUEST_BUILDS + 1; return next() end)").await;
         let result = h.prompt("first", json!({})).await.unwrap();
         let builds = eval::<i64>(&h, "return REQUEST_BUILDS").await;
         h.shutdown().await;

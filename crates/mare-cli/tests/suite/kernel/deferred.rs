@@ -69,7 +69,7 @@ end }"#;
 const MARK_REQUEST: &str = r#"local loader = require("mare_kernel.test").boot().loader()
 local barrier = loader.deferred
 loader.deferred = function(self) mare._barrier_waited = true; return barrier(self) end
-C:on("request/build", function(req) mare._built = true; return req end)"#;
+C.cordis:on("request/build", function(req, next) mare._built = true; return next() end)"#;
 
 async fn flag(h: &std::sync::Arc<mare_host::Host>, name: &str) -> bool {
     eval::<bool>(h, &format!("return mare.{name} == true")).await
