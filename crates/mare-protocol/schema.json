@@ -5117,12 +5117,18 @@
             "type": "object",
             "properties": {
               "event": {
-                "description": "kernel event, e.g. `tool/before`, `request/build`, `agent/turn-stopping`",
+                "description": "kernel event or decision point, e.g. `tool/before`, `request/build`, `status/changed`",
                 "type": "string"
               },
               "mode": {
-                "$ref": "#/methods/hooks.subscribe/params/$defs/HookMode",
-                "default": "bail"
+                "type": "string",
+                "enum": [
+                  "emit",
+                  "parallel",
+                  "serial",
+                  "waterfall",
+                  "policy"
+                ]
               },
               "priority": {
                 "description": "listeners with higher priority run first (the Rust engine; the cordis tree has none)",
@@ -5137,41 +5143,8 @@
               }
             },
             "required": [
-              "event"
-            ]
-          },
-          "HookMode": {
-            "oneOf": [
-              {
-                "description": "notification: the result is ignored",
-                "type": "string",
-                "const": "emit"
-              },
-              {
-                "description": "first non-null result wins (e.g. `tool/before` → `{\"block\": \"reason\"}`)",
-                "type": "string",
-                "const": "bail"
-              },
-              {
-                "description": "the result replaces the value (e.g. `request/build`, `context/transform`)",
-                "type": "string",
-                "const": "waterfall"
-              },
-              {
-                "description": "security vote (SPEC §3.6): every listener votes, deny > ask > allow; `{\"decision\":\n\"allow\"|\"ask\"|\"deny\", \"reason\": …}` (or `{\"block\": reason}`). A host that times out,\ndisconnects or answers invalidly votes deny. Used by `tool/before` and `tool/approval`.",
-                "type": "string",
-                "const": "policy"
-              },
-              {
-                "description": "the cordis tree (SPEC 5.8.3): every listener runs, the dispatch waits for all; the answer is\nthis listener's result",
-                "type": "string",
-                "const": "parallel"
-              },
-              {
-                "description": "the cordis tree: listeners in turn, the first non-empty answer ends the dispatch",
-                "type": "string",
-                "const": "serial"
-              }
+              "event",
+              "mode"
             ]
           }
         }
@@ -14355,7 +14328,7 @@
       "result": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "title": "HookCallResult",
-        "description": "`hook.call` result: `null`/absent `value` = don't intervene",
+        "description": "`hook.call` result: a waterfall uses `{\"next\":true}` to continue or `{\"value\":...}` to\nshort-circuit. An empty result is invalid. For `tool/rewrite`, the value is the call object\ncontaining `arguments`. For policy, an absent value is an abstention.",
         "type": "object",
         "properties": {
           "value": {
@@ -16373,7 +16346,7 @@
                   "description": "structured agent outcome (`completed` | `usage_limit` | `interrupted` | `turn_limit` | `error`)",
                   "anyOf": [
                     {
-                      "$ref": "#/headless/line/oneOf/48/properties/data/$defs/AgentTerminationReason"
+                      "$ref": "#/headless/line/oneOf/46/properties/data/$defs/AgentTerminationReason"
                     },
                     {
                       "type": "null"

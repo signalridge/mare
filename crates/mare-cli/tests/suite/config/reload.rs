@@ -3,6 +3,47 @@
 use super::*;
 
 #[tokio::test]
+async fn reload_withdraws_voter_registered_by_model_changed_callback() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.config_dir()).unwrap();
+        let init = env.config_dir().join("init.lua");
+        std::fs::write(
+            &init,
+            r#"
+            mare.setup { model = 'faux/echo' }
+            mare.on('model/changed', function(model)
+              if model.ref == 'faux/echo2' then
+                mare.on('probe/from-model', function()
+                  mare._nested_listener_calls = (mare._nested_listener_calls or 0) + 1
+                end)
+                mare.policy.voter('request/ready', function()
+                  return { decision = 'deny', reason = 'callback voter' }
+                end)
+              end
+            end)
+        "#,
+        )
+        .unwrap();
+        let h = env.host().user_config(true).no_session().build().await;
+        expose(&h);
+        exec(&h, "C.cordis:get('llm'):set_model('faux/echo2', { save = false })").await;
+        h.kernel.emit_json("probe/from-model", json!({})).await;
+        assert_eq!(eval::<i64>(&h, "return mare._nested_listener_calls").await, 1);
+        let refused = h.prompt("before reload", json!({})).await.unwrap();
+        assert!(refused.to_string().contains("callback voter"), "{refused}");
+        std::fs::write(init, "mare.setup { model = 'faux/echo2' }").unwrap();
+        h.reload_config().await.unwrap();
+        h.kernel.emit_json("probe/from-model", json!({})).await;
+        assert_eq!(eval::<i64>(&h, "return mare._nested_listener_calls").await, 1);
+        let accepted = h.prompt("after reload", json!({})).await.unwrap();
+        assert!(accepted["error"].is_null(), "{accepted}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
 async fn reload_config_reloads_only_plugins_whose_opts_changed() {
     local(async {
         let mut env = TestEnv::new().await;

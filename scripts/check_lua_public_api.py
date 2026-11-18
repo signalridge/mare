@@ -667,6 +667,9 @@ def self_test_public_events(base_dir: Path | None = None) -> None:
             'ctx:bail(\n  "agent/end",\n  {}\n)\n'  # 7: across lines
             'local n = 1 -- ctx:emit("agent/start", {})\n'  # 11: a trailing comment
             "ctx:emit([[agent/end]])\n"  # 12: a long string (the call above takes lines 7-10)
+            'ctx:get("bus"):emit("agent/start", {})\n'  # 13: the same public bus by name
+            "self.ctx:get('bus'):emit('agent/end', {})\n"  # 14: single quotes
+            'ctx:get("other"):emit("agent/start", {})\n'  # 15: still a bare dispatch
         )
         global ROOT
         saved, ROOT = ROOT, Path(directory)
@@ -674,7 +677,7 @@ def self_test_public_events(base_dir: Path | None = None) -> None:
             lines = [error.split(":")[1] for error in public_event_violations([probe], public)]
         finally:
             ROOT = saved
-        assert lines == ["1", "5", "6", "7", "12"], lines
+        assert lines == ["1", "5", "6", "7", "12", "15"], lines
 
 
 def self_test(base_dir: Path | None = None) -> None:
@@ -1105,7 +1108,10 @@ def public_event_violations(files: list[Path], public: set[str]) -> list[str]:
             if key in seen or mode not in BARE_DISPATCH_MODES or event is None:
                 continue
             seen.add(key)
-            if receiver.split(".")[-1] != "bus" and event in public:
+            is_bus = receiver.split(".")[-1] == "bus" or re.search(
+                r''':get\s*\(\s*(["'])bus\1\s*\)\s*$''', receiver
+            )
+            if not is_bus and event in public:
                 path = Path(match["file"])
                 path = path if path.is_absolute() else ROOT / path
                 position = (str(path.relative_to(ROOT)), start["line"], start["column"])

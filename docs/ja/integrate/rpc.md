@@ -154,7 +154,7 @@ mare からのリクエスト (コールバック) には `id` と `method` が�
 
 ### フック
 
-`hooks.subscribe {hooks: [{event, mode, priority?}]}` は、カーネルイベントを購読します。`mode` は `emit`、`bail`、`waterfall`、`policy` のいずれかです。`policy` モードでの購読には `capabilities.hooks: true` が必要です。mare は `hook.call` でコールバックします。
+`hooks.subscribe {hooks: [{event, mode, prepend?}]}` の購読には常に `capabilities.hooks: true` が必要です。`prepend` は先に登録されたリスナーより前に置きます。`agent/queue` と `status/changed` は `emit`、`request/prepare` は `serial`、`request/build`、`tool/result`、`tool/rewrite` は `waterfall` です。`request/ready`、`tool/before`、`tool/approval`、`net/approval` などの判断点は `policy` です。`emit` は一方向の `hook.notify`、他のモードは `hook.call` を使います。cordis ツリーでは `priority` は順序を変えません。
 
 ## mare からのコールバック
 
@@ -164,7 +164,7 @@ mare はこれらをリクエストとして送ります。それぞれに、結
 |---|---|---|
 | `tool.call` | `{name, callId, arguments}` | `{content, isError?, terminate?}`。`content` は文字列、または `{type:"text", text}` と `{type:"image", data, mime}` のブロックのリストです。`content` がない、または不正な場合は、空の成功ではなくツールエラーになります。ツールバッチのすべての結果が `terminate: true` を設定した場合、モデルに再度問い合わせずに実行を停止します（`agent/turn-stopping` が最終決定します）。 |
 | `approval.request` | `{kind: "tool"\|"network", callId?, tool?, arguments, command?, diff?, host?, cwd, reason?, sideEffect?, unconfined, proposedAmendment?}` | `{decision, amendment?, reason?}` |
-| `hook.call` | `{event, mode, args}` | `{value?}` |
+| `hook.call` | `{event, mode, args, hook?, nextId?}` | `{"next":true}` / `{"value":...}` |
 | `ui.select` | `{title, body?, items: [{label, detail?}], selected?}` | `{index}` (`null` = 取り消し) |
 | `ui.input` | `{title, placeholder?, secret?}` | `{text}` (`null` = 取り消し) |
 | `ui.confirm` | `{prompt, default?}` | `{confirmed}` |
@@ -188,7 +188,7 @@ mare はこれらをリクエストとして送ります。それぞれに、結
 
 ### フックの応答
 
-`bail` では、最初の null でない `value` が採用されます (たとえば `agent/turn-stopping` へのメッセージによる応答)。`waterfall` では、その値が引数を置き換えます。`tool/before` などの `policy` イベントでは、判断を `value` に入れて `{"value": {"decision": "allow"|"ask"|"deny", "reason"?, "grant"?, "abort"?, "amendment"?, "sandbox"?}}` で応答します。`value` のない結果は判断ではなく棄権として扱われます。ポリシーの応答は厳格です。未知の判断やフィールド、タイムアウト、切断、不正な応答は `deny` と数えられ、最初の deny でディスパッチが停止します。`capabilities.hooks` を外すと、ポリシーフックは deny になります。
+`waterfall` では、続行に `{"next":true}`、短絡に `{"value":...}` を返します。`{}` は `invalid_result` です。`tool/rewrite` の `value` は `arguments` を含む呼び出しオブジェクトです。例: `{"value":{"id":"call-1","name":"tool","arguments":{"key":"new"}}}`。非同期ステップは `hooks.next {nextId}` を一度呼び、その `value` を返せますが、`tool/rewrite` では使えません。`policy` 判断は `{"value":{"decision":"allow"}}` のように返します（`ask`、`deny` や任意の投票フィールドも可）。`value` がない場合は棄権、未知の判断やフィールド、不正な応答、タイムアウト、切断、`capabilities.hooks` の撤回は deny です。最初の deny でディスパッチが停止します。
 
 ### 取り消しとタイムアウト
 
@@ -198,8 +198,7 @@ mare はこれらをリクエストとして送ります。それぞれに、結
 |---|---|
 | ホストツール | ツールエラー。 |
 | ポリシーフックと `approval.request` | `deny`。 |
-| `emit` フック | ログに記録され、無視されます。 |
-| その他の `bail` と `waterfall` のフック | 介入なし。 |
+| `serial` と `waterfall` のフック | エラーはディスパッチに伝播します。 |
 | UI 呼び出し | 取り消し。 |
 
 ## 通知
@@ -208,6 +207,7 @@ mare はこれらをリクエストとして送ります。それぞれに、結
 |---|---|---|
 | `event` | `{type, data, sessionId?, turnId?, seq}` | `turnId` は `prompt` の結果と一致します。`seq` は接続ごとに厳密に増加し、リプレイ用のカーソルではありません。 |
 | `status/changed` | `{state, message, session, cwd, model, pid, seq}` | `state` は `idle`、`working`、`blocked` のいずれか。`events.subscribe` にかかわらず、すべての接続に送られます。最後に見たものより小さい `seq` は無視してください。 |
+| `hook.notify` | `{event, mode, args, hook}` | 一方向の `emit` フック。 |
 | `ui.notify` | `{text, ...}` | ユーザー向けのメッセージ。 |
 | `stream.failed` | `{error}` | イベントストリームが不完全で、接続は閉じられます。 |
 | `$/cancelRequest` | `{id}` | コールバックが取り消されました。 |

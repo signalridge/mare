@@ -1158,9 +1158,10 @@ pub struct HooksUnsubscribeResult {
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct HookSpec {
-    /// kernel event, e.g. `tool/before`, `request/build`, `agent/turn-stopping`
+    /// kernel event or decision point, e.g. `tool/before`, `request/build`, `status/changed`
     pub event: String,
-    #[serde(default)]
+    // HookMode also describes callbacks; synchronous bail is not remotely subscribable.
+    #[schemars(with = "String", extend("enum" = ["emit", "parallel", "serial", "waterfall", "policy"]))]
     pub mode: HookMode,
     /// listeners with higher priority run first (the Rust engine; the cordis tree has none)
     #[serde(default)]
@@ -1203,7 +1204,9 @@ pub struct HooksNextResult {
     pub value: Option<Value>,
 }
 
-/// `hook.call` result: `null`/absent `value` = don't intervene
+/// `hook.call` result: a waterfall uses `{"next":true}` to continue or `{"value":...}` to
+/// short-circuit. An empty result is invalid. For `tool/rewrite`, the value is the call object
+/// containing `arguments`. For policy, an absent value is an abstention.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct HookCallResult {

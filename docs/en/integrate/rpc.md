@@ -154,7 +154,7 @@ Registered tools sit beside the built-ins. You need `capabilities.tools: true`; 
 
 ### Hooks
 
-`hooks.subscribe {hooks: [{event, mode, priority?}]}` subscribes to kernel events. `mode` is `emit`, `bail`, `waterfall` or `policy`. Subscribing in `policy` mode needs `capabilities.hooks: true`. mare calls you back with `hook.call`.
+`hooks.subscribe {hooks: [{event, mode, prepend?}]}` requires `capabilities.hooks: true` for every subscription. `prepend` puts the listener before earlier listeners. `agent/queue` and `status/changed` use `emit`; `request/prepare` uses `serial`; `request/build`, `tool/result`, and `tool/rewrite` use `waterfall`. Decision points such as `request/ready`, `tool/before`, `tool/approval`, and `net/approval` use `policy`. `emit` sends a one-way `hook.notify`; the other modes use `hook.call`. On the cordis tree, `priority` does not order listeners.
 
 ## Callbacks from mare
 
@@ -164,7 +164,7 @@ mare sends these as requests. Answer each with a result or an error.
 |---|---|---|
 | `tool.call` | `{name, callId, arguments}` | `{content, isError?, terminate?}`. `content` is a string or a list of `{type:"text", text}` and `{type:"image", data, mime}` blocks. A missing or invalid `content` becomes a tool error, never an empty success. When every result of a tool batch sets `terminate: true`, the run stops instead of asking the model again (`agent/turn-stopping` still decides). |
 | `approval.request` | `{kind: "tool"\|"network", callId?, tool?, arguments, command?, diff?, host?, cwd, reason?, sideEffect?, unconfined, proposedAmendment?}` | `{decision, amendment?, reason?}` |
-| `hook.call` | `{event, mode, args}` | `{value?}` |
+| `hook.call` | `{event, mode, args, hook?, nextId?}` | `{"next":true}` / `{"value":...}` |
 | `ui.select` | `{title, body?, items: [{label, detail?}], selected?}` | `{index}` (`null` = cancelled) |
 | `ui.input` | `{title, placeholder?, secret?}` | `{text}` (`null` = cancelled) |
 | `ui.confirm` | `{prompt, default?}` | `{confirmed}` |
@@ -188,7 +188,7 @@ No answer, an invalid answer, a timeout or a disconnect counts as `deny`. A deci
 
 ### Hook answers
 
-For `bail`, the first non-null `value` wins (for example `agent/turn-stopping`, answered with a message). For `waterfall`, the value replaces the argument. For `policy` events such as `tool/before`, put the decision in `value`: `{"value": {"decision": "allow"|"ask"|"deny", "reason"?, "grant"?, "abort"?, "amendment"?, "sandbox"?}}`. A result without `value` counts as abstaining, not as a decision. Policy answers are strict: an unknown decision or field, a timeout, a disconnect or an invalid answer counts as `deny`, and the first deny stops the dispatch. If you drop `capabilities.hooks`, policy hooks deny.
+For `waterfall`, reply `{"next":true}` to continue or `{"value":...}` to short-circuit; `{}` is `invalid_result`. For `tool/rewrite`, `value` is the call object with its `arguments` field, for example `{"value":{"id":"call-1","name":"tool","arguments":{"key":"new"}}}`. An asynchronous step may call `hooks.next {nextId}` once, then reply with its `value`; `tool/rewrite` does not support `hooks.next`. For `policy`, put the decision in `value`, for example `{"value":{"decision":"allow"}}` (also `ask` or `deny`, with optional vote fields). An absent value abstains; an unknown decision or field, other invalid answers, timeouts, disconnects, or withdrawal of `capabilities.hooks` deny. The first deny stops dispatch.
 
 ### Cancellation and timeouts
 
@@ -198,8 +198,7 @@ mare sends `$/cancelRequest {id}` when a callback is no longer active. Dismiss i
 |---|---|
 | Host tools | A tool error. |
 | Policy hooks and `approval.request` | `deny`. |
-| `emit` hooks | Logged and ignored. |
-| Other `bail` and `waterfall` hooks | No intervention. |
+| `serial` and `waterfall` hooks | The error propagates to the dispatch. |
 | UI calls | Cancelled. |
 
 ## Notifications
@@ -208,6 +207,7 @@ mare sends `$/cancelRequest {id}` when a callback is no longer active. Dismiss i
 |---|---|---|
 | `event` | `{type, data, sessionId?, turnId?, seq}` | `turnId` matches the `prompt` result. `seq` strictly increases per connection and is not a replay cursor. |
 | `status/changed` | `{state, message, session, cwd, model, pid, seq}` | `state` is `idle`, `working` or `blocked`. Sent to every connection regardless of `events.subscribe`. Ignore a `seq` lower than the last one you saw. |
+| `hook.notify` | `{event, mode, args, hook}` | One-way `emit` hook. |
 | `ui.notify` | `{text, ...}` | A message for the user. |
 | `stream.failed` | `{error}` | The event stream is incomplete and the connection will close. |
 | `$/cancelRequest` | `{id}` | A callback was cancelled. |

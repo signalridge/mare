@@ -1135,6 +1135,12 @@ mare.o = setmetatable({}, {
 	end,
 })
 
+local function on_now_owned(...)
+	local off = mare._on_now(...)
+	table.insert(mare._on_unsub, off)
+	return off
+end
+
 --- mare.on(event, fn): subscribe from init.lua (e.g. "model/changed" for per-model options); a
 --- native listener on the host's fiber once the kernel exists (CK-3), as a plugin's `ctx:on`:
 --- a waterfall listener is `fn(value, ..., next)` and passes on with `next(...)`; a decision point
@@ -1148,7 +1154,7 @@ function mare.on(event, fn)
 	end
 	local in_config = mare._in_config and mare._config_coroutine == coroutine.running()
 	if not in_config and mare._on_now then
-		return mare._on_now(event, fn)
+		return on_now_owned(event, fn)
 	end
 	table.insert(mare._pending_on, { event, fn })
 end
@@ -1189,7 +1195,7 @@ function mare.policy.voter(point, fn, opts)
 	end
 	local in_config = mare._in_config and mare._config_coroutine == coroutine.running()
 	if not in_config and mare._on_now then
-		return mare._on_now(point, fn, opts)
+		return on_now_owned(point, fn, opts)
 	end
 	table.insert(mare._pending_on, { point, fn, opts })
 end

@@ -52,6 +52,7 @@ function Ctx:every(ms, fn) end
 function Ctx:spawn(fn, ...) end
 ---@overload fun(self: mare.Ctx, name: "agent"): mare.AgentService|nil
 ---@overload fun(self: mare.Ctx, name: "approvals"): mare.ApprovalsService|nil
+---@overload fun(self: mare.Ctx, name: "bus"): mare.BusService|nil
 ---@overload fun(self: mare.Ctx, name: "changes"): ChangesService|nil
 ---@overload fun(self: mare.Ctx, name: "commands"): mare.CommandsService|nil
 ---@overload fun(self: mare.Ctx, name: "compact"): mare.CompactService|nil

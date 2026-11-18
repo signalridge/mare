@@ -162,7 +162,7 @@ human approval deadline in milliseconds. When omitted, approvals have no deadlin
 | `events.subscribe` | `{include?, exclude?}` | filter the `event` notifications by type |
 | `tools.register` | `{tools: [{name, description, parameters, readonly?, snippet?}]}` | atomic batch registration of host tools (equal to built-ins); returns `{ok, ids}` |
 | `tools.unregister` | `{ids: [string]}` | revoke host tools registered on this connection; returns `{ok, removed}` |
-| `hooks.subscribe` | `{hooks: [{event, mode: "emit"\|"bail"\|"waterfall"\|"policy", priority?}]}` | atomic batch subscription to kernel events; policy subscriptions require `capabilities.hooks=true`; every event dispatched through `ctx:policy` / `Kernel::policy` invokes the callback as `policy` (fail-closed), regardless of subscription mode or event name; returns `{ok, ids}` |
+| `hooks.subscribe` | `{hooks: [{event, mode, prepend?}]}` | atomic batch subscription; all subscriptions require `capabilities.hooks=true`; `prepend` runs before earlier listeners; see the event modes below; returns `{ok, ids}` |
 | `hooks.unsubscribe` | `{ids: [string]}` | revoke hook subscriptions registered on this connection; returns `{ok, removed}` |
 | `realtime.start` | `{model?, outputModality?: "audio"\|"text", voice?, transport?, instructions?}` | start a realtime audio session; returns `unsupported` (`data.data.capability` = `"realtime"`) when no realtime audio backend is available |
 | `realtime.append` | `{sessionId?, audio?: {data, sampleRate, numChannels, format?, samplesPerChannel?, itemId?}, text?}` | append audio/text to a realtime session; returns `unsupported` when no realtime audio backend is available |
@@ -183,6 +183,8 @@ human approval deadline in milliseconds. When omitted, approvals have no deadlin
 | `jobs.kill` | `{id, reason?, silent?}` | `{killed: boolean}` |
 | `shutdown` | `{}` | clean exit |
 
+Remote event modes: `agent/queue` and `status/changed` use `emit`; `request/prepare` uses `serial`; `request/build`, `tool/result`, and `tool/rewrite` use `waterfall`. Decision points such as `request/ready`, `tool/before`, `tool/approval`, and `net/approval` use `policy`. `emit` uses the one-way `hook.notify`; `serial`, `waterfall`, and `policy` use `hook.call`. On the cordis tree, `priority` does not order listeners; use `prepend`.
+
 Host → mare notifications (no `id`, no response; also accepted from an allowed peer socket for its own in-flight `tool.call`):
 
 | notification | params | notes |
@@ -198,6 +200,7 @@ Host → mare notifications (no `id`, no response; also accepted from an allowed
   and init.lua extend the public stream the same way for `--json` and RPC);
   `events.subscribe { include = [...] }` can also opt into additional JSON kernel events by name or `prefix*`;
   process-local and provider-private event names are never available to frontend taps.
+- `hook.notify` notification `{event, mode, args, hook}`: one-way delivery for an `emit` hook.
 - `ui.notify` notification `{text, …}`.
 - `$/cancelRequest` notification `{id}`: the corresponding mare-to-host callback is no longer
   active. Dismiss its UI and ignore any later answer; mare ignores a late response to that ID.
@@ -216,10 +219,14 @@ Host → mare notifications (no `id`, no response; also accepted from an allowed
 | `tool.call` | `{name, callId, arguments, idempotencyKey?, cwd?}` | `{content, isError?, terminate?}`; required `content` is a string (including empty text) or a list of `{type:"text", text}` / `{type:"image", data, mime}` blocks; missing/null/invalid content or an invalid/unparseable result becomes a tool error, never an empty success; when every result of a tool batch sets `terminate: true`, the run stops instead of asking the model again (`agent/turn-stopping` still decides). While in-flight, the host may stream progress via `tool.update` notifications carrying `callId` |
 | `approval.request` | `{kind: "tool"\|"network", callId?, tool?, arguments, command?, diff?, host?, cwd, reason?, sideEffect?, unconfined, proposedAmendment?}` | `{decision: "allow"\|"allow_session"\|"allow_amend"\|"deny"\|"abort", amendment?, reason?}` — sent when the host declared `capabilities.approvals` (primary connection only) |
 | `mcp.elicitation` | `{server, requestId?, mode?, message, requestedSchema?, url?, elicitationId?, _meta?}` | `{action: "accept"\|"decline"\|"cancel", content?}` — sent when the host declared `capabilities.elicitation` (primary connection only) |
-| `hook.call` | `{event, mode, args}` | `{value?}`: absent/null = don't intervene for `bail`/`waterfall` and ordinary policy abstentions; if `capabilities.hooks` is missing or withdrawn, policy hooks deny. `net/approval` additionally requires an explicit affirmative answer; bail: first non-null wins (e.g. `tool/before` → `{"block": "reason"}`); waterfall: replaces the value; policy: `{"decision": "allow"\|"ask"\|"deny", "reason"?, "grant"?: "allow"\|"allow_session"\|"allow_amend" (with allow), "abort"?: true (with deny), "amendment"?, "sandbox"?}` — strict: an unknown decision or field (including `arguments`), a timeout, disconnect or invalid answer counts as deny; the first deny stops the dispatch. Arguments are rewritten earlier, by `tool/rewrite` hooks (`{value: <new arguments>}` or null); a failed rewrite refuses the call. An asynchronous waterfall step carries a one-time `nextId` for `hooks.next {nextId}` (the inner value, then answer `{value}`); a rewrite point (`tool/rewrite`) refuses `hooks.next` |
+| `hook.call` | `{event, mode, args, hook?, nextId?}` | Waterfall: `{"next":true}` continues and `{"value":...}` short-circuits; `{}` is `invalid_result`. For `tool/rewrite`, `value` is the call object containing `arguments`. An asynchronous step can call `hooks.next {nextId}` once and return its value; `tool/rewrite` does not support `hooks.next`. Policy: `{value: {decision, reason?, grant?, abort?, amendment?, sandbox?}}`; an invalid answer, timeout or disconnect denies. |
 | `ui.select` | `{title, body?: [string], items: [{label, detail?}], selected?}` | `{index}` (null = cancelled) |
 | `ui.input` | `{title, placeholder?, secret?}` | `{text}` (null = cancelled) |
 | `ui.confirm` | `{prompt, default?}` | `{confirmed}` |
+
+Policy votes use `decision: "allow"|"ask"|"deny"`; an allow may carry `grant` as `"allow"`,
+`"allow_session"`, or `"allow_amend"`, and a deny may carry `abort: true`. Unknown decisions or
+fields (including `arguments`) count as deny, and the first deny stops dispatch.
 
 Network access requires an explicit affirmative approval: no listeners or only abstaining
 listeners refuse access. A `net/approval` RPC hook without hooks capability, an empty or invalid
@@ -244,8 +251,8 @@ unless `approvalTimeoutMs` is explicitly set. Turn cancellation, shutdown, or co
 an approval wait immediately and counts as denial. A timeout, a disconnect or an invalid answer is
 handled by the hook's class (SPEC §3.6 part three): host tools return an error; **policy-class hooks**
 (`mode: "policy"` — `tool/before`, `tool/approval`, `net/approval` — and `approval.request`)
-count as **deny**; observation-class hooks (`emit`) are logged and ignored; other `bail` /
-`waterfall` hooks count as no intervention; UI calls as cancelled. Tools and hooks registered by a
+count as **deny**; `serial` and `waterfall` callback failures propagate to the dispatch, and UI calls
+are cancelled. `emit` hooks are one-way notifications. Tools and hooks registered by a
 connection are removed when it disconnects. Stdin EOF or a read error closes the primary
 connection, cancels its active turn, and shuts down the RPC service; one-shot prompts should use
 headless `-p`. A detected stdout write or flush failure cancels the host's active turn by its
