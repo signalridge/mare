@@ -185,13 +185,16 @@ pub(crate) fn error_location(error: &str) -> (Option<&str>, Option<u32>, &str) {
 pub(crate) fn start_failures(kernel: &Kernel) -> Vec<PluginFailure> {
     let problems = kernel.problems();
     let mut out = vec![];
-    for (name, _, _) in kernel.plugin_status().into_iter().filter(|(_, _, active)| !active) {
+    // one tree snapshot for the statuses and what each waits for (a dump per plugin made a reload
+    // spend most of its time here)
+    let tree = kernel.plugin_tree().unwrap_or_default();
+    for (name, _, _) in kernel.plugin_status_in(&tree).into_iter().filter(|(_, _, active)| !active) {
         let prefix = format!("plugin {name} ");
         let error = match problems.iter().rev().find_map(|p| p.strip_prefix(&prefix)) {
             Some(recorded) => recorded.to_string(),
             // a PENDING plugin waits for a service it injects (#8: not started, not failed) — also
             // after a reload, which records no problem for it: name what it waits for, as startup does
-            None => match kernel.plugin_missing(&name).as_slice() {
+            None => match Kernel::missing_in(&tree, &name).as_slice() {
                 [] => "failed: unknown error".to_string(),
                 missing => format!(
                     "not started: required service {} is not available",

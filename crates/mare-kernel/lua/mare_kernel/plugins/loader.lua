@@ -152,6 +152,25 @@ function MareLoader:apply_rows(rows)
 	end)
 end
 
+-- Remove the rows `ids` one at a time, in the order given, each one's fiber disposed (its cleanups
+-- done) before the next goes: a reload's teardown, in the old path's order, without a whole-tree
+-- update and settle per row. The rows leave the tree's row data; a later apply_rows that lists
+-- them creates them again.
+function MareLoader:remove_rows(ids)
+	return async(self, function()
+		for _, id in ipairs(ids) do
+			local entry = self.store[id]
+			if entry then
+				local fiber = entry.outerFiber or entry.innerFiber
+				self.root:remove(id)
+				if fiber then
+					disposed(self.ctx.host, fiber)
+				end
+			end
+		end
+	end)
+end
+
 -- the fiber the row `name` runs as (the entry's inner fiber), if any
 local function fiberOf(self, name)
 	local entry = self.store[name]

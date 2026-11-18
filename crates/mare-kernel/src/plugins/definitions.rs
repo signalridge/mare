@@ -377,7 +377,12 @@ impl Kernel {
 
     /// Plugin list with status, for `/plugins`.
     pub fn plugin_status(&self) -> Vec<(String, String, bool)> {
-        let tree = self.plugin_tree().unwrap_or_default();
+        self.plugin_status_in(&self.plugin_tree().unwrap_or_default())
+    }
+
+    /// [`Self::plugin_status`] over a tree snapshot the caller already took (one dump for
+    /// several readings).
+    pub fn plugin_status_in(&self, tree: &[crate::PluginTreeRow]) -> Vec<(String, String, bool)> {
         let active = |name: &str| tree.iter().any(|r| r.id == name && r.refused.is_none() && r.active());
         let defs = self.st().defs.clone();
         defs.iter().map(|d| (d.name.clone(), d.source.origin.as_str().to_string(), active(&d.name))).collect()

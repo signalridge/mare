@@ -66,12 +66,14 @@ impl Kernel {
     /// The services plugin `name` waits for when its fiber is PENDING (#8: not started, not
     /// failed); empty otherwise.
     pub fn plugin_missing(&self, name: &str) -> Vec<String> {
-        self.plugin_tree()
-            .ok()
-            .and_then(|rows| {
-                rows.into_iter().find(|r| r.id == name && r.refused.is_none() && r.state.as_deref() == Some("PENDING"))
-            })
-            .map(|r| r.missing)
+        Self::missing_in(&self.plugin_tree().unwrap_or_default(), name)
+    }
+
+    /// [`Self::plugin_missing`] over a tree snapshot the caller already took.
+    pub fn missing_in(tree: &[PluginTreeRow], name: &str) -> Vec<String> {
+        tree.iter()
+            .find(|r| r.id == name && r.refused.is_none() && r.state.as_deref() == Some("PENDING"))
+            .map(|r| r.missing.clone())
             .unwrap_or_default()
     }
 

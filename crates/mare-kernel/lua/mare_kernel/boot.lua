@@ -250,12 +250,16 @@ return function(prims)
 		return service
 	end
 	booted.loader = loader
-	local function stateOf(id)
+	-- every row's state from one dump (a loop over the rows reads this, not a dump per row)
+	local function states()
+		local out = {}
 		for _, item in ipairs(loader():dump()) do
-			if item.id == id then
-				return item.state
-			end
+			out[item.id] = item.state
 		end
+		return out
+	end
+	local function stateOf(id)
+		return states()[id]
 	end
 	local function failed()
 		local out = {}
@@ -440,13 +444,18 @@ return function(prims)
 			for _, row in ipairs(list) do
 				present[row.id] = true
 			end
+			-- the picked rows leave one at a time, last row first (the loader disposes each and
+			-- waits before the next; cordis unloads dependents before their providers)
 			local function leave(pick)
+				local ids = {}
 				for i = #current, 1, -1 do
 					if pick(current[i].id) then
+						ids[#ids + 1] = current[i].id
 						table.remove(current, i)
-						-- a copy: the loader keeps the list it is given as its own row data
-						loader():apply_rows(table.move(current, 1, #current, 1, {})):await()
 					end
+				end
+				if ids[1] then
+					loader():remove_rows(ids):await()
 				end
 			end
 			local prev = {}
@@ -466,9 +475,10 @@ return function(prims)
 			-- reported in `pending` with what it waits for (an inject cycle never gets here: the
 			-- host refuses it before the switch). Rows are taken in order: putting one back can let
 			-- a later one start on its own.
+			local now = states()
 			for _, row in ipairs(list) do
 				local id = row.id
-				local state = restart[id] and stateOf(id)
+				local state = restart[id] and now[id]
 				if state == "FAILED" and prev[id] and not row.disabled then
 					local err = components_of.errors[id]
 					failures[#failures + 1] = "plugin " .. id .. " failed" .. (err and (": " .. err) or "")
@@ -497,6 +507,7 @@ return function(prims)
 			keptSet[id] = true
 		end
 		local applied = {}
+		local final = states()
 		for _, row in ipairs(list) do
 			local id = row.id
 			local firstStart = old[id] ~= nil and before[id] == nil
@@ -504,7 +515,7 @@ return function(prims)
 				not keptSet[id]
 				and not firstStart
 				and (components_of.applies[id] or 0) > (before[id] or 0)
-				and stateOf(id) == "ACTIVE"
+				and final[id] == "ACTIVE"
 			then
 				applied[#applied + 1] = id
 			end
