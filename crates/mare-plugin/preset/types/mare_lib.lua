@@ -110,6 +110,16 @@ function M.followers(ctx, names) end
 ---@return fun()
 function M.owned(caller, cleanup, label) end
 
+---@class mare_lib.Ordered
+---@field add fun(order: number, value: any): fun() add an entry; returns its (idempotent) removal
+---@field first fun(fn: fun(value: any): any): any the first truthy fn(value) in order, or nil
+---@field all fun(fn: fun(value: any): any): boolean runs fn on every entry; whether any was truthy
+
+--- An ordered, removable list: ascending `order`, equal orders in the order added; traversals
+--- run over a snapshot (the ordered chains, ui:handler and llm:readiness).
+---@return mare_lib.Ordered
+function M.ordered() end
+
 --- `try again in 1.5s` / `in 20ms` / `in 2 seconds` in a rate-limit message → milliseconds.
 ---@param message any
 ---@return integer|nil

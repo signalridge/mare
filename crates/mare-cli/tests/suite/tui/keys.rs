@@ -611,7 +611,7 @@ async fn queue_menu_moves_and_sends_original_identities_through_the_durable_inbo
 /// `interrupt` in ascending order (equal orders in registration order), stops at the first that
 /// returns true, and a disposed handler leaves the chain; with none handling, ui's own routing runs.
 #[tokio::test]
-async fn ui_handlers_run_in_order_and_the_first_that_handles_stops_the_chain() {
+async fn ui_handlers_run_in_order_and_a_disposed_one_leaves_the_chain() {
     local(async {
         let mut t = Term::new(json!([{ "text": "routed by ui" }]), 60, 16).await;
         global(&t.vt.host, "UI", t.vt.host.service_table("ui").unwrap());
@@ -640,8 +640,10 @@ async fn ui_handlers_run_in_order_and_the_first_that_handles_stops_the_chain() {
             eval::<Vec<String>>(&host, "return ORDER").await
         };
         t.key(KeyCode::Escape, Modifiers::NONE);
-        let order = recorded(3).await;
-        assert_eq!(order, vec!["b:", "a:", "c:"], "ascending order, ties in registration order, c stops it");
+        let order = recorded(4).await;
+        // interrupt: every participant runs (one Esc stops everything running, as on the old
+        // engine), ascending order, ties in registration order
+        assert_eq!(order, vec!["b:", "a:", "c:", "d:"], "ascending order, ties in registration order, all run");
         exec(&t.vt.host, "ORDER = {}; STOP()").await;
         t.key(KeyCode::Escape, Modifiers::NONE);
         let order = recorded(3).await;
@@ -678,6 +680,39 @@ async fn ui_handlers_run_without_an_attached_ui() {
         let reply = h.submit_command("probe line").await;
         assert!(reply.get("message").and_then(|m| m.as_str()).is_none_or(|m| !m.contains("unhandled")), "{reply}");
         assert_eq!(eval::<Vec<String>>(&h, "return SEEN").await, vec!["probe line"]);
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// One interrupt reaches every participant: with two things running (a review and a `!cmd`, say),
+/// a single Esc stops both and is handled if any took it; a submit still stops at the first
+/// handler that takes the line (coordinator's ruling on the ordered chains).
+#[tokio::test]
+async fn one_interrupt_reaches_every_running_participant() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        expose(&h);
+        global(&h, "UI", h.service_table("ui").unwrap());
+        let handled: (Vec<String>, bool, Vec<String>, bool) = eval(
+            &h,
+            r#"local stopped, claimed = {}, {}
+            UI:handler("interrupt", "review", { order = 10 }, function() stopped[#stopped + 1] = "review"; return true end)
+            UI:handler("interrupt", "shell", { order = 10 }, function() stopped[#stopped + 1] = "shell"; return true end)
+            UI:handler("interrupt", "idle", { order = 20 }, function() stopped[#stopped + 1] = "idle"; return false end)
+            UI:handler("submit", "first", { order = 10 }, function() claimed[#claimed + 1] = "first"; return true end)
+            UI:handler("submit", "second", { order = 20 }, function() claimed[#claimed + 1] = "second"; return true end)
+            local esc, line = {}, { text = "plain" }
+            C:emit("key/interrupt", esc)
+            C:emit("input/submit", line)
+            return stopped, esc.handled == true, claimed, line.handled == true"#,
+        )
+        .await;
+        assert_eq!(handled.0, vec!["review", "shell", "idle"], "every interrupt participant runs");
+        assert!(handled.1, "the interrupt is handled when any participant took it");
+        assert_eq!(handled.2, vec!["first"], "a submit stops at the first handler that takes it");
+        assert!(handled.3);
         h.shutdown().await;
     })
     .await

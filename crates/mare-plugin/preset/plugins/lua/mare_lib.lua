@@ -1304,4 +1304,51 @@ function M.owned(caller, cleanup, label)
 	return cleanup
 end
 
+--- An ordered, removable list (the ordered chains: ui:handler, llm:readiness): entries run in
+--- ascending `order`, equal orders in the order they were added. Traversals work on a snapshot,
+--- so an entry may add or remove entries while one runs.
+---   list.add(order, value) -> remove (idempotent)
+---   list.first(fn) -> the first truthy fn(value), or nil: stops there
+---   list.all(fn) -> whether any fn(value) was truthy: runs every entry
+function M.ordered()
+	local entries, seq = {}, 0
+	local list = {}
+	function list.add(order, value)
+		assert(type(order) == "number", "an ordered entry needs a numeric order")
+		seq = seq + 1
+		local entry = { order = order, seq = seq, value = value }
+		entries[#entries + 1] = entry
+		return function()
+			local i = table.find(entries, entry)
+			if i then
+				table.remove(entries, i)
+			end
+		end
+	end
+	local function snapshot()
+		local out = table.move(entries, 1, #entries, 1, {})
+		table.sort(out, function(a, b)
+			return a.order < b.order or (a.order == b.order and a.seq < b.seq)
+		end)
+		return out
+	end
+	function list.first(fn)
+		for _, e in ipairs(snapshot()) do
+			local r = fn(e.value)
+			if r then
+				return r
+			end
+		end
+		return nil
+	end
+	function list.all(fn)
+		local any = false
+		for _, e in ipairs(snapshot()) do
+			any = fn(e.value) and true or any
+		end
+		return any
+	end
+	return list
+end
+
 return M

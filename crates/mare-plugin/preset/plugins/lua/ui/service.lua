@@ -239,49 +239,34 @@ return function(D)
 	end
 
 	--- handler(kind, name, {order}, fn) — an ordered handler of `input/submit` ("submit") or
-	--- `key/interrupt` ("interrupt") (§14, ordered chains): ui runs a kind's handlers in ascending
-	--- `order` (equal orders in registration order) and stops at the first that returns true;
-	--- none handling, ui's own routing runs. An effect of the caller; returns its removal.
-	local handlers = { submit = {}, interrupt = {} }
-	local handler_seq = 0
+	--- `key/interrupt` ("interrupt") (§14, ordered chains), ascending `order`, equal orders in
+	--- registration order. A submit stops at the first handler that returns true; an interrupt
+	--- reaches every handler (one Esc stops everything running) and is handled if any returned
+	--- true. None handling, ui's own routing runs. An effect of the caller; returns its removal.
+	local chains = { submit = require("mare_lib").ordered(), interrupt = require("mare_lib").ordered() }
 	function service.handler(_, caller, kind, name, opts, fn)
-		local list = handlers[kind]
-		assert(list, 'ui.handler: kind must be "submit" or "interrupt"')
+		local chain = chains[kind]
+		assert(chain, 'ui.handler: kind must be "submit" or "interrupt"')
 		assert(type(name) == "string" and name ~= "", "ui.handler: name must be a non-empty string")
 		assert(type(opts) == "table" and type(opts.order) == "number", "ui.handler: opts.order must be a number")
 		assert(type(fn) == "function", "ui.handler: fn must be a function")
-		handler_seq = handler_seq + 1
-		local entry = { name = name, order = opts.order, seq = handler_seq, fn = fn }
-		list[#list + 1] = entry
-		table.sort(list, function(a, b)
-			if a.order ~= b.order then
-				return a.order < b.order
-			end
-			return a.seq < b.seq
-		end)
-		local function remove()
-			local i = table.find(list, entry)
-			if i then
-				table.remove(list, i)
-			end
-		end
+		local remove = chain.add(opts.order, { name = name, fn = fn })
 		caller:effect(function()
 			return remove
 		end, ("ui handler %s %s"):format(kind, name))
 		return remove
 	end
-	--- whether a registered handler of `kind` handled `ev` (a failing handler is logged and skipped)
+	--- whether the registered handlers of `kind` handled `ev` (a failing handler is logged and skipped)
 	local function run_handlers(kind, ev)
-		-- a copy: a handler may register or remove handlers while the chain runs
-		for _, entry in ipairs(table.move(handlers[kind], 1, #handlers[kind], 1, {})) do
-			local ok, result = pcall(entry.fn, ev)
+		local traverse = kind == "interrupt" and chains[kind].all or chains[kind].first
+		return traverse(function(h)
+			local ok, result = pcall(h.fn, ev)
 			if not ok then
-				ctx.logger:warn(("ui.handler %s %s: %s"):format(kind, entry.name, tostring(result)))
-			elseif result == true then
-				return true
+				ctx.logger:warn(("ui.handler %s %s: %s"):format(kind, h.name, tostring(result)))
+				return false
 			end
-		end
-		return false
+			return result == true
+		end) and true or false
 	end
 	-- the chains run on every frontend, with or without a UI attached (RPC `command.run` and
 	-- headless go through input/submit too); ui's own routing (ui.input, attached UIs only) is
