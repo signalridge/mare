@@ -159,11 +159,11 @@ ctx:on("model/changed", function(ev)
 end)
 ```
 
-A listener of a waterfall gets the current value and the event's other arguments, and `next` last. `next(...)` with arguments replaces the entire argument list for later listeners; `next()` keeps the current arguments. It returns their result, and what the listener returns is the result. A listener that does not call `next` ends the chain there.
+A listener of a waterfall gets the current value and the event's other arguments, and `next` last. `next(value)` runs the later listeners with that value (`next()` keeps the current one) and returns their result; what the listener returns is the result. A listener that does not call `next` ends the chain there.
 
 ```lua
 ctx:on("context/system", function(text, model, next)
-  return next(text .. "\nAnswer in English.", model)
+  return next(text .. "\nAnswer in English.")
 end)
 ```
 
@@ -220,26 +220,16 @@ The decision points are `tool/before`, `tool/approval`, `net/approval`, `request
 
 ### Main events
 
-Payloads are Lua tables. This is not the full list; the comments in the runtime directory's `types/mare/events.lua` document the rest.
+Public stream and protocol events are generated from the registry in [Event reference](../reference/events.md). Below are representative in-process lifecycle and hook events; payloads are Lua tables, and the comments in the runtime directory's `types/mare/events.lua` document the rest.
 
 | Event | Style | Payload and meaning |
 |---|---|---|
 | `app/ready` | notify | The UI is ready. |
 | `app/shutdown` | notify | Clean exit; listeners are awaited. |
 | `session/start` | notify | `{ id, path, resumed }` |
-| `session/changed` | notify | `{ id, path, reason }`, reason is `resume`, `new` or `fork`. |
-| `agent/start` | notify | A turn begins: `{ text, continue?, turn_id }`. |
-| `agent/turn-start` | notify | `{ turn, step_id, turn_id }`, before context and request assembly. |
 | `agent/step-ready` | policy | `{ id, step, cancel, turn_id }` before each model request; a deny stops the run. |
 | `agent/step-committed` | notify | `{ id, step, turn_id }` after a step's participant state was committed. |
-| `agent/stream` | notify | Streamed model output. |
-| `agent/message` | notify | `{ message }` was added. |
-| `agent/tool-start` | notify | `{ call = { id, name, arguments } }` |
-| `agent/tool-end` | notify | `{ call, result }` |
-| `agent/turn-end` | notify | `{ message, results, usage }` |
-| `agent/end` | notify | `{ messages, error }` |
 | `agent/settled` | notify | `{ turn_id, busy }`, after every `agent/end` listener of that run returned; `busy` is true while another run or an outer `agent/end` dispatch is still in progress. |
-| `agent/error` | notify | `{ error }` |
 | `agent/turn-stopping` | bail | Return a message to keep the loop going. |
 | `request/prepare` | checked notify | `{ model, cancel }`, before the first request of a prompt. An error stops the request. |
 | `request/ready` | policy | A deny stops the request: shown as `not sent: <reason>`. |
@@ -254,19 +244,14 @@ Payloads are Lua tables. This is not the full list; the comments in the runtime 
 | `tool/result` | waterfall | Change a result before default truncation. |
 | `tool/after` | waterfall | Change a result after the tool ran. `result.sandbox_denials` lists refusals. |
 | `provider/request` | waterfall | `{ provider, url, headers, body, model }` before it is sent. |
-| `model/changed` | notify | `{ ref, provider, id }` |
-| `usage/changed` | notify | Token, cost totals, or rate limits changed (`input`, `output`, `cache_read`, `cache_write`, `cache_write_1h?` subset of `cache_write`, `cost`, `cost_unknown?`, `rate_limits?`, …). |
 | `llm/usage` | notify | Usage after every provider request (`usage.cache_write_1h?` subset of `cache_write`, `usage.cost?`). |
 | `compact/before` | bail | `false` cancels a compaction. |
-| `compact/end` | notify | `{ summary, tokens_before, tokens_after, error, ... }` |
 | `option/changed` | notify | `{ name, value }` after `mare.o.<name> = value` or a reload. |
 | `option/apply` | checked | `{ name = "plugins.<p>.<path>", value }` for a runtime plugin option write, before it is announced: the owner applies it, and an error fails the write and puts everything back. |
 | `theme/changed` | notify | A theme snapshot. |
 | `theme/palette` | waterfall | Adjust a flavor's palette before styles are built. |
 | `ui/caps` | waterfall | Add or override terminal capabilities. |
 | `ui/commit:before` | waterfall | `{ lines }` about to enter the scrollback. |
-| `jobs/changed` | notify | `{ job }` started, finished or changed. |
-| `status/changed` | notify | The unified state (`idle`, `working`, `blocked`). |
 | `pkg/done` | notify | `{ action, ok }` after a package operation. |
 | `reload/done` | notify | `{ added, removed, replaced, reloaded, notices }` after `/reload`. |
 | `kernel/reloaded` | notify | Plugins were reloaded. |

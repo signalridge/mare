@@ -1,6 +1,7 @@
 """Self-test of scripts/gen_docs.py's Lua API page: service methods are documented under their
 ctx field, and a changed or added method makes --check report the page stale."""
 
+import json
 import shutil
 import sys
 import tempfile
@@ -57,6 +58,45 @@ class LuaApiPageTests(unittest.TestCase):
         page = self.page()
         self.assertIn("| `ctx.usage:added(x)` | New. |", page)
         self.assertEqual(gen_docs.stale_pages({PAGE: page}), [PAGE])
+
+
+class EventReferencePageTests(unittest.TestCase):
+    def setUp(self):
+        self.registry = gen_docs.EVENT_REGISTRY
+        self.tmp = tempfile.TemporaryDirectory()
+        copy = Path(self.tmp.name) / "event_registry.rs"
+        copy.write_text(self.registry.read_text(encoding="utf-8"), encoding="utf-8")
+        gen_docs.EVENT_REGISTRY = copy
+        self.catalog = json.loads(
+            (Path(__file__).resolve().parent.parent / "crates/mare-protocol/schema.json").read_text(encoding="utf-8")
+        )
+
+    def tearDown(self):
+        gen_docs.EVENT_REGISTRY = self.registry
+        self.tmp.cleanup()
+
+    def test_generated_events_page_documents_registry_and_detects_staleness(self):
+        page = gen_docs.gen_events(self.catalog, "en")
+        self.assertIn("### `agent/start`", page)
+        self.assertIn("`emit`", page)
+        self.assertIn("`required`", page)
+        self.assertIn('"turn_id": "t-1"', page)
+        # If the generated page exists and matches, stale_pages is empty; mutating content flags stale.
+        events_page = "docs/en/reference/events.md"
+        if (gen_docs.ROOT / events_page).exists():
+            self.assertEqual(gen_docs.stale_pages({events_page: page}), [])
+            stale_copy = page.replace("Agent turn started.", "Agent turn started (edited).")
+            self.assertEqual(gen_docs.stale_pages({events_page: stale_copy}), [events_page])
+
+        src = gen_docs.EVENT_REGISTRY.read_text(encoding="utf-8")
+        gen_docs.EVENT_REGISTRY.write_text(
+            src.replace('doc: "Agent turn started.",', 'doc: "Agent turn started (changed).",', 1),
+            encoding="utf-8",
+        )
+        updated = gen_docs.gen_events(self.catalog, "en")
+        self.assertIn("Agent turn started (changed).", updated)
+        if (gen_docs.ROOT / events_page).exists():
+            self.assertEqual(gen_docs.stale_pages({events_page: updated}), [events_page])
 
 
 if __name__ == "__main__":

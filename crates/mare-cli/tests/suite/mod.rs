@@ -17,6 +17,7 @@ mod context;
 mod copy;
 mod custom_messages;
 mod deny_read;
+mod event_registry;
 mod firstrun;
 mod frontends;
 mod headless_tool_results;

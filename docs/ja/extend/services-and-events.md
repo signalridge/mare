@@ -159,11 +159,11 @@ ctx:on("model/changed", function(ev)
 end)
 ```
 
-waterfall のリスナーは、現在の値とイベントのその他の引数を受け取り、最後に `next` を受け取ります。引数付きの `next(...)` は後続リスナーに渡す引数全体を置き換え、`next()` は現在の引数を保ちます。後続の結果が返され、リスナーの戻り値が結果になります。`next` を呼ばないリスナーは、そこでチェーンを終わらせます。
+waterfall のリスナーは、現在の値とイベントのその他の引数を受け取り、最後に `next` を受け取ります。`next(value)` はその値で後のリスナーを実行し (`next()` は現在の値を保ちます)、その結果を返します。リスナーの戻り値が結果になります。`next` を呼ばないリスナーは、そこでチェーンを終わらせます。
 
 ```lua
 ctx:on("context/system", function(text, model, next)
-  return next(text .. "\nAnswer in English.", model)
+  return next(text .. "\nAnswer in English.")
 end)
 ```
 
@@ -220,26 +220,16 @@ end)
 
 ### 主なイベント
 
-ペイロードは Lua のテーブルです。これは完全な一覧ではありません。残りは、ランタイムディレクトリの `types/mare/events.lua` のコメントに記載されています。
+公開ストリームやプロトコルイベントは [イベントリファレンス](../reference/events.md) に登録表から自動生成されます。以下は代表的なプロセス内ライフサイクル／フックイベントです。ペイロードは Lua のテーブルで、残りはランタイムディレクトリの `types/mare/events.lua` のコメントに記載されています。
 
 | イベント | 方式 | ペイロードと意味 |
 |---|---|---|
 | `app/ready` | notify | UI の準備ができました。 |
 | `app/shutdown` | notify | 正常終了。リスナーの完了が待たれます。 |
 | `session/start` | notify | `{ id, path, resumed }` |
-| `session/changed` | notify | `{ id, path, reason }`。reason は `resume`、`new`、`fork` のいずれか。 |
-| `agent/start` | notify | ターンの開始: `{ text, continue?, turn_id }`。 |
-| `agent/turn-start` | notify | `{ turn, step_id, turn_id }`。コンテキストとリクエストの組み立ての前。 |
 | `agent/step-ready` | policy | `{ id, step, cancel, turn_id }`。各モデルリクエストの前。deny で実行を止める。 |
 | `agent/step-committed` | notify | `{ id, step, turn_id }`。ステップの参加者状態のコミット後。 |
-| `agent/stream` | notify | ストリームされるモデルの出力。 |
-| `agent/message` | notify | `{ message }` が追加されました。 |
-| `agent/tool-start` | notify | `{ call = { id, name, arguments } }` |
-| `agent/tool-end` | notify | `{ call, result }` |
-| `agent/turn-end` | notify | `{ message, results, usage }` |
-| `agent/end` | notify | `{ messages, error }` |
 | `agent/settled` | notify | `{ turn_id, busy }`。その実行の `agent/end` リスナーがすべて戻った後に発行。別の実行や外側の `agent/end` 配信が続いている間は `busy` が true。 |
-| `agent/error` | notify | `{ error }` |
 | `agent/turn-stopping` | bail | メッセージを返すと、ループが続行されます。 |
 | `request/prepare` | checked notify | `{ model, cancel }`。プロンプトの最初のリクエストの前。エラーはリクエストを止めます。 |
 | `request/ready` | policy | deny はリクエストを止めます。`not sent: <reason>` と表示されます。 |
@@ -254,19 +244,14 @@ end)
 | `tool/result` | waterfall | 既定の切り詰めの前に、結果を変更します。 |
 | `tool/after` | waterfall | ツールの実行後に、結果を変更します。`result.sandbox_denials` は拒否の一覧です。 |
 | `provider/request` | waterfall | 送信前の `{ provider, url, headers, body, model }`。 |
-| `model/changed` | notify | `{ ref, provider, id }` |
-| `usage/changed` | notify | トークン、コストの合計、またはレート制限が変わりました（`input`、`output`、`cache_read`、`cache_write`、`cache_write` の内数としての `cache_write_1h?`、`cost`、`cost_unknown?`、`rate_limits?` 等）。 |
 | `llm/usage` | notify | プロバイダーへのリクエストごとの使用量（`usage.cache_write_1h?` は `cache_write` の内数、`usage.cost?`）。 |
 | `compact/before` | bail | `false` でコンパクションを取り消します。 |
-| `compact/end` | notify | `{ summary, tokens_before, tokens_after, error, ... }` |
 | `option/changed` | notify | `mare.o.<name> = value` または再読み込みの後の `{ name, value }`。 |
 | `option/apply` | checked | 実行時のプラグインオプション書き込みで、通知の前に送られる `{ name = "plugins.<p>.<path>", value }`。所有プラグインがここで適用し、エラーなら書き込みは失敗してすべて元に戻ります。 |
 | `theme/changed` | notify | テーマのスナップショット。 |
 | `theme/palette` | waterfall | スタイルが組み立てられる前に、フレーバーのパレットを調整します。 |
 | `ui/caps` | waterfall | ターミナルの機能を追加または上書きします。 |
 | `ui/commit:before` | waterfall | スクロールバックに入ろうとしている `{ lines }`。 |
-| `jobs/changed` | notify | `{ job }` が開始、完了、または変更されました。 |
-| `status/changed` | notify | 統合された状態 (`idle`、`working`、`blocked`)。 |
 | `pkg/done` | notify | パッケージ操作の後の `{ action, ok }`。 |
 | `reload/done` | notify | `/reload` の後の `{ added, removed, replaced, reloaded, notices }`。 |
 | `kernel/reloaded` | notify | プラグインが再読み込みされました。 |

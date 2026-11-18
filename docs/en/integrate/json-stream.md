@@ -46,15 +46,7 @@ Use `id` to continue the conversation later with `mare -p --resume <id> "..."` (
 
 ### Event records
 
-Between `session` and `settled`, `type` is the name of a public agent event and `data` is its payload. Event names have the form `area/name`:
-
-| Area | Events |
-|---|---|
-| Agent | `agent/start`, `agent/turn-start`, `agent/stream`, `agent/message`, `agent/tool-start`, `agent/tool-update`, `agent/tool-end`, `agent/tool-result`, `agent/turn-end`, `agent/end`, `agent/error`, `agent/request-error`, `agent/notice`, `agent/steer` |
-| Approvals and permissions | `tool/approval-result`, `permission/changed`, `approval/changed`, `approval/review-result` |
-| Provider | `llm/retry`, `model/changed`, `usage/changed` |
-| Compaction | `compact/start`, `compact/pruned`, `compact/offloaded`, `compact/stage`, `compact/end`, `compact/after`, `compact/stalled` |
-| State | `jobs/changed`, `status/changed`, `session/changed` |
+Between `session` and `settled`, `type` is the name of a public agent event and `data` is its payload. Event names have the form `area/name`; the full generated list of built-in public events (with delivery class, ignorability, payload fields, and examples) is in the [Event reference](../reference/events.md).
 
 Internal plugin events never appear. A plugin can add its own names to the stream with the `public_events` option, as exact names or `prefix*`:
 

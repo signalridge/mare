@@ -48,6 +48,7 @@ pub struct EventDefinition {
     pub retain: bool,
     pub on_error: EventOnError,
     pub doc: &'static str,
+    pub host_emitted: Option<&'static str>,
     pub data_schema: fn() -> Value,
     pub result_schema: Option<fn() -> Value>,
     pub example: fn() -> Value,
@@ -132,6 +133,15 @@ macro_rules! opt_result_schema {
     };
 }
 
+macro_rules! opt_str {
+    () => {
+        None
+    };
+    ($s:expr) => {
+        Some($s)
+    };
+}
+
 macro_rules! protocol_events {
     (
         $(
@@ -142,6 +152,7 @@ macro_rules! protocol_events {
                 retain: $retain:expr,
                 on_error: $on_error:ident,
                 doc: $doc:expr,
+                $(host_emitted: $host_emitted:expr,)?
                 example: $example:expr $(,)?
             }
         ),* $(,)?
@@ -171,6 +182,7 @@ macro_rules! protocol_events {
                     retain: $retain,
                     on_error: EventOnError::$on_error,
                     doc: $doc,
+                    host_emitted: opt_str!($($host_emitted)?),
                     data_schema: crate::schema::s::<$payload> as fn() -> Value,
                     result_schema: opt_result_schema!($($result)?),
                     example: || $example,
@@ -330,6 +342,7 @@ protocol_events! {
         retain: false,
         on_error: Continue,
         doc: "Informational or warning notice from the agent.",
+        host_emitted: "crates/mare-host/src/frontend.rs",
         example: json!({"level": "info", "text": "ok"}),
     },
     "agent/steer" => Steer(events::Steer) {
@@ -348,6 +361,7 @@ protocol_events! {
         retain: false,
         on_error: Continue,
         doc: "Subagent run started.",
+        host_emitted: "crates/mare-host/src/approvals/child.rs",
         example: json!({"id": 1}),
     },
     "agent/child-end" => AgentChildEnd(events::AgentChildEnd) {
@@ -357,6 +371,7 @@ protocol_events! {
         retain: false,
         on_error: Continue,
         doc: "Subagent run completed.",
+        host_emitted: "crates/mare-host/src/approvals/child.rs",
         example: json!({"id": 1, "ok": true}),
     },
     "tool/approval-result" => ApprovalResult(events::ApprovalResult) {
@@ -366,6 +381,7 @@ protocol_events! {
         retain: false,
         on_error: Continue,
         doc: "Audit outcome of a tool approval decision.",
+        host_emitted: "crates/mare-host/src/approvals/child.rs",
         example: json!({"call": {"id": "c-1", "name": "write"}, "decision": "allow", "source": "user"}),
     },
     "llm/retry" => Retry(events::Retry) {

@@ -46,15 +46,7 @@ mare --json "Run the tests and fix any failures"
 
 ### 事件记录
 
-在 `session` 和 `settled` 之间，`type` 是公开智能体事件的名称，`data` 是它的载荷。事件名称的形式为 `area/name`：
-
-| 领域 | 事件 |
-|---|---|
-| 智能体 | `agent/start`、`agent/turn-start`、`agent/stream`、`agent/message`、`agent/tool-start`、`agent/tool-update`、`agent/tool-end`、`agent/tool-result`、`agent/turn-end`、`agent/end`、`agent/error`、`agent/request-error`、`agent/notice`、`agent/steer` |
-| 审批与权限 | `tool/approval-result`、`permission/changed`、`approval/changed`、`approval/review-result` |
-| Provider | `llm/retry`、`model/changed`、`usage/changed` |
-| 压缩 | `compact/start`、`compact/pruned`、`compact/offloaded`、`compact/stage`、`compact/end`、`compact/after`、`compact/stalled` |
-| 状态 | `jobs/changed`、`status/changed`、`session/changed` |
+在 `session` 和 `settled` 之间，`type` 是公开智能体事件的名称，`data` 是它的载荷。事件名称的形式为 `area/name`；全部内置公开事件（含投递类别、可忽略标志、载荷字段与示例）见[事件参考](../reference/events.md)。
 
 内部的插件事件从不出现。插件可以用 `public_events` 选项把自己的名称加入流中，可以是精确名称或 `prefix*`：
 

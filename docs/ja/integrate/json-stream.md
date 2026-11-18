@@ -46,15 +46,7 @@ mare --json "Run the tests and fix any failures"
 
 ### イベントレコード
 
-`session` と `settled` の間では、`type` は公開されているエージェントイベントの名前で、`data` はそのペイロードです。イベント名は `area/name` の形式です。
-
-| 領域 | イベント |
-|---|---|
-| エージェント | `agent/start`、`agent/turn-start`、`agent/stream`、`agent/message`、`agent/tool-start`、`agent/tool-update`、`agent/tool-end`、`agent/tool-result`、`agent/turn-end`、`agent/end`、`agent/error`、`agent/request-error`、`agent/notice`、`agent/steer` |
-| 承認と権限 | `tool/approval-result`、`permission/changed`、`approval/changed`、`approval/review-result` |
-| プロバイダー | `llm/retry`、`model/changed`、`usage/changed` |
-| コンパクション | `compact/start`、`compact/pruned`、`compact/offloaded`、`compact/stage`、`compact/end`、`compact/after`、`compact/stalled` |
-| 状態 | `jobs/changed`、`status/changed`、`session/changed` |
+`session` と `settled` の間では、`type` は公開されているエージェントイベントの名前で、`data` はそのペイロードです。イベント名は `area/name` の形式です。組み込み公開イベントの一覧（配信クラス、無視可能フラグ、ペイロードフィールド、例）は [イベントリファレンス](../reference/events.md) を参照してください。
 
 内部のプラグインイベントが現れることはありません。プラグインは、`public_events` オプションで、完全一致の名前または `prefix*` として、独自の名前をストリームに追加できます。
 

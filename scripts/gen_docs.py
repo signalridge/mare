@@ -7,6 +7,7 @@ Sources of truth:
   docs/<lang>/configure/options.md         the option registry (mare-config/preset/config_api.lua)
   docs/<lang>/extend/lua-api.md            the LuaLS definitions (mare-plugin/preset/types)
   docs/<lang>/reference/rpc.md             `mare rpc schema` (mare-protocol)
+  docs/<lang>/reference/events.md          protocol event registry (`protocol_events!` + `mare rpc schema`)
 
     scripts/gen_docs.py --mare target/debug/mare           # write
     scripts/gen_docs.py --mare target/debug/mare --check   # fail when a page is stale
@@ -28,6 +29,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 PRESET = ROOT / "crates/mare-plugin/preset"
 OPTIONS_LUA = ROOT / "crates/mare-config/preset/config_api.lua"
+EVENT_REGISTRY = ROOT / "crates/mare-protocol/src/event_registry.rs"
 LANGS = ("en", "zh", "ja")
 
 STRINGS = {
@@ -135,6 +137,32 @@ STRINGS = {
         "ja": "パラメーターなし。",
     },
     "rpc.yes": {"en": "yes", "zh": "是", "ja": "はい"},
+    "events.title": {
+        "en": "Event reference",
+        "zh": "事件参考",
+        "ja": "イベントリファレンス",
+    },
+    "events.intro": {
+        "en": "Every built-in public event declared in `protocol_events!` (`crates/mare-protocol/src/event_registry.rs`), with payload schemas from `mare rpc schema`. See [JSON event stream](../integrate/json-stream.md) and [Services and events](../extend/services-and-events.md) for usage.",
+        "zh": "`protocol_events!`（`crates/mare-protocol/src/event_registry.rs`）中声明的全部内置公开事件，载荷 schema 来自 `mare rpc schema`。用法见 [JSON 事件流](../integrate/json-stream.md) 与 [服务与事件](../extend/services-and-events.md)。",
+        "ja": "`protocol_events!`（`crates/mare-protocol/src/event_registry.rs`）で宣言されたすべての組み込み公開イベントと、`mare rpc schema` 由来のペイロードスキーマです。使い方は [JSON イベントストリーム](../integrate/json-stream.md) と [サービスとイベント](../extend/services-and-events.md) を参照してください。",
+    },
+    "events.meta": {
+        "en": ("Mode", "Delivery", "Ignorable", "Retain", "On error"),
+        "zh": ("模式", "投递", "可忽略", "保留快照", "出错时"),
+        "ja": ("モード", "配信", "無視可能", "保持", "エラー時"),
+    },
+    "events.open_payload": {
+        "en": "Open JSON payload (provider/extension-defined fields).",
+        "zh": "开放 JSON 载荷（字段由 provider/扩展定义）。",
+        "ja": "オープンな JSON ペイロード（フィールドはプロバイダー／拡張により定義）。",
+    },
+    "events.example": {
+        "en": "Example",
+        "zh": "示例",
+        "ja": "例",
+    },
+    "events.no": {"en": "no", "zh": "否", "ja": "いいえ"},
 }
 
 
@@ -636,6 +664,123 @@ def gen_rpc(catalog: dict, lang: str) -> str:
     return "\n".join(out).rstrip() + "\n"
 
 
+def _scan_balanced(text: str, start: int, open_ch: str, close_ch: str) -> tuple[str, int]:
+    """Return the substring inside balanced delimiters starting after `open_ch`, plus end index."""
+    depth = 1
+    pos = start
+    in_str = False
+    esc = False
+    while pos < len(text) and depth > 0:
+        ch = text[pos]
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+        else:
+            if ch == '"':
+                in_str = True
+            elif ch == open_ch:
+                depth += 1
+            elif ch == close_ch:
+                depth -= 1
+        pos += 1
+    return text[start : pos - 1], pos
+
+
+def parse_event_registry(path: Path | None = None) -> list[dict]:
+    """Read `protocol_events!` entries from crates/mare-protocol/src/event_registry.rs."""
+    src = (path or EVENT_REGISTRY).read_text(encoding="utf-8")
+    marker = src.find("protocol_events! {")
+    if marker == -1:
+        raise ValueError(f"cannot find protocol_events! in {path or EVENT_REGISTRY}")
+    block, _ = _scan_balanced(src, src.find("{", marker) + 1, "{", "}")
+    pat = re.compile(r'"([^"]+)"\s*=>\s*([A-Za-z0-9_]+)\s*\([^)]*\)\s*\{')
+    entries: list[dict] = []
+    pos = 0
+    while True:
+        match = pat.search(block, pos)
+        if not match:
+            break
+        body, pos = _scan_balanced(block, match.end(), "{", "}")
+        doc_match = re.search(r'\bdoc:\s*"((?:\\.|[^"\\])*)"', body)
+        ex_match = re.search(r'\bexample:\s*json!\(', body)
+        if not doc_match or not ex_match:
+            raise ValueError(f"incomplete protocol_events! entry for {match.group(1)}")
+        ex_raw, _ = _scan_balanced(body, ex_match.end(), "(", ")")
+        example = json.loads(re.sub(r",(\s*[}\]])", r"\1", ex_raw))
+        entries.append(
+            {
+                "name": match.group(1),
+                "mode": re.search(r"\bmode:\s*(\w+)", body).group(1).lower(),  # type: ignore[union-attr]
+                "delivery": re.search(r"\bdelivery:\s*(\w+)", body).group(1).lower(),  # type: ignore[union-attr]
+                "ignorable": re.search(r"\bignorable:\s*(true|false)", body).group(1) == "true",  # type: ignore[union-attr]
+                "retain": re.search(r"\bretain:\s*(true|false)", body).group(1) == "true",  # type: ignore[union-attr]
+                "on_error": re.search(r"\bon_error:\s*(\w+)", body).group(1).lower(),  # type: ignore[union-attr]
+                "doc": json.loads('"' + doc_match.group(1) + '"'),
+                "example": example,
+            }
+        )
+    return entries
+
+
+def event_payload_schemas(catalog: dict) -> dict[str, dict]:
+    """Map public event name -> its `data` schema from `catalog['headless']['builtinEvent']`."""
+    out: dict[str, dict] = {}
+    for variant in catalog.get("headless", {}).get("builtinEvent", {}).get("oneOf", []):
+        props = variant.get("properties", {})
+        name = props.get("type", {}).get("const")
+        if isinstance(name, str) and "data" in props:
+            out[name] = props["data"]
+    return out
+
+
+def gen_events(catalog: dict, lang: str) -> str:
+    """Generate docs/<lang>/reference/events.md from protocol_events! and `mare rpc schema`."""
+    entries = parse_event_registry()
+    payloads = event_payload_schemas(catalog)
+    out = header(lang, "events")
+    out += [f"{STRINGS['rpc.version'][lang]}: **{catalog['protocolVersion']}**", ""]
+    families: dict[str, list[dict]] = {}
+    for entry in entries:
+        families.setdefault(entry["name"].split("/", 1)[0], []).append(entry)
+    meta_cols = STRINGS["events.meta"][lang]
+    yes = STRINGS["rpc.yes"][lang]
+    no = STRINGS["events.no"][lang]
+    for family, items in families.items():
+        out += [f"## {family}", ""]
+        for entry in items:
+            name = entry["name"]
+            out += [f"### `{name}`", "", entry["doc"], ""]
+            out += [
+                "| " + " | ".join(meta_cols) + " |",
+                "|---|---|---|---|---|",
+                f"| `{entry['mode']}` | `{entry['delivery']}` | {yes if entry['ignorable'] else no} | {yes if entry['retain'] else no} | `{entry['on_error']}` |",
+                "",
+            ]
+            schema = payloads.get(name, {})
+            resolved = rpc_resolve(catalog, schema) if schema else {}
+            props: dict = {}
+            for part in [resolved, *resolved.get("allOf", [])]:
+                part = rpc_resolve(catalog, part)
+                props.update(part.get("properties", {}))
+            if props:
+                out += rpc_fields(catalog, schema, lang)
+            else:
+                out += [STRINGS["events.open_payload"][lang], ""]
+            out += [
+                f"**{STRINGS['events.example'][lang]}**",
+                "",
+                "```json",
+                json.dumps(entry["example"], ensure_ascii=False, indent=2),
+                "```",
+                "",
+            ]
+    return "\n".join(out).rstrip() + "\n"
+
+
 def stale_pages(pages: dict[str, str]) -> list[str]:
     """The pages (relative path -> generated content) whose file differs: what --check reports."""
     return [
@@ -676,6 +821,7 @@ def main() -> int:
             f"docs/{lang}/configure/options.md": gen_options(args.lua, lang),
             f"docs/{lang}/extend/lua-api.md": gen_lua_api(lang),
             f"docs/{lang}/reference/rpc.md": gen_rpc(catalog, lang),
+            f"docs/{lang}/reference/events.md": gen_events(catalog, lang),
         }
         if args.check:
             stale += stale_pages(pages)
