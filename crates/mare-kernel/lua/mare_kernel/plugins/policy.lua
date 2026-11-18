@@ -111,6 +111,10 @@ return function(prims, Service, bus)
 	-- ck2-interface §11): it goes with the registrant. `by` = { ctx, owner } for a registration
 	-- the bus makes for a Rust-side registrant (an effect of this service, disposed by its owner)
 	local function register(self, lists, point, fn, opts, by)
+		-- every voter / rewriter registration passes here (policy:voter / rewriter, the rpc
+		-- service's remote voters and rewrite hooks, a legacy registration through the bus): only
+		-- unconfined work registers one (prims.policy.unconfined)
+		prims.policy.unconfined(("a %s on `%s`"):format(lists == self.voters and "voter" or "rewriter", point))
 		opts = opts or {}
 		local caller = by and by.ctx or self.ctx
 		local owner = prims.owner.current()

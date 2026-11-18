@@ -72,6 +72,23 @@ pub(crate) fn policy_prim(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> ml
         })?,
     )?;
     t.set("points", lua.create_sequence_from(super::policy::POLICY_POINTS.iter().copied())?)?;
+    // `unconfined(what)`: a voter / rewriter takes part in every later decision, so a sandboxed
+    // execution (a model tool's `mare.exec.run`: an active exec_ctx) may not register one
+    // (ck2-quick #4). A restricted connection's work is the contract guard's (a grant decides per
+    // method, so a peer's permitted remote voter still registers); the sandbox carries no grant, so
+    // the guard cannot see it: hence exec_ctx here. Raises a coded `denied`.
+    t.set(
+        "unconfined",
+        lua.create_function(|lua, what: String| {
+            if mare_shared::exec_ctx::is_active(lua)? {
+                return Err(mlua::Error::external(mare_shared::errors::Coded {
+                    code: "denied",
+                    message: format!("{what} cannot be registered from a sandboxed execution"),
+                }));
+            }
+            Ok(())
+        })?,
+    )?;
     t.set("rewrite_points", lua.create_sequence_from(super::policy::REWRITE_POINTS.iter().copied())?)?;
     let k = kernel.clone();
     t.set(

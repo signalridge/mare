@@ -705,9 +705,10 @@ async fn rpc_rewrite_point_refuses_hooks_next() {
         .await;
 }
 
-/// CK-2 audit B4 #3 (the design constraint): a restricted context outside the RPC layer (a peer's
-/// grant, as a model tool's sandboxed work carries) still cannot register a policy voter or
-/// rewriter, neither with the policy service nor through the `rpc` service's own methods.
+/// CK-2 audit B4 #3 (the design constraint), CK-2 quick review #4: a model tool's sandboxed work
+/// (inside a real `mare.exec.run`, which binds the thread's exec_ctx) cannot register a policy
+/// voter or rewriter, neither with the policy service nor through the `rpc` service's own methods;
+/// each is refused as a permission refusal (`denied`), not by some other error.
 #[tokio::test]
 async fn restricted_context_cannot_register_a_voter_directly_or_through_the_rpc_service() {
     tokio::task::LocalSet::new()
@@ -717,33 +718,38 @@ async fn restricted_context_cannot_register_a_voter_directly_or_through_the_rpc_
             let lua = host.lua();
             lua.globals().set("rs_policy", host.service_table("policy").unwrap()).unwrap();
             lua.globals().set("rs_rpc", host.service_table("rpc").unwrap()).unwrap();
-            let deny: mare_shared::authority::Grant = std::rc::Rc::new(|_, _, _| false);
-            let refused: Vec<String> = mare_shared::authority::scope(deny, async {
-                lua.load(
+            let refused: Vec<String> = lua
+                .load(
                     r#"
                     -- the rig's own (primary) connection: a live one, never revoked
                     local id = next(rs_rpc.contexts)
                     assert(id ~= nil, "no live RPC connection")
                     local out = {}
-                    for _, try in ipairs({
-                        function() return rs_policy:voter("tool/before", function() return "allow" end) end,
-                        function() return rs_policy:rewriter("tool/rewrite", function() end) end,
-                        function() return rs_rpc:voter(id, "h", "tool/before") end,
-                        function() return rs_rpc:hook(id, "h", "tool/rewrite", "waterfall") end,
-                    }) do
-                        local ok, err = pcall(try)
-                        out[#out + 1] = ok and "registered" or tostring(err)
-                    end
+                    local sandboxed = { sandbox = { level = "read-only", network = true } }
+                    assert(mare.exec.run(sandboxed, function()
+                        for _, try in ipairs({
+                            function() return rs_policy:voter("tool/before", function() return "allow" end) end,
+                            function() return rs_policy:rewriter("tool/rewrite", function() end) end,
+                            function() return rs_rpc:voter(id, "h", "tool/before") end,
+                            function() return rs_rpc:hook(id, "h", "tool/rewrite", "waterfall") end,
+                        }) do
+                            local ok, err = pcall(try)
+                            out[#out + 1] = ok and "registered" or tostring(err)
+                        end
+                        return true
+                    end))
                     return out
                     "#,
                 )
                 .eval_async()
                 .await
-                .unwrap()
-            })
-            .await;
+                .unwrap();
+            assert_eq!(refused.len(), 4, "{refused:?}");
             for (i, why) in refused.iter().enumerate() {
-                assert_ne!(why, "registered", "#{i}: a restricted context registered a policy participant");
+                assert!(
+                    why.starts_with("denied:") && why.contains("sandboxed"),
+                    "#{i}: not the permission refusal: {why}"
+                );
             }
             finish(host, server).await;
         })

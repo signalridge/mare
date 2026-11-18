@@ -38,6 +38,19 @@ local function fail(code, message)
 	error(setmetatable({ code = code, message = message }, CODED), 0)
 end
 
+-- `fn()` as the connection's owner. Caught inside the owner switch and raised again outside it: a
+-- raised value (a coded table, e.g. the policy service's `denied`) crossing the Rust call would
+-- arrive as its string, losing its code
+local function as_owner(prims, id, fn)
+	local results = prims.owner.enter(id, function()
+		return table.pack(pcall(fn))
+	end)
+	if not results[1] then
+		error(results[2], 0)
+	end
+	return table.unpack(results, 2, results.n)
+end
+
 function RpcService:connect(id)
 	if self.fibers[id] then
 		return self.fibers[id]
@@ -169,7 +182,7 @@ function RpcService:hook(id, hook, event, mode, prepend)
 		if not policy then
 			fail("unavailable", "the policy host plugin is not running")
 		end
-		return self.prims.owner.enter(id, function()
+		return as_owner(self.prims, id, function()
 			return policy:rewriter(event, function(call)
 				local kept = {}
 				local rewritten = listener(call, function()
@@ -201,7 +214,7 @@ function RpcService:provide(id, name, impl, options)
 		fail("unavailable", "the contracts host plugin is not running")
 	end
 	local prims = self.prims
-	return prims.owner.enter(id, function()
+	return as_owner(prims, id, function()
 		return contracts:provide(ctx, name, impl, options)
 	end)
 end
@@ -232,7 +245,7 @@ function RpcService:voter(id, hook, point, prepend)
 		fail("unavailable", "the policy host plugin is not running")
 	end
 	local rpc = self.prims.rpc
-	return self.prims.owner.enter(id, function()
+	return as_owner(self.prims, id, function()
 		return policy:voter(point, function(...)
 			local why = rpc.revoked(id, point)
 			if why then
