@@ -138,7 +138,7 @@ function M.install(ctx, cfg, P, L)
 		return m and (m.name or m.id) or nil, m and m.reasoning and ctx.llm:effort() or nil
 	end
 	local last_model, last_effort = now_model()
-	ctx:on_local("llm/model-changed", function()
+	ctx:on("llm/model-changed", function()
 		local m, e = now_model()
 		if m ~= last_model and m then
 			show("model → " .. m)

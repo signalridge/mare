@@ -12,10 +12,9 @@ return {
 	name = "statusline",
 	-- in the minimal plugin set (`plugins.preset = "minimal"`, SPEC §5.8.2)
 	tags = { "minimal" },
-	-- stays in the transition layer until ck3/commands lands: its /statusline command registers on
-	-- the commands service, which is not a mare.Service on this base yet (a native caller would not
-	-- pass the old explicit caller)
-	inject = { "ui", "llm" },
+	-- a native Cordis plugin (CK-3, §14); `task` gives ctx:spawn
+	cordis = true,
+	inject = { "ui", "llm", "task" },
 	config_schema = {
 		command = {
 			type = { "string", "table" },
@@ -108,8 +107,7 @@ return {
 			end
 			run_external()
 		end
-		-- the local channel while statusline is in the transition layer (§14.12 ②: on goes native)
-		ctx:on_local("llm/model-changed", refresh)
+		ctx:on("llm/model-changed", refresh)
 		ctx:on("llm/providers-changed", refresh)
 		ctx:on("usage/changed", refresh)
 		ctx:on("agent/end", function()
