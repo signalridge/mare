@@ -108,7 +108,9 @@ async fn assert_partial_adoption_poisoned(mode: &str) {
         INPUT_ESCAPED = false
         TURN_STARTED = false
         C.cordis:on('input/submit', function() INPUT_ESCAPED = true end, {prepend=true})
-        C.cordis:on('frontend/prompt', function() error('blocked event was dispatched') end, {prepend=true})
+        -- a flag, not an error: the bus collects a listener's error and asks the next one
+        PROMPT_DISPATCHED = false
+        C.cordis:on('frontend/prompt', function() PROMPT_DISPATCHED = true end, {prepend=true})
         -- the property: the poisoned session's provider is not executed (whoever looks the method
         -- up, a proxied call is refused with the barrier's error before the provider runs)
         local proxy = C.cordis:get('agent')
@@ -117,6 +119,7 @@ async fn assert_partial_adoption_poisoned(mode: &str) {
         assert(tostring(proxy_err):find('restart', 1, true), 'not the barrier: ' .. tostring(proxy_err))
         assert(mare.json.encode(A:messages()) == before, 'the provider ran: the agent context changed')
         local event = C.cordis.bus:bail('frontend/prompt', {text='must not run'})
+        assert(PROMPT_DISPATCHED == false, 'the blocked event was dispatched')
         -- the published agent refuses at its call boundary (raised, the barrier's error)
         local prompt_ok, prompt_raised = pcall(A.prompt, A, 'must not run')
         local prompt = prompt_ok and prompt_raised or { error = prompt_raised }
@@ -127,6 +130,10 @@ async fn assert_partial_adoption_poisoned(mode: &str) {
         local http_ok = pcall(mare.http.request, {url='http://127.0.0.1:1'})
         local record_called, record_result = pcall(S.record, S, 'bad', {})
         local record_ok = record_called and record_result
+        -- ending an uncommitted operation claim stays possible (the barrier allows it; the
+        -- implementation checks the claim: an unknown one is false, not a refusal)
+        local released_ok, released = pcall(S.release_operation, S, { claim_id = 'unknown' }, 'probe')
+        assert(released_ok and released == false, 'release_operation refused while poisoned: ' .. tostring(released))
         return S:switching(), tostring(prompt.error), tostring(lease_err), exec_ok, append_ok, open_ok, http_ok, record_ok == true, proxy_ok, tostring(event and event.error)
     "#).await;
     assert!(switching && prompt_err.contains("restart") && lease_err.contains("restart"), "{prompt_err}; {lease_err}");

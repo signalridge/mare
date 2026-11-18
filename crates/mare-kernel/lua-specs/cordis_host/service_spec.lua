@@ -11,20 +11,27 @@ local cordis, host = booted.cordis, booted.host
 local makeService = require("mare_kernel.service")
 
 -- stub prims: a contract per name ({ methods = {...}, required = {...}, typed = {...}, full? }:
--- full unless `full = false`, a name-only one), the owner primitive as a plain variable, the
--- session barrier (`barrier(service, method)` raises the poison reason once `poison(reason)` was
--- called, as the kernel's check does for a guarded method; passes otherwise), and a log of what
--- the guards and exports saw
+-- full unless `full = false`, a name-only one, which has no method guard), the owner primitive as
+-- a plain variable, the session barrier and a log of what the guards and exports saw. The barrier
+-- has the kernel's rule (lib.rs `check`): once the session is poisoned (`poison(reason, guarded)`),
+-- a method of a service it guards is refused unless that service allows it; a service it does not
+-- guard always passes. `guarded` = { [service] = { [allowed method] = true } }. `barrier.calls`
+-- records the (service, method) it was asked about.
 local function stubPrims(contracts)
-	local log, current, poisoned = {}, nil, nil
+	local log, current, poisoned, guarded = {}, nil, nil, {}
 	local prims = { owner = {}, contracts = {} }
-	function prims.barrier()
-		if poisoned then
-			error(poisoned, 0)
-		end
-	end
-	function prims.poison(reason)
-		poisoned = reason
+	local calls = {}
+	prims.barrier = setmetatable({ calls = calls }, {
+		__call = function(_, service, method)
+			calls[#calls + 1] = tostring(service) .. "." .. tostring(method)
+			local allowed = guarded[service]
+			if poisoned and allowed and not allowed[method] then
+				error(poisoned, 0)
+			end
+		end,
+	})
+	function prims.poison(reason, services)
+		poisoned, guarded = reason, services
 	end
 	function prims.owner.current()
 		return current
@@ -58,6 +65,9 @@ local function stubPrims(contracts)
 		return handle.contract.full ~= false
 	end
 	function prims.contracts.method_guard(handle, method)
+		if handle.contract.full == false then
+			return nil
+		end
 		return {
 			typed = handle.contract.typed and handle.contract.typed[method] or false,
 			enter = function(...)
@@ -160,17 +170,23 @@ describe("mare.Service", function()
 	it("refuses a method of a poisoned session before its implementation runs", function()
 		local prims = stubPrims({
 			ms_full = { methods = { "op" } },
-			ms_names = { methods = { "op" }, full = false },
+			ms_names = { methods = { "op", "info" }, full = false },
 		})
-		local ran = {}
+		-- what ran (recorded apart from the owner it ran as: a nil owner must not erase the record)
+		local ran, owner = {}, {}
 		local function define(name)
 			local C = cordis.class(name, makeService(prims))
 			function C:constructor(ctx)
 				C.super.constructor(self, ctx, name)
 			end
 			function C:op()
-				ran[name] = prims.owner.current()
+				ran[#ran + 1] = name .. ".op"
+				owner[name] = prims.owner.current() or false
 				return "ok"
+			end
+			function C:info()
+				ran[#ran + 1] = name .. ".info"
+				return "diagnostic"
 			end
 			return C
 		end
@@ -187,19 +203,24 @@ describe("mare.Service", function()
 		}))
 		local full, names = root:get("ms_full"), root:get("ms_names")
 		-- unpoisoned: both run; a full contract's method as the provider, a name-only one's in its
-		-- caller's context (no owner switch)
+		-- caller's context (no owner switch); the barrier is asked about each (service, method)
 		expect.eq(full:op(), "ok")
 		expect.eq(names:op(), "ok")
-		expect.eq(ran.ms_full, 42)
-		expect.eq(ran.ms_names, nil)
+		expect.eq(table.concat(ran, ","), "ms_full.op,ms_names.op")
+		expect.eq(owner.ms_full, 42)
+		expect.eq(owner.ms_names, false)
+		expect.eq(table.concat(prims.barrier.calls, ","), "ms_full.op,ms_names.op")
 		ran = {}
-		prims.poison("session transaction failed: disk full")
+		-- poisoned: both services guarded, ms_names allows `info` (a diagnostic)
+		prims.poison("session transaction failed: disk full", { ms_full = {}, ms_names = { info = true } })
 		for _, svc in ipairs({ full, names }) do
 			local ok, err = pcall(svc.op, svc)
 			expect.eq(ok, false)
 			expect.eq(tostring(err), "session transaction failed: disk full")
 		end
-		expect.eq(next(ran), nil) -- neither implementation ran
+		expect.eq(#ran, 0) -- neither implementation ran
+		expect.eq(names:info(), "diagnostic") -- an allowed method still runs
+		expect.eq(table.concat(ran, ","), "ms_names.info")
 	end)
 
 	it("refuses before publishing and ties the export to the provider's fiber", function()

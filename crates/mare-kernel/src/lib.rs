@@ -218,6 +218,9 @@ impl Kernel {
                         | "file_changes"
                         | "short_id"
                         | "live_snapshot"
+                        // ends an uncommitted operation claim (wakes a duplicate request) after
+                        // a failure; the implementation still checks the claim's id
+                        | "release_operation"
                 ),
                 "tools" => !matches!(method.as_str(), "execute" | "command" | "shell_command" | "fs_commit"),
                 _ => true,

@@ -25,6 +25,15 @@ return function(prims)
 	-- result. A poisoned session refuses the method before anything runs (prims.barrier, the check
 	-- the kernel's proxies run: agent / session / tools, diagnostics allowed)
 	local function guarded(guard, owner, impl, method, name)
+		if guard == nil and owner == nil then
+			-- a name-only contract's method: the barrier, then the implementation as it is (its
+			-- results and errors unchanged)
+			return function(svc, ...)
+				prims.barrier(name, method)
+				return impl(svc, ...)
+			end
+		end
+		guard = guard or {}
 		return function(svc, ...)
 			prims.barrier(name, method)
 			if guard.enter then
@@ -75,7 +84,7 @@ return function(prims)
 				rawset(
 					self,
 					method,
-					(guarded(prims.contracts.method_guard(handle, method) or {}, switch, impl, method, name))
+					(guarded(prims.contracts.method_guard(handle, method), switch, impl, method, name))
 				)
 			end
 		end
