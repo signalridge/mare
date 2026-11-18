@@ -153,7 +153,7 @@ ctx:get("policy"):voter("tool/before", function(call, info)
 end)
 ```
 
-ネイティブプラグイン (`cordis = true`) は上のように policy サービスの `voter` で投票します。決定点のリスナー (`ctx:on`) は投票者ではありません。リスナーで投票するのはレガシー層が残っている間のレガシープラグインだけです。`init.lua` では `mare.policy.voter(point, fn, opts)` が同じものです。
+プラグインは上のように policy サービスの `voter` で投票します。決定点のリスナー (`ctx:on`) は投票者ではありません。`init.lua` では `mare.policy.voter(point, fn, opts)` が同じものです。
 
 書き換えは、それより前の `tool/rewrite` のチェーンで行われます。各リスナーは、その時点の引数を持つ呼び出しのコピーを受け取り、`nil` または新しい引数のテーブルを返します。エラー、タイムアウト、テーブル以外の結果は書き換えの失敗となり、呼び出しは拒否されます。
 

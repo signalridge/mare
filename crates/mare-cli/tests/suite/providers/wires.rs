@@ -8,7 +8,7 @@ use super::*;
 /// A wire that answers with what it was handed: the endpoint's url and auth, and the `level`
 /// field its params route mapped into the body.
 const ECHO_WIRE: &str = r#"return {
-  name = "echo-wire", cordis = true, inject = { "llm" }, wires = { "echo-chat" },
+  name = "echo-wire", inject = { "llm" }, wires = { "echo-chat" },
   apply = function(ctx)
     ctx.llm:register_wire("echo-chat", function(e, req, sink)
       local w = { body = {}, headers = {} }

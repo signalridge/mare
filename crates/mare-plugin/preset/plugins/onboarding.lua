@@ -9,10 +9,9 @@ return {
 	name = "onboarding",
 	-- started after the first frame (SPEC 3.2.1 deferred startup): neither it nor the first request needs it
 	startup = "deferred",
-	-- a native Cordis plugin (CK-3, §14); `task` gives ctx:spawn. A deferred start sees ui/ready
+	-- `task` gives ctx:spawn. A deferred start sees ui/ready
 	-- through the sticky replay; the guided login is offered once per launch, not again on a
 	-- reload (/login does it later)
-	cordis = true,
 	inject = { "llm", "task" },
 	config_schema = {
 		enabled = {

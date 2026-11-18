@@ -2,8 +2,7 @@
 -- `:Lazy profile` / Neovim `--startuptime` style).
 return {
 	name = "profile",
-	-- a native Cordis plugin (CK-3, §14); `bus` for the mare event; commands is followed below
-	cordis = true,
+	-- `bus` for the mare event; commands is followed below
 	inject = { "bus" },
 	apply = function(ctx)
 		-- tool-table changes between model requests (SPEC §5.5: a changed tool list invalidates the

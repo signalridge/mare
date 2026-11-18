@@ -26,8 +26,7 @@ async fn interrupted_turn_continues_without_a_new_prompt() {
 const FAULT_PLUGIN: &str = r#"
 return {
   name = "fault",
-  cordis = true,
-  inject = { "tools", "policy" },
+    inject = { "tools", "policy" },
   apply = function(ctx)
     local window, dir, park_url = mare.env("FAULT_WINDOW"), mare.env("FAULT_DIR"), mare.env("FAULT_URL")
     local function park(tag)

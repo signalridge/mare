@@ -4,8 +4,6 @@ local PREFIX = "output:v1:"
 return {
 	name = "output",
 	provide = { "output" },
-	-- a native Cordis plugin (CK-3, §14)
-	cordis = true,
 	inject = { "bus" },
 	config_schema = {
 		root = { type = "string", desc = "Directory of the local output store." },

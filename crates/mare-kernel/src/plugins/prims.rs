@@ -135,15 +135,6 @@ fn owner_table(lua: &Lua, weak: &std::sync::Weak<crate::KernelInner>) -> mlua::R
 fn events_table(lua: &Lua, weak: &std::sync::Weak<crate::KernelInner>) -> mlua::Result<Table> {
     let t = lua.create_table()?;
     let w = weak.clone();
-    t.set(
-        "has_listeners",
-        lua.create_function(move |_, (event, _local): (String, Option<bool>)| {
-            let k = kernel(&w)?;
-            // one channel since the local one went (the second argument is the legacy `local` flag)
-            Ok(k.listener_count(&event) > 0)
-        })?,
-    )?;
-    let w = weak.clone();
     t.set("policy_epoch", lua.create_function(move |_, ()| Ok(kernel(&w)?.policy_epoch()))?)?;
     // the bus's quiet check (bus.lua `bus.quiet`): whether a tap would take an event now, and
     // whether a tap's answer may change over time (then it is asked every time, never cached)

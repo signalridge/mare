@@ -12,8 +12,7 @@ return {
 	name = "statusline",
 	-- in the minimal plugin set (`plugins.preset = "minimal"`, SPEC §5.8.2)
 	tags = { "minimal" },
-	-- a native Cordis plugin (CK-3, §14); `task` gives ctx:spawn
-	cordis = true,
+	-- `task` gives ctx:spawn
 	inject = { "ui", "llm", "task" },
 	config_schema = {
 		command = {

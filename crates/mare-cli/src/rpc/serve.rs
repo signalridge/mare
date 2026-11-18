@@ -1149,7 +1149,7 @@ pub(super) mod tests {
                             path: None,
                             code: Some(
                                 br#"
-                                return { name = "rpc-test-session", cordis = true, provide = { "session" },
+                                return { name = "rpc-test-session", provide = { "session" },
                                     apply = function(ctx)
                                         local Session = require("cordis").class("RpcTestSession", mare.Service)
                                         function Session:constructor(c)

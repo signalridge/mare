@@ -5,8 +5,7 @@
 -- Without a script it echoes the last user message.
 return {
 	name = "provider-faux",
-	-- a native Cordis plugin (CK-3, §14): it only registers on the llm service
-	cordis = true,
+	-- it only registers on the llm service
 	inject = { "llm" },
 	-- a provider: the minimal profile keeps it (SPEC §3.5.1)
 	tags = { "provider" },

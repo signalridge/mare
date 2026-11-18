@@ -970,7 +970,7 @@ pub fn approval_privacy_fixture(home: &std::path::Path) {
     std::fs::write(
         plugins.join("approval-privacy.lua"),
         r#"
-        return {name="approval-privacy", cordis = true, inject={"tools","policy"},apply=function(ctx)
+        return {name="approval-privacy", inject={"tools","policy"},apply=function(ctx)
             local secret="UNLABELLED_INTERNAL_CREDENTIAL_4039"
             local observed=false
             ctx.tools:register("audit_effect",{description="audit boundary fixture",side_effect="external",
@@ -1008,7 +1008,7 @@ pub fn ctx_probes(env: &TestEnv, names: &[&str]) -> Vec<PathBuf> {
             std::fs::write(
                 &path,
                 format!(
-                    "return {{ name = \"ctx-{n}\", cordis = true, inject = {{ \"ui\", \"task\" }}, apply = function(ctx) mare._pctx = mare._pctx or {{}}; mare._pctx[\"{n}\"] = ctx end }}"
+                    "return {{ name = \"ctx-{n}\", inject = {{ \"ui\", \"task\" }}, apply = function(ctx) mare._pctx = mare._pctx or {{}}; mare._pctx[\"{n}\"] = ctx end }}"
                 ),
             )
             .unwrap();

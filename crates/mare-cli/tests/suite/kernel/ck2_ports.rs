@@ -34,7 +34,7 @@ macro_rules! echo_class {
 macro_rules! echo_provider {
     ($who:literal) => {
         concat!(
-            r#"return { name = "echo", provide = { "echo" }, cordis = true, apply = function(ctx)
+            r#"return { name = "echo", provide = { "echo" }, apply = function(ctx)
   mare._seq = mare._seq or {}
   "#,
             echo_class!(r#"table.insert(mare._seq, "provider")"#),
@@ -47,7 +47,7 @@ end }"#
     };
 }
 
-const DEPENDENT: &str = r#"return { name = "dependent", inject = { "echo" }, cordis = true, apply = function(ctx)
+const DEPENDENT: &str = r#"return { name = "dependent", inject = { "echo" }, apply = function(ctx)
   mare._seq = mare._seq or {}
   mare._applied = (mare._applied or 0) + 1
   mare._saw = ctx.echo:who()
@@ -102,7 +102,7 @@ async fn a_dependent_waits_when_its_provider_goes_and_returns_with_it() {
     .await
 }
 
-const LATE_REGISTRAR: &str = r#"return { name = "late-reg", cordis = true, apply = function(ctx)
+const LATE_REGISTRAR: &str = r#"return { name = "late-reg", apply = function(ctx)
   ctx:effect(function() return function()
     mare._cleanup_entered = true
     local ok = pcall(ctx.on, ctx, "probe/late", function() mare._late_ran = true end)
@@ -133,7 +133,7 @@ async fn a_registration_made_during_unload_does_not_outlive_the_plugin() {
     .await
 }
 
-const SLOW_CLEANUP: &str = r#"return { name = "slow-cleanup", cordis = true, apply = function(ctx)
+const SLOW_CLEANUP: &str = r#"return { name = "slow-cleanup", apply = function(ctx)
   ctx:effect(function() return function() mare.task.sleep(50); mare._cleaned = true end end)
 end }"#;
 
@@ -154,7 +154,7 @@ async fn turning_a_plugin_off_waits_for_its_cleanup() {
     .await
 }
 
-const ZERO_INTERVAL: &str = r#"return { name = "zero-every", cordis = true, inject = { "task" }, apply = function(ctx)
+const ZERO_INTERVAL: &str = r#"return { name = "zero-every", inject = { "task" }, apply = function(ctx)
   mare._ticks = 0
   ctx:every(0, function() mare._ticks = mare._ticks + 1 end)
 end }"#;
@@ -181,12 +181,12 @@ async fn a_zero_interval_yields_between_runs() {
     .await
 }
 
-const SHARED_A: &str = r#"return { name = "shared-a", cordis = true, apply = function(ctx)
+const SHARED_A: &str = r#"return { name = "shared-a", apply = function(ctx)
   mare._shared_runs = mare._shared_runs or 0
   mare._shared = mare._shared or function() mare._shared_runs = mare._shared_runs + 1 end
   ctx:effect(function() return mare._shared end)
 end }"#;
-const SHARED_B: &str = r#"return { name = "shared-b", cordis = true, apply = function(ctx)
+const SHARED_B: &str = r#"return { name = "shared-b", apply = function(ctx)
   mare._shared_runs = mare._shared_runs or 0
   mare._shared = mare._shared or function() mare._shared_runs = mare._shared_runs + 1 end
   ctx:effect(function() return mare._shared end)
@@ -221,7 +221,7 @@ async fn a_cleanup_shared_by_two_plugins_runs_once_per_registration() {
     .await
 }
 
-const HOST_PROBE: &str = r#"return { name = "host-probe", cordis = true, inject = { "tools" }, apply = function(ctx)
+const HOST_PROBE: &str = r#"return { name = "host-probe", inject = { "tools" }, apply = function(ctx)
   local function leaks(x)
     if type(x) ~= "table" and type(x) ~= "userdata" then return nil end
     -- `host` itself is cordis-lua's X1 facade (latch, sleep, now, capture, spawn in the caller's
@@ -295,13 +295,13 @@ async fn the_hosts_root_spawn_is_not_reachable_from_plugin_or_tool_code() {
     .await
 }
 
-const BAIL_A: &str = r#"return { name = "bail-a", cordis = true, apply = function(ctx)
+const BAIL_A: &str = r#"return { name = "bail-a", apply = function(ctx)
   ctx:on("probe/bail", function() mare._bail_calls = (mare._bail_calls or "") .. "a"; return nil end)
 end }"#;
-const BAIL_B: &str = r#"return { name = "bail-b", cordis = true, apply = function(ctx)
+const BAIL_B: &str = r#"return { name = "bail-b", apply = function(ctx)
   ctx:on("probe/bail", function() mare._bail_calls = (mare._bail_calls or "") .. "b"; return "B" end)
 end }"#;
-const BAIL_C: &str = r#"return { name = "bail-c", cordis = true, apply = function(ctx)
+const BAIL_C: &str = r#"return { name = "bail-c", apply = function(ctx)
   ctx:on("probe/bail", function() mare._bail_calls = (mare._bail_calls or "") .. "c"; return "C" end)
 end }"#;
 
@@ -324,12 +324,13 @@ async fn bail_returns_the_first_answer_in_registration_order_and_stops_there() {
     .await
 }
 
-const CFG: &str = r#"return { name = "cfg", cordis = true, config_schema = { greeting = { type = "string", default = "default", desc = "a greeting" } },
+const CFG: &str = r#"return { name = "cfg", config_schema = { greeting = { type = "string", default = "default", desc = "a greeting" } },
   apply = function(ctx, cfg)
     mare._cfg_applied = (mare._cfg_applied or 0) + 1
     mare._greeting = cfg.greeting
   end }"#;
-const OTHER: &str = r#"return { name = "other", cordis = true, apply = function() mare._other_applied = (mare._other_applied or 0) + 1 end }"#;
+const OTHER: &str =
+    r#"return { name = "other", apply = function() mare._other_applied = (mare._other_applied or 0) + 1 end }"#;
 
 /// A host reading init.lua (and the user plugins), with `init` written first.
 async fn configured(env: &TestEnv, init: &str) -> Arc<mare_host::Host> {
@@ -370,7 +371,7 @@ async fn a_broken_config_edit_keeps_the_last_good_one_and_the_next_valid_edit_ap
     .await
 }
 
-const CFG_STRICT: &str = r#"return { name = "cfg", cordis = true, config_schema = { greeting = { type = "string", default = "default", desc = "a greeting", on_invalid = "error" } },
+const CFG_STRICT: &str = r#"return { name = "cfg", config_schema = { greeting = { type = "string", default = "default", desc = "a greeting", on_invalid = "error" } },
   apply = function(ctx, cfg)
     mare._cfg_applied = (mare._cfg_applied or 0) + 1
     mare._greeting = cfg.greeting
@@ -469,7 +470,7 @@ async fn a_plugin_turned_off_after_running_is_reported_inactive() {
 macro_rules! ev_provider {
     ($who:literal) => {
         concat!(
-            r#"return { name = "echo", provide = { "echo" }, cordis = true, apply = function(ctx)
+            r#"return { name = "echo", provide = { "echo" }, apply = function(ctx)
   mare._ev = mare._ev or {}
   "#,
             echo_class!(r#"table.insert(mare._ev, "provider gone "#, $who, r#"")"#),
@@ -482,7 +483,7 @@ end }"#
     };
 }
 
-const CHURN_DEPENDENT: &str = r#"return { name = "dependent", inject = { "echo" }, cordis = true, apply = function(ctx)
+const CHURN_DEPENDENT: &str = r#"return { name = "dependent", inject = { "echo" }, apply = function(ctx)
   mare._ev = mare._ev or {}
   local who = ctx.echo:who()
   table.insert(mare._ev, "start " .. who)
@@ -513,7 +514,7 @@ fn assert_no_overlap(ev: &[String]) {
     }
 }
 
-const SWAPPING_PROVIDER: &str = r#"return { name = "echo", cordis = true, inject = { "task" }, provide = { "echo" }, apply = function(ctx)
+const SWAPPING_PROVIDER: &str = r#"return { name = "echo", inject = { "task" }, provide = { "echo" }, apply = function(ctx)
   mare._ev = mare._ev or {}
   local contract = { contract = { methods = { who = { doc = "who", expose = "lua",
     params = { type = "object", properties = {}, additionalProperties = false }, order = {} } } } }

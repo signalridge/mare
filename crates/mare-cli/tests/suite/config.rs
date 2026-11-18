@@ -16,7 +16,7 @@ mod reload;
 mod schema;
 mod txn;
 
-const PROBE: &str = r#"return { name = "NAME", cordis = true,
+const PROBE: &str = r#"return { name = "NAME",
   config_schema = {
     a = { type = "object", desc = "a group", fields = {
       x = { type = "number", default = 0, desc = "x" }, y = { type = "number", default = 0, desc = "y" } } },
@@ -71,7 +71,7 @@ async fn setup(env: &mut TestEnv) -> Arc<Host> {
     std::fs::create_dir_all(cfg.join("plugins/notify")).unwrap();
     std::fs::write(
         cfg.join("plugins/notify/init.lua"),
-        r#"return { name = "notify", cordis = true, override = true, apply = function() mare._my_notify = true end }"#,
+        r#"return { name = "notify", override = true, apply = function() mare._my_notify = true end }"#,
     )
     .unwrap();
     std::fs::write(cfg.join("init.lua"), USER_INIT).unwrap();

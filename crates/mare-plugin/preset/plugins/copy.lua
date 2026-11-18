@@ -15,9 +15,8 @@ return {
 	-- started after the first frame (SPEC 3.2.1 deferred startup): neither it nor the first request needs it
 	startup = "deferred",
 	provide = { "copy" },
-	-- a native Cordis plugin (CK-3, §14): `task` gives ctx:spawn, `bus` the mare events; agent and
+	-- `task` gives ctx:spawn, `bus` the mare events; agent and
 	-- commands are optional (read / followed when used)
-	cordis = true,
 	inject = { "llm", "task", "bus" },
 	desc = "/copy: the last response (or a code block) to the clipboard (SPEC §6.5.2)",
 	config_schema = {

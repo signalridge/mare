@@ -859,9 +859,7 @@ async fn startup_picker_load_failure_aborts_startup_without_naming_wrong_session
                 r#"
 return {{
     name = "startup-picker-fail-probe",
-    cordis = true,
-    cordis = true,
-    apply = function(ctx)
+            apply = function(ctx)
         mare.g.STARTUP_NOTICES = {{}}
         mare.g.SESSION_START_EVENTS = {{}}
         mare.ui.connected = function() return true end
@@ -956,9 +954,7 @@ async fn startup_picker_post_publish_failure_aborts_without_resumed_start() {
             r#"
 return {
     name = "startup-post-publish-fail-probe",
-    cordis = true,
-    cordis = true,
-    apply = function(ctx)
+            apply = function(ctx)
         mare.g.STARTUP_NOTICES = {}
         mare.g.SESSION_START_EVENTS = {}
         mare.ui.connected = function() return true end

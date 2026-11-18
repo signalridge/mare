@@ -571,7 +571,7 @@ fn a_plugin_can_take_over_inbound_messages() {
     // remote client cannot bail, A3); it records what it got
     let record = tempfile::NamedTempFile::new().unwrap();
     let record_path = record.path().to_string_lossy().to_string();
-    let takeover = r#"return { name = "takeover", cordis = true, apply = function(ctx)
+    let takeover = r#"return { name = "takeover", apply = function(ctx)
   ctx:on("peer/inbound", function(m)
     local f = assert(io.open(os.getenv("MARE_TEST_INBOUND"), "w"))
     f:write(mare.json.encode(m))
@@ -627,7 +627,7 @@ end }"#;
 fn the_peer_registration_outlives_the_app_shutdown_listeners() {
     let marker = tempfile::NamedTempFile::new().unwrap();
     let marker_path = marker.path().to_string_lossy().to_string();
-    let probe = r#"return { name = "shutdown-probe", cordis = true, apply = function(ctx)
+    let probe = r#"return { name = "shutdown-probe", apply = function(ctx)
   ctx:on("app/shutdown", function()
     local registered = 0
     for _, entry in ipairs(mare.fs.list(mare.paths.state .. "/peers") or {}) do
@@ -824,8 +824,7 @@ fn peer_event_encoding_failure_does_not_abort_the_primary_turn() {
     let unencodable = r#"
         return {
             name = "unencodable",
-            cordis = true,
-            inject = { "bus" },
+                        inject = { "bus" },
             apply = function(ctx)
                 ctx:on("agent/start", function()
                     ctx.bus:emit("agent/notice", { level = "info", text = "x", bad = function() end })
@@ -1129,7 +1128,7 @@ fn a_peer_include_or_hook_never_reaches_non_public_events() {
 /// A service a peer may call that performs another operation for it, directly or from a task
 /// branch it starts (`ctx:spawn`, a timer, `mare.task.select`).
 const RELAY_PLUGIN: &str = r#"
-return { name = "relay", cordis = true, inject = { "llm", "task" }, provide = { "relay" }, contracts = { relay = { methods = {
+return { name = "relay", inject = { "llm", "task" }, provide = { "relay" }, contracts = { relay = { methods = {
     run = { doc = "perform op for the caller, through via", expose = "both", access = "peer",
         params = { type = "object", properties = { op = { type = "string" }, via = { type = "string" },
             effort = { type = "string" } }, required = { "op", "via" }, additionalProperties = false },
@@ -1504,7 +1503,7 @@ fn a_withdrawn_grant_stops_an_already_registered_peer_notification() {
 /// remote hook on them is refused for both; a public marker emitted after them arrives.
 #[test]
 fn process_only_events_never_reach_rpc_streams_or_remote_hooks() {
-    let leaker = r#"return { name = "leaker", cordis = true, inject = { "bus" }, apply = function(ctx)
+    let leaker = r#"return { name = "leaker", inject = { "bus" }, apply = function(ctx)
   ctx:on("agent/start", function()
     ctx.bus:emit("pipeline/approval-decided", { secret = "synthetic-secret-1" })
     ctx.bus:emit("provider/request", { headers = { authorization = "synthetic-secret-2" } })
@@ -1722,8 +1721,7 @@ fn inbound_message_internal_delivery_failure_reaches_the_sender_masked() {
     let poison = r#"
         return {
             name = "poison-on-ready-test",
-            cordis = true,
-            apply = function(ctx)
+                        apply = function(ctx)
                 ctx:on("app/ready", function()
                     mare.task.fail_session("SECRET-MARKER-9d2 journal broken at /secret/journal/path")
                 end)
@@ -1862,7 +1860,7 @@ fn deliver_confirmed(s: &mut Session, text: &str, queue_only: bool) -> Value {
 /// was rejected (with a reason), never "delivered".
 #[test]
 fn an_inbound_message_the_agent_refuses_is_not_reported_delivered() {
-    let refuse = r#"return { name = "refuse-follow-up", cordis = true, apply = function(ctx)
+    let refuse = r#"return { name = "refuse-follow-up", apply = function(ctx)
         ctx:on("frontend/follow-up", function() return { error = "refused by test" } end, { prepend = true })
     end }"#;
     let mut s = session_env(json!([]), "", true, &[], &[("refuse-follow-up.lua", refuse)]);

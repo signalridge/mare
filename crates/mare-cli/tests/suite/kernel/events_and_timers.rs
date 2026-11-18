@@ -8,7 +8,7 @@ async fn waterfall_checked_stops_on_listener_error() {
             let err_def = k
                 .load_def(&src(
                     "fail_wf",
-                    r#"return { name = "fail_wf", cordis = true, apply = function(ctx)
+                    r#"return { name = "fail_wf", apply = function(ctx)
                         ctx:on("ok_wf", function(v, next) return next(v .. "+ok") end)
                         ctx:on("fail_wf", function() error("boom") end)
                     end }"#,
@@ -54,7 +54,7 @@ async fn once_timers_inner() {
     let def = k
         .load_def(&src(
             "t",
-            r#"return { name = "t", inject = { "task" }, cordis = true, apply = function(ctx)
+            r#"return { name = "t", inject = { "task" }, apply = function(ctx)
               mare._once, mare._every, mare._errors = 0, 0, {}
               ctx:once("ping", function() mare._once = mare._once + 1 end)
               ctx:after(5, function() mare._after = true end)
@@ -109,7 +109,7 @@ async fn timers_stop_inner() {
     let def = k
         .load_def(&src(
             "sched",
-            r#"return { name = "sched", cordis = true, inject = { "task" }, apply = function(ctx)
+            r#"return { name = "sched", inject = { "task" }, apply = function(ctx)
               mare._a, mare._b = 0, 0
               local a = ctx:every(2, function() mare._a = mare._a + 1 end)
               ctx:every(2, function() mare._b = mare._b + 1 end)
@@ -160,7 +160,7 @@ async fn policy_default_inner() {
     let def = k
         .load_def(&src(
             "slow",
-            r#"return { name = "slow", cordis = true, inject = { "policy" }, apply = function(ctx)
+            r#"return { name = "slow", inject = { "policy" }, apply = function(ctx)
               ctx.policy:voter("agent/step-ready", function() mare.task.sleep(60000); return "allow" end)
             end }"#,
         ))
@@ -213,7 +213,7 @@ async fn process_only_events_reach_every_listener_once_and_no_tap() {
             let def = k
                 .load_def(&src(
                     "channels",
-                    r#"return { name = "channels", cordis = true, apply = function(ctx)
+                    r#"return { name = "channels", apply = function(ctx)
             mare._local_count, mare._public_count = 0, 0
             ctx:on("extension/shared", function(value)
                 assert(type(value.callback) == "function")
@@ -254,7 +254,7 @@ async fn listener_calls_of_every_dispatch_mode_are_timed_and_failures_reported()
             let def = k
                 .load_def(&src(
                     "hook_probe",
-                    r#"return { name = "hook_probe", cordis = true, inject = { "policy" }, apply = function(ctx)
+                    r#"return { name = "hook_probe", inject = { "policy" }, apply = function(ctx)
             mare._errors = {}
             ctx:on("kernel/error", function(ev) table.insert(mare._errors, ev.plugin .. " " .. ev.event) end)
             ctx:on("test/emit-ok", function() end)
@@ -313,7 +313,7 @@ async fn a_listener_failure_reaches_no_public_event() {
             let def = k
                 .load_def(&src(
                     "hook_leak_probe",
-                    r#"return { name = "hook_leak_probe", cordis = true, apply = function(ctx)
+                    r#"return { name = "hook_leak_probe", apply = function(ctx)
             mare._seen = {}
             ctx:on("kernel/error", function(ev) table.insert(mare._seen, ev.event) end)
             ctx:on("test/leak", function()

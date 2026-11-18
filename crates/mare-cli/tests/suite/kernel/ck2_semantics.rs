@@ -29,7 +29,7 @@ const ECHO_A: &str = concat!(
     r#"local ECHO_CONTRACT = "#,
     echo_contract!(),
     r#"
-return { name = "echo-a", cordis = true, provide = { "echo" }, apply = function(ctx)
+return { name = "echo-a", provide = { "echo" }, apply = function(ctx)
   local Echo = require("cordis").class("Echo", mare.Service)
   function Echo:constructor(c) Echo.super.constructor(self, c, "echo", ECHO_CONTRACT) end
   function Echo:who() return "a" end
@@ -41,7 +41,7 @@ const ECHO_B: &str = concat!(
     r#"local ECHO_CONTRACT = "#,
     echo_contract!(),
     r#"
-return { name = "echo-b", cordis = true, provide = { "echo" }, apply = function(ctx)
+return { name = "echo-b", provide = { "echo" }, apply = function(ctx)
   local Echo = require("cordis").class("Echo", mare.Service)
   function Echo:constructor(c) Echo.super.constructor(self, c, "echo", ECHO_CONTRACT) end
   function Echo:who() return "b" end
@@ -75,7 +75,7 @@ const LATE_PROVIDER: &str = concat!(
     r#"local ECHO_CONTRACT = "#,
     echo_contract!(),
     r#"
-return { name = "late", cordis = true, apply = function(ctx)
+return { name = "late", apply = function(ctx)
   -- one attempt: a full reload restarts every plugin (520e66ea), and a second apply taking the
   -- freed slot is a new provide, not the fallback this test rules out
   if mare._late ~= nil then return end
@@ -123,7 +123,7 @@ async fn a_taken_slot_refuses_a_second_provide_and_nothing_falls_back() {
 async fn a_running_plugin_reloaded_onto_a_missing_inject_waits_and_resumes_with_its_provider() {
     local(async {
         let env = TestEnv::new().await;
-        write_plugin(&env, "needs", r#"return { name = "needs", cordis = true, apply = function(ctx) mare._needs = "v1" end }"#);
+        write_plugin(&env, "needs", r#"return { name = "needs", apply = function(ctx) mare._needs = "v1" end }"#);
         let h = host(&env).await;
         assert_eq!(eval::<Option<String>>(&h, "return mare._needs").await.as_deref(), Some("v1"));
 
@@ -131,7 +131,7 @@ async fn a_running_plugin_reloaded_onto_a_missing_inject_waits_and_resumes_with_
         write_plugin(
             &env,
             "needs",
-            r#"return { name = "needs", cordis = true, inject = { "echo" }, apply = function(ctx) mare._needs = "v2:" .. ctx.echo:who() end }"#,
+            r#"return { name = "needs", inject = { "echo" }, apply = function(ctx) mare._needs = "v2:" .. ctx.echo:who() end }"#,
         );
         let out = h.reload_all().await.unwrap();
         let notices = out["notices"].to_string();
@@ -152,7 +152,7 @@ async fn a_running_plugin_reloaded_onto_a_missing_inject_waits_and_resumes_with_
     .await
 }
 
-const NEEDS_ECHO: &str = r#"return { name = "needs-echo", cordis = true, inject = { "echo" }, apply = function(ctx)
+const NEEDS_ECHO: &str = r#"return { name = "needs-echo", inject = { "echo" }, apply = function(ctx)
   mare._needs = ctx.echo:who()
 end }"#;
 
@@ -176,7 +176,7 @@ async fn a_plugin_missing_its_inject_waits_and_starts_when_the_provider_appears(
     .await
 }
 
-const REG_PROVIDER: &str = r#"return { name = "reg-svc", cordis = true, provide = { "reg" }, apply = function(ctx)
+const REG_PROVIDER: &str = r#"return { name = "reg-svc", provide = { "reg" }, apply = function(ctx)
   mare._items = mare._items or {}
   local Reg = require("cordis").class("Reg", mare.Service)
   function Reg:constructor(c)
@@ -200,7 +200,7 @@ const REG_PROVIDER: &str = r#"return { name = "reg-svc", cordis = true, provide 
   ctx:plugin(Reg)
 end }"#;
 
-const REG_USER: &str = r#"return { name = "reg-user", cordis = true, inject = { "reg" }, apply = function(ctx)
+const REG_USER: &str = r#"return { name = "reg-user", inject = { "reg" }, apply = function(ctx)
   mare._proxy = ctx.reg
   mare._release = ctx.reg:add("held")
   ctx.reg:add("kept")
@@ -250,7 +250,7 @@ async fn a_callers_registrations_are_its_own_and_end_with_it() {
     .await
 }
 
-const PROVIDER_GOES: &str = r#"return { name = "reg-user2", cordis = true, inject = { "reg" }, apply = function(ctx)
+const PROVIDER_GOES: &str = r#"return { name = "reg-user2", inject = { "reg" }, apply = function(ctx)
   mare._release2 = ctx.reg:add("x")
 end }"#;
 
@@ -278,12 +278,12 @@ async fn a_release_after_its_provider_is_gone_does_nothing() {
     .await
 }
 
-const WATCHER: &str = r#"return { name = "watcher", cordis = true, apply = function(ctx)
+const WATCHER: &str = r#"return { name = "watcher", apply = function(ctx)
   mare._errors = mare._errors or {}
   ctx:on("kernel/error", function(ev) table.insert(mare._errors, tostring(ev.message)) end)
 end }"#;
 
-const CLEANUP: &str = r#"return { name = "cleanup", cordis = true, apply = function(ctx)
+const CLEANUP: &str = r#"return { name = "cleanup", apply = function(ctx)
   mare._order = {}
   ctx:effect(function() return function() mare._order[#mare._order + 1] = "first" end end)
   ctx:effect(function() return function() error("CLEANUP-BOOM") end end)
@@ -311,7 +311,7 @@ async fn cleanups_run_last_in_first_out_and_one_error_does_not_stop_the_rest() {
     .await
 }
 
-const FAILS: &str = r#"return { name = "fails", provide = { "half" }, cordis = true, apply = function(ctx)
+const FAILS: &str = r#"return { name = "fails", provide = { "half" }, apply = function(ctx)
   local Half = require("cordis").class("Half", mare.Service)
   function Half:constructor(c)
     Half.super.constructor(self, c, "half",
@@ -343,7 +343,7 @@ async fn a_failed_apply_is_rolled_back_before_it_is_reported() {
 }
 
 /// A user plugin's own `usage`: the built-in contract's seven methods, answering a marker.
-const MY_USAGE: &str = r#"return { name = "my-usage", cordis = true, provide = { "usage" }, apply = function(ctx)
+const MY_USAGE: &str = r#"return { name = "my-usage", provide = { "usage" }, apply = function(ctx)
   local Usage = require("cordis").class("Usage", mare.Service)
   function Usage:constructor(c) Usage.super.constructor(self, c, "usage") end
   function Usage:get() return {} end
@@ -395,11 +395,11 @@ async fn a_plugin_cannot_take_a_builtins_service_without_turning_it_off() {
     .await
 }
 
-const CYCLE_A: &str = r#"return { name = "cyc-a", cordis = true, provide = { "x" }, inject = { "y" },
+const CYCLE_A: &str = r#"return { name = "cyc-a", provide = { "x" }, inject = { "y" },
   apply = function(ctx) require("mare_lib").service(ctx, "x", {}) end }"#;
-const CYCLE_B: &str = r#"return { name = "cyc-b", cordis = true, provide = { "y" }, inject = { "x" },
+const CYCLE_B: &str = r#"return { name = "cyc-b", provide = { "y" }, inject = { "x" },
   apply = function(ctx) require("mare_lib").service(ctx, "y", {}) end }"#;
-const INDEPENDENT: &str = r#"return { name = "indep", cordis = true, apply = function() mare._indep = true end }"#;
+const INDEPENDENT: &str = r#"return { name = "indep", apply = function() mare._indep = true end }"#;
 
 /// An inject cycle (two plugins each needing a service only the other provides) is refused
 /// statically, as a second provider is (flip checklist R8, coordinator's ruling; Cordis would leave

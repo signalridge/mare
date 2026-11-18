@@ -6,7 +6,7 @@
 use super::{kernel, src};
 use crate::common::*;
 
-const LATE_NATIVE: &str = r#"return { name = "late-native", cordis = true, apply = function(ctx)
+const LATE_NATIVE: &str = r#"return { name = "late-native", apply = function(ctx)
   mare._late_native = {}
   ctx:on("app/ready", function() table.insert(mare._late_native, "app/ready") end)
 end }"#;
@@ -22,7 +22,7 @@ async fn a_deferred_native_plugin_gets_the_replay_and_a_later_one_does_not() {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
             dir.join("deferred-native.lua"),
-            r#"return { name = "deferred-native", cordis = true, startup = "deferred", apply = function(ctx)
+            r#"return { name = "deferred-native", startup = "deferred", apply = function(ctx)
   mare._deferred_native = {}
   ctx:on("app/ready", function()
     mare.task.sleep(1)
@@ -56,7 +56,7 @@ async fn a_deferred_native_listener_receives_the_app_ready_payload_once() {
         let def = k
             .load_def(&src(
                 "deferred-native-payload",
-                r#"return { name = "deferred-native-payload", cordis = true, startup = "deferred", apply = function(ctx)
+                r#"return { name = "deferred-native-payload", startup = "deferred", apply = function(ctx)
   mare._deferred_native_payload = {}
   ctx:on("app/ready", function(ev)
     table.insert(mare._deferred_native_payload, "app/ready:" .. tostring(ev and ev.marker))
@@ -86,10 +86,10 @@ end }"#,
     .await
 }
 
-const STUCK: &str = r#"return { name = "stuck", cordis = true, apply = function(ctx)
+const STUCK: &str = r#"return { name = "stuck", apply = function(ctx)
   ctx:effect(function() return function() mare.task.sleep(1500) end end)
 end }"#;
-const QUICK: &str = r#"return { name = "quick", cordis = true, apply = function(ctx)
+const QUICK: &str = r#"return { name = "quick", apply = function(ctx)
   ctx:effect(function() return function() end end)
 end }"#;
 
@@ -165,10 +165,10 @@ async fn an_unload_begun_before_the_close_still_counts_as_unsettled() {
     .await
 }
 
-const NEVER: &str = r#"return { name = "never", cordis = true, apply = function(ctx)
+const NEVER: &str = r#"return { name = "never", apply = function(ctx)
   ctx:effect(function() return function() local _, rx = mare.task.channel() rx:recv() end end)
 end }"#;
-const DONE: &str = r#"return { name = "done", cordis = true, apply = function(ctx)
+const DONE: &str = r#"return { name = "done", apply = function(ctx)
   ctx:effect(function() return function() mare._done_cleanup = true end end)
 end }"#;
 

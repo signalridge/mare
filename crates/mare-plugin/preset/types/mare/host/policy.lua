@@ -1,7 +1,6 @@
 ---@meta _
 -- LuaLS types for security decisions as a service (batch-10 §2.4.3; mare_kernel/plugins/policy.lua) and its
--- host primitive. The service is reached by name (`ctx:inject("policy")`; on the legacy ctx `ctx:policy` is
--- still the old dispatch method).
+-- host primitive. A plugin reaches it as `ctx.policy` (`inject = { "policy" }`).
 
 --- A voter or rewriter's options.
 ---@class mare.PolicyRegisterOptions

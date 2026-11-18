@@ -1,12 +1,11 @@
-//! A definition with `cordis = true` is a native Cordis component (CK-3 migration switch): its
-//! `apply` gets the cordis ctx itself, not the compat layer, while the host wiring (owner, module
-//! dir, active set) stays.
+//! A plugin definition is a Cordis component: its `apply` gets the cordis ctx itself, while the
+//! host wiring (owner, module dir, active set) stays.
 
 use super::{host, write_plugin};
 use crate::common::*;
 
 /// A native provider: a mare.Service whose `add` is an effect of the caller's fiber.
-const COUNTER: &str = r#"return { name = "counter", cordis = true, provide = { "counter" },
+const COUNTER: &str = r#"return { name = "counter", provide = { "counter" },
   config_schema = { greeting = { type = "string", default = "hi" } },
   contracts = { counter = { methods = {
     add = { doc = "add an item owned by the caller", expose = "lua",
@@ -42,7 +41,7 @@ const COUNTER: &str = r#"return { name = "counter", cordis = true, provide = { "
   end }"#;
 
 /// A native consumer: declares `inject`, registers through the service, cleans up with an effect.
-const USER: &str = r#"return { name = "user", cordis = true, inject = { "counter" },
+const USER: &str = r#"return { name = "user", inject = { "counter" },
   apply = function(ctx)
     ctx.counter:add("from-user")
     ctx:effect(function() return function() mare._user_cleaned = (mare._user_cleaned or 0) + 1 end end, "user cleanup")
@@ -84,7 +83,7 @@ async fn a_native_definition_gets_the_cordis_ctx_and_its_registrations_are_its_o
 /// An optional service, the upstream way (Cordis has no optional inject: every `inject` name is
 /// required, packages/core/src/registry.ts:11): the work that needs it runs in a follower fiber,
 /// `ctx:inject({ name }, fn)`, which starts when the service appears and is cleaned up with it.
-const WATCHER: &str = r#"return { name = "watcher", cordis = true,
+const WATCHER: &str = r#"return { name = "watcher",
   apply = function(ctx)
     mare._watcher_applied = true
     ctx:inject({ "counter" }, function(sub)
@@ -129,7 +128,7 @@ async fn a_native_follower_fiber_runs_when_an_optional_service_appears() {
 /// A native listener (`ctx:on`) hears an emit made on the cordis side. Until CK-E, events still
 /// dispatch through the Rust engine, so a native listener hears only cordis-side emits (an
 /// `ctx:emit` of a legacy plugin or the host does not reach it); this pins the cordis path only.
-const EARS: &str = r#"return { name = "ears", cordis = true,
+const EARS: &str = r#"return { name = "ears",
   apply = function(ctx)
     ctx:on("probe/native", function(v) mare._heard = v end)
     mare._emit_native = function(v) ctx:emit("probe/native", v) end
@@ -226,7 +225,7 @@ async fn a_native_effect_disposer_is_held_and_released_once_for_a_json_caller() 
 /// CK-3 kernel contracts item 5: a mare.Service class whose contract requires a method named `new`
 /// (session's does) is still constructed as a component. cordis builds components through
 /// class.construct, not `Class.new`, which the method shadows (cordis-lua v0.2.9, deviation D4).
-const NEW_METHOD: &str = r#"return { name = "newsvc", cordis = true, provide = { "newsvc" },
+const NEW_METHOD: &str = r#"return { name = "newsvc", provide = { "newsvc" },
   contracts = { newsvc = { methods = {
     new = { doc = "start a new one", expose = "lua", params = { type = "object", properties = {}, additionalProperties = false }, order = {} },
   } } },

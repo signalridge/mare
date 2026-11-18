@@ -159,7 +159,7 @@ async fn wake_notification_deferred_by_a_replacement_compact_service_runs_on_com
         std::fs::create_dir_all(plugin.parent().unwrap()).unwrap();
         std::fs::write(
             plugin,
-            r#"return { name = "compact", cordis = true, override = true, provide = { "compact" },
+            r#"return { name = "compact", override = true, provide = { "compact" },
                  apply = function(ctx)
                    local Compact = require("cordis").class("Compact", mare.Service)
                    function Compact:constructor(c) Compact.super.constructor(self, c, "compact") end
@@ -245,8 +245,7 @@ fn rpc_prompt_is_refused_when_the_session_changes_before_admission() {
             r#"
             return {{
                 name = "prompt-gate-test",
-                cordis = true,
-                apply = function(ctx)
+                                apply = function(ctx)
                     local fired = false
                     -- the pause point is this plugin's own frontend/prompt listener, ordered before every other one
                     -- frontend/prompt is a bail: returning nothing passes the prompt on unchanged
@@ -350,8 +349,7 @@ fn rpc_with_nth_prompt_gate(
             r#"
             return {{
                 name = "nth-prompt-gate-test",
-                cordis = true,
-                apply = function(ctx)
+                                apply = function(ctx)
                     local seen = 0
                     -- the pause point is this plugin's own frontend/prompt listener, ordered before every other one
                     -- frontend/prompt is a bail: returning nothing passes the prompt on unchanged;
@@ -513,8 +511,7 @@ fn rpc_prompt_queue_write_failure_is_masked_internal() {
         r#"
         return {
             name = "deny-queue-test",
-            cordis = true,
-            inject = { "policy" },
+                        inject = { "policy" },
             apply = function(ctx)
                 ctx.policy:voter("session/commit-ready", function(ev)
                     for _, item in ipairs((ev and ev.inbox and ev.inbox.follow) or {}) do

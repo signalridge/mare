@@ -6,7 +6,7 @@ fn user_review(env: &TestEnv, override_line: &str) {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
         dir.join("review.lua"),
-        format!("return {{ name = 'review', cordis = true, {override_line} apply = function() mare.g.user_review = true end }}"),
+        format!("return {{ name = 'review', {override_line} apply = function() mare.g.user_review = true end }}"),
     )
     .unwrap();
 }
@@ -88,8 +88,7 @@ fn doctor_shows_overrides_and_refused_collisions() {
         let home = tempfile::tempdir().unwrap();
         let dir = home.path().join("config/plugins");
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("review.lua"), format!("return {{ name = 'review', cordis = true, {override_line} }}"))
-            .unwrap();
+        std::fs::write(dir.join("review.lua"), format!("return {{ name = 'review', {override_line} }}")).unwrap();
         let out = mare_cmd()
             .arg("doctor")
             .env("MARE_HOME", home.path())

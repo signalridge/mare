@@ -14,7 +14,7 @@ fn spawn_rpc_with_probe(
         plugins.join("codemode_probe.lua"),
         r#"return {
   name = "codemode-probe",
-  cordis = true,  inject = { "tools" },
+   inject = { "tools" },
   apply = function(ctx)
     ctx.tools:register("echo_tool", {
       description = "Echo probe tool for codemode host callback",

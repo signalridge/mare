@@ -10,7 +10,7 @@ fn rpc_wildcard_reports_unencodable_internal_event_as_incomplete() {
         r#"
         return {
             name = "unencodable",
-            cordis = true, inject = { "bus" }, apply = function(ctx)
+            inject = { "bus" }, apply = function(ctx)
                 ctx:on("agent/start", function()
                     ctx.bus:emit("internal/unencodable", { bad = function() end })
                 end)
@@ -93,7 +93,7 @@ fn rpc_invalid_builtin_event_fails_the_stream() {
     std::fs::create_dir_all(&plugins).unwrap();
     std::fs::write(
         plugins.join("bad_event.lua"),
-        r#"return {name="bad_event", cordis = true, inject = { "bus" }, apply=function(ctx)
+        r#"return {name="bad_event", inject = { "bus" }, apply=function(ctx)
         ctx:on("request/prepare", function() ctx.bus:emit("agent/start", {text="missing turn id"}) end)
     end}"#,
     )

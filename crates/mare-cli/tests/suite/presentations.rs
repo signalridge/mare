@@ -351,7 +351,7 @@ fn real_rpc_frontend_consumes_native_positions_and_png_descriptions() {
     std::fs::write(
         plugins_dir.join("presentation-fixture.lua"),
         format!(
-            "return {{name='presentation-fixture', cordis = true,inject={{'ui','session'}},apply=function(ctx)\n\
+            "return {{name='presentation-fixture',inject={{'ui','session'}},apply=function(ctx)\n\
             ctx:on('ui/caps',function(c, next) local p=mare.env('PRESENTATION_CAPS_REPORT'); if p then mare.fs.write(p,mare.json.encode({{mode=mare.mode,caps=c}})) end; return next(c) end)\n\
             ctx:on('agent/end',function() local p=mare.env('PRESENTATION_SESSION_REPORT'); if p then mare.fs.write(p,mare.json.encode(ctx.session:info())) end end)\n\
             local slow_done_tx, slow_done_rx = mare.task.channel()\n\

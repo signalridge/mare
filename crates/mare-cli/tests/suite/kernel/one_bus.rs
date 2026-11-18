@@ -5,7 +5,7 @@
 use crate::common::*;
 
 /// A native plugin listening the native way, on its own cordis ctx.
-const LISTENER: &str = r#"return { name = "listener", cordis = true, inject = { "policy" }, apply = function(ctx)
+const LISTENER: &str = r#"return { name = "listener", inject = { "policy" }, apply = function(ctx)
   mare._seen = {}
   ctx:on("custom/note", function(v) table.insert(mare._seen, "a:" .. v.n) return "ignored" end)
   ctx:on("custom/note", function(v) error("broken listener") end)

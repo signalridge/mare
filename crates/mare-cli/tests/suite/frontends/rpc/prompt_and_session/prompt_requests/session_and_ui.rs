@@ -42,7 +42,7 @@ fn rpc_session_methods_work_against_a_replaced_session_service() {
     std::fs::write(
         plugins.join("session.lua"),
         r#"return {
-  name = "session", cordis = true, override = true, provide = { "session" },
+  name = "session", override = true, provide = { "session" },
   apply = function(ctx)
     local all, cur, n = {}, nil, 0
     local function open(prefix)
@@ -136,7 +136,7 @@ fn rpc_select_forwards_string_and_list_bodies() {
     std::fs::create_dir_all(&plugins).unwrap();
     std::fs::write(
         plugins.join("select_body.lua"),
-        r#"return { name = "select-body", inject = { "commands" }, cordis = true, apply = function(ctx)
+        r#"return { name = "select-body", inject = { "commands" }, apply = function(ctx)
       ctx.commands:register("select-body", { run = function()
         mare.ui.select({title = "first", body = "line one\nline two", items = {"ok"}})
         mare.ui.select({title = "second", body = {"third", "fourth"}, items = {"ok"}})

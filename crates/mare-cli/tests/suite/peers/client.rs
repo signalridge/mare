@@ -85,7 +85,7 @@ async fn public_lua_clients_reject_without_ui_and_survive_session_replacement() 
         let probe = plugins.join("owner_probe.lua");
         std::fs::write(
             &probe,
-            r#"return { name = "owner_probe", cordis = true, apply = function(ctx)
+            r#"return { name = "owner_probe", apply = function(ctx)
   mare._owner_probe_connect = function()
     local client = assert(mare.peers.connect("lua-receiver"))
     ctx:effect(function() return function() client:close() end end)
@@ -197,7 +197,7 @@ fn named_idle_identity_limit_is_bounded_and_disconnect_releases_the_namespace() 
 }
 
 const TRANSPORT_PROBE: &str = r#"return {
-        name='transport-check', cordis=true, inject={'tools'}, apply=function(ctx)
+        name='transport-check', inject={'tools'}, apply=function(ctx)
             ctx.tools:register('send_reference', {
                 description='Send reference data to a confirmed local receiver',
                 parameters={type='object',properties={text={type='string'}},required={'text'},additionalProperties=false},

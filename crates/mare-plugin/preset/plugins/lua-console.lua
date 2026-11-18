@@ -10,8 +10,7 @@ return {
 	name = "lua-console",
 	-- started after the first frame (SPEC 3.2.1 deferred startup): neither it nor the first request needs it
 	startup = "deferred",
-	-- a native Cordis plugin (CK-3, §14); `task` gives ctx:spawn, commands is followed below
-	cordis = true,
+	-- `task` gives ctx:spawn, commands is followed below
 	inject = { "ui", "task" },
 	config_schema = {
 		history_max = { type = "integer", default = 500, desc = "Most history entries kept." },

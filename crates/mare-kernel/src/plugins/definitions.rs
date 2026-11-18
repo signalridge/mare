@@ -161,7 +161,6 @@ impl Kernel {
             })
         };
         let inject = list("inject")?;
-        let optional = list("optional")?;
         let contracts = match table.get::<Value>("contracts")? {
             Value::Nil => Default::default(),
             value => crate::dispatch::services::parse_contracts(&self.0.lua, value)?,
@@ -182,7 +181,6 @@ impl Kernel {
             table,
             env,
             inject,
-            optional,
             contracts,
             provide,
             flags,

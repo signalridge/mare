@@ -69,7 +69,6 @@ end
 
 return {
 	name = "mcp",
-	cordis = true,
 	inject = { "tools", "bus", "task" },
 	provide = { "mcp" },
 	config_schema = {

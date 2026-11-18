@@ -7,7 +7,7 @@ fn structured_errors_reach_lua_and_rpc_callers_as_one_value() {
     let probe_lua = r#"
 local LONG = string.rep("x", 5000)
 local KIND = {type="object",properties={kind={type="string"}},required={"kind"},additionalProperties=false}
-return {name="err-probe",cordis=true,provide={"err-probe"},contracts={["err-probe"]={
+return {name="err-probe",provide={"err-probe"},contracts={["err-probe"]={
   errors={
     too_large={doc="the input is over the limit",data={type="object",properties={max_chars={type="integer"},
       actual_chars={type="integer"}},required={"max_chars","actual_chars"},additionalProperties=false}},
@@ -45,7 +45,7 @@ return {name="err-probe",cordis=true,provide={"err-probe"},contracts={["err-prob
 
     let caller_lua = r#"
 local KIND = {type="object",properties={kind={type="string"},method={type="string"},how={type="string"}},required={"kind","method","how"},additionalProperties=false}
-return {name="err-caller",cordis=true,inject={"err-probe"},provide={"err-caller","err-outer"},contracts={
+return {name="err-caller",inject={"err-probe"},provide={"err-caller","err-outer"},contracts={
   ["err-caller"]={methods={catch={doc="call err-probe and report the error",expose="both",params=KIND,
     order={"kind","method","how"},result={type="object"}}}},
   ["err-outer"]={methods={wrap={doc="call err-probe.raise and let its error propagate",expose="both",
@@ -78,7 +78,7 @@ return {name="err-caller",cordis=true,inject={"err-probe"},provide={"err-caller"
 
     let llm_lua = r#"
 local MODE = "off"
-return {name="err-llm",cordis=true,inject={"llm"},provide={"err-llm"},contracts={["err-llm"]={methods={mode={doc="set the mode",expose="both",
+return {name="err-llm",inject={"llm"},provide={"err-llm"},contracts={["err-llm"]={methods={mode={doc="set the mode",expose="both",
     params={type="object",properties={mode={type="string"}},required={"mode"},additionalProperties=false},
     order={"mode"},result={type="string"}}}}},
   apply=function(ctx)

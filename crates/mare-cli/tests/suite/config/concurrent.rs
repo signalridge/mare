@@ -175,7 +175,7 @@ async fn new_config_events_are_active_while_plugin_reload_is_waiting() {
         h.reload_config().await.unwrap();
         std::fs::write(
             env.config_dir().join("plugins/probe2/init.lua"),
-            r#"return {name='probe2', cordis = true, apply=function() mare._plugin_stage_started=true; for _ = 1, 12000 do if mare._reload_release then break end mare.task.sleep(5) end end}"#,
+            r#"return {name='probe2', apply=function() mare._plugin_stage_started=true; for _ = 1, 12000 do if mare._reload_release then break end mare.task.sleep(5) end end}"#,
         )
         .unwrap();
         std::fs::write(

@@ -28,8 +28,7 @@ const REGISTRY: &str = r#"
 return {
   name = "registry",
   provide = { "test-registry" },
-  cordis = true,
-  apply = function(ctx)
+    apply = function(ctx)
     local items = {}
     local Registry = require("cordis").class("Registry", mare.Service)
     function Registry:constructor(c)
@@ -61,8 +60,7 @@ const CONSUMER: &str = r#"
 return {
   name = "consumer",
   inject = { "test-registry", "task" },
-  cordis = true,
-  apply = function(ctx)
+    apply = function(ctx)
     ctx["test-registry"]:add("a")
     ctx["test-registry"]:add("b")
     ctx:on("ping", function(n) mare._pings = (mare._pings or 0) + n end)

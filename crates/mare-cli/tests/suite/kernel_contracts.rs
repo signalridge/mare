@@ -13,7 +13,7 @@ async fn redeclaring_a_builtin_contract_rejects_only_the_offending_plugin() {
             let provider = src_at(
                 "builtin-svc",
                 Origin::Builtin,
-                r#"return { name = "builtin-svc", provide = { "svc" }, cordis = true, apply = function(ctx)
+                r#"return { name = "builtin-svc", provide = { "svc" }, apply = function(ctx)
                     local Svc = require("cordis").class("Svc", mare.Service)
                     function Svc:constructor(c) Svc.super.constructor(self, c, "svc") end
                     function Svc:run() return "ok" end

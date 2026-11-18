@@ -11,7 +11,7 @@ fn write_plugin(env: &TestEnv, name: &str, src: &str) {
     std::fs::write(dir.join(format!("{name}.lua")), src).unwrap();
 }
 
-const OWNER: &str = r#"return { name = "reg-tool", cordis = true, inject = { "tools" }, apply = function(ctx)
+const OWNER: &str = r#"return { name = "reg-tool", inject = { "tools" }, apply = function(ctx)
   mare._applies = (mare._applies or 0) + 1
   local gen = mare._applies
   ctx.tools:register("reg_probe", { description = "probe", side_effect = "read",
@@ -19,7 +19,7 @@ const OWNER: &str = r#"return { name = "reg-tool", cordis = true, inject = { "to
     execute = function() return { content = "gen" .. gen } end })
 end }"#;
 
-const DRIVER: &str = r#"return { name = "driver", cordis = true, inject = { "tools", "kernel" }, apply = function(ctx)
+const DRIVER: &str = r#"return { name = "driver", inject = { "tools", "kernel" }, apply = function(ctx)
   mare._reload_from_plugin = function() ctx.kernel:reload("reg-tool") end
 end }"#;
 

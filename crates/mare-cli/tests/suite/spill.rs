@@ -633,7 +633,7 @@ fn raw_spill_handles_read_over_rpc() {
     // a producer that returns the raw handle of mare.spill.save_bytes, like the migrated plugins
     std::fs::write(
         home.join("config/plugins/raw-producer.lua"),
-        r#"return {name="raw-producer", cordis = true,inject={"session"},provide={"raw-producer"},contracts={["raw-producer"]={methods={save={doc="save",expose="both",
+        r#"return {name="raw-producer",inject={"session"},provide={"raw-producer"},contracts={["raw-producer"]={methods={save={doc="save",expose="both",
     params={type="object",properties={data={type="string"}},required={"data"},additionalProperties=false},
     order={"data"},result={type="string"}}}}},apply=function(ctx)
     local Raw = require("cordis").class("Raw", mare.Service)

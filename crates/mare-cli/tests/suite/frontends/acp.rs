@@ -703,8 +703,7 @@ fn acp_slow_close_does_not_block_other_session_or_allow_premature_resume() {
         format!(
             r#"return {{
   name = "slow-close",
-  cordis = true,
-  apply = function(C)
+    apply = function(C)
     C:on("app/shutdown", function()
       if mare.fs.exists(mare.cwd .. "/.slow-close") then
         mare.http.request({{
@@ -1004,7 +1003,7 @@ fn acp_permission_request_omits_allow_always_for_protected_arguments() {
     std::fs::create_dir_all(&plugins_dir).unwrap();
     std::fs::write(
         plugins_dir.join("register-secret.lua"),
-        r#"return { name = "register-secret", cordis = true, apply = function(ctx)
+        r#"return { name = "register-secret", apply = function(ctx)
             KEEP_SECRET = mare.projection.register("ACP_PROTECTED_SECRET_42")
         end }"#,
     )
@@ -1100,7 +1099,7 @@ fn acp_forged_allow_always_on_protected_arguments_is_refused_and_grants_nothing(
     std::fs::create_dir_all(&plugins_dir).unwrap();
     std::fs::write(
         plugins_dir.join("register-secret.lua"),
-        r#"return { name = "register-secret", cordis = true, apply = function(ctx)
+        r#"return { name = "register-secret", apply = function(ctx)
             KEEP_SECRET = mare.projection.register("ACP_FORGED_SECRET_7")
         end }"#,
     )
@@ -1377,8 +1376,7 @@ fn acp_slow_set_config_option_does_not_block_other_session_or_reorder_same_sessi
         format!(
             r#"return {{
   name = "slow-switch",
-  cordis = true,
-  apply = function(C)
+    apply = function(C)
     C:on("model/changed", function()
       if mare.fs.exists(mare.cwd .. "/.slow-switch") then
         mare.http.request({{
@@ -1497,8 +1495,7 @@ fn acp_close_session_propagates_stop_unconfirmed_and_releases_once_stop_is_confi
         plugin_dir.join("hang_shutdown.lua"),
         r#"return {
   name = "hang-shutdown",
-  cordis = true,
-  apply = function(C)
+    apply = function(C)
     C:on("app/shutdown", function()
       local _, never_rx = mare.task.channel()
       never_rx:recv()
@@ -1573,7 +1570,7 @@ fn write_new_session_barrier(home: &std::path::Path, url: &str) {
             r#"
             return {{
                 name = "block-new-session-test",
-                cordis = true, apply = function(ctx)
+                apply = function(ctx)
                     ctx:on("app/ready", function()
                         if (mare.workspace.dirs()[1] or ""):find("acpblock", 1, true) then
                             mare.http.request({{ url = "{url}", timeout_ms = 30000 }})

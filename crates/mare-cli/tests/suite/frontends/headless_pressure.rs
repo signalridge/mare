@@ -31,7 +31,7 @@ impl Pressure {
         std::fs::write(config.join("init.lua"), "mare.setup { plugins = { agent = { enabled = false }, status = { enabled = false }, jobs = { enabled = false } } }").unwrap();
         let prepare = configure(home.path());
         std::fs::write(config.join("plugins/pressure.lua"), r#"
-            return { name = "pressure", cordis = true, inject = { "bus" }, apply = function(ctx)
+            return { name = "pressure", inject = { "bus" }, apply = function(ctx)
                 ctx:on("frontend/abort", function() return {ok=true,cancelled=mare.json.array()} end)
                 ctx:on("frontend/busy", function() return false end)
                 local held

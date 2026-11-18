@@ -12,7 +12,6 @@
 
 return {
 	name = "jobs",
-	cordis = true,
 	inject = { "tools", "bus", "task" },
 	provide = { "jobs" },
 	config_schema = {

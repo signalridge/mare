@@ -13,8 +13,7 @@
 
 return {
 	name = "notify",
-	-- a native Cordis plugin (CK-3, §14); `task` gives ctx:spawn, status and session are read when used
-	cordis = true,
+	-- `task` gives ctx:spawn, status and session are read when used
 	inject = { "task" },
 	config_schema = {
 		on_done = { type = "boolean", default = true, desc = "Notify when a turn is done." },

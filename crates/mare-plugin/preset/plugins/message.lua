@@ -2,8 +2,7 @@
 -- context while respecting display=true/false, distinct from display-only session entries.
 return {
 	name = "message",
-	-- a native Cordis plugin (CK-3): `task` gives ctx:spawn
-	cordis = true,
+	-- `task` gives ctx:spawn
 	inject = { "agent", "task" },
 	provide = { "message" },
 	apply = function(ctx)

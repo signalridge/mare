@@ -13,7 +13,6 @@
 
 return {
 	name = "changes",
-	cordis = true,
 	provide = { "changes" },
 	inject = { "ui", "bus", "task" },
 	config_schema = {

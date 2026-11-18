@@ -54,7 +54,7 @@ async fn native_user_tool_after_observes_and_rewrites_a_faux_tool_result() {
         std::fs::create_dir_all(&plugins).unwrap();
         std::fs::write(
             plugins.join("native-probe.lua"),
-            r#"return { name = "native-probe", cordis = true, inject = { "agent" }, apply = function(ctx)
+            r#"return { name = "native-probe", inject = { "agent" }, apply = function(ctx)
   mare._after_count = 0
   mare._request_count = 0
   ctx:on("request/build", function(req, next)

@@ -238,7 +238,7 @@ fn rpc_stdin_eof_cancels_pre_start_prompt_without_tool_side_effects() {
             format!(
                 r#"return {{
     name = "barrier",
-    cordis = true, apply = function(ctx)
+    apply = function(ctx)
         ctx:on("frontend/prompt", function()
             mare.http.request({{ url = "{url}", timeout_ms = 10000 }})
             return nil
@@ -266,8 +266,7 @@ fn rpc_stdin_eof_cancels_pre_start_command_without_side_effects() {
             format!(
                 r#"return {{
     name = "barrier",
-    cordis = true,
-    provide = {{ "commands" }},
+        provide = {{ "commands" }},
     apply = function(ctx)
         local Commands = require("cordis").class("Commands", mare.Service)
         function Commands:constructor(c) Commands.super.constructor(self, c, "commands") end
@@ -361,7 +360,7 @@ fn rpc_output_failure_aborts_a_command_started_turn() {
     std::fs::create_dir_all(&plugins).unwrap();
     std::fs::write(
         plugins.join("start_turn.lua"),
-        r#"return { name = "start-turn", inject = { "commands", "agent", "task" }, cordis = true, apply = function(ctx)
+        r#"return { name = "start-turn", inject = { "commands", "agent", "task" }, apply = function(ctx)
       ctx.commands:register("start-turn", { run = function()
         ctx.task:spawn(function() ctx.agent:prompt("from command") end)
       end })

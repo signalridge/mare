@@ -5,7 +5,7 @@
 use super::{host, write_plugin};
 use crate::common::*;
 
-const VOTERS: &str = r#"return { name = "voters", inject = { "policy" }, cordis = true, apply = function(ctx)
+const VOTERS: &str = r#"return { name = "voters", inject = { "policy" }, apply = function(ctx)
   local policy = ctx.policy
   mare._log = {}
   -- allow unless the call is "bad"; then deny (the first deny stops the rest)
@@ -30,7 +30,7 @@ const VOTERS: &str = r#"return { name = "voters", inject = { "policy" }, cordis 
   end)
 end }"#;
 
-const DECIDER: &str = r#"return { name = "decider", inject = { "policy" }, cordis = true, apply = function(ctx)
+const DECIDER: &str = r#"return { name = "decider", inject = { "policy" }, apply = function(ctx)
   local policy = ctx.policy
   mare._decide = function(point, call) return policy:decide(point, { call }) end
   mare._rewrite = function(call) return policy:rewrite("tool/rewrite", call) end
@@ -121,7 +121,7 @@ async fn the_policy_service_reads_the_epoch_and_whether_a_point_has_voters() {
         write_plugin(
             &env,
             "nat",
-            r#"return { name = "nat", cordis = true, inject = { "policy" }, apply = function(ctx)
+            r#"return { name = "nat", inject = { "policy" }, apply = function(ctx)
   mare._epoch = function() return ctx.policy:epoch() end
   mare._has = function(point) return ctx.policy:has_voters(point) end
   mare._vote = function(point) return ctx.policy:voter(point, function() end) end

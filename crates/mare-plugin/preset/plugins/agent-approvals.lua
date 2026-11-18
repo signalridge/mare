@@ -15,8 +15,7 @@ return {
 	-- in the minimal plugin set (`plugins.preset = "minimal"`, SPEC §5.8.2)
 	tags = { "minimal" },
 	desc = "the parent's dialog and waiting line for sub-agent approvals",
-	-- a native Cordis plugin (CK-3, §14): ui is followed, nothing is required
-	cordis = true,
+	-- ui is followed, nothing is required
 	apply = function(ctx)
 		local dialog = require("agent-approvals.dialog")
 		local line = require("agent-approvals.line")

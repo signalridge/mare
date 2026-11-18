@@ -95,19 +95,19 @@ async fn reload_keeps_old_inner() {
     let a = file_src(
         d.path(),
         "a",
-        r#"return { name = "a", cordis = true, provide = {"x"}, apply = function(ctx) mare._a = "v1"; local S = require("cordis").class("S", mare.Service); function S:constructor(c) S.super.constructor(self, c, "x") end; ctx:plugin(S) end }"#,
+        r#"return { name = "a", provide = {"x"}, apply = function(ctx) mare._a = "v1"; local S = require("cordis").class("S", mare.Service); function S:constructor(c) S.super.constructor(self, c, "x") end; ctx:plugin(S) end }"#,
     );
     let b = file_src(
         d.path(),
         "b",
-        r#"return { name = "b", cordis = true, provide = {"y"}, inject = {"x"}, apply = function(ctx) local S = require("cordis").class("S", mare.Service); function S:constructor(c) S.super.constructor(self, c, "y") end; ctx:plugin(S) end }"#,
+        r#"return { name = "b", provide = {"y"}, inject = {"x"}, apply = function(ctx) local S = require("cordis").class("S", mare.Service); function S:constructor(c) S.super.constructor(self, c, "y") end; ctx:plugin(S) end }"#,
     );
     k.set_defs(vec![k.load_def(&a).unwrap(), k.load_def(&b).unwrap()]);
     k.start().await.unwrap();
     // a's new definition closes a cycle with b (SPEC §3.6 part five item 4: the old one stays)
     std::fs::write(
         a.path.as_ref().unwrap(),
-        r#"return { name = "a", cordis = true, provide = {"x"}, inject = {"y"}, apply = function(ctx) mare._a = "v2"; local S = require("cordis").class("S", mare.Service); function S:constructor(c) S.super.constructor(self, c, "x") end; ctx:plugin(S) end }"#,
+        r#"return { name = "a", provide = {"x"}, inject = {"y"}, apply = function(ctx) mare._a = "v2"; local S = require("cordis").class("S", mare.Service); function S:constructor(c) S.super.constructor(self, c, "x") end; ctx:plugin(S) end }"#,
     )
     .unwrap();
     k.reload(None).await.unwrap();
@@ -161,7 +161,7 @@ async fn plugin_top_level_may_only_return_its_table() {
                     r#"local LEVELS = {}
                     for i, n in ipairs({ "low", "high" }) do LEVELS[n] = i end
                     local FMT = string.format("%s-%d", "x", math.max(1, 2))
-                    return { name = "pure", cordis = true, levels = LEVELS, fmt = FMT, apply = function() return mare ~= nil end }"#,
+                    return { name = "pure", levels = LEVELS, fmt = FMT, apply = function() return mare ~= nil end }"#,
                 ))
                 .unwrap();
             assert_eq!(def.table.get::<String>("fmt").unwrap(), "x-2");
@@ -232,7 +232,7 @@ async fn shutdown_drains_spawned_coroutine_close_before_releasing_its_scope() {
                 .load_def(&src(
                     "close-scope",
                     r#"return {
-            name = "close-scope", cordis = true, inject = { "task" }, apply = function(ctx)
+            name = "close-scope", inject = { "task" }, apply = function(ctx)
                 mare._launch = function()
                     ctx:spawn(function()
                         local scope <close> = setmetatable({}, {__close = function() mare._closed() end})
@@ -287,8 +287,7 @@ async fn reload_pre_apply_validation_failure_leaves_old_instance_untouched() {
             let v1 = r#"return {
                 name = "prov",
                 provide = { "svc" },
-                cordis = true,
-                apply = function(ctx)
+                                apply = function(ctx)
                     mare._prov_applies = (mare._prov_applies or 0) + 1
                     local calls = 0
                     local Svc = require("cordis").class("Svc", mare.Service)
@@ -307,8 +306,7 @@ async fn reload_pre_apply_validation_failure_leaves_old_instance_untouched() {
                 name = "dep",
                 inject = { "svc" },
                 provide = { "x" },
-                cordis = true,
-                apply = function(ctx)
+                                apply = function(ctx)
                     mare._dep_applies = (mare._dep_applies or 0) + 1
                     local X = require("cordis").class("X", mare.Service)
                     function X:constructor(c) X.super.constructor(self, c, "x") end
@@ -333,13 +331,13 @@ async fn reload_pre_apply_validation_failure_leaves_old_instance_untouched() {
             assert_eq!(call_svc(), "v1:1");
 
             let invalid_defs = [
-                ("syntax", "return { name = 'prov', cordis = true, apply = function( end }"),
+                ("syntax", "return { name = 'prov', apply = function( end }"),
                 ("top-level-guard", "local _ = mare.fs\nreturn { name = 'prov' }"),
-                ("rename", r#"return { name = "renamed", cordis = true, provide = { "svc" } }"#),
-                ("non-fn-apply", r#"return { name = "prov", cordis = true, provide = { "svc" }, apply = 123 }"#),
+                ("rename", r#"return { name = "renamed", provide = { "svc" } }"#),
+                ("non-fn-apply", r#"return { name = "prov", provide = { "svc" }, apply = 123 }"#),
                 (
                     "cycle",
-                    r#"return { name = "prov", cordis = true, provide = { "svc" }, inject = { "x" } }"#,
+                    r#"return { name = "prov", provide = { "svc" }, inject = { "x" } }"#,
                 ),
             ];
 
@@ -413,8 +411,7 @@ async fn reload_apply_failure_reenables_old_def_as_fresh_instance_and_reports_er
             let v1 = r#"return {
                 name = "prov",
                 provide = { "svc" },
-                cordis = true,
-                apply = function(ctx)
+                                apply = function(ctx)
                     mare._events = mare._events or {}
                     mare._prov_applies = (mare._prov_applies or 0) + 1
                     local n = mare._prov_applies
@@ -445,8 +442,7 @@ async fn reload_apply_failure_reenables_old_def_as_fresh_instance_and_reports_er
             let dep_code = r#"return {
                 name = "dep",
                 inject = { "svc" },
-                cordis = true,
-                apply = function(ctx)
+                                apply = function(ctx)
                     mare._events = mare._events or {}
                     mare._dep_applies = (mare._dep_applies or 0) + 1
                     local n = mare._dep_applies
@@ -473,8 +469,7 @@ async fn reload_apply_failure_reenables_old_def_as_fresh_instance_and_reports_er
             let v2_failing = r#"return {
                 name = "prov",
                 provide = { "svc" },
-                cordis = true,
-                apply = function(ctx)
+                                apply = function(ctx)
                     table.insert(mare._events, "new_apply:old_stopped=" .. tostring(mare._old_stopped))
                     ctx:on("probe/ping", function()
                         mare._new_pings = (mare._new_pings or 0) + 1
@@ -554,7 +549,7 @@ async fn reload_apply_failure_when_reenable_also_fails_reports_both_and_stays_in
             let k = kernel();
             let dir = tempfile::tempdir().unwrap();
             let v1 = r#"return {
-                name = "prov", cordis = true,
+                name = "prov",
                 apply = function()
                     if mare._block_reenable then
                         error("old apply also boom")
@@ -569,7 +564,7 @@ async fn reload_apply_failure_when_reenable_also_fails_reports_both_and_stays_in
             k.lua().load("mare._block_reenable = true").exec().unwrap();
             write_bumped(
                 prov.path.as_ref().unwrap(),
-                r#"return { name = "prov", cordis = true, apply = function() error("new apply boom") end }"#,
+                r#"return { name = "prov", apply = function() error("new apply boom") end }"#,
                 2,
             );
 

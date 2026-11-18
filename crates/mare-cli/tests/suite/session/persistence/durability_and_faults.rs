@@ -51,7 +51,7 @@ async fn third_party_persistence_listeners_can_acknowledge_agent_records() {
         std::fs::create_dir_all(&plugin).unwrap();
         std::fs::write(
             plugin.join("init.lua"),
-            r#"return { name = 'persistence-probe', cordis = true, apply = function(ctx)
+            r#"return { name = 'persistence-probe', apply = function(ctx)
                  mare._probe_records = {}
                  for _, event in ipairs({ 'agent/persist', 'agent/tool-state', 'agent/request',
                                            'agent/request-end', 'agent/request-aborted' }) do

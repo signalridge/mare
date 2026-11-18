@@ -49,9 +49,8 @@ eof_line: "*** End of File" LF
 
 return {
 	name = "tools-apply-patch",
-	-- a native Cordis plugin (CK-3, §14); `bus` for fs/changes-inexact, a mare event with
+	-- `bus` for fs/changes-inexact, a mare event with
 	-- transition-layer listeners (§14.12 ①)
-	cordis = true,
 	inject = { "tools", "bus" },
 	apply = function(ctx)
 		local tools = ctx.tools

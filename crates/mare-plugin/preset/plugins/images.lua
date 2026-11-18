@@ -10,8 +10,6 @@
 return {
 	name = "images",
 	provide = { "images" },
-	-- a native Cordis plugin (CK-3, §14)
-	cordis = true,
 	desc = "show pasted images and images from read / tool results inline (SPEC §6.5.1)",
 	config_schema = {
 		user = { type = "boolean", default = true, desc = "Show images pasted / attached to a prompt." },

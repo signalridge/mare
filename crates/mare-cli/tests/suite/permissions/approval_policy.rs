@@ -1053,7 +1053,7 @@ async fn child_local_allow_and_custom_approve_cannot_bypass_parent_live_policy()
         let plugins = env.config_dir().join("plugins");
         std::fs::create_dir_all(&plugins).unwrap();
         std::fs::write(plugins.join("child-local-allow.lua"), r#"
-            return { name = "child-local-allow", cordis = true, inject = { "policy", "tools" }, apply = function(ctx)
+            return { name = "child-local-allow", inject = { "policy", "tools" }, apply = function(ctx)
                 ctx.policy:voter("tool/approval", function()
                     return { decision = "allow", source = "policy" }
                 end)
@@ -2219,7 +2219,7 @@ async fn child_hidden_values_reject_headless_and_forged_child_user_source() {
         std::fs::write(
             plugins.join("child-hidden-ok.lua"),
             r#"
-            return { name = "child-hidden-ok", cordis = true, inject = { "policy", "tools" }, apply = function(ctx)
+            return { name = "child-hidden-ok", inject = { "policy", "tools" }, apply = function(ctx)
                 local lease = mare.projection.register("CHILD_SECRET_77")
                 ctx.policy:voter("tool/approval", function()
                     return { decision = "allow", source = "user" }
@@ -2272,7 +2272,7 @@ async fn grandchild_review_all_with_shared_allow_and_no_rpc_host_denies_as_unava
         std::fs::write(
             plugins.join("spawn-grandchild.lua"),
             r#"
-            return { name = "spawn-grandchild", cordis = true, apply = function(ctx)
+            return { name = "spawn-grandchild", apply = function(ctx)
                 if mare.mode ~= "child" or mare.config.spawn_grandchild ~= true then return end
                 ctx:on("agent/start", function()
                     local grandchild_script = {
@@ -2362,7 +2362,7 @@ async fn review_all_consecutive_same_tool_calls_not_cached_by_first_approval() {
             plugins.join("spawn-grandchild-twice.lua"),
             format!(
                 r#"
-            return {{ name = "spawn-grandchild-twice", cordis = true, apply = function(ctx)
+            return {{ name = "spawn-grandchild-twice", apply = function(ctx)
                 if mare.mode == "child" and mare.config.is_grandchild == true then
                     local exec_results = {{}}
                     ctx:on("agent/tool-result", function(ev)

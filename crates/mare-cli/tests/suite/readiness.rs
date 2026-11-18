@@ -210,7 +210,7 @@ async fn an_undeclared_replacement_of_a_core_service_blocks_when_it_fails() {
             std::fs::write(
                 &plugin,
                 format!(
-                    "return {{ name = '{name}', cordis = true, apply = function(ctx)\n\
+                    "return {{ name = '{name}', apply = function(ctx)\n\
                      local S = require('cordis').class('S', mare.Service)\n\
                      function S:constructor(c) S.super.constructor(self, c, '{service}') end\n\
                      for _, m in ipairs({{ {methods} }}) do S[m] = function() end end\n\
@@ -296,12 +296,12 @@ async fn the_minimal_profile_keeps_every_builtin_provider() {
     .await
 }
 
-const STEP_LATE: &str = r#"return { name = "step-late", cordis = true, inject = { "llm" }, apply = function(ctx)
+const STEP_LATE: &str = r#"return { name = "step-late", inject = { "llm" }, apply = function(ctx)
   ctx.llm:readiness("step-late", { order = 25,
     prepare = function() table.insert(mare._steps, "late") end,
     ready = function() return { decision = "deny", reason = "late step refuses" } end })
 end }"#;
-const STEP_EARLY: &str = r#"return { name = "step-early", cordis = true, inject = { "llm" }, apply = function(ctx)
+const STEP_EARLY: &str = r#"return { name = "step-early", inject = { "llm" }, apply = function(ctx)
   ctx.llm:readiness("step-early", { order = 15,
     prepare = function() table.insert(mare._steps, "early") end,
     ready = function() return { decision = "allow" } end })

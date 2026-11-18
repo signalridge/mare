@@ -317,8 +317,7 @@ async fn shutdown_hook_timeout_does_not_skip_plugin_release() {
             r#"
             return {
                 name = "test_release",
-                cordis = true,
-                apply = function(ctx)
+                                apply = function(ctx)
                     mare._plugin_released = false
                     ctx:effect(function()
                         return function() mare._plugin_released = true end
@@ -359,7 +358,7 @@ fn stuck_and_released_plugins(env: &TestEnv) {
     std::fs::create_dir_all(&plugins_dir).unwrap();
     std::fs::write(
         plugins_dir.join("a_released.lua"),
-        r#"return { name = "a_released", cordis = true, apply = function(ctx)
+        r#"return { name = "a_released", apply = function(ctx)
             mare._a_released = false
             ctx:effect(function() return function() mare._a_released = true end end)
         end }"#,
@@ -367,7 +366,7 @@ fn stuck_and_released_plugins(env: &TestEnv) {
     .unwrap();
     std::fs::write(
         plugins_dir.join("z_stuck.lua"),
-        r#"return { name = "z_stuck", cordis = true, apply = function(ctx)
+        r#"return { name = "z_stuck", apply = function(ctx)
             ctx:effect(function() return function() local _, never = mare.task.channel() never:recv() end end)
         end }"#,
     )

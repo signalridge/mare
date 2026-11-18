@@ -777,7 +777,7 @@ mod tests {
                     path: None,
                     code: Some(
                         br#"
-                    return { name = "child-null-permissions", cordis = true, provide = { "permissions" },
+                    return { name = "child-null-permissions", provide = { "permissions" },
                         apply = function(ctx)
                             local Permissions = require("cordis").class("ChildNullPermissions", mare.Service)
                             function Permissions:constructor(c)

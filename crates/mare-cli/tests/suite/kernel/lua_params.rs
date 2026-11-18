@@ -3,7 +3,7 @@
 
 use super::{Origin, kernel, src_at};
 
-const LUA_PARAMS: &str = r#"return { name = "lua-svc", cordis = true, provide = {"sections"}, apply = function(ctx)
+const LUA_PARAMS: &str = r#"return { name = "lua-svc", provide = {"sections"}, apply = function(ctx)
   mare._sections = {}
   local Sections = require("cordis").class("Sections", mare.Service)
   function Sections:constructor(c)
@@ -21,7 +21,7 @@ const LUA_PARAMS: &str = r#"return { name = "lua-svc", cordis = true, provide = 
   ctx:plugin(Sections)
 end }"#;
 
-const LUA_USER: &str = r#"return { name = "lua-user", cordis = true, inject = {"sections"}, apply = function(ctx)
+const LUA_USER: &str = r#"return { name = "lua-user", inject = {"sections"}, apply = function(ctx)
   ctx.sections:section("intro", function() return "hi" end, { suffix = function() return "!" end })
   local ok, e = pcall(ctx.sections.section, ctx.sections, 42, function() return "x" end)
   mare._bad_name = ok and "accepted" or e.code

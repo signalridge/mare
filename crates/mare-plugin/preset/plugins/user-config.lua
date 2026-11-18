@@ -5,9 +5,8 @@
 --   mare.command.alias("m", "model")
 return {
 	name = "user-config",
-	-- a native Cordis plugin (CK-3, §14): tools, context and commands are optional, followed or
+	-- tools, context and commands are optional, followed or
 	-- read when used
-	cordis = true,
 	config_api = {
 		["tool.describe"] = function(C, name, text)
 			C.tool_descriptions = C.tool_descriptions or {}

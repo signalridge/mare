@@ -236,7 +236,7 @@ ProjectionLease.reference = ""
 --- protecting late output after cancellation/disposal. No memory zeroization guarantee.
 function ProjectionLease:close() end
 --- Register nonempty UTF-8 text; reject active duplicates and overlap with reserved references.
---- Keep the lease alive; GC closes it. Close explicitly in ctx:on_dispose and on session switches.
+--- Keep the lease alive; GC closes it. Close explicitly in a ctx:effect cleanup and on session switches.
 ---@param value string
 ---@return mare.ProjectionLease
 function mare.projection.register(value) end
@@ -318,7 +318,7 @@ local ProjectionChanges = {}
 ---@param cancel? mare.Token
 ---@return integer|nil
 function ProjectionChanges:recv(cancel) end
---- Idempotent; wakes pending receivers. Use ctx:on_dispose; GC closes unused subscriptions.
+--- Idempotent; wakes pending receivers. Close it in a ctx:effect cleanup; GC closes unused subscriptions.
 function ProjectionChanges:close() end
 ---@return mare.ProjectionChanges
 function mare.projection.subscribe() end

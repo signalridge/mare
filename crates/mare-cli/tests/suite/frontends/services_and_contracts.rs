@@ -45,7 +45,7 @@ fn generic_service_rpc_registration_callbacks_and_owned_lifecycle() {
         r#"local variant={oneOf={
   {type="object",properties={kind={const="a"},x={type="array"}},required={"kind","x"},additionalProperties=false},
   {type="object",properties={kind={const="b"},x={type="object"}},required={"kind","x"},additionalProperties=false}}}
-return {name="variant-probe",cordis=true,provide={"variant-probe"},contracts={["variant-probe"]={methods={get={doc="variant",expose="both",
+return {name="variant-probe",provide={"variant-probe"},contracts={["variant-probe"]={methods={get={doc="variant",expose="both",
     params={type="object",properties={kind={type="string"}},required={"kind"},additionalProperties=false},
     order={"kind"},result=variant},
     take={doc="shapes",expose="both",params={type="object",properties={x={type="object"},ys={type="array"}},required={"x","ys"},additionalProperties=false},
@@ -456,7 +456,7 @@ fn a_native_lua_provider_calls_a_service_a_client_registered() {
     std::fs::write(home.join("config/init.lua"), "").unwrap();
     std::fs::write(
         home.join("config/plugins/remote-callers.lua"),
-        r#"return {name="remote-callers",cordis=true,provide={"forward-probe","lua-probe"},contracts={
+        r#"return {name="remote-callers",provide={"forward-probe","lua-probe"},contracts={
   ["forward-probe"]={methods={forward={doc="call a remote provider",expose="both",result={type="object"}}}},
   ["lua-probe"]={methods={run={doc="probe",expose="both",
     params={type="object",properties={text={type="string"},confined={type="boolean"}},required={"text"},additionalProperties=false},
@@ -496,7 +496,7 @@ end}
     // a remote service called while the caller's apply runs: its row's owner is the caller already
     std::fs::write(
         home.join("config/plugins/apply-caller.lua"),
-        r#"return {name="apply-caller",cordis=true,inject={"rpc-demo"},apply=function(ctx)
+        r#"return {name="apply-caller",inject={"rpc-demo"},apply=function(ctx)
     ctx["rpc-demo"]:echo("apply")
 end}
 "#,
@@ -636,7 +636,7 @@ fn contract_methods_session_addressing_and_indirect_peer_authorization() {
     .unwrap();
     std::fs::write(
         home.join("config/plugins/relay.lua"),
-        r#"return {name = "relay", cordis = true, inject = {"llm"}, provide = {"relay"}, contracts = {relay = {methods = {
+        r#"return {name = "relay", inject = {"llm"}, provide = {"relay"}, contracts = {relay = {methods = {
     logout = {doc = "log out on behalf of the caller", expose = "both", access = "peer",
         params = {type = "object", properties = {provider = {type = "string"}}, required = {"provider"},
             additionalProperties = false}, order = {"provider"}, result = {type = "object"}},
@@ -737,7 +737,7 @@ fn services_call_reaches_a_mare_service_method_as_the_connection() {
     std::fs::create_dir_all(home.join("config/plugins")).unwrap();
     std::fs::write(
         home.join("config/plugins/svc-probe.lua"),
-        r#"return {name="svc-probe",cordis=true,provide={"svc-probe"},contracts={["svc-probe"]={errors={refused={doc="refused"}},
+        r#"return {name="svc-probe",provide={"svc-probe"},contracts={["svc-probe"]={errors={refused={doc="refused"}},
     methods={echo={doc="echo",expose="both",errors={"refused"},
     params={type="object",properties={text={type="string"}},required={"text"},additionalProperties=false},
     order={"text"},result={type="object"}}}}},apply=function(ctx)

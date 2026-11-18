@@ -143,7 +143,7 @@ async fn trust_answers_save_and_load_project_plugins_only_when_trusted() {
             let env = TestEnv::new().await;
             write(
                 &env.cwd.join(".mare/plugins/projplug.lua"),
-                "return { name = 'projplug', cordis = true, apply = function(ctx) mare.g.projplug_loaded = true end }",
+                "return { name = 'projplug', apply = function(ctx) mare.g.projplug_loaded = true end }",
             );
             let mut b =
                 env.host().faux(json!([])).user_plugins().args(json!({ "no_session": true, "trust": "undecided" }));
@@ -187,13 +187,13 @@ async fn trust_resolve_plugins_and_the_default_settle_the_decision() {
             let env = TestEnv::new().await;
             write(
                 &env.cwd.join(".mare/plugins/projplug.lua"),
-                "return { name = 'projplug', cordis = true, apply = function(ctx) end }",
+                "return { name = 'projplug', apply = function(ctx) end }",
             );
             if let Some(p) = policy {
                 write(
                     &env.config_dir().join("plugins/policy.lua"),
                     &format!(
-                        "return {{ name = 'policy', cordis = true, apply = function(ctx) ctx:on('trust/resolve', function(ev, next)
+                        "return {{ name = 'policy', apply = function(ctx) ctx:on('trust/resolve', function(ev, next)
                            assert(ev.resources.plugins == 1, 'resources are listed')
                            ev.decision = {p}; return next(ev) end) end }}"
                     ),
@@ -272,7 +272,7 @@ fn the_trust_overlay_appears_after_the_first_frame_and_answers_take_effect() {
         std::fs::write(
             plugins_dir.join("projplug.lua"),
             format!(
-                "return {{ name = 'projplug', cordis = true, apply = function(ctx) \
+                "return {{ name = 'projplug', apply = function(ctx) \
                  local f = io.open({marker_lit}, 'w'); f:write('yes'); f:close() end }}"
             ),
         )

@@ -355,7 +355,7 @@ const SVC_LUA: &str = r#"
 
 fn svc_plugin_source(name: &str) -> String {
     format!(
-        r#"return {{ name = "p-{name}", cordis = true, provide = {{ "{name}" }}, apply = function(ctx)
+        r#"return {{ name = "p-{name}", provide = {{ "{name}" }}, apply = function(ctx)
   local spec = (mare._specs or {{}})["{name}"]
   if not spec then return end
   local Class = require("cordis").class("P_{name}", spec.parent or mare.Service)

@@ -11,8 +11,7 @@ local M = {}
 
 return {
 	name = "provider-openai",
-	-- a native Cordis plugin (CK-3, §14); its provider/* hooks and llm/rate-limits go through ctx.bus (§14.12 ①)
-	cordis = true,
+	-- its provider/* hooks and llm/rate-limits go through ctx.bus (§14.12 ①)
 	inject = { "llm", "bus" },
 	-- a provider: the minimal profile keeps it (SPEC §3.5.1)
 	tags = { "provider" },

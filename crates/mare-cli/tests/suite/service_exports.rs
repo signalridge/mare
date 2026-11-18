@@ -26,7 +26,7 @@ const SVC_LUA: &str = r#"
 
 fn svc_plugin_source(name: &str) -> String {
     format!(
-        r#"return {{ name = "p-{name}", cordis = true, apply = function(ctx)
+        r#"return {{ name = "p-{name}", apply = function(ctx)
   local spec = (mare._specs or {{}})["{name}"]
   if not spec then return end
   local Class = require("cordis").class("P_{name}", spec.parent or mare.Service)
@@ -1245,7 +1245,7 @@ async fn a_plugin_checking_public_service_methods_sees_functions() {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
             dir.join("native-contract-probe.lua"),
-            r#"return { name = "native-contract-probe", cordis = true, inject = { "agent", "output", "session", "llm" },
+            r#"return { name = "native-contract-probe", inject = { "agent", "output", "session", "llm" },
               apply = function(ctx)
                 assert(type(ctx.agent.activity) == "function", "agent.activity is not a function")
                 assert(type(ctx.output.save) == "function", "output.save is not a function")

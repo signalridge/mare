@@ -1,7 +1,7 @@
 ---@meta _
 -- LuaLS types for the contracts primitives (SPEC 3.2.2 part three; ck2-interface.md §10). Host
 -- plugins get them as `config.prims.contracts`; they are never a global or a module, so plugins
--- reach contracts only through `mare.Service` / `ctx:provide` and `mare.contracts`.
+-- reach contracts only through `mare.Service` and `mare.contracts`.
 
 --- What `admit` admitted, for one `export`.
 ---@class mare.host.ContractHandle

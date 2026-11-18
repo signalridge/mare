@@ -7,7 +7,6 @@ return {
 	-- in the minimal plugin set (`plugins.preset = "minimal"`, SPEC §5.8.2)
 	tags = { "minimal" },
 	provide = { "commands" },
-	cordis = true,
 	-- task: ctx:spawn; kernel: /plugins, /reload, /doctor, /status; llm, theme and session are
 	-- read when they are up (ctx:get), and registrations into them come from followers
 	inject = { "bus", "task", "kernel" },

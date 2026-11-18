@@ -1147,9 +1147,7 @@ function M.service(ctx, name, impl)
 			Class[k] = v
 		end
 	end
-	-- a transition-layer ctx carries its cordis ctx as a raw field; a native ctx is the cordis ctx
-	-- (reading `.cordis` on it is an undeclared-property error)
-	local svc = construct(type(ctx) == "table" and rawget(ctx, "cordis") or ctx)
+	local svc = construct(ctx)
 	-- One method table, as when the published table was the implementation: a method replaced on
 	-- the published service (`svc.record = fn`, a test seam or a wrapping plugin) is also what the
 	-- provider's own calls (`impl.record(impl, caller, ...)`) run. Until then they run the original,

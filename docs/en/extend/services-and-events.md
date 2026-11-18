@@ -153,7 +153,7 @@ ctx:get("policy"):voter("tool/before", function(call, info)
 end)
 ```
 
-A native plugin (`cordis = true`) votes with the policy service's `voter`, as above; a listener of a decision point (`ctx:on`) is not a voter. Only legacy plugins still vote by listening, until the legacy layer goes. In `init.lua` the same is `mare.policy.voter(point, fn, opts)`.
+A plugin votes with the policy service's `voter`, as above; a listener of a decision point (`ctx:on`) is not a voter. In `init.lua` the same is `mare.policy.voter(point, fn, opts)`.
 
 Rewriting happens earlier, in the `tool/rewrite` chain. Each listener gets a copy of the call with the arguments so far and returns `nil` or a new arguments table. An error, a timeout or a non-table result fails the rewrite, and the call is refused.
 

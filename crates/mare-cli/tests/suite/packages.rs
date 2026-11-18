@@ -31,7 +31,7 @@ fn package_repo(plugin: &str, manifest: Option<&str>, tag: &str) -> tempfile::Te
     std::fs::create_dir_all(&p).unwrap();
     std::fs::write(
         p.join("init.lua"),
-        format!("return {{ name = {plugin:?}, cordis = true, apply = function() mare.g[{plugin:?}] = true end }}\n"),
+        format!("return {{ name = {plugin:?}, apply = function() mare.g[{plugin:?}] = true end }}\n"),
     )
     .unwrap();
     if let Some(m) = manifest {

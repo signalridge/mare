@@ -265,7 +265,7 @@ fn invocation_config_overrides_warn_and_strict_config_refuses() {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
             dir.join("init.lua"),
-            "return { name='probe', cordis = true, config_schema={count={type='integer', default=1, desc='a count'}}, apply=function() end }",
+            "return { name='probe', config_schema={count={type='integer', default=1, desc='a count'}}, apply=function() end }",
         )
             .unwrap();
         for strict in [false, true] {
@@ -357,7 +357,7 @@ fn strict_config_accepts_declared_optional_plugin_options_and_rejects_wrong_type
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
         dir.join("init.lua"),
-        r#"return { name="optional-probe", cordis = true, config_schema={
+        r#"return { name="optional-probe", config_schema={
           count={type="integer", default=1, desc="a count"},
           endpoint={type="string", desc="an optional endpoint"},
           prelude={type={"string","table"}, desc="a string or a list"},
@@ -387,7 +387,7 @@ fn strict_config_accepts_declared_optional_plugin_options_and_rejects_wrong_type
     std::fs::create_dir_all(&replacement).unwrap();
     std::fs::write(
         replacement.join("init.lua"),
-        "return {name='provider-openai', cordis = true, override=true, config_schema={count={type='integer', default=1, desc='a count'}}, apply=function() end}",
+        "return {name='provider-openai', override=true, config_schema={count={type='integer', default=1, desc='a count'}}, apply=function() end}",
     )
     .unwrap();
     let (code, _, err) =
@@ -471,7 +471,7 @@ fn headless_warns_about_a_failed_optional_plugin_and_runs() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
         dir.join("init.lua"),
-        "return { name = 'broken_optional', cordis = true, apply = function() error('optional sentinel') end }",
+        "return { name = 'broken_optional', apply = function() error('optional sentinel') end }",
     )
     .unwrap();
     // a definition error too: one line each, nothing raw (no loader text, no traceback)
@@ -494,11 +494,8 @@ fn a_broken_init_lua_stops_headless_and_clean_skips_it() {
     let cfg = home.path().join("config");
     std::fs::create_dir_all(cfg.join("plugins")).unwrap();
     std::fs::write(cfg.join("init.lua"), "mare.setup {\n").unwrap();
-    std::fs::write(
-        cfg.join("plugins/boom.lua"),
-        "return { name = 'boom', cordis = true, apply = function() error('x') end }",
-    )
-    .unwrap();
+    std::fs::write(cfg.join("plugins/boom.lua"), "return { name = 'boom', apply = function() error('x') end }")
+        .unwrap();
     let (code, out, err) = headless(home.path(), &["hi"], None);
     assert_eq!(code, Some(2), "{err}");
     assert_eq!(out, "");
@@ -616,8 +613,7 @@ mare.flags.register("init-mode", { type = "string", description = "Init mode", d
         r#"
 return {
     name = "ext-flags",
-    cordis = true,
-    flags = {
+        flags = {
         ["plugin-bool"] = { type = "boolean", description = "Enable feature", default = false },
         ["plugin-str"] = { type = "string", description = "Target label", default = "default-label" },
     },
@@ -706,7 +702,7 @@ return {
     std::fs::create_dir_all(proj.join(".mare/plugins/proj-flag")).unwrap();
     std::fs::write(
         proj.join(".mare/plugins/proj-flag/init.lua"),
-        r#"return { name = "proj-flag", cordis = true, flags = { ["proj-only"] = { type = "boolean" } } }"#,
+        r#"return { name = "proj-flag", flags = { ["proj-only"] = { type = "boolean" } } }"#,
     )
     .unwrap();
     let denied = mare_cmd()
@@ -903,8 +899,7 @@ fn mare_plugins_follows_the_global_flags() {
     let home = tempfile::tempdir().unwrap();
     let dir = home.path().join("config/plugins/listed-probe");
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("init.lua"), r#"return { name = "listed-probe", cordis = true, apply = function() end }"#)
-        .unwrap();
+    std::fs::write(dir.join("init.lua"), r#"return { name = "listed-probe", apply = function() end }"#).unwrap();
     let ids = |extra: &[&str]| -> Vec<String> {
         let out = mare_cmd()
             .args(extra)

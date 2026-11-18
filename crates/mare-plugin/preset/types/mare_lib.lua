@@ -66,7 +66,7 @@ function M.fail(code, message, data) end
 --- each method gets the traced caller ctx (`self.ctx`) as `caller`, so `caller:effect(...)` in a
 --- method is an effect of the caller's fiber. Every method must be on `impl` when this runs.
 --- Returns the published instance.
----@param ctx table the plugin's ctx (the transition layer's or a cordis ctx)
+---@param ctx table the plugin's ctx
 ---@param name string
 ---@param impl table
 ---@return table
@@ -159,7 +159,7 @@ function M.load_state(ctx, key, default) end
 function M.save_state(ctx, key, value, notify) end
 
 --- Register a system prompt section for a plugin that may apply before `context` or doesn't
---- depend on it: `ctx:with_service("context", ...)` — now if the `context` service is up, and
+--- depend on it: `ctx:inject({ "context" }, ...)` — now if the `context` service is up, and
 --- again for each new provider. Withdrawn with that provider and when the caller is disposed.
 ---@param ctx mare.Ctx
 ---@param def mare.PromptSection

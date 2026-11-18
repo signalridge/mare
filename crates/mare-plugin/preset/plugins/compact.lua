@@ -33,7 +33,6 @@
 
 return {
 	name = "compact",
-	cordis = true,
 	inject = { "agent", "llm", "bus", "task" },
 	provide = { "compact" },
 	config_schema = {

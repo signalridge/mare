@@ -96,9 +96,8 @@ return {
 		end,
 	},
 	provide = { "llm" },
-	-- a native Cordis plugin (CK-3, §14): `task` gives ctx:spawn, `bus` the mare events (§14.12 ①),
+	-- `task` gives ctx:spawn, `bus` the mare events (§14.12 ①),
 	-- `policy` its request/ready voter; session is read when present (mare_lib.follow)
-	cordis = true,
 	inject = { "task", "bus", "policy" },
 	config_schema = {
 		retries = { type = "integer", default = 5, desc = "Retries of a failed request." },

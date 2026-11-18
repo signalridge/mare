@@ -11,7 +11,7 @@ fn store_probe(env: &TestEnv) {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
         dir.join("ctx-store.lua"),
-        r#"return { name = "ctx-store", cordis = true, inject = { "agent", "task", "bus", "policy", "ui" },
+        r#"return { name = "ctx-store", inject = { "agent", "task", "bus", "policy", "ui" },
   apply = function(ctx) mare._pctx = mare._pctx or {}; mare._pctx.store = ctx end }"#,
     )
     .unwrap();

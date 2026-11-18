@@ -326,7 +326,7 @@ async fn valid_invocation_layers_keep_precedence_and_share_runtime_checks() {
         std::fs::create_dir_all(env.config_dir().join("plugins/probe")).unwrap();
         std::fs::write(
             env.config_dir().join("plugins/probe/init.lua"),
-            "return { name='probe', cordis = true, config_schema={count={type='integer', default=1, desc='a count'}}, apply=function() end }",
+            "return { name='probe', config_schema={count={type='integer', default=1, desc='a count'}}, apply=function() end }",
         )
         .unwrap();
         std::fs::write(

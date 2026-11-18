@@ -180,7 +180,7 @@ async fn a_four_method_compact_replacement_preserves_the_statusline_after_a_repl
             std::fs::write(
                 plugin,
                 r#"
-                return { name = "compact", cordis = true, override = true, provide = { "compact" },
+                return { name = "compact", override = true, provide = { "compact" },
                   apply = function(ctx)
                     require("mare_lib").service(ctx, "compact", { run = function() return true end, abort = function() end,
                       register_stage = function() end, measure = function() return 0 end })

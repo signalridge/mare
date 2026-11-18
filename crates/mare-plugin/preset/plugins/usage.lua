@@ -8,7 +8,6 @@
 -- recorded as custom entries in the originating session, so a resume recounts them too.
 return {
 	name = "usage",
-	cordis = true,
 	inject = { "llm", "bus" },
 	provide = { "usage" },
 	apply = function(ctx)

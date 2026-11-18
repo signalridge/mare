@@ -43,9 +43,8 @@ end
 return {
 	name = "status",
 	provide = { "status" },
-	-- a native Cordis plugin (CK-3, §14): `task` gives ctx:spawn, `bus` the mare events; llm is
+	-- `task` gives ctx:spawn, `bus` the mare events; llm is
 	-- followed below
-	cordis = true,
 	inject = { "task", "bus" },
 	config_api = {
 		--- mare.status.hook { on = {...}, cmd = argv | fn(state) -> argv, throttle_ms, timeout_ms }

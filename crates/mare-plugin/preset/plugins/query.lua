@@ -1,8 +1,6 @@
 -- Capability-based query providers. A callback always retains its calling execution context.
 return {
 	name = "query",
-	-- a native Cordis component (ck2-interface §14): apply gets the cordis ctx
-	cordis = true,
 	-- started after the first frame (SPEC 3.2.1 deferred startup): neither it nor the first request needs it
 	startup = "deferred",
 	provide = { "query" },

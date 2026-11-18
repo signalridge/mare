@@ -20,8 +20,7 @@ return {
 	-- started after the first frame (SPEC 3.2.1 deferred startup): neither it nor the first request needs it
 	startup = "deferred",
 	provide = { "terminal" },
-	-- a native Cordis plugin (CK-3, §14); `task` gives ctx:spawn
-	cordis = true,
+	-- `task` gives ctx:spawn
 	inject = { "task" },
 	apply = function(ctx)
 		local lib = require("mare_lib")

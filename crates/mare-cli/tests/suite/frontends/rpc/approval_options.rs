@@ -47,7 +47,7 @@ end
 const ZETA: &str = r#"
 return { name = "zeta",
   config_schema = { mode = { type = "string", apply = "live", desc = "refused when no" } },
-  cordis = true, apply = function(ctx)
+  apply = function(ctx)
     ctx:on("option/apply", function(ev)
       if ev.name == "plugins.zeta.mode" and ev.value == "no" then error("zeta refuses no") end
       if ev.name == "plugins.zeta.mode" and ev.value == "leak" then
@@ -62,7 +62,7 @@ return { name = "zeta",
 const ALPHA: &str = r#"
 return { name = "alpha",
   config_schema = { extra = { type = "string", apply = "live", desc = "optional, no default" } },
-  cordis = true, apply = function() end,
+  apply = function() end,
 }
 "#;
 
@@ -76,7 +76,7 @@ return { name = "vault",
       pin = { type = "string", sensitive = true, desc = "p" } } } },
     classified = { type = "string", default = "classified-value", sensitive = true, desc = "declared sensitive" },
   },
-  cordis = true, apply = function() end,
+  apply = function() end,
 }
 "#;
 

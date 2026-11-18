@@ -406,8 +406,7 @@ async fn child_auto_review_preserves_empty_arrays_and_null_fields_end_to_end() {
             r#"
             return {
                 name = "shape-probe",
-                cordis = true,
-                inject = { "tools" },
+                                inject = { "tools" },
                 apply = function(ctx)
                     ctx.tools:register("shape_probe", {
                         description = "probe JSON shape",

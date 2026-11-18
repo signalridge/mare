@@ -10,46 +10,10 @@
 
 | | |
 |---|---|
-| `ctx:on(event, fn, opts)` |  |
-| `ctx:on_local(event, fn, opts)` | Same as `on` (legacy name: the process-local channel is gone, ck2-interface §14.12 ②; an event stays in the process by not being on the public event list). |
-| `ctx:declare_local(event)` | No-op (legacy name; see `on_local`). |
-| `ctx:once(event, fn, opts)` | `ctx:on` with `once = true` (Cordis `once`). |
-| `ctx:after(ms, fn)` | Run `fn` once after `ms`; cancelled when the plugin is disposed (Cordis `timer`). Errors are shown in the UI. |
+| `ctx:after(ms, fn)` | Run `fn` once after `ms`; cancelled when the plugin is disposed. Errors are shown in the UI. |
 | `ctx:every(ms, fn)` | Run `fn` every `ms` until it returns false or the plugin is disposed. Errors are shown in the UI (the timer keeps going). |
-| `ctx:emit(event, ...)` |  |
-| `ctx:emit_checked(event, ...)` | Emit in listener order and raise when a listener fails or times out. Uses the policy listener timeout (`timeout_ms = false` allows an interactive wait); `emit` remains best-effort. |
-| `ctx:emit_local(event, ...)` | The `*_local` names are the same dispatch as `emit` & co. (legacy; see `on_local`). |
-| `ctx:emit_checked_local(event, ...)` |  |
-| `ctx:bail_local(event, ...)` |  |
-| `ctx:waterfall_local(event, value, ...)` |  |
-| `ctx:waterfall_checked_local(event, value, ...)` |  |
-| `ctx:bail(event, ...)` |  |
-| `ctx:rewrite(event, call)` | Strict rewrite chain (`tool/rewrite`): each listener gets a copy of the call with the arguments so far and returns nil (keep) or new arguments. An error, timeout or non-table result fails the rewrite (the call is refused). |
-| `ctx:has_listeners(event)` |  |
-| `ctx:has_local_listeners(event)` |  |
-| `ctx:reload_barrier()` | Wait until no plugin reload is in progress. |
-| `ctx:profile_mark(label)` | Add a point to the /profile timeline. |
-| `ctx:slow_callbacks()` | Slow Lua callbacks (&gt; slow_callback_record_ms, default 1000ms), newest last (128 kept). |
-| `ctx:callback_timings(limit)` | Aggregated Lua callback timings exceeding slow_callback_ms (default 2ms), by (plugin, event), sorted by total_ms descending. |
-| `ctx:profile()` | Startup timeline and plugin load times. |
-| `ctx:waterfall(event, value, ...)` |  |
-| `ctx:waterfall_checked(event, value, ...)` | Like `waterfall`, but stops and raises when any listener fails instead of keeping the pre-hook value. |
-| `ctx:provide(name, impl, opts)` | Provide a service. Methods are called as impl.method(impl, caller_ctx, ...). The service contract (built in, declared by the plugin, or `opts.contract` for a new runtime service) is the interface: JSON callers reach its `both`/`remote` methods through adapters the kernel derives from it. A runtime contract must match an already declared one. |
-| `ctx:call_service(service, method, arguments, opts)` | Invoke a remote (`both`/`remote`) contract method of the selected provider with JSON arguments. Same schema, caller ownership and cancellation as RPC services.call. The inherited execution context is preserved; no grant is created. Provider/caller disposal cancels the call and closes its Lua coroutine. |
-| `ctx:inject(name)` | `inject({ names }, fn)` (Cordis): run `fn(ctx)` while the named optional services are up — a child fiber on the cordis tree, undone when one goes away or is replaced; the plugin itself does not restart. Use it for registrations into an optional service made at apply time. |
-| `ctx:service(name)` | Return the current provider without binding a caller (methods take the caller first: `view:method(caller, ...)`). For `agent`, this is a provider-specific host view: its identity is stable for that provider, its methods enforce the transaction barrier even when cached, and it is not the raw provider table. For a service with a full contract, only the provider's own code (outside work done for a peer) gets its implementation; anyone else gets a view pinned to that provider whose methods run under the contract guard, refused once the provider is withdrawn. |
-| `ctx:permitted(service, method)` | Whether the work running now (its caller: the host, or a peer connection's request) may call `service.method` under the service contract. Lets code check before it changes state. |
-| `ctx:validate(service, method, value)` | Check `value` against the result contract of `service.method` without calling it, so a provider can validate its result before committing a change. Raises `invalid_result: ...`. |
-| `ctx:provides(name)` | Whether the selected provider of `name` is the one this ctx registered. |
-| `ctx:with_service(name, fn)` | Follow a service without depending on it (Cordis `ctx.inject`): `fn(svc, scope)` runs now if the service is available, and again whenever a new provider of it starts (a reload, a shadowing override, a fallback). `svc` is the service bound to `scope`, a child ctx of this one: whatever `fn` registers through `svc` or `scope` is withdrawn when that provider goes away, before the next run, and when this ctx is disposed. This plugin is not reloaded with the provider. `fn` runs synchronously (no yielding; use `scope:spawn` for async work); an error of the first run is raised here, later ones are reported as the plugin's problem. |
-| `ctx:on_dispose(fn)` |  |
-| `ctx:effect(execute, label)` | The Cordis form of a cleanup (ck2-interface §14.5): run `execute` now; the function it returns is called when this plugin unloads (cleanups run in reverse registration order), or earlier through the returned dispose, once. |
-| `ctx:spawn(fn, ...)` |  |
-| `ctx:log(level, msg)` |  |
-| `ctx:reload(name)` |  |
-| `ctx:plugins()` |  |
-| `ctx:problems()` |  |
-| `ctx:is_builtin()` |  |
+| `ctx:spawn(fn, ...)` | Run `fn(...)` as a task of this plugin, cancelled when the plugin is disposed. |
+| `ctx:get(name)` | The service `name` as this context reads it, or nil when it is not up (Cordis `get`: for a service the definition does not inject, an optional one, §14). |
 
 ## ctx.agent
 

@@ -236,7 +236,7 @@ async fn cordis_contexts_peer_grant_is_kept_across_a_host_listener() {
         std::fs::create_dir_all(&plugins).unwrap();
         std::fs::write(
             plugins.join("peer-probe.lua"),
-            r#"return { name = "peer-probe", cordis = true, provide = { "peer-probe" }, apply = function(ctx)
+            r#"return { name = "peer-probe", provide = { "peer-probe" }, apply = function(ctx)
   local Probe = require("cordis").class("Probe", mare.Service)
   function Probe:constructor(c)
     Probe.super.constructor(self, c, 'peer-probe', { contract = { methods = {

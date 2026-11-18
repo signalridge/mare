@@ -4,7 +4,6 @@
 
 return {
 	name = "shell-mode",
-	cordis = true,
 	inject = { "tools", "task" },
 	config_schema = {
 		timeout_ms = { type = "integer", default = 600000, desc = "Timeout of a `!cmd` command." },

@@ -110,7 +110,7 @@ fn doctor_identifies_a_replacement_permission_provider_without_claiming_its_guar
     std::fs::write(config.join("init.lua"), "mare.plugin('permissions', { enabled = false })\n").unwrap();
     std::fs::write(
         plugin.join("init.lua"),
-        r#"return { name = 'custom-permissions', cordis = true, provide = { 'permissions' }, apply = function(ctx)
+        r#"return { name = 'custom-permissions', provide = { 'permissions' }, apply = function(ctx)
              local Perm = require('cordis').class('Perm', mare.Service)
              function Perm:constructor(c) Perm.super.constructor(self, c, 'permissions') end
              function Perm:preset() return 'custom' end
@@ -469,7 +469,7 @@ fn concurrent_auth_writes_from_two_processes_keep_both() {
     std::fs::create_dir_all(&plugins).unwrap();
     std::fs::write(
         plugins.join("authwriter.lua"),
-        r#"return { name = "authwriter", cordis = true, inject = { "llm" }, apply = function(ctx)
+        r#"return { name = "authwriter", inject = { "llm" }, apply = function(ctx)
              local who = mare.env("WRITER")
              if not who then return end
              for i = 1, 20 do ctx.llm:auth_set(who .. "-" .. i, { key = "k" }) end

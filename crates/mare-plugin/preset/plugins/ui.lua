@@ -11,8 +11,6 @@ return {
 	-- in the minimal plugin set (`plugins.preset = "minimal"`, SPEC §5.8.2)
 	tags = { "minimal" },
 	provide = { "ui" },
-	-- a native Cordis plugin (CK-3, §14)
-	cordis = true,
 	-- `task` gives ctx:spawn and `bus` the mare events (§14.12 ①); every other service is read
 	-- with ctx:get (optional)
 	inject = { "task", "bus" },

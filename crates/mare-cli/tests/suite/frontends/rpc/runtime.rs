@@ -179,7 +179,7 @@ fn rpc_command_run_returns_real_outcome() {
         r#"return {
     name = "cmd-outcomes",
     inject = { "commands" },
-    cordis = true, apply = function(ctx)
+    apply = function(ctx)
         if not ctx.commands then return end
         ctx.commands:register("boom", {
             run = function()
@@ -408,7 +408,7 @@ fn rpc_primary_approval_issues_human_credential_for_protected_arguments() {
     std::fs::write(
         plugins.join("rpc-hidden.lua"),
         r#"
-        return { name = "rpc-hidden", cordis = true, apply = function()
+        return { name = "rpc-hidden", apply = function()
             KEEP_RPC_SECRET = mare.projection.register("RPC_SECRET_42")
         end }
         "#,

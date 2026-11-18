@@ -4,8 +4,7 @@
 -- a one-line note says why and points at the read tool (pi file-processor, dsh file-reference).
 return {
 	name = "file-ref",
-	-- a native Cordis plugin (CK-3, §14); `policy` decides whether a referenced file may be read
-	cordis = true,
+	-- `policy` decides whether a referenced file may be read
 	inject = { "policy" },
 	config_schema = {
 		max_bytes = { type = "integer", default = 100 * 1024, desc = "Byte cap per referenced file." },

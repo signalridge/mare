@@ -1,7 +1,7 @@
 use super::*;
 
 /// Receiver plugin: takes over every inbound message and writes it to `MARE_TEST_INBOUND`.
-const CAPTURE: &str = r#"return { name = 'capture', cordis = true, apply = function(ctx)
+const CAPTURE: &str = r#"return { name = 'capture', apply = function(ctx)
   ctx:on('peer/inbound', function(m)
     local f = assert(io.open(os.getenv('MARE_TEST_INBOUND'), 'w'))
     f:write(mare.json.encode(m)); f:close(); return true
@@ -31,7 +31,7 @@ async fn native_effect_client_sends_current_session_and_closes_on_unload() {
         let plugin = plugins.join("native_peer.lua");
         std::fs::write(
             &plugin,
-            r#"return { name = 'native_peer', cordis = true, apply = function(ctx)
+            r#"return { name = 'native_peer', apply = function(ctx)
               ctx:effect(function()
                 local client, err = mare.peers.connect('native-receiver')
                 assert(client, err and err.message)
@@ -132,7 +132,7 @@ async fn native_ctx_old_signature_reports_removed_owner() {
         std::fs::create_dir_all(&plugins).unwrap();
         std::fs::write(
             plugins.join("native_legacy.lua"),
-            r#"return { name = 'native_legacy', cordis = true, apply = function(ctx)
+            r#"return { name = 'native_legacy', apply = function(ctx)
               mare._native_legacy = function()
                 local ok, err = pcall(mare.peers.connect, ctx, 'unused')
                 return ok, tostring(err)

@@ -22,7 +22,7 @@ use crate::common::*;
 use serde_json::{Value, json};
 
 const OWN: &str = r#"
-return { name = "own", cordis = true,
+return { name = "own",
   config_schema = {
     flag = { type = "boolean", default = true, apply = "live", desc = "a switch" },
     num = { type = "integer", apply = "live", desc = "no default" },
@@ -76,7 +76,7 @@ return { name = "own", cordis = true,
 "#;
 
 const SECOND: &str = r#"
-return { name = "second", cordis = true,
+return { name = "second",
   config_schema = { opt = { type = "string", apply = "live", desc = "the second plugin's option" } },
   apply = function(ctx)
     -- plugins have their own globals; the `mare` table is shared with the test
@@ -705,7 +705,7 @@ async fn h_runtime_write_triggering_reload_failure_reports_error_without_rolling
         std::fs::create_dir_all(env.config_dir().join("plugins")).unwrap();
         std::fs::write(
             env.config_dir().join("plugins/coldplug.lua"),
-            r#"return { name = "coldplug", cordis = true,
+            r#"return { name = "coldplug",
                 config_schema = {
                     mode = { type = "string", default = "ok", desc = "mode" },
                 },

@@ -61,7 +61,7 @@ function mare.spill.read_bytes(session_id, handle, opts) end
 --- Maintenance freezes its originating policy and optional cancellation token; it never
 --- reads a later wider global policy. Supply the operation token when constructing inside
 --- cancelable work; an available execution-context cancel token is inherited by default.
---- Reads never start maintenance. Call dispose from the owning context's on_dispose;
+--- Reads never start maintenance. Call dispose from the owning context's ctx:effect cleanup;
 --- cached methods then reject calls.
 --- Reconstructing the same root permits reading its surviving session-owned handles.
 ---@async

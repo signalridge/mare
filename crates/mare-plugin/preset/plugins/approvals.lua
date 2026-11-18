@@ -1,7 +1,6 @@
 -- Independent approval policy. Sandbox policy still determines what requires approval.
 return {
 	name = "approvals",
-	cordis = true,
 	-- in the minimal plugin set (`plugins.preset = "minimal"`, SPEC §5.8.2)
 	tags = { "minimal" },
 	provide = { "approvals" },
@@ -553,8 +552,7 @@ return {
 		})
 		-- Untrusted is conservative: only declared read operations bypass an extra ask.
 		-- Explicit deny votes elsewhere still win; no tool/provider names are special.
-		-- mare.Ctx still types `policy` as the transition layer's method
-		local policy_svc = ctx.policy --[[@as mare.PolicyService]]
+		local policy_svc = ctx.policy
 		policy_svc:voter("tool/before", function(_, info)
 			if
 				(review_required or policy == "untrusted" or inherited_untrusted)

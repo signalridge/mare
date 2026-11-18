@@ -97,7 +97,7 @@ async fn web_registry_selects_at_execution_and_revokes_inflight_calls() {
         std::fs::write(
             dir.join("init.lua"),
             r#"return {
- name="web-probe",cordis=true, inject={"web","tools"}, apply=function(ctx)
+ name="web-probe",inject={"web","tools"}, apply=function(ctx)
   ctx:on("doctor",function(checks)
    local function check()
     assert(ctx.web:selection("fetch").reason=="unavailable")
@@ -166,7 +166,7 @@ async fn web_configured_selection_and_backend_reload_are_explicit() {
         std::fs::write(
             dir.join("init.lua"),
             r#"return {
- name="web-choice",cordis=true,inject={"web"},apply=function(ctx)
+ name="web-choice",inject={"web"},apply=function(ctx)
   assert(ctx.web:selection("fetch").reason=="configured_missing")
   local ready=false
   ctx.web:register_fetch({id="chosen",available=function() return ready end,fetch=function() return {content="chosen"} end})

@@ -9,7 +9,7 @@ use crate::common::*;
 use serde_json::{Value, json};
 
 const PROBE: &str = r#"
-return { name = "probe", cordis = true,
+return { name = "probe",
   config_schema = {
     count = { type = "integer", default = 1, min = 0, max = 10, desc = "how many" },
     mode = { type = "enum", choices = { "fast", "deep" }, default = "fast", desc = "how" },
@@ -339,7 +339,7 @@ async fn sources_are_recorded_leaf_by_leaf_in_every_layer() {
 }
 
 const LIVE: &str = r#"
-return { name = "live", cordis = true,
+return { name = "live",
   config_schema = {
     rate = { type = "integer", default = 1, min = 1, apply = "next_op", desc = "read on every use" },
     boot = { type = "string", default = "a", desc = "read once at apply" },
@@ -415,7 +415,7 @@ async fn a_definition_with_the_old_config_fields_is_refused() {
         std::fs::create_dir_all(env.config_dir().join("plugins")).unwrap();
         std::fs::write(
             env.config_dir().join("plugins/old.lua"),
-            "return { name = 'old', cordis = true, config = { n = 1 }, config_types = { m = 'string' }, apply = function() mare.g.old_ran = true end }",
+            "return { name = 'old', config = { n = 1 }, config_types = { m = 'string' }, apply = function() mare.g.old_ran = true end }",
         )
         .unwrap();
         let opts = env.host().user_plugins().no_session().opts;
@@ -429,7 +429,7 @@ async fn a_definition_with_the_old_config_fields_is_refused() {
 }
 
 const GUARD: &str = r#"
-return { name = "guard", cordis = true,
+return { name = "guard",
   config_schema = {
     policy = { type = "union", default = "ask", apply = "live", desc = "a word or a granular table",
       variants = {
@@ -770,7 +770,7 @@ async fn numeric_enum_choices_are_accepted_and_invalid_values_rejected() {
         std::fs::create_dir_all(env.config_dir().join("plugins")).unwrap();
         std::fs::write(
             env.config_dir().join("plugins/numenum.lua"),
-            r#"return { name = "numenum", cordis = true,
+            r#"return { name = "numenum",
                 config_schema = {
                     scale = { type = "enum", choices = { 1, 2 }, default = 1, desc = "scale" },
                 },

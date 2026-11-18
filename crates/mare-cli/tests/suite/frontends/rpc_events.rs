@@ -81,7 +81,7 @@ fn rpc_invalid_builtin_event_fails_the_stream() {
     std::fs::create_dir_all(&plugins).unwrap();
     std::fs::write(
         plugins.join("bad_event.lua"),
-        r#"return {name="bad_event", cordis = true, inject = { "bus" }, apply=function(ctx)
+        r#"return {name="bad_event", inject = { "bus" }, apply=function(ctx)
         ctx:on("request/prepare", function() ctx:emit("agent/start", {text="missing turn id"}) end)
     end}"#,
     )
@@ -120,7 +120,7 @@ fn headless_invalid_builtin_event_reports_failure() {
     std::fs::create_dir_all(&plugins).unwrap();
     std::fs::write(
         plugins.join("bad_event.lua"),
-        r#"return {name="bad_event", cordis = true, inject = { "bus" }, apply=function(ctx)
+        r#"return {name="bad_event", inject = { "bus" }, apply=function(ctx)
         ctx:on("request/prepare", function() ctx:emit("agent/start", {text="missing turn id"}) end)
     end}"#,
     )
@@ -155,7 +155,7 @@ fn headless_plugin_events_cannot_impersonate_lifecycle_records() {
         std::fs::write(
             plugins.join("collision.lua"),
             format!(
-                r#"return {{name="collision", cordis = true, inject = {{ "bus" }}, apply=function(ctx)
+                r#"return {{name="collision", inject = {{ "bus" }}, apply=function(ctx)
                   ctx:on("request/prepare", function()
                     ctx.bus:emit("example/event", {{ value = "kept" }})
                     ctx.bus:emit("{name}", {{ value = "impostor" }})

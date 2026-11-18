@@ -12,7 +12,7 @@ fn write_plugin(home: &std::path::Path, name: &str, src: &str) {
 }
 
 /// A native plugin; the test calls `ctx.bus` through it (`mare._nat_bus(mode, ...)`).
-const NATIVE: &str = r#"return { name = "nat", cordis = true, inject = { "bus" }, apply = function(ctx)
+const NATIVE: &str = r#"return { name = "nat", inject = { "bus" }, apply = function(ctx)
   mare._nat_bus = function(mode, ...) return ctx.bus[mode](ctx.bus, ...) end
   -- around form: passes its value on
   ctx:on("probe/wf", function(v, next) return next(v .. "N") end)
@@ -28,7 +28,7 @@ fn a_native_bus_emit_of_a_public_event_reaches_the_rpc_client() {
     write_plugin(
         &home,
         "nat",
-        r#"return { name = "nat", cordis = true, inject = { "bus" }, apply = function(ctx)
+        r#"return { name = "nat", inject = { "bus" }, apply = function(ctx)
   -- agent/start comes from the (legacy) agent through the bus to this native listener
   ctx:on("agent/start", function()
     ctx.bus:emit("agent/notice", { level = "info", text = "from the native bus" })
@@ -270,7 +270,7 @@ async fn a_full_stream_listener_gets_events_nobody_listens_to_by_name() {
         write_plugin(
             env.home.path(),
             "stream",
-            r#"return { name = "stream", cordis = true, apply = function(ctx)
+            r#"return { name = "stream", apply = function(ctx)
   mare._seen = {}
   ctx:on("internal/dispatch", function(_, name)
     if name:sub(1, 6) == "probe/" then mare._seen[#mare._seen + 1] = name end
@@ -301,7 +301,7 @@ async fn the_bus_service_shows_plugins_only_its_emit_methods() {
         write_plugin(
             env.home.path(),
             "peek",
-            r#"return { name = "peek", cordis = true, inject = { "bus" }, apply = function(ctx)
+            r#"return { name = "peek", inject = { "bus" }, apply = function(ctx)
   mare._peek = { quiet = type(ctx.bus.quiet), dispatch = type(ctx.bus.dispatch), emit = ctx.bus.emit ~= nil }
 end }"#,
         );

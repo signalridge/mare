@@ -334,7 +334,7 @@ fn c11_get_model_by_ref_over_real_rpc() {
     std::fs::write(
         home.path().join("config/plugins/probe.lua"),
         r#"
-        return { name = "probe", cordis = true, inject = { "llm" }, apply = function(ctx)
+        return { name = "probe", inject = { "llm" }, apply = function(ctx)
             ctx.llm:register_provider({
                 name = "probe", no_key = true,
                 models = {

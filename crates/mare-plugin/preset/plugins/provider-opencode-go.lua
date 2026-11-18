@@ -13,8 +13,7 @@
 
 return {
 	name = "provider-opencode-go",
-	-- a native Cordis plugin (CK-3, §14): it registers on the llm service and answers `doctor`
-	cordis = true,
+	-- it registers on the llm service and answers `doctor`
 	inject = { "llm" },
 	-- a provider: the minimal profile keeps it (SPEC §3.5.1)
 	tags = { "provider" },

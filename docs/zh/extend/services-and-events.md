@@ -153,7 +153,7 @@ ctx:get("policy"):voter("tool/before", function(call, info)
 end)
 ```
 
-原生插件（`cordis = true`）像上面这样用 policy 服务的 `voter` 投票；决定点上的监听者（`ctx:on`）不是投票者。只有 legacy 插件在 legacy 层删除之前还靠监听投票。在 `init.lua` 中对应的是 `mare.policy.voter(point, fn, opts)`。
+插件像上面这样用 policy 服务的 `voter` 投票；决定点上的监听者（`ctx:on`）不是投票者。在 `init.lua` 中对应的是 `mare.policy.voter(point, fn, opts)`。
 
 重写发生得更早，在 `tool/rewrite` 链中。每个监听器收到带有当前参数的调用副本，并返回 `nil` 或新的参数表。错误、超时或非表的结果会使重写失败，调用被拒绝。
 

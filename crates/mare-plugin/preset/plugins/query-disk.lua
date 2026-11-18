@@ -4,8 +4,7 @@ return {
 	name = "query-disk",
 	-- started after the first frame (SPEC 3.2.1 deferred startup): neither it nor the first request needs it
 	startup = "deferred",
-	-- a native Cordis plugin (CK-3, §14); the session service is followed below
-	cordis = true,
+	-- the session service is followed below
 	inject = { "query" },
 	apply = function(ctx)
 		local function source(execute)

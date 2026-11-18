@@ -70,7 +70,6 @@ return {
 	name = "context",
 	-- in the minimal plugin set (`plugins.preset = "minimal"`, SPEC §5.8.2)
 	tags = { "minimal" },
-	cordis = true,
 	inject = { "bus", "task" },
 	provide = { "context" },
 	config_schema = {

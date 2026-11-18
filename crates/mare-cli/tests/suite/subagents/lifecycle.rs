@@ -108,7 +108,7 @@ async fn killed_child_host_leaves_no_false_tool_recovery_evidence() {
             std::fs::write(
                 home.join("config/plugins/crash-probe.lua"),
                 r#"
-              return {name="crash-probe", cordis=true, inject={"tools"}, apply=function(ctx)
+              return {name="crash-probe", inject={"tools"}, apply=function(ctx)
                 if mare.mode == "child" then
                   ctx.tools:register("crash_probe", {description="crash probe", side_effect="write",
                     idempotent=false, parameters={type="object", properties={}}, execute=function()
@@ -274,7 +274,7 @@ async fn shutdown_drains_real_grandchildren_and_child_config_cannot_raise_depth(
         std::fs::write(
             pdir.join("tree-probe.lua"),
             r#"
-          return {name="tree-probe", cordis=true, apply=function(ctx)
+          return {name="tree-probe", apply=function(ctx)
             if mare.mode ~= "child" then return end
             local depth = mare.config.probe_depth or 1
             ctx:on("agent/start", function()

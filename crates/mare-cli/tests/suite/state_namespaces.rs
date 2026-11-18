@@ -5,7 +5,7 @@ use std::io::BufReader;
 use std::process::Stdio;
 
 const PROBE: &str = r#"
-return {name='namespace-probe', cordis = true,inject={'tools'},apply=function(ctx)
+return {name='namespace-probe',inject={'tools'},apply=function(ctx)
     ctx.tools:register('namespace_probe',{description='Check durable namespace state',side_effect='write',idempotent=false,
         parameters={type='object',properties={}},execute=function()
             local namespace=mare.agent_id and 'child.probe' or 'headless.probe'
@@ -98,7 +98,7 @@ async fn namespace_owner_plugin_unload_cancels_a_waiting_write() {
         std::fs::write(
             plugins.join("pending-state.lua"),
             r#"
-            return {name='pending-state', cordis = true,inject={'task'},apply=function(ctx)
+            return {name='pending-state',inject={'task'},apply=function(ctx)
                 local waiting=false
                 ctx:on('namespace-test-waiting',function() return waiting end)
                 ctx.task:spawn(function()

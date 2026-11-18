@@ -17,7 +17,7 @@ local KernelPrims = {}
 function KernelPrims.handler_failed(plugin, what, err) end
 
 --- Drop plugin `name`'s modules from `package.loaded`; the next `require` reads their files
---- again. The transition layer calls it when a plugin's fiber unloads.
+--- again. The plugin component (mare_kernel/component.lua) calls it when a plugin's fiber unloads.
 ---@param name string
 function KernelPrims.unload_modules(name) end
 
@@ -28,8 +28,8 @@ function KernelPrims.unload_modules(name) end
 function KernelPrims.mark_active(name, owner) end
 
 --- The `task` service (`mare_kernel.plugins.task`): tasks owned by the caller's fiber, aborted
---- when it unloads. Mixed into contexts as `ctx:after`, `ctx:every`, `ctx:spawn`; a component
---- reads them through its inject (the transition layer injects `task` into every plugin).
+--- when it unloads. Mixed into contexts as `ctx:after`, `ctx:every`, `ctx:spawn`; a plugin reads
+--- them through its inject (`inject = { "task" }`).
 ---@class mare.host.Task
 local Task = {}
 

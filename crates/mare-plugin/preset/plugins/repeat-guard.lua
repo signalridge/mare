@@ -28,8 +28,7 @@ end
 
 return {
 	name = "repeat-guard",
-	-- a native Cordis plugin (CK-3, §14); `bus` for its documented mare event (§14.12 ①)
-	cordis = true,
+	-- `bus` for its documented mare event (§14.12 ①)
 	inject = { "agent", "bus" },
 	config_schema = {
 		thresholds = {

@@ -171,7 +171,7 @@ fn runtime_rejects_invalid_tool_result_payloads_in_headless_and_rpc() {
         std::fs::write(
             plugins.join("bad_tool_result.lua"),
             format!(
-                r#"return {{name="bad_tool_result", cordis = true, inject={{"bus"}}, apply=function(ctx)
+                r#"return {{name="bad_tool_result", inject={{"bus"}}, apply=function(ctx)
                 ctx:on("request/prepare", function() ctx.bus:emit("agent/tool-result", {lua_payload}) end)
             end}}"#
             ),

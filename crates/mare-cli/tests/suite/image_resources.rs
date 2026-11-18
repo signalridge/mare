@@ -91,7 +91,7 @@ async fn output_resource_pressure_evicts_and_rematerializes_without_history_byte
         std::fs::create_dir_all(&plugins).unwrap();
         std::fs::write(
             plugins.join("test-output.lua"),
-            r#"return { name = "test-output", cordis = true, provide = { "output" }, apply = function(ctx)
+            r#"return { name = "test-output", provide = { "output" }, apply = function(ctx)
   -- a lightweight output reader so artifact_image exercises its output resolver
   require("mare_lib").service(ctx, "output", {
     register = function() return function() end end,

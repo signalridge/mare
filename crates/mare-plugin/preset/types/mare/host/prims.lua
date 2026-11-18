@@ -27,18 +27,10 @@ function Owners.current() end
 ---@return ...
 function Owners.enter(id, fn, ...) end
 
---- The kernel's event dispatch, used by the transition layer until the event alignment (CK-E).
+--- The kernel's event dispatch, the bus host plugin's way into Rust (mare_kernel/plugins/bus.lua).
 ---@class mare.host.Events
 local Events = {}
---- Listen for `owner`; opts as the old `ctx:on` (priority, timeout_ms, slot, once) plus `local`.
----@param owner integer
----@param event string
----@param fn function
----@param opts? {priority?: integer, timeout_ms?: integer|false, slot?: string, once?: boolean, local?: boolean}
----@return fun() unsubscribe
-function Events.on(owner, event, fn, opts) end
---- Dispatch in one of the old modes (emit, emit_local, emit_checked[_local], bail[_local], policy,
---- policy_with (options first), rewrite, waterfall[_local], waterfall_checked[_local]; the
+--- Dispatch in one of the bus's modes (emit, emit_checked, bail, waterfall, waterfall_checked; the
 --- waterfall forms take the value first). The emitter is `emitter()`, never an argument.
 ---@async
 ---@param mode string
@@ -48,10 +40,6 @@ function Events.dispatch(mode, event, ...) end
 --- The owner id the running work acts for, or "host" (Rust, root).
 ---@return integer|"host"
 function Events.emitter() end
----@param event string
----@param local_only? boolean
----@return boolean
-function Events.has_listeners(event, local_only) end
 ---@return integer
 function Events.policy_epoch() end
 

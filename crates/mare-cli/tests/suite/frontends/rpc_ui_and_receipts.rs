@@ -7,7 +7,7 @@ fn rpc_c9_ui_forwarding_select_callbacks_editor_widgets_and_questions() {
     std::fs::create_dir_all(&plugins).unwrap();
     std::fs::write(
         plugins.join("c9_ui_probe.lua"),
-        r#"return { name = "c9-ui-probe", inject = { "commands", "ui" }, cordis = true, apply = function(ctx)
+        r#"return { name = "c9-ui-probe", inject = { "commands", "ui" }, apply = function(ctx)
       ctx.commands:register("c9-select", { run = function()
         local idx, tab, key, filter = ctx.ui:select({
           title = "Pick",
@@ -213,7 +213,7 @@ fn rpc_native_human_receipts_authorize_protected_root_and_child_calls() {
     std::fs::write(
         plugins.join("protected-fixture.lua"),
         r#"
-        return {name="protected-fixture",inject={"tools","policy"},cordis = true, apply=function(ctx)
+        return {name="protected-fixture",inject={"tools","policy"},apply=function(ctx)
             local secret="HIDDEN_PROTECTED_TEXT_71"
             local lease=mare.projection.register(secret)
             ctx:effect(function() return function() lease:close() end end)

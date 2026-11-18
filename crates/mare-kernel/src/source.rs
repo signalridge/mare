@@ -92,7 +92,6 @@ pub struct PluginDef {
     /// the plugin's isolated environment; modules it `require`s from its `lua/` dir run in it
     pub env: Table,
     pub inject: Vec<String>,
-    pub optional: Vec<String>,
     /// Service contracts declared by this definition, independently of provide/apply.
     pub contracts: BTreeMap<String, ServiceContract>,
     pub provide: Vec<String>,

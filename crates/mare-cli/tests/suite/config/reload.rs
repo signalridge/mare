@@ -184,11 +184,8 @@ async fn config_reload_reports_apply_failure_and_retries_without_another_config_
         let mut env = TestEnv::new().await;
         let h = setup(&mut env).await;
         let plugin = env.config_dir().join("plugins/probe2/init.lua");
-        std::fs::write(
-            &plugin,
-            r#"return { name = "probe2", cordis = true, apply = function() error("apply sentinel") end }"#,
-        )
-        .unwrap();
+        std::fs::write(&plugin, r#"return { name = "probe2", apply = function() error("apply sentinel") end }"#)
+            .unwrap();
         std::fs::write(env.config_dir().join("init.lua"), USER_INIT.replace("n = 1,", "n = 2,")).unwrap();
         let failed = h.reload_config().await.unwrap();
         assert!(failed["failures"].to_string().contains("apply sentinel"), "{failed}");
@@ -211,7 +208,7 @@ async fn cancelled_plugin_reload_retries_all_changed_plugins() {
         let plugin = env.config_dir().join("plugins/probe/init.lua");
         std::fs::write(
             &plugin,
-            r#"return { name = "probe", cordis = true, apply = function() mare._reload_started = true; mare.task.sleep(600000) end }"#,
+            r#"return { name = "probe", apply = function() mare._reload_started = true; mare.task.sleep(600000) end }"#,
         )
         .unwrap();
         std::fs::write(
@@ -241,11 +238,8 @@ async fn full_reload_with_an_optional_apply_failure_keeps_requests_running() {
         let mut env = TestEnv::new().await;
         let h = setup(&mut env).await;
         let plugin = env.config_dir().join("plugins/probe2/init.lua");
-        std::fs::write(
-            &plugin,
-            r#"return { name = "probe2", cordis = true, apply = function() error("full reload sentinel") end }"#,
-        )
-        .unwrap();
+        std::fs::write(&plugin, r#"return { name = "probe2", apply = function() error("full reload sentinel") end }"#)
+            .unwrap();
         let failed = h.reload_all().await.unwrap();
         assert!(failed["notices"].to_string().contains("full reload sentinel"), "{failed}");
         // probe2 is optional and back on its previous definition: nothing is blocked
@@ -287,11 +281,8 @@ async fn full_reload_with_missing_package_blocks_until_full_retry_succeeds() {
         assert_eq!(decision, "deny");
         assert!(reason.contains("full reload is incomplete"), "{reason}");
         std::fs::create_dir_all(missing.join("plugins")).unwrap();
-        std::fs::write(
-            missing.join("plugins/available.lua"),
-            "return {name='available', cordis = true, apply=function() end}",
-        )
-        .unwrap();
+        std::fs::write(missing.join("plugins/available.lua"), "return {name='available', apply=function() end}")
+            .unwrap();
         h.reload_all().await.unwrap();
         assert_eq!(
             eval::<String>(&h, "return C.cordis:get('policy'):decide('request/ready', {}).decision").await,
@@ -424,7 +415,7 @@ async fn reject_then_fix_greeting(on_invalid: Option<&str>) -> (Option<String>, 
     std::fs::create_dir_all(env.config_dir().join("plugins")).unwrap();
     let on_invalid_field = on_invalid.map(|v| format!(", on_invalid = {v:?}")).unwrap_or_default();
     let plugin = format!(
-        r#"return {{ name = "cfg", cordis = true, config_schema = {{ greeting = {{ type = "string", default = "default", desc = "a greeting"{on_invalid_field} }} }},
+        r#"return {{ name = "cfg", config_schema = {{ greeting = {{ type = "string", default = "default", desc = "a greeting"{on_invalid_field} }} }},
   apply = function(_ctx, cfg)
     mare._cfg_applied = (mare._cfg_applied or 0) + 1
     mare._greeting = cfg.greeting

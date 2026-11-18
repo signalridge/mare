@@ -273,7 +273,7 @@ fn process_config(home: &std::path::Path) {
     std::fs::write(
         plugins.join("switch-trace.lua"),
         r#"
-        return { name = "switch-trace", inject = { "llm" }, cordis = true, apply = function(ctx)
+        return { name = "switch-trace", inject = { "llm" }, apply = function(ctx)
             local models = {}
             local provider = ctx.llm:provider("faux")
             local stream = provider.stream
@@ -434,7 +434,7 @@ async fn child_fork_to_a_smaller_model_passes_admission_before_its_first_request
             let plugins = env.config_dir().join("plugins");
             std::fs::create_dir_all(&plugins).unwrap();
             std::fs::write(plugins.join("child-switch-trace.lua"), r#"
-                return { name = "child-switch-trace", inject = { "llm", "bus" }, cordis = true, apply = function(ctx)
+                return { name = "child-switch-trace", inject = { "llm", "bus" }, apply = function(ctx)
                     local provider = ctx.llm:provider("faux")
                     local stream = provider.stream
                     provider.stream = function(req, sink)
@@ -882,7 +882,7 @@ fn rpc_model_switch_hides_a_compaction_stage_exception() {
     process_config(home.path());
     std::fs::write(
         home.path().join("config/plugins/crash-stage.lua"),
-        r#"return { name = "crash-stage", inject = { "compact" }, cordis = true, apply = function(ctx)
+        r#"return { name = "crash-stage", inject = { "compact" }, apply = function(ctx)
              for _, name in ipairs({ "prune", "offload", "remote", "local" }) do
                ctx.compact:register_stage(name, function() error("stage crashed s3cret") end)
              end

@@ -682,6 +682,7 @@ def self_test(base_dir: Path | None = None) -> None:
     self_test_ast_grep_failures()
     self_test_scanner_entry_points()
     self_test_public_events(base_dir)
+    self_test_legacy_api(base_dir)
     with isolated_temp_dir("mare-public-api-test-", base_dir=base_dir) as directory:
         workspace = Path(directory) / "workspace"
         workspace_at(workspace)
@@ -695,10 +696,10 @@ def self_test(base_dir: Path | None = None) -> None:
             "---@type mare.PluginDef",  # 7: ok
             'local plugin = {name="probe",apply=function(ctx)',  # 8: ok
             "  ctx.agent:not_in_contract()",  # 9: undefined-field
-            '  local a = ctx:inject("agent"); if a then a:queued(); a:not_in_contract() end',  # 10: undefined-field
-            '  local s = ctx:inject("session"); if s then s:append_prune({}); s:not_in_contract() end',  # 11: undefined-field
-            '  local u = ctx:inject("undeclared"); if u then u:secret() end',  # 12: undefined-field
-            '  local dyn = tostring(1); local d = ctx:inject(dyn); if d then d:secret() end',  # 13: undefined-field
+            '  local a = ctx:get("agent"); if a then a:queued(); a:not_in_contract() end',  # 10: undefined-field
+            '  local s = ctx:get("session"); if s then s:append_prune({}); s:not_in_contract() end',  # 11: undefined-field
+            '  local u = ctx:get("undeclared"); if u then u:secret() end',  # 12: undefined-field
+            '  local dyn = tostring(1); local d = ctx:get(dyn); if d then d:secret() end',  # 13: undefined-field
             "end}",  # 14: ok
             'local own_module = require("probe.private"); own_module.ok(); own_module.missing()',  # 15: undefined-field
             "local public_module = require [[mare_lib]]; local _, _ = public_module.parse_args('{}'); public_module.undeclared()",  # 16: undefined-field
@@ -1068,8 +1069,8 @@ def string_literal(text: str) -> str | None:
 
 
 def public_event_violations(files: list[Path], public: set[str]) -> list[str]:
-    """ck2-interface §14.12 ①: a native plugin (`cordis = true`) emits a public mare event through
-    `ctx.bus` (the Rust entry: taps, blocked turns, the record), never with a bare cordis dispatch.
+    """ck2-interface §14.12 ①: a plugin emits a public mare event through `ctx.bus` (the Rust entry:
+    taps, blocked turns, the record), never with a bare cordis dispatch.
     Method calls are read with ast-grep (comments, quote styles and line breaks are the parser's)."""
     if not files:
         return []
@@ -1121,6 +1122,89 @@ def public_event_violations(files: list[Path], public: set[str]) -> list[str]:
     return [message for _, message in sorted(errors)]
 
 
+# CK-3 legacy removal: the transition layer and the old Ctx are gone; plugins (and the plugins the
+# tests write) use the cordis ctx. Names only the old Ctx had, called on a ctx-like receiver; the
+# old single-name `inject("x")`; the `cordis = true` switch; a numeric `priority` on `:on`.
+LEGACY_CTX_NAMES = [
+    "on_dispose", "with_service", "emit_local", "emit_checked", "emit_checked_local", "bail_local",
+    "waterfall_local", "waterfall_checked", "waterfall_checked_local", "policy", "policy_with",
+    "rewrite", "on_local", "declare_local", "has_listeners", "has_local_listeners", "policy_epoch",
+    "service", "provides", "permitted", "validate", "log", "reload", "reload_barrier", "plugins",
+    "problems", "is_builtin", "profile", "profile_mark", "slow_callbacks", "callback_timings",
+    "call_service",
+]
+LEGACY_RECEIVER = r"(?:\bctx|\bcaller|\bscope|\bowner|\bc|\bsub|self\.ctx|D\.ctx)"
+LEGACY_PATTERNS = [
+    (
+        re.compile(
+            LEGACY_RECEIVER
+            + r"\s*:\s*("
+            + "|".join(sorted(LEGACY_CTX_NAMES, key=len, reverse=True))
+            + r")\s*\("
+        ),
+        "the old Ctx's `{0}` (the cordis ctx has none)",
+    ),
+    (re.compile(LEGACY_RECEIVER + r"\s*:\s*inject\s*\(\s*[\"']"), "the old single-name `inject(\"x\")`"),
+    (re.compile(r"\bcordis\s*=\s*true\b"), "the removed `cordis = true` switch"),
+    (re.compile(r":on\s*\([^)]*\bpriority\s*="), "a numeric `priority` (listeners run in registration order)"),
+]
+LEGACY_SCAN = [
+    ("crates/mare-plugin/preset/plugins", ".lua"),
+    ("crates/mare-plugin/preset/tests", ".lua"),
+    ("crates/mare-kernel/lua-specs", ".lua"),
+    ("crates/mare-cli/tests", ".rs"),
+]
+
+
+def legacy_api_violations(files: list[Path]) -> list[str]:
+    """Every use of an API the CK-3 legacy removal took away (it replaces legacy-usage.py's count:
+    the count is 0 and must stay 0)."""
+    errors = []
+    for path in files:
+        for number, line in enumerate(path.read_text().splitlines(), 1):
+            stripped = line.lstrip()
+            if stripped.startswith("--") or stripped.startswith("//"):
+                continue
+            for pattern, what in LEGACY_PATTERNS:
+                for match in pattern.finditer(line):
+                    errors.append(
+                        f"{path.relative_to(ROOT)}:{number}:{match.start() + 1}: legacy-api: "
+                        f"{what.format(*match.groups())}"
+                    )
+    return errors
+
+
+def legacy_api_files() -> list[Path]:
+    files = []
+    for directory, suffix in LEGACY_SCAN:
+        files += sorted((ROOT / directory).rglob(f"*{suffix}"))
+    return files
+
+
+def self_test_legacy_api(base_dir: Path | None = None) -> None:
+    with isolated_temp_dir("mare-legacy-api-test-", base_dir=base_dir) as directory:
+        probe = Path(directory) / "probe.lua"
+        probe.write_text(
+            "ctx:on_local('x', f)\n"  # 1: legacy
+            "ctx:on('x', f)\n"  # 2: ok
+            "local a = ctx:inject('agent')\n"  # 3: legacy
+            "ctx:inject({ 'agent' }, function(sub) end)\n"  # 4: ok
+            "return { name = 'p', cordis = true }\n"  # 5: legacy
+            "ctx:on('x', f, { priority = 5 })\n"  # 6: legacy
+            "-- ctx:with_service('x', f)\n"  # 7: ok (comment)
+            "ctx.bus:emit_checked('x')\n"  # 8: ok (the bus)
+            "sub:service('agent')\n"  # 9: legacy
+            "query:register('p', { priority = 5 })\n"  # 10: ok (not :on)
+        )
+        global ROOT
+        saved, ROOT = ROOT, Path(directory)
+        try:
+            lines = [error.split(":")[1] for error in legacy_api_violations([probe])]
+        finally:
+            ROOT = saved
+        assert lines == ["1", "3", "5", "6", "9"], lines
+
+
 def audit(name: str, base_dir: Path | None = None) -> int:
     entry = PRESET / "plugins" / f"{name}.lua"
     if not entry.is_file():
@@ -1152,15 +1236,14 @@ def audit(name: str, base_dir: Path | None = None) -> int:
         imports = module_violations(workspace, name)
         reports = diagnose(workspace)
         count = len(imports)
-        if re.search(r"(?m)^\s*cordis\s*=\s*true\b", entry.read_text()):
-            files = [entry]
-            if modules.is_dir():
-                files += sorted(modules.rglob("*.lua"))
-            if single_module.is_file():
-                files.append(single_module)
-            for error in public_event_violations(files, public_events()):
-                print(error)
-                count += 1
+        files = [entry]
+        if modules.is_dir():
+            files += sorted(modules.rglob("*.lua"))
+        if single_module.is_file():
+            files.append(single_module)
+        for error in public_event_violations(files, public_events()):
+            print(error)
+            count += 1
         for error in imports:
             relative = error["file"]
             line = error["line"] - int(
@@ -1262,6 +1345,9 @@ def main() -> int:
         if not args.plugin:
             spec_count = audit_specs(base_dir=run_dir)
             count += spec_count
+            for error in legacy_api_violations(legacy_api_files()):
+                print(error)
+                count += 1
         print(f"public Lua API: {count} diagnostics across {len(names)} builtin(s) and preset/tests")
         return int(count != 0)
 

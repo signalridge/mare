@@ -225,7 +225,7 @@ function mare.status.hook(def) end
 
 -- tool/approval-result public: mare.ApprovalAudit (closed call{id,name}, decision/source,
 -- outcome?, scope?, child_approval_id?). It never carries execution arguments or free-form text.
--- The same-name on_local channel is the full in-process bookkeeping result; use on_local for
--- permissions, amendments and child origin. It is never delivered to frontend taps or RPC hooks.
+-- The full in-process bookkeeping result (permissions, amendments, child origin) is the separate
+-- `pipeline/approval-decided`, not a public event: frontend taps and RPC hooks never get it.
 -- agent/tool-start public uses the original model call; its full rewritten started call is local.
 -- Policy dispatch taps carry only {dispatch="policy"}; authorized policy hooks retain full inputs.

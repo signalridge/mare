@@ -9,10 +9,9 @@ return {
 	-- started after the first frame (SPEC 3.2.1 deferred startup): neither it nor the first request needs it
 	startup = "deferred",
 	provide = { "update-check" },
-	-- a native Cordis plugin (CK-3, §14): `task` gives ctx:spawn, `bus` the mare event. A
+	-- `task` gives ctx:spawn, `bus` the mare event. A
 	-- deferred start sees ui/ready through the sticky replay; a reload does not check again (the
 	-- check is once per interval anyway)
-	cordis = true,
 	inject = { "task", "bus" },
 	config_schema = {
 		enabled = { type = "boolean", default = true, desc = "Check for a newer release." },

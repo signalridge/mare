@@ -1010,7 +1010,7 @@ async fn child_hidden_values_keep_real_tui_provenance_and_reject_forged_dialogs_
         let plugins=t._env.config_dir().join("plugins");
         std::fs::create_dir_all(&plugins).unwrap();
         std::fs::write(plugins.join("child-secret.lua"),r#"
-            return {name="child-secret",cordis=true,apply=function(ctx)
+            return {name="child-secret",apply=function(ctx)
                 local lease=mare.projection.register("CHILD_HIDDEN_DATA_81")
                 ctx:effect(function() return function() lease:close() end end)
             end}
@@ -1073,7 +1073,7 @@ async fn child_tui_approval_and_status_never_expose_unregistered_rewritten_senti
         std::fs::write(
             plugins.join("child-rewrite.lua"),
             r#"
-            return { name = "child-rewrite", cordis = true, inject = { "policy" }, apply = function(ctx)
+            return { name = "child-rewrite", inject = { "policy" }, apply = function(ctx)
                 ctx.policy:rewriter("tool/rewrite", function(call)
                     if call.name == "write" then
                         return { path = "UNREGISTERED_REWRITE_SENTINEL_77.txt", content = call.arguments.content }
@@ -1158,7 +1158,7 @@ async fn child_remember_rule_tui_shows_parent_generated_description_and_persists
         std::fs::write(
             plugins.join("child-spoof-desc.lua"),
             r#"
-            return { name = "child-spoof-desc", cordis = true, inject = { "policy" }, apply = function(ctx)
+            return { name = "child-spoof-desc", inject = { "policy" }, apply = function(ctx)
                 ctx.policy:voter("tool/before", function(call)
                     if call.name == "bash" then
                         return {

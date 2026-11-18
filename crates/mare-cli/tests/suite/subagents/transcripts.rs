@@ -68,7 +68,7 @@ async fn host_child_writer_precedes_even_a_prepended_plugin() {
         std::fs::write(
             pdir.join("persist-probe.lua"),
             r#"
-            return { name="persist-probe", cordis=true, apply=function(ctx)
+            return { name="persist-probe", apply=function(ctx)
               if mare.mode == "child" then
                 ctx:on("agent/persist", function(ev)
                   ev.message.probe_intercepted = true
@@ -157,7 +157,7 @@ async fn same_named_children_finish_in_reverse_order_without_swapping_transcript
         std::fs::write(
             pdir.join("child-finish-gate.lua"),
             r#"
-            return { name="child-finish-gate", cordis=true,
+            return { name="child-finish-gate", 
               config_schema={gate_dir={type={"boolean","string"}, default=false, desc="where to signal"}},
               apply=function(ctx, cfg)
               if mare.mode ~= "child" or not cfg.gate_dir then return end
@@ -548,7 +548,7 @@ async fn child_transcript_input_error_is_not_accepted_by_the_ephemeral_recorder(
         std::fs::write(
             pdir.join("bad-record.lua"),
             r#"
-          return {name="bad-record", cordis=true, inject={"bus"}, apply=function(ctx)
+          return {name="bad-record", inject={"bus"}, apply=function(ctx)
             if mare.mode == "child" then
               ctx:on("agent/start", function()
                 local attempts = 0

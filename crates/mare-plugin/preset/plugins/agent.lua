@@ -26,9 +26,8 @@ return {
 	-- in the minimal plugin set (`plugins.preset = "minimal"`, SPEC §5.8.2)
 	tags = { "minimal" },
 	provide = { "agent" },
-	-- a native Cordis plugin (CK-3, §14): `task` gives ctx:spawn, `bus` the mare events (§14.12 ①),
+	-- `task` gives ctx:spawn, `bus` the mare events (§14.12 ①),
 	-- `policy` its decisions; session, compact and context are read when present (mare_lib.follow)
-	cordis = true,
 	inject = { "llm", "tools", "kernel", "task", "bus", "policy" },
 	config_schema = {
 		max_turns = { type = "integer", default = 200, desc = "Most model turns in one run." },
