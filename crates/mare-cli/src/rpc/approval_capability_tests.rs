@@ -48,7 +48,18 @@ async fn initialize(cr: &mut Reader, cw: &mut Writer, id: u64, approvals: bool) 
         json!({"jsonrpc":"2.0","id":id,"method":"initialize","params":{"capabilities":{"approvals":approvals}}}),
     )
     .await;
-    while next(cr, "the initialize response").await["id"] != id {}
+    let answer = loop {
+        let m = next(cr, "the initialize response").await;
+        if m["id"] == id {
+            break m;
+        }
+    };
+    assert!(answer["error"].is_null() && !answer["result"].is_null(), "initialize was refused: {answer}");
+}
+
+/// The host-side voters the approvals capability registers, per point.
+fn approval_voters(host: &Host) -> [usize; 2] {
+    ["tool/approval-host", "net/approval-host"].map(|point| host.kernel.voter_count(point))
 }
 
 fn is_turn_end(m: &J) -> bool {
@@ -95,7 +106,9 @@ async fn approvals_turned_off_end_the_pending_request_and_ask_no_more() {
             let dir = tempfile::tempdir().unwrap();
             let script = json!([turn("first"), {"text": "done"}, turn("second"), {"text": "done"}]);
             let (host, server_task, mut cr, mut cw) = start(dir.path(), script).await;
+            let before = approval_voters(&host);
             initialize(&mut cr, &mut cw, 1, true).await;
+            assert!(approval_voters(&host) > before, "approvals=true registered no voter");
             rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":2,"method":"prompt","params":{"text":"go"}})).await;
             let ask = loop {
                 let m = next(&mut cr, "approval.request").await;
@@ -121,6 +134,10 @@ async fn approvals_turned_off_end_the_pending_request_and_ask_no_more() {
                 }
             }
             assert!(cancelled, "the pending approval.request was not cancelled");
+            // the voters themselves are gone, the connection still open (a left-over voter would
+            // answer `unavailable` on its own and satisfy everything above; dsh
+            // approval.spec.ts:342 checks the registration, not only the outcome)
+            assert_eq!(approval_voters(&host), before, "approvals=false left the host's approval voters registered");
 
             // and the next approval is decided without asking the host
             rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":4,"method":"prompt","params":{"text":"again"}})).await;
