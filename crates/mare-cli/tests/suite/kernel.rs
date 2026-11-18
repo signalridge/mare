@@ -17,6 +17,7 @@ mod lifecycle;
 mod lua_params;
 mod native_bus;
 mod native_plugins;
+mod native_tasks;
 mod one_bus;
 mod policy_service;
 mod services;

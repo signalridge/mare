@@ -1,0 +1,109 @@
+//! `ctx:spawn` / `ctx:after` / `ctx:every` on the cordis tree (host plugin `task`, task.lua): a task
+//! acts for its plugin's owner, its effect goes when the task ends however it ends, a normal end
+//! never aborts the task, and `spawn`'s values come back whole (audit B2, before the CK-2 merge).
+
+use crate::common::*;
+use std::sync::Arc;
+
+fn write_plugin(env: &TestEnv, name: &str, src: &str) {
+    let dir = env.home.path().join("config/plugins");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(format!("{name}.lua")), src).unwrap();
+}
+
+async fn host(env: &TestEnv) -> Arc<mare_host::Host> {
+    let h = env.host().user_plugins().no_session().build().await;
+    expose(&h);
+    h
+}
+
+/// A native plugin that creates its mare.Service only after an await, inside `ctx:spawn`: the
+/// service is attributed to the plugin (its owner), and goes with it.
+const LATE_SERVICE: &str = r#"return { name = "latesvc", cordis = true, inject = { "task" }, provide = { "latesvc" },
+  contracts = { latesvc = { methods = {
+    who = { doc = "who", expose = "lua", params = { type = "object", properties = {}, additionalProperties = false }, order = {} },
+  } } },
+  apply = function(ctx)
+    local Svc = require("cordis").class("Svc", mare.Service)
+    function Svc:constructor(c) Svc.super.constructor(self, c, "latesvc") end
+    function Svc:who() return "late" end
+    ctx:spawn(function()
+      mare.task.sleep(1)
+      local ok, err = pcall(Svc.new, ctx)
+      mare._late = ok and "made" or tostring(err)
+    end)
+  end }"#;
+
+#[tokio::test]
+async fn a_service_created_after_an_await_in_spawn_belongs_to_its_plugin() {
+    local(async {
+        let env = TestEnv::new().await;
+        write_plugin(&env, "latesvc", LATE_SERVICE);
+        let h = host(&env).await;
+        for _ in 0..200 {
+            if eval::<Option<String>>(&h, "return mare._late").await.is_some() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        let made: Option<String> = eval(&h, "return mare._late").await;
+        assert_eq!(made.as_deref(), Some("made"), "creating the service in the task failed");
+        let who: String = eval(&h, r#"return C.latesvc:who()"#).await;
+        assert_eq!(who, "late");
+        std::fs::remove_file(env.home.path().join("config/plugins/latesvc.lua")).unwrap();
+        h.reload_all().await.unwrap();
+        let gone: bool = eval(&h, r#"return not C.kernel:provides("latesvc")"#).await;
+        h.shutdown().await;
+        assert!(gone, "the service outlived its plugin: it was not attributed to it");
+    })
+    .await
+}
+
+/// Tasks that return, raise or are aborted all leave no effect behind; a task that returns is not
+/// aborted by its own cleanup, and its values (nil in the middle included) come back whole.
+const TASKS: &str = r#"return { name = "tasks", cordis = true, inject = { "task" }, apply = function(ctx)
+  mare._ctx = ctx
+  mare._effects = function() return #ctx.fiber._disposables:values() end
+  mare._stuck = ctx:spawn(function() mare.task.sleep(60000) end)
+end }"#;
+
+#[tokio::test]
+async fn a_task_ends_cleanly_however_it_ends() {
+    local(async {
+        let env = TestEnv::new().await;
+        write_plugin(&env, "tasks", TASKS);
+        let h = host(&env).await;
+        // a raising task starts after build(), whose startup must report no plugin problem
+        let (n, a, b, c, returned, raised, aborted, base): (
+            i64,
+            Option<i64>,
+            Option<i64>,
+            Option<i64>,
+            i64,
+            i64,
+            i64,
+            i64,
+        ) = eval(
+            &h,
+            r#"local base = mare._effects()
+                   local t = mare._ctx:spawn(function() mare.task.sleep(1) return 1, nil, 3 end)
+                   local r = table.pack(t:wait())
+                   mare.task.sleep(5)
+                   local returned = mare._effects()
+                   local bad = mare._ctx:spawn(function() mare.task.sleep(1) error("boom") end)
+                   pcall(bad.wait, bad)
+                   mare.task.sleep(5)
+                   local raised = mare._effects()
+                   mare._stuck:abort()
+                   mare.task.sleep(20)
+                   return r.n, r[1], r[2], r[3], returned, raised, mare._effects(), base"#,
+        )
+        .await;
+        h.shutdown().await;
+        assert_eq!((n, a, b, c), (3, Some(1), None, Some(3)), "spawn's values, nil in the middle included");
+        assert_eq!(returned, base, "a task that returned left its effect");
+        assert_eq!(raised, base, "a task that raised left its effect");
+        assert_eq!(aborted, base - 1, "an aborted task left its effect");
+    })
+    .await
+}

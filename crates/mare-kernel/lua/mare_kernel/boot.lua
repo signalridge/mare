@@ -132,7 +132,7 @@ return function(prims)
 		mare.Service = booted.Service
 	end
 
-	root:use(require("mare_kernel.plugins.task"))
+	root:use(require("mare_kernel.plugins.task"), { prims = prims })
 	-- mare-api (ck2-interface.md §10): contract admission and the guarded provision; `legacy` routes
 	-- `ctx:provide` here
 	root:use(require("mare_kernel.plugins.contracts"), { prims = prims })
