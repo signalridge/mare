@@ -319,9 +319,13 @@ step "stylua --check" stylua --check crates/mare-plugin/preset
 if [ "$is_windows" -eq 1 ]; then
 	na "lua public API selftest" "Linux/macOS only"
 	na "lua public API lint" "Linux/macOS only"
+	na "core service literals selftest" "Linux/macOS only"
+	na "core service literals" "Linux/macOS only"
 else
 	step "lua public API selftest" python3 scripts/check_lua_public_api.py --self-test
 	step "lua public API lint" python3 scripts/check_lua_public_api.py
+	step "core service literals selftest" python3 scripts/check_core_literals.py --self-test
+	step "core service literals" python3 scripts/check_core_literals.py
 fi
 resolve_evidence_range() {
 	have git || return 1
