@@ -125,17 +125,22 @@ return function(D)
 					pcall(conn.close, conn)
 					done = true
 					if j.status or j.status_code then
-						local err = j.error or {}
-						local code = err.code
+						local err = type(j.error) == "table" and j.error or {}
 						local st = j.status or j.status_code
-						local e = M.classify(("%s %d: %s"):format(prov.label, st, err.message or msg), code, st, err)
-						if can_cap_reply ~= false and (st == 400 or st == 422 or st == nil) and e.reply_left == nil then
-							e.reply_left = require("mare_lib").parse_reply_left(err.message or msg)
-						end
-						if code == "websocket_connection_limit_reached" or code == "previous_response_not_found" then
-							e.retryable, e.kind = true, "transport"
-						end
-						error(e)
+						error(llm:stream_error(prov.label, {
+							message = err.message or msg,
+							code = err.code,
+							type = err.type,
+							status = st,
+							headers = err.headers,
+							plan_type = err.plan_type,
+							resets_at = err.resets_at,
+						}, {
+							source = "transport",
+							provider = prov.name,
+							wire_errors = M.ERRORS,
+							no_reply_left = can_cap_reply == false,
+						}))
 					end
 				end
 				if TERMINAL[j.type] then

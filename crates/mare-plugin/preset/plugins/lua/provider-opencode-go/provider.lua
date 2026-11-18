@@ -116,21 +116,6 @@ return function(D)
 		)
 	end
 
-	-- the gateway's 400 MissingSessionID is a configuration error on either route
-	local function map_error(err)
-		local msg = type(err) == "table" and tostring(err.message or "") or tostring(err)
-		if msg:find("MissingSessionID", 1, true) then
-			local e = type(err) == "table" and err or { message = msg }
-			e.kind, e.retryable = "invalid", false
-			e.message = msg
-				.. (" — the gateway wants a %s header on every request (session_header)"):format(
-					tostring(session_header)
-				)
-			return e
-		end
-		return err
-	end
-
 	local function stream(req, sink)
 		local key = api_key()
 		if not key then
@@ -153,10 +138,7 @@ return function(D)
 			rc = routes()[route]
 			wire = llm:wire(rc.wire)
 		end
-		local ok, msg = pcall(wire, endpoint(route, rc, req, key), req, sink)
-		if not ok then
-			error(map_error(msg), 0)
-		end
+		local msg = wire(endpoint(route, rc, req, key), req, sink)
 		msg.route = route
 		return msg
 	end
@@ -233,6 +215,25 @@ return function(D)
 		models_dev_routes = cfg.models_dev_routes == true,
 		unavailable_for = unavailable_for,
 		stream = stream,
+		errors = {
+			codes = {
+				goUsageLimitError = "quota",
+				freeusagelimiterror = "quota",
+			},
+			map = function(raw)
+				local msg = tostring(raw.message or "")
+				if msg:find("MissingSessionID", 1, true) then
+					return {
+						kind = "invalid",
+						retryable = false,
+						message = msg
+							.. (" — the gateway wants a %s header on every request (session_header)"):format(
+								tostring(session_header)
+							),
+					}
+				end
+			end,
+		},
 		models = {
 			-- models.dev (2026-11): billed against the Go subscription (billing_source "go"). No
 			-- `route`: every built-in model stays on the default (responses) route

@@ -18,10 +18,6 @@ local LIMIT_WORDS = {
 	"credit balance",
 	"available balance",
 	"monthly usage limit reached",
-	"subscription_sharing_usage_limit_exceeded",
-	"subscription_sharing_workplace_individual_usage_limit_exceeded",
-	"goUsageLimitError",
-	"freeusagelimiterror",
 	-- Chinese account balance / quota exhaustion (magpie fallback.go:1667)
 	"余额不足",
 	"欠费",
@@ -290,16 +286,6 @@ local function is_overflow(msg, opts)
 	if opts.extra and opts.extra(msg, opts.code) then
 		return true
 	end
-	local prov = string.lower(tostring(opts.provider or ""))
-	if prov == "cerebras" then
-		local st = opts.status
-		if (st == 400 or st == 413) and raw:match("^%s*$") then
-			return true
-		end
-		if m:match("^4[01][03]%s*status code%s*%(no body%)") or m:match("^4[01][03]%s*%(no body%)") then
-			return true
-		end
-	end
 	return false
 end
 
@@ -408,4 +394,240 @@ local function classify(err, cancelled)
 	return t.kind or "fatal", false
 end
 
-return { classify = classify, status_kind = status_kind, is_overflow = is_overflow }
+local function append_hint(msg, hint)
+	local s = tostring(msg or "")
+	if type(hint) == "string" and hint ~= "" and not s:find(hint, 1, true) then
+		return s .. " (" .. hint .. ")"
+	end
+	return s
+end
+
+local function lookup_code(codes, code_val, code_str, type_str)
+	if type(codes) ~= "table" then
+		return nil
+	end
+	if code_val ~= nil and codes[code_val] ~= nil then
+		return codes[code_val]
+	end
+	if code_str ~= nil and codes[code_str] ~= nil then
+		return codes[code_str]
+	end
+	if type_str ~= nil and codes[type_str] ~= nil then
+		return codes[type_str]
+	end
+	return nil
+end
+
+local function apply_code_entry(entry, err, allow_weak_invalid)
+	if type(entry) == "string" then
+		local k = entry:gsub("^llm%.", "")
+		if allow_weak_invalid or k ~= "invalid" then
+			err.kind = k
+		end
+		return k
+	elseif type(entry) == "table" then
+		local k = entry.kind or entry.code
+		if type(k) == "string" then
+			k = k:gsub("^llm%.", "")
+		end
+		if k and (allow_weak_invalid or k ~= "invalid") then
+			err.kind = k
+		end
+		if entry.retryable ~= nil then
+			err.should_retry = entry.retryable
+		end
+		if entry.hint then
+			err.message = append_hint(err.message, entry.hint)
+		end
+		return k or (entry.retryable ~= nil and "__retryable" or nil)
+	end
+	return nil
+end
+
+local function header_ci(headers, target)
+	if type(headers) ~= "table" then
+		return nil
+	end
+	if headers[target] ~= nil then
+		return headers[target]
+	end
+	for k, v in pairs(headers) do
+		if type(k) == "string" and string.lower(k) == target then
+			return v
+		end
+	end
+	return nil
+end
+
+--- classify_raw(raw, opts?, providers?) -> err table (with `kind` and `retryable` populated).
+--- Single classifier across all providers (fable-v2 §1.6):
+---   cancel -> provider.errors.map -> provider.errors.codes -> wire.errors.codes ->
+---   image_limit / context_overflow -> status -> generic wording.
+local function classify_raw(raw, opts, providers)
+	opts = opts or {}
+	local lib = require("mare_lib")
+	local err = type(raw) == "table" and raw or { message = tostring(raw) }
+	if err.code == nil and err.api_code ~= nil then
+		err.code = tostring(err.api_code)
+	end
+	if err.type == nil and err.api_type ~= nil then
+		err.type = err.api_type
+	end
+	if err._classified then
+		local k, r = classify(err, opts.cancelled)
+		err.kind, err.retryable = k, r
+		return err, k, r
+	end
+
+	local prov_name = err.provider or opts.provider
+	local prov = providers and prov_name and providers[prov_name] or nil
+	local prov_errors = opts.provider_errors or (prov and prov.errors) or nil
+	local wire_errors = opts.wire_errors or nil
+
+	-- 1. User cancellation wins above everything.
+	if opts.cancelled then
+		err.kind, err.retryable, err._classified = "aborted", false, true
+		return err, "aborted", false
+	end
+
+	-- 2. Provider `errors.map(raw)`: text mapping, per-request retry override, extra hints.
+	local mapped_kind, mapped_retryable
+	if prov_errors and type(prov_errors.map) == "function" then
+		local prev_kind, prev_sr = err.kind, err.should_retry
+		local mapped = prov_errors.map(err)
+		if type(mapped) == "table" then
+			if mapped.message ~= nil then
+				err.message = mapped.message
+			end
+			if mapped.hint then
+				err.message = append_hint(err.message, mapped.hint)
+			end
+			local k = mapped.kind or mapped.code
+			if type(k) == "string" then
+				k = k:gsub("^llm%.", "")
+			end
+			if k ~= nil then
+				mapped_kind = k
+				err.kind = k
+			end
+			if mapped.retryable ~= nil then
+				mapped_retryable = mapped.retryable
+				err.should_retry = mapped.retryable
+			end
+			if mapped.reply_left ~= nil then
+				err.reply_left = mapped.reply_left
+			end
+			if mapped.plan_type ~= nil then
+				err.plan_type = mapped.plan_type
+			end
+			if mapped.resets_at ~= nil then
+				err.resets_at = mapped.resets_at
+			end
+		end
+		if not mapped_kind and err.kind ~= prev_kind then
+			mapped_kind = err.kind
+		end
+		if mapped_retryable == nil and err.should_retry ~= prev_sr then
+			mapped_retryable = err.should_retry
+		end
+	end
+
+	-- 3. Provider `errors.codes` -> Wire `errors.codes`.
+	local code_val = err.api_code ~= nil and err.api_code or err.code
+	local code_str = code_val ~= nil and tostring(code_val) or nil
+	local type_str = err.api_type ~= nil and tostring(err.api_type) or (err.type ~= nil and tostring(err.type) or nil)
+	local matched_code
+	if not mapped_kind then
+		local entry = lookup_code(prov_errors and prov_errors.codes, code_val, code_str, type_str)
+		if entry == nil then
+			entry = lookup_code(wire_errors and wire_errors.codes, code_val, code_str, type_str)
+		end
+		if entry == nil then
+			entry = lookup_code(opts.codes, code_val, code_str, type_str)
+		end
+		if entry ~= nil then
+			matched_code = apply_code_entry(entry, err, false)
+		end
+	end
+
+	-- 4. Image limits and context overflow (beat a generic `"invalid"` code or 4xx status).
+	local msg_text = err.raw_message ~= nil and err.raw_message or err.message
+	local img_fn = (prov_errors and prov_errors.image_limit)
+		or (wire_errors and wire_errors.image_limit)
+		or opts.image_limit
+	if
+		not mapped_kind
+		and (not matched_code or matched_code == "invalid")
+		and img_fn
+		and img_fn(msg_text, code_str)
+	then
+		err.kind = "image_limit"
+	else
+		local status = err.status
+		if not opts.no_reply_left and (status == 400 or status == 422 or status == nil) and err.reply_left == nil then
+			local left = lib.parse_reply_left(msg_text)
+			if left then
+				err.reply_left = left
+			end
+		end
+		local extra_ov = (prov_errors and prov_errors.overflow)
+			or (wire_errors and wire_errors.overflow)
+			or opts.overflow
+		if
+			not mapped_kind
+			and (not matched_code or matched_code == "invalid")
+			and err.kind == nil
+			and is_overflow(msg_text, {
+				code = code_str,
+				type = type_str,
+				status = status,
+				provider = prov_name or err.label,
+				extra = extra_ov,
+			})
+		then
+			err.kind = "context_overflow"
+		elseif not mapped_kind and err.kind == nil and matched_code == "invalid" then
+			err.kind = "invalid"
+		elseif not mapped_kind and err.kind == nil and status == 413 then
+			err.kind = "payload_too_large"
+			err.message = tostring(err.message or "")
+				.. " (the request body is too large — remove large images or attachments and retry)"
+		elseif not mapped_kind and err.kind == nil and (status == 401 or status == 403) then
+			err.kind = "auth"
+		end
+	end
+
+	if opts.map then
+		opts.map(err, opts.api_err or {}, opts.body)
+	end
+
+	-- 5. Per-request `x-should-retry` header unless provider.errors.map already forced retryable.
+	if mapped_retryable == nil and err.should_retry == nil then
+		local xs = header_ci(err.headers, "x-should-retry")
+		if xs == "true" then
+			err.should_retry = true
+		elseif xs == "false" then
+			err.should_retry = false
+		end
+	end
+
+	if not err.kind and err.status and err.status >= 400 and err.status < 500 and not status_kind(err.status) then
+		err.kind = "invalid"
+	end
+
+	if err.request_id and not tostring(err.message or ""):find(err.request_id, 1, true) then
+		err.message = ("%s [request-id: %s]"):format(tostring(err.message or ""), err.request_id)
+	end
+
+	local kind, retryable
+	if mapped_retryable ~= nil then
+		kind = mapped_kind or err.kind or status_kind(err.status) or "fatal"
+		retryable = mapped_retryable
+	else
+		kind, retryable = classify(err, opts.cancelled)
+	end
+	err.kind, err.retryable, err._classified = kind, retryable, true
+	return err, kind, retryable
+end
+
+return { classify = classify, classify_raw = classify_raw, status_kind = status_kind, is_overflow = is_overflow }

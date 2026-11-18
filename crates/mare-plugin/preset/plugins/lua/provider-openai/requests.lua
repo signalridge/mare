@@ -533,48 +533,11 @@ return function(D)
 			return stream_for(prov, req, sink, true)
 		end
 		if not resp.ok then
-			local text = require("mare_lib").with_response(llm, resp, function()
-				return resp:text()
-			end)
-			local msg = text
-			local j = mare.json.decode(text)
-			if j and j.error then
-				msg = j.error.message or mare.json.encode(j.error)
-			end
-			if j and j.detail then
-				msg = tostring(j.detail)
-			end
-			local e = M.classify(
-				("%s %d: %s"):format(prov.label, resp.status, msg),
-				j and j.error and j.error.code,
-				resp.status,
-				j and j.error
-			)
-			if can_cap_reply and (resp.status == 400 or resp.status == 422) and e.reply_left == nil then
-				e.reply_left = require("mare_lib").parse_reply_left(msg)
-			end
-			-- Retry-After: seconds, HTTP date or retry-after-ms (parsed by mare.http)
-			e.retry_after_ms = mare.http.retry_after(resp.headers or {}) or e.retry_after_ms
-			local hdrs = resp.headers or {}
-			local rid = hdrs["x-request-id"] or hdrs["request-id"] or hdrs["x-trace-id"] or hdrs["cf-ray"]
-			if type(rid) == "string" and rid ~= "" then
-				e.request_id = rid
-				if not tostring(e.message):find(rid, 1, true) then
-					e.message = ("%s [request-id: %s]"):format(tostring(e.message), rid)
-				end
-			end
-			local xs = resp.headers and resp.headers["x-should-retry"]
-			if xs == "true" then
-				e.should_retry = true
-			elseif xs == "false" then
-				e.should_retry = false
-			end
-			if not e.kind and resp.status == 413 then
-				e.kind = "payload_too_large"
-			elseif not e.kind and (resp.status == 401 or resp.status == 403) then
-				e.kind = "auth"
-			end
-			error(e)
+			error(llm:http_error(prov.label, resp, {
+				provider = prov.name,
+				wire_errors = M.ERRORS,
+				no_reply_left = not can_cap_reply,
+			}))
 		end
 		-- sticky routing (Codex x-codex-turn-state): replayed on every request of this turn
 		local ts = resp.headers and resp.headers["x-codex-turn-state"]
@@ -585,11 +548,12 @@ return function(D)
 		if limits then
 			ctx.bus:emit("llm/rate-limits", { provider = prov.name, limits = limits })
 		end
-		local P = M.new_parser(sink, function(e, raw_msg)
-			if can_cap_reply and e.reply_left == nil then
-				e.reply_left = require("mare_lib").parse_reply_left(raw_msg)
-			end
-			return e
+		local P = M.new_parser(sink, function(raw)
+			return llm:stream_error(prov.label, raw, {
+				provider = prov.name,
+				wire_errors = M.ERRORS,
+				no_reply_left = not can_cap_reply,
+			})
 		end)
 		-- the bus and its waterfall method, read once for the stream: a traced read costs per access
 		local bus = ctx.bus
@@ -815,6 +779,38 @@ return function(D)
 		end,
 		route = "responses",
 		stream = stream,
+		errors = {
+			codes = {
+				subscription_sharing_usage_limit_exceeded = "quota",
+				subscription_sharing_workplace_individual_usage_limit_exceeded = "quota",
+				usage_limit_reached = "usage_limit",
+				model_not_found = "model_not_found",
+				insufficient_quota = {
+					kind = "fatal",
+					retryable = false,
+					hint = "quota exceeded — check your plan and billing",
+				},
+				usage_not_included = {
+					kind = "fatal",
+					retryable = false,
+					hint = "this model is not included in your plan",
+				},
+				cyber_policy = "fatal",
+				invalid_prompt = "fatal",
+				bio_policy = "fatal",
+			},
+			image_limit = M.ERRORS.image_limit,
+			map = function(raw)
+				if raw.api_type == "usage_limit_reached" or raw.api_code == "usage_limit_reached" then
+					local resets_at = tonumber(raw.resets_at)
+					local msg = "usage limit reached" .. (raw.plan_type and (" (" .. raw.plan_type .. " plan)") or "")
+					if resets_at then
+						msg = msg .. "; resets at " .. os.date("%Y-%m-%d %H:%M", resets_at)
+					end
+					return { kind = "usage_limit", retryable = false, message = msg }
+				end
+			end,
+		},
 		models = {
 			-- context_window = measured input limit, not the spec-sheet number (SPEC §4)
 			{

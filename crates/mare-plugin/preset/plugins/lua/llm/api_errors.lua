@@ -2,10 +2,14 @@
 -- stream_error; part of the `llm` plugin (plugins/llm.lua), loaded at the start of its apply (SPEC §3.2.1).
 return function(D)
 	local lib, llm = D.lib, D.llm
-	local classify, status_kind, is_overflow = D.errors.classify, D.errors.status_kind, D.errors.is_overflow
+	local classify, classify_raw = D.errors.classify, D.errors.classify_raw
 	local transform_messages = D.history.transform_messages
 
 	llm.classify = function(_, _, err, cancelled)
+		if type(err) == "table" and err.source ~= nil and not err._classified then
+			local _, kind, retryable = classify_raw(err, { cancelled = cancelled }, D.providers)
+			return kind, retryable
+		end
 		return classify(err, cancelled)
 	end
 	llm.transform_messages = function(_, _, messages, model, tools, policy)
@@ -36,6 +40,8 @@ return function(D)
 		return table.unpack(r, 2, r.n)
 	end
 	D.with_response = with_response
+
+	local MAX_RAW_BODY_BYTES = 16384
 
 	local REQUEST_ID_HEADERS = {
 		"x-request-id",
@@ -81,53 +87,23 @@ return function(D)
 		return nil
 	end
 
-	-- the provider-independent part of an API error's kind: too many / too large images,
-	-- context overflow, 413, auth, the provider's own codes (`opts.map`), other 4xx → invalid
-	local function api_kind(err, msg, code, status, api, j, opts, label)
-		-- the provider's image wording (`opts.image_limit`) is checked first: "too many images"
-		-- is neither a context overflow nor a rate limit ("too many")
-		if opts.image_limit and opts.image_limit(msg, code) then
-			err.kind = "image_limit"
-			return
-		end
-		if status == 400 or status == 422 or status == nil then
-			local left = lib.parse_reply_left(msg)
-			if left then
-				err.reply_left = left
-			end
-		end
-		local overflow = is_overflow(msg, {
-			code = code,
-			type = err.type,
-			status = status,
-			provider = opts.provider or label,
-			extra = opts.overflow,
-		})
-		if overflow then
-			err.kind = "context_overflow"
-		elseif status == 413 then
-			-- a body that is too large (images, attachments) is not a context overflow:
-			-- compaction wouldn't help, dropping the attachments would
-			err.kind = "payload_too_large"
-			err.message = err.message
-				.. " (the request body is too large — remove large images or attachments and retry)"
-		elseif status == 401 or status == 403 then
-			err.kind = "auth"
-		end
-		if opts.map then
-			opts.map(err, api, j)
-		end
-		if not err.kind and status and status >= 400 and status < 500 and not status_kind(status) then
-			err.kind = "invalid"
-		end
+	local function classify_opts(opts, api, j)
+		return {
+			provider = opts.provider,
+			wire_errors = opts.wire_errors,
+			codes = opts.codes,
+			overflow = opts.overflow,
+			image_limit = opts.image_limit,
+			map = opts.map,
+			no_reply_left = opts.no_reply_left,
+			api_err = api,
+			body = j,
+		}
 	end
 
 	--- http_error(label, resp, opts?) -> error table for a non-2xx provider response (SPEC §8.1
-	--- part one): the API's message / code / type, `Retry-After` (seconds, HTTP date,
-	--- retry-after-ms — parsed by mare.http), `x-should-retry`, context overflow, 413 (token
-	--- overflow vs request body too large, Kimi errors.ts:488-498), 401/403 → auth, other 4xx →
-	--- invalid. `opts.overflow(msg, code)` adds provider wording; `opts.map(err, api_err)` lets
-	--- the provider set `kind` from its own codes.
+	--- part one): builds the bounded raw error `{source = "http", status, headers, api_code,
+	--- api_type, message, body}` and classifies it through `llm/errors.lua`.
 	function llm.http_error(_, _, label, resp, opts)
 		opts = opts or {}
 		-- a failed body read (reset, idle) raises a retryable `transport:` error
@@ -168,32 +144,34 @@ return function(D)
 			or text
 		local code = api.code ~= nil and tostring(api.code) or nil
 		local status = resp.status
-		local rid = extract_request_id(resp.headers, j, api)
-		local err = {
-			message = ("%s %d: %s"):format(label, status, tostring(msg)),
+		local headers = resp.headers or {}
+		local rid = extract_request_id(headers, j, api)
+		local raw = {
+			source = "http",
+			provider = opts.provider,
+			label = label,
 			status = status,
+			headers = headers,
+			api_code = code,
+			api_type = api.type or api.status,
 			code = code,
 			type = api.type or api.status,
+			message = ("%s %d: %s"):format(label, status, tostring(msg)),
+			raw_message = tostring(msg),
+			body = type(text) == "string" and (#text > MAX_RAW_BODY_BYTES and text:sub(1, MAX_RAW_BODY_BYTES) or text)
+				or nil,
 			request_id = rid,
-			retry_after_ms = mare.http.retry_after(resp.headers or {}),
+			retry_after_ms = mare.http.retry_after(headers),
+			plan_type = api.plan_type,
+			resets_at = api.resets_at,
 		}
-		local xs = resp.headers and resp.headers["x-should-retry"]
-		if xs == "true" then
-			err.should_retry = true
-		elseif xs == "false" then
-			err.should_retry = false
-		end
-		api_kind(err, msg, code, status, api, j, opts, label)
-		if rid and not tostring(err.message):find(rid, 1, true) then
-			err.message = ("%s [request-id: %s]"):format(err.message, rid)
-		end
+		local err = classify_raw(raw, classify_opts(opts, api, j), D.providers)
 		return err
 	end
 
 	--- stream_error(label, e, opts?) -> error table for an error event inside a 200 stream
-	--- (Anthropic `error`, Google / Chat Completions `{"error": …}`): its code / type / status
-	--- go through the same mapping as http_error (Codex codex-api/src/sse/responses.rs:388-417
-	--- classifies response.failed by code), so e.g. a mid-stream 429 stays a rate limit.
+	--- (Anthropic `error`, Google / Chat Completions / Responses `{"error": …}`): builds the raw
+	--- error and classifies it through `llm/errors.lua` (Codex codex-api/src/sse/responses.rs:388-417).
 	function llm.stream_error(_, _, label, e, opts)
 		opts = opts or {}
 		e = type(e) == "table" and e or { message = tostring(e) }
@@ -201,7 +179,7 @@ return function(D)
 		local raw_code = e.code ~= nil and e.code or e.api_code
 		local code = raw_code ~= nil and tostring(raw_code) or nil
 		-- an HTTP status, given as `status` or as a numeric `code` (Google: code 429)
-		local sn = tonumber(e.status) or tonumber(raw_code)
+		local sn = tonumber(opts.status) or tonumber(e.status) or tonumber(raw_code)
 		local status = sn and math.tointeger(sn) or nil
 		if status and (status < 100 or status > 599) then
 			status = nil
@@ -210,20 +188,27 @@ return function(D)
 		if etype == nil and type(e.status) == "string" and not tonumber(e.status) then
 			etype = e.status -- Google: "RESOURCE_EXHAUSTED"
 		end
-		local rid = extract_request_id(nil, e, e)
-		local err = {
-			message = status and ("%s %d: %s"):format(label, status, tostring(msg))
-				or ("%s: %s"):format(label, tostring(msg)),
+		local headers = type(e.headers) == "table" and e.headers or nil
+		local rid = extract_request_id(headers, e, e)
+		local raw = {
+			source = opts.source or "stream",
+			provider = opts.provider,
+			label = label,
 			status = status,
+			headers = headers,
+			api_code = code,
+			api_type = etype,
 			code = code,
 			type = etype,
+			message = status and ("%s %d: %s"):format(label, status, tostring(msg))
+				or ("%s: %s"):format(label, tostring(msg)),
+			raw_message = tostring(msg),
 			request_id = rid,
-			retry_after_ms = lib.retry_after_from_text(msg),
+			retry_after_ms = (headers and mare.http.retry_after(headers)) or lib.retry_after_from_text(msg),
+			plan_type = e.plan_type,
+			resets_at = e.resets_at,
 		}
-		api_kind(err, msg, code, status, e, nil, opts, label)
-		if rid and not tostring(err.message):find(rid, 1, true) then
-			err.message = ("%s [request-id: %s]"):format(err.message, rid)
-		end
+		local err = classify_raw(raw, classify_opts(opts, e, nil), D.providers)
 		return err
 	end
 end

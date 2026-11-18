@@ -395,134 +395,27 @@ function M.parse_rate_limits(h)
 	return snap
 end
 
--- errors that won't go away by retrying (Codex sse/responses.rs, api_bridge.rs)
-local FATAL_HINTS = {
-	insufficient_quota = "quota exceeded — check your plan and billing",
-	usage_not_included = "this model is not included in your plan",
+M.ERRORS = {
+	codes = {
+		model_not_found = "model_not_found",
+		server_is_overloaded = "overloaded",
+		rate_limit_exceeded = "rate_limit",
+		slow_down = "rate_limit",
+		server_error = "server",
+		internal_error = "server",
+		websocket_connection_limit_reached = "transport",
+		previous_response_not_found = "transport",
+	},
+	image_limit = function(msg, code)
+		local m = string.lower(tostring(msg or ""))
+		return code == "image_too_large"
+			or m:find("too many images", 1, true) ~= nil
+			or m:find("image too large", 1, true) ~= nil
+			or m:find("image is too large", 1, true) ~= nil
+			or m:find("image size exceeds", 1, true) ~= nil
+			or m:find("number of images", 1, true) ~= nil
+	end,
 }
-local FATAL = {
-	insufficient_quota = true,
-	usage_not_included = true,
-	cyber_policy = true,
-	invalid_prompt = true,
-	bio_policy = true,
-}
-
---- `try again in 1.5s` / `try again in 300ms` in a rate-limit message → ms (shared in mare_lib)
-function M.retry_after_from_text(message)
-	return require("mare_lib").retry_after_from_text(message)
-end
-
---- Structured error from an API error message/code (overflow vs retryable vs fatal).
---- `err` is the decoded API error object when there is one ({type, code, plan_type, resets_at}).
-function M.classify(message, code, status, err)
-	local m = string.lower(tostring(message or ""))
-	code = code and tostring(code) or ""
-	local etype = err and err.type and tostring(err.type) or ""
-	-- too many / too large images (SPEC §5.5.1): its own kind, so the agent offloads images to
-	-- files and sends again; checked first — "too many" would otherwise read as a rate limit
-	if
-		code == "image_too_large"
-		or m:find("too many images", 1, true)
-		or m:find("image too large", 1, true)
-		or m:find("image is too large", 1, true)
-		or m:find("image size exceeds", 1, true)
-		or m:find("number of images", 1, true)
-	then
-		return {
-			message = message,
-			retryable = false,
-			kind = "image_limit",
-			status = status,
-			code = code ~= "" and code or nil,
-		}
-	end
-	if
-		code == "context_length_exceeded"
-		or m:find("context window", 1, true)
-		or m:find("maximum context", 1, true)
-		or m:find("context_length_exceeded", 1, true)
-		or m:find("prompt is too long", 1, true)
-	then
-		return { message = message, retryable = false, kind = "context_overflow", status = status }
-	end
-	if
-		code == "subscription_sharing_usage_limit_exceeded"
-		or code == "subscription_sharing_workplace_individual_usage_limit_exceeded"
-	then
-		return {
-			message = message,
-			retryable = false,
-			kind = "quota",
-			status = status,
-			code = code,
-		}
-	end
-	if etype == "usage_limit_reached" or code == "usage_limit_reached" then
-		-- subscription limit: retrying can't help before the reset (Codex UsageLimitReached)
-		local resets_at = err and tonumber(err.resets_at)
-		local msg = "usage limit reached" .. (err and err.plan_type and (" (" .. err.plan_type .. " plan)") or "")
-		if resets_at then
-			msg = msg .. "; resets at " .. os.date("%Y-%m-%d %H:%M", resets_at)
-		end
-		return {
-			message = msg,
-			retryable = false,
-			kind = "usage_limit",
-			status = status,
-			code = "usage_limit_reached",
-			plan_type = err and err.plan_type,
-			resets_at = resets_at,
-		}
-	end
-	if code == "model_not_found" or etype == "model_not_found" then
-		return {
-			message = message,
-			retryable = false,
-			kind = "model_not_found",
-			status = status,
-			code = "model_not_found",
-		}
-	end
-	local fatal = FATAL[code] or FATAL[etype]
-	if fatal then
-		local hint = FATAL_HINTS[code ~= "" and code or etype]
-		return {
-			message = hint and (tostring(message) .. " (" .. hint .. ")") or message,
-			retryable = false,
-			kind = "fatal",
-			status = status,
-			code = code ~= "" and code or etype,
-		}
-	end
-	local retryable = (status ~= nil and (status == 429 or status >= 500))
-		or code == "rate_limit_exceeded"
-		or code == "server_error"
-		or code == "internal_error"
-		or code == "server_is_overloaded"
-		or code == "slow_down"
-		or m:find("rate limit", 1, true) ~= nil
-		or m:find("overloaded", 1, true) ~= nil
-		or m:find("try again", 1, true) ~= nil
-		or m:find("server error", 1, true) ~= nil
-	local e = { message = message, retryable = retryable, status = status, code = code ~= "" and code or nil }
-	-- Codex sse/responses.rs is_server_overloaded_error → ServerOverloaded; slow_down & rate_limit_exceeded → rate_limit
-	if code == "server_is_overloaded" then
-		e.kind = "overloaded"
-	elseif code == "rate_limit_exceeded" or code == "slow_down" then
-		e.kind = "rate_limit"
-	end
-	if retryable then
-		local hdrs = type(err) == "table" and type(err.headers) == "table" and err.headers or nil
-		local from_headers = hdrs
-				and mare.http
-				and type(mare.http.retry_after) == "function"
-				and mare.http.retry_after(hdrs)
-			or nil
-		e.retry_after_ms = from_headers or M.retry_after_from_text(message)
-	end
-	return e
-end
 
 local TEXT_PART_SEP = "\n\n"
 
@@ -845,11 +738,18 @@ function M.new_parser(sink, on_error)
 
 	function P.finish()
 		if P.error then
-			local e = M.classify(P.error, P.error_code, nil, P.error_obj)
-			if on_error then
-				e = on_error(e, P.error) or e
+			local raw = {}
+			if type(P.error_obj) == "table" then
+				for k, v in pairs(P.error_obj) do
+					raw[k] = v
+				end
 			end
-			error(e)
+			raw.message = P.error
+			raw.code = raw.code ~= nil and raw.code or P.error_code
+			if on_error then
+				error(on_error(raw, P.error) or raw)
+			end
+			error(raw)
 		end
 		if not P.completed then
 			-- Codex: a stream that ends without response.completed was cut off; retry it

@@ -380,3 +380,302 @@ data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"model_no
     })
     .await
 }
+
+/// M10-S4 / V6: table-driven error classification across every built-in provider, `errors.map` /
+/// `errors.codes` overrides, generic fallback, and removal of `provider-openai` `M.classify` and
+/// hardcoded vendor rules from `llm/errors.lua`.
+/// Reference: pi `packages/ai/test/error-body.test.ts:23-99`; Codex `core/src/client_tests.rs:1872`.
+#[tokio::test]
+async fn provider_errors_classify_through_one_table() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        env.set_var("OPENCODE_API_KEY", "test-opencode");
+        let server = MockServer::start().await;
+
+        struct Sample {
+            model: &'static str,
+            route: &'static str,
+            resp: Resp,
+            expect_kind: &'static str,
+            expect_retried: bool,
+        }
+
+        let anthropic_ok = || Resp::sse(fixture("anthropic.sse"));
+        let responses_ok = || Resp::sse(fixture("openai-responses.sse"));
+        let google_ok = || Resp::sse(fixture("google.sse"));
+        let compat_ok = || Resp::sse(fixture("openai-compat.sse"));
+
+        let samples = vec![
+            // Anthropic
+            Sample {
+                model: "anthropic/claude-sonnet-5-5",
+                route: "/anthropic",
+                resp: Resp::status(
+                    429,
+                    r#"{"type":"error","error":{"type":"rate_limit_error","message":"slow down"}}"#,
+                )
+                .header("retry-after", "0"),
+                expect_kind: "rate_limit",
+                expect_retried: true,
+            },
+            Sample {
+                model: "anthropic/claude-sonnet-5-5",
+                route: "/anthropic",
+                resp: Resp::status(
+                    529,
+                    r#"{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#,
+                ),
+                expect_kind: "overloaded",
+                expect_retried: true,
+            },
+            Sample {
+                model: "anthropic/claude-sonnet-5-5",
+                route: "/anthropic",
+                resp: Resp::status(
+                    400,
+                    r#"{"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long"}}"#,
+                ),
+                expect_kind: "context_overflow",
+                expect_retried: false,
+            },
+            Sample {
+                model: "anthropic/claude-sonnet-5-5",
+                route: "/anthropic",
+                resp: Resp::status(
+                    400,
+                    r#"{"type":"error","error":{"type":"invalid_request_error","message":"too many images"}}"#,
+                ),
+                expect_kind: "image_limit",
+                expect_retried: false,
+            },
+            // OpenAI Responses
+            Sample {
+                model: "openai/gpt-6.1-terra",
+                route: "/openai",
+                resp: Resp::status(
+                    429,
+                    r#"{"error":{"code":"subscription_sharing_usage_limit_exceeded","message":"Usage limit reached."}}"#,
+                ),
+                expect_kind: "quota",
+                expect_retried: false,
+            },
+            Sample {
+                model: "openai/gpt-6.1-terra",
+                route: "/openai",
+                resp: Resp::status(
+                    429,
+                    r#"{"error":{"type":"usage_limit_reached","plan_type":"plus","resets_at":1900000000,"message":"limit"}}"#,
+                ),
+                expect_kind: "usage_limit",
+                expect_retried: false,
+            },
+            Sample {
+                model: "openai/gpt-6.1-terra",
+                route: "/openai",
+                resp: Resp::status(503, r#"{"error":{"code":"server_is_overloaded","message":"overloaded"}}"#),
+                expect_kind: "overloaded",
+                expect_retried: true,
+            },
+            Sample {
+                model: "openai/gpt-6.1-terra",
+                route: "/openai",
+                resp: Resp::sse(responses_event(json!({
+                    "type": "response.failed",
+                    "response": { "error": { "code": "model_not_found" } }
+                }))),
+                expect_kind: "model_not_found",
+                expect_retried: false,
+            },
+            // Google
+            Sample {
+                model: "google/gemini-2.5-pro",
+                route: "/google",
+                resp: Resp::status(
+                    429,
+                    r#"[{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","message":"Quota exceeded per minute"}}]"#,
+                )
+                .header("retry-after", "0"),
+                expect_kind: "rate_limit",
+                expect_retried: true,
+            },
+            Sample {
+                model: "google/gemini-2.5-pro",
+                route: "/google",
+                resp: Resp::status(
+                    429,
+                    r#"[{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","message":"credit balance exhausted"}}]"#,
+                ),
+                expect_kind: "quota",
+                expect_retried: false,
+            },
+            Sample {
+                model: "google/gemini-2.5-pro",
+                route: "/google",
+                resp: Resp::sse(
+                    "data: {\"error\":{\"code\":429,\"message\":\"Resource has been exhausted\",\"status\":\"RESOURCE_EXHAUSTED\"}}\n\n",
+                ),
+                expect_kind: "rate_limit",
+                expect_retried: true,
+            },
+            // OpenAI Compat (DeepSeek + Cerebras)
+            Sample {
+                model: "deepseek/deepseek-chat",
+                route: "/compat",
+                resp: Resp::status(
+                    429,
+                    r#"{"error":{"message":"请求过于频繁，超出TPM限制，请稍后重试"}}"#,
+                )
+                .header("retry-after", "0"),
+                expect_kind: "rate_limit",
+                expect_retried: true,
+            },
+            Sample {
+                model: "deepseek/deepseek-chat",
+                route: "/compat",
+                resp: Resp::status(429, r#"{"error":{"message":"账户余额不足，请充值后重试"}}"#),
+                expect_kind: "quota",
+                expect_retried: false,
+            },
+            Sample {
+                model: "deepseek/deepseek-chat",
+                route: "/compat",
+                resp: Resp::status(400, r#"{"error":{"message":"Prompt too long"}}"#),
+                expect_kind: "context_overflow",
+                expect_retried: false,
+            },
+            Sample {
+                model: "cerebras/llama-3.3-70b",
+                route: "/cerebras",
+                resp: Resp::status(400, ""),
+                expect_kind: "context_overflow",
+                expect_retried: false,
+            },
+            // opencode Go (both routes)
+            Sample {
+                model: "opencode-go/glm-5.3-flash",
+                route: "/gw/anthropic",
+                resp: Resp::status(400, r#"{"type":"error","error":{"type":"invalid_request_error","message":"MissingSessionID"}}"#),
+                expect_kind: "invalid",
+                expect_retried: false,
+            },
+            Sample {
+                model: "opencode-go/crouton-alpha-free",
+                route: "/gw/openai",
+                resp: Resp::status(429, r#"{"error":{"code":"goUsageLimitError","message":"limit reached"}}"#),
+                expect_kind: "quota",
+                expect_retried: false,
+            },
+        ];
+
+        let mut routes: std::collections::BTreeMap<&str, Vec<Resp>> = std::collections::BTreeMap::new();
+        for s in &samples {
+            let q = routes.entry(s.route).or_default();
+            q.push(s.resp.clone());
+            if s.expect_retried {
+                q.push(match s.route {
+                    "/anthropic" | "/gw/anthropic" => anthropic_ok(),
+                    "/openai" | "/gw/openai" => responses_ok(),
+                    "/google" => google_ok(),
+                    _ => compat_ok(),
+                });
+            }
+        }
+        // Extra routes for `errors.map` / `errors.codes` overrides and generic fallback.
+        routes.insert(
+            "/custom-map",
+            vec![
+                Resp::status(400, r#"{"error":{"code":"soft_throttle","message":"slow"}}"#),
+                compat_ok(),
+                Resp::status(503, r#"{"error":{"code":"bad_tenant","message":"blocked"}}"#),
+                Resp::status(429, r#"{"error":{"code":"goUsageLimitError","message":"generic limit"}}"#).header("retry-after", "0"),
+                compat_ok(),
+                Resp::status(418, r#"{"error":{"message":"plain teapot"}}"#),
+            ],
+        );
+        for (path, resps) in routes {
+            server.route(path, resps);
+        }
+
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({
+                "plugins": {
+                    "llm": { "retries": 1, "retry_base_ms": 1, "retry_max_ms": 2 },
+                    "provider-opencode-go": {
+                        "base_url": format!("{}/gw", server.base),
+                        "routes": { "responses": { "path": "/openai" }, "anthropic": { "path": "/anthropic" } },
+                        "model_routes": { "glm-*": "anthropic" }
+                    },
+                    "provider-openai-compat": {
+                        "endpoints": {
+                            "cerebras": {
+                                "base_url": format!("{}/cerebras", server.base),
+                                "no_key": true,
+                                "models": [{ "id": "llama-3.3-70b" }]
+                            },
+                            "custom-ep": {
+                                "base_url": format!("{}/custom-map", server.base),
+                                "no_key": true,
+                                "models": [{ "id": "m1" }]
+                            }
+                        }
+                    }
+                }
+            }),
+        )
+        .await;
+
+        let mut expected_counts: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+        for (idx, s) in samples.iter().enumerate() {
+            let msg = stream(&h, s.model).await;
+            let inc = if s.expect_retried { 2 } else { 1 };
+            *expected_counts.entry(s.route).or_insert(0) += inc;
+            assert_eq!(server.count(s.route), expected_counts[s.route], "sample {idx} ({}): {msg}", s.model);
+            if s.expect_retried {
+                assert_ne!(msg["stop_reason"], "error", "sample {idx} ({}) should recover on retry: {msg}", s.model);
+            } else {
+                assert_eq!(msg["stop_reason"], "error", "sample {idx} ({}): {msg}", s.model);
+                assert_eq!(msg["error_kind"], s.expect_kind, "sample {idx} ({}): {msg}", s.model);
+            }
+        }
+
+        // Verify provider.errors.map / provider.errors.codes override generic rules, generic fallback
+        // handles unknown errors without vendor words in llm/errors.lua, and RESPONSES.classify is gone.
+        let responses_mod = h.kernel.def("provider-openai").unwrap().table.get::<mlua::Table>("M").unwrap();
+        global(&h, "RESPONSES", responses_mod);
+        let (has_legacy_classify, k1, k2, k3, k4): (bool, String, String, String, String) = eval(
+            &h,
+            r#"
+          local has_legacy = RESPONSES.classify ~= nil
+          local p = LLM:provider("custom-ep")
+          p.errors = {
+            codes = { bad_tenant = { kind = "invalid", retryable = false } },
+            map = function(raw)
+              if raw.api_code == "soft_throttle" then
+                return { kind = "rate_limit", retryable = true, hint = "mapped" }
+              end
+            end,
+          }
+          local r1 = LLM:stream({ model = LLM:resolve("custom-ep/m1"), messages = {}, no_fallback = true }, function() end)
+          local r2 = LLM:stream({ model = LLM:resolve("custom-ep/m1"), messages = {}, no_fallback = true }, function() end)
+          -- Remove vendor override and verify unknown provider no longer hits opencode-go's vendor word
+          -- in llm/errors.lua (429 falls back to generic rate_limit and retries, 418 falls back to invalid).
+          p.errors = nil
+          local r3 = LLM:stream({ model = LLM:resolve("custom-ep/m1"), messages = {}, no_fallback = true }, function() end)
+          local r4 = LLM:stream({ model = LLM:resolve("custom-ep/m1"), messages = {}, no_fallback = true }, function() end)
+          return has_legacy, tostring(r1.stop_reason), tostring(r2.error_kind), tostring(r3.stop_reason), tostring(r4.error_kind)
+        "#,
+        )
+        .await;
+        assert!(!has_legacy_classify, "provider-openai wire.M.classify must be deleted");
+        assert_eq!(k1, "tool_use", "errors.map retryable=true override must retry 400 and recover");
+        assert_eq!(k2, "invalid", "errors.codes must override 503 to non-retryable invalid");
+        assert_eq!(k3, "tool_use", "removed vendor code on unrelated provider must fall back to generic 429 rate_limit");
+        assert_eq!(k4, "invalid", "unknown 4xx error must fall back to generic invalid");
+        assert_eq!(server.count("/custom-map"), 6);
+
+        h.shutdown().await;
+    })
+    .await
+}

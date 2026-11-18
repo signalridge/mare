@@ -671,22 +671,11 @@ return {
 			if not ok then
 				error({ message = tostring(resp) })
 			end
-			local err_opts = {
-				overflow = OVERFLOW,
-				image_limit = IMAGE_LIMIT,
-				map = function(err, api)
-					-- RESOURCE_EXHAUSTED is a rate limit unless the wording says billing / account
-					-- (decided by the shared classifier's limit words)
-					if api.status == "RESOURCE_EXHAUSTED" then
-						err.kind = "rate_limit"
-					end
-				end,
-			}
 			if not resp.ok then
-				error(llm:http_error("Google", resp, err_opts))
+				error(llm:http_error("Google", resp, { provider = "google" }))
 			end
 			local P = M.new_parser(sink, function(e)
-				return llm:stream_error("Google", e, err_opts)
+				return llm:stream_error("Google", e, { provider = "google" })
 			end)
 			-- raw stream events for observers; the bus returns at once when nobody listens or streams it
 			-- (plugins/bus.lua): this runs per stream chunk
@@ -819,6 +808,11 @@ return {
 			end,
 			route = "google",
 			stream = stream,
+			errors = {
+				codes = { RESOURCE_EXHAUSTED = "rate_limit" },
+				overflow = OVERFLOW,
+				image_limit = IMAGE_LIMIT,
+			},
 			models = {
 				{
 					id = "gemini-3-pro-preview",

@@ -156,6 +156,7 @@ return {
 			label = "Anthropic",
 			wire = "anthropic-messages",
 			endpoint = endpoint,
+			errors = spec.errors,
 			login = function(lio)
 				llm:login_api_key("anthropic", "Anthropic API key", lio)
 			end,

@@ -491,7 +491,18 @@ return function(D)
 					end
 					goto next_attempt
 				end
-				local kind, retryable = classify(res, cancelled)
+				local kind, retryable
+				if
+					type(res) == "table"
+					and not res._classified
+					and (res.source ~= nil or (type(p.errors) == "table"))
+				then
+					local _, k, r =
+						D.errors.classify_raw(res, { provider = model.provider, cancelled = cancelled }, providers)
+					kind, retryable = k, r
+				else
+					kind, retryable = classify(res, cancelled)
+				end
 				if kind == "aborted" then
 					return aborted()
 				end

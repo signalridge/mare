@@ -30,6 +30,26 @@ local function OVERFLOW(msg)
 		or m:find("input token count", 1, true) ~= nil
 end
 
+local COMPAT_CODES = {
+	insufficient_quota = "quota",
+	exceeded_current_quota_error = "quota",
+	rate_limit_exceeded = "rate_limit",
+	server_is_overloaded = "overloaded",
+	slow_down = "overloaded",
+}
+
+local function cerebras_overflow_map(raw)
+	local st = raw.status
+	local body_str = tostring(raw.body or raw.raw_message or "")
+	local m = string.lower(tostring(raw.message or ""))
+	if (st == 400 or st == 413) and body_str:match("^%s*$") then
+		return { kind = "context_overflow", retryable = false }
+	end
+	if m:match("^4[01][03]%s*status code%s*%(no body%)") or m:match("^4[01][03]%s*%(no body%)") then
+		return { kind = "context_overflow", retryable = false }
+	end
+end
+
 local function ephemeral_cache_control(marker)
 	if type(marker) == "table" then
 		return { type = marker.type or "ephemeral", ttl = marker.ttl }
@@ -1002,32 +1022,11 @@ return {
 				if not ok then
 					error({ message = tostring(resp) })
 				end
-				local err_opts = {
-					provider = name,
-					overflow = OVERFLOW,
-					image_limit = IMAGE_LIMIT,
-					map = function(err, api)
-						local code = err.code or ""
-						local etype = err.type or ""
-						if
-							code == "insufficient_quota"
-							or etype == "insufficient_quota"
-							or code == "exceeded_current_quota_error"
-							or etype == "exceeded_current_quota_error"
-						then
-							err.kind = "quota"
-						elseif code == "rate_limit_exceeded" then
-							err.kind = "rate_limit"
-						elseif code == "server_is_overloaded" or code == "slow_down" then
-							err.kind = "overloaded"
-						end
-					end,
-				}
 				if not resp.ok then
-					error(llm:http_error(name, resp, err_opts))
+					error(llm:http_error(name, resp, { provider = name }))
 				end
 				local P = M.new_parser(sink, function(e)
-					return llm:stream_error(name, e, err_opts)
+					return llm:stream_error(name, e, { provider = name })
 				end, { is_openrouter = require("mare_lib").is_openrouter(name, wire.url) })
 				-- raw stream events for observers; the bus returns at once when nobody listens or streams it
 				-- (plugins/bus.lua): this runs per stream chunk
@@ -1189,6 +1188,12 @@ return {
 				is_configured = function()
 					return ep.no_key or ep.api_key ~= nil or llm:has_api_key(name, envs)
 				end,
+				errors = {
+					codes = COMPAT_CODES,
+					overflow = OVERFLOW,
+					image_limit = IMAGE_LIMIT,
+					map = string.lower(name) == "cerebras" and cerebras_overflow_map or nil,
+				},
 				stream = stream,
 				-- model catalogue (SPEC §4): GET {base}/models, cached on disk and refreshed in the
 				-- background by the llm plugin; `list_models = false` turns it off for an endpoint

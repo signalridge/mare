@@ -91,9 +91,11 @@ return function(D)
 			return response
 		end
 
-		-- S4 will own raw error classification. Until then, keep the existing mapping options
-		-- and classify HTTP and stream errors at this shared boundary.
-		local err_opts = {}
+		-- Classify HTTP and stream errors through the shared classifier (errors.lua).
+		local err_opts = {
+			provider = endpoint.provider,
+			wire_errors = spec.errors,
+		}
 		for k, v in pairs(spec.legacy_error_options or {}) do
 			err_opts[k] = v
 		end

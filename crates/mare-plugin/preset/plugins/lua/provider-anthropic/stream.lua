@@ -172,15 +172,10 @@ return function(D)
 		finalize = finalize,
 		error = extract,
 		retry = retry,
-		legacy_error_options = {
+		errors = {
+			codes = M.ERROR_KINDS,
 			overflow = M.OVERFLOW,
 			image_limit = M.IMAGE_LIMIT,
-			map = function(err, api)
-				local kind = M.ERROR_KINDS[api.type]
-				if kind and not (kind == "invalid" and err.kind) then
-					err.kind = kind
-				end
-			end,
 		},
 		decoder = function(sink, context)
 			local endpoint, wire = context.endpoint, context.request

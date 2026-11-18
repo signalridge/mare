@@ -97,6 +97,7 @@
 ---@field stream fun(req: mare.LlmRequest, sink: fun(ev: mare.StreamEvent)): mare.Message
 ---@field wire? string wire name (reserved for S6/S11 validation)
 ---@field endpoint? fun(req: mare.LlmRequest): table (reserved for S6/S11)
+---@field errors? {codes?: table<string, string|{kind?: string, retryable?: boolean, hint?: string}>, map?: (fun(raw: table): table|nil), overflow?: (fun(msg: string, code?: any): boolean), image_limit?: (fun(msg: string, code?: any): boolean)}
 ---@field login? async fun(lio?: table)
 ---@field login_label? string
 ---@field is_configured? fun(): boolean
@@ -306,6 +307,7 @@ function LlmService:login_api_key(name, title, lio) end
 ---@field finalize? fun(req: mare.LlmRequest, endpoint: table, wire: table, state?: any)
 ---@field decoder fun(sink: fun(ev: mare.StreamEvent), context?: {endpoint: table, request: table}): mare.WireDecoder
 ---@field error? fun(payload: any): {api_code?: any, api_type?: string, message?: string, status?: integer, request_id?: string, trace_id?: string}|nil
+---@field errors? {codes?: table<string, string|{kind?: string, retryable?: boolean, hint?: string}>, overflow?: (fun(msg: string, code?: any): boolean), image_limit?: (fun(msg: string, code?: any): boolean)}
 ---@field retry? fun(wire: table, err: table): boolean
 ---@field legacy_error_options? table temporary until S4
 
