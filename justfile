@@ -17,6 +17,7 @@ lint:
     python3 scripts/check_ui_ratchet.py --self-test
     python3 scripts/check_ui_ratchet.py
     sh scripts/check_test_flags.sh
+    sh scripts/check_no_js_in_tests.sh
 
 # nextest when installed (a process per test, parallel); plain cargo test otherwise. The fallback
 # passes libtest --show-output: a security test that lacks a capability passes and prints

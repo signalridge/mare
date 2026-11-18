@@ -404,6 +404,7 @@ else
 	step "PTY cleanup selftests" python3 crates/mare-cli/tests/test_pty_cleanup.py
 fi
 step "check_test_flags" sh scripts/check_test_flags.sh
+step "check_no_js_in_tests" sh scripts/check_no_js_in_tests.sh
 step "clippy -D warnings" cargo clippy --workspace --all-targets -- -D warnings
 # SPEC 5.8.1 part four, on its own line: contracts, mare rpc schema, the runtime catalog, LuaLS
 # service types and primitive types agree; schema snapshots (protocol and contract) are current
