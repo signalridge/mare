@@ -13,6 +13,7 @@ mod contracts;
 mod cordis_contexts;
 mod events_and_timers;
 mod flip_diagnostics;
+mod follow;
 mod lifecycle;
 mod lua_params;
 mod native_bus;

@@ -1187,31 +1187,35 @@ function M.caller_name(caller)
 end
 
 --- Follow the optional service `name` (SPEC 3.2, handoff ck2-interface §14.4): set up in `apply`,
---- returns a getter for the service while it is up, nil otherwise. A follower fiber
---- (`ctx:inject({ name }, fn)`) holds it; it clears when the service goes or is replaced, and the
---- plugin itself does not depend on it. For reads made on each call; a registration into an
---- optional service goes in its own `ctx:inject({ name }, fn)` follower instead.
+--- returns a getter for the service while it is up, nil otherwise. The getter reads the active
+--- provider on each call (`ctx:get(name)`: strict, only while the provider's fiber is ACTIVE), as
+--- cordis reads an optional service at the point of use (upstream reflect.ts `get`, the loader's
+--- config/tree.ts). So a read in `apply` already sees a provider that is up, where an inject
+--- follower would start one job hop later; and a service that goes or is replaced is seen at once.
+--- The getter returns nil once the plugin itself is unloaded. The plugin does not depend on the
+--- service. For reads made on each call; a registration into an optional service goes in its own
+--- `ctx:inject({ name }, fn)` follower instead (what it registers then goes with the service).
 ---@param ctx table the plugin's ctx (in `apply`)
 ---@param name string
 ---@return fun(): table|nil
 function M.follow(ctx, name)
-	local current
-	ctx:inject({ name }, function(sub)
-		current = sub[name]
-		sub:effect(function()
-			return function()
-				current = nil
-			end
-		end, "follow " .. name)
-	end)
+	local gone = false
+	ctx:effect(function()
+		return function()
+			gone = true
+		end
+	end, "follow " .. name)
 	return function()
-		return current
+		if gone then
+			return nil
+		end
+		return ctx:get(name)
 	end
 end
 
 --- Follow several optional services at once (`M.follow` for each): returns a table whose field
---- `<name>` reads the service while it is up and nil otherwise. Set up once in `apply`; reads on
---- each call (`svc.session`, not a cached local) so a service that goes or is replaced is seen.
+--- `<name>` reads the active service, nil while it is not up. Set up once in `apply`; reads on each
+--- call (`svc.session`, not a cached local), also inside `apply`.
 ---@param ctx table the plugin's ctx (in `apply`)
 ---@param names string[]
 ---@return table<string, table|nil>
