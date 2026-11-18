@@ -41,7 +41,7 @@ return function(D)
 	-- its start, before any unload) is the one whose kernel/reloaded may reopen it — not whichever
 	-- reload next starts this plugin
 	local kernel = ctx.kernel
-	ctx.cordis:effect(function()
+	ctx:effect(function()
 		return function()
 			if S.path and not disabled then
 				mare.g[CARRY] = { path = S.path, generation = kernel:reload_generation() }
@@ -66,7 +66,7 @@ return function(D)
 		-- restoring where the user was, not a switch the user asked for: no before-switch vote
 		local ok, err = pcall(load_file, record.path, nil, { skip_policy = true })
 		if not ok then
-			ctx:log("warn", "the session could not be reopened after the reload: " .. tostring(err))
+			mare.log("warn", "the session could not be reopened after the reload: " .. tostring(err))
 		end
 	end)
 

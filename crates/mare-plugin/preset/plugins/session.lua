@@ -21,9 +21,10 @@ return {
 	-- in the minimal plugin set (`plugins.preset = "minimal"`, SPEC §5.8.2)
 	tags = { "minimal" },
 	-- a native Cordis plugin (CK-3, §14): `task` gives ctx:spawn, `bus` the mare events, `policy` the
-	-- session decision points; llm and compact are followed (D.follow), commands below
+	-- session decision points, `kernel` the reload generation a carried session is stamped with
+	-- (startup.lua); llm and compact are followed (D.follow), commands below
 	cordis = true,
-	inject = { "agent", "task", "bus", "policy" },
+	inject = { "agent", "task", "bus", "policy", "kernel" },
 	provide = { "session" },
 	config_schema = {
 		branch_summary = {
