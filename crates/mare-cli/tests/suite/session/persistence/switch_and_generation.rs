@@ -17,12 +17,14 @@ async fn switching_rejects_an_inflight_agent_persistence_write() {
             &h,
             r#"
             PERSIST_WAITING, RELEASE_PERSIST = false, false
-            C.cordis:on('agent/persist', function(e)
-                if e.message.content[1].text == 'OLD-LATE' then
+            local orig_persist = S.persist_message
+            S.persist_message = function(self, e)
+                if e.message and e.message.content[1].text == 'OLD-LATE' then
                     PERSIST_WAITING = true
                     while not RELEASE_PERSIST do mare.task.sleep(10) end
                 end
-            end, {prepend=true})
+                return orig_persist(self, e)
+            end
         "#,
         )
         .await;
@@ -61,12 +63,14 @@ async fn session_reload_during_persistence_never_moves_an_old_message() {
             &h,
             r#"
             PERSIST_WAITING, RELEASE_PERSIST = false, false
-            C.cordis:on('agent/persist', function(e)
-                if e.message.content[1].text == 'OLD-LATE' then
+            local orig_persist = S.persist_message
+            S.persist_message = function(self, e)
+                if e.message and e.message.content[1].text == 'OLD-LATE' then
                     PERSIST_WAITING = true
                     while not RELEASE_PERSIST do mare.task.sleep(10) end
                 end
-            end, {prepend=true})
+                return orig_persist(self, e)
+            end
         "#,
         )
         .await;
@@ -111,13 +115,18 @@ async fn session_recorder_refuses_records_from_another_generation() {
         let before = std::fs::read(&old_path).unwrap();
         let errors: String = eval(&h, r#"
             local info = S:info()
-            local owner = {id=info.id, generation='other-generation'}
             local errors = {}
-            for _, event in ipairs({'agent/persist','agent/tool-state','agent/request','agent/request-end','agent/request-aborted'}) do
-                local off_owner
-                off_owner = C.cordis:on(event, function(e) off_owner(); e._session_owner = nil end, {prepend=true})
-                local r = C.cordis:get("bus"):bail(event, {_session_owner=owner, message={role='user',content={}}, call_id='x', state='started', request_id='r'})
-                errors[#errors + 1] = tostring(r and r.error)
+            local calls = {
+                { 'persist_message', { session_id=info.id, generation='other-generation', message={role='user',content={}} } },
+                { 'record_tool_state', { session_id=info.id, generation='other-generation', call_id='x', name='probe', state='started' } },
+                { 'record_request', { session_id=info.id, generation='other-generation', request_id='r', attempt=1 } },
+                { 'record_request_end', { session_id=info.id, generation='other-generation', request_id='r' } },
+                { 'record_request_aborted', { session_id=info.id, generation='other-generation', request_id='r', attempt=1 } },
+            }
+            for _, spec in ipairs(calls) do
+                local ok, err = pcall(S[spec[1]], S, spec[2])
+                assert(not ok and type(err) == 'table' and err.code == 'stale_session', tostring(err))
+                errors[#errors + 1] = tostring(err.message)
             end
             return table.concat(errors, '\n')
         "#).await;
@@ -140,9 +149,14 @@ async fn cancelled_persistence_releases_the_switch_barrier() {
             &h,
             r#"
             local waiting = false
-            C.cordis:on('agent/persist', function(e)
-                if e.message.content[1].text == 'CANCEL' then waiting = true; mare.task.sleep(1000) end
-            end, {prepend=true})
+            local orig_persist = S.persist_message
+            S.persist_message = function(self, e)
+                if e.message and e.message.content[1].text == 'CANCEL' then
+                    waiting = true
+                    mare.task.sleep(1000)
+                end
+                return orig_persist(self, e)
+            end
             local finished = mare.task.timeout(40, function()
                 A:append({role='user', content={{type='text',text='CANCEL'}}})
             end)
@@ -168,12 +182,21 @@ async fn a_failed_old_session_record_cannot_be_replayed_into_a_new_session() {
         h.prompt("OPEN-OLD", json!({})).await.unwrap();
         let (old_id, old_path): (String, String) = eval(&h, "return S:info().id, S:info().path").await;
         global(&h, "TARGET", target.to_string_lossy().to_string());
-        exec(&h, r#"
+        exec(
+            &h,
+            r#"
             FAIL_OLD = true
-            C.cordis:on('agent/persist', function() if FAIL_OLD then return {error='old disk failure'} end end, {prepend=true})
-        "#).await;
+            local orig_persist = S.persist_message
+            S.persist_message = function(...)
+                if FAIL_OLD then require('mare_lib').fail('persist_failed', 'old disk failure') end
+                return orig_persist(...)
+            end
+        "#,
+        )
+        .await;
         h.prompt("OLD-QUEUED", json!({})).await.unwrap();
-        let (ok, err): (bool, String) = eval(&h, "local ok, err = pcall(S.load, S, TARGET); return ok, tostring(err)").await;
+        let (ok, err): (bool, String) =
+            eval(&h, "local ok, err = pcall(S.load, S, TARGET); return ok, tostring(err)").await;
         assert!(!ok && err.contains("persist"), "{err}");
         assert_eq!(eval::<String>(&h, "return S:info().id").await, old_id);
         assert_eq!(std::fs::read(&target).unwrap(), target_before);
@@ -183,7 +206,8 @@ async fn a_failed_old_session_record_cannot_be_replayed_into_a_new_session() {
         assert!(old.contains("OLD-QUEUED"), "{old}");
         assert!(!std::fs::read_to_string(&target).unwrap().contains("OLD-QUEUED"));
         h.shutdown().await;
-    }).await
+    })
+    .await
 }
 
 #[tokio::test]
@@ -237,7 +261,7 @@ async fn tool_record_cannot_cross_a_reload_of_the_same_session() {
           local ready_tx, ready_rx = mare.task.channel()
           local release_tx, release_rx = mare.task.channel()
           local done_tx, done_rx = mare.task.channel()
-          assert(C.cordis:get("bus"):bail('agent/tool-state', {call_id='probe', name='probe', state='started', durable=true}) == true)
+          assert(type(S:record_tool_state({call_id='probe', name='probe', state='started', durable=true})) == 'string')
           local channel = mare.task.channel
           mare.task.channel = function(...)
             if mare.exec.current() then

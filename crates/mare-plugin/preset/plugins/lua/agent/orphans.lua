@@ -3,7 +3,7 @@
 -- `D` = {ctx, A (the agent's state), append (the persistence barrier for a message)}.
 --
 -- Every call ends with exactly one result in the session history: the missing ones are written
--- (through `append`, i.e. `agent/persist`) when a crashed session is resumed, when a fork is
+-- (through `append`, i.e. `session:persist_message`) when a crashed session is resumed, when a fork is
 -- made, and before the next run; what can't be written there (a gap in the middle of an older
 -- history) is only patched into the request copy.
 return function(D)

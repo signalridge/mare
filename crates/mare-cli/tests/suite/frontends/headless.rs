@@ -44,7 +44,7 @@ fn headless_json_emits_one_event_per_line_in_turn_order() {
     assert_eq!(events[0]["data"]["protocol_version"], mare_protocol::PROTOCOL_VERSION);
     assert_eq!(names.last(), Some(&"settled"));
     assert!(events[0]["data"]["id"].is_string() && events[0]["data"]["cwd"].is_string(), "{}", events[0]);
-    let internal = ["app/shutdown", "context/transform", "request/build", "input/transform", "agent/persist"];
+    let internal = ["app/shutdown", "context/transform", "request/build", "input/transform", "request/prepare"];
     assert!(!names.iter().any(|n| internal.contains(n)), "internal events leaked: {names:?}");
     let end = &events[at("agent/end")]["data"];
     assert!(end["error"].is_null(), "{end}");

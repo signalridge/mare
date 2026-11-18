@@ -1,24 +1,42 @@
--- Public execution-state acknowledgements share the session's serialized writer.
+-- Execution-state acknowledgements share the session's serialized writer.
 return function(D)
 	local S = D.S
+	local lib = require("mare_lib")
+
+	local function validate_external_id(ext_id)
+		if ext_id == nil then
+			return nil
+		end
+		if type(ext_id) ~= "string" or ext_id == "" then
+			lib.fail("invalid_arguments", "tool state entry id must be a nonempty string")
+		end
+		if S.entries[ext_id] then
+			lib.fail("invalid_arguments", "duplicate entry id: " .. ext_id)
+		end
+		if S.partial and S.path then
+			D.history.ensure_full()
+			if S.entries[ext_id] then
+				lib.fail("invalid_arguments", "duplicate entry id: " .. ext_id)
+			end
+		end
+		return ext_id
+	end
+
 	local function write(ev)
-		local function failure(reason)
-			return { error = "tool state could not be saved: " .. reason }
-		end
 		if type(ev) ~= "table" then
-			return failure("expected an event object")
+			lib.fail("invalid_arguments", "expected a tool state object")
 		end
-		if type(ev.session_id) ~= "string" or type(ev.generation) ~= "string" then
-			return failure("explicit session_id and generation are required")
-		end
-		if ev.session_id ~= S.id or ev.generation ~= S.generation then
-			return failure("stale session owner")
+		if
+			(ev.session_id ~= nil or ev.generation ~= nil)
+			and (ev.session_id ~= S.id or ev.generation ~= S.generation)
+		then
+			lib.fail("stale_session", "session changed before the agent record could be persisted")
 		end
 		if type(ev.call_id) ~= "string" or ev.call_id == "" or type(ev.name) ~= "string" or ev.name == "" then
-			return failure("call_id and name must be nonempty strings")
+			lib.fail("invalid_arguments", "call_id and name must be nonempty strings")
 		end
 		if ev.state ~= "prepared" and ev.state ~= "started" and ev.state ~= "completed" then
-			return failure("unknown execution phase")
+			lib.fail("invalid_arguments", "unknown execution phase")
 		end
 		if
 			ev.side_effect ~= nil
@@ -26,28 +44,38 @@ return function(D)
 			and ev.side_effect ~= "write"
 			and ev.side_effect ~= "external"
 		then
-			return failure("invalid side_effect")
+			lib.fail("invalid_arguments", "invalid side_effect")
 		end
 		if ev.idempotent ~= nil and type(ev.idempotent) ~= "boolean" then
-			return failure("idempotent must be boolean")
+			lib.fail("invalid_arguments", "idempotent must be boolean")
 		end
 		if ev.durable ~= nil and type(ev.durable) ~= "boolean" then
-			return failure("durable must be boolean")
+			lib.fail("invalid_arguments", "durable must be boolean")
 		end
 		if ev.cancel ~= nil and not mare.task.is_token(ev.cancel) then
-			return failure("cancel must be a token")
+			lib.fail("invalid_arguments", "cancel must be a token")
 		end
-		local owner = { id = ev.session_id, generation = ev.generation }
+		local ext_id = validate_external_id(ev.id)
+		local owner = { id = ev.session_id or S.id, generation = ev.generation or S.generation }
 		local cancel, durable = ev.cancel, ev.durable == true
-		local entry = {
-			type = "tool_state",
-			call_id = ev.call_id,
-			name = ev.name,
-			state = ev.state,
-			side_effect = ev.side_effect or "external",
-			idempotent = ev.idempotent == true,
-			timestamp = mare.task.now(),
-		}
+		local skip_q = ev._skip_quarantine == true
+		if S.readonly then
+			local side_effect = ev.side_effect or "external"
+			if side_effect ~= "read" and ev.state ~= "prepared" then
+				lib.fail("persist_failed", "tool state could not be saved: durable execution state is unavailable")
+			end
+			local id = ext_id or D.store.new_id()
+			S.tool_states[ev.call_id] = {
+				state = ev.state,
+				side_effect = side_effect,
+				idempotent = ev.idempotent == true,
+			}
+			return { status = "read_only", id = id }
+		end
+		if S.unstable or (durable and D.disabled) then
+			lib.fail("persist_failed", "tool state could not be saved: durable execution state is unavailable")
+		end
+		local id, qpath, qerr
 		local ok, err = D.store.run_host(function(valid)
 			if cancel and cancel:is_cancelled() then
 				return nil, "aborted"
@@ -55,35 +83,48 @@ return function(D)
 			if valid and not valid() then
 				return nil, "stale session owner"
 			end
-			if S.readonly then
-				if entry.side_effect ~= "read" and entry.state ~= "prepared" then
-					return nil, "durable execution state is unavailable"
-				end
+			if ext_id ~= nil and S.entries[ext_id] then
+				return nil, "duplicate entry id: " .. ext_id
+			end
+			id = ext_id or D.store.new_id()
+			local entry = {
+				type = "tool_state",
+				id = id,
+				call_id = ev.call_id,
+				name = ev.name,
+				state = ev.state,
+				side_effect = ev.side_effect or "external",
+				idempotent = ev.idempotent == true,
+				timestamp = mare.task.now(),
+			}
+			local written, reason, qp, qe = D.store.add(entry, not D.disabled, durable, valid, function()
 				S.tool_states[entry.call_id] = {
 					state = entry.state,
 					side_effect = entry.side_effect,
 					idempotent = entry.idempotent,
 				}
-				return true
-			end
-			if S.unstable or (durable and D.disabled) then
-				return nil, "durable execution state is unavailable"
-			end
-			local written, reason = D.store.add(entry, not D.disabled, durable, valid)
+			end, skip_q and { skip_quarantine = true } or nil)
+			qpath, qerr = qp, qe
 			if not written then
 				return nil, reason
 			end
-			S.tool_states[entry.call_id] = {
-				state = entry.state,
-				side_effect = entry.side_effect,
-				idempotent = entry.idempotent,
-			}
 			return true
 		end, owner)
 		if not ok then
-			return failure(tostring(err))
+			if tostring(err):find("stale", 1, true) then
+				lib.fail("stale_session", "session changed before the agent record could be persisted")
+			end
+			lib.fail("persist_failed", "session write failed: " .. tostring(err), {
+				quarantine_path = qpath,
+				quarantine_error = qerr,
+				quarantined_current = qpath ~= nil,
+			})
 		end
-		return true
+		return id
+	end
+
+	function D.session.record_tool_state(_, _, ev)
+		return write(ev)
 	end
 
 	-- Public tool_state API for nested / sandbox orchestrators.
@@ -93,7 +134,7 @@ return function(D)
 		end
 		owner = owner or { id = S.id, generation = S.generation }
 		local execution = mare.exec.current()
-		local result = write({
+		local ok, err = pcall(write, {
 			call_id = call.id,
 			name = call.name,
 			state = state,
@@ -104,8 +145,8 @@ return function(D)
 			durable = not D.disabled,
 			cancel = info.cancel or (execution and execution.cancel),
 		})
-		if result ~= true then
-			return nil, type(result) == "table" and result.error or "tool state was not acknowledged"
+		if not ok then
+			return nil, type(err) == "table" and err.message or tostring(err)
 		end
 		return true
 	end

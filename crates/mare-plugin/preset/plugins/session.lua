@@ -161,11 +161,21 @@ return {
 			short_id = true,
 			live_snapshot = true,
 		}
+		local spi_raise = {
+			persist_message = true,
+			record_tool_state = true,
+			record_request = true,
+			record_request_end = true,
+			record_request_aborted = true,
+		}
 		for name, method in pairs(session) do
 			if type(method) == "function" and not diagnostic[name] then
 				session[name] = function(...)
 					local failure = poison_reason()
 					if failure then
+						if spi_raise[name] then
+							require("mare_lib").fail("persist_failed", failure)
+						end
 						return nil, failure
 					end
 					return method(...)

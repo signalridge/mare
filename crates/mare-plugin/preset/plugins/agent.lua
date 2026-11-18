@@ -13,13 +13,10 @@
 --   tool/after(result, call); tool/rewrite, policy tool/before and tool/approval run inside
 --   the host's tools:execute entry (tools plugin), which this loop calls
 --   (SPEC §3.6: every listener votes, deny > ask > allow, failures deny);
---   info = {side_effect, idempotent, unconfined}. bail agent/persist {message} and
---   agent/tool-state {call_id, name, state = "prepared"|"started"|"completed", side_effect,
---   idempotent} -> true | {error} (the session stores them).
---   bail agent/request {request_id, attempt} before every model request (the request marker,
---   SPEC §3.6 part four), agent/request-end {request_id} when it ended without a reply message,
---   agent/request-aborted {request_id, attempt} when a resume finds a request that never got a
---   reply. Only markers are stored — streamed partial replies are never written piecemeal.
+--   info = {side_effect, idempotent, unconfined}. Persistence goes through the `session` SPI
+--   (`persist_message`, `record_tool_state`, `record_request`, `record_request_end`,
+--   `record_request_aborted`), SPEC §3.6 part four; only request markers are stored — streamed
+--   partial replies are never written piecemeal.
 
 return {
 	name = "agent",

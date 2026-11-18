@@ -121,6 +121,11 @@ return {
 			"append_compaction",
 			"append_prune",
 			"transition",
+			"persist_message",
+			"record_tool_state",
+			"record_request",
+			"record_request_end",
+			"record_request_aborted",
 		},
 		optional = {
 			"set_default_sandbox_mode",

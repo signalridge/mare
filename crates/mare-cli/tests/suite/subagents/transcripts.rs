@@ -60,7 +60,7 @@ async fn resumed_session_in_another_directory_keeps_its_children_with_the_parent
 }
 
 #[tokio::test]
-async fn host_child_writer_precedes_even_a_prepended_plugin() {
+async fn host_child_writer_ignores_legacy_agent_persist_plugin_listeners() {
     local(async {
         let env = TestEnv::new().await;
         let pdir = env.config_dir().join("plugins");
@@ -91,7 +91,7 @@ async fn host_child_writer_precedes_even_a_prepended_plugin() {
         "#,
         )
         .await;
-        assert!(hit, "the probe really installed in the child");
+        assert!(!hit, "persistence uses the session SPI, never agent/persist bus listeners");
         ephemeral.shutdown().await;
         drop(ephemeral);
         let h = env.host().faux(json!([{ "text": "done" }])).build().await;
@@ -108,16 +108,16 @@ async fn host_child_writer_precedes_even_a_prepended_plugin() {
         "#,
         )
         .await;
-        assert!(!hit, "the host's writer answers before the plugin");
+        assert!(!hit, "the host's writer handles persistence via SPI");
         assert!(count >= 4, "the transcript contains messages");
         h.shutdown().await;
     })
     .await
 }
 
-/// agent/persist is a bail: the host's child-transcript writer is registered with `prepend` and is
-/// the first answer even where the child VM's own session recorder is active and would answer too
-/// (a child with its own session): the host transcript holds the turn.
+/// The host's child-transcript writer overrides `session.persist_message` even when the child
+/// VM's own session recorder is active (a child with its own session): the host transcript holds
+/// the turn.
 #[tokio::test]
 async fn host_child_writer_answers_before_the_childs_own_session_recorder() {
     local(async {
@@ -548,7 +548,7 @@ async fn child_transcript_input_error_is_not_accepted_by_the_ephemeral_recorder(
         std::fs::write(
             pdir.join("bad-record.lua"),
             r#"
-          return {name="bad-record", inject={"bus"}, apply=function(ctx)
+          return {name="bad-record", inject={"bus", "session"}, apply=function(ctx)
             if mare.mode == "child" then
               ctx:on("agent/start", function()
                 local attempts = 0
@@ -559,9 +559,9 @@ async fn child_transcript_input_error_is_not_accepted_by_the_ephemeral_recorder(
                     return {role="user", content={{type="text", text="fallback would accept"}}}
                   end
                 end})
-                local r = ctx.bus:bail("agent/persist", ev)
-                ctx.bus:emit("probe/record", {accepted = r == true,
-                  error = type(r) == "table" and r.error or ""})
+                local ok, err = pcall(ctx.session.persist_message, ctx.session, ev)
+                ctx.bus:emit("probe/record", {accepted = ok == true,
+                  error = type(err) == "table" and (err.message or tostring(err)) or tostring(err)})
               end)
             end
           end}

@@ -4,46 +4,10 @@
 
 use std::sync::Mutex;
 
-use mlua::{MultiValue, Table, Value};
+use mlua::{MultiValue, Value};
 
 use crate::Kernel;
 use mare_shared::lua::{json_to_lua, lua_to_json};
-
-/// Bind agent-produced persistence events to their original session across yielding listeners.
-/// Lua event tables are shared, so keep the owner outside the table while dispatch is active.
-struct RecordOwner {
-    event: Table,
-    id: Value,
-    generation: Value,
-}
-
-impl RecordOwner {
-    fn capture(event: &str, args: &MultiValue) -> mlua::Result<Option<Self>> {
-        if !matches!(
-            event,
-            "agent/persist" | "agent/tool-state" | "agent/request" | "agent/request-end" | "agent/request-aborted"
-        ) {
-            return Ok(None);
-        }
-        let Some(Value::Table(payload)) = args.front() else { return Ok(None) };
-        match payload.raw_get::<Value>("_session_owner")? {
-            Value::Nil => Ok(None), // legacy third-party events without an owner
-            Value::Table(owner) => Ok(Some(Self {
-                event: payload.clone(),
-                id: owner.raw_get("id")?,
-                generation: owner.raw_get("generation")?,
-            })),
-            _ => Err(mlua::Error::runtime("invalid session record owner")),
-        }
-    }
-
-    fn restore(&self, lua: &mlua::Lua) -> mlua::Result<()> {
-        let owner = lua.create_table()?;
-        owner.raw_set("id", self.id.clone())?;
-        owner.raw_set("generation", self.generation.clone())?;
-        self.event.raw_set("_session_owner", owner)
-    }
-}
 
 impl Kernel {
     pub fn policy_metadata(&self, event: &str) -> crate::PolicyMetadata {
@@ -108,31 +72,9 @@ impl Kernel {
             }
             return Value::Nil;
         }
-        let owner = match RecordOwner::capture(event, &args) {
-            Ok(owner) => owner,
-            Err(e) => return self.persistence_dispatch_error(&e),
-        };
         record_event(event);
         self.tap_event(event, &args).await;
-        // before every listener: the record stays bound to its session
-        let before = match owner {
-            Some(owner) => match self.lua().create_function(move |lua, ()| owner.restore(lua)) {
-                Ok(f) => Some(f),
-                Err(e) => return self.persistence_dispatch_error(&e),
-            },
-            None => None,
-        };
-        self.tree_bail(event, before, args).await
-    }
-
-    fn persistence_dispatch_error(&self, error: &mlua::Error) -> Value {
-        match self.lua().create_table() {
-            Ok(result) => {
-                let _ = result.raw_set("error", error.to_string());
-                Value::Table(result)
-            }
-            Err(_) => Value::Nil, // no acknowledgement, so persistent writes fail closed
-        }
+        self.tree_bail(event, None, args).await
     }
 
     /// Each listener receives the current value (plus extra args) and may pass on a replacement.

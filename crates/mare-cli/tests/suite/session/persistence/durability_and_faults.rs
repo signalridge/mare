@@ -44,22 +44,64 @@ async fn explicitly_ephemeral_agent_can_run_without_a_persistence_listener() {
 }
 
 #[tokio::test]
-async fn third_party_persistence_listeners_can_acknowledge_agent_records() {
+async fn third_party_session_providers_can_acknowledge_agent_records_via_spi() {
     local(async {
         let env = TestEnv::new().await;
         let plugin = env.config_dir().join("plugins/persistence-probe");
         std::fs::create_dir_all(&plugin).unwrap();
         std::fs::write(
             plugin.join("init.lua"),
-            r#"return { name = 'persistence-probe', apply = function(ctx)
+            r#"return { name = 'persistence-probe', provide = { 'session' }, apply = function(ctx)
                  mare._probe_records = {}
-                 for _, event in ipairs({ 'agent/persist', 'agent/tool-state', 'agent/request',
-                                           'agent/request-end', 'agent/request-aborted' }) do
-                   ctx:on(event, function(record)
-                     mare._probe_records[#mare._probe_records + 1] = { event = event, state = record.state }
-                     return true
-                   end)
+                 local seq = 0
+                 local function next_id() seq = seq + 1; return 'probe-' .. seq end
+                 local cur = { id = 'probe-sess', generation = 'probe-gen', path = nil, count = 0 }
+                 local S = require('cordis').class('ProbeSession', mare.Service)
+                 function S:constructor(c) S.super.constructor(self, c, 'session') end
+                 for _, name in ipairs({
+                   'record', 'set_sandbox_mode', 'short_id', 'open_transcript', 'new', 'load',
+                   'set_leaf', 'set_name', 'rename', 'label', 'archive', 'unarchive', 'delete',
+                   'rewind', 'rewind_conversation', 'fork', 'commit', 'append_compaction', 'append_prune',
+                 }) do
+                   S[name] = function() return true end
                  end
+                 function S:records() return {} end
+                 function S:entries() return {} end
+                 function S:path_to() return {} end
+                 function S:children() return {} end
+                 function S:list() return {} end
+                 function S:info() return cur end
+                 function S:available() return true end
+                 function S:switching() return false end
+                 function S:leaf() return nil end
+                 function S:child() return nil end
+                 function S:transition() return { status = 'rejected', error = 'unsupported' } end
+                 function S:persist_message(ev)
+                   local id = ev.id or next_id()
+                   mare._probe_records[#mare._probe_records + 1] = { method = 'persist_message', id = id }
+                   return id
+                 end
+                 function S:record_tool_state(ev)
+                   local id = ev.id or next_id()
+                   mare._probe_records[#mare._probe_records + 1] = { method = 'record_tool_state', state = ev.state, id = id }
+                   return id
+                 end
+                 function S:record_request(ev)
+                   local id = ev.id or next_id()
+                   mare._probe_records[#mare._probe_records + 1] = { method = 'record_request', id = id }
+                   return id
+                 end
+                 function S:record_request_end(ev)
+                   local id = ev.id or next_id()
+                   mare._probe_records[#mare._probe_records + 1] = { method = 'record_request_end', id = id }
+                   return id
+                 end
+                 function S:record_request_aborted(ev)
+                   local id = ev.id or next_id()
+                   mare._probe_records[#mare._probe_records + 1] = { method = 'record_request_aborted', id = id }
+                   return id
+                 end
+                 ctx:plugin(S)
                end }"#,
         )
         .unwrap();
@@ -80,14 +122,14 @@ async fn third_party_persistence_listeners_can_acknowledge_agent_records() {
             &h,
             r#"local out = {}
                for _, record in ipairs(mare._probe_records) do
-                 if record.event == 'agent/tool-state' then out[#out + 1] = record.state end
+                 if record.method == 'record_tool_state' then out[#out + 1] = record.state end
                end
                return table.concat(out, ',')"#,
         )
         .await;
         assert_eq!(states, "prepared,started,completed");
         // The probe intentionally acknowledges in memory: the host cannot verify that an
-        // arbitrary third-party listener actually made its acknowledgement durable.
+        // arbitrary third-party provider actually made its acknowledgement durable.
         h.shutdown().await;
     })
     .await
@@ -116,12 +158,12 @@ async fn the_host_refuses_a_tool_whose_start_was_never_made_durable() {
                local other_ok, other_err = pcall(f.append, f,
                  { type = "tool_state", call_id = "raw-1", state = "started" }, { ack = "raw-1" })
                local _, still = pcall(mare.exec.run, { tool = "probe", call_id = "raw-1" }, body)
-               assert(C.cordis:get("bus"):bail("agent/tool-state", { call_id = "raw-1", name = "probe", state = "started" }) == true)
+               assert(type(S:record_tool_state({ call_id = "raw-1", name = "probe", state = "started" })) == "string")
                mare.exec.run({ tool = "probe", call_id = "raw-1" }, body)
                local _, again = pcall(mare.exec.run, { tool = "probe", call_id = "raw-1" }, body)
                -- many calls of one response, every start acked before any runs: none is lost
                for i = 1, 300 do
-                 assert(C.cordis:get("bus"):bail("agent/tool-state", { call_id = "p" .. i, name = "probe", state = "started" }) == true)
+                 assert(type(S:record_tool_state({ call_id = "p" .. i, name = "probe", state = "started" })) == "string")
                end
                for i = 1, 300 do mare.exec.run({ tool = "probe", call_id = "p" .. i }, body) end
                f:close()
@@ -156,7 +198,7 @@ async fn an_ephemeral_read_only_run_needs_no_durable_start() {
             r#"local ro = { level = "read-only" }
                local function read() return true end
                local top = mare.exec.run({ tool = "inspect", lifetime = "ephemeral-read-only", sandbox = ro }, read)
-               assert(C.cordis:get("bus"):bail("agent/tool-state", { call_id = "outer-1", name = "probe", state = "started" }) == true)
+               assert(type(S:record_tool_state({ call_id = "outer-1", name = "probe", state = "started" })) == "string")
                local nested = mare.exec.run({ tool = "probe", call_id = "outer-1" }, function()
                  return mare.exec.run({ tool = "inspect", lifetime = "ephemeral-read-only", sandbox = ro }, read)
                end)
@@ -345,7 +387,11 @@ async fn a_persistence_fault_never_switches_to_a_fallback_model() {
         exec(
             &h,
             r#"FAIL, FALLBACKS = true, 0
-               C.cordis:on("agent/persist", function() if FAIL then return { error = "disk full" } end end, { prepend = true })
+               local orig_persist = S.persist_message
+               S.persist_message = function(...)
+                 if FAIL then require("mare_lib").fail("persist_failed", "disk full") end
+                 return orig_persist(...)
+               end
                C.cordis:on("llm/fallback", function() FALLBACKS = FALLBACKS + 1 end)"#,
         )
         .await;
@@ -378,9 +424,15 @@ async fn persistence_fault_stops_all_tools_until_missing_records_are_rewritten()
         exec(
             &h,
             r#"FAIL = true
-            local function fail() if FAIL then return { error = "disk full" } end end
-            C.cordis:on("agent/persist", fail, { prepend = true })
-            C.cordis:on("agent/tool-state", fail, { prepend = true })
+            local orig_persist, orig_ts = S.persist_message, S.record_tool_state
+            S.persist_message = function(...)
+                if FAIL then require("mare_lib").fail("persist_failed", "disk full") end
+                return orig_persist(...)
+            end
+            S.record_tool_state = function(...)
+                if FAIL then require("mare_lib").fail("persist_failed", "disk full") end
+                return orig_ts(...)
+            end
             RESULTS = {}
             C.cordis:on("agent/tool-result", function(e) RESULTS[#RESULTS + 1] = e end)"#,
         )
@@ -781,6 +833,136 @@ async fn oversized_session_record_stops_copying_before_tail_non_utf8_key() {
             "expected early resource limit stop before tail non-UTF-8 key, got: {err:?}"
         );
         h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn persistence_spi_returns_the_record_id_and_raises_on_write_failure() {
+    local(async {
+        let env = TestEnv::new().await;
+        let path = env.write_session("locked-spi.jsonl", &[msg("m1", None, "user", "LOCKED")]);
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(mare_store::lock_path(&path))
+            .unwrap();
+        lock.try_lock().unwrap();
+
+        let h = env.host().faux(json!([{ "text": "ok" }])).build().await;
+        expose(&h);
+        fake_ui(&h).await;
+        global(&h, "LOCKED_PATH", path.to_string_lossy().to_string());
+        let report: serde_json::Value = eval::<String>(
+            &h,
+            r#"
+            local sess = C.cordis:get("session")
+            local info = sess:info()
+            local bus_called = false
+            C.cordis:on("agent/persist", function() bus_called = true; return true end, { prepend = true })
+
+            local msg_id = sess:persist_message({
+                message = { role = "user", content = { { type = "text", text = "spi hello" } } },
+                durable = true,
+                session_id = info.id,
+                generation = info.generation,
+            })
+            assert(type(msg_id) == "string" and msg_id ~= "", "persist_message returns record id")
+            assert(sess:leaf() == msg_id, "leaf updates on commit")
+
+            local ts_id = sess:record_tool_state({
+                call_id = "spi-call-1",
+                name = "probe",
+                state = "started",
+                side_effect = "external",
+                durable = true,
+                session_id = info.id,
+                generation = info.generation,
+            })
+            assert(type(ts_id) == "string" and ts_id ~= "", "record_tool_state returns record id")
+            local ran = false
+            mare.exec.run({ tool = "probe", call_id = "spi-call-1" }, function() ran = true end)
+            assert(ran, "started tool state must mint host gate ack")
+
+            local req_id = sess:record_request({
+                request_id = "spi-req-1",
+                attempt = 1,
+                durable = true,
+                session_id = info.id,
+                generation = info.generation,
+            })
+            local req_end_id = sess:record_request_end({
+                request_id = "spi-req-1",
+                session_id = info.id,
+                generation = info.generation,
+            })
+            local req_abort_id = sess:record_request_aborted({
+                request_id = "spi-req-2",
+                attempt = 2,
+                session_id = info.id,
+                generation = info.generation,
+            })
+            assert(type(req_id) == "string" and type(req_end_id) == "string" and type(req_abort_id) == "string")
+
+            -- Stale owner raises M8 error
+            local ok_stale, err_stale = pcall(sess.persist_message, sess, {
+                message = { role = "user", content = { { type = "text", text = "stale" } } },
+                session_id = info.id,
+                generation = "wrong-gen",
+            })
+            assert(not ok_stale and type(err_stale) == "table" and err_stale.code == "stale_session",
+                "expected M8 stale_session error: " .. tostring(err_stale))
+
+            -- Write failure (duplicate id or attachment write error) raises M8 error
+            local ok_dup, err_dup = pcall(sess.persist_message, sess, {
+                id = msg_id,
+                message = { role = "user", content = { { type = "text", text = "dup" } } },
+                session_id = info.id,
+                generation = info.generation,
+            })
+            assert(not ok_dup and type(err_dup) == "table" and type(err_dup.code) == "string",
+                "expected M8 error on duplicate id: " .. tostring(err_dup))
+
+            -- Real prompt goes through SPI, never agent/persist bus listener
+            local res = A:prompt("via spi")
+            assert(res and not res.error, tostring(res and res.error))
+            assert(not bus_called, "agent/persist listener must never be invoked")
+
+            -- Read-only view returns status = "read_only"
+            mare.ui.select = function() return 2 end
+            sess:load(LOCKED_PATH)
+            local ro_info = sess:info()
+            assert(ro_info.readonly == true)
+            local ro_msg = sess:persist_message({
+                message = { role = "user", content = { { type = "text", text = "ro" } } },
+                session_id = ro_info.id,
+                generation = ro_info.generation,
+            })
+            local ro_req = sess:record_request({
+                request_id = "ro-req-1",
+                attempt = 0,
+                session_id = ro_info.id,
+                generation = ro_info.generation,
+            })
+            return mare.json.encode({
+                msg_id = msg_id,
+                ts_id = ts_id,
+                req_id = req_id,
+                req_end_id = req_end_id,
+                req_abort_id = req_abort_id,
+                ro_msg_status = type(ro_msg) == "table" and ro_msg.status or nil,
+                ro_req_status = type(ro_req) == "table" and ro_req.status or nil,
+            })
+        "#,
+        )
+        .await
+        .parse()
+        .unwrap();
+        drop(lock);
+        h.shutdown().await;
+        assert_eq!(report["ro_msg_status"], "read_only", "{report}");
+        assert_eq!(report["ro_req_status"], "read_only", "{report}");
     })
     .await
 }

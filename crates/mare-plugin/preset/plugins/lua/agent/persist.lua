@@ -77,41 +77,79 @@ return function(D)
 		return qpath, qerr
 	end
 
-	--- write one record through whoever stores the session (agent/persist for messages,
-	--- agent/tool-state for call states). `durable` asks for an fsync (fault recovery).
-	--- A persistent session requires an explicit acknowledgement. Only --no-session and
-	--- child sessions may proceed without a persistence listener.
+	--- write one record through the `session` persistence SPI (`persist_message`,
+	--- `record_tool_state`, `record_request*`). `durable` asks for an fsync (fault recovery).
+	--- A persistent session requires a live session provider. Only --no-session and
+	--- child sessions (without a transcript writer) may proceed without one.
 	local function write_record(rec, durable, record_owner, already_quarantined, already_quarantined_initial_model)
-		local r
+		local r, ok, err_val
 		durable = durable or rec.durable
 		local skip_q = already_quarantined or nil
 		local skip_init_q = already_quarantined_initial_model or nil
-		if rec.kind == "message" then
-			r = ctx.bus:bail("agent/persist", {
+		local session = D.follow.session and D.follow.session()
+		if rec.kind == "run-end" then
+			local p = table.copy(rec.payload)
+			p.durable = durable or nil
+			p._session_owner = record_owner
+			p._skip_quarantine = skip_q
+			r = ctx.bus:bail("agent/run-end", p)
+			ok = true
+		elseif not session then
+			ok = true
+			r = nil
+		elseif rec.kind == "message" then
+			ok, err_val = pcall(session.persist_message, session, {
 				id = rec.id,
 				message = rec.msg,
 				durable = durable or nil,
-				_session_owner = record_owner,
+				session_id = record_owner and record_owner.id or nil,
+				generation = record_owner and record_owner.generation or nil,
 				_skip_quarantine = skip_q,
 				_skip_initial_model_quarantine = skip_init_q,
 			})
-		elseif
-			rec.kind == "request"
-			or rec.kind == "request-end"
-			or rec.kind == "request-aborted"
-			or rec.kind == "run-end"
-		then
+			r = err_val
+		elseif rec.kind == "request" or rec.kind == "request-end" or rec.kind == "request-aborted" then
 			local p = table.copy(rec.payload)
 			p.durable = durable or nil
-			p._session_owner = record_owner
+			p.session_id = record_owner and record_owner.id or nil
+			p.generation = record_owner and record_owner.generation or nil
 			p._skip_quarantine = skip_q
-			r = ctx.bus:bail("agent/" .. rec.kind, p)
+			local method_name = rec.kind == "request" and "record_request"
+				or (rec.kind == "request-end" and "record_request_end" or "record_request_aborted")
+			ok, err_val = pcall(session[method_name], session, p)
+			r = err_val
 		else
 			local p = table.copy(rec.payload)
 			p.durable = durable or nil
-			p._session_owner = record_owner
+			p.session_id = record_owner and record_owner.id or nil
+			p.generation = record_owner and record_owner.generation or nil
 			p._skip_quarantine = skip_q
-			r = ctx.bus:bail("agent/tool-state", p)
+			ok, err_val = pcall(session.record_tool_state, session, p)
+			r = err_val
+		end
+		if not ok then
+			local err_table = type(err_val) == "table" and err_val or nil
+			local data = err_table and type(err_table.data) == "table" and err_table.data or {}
+			local err = err_table and err_table.message or tostring(err_val)
+			if data.quarantine_path then
+				record_quarantine_path(data.quarantine_path)
+			end
+			if data.quarantine_error and not A.quarantine_error then
+				A.quarantine_error = data.quarantine_error
+			end
+			local q_init = already_quarantined_initial_model == true or data.quarantined_initial_model == true
+			local handled = already_quarantined == true or data.quarantined_current == true
+			if not handled then
+				local qpath, qerr = quarantine_agent_record(rec, record_owner, err)
+				if qpath then
+					record_quarantine_path(qpath)
+					handled = true
+				end
+				if qerr then
+					A.quarantine_error = qerr
+				end
+			end
+			return nil, err, handled, q_init
 		end
 		if type(r) == "table" and r.error then
 			local err = tostring(r.error)
@@ -135,7 +173,8 @@ return function(D)
 			end
 			return nil, err, handled, q_init
 		end
-		if r ~= true and not ((mare.args and mare.args.no_session) or mare.mode == "child") then
+		local acked = r == true or (type(r) == "string" and r ~= "") or (type(r) == "table" and r.status == "read_only")
+		if not acked and not ((mare.args and mare.args.no_session) or mare.mode == "child") then
 			local err = "session persistence was not acknowledged; enable a session provider or use --no-session"
 			local q_init = already_quarantined_initial_model == true
 			local handled = already_quarantined == true

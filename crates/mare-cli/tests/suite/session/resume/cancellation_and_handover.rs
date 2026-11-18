@@ -462,7 +462,7 @@ async fn request_recovery_failure_still_delivers_commit_events() {
 #[tokio::test]
 async fn failed_request_recovery_journal_write_poison_barrier_blocks_turns() {
     local(async {
-        for event in ["agent/request-aborted", "agent/request"] {
+        for method in ["record_request_aborted", "record_request"] {
             let env = TestEnv::new().await;
             let path = env.write_session(
                 "recover-write-failure.jsonl",
@@ -474,7 +474,7 @@ async fn failed_request_recovery_journal_write_poison_barrier_blocks_turns() {
             let h = env.host().build().await;
             expose(&h);
             global(&h, "TARGET", path.to_string_lossy().to_string());
-            global(&h, "FAIL_EVENT", event);
+            global(&h, "FAIL_METHOD", method);
             let fail = h
                 .lua()
                 .create_function(|lua, ()| {
@@ -489,14 +489,18 @@ async fn failed_request_recovery_journal_write_poison_barrier_blocks_turns() {
                 local changed, loaded = 0, 0
                 C.cordis:on('session/changed', function(e) if e.reason == 'resume' then changed = changed + 1 end end)
                 C.cordis:on('session/loaded', function() loaded = loaded + 1 end)
-                local off_fail
-                off_fail = C.cordis:on(FAIL_EVENT, function() off_fail(); FAIL_NEXT_APPEND() end, {prepend=true})
+                local orig = S[FAIL_METHOD]
+                S[FAIL_METHOD] = function(self, ev)
+                    S[FAIL_METHOD] = orig
+                    FAIL_NEXT_APPEND()
+                    return orig(self, ev)
+                end
                 local ok, err = pcall(S.load, S, TARGET)
                 return ok, tostring(err), S:switching(), changed, loaded
             "#,
             )
             .await;
-            assert!(!ok && error.contains("injected journal append failure") && switching, "{event}: {error}");
+            assert!(!ok && error.contains("injected journal append failure") && switching, "{method}: {error}");
             assert_eq!((changed, loaded), (1, 1));
             assert!(h.prompt("MUST-NOT-RUN", json!({})).await.is_err());
             let after = std::fs::read(&path).unwrap();

@@ -163,12 +163,32 @@ fn save_failure_does_not_override_max_turns_and_still_warns() {
         plugins.join("fail_tool_result.lua"),
         r#"return {
   name = "fail_tool_result",
-   apply = function(ctx)
-    ctx:on("agent/persist", function(ev)
-      if ev.message and ev.message.role == "tool_result" then
-        return { error = "tool_result disk full" }
-      end
-    end, { prepend = true })
+  apply = function()
+    local orig_open = mare.store.open
+    mare.store.open = function(path, opts)
+      local f = orig_open(path, opts)
+      if type(f) ~= "userdata" and type(f) ~= "table" then return f end
+      local wrap = {}
+      return setmetatable(wrap, {
+        __index = function(_, k)
+          if k == "append_batch" then
+            return function(_, entries, aopts)
+              for _, entry in ipairs(entries or {}) do
+                if entry.type == "message" and entry.message and entry.message.role == "tool_result" then
+                  error("tool_result disk full", 0)
+                end
+              end
+              return f:append_batch(entries, aopts)
+            end
+          end
+          local v = f[k]
+          if type(v) == "function" then
+            return function(_, ...) return v(f, ...) end
+          end
+          return v
+        end,
+      })
+    end
   end
 }"#,
     )

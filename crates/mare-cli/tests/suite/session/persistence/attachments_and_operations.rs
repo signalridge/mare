@@ -98,11 +98,13 @@ async fn failed_image_staging_cannot_remove_a_concurrent_committed_message() {
             end
             local a={role='user',content={{type='text',text='failed A'},{type='image',mime='image/png',data=mare.crypto.base64_encode('FAIL-A')}}}
             local b={role='user',content={{type='text',text='committed B'}}}
-            local preparing=mare.task.spawn(function() done_tx:send(C.cordis:get("bus"):bail('agent/persist',{message=a,durable=true})) end)
+            local preparing=mare.task.spawn(function()
+                local ok, err = pcall(S.persist_message, S, {message=a,durable=true})
+                done_tx:send({ok=ok, err=err})
+            end)
             entered_rx:recv()
-            local accepted=C.cordis:get("bus"):bail('agent/persist',{message=b,durable=true})
-            assert(accepted==true,'concurrent B must really commit')
-            local b_id=S:entry_id(b)
+            local b_id=S:persist_message({message=b,durable=true})
+            assert(type(b_id)=='string' and b_id~='','concurrent B must really commit')
             release_tx:send(true)
             local rejected=done_rx:recv()
             preparing:wait()
@@ -117,7 +119,7 @@ async fn failed_image_staging_cannot_remove_a_concurrent_committed_message() {
                 end
             end
             return mare.json.encode({a_count=a_count,b_count=b_count,a_id=S:entry_id(a) or false,
-                b_id=b_id,leaf=S:leaf(),error=rejected and rejected.error})
+                b_id=b_id,leaf=S:leaf(),error=rejected and not rejected.ok and (type(rejected.err)=='table' and rejected.err.message or tostring(rejected.err))})
         "#).await;
         let state:serde_json::Value=serde_json::from_str(&state).unwrap();
         assert_eq!(state["a_count"],0,"failed image A must leave no session-list entry: {state}");

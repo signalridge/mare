@@ -350,7 +350,7 @@ async fn inbox_commit_from_a_tool_reuses_the_session_owned_writer() {
         let h=env.host().build().await;
         expose(&h);
         let text:String=eval(&h,r#"
-            assert(C.cordis:get('bus'):bail('agent/tool-state',{call_id='queue-from-tool',name='probe',state='started',durable=true})==true)
+            assert(type(S:record_tool_state({call_id='queue-from-tool',name='probe',state='started',durable=true}))=='string')
             mare.exec.run({tool='probe',call_id='queue-from-tool'},function()
                 A:follow_up('accepted from protected tool context')
             end)

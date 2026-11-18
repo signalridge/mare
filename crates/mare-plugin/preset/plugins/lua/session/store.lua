@@ -529,7 +529,9 @@ return function(D)
 	local function host_valid(owner)
 		return not writer_closed
 			and not poison_reason()
-			and not sw.is_transferred()
+			-- Completion hooks (set_pending_request, orphans) invoke the SPI during
+			-- finish_switch with the newly published owner; still block un-owned calls.
+			and (not sw.is_transferred() or owner ~= nil)
 			and (not owner or (owner.id == S.id and owner.generation == S.generation))
 	end
 	local function valid(req)

@@ -86,6 +86,11 @@ fn rpc_session_methods_work_against_a_replaced_session_service() {
       rewind = function() return { id = cur.id, path = cur.path, leaf = "e1" } end,
       rewind_conversation = function() return true end,
       transition = function() return { status = "rejected", error = "unsupported" } end,
+      persist_message = function() return "mock-msg" end,
+      record_tool_state = function() return "mock-ts" end,
+      record_request = function() return "mock-req" end,
+      record_request_end = function() return "mock-req-end" end,
+      record_request_aborted = function() return "mock-req-abort" end,
     }
     local Session = require("cordis").class("Session", mare.Service)
     function Session:constructor(c)

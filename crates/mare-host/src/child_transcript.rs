@@ -98,15 +98,20 @@ impl Transcript {
     }
 }
 
-/// Record child messages through the agent event, not the bounded, lossy frontend tap.
+/// Install the child transcript writer on the host's `session` service (`persist_message` SPI),
+/// overriding the child VM's own ephemeral recorder so child messages always land in the host
+/// transcript instead of listening on deleted bus events.
 /// This transcript does not register a durable-start journal or provide tool recovery.
 pub fn install(host: &Host, transcript: Rc<RefCell<Transcript>>) -> mlua::Result<()> {
     let lua = host.lua();
-    let f = lua.create_function(move |lua, ev: Value| {
-        // `bail` skips listeners that throw. Convert *every* input/serialization/write
-        // failure into a returned error, so the child recorder cannot fall back to the
-        // ephemeral in-memory session and pretend that this transcript was saved.
-        let saved = (|| -> anyhow::Result<()> {
+    let f = lua.create_function(move |lua, args: mlua::Variadic<Value>| {
+        mare_shared::session_barrier::barrier(lua).check()?;
+        let ev = match args.len() {
+            0 => Value::Nil,
+            1 => args[0].clone(),
+            _ => args[args.len() - 1].clone(),
+        };
+        let saved = (|| -> anyhow::Result<String> {
             let Value::Table(ev) = ev else { anyhow::bail!("record is not a table") };
             let external_id = match ev.raw_get::<Value>("id")? {
                 Value::Nil => None,
@@ -116,22 +121,17 @@ pub fn install(host: &Host, transcript: Rc<RefCell<Transcript>>) -> mlua::Result
             let message = lua_to_json(lua, ev.get::<Value>("message")?)?;
             let mut transcript =
                 transcript.try_borrow_mut().map_err(|_| anyhow::anyhow!("transcript writer is busy"))?;
-            transcript.append(message, external_id)?;
-            Ok(())
+            transcript.append(message, external_id)
         })();
         match saved {
-            Ok(()) => Ok(Value::Boolean(true)),
-            Err(e) => {
-                let out = lua.create_table()?;
-                out.set("error", format!("child transcript write failed: {e:#}"))?;
-                Ok(Value::Table(out))
-            }
+            Ok(id) => Ok(Value::String(lua.create_string(&id)?)),
+            Err(e) => Err(rt_err(format!("child transcript write failed: {e:#}"))),
         }
     })?;
-    // agent/persist is a bail (the first answer wins): the host's child-transcript writer answers
-    // before the session recorder, which answers in a child VM too (prepend, §14)
-    let (ctx, owner) = (host.kernel.host_ctx()?, host.kernel.host_owner()?);
-    host.kernel.host_on(&ctx, owner, "agent/persist", f, mare_kernel::HostOn { prepend: true })?;
+    let Some(session_table) = host.service_table("session") else {
+        return Err(rt_err("child transcript requires the session service"));
+    };
+    session_table.raw_set("persist_message", f)?;
     Ok(())
 }
 

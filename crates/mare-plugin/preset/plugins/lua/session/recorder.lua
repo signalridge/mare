@@ -280,6 +280,7 @@ return function(D)
 	-- persist every agent message on the current branch
 	-- persistence barrier (SPEC §5.1): the agent asks before acting on a message (model
 	-- request / tool run) and stops when the write fails — notifications can't fail
+	local lib = require("mare_lib")
 	local function wrong_owner(ev)
 		local owner = ev._session_owner
 		if owner and (owner.id ~= S.id or owner.generation ~= S.generation) then
@@ -295,35 +296,40 @@ return function(D)
 			quarantined_initial_model = quarantined_initial_model == true,
 		}
 	end
-	ctx:on("agent/tool-state", function(ev)
-		local failure = wrong_owner(ev)
-		if failure then
-			return failure
+	local function check_spi_owner(ev)
+		if
+			(ev.session_id ~= nil or ev.generation ~= nil)
+			and (ev.session_id ~= S.id or ev.generation ~= S.generation)
+		then
+			lib.fail("stale_session", "session changed before the agent record could be persisted")
 		end
-		local ok, err, qpath, qerr = add(
-			{
-				type = "tool_state",
-				call_id = ev.call_id,
-				name = ev.name,
-				state = ev.state,
-				side_effect = ev.side_effect,
-				idempotent = ev.idempotent,
-				timestamp = mare.task.now(),
-			},
-			nil,
-			ev.durable,
-			nil,
-			function()
-				S.tool_states[ev.call_id] =
-					{ state = ev.state, side_effect = ev.side_effect, idempotent = ev.idempotent }
-			end,
-			ev._skip_quarantine and { skip_quarantine = true } or nil
-		)
-		if not ok then
-			return write_failure(err, qpath, qerr, qpath ~= nil)
+	end
+	local function validate_spi_id(ext_id)
+		if ext_id == nil then
+			return nil
 		end
-		return true
-	end)
+		if type(ext_id) ~= "string" or ext_id == "" then
+			lib.fail("invalid_arguments", "entry id must be a nonempty string")
+		end
+		if S.entries[ext_id] then
+			lib.fail("invalid_arguments", "duplicate entry id: " .. ext_id)
+		end
+		if S.partial and S.path then
+			D.history.ensure_full()
+			if S.entries[ext_id] then
+				lib.fail("invalid_arguments", "duplicate entry id: " .. ext_id)
+			end
+		end
+		return ext_id
+	end
+	local function fail_spi_write(err, qpath, qerr, quarantined_current, quarantined_initial_model)
+		lib.fail("persist_failed", "session write failed: " .. tostring(err), {
+			quarantine_path = qpath,
+			quarantine_error = qerr,
+			quarantined_current = quarantined_current == true,
+			quarantined_initial_model = quarantined_initial_model == true,
+		})
+	end
 	local function has_model_entry()
 		for _, entry in ipairs(S.list) do
 			if entry.type == "model" then
@@ -342,81 +348,136 @@ return function(D)
 		end
 		return { type = "model", model = model.ref, effort = D.follow.llm():raw_effort(), at = false }, true
 	end
-	ctx:on("agent/persist", function(ev)
-		local failure = wrong_owner(ev)
-		if failure then
-			return failure
+	function session.persist_message(_, _, ev)
+		if type(ev) ~= "table" or type(ev.message) ~= "table" then
+			lib.fail("invalid_arguments", "persist_message requires { message = table }")
 		end
-		local ext_id = ev.id
-		if ext_id ~= nil then
-			if type(ext_id) ~= "string" or ext_id == "" then
-				return write_failure("entry id must be a nonempty string")
-			end
-			if S.entries[ext_id] then
-				return write_failure("duplicate entry id: " .. ext_id)
-			end
-			if S.partial and S.path then
-				D.history.ensure_full()
-				if S.entries[ext_id] then
-					return write_failure("duplicate entry id: " .. ext_id)
-				end
-			end
-		end
-		-- Save the effective initial settings before the first prompt, including the
-		-- root used by /undo all. Later defaults may change outside this branch.
+		check_spi_owner(ev)
+		local ext_id = validate_spi_id(ev.id)
+		local owner = { id = ev.session_id or S.id, generation = ev.generation or S.generation }
+		local readonly = S.readonly == true
 		if not S.initial_model_recorded then
 			local entry, recorded = initial_model_entry()
 			if entry then
 				local ok, err, qpath, qerr = add(
 					entry,
-					S.file ~= nil,
+					not readonly and S.file ~= nil,
 					nil,
 					nil,
 					nil,
 					ev._skip_initial_model_quarantine and { skip_quarantine = true } or nil
 				)
 				if not ok then
-					return write_failure(err, qpath, qerr, false, qpath ~= nil)
+					fail_spi_write(err, qpath, qerr, false, qpath ~= nil)
 				end
 			end
 			S.initial_model_recorded = recorded
 		end
-		local id = ext_id or new_id()
-		if S.entries[id] then
-			return write_failure("duplicate entry id: " .. id)
-		end
-		local e = {
-			type = "message",
-			id = id,
-			parent = S.leaf,
-			message = ev.message,
-			queue_id = ev.message._queue_id,
-			transition_id = ev.message._transition_id,
-			timestamp = mare.task.now(),
-		}
-		local ok, err, qpath, qerr = add(e, nil, ev.durable, nil, function()
-			S.ids[ev.message] = id
-			S.leaf = id
-			S.msg_count = S.msg_count + 1
-			if not S.preview and ev.message.role == "user" and not ev.message.compaction then
-				for _, block in ipairs(ev.message.content or {}) do
-					if block.type == "text" then
-						S.preview = block.text
-						break
+		local id
+		local ok, err, qpath, qerr = D.store.run_host(function(valid)
+			if valid and not valid() then
+				return nil, "session changed before the agent record could be persisted"
+			end
+			if ext_id ~= nil and S.entries[ext_id] then
+				return nil, "duplicate entry id: " .. ext_id
+			end
+			id = ext_id or new_id()
+			local e = {
+				type = "message",
+				id = id,
+				parent = S.leaf,
+				message = ev.message,
+				queue_id = ev.message._queue_id,
+				transition_id = ev.message._transition_id,
+				timestamp = mare.task.now(),
+			}
+			local persist_flag
+			if readonly then
+				persist_flag = false
+			end
+			local added, aerr, qp, qe = add(e, persist_flag, not readonly and ev.durable, valid, function()
+				S.ids[ev.message] = id
+				S.leaf = id
+				S.msg_count = S.msg_count + 1
+				if not S.preview and ev.message.role == "user" and not ev.message.compaction then
+					for _, block in ipairs(ev.message.content or {}) do
+						if block.type == "text" then
+							S.preview = block.text
+							break
+						end
 					end
 				end
+			end, ev._skip_quarantine and { skip_quarantine = true } or nil)
+			if not added then
+				return nil, aerr, qp, qe
 			end
-		end, ev._skip_quarantine and { skip_quarantine = true } or nil)
+			return true
+		end, owner)
 		if not ok then
-			return write_failure(err, qpath, qerr, qpath ~= nil)
+			if tostring(err):find("session changed before", 1, true) then
+				lib.fail("stale_session", tostring(err))
+			end
+			fail_spi_write(err, qpath, qerr, qpath ~= nil)
+		end
+		if readonly then
+			return { status = "read_only", id = id }
 		end
 		-- the index follows the session from its first message (not only at agent/end), so a
 		-- crash mid-run still leaves it resumable from /resume
 		if ev.message.role == "user" and not ev.message.notification then
 			index_update()
 		end
-		return true
-	end)
+		return id
+	end
+	local function write_request_marker(kind, ev)
+		if type(ev) ~= "table" or type(ev.request_id) ~= "string" or ev.request_id == "" then
+			lib.fail("invalid_arguments", kind .. " requires nonempty request_id")
+		end
+		check_spi_owner(ev)
+		local ext_id = validate_spi_id(ev.id)
+		local id = ext_id or new_id()
+		if S.readonly then
+			return { status = "read_only", id = id }
+		end
+		local owner = { id = ev.session_id or S.id, generation = ev.generation or S.generation }
+		local data = { request_id = ev.request_id, attempt = ev.attempt }
+		local ok, err, qpath, qerr = D.store.run_host(function(valid)
+			if valid and not valid() then
+				return nil, "session changed before the agent record could be persisted"
+			end
+			if ext_id ~= nil and S.entries[ext_id] then
+				return nil, "duplicate entry id: " .. ext_id
+			end
+			local added, aerr, qp, qe = add(
+				{ type = "custom", kind = kind, id = id, data = data, timestamp = mare.task.now() },
+				S.file ~= nil,
+				ev.durable,
+				valid,
+				nil,
+				ev._skip_quarantine and { skip_quarantine = true } or nil
+			)
+			if not added and S.file then
+				return nil, aerr, qp, qe
+			end
+			return true
+		end, owner)
+		if not ok then
+			if tostring(err):find("session changed before", 1, true) then
+				lib.fail("stale_session", tostring(err))
+			end
+			fail_spi_write(err, qpath, qerr, qpath ~= nil)
+		end
+		return id
+	end
+	function session.record_request(_, _, ev)
+		return write_request_marker("agent/request", ev)
+	end
+	function session.record_request_end(_, _, ev)
+		return write_request_marker("agent/request-end", ev)
+	end
+	function session.record_request_aborted(_, _, ev)
+		return write_request_marker("agent/request-aborted", ev)
+	end
 	ctx:on("agent/turn-start", function()
 		S.step_boundary = #S.list
 	end)
@@ -444,29 +505,6 @@ return function(D)
 		end
 		return true
 	end)
-	-- request markers (SPEC §3.6 part four): written before every model request (durably), so a
-	-- resume can tell a request that never got its reply; only markers, never partial replies
-	for _, kind in ipairs({ "agent/request", "agent/request-end", "agent/request-aborted" }) do
-		ctx:on(kind, function(ev)
-			local failure = wrong_owner(ev)
-			if failure then
-				return failure
-			end
-			local data = { request_id = ev.request_id, attempt = ev.attempt }
-			local ok, err, qpath, qerr = add(
-				{ type = "custom", kind = kind, data = data, timestamp = mare.task.now() },
-				S.file ~= nil,
-				ev.durable,
-				nil,
-				nil,
-				ev._skip_quarantine and { skip_quarantine = true } or nil
-			)
-			if not ok and S.file then
-				return write_failure(err, qpath, qerr, qpath ~= nil)
-			end
-			return true
-		end)
-	end
 	-- The canonical input transaction commits accepted messages and the remaining inbox in
 	-- one native batch, then publishes both together. Queue notifications are observations.
 	function session.commit(_, _, batch, opts)

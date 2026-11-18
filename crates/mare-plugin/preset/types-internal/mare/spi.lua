@@ -18,3 +18,33 @@ function LlmSpi:select_model(ref, opts) end
 ---@param effort string
 ---@param opts? {save?: boolean, persistence?: "session"|"global", scope?: string, also_global?: boolean, checked?: boolean}
 function LlmSpi:select_effort(effort, opts) end
+
+---@class mare.SessionSpi : mare.SessionService
+local SessionSpi = {}
+--- Persist one conversation message synchronously to the session journal; returns the committed
+--- record id or `{ status = "read_only", id? }` on a read-only view, and raises an M8 error on failure.
+---@async
+---@param opts {message: table, id?: string, durable?: boolean, session_id?: string, generation?: string}
+---@return string|{status: "read_only", id?: string}
+function SessionSpi:persist_message(opts) end
+--- Record one tool execution phase (`prepared` | `started` | `completed`); `started` with
+--- `call_id` issues the host execution gate acknowledgement after fsync.
+---@async
+---@param opts {call_id: string, name: string, state: "prepared"|"started"|"completed", side_effect?: string, idempotent?: boolean, durable?: boolean, cancel?: mare.Token, id?: string, session_id?: string, generation?: string}
+---@return string|{status: "read_only", id?: string}
+function SessionSpi:record_tool_state(opts) end
+--- Record an `agent/request` marker synchronously.
+---@async
+---@param opts {request_id: string, attempt?: integer, durable?: boolean, id?: string, session_id?: string, generation?: string}
+---@return string|{status: "read_only", id?: string}
+function SessionSpi:record_request(opts) end
+--- Record an `agent/request-end` marker synchronously.
+---@async
+---@param opts {request_id: string, attempt?: integer, durable?: boolean, id?: string, session_id?: string, generation?: string}
+---@return string|{status: "read_only", id?: string}
+function SessionSpi:record_request_end(opts) end
+--- Record an `agent/request-aborted` marker synchronously.
+---@async
+---@param opts {request_id: string, attempt?: integer, durable?: boolean, id?: string, session_id?: string, generation?: string}
+---@return string|{status: "read_only", id?: string}
+function SessionSpi:record_request_aborted(opts) end

@@ -1167,7 +1167,8 @@ pub(super) mod tests {
                                             "path_to", "leaf", "load", "set_leaf", "set_name", "rename",
                                             "label", "archive", "unarchive", "delete", "rewind",
                                             "rewind_conversation", "fork", "list", "commit", "append_compaction",
-                                            "append_prune", "transition",
+                                            "append_prune", "transition", "persist_message", "record_tool_state",
+                                            "record_request", "record_request_end", "record_request_aborted",
                                         }) do
                                             Session[name] = function() end
                                         end

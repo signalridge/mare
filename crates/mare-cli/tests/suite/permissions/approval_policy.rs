@@ -12,13 +12,15 @@ const SETUP: &str = r#"
     function EXECUTE(call, opts)
         opts = opts or {}
         opts.on_state = function(c, state, info)
-            local result = C.cordis:get("bus"):bail("agent/tool-state", {
-                call_id=c.id, name=c.name, state=state,
-                side_effect=info.side_effect, idempotent=info.idempotent,
-                durable=state == "started",
-            })
-            if type(result) == "table" and result.error then return nil, result.error end
-            return result == true
+            local ok, err = pcall(function()
+                return C.cordis:get("session"):record_tool_state({
+                    call_id=c.id, name=c.name, state=state,
+                    side_effect=info.side_effect, idempotent=info.idempotent,
+                    durable=state == "started",
+                })
+            end)
+            if not ok then return nil, type(err) == "table" and err.message or tostring(err) end
+            return true
         end
         return T:execute(call,opts)
     end
