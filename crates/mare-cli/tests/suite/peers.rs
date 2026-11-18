@@ -609,7 +609,13 @@ fn the_peer_registration_outlives_the_app_shutdown_listeners() {
     f:close()
   end)
 end }"#;
-    let s = session_env(json!([]), "", false, &[("SHUTDOWN_MARKER", marker_path.as_str())], &[("shutdown-probe.lua", probe)]);
+    let s = session_env(
+        json!([]),
+        "",
+        false,
+        &[("SHUTDOWN_MARKER", marker_path.as_str())],
+        &[("shutdown-probe.lua", probe)],
+    );
     let _wd = watchdog(s.child.id(), 60);
     let json_path = s.json_path.clone();
     assert!(json_path.exists(), "registered while running");

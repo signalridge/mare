@@ -1279,12 +1279,7 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
                 .map_err(|e| rpc_err(codes::INTERNAL_ERROR, e.to_string()))?;
             let c_id = host
                 .kernel
-                .listen(
-                    conn.ctx_id,
-                    "agent/commit",
-                    c_fn,
-                    mare_kernel::ListenOptions::default(),
-                )
+                .listen(conn.ctx_id, "agent/commit", c_fn, mare_kernel::ListenOptions::default())
                 .map_err(|e| rpc_err(codes::INTERNAL_ERROR, e.to_string()))?;
             // owned from registration on: a cancel that aborts the task before its first poll
             // drops the unpolled future, and with it this guard
