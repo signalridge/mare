@@ -4,7 +4,7 @@ local function now()
 end
 
 -- jobs belong to the agent that started them (SPEC §5.7): a child agent's VM carries its
--- id in mare.agent_id (set by mare.agent.spawn), the main session is "main"
+-- id in mare.agent_id (set by mare.subagent.spawn), the main session is "main"
 local function owner_of(tctx)
 	-- a tool context carries agent_id; a caller ctx (a cordis ctx, where reading an undeclared
 	-- property raises) never does

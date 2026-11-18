@@ -85,7 +85,7 @@ async fn a_shared_allow_escalates_a_second_child() {
         std::fs::remove_file(env.cwd.join("made.txt")).expect("the first child's approved call ran");
         let (dialogs, messages, parent_vote): (usize, String, String) = eval(
             &h,
-            r#"local a = mare.agent.spawn({ prompt = "touch", label = "two", cwd = CWD, no_session = true })
+            r#"local a = mare.subagent.spawn({ prompt = "touch", label = "two", cwd = CWD, no_session = true })
                local v = P:check({ name = "bash", arguments = { command = "touch made.txt",
                    sandbox_permissions = "all", justification = "x" } }, { side_effect = "external" })
                return N, mare.json.encode(a:wait().messages), v.decision"#,
@@ -128,7 +128,7 @@ async fn deny_rules_and_read_restrictions_still_hold_under_a_shared_allow() {
         let (asked, messages): (usize, String) = eval(
             &h,
             r#"LISTEN()
-               local a = mare.agent.spawn({ prompt = "go", cwd = CWD, no_session = true })
+               local a = mare.subagent.spawn({ prompt = "go", cwd = CWD, no_session = true })
                return #ASKED, mare.json.encode(a:wait().messages)"#,
         )
         .await;
@@ -142,7 +142,7 @@ async fn deny_rules_and_read_restrictions_still_hold_under_a_shared_allow() {
         let messages: String = eval(
             &h,
             r#"mare.proc.sandbox.set_current({ level = "read-only", restrict_read = true, readable = { CWD } })
-               local a = mare.agent.spawn({ prompt = "go", cwd = CWD, no_session = true })
+               local a = mare.subagent.spawn({ prompt = "go", cwd = CWD, no_session = true })
                return mare.json.encode(a:wait().messages)"#,
         )
         .await;
@@ -163,7 +163,7 @@ async fn spawn_time_permission_rules_stay_capped() {
         let (asked, messages): (usize, String) = eval(
             &h,
             r#"LISTEN()
-               local a = mare.agent.spawn({ prompt = "write", cwd = CWD, no_session = true,
+               local a = mare.subagent.spawn({ prompt = "write", cwd = CWD, no_session = true,
                    config = { plugins = { permissions = { rules = { { tool = "write", decision = "allow" } } } } } })
                return #ASKED, mare.json.encode(a:wait().messages)"#,
         )
@@ -205,8 +205,8 @@ async fn a_queued_child_request_is_resolved_like_a_fresh_call() {
                        end
                        return "allow_amend" -- remember
                    end
-                   local a = mare.agent.spawn({ prompt = "one", label = "a", cwd = CWD, no_session = true })
-                   local b = mare.agent.spawn({ prompt = "two", label = "b", cwd = CWD, no_session = true })
+                   local a = mare.subagent.spawn({ prompt = "one", label = "a", cwd = CWD, no_session = true })
+                   local b = mare.subagent.spawn({ prompt = "two", label = "b", cwd = CWD, no_session = true })
                    a:wait() b:wait()
                    return n, table.concat(results, " ")"#,
             )
@@ -279,9 +279,9 @@ async fn waiting_child_approvals_are_announced_while_one_dialog_is_open() {
                    seen[#seen + 1] = o.wait_title:match("^%[(%a)") .. ":" .. table.concat(pending, ",")
                    return "allow"
                end
-               local a = mare.agent.spawn({ prompt = "one", label = "a", cwd = CWD, no_session = true,
+               local a = mare.subagent.spawn({ prompt = "one", label = "a", cwd = CWD, no_session = true,
                  permission = "read-only" })
-               local b = mare.agent.spawn({ prompt = "two", label = "b", cwd = CWD, no_session = true,
+               local b = mare.subagent.spawn({ prompt = "two", label = "b", cwd = CWD, no_session = true,
                  permission = "read-only" })
                a:wait() b:wait()
                return table.concat(seen, " ")"#,
@@ -308,7 +308,7 @@ async fn headless_child_approval_is_denied_without_a_dialog() {
                mare.ui.connected = function() return false end
                mare.ui.approve = function() n = n + 1 return "allow" end
                C.cordis:on("pipeline/approval-decided", function(ev) result = ev end)
-               local a = mare.agent.spawn({ prompt = "write n", cwd = CWD, no_session = true })
+               local a = mare.subagent.spawn({ prompt = "write n", cwd = CWD, no_session = true })
                local res = a:wait()
                return n, result.decision, mare.json.encode(res.messages)"#,
         )
@@ -352,7 +352,7 @@ async fn without_a_working_approval_dialog_a_child_request_is_unavailable() {
                 &h,
                 r#"local result
                    C.cordis:on("pipeline/approval-decided", function(ev) result = ev end)
-                   local a = mare.agent.spawn({ prompt = "write u", cwd = CWD, no_session = true })
+                   local a = mare.subagent.spawn({ prompt = "write u", cwd = CWD, no_session = true })
                    local res = a:wait()
                    return result.decision, mare.json.encode(res.messages)"#,
             )
@@ -459,7 +459,7 @@ async fn child_auto_review_preserves_empty_arrays_and_null_fields_end_to_end() {
                 action_schema_null = action.schema.properties.mode.default == mare.json.null
                 return { decision = "allow" }
             end)
-            local a = mare.agent.spawn({ prompt = "probe shape", cwd = CWD, no_session = true })
+            local a = mare.subagent.spawn({ prompt = "probe shape", cwd = CWD, no_session = true })
             local ok = pcall(a.wait, a)
             return ok, reviewed_args, call_schema_null, action_schema_null
             "#,

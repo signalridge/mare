@@ -559,7 +559,7 @@ return function(D)
 		local defs = P.defs(model, route)
 		local R = { params = {}, sources = {}, wanted = {}, notes = {}, defs = defs, route = route, model = model }
 		local mem
-		-- a sub-agent's selections (`mare.agent.spawn{ params = }`, with what its parent handed
+		-- a sub-agent's selections (`mare.subagent.spawn{ params = }`, with what its parent handed
 		-- down: llm.spawn_params)
 		local agent = mare.mode == "child" and type(mare.args) == "table" and mare.args.params
 		agent = type(agent) == "table" and agent or nil

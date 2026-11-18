@@ -49,7 +49,7 @@ async fn child_transcript_disk_failure_after_tool_start_is_reported_without_clai
               while not RELEASE do mare.task.sleep(10) end
               return {decision="allow", grant="allow"}
             end)
-            local a = mare.agent.spawn({prompt="write", label="writer", cwd=CWD,
+            local a = mare.subagent.spawn({prompt="write", label="writer", cwd=CWD,
               no_session=true, permission="read-only"})
             mare.task.spawn(function()
               DONE_OK, DONE_ERROR = pcall(a.wait, a)
@@ -141,7 +141,7 @@ async fn killed_child_host_leaves_no_false_tool_recovery_evidence() {
             global(&h, "CWD", cwd.to_string_lossy().to_string());
             exec(
                 &h,
-                r#"CH = mare.agent.spawn({prompt="perform side effect", cwd=CWD,
+                r#"CH = mare.subagent.spawn({prompt="perform side effect", cwd=CWD,
                 no_session=true, permission="full-access"})"#,
             )
             .await;
@@ -213,7 +213,7 @@ async fn cancelling_child_clears_its_pending_parent_approval() {
                 return { decision = "allow", grant = "allow_session" }
             end, { timeout_ms = 0 })
             C.cordis:on("pipeline/approval-decided", function(ev) result = ev end)
-            local child = mare.agent.spawn({ prompt = "touch", cwd = CWD, no_session = true })
+            local child = mare.subagent.spawn({ prompt = "touch", cwd = CWD, no_session = true })
             while not asked do mare.task.sleep(5) end
             child:cancel()
             pcall(child.wait, child)
@@ -244,8 +244,8 @@ async fn core_agent_admission_and_shutdown_cover_unawaited_children() {
         let rejected: bool = eval(
             &h,
             r#"
-            CHILD = mare.agent.spawn({prompt="wait", no_session=true})
-            local ok, err = pcall(mare.agent.spawn, {prompt="over capacity", no_session=true})
+            CHILD = mare.subagent.spawn({prompt="wait", no_session=true})
+            local ok, err = pcall(mare.subagent.spawn, {prompt="over capacity", no_session=true})
             return not ok and tostring(err):find("agent_capacity_limit", 1, true) ~= nil
         "#,
         )
@@ -255,7 +255,7 @@ async fn core_agent_admission_and_shutdown_cover_unawaited_children() {
         let closed: bool = eval(
             &h,
             r#"
-            local ok, err = pcall(mare.agent.spawn, {prompt="after close", no_session=true})
+            local ok, err = pcall(mare.subagent.spawn, {prompt="after close", no_session=true})
             return not ok and tostring(err):find("agent_tree_closed", 1, true) ~= nil
         "#,
         )
@@ -278,7 +278,7 @@ async fn shutdown_drains_real_grandchildren_and_child_config_cannot_raise_depth(
             if mare.mode ~= "child" then return end
             local depth = mare.config.probe_depth or 1
             ctx:on("agent/start", function()
-              local ok, err = pcall(mare.agent.spawn, {prompt="descendant", no_session=true,
+              local ok, err = pcall(mare.subagent.spawn, {prompt="descendant", no_session=true,
                 config={probe_depth=depth+1, agents={max_active=999,max_depth=999}}})
               if not ok then
                 assert(tostring(err):find("agent_depth_limit",1,true))
@@ -298,7 +298,7 @@ async fn shutdown_drains_real_grandchildren_and_child_config_cannot_raise_depth(
             .config(json!({"agents":{"max_active":4,"max_depth":2}}))
             .build()
             .await;
-        exec(&h, "CHILD = mare.agent.spawn({prompt='root child',no_session=true})").await;
+        exec(&h, "CHILD = mare.subagent.spawn({prompt='root child',no_session=true})").await;
         tokio::time::timeout(std::time::Duration::from_secs(10), async {
             while !env.cwd.join("depth-rejected").exists() {
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;
@@ -323,7 +323,7 @@ async fn cancelling_first_real_child_wait_preserves_later_and_repeated_results()
             eval(
                 &h,
                 r#"
-            local child = mare.agent.spawn({prompt="finish after waiter cancellation", no_session=true})
+            local child = mare.subagent.spawn({prompt="finish after waiter cancellation", no_session=true})
             local entered = false
             local closed_context
             local first = mare.exec.run({tool="wait-probe"}, function()
@@ -376,7 +376,7 @@ async fn model_subagent_tool_wait_round_trip() {
         let summary: String = eval(
             &h,
             r#"
-            local items = mare.agent.list()
+            local items = mare.subagent.list()
             assert(#items == 1, "expected 1 spawned subagent, got " .. #items)
             return items[1].name .. ":" .. items[1].status
             "#,
@@ -403,7 +403,7 @@ async fn model_subagent_tool_list_steer_and_cancel() {
         exec(
             &h,
             r#"
-            SLOW = mare.agent.spawn({
+            SLOW = mare.subagent.spawn({
                 prompt = "slow child",
                 name = "slow-worker",
                 no_session = true,
@@ -414,7 +414,7 @@ async fn model_subagent_tool_list_steer_and_cancel() {
         .await;
         let res = h.prompt("control subagent", json!({})).await.unwrap();
         assert_eq!(res["text"], "controlled");
-        let status: String = eval(&h, "return mare.agent.wait('slow-worker').status").await;
+        let status: String = eval(&h, "return mare.subagent.wait('slow-worker').status").await;
         assert_eq!(status, "cancelled");
         h.shutdown().await;
     })

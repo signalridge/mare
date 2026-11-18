@@ -28,7 +28,7 @@ async fn time_query_is_public_in_root_and_real_child_runtime() {
         let h=env.host().faux(script()).no_session().build().await;
         let root:bool=eval(&h,r#"local r=mare.time.query({action='instant',value='2026-01-01T00:00:00Z'}) return r.instant_ms==1767225600000"#).await;
         assert!(root);
-        let encoded:String=eval(&h,r#"local child=mare.agent.spawn({prompt='Use query_time_probe, then finish',tools={'query_time_probe'}})
+        let encoded:String=eval(&h,r#"local child=mare.subagent.spawn({prompt='Use query_time_probe, then finish',tools={'query_time_probe'}})
             return mare.json.encode(child:wait())"#).await;
         let result:Value=serde_json::from_str(&encoded).unwrap();
         assert!(result["error"].is_null(),"{result}");

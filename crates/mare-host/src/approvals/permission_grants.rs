@@ -238,7 +238,7 @@ pub(crate) fn install(lua: &Lua, kernel: &mare_kernel::Kernel) -> mlua::Result<S
         mare_binding::ossandbox::lift_permission_ceiling(lua, &id, &key, limit);
         Ok(true)
     })?;
-    lua.globals().get::<Table>("mare")?.get::<Table>("agent")?.set("permission_lift", lift)?;
+    lua.globals().get::<Table>("mare")?.get::<Table>("subagent")?.set("permission_lift", lift)?;
     let s = store.clone();
     let commit = lua.create_function(move |lua, (call, permissions, scope): (Table, Value, Option<String>)| {
         let permissions = lua_to_json(lua, permissions)?;
@@ -259,7 +259,7 @@ pub(crate) fn install(lua: &Lua, kernel: &mare_kernel::Kernel) -> mlua::Result<S
         }
         Ok(())
     })?;
-    lua.globals().get::<Table>("mare")?.get::<Table>("agent")?.set("permission_commit", commit)?;
+    lua.globals().get::<Table>("mare")?.get::<Table>("subagent")?.set("permission_commit", commit)?;
     Ok(store)
 }
 

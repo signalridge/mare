@@ -243,7 +243,7 @@ return function(D)
 				end
 			elseif not child then
 				if not own then
-					rule = mare.agent and mare.agent.take_rule and mare.agent.take_rule(ev.rule_token) or nil
+					rule = mare.subagent and mare.subagent.take_rule and mare.subagent.take_rule(ev.rule_token) or nil
 				end
 				if rule then
 					persist_rule(rule)

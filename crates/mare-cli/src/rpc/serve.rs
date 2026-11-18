@@ -2140,7 +2140,7 @@ const RELOAD_EXEMPT: &[&str] = &[
     methods::PROMPT,
     methods::PROMPT_TRY,
     methods::ABORT,
-    methods::AGENT_CANCEL,
+    "subagent.cancel",
     methods::SANDBOX_CANCEL,
     methods::STATE_GET,
     "status.get",

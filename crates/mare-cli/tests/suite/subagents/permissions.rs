@@ -155,7 +155,7 @@ async fn an_approved_child_call_escalates_like_the_main_agent() {
         let (asked, messages): (usize, String) = eval(
             &h,
             r#"LISTEN()
-               local a = mare.agent.spawn({ prompt = "write r", cwd = CWD, no_session = true })
+               local a = mare.subagent.spawn({ prompt = "write r", cwd = CWD, no_session = true })
                local ok, res = pcall(a.wait, a)
                return #ASKED, mare.json.encode(ok and res.messages or res)"#,
         )
@@ -181,7 +181,7 @@ async fn a_child_session_approval_keeps_the_escalation_for_identical_calls() {
         let (asked, messages): (usize, String) = eval(
             &h,
             r#"GRANT = "allow_session" LISTEN()
-               local a = mare.agent.spawn({ prompt = "write s", cwd = CWD, no_session = true })
+               local a = mare.subagent.spawn({ prompt = "write s", cwd = CWD, no_session = true })
                local ok, res = pcall(a.wait, a)
                return #ASKED, mare.json.encode(ok and res.messages or res)"#,
         )
@@ -249,7 +249,7 @@ async fn a_child_approval_denied_with_a_reason_tells_the_child_why() {
                mare.ui.input = function(o) prompt = o.title return "  use the scratch dir \n" end
                local o = { prompt = "write w", label = "explorer", permission = "read-only",
                            cwd = CWD, no_session = true }
-               local a = mare.agent.spawn(o)
+               local a = mare.subagent.spawn(o)
                local res = a:wait()
                return items, prompt, mare.json.encode(res.messages)"#,
         )
@@ -262,7 +262,7 @@ async fn a_child_approval_denied_with_a_reason_tells_the_child_why() {
         let messages: String = eval(
             &h,
             r#"mare.ui.input = function() return nil end
-               local a = mare.agent.spawn({ prompt = "write w", permission = "read-only", cwd = CWD, no_session = true })
+               local a = mare.subagent.spawn({ prompt = "write w", permission = "read-only", cwd = CWD, no_session = true })
                return mare.json.encode(a:wait().messages)"#,
         )
         .await;
@@ -310,9 +310,9 @@ async fn concurrent_child_approvals_are_queued_not_lost() {
                    open = open - 1
                    return { decision = "allow" }
                end)
-               local a = mare.agent.spawn({ prompt = "one", label = "a", cwd = CWD, no_session = true,
+               local a = mare.subagent.spawn({ prompt = "one", label = "a", cwd = CWD, no_session = true,
                  permission = "read-only" })
-               local b = mare.agent.spawn({ prompt = "two", label = "b", cwd = CWD, no_session = true,
+               local b = mare.subagent.spawn({ prompt = "two", label = "b", cwd = CWD, no_session = true,
                  permission = "read-only" })
                a:wait() b:wait()
                table.sort(labels)

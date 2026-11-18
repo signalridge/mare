@@ -1,9 +1,10 @@
--- subagent: model-callable subagent delegation and control tools (gap#11 / C12).
--- Calls the host's shared AgentRegistry via `mare.agent.*`, returns child identity,
+-- subagent: model-callable subagent delegation/control tools and the `subagent` service (gap#11 / C12).
+-- Calls the host's shared AgentRegistry via `mare.subagent.*`, returns child `session_id`,
 -- and delivers completion notices to the parent agent via `ctx.agent:notify`.
 
 return {
 	name = "subagent",
+	provide = { "subagent" },
 	inject = { "tools", "task" },
 	config_schema = {
 		notify_inline_bytes = {
@@ -13,8 +14,98 @@ return {
 		},
 	},
 	apply = function(ctx, cfg)
+		local lib = require("mare_lib")
 		-- the optional agent service, read on each call (ck2-interface §14.4)
-		local svc = require("mare_lib").followers(ctx, { "agent" })
+		local svc = lib.followers(ctx, { "agent" })
+
+		local function fail_spawn(err)
+			local msg = tostring(err)
+			if msg:find("duplicate subagent name:", 1, true) then
+				lib.fail("subagent.duplicate_name", msg)
+			end
+			lib.fail("subagent.spawn_rejected", msg)
+		end
+
+		local function fail_steer(err)
+			local msg = tostring(err)
+			if msg:find("steer queue is full", 1, true) then
+				lib.fail("subagent.steer_rejected", msg)
+			end
+			lib.fail("subagent.unknown_subagent", msg)
+		end
+
+		local function require_runtime()
+			if not (mare.subagent and mare.subagent.spawn) then
+				lib.fail("unavailable", "subagent runtime is unavailable")
+			end
+		end
+
+		lib.service(ctx, "subagent", {
+			spawn = function(_, _, opts)
+				require_runtime()
+				local ok, handle_or_err = pcall(mare.subagent.spawn, opts)
+				if not ok then
+					fail_spawn(handle_or_err)
+				end
+				---@cast handle_or_err mare.SubagentHandle
+				return handle_or_err:info()
+			end,
+			list = function(_, _, opts)
+				local all = (mare.subagent and mare.subagent.list and mare.subagent.list()) or {}
+				opts = type(opts) == "table" and opts or {}
+				local start_idx = 1
+				if opts.cursor ~= nil then
+					local parsed = tonumber(opts.cursor)
+					if not parsed or parsed < 1 or math.floor(parsed) ~= parsed then
+						lib.fail("invalid_arguments", "invalid cursor: " .. tostring(opts.cursor))
+					end
+					start_idx = parsed
+				end
+				local limit = opts.limit
+				if limit ~= nil and (type(limit) ~= "number" or limit < 1 or math.floor(limit) ~= limit) then
+					lib.fail("invalid_arguments", "limit must be a positive integer")
+				end
+				local data = {}
+				local end_idx = limit and math.min(#all, start_idx + limit - 1) or #all
+				for i = start_idx, end_idx do
+					data[#data + 1] = all[i]
+				end
+				local next_cursor = end_idx < #all and tostring(end_idx + 1) or nil
+				return { data = mare.json.array(data), next_cursor = next_cursor }
+			end,
+			get = function(_, _, session_id)
+				require_runtime()
+				local info = mare.subagent.get(session_id)
+				if not info then
+					lib.fail("subagent.unknown_subagent", "unknown subagent: " .. tostring(session_id))
+				end
+				return info
+			end,
+			wait = function(_, _, session_id, opts)
+				require_runtime()
+				local ok, res = pcall(mare.subagent.wait, session_id, opts)
+				if not ok then
+					lib.fail("subagent.unknown_subagent", tostring(res))
+				end
+				return res
+			end,
+			steer = function(_, _, session_id, text)
+				require_runtime()
+				local ok, delivered = pcall(mare.subagent.steer, session_id, text)
+				if not ok then
+					fail_steer(delivered)
+				end
+				return { delivered = delivered }
+			end,
+			cancel = function(_, _, session_id)
+				require_runtime()
+				local ok, cancelled = pcall(mare.subagent.cancel, session_id)
+				if not ok then
+					lib.fail("subagent.unknown_subagent", tostring(cancelled))
+				end
+				return { cancelled = cancelled }
+			end,
+		})
 		local TAG, TAG_PAT = "subagent-output", "subagent%-output"
 		local function escape_close(text)
 			local lower = string.lower(text)
@@ -94,7 +185,7 @@ return {
 				return ("Subagent(%s)"):format(mare.text.trunc_width(tostring(target), 40))
 			end,
 			execute = function(a, t)
-				if not (mare.agent and mare.agent.spawn) then
+				if not (mare.subagent and mare.subagent.spawn) then
 					return { content = "subagent runtime is unavailable", is_error = true }
 				end
 				local opts = {
@@ -108,24 +199,24 @@ return {
 					tools = a.tools,
 					system = a.system,
 				}
-				local ok, handle_or_err = pcall(mare.agent.spawn, opts)
+				local ok, handle_or_err = pcall(mare.subagent.spawn, opts)
 				if not ok then
 					return { content = "failed to spawn subagent: " .. tostring(handle_or_err), is_error = true }
 				end
 				local handle = handle_or_err
-				local id = handle:id()
-				local info = mare.agent.get(id)
+				local session_id = handle:id()
+				local info = mare.subagent.get(session_id)
 				if a.wait == true then
-					local res = mare.agent.wait(id, { cancel = t.cancel })
-					if res.timedOut then
+					local res = mare.subagent.wait(session_id, { cancel = t.cancel })
+					if res.timed_out then
 						return {
-							content = ("Subagent %s is still running (wait interrupted)."):format(id),
+							content = ("Subagent %s is still running (wait interrupted)."):format(session_id),
 							details = res,
 						}
 					end
 					if res.status ~= "completed" then
 						return {
-							content = res.error or ("subagent " .. id .. " " .. tostring(res.status)),
+							content = res.error or ("subagent " .. session_id .. " " .. tostring(res.status)),
 							is_error = true,
 							details = res,
 						}
@@ -133,31 +224,29 @@ return {
 					return {
 						content = res.text or "",
 						details = {
-							id = id,
+							session_id = session_id,
 							name = info and info.name or nil,
-							child_session_id = info and info.childSessionId or nil,
 							status = res.status,
 							usage = res.usage,
 						},
 					}
 				end
 				ctx:spawn(function()
-					local wok, res = pcall(mare.agent.wait, id)
+					local wok, res = pcall(mare.subagent.wait, session_id)
 					if wok then
-						notify_completion(id, a.description or a.name, res, nil)
+						notify_completion(session_id, a.description or a.name, res, nil)
 					else
-						notify_completion(id, a.description or a.name, nil, res)
+						notify_completion(session_id, a.description or a.name, nil, res)
 					end
 				end)
 				return {
 					content = ("Started subagent %s%s (status: running)."):format(
-						id,
+						session_id,
 						a.name and (" (" .. a.name .. ")") or ""
 					),
 					details = {
-						id = id,
+						session_id = session_id,
 						name = a.name,
-						child_session_id = info and info.childSessionId or nil,
 						status = "running",
 					},
 				}
@@ -180,19 +269,19 @@ return {
 				return ("SubagentWait(%s)"):format(tostring(a.id or "?"))
 			end,
 			execute = function(a, t)
-				local ok, res = pcall(mare.agent.wait, a.id, { timeout_ms = a.timeout_ms, cancel = t.cancel })
+				local ok, res = pcall(mare.subagent.wait, a.id, { timeout_ms = a.timeout_ms, cancel = t.cancel })
 				if not ok then
 					return { content = tostring(res), is_error = true }
 				end
-				if res.timedOut then
+				if res.timed_out then
 					return {
-						content = ("Subagent %s is still %s (timed out)."):format(res.id, res.status),
+						content = ("Subagent %s is still %s (timed out)."):format(res.session_id, res.status),
 						details = res,
 					}
 				end
 				if res.status ~= "completed" then
 					return {
-						content = res.error or ("Subagent %s %s."):format(res.id, res.status),
+						content = res.error or ("Subagent %s %s."):format(res.session_id, res.status),
 						is_error = true,
 						details = res,
 					}
@@ -216,7 +305,7 @@ return {
 				return ("SubagentSteer(%s)"):format(tostring(a.id or "?"))
 			end,
 			execute = function(a)
-				local ok, delivered = pcall(mare.agent.steer, a.id, a.message)
+				local ok, delivered = pcall(mare.subagent.steer, a.id, a.message)
 				if not ok then
 					return { content = tostring(delivered), is_error = true }
 				end
@@ -239,7 +328,7 @@ return {
 				return ("SubagentCancel(%s)"):format(tostring(a.id or "?"))
 			end,
 			execute = function(a)
-				local ok, cancelled = pcall(mare.agent.cancel, a.id)
+				local ok, cancelled = pcall(mare.subagent.cancel, a.id)
 				if not ok then
 					return { content = tostring(cancelled), is_error = true }
 				end
@@ -256,7 +345,7 @@ return {
 				return "SubagentList"
 			end,
 			execute = function()
-				local list = mare.agent and mare.agent.list and mare.agent.list() or {}
+				local list = mare.subagent and mare.subagent.list and mare.subagent.list() or {}
 				if #list == 0 then
 					return { content = "No subagents." }
 				end
@@ -264,7 +353,7 @@ return {
 				for _, item in ipairs(list) do
 					local name = item.name and (" [" .. item.name .. "]") or ""
 					local task = item.task and (" — " .. mare.text.sanitize(item.task)) or ""
-					lines[#lines + 1] = ("%s%s %s%s"):format(item.id, name, item.status, task)
+					lines[#lines + 1] = ("%s%s %s%s"):format(item.session_id, name, item.status, task)
 				end
 				return { content = table.concat(lines, "\n"), details = { agents = list } }
 			end,

@@ -48,6 +48,7 @@ pub(super) fn parent_session_identity(lua: &Lua) -> mlua::Result<Option<ParentSe
 #[derive(Clone)]
 pub(super) struct ChildEndMeta {
     pub(super) child_id: u64,
+    pub(super) session_id: String,
     pub(super) agent_id: String,
     pub(super) name: Option<String>,
     pub(super) label: Option<String>,
@@ -101,7 +102,7 @@ fn emit_child_end(
     meta: ChildEndMeta,
     outcome: ChildEndOutcome,
 ) {
-    registry.mark_finished(&meta.agent_id, outcome.status, outcome.error.clone());
+    registry.mark_finished(&meta.session_id, outcome.status, outcome.error.clone());
     if let Some(tx) = lifecycle {
         let _ = tx.send(ChildEvent::End {
             id: meta.child_id,

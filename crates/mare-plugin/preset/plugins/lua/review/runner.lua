@@ -248,7 +248,7 @@ function M.create(ctx, cfg, svc)
 		end
 		local handle
 		local ok, serr = pcall(function()
-			handle = mare.agent.spawn({
+			handle = mare.subagent.spawn({
 				prompt = req.prompt,
 				system = RUBRIC,
 				model = m.ref,

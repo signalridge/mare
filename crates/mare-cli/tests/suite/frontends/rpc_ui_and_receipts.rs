@@ -221,7 +221,7 @@ fn rpc_native_human_receipts_authorize_protected_root_and_child_calls() {
             ctx.tools:register("protected_child",{description="protected child fixture",side_effect="read",
                 parameters={type="object",properties={path={type="string"}},required={"path"}},execute=function(args)
                     local script={{tool_calls={{name="write",arguments={path=args.path,content=secret}}}},{text="done"}}
-                    local child=mare.agent.spawn({prompt="write exact file",no_session=true,permission="read-only",
+                    local child=mare.subagent.spawn({prompt="write exact file",no_session=true,permission="read-only",
                         config={model="faux/echo",plugins={["provider-faux"]={script_json=mare.json.encode(script)}}}})
                     return mare.json.encode(child:wait())
                 end})

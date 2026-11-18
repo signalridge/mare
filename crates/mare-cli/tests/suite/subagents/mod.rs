@@ -1,4 +1,4 @@
-//! Sub-agents (`mare.agent.spawn`) and permissions (SPEC §5.9 part six): a child inherits the
+//! Sub-agents (`mare.subagent.spawn`) and permissions (SPEC §5.9 part six): a child inherits the
 //! parent's preset as its ceiling and may only be stricter; its approval requests bubble up to the
 //! parent's approval path, labelled with their origin, and are honoured; headless with nobody to
 //! answer denies.
@@ -40,7 +40,7 @@ async fn parent_with(env: &TestEnv, preset: &str, script: Value, disabled: Value
         &h,
         r#"function SPAWN(o)
                o.cwd, o.no_session = CWD, true
-               local a = mare.agent.spawn(o)
+               local a = mare.subagent.spawn(o)
                return pcall(a.wait, a)
            end
            -- the parent's approval listener: records each request and answers with ANSWER
@@ -77,6 +77,7 @@ fn rules_file(env: &TestEnv) -> Value {
     std::fs::read_to_string(&file).map(|s| serde_json::from_str(&s).unwrap()).unwrap_or(Value::Null)
 }
 
+mod contract;
 mod identity;
 mod lifecycle;
 mod permissions;

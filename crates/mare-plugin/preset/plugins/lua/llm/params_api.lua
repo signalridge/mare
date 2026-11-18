@@ -379,10 +379,10 @@ return function(D)
 		return next(out) and out or nil
 	end
 
-	--- the rule functions a sub-agent's VM would not get (mare.agent.uncarried: one capturing a
+	--- the rule functions a sub-agent's VM would not get (mare.subagent.uncarried: one capturing a
 	--- userdata, a thread or a built-in the globals don't reach), each with its rule
 	local function uncarried()
-		local check = mare.agent and mare.agent.uncarried
+		local check = mare.subagent and mare.subagent.uncarried
 		local out = {}
 		if not check then
 			return out

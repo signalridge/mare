@@ -26,7 +26,7 @@ return function(ctx, svc)
 	ctx:on("agent/child-start", function(e)
 		if type(e) == "table" and e.id and not live[e.id] then
 			local ok, binding = pcall(function()
-				return mare.agent and mare.agent.identity and mare.agent.identity(e.id)
+				return mare.subagent and mare.subagent.identity and mare.subagent.identity(e.id)
 			end)
 			local trusted = ok
 				and type(binding) == "table"

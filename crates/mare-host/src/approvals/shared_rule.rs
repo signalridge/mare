@@ -109,7 +109,7 @@ pub(crate) fn lift(lua: &Lua, call: &J, spec: &J) -> mlua::Result<bool> {
     Ok(true)
 }
 
-/// Child side: `mare.agent.rule_lift(call, info) -> bool`, called by the tools service for a
+/// Child side: `mare.subagent.rule_lift(call, info) -> bool`, called by the tools service for a
 /// call the child's own vote allowed with a per-call sandbox: asks the parent and lifts the
 /// ceiling for this call when a parent rule allows it.
 pub(crate) fn install(lua: &Lua, tx: mpsc::UnboundedSender<ChildEvent>) -> mlua::Result<()> {
@@ -131,6 +131,6 @@ pub(crate) fn install(lua: &Lua, tx: mpsc::UnboundedSender<ChildEvent>) -> mlua:
             }
         }
     })?;
-    let agent: Table = lua.globals().get::<Table>("mare")?.get("agent")?;
-    agent.set("rule_lift", f)
+    let subagent: Table = lua.globals().get::<Table>("mare")?.get("subagent")?;
+    subagent.set("rule_lift", f)
 }

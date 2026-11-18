@@ -109,7 +109,7 @@ return {
 			return n == 1 and ("background: " .. tostring(label)) or ("%d background jobs"):format(n)
 		end
 
-		-- sub-agents (mare.agent: agent/child-start/end) and workflow runs (workflow/* events)
+		-- sub-agents (mare.subagent: agent/child-start/end) and workflow runs (workflow/* events)
 		-- also mean working (SPEC §5.10, §5.12: message "workflow 3/7")
 		local children = {} -- id -> label
 		local workflows = {} -- run id -> {done, total, name}

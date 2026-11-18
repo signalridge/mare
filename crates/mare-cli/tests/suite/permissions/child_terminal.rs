@@ -43,7 +43,7 @@ const OBSERVE: &str = r#"
             { tool_calls = {{ name = "bash", arguments = { command = "touch " .. file, sandbox_permissions = "write:" .. mare.cwd, justification = "write file" } }} },
             { text = "done" }
         }
-        return mare.agent.spawn({
+        return mare.subagent.spawn({
             prompt = "run",
             no_session = true,
             config = { model = "faux/echo", plugins = { ["provider-faux"] = { script_json = mare.json.encode(script) } } }

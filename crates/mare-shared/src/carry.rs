@@ -78,7 +78,7 @@ fn site(f: &Function) -> String {
 }
 
 /// What of config value `v` would not reach another VM: "<function site>: <reason>" per
-/// function left out (`mare.agent.uncarried`, for `mare doctor`).
+/// function left out (`mare.subagent.uncarried`, for `mare doctor`).
 pub fn uncarried(lua: &Lua, v: Value) -> mlua::Result<Vec<String>> {
     let mut c = Carried::default();
     c.swap(lua, v, 0)?;

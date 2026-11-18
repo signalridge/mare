@@ -424,7 +424,7 @@ async fn child_body(h: &Host, env: &TestEnv, server: &MockServer, opts: &str) ->
         &format!(
             r#"local o = {opts}
                o.prompt, o.cwd, o.no_session = "hi", CWD, true
-               local a = mare.agent.spawn(o)
+               local a = mare.subagent.spawn(o)
                a:wait()"#
         ),
     )

@@ -1,4 +1,4 @@
-//! Host-owned registry of spawned child agents, shared by Lua (`mare.agent.*`) and RPC (`agent.*`).
+//! Host-owned registry of spawned child subagents, shared by Lua (`mare.subagent.*`) and the `subagent` contract service.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -31,10 +31,8 @@ impl AgentStatus {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct AgentInfo {
-    pub id: String,
-    pub numeric_id: u64,
+    pub session_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -46,11 +44,7 @@ pub struct AgentInfo {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub task: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub parent_session: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub parent_generation: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub child_session_id: Option<String>,
+    pub parent_session_id: Option<String>,
     pub status: AgentStatus,
     pub started_at_ms: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -60,9 +54,8 @@ pub struct AgentInfo {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct AgentWaitResult {
-    pub id: String,
+    pub session_id: String,
     pub status: AgentStatus,
     pub timed_out: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -157,28 +150,28 @@ impl AgentRegistry {
         };
         let mut inner = self.inner.lock().unwrap();
         if inner.reserved_names.contains(name) || inner.entries.values().any(|e| e.info.name.as_deref() == Some(name)) {
-            return Err(format!("duplicate agent name: {name}"));
+            return Err(format!("duplicate subagent name: {name}"));
         }
         inner.reserved_names.insert(name.to_string());
         Ok(NameReservation { registry: self.clone(), name: Some(name.to_string()) })
     }
 
     pub(crate) fn insert(&self, mut reservation: NameReservation, entry: AgentEntry) {
-        let id = entry.info.id.clone();
+        let session_id = entry.info.session_id.clone();
         let mut inner = self.inner.lock().unwrap();
         if let Some(name) = reservation.name.take() {
             inner.reserved_names.remove(&name);
         }
-        if !inner.entries.contains_key(&id) {
-            inner.order.push(id.clone());
+        if !inner.entries.contains_key(&session_id) {
+            inner.order.push(session_id.clone());
         }
-        inner.entries.insert(id, entry);
+        inner.entries.insert(session_id, entry);
         Self::prune_locked(&mut inner);
     }
 
-    pub(crate) fn mark_finished(&self, id: &str, status: AgentStatus, error: Option<String>) {
+    pub(crate) fn mark_finished(&self, session_id: &str, status: AgentStatus, error: Option<String>) {
         let mut inner = self.inner.lock().unwrap();
-        if let Some(entry) = inner.entries.get_mut(id) {
+        if let Some(entry) = inner.entries.get_mut(session_id) {
             entry.info.status = status;
             entry.info.ended_at_ms = Some(now_ms());
             entry.info.error = error;
@@ -186,23 +179,11 @@ impl AgentRegistry {
         Self::prune_locked(&mut inner);
     }
 
-    fn resolve_id_locked<'a>(inner: &'a RegistryInner, id_or_name: &str) -> Option<&'a str> {
-        if inner.entries.contains_key(id_or_name) {
-            return inner.entries.get_key_value(id_or_name).map(|(k, _)| k.as_str());
+    fn resolve_id_locked<'a>(inner: &'a RegistryInner, session_id_or_name: &str) -> Option<&'a str> {
+        if inner.entries.contains_key(session_id_or_name) {
+            return inner.entries.get_key_value(session_id_or_name).map(|(k, _)| k.as_str());
         }
-        if let Ok(num) = id_or_name.parse::<u64>() {
-            let canonical = format!("agent-{num}");
-            if let Some((k, _)) = inner.entries.get_key_value(&canonical) {
-                return Some(k.as_str());
-            }
-        }
-        inner
-            .entries
-            .iter()
-            .find(|(_, e)| {
-                e.info.name.as_deref() == Some(id_or_name) || e.info.child_session_id.as_deref() == Some(id_or_name)
-            })
-            .map(|(k, _)| k.as_str())
+        inner.entries.iter().find(|(_, e)| e.info.name.as_deref() == Some(session_id_or_name)).map(|(k, _)| k.as_str())
     }
 
     pub fn list(&self) -> Vec<AgentInfo> {
@@ -224,7 +205,7 @@ impl AgentRegistry {
         let sender = {
             let inner = self.inner.lock().unwrap();
             let id =
-                Self::resolve_id_locked(&inner, id_or_name).ok_or_else(|| format!("unknown agent: {id_or_name}"))?;
+                Self::resolve_id_locked(&inner, id_or_name).ok_or_else(|| format!("unknown subagent: {id_or_name}"))?;
             let entry = &inner.entries[id];
             if entry.info.status != AgentStatus::Running {
                 return Ok(false);
@@ -242,7 +223,8 @@ impl AgentRegistry {
 
     pub fn cancel(&self, id_or_name: &str) -> Result<bool, String> {
         let inner = self.inner.lock().unwrap();
-        let id = Self::resolve_id_locked(&inner, id_or_name).ok_or_else(|| format!("unknown agent: {id_or_name}"))?;
+        let id =
+            Self::resolve_id_locked(&inner, id_or_name).ok_or_else(|| format!("unknown subagent: {id_or_name}"))?;
         let entry = &inner.entries[id];
         let was_running = entry.info.status == AgentStatus::Running;
         entry.cancel.cancel();
@@ -258,7 +240,7 @@ impl AgentRegistry {
         let (id, mut rx, agent_cancel) = {
             let inner = self.inner.lock().unwrap();
             let id = Self::resolve_id_locked(&inner, id_or_name)
-                .ok_or_else(|| format!("unknown agent: {id_or_name}"))?
+                .ok_or_else(|| format!("unknown subagent: {id_or_name}"))?
                 .to_string();
             let entry = &inner.entries[&id];
             (id, entry.result_rx.clone(), entry.cancel.clone())
@@ -320,7 +302,7 @@ impl AgentRegistry {
                     }
                 });
                 AgentWaitResult {
-                    id,
+                    session_id: id,
                     status,
                     timed_out: false,
                     text: value.get("text").and_then(|v| v.as_str()).map(str::to_string),
@@ -338,7 +320,7 @@ impl AgentRegistry {
                     }
                 });
                 AgentWaitResult {
-                    id,
+                    session_id: id,
                     status,
                     timed_out: false,
                     text: None,
@@ -353,7 +335,7 @@ impl AgentRegistry {
     fn timed_out_result(&self, id: &str) -> AgentWaitResult {
         let info = self.get(id);
         AgentWaitResult {
-            id: id.to_string(),
+            session_id: id.to_string(),
             status: info.as_ref().map(|i| i.status.clone()).unwrap_or(AgentStatus::Running),
             timed_out: true,
             text: None,
@@ -377,19 +359,16 @@ mod tests {
     fn dummy_entry(id_num: u64, name: Option<&str>) -> DummyEntry {
         let (res_tx, res_rx) = watch::channel(None);
         let (steer_tx, steer_rx) = mpsc::channel(STEER_QUEUE_CAPACITY);
-        let id = format!("agent-{id_num}");
+        let session_id = format!("child-{id_num}");
         let entry = AgentEntry {
             info: AgentInfo {
-                id,
-                numeric_id: id_num,
+                session_id,
                 name: name.map(str::to_string),
                 label: name.map(str::to_string),
                 run_id: Some("run-1".into()),
                 seq: Some(1),
                 task: Some("test task".into()),
-                parent_session: Some("sess-p".into()),
-                parent_generation: Some("gen-1".into()),
-                child_session_id: Some(format!("child-{id_num}")),
+                parent_session_id: Some("sess-p".into()),
                 status: AgentStatus::Running,
                 started_at_ms: now_ms(),
                 ended_at_ms: None,
@@ -413,9 +392,10 @@ mod tests {
         let (entry, _, _) = dummy_entry(1, Some("worker"));
         reg.insert(res2, entry);
         assert!(reg.reserve_name(Some("worker")).is_err());
-        assert_eq!(reg.get("worker").unwrap().id, "agent-1");
-        assert_eq!(reg.get("1").unwrap().id, "agent-1");
-        assert_eq!(reg.get("child-1").unwrap().id, "agent-1");
+        assert_eq!(reg.get("worker").unwrap().session_id, "child-1");
+        assert_eq!(reg.get("child-1").unwrap().session_id, "child-1");
+        assert!(reg.get("1").is_none(), "numeric aliases must be removed");
+        assert!(reg.get("agent-1").is_none(), "synthetic agent-N aliases must be removed");
     }
 
     #[tokio::test]
@@ -435,7 +415,7 @@ mod tests {
         // Cancelled wait token does not cancel child
         let wait_tok = CancellationToken::new();
         wait_tok.cancel();
-        let cancelled_wait = reg.wait("agent-7", None, Some(wait_tok)).await.unwrap();
+        let cancelled_wait = reg.wait("child-7", None, Some(wait_tok)).await.unwrap();
         assert!(cancelled_wait.timed_out);
         assert!(!child_cancel.is_cancelled());
 
@@ -445,8 +425,8 @@ mod tests {
 
         // Completion delivers to wait
         res_tx.send(Some(Ok(serde_json::json!({"text": "done!", "usage": {"input": 10}})))).unwrap();
-        reg.mark_finished("agent-7", AgentStatus::Completed, None);
-        let done = reg.wait("agent-7", None, None).await.unwrap();
+        reg.mark_finished("child-7", AgentStatus::Completed, None);
+        let done = reg.wait("child-7", None, None).await.unwrap();
         assert!(!done.timed_out);
         assert_eq!(done.status, AgentStatus::Completed);
         assert_eq!(done.text.as_deref(), Some("done!"));
@@ -466,9 +446,9 @@ mod tests {
             let (entry, tx, _) = dummy_entry(i as u64, Some(&name));
             reg.insert(res, entry);
             let _ = tx.send(Some(Ok(serde_json::json!({ "text": format!("done-{i}") }))));
-            reg.mark_finished(&format!("agent-{i}"), AgentStatus::Completed, None);
+            reg.mark_finished(&format!("child-{i}"), AgentStatus::Completed, None);
             if i <= 5 {
-                reg.wait(&format!("agent-{i}"), Some(100), None).await.unwrap();
+                reg.wait(&format!("child-{i}"), Some(100), None).await.unwrap();
             }
         }
 
@@ -480,7 +460,7 @@ mod tests {
     }
 
     /// Item 5 (self-written): with >64 concurrent agents running, all 65 finishing before any
-    /// `agent.wait` must still preserve the first (and last) uncollected result for `agent.wait`.
+    /// `subagent.wait` must still preserve the first (and last) uncollected result for `subagent.wait`.
     #[tokio::test]
     async fn concurrent_agents_above_cap_preserve_first_finisher_for_wait() {
         let reg = AgentRegistry::default();
@@ -495,21 +475,21 @@ mod tests {
         }
         assert_eq!(reg.list().len(), total);
 
-        // All 65 agents finish before any `agent.wait` is called.
+        // All 65 agents finish before any `subagent.wait` is called.
         for (idx, tx) in senders.into_iter().enumerate() {
             let i = idx + 1;
-            let id = format!("agent-{i}");
+            let id = format!("child-{i}");
             reg.mark_finished(&id, AgentStatus::Completed, None);
             tx.send(Some(Ok(serde_json::json!({ "text": format!("done-{i}") })))).unwrap();
         }
 
-        assert!(reg.get("agent-1").is_some(), "first uncollected finisher must not be pruned");
-        let waited = reg.wait("agent-1", Some(1000), None).await.unwrap();
+        assert!(reg.get("child-1").is_some(), "first uncollected finisher must not be pruned");
+        let waited = reg.wait("child-1", Some(1000), None).await.unwrap();
         assert!(!waited.timed_out);
         assert_eq!(waited.status, AgentStatus::Completed);
         assert_eq!(waited.text.as_deref(), Some("done-1"));
 
-        let waited_last = reg.wait(&format!("agent-{total}"), Some(1000), None).await.unwrap();
+        let waited_last = reg.wait(&format!("child-{total}"), Some(1000), None).await.unwrap();
         assert!(!waited_last.timed_out);
         assert_eq!(waited_last.status, AgentStatus::Completed);
         assert_eq!(waited_last.text.as_deref(), Some("done-65"));

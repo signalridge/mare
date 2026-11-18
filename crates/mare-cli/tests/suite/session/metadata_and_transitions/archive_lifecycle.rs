@@ -403,9 +403,9 @@ async fn archive_and_unarchive_cascade_to_real_unindexed_subagent_session() {
             &h,
             r#"
             local pinfo = C.cordis:get("session"):info()
-            -- Spawn a real subagent via mare.agent.spawn (creates child transcript via child_transcript.rs
+            -- Spawn a real subagent via mare.subagent.spawn (creates child transcript via child_transcript.rs
             -- without manual mare.store.index_append).
-            local spawned = mare.agent.spawn({
+            local spawned = mare.subagent.spawn({
                 prompt = "do child work",
                 name = "real-child",
                 label = "real-child",
@@ -413,7 +413,7 @@ async fn archive_and_unarchive_cascade_to_real_unindexed_subagent_session() {
                 parent_generation = pinfo.generation,
                 children_dir = pinfo.children_dir,
             })
-            local waited = mare.agent.wait("real-child", { timeout_ms = 10000 })
+            local waited = mare.subagent.wait("real-child", { timeout_ms = 10000 })
             assert(not waited.timed_out, "child agent timed out")
             assert(waited.status == "completed", "child status: " .. tostring(waited.status))
 

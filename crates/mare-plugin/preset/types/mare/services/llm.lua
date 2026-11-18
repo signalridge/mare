@@ -353,7 +353,7 @@ function LlmService:note_param(model, note) end
 ---@return {at_ms: number, model: string, param: string, from: any, to: any, kind: string}[]
 function LlmService:params_log() end
 --- What a sub-agent on `model_ref` starts with in its agent layer (mare-host asks at
---- `mare.agent.spawn`; the spawn's `effort` and `params` go on top): this session's resolved
+--- `mare.subagent.spawn`; the spawn's `effort` and `params` go on top): this session's resolved
 --- values when it is the current model, nil for another model (that one uses its remembered
 --- values or defaults).
 ---@param model_ref? string

@@ -16,7 +16,7 @@ use crate::agent::ParentHost;
 /// Replace the JSON copies of `param_rules` and `models.*.params` (functions dropped) with ones
 /// whose functions are carried to the child; [`Carried::install`] rebuilds them there. A function
 /// that can't be carried is named once per VM (notice, or stderr without a UI); `mare doctor`
-/// lists the same through `mare.agent.uncarried`.
+/// lists the same through `mare.subagent.uncarried`.
 pub(crate) fn carry_param_rules(
     lua: &Lua,
     parent_config: Option<Value>,

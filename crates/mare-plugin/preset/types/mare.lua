@@ -14,7 +14,7 @@ mare.version = ""
 mare.cwd = ""
 ---@type "tui"|"print"|"json"|"rpc"|"acp"|"child"
 mare.mode = "tui"
---- in a child agent (mare.agent.spawn): its id, e.g. "agent-3"; nil in the main session
+--- in a child agent (mare.subagent.spawn): its id, e.g. "agent-3"; nil in the main session
 ---@type string|nil
 mare.agent_id = nil
 --- `--no-user-plugins`: only the built-in plugins load — no init.lua, no user or project

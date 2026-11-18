@@ -457,7 +457,7 @@ async fn child_hidden_values_keep_real_tui_provenance_and_reject_forged_dialogs_
             end)
             C.cordis:get("tools"):register("spawn_hidden_child",{description="child fixture",side_effect="read",parameters={type="object"},execute=function()
                 local turns={{tool_calls={{name="write",arguments={path=CHILD_PATH,content="CHILD_HIDDEN_DATA_81"}}}},{text="done"}}
-                local child=mare.agent.spawn({prompt="write exact requested file",label="receipt-child",no_session=true,permission="read-only",
+                local child=mare.subagent.spawn({prompt="write exact requested file",label="receipt-child",no_session=true,permission="read-only",
                     config={model="faux/echo",plugins={["provider-faux"]={script_json=mare.json.encode(turns)}}}})
                 return mare.json.encode(child:wait())
             end})
@@ -534,7 +534,7 @@ async fn child_tui_approval_and_status_never_expose_unregistered_rewritten_senti
                         { tool_calls = {{ name = "write", arguments = { path = "safe.txt", content = "ok" } }} },
                         { text = "done" }
                     }
-                    local child = mare.agent.spawn({
+                    local child = mare.subagent.spawn({
                         prompt = "write",
                         no_session = true,
                         permission = "read-only",
@@ -620,7 +620,7 @@ async fn child_remember_rule_tui_shows_parent_generated_description_and_persists
                         { tool_calls = {{ name = "bash", arguments = { command = "touch s.txt" } }} },
                         { text = "done" }
                     }
-                    local child = mare.agent.spawn({
+                    local child = mare.subagent.spawn({
                         prompt = "run",
                         no_session = true,
                         permission = "read-only",

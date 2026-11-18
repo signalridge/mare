@@ -521,10 +521,10 @@ return function(D, projection)
 						refused = true,
 					},
 						frozen
-				elseif sandbox ~= nil and mare.agent and mare.agent.rule_lift then
+				elseif sandbox ~= nil and mare.subagent and mare.subagent.rule_lift then
 					-- a sub-agent: a call its parent's rules allow escalates past the inherited
 					-- ceiling, like the main agent's (decided host-side, SPEC §5.9 part six)
-					mare.agent.rule_lift(frozen, info)
+					mare.subagent.rule_lift(frozen, info)
 				end
 				local permissions = D.svc.permissions
 				if info.permission_request then

@@ -46,9 +46,9 @@ async fn concurrent_child_policies_do_not_change_parent_or_siblings() {
                    } },
                  { text = "done" },
                }
-               local one = mare.agent.spawn({ prompt = "one", cwd = DIR1, no_session = true, permission = "read-only",
+               local one = mare.subagent.spawn({ prompt = "one", cwd = DIR1, no_session = true, permission = "read-only",
                  config = { model = "faux/echo", plugins = { ["provider-faux"] = { script_json = mare.json.encode_strict(script) }, permissions = { enabled = true } } } })
-               local two = mare.agent.spawn({ prompt = "two", cwd = DIR2, no_session = true, permission = "full-access",
+               local two = mare.subagent.spawn({ prompt = "two", cwd = DIR2, no_session = true, permission = "full-access",
                  permission_ceiling = "full-access",
                  config = { model = "faux/echo", plugins = { ["provider-faux"] = { script_json = mare.json.encode_strict(script) }, permissions = { enabled = false } } } })
                mare.task.sleep(100)
@@ -114,7 +114,7 @@ async fn child_cannot_remove_parent_sandbox_by_disabling_permissions() {
                    } },
                  { text = "done" },
                }
-               local child = mare.agent.spawn({ prompt = "try writes", cwd = CHILD_DIR, no_session = true,
+               local child = mare.subagent.spawn({ prompt = "try writes", cwd = CHILD_DIR, no_session = true,
                  permission = "full-access", permission_ceiling = "full-access",
                  config = { model = "faux/echo", plugins = { ["provider-faux"] = { script_json = mare.json.encode_strict(script) }, permissions = { enabled = false } } } })
                local result = child:wait()
@@ -161,7 +161,7 @@ async fn child_default_fs_protect_partial_does_not_widen_strict_parent_policy() 
               { tool_calls = { { name = "spawn_probe", arguments = {} } } },
               { text = "done" },
             }
-            local agent = mare.agent.spawn({ prompt = "write a marker", no_session = true,
+            local agent = mare.subagent.spawn({ prompt = "write a marker", no_session = true,
               config = { model = "faux/echo", plugins = {
                 ["provider-faux"] = { script_json = mare.json.encode_strict(script) },
               } } })

@@ -311,7 +311,7 @@ async fn real_child_uses_parents_live_policy_after_delegation() {
                 {text=string.rep("waiting ",20),delay_ms=20,tool_calls={{name="write",arguments={path="child-policy.txt",content="must not run"}}}},
                 {text="done"}
             }
-            local child=mare.agent.spawn({prompt="write",no_session=true,approval_policy="ask",
+            local child=mare.subagent.spawn({prompt="write",no_session=true,approval_policy="ask",
                 config={model="faux/echo",plugins={approvals={policy="ask"},
                     ["provider-faux"]={script_json=mare.json.encode(script)},permissions={enabled=true}}}})
             Q:set("never")
@@ -473,7 +473,7 @@ async fn child_cannot_remove_inherited_review_by_disabling_provider() {
         exec(&h,"C.cordis:get('approvals'):set('never')").await;
         let result:String=eval(&h,r#"
             local script={{tool_calls={{name="write",arguments={path="disabled-approval.txt",content="must not run"}}}},{text="done"}}
-            local child=mare.agent.spawn({prompt="write",no_session=true,
+            local child=mare.subagent.spawn({prompt="write",no_session=true,
                 config={model="faux/echo",plugins={approvals={enabled=false},permissions={enabled=false},
                     ["provider-faux"]={script_json=mare.json.encode(script)}}}})
             return mare.json.encode(child:wait())
@@ -931,7 +931,7 @@ async fn automatic_parent_review_cannot_bypass_child_policy_deny() {
             C.cordis:get("approvals"):register_reviewer("fixture",function() reviewed=reviewed+1; return {decision="allow"} end)
             C.cordis:get("policy"):voter("tool/approval",function() return {decision="deny",reason="mandatory child restriction"} end)
             local script={{tool_calls={{name="write",arguments={path="child-review-denied.txt",content="forbidden"}}}},{text="done"}}
-            local child=mare.agent.spawn({prompt="write",no_session=true,permission="read-only",
+            local child=mare.subagent.spawn({prompt="write",no_session=true,permission="read-only",
                 config={model="faux/echo",plugins={permissions={enabled=true},["provider-faux"]={script_json=mare.json.encode(script)}}}})
             child:wait()
             assert(reviewed == 0)
@@ -1028,7 +1028,7 @@ async fn child_local_allow_and_custom_approve_cannot_bypass_parent_live_policy()
                 parameters = { type = "object" },
                 execute = function()
                     local turns = {{ text = "done" }}
-                    local child = mare.agent.spawn({
+                    local child = mare.subagent.spawn({
                         prompt = "probe",
                         no_session = true,
                         permission = "read-only",
@@ -1042,7 +1042,7 @@ async fn child_local_allow_and_custom_approve_cannot_bypass_parent_live_policy()
                 { tool_calls = {{ name = "write", arguments = { path = "child-bypass.txt", content = "bad" } }} },
                 { text = "done" }
             }
-            local child = mare.agent.spawn({
+            local child = mare.subagent.spawn({
                 prompt = "write",
                 no_session = true,
                 permission = "read-only",
@@ -1087,7 +1087,7 @@ async fn child_local_allow_and_custom_approve_cannot_bypass_parent_live_policy()
             local child_turns = {
                 { text = "ok" }
             }
-            local child = mare.agent.spawn({
+            local child = mare.subagent.spawn({
                 prompt = "ok",
                 no_session = true,
                 permission = "read-only",
@@ -1165,7 +1165,7 @@ async fn parent_rule_check_error_fails_closed_on_child_effect() {
                 { tool_calls = {{ name = "write", arguments = { path = "rule-error-child.txt", content = "bad" } }} },
                 { text = "done" }
             }
-            local child = mare.agent.spawn({
+            local child = mare.subagent.spawn({
                 prompt = "write",
                 no_session = true,
                 config = { model = "faux/echo", plugins = { ["provider-faux"] = { script_json = mare.json.encode(child_script) } } }
@@ -1226,7 +1226,7 @@ async fn child_cancellation_during_rule_recheck_never_persists_amendment() {
                 { tool_calls = {{ name = "bash", arguments = { command = "touch recheck-cancel-child.txt", sandbox_permissions = "write:" .. mare.cwd, justification = "write file" } }} },
                 { text = "done" }
             }
-            local child = mare.agent.spawn({
+            local child = mare.subagent.spawn({
                 prompt = "run",
                 no_session = true,
                 config = { model = "faux/echo", plugins = { ["provider-faux"] = { script_json = mare.json.encode(child_script) } } }
@@ -1298,7 +1298,7 @@ async fn child_recheck_catches_new_deny_listener_registered_during_policy_yield(
                 { tool_calls = {{ name = "write", arguments = { path = "epoch-race-child.txt", content = "nope" } }} },
                 { text = "done" }
             }
-            local child = mare.agent.spawn({
+            local child = mare.subagent.spawn({
                 prompt = "run",
                 no_session = true,
                 config = { model = "faux/echo", plugins = { ["provider-faux"] = { script_json = mare.json.encode(child_script) } } }
@@ -1361,7 +1361,7 @@ async fn child_policy_ask_and_abstain_preserve_tristate_and_reach_host_allow_and
                     {{ tool_calls = {{{{ name = "write", arguments = {{ path = "tristate-child.txt", content = "ok" }} }}}} }},
                     {{ text = "done" }}
                 }}
-                local child = mare.agent.spawn({{
+                local child = mare.subagent.spawn({{
                     prompt = "run",
                     no_session = true,
                     config = {{ model = "faux/echo", plugins = {{ ["provider-faux"] = {{ script_json = mare.json.encode(child_script) }} }} }}
@@ -1846,7 +1846,7 @@ async fn child_and_net_approvals_consult_registered_rpc_host_even_after_policy_a
                 { tool_calls = {{ name = "write", arguments = { path = "host-denied.txt", content = "nope" } }} },
                 { text = "done" }
             }
-            local child = mare.agent.spawn({
+            local child = mare.subagent.spawn({
                 prompt = "write",
                 no_session = true,
                 config = { model = "faux/echo", plugins = { ["provider-faux"] = { script_json = mare.json.encode(child_script) } } }
@@ -1912,7 +1912,7 @@ async fn shared_allow_with_review_all_consults_registered_rpc_host_and_honors_de
                 { tool_calls = {{ name = "edit", arguments = { path = "shared-deny.txt", old_string = "a", new_string = "b" } }} },
                 { text = "done" }
             }
-            local child = mare.agent.spawn({
+            local child = mare.subagent.spawn({
                 prompt = "write and edit",
                 no_session = true,
                 config = { model = "faux/echo", plugins = { ["provider-faux"] = { script_json = mare.json.encode(child_script) } } }
@@ -1961,7 +1961,7 @@ async fn child_review_all_with_shared_allow_requires_dialog_when_no_rpc_host() {
                 { tool_calls = {{ name = "write", arguments = { path = "child-review-all.txt", content = "nope" } }} },
                 { text = "done" }
             }
-            local child = mare.agent.spawn({
+            local child = mare.subagent.spawn({
                 prompt = "write",
                 no_session = true,
                 config = {
@@ -2020,7 +2020,7 @@ async fn parent_review_all_with_shared_allow_requires_dialog_when_no_rpc_host() 
                 { tool_calls = {{ name = "write", arguments = { path = "parent-review-all.txt", content = "nope" } }} },
                 { text = "done" }
             }
-            local child = mare.agent.spawn({
+            local child = mare.subagent.spawn({
                 prompt = "write",
                 no_session = true,
                 config = {
@@ -2074,7 +2074,7 @@ async fn headless_review_all_with_shared_allow_and_no_rpc_host_denies() {
                 { tool_calls = {{ name = "write", arguments = { path = "headless-child-review.txt", content = "nope" } }} },
                 { text = "done" }
             }
-            local child = mare.agent.spawn({
+            local child = mare.subagent.spawn({
                 prompt = "write",
                 no_session = true,
                 config = {
@@ -2123,7 +2123,7 @@ async fn headless_review_all_with_shared_allow_and_no_rpc_host_denies() {
                 { tool_calls = {{ name = "write", arguments = { path = "headless-parent-review.txt", content = "nope" } }} },
                 { text = "done" }
             }
-            local child = mare.agent.spawn({
+            local child = mare.subagent.spawn({
                 prompt = "write",
                 no_session = true,
                 config = {
@@ -2250,7 +2250,7 @@ async fn child_hidden_values_reject_headless_and_forged_child_user_source() {
                 { tool_calls = {{ name = "hidden_child_tool", arguments = { token = "CHILD_SECRET_77" } }} },
                 { text = "done" }
             }
-            local child = mare.agent.spawn({
+            local child = mare.subagent.spawn({
                 prompt = "run",
                 no_session = true,
                 config = { model = "faux/echo", plugins = { ["provider-faux"] = { script_json = mare.json.encode(child_script) } } }
@@ -2283,7 +2283,7 @@ async fn grandchild_review_all_with_shared_allow_and_no_rpc_host_denies_as_unava
                         { tool_calls = {{ name = "write", arguments = { path = "grandchild-review.txt", content = "nope" } }} },
                         { text = "grandchild done" }
                     }
-                    local grandchild = mare.agent.spawn({
+                    local grandchild = mare.subagent.spawn({
                         prompt = "write",
                         no_session = true,
                         config = {
@@ -2327,7 +2327,7 @@ async fn grandchild_review_all_with_shared_allow_and_no_rpc_host_denies_as_unava
             local child_script = {
                 { text = "child done" }
             }
-            local child = mare.agent.spawn({
+            local child = mare.subagent.spawn({
                 prompt = "delegate",
                 no_session = true,
                 config = {
@@ -2394,7 +2394,7 @@ async fn review_all_consecutive_same_tool_calls_not_cached_by_first_approval() {
                         {{ tool_calls = {{ cmd }} }},
                         {{ text = "grandchild done" }}
                     }}
-                    local grandchild = mare.agent.spawn({{
+                    local grandchild = mare.subagent.spawn({{
                         prompt = "write twice",
                         no_session = true,
                         config = {{
@@ -2456,7 +2456,7 @@ async fn review_all_consecutive_same_tool_calls_not_cached_by_first_approval() {
             local child_script = {
                 { text = "child done" }
             }
-            local child = mare.agent.spawn({
+            local child = mare.subagent.spawn({
                 prompt = "delegate",
                 no_session = true,
                 config = {
@@ -2560,7 +2560,7 @@ async fn parent_tool_approval_allow_does_not_bypass_shared_deny_rule_for_child()
                 { tool_calls = {{ name = "write", arguments = { path = "child-shared-deny.txt", content = "nope" } }} },
                 { text = "done" }
             }
-            local child = mare.agent.spawn({
+            local child = mare.subagent.spawn({
                 prompt = "write",
                 no_session = true,
                 config = {
@@ -2636,7 +2636,7 @@ async fn parent_review_all_cannot_be_disabled_by_child() {
                 { tool_calls = {{ name = "write", arguments = { path = "child-disable-review.txt", content = "nope" } }} },
                 { text = "done" }
             }
-            local child = mare.agent.spawn({
+            local child = mare.subagent.spawn({
                 prompt = "write",
                 no_session = true,
                 config = {

@@ -1,4 +1,4 @@
--- context.agent_layer: a sub-agent's own prompt sections (SPEC §5.5): `mare.agent.spawn` options
+-- context.agent_layer: a sub-agent's own prompt sections (SPEC §5.5): `mare.subagent.spawn` options
 -- `persona`, `sections` and `system` are registered in this VM's agent layer, so they shadow the
 -- same-named sections of the global and user layers for this sub-agent only (each sub-agent has a
 -- VM of its own: nothing is left behind when it ends). Part of the `context` plugin

@@ -8,7 +8,7 @@ async fn an_ephemeral_parent_does_not_create_a_child_transcript() {
         let (n, path): (usize, Option<String>) = eval(
             &h,
             r#"
-            local a = mare.agent.spawn({prompt="ephemeral", label="same", cwd=CWD, no_session=true})
+            local a = mare.subagent.spawn({prompt="ephemeral", label="same", cwd=CWD, no_session=true})
             a:wait()
             return #S:children(), S:info().path
         "#,
@@ -40,7 +40,7 @@ async fn resumed_session_in_another_directory_keeps_its_children_with_the_parent
             S:load(PARENT_PATH)
             local manual = S:child({run_id="manual", seq=1, label="manual"})
             manual.close()
-            local a = mare.agent.spawn({prompt="go", label="auto", cwd=CWD, no_session=true})
+            local a = mare.subagent.spawn({prompt="go", label="auto", cwd=CWD, no_session=true})
             a:wait()
             local out = {}
             for _, f in ipairs(S:children()) do out[#out+1] = f.path end
@@ -85,7 +85,7 @@ async fn host_child_writer_ignores_legacy_agent_persist_plugin_listeners() {
         let hit: bool = eval(
             &ephemeral,
             r#"
-            local a = mare.agent.spawn({prompt="probe", cwd=CWD, no_session=true})
+            local a = mare.subagent.spawn({prompt="probe", cwd=CWD, no_session=true})
             local r = a:wait()
             return r.messages[1].probe_intercepted == true
         "#,
@@ -100,7 +100,7 @@ async fn host_child_writer_ignores_legacy_agent_persist_plugin_listeners() {
         let (hit, count): (bool, usize) = eval(
             &h,
             r#"
-            local a = mare.agent.spawn({prompt="recorded", cwd=CWD, no_session=true})
+            local a = mare.subagent.spawn({prompt="recorded", cwd=CWD, no_session=true})
             local r = a:wait()
             local files = S:children()
             local entries = mare.store.read(files[1].path)
@@ -128,7 +128,7 @@ async fn host_child_writer_answers_before_the_childs_own_session_recorder() {
         let (entries, text): (usize, String) = eval(
             &h,
             r#"
-            local a = mare.agent.spawn({prompt="with its own recorder", cwd=CWD})
+            local a = mare.subagent.spawn({prompt="with its own recorder", cwd=CWD})
             local r = a:wait()
             local files = S:children()
             local entries = mare.store.read(files[#files].path)
@@ -200,7 +200,7 @@ async fn same_named_children_finish_in_reverse_order_without_swapping_transcript
                 assert(mare.fs.write(CWD .. "/slow-release", "go"))
               end
             end)
-            local a = mare.agent.spawn({prompt="slow", label="same", task="slow", run_id="run", seq=1,
+            local a = mare.subagent.spawn({prompt="slow", label="same", task="slow", run_id="run", seq=1,
               cwd=CWD, no_session=true, config={plugins={["child-finish-gate"]={gate_dir=CWD},
                 ["provider-faux"]={script_json='[{"text":"slow result"}]'}}}})
             -- Observe that slow is held at its real agent/end before starting fast.
@@ -211,7 +211,7 @@ async fn same_named_children_finish_in_reverse_order_without_swapping_transcript
             end
             assert(entered, "slow child did not enter its completion gate")
             assert(#ended == 0, "slow child completed before release")
-            local b = mare.agent.spawn({prompt="fast", label="same", task="fast", run_id="run", seq=2,
+            local b = mare.subagent.spawn({prompt="fast", label="same", task="fast", run_id="run", seq=2,
               cwd=CWD, no_session=true, config={plugins={["provider-faux"]={script_json='[{"text":"fast result"}]'}}}})
             a:wait() b:wait()
             for _=1,100 do if #ended == 2 then break end mare.task.sleep(10) end
@@ -246,9 +246,9 @@ async fn failed_same_named_child_status_survives_session_reload() {
         let parent_path: String = eval(
             &h,
             r#"
-            local a = mare.agent.spawn({prompt="cancel", label="same", task="cancel", run_id="r1", seq=1,
+            local a = mare.subagent.spawn({prompt="cancel", label="same", task="cancel", run_id="r1", seq=1,
                 cwd=CWD, no_session=true})
-            local b = mare.agent.spawn({prompt="finish", label="same", task="finish", run_id="r1", seq=2,
+            local b = mare.subagent.spawn({prompt="finish", label="same", task="finish", run_id="r1", seq=2,
                 cwd=CWD, no_session=true, config={plugins={["provider-faux"]={script_json='[{"text":"done"}]'}}}})
             a:cancel()
             assert(not pcall(a.wait, a))
@@ -378,7 +378,7 @@ async fn duplicate_child_session_identity_never_selects_a_transcript() {
                 end
               end
             end)
-            local a = mare.agent.spawn({prompt="go", label="same", run_id="run", seq=1,
+            local a = mare.subagent.spawn({prompt="go", label="same", run_id="run", seq=1,
                 cwd=CWD, no_session=true})
             for _=1,500 do if copied then break end mare.task.sleep(10) end
             assert(copied)
@@ -423,7 +423,7 @@ async fn real_agent_tool_can_spawn_with_saved_and_ephemeral_parent_sessions() {
                   parameters={type="object", properties={}}, execute=function()
                     TOOL_ACTIVE = mare.exec.current() ~= nil
                     TOOL_PATH = S:info().path
-                    local a = mare.agent.spawn({prompt="child", label="same", cwd=CWD, no_session=true,
+                    local a = mare.subagent.spawn({prompt="child", label="same", cwd=CWD, no_session=true,
                       config={plugins={["provider-faux"]={script_json='[{"text":"child done"}]'}}}})
                     TOOL_DONE = a:wait().text
                     return TOOL_DONE
@@ -487,7 +487,7 @@ async fn real_agent_tool_spawn_in_read_only_parent_does_not_create_a_transcript(
             T:register("delegate_probe", {description="delegate", side_effect="read", idempotent=true,
               parameters={type="object", properties={}}, execute=function()
                 TOOL_ACTIVE = mare.exec.current() ~= nil
-                local a = mare.agent.spawn({prompt="child", label="same", cwd=CWD, no_session=true,
+                local a = mare.subagent.spawn({prompt="child", label="same", cwd=CWD, no_session=true,
                   config={plugins={["provider-faux"]={script_json='[{"text":"child done"}]'}}}})
                 TOOL_DONE = a:wait().text
                 return TOOL_DONE
@@ -522,7 +522,7 @@ async fn direct_tool_without_saved_parent_rejects_recorded_spawn_without_creatin
             T:register("direct_probe", {description="delegate", side_effect="read", idempotent=true,
               parameters={type="object", properties={}}, execute=function()
                 assert(mare.exec.current() ~= nil)
-                local ok, err = pcall(mare.agent.spawn, {prompt="child", cwd=CWD, no_session=true})
+                local ok, err = pcall(mare.subagent.spawn, {prompt="child", cwd=CWD, no_session=true})
                 return ok and "unexpected success" or tostring(err)
               end})
             local r = T:execute({id="direct", name="direct_probe", arguments={}}, {on_state=function() return true end})
@@ -574,7 +574,7 @@ async fn child_transcript_input_error_is_not_accepted_by_the_ephemeral_recorder(
         let (accepted, error): (bool, String) = eval(
             &h,
             r#"
-            local a = mare.agent.spawn({prompt="go", cwd=CWD, no_session=true})
+            local a = mare.subagent.spawn({prompt="go", cwd=CWD, no_session=true})
             local seen
             while true do
               local ev = a:next_event()

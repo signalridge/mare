@@ -291,7 +291,7 @@ async fn real_child_model_tool_consumes_the_same_public_peer_client_contract() {
             receiver
         });
         let host=env.host().no_session().faux(json!([{"tool_calls":[{"name":"send_reference","arguments":{"text":"child tool reference"}}]},{"text":"child sender completed"}])).build().await;
-        let encoded:String=eval(&host,r#"local child=mare.agent.spawn({prompt='Use send_reference then finish',tools={'send_reference'}})
+        let encoded:String=eval(&host,r#"local child=mare.subagent.spawn({prompt='Use send_reference then finish',tools={'send_reference'}})
             return mare.json.encode(child:wait())"#).await;
         let result:Value=serde_json::from_str(&encoded).unwrap();
         assert!(result["error"].is_null(),"{encoded}");

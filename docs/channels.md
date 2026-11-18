@@ -26,7 +26,7 @@ subprocess/PTY output, tap event streams) MUST be bounded.
 | RPC provider stream | `crates/mare-cli/src/rpc/providers.rs` | External provider RPC response | `stream` consumer | 1024 | `block` (async send) | Provider call |
 | RPC host tool partials | `crates/mare-cli/src/rpc/host_tools.rs` | Host tool execution | RPC tool partial forwarder | 1024 | `block` (async send) | Tool call |
 | Headless output writer | `crates/mare-cli/src/headless_output.rs` | `headless::run` | Dedicated stdout writer thread | 1 | `block` (synchronous backpressure) | `Output` |
-| Subagent steer queue | `crates/mare-host/src/agent/mod.rs`, `agent_registry.rs` | `subagent_steer` tool / `mare.agent.steer` / RPC `agent.steer` | Child agent `steer_task` | `STEER_QUEUE_CAPACITY` (64) | `reject` (`try_send` error when full, `false` when closed) | `AgentRegistry` / `ChildRuntime` |
+| Subagent steer queue | `crates/mare-host/src/agent/mod.rs`, `agent_registry.rs` | `subagent_steer` tool / `mare.subagent.steer` / RPC `subagent.steer` | Child agent `steer_task` | `STEER_QUEUE_CAPACITY` (64) | `reject` (`try_send` error when full, `false` when closed) | `AgentRegistry` / `ChildRuntime` |
 
 ## 2. Internal, UI, & Lifecycle Channels (Registered Unbounded)
 

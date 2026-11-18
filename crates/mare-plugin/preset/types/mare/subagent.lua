@@ -1,8 +1,8 @@
 ---@meta _
 -- LuaLS definitions: sub-agents (entry: types/mare.lua)
 
----@class mare.agent
-mare.agent = {}
+---@class mare.subagent
+mare.subagent = {}
 --- Run an independent agent loop in a new VM + thread.
 --- Root config `agents.max_active` (default 16) bounds all live descendant threads, including
 --- startup/shutdown; `agents.max_depth` (default 4) bounds edges from the root (zero disables
@@ -24,85 +24,91 @@ mare.agent = {}
 --- An ephemeral or read-only parent does not record a child transcript. A direct tool call
 --- against an as-yet-unsaved writable parent fails; an ordinary agent turn saves the parent
 --- before it starts its tools.
+---@class mare.SubagentHandle
+---@field id fun(self: mare.SubagentHandle): string
+---@field session_id fun(self: mare.SubagentHandle): string
+---@field info fun(self: mare.SubagentHandle): mare.SubagentInfo
+---@field next_event async fun(self: mare.SubagentHandle): {name: string, payload: any}|nil
+---@field wait async fun(self: mare.SubagentHandle): {text: string, structured?: any, messages: table[], usage: table, error?: string, error_kind?: string}
+---@field cancel fun(self: mare.SubagentHandle)
+---@field steer fun(self: mare.SubagentHandle, text: string): boolean
+
 ---@param opts {prompt: string, name?: string, run_id?: string, seq?: integer, label?: string, phase?: string, task?: string, model?: string, effort?: string, params?: table<string, any>, system?: string, persona?: string, sections?: table[], cwd?: string, tools?: string[], messages?: table[], config?: table, output_schema?: table}
----@return {id: fun(self): string, next_event: async fun(self): {name: string, payload: any}|nil, wait: async fun(self): {text: string, structured?: any, messages: table[], usage: table, error?: string, error_kind?: string}, cancel: fun(self), steer: fun(self, text: string): boolean}
-function mare.agent.spawn(opts) end
----@class mare.AgentInfo
----@field id string
----@field numericId integer
+---@return mare.SubagentHandle
+function mare.subagent.spawn(opts) end
+---@class mare.SubagentInfo
+---@field session_id string
 ---@field name? string
 ---@field label? string
----@field runId? string
+---@field run_id? string
 ---@field seq? integer
 ---@field task? string
----@field parentSession? string
----@field parentGeneration? string
----@field childSessionId? string
+---@field parent_session_id? string
 ---@field status "running"|"completed"|"failed"|"cancelled"
----@field startedAtMs integer
----@field endedAtMs? integer
+---@field started_at_ms integer
+---@field ended_at_ms? integer
 ---@field error? string
 
----@class mare.AgentWaitResult
----@field id string
+---@class mare.SubagentWaitResult
+---@field session_id string
 ---@field status "running"|"completed"|"failed"|"cancelled"
----@field timedOut boolean
+---@field timed_out boolean
 ---@field text? string
 ---@field messages? table[]
 ---@field usage? table
 ---@field error? string
 
 --- List all subagents spawned in this host.
----@return mare.AgentInfo[]
-function mare.agent.list() end
---- Get a subagent by id ("agent-1"), numeric id ("1"), name, or child_session_id.
+---@return mare.SubagentInfo[]
+function mare.subagent.list() end
+--- Get a subagent by child session_id or unique name.
 ---@param id string
----@return mare.AgentInfo|nil
-function mare.agent.get(id) end
+---@return mare.SubagentInfo|nil
+function mare.subagent.get(id) end
 --- Wait for a subagent to finish (non-consuming; timeout/cancel does not cancel the child).
 ---@async
 ---@param id string
 ---@param opts? {timeout_ms?: integer, cancel?: mare.Token}
----@return mare.AgentWaitResult
-function mare.agent.wait(id, opts) end
+---@return mare.SubagentWaitResult
+function mare.subagent.wait(id, opts) end
 --- Steer a running subagent.
 ---@param id string
 ---@param text string
 ---@return boolean
-function mare.agent.steer(id, text) end
---- Cancel a subagent by id or name.
+function mare.subagent.steer(id, text) end
+--- Cancel a subagent by session_id or name.
 ---@param id string
 ---@return boolean
-function mare.agent.cancel(id) end
+function mare.subagent.cancel(id) end
 --- A host-owned binding, if the child has a transcript. For display association only.
 ---@param id integer
 ---@return {child_session_id: string, parent_session: string, parent_generation: string}|nil
-function mare.agent.identity(id) end
+function mare.subagent.identity(id) end
 --- What of a config value would not reach a sub-agent's VM: "<function site>: <reason>" for each
 --- function inside it that can't be carried (it captures a userdata, a thread or a built-in the
 --- globals don't reach). `mare doctor` uses it for the parameter rules.
 ---@param value any
 ---@return string[]
-function mare.agent.uncarried(value) end
+function mare.subagent.uncarried(value) end
 --- The sub-agent rule the parent's approval dialog showed and the user chose to remember, once,
 --- by the `rule_token` of its `pipeline/approval-decided` event (the permissions plugin persists it).
 ---@param token integer
 ---@return table|nil rule
-function mare.agent.take_rule(token) end
+function mare.subagent.take_rule(token) end
 --- In a sub-agent sharing its parent's permission configuration (the tools service calls it):
 --- lift the inherited ceiling for this allowed call when the parent's rules allow it too.
 ---@async
 ---@param call table the frozen call (id, approval_key, name, arguments, cwd)
 ---@param info table
 ---@return boolean lifted
-function mare.agent.rule_lift(call, info) end
+function mare.subagent.rule_lift(call, info) end
 --- Apply host-owned scoped grants to a frozen call's ceiling. No caller-supplied grant is trusted.
 ---@param call table
 ---@return boolean lifted
-function mare.agent.permission_lift(call) end
+function mare.subagent.permission_lift(call) end
 --- Commit the intersection of a pending host approval and the effective permissions.
 --- No matching pending approval means no grant; turn/session lifetime remains host-owned.
 ---@param call table
 ---@param permissions mare.PermissionProfile
 ---@param scope? "turn"|"session"
-function mare.agent.permission_commit(call, permissions, scope) end
+function mare.subagent.permission_commit(call, permissions, scope) end

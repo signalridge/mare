@@ -233,7 +233,7 @@ async fn rpc_peer_source_propagated_across_transition_agent_spawn_steer_and_quot
                 mode: mare_plugin::Mode::Print,
                 config: json!({
                     "model": "faux/echo",
-                    "peer": {"allow": ["session.current", "session.transition", "agent.spawn", "agent.steer", "agent.wait", "prompt"]}
+                    "peer": {"allow": ["session.current", "session.transition", "subagent.spawn", "subagent.steer", "subagent.wait", "prompt"]}
                 }),
                 load_init: false,
                 project_trusted: true,
@@ -296,7 +296,7 @@ async fn rpc_peer_source_propagated_across_transition_agent_spawn_steer_and_quot
             assert!(!q_mentions.contains(&"my file.txt"), "direct peer prompt must not unescape <peer-message>: {q_mentions:?}");
             assert!(!serde_json::to_string(&q_msgs).unwrap().contains("quoted-secret-body"));
 
-            // 3. agent.spawn + agent.steer from peer must propagate source = "peer" and consume the steered message
+            // 3. subagent.spawn + subagent.steer from peer must propagate source = "peer" and consume the steered message
             #[cfg(unix)]
             {
                 let gate_ws = tempfile::tempdir().unwrap();
@@ -323,7 +323,7 @@ async fn rpc_peer_source_propagated_across_transition_agent_spawn_steer_and_quot
                     config: json!({
                         "model": "faux/echo",
                         "permissions": {"preset": "full-access"},
-                        "peer": {"allow": ["agent.spawn", "agent.steer", "agent.wait"]},
+                        "peer": {"allow": ["subagent.spawn", "subagent.steer", "subagent.wait"]},
                         "plugins": {
                             "provider-faux": {
                                 "script_json": gate_script
@@ -349,29 +349,29 @@ async fn rpc_peer_source_propagated_across_transition_agent_spawn_steer_and_quot
                     std::fs::OpenOptions::new().write(true).open(&fifo_open_path)
                 });
 
-                let spawn_res = call_rpc(&mut gcw, &mut gcr, 1, "agent.spawn", json!({"prompt": "child @secret.txt"})).await;
+                let spawn_res = call_rpc(&mut gcw, &mut gcr, 1, "subagent.spawn", json!({"prompt": "child @secret.txt"})).await;
                 assert!(spawn_res.get("error").is_none(), "{spawn_res}");
-                let agent_id = spawn_res["result"]["id"].as_str().unwrap().to_string();
+                let subagent_sid = spawn_res["result"]["session_id"].as_str().unwrap().to_string();
 
                 let fifo_writer = match tokio::time::timeout(std::time::Duration::from_secs(10), fifo_writer_task).await {
                     Ok(Ok(Ok(f))) => f,
                     other => {
-                        let wait_res = call_rpc(&mut gcw, &mut gcr, 3, "agent.wait", json!({"id": agent_id})).await;
+                        let wait_res = call_rpc(&mut gcw, &mut gcr, 3, "subagent.wait", json!({"session_id": subagent_sid})).await;
                         panic!("steer-gate turn 1 did not open fifo: {other:?}; wait={wait_res}");
                     }
                 };
 
-                let steer_res = call_rpc(&mut gcw, &mut gcr, 2, "agent.steer", json!({"id": agent_id, "text": "steered @secret.txt"})).await;
+                let steer_res = call_rpc(&mut gcw, &mut gcr, 2, "subagent.steer", json!({"session_id": subagent_sid, "text": "steered @secret.txt"})).await;
                 assert!(steer_res.get("error").is_none(), "steer failed: {steer_res}");
                 assert_eq!(steer_res["result"]["delivered"], true, "expected steer delivery: {steer_res}");
 
                 // Close the write end so `cat gate.fifo` receives EOF and turn 1 completes.
                 drop(fifo_writer);
 
-                let wait_res = call_rpc(&mut gcw, &mut gcr, 3, "agent.wait", json!({"id": agent_id})).await;
+                let wait_res = call_rpc(&mut gcw, &mut gcr, 3, "subagent.wait", json!({"session_id": subagent_sid})).await;
                 assert!(wait_res.get("error").is_none(), "wait failed: {wait_res}");
                 let wait_text = serde_json::to_string(&wait_res).unwrap();
-                assert!(!wait_text.contains("top-secret-body"), "agent.spawn/steer leaked secret.txt: {wait_text}");
+                assert!(!wait_text.contains("top-secret-body"), "subagent.spawn/steer leaked secret.txt: {wait_text}");
                 let child_msgs = wait_res["result"]["messages"].as_array().unwrap();
                 assert!(
                     child_msgs.iter().any(|m| {

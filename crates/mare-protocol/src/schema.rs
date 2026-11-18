@@ -1,8 +1,7 @@
 //! Protocol JSON Schema catalog generation, snapshot verification, and validation helpers.
 
 use crate::{
-    AbortParams, AbortResult, AgentCancelParams, AgentCancelResult, AgentGetParams, AgentInfo, AgentListResult,
-    AgentSpawnParams, AgentSteerParams, AgentSteerResult, AgentWaitParams, AgentWaitResult, ApprovalRequestParams,
+    AbortParams, AbortResult, ApprovalRequestParams,
     ApprovalRequestResult, CancelRequestParams, CommandCallParams, CommandInfo, CommandRegisterParams,
     CommandRegistration, CommandRunParams, CommandRunResult, CommandUnregisterParams, CommandUnregisterResult,
     CompactParams, ConfigDescribeParams, ConfigDescribeResult, EmptyParams, EntryRenderParams, EntryRendererParams,
@@ -240,12 +239,6 @@ pub fn schema() -> Value {
             PROCESS_WRITE: m(s::<ProcessWriteParams>(), s::<ProcessWriteResult>()),
             PROCESS_KILL: m(s::<ProcessKillParams>(), s::<ProcessKillResult>()),
             PROCESS_RESIZE: m(s::<ProcessResizeParams>(), s::<ProcessResizeResult>()),
-            AGENT_SPAWN: m(s::<AgentSpawnParams>(), s::<AgentInfo>()),
-            AGENT_LIST: m(s::<EmptyParams>(), s::<AgentListResult>()),
-            AGENT_GET: m(s::<AgentGetParams>(), s::<AgentInfo>()),
-            AGENT_WAIT: m(s::<AgentWaitParams>(), s::<AgentWaitResult>()),
-            AGENT_STEER: m(s::<AgentSteerParams>(), s::<AgentSteerResult>()),
-            AGENT_CANCEL: m(s::<AgentCancelParams>(), s::<AgentCancelResult>()),
             UI_SELECT_HIGHLIGHT: m(s::<UiSelectHighlightParams>(), s::<UiSelectHighlightResult>()),
             MESSAGE_REGISTER_TYPE: m(s::<MessageRegisterTypeParams>(), s::<OkResult>()),
             MESSAGE_APPEND: m(s::<MessageAppendParams>(), s::<MessageAppendResult>()),

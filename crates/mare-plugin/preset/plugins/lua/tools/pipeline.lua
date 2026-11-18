@@ -157,8 +157,8 @@ return function(D)
 		if not approval_current() then
 			return changed_refusal(), frozen
 		end
-		if mare.agent and mare.agent.permission_lift then
-			mare.agent.permission_lift(frozen)
+		if mare.subagent and mare.subagent.permission_lift then
+			mare.subagent.permission_lift(frozen)
 		end
 		local tctx = {
 			cancel = tok,
@@ -228,8 +228,8 @@ return function(D)
 					if permissions and permissions.commit_request and permissions:commit_request(frozen) == false then
 						return true, changed_refusal()
 					end
-					if mare.agent and mare.agent.permission_commit then
-						mare.agent.permission_commit(frozen, effective_permissions, permission_scope)
+					if mare.subagent and mare.subagent.permission_commit then
+						mare.subagent.permission_commit(frozen, effective_permissions, permission_scope)
 					end
 					ctx.bus:emit(
 						"tool/authorized",

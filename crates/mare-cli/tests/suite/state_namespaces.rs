@@ -67,7 +67,7 @@ async fn namespace_public_lua_scope_cancel_and_real_child_tool() {
             return true
         "#).await;
         assert!(result);
-        let result:String=eval(&h,r#"local child=mare.agent.spawn({prompt='Use namespace_probe then finish',tools={'namespace_probe'}})
+        let result:String=eval(&h,r#"local child=mare.subagent.spawn({prompt='Use namespace_probe then finish',tools={'namespace_probe'}})
             return mare.json.encode(child:wait())"#).await;
         assert!(result.contains("NAMESPACE_MODEL_OK"),"{result}");
         h.shutdown().await;

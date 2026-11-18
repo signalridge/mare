@@ -198,7 +198,7 @@ async fn child_structured_grants_cross_parent_approval_and_remain_bounded() {
                 { tool_calls = {{ name = "write", arguments = { path = mare.cwd .. "/outside.txt", content = "bad" } }} },
                 { text = "done" }
             }
-            local child = mare.agent.spawn({ prompt = "save child output", no_session = true,
+            local child = mare.subagent.spawn({ prompt = "save child output", no_session = true,
                 config = { model = "faux/echo", plugins = { ["provider-faux"] = { script_json = mare.json.encode_strict(script) } } } })
             local result = child:wait()
             return mare.json.encode(result)

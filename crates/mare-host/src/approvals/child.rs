@@ -51,7 +51,7 @@ impl ApprovalSource {
 }
 
 impl Host {
-    /// Child-agent lifecycle (mare.agent.spawn) → `agent/child-start {id, label}` /
+    /// Child-agent lifecycle (mare.subagent.spawn) → `agent/child-start {id, label}` /
     /// `agent/child-end {id, ok}` on this host's kernel.
     pub(crate) fn forward_child_events(self: &Arc<Self>) {
         let rx = self

@@ -462,7 +462,7 @@ async fn child_fork_to_a_smaller_model_passes_admission_before_its_first_request
                     { role = "user", content = { { type = "text", text = string.rep("CHILD-ORIGINAL ", 2000) } } },
                     { role = "assistant", content = { { type = "text", text = "old answer" } } },
                 }
-                local a = mare.agent.spawn({ model = "faux/echo2", cwd = CWD, no_session = true,
+                local a = mare.subagent.spawn({ model = "faux/echo2", cwd = CWD, no_session = true,
                     messages = history, prompt = "continue", config = {
                         models = { ["faux/echo2"] = { context_window = TARGET_WINDOW, max_output = 1024 } }
                     } })

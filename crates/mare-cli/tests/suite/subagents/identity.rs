@@ -40,9 +40,9 @@ async fn same_named_children_keep_their_transcript_and_approval_identity() {
               end
               return {decision="deny"}
             end)
-            local b = mare.agent.spawn({prompt="two", label="same", run_id="r1", seq=2,
+            local b = mare.subagent.spawn({prompt="two", label="same", run_id="r1", seq=2,
                 cwd=CWD, no_session=true, permission="read-only"})
-            local a = mare.agent.spawn({prompt="one", label="same", run_id="r1", seq=1,
+            local a = mare.subagent.spawn({prompt="one", label="same", run_id="r1", seq=1,
                 cwd=CWD, no_session=true, permission="read-only"})
             a:wait() b:wait()
             one.close() two.close()
@@ -198,9 +198,9 @@ async fn host_records_and_binds_same_named_concurrent_children() {
               end
               return {decision="deny"}
             end)
-            local a = mare.agent.spawn({prompt="first", label="same", run_id="repeat", seq=1,
+            local a = mare.subagent.spawn({prompt="first", label="same", run_id="repeat", seq=1,
                 child_session_id="forged", cwd=CWD, no_session=true, permission="read-only"})
-            local b = mare.agent.spawn({prompt="second", label="same", run_id="repeat", seq=1,
+            local b = mare.subagent.spawn({prompt="second", label="same", run_id="repeat", seq=1,
                 child_session_id="forged", cwd=CWD, no_session=true, permission="read-only"})
             assert(S:info().path ~= nil)
             a:wait() b:wait()
@@ -249,7 +249,7 @@ async fn real_child_approval_and_end_do_not_cross_a_session_switch() {
               while not release do mare.task.sleep(10) end
               return {decision="deny"}
             end)
-            local a = mare.agent.spawn({prompt="old", label="same", cwd=CWD,
+            local a = mare.subagent.spawn({prompt="old", label="same", cwd=CWD,
                 no_session=true, permission="read-only"})
             local old = S:info()
             for _ = 1, 500 do if awaiting then break end mare.task.sleep(10) end

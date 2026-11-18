@@ -111,7 +111,7 @@ async fn parent_and_child_subagent_snapshots_stay_isolated() {
         // Spawn a child subagent concurrently while the parent's snapshot turn is active.
         let child_ok: bool = eval(
             &h,
-            r#"local a = mare.agent.spawn({ cwd = CWD, prompt = "create child-new.txt", no_session = true })
+            r#"local a = mare.subagent.spawn({ cwd = CWD, prompt = "create child-new.txt", no_session = true })
                local ok = pcall(a.wait, a)
                return ok"#,
         )

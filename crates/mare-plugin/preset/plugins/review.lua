@@ -1,7 +1,7 @@
 -- review: two things under one name.
 --
 -- /review: a real code review (Codex /review, jcode): a read-only one-shot agent session
--- (mare.agent.spawn with the `read-only` permission preset and read-only tools) reviews
+-- (mare.subagent.spawn with the `read-only` permission preset and read-only tools) reviews
 -- uncommitted changes (staged, unstaged and untracked files), a commit, the changes against a
 -- base branch, or follows custom instructions. Its findings are shown in the transcript; they
 -- never enter this conversation's context. The target prompts and the review rubric are adapted

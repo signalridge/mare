@@ -53,7 +53,7 @@ pub(crate) fn revoke(lua: &Lua, token: u64) {
     let _ = g.1.take(&token, &());
 }
 
-/// `mare.agent.take_rule(token) -> rule | nil`: the rule the parent's dialog showed and the user
+/// `mare.subagent.take_rule(token) -> rule | nil`: the rule the parent's dialog showed and the user
 /// approved, once (the permissions plugin persists it).
 pub(crate) fn install(lua: &Lua, agent: &Table) -> mlua::Result<()> {
     lua.set_app_data(Shown::default());

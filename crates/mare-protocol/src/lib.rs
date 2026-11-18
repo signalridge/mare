@@ -25,8 +25,6 @@ pub use state_namespace::{
     StateSnapshotRequest, StateSnapshotResult,
 };
 
-/// Subagent (`agent.*`) and background job (`jobs.*`) wire types.
-pub mod agent;
 /// Single source of truth for protocol built-in public events (`protocol_events!`).
 pub mod event_registry;
 pub use event_registry::{EventDelivery, EventInfo, EventMode, EventOnError, EventsListResult};
@@ -34,7 +32,6 @@ pub use event_registry::{EventDelivery, EventInfo, EventMode, EventOnError, Even
 pub mod events;
 /// Policy-constrained filesystem and process RPC payloads.
 pub mod fs_proc;
-pub use agent::*;
 /// The headless `--json` event stream (public event whitelist and line types).
 pub mod headless;
 mod output;
@@ -481,13 +478,6 @@ pub mod methods {
     pub const PROCESS_WRITE: &str = "process.write";
     pub const PROCESS_KILL: &str = "process.kill";
     pub const PROCESS_RESIZE: &str = "process.resize";
-    /// subagent lifecycle and control
-    pub const AGENT_SPAWN: &str = "agent.spawn";
-    pub const AGENT_LIST: &str = "agent.list";
-    pub const AGENT_GET: &str = "agent.get";
-    pub const AGENT_WAIT: &str = "agent.wait";
-    pub const AGENT_STEER: &str = "agent.steer";
-    pub const AGENT_CANCEL: &str = "agent.cancel";
     pub const UI_SELECT_HIGHLIGHT: &str = "ui.select.highlight";
 
     /// host → mare notifications

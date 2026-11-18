@@ -346,7 +346,7 @@ async fn a_child_escalation_keeps_the_ceiling_denied_reads() {
                        if not seen[call.id] then seen[call.id] = true; asked = asked + 1 end
                        return { decision = "allow" }
                    end)
-                   local a = mare.agent.spawn({ prompt = "go", cwd = CWD, no_session = true })
+                   local a = mare.subagent.spawn({ prompt = "go", cwd = CWD, no_session = true })
                    local ok, res = pcall(a.wait, a)
                    return asked, mare.json.encode(ok and res.messages or res)"#,
             )

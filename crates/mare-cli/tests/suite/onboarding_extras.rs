@@ -117,7 +117,7 @@ async fn child_agent_has_no_extras_question_or_output() {
             Duration::from_secs(20),
             eval(
                 &t.vt.host,
-                r#"local a = mare.agent.spawn({prompt="child probe", no_session=true,
+                r#"local a = mare.subagent.spawn({prompt="child probe", no_session=true,
                      config={model="faux/echo", plugins={onboarding={extras=true},
                        ["provider-faux"]={script_json='[{"text":"child-ok"}]'}}}})
                    return mare.json.encode(a:wait())"#,

@@ -1,4 +1,4 @@
-//! `mare.agent`: run an independent agent loop in a fresh Lua VM + task.
+//! `mare.subagent`: run an independent agent loop in a fresh Lua VM + task.
 //! Sub-agents, workflows and teams are built on top of this.
 
 mod approvals;
@@ -12,9 +12,9 @@ use tokio::sync::{Mutex as AsyncMutex, mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
 use crate::Host;
-use crate::agent_registry::{AgentEntry, AgentInfo, AgentRegistry, AgentStatus, AgentWaitResult, now_ms};
+use crate::agent_registry::{AgentEntry, AgentInfo, AgentRegistry, AgentStatus, now_ms};
 use mare_kernel::TapEvent;
-use mare_shared::lua::{json_to_lua, lua_to_json, rt_err};
+use mare_shared::lua::{json_to_lua, json_to_lua_lossless, lua_to_json, rt_err};
 
 use approvals::origin_of;
 use inheritance::{apply_inheritance, validate_and_resolve_history_model};
@@ -22,7 +22,7 @@ use runtime::{ChildEndMeta, ChildRuntimeArgs, parent_session_identity, spawn_chi
 
 pub use crate::approvals::child_events::{ChildApproval, ChildEvent, ChildEventsRx};
 
-/// The host that owns this VM, so `mare.agent.spawn` can read the parent's permission preset.
+/// The host that owns this VM, so `mare.subagent.spawn` can read the parent's permission preset.
 pub struct ParentHost(pub std::sync::Weak<Host>);
 pub struct ChildEvents(pub mpsc::UnboundedSender<ChildEvent>);
 struct ChildBindings(std::sync::Mutex<std::collections::HashMap<u64, serde_json::Value>>);
@@ -45,6 +45,7 @@ impl std::fmt::Display for ChildError {
 
 pub struct AgentHandle {
     id: String,
+    info: AgentInfo,
     events: AsyncMutex<mpsc::Receiver<TapEvent>>,
     result: watch::Receiver<Option<Result<serde_json::Value, ChildError>>>,
     cancel: CancellationToken,
@@ -54,6 +55,10 @@ pub struct AgentHandle {
 impl UserData for AgentHandle {
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
         m.add_method("id", |_, this, ()| Ok(this.id.clone()));
+        m.add_method("session_id", |_, this, ()| Ok(this.id.clone()));
+        m.add_method("info", |lua, this, ()| {
+            json_to_lua_lossless(lua, &serde_json::to_value(&this.info).map_err(rt_err)?)
+        });
         // next_event() -> {name, payload} | nil when finished
         m.add_async_method("next_event", |lua, this, ()| async move {
             match this.events.lock().await.recv().await {
@@ -86,11 +91,15 @@ impl UserData for AgentHandle {
             this.cancel.cancel();
             Ok(())
         });
-        m.add_method("steer", |_, this, text: String| match this.steer.try_send((text, None)) {
-            Ok(()) => Ok(true),
-            Err(mpsc::error::TrySendError::Closed(_)) => Ok(false),
-            Err(mpsc::error::TrySendError::Full(_)) => {
-                Err(rt_err(format!("steer queue is full (capacity {})", crate::agent_registry::STEER_QUEUE_CAPACITY)))
+        m.add_method("steer", |_, this, text: String| {
+            let source = mare_shared::authority::restricted().then(|| "peer".to_string());
+            match this.steer.try_send((text, source)) {
+                Ok(()) => Ok(true),
+                Err(mpsc::error::TrySendError::Closed(_)) => Ok(false),
+                Err(mpsc::error::TrySendError::Full(_)) => Err(rt_err(format!(
+                    "steer queue is full (capacity {})",
+                    crate::agent_registry::STEER_QUEUE_CAPACITY
+                ))),
             }
         });
     }
@@ -115,6 +124,13 @@ fn spawn(lua: &Lua, opts: Table) -> mlua::Result<AgentHandle> {
 }
 
 fn spawn_with_spec(lua: &Lua, mut spec: serde_json::Value) -> mlua::Result<(AgentHandle, AgentInfo)> {
+    if mare_shared::authority::restricted() {
+        if let Some(obj) = spec.as_object_mut() {
+            obj.insert("source".into(), serde_json::Value::String("peer".into()));
+        } else {
+            return Err(rt_err("spawn requires an options table"));
+        }
+    }
     let prompt = spec
         .get("prompt")
         .and_then(|v| v.as_str())
@@ -158,6 +174,7 @@ fn spawn_with_spec(lua: &Lua, mut spec: serde_json::Value) -> mlua::Result<(Agen
         );
     }
 
+    let session_id = transcript_id.clone().unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let agent_id = format!("agent-{child_id}");
     let label = spec.get("label").or_else(|| spec.get("name")).and_then(|v| v.as_str()).map(str::to_string);
     let run_id = spec.get("run_id").and_then(|v| v.as_str()).map(str::to_string);
@@ -196,16 +213,13 @@ fn spawn_with_spec(lua: &Lua, mut spec: serde_json::Value) -> mlua::Result<(Agen
     let (steer_tx, steer_rx) = mpsc::channel::<(String, Option<String>)>(crate::agent_registry::STEER_QUEUE_CAPACITY);
     let cancel = scope.cancel.clone();
     let entry_info = AgentInfo {
-        id: agent_id.clone(),
-        numeric_id: child_id,
+        session_id: session_id.clone(),
         name: requested_name.clone(),
         label: label.clone(),
         run_id: run_id.clone(),
         seq,
         task,
-        parent_session: parent_session.as_ref().map(|p| p.id.clone()),
-        parent_generation: parent_session.as_ref().map(|p| p.generation.clone()),
-        child_session_id: transcript_id.clone(),
+        parent_session_id: parent_session.as_ref().map(|p| p.id.clone()),
         status: AgentStatus::Running,
         started_at_ms: now_ms(),
         ended_at_ms: None,
@@ -245,7 +259,8 @@ fn spawn_with_spec(lua: &Lua, mut spec: serde_json::Value) -> mlua::Result<(Agen
         registry,
         meta: ChildEndMeta {
             child_id,
-            agent_id: agent_id.clone(),
+            session_id: session_id.clone(),
+            agent_id,
             name: requested_name,
             label,
             run_id,
@@ -255,49 +270,16 @@ fn spawn_with_spec(lua: &Lua, mut spec: serde_json::Value) -> mlua::Result<(Agen
         },
     })?;
     Ok((
-        AgentHandle { id: agent_id, events: AsyncMutex::new(ev_rx), result: res_rx, cancel, steer: steer_tx },
+        AgentHandle {
+            id: session_id,
+            info: entry_info.clone(),
+            events: AsyncMutex::new(ev_rx),
+            result: res_rx,
+            cancel,
+            steer: steer_tx,
+        },
         entry_info,
     ))
-}
-
-impl Host {
-    pub fn agent_registry(&self) -> AgentRegistry {
-        self.lua().app_data_ref::<AgentRegistry>().map(|r| r.clone()).unwrap_or_default()
-    }
-
-    pub fn agent_spawn(&self, spec: serde_json::Value) -> anyhow::Result<AgentInfo> {
-        let (_, info) = spawn_with_spec(self.lua(), spec).map_err(|e| anyhow::anyhow!("{e}"))?;
-        Ok(info)
-    }
-
-    pub fn agent_list(&self) -> Vec<AgentInfo> {
-        self.agent_registry().list()
-    }
-
-    pub fn agent_get(&self, id_or_name: &str) -> Option<AgentInfo> {
-        self.agent_registry().get(id_or_name)
-    }
-
-    pub async fn agent_wait(
-        &self,
-        id_or_name: &str,
-        timeout_ms: Option<u64>,
-        cancel: Option<CancellationToken>,
-    ) -> Result<AgentWaitResult, String> {
-        self.agent_registry().wait(id_or_name, timeout_ms, cancel).await
-    }
-
-    pub fn agent_steer(&self, id_or_name: &str, text: String) -> Result<bool, String> {
-        self.agent_registry().steer(id_or_name, text)
-    }
-
-    pub fn agent_steer_with(&self, id_or_name: &str, text: String, source: Option<String>) -> Result<bool, String> {
-        self.agent_registry().steer_with(id_or_name, text, source)
-    }
-
-    pub fn agent_cancel(&self, id_or_name: &str) -> Result<bool, String> {
-        self.agent_registry().cancel(id_or_name)
-    }
 }
 
 pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
@@ -312,7 +294,7 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
         "list",
         lua.create_function(|lua, ()| {
             let list = lua.app_data_ref::<AgentRegistry>().map(|r| r.list()).unwrap_or_default();
-            json_to_lua(lua, &serde_json::to_value(list).map_err(rt_err)?)
+            json_to_lua_lossless(lua, &serde_json::to_value(list).map_err(rt_err)?)
         })?,
     )?;
     t.set(
@@ -320,7 +302,7 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
         lua.create_function(|lua, id: String| {
             let item = lua.app_data_ref::<AgentRegistry>().and_then(|r| r.get(&id));
             match item {
-                Some(info) => json_to_lua(lua, &serde_json::to_value(info).map_err(rt_err)?),
+                Some(info) => json_to_lua_lossless(lua, &serde_json::to_value(info).map_err(rt_err)?),
                 None => Ok(Value::Nil),
             }
         })?,
@@ -331,7 +313,7 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
             let reg = lua
                 .app_data_ref::<AgentRegistry>()
                 .map(|r| r.clone())
-                .ok_or_else(|| rt_err("agent registry unavailable"))?;
+                .ok_or_else(|| rt_err("subagent registry unavailable"))?;
             let timeout_ms = opts.as_ref().and_then(|o| o.get::<Option<u64>>("timeout_ms").ok().flatten());
             let cancel =
                 opts.as_ref().and_then(|o| o.get::<Option<Value>>("cancel").ok().flatten()).and_then(|v| match v {
@@ -339,7 +321,7 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
                     _ => None,
                 });
             let res = reg.wait(&id, timeout_ms, cancel).await.map_err(rt_err)?;
-            json_to_lua(&lua, &serde_json::to_value(res).map_err(rt_err)?)
+            json_to_lua_lossless(&lua, &serde_json::to_value(res).map_err(rt_err)?)
         })?,
     )?;
     t.set(
@@ -348,8 +330,9 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
             let reg = lua
                 .app_data_ref::<AgentRegistry>()
                 .map(|r| r.clone())
-                .ok_or_else(|| rt_err("agent registry unavailable"))?;
-            reg.steer(&id, text).map_err(rt_err)
+                .ok_or_else(|| rt_err("subagent registry unavailable"))?;
+            let source = mare_shared::authority::restricted().then(|| "peer".to_string());
+            reg.steer_with(&id, text, source).map_err(rt_err)
         })?,
     )?;
     t.set(
@@ -358,7 +341,7 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
             let reg = lua
                 .app_data_ref::<AgentRegistry>()
                 .map(|r| r.clone())
-                .ok_or_else(|| rt_err("agent registry unavailable"))?;
+                .ok_or_else(|| rt_err("subagent registry unavailable"))?;
             reg.cancel(&id).map_err(rt_err)
         })?,
     )?;
@@ -376,7 +359,7 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     // what of a config value would not reach a sub-agent's VM (functions it can't carry)
     t.set("uncarried", lua.create_function(|lua, v: Value| mare_shared::carry::uncarried(lua, v))?)?;
     crate::approvals::proposed_rule::install(lua, &t)?;
-    mare.set("agent", t)?;
+    mare.set("subagent", t)?;
     Ok(())
 }
 
@@ -401,7 +384,20 @@ mod tests {
         let cancel = CancellationToken::new();
         let handle = lua
             .create_userdata(AgentHandle {
-                id: "agent-1".into(),
+                id: "child-1".into(),
+                info: AgentInfo {
+                    session_id: "child-1".into(),
+                    name: None,
+                    label: None,
+                    run_id: None,
+                    seq: None,
+                    task: None,
+                    parent_session_id: None,
+                    status: AgentStatus::Running,
+                    started_at_ms: 0,
+                    ended_at_ms: None,
+                    error: None,
+                },
                 events: AsyncMutex::new(events),
                 result: rx,
                 cancel: cancel.clone(),
