@@ -153,10 +153,24 @@ async fn wake_notification_deferred_by_summarize_only_runs_after_it_releases() {
 async fn wake_notification_deferred_by_a_replacement_compact_service_runs_on_compact_after() {
     local(async {
         let env = TestEnv::new().await;
+        // a user plugin replaces compact (one provider per service); it reports busy while
+        // mare.g.fake_busy is set (only `busy` matters here; the required methods are inert)
+        let plugin = env.config_dir().join("plugins/replacement/init.lua");
+        std::fs::create_dir_all(plugin.parent().unwrap()).unwrap();
+        std::fs::write(
+            plugin,
+            r#"return { name = "compact", override = true, provide = { "compact" },
+                 apply = function(ctx)
+                   ctx:provide("compact", { busy = function() return mare.g.fake_busy == true end,
+                     run = function() return true end, abort = function() end,
+                     register_stage = function() end, measure = function() return 0 end })
+                 end }"#,
+        )
+        .unwrap();
         let h = env
             .host()
+            .user_plugins()
             .faux(json!([{ "text": "noted" }, { "text": "unexpected second run" }]))
-            .config(json!({ "plugins": { "compact": { "enabled": false } } }))
             .no_session()
             .build()
             .await;
@@ -167,11 +181,7 @@ async fn wake_notification_deferred_by_a_replacement_compact_service_runs_on_com
             STARTS = {}; ENDS = {}
             C:on("agent/start", function(e) STARTS[#STARTS + 1] = e end)
             C:on("agent/end", function(e) ENDS[#ENDS + 1] = e end)
-            FAKE_BUSY = true
-            -- one provider per service: the built-in compact is off (host config), the busy
-            -- stand-in takes the slot (only `busy` matters here; the required methods are inert)
-            C:provide("compact", { busy = function() return FAKE_BUSY end, run = function() return true end,
-              abort = function() end, register_stage = function() end, measure = function() return 0 end })
+            mare.g.fake_busy = true
             A:notify("background job finished", { wake = true })
             -- a run would start right away (asynchronously): give it the time to show
             mare.task.sleep(100)
@@ -183,7 +193,7 @@ async fn wake_notification_deferred_by_a_replacement_compact_service_runs_on_com
         exec(
             &h,
             r#"
-            FAKE_BUSY = false
+            mare.g.fake_busy = false
             C:emit("compact/after", { reason = "manual", ok = true, tokens_before = 10, tokens_after = 5 })
         "#,
         )
