@@ -38,14 +38,12 @@ async fn dispose_reclaims_everything_inner() {
     let v = k.waterfall("rewrite", mlua::Value::String(lua.create_string("x").unwrap()), mlua::MultiValue::new()).await;
     assert_eq!(v.as_string().unwrap().to_str().unwrap(), "x+c");
 
-    // the consumer's three listeners, counted on the bus per event (total_listeners counts only
-    // what the transition layer put there; a native ctx:on registers with the bus directly)
+    // the consumer's three listeners, counted on the bus per event
     let consumer_events = ["ping", "ask", "rewrite"];
     let listeners = || consumer_events.iter().map(|e| k.listener_count(e)).sum::<usize>();
     let listeners_before = listeners();
     assert!(listeners_before >= 3, "{listeners_before}");
-    // (the old engine's per-ctx resource_count has no tree counterpart: reclamation is checked
-    // directly below — items, listeners, the cleanup)
+    // reclamation is checked directly below: items, listeners, the cleanup
     crate::common::unload_plugin(&k, "consumer").await;
     assert!(!crate::common::plugin_active(&k, "consumer"));
     assert_eq!(count(), 0, "items registered through ctx are removed");
@@ -64,7 +62,6 @@ async fn dispose_reclaims_everything_inner() {
     assert_eq!(count(), 2);
     k.shutdown().await;
     assert_eq!(listeners(), 0);
-    assert_eq!(k.total_listeners(), 0);
 }
 
 // The provider-stack tests (shadowing_and_cycles, user_override_beats_builtin_regardless_of_apply_order,

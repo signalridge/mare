@@ -139,7 +139,6 @@ impl Kernel {
         for t in tasks {
             t.abort();
         }
-        self.off_owner(id);
         let mut st = self.st();
         for v in st.services.values_mut() {
             v.retain(|s| s.ctx != id);

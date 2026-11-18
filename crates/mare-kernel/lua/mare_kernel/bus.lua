@@ -35,8 +35,8 @@ end
 
 -- one listener. A native one (ctx:on from a cordis ctx) runs in the context it was registered in
 -- (cordis-lua X1: a listener registered under a restricted grant or a tool's sandbox stays
--- restricted, whoever emits; fidelity B2-1). A legacy / Rust-side one (bus.on: prims.events.on,
--- Kernel::listen) runs in the emitter's context, as on the old engine: one dispatched on behalf of a
+-- restricted, whoever emits; fidelity B2-1). One registered through bus.on (the boot fragment's
+-- sticky recorder) runs in the emitter's context, as on the old engine: one dispatched on behalf of a
 -- tool call runs under the call's frozen sandbox (a result waterfall must not read what the call
 -- may not). Transitional with legacy.
 local function invoke(host, hook, args, ...)
@@ -131,8 +131,8 @@ return function(root, prims)
 		policyRegister = register
 	end
 
-	-- One registration for every Rust-side registrant (Kernel::listen; legacy `c:on` through
-	-- prims.events.on): `opts` = { prepend, priority, once, slot, timeout_ms, owner }
+	-- The registration of what is left of the old engine's registrants (the boot fragment's sticky
+	-- recorder): `opts` = { prepend, priority, once, slot, timeout_ms, owner }
 	-- (`prepend`: before the ones registered earlier, §14; `priority`: legacy registrations only,
 	-- the old engine's numeric order, it goes with legacy). `priority`
 	-- keeps the old engine's order for these registrants only (higher first, equal in registration

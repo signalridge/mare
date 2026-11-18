@@ -2,7 +2,7 @@
 
 use mlua::{AnyUserData, Function, IntoLua, Lua, MetaMethod, MultiValue, Table, UserData, UserDataMethods, Value};
 
-use super::prims::{parse_policy_options, subscribe};
+use super::prims::parse_policy_options;
 use crate::{Ctx, CtxState, Kernel};
 
 fn args_from(lua: &Lua, rest: MultiValue) -> MultiValue {
@@ -56,19 +56,6 @@ impl UserData for Ctx {
 }
 
 fn add_subscription_methods<M: UserDataMethods<Ctx>>(m: &mut M) {
-    // ctx:on(event, fn [, {priority = n}]) -> unsubscribe()
-    // ctx:on(event, fn [, {priority = n, timeout_ms = n, slot = s, once = true}]) -> unsubscribe()
-    // timeout_ms applies to policy / rewrite / checked dispatch: absent = the default
-    // (`policy_timeout_ms`, 30 s), `0` or `false` = none (a listener that waits for a person)
-    m.add_method("on", |lua, this, (event, func, opts): (String, Function, Option<Table>)| {
-        let k = this.k()?;
-        subscribe(lua, (&k, this.id), &event, func, opts.as_ref(), false)
-    });
-    // ctx:once(event, fn [, opts]) -> unsubscribe(): the listener is removed before its first call
-    m.add_method("once", |lua, this, (event, func, opts): (String, Function, Option<Table>)| {
-        let k = this.k()?;
-        subscribe(lua, (&k, this.id), &event, func, opts.as_ref(), true)
-    });
     m.add_method("has_listeners", |_, this, event: String| Ok(this.k()?.listener_count(&event) > 0));
     m.add_method("policy_epoch", |_, this, ()| Ok(this.k()?.policy_epoch()));
 }

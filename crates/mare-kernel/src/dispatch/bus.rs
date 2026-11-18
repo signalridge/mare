@@ -9,22 +9,6 @@ use mlua::{Function, MultiValue, Table, Value};
 use crate::Kernel;
 
 const BOOTED: &str = "mare.cordis_boot";
-/// `[id] = withdraw`: the Rust-side registrations on the bus (Kernel::listen)
-const REGISTRATIONS: &str = "mare.bus.registrations";
-
-/// How a Rust-side registrant listens (`Kernel::listen`).
-#[derive(Default, Clone)]
-pub struct ListenOptions {
-    /// before the ones registered earlier (cordis `prepend`, §14: no numeric priority)
-    pub prepend: bool,
-    /// removed before its first call
-    pub once: bool,
-    /// a decision point's slot: only the earliest registered voter of a slot decides
-    pub slot: Option<String>,
-    /// a voter's answer time; `None` = none (one that waits for a person)
-    pub timeout: Option<std::time::Duration>,
-}
-
 /// A Rust host listener's options (`Kernel::host_on`, CK-3 step 4).
 #[derive(Default, Clone, Copy)]
 pub struct HostOn {
@@ -90,85 +74,6 @@ impl Kernel {
             o.set("timeout_ms", t.as_millis() as f64)?;
         }
         self.host_fiber()?.get::<Function>("voter")?.call((ctx.clone(), owner, point, func, o))
-    }
-
-    /// Listen to `event` on the tree's bus for `ctx` (its plugin is named in reports): on a
-    /// decision point a voter / rewriter of the policy service, otherwise a listener of the
-    /// event's channel. Returns the id [`Kernel::off`] withdraws; closing `ctx` withdraws it too.
-    /// Its registrants run in the emitter's context (bus.lua's legacy branch). No production caller
-    /// is left (CK-3 step 4: [`Kernel::host_on`] / [`Kernel::host_voter`]); the tests remain (B8),
-    /// and step 7 deletes it.
-    pub fn listen(&self, ctx: u64, event: &str, func: Function, opts: ListenOptions) -> mlua::Result<u64> {
-        self.listen_ordered(ctx, event, func, opts, None)
-    }
-
-    /// [`Kernel::listen`] for a legacy registration (prims.events.on), `Some` with the old
-    /// engine's numeric `priority` (higher first, equal in registration order); it goes with
-    /// legacy. `None`: the host's own registration.
-    pub(crate) fn listen_ordered(
-        &self,
-        ctx: u64,
-        event: &str,
-        func: Function,
-        opts: ListenOptions,
-        priority: Option<i64>,
-    ) -> mlua::Result<u64> {
-        self.ctx_live(ctx)?;
-        let plugin = self.st().ctxs.get(&ctx).map(|c| c.plugin.clone()).unwrap_or_default();
-        let lua = self.lua();
-        let on: Function = self.cordis_boot()?.get::<Table>("bus")?.get("on")?;
-        let t = lua.create_table()?;
-        t.set("priority", priority.unwrap_or(0))?;
-        // set here only: no plugin's options reach this table's `host`
-        t.set("host", priority.is_none())?;
-        t.set("prepend", opts.prepend)?;
-        t.set("once", opts.once)?;
-        t.set("slot", opts.slot)?;
-        t.set("timeout_ms", opts.timeout.map(|d| d.as_millis() as f64).unwrap_or(0.0))?;
-        t.set("owner", plugin)?;
-        let withdraw: Function = on.call((event, func, t))?;
-        let id = {
-            let mut st = self.st();
-            let id = st.next_id;
-            st.next_id += 1;
-            st.bus_registrations.insert(id, ctx);
-            id
-        };
-        self.registrations()?.raw_set(id, withdraw)?;
-        Ok(id)
-    }
-
-    fn registrations(&self) -> mlua::Result<Table> {
-        let lua = self.lua();
-        if let Ok(t) = lua.named_registry_value::<Table>(REGISTRATIONS) {
-            return Ok(t);
-        }
-        let t = lua.create_table()?;
-        lua.set_named_registry_value(REGISTRATIONS, t.clone())?;
-        Ok(t)
-    }
-
-    /// Withdraw one registration made with [`Kernel::listen`].
-    pub fn off(&self, id: u64) {
-        if self.st().bus_registrations.remove(&id).is_none() {
-            return;
-        }
-        let Ok(registrations) = self.registrations() else { return };
-        if let Ok(withdraw) = registrations.raw_get::<Function>(id) {
-            let _ = registrations.raw_set(id, Value::Nil);
-            if let Err(e) = withdraw.call::<()>(()) {
-                tracing::warn!("withdrawing listener {id}: {e}");
-            }
-        }
-    }
-
-    /// Withdraw every registration `ctx` made (its owner closed).
-    pub(crate) fn off_owner(&self, ctx: u64) {
-        let ids: Vec<u64> =
-            self.st().bus_registrations.iter().filter(|(_, owner)| **owner == ctx).map(|(id, _)| *id).collect();
-        for id in ids {
-            self.off(id);
-        }
     }
 
     /// `booted.bus[method]`, once the tree is booted (an emit never boots it).

@@ -26,7 +26,7 @@ mod resources;
 mod source;
 
 pub use bytecode::{compile_cached, loader_prune, loader_prune_if_due, loader_prune_if_due_at, loader_reset};
-pub use dispatch::bus::{HostOn, HostVoter, ListenOptions};
+pub use dispatch::bus::{HostOn, HostVoter};
 pub use dispatch::contracts;
 pub use dispatch::events::recent_events;
 pub use dispatch::policy::PolicyOptions;
@@ -133,8 +133,6 @@ struct State {
     cfgs: HashMap<String, mlua::Table>,
     /// activation order (names)
     order: Vec<String>,
-    /// Rust-side registrations on the bus (`Kernel::listen`): id -> owner
-    bus_registrations: HashMap<u64, u64>,
     services: HashMap<String, Vec<ServiceEntry>>,
     /// Built-in service contracts loaded independently of provider implementations.
     contracts: std::collections::BTreeMap<String, ServiceContract>,

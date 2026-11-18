@@ -31,8 +31,4 @@ impl Kernel {
     pub(crate) fn ctx_config(&self, ctx: u64) -> Option<Table> {
         self.st().ctxs.get(&ctx).and_then(|c| c.config.clone())
     }
-
-    pub fn total_listeners(&self) -> usize {
-        self.st().bus_registrations.len()
-    }
 }

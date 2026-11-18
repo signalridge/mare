@@ -74,52 +74,6 @@ impl Kernel {
     }
 }
 
-pub(crate) fn subscribe(
-    lua: &Lua,
-    owner: (&Kernel, u64),
-    event: &str,
-    func: Function,
-    opts: Option<&Table>,
-    once: bool,
-) -> mlua::Result<Function> {
-    let (k, ctx) = owner;
-    let flag = |name: &str| opts.and_then(|o| o.get::<Option<bool>>(name).ok().flatten()).unwrap_or(false);
-    let prio = opts.and_then(|o| o.get::<Option<i64>>("priority").ok().flatten()).unwrap_or(0);
-    let timeout = match opts.map(|o| o.get::<Value>("timeout_ms")).transpose()? {
-        None | Some(Value::Nil) => Some(k.policy_timeout()),
-        Some(Value::Boolean(false)) => None,
-        Some(Value::Integer(n)) if n <= 0 => None,
-        Some(Value::Number(n)) if n <= 0.0 => None,
-        Some(Value::Integer(n)) => Some(std::time::Duration::from_millis(n as u64)),
-        Some(Value::Number(n)) => Some(std::time::Duration::from_millis(n as u64)),
-        Some(other) => {
-            return Err(mlua::Error::runtime(format!(
-                "timeout_ms must be a number of milliseconds or false, got {}",
-                other.type_name()
-            )));
-        }
-    };
-    // a legacy registration: its numeric priority (the old engine's order) goes with legacy
-    let id = k.listen_ordered(
-        ctx,
-        event,
-        func,
-        crate::ListenOptions {
-            prepend: flag("prepend"),
-            once: once || flag("once"),
-            slot: opts.and_then(|o| o.get::<Option<String>>("slot").ok().flatten()),
-            timeout,
-        },
-        Some(prio),
-    )?;
-    let w = k.weak();
-    lua.create_function(move |_, ()| {
-        if let Some(k) = Kernel::from_weak(&w) {
-            k.off(id);
-        }
-        Ok(())
-    })
-}
 fn origin_rank(origin: &str) -> mlua::Result<u8> {
     Ok(match origin {
         "builtin" => crate::Origin::Builtin as u8,
@@ -163,15 +117,11 @@ impl Kernel {
         Ok(id)
     }
 
-    /// `prims.owner.close(id)`: drop the record and whatever is still attributed to it in the
-    /// kernel's tables (listeners). Idempotent.
+    /// `prims.owner.close(id)`: drop the record and cancel what it still runs. Idempotent.
     pub(crate) fn owner_close(&self, id: u64) {
-        {
-            let mut st = self.st();
-            let Some(c) = st.ctxs.remove(&id) else { return };
-            c.cancel.cancel();
-        }
-        self.off_owner(id);
+        let mut st = self.st();
+        let Some(c) = st.ctxs.remove(&id) else { return };
+        c.cancel.cancel();
     }
 
     fn owner_live(&self, id: u64) -> mlua::Result<()> {
@@ -218,16 +168,6 @@ fn owner_table(lua: &Lua, weak: &std::sync::Weak<crate::KernelInner>) -> mlua::R
 
 fn events_table(lua: &Lua, weak: &std::sync::Weak<crate::KernelInner>) -> mlua::Result<Table> {
     let t = lua.create_table()?;
-    let w = weak.clone();
-    // on(owner, event, fn, opts) -> unsubscribe; opts as ctx:on
-    t.set(
-        "on",
-        lua.create_function(move |lua, (owner, event, func, opts): (u64, String, Function, Option<Table>)| {
-            let k = kernel(&w)?;
-            k.owner_live(owner)?;
-            subscribe(lua, (&k, owner), &event, func, opts.as_ref(), false)
-        })?,
-    )?;
     let w = weak.clone();
     t.set(
         "has_listeners",
@@ -423,27 +363,60 @@ mod tests {
         k
     }
 
-    /// A closed owner can register nothing; an unknown origin is refused.
+    /// Every Lua source under `dirs` (relative to this crate) with a line holding `needle`.
+    fn lua_lines_with(dirs: &[&str], needle: &str) -> Vec<String> {
+        fn walk(dir: &std::path::Path, needle: &str, out: &mut Vec<String>) {
+            let Ok(entries) = std::fs::read_dir(dir) else { return };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    walk(&path, needle, out);
+                } else if path.extension().is_some_and(|e| e == "lua") {
+                    let text = std::fs::read_to_string(&path).unwrap_or_default();
+                    for (i, line) in text.lines().enumerate() {
+                        if line.contains(needle) {
+                            out.push(format!("{}:{}", path.display(), i + 1));
+                        }
+                    }
+                }
+            }
+        }
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut out = vec![];
+        for dir in dirs {
+            walk(&root.join(dir), needle, &mut out);
+        }
+        out
+    }
+
+    /// The legacy registration prim is gone (CK-3 legacy removal step 5): a plugin listens with
+    /// `ctx:on`, the Rust host with `Kernel::host_on` / `host_voter`. Nothing reaches for it.
     #[tokio::test]
-    async fn a_closed_owner_refuses_registrations() {
+    async fn no_legacy_registration_prim_is_left() {
+        let k = kernel_with_prims();
+        let on: mlua::Value = k.lua().load("return prims.events.on").eval_async().await.unwrap();
+        assert!(on.is_nil(), "prims.events.on is back: {on:?}");
+        let callers = lua_lines_with(&["lua", "lua-specs", "../mare-plugin/preset"], "prims.events.on");
+        assert!(callers.is_empty(), "callers of the removed prims.events.on: {callers:?}");
+    }
+
+    /// An owner record names a known origin: an unknown one is refused.
+    #[tokio::test]
+    async fn an_unknown_origin_is_refused() {
         let k = kernel_with_prims();
         let err: String = k
             .lua()
             .load(
                 r#"
-                local id = prims.owner.open("probe", "builtin")
-                prims.owner.close(id)
-                local ok, e = pcall(prims.events.on, id, "probe/ping", function() end)
+                local ok, e = pcall(prims.owner.open, "probe", "nowhere")
                 assert(not ok)
-                local ok2, e2 = pcall(prims.owner.open, "probe", "nowhere")
-                assert(not ok2 and tostring(e2):find("unknown plugin origin", 1, true), tostring(e2))
                 return tostring(e)
                 "#,
             )
             .eval_async()
             .await
             .unwrap();
-        assert!(err.contains("is closed"), "{err}");
+        assert!(err.contains("unknown plugin origin"), "{err}");
     }
 
     /// The emitter is the running scope's owner: a closed owner cannot emit, the host is "host".

@@ -10,7 +10,7 @@
 --
 -- The fold is Rust's (dispatch/policy.rs, `prims.policy`): first deny stops; an error, timeout,
 -- cancellation or invalid vote is a deny; votes are parsed strictly; arguments are frozen before
--- voting. Order: the host's voters (Kernel::listen) first, then the plugins' in registration order,
+-- voting. Order: the host's voters (Kernel::host_voter) first, then the plugins' in registration order,
 -- `prepend` first among the plugins'; one voter per decision slot (the first
 -- registered of a slot decides). A voter runs as its registrant (owner and execution context).
 local cordis = require("cordis")
@@ -124,9 +124,8 @@ return function(prims, Service, bus)
 	-- the bus makes for a Rust-side registrant (an effect of this service, disposed by its owner)
 	-- Whether a registration is the host's own: its voters form the front segment, ahead of every
 	-- plugin's. The one place this is decided (not an option a plugin can pass): the registrant's
-	-- fiber is the host's (`<root>`, mare_kernel/host_fiber.lua: Kernel::host_voter). Until the
-	-- tests leave it (B8), a Rust-side registration through Kernel::listen counts too (`host`, set in
-	-- Rust: bus.rs listen_ordered); step 7 deletes that clause.
+	-- fiber is the host's (`<root>`, mare_kernel/host_fiber.lua: Kernel::host_voter). A registration
+	-- the bus makes (bus.on) carries its own `host`; that clause goes with bus.on.
 	local function from_host(caller, by, opts)
 		if by ~= nil then
 			return opts.host == true
@@ -243,7 +242,7 @@ return function(prims, Service, bus)
 	end
 
 	-- Rust's view of the service (one bus): the live lists for Kernel::policy_with / rewrite, and
-	-- the bus's way in for a Rust-side registrant (`Kernel::listen` on a decision point)
+	-- the bus's way in for a bus.on registrant on a decision point
 	function Policy:_attach(ctx, bus)
 		local this = self
 		prims.policy.attach(function(kind, point)

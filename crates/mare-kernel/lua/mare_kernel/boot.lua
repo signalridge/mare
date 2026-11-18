@@ -160,7 +160,7 @@ return function(prims)
 	end
 	for _, event in ipairs({ "app/ready", "ui/ready" }) do
 		-- the latest firing: a replay carries the arguments the event last had. On the bus
-		-- directly (Kernel::listen would boot the tree, which is booting now), as an effect of the
+		-- directly (the tree is booting now), as an effect of the
 		-- root, so closing the tree (shutdown) removes the listener too.
 		root:effect(function()
 			return booted.bus.on(event, function(...)

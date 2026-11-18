@@ -1,13 +1,12 @@
 //! The Rust emitters' entry: the blocked-turn check, the event record and the taps, then dispatch
-//! on the cordis tree's bus (dispatch/bus.rs, mare_kernel/bus.lua). Registration: Kernel::listen
-//! (bus.rs) and its thin forms here; recent event names.
+//! on the cordis tree's bus (dispatch/bus.rs, mare_kernel/bus.lua); recent event names. A Rust host
+//! listens with Kernel::host_on / host_voter (bus.rs).
 
 use std::sync::Mutex;
 
-use mlua::{Function, MultiValue, Table, Value};
+use mlua::{MultiValue, Table, Value};
 
 use crate::Kernel;
-use crate::dispatch::bus::ListenOptions;
 use mare_shared::lua::{json_to_lua, lua_to_json};
 
 /// Bind agent-produced persistence events to their original session across yielding listeners.
@@ -47,26 +46,6 @@ impl RecordOwner {
 }
 
 impl Kernel {
-    /// A listener of `event` for `ctx`, after the ones registered before it. No production caller
-    /// is left (CK-3 step 4: [`Kernel::host_on`] / [`Kernel::host_voter`]); the tests move off it in
-    /// B8, and step 7 deletes it with legacy.
-    pub fn on(&self, ctx: u64, event: &str, func: Function) -> mlua::Result<u64> {
-        self.listen(ctx, event, func, ListenOptions::default())
-    }
-
-    /// `on` with a voter's answer time (SPEC §3.6: a voter that doesn't answer in time denies;
-    /// `None` = none, one that waits for a person). Tests only (B8 → [`Kernel::host_voter`]); step
-    /// 7 deletes it.
-    pub fn on_with(
-        &self,
-        ctx: u64,
-        event: &str,
-        func: Function,
-        timeout: Option<std::time::Duration>,
-    ) -> mlua::Result<u64> {
-        self.listen(ctx, event, func, ListenOptions { timeout, ..Default::default() })
-    }
-
     pub fn policy_metadata(&self, event: &str) -> crate::PolicyMetadata {
         self.st().event_metadata.get(event).copied().unwrap_or_default()
     }
