@@ -1203,36 +1203,45 @@ fn a_withdrawn_grant_stops_an_already_registered_peer_notification() {
     let sub = peer
         .call("hooks.subscribe", json!({ "hooks": [{ "event": "status/changed", "mode": "emit" }] }), |_| json!(null));
     assert!(sub["error"].is_null(), "{sub}");
-    // the peer counts the notifications on its own thread
-    let notified = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let counter = notified.clone();
-    let reading = std::thread::spawn(move || {
-        use std::io::BufRead;
-        let mut line = String::new();
-        while {
-            line.clear();
-            peer.r.read_line(&mut line).map(|n| n > 0).unwrap_or(false)
-        } {
-            let m: Value = serde_json::from_str(&line).unwrap();
+    // the hook.notify lines on the peer's connection before the reply to a status.get sent now: a
+    // reply waits for what was queued before it, so the count is final up to that point
+    let notified_until_barrier = |peer: &mut Sock| {
+        let barrier = json!(peer.request("status.get", json!({})));
+        let mut n = 0;
+        loop {
+            let m = peer.read();
             if m["method"] == "hook.notify" {
-                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                n += 1;
+            } else if m.get("id") == Some(&barrier) {
+                return n;
             }
         }
-    });
-    let turn = |s: &mut Session| {
-        let before = notified.load(std::sync::atomic::Ordering::SeqCst);
+    };
+    let turn = |s: &mut Session, peer: &mut Sock| {
         let r = s.primary.call("prompt", json!({ "text": "go", "wait": true }), |_| json!(null));
         assert!(r["error"].is_null() && r["result"]["result"]["error"].is_null(), "{r}");
-        // notifications are one-way: give the last ones time to arrive
-        std::thread::sleep(Duration::from_millis(300));
-        notified.load(std::sync::atomic::Ordering::SeqCst) - before
+        notified_until_barrier(peer)
     };
-    assert!(turn(&mut s) > 0, "the granted notification is sent");
+    assert!(turn(&mut s, &mut peer) > 0, "the granted notification is sent");
     let r = s.primary.call("options.set", json!({ "values": { "peer": { "allow": [] } } }), |_| json!(null));
     assert!(r["error"].is_null(), "{r}");
-    assert_eq!(turn(&mut s), 0, "a notification after hooks.subscribe was withdrawn");
+    // what the first turn still had in flight is read before the grant changes
+    let _ = notified_until_barrier(&mut peer);
+    assert_eq!(turn(&mut s, &mut peer), 0, "a notification after hooks.subscribe was withdrawn");
     s.shutdown();
-    reading.join().unwrap();
+    // and none later, up to the connection's end
+    use std::io::BufRead;
+    let mut late = 0;
+    let mut line = String::new();
+    while {
+        line.clear();
+        peer.r.read_line(&mut line).map(|n| n > 0).unwrap_or(false)
+    } {
+        if serde_json::from_str::<Value>(&line).is_ok_and(|m| m["method"] == "hook.notify") {
+            late += 1;
+        }
+    }
+    assert_eq!(late, 0, "a notification after hooks.subscribe was withdrawn, before the session ended");
 }
 
 /// Seed two sessions whose ids share the prefix `abcd` and a third, `Secret Gamma`, to archive.
