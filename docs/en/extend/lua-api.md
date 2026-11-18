@@ -505,6 +505,26 @@ Defined in `types/mare/presentations.lua`, `types/mare/services/session.lua`, `t
 | `ctx.ui:card(spec)` | Emit a durable, reflowable titled markdown card in the transcript. When `spec.persist` is true, confirms owner-bound durable `session:record` persistence (`sync = true`) before pushing UI blocks or emitting `"ui/card"`; returns `nil, err` on failure. |
 | `ctx.ui:renderer(kind, r)` | A renderer (`mare.ui.renderer`), removed when the plugin is disposed. |
 | `ctx.ui:style(name, spec)` | Set a named style (`mare.ui.style`); the previous value returns when the plugin is disposed. |
+| `ctx.ui:notify(text, level)` |  |
+| `ctx.ui:select(t)` |  |
+| `ctx.ui:input(t)` |  |
+| `ctx.ui:confirm(prompt, default, opts)` |  |
+| `ctx.ui:overlay(title, node)` |  |
+| `ctx.ui:print(node)` |  |
+| `ctx.ui:transcript(title, node, opts)` |  |
+| `ctx.ui:transcript_title()` |  |
+| `ctx.ui:transcript_close(title)` |  |
+| `ctx.ui:flag(name, value)` |  |
+| `ctx.ui:set_queued(n)` |  |
+| `ctx.ui:set_queue_mode(mode)` |  |
+| `ctx.ui:keymap()` |  |
+| `ctx.ui:theme(colors)` |  |
+| `ctx.ui:clear()` |  |
+| `ctx.ui:exit(opts)` |  |
+| `ctx.ui:exit_guard(on)` |  |
+| `ctx.ui:render_text(node, width)` |  |
+| `ctx.ui:working(label, detail, opts)` |  |
+| `ctx.ui:width()` |  |
 | `ctx.ui:editor(t)` |  |
 | `ctx.ui:set_editor(text, opts)` |  |
 | `ctx.ui:editor_hint(text)` |  |

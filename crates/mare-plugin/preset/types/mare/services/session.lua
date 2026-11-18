@@ -332,6 +332,62 @@ function UiService:renderer(kind, r) end
 ---@param name mare.StyleName
 ---@param spec mare.Style|string
 function UiService:style(name, spec) end
+---@param text string
+---@param level? "info"|"success"|"warning"|"error"
+function UiService:notify(text, level) end
+---@async
+---@param t table
+---@return integer|nil index, (integer|string)|nil tab_or_error, string|nil key, string|nil filter
+function UiService:select(t) end
+---@async
+---@param t table
+---@return string|nil, string? error
+function UiService:input(t) end
+---@async
+---@param prompt string|table
+---@param default? boolean
+---@param opts? table
+---@return boolean|nil, string? error
+function UiService:confirm(prompt, default, opts) end
+---@param title string
+---@param node mare.Node
+function UiService:overlay(title, node) end
+---@param node mare.Node
+function UiService:print(node) end
+---@param title string
+---@param node mare.Node
+---@param opts? {keys?: {action: string|string[], label: string}[]}
+function UiService:transcript(title, node, opts) end
+---@return string|nil
+function UiService:transcript_title() end
+---@param title? string
+function UiService:transcript_close(title) end
+---@param name string
+---@param value boolean
+function UiService:flag(name, value) end
+---@param n integer
+function UiService:set_queued(n) end
+---@param mode integer
+function UiService:set_queue_mode(mode) end
+---@return table<string, string>
+function UiService:keymap() end
+---@param colors table<string, string>
+function UiService:theme(colors) end
+function UiService:clear() end
+---@param opts? {force?: boolean}
+function UiService:exit(opts) end
+---@param on boolean
+function UiService:exit_guard(on) end
+---@param node mare.Node
+---@param width? integer
+---@return string
+function UiService:render_text(node, width) end
+---@param label string|nil
+---@param detail? string
+---@param opts? {background?: boolean}
+function UiService:working(label, detail, opts) end
+---@return integer
+function UiService:width() end
 ---@async
 ---@param t {title?: string, prefill?: string, cancel?: mare.Token}
 ---@return string|nil, string? error

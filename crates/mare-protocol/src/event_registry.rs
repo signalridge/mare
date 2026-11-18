@@ -582,6 +582,42 @@ protocol_events! {
         doc: "Registered web search or fetch providers changed.",
         example: json!({"kind": "added"}),
     },
+    "interaction/requested" => InteractionRequested(events::InteractionRequested) {
+        mode: Emit,
+        delivery: Required,
+        ignorable: false,
+        retain: false,
+        on_error: Continue,
+        doc: "Interactive prompt opened and waiting for a responder.",
+        example: json!({"interaction_id": "int-1", "kind": "select", "title": "Pick"}),
+    },
+    "interaction/resolved" => InteractionResolved(events::InteractionResolved) {
+        mode: Emit,
+        delivery: Required,
+        ignorable: false,
+        retain: false,
+        on_error: Continue,
+        doc: "Interactive prompt finished with answered, cancelled, unavailable, or disconnected.",
+        example: json!({"interaction_id": "int-1", "kind": "select", "outcome": "answered"}),
+    },
+    "ui/print" => UiPrint(events::UiPrint) {
+        mode: Emit,
+        delivery: Lossy,
+        ignorable: true,
+        retain: false,
+        on_error: Continue,
+        doc: "Ephemeral UI print output outside the durable session log.",
+        example: json!({"text": "hello", "lines": ["hello"]}),
+    },
+    "ui/card" => UiCard(events::UiCard) {
+        mode: Emit,
+        delivery: Lossy,
+        ignorable: false,
+        retain: false,
+        on_error: Continue,
+        doc: "UI card emitted via ui.card (persistent cards are also written to session records).",
+        example: json!({"title": "Note", "markdown": "**hi**", "kind": "info", "persistent": false}),
+    },
 }
 
 /// Look up a built-in protocol event declaration by wire name.
@@ -691,7 +727,13 @@ mod tests {
             }
             let expected_delivery = if matches!(
                 def.name,
-                "agent/turn-end" | "approval/requested" | "approval/resolved" | "session/changed" | "session/entry"
+                "agent/turn-end"
+                    | "approval/requested"
+                    | "approval/resolved"
+                    | "session/changed"
+                    | "session/entry"
+                    | "interaction/requested"
+                    | "interaction/resolved"
             ) {
                 EventDelivery::Required
             } else {
@@ -699,9 +741,33 @@ mod tests {
             };
             assert_eq!(def.delivery, expected_delivery, "{} delivery mismatch", def.name);
             assert_eq!(delivery_of(def.name), Some(expected_delivery));
-            let expected_ignorable = matches!(def.name, "agent/stream" | "agent/message-update" | "agent/tool-update");
+            let expected_ignorable =
+                matches!(def.name, "agent/stream" | "agent/message-update" | "agent/tool-update" | "ui/print");
             assert_eq!(def.ignorable, expected_ignorable, "{} ignorable mismatch", def.name);
             assert_eq!(is_ignorable(def.name), expected_ignorable);
         }
+    }
+
+    #[test]
+    fn c9_interaction_and_ui_events_are_registered_with_expected_properties() {
+        let req = find("interaction/requested").expect("interaction/requested must be registered");
+        assert_eq!(req.mode, EventMode::Emit);
+        assert_eq!(req.delivery, EventDelivery::Required);
+        assert!(!req.ignorable);
+
+        let res = find("interaction/resolved").expect("interaction/resolved must be registered");
+        assert_eq!(res.mode, EventMode::Emit);
+        assert_eq!(res.delivery, EventDelivery::Required);
+        assert!(!res.ignorable);
+
+        let pr = find("ui/print").expect("ui/print must be registered");
+        assert_eq!(pr.mode, EventMode::Emit);
+        assert_eq!(pr.delivery, EventDelivery::Lossy);
+        assert!(pr.ignorable);
+
+        let card = find("ui/card").expect("ui/card must be registered");
+        assert_eq!(card.mode, EventMode::Emit);
+        assert_eq!(card.delivery, EventDelivery::Lossy);
+        assert!(!card.ignorable);
     }
 }

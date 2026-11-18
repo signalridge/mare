@@ -27,30 +27,60 @@ impl UiWaits {
     }
 }
 
+fn active_session_id(kernel: &mare_kernel::Kernel) -> Option<String> {
+    let Some(Value::Table(svc)) = kernel.service("session") else {
+        return None;
+    };
+    let info_fn: mlua::Function = svc.get("info").ok()?;
+    let info: Table = info_fn.call(svc).ok()?;
+    info.get::<Option<String>>("id").ok().flatten()
+}
+
 impl Host {
     /// `mare.ui.select/input/confirm` (whoever implements them) report "waiting for the user" as
-    /// the public events `ui/wait-start` / `ui/wait-end` with `{kind, title}` — integrations such
-    /// as herdr's pane state build on them.
+    /// the public events `ui/wait-start` / `ui/wait-end` with `{kind, title}`, plus the paired
+    /// `interaction/requested` / `interaction/resolved` observation events and `ui/print`.
     pub(crate) fn install_wait_hook(&self) -> Result<()> {
         let lua = self.lua();
         let ui: Table = lua.globals().get::<Table>("mare")?.get("ui")?;
         let k = self.kernel.clone();
         let hook_waits = self.waits.clone();
-        let hook = lua.create_async_function(move |_, (phase, info): (String, Value)| {
+        let hook = lua.create_async_function(move |_, (phase, info, interaction): (String, Value, Value)| {
             let k = k.clone();
+            let is_print = phase == "print";
+            let print_text =
+                if is_print { info.as_string().and_then(|s| s.to_str().ok().map(|v| v.to_string())) } else { None };
             let emit_phase = if phase == "end_emit" { "end" } else { phase.as_str() };
-            if phase == "start" {
-                hook_waits.open.set(hook_waits.open.get() + 1);
-                hook_waits.started.set(hook_waits.started.get() + 1);
-            } else if phase == "end" {
-                hook_waits.open.set(hook_waits.open.get().saturating_sub(1));
-                if hook_waits.open.get() == 0 {
-                    hook_waits.idle.notify_waiters();
+            if !is_print {
+                if phase == "start" {
+                    hook_waits.open.set(hook_waits.open.get() + 1);
+                    hook_waits.started.set(hook_waits.started.get() + 1);
+                } else if phase == "end" {
+                    hook_waits.open.set(hook_waits.open.get().saturating_sub(1));
+                    if hook_waits.open.get() == 0 {
+                        hook_waits.idle.notify_waiters();
+                    }
+                }
+                if let Value::Table(ref it) = interaction
+                    && let Some(sid) = active_session_id(&k)
+                {
+                    let _ = it.set("session_id", sid);
                 }
             }
             let event = format!("ui/wait-{emit_phase}");
+            let int_event = if emit_phase == "start" { "interaction/requested" } else { "interaction/resolved" };
             async move {
+                if is_print {
+                    if let Some(text) = print_text {
+                        let lines: Vec<String> = text.lines().map(str::to_string).collect();
+                        k.emit_json("ui/print", serde_json::json!({ "text": text, "lines": lines })).await;
+                    }
+                    return Ok(());
+                }
                 k.emit(&event, MultiValue::from_vec(vec![info])).await;
+                if matches!(interaction, Value::Table(_)) {
+                    k.emit(int_event, MultiValue::from_vec(vec![interaction])).await;
+                }
                 Ok(())
             }
         })?;

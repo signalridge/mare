@@ -242,6 +242,7 @@ return function(D)
 			title = title,
 			markdown = markdown,
 			kind = kind,
+			persistent = spec.persist == true,
 			after_entry_id = after_entry_id,
 			meta = spec.meta,
 		})

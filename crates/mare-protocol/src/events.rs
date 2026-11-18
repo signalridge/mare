@@ -332,6 +332,53 @@ payload!(UsageChanged {
 });
 payload!(WebProvidersChanged { kind: String });
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum InteractionKind {
+    Select,
+    Input,
+    Confirm,
+    Questions,
+    Editor,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum InteractionOutcome {
+    Answered,
+    Cancelled,
+    Unavailable,
+    Disconnected,
+}
+
+payload!(InteractionRequested {
+    interaction_id: NonEmptyString,
+    kind: InteractionKind,
+    title: Option<String>,
+    session_id: Option<String>,
+});
+payload!(InteractionResolved {
+    interaction_id: NonEmptyString,
+    kind: InteractionKind,
+    outcome: InteractionOutcome,
+    title: Option<String>,
+    session_id: Option<String>,
+});
+payload!(UiPrint { text: String, lines: Option<Vec<String>> });
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct UiCard {
+    pub id: Option<String>,
+    pub block_id: Option<u64>,
+    pub title: String,
+    pub markdown: String,
+    pub kind: String,
+    pub persistent: bool,
+    pub after_entry_id: Option<String>,
+    pub meta: Option<Value>,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
 /// Provider-defined stream values are open, but known incremental variants have a
 /// checked shape; unknown variants are preserved exactly.
 #[derive(Debug, Clone, Serialize)]
@@ -718,5 +765,41 @@ mod tests {
         let val = serde_json::to_value(&ev).unwrap();
         assert_eq!(val["data"]["cache_write_1h"], 4.0);
         assert_eq!(val["data"]["cost_unknown"], true);
+    }
+
+    #[test]
+    fn c9_interaction_and_ui_event_payloads_enforce_closed_variants_and_fields() {
+        assert!(
+            validate_builtin(
+                "interaction/requested",
+                &json!({"interaction_id": "int-1", "kind": "select", "title": "Pick"})
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_builtin(
+                "interaction/resolved",
+                &json!({"interaction_id": "int-1", "kind": "confirm", "outcome": "answered"})
+            )
+            .is_ok()
+        );
+        assert!(validate_builtin("ui/print", &json!({"text": "hello", "lines": ["hello"]})).is_ok());
+        assert!(
+            validate_builtin(
+                "ui/card",
+                &json!({"title": "Note", "markdown": "**hi**", "kind": "info", "persistent": false})
+            )
+            .is_ok()
+        );
+
+        for (name, bad) in [
+            ("interaction/requested", json!({"interaction_id": "", "kind": "select"})),
+            ("interaction/requested", json!({"interaction_id": "int-1", "kind": "bogus"})),
+            ("interaction/resolved", json!({"interaction_id": "int-1", "kind": "select", "outcome": "unknown"})),
+            ("ui/print", json!({})),
+            ("ui/card", json!({"title": "Note", "markdown": "hi", "kind": "info"})),
+        ] {
+            assert!(validate_builtin(name, &bad).is_err(), "{name} must reject invalid payload {bad}");
+        }
     }
 }

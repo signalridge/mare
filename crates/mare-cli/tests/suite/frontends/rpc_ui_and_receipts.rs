@@ -821,3 +821,267 @@ end }}"#
     let _ = child.wait();
     assert_eq!(std::fs::read_to_string(&marker).unwrap(), "nil:unavailable");
 }
+
+/// SPEC §6.9 & §5.8.3 (C9-2): `interaction/requested` and `interaction/resolved` emit in 1:1
+/// pairs across answered (including nested confirm->select), cancelled, and unavailable outcomes;
+/// observers (peer subscribers and Lua listeners) see the events without being able to reply.
+#[test]
+fn rpc_c9_interaction_events_paired_and_observer_cannot_reply() {
+    let home = tempfile::tempdir().unwrap();
+    let config_dir = home.path().join("config");
+    let plugins = config_dir.join("plugins");
+    std::fs::create_dir_all(&plugins).unwrap();
+    std::fs::write(
+        config_dir.join("init.lua"),
+        r#"mare.setup { peer = { allow = { "events.subscribe", "events.list" } } }"#,
+    )
+    .unwrap();
+    std::fs::write(
+        plugins.join("c9_interaction_probe.lua"),
+        r#"return { name = "c9-interaction-probe", inject = { "commands", "ui" }, apply = function(ctx)
+      _G.OBSERVER_LOG = {}
+      mare.on("interaction/requested", function(ev)
+        table.insert(_G.OBSERVER_LOG, { phase = "requested", id = ev.interaction_id, kind = ev.kind, title = ev.title })
+        -- Observer return values must never resolve or hijack an interactive prompt.
+        return 1
+      end)
+      mare.on("interaction/resolved", function(ev)
+        table.insert(_G.OBSERVER_LOG, { phase = "resolved", id = ev.interaction_id, kind = ev.kind, outcome = ev.outcome })
+      end)
+      ctx.commands:register("c9-int-flow", { run = function()
+        local idx, _, _, _ = ctx.ui:select({ title = "IntPick", items = { "First", "Second" } })
+        assert(idx == 2, "observer hijacked select or wrong index: " .. tostring(idx))
+        -- confirm("ConfirmNo") chooses No (false): nested confirm -> select must emit once,
+        -- and `false` is still a valid "answered" outcome (distinct from nil/cancelled).
+        local ok, cerr = ctx.ui:confirm({ title = "ConfirmNo" })
+        assert(ok == false and cerr == nil, "confirm No failed: " .. tostring(ok) .. ":" .. tostring(cerr))
+        local tok = mare.task.token()
+        local cidx, creason = ctx.ui:select({
+          title = "IntCancel",
+          items = { "Only" },
+          cancel = tok,
+          on_highlight = function()
+            tok:cancel()
+            return mare.ui.Line("bye")
+          end,
+        })
+        assert(cidx == nil and creason == "cancelled", "cancel select: " .. tostring(cidx) .. ":" .. tostring(creason))
+        local orig_q = mare.ui.questions
+        mare.ui.questions = function() return nil, "unavailable" end
+        local qres, qerr = ctx.ui:questions({
+          title = "IntUnavail",
+          questions = { { id = "q1", header = "H", question = "?", options = { { label = "A" } } } },
+        })
+        mare.ui.questions = orig_q
+        assert(qres == nil and qerr == "unavailable", "expected unavailable on questions: " .. tostring(qerr))
+      end })
+      ctx.commands:register("c9-int-check-log", { run = function()
+        -- Expected 8 observer log entries (4 pairs: select answered, confirm answered, select cancelled, questions)
+        assert(#_G.OBSERVER_LOG == 8, "expected 8 log entries, got " .. #_G.OBSERVER_LOG .. ": " .. mare.json.encode(_G.OBSERVER_LOG))
+        for i = 1, 7, 2 do
+          local r1, r2 = _G.OBSERVER_LOG[i], _G.OBSERVER_LOG[i + 1]
+          assert(r1.phase == "requested" and r2.phase == "resolved", mare.json.encode(_G.OBSERVER_LOG))
+          assert(r1.id == r2.id and r1.kind == r2.kind, mare.json.encode(_G.OBSERVER_LOG))
+        end
+        assert(_G.OBSERVER_LOG[1].kind == "select" and _G.OBSERVER_LOG[2].outcome == "answered")
+        assert(_G.OBSERVER_LOG[3].kind == "confirm" and _G.OBSERVER_LOG[4].outcome == "answered")
+        assert(_G.OBSERVER_LOG[5].kind == "select" and _G.OBSERVER_LOG[6].outcome == "cancelled")
+        assert(_G.OBSERVER_LOG[7].kind == "questions")
+      end })
+    end }"#,
+    )
+    .unwrap();
+
+    let mut child = mare_cmd()
+        .args(["--rpc", "--peer", "--yolo", "--model", "faux/echo", "--no-session"])
+        .env("MARE_HOME", home.path())
+        .current_dir(home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut c = TimedLineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    c.call("initialize", json!({"capabilities": {"ui": true}}), |_| json!(null));
+    c.call("events.subscribe", json!({"include": ["interaction/*"]}), |_| json!(null));
+
+    #[cfg(unix)]
+    let mut peer = {
+        let sock = home.path().join(format!("state/peers/{}.sock", child.id()));
+        let stream = std::os::unix::net::UnixStream::connect(&sock).unwrap();
+        let mut p = TimedLineRpc::new(BufReader::new(stream.try_clone().unwrap()), stream);
+        // Even if peer requests `ui = true`, a peer connection never takes over UI or replies.
+        p.call("initialize", json!({"capabilities": {"ui": true}}), |_| json!(null));
+        p.call("events.subscribe", json!({"include": ["interaction/*"]}), |_| json!(null));
+        p
+    };
+
+    let cmd_id = c.request("command.run", json!({"text": "/c9-int-flow"}));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut events = Vec::new();
+    let mut cmd_done = false;
+    while !cmd_done || events.len() < 8 {
+        let msg = c.read_timeout(deadline).unwrap_or_else(|e| panic!("primary stalled ({e}): events={events:?}"));
+        match msg.get("method").and_then(Value::as_str) {
+            Some("ui.select") if msg.get("id").is_some() => {
+                if msg["params"]["title"] == "IntPick" {
+                    c.send(json!({"jsonrpc":"2.0","id":msg["id"],"result":{"index":1}}));
+                } else if msg["params"]["title"] == "IntCancel" {
+                    let sid = msg["params"]["selectId"].clone();
+                    c.request("ui.select.highlight", json!({"selectId": sid, "index": 0, "tab": 0}));
+                }
+            }
+            Some("ui.confirm") if msg.get("id").is_some() => {
+                c.send(json!({"jsonrpc":"2.0","id":msg["id"],"result":{"confirmed":false}}));
+            }
+            Some("ui.questions") if msg.get("id").is_some() => {
+                // Simulate responder failure by closing/failing the RPC error response.
+                c.send(json!({"jsonrpc":"2.0","id":msg["id"],"error":{"code":-32000,"message":"no ui"}}));
+            }
+            Some("event") => {
+                let p = msg["params"].clone();
+                if p["type"].as_str().is_some_and(|t| t.starts_with("interaction/")) {
+                    events.push(p);
+                }
+            }
+            None if msg["id"] == cmd_id => {
+                assert!(msg.get("error").is_none(), "flow error: {msg}");
+                assert_eq!(msg["result"]["ok"], true, "flow failed: {msg}");
+                cmd_done = true;
+            }
+            _ => {}
+        }
+    }
+
+    assert_eq!(events.len(), 8, "expected 4 pairs of interaction events: {events:?}");
+    let expected = [
+        ("interaction/requested", "select", None),
+        ("interaction/resolved", "select", Some("answered")),
+        ("interaction/requested", "confirm", None),
+        ("interaction/resolved", "confirm", Some("answered")),
+        ("interaction/requested", "select", None),
+        ("interaction/resolved", "select", Some("cancelled")),
+        ("interaction/requested", "questions", None),
+        ("interaction/resolved", "questions", Some("unavailable")),
+    ];
+    for (idx, (ev, (etype, ekind, eout))) in events.iter().zip(expected.iter()).enumerate() {
+        assert_eq!(ev["type"], *etype, "event[{idx}]: {ev}");
+        assert_eq!(ev["data"]["kind"], *ekind, "event[{idx}]: {ev}");
+        if let Some(out) = eout {
+            assert_eq!(ev["data"]["outcome"], *out, "event[{idx}]: {ev}");
+        }
+    }
+    for [req_ev, res_ev] in events.as_chunks::<2>().0 {
+        assert_eq!(req_ev["data"]["interaction_id"], res_ev["data"]["interaction_id"], "{req_ev:?} vs {res_ev:?}");
+    }
+
+    #[cfg(unix)]
+    {
+        let mut peer_events = Vec::new();
+        while peer_events.len() < 8 {
+            let msg = peer
+                .read_timeout(deadline)
+                .unwrap_or_else(|e| panic!("peer missed interaction events ({e}): {peer_events:?}"));
+            if let Some(m) = msg.get("method").and_then(Value::as_str) {
+                assert_ne!(m, "ui.select", "peer must never receive ui.select request");
+                if m == "event" && msg["params"]["type"].as_str().is_some_and(|t| t.starts_with("interaction/")) {
+                    peer_events.push(msg["params"].clone());
+                }
+            }
+        }
+        assert_eq!(peer_events.len(), 8, "peer events: {peer_events:?}");
+    }
+
+    let check = c.call("command.run", json!({"text": "/c9-int-check-log"}), |_| json!(null));
+    assert_eq!(check["result"]["ok"], true, "lua observer log check failed: {check}");
+
+    c.call("shutdown", json!({}), |_| json!(null));
+    let _ = child.wait();
+}
+
+/// SPEC §6.9 & fable-v2 §1.8 (C9-2): `ui.print` emits lossy/ignorable `ui/print` without
+/// touching session entries; `ui.card` emits `ui/card` with `persistent` flag, persisting only
+/// persistent cards; `events.list` exposes `interaction/*`, `ui/print`, and `ui/card`.
+#[test]
+fn rpc_c9_ui_print_and_card_events_and_session_boundaries() {
+    let home = tempfile::tempdir().unwrap();
+    let plugins = home.path().join("config/plugins");
+    std::fs::create_dir_all(&plugins).unwrap();
+    std::fs::write(
+        plugins.join("c9_print_card_probe.lua"),
+        r#"return { name = "c9-print-card-probe", inject = { "commands", "ui" }, apply = function(ctx)
+      ctx.commands:register("c9-emit-output", { run = function()
+        ctx.ui:print(mare.ui.Line("ephemeral-banner"))
+        mare.ui.print("raw-print")
+        assert(ctx.ui:card({ title = "Temp Card", markdown = "tmp body", persist = false }) ~= nil)
+        assert(ctx.ui:card({ title = "Saved Card", markdown = "saved body", persist = true, id = "c-saved" }) ~= nil)
+        -- Verify UiService contract recognizes notify/select/input/confirm/overlay/print/card
+        for _, name in ipairs({ "notify", "select", "input", "confirm", "overlay", "print", "card" }) do
+          assert(mare.contracts.permitted("ui", name), "ui contract missing method: " .. name)
+        end
+      end })
+    end }"#,
+    )
+    .unwrap();
+
+    let mut child = mare_cmd()
+        .args(["--rpc", "--yolo", "--model", "faux/echo"])
+        .env("MARE_HOME", home.path())
+        .current_dir(home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut c = TimedLineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    c.call("initialize", json!({"capabilities": {"ui": true}}), |_| json!(null));
+
+    let listed = c.call("events.list", json!({}), |_| json!(null));
+    let event_defs = listed["result"]["data"].as_array().expect("events.list data");
+    for name in ["interaction/requested", "interaction/resolved", "ui/print", "ui/card"] {
+        assert!(event_defs.iter().any(|e| e["name"] == name), "events.list missing {name}");
+    }
+    let print_def = event_defs.iter().find(|e| e["name"] == "ui/print").unwrap();
+    assert_eq!(print_def["delivery"], "lossy");
+    assert_eq!(print_def["ignorable"], true);
+
+    c.call("events.subscribe", json!({"include": ["ui/*"]}), |_| json!(null));
+    let cmd_id = c.request("command.run", json!({"text": "/c9-emit-output"}));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let mut prints = Vec::new();
+    let mut cards = Vec::new();
+    let mut cmd_done = false;
+    while !cmd_done || prints.len() < 2 || cards.len() < 2 {
+        let msg =
+            c.read_timeout(deadline).unwrap_or_else(|e| panic!("timed out ({e}): prints={prints:?} cards={cards:?}"));
+        match msg.get("method").and_then(Value::as_str) {
+            Some("event") => match msg["params"]["type"].as_str() {
+                Some("ui/print") => prints.push(msg["params"]["data"].clone()),
+                Some("ui/card") => cards.push(msg["params"]["data"].clone()),
+                _ => {}
+            },
+            None if msg["id"] == cmd_id => {
+                assert_eq!(msg["result"]["ok"], true, "c9-emit-output failed: {msg}");
+                cmd_done = true;
+            }
+            _ => {}
+        }
+    }
+
+    assert!(prints.iter().any(|p| p["text"].as_str().is_some_and(|t| t.contains("ephemeral-banner"))), "{prints:?}");
+    assert!(prints.iter().any(|p| p["text"].as_str().is_some_and(|t| t.contains("raw-print"))), "{prints:?}");
+
+    let temp_card = cards.iter().find(|d| d["title"] == "Temp Card").expect("missing Temp Card event");
+    assert_eq!(temp_card["persistent"], false, "{temp_card}");
+    let saved_card = cards.iter().find(|d| d["title"] == "Saved Card").expect("missing Saved Card event");
+    assert_eq!(saved_card["persistent"], true, "{saved_card}");
+
+    let entries = c.call("session.entries", json!({}), |_| json!(null));
+    let entries_str = entries["result"]["entries"].to_string();
+    assert!(entries_str.contains("Saved Card"), "persistent card missing from session.entries: {entries_str}");
+    assert!(!entries_str.contains("Temp Card"), "temporary card leaked into session.entries: {entries_str}");
+    assert!(!entries_str.contains("ephemeral-banner"), "ui.print leaked into session.entries: {entries_str}");
+
+    c.call("shutdown", json!({}), |_| json!(null));
+    let _ = child.wait();
+}

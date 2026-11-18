@@ -281,8 +281,26 @@ impl<W: Write> Plain<'_, W> {
                 }
             }
             UiCmd::Exit | UiCmd::ExitForce => self.quit = true,
-            // cursor, color and terminal-control features have nothing to do here
-            _ => {}
+            // Select updates/previews, editor chrome, widgets, status bar, flags, keymaps,
+            // themes, OS notifications, titles, exit guard and layout apply to the TUI only.
+            UiCmd::SelectUpdate { .. }
+            | UiCmd::SelectPreview { .. }
+            | UiCmd::CancelModal { .. }
+            | UiCmd::TranscriptClose { .. }
+            | UiCmd::SetEditor { .. }
+            | UiCmd::EditorConfig { .. }
+            | UiCmd::EditorHint { .. }
+            | UiCmd::Flag { .. }
+            | UiCmd::SetBindings { .. }
+            | UiCmd::SetContext { .. }
+            | UiCmd::ThemeChanged
+            | UiCmd::Widget { .. }
+            | UiCmd::Status { .. }
+            | UiCmd::NotifyOs { .. }
+            | UiCmd::Title { .. }
+            | UiCmd::Clear
+            | UiCmd::ExitGuard { .. }
+            | UiCmd::Layout(_) => {}
         }
     }
 

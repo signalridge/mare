@@ -144,6 +144,12 @@
 -- ui/wait-start / ui/wait-end {kind = "select"|"input"|"confirm"|"approval"|"sudo"|..., title} (callers pass `wait_kind` to name it) (waiting for
 --   the user; emitted around mare.ui.select/input/confirm whoever implements them — other waits
 --   such as approvals or sudo prompts emit them with their own kind),
+-- interaction/requested {interaction_id, kind = "select"|"input"|"confirm"|"questions"|"editor", title?, session_id?}
+-- interaction/resolved {interaction_id, kind, outcome = "answered"|"cancelled"|"unavailable"|"disconnected", title?, session_id?}
+--   (1:1 observation events paired around interactive UI waits; read-only, observers cannot reply),
+-- ui/print {text, lines?} (lossy, ignorable ephemeral print output; not persisted to session log),
+-- ui/card {id?, block_id?, title, markdown, kind, persistent, after_entry_id?, meta?}
+--   (emitted for both persistent and temporary ui.card calls; persistent = true also writes session custom record "ui/card"),
 -- jobs/changed {job = {id, kind, label, description, status = "running"|"completed"|"failed"|
 --   "killed"|"interrupted", background}},
 -- tools/loaded {tools} (deferred tools loaded by tool_search),

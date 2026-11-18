@@ -727,16 +727,17 @@ end
 -- outermost one.
 do
 	local WAIT = { select = true, input = true, confirm = true, editor = true, questions = true, approve = true }
+	local INTERACTION = { select = true, input = true, confirm = true, editor = true, questions = true }
 	local impl, cache = {}, {}
 	local wrapped = setmetatable({}, { __mode = "k" }) -- wrapper -> implementation
 	-- nesting is per coroutine: two plugins asking at once are two waits, each ending its own
 	-- (a shared counter folded them into one, and `ui/wait-end` closed the wrong one)
 	local depth = setmetatable({}, { __mode = "k" }) -- coroutine -> nesting depth
 	local next_id = 0
-	local function hook(phase, info)
+	local function hook(phase, info, interaction)
 		local h = rawget(ui, "_wait_hook")
 		if h then
-			pcall(h, phase, info)
+			pcall(h, phase, info, interaction)
 		end
 	end
 	local function wrap(kind, f)
@@ -748,7 +749,7 @@ do
 			local co = coroutine.running()
 			local d = (depth[co] or 0) + 1
 			depth[co] = d
-			local info
+			local info, int_req, outcome
 			local closed = false
 			local _guard <close> = setmetatable({}, {
 				__close = function()
@@ -768,13 +769,20 @@ do
 							pcall(close_fn)
 						end
 						local phase = close_fn and "end_emit" or "end"
+						local int_res = int_req
+							and {
+								interaction_id = int_req.interaction_id,
+								kind = int_req.kind,
+								title = int_req.title,
+								outcome = outcome or "cancelled",
+							}
 						if mare.task and mare.task.spawn then
 							local done_tx, done_rx
 							if coroutine.isyieldable() then
 								done_tx, done_rx = mare.task.channel()
 							end
 							mare.task.spawn(function()
-								hook(phase, info)
+								hook(phase, info, int_res)
 								if done_tx then
 									done_tx:send(true)
 								end
@@ -783,7 +791,7 @@ do
 								pcall(done_rx.recv, done_rx)
 							end
 						else
-							hook(phase, info)
+							hook(phase, info, int_res)
 						end
 					end
 				end,
@@ -791,8 +799,25 @@ do
 			if d == 1 then
 				next_id = next_id + 1
 				-- `id` pairs the end with its start (status keeps a stack of open waits)
-				info = { kind = k, title = title ~= nil and tostring(title) or nil, id = next_id }
-				hook("start", info)
+				local title_str = title ~= nil and tostring(title) or nil
+				info = { kind = k, title = title_str, id = next_id }
+				if INTERACTION[kind] then
+					int_req = { interaction_id = "int-" .. next_id, kind = kind, title = title_str }
+				end
+				hook("start", info, int_req)
+			end
+			if int_req then
+				local res = table.pack(f(...))
+				if res[1] ~= nil then
+					outcome = "answered"
+				elseif res[2] == "unavailable" then
+					outcome = "unavailable"
+				elseif res[2] == "disconnected" then
+					outcome = "disconnected"
+				else
+					outcome = "cancelled"
+				end
+				return table.unpack(res, 1, res.n)
 			end
 			return f(...)
 		end
@@ -802,6 +827,22 @@ do
 	for k in pairs(WAIT) do
 		impl[k] = rawget(ui, k)
 		rawset(ui, k, nil)
+	end
+	do
+		local orig_print = rawget(ui, "print")
+		if orig_print then
+			ui.print = function(node)
+				if mare.task and mare.task.spawn and ui.render_text then
+					local ok, text = pcall(ui.render_text, node)
+					if ok and type(text) == "string" then
+						mare.task.spawn(function()
+							hook("print", text)
+						end)
+					end
+				end
+				return orig_print(node)
+			end
+		end
 	end
 	setmetatable(ui, {
 		__index = function(_, k)
