@@ -585,3 +585,122 @@ async fn rpc_policy_subscription_to_an_unknown_point_is_invalid_params() {
         })
         .await;
 }
+
+/// Send `method` with `id` and read until its reply (other frames are dropped).
+async fn request(
+    cr: &mut Reader,
+    cw: &mut Writer,
+    id: &str,
+    method: &str,
+    params: serde_json::Value,
+) -> serde_json::Value {
+    rpc_send(cw, json!({"jsonrpc":"2.0","id":id,"method":method,"params":params})).await;
+    loop {
+        let msg = read_until_eof(cr).await.expect("EOF before the reply");
+        if msg["id"] == id {
+            return msg;
+        }
+    }
+}
+
+/// CK-2 audit B4 #1/#2: a protocol client reads `nextId` off a real `hook.call` frame and asks
+/// `hooks.next` for the inner value of a real `request/build` (whose request carries a `cancel`
+/// handle): the inner request arrives projected as JSON, the client answers with it, and the
+/// request goes to the provider with the client's change.
+#[tokio::test]
+async fn rpc_request_build_hooks_next_reads_next_id_and_returns_the_projected_inner_request() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let Rig { host, server, mut cr, mut cw, _dir } = rig(None).await;
+            host.lua()
+                .load(
+                    r#"
+                    SENT = {}
+                    rb_llm:register_provider(rb_ctx, {
+                        name = "primary",
+                        is_configured = function() return true end,
+                        models = { { id = "m", context_window = 100000, max_output = 4096 } },
+                        stream = function(req)
+                            SENT[#SENT + 1] = tostring(req.system)
+                            return { role = "assistant", stop_reason = "stop", content = { { type = "text", text = "ok" } } }
+                        end,
+                    })
+                    rb_llm:set_model(nil, "primary/m", { save = false })
+                    "#,
+                )
+                .exec()
+                .unwrap();
+            let client = tokio::task::spawn_local(async move {
+                loop {
+                    let msg = read_until_eof(&mut cr).await.expect("EOF while the request runs");
+                    if msg["method"] != methods::HOOK_CALL || msg["params"]["event"] != "request/build" {
+                        continue;
+                    }
+                    let next_id = msg["params"]["nextId"].clone();
+                    assert!(next_id.is_string(), "hook.call carries no nextId: {msg}");
+                    let inner = request(&mut cr, &mut cw, "next", methods::HOOKS_NEXT, json!({"nextId": next_id})).await;
+                    assert!(inner["error"].is_null(), "hooks.next: {inner}");
+                    let mut req = inner["result"]["value"].clone();
+                    assert!(req["model"].is_object(), "{inner}");
+                    req["system"] = json!("via-next");
+                    rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":msg["id"],"result":{"value":req}})).await;
+                    return (cr, cw);
+                }
+            });
+            let result = host.prompt("hello", json!({})).await.unwrap();
+            assert!(result["error"].is_null(), "{result}");
+            let sent: Vec<String> = host.lua().load("return SENT").eval().unwrap();
+            assert_eq!(sent, vec!["via-next"]);
+            let _keep = tokio::time::timeout(std::time::Duration::from_secs(30), client).await.unwrap().unwrap();
+            finish(host, server).await;
+        })
+        .await;
+}
+
+/// CK-2 audit B4 #5: a rewrite point (`tool/rewrite`) has no inner value to hand out: `hooks.next`
+/// on its step is refused with an error that says so, and passing on keeps the arguments.
+#[tokio::test]
+async fn rpc_rewrite_point_refuses_hooks_next() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let Rig { host, server, mut cr, mut cw, _dir } = rig(None).await;
+            let sub = request(
+                &mut cr,
+                &mut cw,
+                "sub",
+                methods::HOOKS_SUBSCRIBE,
+                json!({"hooks":[{"event":"tool/rewrite","mode":"waterfall"}]}),
+            )
+            .await;
+            assert!(sub["error"].is_null(), "{sub}");
+            let lua = host.lua().clone();
+            let rewrite = tokio::task::spawn_local(async move {
+                lua.load(
+                    r#"local v, e = rb_ctx:rewrite("tool/rewrite", { name = "bash", arguments = { a = 1 } })
+                    return mare.json.encode({ v = v, e = e })"#,
+                )
+                .eval_async::<String>()
+                .await
+                .unwrap()
+            });
+            let call = loop {
+                let msg = read_until_eof(&mut cr).await.expect("EOF");
+                if msg["method"] == methods::HOOK_CALL && msg["params"]["event"] == "tool/rewrite" {
+                    break msg;
+                }
+            };
+            let next =
+                request(&mut cr, &mut cw, "next", methods::HOOKS_NEXT, json!({"nextId": call["params"]["nextId"]}))
+                    .await;
+            assert_eq!(next["error"]["code"], json!(codes::INVALID_PARAMS), "{next}");
+            let message = next["error"]["message"].as_str().unwrap_or_default();
+            assert!(message.contains("tool/rewrite") && message.contains("hooks.next"), "{next}");
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":call["id"],"result":{"next":true}})).await;
+            let out: serde_json::Value = serde_json::from_str(&rewrite.await.unwrap()).unwrap();
+            assert!(out["e"].is_null(), "{out}");
+            finish(host, server).await;
+        })
+        .await;
+}

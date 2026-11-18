@@ -72,6 +72,7 @@ describe("rpc host plugin", function()
 		rpc:hook(1, "p", "probe/collect", "parallel")
 		root:emit("agent/queue", { size = 2 })
 		expect.eq(sent[1].method, "hook.notify")
+		expect.eq(sent[1].params.mode, "emit")
 		expect.eq(sent[1].params.args[1].size, 2)
 		local first = cordis.await(root:serial("request/prepare", "x"))
 		expect.eq(first, "from-remote:request/prepare")
@@ -90,7 +91,7 @@ describe("rpc host plugin", function()
 				return { value = "short" }
 			end
 			-- rewrite: ask for the inner value first (hooks.next), then answer with a changed one
-			local inner = rpc_ref:next(1, params.next_id)
+			local inner = rpc_ref:next(1, params.nextId)
 			return { value = inner .. "+remote" }
 		end)
 		rpc_ref = rpc
@@ -106,7 +107,7 @@ describe("rpc host plugin", function()
 		expect.eq(run(), "short")
 		mode = "rewrite"
 		expect.eq(run(), "base+remote")
-		-- a next_id is good for one step only
+		-- a nextId is good for one step only
 		local ok, err = pcall(rpc.next, rpc, 1, "w:1")
 		expect.eq(ok, false)
 		expect.eq(err.code, "invalid_arguments")

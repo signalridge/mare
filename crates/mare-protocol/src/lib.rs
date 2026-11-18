@@ -1181,13 +1181,15 @@ pub struct HookCallParams {
     /// the cordis tree: the hook's id (from `hooks.subscribe`)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hook: Option<String>,
-    /// the cordis tree, an asynchronous waterfall: a one-time id for `hooks.next`
+    /// the cordis tree, an asynchronous waterfall: a one-time id for `hooks.next` (a rewrite point,
+    /// `tool/rewrite`, refuses `hooks.next`: answer `{ next: true }` or `{ value: call }`)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_id: Option<String>,
 }
 
 /// `hooks.next` (host → mare, the cordis tree): run the inner part of a remote waterfall step
-/// once and return its value; the host then answers its `hook.call` with `{ value }`.
+/// once and return its value; the host then answers its `hook.call` with `{ value }`. Not for a
+/// rewrite point (`tool/rewrite`): it has no inner value, and the call is refused.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct HooksNextParams {

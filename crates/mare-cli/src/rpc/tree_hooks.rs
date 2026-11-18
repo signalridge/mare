@@ -190,15 +190,22 @@ pub(super) fn subscribe_policy(
     }
 }
 
-/// `hooks.next { next_id }`: the inner value of this connection's remote waterfall step.
+/// `hooks.next { nextId }`: the inner value of this connection's remote waterfall step, projected
+/// for the wire as the step's own arguments were (runtime-only fields such as a request's `cancel`
+/// stay in the process; the answer's `value` is restored onto the original by `hook.call`).
 pub(super) async fn next(conn: &Rc<Conn>, params: proto::HooksNextParams) -> Result<J, (i64, String)> {
     let rpc = rpc_service(conn).ok_or_else(|| (codes::INTERNAL_ERROR, "the rpc host plugin is not running".into()))?;
     let invoke = invoker(conn).map_err(|e| (codes::INTERNAL_ERROR, e.to_string()))?;
-    let value = invoke
-        .call_async::<mlua::Value>((rpc, "next", conn.ctx_id, params.next_id))
+    let (value, event) = invoke
+        .call_async::<(mlua::Value, Option<String>)>((rpc, "next", conn.ctx_id, params.next_id))
         .await
         .map_err(|error| (codes::INVALID_PARAMS, error.to_string()))?;
-    let value = mare_shared::lua::strict_lua_to_json(conn.host.lua(), value)
-        .map_err(|error| (codes::INTERNAL_ERROR, error.to_string()))?;
+    let projected = mare_kernel::project_event_args(
+        conn.host.lua(),
+        event.as_deref().unwrap_or_default(),
+        mlua::MultiValue::from_vec(vec![value]),
+    )
+    .map_err(|error| (codes::INTERNAL_ERROR, error.to_string()))?;
+    let value = projected.json_args.into_iter().next().unwrap_or(J::Null);
     Ok(serde_json::to_value(proto::HooksNextResult { value: Some(value) }).unwrap_or(J::Null))
 }

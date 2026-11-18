@@ -5,13 +5,14 @@
 --   rpc:connect(id)                           the connection's fiber (`id` = the frontend's connection id)
 --   rpc:disconnect(id)                        dispose it
 --   rpc:hook(id, hook, event, mode, prepend)  -> dispose; a remote listener (`hook` = its id on the wire)
---   rpc:next(id, next_id)                     -> the inner value of a remote waterfall step (`hooks.next`)
+--   rpc:next(id, nextId)                      -> the inner value of a remote waterfall step (`hooks.next`)
 --
 -- Remote participants attach to asynchronous dispatch only (fidelity A3): `emit` is a one-way
 -- notification (`hook.notify`, nothing awaited), `parallel` / `serial` a request (`hook.call`, its
--- answer is the listener's result), an asynchronous `waterfall` a request with a one-time `next_id`:
+-- answer is the listener's result), an asynchronous `waterfall` a request with a one-time `nextId`:
 -- the remote answers `{ next = true }` (pass on), `{ value = v }` (short-circuit), or first sends
--- `hooks.next { next_id }` for the inner value and then answers `{ value = v }` (rewrite). Which
+-- `hooks.next { nextId }` for the inner value and then answers `{ value = v }` (rewrite). A rewrite
+-- point (`tool/rewrite`, the policy service's) has no inner value: `hooks.next` is refused there. Which
 -- events allow which mode is the protocol's table (`prims.rpc.remote_mode(event)`), one source for
 -- both faces.
 local cordis = require("cordis")
@@ -23,7 +24,7 @@ function RpcService:constructor(ctx, config)
 	self.prims = config.prims
 	self.fibers = {}
 	self.contexts = {}
-	self.nexts = {} -- [connection id] = { [next_id] = next }
+	self.nexts = {} -- [connection id] = { [nextId] = slot }
 	self.serial = 0
 end
 
@@ -94,11 +95,15 @@ function RpcService:hook(id, hook, event, mode, prepend)
 	end
 	local rpc = self.prims.rpc
 	local this = self
+	local rewrite = false
+	for _, p in ipairs(self.prims.policy and self.prims.policy.rewrite_points or {}) do
+		rewrite = rewrite or p == event
+	end
 	local listener
 	if mode == "emit" then
 		listener = function(...)
 			if not rpc.revoked(id, event) then
-				rpc.notify_hook(id, { hook = hook, event = event }, ...)
+				rpc.notify_hook(id, { hook = hook, event = event, mode = "emit" }, ...)
 			end
 		end
 	elseif mode == "parallel" or mode == "serial" then
@@ -124,11 +129,17 @@ function RpcService:hook(id, hook, event, mode, prepend)
 			this.serial = this.serial + 1
 			local next_id = ("%s:%d"):format(tostring(hook), this.serial)
 			local slots = this.nexts[id]
-			slots[next_id] = { next = next }
+			slots[next_id] = rewrite
+					and {
+						refuse = ("`%s` is a rewrite point: it does not support hooks.next (answer { next = true } or { value = call })"):format(
+							event
+						),
+					}
+				or { next = next, event = event }
 			local ok, reply = pcall(
 				rpc.call_hook,
 				id,
-				{ hook = hook, event = event, mode = mode, next_id = next_id },
+				{ hook = hook, event = event, mode = mode, nextId = next_id },
 				table.unpack(packed, 1, n - 1)
 			)
 			local slot = slots[next_id]
@@ -153,28 +164,26 @@ function RpcService:hook(id, hook, event, mode, prepend)
 	end
 	-- a rewrite point (tool/rewrite) is the policy service's: the remote waterfall over the call is
 	-- one of its rewriters — passing on keeps the arguments, an answered call's arguments replace them
-	for _, p in ipairs(self.prims.policy and self.prims.policy.rewrite_points or {}) do
-		if p == event then
-			local policy = ctx:get("policy")
-			if not policy then
-				fail("unavailable", "the policy host plugin is not running")
-			end
-			return self.prims.owner.enter(id, function()
-				return policy:rewriter(event, function(call)
-					local kept = {}
-					local rewritten = listener(call, function()
-						return kept
-					end)
-					if rewritten == kept or rewritten == nil then
-						return nil
-					end
-					if type(rewritten) ~= "table" or type(rewritten.arguments) ~= "table" then
-						fail("invalid_result", ("remote rewrite on `%s` answered no call with arguments"):format(event))
-					end
-					return rewritten.arguments
-				end, { prepend = prepend == true })
-			end)
+	if rewrite then
+		local policy = ctx:get("policy")
+		if not policy then
+			fail("unavailable", "the policy host plugin is not running")
 		end
+		return self.prims.owner.enter(id, function()
+			return policy:rewriter(event, function(call)
+				local kept = {}
+				local rewritten = listener(call, function()
+					return kept
+				end)
+				if rewritten == kept or rewritten == nil then
+					return nil
+				end
+				if type(rewritten) ~= "table" or type(rewritten.arguments) ~= "table" then
+					fail("invalid_result", ("remote rewrite on `%s` answered no call with arguments"):format(event))
+				end
+				return rewritten.arguments
+			end, { prepend = prepend == true })
+		end)
 	end
 	return ctx:on(event, listener, prepend == true)
 end
@@ -239,12 +248,16 @@ function RpcService:voter(id, hook, point, prepend)
 	end)
 end
 
----`hooks.next { next_id }`: run the inner part of a remote waterfall step once, return its value.
+---`hooks.next { nextId }`: run the inner part of a remote waterfall step once; returns its value and
+---the step's event (the caller projects the value for the wire as the event's arguments).
 function RpcService:next(id, next_id)
 	local slots = self.nexts[id]
 	local slot = slots and slots[next_id]
+	if slot and slot.refuse then
+		fail("invalid_arguments", slot.refuse)
+	end
 	if not slot or slot.used then
-		fail("invalid_arguments", "unknown, used or foreign next_id")
+		fail("invalid_arguments", "unknown, used or foreign nextId")
 	end
 	slot.used = true
 	local value = slot.next()
@@ -252,7 +265,7 @@ function RpcService:next(id, next_id)
 		value = cordis.await(value)
 	end
 	slot.value = value
-	return value
+	return value, slot.event
 end
 
 return RpcService

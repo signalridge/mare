@@ -93,7 +93,7 @@ fn params_json(lua: &Lua, params: Value) -> mlua::Result<Json> {
     mare_shared::lua::strict_lua_to_json(lua, params)
 }
 
-/// `params` (hook, event, mode, next_id) with `args` = the projected event arguments.
+/// `params` (hook, event, mode, nextId) with `args` = the projected event arguments.
 fn hook_params(
     lua: &Lua,
     params: Table,

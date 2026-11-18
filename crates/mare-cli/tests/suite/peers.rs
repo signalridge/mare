@@ -1007,7 +1007,9 @@ fn a_peer_include_or_hook_never_reaches_non_public_events() {
     loop {
         let m = peer.read();
         if m["method"] == "hook.notify" {
-            // a protocol emit (status/changed): a notification, nothing answered
+            // a protocol emit (status/changed): a notification, nothing answered, its mode named
+            // as `HookCallParams` requires (CK-2 audit B4 #4)
+            assert_eq!(m["params"]["mode"], "emit", "{m}");
             hooked += 1;
         } else if m["method"] == "event" {
             let kind = m["params"]["type"].as_str().unwrap().to_string();

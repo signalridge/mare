@@ -243,7 +243,8 @@
 #### `hooks.next`
 
 `hooks.next` (host → mare, the cordis tree): run the inner part of a remote waterfall step
-once and return its value; the host then answers its `hook.call` with `{ value }`.
+once and return its value; the host then answers its `hook.call` with `{ value }`. Not for a
+rewrite point (`tool/rewrite`): it has no inner value, and the call is refused.
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
@@ -1594,7 +1595,7 @@ Cancels an outstanding mare-to-host request. Late replies to this ID are ignored
 | `mode` | `HookMode` | はい |  |
 | `args` | `any[]` | はい | the event arguments (for waterfall: the current value first) |
 | `hook` | `string \| null` |  | the cordis tree: the hook's id (from `hooks.subscribe`) |
-| `nextId` | `string \| null` |  | the cordis tree, an asynchronous waterfall: a one-time id for `hooks.next` |
+| `nextId` | `string \| null` |  | the cordis tree, an asynchronous waterfall: a one-time id for `hooks.next` (a rewrite point, `tool/rewrite`, refuses `hooks.next`: answer `{ next: true }` or `{ value: call }`) |
 
 ### `peer.idle`
 
@@ -1818,7 +1819,7 @@ No answer (timeout, disconnect, error, invalid result) counts as `deny`.
 | `mode` | `HookMode` | はい |  |
 | `args` | `any[]` | はい | the event arguments (for waterfall: the current value first) |
 | `hook` | `string \| null` |  | the cordis tree: the hook's id (from `hooks.subscribe`) |
-| `nextId` | `string \| null` |  | the cordis tree, an asynchronous waterfall: a one-time id for `hooks.next` |
+| `nextId` | `string \| null` |  | the cordis tree, an asynchronous waterfall: a one-time id for `hooks.next` (a rewrite point, `tool/rewrite`, refuses `hooks.next`: answer `{ next: true }` or `{ value: call }`) |
 
 結果: `HookCallResult`
 
