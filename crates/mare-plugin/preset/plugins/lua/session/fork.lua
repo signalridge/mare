@@ -16,7 +16,7 @@ return function(D)
 		if id ~= nil and not S.entries[id] then
 			return nil, "no such session entry: " .. tostring(id)
 		end
-		local before = ctx:policy("session/before-tree", { target_id = id, current_leaf = S.leaf })
+		local before = ctx.policy:decide("session/before-tree", table.pack({ target_id = id, current_leaf = S.leaf }))
 		if not before or before.decision ~= "allow" then
 			return nil, (before and before.reason) or "tree navigation cancelled"
 		end
@@ -36,10 +36,13 @@ return function(D)
 				D.restore_settings(id, settings)
 			end, true)
 			attempt(function()
-				ctx:emit(
-					"session/loaded",
-					{ messages = msgs, path = S.path, name = S.name, navigated = true, shell_cwd = S.shell_cwd }
-				)
+				D.emit_loaded({
+					messages = msgs,
+					path = S.path,
+					name = S.name,
+					navigated = true,
+					shell_cwd = S.shell_cwd,
+				})
 			end)
 			return msgs
 		end)
@@ -348,12 +351,15 @@ return function(D)
 	end
 
 	function session.fork(_, _, before_id, keep_all, opts)
-		local before = ctx:policy("session/before-fork", {
-			before_id = before_id,
-			keep_all = keep_all,
-			id = opts and opts.id or nil,
-			name = opts and opts.name or nil,
-		})
+		local before = ctx.policy:decide(
+			"session/before-fork",
+			table.pack({
+				before_id = before_id,
+				keep_all = keep_all,
+				id = opts and opts.id or nil,
+				name = opts and opts.name or nil,
+			})
+		)
 		if not before or before.decision ~= "allow" then
 			error((before and before.reason) or "session fork cancelled", 0)
 		end
@@ -404,13 +410,13 @@ return function(D)
 			end, true)
 			attempt(index_update)
 			attempt(function()
-				ctx:emit("agent/messages-replaced", { messages = msgs })
+				ctx.bus:emit("agent/messages-replaced", { messages = msgs })
 			end)
 			attempt(function()
 				changed("fork")
 			end)
 			attempt(function()
-				ctx:emit("session/loaded", { messages = msgs, path = S.path, name = S.name, shell_cwd = S.shell_cwd })
+				D.emit_loaded({ messages = msgs, path = S.path, name = S.name, shell_cwd = S.shell_cwd })
 			end)
 			return msgs
 		end)

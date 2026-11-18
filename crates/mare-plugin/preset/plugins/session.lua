@@ -20,8 +20,10 @@ return {
 	name = "session",
 	-- in the minimal plugin set (`plugins.preset = "minimal"`, SPEC §5.8.2)
 	tags = { "minimal" },
-	inject = { "agent" },
-	optional = { "commands", "llm" },
+	-- a native Cordis plugin (CK-3, §14): `task` gives ctx:spawn, `bus` the mare events, `policy` the
+	-- session decision points; llm and compact are followed (D.follow), commands below
+	cordis = true,
+	inject = { "agent", "task", "bus", "policy" },
 	provide = { "session" },
 	config_schema = {
 		branch_summary = {
@@ -100,6 +102,15 @@ return {
 		-- optional services read on each call (SPEC 3.2, ck2-interface §14.4)
 		D.follow =
 			{ llm = require("mare_lib").follow(ctx, "llm"), compact = require("mare_lib").follow(ctx, "compact") }
+		-- session/loaded, then the recovery of a pending initial handoff (session.transitions sets
+		-- D.after_loaded): after every listener of the event returned, as its emitter (it was the
+		-- event's last listener, priority -100, before the tree)
+		function D.emit_loaded(payload)
+			ctx.bus:emit("session/loaded", payload)
+			if D.after_loaded then
+				D.after_loaded()
+			end
+		end
 		-- A resumed session may live under a different cwd's directory.
 		D.child_dir = function()
 			local path = S.path or S.planned

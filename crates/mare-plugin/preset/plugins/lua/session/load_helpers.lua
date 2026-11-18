@@ -307,7 +307,7 @@ function M.run_finish_switch(D, ctx, S, critical_call, changed, lease, opts)
 			end
 		end)
 		attempt(function()
-			ctx:emit("agent/messages-replaced", { messages = ctx.agent:messages() })
+			ctx.bus:emit("agent/messages-replaced", { messages = ctx.agent:messages() })
 		end)
 		-- A request that never got a reply (crash mid-request): the agent records `aborted`
 		-- and retries it with the same request id (SPEC §3.6 part four).
@@ -324,7 +324,7 @@ function M.run_finish_switch(D, ctx, S, critical_call, changed, lease, opts)
 		end)
 		attempt(function()
 			local compacted = ctx.agent:messages() ~= msgs or nil
-			ctx:emit("session/loaded", {
+			D.emit_loaded({
 				messages = ctx.agent:messages(),
 				path = path,
 				name = S.name,
@@ -353,7 +353,7 @@ function M.run_finish_switch(D, ctx, S, critical_call, changed, lease, opts)
 		end)
 		if skipped > 0 then
 			attempt(function()
-				ctx:emit("session/damaged", { path = source_path, skipped = skipped, fork = fork_it })
+				ctx.bus:emit("session/damaged", { path = source_path, skipped = skipped, fork = fork_it })
 			end)
 		end
 		return msgs

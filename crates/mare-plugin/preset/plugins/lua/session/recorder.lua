@@ -16,7 +16,7 @@ return function(D)
 		end
 		S.name = name
 		index_update()
-		ctx:emit("session/named", { name = name })
+		ctx.bus:emit("session/named", { name = name })
 		return true
 	end
 	local TRUSTED_FILTERED_KINDS = {
@@ -73,7 +73,7 @@ return function(D)
 			return add(e, persist, sync, valid)
 		end, owner)
 		if ok and not S.preview then
-			ctx:emit("session/entry", { entry = e })
+			ctx.bus:emit("session/entry", { entry = e })
 		end
 		return ok, err
 	end
@@ -307,11 +307,11 @@ return function(D)
 		if S.initial_model_recorded or has_model_entry() then
 			return nil, true
 		end
-		local model = ctx.llm and ctx.llm:current()
+		local model = D.follow.llm() and D.follow.llm():current()
 		if not model then
 			return nil, false
 		end
-		return { type = "model", model = model.ref, effort = ctx.llm:raw_effort(), at = false }, true
+		return { type = "model", model = model.ref, effort = D.follow.llm():raw_effort(), at = false }, true
 	end
 	ctx:on("agent/persist", function(ev)
 		local failure = wrong_owner(ev)
@@ -444,7 +444,10 @@ return function(D)
 					return nil, err
 				end
 			end
-			local vote = ctx:policy("session/commit-ready", { inbox = batch.inbox, messages = batch.messages })
+			local vote = ctx.policy:decide(
+				"session/commit-ready",
+				table.pack({ inbox = batch.inbox, messages = batch.messages })
+			)
 			if not vote or vote.decision ~= "allow" then
 				return nil, (vote and vote.reason) or "input commit refused"
 			end

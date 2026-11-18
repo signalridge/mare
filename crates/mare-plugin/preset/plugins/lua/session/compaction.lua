@@ -72,13 +72,13 @@ return function(D)
 		if next(live) then
 			batch[#batch + 1] = { type = "prune", targets = live, timestamp = mare.task.now() }
 		end
-		local m = extra.model or (ctx.llm and ctx.llm:current())
+		local m = extra.model or (D.follow.llm() and D.follow.llm():current())
 		if m then
 			local effort
 			if extra.model then
 				effort = m.effort
 			else
-				effort = ctx.llm:effort()
+				effort = D.follow.llm():effort()
 			end
 			batch[#batch + 1] = { type = "model", model = m.ref, effort = effort, at = id }
 		end

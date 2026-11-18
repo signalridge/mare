@@ -141,7 +141,7 @@ return function(D)
 				ui.notify("Not retried: " .. tostring(merr), "warning")
 				return
 			end
-			ctx:emit("session/retry", { from = last.id })
+			ctx.bus:emit("session/retry", { from = last.id })
 			ctx:spawn(function()
 				ctx.agent:prompt(
 					table.concat(texts, "\n"),
@@ -253,6 +253,8 @@ return function(D)
 				add = add,
 				index_update = index_update,
 				tool_names = tool_names,
+				-- the optional services session follows (llm for the branch summary)
+				follow = D.follow,
 			})
 		end,
 	})
@@ -464,7 +466,7 @@ return function(D)
 				ui.notify("Usage: /btw <question>", "warning")
 				return
 			end
-			if not ctx.llm then
+			if not D.follow.llm() then
 				ui.notify("No model available", "warning")
 				return
 			end
@@ -490,7 +492,7 @@ return function(D)
 					convo = "…" .. mare.text.cut(convo, 60000, { keep = "tail" })
 				end
 				mare.ui.working("Answering the side question", "not added to the conversation")
-				local ok, res = pcall(ctx.llm.complete, ctx.llm, {
+				local ok, res = pcall(D.follow.llm().complete, D.follow.llm(), {
 					purpose = "btw",
 					system = "Answer the user's side question briefly, using the conversation for context.",
 					messages = {
@@ -518,7 +520,7 @@ return function(D)
 					ui.notify("Side question failed: " .. tostring(ok and res.error or res), "warning")
 					return
 				end
-				ui.overlay("btw: " .. mare.text.trunc_width(args, 50), ui.Markdown(ctx.llm:text_of(res)))
+				ui.overlay("btw: " .. mare.text.trunc_width(args, 50), ui.Markdown(D.follow.llm():text_of(res)))
 			end)
 		end,
 	})
@@ -526,7 +528,7 @@ return function(D)
 		description = "Show session info (/session id copies the id)",
 		run = function(args)
 			if args == "id" then
-				ctx:emit("copy/request", { text = S.id, kind = "session-id", from = "session" })
+				ctx.bus:emit("copy/request", { text = S.id, kind = "session-id", from = "session" })
 				ui.notify("Session id: " .. tostring(S.id))
 				return
 			end

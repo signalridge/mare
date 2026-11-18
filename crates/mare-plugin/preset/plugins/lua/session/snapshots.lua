@@ -47,13 +47,16 @@ return function(D)
 	end
 	-- a read-only view refuses tools with side effects (they'd change files or the world while
 	-- nothing records that they ran); read-only tools still run
-	ctx:on("tool/before", function(_, info)
+	ctx.policy:voter("tool/before", function(_, info)
 		if S.readonly then
 			return require("session.readonly")().vote(info)
 		end
 		return nil
 	end)
-	ctx:on("tool/before", function(call)
+	-- the file's content before a turn changes it (for /undo). Not ordered: it never objects, and a
+	-- tool an earlier voter refuses does not run, so a snapshot it skips is not needed (it was
+	-- priority 1000)
+	ctx.policy:voter("tool/before", function(call)
 		if not S.turn_id or not call or call.name == "read" or call.name == "grep" or call.name == "ls" then
 			return nil
 		end
@@ -67,7 +70,7 @@ return function(D)
 			end
 		end
 		return nil
-	end, { priority = 1000 })
+	end)
 
 	return { touched_paths = touched_paths }
 end

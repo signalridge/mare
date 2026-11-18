@@ -171,7 +171,7 @@ return function(D)
 	local function navigate(target, editor_text)
 		local abandoned = abandoned_messages(target)
 		local summarize, instructions = false, nil
-		if #abandoned > 0 and cfg.branch_summary ~= false and ctx.llm then
+		if #abandoned > 0 and cfg.branch_summary ~= false and D.follow.llm() then
 			local c = ui.select({
 				title = ("Leaving a branch of %d message%s — summarize it for the new one?"):format(
 					#abandoned,
@@ -323,7 +323,7 @@ return function(D)
 				-- `y`: copy that message instead of branching (the copy plugin,
 				-- SPEC §6.5.2; pi tree-selector.ts:1226)
 				local m = e.message or {}
-				ctx:emit("copy/request", {
+				ctx.bus:emit("copy/request", {
 					text = e.summary or user_text(m),
 					kind = m.role or e.type,
 					from = "tree",

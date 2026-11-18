@@ -211,7 +211,8 @@ function M.handle_choice(P, st, cur, opts, i, tab, key, filter)
 		return true, table.pack(P.open_transcript(a.session.path, title))
 	elseif key == "ctrl+g" then
 		-- The other screen (agents-ui: two screens, cross-linked).
-		if not (P.ctx.commands and P.ctx.commands:run("/agents")) then
+		local commands = P.ctx:get("commands")
+		if not (commands and commands:run("/agents")) then
 			ui.notify("/agents needs the agents plugin", "warning")
 		end
 		return true

@@ -262,7 +262,7 @@ return function(T)
 	end
 
 	local function complete_committed(spec, id, mode, source, target, cancel)
-		ctx:emit("session/transition-committed", {
+		ctx.bus:emit("session/transition-committed", {
 			status = "committed",
 			id = id,
 			mode = mode,
@@ -283,13 +283,13 @@ return function(T)
 					target = owner_matches(target) and target or nil,
 					error = tostring(err),
 				}
-				ctx:emit("session/transition-failed", copy_bounded(failed))
+				ctx.bus:emit("session/transition-failed", copy_bounded(failed))
 				return failed, true
 			end
 			outcome.initial_status = "settled"
 			outcome.turn_id = turn_id
 		end
-		ctx:emit("session/transition-finished", copy_bounded(outcome))
+		ctx.bus:emit("session/transition-finished", copy_bounded(outcome))
 		return outcome, false
 	end
 
@@ -357,7 +357,7 @@ return function(T)
 					ok, err, failure_status = nil, val_err, "rejected"
 				end
 				if ok then
-					ctx:emit("session/transition-finished", {
+					ctx.bus:emit("session/transition-finished", {
 						status = "applied",
 						id = rec.transition_id,
 						mode = rec.mode or "new",
@@ -368,7 +368,7 @@ return function(T)
 						turn_id = turn_id,
 					})
 				elseif err ~= "duplicate transition initial execution" then
-					ctx:emit("session/transition-failed", {
+					ctx.bus:emit("session/transition-failed", {
 						status = failure_status or "rejected",
 						id = rec.transition_id,
 						mode = rec.mode or "new",

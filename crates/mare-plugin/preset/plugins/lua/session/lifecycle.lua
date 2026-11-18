@@ -11,7 +11,7 @@ return function(D)
 	local warn = D.store.warn
 	-- the llm provider's plumbing (spi): restoration setters and state snapshots
 	local function llm_spi()
-		return ctx.llm --[[@as mare.LlmSpi]]
+		return D.follow.llm() --[[@as mare.LlmSpi]]
 	end
 	-- nil alone is a legitimate success for setters; false or nil accompanied by
 	-- an error is a reported failure and must not be mistaken for restoration.
@@ -51,7 +51,7 @@ return function(D)
 		end,
 	}
 	function D.authorize_settings()
-		if not ctx.llm then
+		if not D.follow.llm() then
 			return
 		end
 		for _, operation in ipairs({ "set_model", "set_effort" }) do
@@ -94,7 +94,7 @@ return function(D)
 		return false, failure
 	end
 	local function restore_default_model()
-		local restored, model = recoverable_llm_call(ctx.llm.reset_session_model, ctx.llm)
+		local restored, model = recoverable_llm_call(D.follow.llm().reset_session_model, D.follow.llm())
 		if not restored then
 			warn("default model not restored: " .. tostring(model))
 			return false
@@ -106,7 +106,7 @@ return function(D)
 		return true
 	end
 	local function restore_default_effort(note)
-		local restored, err = recoverable_llm_call(ctx.llm.reset_session_effort, ctx.llm)
+		local restored, err = recoverable_llm_call(D.follow.llm().reset_session_effort, D.follow.llm())
 		if restored then
 			warn(note)
 		else
@@ -231,7 +231,7 @@ return function(D)
 			warn("sandbox additional writable directory no longer exists: " .. path)
 		end
 		if emit_changed then
-			ctx:emit("sandbox/changed", { policy = pol })
+			ctx.bus:emit("sandbox/changed", { policy = pol })
 		end
 		return pol
 	end
@@ -262,7 +262,7 @@ return function(D)
 		if settings.sandbox or sandbox_base ~= nil then
 			sandbox_apply(settings.sandbox)
 		end
-		if ctx.llm then
+		if D.follow.llm() then
 			local rec = settings.model
 			local src = mare.config_sources and (mare.config_sources() or {}).model
 			local requested = src and src.layer == "cli" and mare.config.model or nil
@@ -281,7 +281,7 @@ return function(D)
 			end
 			local msgs = ctx.agent:messages()
 			if requested and not source_model and #msgs > 0 then
-				ctx:emit_checked_local("llm/model-changing", { model = ctx.llm:current(), source_unknown = true })
+				ctx.bus:emit_checked("llm/model-changing", { model = D.follow.llm():current(), source_unknown = true })
 			end
 			if not requested or rec or source_model then
 				restoring_model = true
@@ -309,9 +309,9 @@ return function(D)
 					if not restored then
 						warn("session model not restored: " .. tostring(err))
 						if requested then
-							ctx:emit_checked_local(
+							ctx.bus:emit_checked(
 								"llm/model-changing",
-								{ model = ctx.llm:current(), source_unknown = true }
+								{ model = D.follow.llm():current(), source_unknown = true }
 							)
 						end
 						restored_default_model = restore_default_model()
@@ -344,7 +344,8 @@ return function(D)
 	local function load_file(path, known, opts)
 		local skip_policy = type(opts) == "table" and opts.skip_policy == true
 		if not skip_policy then
-			local before = ctx:policy("session/before-switch", { reason = "resume", target_path = path })
+			local before =
+				ctx.policy:decide("session/before-switch", table.pack({ reason = "resume", target_path = path }))
 			if not before or before.decision ~= "allow" then
 				error((before and before.reason) or "session switch cancelled", 0)
 			end
@@ -467,7 +468,7 @@ return function(D)
 		return load_file(path)
 	end
 	local function new_session(opts)
-		local before = ctx:policy("session/before-switch", { reason = "new" })
+		local before = ctx.policy:decide("session/before-switch", table.pack({ reason = "new" }))
 		if not before or before.decision ~= "allow" then
 			error((before and before.reason) or "session switch cancelled", 0)
 		end
@@ -505,13 +506,13 @@ return function(D)
 				end
 			end, true)
 			attempt(function()
-				ctx:emit("agent/messages-replaced", { messages = {} })
+				ctx.bus:emit("agent/messages-replaced", { messages = {} })
 			end)
 			attempt(function()
 				changed("new")
 			end)
 			attempt(function()
-				ctx:emit("session/new", { id = S.id, path = S.planned })
+				ctx.bus:emit("session/new", { id = S.id, path = S.planned })
 			end)
 		end)
 	end
@@ -533,7 +534,7 @@ return function(D)
 			at = S.leaf or false,
 			timestamp = mare.task.now(),
 		}, S.file ~= nil)
-		ctx:emit("sandbox/changed", { policy = pol })
+		ctx.bus:emit("sandbox/changed", { policy = pol })
 		return pol
 	end
 	-- Optional internal hook for the permissions plugin: set the host's configured baseline before
@@ -547,7 +548,7 @@ return function(D)
 		end
 		return true
 	end
-	ctx:on_local("llm/model-changed", function(ev)
+	ctx:on("llm/model-changed", function(ev)
 		if ev.model and not restoring_model and not ev.scoped_only then
 			local effort = ev.global_effort
 			if effort == nil and ev.scope == nil then

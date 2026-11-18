@@ -266,7 +266,7 @@ return function(D)
 					if ctx.agent then
 						ctx.agent:set_messages(messages)
 					end
-					ctx:emit("agent/messages-replaced", { messages = messages })
+					ctx.bus:emit("agent/messages-replaced", { messages = messages })
 				end
 			end)
 			if not ok then
@@ -286,12 +286,15 @@ return function(D)
 		if mare.exec.current() or session.switching() or (ctx.agent and ctx.agent:busy()) then
 			return rejected("session is busy")
 		end
-		local policy = ctx:policy("session/mutation-ready", {
-			id = id,
-			kind = "session/transition",
-			source = source,
-			cancel = cancel,
-		})
+		local policy = ctx.policy:decide(
+			"session/mutation-ready",
+			table.pack({
+				id = id,
+				kind = "session/transition",
+				source = source,
+				cancel = cancel,
+			})
+		)
 		if not policy or policy.decision ~= "allow" then
 			return rejected((policy and policy.reason) or "transition was refused")
 		end
@@ -413,7 +416,7 @@ return function(D)
 				end
 				if outcome and outcome.status ~= "applied" and outcome.status ~= "queued" then
 					if not emitted_failures[item.id] then
-						ctx:emit("session/transition-failed", outcome)
+						ctx.bus:emit("session/transition-failed", outcome)
 					end
 					emitted_failures[item.id] = nil
 				end
@@ -453,7 +456,7 @@ return function(D)
 			if owner_matches(item.source) then
 				remaining[#remaining + 1] = item
 			else
-				ctx:emit("session/transition-failed", {
+				ctx.bus:emit("session/transition-failed", {
 					status = "stale",
 					id = item.id,
 					mode = item.spec.mode,
@@ -464,7 +467,9 @@ return function(D)
 		deferred = remaining
 	end)
 
-	ctx:on("session/loaded", initial_handoff.recover_loaded, { priority = -100 })
+	-- after every session/loaded listener returned (D.emit_loaded, the emitter): a pending initial
+	-- handoff may switch the session again, which the event's listeners must not see first
+	D.after_loaded = initial_handoff.recover_loaded
 
 	return {}
 end

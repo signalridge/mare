@@ -21,7 +21,7 @@ return function(D)
 	local function summarize_branch(msgs, from_id, opts)
 		opts = opts or {}
 		local owner = S.id
-		if not ctx.llm then
+		if not D.follow.llm() then
 			return nil, "llm service unavailable"
 		end
 		local prompt = BRANCH_PROMPT
@@ -31,9 +31,9 @@ return function(D)
 		if mare.ui.connected() then
 			mare.ui.working("Summarizing abandoned branch")
 		end
-		local okk, K = pcall(ctx.inject, ctx, "compact")
+		local K = D.follow.compact()
 		local summary, ferr
-		if okk and K and K.run then
+		if K and K.run then
 			-- the compact service's budget and oldest-first protocol-unit dropping
 			local info
 			summary, info = K:run(prompt, { summarize_only = true, messages = msgs })
@@ -69,7 +69,7 @@ return function(D)
 					end
 				end
 			end
-			local res = ctx.llm:complete({
+			local res = D.follow.llm():complete({
 				purpose = "branch_summary",
 				system = "You summarize coding session branches precisely.",
 				messages = {
@@ -92,7 +92,7 @@ return function(D)
 			if res.stop_reason == "error" then
 				ferr = tostring(res.error)
 			else
-				summary = ctx.llm:text_of(res)
+				summary = D.follow.llm():text_of(res)
 			end
 		end
 		if mare.ui.connected() then

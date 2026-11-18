@@ -38,7 +38,7 @@ local function release_switch(st, lease)
 		return
 	end
 	pcall(st.ctx.spawn, st.ctx, function()
-		st.ctx:emit("session/switch-complete", {})
+		st.ctx.bus:emit("session/switch-complete", {})
 	end)
 end
 
@@ -457,7 +457,8 @@ local function finish_switch(st, lease, fn)
 			result[2] = "session committed but completion failed: " .. tostring(result[2])
 		end
 		if not result[1] then
-			st.ctx:log("error", result[2])
+			-- a log line, not a plugin failure (a logger error is one: problems and kernel/error)
+			mare.log("error", result[2])
 		end
 		sent = true
 		tx:send(result)
@@ -498,7 +499,7 @@ return function(opts)
 	}
 	st.ctx:on("agent/start", function()
 		st.turns_in_flight = st.turns_in_flight + 1
-	end, { priority = math.maxinteger })
+	end, { prepend = true })
 	-- a run is over once every agent/end listener returned: the agent's agent/settled (listener
 	-- order is registration order on the bus, no numeric priority, A9)
 	st.ctx:on("agent/settled", function()

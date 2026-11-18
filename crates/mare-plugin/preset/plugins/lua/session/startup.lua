@@ -184,6 +184,6 @@ return function(D)
 			end
 			return
 		end
-		ctx:emit("session/start", { id = S.id, path = S.path or S.planned, resumed = S.path ~= nil })
+		ctx.bus:emit("session/start", { id = S.id, path = S.path or S.planned, resumed = S.path ~= nil })
 	end)
 end

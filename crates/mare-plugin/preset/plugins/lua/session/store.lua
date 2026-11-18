@@ -7,7 +7,9 @@ return function(D)
 	local call_sync = mare.task.call_sync
 
 	local function warn(note)
-		pcall(ctx.log, ctx, "warn", note)
+		pcall(function()
+			ctx.logger:warn(note)
+		end)
 		local connected_ok, connected = pcall(mare.ui.connected)
 		if connected_ok and connected then
 			local shown = pcall(ui.notify, note, "warning")
@@ -126,7 +128,7 @@ return function(D)
 
 	--- session/changed {id, path, reason}: reason = "start"|"resume"|"new"|"fork"
 	local function changed(reason)
-		ctx:emit("session/changed", { id = S.id, path = S.path or S.planned, reason = reason })
+		ctx.bus:emit("session/changed", { id = S.id, path = S.path or S.planned, reason = reason })
 	end
 
 	local stored_form -- below: the entry as written (images moved to attachment files)
