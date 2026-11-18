@@ -63,7 +63,7 @@ Keys are resolved along a context lookup chain determined by focus and state:
 
 Printable rule: when a chain includes `text` and the key is a printable character without `Ctrl` or `Alt`, lookup stops after `text` so `global` bindings never steal typed text.
 
-`context` may also be a list: `mare.keymap.set({ "editor", "transcript" }, "<F2>", "redraw")`. Plugins can declare subcontexts with `mare.keymap.context(name, { parent })` (where `name` is `parent .. "." .. seg` with `seg` matching `^[a-z][a-z0-9_-]*$`); `handle:remove()` removes the subcontext, its descendants, and all bindings in them. Any unknown context name is an error. Modal dialog contexts (`select`, `select.search`, `confirm`, `input`, `help`, `info`, `startup`) are reserved and cannot be bound yet.
+`context` may also be a list: `mare.keymap.set({ "editor", "transcript" }, "<F2>", "redraw")`. Plugins can declare subcontexts with `mare.keymap.context(name, { parent })` (where `name` is `parent .. "." .. seg` with `seg` matching `^[a-z][a-z0-9_-]*$`); `handle:remove()` removes the subcontext, its descendants, and all bindings in them. Any unknown context name is an error. Modal dialog contexts (`select`, `select.search`, `confirm`, `input`, `help`, `info`) are reserved and cannot be bound yet. The install screen and startup error screen do not use the keymap.
 
 ## Reserved key
 

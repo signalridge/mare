@@ -87,7 +87,6 @@ pub const CORE_CONTEXTS: &[(&str, &[&str], bool)] = &[
     ("confirm", &[], false),
     ("help", &[], false),
     ("info", &[], false),
-    ("startup", &[], false),
 ];
 
 /// Look up a core action by name.
