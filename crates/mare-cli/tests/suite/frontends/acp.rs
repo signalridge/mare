@@ -6,19 +6,20 @@ fn acp(script: Value) -> (std::process::Child, tempfile::TempDir) {
     acp_with_args(script, &[], &[])
 }
 
-fn acp_with_args(
+/// Spawn `mare acp` against an existing `MARE_HOME` directory.
+pub(super) fn acp_in_home(
+    home: &std::path::Path,
     script: Value,
     extra_args: &[&str],
     envs: &[(&str, &str)],
-) -> (std::process::Child, tempfile::TempDir) {
-    let home = tempfile::tempdir().unwrap();
-    let path = home.path().join("faux.json");
+) -> std::process::Child {
+    let path = home.join("faux.json");
     std::fs::write(&path, script.to_string()).unwrap();
     let mut cmd = mare_cmd();
     cmd.args(["--model", "faux/echo"])
         .args(extra_args)
         .arg("acp")
-        .env("MARE_HOME", home.path())
+        .env("MARE_HOME", home)
         .env("MARE_FAUX_SCRIPT", &path)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -26,7 +27,36 @@ fn acp_with_args(
     for (k, v) in envs {
         cmd.env(k, v);
     }
-    let child = cmd.spawn().unwrap();
+    cmd.spawn().unwrap()
+}
+
+/// Read JSON-RPC messages until response `id` arrives, collecting matching `session/update` payloads.
+pub(super) fn read_until<R: std::io::BufRead, W: std::io::Write>(
+    rpc: &mut LineRpc<R, W>,
+    id: u64,
+    session_id: Option<&str>,
+) -> (Value, Vec<Value>) {
+    let mut updates = Vec::new();
+    let resp = loop {
+        let m = rpc.read();
+        if m["method"] == "session/update" {
+            if session_id.is_none_or(|sid| m["params"]["sessionId"] == sid) {
+                updates.push(m["params"]["update"].clone());
+            }
+        } else if m.get("method").is_none() && m["id"] == id {
+            break m;
+        }
+    };
+    (resp, updates)
+}
+
+fn acp_with_args(
+    script: Value,
+    extra_args: &[&str],
+    envs: &[(&str, &str)],
+) -> (std::process::Child, tempfile::TempDir) {
+    let home = tempfile::tempdir().unwrap();
+    let child = acp_in_home(home.path(), script, extra_args, envs);
     (child, home)
 }
 
@@ -1871,31 +1901,24 @@ fn acp_cancel_right_after_prompt_covers_the_prompt_not_yet_started() {
     release_barrier(barrier);
 
     let mut text = String::new();
-    fn read_until<R: std::io::BufRead, W: std::io::Write>(
-        rpc: &mut LineRpc<R, W>,
-        id: u64,
-        text: &mut String,
-    ) -> Value {
-        loop {
-            let m = rpc.read();
-            if m["method"] == "session/update" {
-                text.push_str(m["params"]["update"]["content"]["text"].as_str().unwrap_or(""));
-            }
-            if m.get("method").is_none() && m["id"] == id {
-                break m;
-            }
+    let collect_text = |updates: Vec<Value>, text: &mut String| {
+        for u in updates {
+            text.push_str(u["content"]["text"].as_str().unwrap_or(""));
         }
-    }
+    };
     // the actor handles its queue in order: C's start (it was blocked in) answers first
-    let _ = read_until(&mut rpc, new_c, &mut text);
-    let resp = read_until(&mut rpc, prompt, &mut text);
+    let (_, u_c) = read_until(&mut rpc, new_c, None);
+    collect_text(u_c, &mut text);
+    let (resp, u_p) = read_until(&mut rpc, prompt, None);
+    collect_text(u_p, &mut text);
     assert_eq!(resp["result"]["stopReason"], "cancelled", "{resp}");
     assert!(!text.contains("FIRST MODEL CALL"), "the cancelled prompt reached the model: {text}");
 
     // the cancel does not outlive the prompt it covered
     let next =
         rpc.request("session/prompt", json!({ "sessionId": sid, "prompt": [{ "type": "text", "text": "again" }] }));
-    let resp = read_until(&mut rpc, next, &mut text);
+    let (resp, u_n) = read_until(&mut rpc, next, None);
+    collect_text(u_n, &mut text);
     assert_eq!(resp["result"]["stopReason"], "end_turn", "{resp}");
     assert!(text.contains("FIRST MODEL CALL"), "the next prompt must reach the model: {text}");
 

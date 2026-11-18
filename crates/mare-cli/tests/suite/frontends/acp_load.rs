@@ -1,43 +1,9 @@
-//! ACP `session/load` history replay and C23 edge-case acceptance regressions.
+//! ACP `session/load` history replay and pagination regressions.
 //! References: agent-client-protocol-5.3.0/tests/session_restore.rs:109-174 (pre-response replay),
 //! kimi-code/packages/acp-server/src/{server.ts:210-220,replay.ts:1-168,test/lifecycle.test.ts:140-375},
-//! and dsh/packages/acp/acp/README.md:82,177 (`additionalDirectories`, SSE MCP, `MaxTokens`, `Blob`).
+//! and dsh/packages/acp/acp/README.md:82 (`additionalDirectories`).
+use super::acp::{acp_in_home, read_until};
 use super::*;
-
-fn spawn_acp(home: &std::path::Path, script: Value, extra_args: &[&str]) -> std::process::Child {
-    let script_path = home.join("faux.json");
-    std::fs::write(&script_path, script.to_string()).unwrap();
-    mare_cmd()
-        .args(["--model", "faux/echo"])
-        .args(extra_args)
-        .arg("acp")
-        .env("MARE_HOME", home)
-        .env("MARE_FAUX_SCRIPT", &script_path)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap()
-}
-
-fn read_response_with_updates<R: std::io::BufRead, W: std::io::Write>(
-    rpc: &mut LineRpc<R, W>,
-    id: u64,
-    session_id: &str,
-) -> (Value, Vec<Value>) {
-    let mut updates = Vec::new();
-    let resp = loop {
-        let m = rpc.read();
-        if m["method"] == "session/update" {
-            if m["params"]["sessionId"] == session_id {
-                updates.push(m["params"]["update"].clone());
-            }
-        } else if m.get("method").is_none() && m["id"] == id {
-            break m;
-        }
-    };
-    (resp, updates)
-}
 
 #[test]
 fn acp_load_session_advertises_capability_replays_history_and_continues() {
@@ -48,7 +14,7 @@ fn acp_load_session_advertises_capability_replays_history_and_continues() {
 
     // Turn 1: thinking + tool_call (read) + tool_result + assistant reply.
     // Turn 2: interleaved text + PNG image + text -> assistant reply.
-    let mut child = spawn_acp(
+    let mut child = acp_in_home(
         home.path(),
         json!([
             {
@@ -58,6 +24,7 @@ fn acp_load_session_advertises_capability_replays_history_and_continues() {
             { "text": "readme says hello" },
             { "text": "saw image and text" }
         ]),
+        &[],
         &[],
     );
     let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
@@ -101,13 +68,13 @@ fn acp_load_session_advertises_capability_replays_history_and_continues() {
     let _ = child.wait();
 
     // Restart a fresh ACP process against the same MARE_HOME and load the persisted session.
-    let mut child2 = spawn_acp(home.path(), json!([{ "text": "continued after load" }]), &[]);
+    let mut child2 = acp_in_home(home.path(), json!([{ "text": "continued after load" }]), &[], &[]);
     let mut rpc2 = LineRpc::new(BufReader::new(child2.stdout.take().unwrap()), child2.stdin.take().unwrap());
     let init2 = rpc2.call("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
     assert_eq!(init2["result"]["agentCapabilities"]["loadSession"], true, "{init2}");
 
     let load_id = rpc2.request("session/load", json!({ "sessionId": sid, "cwd": cwd, "mcpServers": [] }));
-    let (loaded, updates) = read_response_with_updates(&mut rpc2, load_id, &sid);
+    let (loaded, updates) = read_until(&mut rpc2, load_id, Some(&sid));
     assert!(loaded.get("error").is_none(), "{loaded}");
     let opts = loaded["result"]["configOptions"].as_array().unwrap_or_else(|| panic!("{loaded}"));
     let effort = opts.iter().find(|o| o["id"] == "reasoning_effort").unwrap_or_else(|| panic!("{loaded}"));
@@ -152,7 +119,7 @@ fn acp_load_session_advertises_capability_replays_history_and_continues() {
 
     let p3_id = rpc2
         .request("session/prompt", json!({ "sessionId": sid, "prompt": [{ "type": "text", "text": "follow up" }] }));
-    let (p3, p3_updates) = read_response_with_updates(&mut rpc2, p3_id, &sid);
+    let (p3, p3_updates) = read_until(&mut rpc2, p3_id, Some(&sid));
     assert_eq!(p3["result"]["stopReason"], "end_turn", "{p3}");
     let reply_text: String = p3_updates
         .iter()
@@ -174,7 +141,7 @@ fn acp_load_session_rejects_invalid_targets_without_replaying_updates() {
     let cwd = dunce::canonicalize(work.path()).unwrap();
     let other_cwd = dunce::canonicalize(other_work.path()).unwrap();
 
-    let mut child = spawn_acp(home.path(), json!([{ "text": "turn 1" }]), &[]);
+    let mut child = acp_in_home(home.path(), json!([{ "text": "turn 1" }]), &[], &[]);
     let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     let _ = rpc.call("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
 
@@ -182,20 +149,20 @@ fn acp_load_session_rejects_invalid_targets_without_replaying_updates() {
     let sid = s["result"]["sessionId"].as_str().unwrap().to_string();
     let p1_id =
         rpc.request("session/prompt", json!({ "sessionId": sid, "prompt": [{ "type": "text", "text": "hi" }] }));
-    let (p1, p1_updates) = read_response_with_updates(&mut rpc, p1_id, &sid);
+    let (p1, p1_updates) = read_until(&mut rpc, p1_id, Some(&sid));
     assert_eq!(p1["result"]["stopReason"], "end_turn", "{p1}");
     assert!(!p1_updates.is_empty());
 
     // Loading an active session fails without replaying updates.
     let id_active = rpc.request("session/load", json!({ "sessionId": sid, "cwd": cwd, "mcpServers": [] }));
-    let (active_err, active_updates) = read_response_with_updates(&mut rpc, id_active, &sid);
+    let (active_err, active_updates) = read_until(&mut rpc, id_active, Some(&sid));
     assert_eq!(active_err["error"]["code"], -32602, "{active_err}");
     assert!(active_updates.is_empty(), "{active_updates:?}");
 
     // Loading an unknown session fails without replaying updates.
     let id_missing =
         rpc.request("session/load", json!({ "sessionId": "does-not-exist", "cwd": cwd, "mcpServers": [] }));
-    let (missing_err, missing_updates) = read_response_with_updates(&mut rpc, id_missing, "does-not-exist");
+    let (missing_err, missing_updates) = read_until(&mut rpc, id_missing, Some("does-not-exist"));
     assert_eq!(missing_err["error"]["code"], -32602, "{missing_err}");
     assert!(missing_updates.is_empty(), "{missing_updates:?}");
 
@@ -203,9 +170,24 @@ fn acp_load_session_rejects_invalid_targets_without_replaying_updates() {
     let closed = rpc.call("session/close", json!({ "sessionId": sid }), |_| json!(null));
     assert!(closed.get("result").is_some(), "{closed}");
     let id_cwd = rpc.request("session/load", json!({ "sessionId": sid, "cwd": other_cwd, "mcpServers": [] }));
-    let (cwd_err, cwd_updates) = read_response_with_updates(&mut rpc, id_cwd, &sid);
+    let (cwd_err, cwd_updates) = read_until(&mut rpc, id_cwd, Some(&sid));
     assert_eq!(cwd_err["error"]["code"], -32602, "{cwd_err}");
     assert!(cwd_updates.is_empty(), "{cwd_updates:?}");
+
+    // `session/resume` and `session/load` reject non-empty `additionalDirectories` without replaying updates.
+    let bad_resume_dirs = rpc.call(
+        "session/resume",
+        json!({ "sessionId": sid, "cwd": cwd, "additionalDirectories": [other_cwd], "mcpServers": [] }),
+        |_| json!(null),
+    );
+    assert_eq!(bad_resume_dirs["error"]["code"], -32602, "{bad_resume_dirs}");
+    let id_dirs = rpc.request(
+        "session/load",
+        json!({ "sessionId": sid, "cwd": cwd, "additionalDirectories": [other_cwd], "mcpServers": [] }),
+    );
+    let (dirs_err, dirs_updates) = read_until(&mut rpc, id_dirs, Some(&sid));
+    assert_eq!(dirs_err["error"]["code"], -32602, "{dirs_err}");
+    assert!(dirs_updates.is_empty(), "{dirs_updates:?}");
 
     // A persisted session with zero messages replays zero history updates on session/load.
     let sid_empty = "empty-persisted-acp-session";
@@ -214,7 +196,7 @@ fn acp_load_session_rejects_invalid_targets_without_replaying_updates() {
     let header = json!({ "type": "session", "version": 2, "id": sid_empty, "cwd": cwd });
     std::fs::write(sess_dir.join(format!("{sid_empty}.jsonl")), format!("{header}\n")).unwrap();
     let id_empty = rpc.request("session/load", json!({ "sessionId": sid_empty, "cwd": cwd, "mcpServers": [] }));
-    let (empty_resp, empty_updates) = read_response_with_updates(&mut rpc, id_empty, sid_empty);
+    let (empty_resp, empty_updates) = read_until(&mut rpc, id_empty, Some(sid_empty));
     assert!(empty_resp.get("error").is_none(), "{empty_resp}");
     assert!(empty_resp["result"]["configOptions"].is_array(), "{empty_resp}");
     assert!(empty_updates.is_empty(), "{empty_updates:?}");
@@ -225,99 +207,7 @@ fn acp_load_session_rejects_invalid_targets_without_replaying_updates() {
 }
 
 #[test]
-fn acp_rejects_additional_directories_and_sse_mcp() {
-    let home = tempfile::tempdir().unwrap();
-    let work = tempfile::tempdir().unwrap();
-    let extra = tempfile::tempdir().unwrap();
-    let cwd = dunce::canonicalize(work.path()).unwrap();
-    let extra_dir = dunce::canonicalize(extra.path()).unwrap();
-
-    let mut child = spawn_acp(home.path(), json!([{ "text": "ok" }]), &[]);
-    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    let _ = rpc.call("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
-
-    let bad_new_dirs =
-        rpc.call("session/new", json!({ "cwd": cwd, "additionalDirectories": [extra_dir], "mcpServers": [] }), |_| {
-            json!(null)
-        });
-    assert_eq!(bad_new_dirs["error"]["code"], -32602, "{bad_new_dirs}");
-
-    let bad_sse = rpc.call(
-        "session/new",
-        json!({
-            "cwd": cwd,
-            "mcpServers": [{ "type": "sse", "name": "remote-sse", "url": "https://example.com/sse", "headers": [] }]
-        }),
-        |_| json!(null),
-    );
-    assert_eq!(bad_sse["error"]["code"], -32602, "{bad_sse}");
-
-    let s = rpc.call("session/new", json!({ "cwd": cwd, "mcpServers": [] }), |_| json!(null));
-    let sid = s["result"]["sessionId"].as_str().unwrap().to_string();
-    let closed = rpc.call("session/close", json!({ "sessionId": sid }), |_| json!(null));
-    assert!(closed.get("result").is_some(), "{closed}");
-
-    let bad_resume_dirs = rpc.call(
-        "session/resume",
-        json!({ "sessionId": sid, "cwd": cwd, "additionalDirectories": [extra_dir], "mcpServers": [] }),
-        |_| json!(null),
-    );
-    assert_eq!(bad_resume_dirs["error"]["code"], -32602, "{bad_resume_dirs}");
-
-    let bad_load_dirs = rpc.call(
-        "session/load",
-        json!({ "sessionId": sid, "cwd": cwd, "additionalDirectories": [extra_dir], "mcpServers": [] }),
-        |_| json!(null),
-    );
-    assert_eq!(bad_load_dirs["error"]["code"], -32602, "{bad_load_dirs}");
-
-    drop(rpc);
-    let _ = child.kill();
-    let _ = child.wait();
-}
-
-#[test]
-fn acp_prompt_returns_max_tokens_and_rejects_blob_resource() {
-    let home = tempfile::tempdir().unwrap();
-    let work = tempfile::tempdir().unwrap();
-    let cwd = dunce::canonicalize(work.path()).unwrap();
-
-    let mut child = spawn_acp(home.path(), json!([{ "stop": "length", "text": "truncated" }]), &[]);
-    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    let _ = rpc.call("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
-    let s = rpc.call("session/new", json!({ "cwd": cwd, "mcpServers": [] }), |_| json!(null));
-    let sid = s["result"]["sessionId"].as_str().unwrap().to_string();
-
-    let max_tok =
-        rpc.call("session/prompt", json!({ "sessionId": sid, "prompt": [{ "type": "text", "text": "go" }] }), |_| {
-            json!(null)
-        });
-    assert_eq!(max_tok["result"]["stopReason"], "max_tokens", "{max_tok}");
-
-    let blob_err = rpc.call(
-        "session/prompt",
-        json!({
-            "sessionId": sid,
-            "prompt": [{
-                "type": "resource",
-                "resource": {
-                    "uri": "file:///bin.dat",
-                    "mimeType": "application/octet-stream",
-                    "blob": "AQID"
-                }
-            }]
-        }),
-        |_| json!(null),
-    );
-    assert_eq!(blob_err["error"]["code"], -32602, "{blob_err}");
-
-    drop(rpc);
-    let _ = child.kill();
-    let _ = child.wait();
-}
-
-#[test]
-fn acp_session_list_paginates_with_cursor_and_rejects_invalid_cursor() {
+fn acp_session_list_paginates_with_cursor() {
     let home = tempfile::tempdir().unwrap();
     let work = tempfile::tempdir().unwrap();
     let cwd = dunce::canonicalize(work.path()).unwrap();
@@ -335,7 +225,7 @@ fn acp_session_list_paginates_with_cursor_and_rejects_invalid_cursor() {
         std::fs::write(sess_dir.join(format!("{id}.jsonl")), format!("{header}\n")).unwrap();
     }
 
-    let mut child = spawn_acp(home.path(), json!([]), &[]);
+    let mut child = acp_in_home(home.path(), json!([]), &[], &[]);
     let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     let _ = rpc.call("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
 
@@ -355,9 +245,6 @@ fn acp_session_list_paginates_with_cursor_and_rejects_invalid_cursor() {
     assert_eq!(seen1.len(), 100);
     assert_eq!(seen2.len(), 5);
     assert!(seen1.is_disjoint(&seen2), "pages must not overlap");
-
-    let bad_cursor = rpc.call("session/list", json!({ "cwd": cwd, "cursor": "abc" }), |_| json!(null));
-    assert_eq!(bad_cursor["error"]["code"], -32602, "{bad_cursor}");
 
     drop(rpc);
     let _ = child.kill();

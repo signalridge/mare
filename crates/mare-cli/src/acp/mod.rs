@@ -16,8 +16,8 @@ use agent_client_protocol::v1::schema::{
     ListSessionsResponse, LoadSessionRequest, LoadSessionResponse, McpCapabilities, McpServer, NewSessionRequest,
     NewSessionResponse, PromptCapabilities, PromptRequest, PromptResponse, ResumeSessionRequest, ResumeSessionResponse,
     SessionCapabilities, SessionCloseCapabilities, SessionConfigOption, SessionConfigOptionValue,
-    SessionListCapabilities, SessionNotification, SessionResumeCapabilities, SetSessionConfigOptionRequest,
-    SetSessionConfigOptionResponse, StopReason,
+    SessionListCapabilities, SessionResumeCapabilities, SetSessionConfigOptionRequest, SetSessionConfigOptionResponse,
+    StopReason,
 };
 use agent_client_protocol::v1::{ConnectionTo, Responder};
 use agent_client_protocol::{Agent, Client, JsonRpcResponse, Stdio};
@@ -29,9 +29,10 @@ use tokio_util::sync::CancellationToken;
 use mare_host::{Host, HostOptions};
 use mare_shared::ui::Mode;
 
+use crate::rpc::call_service;
 use helpers::{
     config_options, extract_prompt, find_session, image_refusal, list_sessions, messages_to_updates, resolve_cwd,
-    same_directory, set_config_option, translate_mcp_servers,
+    same_directory, send_update, set_config_option, translate_mcp_servers,
 };
 use turns::{PROMPT_DRAIN_TIMEOUT, TurnCancels, close_until_confirmed, drain_prompt_forwarder, spawn_prompt_forwarder};
 
@@ -132,6 +133,55 @@ where
     responder.respond_with_error(agent_client_protocol::Error::internal_error())
 }
 
+#[allow(clippy::too_many_arguments)]
+fn handle_restore_request<T, F>(
+    tx: &mpsc::Sender<Req>,
+    session_id: String,
+    cwd: PathBuf,
+    additional_directories: Vec<PathBuf>,
+    mcp_servers: Vec<McpServer>,
+    replay: bool,
+    conn: ConnectionTo<Client>,
+    responder: Responder<T>,
+    make_response: F,
+) -> agent_client_protocol::Result<()>
+where
+    T: serde::Serialize + JsonRpcResponse + Send + 'static,
+    F: FnOnce(Vec<SessionConfigOption>) -> T + Send + 'static,
+{
+    let (rtx, rrx) = oneshot::channel();
+    let Some(responder) = try_enqueue_req(
+        tx,
+        Req::RestoreSession {
+            session_id: session_id.clone(),
+            cwd,
+            additional_directories,
+            mcp_servers,
+            replay,
+            conn: conn.clone(),
+            reply: rtx,
+        },
+        responder,
+    ) else {
+        return Ok(());
+    };
+    // the connection dispatches one handler at a time: stream any replay updates before
+    // answering so the response lands strictly after the replay batch
+    tokio::spawn(async move {
+        let _ = match rrx.await {
+            Ok(Ok(restored)) => {
+                for u in restored.updates {
+                    send_update(&conn, &session_id, u);
+                }
+                responder.respond(make_response(restored.config_options))
+            }
+            Ok(Err(e)) => responder.respond_with_error(e.into_rpc()),
+            Err(_) => channel_closed(responder),
+        };
+    });
+    Ok(())
+}
+
 /// Protocol side (separate thread, Send world).
 async fn serve(tx: mpsc::Sender<Req>, cancels: TurnCancels) -> agent_client_protocol::Result<()> {
     let prompt_cancels = cancels.clone();
@@ -201,75 +251,33 @@ async fn serve(tx: mpsc::Sender<Req>, cancels: TurnCancels) -> agent_client_prot
         )
         .on_receive_request(
             async move |req: LoadSessionRequest, responder, conn| {
-                let session = req.session_id.to_string();
-                let (rtx, rrx) = oneshot::channel();
-                let Some(responder) = try_enqueue_req(
+                handle_restore_request(
                     &tx_load,
-                    Req::RestoreSession {
-                        session_id: session.clone(),
-                        cwd: req.cwd,
-                        additional_directories: req.additional_directories,
-                        mcp_servers: req.mcp_servers,
-                        replay: true,
-                        conn: conn.clone(),
-                        reply: rtx,
-                    },
+                    req.session_id.to_string(),
+                    req.cwd,
+                    req.additional_directories,
+                    req.mcp_servers,
+                    true,
+                    conn,
                     responder,
-                ) else {
-                    return Ok(());
-                };
-                // the connection dispatches one handler at a time: stream history updates before
-                // answering so `LoadSessionResponse` lands strictly after the replay batch
-                tokio::spawn(async move {
-                    let _ = match rrx.await {
-                        Ok(Ok(restored)) => {
-                            for u in restored.updates {
-                                if let Ok(n) = serde_json::from_value::<SessionNotification>(
-                                    json!({ "sessionId": session, "update": u }),
-                                ) {
-                                    let _ = conn.send_notification(n);
-                                }
-                            }
-                            responder.respond(LoadSessionResponse::new().config_options(restored.config_options))
-                        }
-                        Ok(Err(e)) => responder.respond_with_error(e.into_rpc()),
-                        Err(_) => channel_closed(responder),
-                    };
-                });
-                Ok(())
+                    |opts| LoadSessionResponse::new().config_options(opts),
+                )
             },
             agent_client_protocol::on_receive_request!(),
         )
         .on_receive_request(
             async move |req: ResumeSessionRequest, responder, conn| {
-                let (rtx, rrx) = oneshot::channel();
-                let Some(responder) = try_enqueue_req(
+                handle_restore_request(
                     &tx_resume,
-                    Req::RestoreSession {
-                        session_id: req.session_id.to_string(),
-                        cwd: req.cwd,
-                        additional_directories: req.additional_directories,
-                        mcp_servers: req.mcp_servers,
-                        replay: false,
-                        conn,
-                        reply: rtx,
-                    },
+                    req.session_id.to_string(),
+                    req.cwd,
+                    req.additional_directories,
+                    req.mcp_servers,
+                    false,
+                    conn,
                     responder,
-                ) else {
-                    return Ok(());
-                };
-                // the connection dispatches one handler at a time: answer from a task, so a
-                // busy session actor never holds up later messages (other requests, cancels)
-                tokio::spawn(async move {
-                    let _ = match rrx.await {
-                        Ok(Ok(restored)) => {
-                            responder.respond(ResumeSessionResponse::new().config_options(restored.config_options))
-                        }
-                        Ok(Err(e)) => responder.respond_with_error(e.into_rpc()),
-                        Err(_) => channel_closed(responder),
-                    };
-                });
-                Ok(())
+                    |opts| ResumeSessionResponse::new().config_options(opts),
+                )
             },
             agent_client_protocol::on_receive_request!(),
         )
@@ -378,22 +386,12 @@ async fn serve(tx: mpsc::Sender<Req>, cancels: TurnCancels) -> agent_client_prot
                 tokio::spawn(async move {
                     let stop = loop {
                         tokio::select! {
-                            Some(u) = urx.recv() => {
-                                if let Ok(n) = serde_json::from_value::<SessionNotification>(
-                                    json!({ "sessionId": session, "update": u }),
-                                ) {
-                                    let _ = conn.send_notification(n);
-                                }
-                            }
+                            Some(u) = urx.recv() => send_update(&conn, &session, u),
                             r = &mut rrx => break r.unwrap_or_else(|_| Err(AcpErr::Internal("mare: prompt task ended unexpectedly".into()))),
                         }
                     };
                     while let Ok(u) = urx.try_recv() {
-                        if let Ok(n) = serde_json::from_value::<SessionNotification>(
-                            json!({ "sessionId": session, "update": u }),
-                        ) {
-                            let _ = conn.send_notification(n);
-                        }
+                        send_update(&conn, &session, u);
                     }
                     let stop = match stop {
                         Ok(s) => s,
@@ -534,7 +532,7 @@ impl SessionEntry {
 }
 
 async fn session_id_of(host: &Host) -> Option<String> {
-    crate::rpc::call_service(host, "session", "info", vec![])
+    call_service(host, "session", "info", vec![])
         .await
         .ok()
         .and_then(|v| v.get("id").and_then(|s| s.as_str()).map(str::to_string))
@@ -662,7 +660,7 @@ pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
                             continue;
                         }
                         let updates = if replay {
-                            match crate::rpc::call_service(&host, "agent", "messages", vec![]).await {
+                            match call_service(&host, "agent", "messages", vec![]).await {
                                 Ok(J::Array(msgs)) => messages_to_updates(&msgs),
                                 Ok(_) => Vec::new(),
                                 Err(e) => {

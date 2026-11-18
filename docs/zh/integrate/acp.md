@@ -47,7 +47,7 @@ ACP 客户端把智能体作为子进程启动，并通过它的标准输入和�
 |---|---|---|
 | `initialize` | 请求 | 回显客户端的协议版本；声明 HTTP MCP、图片和嵌入上下文提示词、`loadSession`，以及会话列表、恢复和关闭能力。 |
 | `session/new` | 请求 | 在客户端发送的 `cwd` 中启动一个新的 mare 会话并返回其 id。 |
-| `session/load` | 请求 | 在原来的 `cwd` 中重新打开已保存且未活动的会话，并在返回前通过 `session/update` 回放历史。 |
+| `session/load` | 请求 | 在原来的 `cwd` 中重新打开已保存且未活动的会话，并在返回前通过 `session/update` 回放历史；对于已压缩的会话，仅回放压缩后的上下文。 |
 | `session/resume` | 请求 | 在原来的 `cwd` 中重新打开已保存且未活动的会话。 |
 | `session/list` | 请求 | 列出已保存且未活动的会话，可按 `cwd` 筛选。 |
 | `session/close` | 请求 | 关闭活动会话。 |

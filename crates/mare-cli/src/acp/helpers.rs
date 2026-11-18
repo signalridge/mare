@@ -4,10 +4,12 @@
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use agent_client_protocol::Client;
+use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::{
     ContentBlock, EmbeddedResourceResource, ListSessionsResponse, McpServer, SessionConfigOption,
     SessionConfigOptionCategory, SessionConfigOptionValue, SessionConfigSelectGroup, SessionConfigSelectOption,
-    SessionConfigSelectOptions, SessionInfo,
+    SessionConfigSelectOptions, SessionInfo, SessionNotification,
 };
 use serde_json::{Map, Value as J, json};
 
@@ -16,6 +18,13 @@ use mare_host::Host;
 use crate::rpc::call_service;
 
 const DEFAULT_PAGE_SIZE: usize = 100;
+
+/// Serialize `update` into a `SessionNotification` for `session` and ignore closed-channel sends.
+pub(super) fn send_update(conn: &ConnectionTo<Client>, session: &str, update: J) {
+    if let Ok(n) = serde_json::from_value::<SessionNotification>(json!({ "sessionId": session, "update": update })) {
+        let _ = conn.send_notification(n);
+    }
+}
 
 /// Resolve and validate a workspace `cwd` (falling back to `default_cwd` when empty).
 pub(super) fn resolve_cwd(cwd: &Path, default_cwd: &Path) -> Result<PathBuf, String> {
@@ -258,6 +267,8 @@ fn push_replay_chunk(out: &mut Vec<J>, kind: &str, text: &str) {
 pub(super) fn messages_to_updates(messages: &[J]) -> Vec<J> {
     let mut out = Vec::new();
     let mut seen_tool_calls = HashSet::new();
+    let mut tool_call_order = Vec::new();
+    let mut closed_tool_calls = HashSet::new();
     for msg in messages {
         let Some(role) = msg.get("role").and_then(J::as_str) else { continue };
         match role {
@@ -322,7 +333,9 @@ pub(super) fn messages_to_updates(messages: &[J]) -> Vec<J> {
                                 if let Some(id_val) = block.get("id")
                                     && let Some(id) = id_val.as_str().filter(|s| !s.is_empty())
                                 {
-                                    seen_tool_calls.insert(id.to_string());
+                                    if seen_tool_calls.insert(id.to_string()) {
+                                        tool_call_order.push(id.to_string());
+                                    }
                                     let name = block.get("name").and_then(J::as_str).unwrap_or("tool");
                                     let args = block.get("arguments").unwrap_or(&J::Null);
                                     out.push(tool_call_update_start(id_val, name, args));
@@ -339,11 +352,17 @@ pub(super) fn messages_to_updates(messages: &[J]) -> Vec<J> {
                     && let Some(id) = id_val.as_str().filter(|s| !s.is_empty())
                     && seen_tool_calls.contains(id)
                 {
+                    closed_tool_calls.insert(id.to_string());
                     let failed = msg.get("is_error").and_then(J::as_bool).unwrap_or(false);
                     out.push(tool_call_update_end(id_val, failed, &msg["content"]));
                 }
             }
             _ => {}
+        }
+    }
+    for id in tool_call_order {
+        if !closed_tool_calls.contains(&id) {
+            out.push(tool_call_update_end(&J::String(id), true, &J::Null));
         }
     }
     out
@@ -619,6 +638,34 @@ mod tests {
         assert_eq!(updates[5]["sessionUpdate"], "tool_call_update");
         assert_eq!(updates[5]["status"], "failed");
         assert_eq!(updates[5]["content"][0]["content"]["text"], "boom");
+
+        for update in &updates {
+            let parsed: Result<SessionNotification, _> =
+                serde_json::from_value(json!({ "sessionId": "s1", "update": update }));
+            assert!(parsed.is_ok(), "failed to parse {update}: {parsed:?}");
+        }
+    }
+
+    #[test]
+    fn messages_to_updates_marks_unpaired_tool_call_failed() {
+        let history = vec![
+            json!({ "role": "assistant", "content": [
+                { "type": "tool_call", "id": "tc_ok", "name": "read", "arguments": { "path": "a" } },
+                { "type": "tool_call", "id": "tc_unpaired", "name": "bash", "arguments": { "command": "sleep 9" } }
+            ] }),
+            json!({ "role": "tool_result", "tool_call_id": "tc_ok", "content": "ok", "is_error": false }),
+        ];
+
+        let updates = messages_to_updates(&history);
+        assert_eq!(updates.len(), 4, "{updates:?}");
+        assert_eq!(updates[0]["sessionUpdate"], "tool_call");
+        assert_eq!(updates[1]["sessionUpdate"], "tool_call");
+        assert_eq!(updates[2]["sessionUpdate"], "tool_call_update");
+        assert_eq!(updates[2]["toolCallId"], "tc_ok");
+        assert_eq!(updates[2]["status"], "completed");
+        assert_eq!(updates[3]["sessionUpdate"], "tool_call_update");
+        assert_eq!(updates[3]["toolCallId"], "tc_unpaired");
+        assert_eq!(updates[3]["status"], "failed");
 
         for update in &updates {
             let parsed: Result<SessionNotification, _> =

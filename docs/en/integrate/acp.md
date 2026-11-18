@@ -47,7 +47,7 @@ The server implements these messages:
 |---|---|---|
 | `initialize` | request | Echoes the client's protocol version; advertises HTTP MCP, image and embedded-context prompts, `loadSession`, and session list, resume and close. |
 | `session/new` | request | Starts a new mare session in the `cwd` the client sends and returns its id. |
-| `session/load` | request | Reopens a saved, inactive session in its original `cwd` and replays its history via `session/update` before responding. |
+| `session/load` | request | Reopens a saved, inactive session in its original `cwd` and replays its history via `session/update` before responding. For compacted sessions, only the compacted context is replayed. |
 | `session/resume` | request | Reopens a saved, inactive session in its original `cwd`. |
 | `session/list` | request | Lists saved, inactive sessions, optionally filtered by `cwd`. |
 | `session/close` | request | Closes an active session. |
