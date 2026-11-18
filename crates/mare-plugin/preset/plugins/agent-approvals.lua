@@ -8,18 +8,20 @@
 -- `agent/approval-dialog {call, info, verdict, rule?}` and accepts only
 -- `{choice = "allow"|"allow_session"|"allow_amend"|"deny"|"abort", reason?}` (no choice =
 -- dismissed); with this plugin off, failing or answering anything else the request is
--- `unavailable` — denied, never approved. A plugin listening with a higher priority replaces the
+-- `unavailable` — denied, never approved. A plugin listening ahead of it (`prepend`) replaces the
 -- dialog; `rule` is a copy of what the host stores, whatever the answer carries.
 return {
 	name = "agent-approvals",
 	-- in the minimal plugin set (`plugins.preset = "minimal"`, SPEC §5.8.2)
 	tags = { "minimal" },
 	desc = "the parent's dialog and waiting line for sub-agent approvals",
+	-- a native Cordis plugin (CK-3, §14): ui is followed, nothing is required
+	cordis = true,
 	apply = function(ctx)
 		local dialog = require("agent-approvals.dialog")
 		local line = require("agent-approvals.line")
 
-		ctx:on_local("agent/approval-dialog", function(ev)
+		ctx:on("agent/approval-dialog", function(ev)
 			return dialog.ask(ev)
 		end)
 
@@ -42,20 +44,15 @@ return {
 				end
 				ctx.ui:invalidate("agent-approvals")
 			end)
-			-- a widget's styles are resolved when it is drawn: redraw after theme-default re-applies
-			-- the theme (a new terminal background, `mare.o.flavor` / `mare.o.theme`; lower priority =
-			-- after it), so a visible line never keeps the old colors
-			local function retheme()
+			-- a widget's styles are resolved when it is drawn (`invalidate` draws at once): redraw
+			-- once the theme is re-applied (a new terminal background, `mare.o.flavor` /
+			-- `mare.o.theme`), which `theme/changed` announces, so a visible line never keeps the old
+			-- colors. The event orders it, not the listeners' registration order (§14.6)
+			ctx:on("theme/changed", function()
 				if waiting[1] then
 					ctx.ui:invalidate("agent-approvals")
 				end
-			end
-			ctx:on("ui/background", retheme, { priority = -100 })
-			ctx:on("option/changed", function(ev)
-				if type(ev) == "table" and (ev.name == "flavor" or ev.name == "theme") then
-					retheme()
-				end
-			end, { priority = -100 })
+			end)
 		end)
 	end,
 }
