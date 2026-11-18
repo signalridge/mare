@@ -2,6 +2,77 @@
 
 use super::*;
 
+const SNAPSHOT_WAITING: &str =
+    r#"return { name = "snapshot-target", inject = { "snapshot-missing" }, apply = function() end }"#;
+const SNAPSHOT_RUNNING: &str = r#"return { name = "snapshot-target", apply = function() end }"#;
+
+/// The status bar is the last rows of the screen; startup notices elsewhere are not the bar.
+fn snapshot_warning(screen: &str) -> bool {
+    screen.lines().rev().take(3).any(|line| line.contains("snapshot-target failed") || line.contains("startup error"))
+}
+
+async fn snapshot_statusline_term(waiting: bool, layout: &str) -> (Term, std::path::PathBuf) {
+    let env = TestEnv::new().await;
+    let plugin = env.config_dir().join("plugins/snapshot-target.lua");
+    std::fs::create_dir_all(plugin.parent().unwrap()).unwrap();
+    std::fs::write(&plugin, if waiting { SNAPSHOT_WAITING } else { SNAPSHOT_RUNNING }).unwrap();
+    let mut b = env.host().user_plugins().faux(json!([])).no_session().config(json!({
+        "logo": false, "plugins": { "statusline": { "layout": layout, "pr": false, "changed_files": false } }
+    }));
+    b.opts.mode = Mode::Tui;
+    let owned = OwnedVt::new(env, b.opts, 160, 20).await;
+    let mut t = Term { owned, parser: vt100::Parser::new(nz(20), nz(160), 2000), ended: 0 };
+    t.step().await;
+    expose(&t.vt.host);
+    (t, plugin)
+}
+
+/// Count failure reads from the completion event on, excluding earlier events that may also redraw.
+async fn watch_snapshot_completion(h: &mare_host::Host, event: &str) {
+    exec(
+        h,
+        &format!(
+            r#"local orig = mare.plugins.failures
+               mare._snapshot_done_reads, mare._snapshot_in_done = 0, false
+               mare.plugins.failures = function(...)
+                 if mare._snapshot_in_done then mare._snapshot_done_reads = mare._snapshot_done_reads + 1 end
+                 return orig(...)
+               end
+               -- from the completion event on (prepended: the statusline restarts during the reload,
+               -- so its own listener is registered after this one); the test reads the count before
+               -- it steps the terminal again
+               C.cordis:on({event:?}, function() mare._snapshot_in_done = true end, true)"#
+        ),
+    )
+    .await;
+}
+
+async fn snapshot_full_reload_statusline(waiting: bool) {
+    for layout in ["classic", "codex"] {
+        let (mut t, plugin) = snapshot_statusline_term(waiting, layout).await;
+        assert_eq!(snapshot_warning(&t.screen()), waiting, "layout={layout}: {}", t.screen());
+        watch_snapshot_completion(&t.vt.host, "reload/done").await;
+        std::fs::write(plugin, if waiting { SNAPSHOT_RUNNING } else { SNAPSHOT_WAITING }).unwrap();
+        t.vt.host.reload_all().await.unwrap();
+        let (count, reads): (usize, usize) =
+            eval(&t.vt.host, "return #mare.plugins.failures(), mare._snapshot_done_reads").await;
+        t.step().await;
+        assert_eq!(count, usize::from(!waiting), "layout={layout}");
+        assert!(reads > 0, "statusline did not redraw during reload/done: layout={layout}");
+        assert_eq!(snapshot_warning(&t.screen()), !waiting, "layout={layout}: {}", t.screen());
+    }
+}
+
+#[tokio::test]
+async fn reload_snapshot_statusline_refreshes_when_a_full_reload_fixes_a_plugin() {
+    local(snapshot_full_reload_statusline(true)).await;
+}
+
+#[tokio::test]
+async fn reload_snapshot_statusline_refreshes_when_a_full_reload_breaks_a_plugin() {
+    local(snapshot_full_reload_statusline(false)).await;
+}
+
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn default_fs_protect_gap_updates_the_partial_badge_with_the_preset() {

@@ -62,6 +62,8 @@ pub struct Host {
     /// Only one config/full reload may mutate the live Lua state at a time.
     reload_gate: Arc<tokio::sync::Mutex<()>>,
     reload_active: std::cell::Cell<bool>,
+    /// The failures as they were when the running full reload started ([`Host::failures`]).
+    reload_failures: std::cell::RefCell<Option<Vec<PluginFailure>>>,
     /// Plugins of a config-driven reload that is running or was cancelled (mixed state until
     /// retried); a reload that finished takes its plugins off, failed or not.
     reload_pending: std::cell::RefCell<std::collections::BTreeSet<String>>,

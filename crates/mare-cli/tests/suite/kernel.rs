@@ -21,6 +21,7 @@ mod native_tasks;
 mod one_bus;
 mod policy_service;
 mod raw_provide;
+mod reload_snapshot;
 mod services;
 mod taps;
 

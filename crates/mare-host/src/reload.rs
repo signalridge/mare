@@ -11,11 +11,14 @@ use crate::plugins::packages::{install_packages, package_hooks};
 use crate::plugins::plugin_failures;
 use crate::plugins::plugin_failures::PluginFailure;
 
-struct ReloadActivity<'a>(&'a std::cell::Cell<bool>);
+/// A reload in progress: `reload_active` set, and for a full reload the failures as they were
+/// when it started ([`Host::failures`]). Both clear when it drops, on every way out.
+struct ReloadActivity<'a>(&'a Host);
 
 impl Drop for ReloadActivity<'_> {
     fn drop(&mut self) {
-        self.0.set(false);
+        self.0.reload_active.set(false);
+        self.0.reload_failures.take();
     }
 }
 
@@ -33,7 +36,7 @@ impl Host {
         // keeps both
         let hold = std::rc::Rc::new(self.kernel.reload_hold());
         self.reload_active.set(true);
-        let _activity = ReloadActivity(&self.reload_active);
+        let _activity = ReloadActivity(self);
         self.reload_epoch.set(self.reload_epoch.get().wrapping_add(1));
         let (old, new, mut changed) = self.reevaluate().await?;
         let mut reloaded = vec![];
@@ -139,8 +142,12 @@ impl Host {
         // reload barrier): they run before it starts or after it ends, never against a tree
         // half reloaded (the old engine applied a reload without yielding)
         let _hold = self.kernel.reload_hold();
+        // the restarts make plugins ask for the failures dozens of times (the statusline on every
+        // event, llm per missing provider); a half-reloaded tree has no meaningful answer, so they
+        // get the failures from before the reload, computed once
+        self.reload_failures.replace(Some(self.failures()));
         self.reload_active.set(true);
-        let _activity = ReloadActivity(&self.reload_active);
+        let activity = ReloadActivity(self);
         self.reload_epoch.set(self.reload_epoch.get().wrapping_add(1));
         let mut notices: Vec<String> = vec![];
         let mut changed = vec![];
@@ -220,6 +227,8 @@ impl Host {
             "reloaded": reloaded,
             "notices": notices,
         });
+        // live again before the completion event: its listeners (the statusline) read the result
+        drop(activity);
         self.kernel.emit_json("reload/done", out.clone()).await;
         Ok(out)
     }

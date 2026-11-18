@@ -21,13 +21,17 @@ impl Host {
             .then(|| format!("{} — fix it and run again (or start clean: mare --clean)", errors.join("; ")))
     }
 
-    /// Every failure that counts now: the recorded config files and definitions, and the
-    /// defined plugins that aren't active (after startup or any reload).
+    /// Every failure that counts now: the recorded config files and definitions, and the defined
+    /// plugins that aren't active. While a full reload runs, the failures as they were when it
+    /// started (a half-reloaded tree has no meaningful answer); live again before `reload/done`.
     pub(crate) fn failures(&self) -> Vec<PluginFailure> {
+        if let Some(failures) = self.reload_failures.borrow().as_ref() {
+            return failures.clone();
+        }
         self.failures_in(&self.kernel.plugin_tree().unwrap_or_default())
     }
 
-    /// [`Self::failures`] over a plugin tree snapshot the caller already took.
+    /// [`Self::failures`], live, over a plugin tree snapshot the caller already took.
     pub(crate) fn failures_in(&self, tree: &[mare_kernel::PluginTreeRow]) -> Vec<PluginFailure> {
         let mut out = self.plugin_failures.borrow().clone();
         out.extend(plugin_failures::start_failures(&self.kernel, tree));

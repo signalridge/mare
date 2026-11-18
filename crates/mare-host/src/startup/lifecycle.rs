@@ -272,6 +272,7 @@ impl Host {
             reload,
             reload_gate,
             reload_active: std::cell::Cell::new(false),
+            reload_failures: std::cell::RefCell::new(None),
             reload_pending: std::cell::RefCell::new(std::collections::BTreeSet::new()),
             reload_retry: std::cell::RefCell::new(std::collections::BTreeSet::new()),
             reload_epoch: std::cell::Cell::new(0),

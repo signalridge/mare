@@ -850,7 +850,7 @@
 |---|---|
 | `mare.plugins.status(name)` | The state of plugin `name`; an unknown name gives `defined = false`. |
 | `mare.plugins.list()` | Every defined plugin, in definition order. |
-| `mare.plugins.failures()` | What failed at startup or in the latest full /reload: plugins (also those whose definition could not be read) and config files. |
+| `mare.plugins.failures()` | What failed at startup or in the latest full /reload: plugins (also those whose definition could not be read) and config files. During a full /reload, returns the failures as they were when the reload started (a half-reloaded tree has no meaningful answer); live again when it ends, before `reload/done`. |
 | `mare.plugins.declaring(field, value)` | The plugins whose definition declares `value` in `field` ("tags" or "wires"): the defined ones in definition order, then the ones turned off by the config (`enabled = false`, `plugins.preset`). Read from the definitions, so a plugin that is off or failed still counts. |
 
 ## mare.policy

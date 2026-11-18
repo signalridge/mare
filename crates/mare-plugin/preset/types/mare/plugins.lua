@@ -1,7 +1,8 @@
 ---@meta _
 -- mare.plugins: what any plugin can ask about the plugins (SPEC §3.5.1). The host keeps these
 -- facts (failures, the blocking rule, explicit disables); the built-ins use this API like any
--- other plugin. Computed when called, so it always matches the running plugins.
+-- other plugin. Computed when called, so it always matches the running plugins; only failures()
+-- answers from a snapshot while a full /reload runs.
 
 --- One plugin's state.
 ---@class mare.PluginStatus
@@ -49,7 +50,9 @@ function mare.plugins.status(name) end
 function mare.plugins.list() end
 
 --- What failed at startup or in the latest full /reload: plugins (also those whose definition
---- could not be read) and config files.
+--- could not be read) and config files. During a full /reload, returns the failures as they were
+--- when the reload started (a half-reloaded tree has no meaningful answer); live again when it
+--- ends, before `reload/done`.
 ---@return mare.PluginFailure[]
 function mare.plugins.failures() end
 
