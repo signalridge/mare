@@ -2,6 +2,21 @@
 
 use super::*;
 
+/// A real plugin ctx for a hand-built session store, injected like the session plugin that owns
+/// the store in production (`preset/plugins/session.lua`: agent, task, bus, policy — the store reads
+/// `ctx.agent`, store_switch.lua) plus `ui`, as `ctx_probes` gives. Handed to the test as
+/// `mare._pctx.store`.
+fn store_probe(env: &TestEnv) {
+    let dir = env.home.path().join("config/plugins");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("ctx-store.lua"),
+        r#"return { name = "ctx-store", cordis = true, inject = { "agent", "task", "bus", "policy", "ui" },
+  apply = function(ctx) mare._pctx = mare._pctx or {}; mare._pctx.store = ctx end }"#,
+    )
+    .unwrap();
+}
+
 async fn probe_cancelled_tool_writer_requests(nested: bool) {
     local(async {
         let env = TestEnv::new().await;
@@ -103,7 +118,7 @@ async fn cancelled_host_record_during_attachment_write_stops_before_record_commi
     local(async {
         let env = TestEnv::new().await;
         // the store is built for a plugin ctx (it spawns its writer there): a real one (CK-2 D5)
-        ctx_probes(&env, &["store"]);
+        store_probe(&env);
         let h = env.host().user_plugins().build().await;
         expose(&h);
         exec(&h, "PC = mare._pctx.store").await;
@@ -189,7 +204,7 @@ async fn cancelled_or_replaced_host_request_never_starts_the_next_attachment() {
     local(async {
         let env = TestEnv::new().await;
         // the store is built for a plugin ctx (it spawns its writer there): a real one (CK-2 D5)
-        ctx_probes(&env, &["store"]);
+        store_probe(&env);
         let h = env.host().user_plugins().build().await;
         expose(&h);
         exec(&h, "PC = mare._pctx.store").await;
