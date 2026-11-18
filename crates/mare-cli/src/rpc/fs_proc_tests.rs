@@ -1291,7 +1291,11 @@ async fn rpc_process_spawn_non_pty_single_open_pipe_times_out_within_single_dead
             // on a loaded runner without saying anything about the drain (a hang is caught by the
             // 5s bound above, like Codex's IO_DRAIN_TIMEOUT_MS * 3 guard, exec_tests.rs:308)
             let shell_exit = std::fs::metadata(&marker).unwrap().modified().unwrap();
-            let drained = exited_at.duration_since(shell_exit).unwrap_or_default();
+            // the marker is written before the shell exits, so process/exited cannot come earlier: a
+            // reversed order is an error, not a zero (which would pass the bound below)
+            let drained = exited_at.duration_since(shell_exit).unwrap_or_else(|e| {
+                panic!("process/exited ({exited_at:?}) is earlier than the shell's exit marker ({shell_exit:?}): {e}")
+            });
             assert!(
                 drained < std::time::Duration::from_millis(400),
                 "process/exited must share a single ~250ms deadline across stdout/stderr (two take >= 410ms \
