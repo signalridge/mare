@@ -4,8 +4,9 @@ return {
 	name = "query-disk",
 	-- started after the first frame (SPEC 3.2.1 deferred startup): neither it nor the first request needs it
 	startup = "deferred",
+	-- a native Cordis plugin (CK-3, §14); the session service is followed below
+	cordis = true,
 	inject = { "query" },
-	optional = { "session" },
 	apply = function(ctx)
 		local function source(execute)
 			return function(args, opts)
@@ -41,14 +42,14 @@ return {
 		})
 		-- the live source follows the optional session service (a child fiber on the cordis tree,
 		-- where session may start after this plugin; its registration goes with the service)
-		ctx:inject({ "session" }, function(ctx)
-			if not ctx.session.live_snapshot or (mare.args and mare.args.no_session) then
+		ctx:inject({ "session" }, function(sub)
+			if not sub.session.live_snapshot or (mare.args and mare.args.no_session) then
 				return
 			end
 			local function live_source(execute)
 				return function(args, opts)
 					local call_opts = table.copy(opts or {})
-					local snap = ctx.session:live_snapshot()
+					local snap = sub.session:live_snapshot()
 					if snap then
 						call_opts.live_sessions = { snap }
 					end
@@ -57,7 +58,8 @@ return {
 					return result
 				end
 			end
-			ctx.query:register("live-sessions", {
+			-- through the follower: the registration is its effect, withdrawn with the session
+			sub:get("query"):register("live-sessions", {
 				priority = 10,
 				source = { capability = "in-process" },
 				operations = {
