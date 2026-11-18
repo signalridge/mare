@@ -99,6 +99,16 @@ return function(D)
 		return h
 	end
 
+	--- context(name, opts) — a plugin-scoped keymap subcontext (mare.keymap.context), gone
+	--- along with its descendants and bindings when the plugin is disposed
+	function service.context(_, caller, name, opts)
+		local h = mare.keymap.context(name, opts)
+		caller:effect(function()
+			return h.remove
+		end, "ui context " .. tostring(name))
+		return h
+	end
+
 	--- renderer(kind, r) — plugin-scoped mare.ui.renderer
 	function service.renderer(_, caller, kind, r)
 		local remove = U.renderer(kind, r)

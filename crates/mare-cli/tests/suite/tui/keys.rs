@@ -66,7 +66,7 @@ async fn false_unbinds_until_removed() {
         t.ctrl('t');
         t.step().await;
         assert!(t.screen().contains("Ask mare"), "Ctrl+T must leave the input visible: {}", t.screen());
-        assert!(eval::<bool>(&t.vt.host, r#"if #mare.keymap.keys_for("transcript") ~= 0 then return false end for _, b in ipairs(mare.keymap.list()) do if b.mode == "editor" and b.key == "ctrl+t" then return false end end return true"#).await);
+        assert!(eval::<bool>(&t.vt.host, r#"if #mare.keymap.hint("transcript", "editor") ~= 0 then return false end for _, b in ipairs(mare.keymap.list()) do if b.context == "editor" and b.key == "ctrl+t" then return false end end return true"#).await);
         exec(&t.vt.host, r#"H = mare.keymap.set("editor", "<C-o>", false, { unique = true })"#).await;
         t.step().await;
         t.vt.dismiss_notices();
@@ -100,7 +100,7 @@ async fn del_removes_only_its_own_layer() {
         t.step().await;
         assert!(t.screen().contains("Transcript (expanded)"), "reload del must keep default: {}", t.screen());
         exec(&t.vt.host, r#"mare.keymap.set("editor", "<C-y>", "redraw"); mare.keymap.del("editor", "<C-y>")"#).await;
-        assert!(eval::<bool>(&t.vt.host, r#"for _, b in ipairs(mare.keymap.list()) do if b.mode == "editor" and b.key == "ctrl+y" then return false end end return true"#).await);
+        assert!(eval::<bool>(&t.vt.host, r#"for _, b in ipairs(mare.keymap.list()) do if b.context == "editor" and b.key == "ctrl+y" then return false end end return true"#).await);
     }).await;
 }
 
@@ -669,7 +669,7 @@ async fn lua_actions_decline_yield_or_fail_and_the_key_follows() {
         let mut t = Term::new(json!([]), 80, 24).await;
         exec(
             &t.vt.host,
-            r#"mare.keymap.action("t.decline", function(ev) mare.g.ev = ev.mode .. " " .. ev.key; return false end)
+            r#"mare.keymap.action("t.decline", function(ev) mare.g.ev = ev.context .. " " .. ev.key; return false end)
                mare.keymap.action("t.later", function() mare.task.sleep(1); mare.g.later = true end)
                mare.keymap.action("t.boom", function() error("boom") end)
                mare.keymap.set("editor", "x", "t.decline")
@@ -895,6 +895,61 @@ async fn one_interrupt_reaches_every_running_participant() {
         assert_eq!(handled.2, vec!["first"], "a submit stops at the first handler that takes it");
         assert!(handled.3);
         h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn global_bindings_reach_editor_and_transcript() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        expose(&t.vt.host);
+        exec(
+            &t.vt.host,
+            r#"mare.keymap.set("global", "<F5>", function() mare.g.N = (mare.g.N or 0) + 1 end)
+               mare.keymap.set("global", "q", function() mare.g.Q = true end)"#,
+        )
+        .await;
+        t.step().await;
+        t.key(KeyCode::Function(5), Modifiers::NONE);
+        t.step().await;
+        assert_eq!(eval::<i64>(&t.vt.host, "return mare.g.N").await, 1);
+        t.vt.type_str("q");
+        t.step().await;
+        assert_eq!(t.vt.editor_text(), "q", "printable key in editor bypasses global");
+        assert_eq!(eval::<Option<bool>>(&t.vt.host, "return mare.g.Q").await, None);
+        t.ctrl('t');
+        t.until("transcript open", |s| s.contains("Transcript (expanded)")).await;
+        t.key(KeyCode::Function(5), Modifiers::NONE);
+        t.step().await;
+        assert_eq!(eval::<i64>(&t.vt.host, "return mare.g.N").await, 2);
+    })
+    .await
+}
+
+#[tokio::test]
+async fn transcript_sequences_and_typed_search() {
+    local(async {
+        let body: String = (1..=40).map(|i| format!("row {i}\n\n")).collect();
+        let mut t = Term::new(json!([{ "text": body }]), 80, 14).await;
+        t.submit("fill").await;
+        t.idle().await;
+        exec(
+            &t.vt.host,
+            r#"mare.keymap.set("transcript", "g", false)
+               mare.keymap.set("transcript", "g g", "view.top")"#,
+        )
+        .await;
+        t.ctrl('t');
+        t.until("transcript at end", |s| s.contains("row 40") && !s.contains("Transcript (expanded)")).await;
+        t.key(KeyCode::Char('g'), Modifiers::NONE);
+        t.step().await;
+        assert!(t.screen().contains("row 40"), "single g starts the sequence without jumping yet");
+        t.key(KeyCode::Char('g'), Modifiers::NONE);
+        t.until("g g jumps to top", |s| s.contains("Transcript (expanded)")).await;
+        t.key(KeyCode::Char('/'), Modifiers::NONE);
+        t.vt.type_str("q");
+        t.until("typing q goes into search query", |s| s.contains("/q") && s.contains("Transcript (expanded)")).await;
     })
     .await
 }

@@ -11,7 +11,7 @@ use mare_tui::tty::{self, Event, KeyCode, KeyEvent, KeyEventKind, Modifiers};
 use tokio::sync::{mpsc, oneshot};
 
 use mare_host::{Host, HostOptions};
-use mare_shared::bindings::{Keymap, Layer};
+use mare_shared::bindings::Keymap;
 use mare_shared::style::*;
 use mare_shared::ui::{BlockPatch, Dismissed, Node, SelectItem, SelectReply, SelectTab, UiCmd, UiShared};
 use mare_tui::editor::{Editor, EditorAction, EditorRenderOpts};
@@ -78,6 +78,12 @@ enum AppMsg {
 /// no session lifts with a new or loaded session (`/new`, `/resume`), a failed trust / project
 /// configuration with a successful `/reload`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::app) enum KeyFocus {
+    Editor,
+    Transcript,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StartupFailure {
     Trust,
     Resume,
@@ -110,7 +116,7 @@ struct App {
     /// modals under the current one (`?` help opened from a list returns to it)
     modal_stack: Vec<Modal>,
     /// which-key: a prefix key of multi-key bindings was pressed (`ctrl+x` of `ctrl+x g`)
-    pending_prefix: Option<String>,
+    pending_prefix: Option<(String, KeyFocus)>,
     completion: CompletionState,
     keymap: Keymap,
     history: PromptHistory,

@@ -71,7 +71,7 @@
       "crates/mare-cli/src/app/input/key_help.rs": 14,
       "crates/mare-cli/src/app/input/keys.rs": 7,
       "crates/mare-cli/src/app/input/modal_keys.rs": 56,
-      "crates/mare-cli/src/app/view/transcript.rs": 4,
+      "crates/mare-cli/src/app/view/transcript.rs": 3,
       "crates/mare-tui/src/editor/keymap.rs": 39,
       "crates/mare-tui/src/queue_keys.rs": 10
     },
@@ -86,7 +86,7 @@
       "crates/mare-cli/src/doctor.rs": 1,
       "crates/mare-cli/src/plain.rs": 3,
       "crates/mare-cli/src/terminal.rs": 5,
-      "crates/mare-shared/src/bindings.rs": 5,
+      "crates/mare-shared/src/bindings.rs": 4,
       "crates/mare-tui/src/termdetect.rs": 1
     }
   }

@@ -310,9 +310,14 @@ function UiService:invalidate(id) end
 function UiService:key(key, fn, desc) end
 --- A named key action (`mare.keymap.action`), removed when the plugin is disposed.
 ---@param name string
----@param fn fun(ev: {key?: string, mode?: mare.KeyMode}): boolean?
----@param opts? {desc?: string}
+---@param fn fun(ev: {key?: string, context?: mare.KeyContext}): boolean?
+---@param opts? {desc?: string, contexts?: mare.KeyContext[]}
 function UiService:action(name, fn, opts) end
+--- A plugin-scoped keymap subcontext (`mare.keymap.context`), removed when the plugin is disposed.
+---@param name string
+---@param opts {parent: mare.KeyContext}
+---@return {name: string, remove: fun(self?)}
+function UiService:context(name, opts) end
 --- Emit a durable, reflowable titled markdown card in the transcript.
 --- When `spec.persist` is true, confirms owner-bound durable `session:record` persistence
 --- (`sync = true`) before pushing UI blocks or emitting `"ui/card"`; returns `nil, err` on failure.

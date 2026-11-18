@@ -37,24 +37,24 @@ async fn keymap_set_takes_modes_unique_and_returns_an_undo_handle() {
     local(async {
         let env = TestEnv::new().await;
         let h = env.host().no_session().build().await;
-        let (dup, again, modes, unknown): (bool, bool, i64, String) = eval(
+        let (dup, again, contexts, unknown): (bool, bool, i64, String) = eval(
             &h,
             r#"local hd = mare.keymap.set({ "editor", "transcript" }, "<C-y>", "redraw", { desc = "d" })
                local dup = pcall(mare.keymap.set, "editor", "<C-y>", "quit", { unique = true })
-               local modes = #hd.entries
+               local contexts = #hd.entries
                hd:remove()
                local h2 = mare.keymap.set("editor", "<C-y>", "quit", { unique = true })
                mare.keymap.remove(h2)
                local _, unknown = pcall(mare.keymap.set, "n", "<C-y>", "quit")
-               return dup, h2 ~= nil, modes, tostring(unknown)"#,
+               return dup, h2 ~= nil, contexts, tostring(unknown)"#,
         )
         .await;
-        assert!(!dup, "unique refuses a key already bound in that mode");
+        assert!(!dup, "unique refuses a key already bound in that context");
         assert!(again, "after the handle undid the binding the key is free");
-        assert_eq!(modes, 2);
+        assert_eq!(contexts, 2);
         assert!(
-            unknown.contains(r#"unknown mode "n" — use "editor""#),
-            "an unknown mode says what to write: {unknown}"
+            unknown.contains(r#"unknown context "n" — use "editor""#),
+            "an unknown context says what to write: {unknown}"
         );
         h.shutdown().await;
     })
@@ -347,6 +347,112 @@ async fn kernel_libraries_are_reachable_by_require() {
         assert!(active, "cordis exports its fiber states");
         assert!(loader, "cordis.loader is vendored too");
         assert_eq!(source, "fiber loaded");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn keymap_contexts_declare_and_release() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        let (dup_err, sel_err, nope_err, bad_err, bound_ok, gone_from_list, set_after_err, wrong_ctx_err, has_core_and_lua): (
+            bool,
+            bool,
+            bool,
+            bool,
+            bool,
+            bool,
+            bool,
+            bool,
+            bool,
+        ) = eval(
+            &h,
+            r#"
+            local h = mare.keymap.context("editor.vi", { parent = "editor" })
+            local ok_dup = pcall(mare.keymap.context, "editor.vi", { parent = "editor" })
+            local ok_sel = pcall(mare.keymap.context, "select.custom", { parent = "select" })
+            local ok_nope = pcall(mare.keymap.context, "nope.sub", { parent = "nope" })
+            local ok_bad = pcall(mare.keymap.context, "vi", { parent = "editor" })
+            local ok_bind = pcall(mare.keymap.set, "editor.vi", "x", "redraw")
+            local ok_wrong = pcall(mare.keymap.set, "transcript", "<C-x>", "steer")
+
+            mare.keymap.action("t.custom", function() end, { desc = "custom lua action", contexts = { "editor" } })
+            local seen_core, seen_lua = false, false
+            for _, a in ipairs(mare.keymap.actions()) do
+                if a.name == "steer" and a.core == true and a.desc ~= "" then seen_core = true end
+                if a.name == "t.custom" and a.core == false then seen_lua = true end
+            end
+
+            h:remove()
+            local gone = true
+            for _, b in ipairs(mare.keymap.list()) do
+                if b.context == "editor.vi" then gone = false end
+            end
+            local ok_after = pcall(mare.keymap.set, "editor.vi", "x", "redraw")
+            return not ok_dup, not ok_sel, not ok_nope, not ok_bad, ok_bind, gone, not ok_after, not ok_wrong, seen_core and seen_lua
+        "#,
+        )
+        .await;
+        assert!(dup_err, "second declare of same context errors");
+        assert!(sel_err, "parent = select (not bindable yet) errors");
+        assert!(nope_err, "parent = nope errors");
+        assert!(bad_err, "bad name without parent prefix errors");
+        assert!(bound_ok, "core action works in subcontext of editor");
+        assert!(gone_from_list, "h:remove() removes bindings from list()");
+        assert!(set_after_err, "set on removed context errors");
+        assert!(wrong_ctx_err, "core action in unsupported context errors");
+        assert!(has_core_and_lua, "actions() lists core and Lua actions");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn hint_follows_chain_and_masks() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().user_config(false).no_session().build().await;
+        let initial: Vec<String> = eval(
+            &h,
+            r#"mare.keymap.set("editor", "<F6>", "transcript")
+               return mare.keymap.hint("transcript", "editor")"#,
+        )
+        .await;
+        assert_eq!(initial, vec!["ctrl+t", "f6"]);
+
+        std::fs::create_dir_all(env.config_dir()).unwrap();
+        std::fs::write(env.config_dir().join("init.lua"), r#"mare.keymap.set("editor", "<F8>", "transcript")"#)
+            .unwrap();
+        h.reload_config().await.unwrap();
+
+        let (with_user, masked, ed_redraw, tr_redraw, list_uses_context): (
+            Vec<String>,
+            Vec<String>,
+            Vec<String>,
+            Vec<String>,
+            bool,
+        ) = eval(
+            &h,
+            r#"local with_user = mare.keymap.hint("transcript", "editor")
+               mare.keymap.set("editor", "<C-t>", false)
+               local masked = mare.keymap.hint("transcript", "editor")
+               mare.keymap.set("global", "<F7>", "redraw")
+               local ed_redraw = mare.keymap.hint("redraw", "editor")
+               local tr_redraw = mare.keymap.hint("redraw", "transcript")
+               local list_ok = true
+               for _, b in ipairs(mare.keymap.list()) do
+                   if b.context == nil or b.mode ~= nil then list_ok = false end
+               end
+               return with_user, masked, ed_redraw, tr_redraw, list_ok"#,
+        )
+        .await;
+        assert_eq!(with_user, vec!["f8", "ctrl+t", "f6"]);
+        assert_eq!(masked, vec!["f8", "f6"]);
+        assert!(ed_redraw.contains(&"f7".to_string()), "{ed_redraw:?}");
+        assert!(tr_redraw.contains(&"f7".to_string()), "{tr_redraw:?}");
+        assert!(list_uses_context, "list() rows use context, not mode");
         h.shutdown().await;
     })
     .await

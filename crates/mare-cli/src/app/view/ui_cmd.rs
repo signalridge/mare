@@ -26,7 +26,8 @@ impl App {
             UiCmd::SetEditor { .. }
             | UiCmd::EditorConfig { .. }
             | UiCmd::EditorHint { .. }
-            | UiCmd::SetBindings { .. } => self.handle_editor_cmd(cmd),
+            | UiCmd::SetBindings { .. }
+            | UiCmd::SetContext { .. } => self.handle_editor_cmd(cmd),
             UiCmd::Flag { name, value } => match name.as_str() {
                 "show_thinking" => SHOW_THINKING.store(value, std::sync::atomic::Ordering::Relaxed),
                 "expand_all" => self.expand_all = value,
@@ -323,7 +324,10 @@ impl App {
                 }
             }
             UiCmd::EditorHint { text } => self.hint = if text.is_empty() { None } else { Some(text) },
-            UiCmd::SetBindings { layer, key, entries } => self.keymap.set(layer, key, entries),
+            UiCmd::SetBindings { context, key, entries } => {
+                self.keymap.set(&context, key, entries);
+            }
+            UiCmd::SetContext { name, parent } => self.keymap.set_context(name, parent),
             _ => unreachable!("non-editor UiCmd routed to handle_editor_cmd"),
         }
     }

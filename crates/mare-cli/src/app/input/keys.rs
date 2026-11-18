@@ -9,8 +9,8 @@ impl App {
         self.run_action_on(action, None)
     }
 
-    /// [`Self::run_action`] for a key pressed in a layer (a Lua action gets `{key, mode}`).
-    pub(in crate::app) fn run_action_on(&mut self, action: &str, key: Option<(&str, Layer)>) -> bool {
+    /// [`Self::run_action`] for a key pressed in a context (a Lua action gets `{key, context}`).
+    pub(in crate::app) fn run_action_on(&mut self, action: &str, key: Option<(&str, &str)>) -> bool {
         match action {
             // Esc (SPEC §6.8.1): a completion menu only closes (row 7); `!` with nothing after it
             // leaves shell mode (row 8, pi interactive-mode.ts onEscape); otherwise the plugins
@@ -111,6 +111,27 @@ impl App {
         true
     }
 
+    /// Context lookup chain when the main editor has focus.
+    pub(in crate::app) fn editor_chain(&self, select_active: bool) -> Vec<&'static str> {
+        let mut chain = Vec::with_capacity(7);
+        if self.completion.is_open() {
+            chain.push("editor.completion");
+        }
+        if self.ui.queue_mode.load(std::sync::atomic::Ordering::Relaxed) != mare_tui::queue_keys::OFF {
+            chain.push("editor.queue");
+        }
+        if self.history.browsing() {
+            chain.push("editor.history");
+        }
+        if select_active {
+            chain.push("editor.selection");
+        }
+        chain.push("editor");
+        chain.push("text");
+        chain.push("global");
+        chain
+    }
+
     pub(in crate::app) fn handle_key(&mut self, key: KeyEvent) {
         if key.kind == KeyEventKind::Release {
             return;
@@ -136,23 +157,25 @@ impl App {
             return;
         }
         // Esc leaves select mode; any other key leaves it and does what it does.
-        if self.select.active() {
+        let select_active = self.select.active();
+        if select_active {
             self.leave_select_mode();
             if key.code == KeyCode::Escape {
                 return;
             }
         }
         let ks = key_to_string(&key);
+        let chain = self.editor_chain(select_active);
         // which-key (Yazi): after a prefix of multi-key bindings (`ctrl+x` of `ctrl+x g`), the next
         // key completes the sequence; Esc or an unbound key cancels
-        if let Some(p) = self.pending_prefix.take() {
-            if key.code != KeyCode::Escape {
-                self.run_bindings(Layer::Editor, &format!("{p} {ks}"));
+        if let Some((p, focus)) = self.pending_prefix.take() {
+            if focus == KeyFocus::Editor && key.code != KeyCode::Escape {
+                self.run_bindings(&chain, &format!("{p} {ks}"), false);
             }
             return;
         }
-        if self.keymap.is_prefix(Layer::Editor, &ks) {
-            self.pending_prefix = Some(ks);
+        if self.keymap.is_prefix(&chain, &ks) {
+            self.pending_prefix = Some((ks, KeyFocus::Editor));
             return;
         }
         if self.handle_completion_popup_key(&key) {
@@ -167,7 +190,7 @@ impl App {
         if self.route_queue_key(&key) {
             return;
         }
-        if self.run_bindings(Layer::Editor, &ks) {
+        if self.run_bindings(&chain, &ks, mare_tui::keys::is_printable_unmodified(&key)) {
             return;
         }
         self.handle_editor_key(key);
@@ -189,13 +212,13 @@ impl App {
             self.notify_highlight();
             return;
         }
+        if self.pending_prefix.take().is_some() {
+            return;
+        }
         if self.transcript.is_open() {
             if !self.transcript.cancel_typing_search() {
                 self.close_transcript();
             }
-            return;
-        }
-        if self.pending_prefix.take().is_some() {
             return;
         }
         if self.completion.is_open() {

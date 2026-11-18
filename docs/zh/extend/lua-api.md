@@ -492,6 +492,7 @@
 | `ctx.ui:invalidate(id)` |  |
 | `ctx.ui:key(key, fn, desc)` |  |
 | `ctx.ui:action(name, fn, opts)` | A named key action (`mare.keymap.action`), removed when the plugin is disposed. |
+| `ctx.ui:context(name, opts)` | A plugin-scoped keymap subcontext (`mare.keymap.context`), removed when the plugin is disposed. |
 | `ctx.ui:card(spec)` | Emit a durable, reflowable titled markdown card in the transcript. When `spec.persist` is true, confirms owner-bound durable `session:record` persistence (`sync = true`) before pushing UI blocks or emitting `"ui/card"`; returns `nil, err` on failure. |
 | `ctx.ui:renderer(kind, r)` | A renderer (`mare.ui.renderer`), removed when the plugin is disposed. |
 | `ctx.ui:style(name, spec)` | Set a named style (`mare.ui.style`); the previous value returns when the plugin is disposed. |
@@ -763,10 +764,13 @@
 
 | | |
 |---|---|
-| `mare.keymap.set(mode, key, action, opts)` | Bind a key (Neovim `vim.keymap.set`). mode: "editor" (or a list of modes). key: "&lt;C-t&gt;", "&lt;M-CR&gt;", "ctrl+t", ... `unique = true` raises when the key is already bound in that mode. `when`: the binding takes the key only while these hold, otherwise the key goes on to the binding below it (then the editor). The handle undoes the binding (`handle:remove()`). Config bindings rank above plugin bindings: project above user, then newest within a layer. `false` masks the caller's layer and below; it accepts no `when` and ignores `unique`. |
-| `mare.keymap.del(mode, key)` | Remove the topmost binding of `key` in `mode` in the caller's layer; the one below comes back. |
-| `mare.keymap.list()` | The topmost binding of each unmasked key in each mode. |
-| `mare.keymap.keys_for(action, mode)` | The keys that run `action` in `mode` (default "editor"), newest binding first (for hints). |
+| `mare.keymap.set(context, key, action, opts)` | Bind a key (Neovim `vim.keymap.set`). context: "editor" (or a list of contexts). key: "&lt;C-t&gt;", "&lt;M-CR&gt;", "ctrl+t", ... `unique = true` raises when the key is already bound in that context. `when`: the binding takes the key only while these hold, otherwise the key goes on to the binding below it (then along the lookup chain). The handle undoes the binding (`handle:remove()`). Config bindings rank above plugin bindings: project above user, then first bound within a rank. `false` masks the caller's layer and all lower contexts along the chain; it accepts no `when` and ignores `unique`. |
+| `mare.keymap.del(context, key)` | Remove the topmost binding of `key` in `context` in the caller's layer; the one below comes back. |
+| `mare.keymap.context(name, opts)` | Declare a plugin subcontext (`name` must be `parent .. "." .. seg` with `seg` matching `^[a-z][a-z0-9_-]*$`). `handle:remove()` deletes the context, its descendants, and their bindings. |
+| `mare.keymap.list()` | The topmost binding of each unmasked key in each context. |
+| `mare.keymap.hint(action, context)` | The keys that trigger `action` with focus at `context` (default "editor"), ordered by source rank (project &gt; user &gt; runtime), then binding order. |
+| `mare.keymap.actions()` | Registered core and Lua actions (`core = true` for core actions). |
+| `mare.keymap.keys_for(action, context)` | Deprecated alias for `mare.keymap.hint(action, context or "editor")`. |
 | `mare.keymap.action(name, fn, opts)` | A named Lua action, bound by name: `mare.keymap.set("editor", "<M-c>", "copy.last")`. Built-in ones: "copy.last" (copy), "agents" (/agents; bound to ← with `when = "editor_empty"`), "agents.back" / "agents.prev" / "agents.next" (Esc, Alt+←/→ in a sub-agent's view; they decline in views the agents plugin didn't open). `fn(ev)` runs as the key is handled, up to its first yield: returning exactly `false` declines (the key goes on to the binding below, then the editor), anything else takes the key; decide before waiting on anything. An error takes the key and shows a notice. The handle removes it (`ctx.ui:action` does that when the plugin is disposed). |
 | `mare.keymap.remove(handle)` | Remove a specific binding returned by `set`. |
 | `mare.keymap.callback(id)` | The Lua function bound under an action id (from `set`), or nil. |

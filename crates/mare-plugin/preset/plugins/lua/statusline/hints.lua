@@ -1,7 +1,7 @@
 -- statusline.hints: Codex's instructional / contextual hint row (codex-rs tui/src/bottom_pane/
 -- footer.rs:1-45; dim hints joined by " · ", :306-343), in priority order so the narrowest
 -- terminal keeps the most useful one (the collapse rules at footer.rs:21-37). Key names come
--- from the live keymap (`mare.keymap.keys_for`), so a rebind changes the text; a hint whose action
+-- from the live keymap (`mare.keymap.hint`), so a rebind changes the text; a hint whose action
 -- isn't bound is left out (or shows the look's fallback key).
 local M = {}
 
@@ -10,7 +10,7 @@ local PRETTY = { esc = "esc", left = "←", right = "→", up = "↑", down = "�
 --- the shortest key bound to `action` in the input ("ctrl+s"), as shown in a hint
 local function key_for(action)
 	local best
-	for _, k in ipairs(mare.keymap.keys_for(action, "editor")) do
+	for _, k in ipairs(mare.keymap.hint(action, "editor")) do
 		if not best or #k < #best or (#k == #best and k < best) then
 			best = k
 		end

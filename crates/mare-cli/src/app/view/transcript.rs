@@ -164,9 +164,18 @@ impl App {
         TranscriptLines { prefix: c.prefix.clone(), suffix, ranges }
     }
 
+    pub(in crate::app) fn transcript_chain(&self) -> Vec<&'static str> {
+        if self.transcript.search.as_ref().is_some_and(|se| se.typing) {
+            vec!["transcript.search", "transcript", "global"]
+        } else {
+            vec!["transcript", "global"]
+        }
+    }
+
     /// Ctrl+T: expanded transcript on the alternate screen. Non-blocking — the event loop keeps
     /// running (streaming, agent, plugins); content refreshes as blocks change.
     pub(in crate::app) fn transcript_overlay(&mut self) {
+        self.pending_prefix = None;
         self.transcript.frame.clear();
         mare_tui::modes::set_alt_screen(true);
         let n = self.transcript_lines().len();
@@ -176,6 +185,7 @@ impl App {
     /// Ctrl+O on output already in the scrollback: the transcript, scrolled to block `i`, with a
     /// header that says why it opened (it doesn't claim the scrollback was expanded).
     pub(in crate::app) fn transcript_at(&mut self, i: usize) {
+        self.pending_prefix = None;
         self.transcript.hint = Some("already in the scrollback, which can't be redrawn — full output here".into());
         self.transcript.cache = None;
         self.transcript.frame.clear();
@@ -206,7 +216,7 @@ impl App {
                 .actions
                 .iter()
                 .filter_map(|a| {
-                    self.keymap.keys_for(a, Layer::Transcript).first().map(|k| mare_shared::bindings::key_label(k))
+                    self.keymap.hint(a, &["transcript", "global"]).first().map(|k| mare_shared::bindings::key_label(k))
                 })
                 .collect();
             if !keys.is_empty() {
@@ -220,7 +230,7 @@ impl App {
     /// The label of the key bound to `action` in the transcript layer: the `preferred` key when
     /// it is still bound to it (the header's usual wording), else the first key bound now.
     fn view_key_label(&self, action: &str, preferred: &str) -> Option<String> {
-        let keys = self.keymap.keys_for(action, Layer::Transcript);
+        let keys = self.keymap.hint(action, &["transcript", "global"]);
         let key = if keys.contains(&preferred) { preferred } else { keys.first().copied()? };
         Some(match key {
             "up" => "↑".into(),
@@ -296,6 +306,7 @@ impl App {
     }
 
     pub(in crate::app) fn close_transcript(&mut self) {
+        self.pending_prefix = None;
         let had_cursor = self.transcript.reset();
         *self.ui.transcript_title.write().unwrap() = None;
         if had_cursor {
@@ -342,14 +353,37 @@ impl App {
 
     pub(in crate::app) fn handle_transcript_key(&mut self, k: KeyEvent) {
         let page = self.height.saturating_sub(1).max(1);
-        // typing a search query: `/` opened it, Enter jumps to the first match, Esc cancels
-        if self.transcript.search.as_ref().is_some_and(|se| se.typing) {
+        let ks = key_to_string(&k);
+        let typing = self.transcript.search.as_ref().is_some_and(|se| se.typing);
+        if let Some((p, focus)) = self.pending_prefix.take() {
+            if focus == KeyFocus::Transcript && k.code != KeyCode::Escape {
+                let chain = self.transcript_chain();
+                self.run_bindings(&chain, &format!("{p} {ks}"), false);
+            }
+            return;
+        }
+        // typing a search query: `transcript.search` -> printable -> query -> Backspace/Enter ->
+        // `transcript` -> `global` (Esc reaches `view.back`, which clears the search)
+        if typing {
+            if self.keymap.is_prefix(&["transcript.search"], &ks) {
+                self.pending_prefix = Some((ks, KeyFocus::Transcript));
+                return;
+            }
+            if self.run_bindings(&["transcript.search"], &ks, false) {
+                return;
+            }
+            if let Some(c) = mare_tui::keys::printable_char(&k) {
+                if let Some(se) = self.transcript.search.as_mut() {
+                    se.query.push(c);
+                }
+                return;
+            }
             match k.code {
-                KeyCode::Escape => self.transcript.search = None,
                 KeyCode::Backspace => {
                     if let Some(se) = self.transcript.search.as_mut() {
                         se.query.pop();
                     }
+                    return;
                 }
                 KeyCode::Enter => {
                     let lines = self.transcript_lines();
@@ -361,19 +395,24 @@ impl App {
                     if let Some(m) = mare_tui::search::step(&se.matches, from, false) {
                         self.transcript.top = Some(m.saturating_sub(page / 3).min(max_top));
                     }
-                }
-                KeyCode::Char(c) if !k.modifiers.contains(Modifiers::CONTROL) => {
-                    if let Some(se) = self.transcript.search.as_mut() {
-                        se.query.push(c);
-                    }
+                    return;
                 }
                 _ => {}
             }
+            let tail = ["transcript", "global"];
+            if self.keymap.is_prefix(&tail, &ks) {
+                self.pending_prefix = Some((ks, KeyFocus::Transcript));
+                return;
+            }
+            self.run_bindings(&tail, &ks, false);
             return;
         }
-        // the rest is the transcript layer's bindings (`view.*` by default, keymap.lua); a key
-        // bound to nothing is dropped, the editor underneath never sees it
-        self.run_bindings(Layer::Transcript, &key_to_string(&k));
+        let chain = ["transcript", "global"];
+        if self.keymap.is_prefix(&chain, &ks) {
+            self.pending_prefix = Some((ks, KeyFocus::Transcript));
+            return;
+        }
+        self.run_bindings(&chain, &ks, false);
     }
 
     /// The transcript layer's core actions (`view.*`); None for any other name. False when the
@@ -484,7 +523,23 @@ impl App {
         if let Some(st) = status {
             screen[page] = st;
         }
-        let cursor = self.overlay_modal(&mut screen, &theme);
+        let cursor = if self.modal.is_some() {
+            self.overlay_modal(&mut screen, &theme)
+        } else {
+            let w = self.width.max(10);
+            let set = frame::BorderSet::named(&theme.border);
+            if let Some((wk_box, _)) = self.which_key_box(w, &theme, set) {
+                let last = screen.len().saturating_sub(1);
+                let bw = wk_box.iter().map(Line::width).max().unwrap_or(0);
+                let x = w.saturating_sub(bw) / 2;
+                let shown = wk_box.len().min(last);
+                let top = last - shown;
+                for (i, b) in wk_box.iter().skip(wk_box.len() - shown).enumerate() {
+                    screen[top + i] = overlay_line(&screen[top + i], x, b);
+                }
+            }
+            None
+        };
         let frame: Vec<String> = screen.iter().map(|l| line_to_ansi(l, self.width, color)).collect();
         let full = self.transcript.frame.len() != frame.len() || self.transcript.frame_width != self.width;
         let mut s = String::new();

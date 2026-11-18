@@ -1,10 +1,10 @@
 # Key bindings
 
-Bind and remove keys with mare.keymap: key notation, modes and conditions, the keys shorthand, Lua actions and the default bindings.
+Bind and remove keys with mare.keymap: key notation, contexts and conditions, the keys shorthand, Lua actions and the default bindings.
 
 ## Bind a key
 
-`mare.keymap.set(mode, key, action, opts)` binds `key` in `mode` to an action. The action is the name of a built-in action, the name of a Lua action, or a Lua function.
+`mare.keymap.set(context, key, action, opts)` binds `key` in `context` to an action. The action is the name of a built-in action, the name of a Lua action, or a Lua function.
 
 ```lua
 -- ~/.config/mare/init.lua
@@ -20,12 +20,12 @@ end, { desc = "say hello" })
 | Field | Meaning |
 |---|---|
 | `desc` | Text shown in `/hotkeys` and the `?` help. |
-| `unique` | When `true`, raise an error if the key is already bound in that mode. Ignored for `false`. |
+| `unique` | When `true`, raise an error if the key is already bound in that context. Ignored for `false`. |
 | `when` | A predicate or a list of predicates. The binding takes the key only while all hold. An unbinding (`false`) cannot have a condition. |
 
 `set` returns a handle. `handle:remove()` undoes that binding.
 
-Bindings stack per key: plugin bindings come below user `init.lua` bindings, which come below project `.mare/init.lua` bindings, regardless of load order. Within a layer, the newest applicable binding takes the key. Removing it brings the one below back, and the editor's own handling sits at the bottom.
+Bindings stack per key: plugin bindings come below user `init.lua` bindings, which come below project `.mare/init.lua` bindings, regardless of load order. Within a layer, bindings keep their registration order (and lookup tries the topmost matching entry). Removing one brings the one below back, and the editor's own handling sits at the bottom.
 
 ## Key notation
 
@@ -40,7 +40,7 @@ These spellings are all the same key, and `<C-t>`, `C-t`, `Ctrl+T` and `ctrl+t` 
 
 Modifiers: `ctrl` (`c`, `control`), `alt` (`m`, `meta`, `opt`, `option`), `shift` (`s`), `super` (`cmd`, `command`, `win`). Named keys: `esc`, `enter` (`return`, `cr`), `tab`, `backspace` (`bs`), `delete` (`del`), `insert`, `up`, `down`, `left`, `right`, `home`, `end`, `pageup` (`pgup`), `pagedown` (`pgdn`), `space`, `f1` to `f12`. A single character is itself.
 
-A key sequence is several keys in one string: `"<C-x>g"`, `"<C-x> g"` and `"ctrl+x g"` are the same. After the first key mare shows the continuations. Sequences work in the `editor` mode only.
+A key sequence is several keys in one string: `"<C-x>g"`, `"<C-x> g"` and `"ctrl+x g"` are the same. After the first key mare shows the continuations. Sequences work in `editor`, `transcript`, and their subcontexts.
 
 ```lua
 mare.keymap.set("editor", "<C-x>t", "transcript", { desc = "transcript (chord)" })
@@ -48,14 +48,22 @@ mare.keymap.set("editor", "<C-x>t", "transcript", { desc = "transcript (chord)" 
 
 Which keys reach mare at all depends on your terminal. `mare doctor` explains known conflicts such as Alt+Enter in Windows Terminal, and the `key_conflicts` and `terminal_caps` options in [Options](options.md) extend what mare knows.
 
-## Modes
+## Contexts
 
-| Mode | Where it applies |
-|---|---|
-| `editor` | The prompt input. |
-| `transcript` | The transcript overlay (`Ctrl+T`) and views that plugins open, such as a sub-agent's view. |
+Keys are resolved along a context lookup chain determined by focus and state:
 
-`mode` may also be a list: `mare.keymap.set({ "editor", "transcript" }, "<F2>", "redraw")`. Any other mode name is an error. The names of dialogs (`select`, `confirm`, `input`, `help`, `info`) are reserved and cannot be bound.
+| Context | Lookup chain | Where it applies |
+|---|---|---|
+| `global` | `global` | Shared non-modal fallback for `editor` and `transcript`. |
+| `text` | `text` | Line-editing context shared by text inputs (`editor`). |
+| `editor` | `editor` → `text` → `global` | The prompt input. |
+| `editor.completion`, `editor.queue`, `editor.history`, `editor.selection` | subcontext → `editor` → `text` → `global` | Active while completion is open, queue selection/editing is active, history is being browsed, or mouse selection is active. |
+| `transcript` | `transcript` → `global` | The transcript overlay (`Ctrl+T`) and views that plugins open, such as a sub-agent's view. |
+| `transcript.search` | `transcript.search` → `transcript` → `global` | Active while typing a `/` search in the transcript (printable keys append to the query before `transcript` and `global`). |
+
+Printable rule: when a chain includes `text` and the key is a printable character without `Ctrl` or `Alt`, lookup stops after `text` so `global` bindings never steal typed text.
+
+`context` may also be a list: `mare.keymap.set({ "editor", "transcript" }, "<F2>", "redraw")`. Plugins can declare subcontexts with `mare.keymap.context(name, { parent })` (where `name` is `parent .. "." .. seg` with `seg` matching `^[a-z][a-z0-9_-]*$`); `handle:remove()` removes the subcontext, its descendants, and all bindings in them. Any unknown context name is an error. Modal dialog contexts (`select`, `select.search`, `confirm`, `input`, `help`, `info`) are reserved and cannot be bound yet.
 
 ## Reserved key
 
@@ -64,8 +72,8 @@ Which keys reach mare at all depends on your terminal. `mare doctor` explains kn
 | Focus | Effect |
 |---|---|
 | Modal | Close it with reason `interrupted`; Esc and other ordinary dismissals give `cancelled`. |
-| Transcript or plugin view | Cancel a search being typed; otherwise close the view. |
 | Pending prefix or completion | Cancel the prefix or close the completion menu. |
+| Transcript or plugin view | Cancel a search being typed; otherwise close the view. |
 | Input | Copy a selection, clear a draft, interrupt work, or exit on a second press. |
 
 ## Conditions
@@ -89,9 +97,9 @@ mare.keymap.set("editor", "?", "keymap-help", { when = { "editor_empty", "!compl
 
 ## Actions
 
-A string action is looked up in this order: a core action, then a named Lua action. A string that is neither emits a `key/<name>` event that a plugin can listen to; that is how `background` reaches the tools plugin.
+A string action is looked up in this order: a core action, then a named Lua action. A string that is neither emits a `key/<name>` event that a plugin can listen to; that is how `background` reaches the tools plugin. Core actions declare the contexts they support; binding a core action in an unsupported context is an error. `mare.keymap.actions()` lists registered core and Lua actions.
 
-Core actions in the `editor` mode:
+Core actions in the `editor` context:
 
 | Action | Does |
 |---|---|
@@ -113,7 +121,7 @@ Core actions in the `editor` mode:
 | `keymap-help` | Open the searchable list of all bindings. |
 | `background` | Move the running command to the background. |
 
-In the `transcript` mode the actions are `view.close`, `view.back`, `view.up`, `view.down`, `view.page_up`, `view.page_down`, `view.top`, `view.bottom`, `view.search`, `view.copy`, `view.next_match` and `view.prev_match`.
+In the `transcript` context the actions are `view.close`, `view.back`, `view.up`, `view.down`, `view.page_up`, `view.page_down`, `view.top`, `view.bottom`, `view.search`, `view.copy`, `view.next_match` and `view.prev_match`.
 
 Plugins add more. The built-in `copy` plugin defines `copy.last` with no default key; the `agents` plugin defines `agents`, `agents.back`, `agents.prev` and `agents.next`.
 
@@ -123,11 +131,11 @@ mare.keymap.set("editor", "<M-c>", "copy.last", { desc = "copy the last response
 
 ### Lua actions
 
-`mare.keymap.action(name, fn, opts)` registers a named action, so users can rebind it by name and hints can find its keys. `fn(ev)` receives `{ key, mode }`. It runs at once, up to its first yield, so decide before waiting on anything. Returning exactly `false` declines: the key goes on to the binding below, then to the editor. Any other result takes the key.
+`mare.keymap.action(name, fn, opts)` registers a named action, so users can rebind it by name and hints can find its keys. `fn(ev)` receives `{ key, context }`. It runs at once, up to its first yield, so decide before waiting on anything. Returning exactly `false` declines: the key goes on to the binding below, then along the chain to the editor. Any other result takes the key.
 
 ```lua
 mare.keymap.action("greet", function(ev)
-  if ev.mode ~= "editor" then return false end   -- decline: the key falls through
+  if ev.context ~= "editor" then return false end   -- decline: the key falls through
   ui.notify("pressed " .. ev.key)
 end, { desc = "show the key that ran this action" })
 
@@ -149,17 +157,19 @@ mare.setup {
 }
 ```
 
-Writing one key two ways with different actions (`"<C-o>"` and `"ctrl+o"`) is an error and neither is bound. Use `mare.keymap.set` when you need a mode other than `editor`, `when`, or a function.
+Writing one key two ways with different actions (`"<C-o>"` and `"ctrl+o"`) is an error and neither is bound. Use `mare.keymap.set` when you need a context other than `editor`, `when`, or a function.
 
 ## Remove and inspect bindings
 
 | Call | Does |
 |---|---|
-| `mare.keymap.set(mode, key, false)` | Mask bindings for the key in this mode at the caller's layer and below. Remove the returned handle to lift the mask. |
-| `mare.keymap.del(mode, key)` | Remove the newest binding of `key` in `mode` in the caller's own layer. The one below comes back. |
+| `mare.keymap.set(context, key, false)` | Mask bindings for the key in this context at the caller's layer and all contexts after it in the chain. Remove the returned handle to lift the mask. |
+| `mare.keymap.del(context, key)` | Remove the newest binding of `key` in `context` in the caller's own layer. The one below comes back. |
+| `mare.keymap.context(name, { parent })` | Declare a plugin subcontext under `parent`; `handle:remove()` deletes it, its descendants, and their bindings. |
 | `mare.keymap.remove(handle)` | Remove the binding a `set` call returned. |
-| `mare.keymap.list()` | The top binding of each unmasked key in each mode, as `{ key, mode, desc, action, when }`. |
-| `mare.keymap.keys_for(action, mode)` | The keys that run an action, newest first. |
+| `mare.keymap.list()` | The top binding of each unmasked key in each context, as `{ key, context, desc, action, when }`. |
+| `mare.keymap.hint(action, context)` | The keys that can trigger `action` with focus at `context` (project > user > runtime, then binding order). |
+| `mare.keymap.actions()` | Registered core and Lua actions (`{ name, desc, contexts, core }`). |
 
 ```lua
 mare.keymap.set("editor", "<C-z>", false) -- disable suspend
@@ -173,7 +183,7 @@ Some keys belong to the input editor itself (cursor movement, `Ctrl+W`, `Ctrl+U`
 
 Core action defaults come from the built-in `keymap-default` plugin. `mare.plugin("keymap-default", { enabled = false })` disables all of them; bindings registered by other plugins remain, and the reserved `Ctrl+C` keeps working.
 
-Editor mode:
+Editor context:
 
 | Key | Action |
 |---|---|
@@ -205,11 +215,11 @@ mare.plugin("review", { key = "<C-y>" })
 mare.plugin("agents", { keys = { open = "<M-a>" } })
 ```
 
-Transcript mode:
+Transcript context:
 
 | Key | Action |
 |---|---|
-| `q`, `Ctrl+T` | `view.close` |
+| `Ctrl+T`, `q` | `view.close` |
 | `Esc` | `view.back` (clears a search first) |
 | `k`, `Up` / `j`, `Down` | `view.up` / `view.down` |
 | `b`, `PageUp` / `Space`, `f`, `PageDown` | `view.page_up` / `view.page_down` |

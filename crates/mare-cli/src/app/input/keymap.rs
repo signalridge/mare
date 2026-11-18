@@ -1,8 +1,9 @@
-//! Key bindings: resolving a key in a layer (design note B1 §2.3). The stack is walked from the
-//! top, skipping bindings whose `when` doesn't hold; an action that declines (`run_action` →
-//! false) passes the key to the next binding, and when the stack runs out the layer's fallback
-//! gets it (the editor, or nothing in the transcript). Typing and unbound keys never reach Lua
-//! (SPEC §6.2): only a key bound to a Lua action calls into it.
+//! Key bindings: resolving a key along a context lookup chain (SPEC §6.6). The chain is walked
+//! in priority order, skipping bindings whose `when` doesn't hold; an action that declines
+//! (`run_action` → false) passes the key to the next binding, and when the chain runs out (or hits
+//! an unbound mask, or stops after `text` on an unmodified printable key) the focus's fallback gets
+//! it. Typing and unbound keys never reach Lua (SPEC §6.2): only a key bound to a Lua action calls
+//! into it.
 
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -22,16 +23,16 @@ thread_local! {
 }
 
 impl App {
-    /// Run `key`'s bindings in `layer`; false when none took it.
-    pub(in crate::app) fn run_bindings(&mut self, layer: Layer, key: &str) -> bool {
-        let stack = self.keymap.stack(layer, key);
-        if stack.is_empty() {
-            return false;
-        }
-        // the predicates are read only for a stack that has a condition
-        let state = if stack.iter().all(|e| e.when.always()) { 0 } else { self.key_state() };
-        let actions: Vec<String> = self.keymap.candidates(layer, key, state).map(str::to_owned).collect();
-        actions.iter().any(|a| self.run_action_on(a, Some((key, layer))))
+    /// Run `key`'s bindings along `chain`; false when none took it.
+    pub(in crate::app) fn run_bindings(&mut self, chain: &[&str], key: &str, printable: bool) -> bool {
+        let state = if self.keymap.chain_needs_state(chain, key) { self.key_state() } else { 0 };
+        let candidates: Vec<(String, String)> = self
+            .keymap
+            .chain_candidates(chain, key, state, printable)
+            .into_iter()
+            .map(|(c, a)| (c.to_string(), a.to_string()))
+            .collect();
+        candidates.iter().any(|(ctx, a)| self.run_action_on(a, Some((key, ctx))))
     }
 
     /// The `when` predicates that hold now, as bits (`mare_shared::bindings`).
@@ -46,7 +47,7 @@ impl App {
     /// An action that isn't a core one: a Lua action (`mare.keymap.action`, or a function bound
     /// with `set`) runs now; any other name is the event `key/<name>` for plugins (which can't
     /// decline). False when the Lua action declined.
-    pub(super) fn lua_action(&mut self, action: &str, key: Option<(&str, Layer)>) -> bool {
+    pub(super) fn lua_action(&mut self, action: &str, key: Option<(&str, &str)>) -> bool {
         match self.invoke_lua(action, key) {
             Ok(Some(taken)) => taken,
             // a function binding whose function is gone: the key is still taken
@@ -68,14 +69,14 @@ impl App {
     /// a no-op waker): what it returned decides the key, like a Neovim `expr` mapping or a DOM
     /// handler's `preventDefault`. An action still pending (it waits on a dialog or a timer) has
     /// taken the key, and the rest of it runs as a task, which polls it again with a real waker.
-    fn invoke_lua(&self, action: &str, key: Option<(&str, Layer)>) -> mlua::Result<Option<bool>> {
+    fn invoke_lua(&self, action: &str, key: Option<(&str, &str)>) -> mlua::Result<Option<bool>> {
         let lua = self.host.lua();
         let invoke: mlua::Function =
             lua.globals().get::<mlua::Table>("mare")?.get::<mlua::Table>("keymap")?.get("_invoke")?;
         let ev = lua.create_table()?;
-        if let Some((k, layer)) = key {
+        if let Some((k, context)) = key {
             ev.set("key", k)?;
-            ev.set("mode", layer.name())?;
+            ev.set("context", context)?;
         }
         let started = Instant::now();
         let mut call = Box::pin(invoke.call_async::<Option<bool>>((action, ev)));

@@ -82,7 +82,7 @@ end
 function M.groups()
 	local bound = { { "Ctrl+C", "interrupt / clear input · twice to exit (reserved)" } }
 	for _, k in ipairs(mare.keymap.list()) do
-		if k.mode == "editor" then
+		if k.context == "editor" then
 			bound[#bound + 1] = { M.pretty(k.key), k.desc or "" }
 		end
 	end

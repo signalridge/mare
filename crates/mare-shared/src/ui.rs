@@ -419,11 +419,16 @@ pub enum UiCmd {
         name: String,
         value: bool,
     },
-    /// `key`'s whole binding stack in `layer` (bottom first; empty unbinds it)
+    /// `key`'s whole binding stack in `context` (bottom first; empty unbinds it)
     SetBindings {
-        layer: crate::bindings::Layer,
+        context: String,
         key: String,
         entries: Vec<crate::bindings::Entry>,
+    },
+    /// Register (`Some(parent)`) or remove (`None`) a plugin keymap context.
+    SetContext {
+        name: String,
+        parent: Option<String>,
     },
     ThemeChanged,
     Print {

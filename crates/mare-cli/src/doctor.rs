@@ -363,7 +363,7 @@ fn check_key_conflicts(r: &mut Report, host: &Host) {
         .ui
         .keymap
         .read()
-        .map(|m| mare_shared::bindings::Layer::ALL.iter().flat_map(|&l| m.bindings(l)).collect())
+        .map(|m| m.bindable_contexts().into_iter().flat_map(|c| m.bindings(c)).collect())
         .unwrap_or_default();
     let mut table = mare_tui::keyconflict::builtin();
     if let Some(list) = host.kernel.config().get("key_conflicts").and_then(|v| v.as_array().cloned()) {

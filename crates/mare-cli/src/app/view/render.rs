@@ -21,7 +21,7 @@ impl App {
         if !background {
             return None;
         }
-        let key = *self.keymap.keys_for("background", Layer::Editor).first()?;
+        let key = *self.keymap.hint("background", &["editor", "text", "global"]).first()?;
         Some(if self.in_tmux && key == "ctrl+b" {
             "ctrl+b ctrl+b to run in background (tmux prefix)".into()
         } else {
@@ -403,15 +403,24 @@ impl App {
     }
 
     /// Which-key popup: continuations of the pending prefix (Yazi `which`).
-    fn which_key_box(&self, w: usize, theme: &Theme, set: frame::BorderSet) -> Option<(Vec<Line>, usize)> {
+    pub(in crate::app) fn which_key_box(
+        &self,
+        w: usize,
+        theme: &Theme,
+        set: frame::BorderSet,
+    ) -> Option<(Vec<Line>, usize)> {
         if self.modal.is_some() {
             return None;
         }
-        let p = self.pending_prefix.as_ref()?;
+        let (p, focus) = self.pending_prefix.as_ref()?;
+        let chain: Vec<&str> = match focus {
+            KeyFocus::Editor => self.editor_chain(self.select.active()),
+            KeyFocus::Transcript => self.transcript_chain(),
+        };
         let prefix = format!("{p} ");
         let next: Vec<(String, String)> = self
             .keymap
-            .bindings(Layer::Editor)
+            .bindings_in_chain(&chain)
             .into_iter()
             .filter_map(|(k, a)| k.strip_prefix(&prefix).map(|rest| (rest.to_string(), a)))
             .collect();

@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use mlua::{Lua, LuaSerdeExt, Table, Value};
 
-use mare_shared::bindings::{Entry, Layer, When};
+use mare_shared::bindings::{CORE_ACTIONS, Entry, When};
 use mare_shared::style::Color;
 
 use super::{UiCmd, UiShared, style_from};
@@ -207,12 +207,13 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
     ui.set("styles", lua.create_function(move |_, ()| Ok(s.theme.read().unwrap().names()))?)?;
     let s = sh!();
     ui.set("normalize_key", lua.create_function(move |_, k: String| Ok(s.normalize_key(&k)))?)?;
-    // _keymap_check(mode, key, when) -> all, none | nil, error — validates a binding before
-    // mare.keymap.set stacks it: a known mode, known predicates, no sequence outside the editor
+    // _keymap_check(context, key, when, action?) -> all, none | nil, error — validates a binding
+    // before mare.keymap.set stacks it: bindable context, allowed sequences, core action support,
+    // known predicates.
     let s = sh!();
     ui.set(
         "_keymap_check",
-        lua.create_function(move |_, (mode, key, when): (String, String, Value)| {
+        lua.create_function(move |_, (context, key, when, action): (String, String, Value, Option<String>)| {
             let check = || -> Result<When, String> {
                 for token in key.split_whitespace() {
                     let normalized = s.normalize_key(token);
@@ -223,10 +224,7 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
                         ));
                     }
                 }
-                let layer = Layer::parse(&mode)?;
-                if layer != Layer::Editor && key.contains(' ') {
-                    return Err(format!("key sequences work in the \"editor\" mode only, not \"{mode}\""));
-                }
+                s.keymap.read().unwrap().check_binding_target(&context, &key, action.as_deref())?;
                 let names: Vec<String> = match &when {
                     Value::Nil => vec![],
                     Value::String(s) => vec![s.to_string_lossy()],
@@ -243,13 +241,56 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
             })
         })?,
     )?;
-    // _set_bindings(layer, key, entries) — preset/keymap.lua sends a key's whole stack in one
-    // layer after every change (bottom first, `{action, seq, all, none}` each; empty unbinds it)
+    // _keymap_context(name, parent?) — registers a plugin subcontext (`parent` string) or removes
+    // it and its descendants (`parent` nil, returning the removed context names).
+    let s = sh!();
+    ui.set(
+        "_keymap_context",
+        lua.create_function(move |lua, (name, parent): (String, Option<String>)| match parent {
+            Some(p) => {
+                s.keymap.write().unwrap().register_context(name.clone(), p.clone()).map_err(mlua::Error::runtime)?;
+                s.send(UiCmd::SetContext { name, parent: Some(p) });
+                Ok(Value::Nil)
+            }
+            None => {
+                let removed = s.keymap.write().unwrap().remove_context(&name);
+                if !removed.is_empty() {
+                    s.send(UiCmd::SetContext { name, parent: None });
+                }
+                lua.to_value(&removed)
+            }
+        })?,
+    )?;
+    // _keymap_contexts() -> { name, ... } of every currently bindable context.
+    let s = sh!();
+    ui.set(
+        "_keymap_contexts",
+        lua.create_function(move |_, ()| {
+            Ok(s.keymap.read().unwrap().bindable_contexts().into_iter().map(str::to_owned).collect::<Vec<_>>())
+        })?,
+    )?;
+    // _core_actions() -> { { name, desc, contexts }, ... } from the core action registry.
+    ui.set(
+        "_core_actions",
+        lua.create_function(move |lua, ()| {
+            let out = lua.create_table()?;
+            for (i, a) in CORE_ACTIONS.iter().enumerate() {
+                let row = lua.create_table()?;
+                row.set("name", a.name)?;
+                row.set("desc", a.desc)?;
+                row.set("contexts", a.contexts.to_vec())?;
+                out.set(i + 1, row)?;
+            }
+            Ok(out)
+        })?,
+    )?;
+    // _set_bindings(context, key, entries) — preset/keymap.lua sends a key's whole stack in one
+    // context after every change (bottom first, `{action, rank, seq, all, none}` each; empty unbinds)
     let s = sh!();
     ui.set(
         "_set_bindings",
-        lua.create_function(move |_, (layer, key, list): (String, String, Table)| {
-            let layer = Layer::parse(&layer).map_err(mlua::Error::runtime)?;
+        lua.create_function(move |_, (context, key, list): (String, String, Table)| {
+            s.keymap.read().unwrap().check_bindable(&context).map_err(mlua::Error::runtime)?;
             let mut entries = vec![];
             for e in list.sequence_values::<Table>() {
                 let e = e?;
@@ -266,27 +307,30 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
                     seq: e.get::<Option<u64>>("seq")?.unwrap_or(0),
                 });
             }
-            s.keymap.write().unwrap().set(layer, key.clone(), entries.clone());
-            s.send(UiCmd::SetBindings { layer, key, entries });
+            if s.keymap.write().unwrap().set(&context, key.clone(), entries.clone()) {
+                s.send(UiCmd::SetBindings { context, key, entries });
+            }
             Ok(())
         })?,
     )?;
-    // Use the same shadowing rules for Lua hints and the TUI.
+    // Use the same lookup-chain and rank rules for Lua hints and the TUI.
     let s = sh!();
     ui.set(
-        "_keys_for",
-        lua.create_function(move |_, (action, layer): (String, String)| {
-            let layer = Layer::parse(&layer).map_err(mlua::Error::runtime)?;
+        "_hint",
+        lua.create_function(move |_, (action, context): (String, String)| {
             let keymap = s.keymap.read().unwrap();
-            Ok(keymap.keys_for(&action, layer).into_iter().map(str::to_owned).collect::<Vec<_>>())
+            let chain = keymap.chain_for(&context).map_err(mlua::Error::runtime)?;
+            Ok(keymap.hint(&action, &chain).into_iter().map(str::to_owned).collect::<Vec<_>>())
         })?,
     )?;
-    // keymap() -> { key = action } of the input (the topmost binding of each key)
+    // keymap() -> { key = action } of the input (the effective binding of each key in editor)
     let s = sh!();
     ui.set(
         "keymap",
         lua.create_function(move |_, ()| {
-            Ok(s.keymap.read().unwrap().bindings(Layer::Editor).into_iter().collect::<HashMap<_, _>>())
+            let keymap = s.keymap.read().unwrap();
+            let chain = keymap.chain_for("editor").map_err(mlua::Error::runtime)?;
+            Ok(keymap.bindings_in_chain(&chain).into_iter().collect::<HashMap<_, _>>())
         })?,
     )?;
     // theme({slot = "#rrggbb", ...}) — merge colors into the theme

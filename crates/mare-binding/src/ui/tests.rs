@@ -221,11 +221,24 @@ fn chrome_theme_styles_spinner_editor_keymap_and_syntax_theme() {
         assert(type(e3) == "string")
         local _, _, e4 = ui._keymap_check("editor", "x", 123)
         assert(type(e4) == "string")
+        local _, _, e5 = ui._keymap_check("transcript", "x", nil, "steer")
+        assert(type(e5) == "string" and e5:find("not available", 1, true) ~= nil)
+        local _, _, e6 = ui._keymap_check("global", "g g", nil)
+        assert(type(e6) == "string")
+
+        ui._keymap_context("editor.custom", "editor")
+        local ok_ctx = false
+        for _, c in ipairs(ui._keymap_contexts()) do
+            if c == "editor.custom" then ok_ctx = true end
+        end
+        assert(ok_ctx)
+        assert(#ui._core_actions() >= 29)
+        ui._keymap_context("editor.custom", nil)
 
         ui._set_bindings("editor", "C-k", {
-            { action = "delete_line", seq = 1, all = 0, none = 0, lua = false },
+            { action = "delete_line", rank = 1, seq = 1, all = 0, none = 0, lua = false },
         })
-        assert(#ui._keys_for("delete_line", "editor") >= 1)
+        assert(#ui._hint("delete_line", "editor") >= 1)
         assert(ui.keymap()["C-k"] == "delete_line")
 
         ui.theme(nil)

@@ -1,10 +1,10 @@
 # 键位映射
 
-用 mare.keymap 绑定和移除按键：按键写法、模式和条件、keys 简写、Lua 动作以及默认键位。
+用 mare.keymap 绑定和移除按键：按键写法、上下文和条件、keys 简写、Lua 动作以及默认键位。
 
 ## 绑定按键
 
-`mare.keymap.set(mode, key, action, opts)` 在 `mode` 中把 `key` 绑定到一个动作。动作可以是内置动作的名称、Lua 动作的名称，或一个 Lua 函数。
+`mare.keymap.set(context, key, action, opts)` 在 `context` 中把 `key` 绑定到一个动作。动作可以是内置动作的名称、Lua 动作的名称，或一个 Lua 函数。
 
 ```lua
 -- ~/.config/mare/init.lua
@@ -20,12 +20,12 @@ end, { desc = "say hello" })
 | 字段 | 含义 |
 |---|---|
 | `desc` | 显示在 `/hotkeys` 和 `?` 帮助中的文本。 |
-| `unique` | 为 `true` 时，如果该按键在该模式中已被绑定，则抛出错误。解绑（`false`）时忽略此项。 |
+| `unique` | 为 `true` 时，如果该按键在该上下文中已被绑定，则抛出错误。解绑（`false`）时忽略此项。 |
 | `when` | 一个谓词或谓词列表。只有全部成立时，这个绑定才会接管按键。解绑（`false`）不能带条件。 |
 
 `set` 返回一个句柄。`handle:remove()` 撤销该绑定。
 
-绑定按键叠放：插件绑定低于用户 `init.lua` 的绑定，用户绑定又低于项目 `.mare/init.lua` 的绑定，与加载顺序无关。同一层中，适用的最新绑定接管按键。移除它会让下面的那个恢复，编辑器自身的处理位于最底层。
+绑定按键叠放：插件绑定低于用户 `init.lua` 的绑定，用户绑定又低于项目 `.mare/init.lua` 的绑定，与加载顺序无关。同一层中，绑定按登记顺序排列（查找从栈顶向下尝试匹配）。移除它会让下面的那个恢复，编辑器自身的处理位于最底层。
 
 ## 按键写法
 
@@ -40,7 +40,7 @@ end, { desc = "say hello" })
 
 修饰键：`ctrl`（`c`、`control`）、`alt`（`m`、`meta`、`opt`、`option`）、`shift`（`s`）、`super`（`cmd`、`command`、`win`）。具名按键：`esc`、`enter`（`return`、`cr`）、`tab`、`backspace`（`bs`）、`delete`（`del`）、`insert`、`up`、`down`、`left`、`right`、`home`、`end`、`pageup`（`pgup`）、`pagedown`（`pgdn`）、`space`、`f1` 到 `f12`。单个字符就是它本身。
 
-按键序列是一个字符串里的多个按键：`"<C-x>g"`、`"<C-x> g"` 和 `"ctrl+x g"` 是一样的。按下第一个键后，mare 会显示后续可按的键。序列只在 `editor` 模式下有效。
+按键序列是一个字符串里的多个按键：`"<C-x>g"`、`"<C-x> g"` 和 `"ctrl+x g"` 是一样的。按下第一个键后，mare 会显示后续可按的键。序列在 `editor`、`transcript` 及其子上下文中有效。
 
 ```lua
 mare.keymap.set("editor", "<C-x>t", "transcript", { desc = "transcript (chord)" })
@@ -48,14 +48,22 @@ mare.keymap.set("editor", "<C-x>t", "transcript", { desc = "transcript (chord)" 
 
 哪些按键能到达 mare，取决于你的终端。`mare doctor` 会说明已知的冲突，例如 Windows Terminal 中的 Alt+Enter；[选项](options.md)中的 `key_conflicts` 和 `terminal_caps` 选项可以扩展 mare 已知的信息。
 
-## 模式
+## 上下文
 
-| 模式 | 适用范围 |
-|---|---|
-| `editor` | 提示词输入框。 |
-| `transcript` | 对话记录浮层（`Ctrl+T`）以及插件打开的视图，例如子智能体的视图。 |
+按键按焦点和状态决定的查找链解析：
 
-`mode` 也可以是列表：`mare.keymap.set({ "editor", "transcript" }, "<F2>", "redraw")`。其他任何模式名都是错误。对话框的名称（`select`、`confirm`、`input`、`help`、`info`）是保留的，不能被绑定。
+| 上下文 | 查找顺序 | 适用范围 |
+|---|---|---|
+| `global` | `global` | `editor` 和 `transcript` 共用的非模态兜底上下文。 |
+| `text` | `text` | 文本输入框（`editor`）共用的行编辑上下文。 |
+| `editor` | `editor` → `text` → `global` | 提示词输入框。 |
+| `editor.completion`、`editor.queue`、`editor.history`、`editor.selection` | 子上下文 → `editor` → `text` → `global` | 分别在补全弹窗打开、队列选择/编辑、浏览历史或鼠标选区激活时生效。 |
+| `transcript` | `transcript` → `global` | 对话记录浮层（`Ctrl+T`）以及插件打开的视图，例如子智能体的视图。 |
+| `transcript.search` | `transcript.search` → `transcript` → `global` | 在记录视图中输入 `/` 搜索词时生效（可打印字符先追加进搜索词，再查 `transcript` 和 `global`）。 |
+
+可打印字符规则：当查找链包含 `text` 且按键是不带 `Ctrl`/`Alt` 的可打印字符时，查找在 `text` 之后停止，这样 `global` 里的绑定不会抢走打字输入。
+
+`context` 也可以是列表：`mare.keymap.set({ "editor", "transcript" }, "<F2>", "redraw")`。插件可以用 `mare.keymap.context(name, { parent })` 声明子上下文（`name` 为 `parent .. "." .. seg`，其中 `seg` 匹配 `^[a-z][a-z0-9_-]*$`）；`handle:remove()` 会连同后代子上下文及其绑定一起删除。任何未知的上下文名都是错误。模态对话框上下文（`select`、`select.search`、`confirm`、`input`、`help`、`info`）暂未开放绑定。
 
 ## 保留键
 
@@ -64,8 +72,8 @@ mare.keymap.set("editor", "<C-x>t", "transcript", { desc = "transcript (chord)" 
 | 焦点 | 作用 |
 |---|---|
 | 模态框 | 关闭并返回原因 `interrupted`；Esc 等普通取消返回 `cancelled`。 |
-| 对话记录或插件视图 | 取消正在输入的搜索；否则关闭视图。 |
 | 等待中的前缀或补全 | 取消前缀或关闭补全菜单。 |
+| 对话记录或插件视图 | 取消正在输入的搜索；否则关闭视图。 |
 | 输入框 | 复制选区、清除草稿、中断工作，或在第二次按下时退出。 |
 
 ## 条件
@@ -89,9 +97,9 @@ mare.keymap.set("editor", "?", "keymap-help", { when = { "editor_empty", "!compl
 
 ## 动作
 
-字符串动作按以下顺序查找：先是核心动作，然后是具名的 Lua 动作。两者都不是的字符串会触发一个 `key/<name>` 事件，插件可以监听它；`background` 就是这样到达 tools 插件的。
+字符串动作按以下顺序查找：先是核心动作，然后是具名的 Lua 动作。两者都不是的字符串会触发一个 `key/<name>` 事件，插件可以监听它；`background` 就是这样到达 tools 插件的。核心动作声明了自己支持的上下文；把核心动作绑定到不支持的上下文属于错误。`mare.keymap.actions()` 列出已登记的核心和 Lua 动作。
 
-`editor` 模式下的核心动作：
+`editor` 上下文下的核心动作：
 
 | 动作 | 作用 |
 |---|---|
@@ -113,7 +121,7 @@ mare.keymap.set("editor", "?", "keymap-help", { when = { "editor_empty", "!compl
 | `keymap-help` | 打开所有绑定的可搜索列表。 |
 | `background` | 把正在运行的命令移到后台。 |
 
-在 `transcript` 模式下，动作有 `view.close`、`view.back`、`view.up`、`view.down`、`view.page_up`、`view.page_down`、`view.top`、`view.bottom`、`view.search`、`view.copy`、`view.next_match` 和 `view.prev_match`。
+在 `transcript` 上下文下，动作有 `view.close`、`view.back`、`view.up`、`view.down`、`view.page_up`、`view.page_down`、`view.top`、`view.bottom`、`view.search`、`view.copy`、`view.next_match` 和 `view.prev_match`。
 
 插件会添加更多动作。内置的 `copy` 插件定义了没有默认按键的 `copy.last`；`agents` 插件定义了 `agents`、`agents.back`、`agents.prev` 和 `agents.next`。
 
@@ -123,11 +131,11 @@ mare.keymap.set("editor", "<M-c>", "copy.last", { desc = "copy the last response
 
 ### Lua 动作
 
-`mare.keymap.action(name, fn, opts)` 注册一个具名动作，这样用户可以按名称重新绑定它，提示也能找到它的按键。`fn(ev)` 接收 `{ key, mode }`。它会立即运行，直到第一次 yield 为止，所以请在等待任何东西之前做出决定。恰好返回 `false` 表示放弃：按键继续传给下面的绑定，然后传给编辑器。其他任何结果都会接管按键。
+`mare.keymap.action(name, fn, opts)` 注册一个具名动作，这样用户可以按名称重新绑定它，提示也能找到它的按键。`fn(ev)` 接收 `{ key, context }`。它会立即运行，直到第一次 yield 为止，所以请在等待任何东西之前做出决定。恰好返回 `false` 表示放弃：按键继续传给下面的绑定和查找链，然后传给编辑器。其他任何结果都会接管按键。
 
 ```lua
 mare.keymap.action("greet", function(ev)
-  if ev.mode ~= "editor" then return false end   -- decline: the key falls through
+  if ev.context ~= "editor" then return false end   -- decline: the key falls through
   ui.notify("pressed " .. ev.key)
 end, { desc = "show the key that ran this action" })
 
@@ -149,17 +157,19 @@ mare.setup {
 }
 ```
 
-用两种写法（`"<C-o>"` 和 `"ctrl+o"`）为同一个按键写下不同动作属于错误，两者都不会被绑定。需要 `editor` 以外的模式、`when` 或函数时，请使用 `mare.keymap.set`。
+用两种写法（`"<C-o>"` 和 `"ctrl+o"`）为同一个按键写下不同动作属于错误，两者都不会被绑定。需要 `editor` 以外的上下文、`when` 或函数时，请使用 `mare.keymap.set`。
 
 ## 移除和查看绑定
 
 | 调用 | 作用 |
 |---|---|
-| `mare.keymap.set(mode, key, false)` | 屏蔽此模式下该按键在调用者所在层及以下的绑定；移除返回的句柄可解除屏蔽。 |
-| `mare.keymap.del(mode, key)` | 只移除调用者所在层中 `mode` 下 `key` 的最新绑定。下面的那个会恢复。 |
+| `mare.keymap.set(context, key, false)` | 屏蔽此上下文中该按键在调用者所在层及查找链后续上下文里的绑定；移除返回的句柄可解除屏蔽。 |
+| `mare.keymap.del(context, key)` | 只移除调用者所在层中 `context` 下 `key` 的最新绑定。下面的那个会恢复。 |
+| `mare.keymap.context(name, { parent })` | 在 `parent` 下声明插件子上下文；`handle:remove()` 删除它、其后代以及里面的绑定。 |
 | `mare.keymap.remove(handle)` | 移除某次 `set` 调用返回的绑定。 |
-| `mare.keymap.list()` | 每个模式中未被屏蔽的按键的最上层绑定，形如 `{ key, mode, desc, action, when }`。 |
-| `mare.keymap.keys_for(action, mode)` | 运行某个动作的按键，最新的在前。 |
+| `mare.keymap.list()` | 每个上下文中未被屏蔽的按键的最上层绑定，形如 `{ key, context, desc, action, when }`。 |
+| `mare.keymap.hint(action, context)` | 当焦点在 `context` 时能触发 `action` 的按键（项目 > 用户 > 运行时，层内按登记先后）。 |
+| `mare.keymap.actions()` | 已登记的核心与 Lua 动作列表（`{ name, desc, contexts, core }`）。 |
 
 ```lua
 mare.keymap.set("editor", "<C-z>", false) -- disable suspend
@@ -173,7 +183,7 @@ mare.keymap.set("editor", "<C-z>", false) -- disable suspend
 
 核心动作的默认键由内置插件 `keymap-default` 登记。`mare.plugin("keymap-default", { enabled = false })` 会关闭这整套默认键；其他插件登记的按键不受影响，保留键 `Ctrl+C` 照常可用。
 
-编辑器模式：
+编辑器上下文：
 
 | 按键 | 动作 |
 |---|---|
@@ -205,11 +215,11 @@ mare.plugin("review", { key = "<C-y>" })
 mare.plugin("agents", { keys = { open = "<M-a>" } })
 ```
 
-对话记录模式：
+对话记录上下文：
 
 | 按键 | 动作 |
 |---|---|
-| `q`、`Ctrl+T` | `view.close` |
+| `Ctrl+T`、`q` | `view.close` |
 | `Esc` | `view.back`（先清除搜索） |
 | `k`、`Up` / `j`、`Down` | `view.up` / `view.down` |
 | `b`、`PageUp` / `Space`、`f`、`PageDown` | `view.page_up` / `view.page_down` |

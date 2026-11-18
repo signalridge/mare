@@ -1,10 +1,10 @@
 # キーバインド
 
-mare.keymap でキーを割り当て、削除します。キー表記、モードと条件、keys の省略記法、Lua アクション、既定のバインドを扱います。
+mare.keymap でキーを割り当て、削除します。キー表記、コンテキストと条件、keys の省略記法、Lua アクション、既定のバインドを扱います。
 
 ## キーを割り当てる
 
-`mare.keymap.set(mode, key, action, opts)` は、`mode` の中の `key` をアクションに割り当てます。アクションは、組み込みアクションの名前、Lua アクションの名前、または Lua 関数です。
+`mare.keymap.set(context, key, action, opts)` は、`context` の中の `key` をアクションに割り当てます。アクションは、組み込みアクションの名前、Lua アクションの名前、または Lua 関数です。
 
 ```lua
 -- ~/.config/mare/init.lua
@@ -20,12 +20,12 @@ end, { desc = "say hello" })
 | フィールド | 意味 |
 |---|---|
 | `desc` | `/hotkeys` と `?` のヘルプに表示されるテキスト。 |
-| `unique` | `true` のとき、そのモードでキーがすでに割り当てられていればエラーにします。無効化（`false`）では無視されます。 |
+| `unique` | `true` のとき、そのコンテキストでキーがすでに割り当てられていればエラーにします。無効化（`false`）では無視されます。 |
 | `when` | 述語、または述語のリスト。すべてが成り立つ間だけ、バインドがキーを受け取ります。無効化（`false`）には条件を付けられません。 |
 
 `set` はハンドルを返します。`handle:remove()` で、そのバインドを取り消せます。
 
-バインドはキーごとに積み重なります。読み込み順に関係なく、プラグインのバインドよりユーザーの `init.lua` が、さらにプロジェクトの `.mare/init.lua` が優先されます。同じレイヤーでは適用できる最も新しいバインドがキーを受け取ります。削除すると下のバインドが戻り、一番下にはエディター自身の処理があります。
+バインドはキーごとに積み重なります。読み込み順に関係なく、プラグインのバインドよりユーザーの `init.lua` が、さらにプロジェクトの `.mare/init.lua` が優先されます。同じレイヤーでは登録順を保ち、参照時は上から順に一致を試します。削除すると下のバインドが戻り、一番下にはエディター自身の処理があります。
 
 ## キー表記
 
@@ -40,7 +40,7 @@ end, { desc = "say hello" })
 
 修飾キー: `ctrl` (`c`、`control`)、`alt` (`m`、`meta`、`opt`、`option`)、`shift` (`s`)、`super` (`cmd`、`command`、`win`)。名前付きのキー: `esc`、`enter` (`return`、`cr`)、`tab`、`backspace` (`bs`)、`delete` (`del`)、`insert`、`up`、`down`、`left`、`right`、`home`、`end`、`pageup` (`pgup`)、`pagedown` (`pgdn`)、`space`、`f1` から `f12`。1 文字はそのまま、その文字を表します。
 
-キーシーケンスは、1 つの文字列に複数のキーを並べたものです。`"<C-x>g"`、`"<C-x> g"`、`"ctrl+x g"` は同じです。最初のキーを押すと、mare は続きの候補を表示します。シーケンスは `editor` モードでのみ使えます。
+キーシーケンスは、1 つの文字列に複数のキーを並べたものです。`"<C-x>g"`、`"<C-x> g"`、`"ctrl+x g"` は同じです。最初のキーを押すと、mare は続きの候補を表示します。シーケンスは `editor`、`transcript` とそのサブコンテキストで使えます。
 
 ```lua
 mare.keymap.set("editor", "<C-x>t", "transcript", { desc = "transcript (chord)" })
@@ -48,14 +48,22 @@ mare.keymap.set("editor", "<C-x>t", "transcript", { desc = "transcript (chord)" 
 
 どのキーが mare に届くかは、そもそもターミナルによって異なります。`mare doctor` は Windows Terminal での Alt+Enter のような既知の競合を説明します。また、[オプション](options.md) の `key_conflicts` と `terminal_caps` オプションで、mare が把握している内容を拡張できます。
 
-## モード
+## コンテキスト
 
-| モード | 適用される場所 |
-|---|---|
-| `editor` | プロンプトの入力欄。 |
-| `transcript` | トランスクリプトのオーバーレイ (`Ctrl+T`) と、サブエージェントのビューのようにプラグインが開くビュー。 |
+キーは、フォーカスと状態によって決まる検索チェーンに沿って解決されます。
 
-`mode` はリストでも構いません: `mare.keymap.set({ "editor", "transcript" }, "<F2>", "redraw")`。それ以外のモード名はエラーです。ダイアログの名前 (`select`、`confirm`、`input`、`help`、`info`) は予約されており、割り当てられません。
+| コンテキスト | 検索チェーン | 適用される場所 |
+|---|---|---|
+| `global` | `global` | `editor` と `transcript` が共有する非モーダルのフォールバック。 |
+| `text` | `text` | テキスト入力欄 (`editor`) が共有する行編集コンテキスト。 |
+| `editor` | `editor` → `text` → `global` | プロンプトの入力欄。 |
+| `editor.completion`、`editor.queue`、`editor.history`、`editor.selection` | サブコンテキスト → `editor` → `text` → `global` | 補完メニュー表示中、キュー選択・編集中、履歴閲覧中、マウス選択中に有効。 |
+| `transcript` | `transcript` → `global` | トランスクリプトのオーバーレイ (`Ctrl+T`) と、サブエージェントのビューのようにプラグインが開くビュー。 |
+| `transcript.search` | `transcript.search` → `transcript` → `global` | トランスクリプトで `/` 検索を入力中に有効 (印字可能文字は `transcript` や `global` より先に検索語へ追加されます)。 |
+
+印字可能文字のルール: チェーンに `text` が含まれ、`Ctrl` / `Alt` を伴わない印字可能文字が押された場合、検索は `text` の後で止まります (`global` のバインドに入力を奪われません)。
+
+`context` はリストでも構いません: `mare.keymap.set({ "editor", "transcript" }, "<F2>", "redraw")`。プラグインは `mare.keymap.context(name, { parent })` でサブコンテキストを宣言できます (`name` は `parent .. "." .. seg`、`seg` は `^[a-z][a-z0-9_-]*$` に一致)。`handle:remove()` でそのコンテキスト、子孫、バインドをすべて削除します。未知のコンテキスト名はエラーです。ダイアログの名前 (`select`、`select.search`、`confirm`、`input`、`help`、`info`) は予約されており、まだ割り当てられません。
 
 ## 予約キー
 
@@ -64,8 +72,8 @@ mare.keymap.set("editor", "<C-x>t", "transcript", { desc = "transcript (chord)" 
 | フォーカス | 動作 |
 |---|---|
 | モーダル | 閉じて理由 `interrupted` を返します。Esc などの通常のキャンセルは `cancelled` です。 |
-| トランスクリプトまたはプラグインビュー | 入力中の検索を取り消し、それ以外ではビューを閉じます。 |
 | 待機中のプレフィックスまたは補完 | プレフィックスを取り消すか、補完メニューを閉じます。 |
+| トランスクリプトまたはプラグインビュー | 入力中の検索を取り消し、それ以外ではビューを閉じます。 |
 | 入力欄 | 選択範囲のコピー、下書きの消去、作業の中断、または 2 回目の押下で終了します。 |
 
 ## 条件
@@ -89,9 +97,9 @@ mare.keymap.set("editor", "?", "keymap-help", { when = { "editor_empty", "!compl
 
 ## アクション
 
-文字列のアクションは、コアアクション、次に名前付きの Lua アクションの順で検索されます。どちらでもない文字列は `key/<name>` イベントを発行し、プラグインがそれをリッスンできます。`background` が tools プラグインに届くのは、この仕組みによります。
+文字列のアクションは、コアアクション、次に名前付きの Lua アクションの順で検索されます。どちらでもない文字列は `key/<name>` イベントを発行し、プラグインがそれをリッスンできます。`background` が tools プラグインに届くのは、この仕組みによります。コアアクションは対応コンテキストを持ち、対応外のコンテキストへの割り当てはエラーになります。`mare.keymap.actions()` で登録済みアクション一覧を取得できます。
 
-`editor` モードのコアアクション:
+`editor` コンテキストのコアアクション:
 
 | アクション | 動作 |
 |---|---|
@@ -113,7 +121,7 @@ mare.keymap.set("editor", "?", "keymap-help", { when = { "editor_empty", "!compl
 | `keymap-help` | すべてのバインドを検索できる一覧を開きます。 |
 | `background` | 実行中のコマンドをバックグラウンドに移します。 |
 
-`transcript` モードのアクションは、`view.close`、`view.back`、`view.up`、`view.down`、`view.page_up`、`view.page_down`、`view.top`、`view.bottom`、`view.search`、`view.copy`、`view.next_match`、`view.prev_match` です。
+`transcript` コンテキストのアクションは、`view.close`、`view.back`、`view.up`、`view.down`、`view.page_up`、`view.page_down`、`view.top`、`view.bottom`、`view.search`、`view.copy`、`view.next_match`、`view.prev_match` です。
 
 プラグインはさらにアクションを追加します。組み込みの `copy` プラグインは、既定のキーを持たない `copy.last` を定義します。`agents` プラグインは `agents`、`agents.back`、`agents.prev`、`agents.next` を定義します。
 
@@ -123,11 +131,11 @@ mare.keymap.set("editor", "<M-c>", "copy.last", { desc = "copy the last response
 
 ### Lua アクション
 
-`mare.keymap.action(name, fn, opts)` は名前付きのアクションを登録します。これにより、ユーザーは名前で再割り当てでき、ヒントもそのキーを見つけられます。`fn(ev)` は `{ key, mode }` を受け取ります。最初の yield まで即座に実行されるため、何かを待つ前に判断してください。ちょうど `false` を返すと辞退となり、キーは下にあるバインドへ、次にエディターへと渡ります。それ以外の結果は、キーを受け取ったことになります。
+`mare.keymap.action(name, fn, opts)` は名前付きのアクションを登録します。これにより、ユーザーは名前で再割り当てでき、ヒントもそのキーを見つけられます。`fn(ev)` は `{ key, context }` を受け取ります。最初の yield まで即座に実行されるため、何かを待つ前に判断してください。ちょうど `false` を返すと辞退となり、キーは下にあるバインドと検索チェーンへ、次にエディターへと渡ります。それ以外の結果は、キーを受け取ったことになります。
 
 ```lua
 mare.keymap.action("greet", function(ev)
-  if ev.mode ~= "editor" then return false end   -- decline: the key falls through
+  if ev.context ~= "editor" then return false end   -- decline: the key falls through
   ui.notify("pressed " .. ev.key)
 end, { desc = "show the key that ran this action" })
 
@@ -149,17 +157,19 @@ mare.setup {
 }
 ```
 
-1 つのキーを、異なるアクションで 2 通りに書く (`"<C-o>"` と `"ctrl+o"`) とエラーになり、どちらも割り当てられません。`editor` 以外のモード、`when`、関数が必要な場合は `mare.keymap.set` を使ってください。
+1 つのキーを、異なるアクションで 2 通りに書く (`"<C-o>"` と `"ctrl+o"`) とエラーになり、どちらも割り当てられません。`editor` 以外のコンテキスト、`when`、関数が必要な場合は `mare.keymap.set` を使ってください。
 
 ## バインドの削除と確認
 
 | 呼び出し | 動作 |
 |---|---|
-| `mare.keymap.set(mode, key, false)` | 呼び出し元のレイヤー以下にある、このモードのキーのバインドを無効にします。返されたハンドルを削除すると解除されます。 |
-| `mare.keymap.del(mode, key)` | 呼び出し元のレイヤーにある `mode` 内の `key` の最も新しいバインドだけを削除します。下にあったものが戻ります。 |
+| `mare.keymap.set(context, key, false)` | 呼び出し元のレイヤー以下とチェーン後続コンテキストにある、このコンテキストのキーのバインドを無効にします。返されたハンドルを削除すると解除されます。 |
+| `mare.keymap.del(context, key)` | 呼び出し元のレイヤーにある `context` 内の `key` の最も新しいバインドだけを削除します。下にあったものが戻ります。 |
+| `mare.keymap.context(name, { parent })` | `parent` の下にプラグイン用サブコンテキストを宣言します。`handle:remove()` で子孫とバインドごと削除します。 |
 | `mare.keymap.remove(handle)` | `set` の呼び出しが返したバインドを削除します。 |
-| `mare.keymap.list()` | 各モードの無効化されていないキーの最上位のバインドを `{ key, mode, desc, action, when }` として返します。 |
-| `mare.keymap.keys_for(action, mode)` | アクションを実行するキーを、新しい順に返します。 |
+| `mare.keymap.list()` | 各コンテキストの無効化されていないキーの最上位のバインドを `{ key, context, desc, action, when }` として返します。 |
+| `mare.keymap.hint(action, context)` | `context` がフォーカスのとき `action` を起動できるキーを返します (project > user > runtime、同層内は登録順)。 |
+| `mare.keymap.actions()` | 登録済みのコアアクションと Lua アクション (`{ name, desc, contexts, core }`)。 |
 
 ```lua
 mare.keymap.set("editor", "<C-z>", false) -- disable suspend
@@ -173,7 +183,7 @@ mare.keymap.set("editor", "<C-z>", false) -- disable suspend
 
 コアアクションの既定キーは組み込みプラグイン `keymap-default` が登録します。`mare.plugin("keymap-default", { enabled = false })` でこの既定キーをすべて無効にできます。他のプラグインが登録したキーは変わらず、予約キー `Ctrl+C` もそのまま使えます。
 
-エディターモード:
+エディターコンテキスト:
 
 | キー | アクション |
 |---|---|
@@ -205,11 +215,11 @@ mare.plugin("review", { key = "<C-y>" })
 mare.plugin("agents", { keys = { open = "<M-a>" } })
 ```
 
-トランスクリプトモード:
+トランスクリプトコンテキスト:
 
 | キー | アクション |
 |---|---|
-| `q`、`Ctrl+T` | `view.close` |
+| `Ctrl+T`、`q` | `view.close` |
 | `Esc` | `view.back` (先に検索を解除) |
 | `k`、`Up` / `j`、`Down` | `view.up` / `view.down` |
 | `b`、`PageUp` / `Space`、`f`、`PageDown` | `view.page_up` / `view.page_down` |

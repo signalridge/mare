@@ -7,6 +7,19 @@ pub fn is_ctrl_c(ev: &KeyEvent) -> bool {
     ev.code == KeyCode::Char('c') && ev.modifiers.contains(Modifiers::CONTROL) && !ev.modifiers.contains(Modifiers::ALT)
 }
 
+/// Printable character without Control or Alt modifiers (Shift is allowed).
+pub fn printable_char(ev: &KeyEvent) -> Option<char> {
+    match ev.code {
+        KeyCode::Char(c) if !ev.modifiers.intersects(Modifiers::CONTROL | Modifiers::ALT) => Some(c),
+        _ => None,
+    }
+}
+
+/// Whether `ev` is an unmodified (no Ctrl/Alt) printable character key.
+pub fn is_printable_unmodified(ev: &KeyEvent) -> bool {
+    printable_char(ev).is_some()
+}
+
 /// Event used when the reserved key is invoked from the key menu.
 pub fn ctrl_c_event() -> KeyEvent {
     KeyEvent::new(KeyCode::Char('c'), Modifiers::CONTROL)

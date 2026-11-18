@@ -2,37 +2,53 @@
 -- LuaLS definitions: key bindings (entry: types/mare.lua)
 
 ---@alias mare.KeyAction "interrupt"|"transcript"|"quit-if-empty"|"quit"|"redraw"|"suspend"|"steer"|"history-search"|"external-editor"|"paste-image"|"follow-up"|"complete"|"newline"|string|fun()|false
---- A layer: "editor" (the input) or "transcript" (Ctrl+T and plugin views). Any other name is an
---- error; the dialog names ("select", "confirm", "input", "help", "info") are reserved.
----@alias mare.KeyMode "editor"|"transcript"
+--- A keymap context: "global", "text", "editor", "editor.completion", "editor.queue",
+--- "editor.history", "editor.selection", "transcript", "transcript.search", or a plugin-declared
+--- subcontext (`mare.keymap.context`). Modal dialog names are reserved.
+---@alias mare.KeyContext "global"|"text"|"editor"|"editor.completion"|"editor.queue"|"editor.history"|"editor.selection"|"transcript"|"transcript.search"|string
 --- Predicates the core evaluates (no Lua per key); "!x" negates, a list means all of them.
 ---@alias mare.KeyWhen "editor_empty"|"completion_open"|"paste_burst"|"working"|string
 ---@class mare.keymap
 mare.keymap = {}
---- Bind a key (Neovim `vim.keymap.set`). mode: "editor" (or a list of modes). key: "<C-t>",
---- "<M-CR>", "ctrl+t", ... `unique = true` raises when the key is already bound in that mode.
---- `when`: the binding takes the key only while these hold, otherwise the key goes on to the
---- binding below it (then the editor). The handle undoes the binding (`handle:remove()`).
---- Config bindings rank above plugin bindings: project above user, then newest within a layer.
---- `false` masks the caller's layer and below; it accepts no `when` and ignores `unique`.
----@param mode mare.KeyMode|mare.KeyMode[]
+--- Bind a key (Neovim `vim.keymap.set`). context: "editor" (or a list of contexts). key:
+--- "<C-t>", "<M-CR>", "ctrl+t", ... `unique = true` raises when the key is already bound in that
+--- context. `when`: the binding takes the key only while these hold, otherwise the key goes on to
+--- the binding below it (then along the lookup chain). The handle undoes the binding (`handle:remove()`).
+--- Config bindings rank above plugin bindings: project above user, then first bound within a rank.
+--- `false` masks the caller's layer and all lower contexts along the chain; it accepts no `when` and ignores `unique`.
+---@param context mare.KeyContext|mare.KeyContext[]
 ---@param key string
 ---@param action mare.KeyAction
 ---@param opts? {desc?: string, unique?: boolean, when?: mare.KeyWhen|mare.KeyWhen[]}
 ---@return {key: string, entry: table, entries: table[], remove: fun(self)}
-function mare.keymap.set(mode, key, action, opts) end
---- Remove the topmost binding of `key` in `mode` in the caller's layer; the one below comes back.
----@param mode mare.KeyMode
+function mare.keymap.set(context, key, action, opts) end
+--- Remove the topmost binding of `key` in `context` in the caller's layer; the one below comes back.
+---@param context mare.KeyContext
 ---@param key string
-function mare.keymap.del(mode, key) end
---- The topmost binding of each unmasked key in each mode.
----@return {key: string, mode: mare.KeyMode, desc: string, action: string, when?: mare.KeyWhen|mare.KeyWhen[]}[]
+function mare.keymap.del(context, key) end
+--- Declare a plugin subcontext (`name` must be `parent .. "." .. seg` with `seg` matching
+--- `^[a-z][a-z0-9_-]*$`). `handle:remove()` deletes the context, its descendants, and their bindings.
+---@param name string
+---@param opts {parent: mare.KeyContext}
+---@return {name: string, remove: fun(self?)}
+function mare.keymap.context(name, opts) end
+--- The topmost binding of each unmasked key in each context.
+---@return {key: string, context: mare.KeyContext, desc: string, action: string, when?: mare.KeyWhen|mare.KeyWhen[]}[]
 function mare.keymap.list() end
---- The keys that run `action` in `mode` (default "editor"), newest binding first (for hints).
+--- The keys that trigger `action` with focus at `context` (default "editor"), ordered by source
+--- rank (project > user > runtime), then binding order.
 ---@param action string
----@param mode? mare.KeyMode
+---@param context? mare.KeyContext
 ---@return string[]
-function mare.keymap.keys_for(action, mode) end
+function mare.keymap.hint(action, context) end
+--- Registered core and Lua actions (`core = true` for core actions).
+---@return {name: string, desc?: string, contexts?: string[], core: boolean}[]
+function mare.keymap.actions() end
+--- Deprecated alias for `mare.keymap.hint(action, context or "editor")`.
+---@param action string
+---@param context? mare.KeyContext
+---@return string[]
+function mare.keymap.keys_for(action, context) end
 --- A named Lua action, bound by name: `mare.keymap.set("editor", "<M-c>", "copy.last")`.
 --- Built-in ones: "copy.last" (copy), "agents" (/agents; bound to ← with `when = "editor_empty"`),
 --- "agents.back" / "agents.prev" / "agents.next" (Esc, Alt+←/→ in a sub-agent's view; they
@@ -42,8 +58,8 @@ function mare.keymap.keys_for(action, mode) end
 --- before waiting on anything. An error takes the key and shows a notice. The handle removes it
 --- (`ctx.ui:action` does that when the plugin is disposed).
 ---@param name string
----@param fn fun(ev: {key?: string, mode?: mare.KeyMode}): boolean?
----@param opts? {desc?: string}
+---@param fn fun(ev: {key?: string, context?: mare.KeyContext}): boolean?
+---@param opts? {desc?: string, contexts?: mare.KeyContext[]}
 ---@return {name: string, remove: fun()}
 function mare.keymap.action(name, fn, opts) end
 
