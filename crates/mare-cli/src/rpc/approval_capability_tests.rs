@@ -108,7 +108,11 @@ async fn approvals_turned_off_end_the_pending_request_and_ask_no_more() {
             let (host, server_task, mut cr, mut cw) = start(dir.path(), script).await;
             let before = approval_voters(&host);
             initialize(&mut cr, &mut cw, 1, true).await;
-            assert!(approval_voters(&host) > before, "approvals=true registered no voter");
+            assert_eq!(
+                approval_voters(&host),
+                [before[0] + 1, before[1] + 1],
+                "approvals=true must register one voter per point"
+            );
             rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":2,"method":"prompt","params":{"text":"go"}})).await;
             let ask = loop {
                 let m = next(&mut cr, "approval.request").await;
