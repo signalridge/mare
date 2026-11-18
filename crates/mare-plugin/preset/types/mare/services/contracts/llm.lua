@@ -5,6 +5,7 @@ local object, integer, string, list_of, boolean, model, provider_status =
 	S.object, S.integer, S.string, S.list_of, S.boolean, S.model, S.provider_status
 return {
 	["llm"] = {
+		essential = true,
 		doc = "Models, providers, credentials and model requests.",
 		errors = {
 			unknown_model = { doc = "no model with that ref or alias" },

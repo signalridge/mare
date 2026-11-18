@@ -1,26 +1,13 @@
 //! Startup failures of plugins and config files (SPEC §3.3, §3.6 part five): which ones block
-//! requests ([`ESSENTIAL_SERVICES`], `required = true`, package plugins), the one short line each
-//! is shown as, and what the frontends and Lua (`mare.plugins.failures()`) get of them.
+//! requests (essential services declared in contracts, `required = true`, package plugins), the
+//! one short line each is shown as, and what the frontends and Lua (`mare.plugins.failures()`)
+//! get of them.
 
 use std::path::PathBuf;
 
 use mlua::Value;
 
 use mare_kernel::Kernel;
-
-/// SPEC §3.3: the services whose loss would silently drop safety or function — the agent loop,
-/// model access, tool execution, the permission and sandbox policy, the session store. These
-/// are service definitions (`types/mare/services/`), never plugin names (dsh: "Extension
-/// plugins depend on Service Definitions, never concrete providers", `packages/README.md:99`):
-/// a failed plugin blocks every request when it is responsible for one of them — declared in
-/// `provide`, provided at runtime with `ctx:provide`, or inherited from the definition it
-/// replaced with `override = true` ([`mare_kernel::PluginDef::services`]), or inherited from the
-/// left-out built-in whose slot (name) it holds (`crate::plugins::defs::wanted_defs`) — whatever
-/// its name; a built-in left out with no slot-holder is a deliberate disable and blocks nothing.
-/// So does a failure of a plugin declaring `required = true` or one belonging to an enabled
-/// package. Any other failure only warns, except that the llm plugin refuses requests for the
-/// selected model while its provider plugin is failed.
-pub const ESSENTIAL_SERVICES: &[&str] = &["agent", "llm", "tools", "permissions", "approvals", "session"];
 
 /// What fixes a startup failure: the escape hatch (`nvim --clean`, `wezterm --skip-config`).
 pub(crate) const STARTUP_FIX_HINT: &str = "fix it and /reload (or start clean: mare --clean)";
@@ -39,7 +26,7 @@ pub(crate) struct PluginFailure {
     pub(crate) error: String,
     /// the plugin's source (file or directory) or the config file
     pub(crate) path: Option<PathBuf>,
-    /// blocks every request (see [`ESSENTIAL_SERVICES`]); otherwise a warning
+    /// blocks every request (see [`mare_kernel::Kernel::essential_services`]); otherwise a warning
     pub(crate) blocks: bool,
     /// the essential services it was responsible for, named in its summary
     pub(crate) essential: Vec<String>,
@@ -52,10 +39,10 @@ impl PluginFailure {
         error: String,
         src: Option<&mare_kernel::PluginSource>,
         services: &[String],
+        essential_services: &[String],
         required: bool,
     ) -> Self {
-        let essential: Vec<String> =
-            services.iter().filter(|s| ESSENTIAL_SERVICES.contains(&s.as_str())).cloned().collect();
+        let essential: Vec<String> = services.iter().filter(|s| essential_services.contains(*s)).cloned().collect();
         let blocks = !essential.is_empty() || src.is_some_and(|s| s.origin == mare_kernel::Origin::Package) || required;
         let path = src.and_then(|s| s.path.clone());
         Self { plugin: plugin.to_string(), phase, error, path, blocks, essential }
@@ -184,6 +171,7 @@ pub(crate) fn error_location(error: &str) -> (Option<&str>, Option<u32>, &str) {
 /// from the kernel's problems. Computed when asked, so it always matches the running plugins.
 pub(crate) fn start_failures(kernel: &Kernel, tree: &[mare_kernel::PluginTreeRow]) -> Vec<PluginFailure> {
     let problems = kernel.problems();
+    let essential_services = kernel.essential_services();
     let mut out = vec![];
     for (name, _, _) in kernel.plugin_status_in(tree).into_iter().filter(|(_, _, active)| !active) {
         let prefix = format!("plugin {name} ");
@@ -207,9 +195,19 @@ pub(crate) fn start_failures(kernel: &Kernel, tree: &[mare_kernel::PluginTreeRow
         out.push(match kernel.def(&name) {
             Some(d) => {
                 let required = matches!(d.table.get::<Value>("required"), Ok(Value::Boolean(true)));
-                PluginFailure::plugin(&name, phase, error, Some(&d.source), &services(kernel, &d), required)
+                PluginFailure::plugin(
+                    &name,
+                    phase,
+                    error,
+                    Some(&d.source),
+                    &services(kernel, &d),
+                    &essential_services,
+                    required,
+                )
             }
-            None => PluginFailure::plugin(&name, phase, error, None, &kernel.provided(&name), false),
+            None => {
+                PluginFailure::plugin(&name, phase, error, None, &kernel.provided(&name), &essential_services, false)
+            }
         });
     }
     out
@@ -318,4 +316,200 @@ pub(crate) fn reload_notices(kernel: &Kernel, report_failures: &[String]) -> Vec
         .collect();
     out.extend(inactive.iter().map(PluginFailure::notice));
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use mlua::{Lua, ObjectLike, Table};
+
+    use super::*;
+
+    fn set(items: &[&str]) -> BTreeSet<String> {
+        items.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    #[tokio::test]
+    async fn essential_and_poisoned_allowlists_come_from_contracts() {
+        let kernel = Kernel::new(Lua::new(), serde_json::json!({})).unwrap();
+        let contracts: Table = kernel.lua().load(mare_plugin::service_contracts_lua().as_ref()).eval().unwrap();
+        kernel.install_service_contracts(contracts).unwrap();
+
+        let essential: BTreeSet<String> = kernel.essential_services().into_iter().collect();
+        assert_eq!(essential, set(&["agent", "approvals", "llm", "permissions", "session", "tools"]));
+
+        assert_eq!(
+            kernel.poisoned_allowed_methods("agent"),
+            Some(set(&[
+                "busy",
+                "state",
+                "messages",
+                "queued",
+                "interrupted",
+                "pending_request",
+                "persist_error",
+                "abort",
+                "halt",
+            ]))
+        );
+        assert_eq!(
+            kernel.poisoned_allowed_methods("session"),
+            Some(set(&[
+                "switching",
+                "info",
+                "available",
+                "entries",
+                "path_to",
+                "leaf",
+                "entry_id",
+                "id_of",
+                "records",
+                "list",
+                "children",
+                "file_changes",
+                "short_id",
+                "live_snapshot",
+                "release_operation",
+            ]))
+        );
+        assert_eq!(
+            kernel.poisoned_allowed_methods("tools"),
+            Some(set(&[
+                "snippets",
+                "register",
+                "shadow",
+                "get",
+                "list",
+                "definitions",
+                "bind_declarations",
+                "edit_mode",
+                "observe",
+                "observation",
+                "fs_guard",
+                "with_file_lock",
+                "readonly",
+                "side_effect",
+                "disable",
+                "enable",
+                "shell",
+                "process_env",
+                "register_executor",
+                "touch",
+                "env_policy",
+                "executor",
+                "register_search_source",
+            ]))
+        );
+        for blocked in ["execute", "command", "shell_command", "fs_commit"] {
+            assert!(!kernel.allows_when_poisoned("tools", blocked), "tools.{blocked} must be blocked");
+        }
+        assert!(kernel.allows_when_poisoned("llm", "get_model"));
+        assert_eq!(kernel.poisoned_allowed_methods("llm"), None);
+
+        // Third-party plugins cannot declare an essential service (SPEC §3.5).
+        let third_party = mare_kernel::PluginSource {
+            name_hint: "third".into(),
+            origin: mare_kernel::Origin::User,
+            path: None,
+            code: Some(br#"return { name = "third", contracts = { extra = { essential = true, required = {} } } }"#),
+        };
+        let err = kernel.load_def(&third_party).err().expect("non-builtin essential contract must be refused");
+        assert!(err.to_string().contains("essential"), "{err}");
+
+        // A built-in contract marking an extra service essential makes a failing plugin that
+        // provides it block requests.
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let lua = mare_plugin::new_lua().unwrap();
+                let env = mare_plugin::Env {
+                    cwd: std::env::temp_dir(),
+                    mode: mare_plugin::Mode::Print,
+                    ui: mare_shared::ui::UiShared::new(),
+                    config: serde_json::json!({}),
+                    args: serde_json::json!({}),
+                };
+                mare_plugin::install(&lua, &env).unwrap();
+                let k2 = Kernel::new(lua, serde_json::json!({})).unwrap();
+                let extra_contracts: Table = k2
+                    .lua()
+                    .load(
+                        r#"return {
+                            extra_svc = { essential = true, required = { "ping" } },
+                            full_guarded = {
+                                doc = "full guarded test service",
+                                methods = {
+                                    diag = { doc = "read", poisoned = "allow", result = { type = "string" } },
+                                    mutate = { doc = "write", poisoned = "deny", result = { type = "string" } },
+                                },
+                            },
+                        }"#,
+                    )
+                    .eval()
+                    .unwrap();
+                k2.install_service_contracts(extra_contracts).unwrap();
+                assert_eq!(k2.essential_services(), vec!["extra_svc"]);
+                assert!(k2.allows_when_poisoned("full_guarded", "diag"));
+                assert!(!k2.allows_when_poisoned("full_guarded", "mutate"));
+
+                let def = k2
+                    .load_def(&mare_kernel::PluginSource {
+                        name_hint: "extra-provider".into(),
+                        origin: mare_kernel::Origin::User,
+                        path: None,
+                        code: Some(
+                            br#"return {
+                                name = "extra-provider",
+                                provide = { "extra_svc" },
+                                apply = function() error("extra boom") end,
+                            }"#,
+                        ),
+                    })
+                    .unwrap();
+                let working = k2
+                    .load_def(&mare_kernel::PluginSource {
+                        name_hint: "guarded-provider".into(),
+                        origin: mare_kernel::Origin::Builtin,
+                        path: None,
+                        code: Some(
+                            br#"return {
+                                name = "guarded-provider",
+                                provide = { "full_guarded" },
+                                apply = function(ctx)
+                                    local S = require("cordis").class("GuardedSvc", mare.Service)
+                                    function S:constructor(c) S.super.constructor(self, c, "full_guarded") end
+                                    function S:diag() return "ok" end
+                                    function S:mutate() return "changed" end
+                                    S.new(ctx)
+                                end,
+                            }"#,
+                        ),
+                    })
+                    .unwrap();
+                k2.set_defs(vec![def, working]);
+                k2.start().await.unwrap();
+
+                let failures = start_failures(&k2);
+                assert_eq!(failures.len(), 1);
+                assert!(failures[0].blocks, "failing provider of an essential contract must block");
+                assert_eq!(failures[0].essential, vec!["extra_svc"]);
+                let reason = blocked_reason(&[], &failures, false).expect("requests must be blocked");
+                assert!(reason.contains("extra_svc") && reason.contains("extra-provider"), "{reason}");
+
+                let svc: Table = match k2.service("full_guarded") {
+                    Some(Value::Table(t)) => t,
+                    other => panic!("expected full_guarded service table, got {other:?}"),
+                };
+                assert_eq!(svc.call_method::<String>("diag", ()).unwrap(), "ok");
+                assert_eq!(svc.call_method::<String>("mutate", ()).unwrap(), "changed");
+
+                mare_shared::session_barrier::barrier(k2.lua()).poison("disk full");
+                assert_eq!(svc.call_method::<String>("diag", ()).unwrap(), "ok");
+                let blocked = svc.call_method::<String>("mutate", ()).unwrap_err().to_string();
+                assert!(blocked.contains("disk full"), "{blocked}");
+
+                k2.shutdown().await;
+            })
+            .await;
+    }
 }

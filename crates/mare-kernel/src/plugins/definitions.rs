@@ -245,9 +245,12 @@ impl Kernel {
             Value::Nil => Default::default(),
             value => crate::dispatch::services::parse_contracts(&self.0.lua, value)?,
         };
-        for service in contracts.keys() {
+        for (service, contract) in &contracts {
             if self.st().contracts.contains_key(service) {
                 anyhow::bail!("plugin `{name}` cannot redeclare the built-in service contract `{service}`");
+            }
+            if src.origin != Origin::Builtin && contract.essential {
+                anyhow::bail!("plugin `{name}` cannot declare essential service `{service}`");
             }
         }
         let provide = list("provide")?;

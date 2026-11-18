@@ -202,11 +202,20 @@ impl Host {
                 unread.push((src.clone(), e, slot.to_vec()));
             },
         );
+        let essential = kernel.essential_services();
         for (src, e, slot) in unread {
             // a definition that can't be read can't declare `required` or `provide` either: it
             // is responsible for what the same-name definition it would replace provides (a
             // left-out built-in included: it holds that built-in's slot)
-            failures.push(PluginFailure::plugin(&src.name_hint, "definition", e.clone(), Some(&src), &slot, false));
+            failures.push(PluginFailure::plugin(
+                &src.name_hint,
+                "definition",
+                e.clone(),
+                Some(&src),
+                &slot,
+                &essential,
+                false,
+            ));
             kernel.add_problem(e);
         }
         // same-source duplicates and the reserved name: refused while reading

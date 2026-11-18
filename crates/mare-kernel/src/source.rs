@@ -1,6 +1,6 @@
 //! Where plugin definitions come from: [`Origin`], [`PluginSource`] and the evaluated [`PluginDef`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use mlua::{Lua, Table};
@@ -81,6 +81,10 @@ pub struct ServiceContract {
     /// A full contract (`methods = {...}`, even with no methods): the whole public surface,
     /// guarded by the proxy. False for the name-only form.
     pub full: bool,
+    /// Failure of a plugin responsible for this built-in service blocks requests (SPEC §3.3).
+    pub essential: bool,
+    /// Methods allowed when the session barrier is poisoned (`None`: service is not guarded).
+    pub poisoned_allow: Option<BTreeSet<String>>,
 }
 
 /// A loaded (evaluated) plugin definition.

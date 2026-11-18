@@ -25,7 +25,6 @@ mod reload;
 mod startup;
 mod ui_wait;
 
-pub use plugins::plugin_failures::ESSENTIAL_SERVICES;
 pub use startup::config_error::ConfigError;
 pub use startup::flags::discover_cli_flags;
 pub use startup::trust::TrustChoice;

@@ -120,12 +120,14 @@ function Ctx:get(name) end
 ---@field optional? boolean
 ---@field unconfined? boolean backend executes outside local confinement; active sandboxes refuse it
 ---@field errors? string[] names of the service errors (the contract's `errors`) this method raises; default: any of them
+---@field poisoned? "allow"|"deny" whether this method may run while the session barrier is poisoned
 ---@class mare.ServiceContract
 ---@field doc? string
+---@field essential? boolean true on a built-in service whose failure blocks requests (SPEC §3.3)
 ---@field methods table<string,mare.ServiceMethodSpec>
 ---@field errors? table<string,{doc: string, data?: table}> the service's own errors, name -> meaning and the JSON Schema of their data; raised as `<service>.<name>`
 ---@class mare.ServiceProvideOptions
----@field contract? mare.ServiceContract|{required:string[],optional?:string[]} explicit contract for a new runtime service
+---@field contract? mare.ServiceContract|{required:string[],optional?:string[],poisoned?:table<string,"allow"|"deny">} explicit contract for a new runtime service
 
 ---@alias mare.ToolContext {cancel: mare.Token, update?: fun(partial: table), cwd: string, call_id: string, idempotency_key: string, permissions?: mare.PermissionProfile, permission_scope?: "turn"|"session"}
 
@@ -181,7 +183,7 @@ function Ctx:get(name) end
 ---@field provide? string[]
 --- Independent contracts for newly defined services (method names, or `methods` described one by
 --- one); built-in contracts cannot be redeclared.
----@field contracts? table<string, mare.ServiceContract|{required?: string[], optional?: string[]}>
+---@field contracts? table<string, mare.ServiceContract|{required?: string[], optional?: string[], poisoned?: table<string, "allow"|"deny">}>
 --- What kind of plugin it is, read without running it. `"provider"`: a model provider;
 --- `"minimal"`: in the minimal plugin set — `plugins.preset = "minimal"` keeps the built-ins
 --- tagged either way and turns the rest off. `mare.plugins.declaring

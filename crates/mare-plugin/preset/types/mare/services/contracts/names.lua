@@ -7,6 +7,7 @@ return {
 		optional = {},
 	},
 	["agent"] = {
+		essential = true,
 		required = {
 			"prompt",
 			"try_prompt",
@@ -39,8 +40,20 @@ return {
 			"notify",
 		},
 		optional = { "queue_custom", "continue", "step_participant", "step_state", "step_preview" },
+		poisoned = {
+			busy = "allow",
+			state = "allow",
+			messages = "allow",
+			queued = "allow",
+			interrupted = "allow",
+			pending_request = "allow",
+			persist_error = "allow",
+			abort = "allow",
+			halt = "allow",
+		},
 	},
 	["approvals"] = {
+		essential = true,
 		required = {
 			"policy",
 			"set",
@@ -99,6 +112,7 @@ return {
 		optional = {},
 	},
 	["permissions"] = {
+		essential = true,
 		required = {
 			"preset",
 			"set",
@@ -121,6 +135,7 @@ return {
 	["pkg"] = { required = { "news" }, optional = { "choose_extras" } },
 	["review"] = { required = { "run", "viewer" }, optional = {} },
 	["session"] = {
+		essential = true,
 		required = {
 			"record",
 			"records",
@@ -161,6 +176,23 @@ return {
 			"hold",
 			"commit_step",
 		},
+		poisoned = {
+			switching = "allow",
+			info = "allow",
+			available = "allow",
+			entries = "allow",
+			path_to = "allow",
+			leaf = "allow",
+			entry_id = "allow",
+			id_of = "allow",
+			records = "allow",
+			list = "allow",
+			children = "allow",
+			file_changes = "allow",
+			short_id = "allow",
+			live_snapshot = "allow",
+			release_operation = "allow",
+		},
 	},
 	["sandbox"] = {
 		required = { "catalog", "execute", "run", "cancel", "reset", "status", "start", "wait", "list" },
@@ -172,6 +204,7 @@ return {
 		optional = {},
 	},
 	["tools"] = {
+		essential = true,
 		required = {
 			"snippets",
 			"register",
@@ -199,6 +232,31 @@ return {
 			"touch",
 		},
 		optional = { "env_policy", "executor", "register_search_source" },
+		poisoned = {
+			snippets = "allow",
+			register = "allow",
+			shadow = "allow",
+			get = "allow",
+			list = "allow",
+			definitions = "allow",
+			bind_declarations = "allow",
+			edit_mode = "allow",
+			observe = "allow",
+			observation = "allow",
+			fs_guard = "allow",
+			with_file_lock = "allow",
+			readonly = "allow",
+			side_effect = "allow",
+			disable = "allow",
+			enable = "allow",
+			shell = "allow",
+			process_env = "allow",
+			register_executor = "allow",
+			touch = "allow",
+			env_policy = "allow",
+			executor = "allow",
+			register_search_source = "allow",
+		},
 	},
 	["ui"] = {
 		required = {

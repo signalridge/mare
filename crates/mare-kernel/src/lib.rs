@@ -154,10 +154,6 @@ pub struct KernelInner {
     modules: Mutex<Modules>,
     state: Mutex<State>,
     config: Mutex<serde_json::Value>,
-    /// the poisoned-session admission barrier for service methods, `(service, method)`: raises
-    /// unless the session is healthy or the method is one a poisoned session still allows
-    /// (diagnostics, abort); mare.Service's method wrappers call it through `prims.barrier`
-    barrier_check: Function,
     /// number of reloads in progress: tool calls wait until it drops to 0 (SPEC §3.6)
     reloading: tokio::sync::watch::Sender<u32>,
     reload_gate: Arc<tokio::sync::Mutex<()>>,
@@ -172,48 +168,6 @@ pub struct Kernel(pub Arc<KernelInner>);
 
 impl Kernel {
     pub fn new(lua: Lua, config: serde_json::Value) -> mlua::Result<Self> {
-        let check = lua.create_function(|lua, (service, method): (String, String)| {
-            let allowed = match service.as_str() {
-                "agent" => matches!(
-                    method.as_str(),
-                    "busy"
-                        | "state"
-                        | "messages"
-                        | "queued"
-                        | "interrupted"
-                        | "pending_request"
-                        | "persist_error"
-                        | "abort"
-                        | "halt"
-                ),
-                "session" => matches!(
-                    method.as_str(),
-                    "switching"
-                        | "info"
-                        | "available"
-                        | "entries"
-                        | "path_to"
-                        | "leaf"
-                        | "entry_id"
-                        | "id_of"
-                        | "records"
-                        | "list"
-                        | "children"
-                        | "file_changes"
-                        | "short_id"
-                        | "live_snapshot"
-                        // ends an uncommitted operation claim (wakes a duplicate request) after
-                        // a failure; the implementation still checks the claim's id
-                        | "release_operation"
-                ),
-                "tools" => !matches!(method.as_str(), "execute" | "command" | "shell_command" | "fs_commit"),
-                _ => true,
-            };
-            if !allowed {
-                mare_shared::session_barrier::barrier(lua).check()?;
-            }
-            Ok(())
-        })?;
         // !Send by design (actor model: one thread owns the VM); Arc for Weak back-references.
         #[allow(clippy::arc_with_non_send_sync)]
         let k = Self(Arc::new(KernelInner {
@@ -221,7 +175,6 @@ impl Kernel {
             modules: Mutex::new(Modules::default()),
             state: Mutex::new(State { next_id: 1, event_metadata: builtin_event_metadata(), ..Default::default() }),
             config: Mutex::new(config),
-            barrier_check: check,
             reloading: tokio::sync::watch::channel(0).0,
             reload_gate: Arc::new(tokio::sync::Mutex::new(())),
             reload_generation: AtomicU64::new(0),

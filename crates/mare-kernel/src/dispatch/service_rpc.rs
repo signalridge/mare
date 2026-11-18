@@ -105,7 +105,11 @@ pub(crate) fn parse_options(lua: &mlua::Lua, name: &str, options: Option<Table>)
         Some(contract) => {
             let wrapper = lua.create_table()?;
             wrapper.set(name, contract)?;
-            super::contracts::parse_contracts(lua, Value::Table(wrapper))?.remove(name)
+            let parsed = super::contracts::parse_contracts(lua, Value::Table(wrapper))?.remove(name);
+            if parsed.as_ref().is_some_and(|c| c.essential) {
+                return Err(invalid(format!("service `{name}` runtime contract cannot be essential")));
+            }
+            parsed
         }
     };
     Ok(ProvideOptions { contract, unconfined })

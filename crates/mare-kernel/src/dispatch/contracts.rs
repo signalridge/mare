@@ -71,6 +71,9 @@ pub struct MethodSpec {
     /// The service errors this method raises (names in the contract's `errors`); `None` when
     /// the method does not say, then any of them.
     pub errors: Option<Vec<String>>,
+    /// Whether this method is allowed when the session barrier is poisoned (`Some(true)` = `"allow"`,
+    /// `Some(false)` = `"deny"`, `None` = unspecified).
+    pub poisoned: Option<bool>,
 }
 
 /// One of a service's own errors (`errors = { name = { doc, data? } }`).
@@ -271,6 +274,7 @@ fn parse_method(lua: &Lua, service: &str, method: &str, table: Table) -> mlua::R
                 | "callbacks"
                 | "lua"
                 | "errors"
+                | "poisoned"
         ) {
             return Err(error(service, format!("`{method}` has unknown field `{key}`")));
         }
@@ -444,6 +448,18 @@ fn parse_method(lua: &Lua, service: &str, method: &str, table: Table) -> mlua::R
         ),
         _ => return Err(error(service, format!("`{method}` errors lists the service error names it raises"))),
     };
+    let poisoned = keyword(
+        service,
+        method,
+        &table,
+        "poisoned",
+        |v| match v {
+            "allow" => Some(Some(true)),
+            "deny" => Some(Some(false)),
+            _ => None,
+        },
+        None,
+    )?;
     Ok(MethodSpec {
         doc,
         expose,
@@ -459,6 +475,7 @@ fn parse_method(lua: &Lua, service: &str, method: &str, table: Table) -> mlua::R
         authorizes,
         callbacks,
         errors,
+        poisoned,
     })
 }
 
@@ -523,14 +540,23 @@ fn parse_errors(lua: &Lua, service: &str, value: Value) -> mlua::Result<BTreeMap
     Ok(errors)
 }
 
+fn parse_essential(name: &str, contract: &Table) -> mlua::Result<bool> {
+    match contract.get::<Value>("essential")? {
+        Value::Nil => Ok(false),
+        Value::Boolean(b) => Ok(b),
+        _ => Err(error(name, "`essential` must be a boolean")),
+    }
+}
+
 fn parse_one(lua: &Lua, name: &str, contract: Table) -> mlua::Result<ServiceContract> {
+    let essential = parse_essential(name, &contract)?;
     if contract.contains_key("methods")? {
         if !service_name(name) {
             return Err(error(name, "service names are lowercase letters, digits, `_` and `-`"));
         }
         for key in contract.clone().pairs::<String, Value>() {
             let key = key?.0;
-            if key != "doc" && key != "methods" && key != "errors" {
+            if !matches!(key.as_str(), "doc" | "methods" | "errors" | "essential") {
                 return Err(error(name, format!("unknown field `{key}`")));
             }
         }
@@ -559,6 +585,17 @@ fn parse_one(lua: &Lua, name: &str, contract: Table) -> mlua::Result<ServiceCont
                 return Err(error(name, format!("`{method}` authorizes `{target}`, which is not a remote method")));
             }
         }
+        let poisoned_allow = if methods.values().any(|spec| spec.poisoned.is_some()) {
+            Some(
+                methods
+                    .iter()
+                    .filter(|(_, spec)| spec.poisoned == Some(true))
+                    .map(|(method, _)| method.clone())
+                    .collect(),
+            )
+        } else {
+            None
+        };
         let (optional, required): (Vec<_>, Vec<_>) = methods.iter().partition(|(_, spec)| spec.optional);
         return Ok(ServiceContract {
             required: required.into_iter().map(|(name, _)| name.clone()).collect(),
@@ -567,11 +604,13 @@ fn parse_one(lua: &Lua, name: &str, contract: Table) -> mlua::Result<ServiceCont
             methods,
             errors,
             full: true,
+            essential,
+            poisoned_allow,
         });
     }
     for key in contract.clone().pairs::<String, Value>() {
         let (key, _) = key?;
-        if key != "required" && key != "optional" {
+        if !matches!(key.as_str(), "required" | "optional" | "essential" | "poisoned") {
             return Err(error(name, format!("unknown field `{key}`")));
         }
     }
@@ -597,6 +636,33 @@ fn parse_one(lua: &Lua, name: &str, contract: Table) -> mlua::Result<ServiceCont
             return Err(error(name, format!("empty or duplicate method `{method}`")));
         }
     }
+    let poisoned_allow = match contract.get::<Value>("poisoned")? {
+        Value::Nil => None,
+        Value::Table(map) => {
+            let mut allow = BTreeSet::new();
+            for pair in map.pairs::<Value, Value>() {
+                let (method, policy) = pair?;
+                let Value::String(method) = method else {
+                    return Err(error(name, "`poisoned` keys must be method names"));
+                };
+                let method = method.to_str()?.to_owned();
+                if !method_name(&method) {
+                    return Err(error(name, format!("`poisoned` invalid method name `{method}`")));
+                }
+                match policy {
+                    Value::String(s) if s.to_str()? == "allow" => {
+                        allow.insert(method);
+                    }
+                    Value::String(s) if s.to_str()? == "deny" => {}
+                    _ => {
+                        return Err(error(name, format!("`poisoned.{method}` must be \"allow\" or \"deny\"")));
+                    }
+                }
+            }
+            Some(allow)
+        }
+        _ => return Err(error(name, "`poisoned` must be a table")),
+    };
     Ok(ServiceContract {
         required,
         optional,
@@ -604,6 +670,8 @@ fn parse_one(lua: &Lua, name: &str, contract: Table) -> mlua::Result<ServiceCont
         methods: BTreeMap::new(),
         errors: BTreeMap::new(),
         full: false,
+        essential,
+        poisoned_allow,
     })
 }
 

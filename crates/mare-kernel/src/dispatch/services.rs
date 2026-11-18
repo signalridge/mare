@@ -98,6 +98,38 @@ impl Kernel {
         st.contracts.get(name).or_else(|| st.defs.iter().find_map(|d| d.contracts.get(name))).cloned()
     }
 
+    /// Essential built-in services from the installed contracts (SPEC §3.3, §3.5: third-party
+    /// contracts cannot mark themselves essential).
+    pub fn essential_services(&self) -> Vec<String> {
+        self.st().contracts.iter().filter(|(_, c)| c.essential).map(|(name, _)| name.clone()).collect()
+    }
+
+    /// Whether `service.method` may run while the session barrier is poisoned. Services without a
+    /// `poisoned` allowlist pass; guarded ones allow only methods marked `poisoned = "allow"`.
+    pub fn allows_when_poisoned(&self, service: &str, method: &str) -> bool {
+        let st = self.st();
+        let contract = st
+            .contracts
+            .get(service)
+            .or_else(|| st.defs.iter().find_map(|d| d.contracts.get(service)))
+            .or_else(|| st.live_service(service).map(|entry| &entry.contract));
+        match contract.and_then(|c| c.poisoned_allow.as_ref()) {
+            Some(allowed) => allowed.contains(method),
+            None => true,
+        }
+    }
+
+    /// The methods `service`'s contract allows while the session barrier is poisoned (`None` when
+    /// the service is not guarded by a `poisoned` allowlist).
+    pub fn poisoned_allowed_methods(&self, service: &str) -> Option<BTreeSet<String>> {
+        let st = self.st();
+        st.contracts
+            .get(service)
+            .or_else(|| st.defs.iter().find_map(|d| d.contracts.get(service)))
+            .or_else(|| st.live_service(service).map(|entry| &entry.contract))
+            .and_then(|c| c.poisoned_allow.clone())
+    }
+
     /// A dry run of a provide's admission (the same checks, nothing registered): a caller that
     /// replaces its own registration of `name` runs it before withdrawing the old one, so a
     /// replacement the admission refuses (a declared contract's required method missing, a bad
@@ -161,6 +193,8 @@ impl Kernel {
                     && one.optional.iter().collect::<BTreeSet<_>>() == two.optional.iter().collect::<BTreeSet<_>>()
                     && one.methods == two.methods
                     && one.errors == two.errors
+                    && one.essential == two.essential
+                    && one.poisoned_allow == two.poisoned_allow
                     // an empty full contract is not the empty name-only form (its proxy guards)
                     && one.full == two.full
             };

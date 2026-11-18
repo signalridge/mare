@@ -256,6 +256,7 @@ impl Host {
         // running; WezTerm keeps the last good config), any other is recorded as failed
         let mut definition_failures = vec![];
         let mut kept = vec![];
+        let essential = self.kernel.essential_services();
         let (mut defs, refusals) = wanted_defs(
             &self.kernel,
             config,
@@ -268,8 +269,15 @@ impl Host {
                 // running one, or the one read now (a left-out built-in's slot included)
                 let mut same_name = self.kernel.def(&src.name_hint).map(|d| d.services()).unwrap_or_default();
                 same_name.extend(slot.iter().filter(|s| !same_name.contains(s)).cloned().collect::<Vec<_>>());
-                let failure =
-                    PluginFailure::plugin(&src.name_hint, "definition", e.clone(), Some(src), &same_name, false);
+                let failure = PluginFailure::plugin(
+                    &src.name_hint,
+                    "definition",
+                    e.clone(),
+                    Some(src),
+                    &same_name,
+                    &essential,
+                    false,
+                );
                 match running {
                     // the kernel's reload reports it ("keeping the running definition")
                     Some(d) => kept.push(d),
