@@ -7,7 +7,9 @@ SPEC §3.7.1 #14 (inspired by dsh `test:coverage` per-file thresholds):
   `.config/coverage-floors.toml`.
 - Any file below its floor fails.
 - New files not yet listed in `.config/coverage-floors.toml` must meet the
-  median of existing floors.
+  median of existing floors. A new file may be registered below it only with an explicit
+  per-file entry in `[median_waivers]` (`"path" = "reason"`): the reason is required, the path
+  must be a registered floor, and there is no wildcard or global switch.
 - Floors are ratchet-only (may only increase, never decrease).
 
 Bootstrap rule (first merge):
@@ -382,6 +384,25 @@ def load_noise_margins(floors_path: Path) -> dict[str, float]:
     return {str(k): max(0.0, float(v)) for k, v in raw_margins.items()}
 
 
+def load_median_waivers(floors_path: Path) -> dict[str, str]:
+    data = tomllib.loads(floors_path.read_text(encoding="utf-8"))
+    raw = data.get("median_waivers", {})
+    return {str(k): str(v) for k, v in raw.items()}
+
+
+def check_median_waivers(waivers: dict[str, str], floors: dict[str, float]) -> list[str]:
+    """Each waiver names one registered file and says why; no patterns, no blanket waiver."""
+    errors: list[str] = []
+    for path, reason in sorted(waivers.items()):
+        if any(c in path for c in "*?[]") or not path.strip():
+            errors.append(f"median_waivers: {path!r} is not one file (patterns are not allowed)")
+        elif path not in floors:
+            errors.append(f"median_waivers: {path} has no registered floor")
+        if not reason.strip():
+            errors.append(f"median_waivers: {path} has no reason")
+    return errors
+
+
 def is_platform_exempt(
     path: str,
     platform_exceptions: dict[str, str] | None,
@@ -419,6 +440,7 @@ def check_ratchet(
     host_platform: str | None = None,
     noise_margins: dict[str, float] | None = None,
     prev_noise_margins: dict[str, float] | None = None,
+    median_waivers: dict[str, str] | None = None,
 ) -> list[str]:
     errors: list[str] = []
     for path, prev_val in sorted(prev_floors.items()):
@@ -454,6 +476,8 @@ def check_ratchet(
             continue
         if is_platform_exempt(path, platform_exceptions, host_platform):
             continue
+        if path in (median_waivers or {}):
+            continue
         if curr_val + 1e-9 < baseline_median:
             errors.append(
                 f"ratchet: new file {path} floor {curr_val:.2f}% is below baseline median {baseline_median:.2f}%"
@@ -470,6 +494,7 @@ def check_coverage(
     noise_margins: dict[str, float] | None = None,
     platform_exceptions: dict[str, str] | None = None,
     host_platform: str | None = None,
+    median_waivers: dict[str, str] | None = None,
 ) -> tuple[list[str], float]:
     median_floor = compute_median_floor(prev_floors if prev_floors is not None else floors)
     failures: list[str] = []
@@ -488,6 +513,9 @@ def check_coverage(
             if registered is not None and registered + 1e-9 >= median_floor:
                 required = registered
                 kind = "floor"
+            elif registered is not None and path in (median_waivers or {}):
+                required = registered
+                kind = "floor, median waiver"
             else:
                 required = median_floor
                 kind = "new-file median"
@@ -508,6 +536,7 @@ def write_floors_toml(
     floors: dict[str, float],
     platform_exceptions: dict[str, str] | None = None,
     noise_margins: dict[str, float] | None = None,
+    median_waivers: dict[str, str] | None = None,
 ) -> None:
     lines = [
         "# Per-file line coverage floors (percentage, 0.0..=100.0).",
@@ -526,6 +555,11 @@ def write_floors_toml(
         lines.extend(["", "[noise_margins]"])
         for path in sorted(non_zero_margins):
             lines.append(f'"{path}" = {non_zero_margins[path]:.2f}')
+    if median_waivers:
+        lines.extend(["", "[median_waivers]"])
+        for path in sorted(median_waivers):
+            reason = median_waivers[path].replace("\\", "\\\\").replace('"', '\\"')
+            lines.append(f'"{path}" = "{reason}"')
     lines.extend(["", "[files]"])
     for path in sorted(floors):
         val = math.floor(floors[path] * 100.0) / 100.0
@@ -816,6 +850,31 @@ class CoverageFloorsSelfTests(unittest.TestCase):
         self.assertEqual(check_ratchet(curr_ok, prev, existing_sources=set(all_sources)), [])
         failures_ok, _ = check_coverage(measured_ok, curr_ok, all_sources, prev_floors=prev)
         self.assertEqual(failures_ok, [])
+
+    def test_median_waiver_is_per_file_and_needs_a_reason(self) -> None:
+        prev = {"crates/a/src/lib.rs": 40.0, "crates/b/src/lib.rs": 60.0, "crates/c/src/lib.rs": 80.0}
+        all_sources = sorted(prev) + ["crates/d/src/new.rs", "crates/e/src/new.rs"]
+        curr = dict(prev, **{"crates/d/src/new.rs": 30.0, "crates/e/src/new.rs": 30.0})
+        measured = {**{p: 90.0 for p in prev}, "crates/d/src/new.rs": 31.0, "crates/e/src/new.rs": 31.0}
+        waivers = {"crates/d/src/new.rs": "reverse-request paths have no caller yet"}
+        # the waived file is held to its own registered floor; the other new file still to the median
+        errors = check_ratchet(curr, prev, existing_sources=set(all_sources), median_waivers=waivers)
+        self.assertEqual(errors, ["ratchet: new file crates/e/src/new.rs floor 30.00% is below baseline median 60.00%"])
+        failures, _ = check_coverage(measured, curr, all_sources, prev_floors=prev, median_waivers=waivers)
+        self.assertEqual(failures, ["crates/e/src/new.rs: 31.00% < 60.00% (new-file median)"])
+        # a waived file below its own floor still fails
+        low = dict(measured, **{"crates/d/src/new.rs": 29.0})
+        failures, _ = check_coverage(low, curr, all_sources, prev_floors=prev, median_waivers=waivers)
+        self.assertIn("crates/d/src/new.rs: 29.00% < 30.00% (floor, median waiver)", failures)
+        # no reason, an unregistered path, a pattern: refused
+        self.assertEqual(
+            check_median_waivers({"crates/d/src/new.rs": " ", "crates/x/src/none.rs": "r", "crates/*/src/*.rs": "r"}, curr),
+            [
+                "median_waivers: 'crates/*/src/*.rs' is not one file (patterns are not allowed)",
+                "median_waivers: crates/d/src/new.rs has no reason",
+                "median_waivers: crates/x/src/none.rs has no registered floor",
+            ],
+        )
 
     def test_parse_llvm_cov_json_and_luacov(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1750,6 +1809,7 @@ def main(argv: list[str] | None = None, repo_root: Path | None = None) -> int:
         existing = load_floors(args.floors) if args.floors.exists() else {}
         platform_exceptions = load_platform_exceptions(args.floors) if args.floors.exists() else {}
         noise_margins = load_noise_margins(args.floors) if args.floors.exists() else {}
+        median_waivers = load_median_waivers(args.floors) if args.floors.exists() else {}
         merged: dict[str, float] = {}
         for path in all_sources:
             pct = math.floor(measured.get(path, 0.0) * 100.0) / 100.0
@@ -1759,6 +1819,7 @@ def main(argv: list[str] | None = None, repo_root: Path | None = None) -> int:
             merged,
             platform_exceptions=platform_exceptions,
             noise_margins=noise_margins,
+            median_waivers=median_waivers,
         )
         print(f"wrote {len(merged)} file floors to {args.floors}")
         return 0
@@ -1770,6 +1831,7 @@ def main(argv: list[str] | None = None, repo_root: Path | None = None) -> int:
     floors = load_floors(args.floors)
     platform_exceptions = load_platform_exceptions(args.floors)
     noise_margins = load_noise_margins(args.floors)
+    median_waivers = load_median_waivers(args.floors)
     try:
         prev_floors, mode, effective_ref = resolve_prev_floors(
             effective_root,
@@ -1806,9 +1868,11 @@ def main(argv: list[str] | None = None, repo_root: Path | None = None) -> int:
             platform_exceptions=platform_exceptions,
             noise_margins=noise_margins,
             prev_noise_margins=prev_noise_margins,
+            median_waivers=median_waivers,
         )
     else:
         ratchet_errors = check_completeness(floors, all_sources)
+    ratchet_errors += check_median_waivers(median_waivers, floors)
 
     failures, median_floor = check_coverage(
         measured,
@@ -1818,6 +1882,7 @@ def main(argv: list[str] | None = None, repo_root: Path | None = None) -> int:
         prev_sources=prev_sources,
         noise_margins=noise_margins,
         platform_exceptions=platform_exceptions,
+        median_waivers=median_waivers,
     )
     all_errors = ratchet_errors + failures
     if all_errors:
