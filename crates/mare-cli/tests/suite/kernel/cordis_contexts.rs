@@ -262,9 +262,9 @@ async fn cordis_contexts_peer_grant_is_kept_across_a_host_listener() {
             local after = pcall(PROBE.op, PROBE)
             local f, resolve = CORDIS.Future.withResolvers(R.host)
             local reacted
-            f:next(function() reacted = pcall(PROBE.op, PROBE) end)
+            local reaction = f:next(function() reacted = pcall(PROBE.op, PROBE) end)
             resolve(1)
-            f:next(function() end):await()
+            reaction:await()
             R:on("ck0/pong", function()
                 local ok = pcall(PROBE.op, PROBE)
                 table.insert(OUT, "peer-listener:" .. tostring(ok))

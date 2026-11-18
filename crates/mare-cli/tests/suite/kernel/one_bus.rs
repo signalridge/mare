@@ -168,9 +168,9 @@ async fn a_restricted_registrants_native_listener_does_not_get_the_emitters_righ
         )
         .await;
         h.kernel.emit_json("custom/x1", serde_json::json!({})).await;
-        let (native, legacy): (bool, bool) = eval(&h, "return NATIVE, LEGACY").await;
-        assert!(!native, "the native listener read what its registrant may not");
-        assert!(legacy, "the legacy listener runs in the (unrestricted) emitter's context");
+        let (native, legacy): (Option<bool>, Option<bool>) = eval(&h, "return NATIVE, LEGACY").await;
+        assert_eq!(native, Some(false), "the native listener must have run and been refused (nil = never ran)");
+        assert_eq!(legacy, Some(true), "the legacy listener runs in the (unrestricted) emitter's context");
         h.shutdown().await;
     })
     .await
