@@ -343,6 +343,7 @@ async fn check_plugins(r: &mut Report, cwd: &Path, trusted: bool) -> Result<()> 
     }
     check_permission_policy(r, &host);
     check_key_conflicts(r, &host);
+    check_missing_essential_keys(r, &host);
     emit_plugin_doctor_checks(r, &host).await?;
     host.shutdown().await;
     Ok(())
@@ -401,6 +402,13 @@ fn check_key_conflicts(r: &mut Report, host: &Host) {
         found.iter().map(|c| format!("{} ({}) — {}; {}", c.key, c.action, c.by, c.fix)).collect::<Vec<_>>().join("; ")
     };
     r.line(found.is_empty(), "key conflicts", &detail);
+}
+
+fn check_missing_essential_keys(r: &mut Report, host: &Host) {
+    let missing = host.ui.keymap.read().map(|m| m.missing_essential()).unwrap_or_default();
+    for (action, context) in missing {
+        r.check(false, true, "key", &format!("{action} has no key in \"{context}\""));
+    }
 }
 
 async fn emit_plugin_doctor_checks(r: &mut Report, host: &Host) -> Result<()> {

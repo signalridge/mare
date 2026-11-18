@@ -70,9 +70,9 @@
     "max_keycode_by_file": {
       "crates/mare-cli/src/app/input/key_help.rs": 14,
       "crates/mare-cli/src/app/input/keys.rs": 7,
-      "crates/mare-cli/src/app/input/modal_keys.rs": 56,
+      "crates/mare-cli/src/app/input/modal_keys.rs": 55,
       "crates/mare-cli/src/app/view/transcript.rs": 3,
-      "crates/mare-tui/src/editor/keymap.rs": 39,
+      "crates/mare-tui/src/editor/keymap.rs": 1,
       "crates/mare-tui/src/queue_keys.rs": 10
     },
     "max_ui_key_literals_by_file": {
@@ -80,7 +80,7 @@
       "crates/mare-cli/src/app/input/keys.rs": 2,
       "crates/mare-cli/src/app/mod.rs": 2,
       "crates/mare-cli/src/app/startup/gate.rs": 1,
-      "crates/mare-cli/src/app/view/modal.rs": 11,
+      "crates/mare-cli/src/app/view/modal.rs": 9,
       "crates/mare-cli/src/app/view/render.rs": 2,
       "crates/mare-cli/src/app/view/transcript.rs": 3,
       "crates/mare-cli/src/doctor.rs": 1,

@@ -5,18 +5,18 @@ expression: t.snap().await
   ╭─ Keys ─────────────────────────────────────────────────────────╮
   │ / ▏                                                            ┃
   │ Ctrl+C  interrupt / clear input · twice to exit (reserved)     ┃
-  │ ?  keymap-help                                                 ┃
-  │ alt+,  (lua function)                                          ┃
-  │ alt+.  (lua function)                                          ┃
-  │ alt+enter  follow-up                                           ┃
+  │ ?  keymap-help                                                 │
+  │ alt+,  (lua function)                                          │
+  │ alt+.  (lua function)                                          │
+  │ alt+b  text.word_left                                          │
+  │ alt+backspace  text.delete_word_back                           │
+  │ alt+d  text.delete_word_forward                                │
+  │ alt+delete  text.delete_word_forward                           │
+  │ alt+enter  follow-up                                           │
+  │ alt+f  text.word_right                                         │
+  │ alt+left  text.word_left                                       │
   │ alt+m  (lua function)                                          │
-  │ alt+p  (lua function)                                          │
-  │ alt+s  select-mode                                             │
-  │ ctrl+b  background                                             │
-  │ ctrl+d  quit-if-empty                                          │
-  │ ctrl+g  external-editor                                        │
-  │ ctrl+l  redraw                                                 │
-  ╰────────────────────────────────────────────────────── 1 of 21 ─╯
+  ╰────────────────────────────────────────────────────── 1 of 54 ─╯
 ╭────────────────────────────────────────────────────────────────────╮
 │ ❯ Ask mare anything… (@ files, / commands)                         │
 ╰────────────────────────────────────────────────────────────────────╯

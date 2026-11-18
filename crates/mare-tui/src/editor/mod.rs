@@ -24,6 +24,7 @@ mod tokens;
 mod words;
 mod wrap;
 
+pub use keymap::{DEFAULT_TEXT_KEYS, TextOp};
 use text_line::TextLine;
 use wrap::WrapRow;
 

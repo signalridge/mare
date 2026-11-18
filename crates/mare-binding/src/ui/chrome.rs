@@ -279,6 +279,7 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
                 row.set("name", a.name)?;
                 row.set("desc", a.desc)?;
                 row.set("contexts", a.contexts.to_vec())?;
+                row.set("essential", a.essential)?;
                 out.set(i + 1, row)?;
             }
             Ok(out)

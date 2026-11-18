@@ -530,12 +530,18 @@ function mare.keymap._invoke(id, ev)
 	return r ~= false
 end
 
---- actions() -> { {name, desc, contexts?, core} }: core actions from the registry followed by
+--- actions() -> { {name, desc, contexts?, core, essential?} }: core actions from the registry followed by
 --- registered Lua actions (`core = false`).
 function mare.keymap.actions()
 	local out = {}
 	for _, a in ipairs(ui._core_actions()) do
-		out[#out + 1] = { name = a.name, desc = a.desc, contexts = a.contexts, core = true }
+		out[#out + 1] = {
+			name = a.name,
+			desc = a.desc,
+			contexts = a.contexts,
+			core = true,
+			essential = a.essential == true,
+		}
 	end
 	local names = {}
 	for name in pairs(mare.keymap._actions) do
@@ -545,7 +551,7 @@ function mare.keymap.actions()
 	for _, name in ipairs(names) do
 		local a = named(name)
 		if a then
-			out[#out + 1] = { name = name, desc = a.desc, contexts = a.contexts, core = false }
+			out[#out + 1] = { name = name, desc = a.desc, contexts = a.contexts, core = false, essential = false }
 		end
 	end
 	return out

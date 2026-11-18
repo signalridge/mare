@@ -106,7 +106,45 @@ impl App {
             // Ctrl+B: move the running foreground command to the background (`key/background`,
             // the tools plugin); with nothing running the key stays the editor's (cursor left)
             "background" if self.working.is_none() => return false,
-            other => return self.view_action(other).unwrap_or_else(|| self.lua_action(other, key)),
+            "editor.submit" => {
+                if self.modal.is_some() {
+                    return false;
+                }
+                let act = self.editor.enter();
+                return self.apply_editor_action(act);
+            }
+            "input.accept" => {
+                let Some(Modal::Input { editor, reply, .. }) = self.modal.as_mut() else {
+                    return false;
+                };
+                let (t, _) = editor.text_with_elements();
+                if let Some(r) = reply.take() {
+                    let _ = r.send(Ok(t));
+                }
+                self.modal = self.modal_stack.pop();
+            }
+            "input.cancel" => {
+                let Some(Modal::Input { reply, .. }) = self.modal.as_mut() else {
+                    return false;
+                };
+                if let Some(r) = reply.take() {
+                    let _ = r.send(Err(Dismissed::Cancelled));
+                }
+                self.modal = self.modal_stack.pop();
+            }
+            other => {
+                if let Some(op) = mare_tui::editor::TextOp::parse(other) {
+                    if let Some(Modal::Input { editor, .. }) = self.modal.as_mut() {
+                        return editor.apply(op) != EditorAction::Unhandled;
+                    }
+                    if self.modal.is_some() {
+                        return false;
+                    }
+                    let act = self.editor.apply(op);
+                    return self.apply_editor_action(act);
+                }
+                return self.view_action(other).unwrap_or_else(|| self.lua_action(other, key));
+            }
         }
         true
     }
@@ -365,8 +403,8 @@ impl App {
         }
     }
 
-    fn handle_editor_key(&mut self, key: KeyEvent) -> bool {
-        match self.editor.handle_key(key) {
+    fn apply_editor_action(&mut self, act: EditorAction) -> bool {
+        match act {
             EditorAction::Submit(text) => self.submit(text),
             EditorAction::Changed => {
                 self.history.reset();
@@ -386,5 +424,13 @@ impl App {
             EditorAction::Unhandled => return false,
         }
         true
+    }
+
+    fn handle_editor_key(&mut self, key: KeyEvent) -> bool {
+        let Some(c) = mare_tui::keys::printable_char(&key) else {
+            return false;
+        };
+        let act = self.editor.insert_char(c);
+        self.apply_editor_action(act)
     }
 }

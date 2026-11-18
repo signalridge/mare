@@ -55,15 +55,16 @@ mare.keymap.set("editor", "<C-x>t", "transcript", { desc = "transcript (chord)" 
 | 上下文 | 查找顺序 | 适用范围 |
 |---|---|---|
 | `global` | `global` | `editor` 和 `transcript` 共用的非模态兜底上下文。 |
-| `text` | `text` | 文本输入框（`editor`）共用的行编辑上下文。 |
+| `text` | `text` | 文本输入框（`editor`、`input`）共用的行编辑上下文。 |
 | `editor` | `editor` → `text` → `global` | 提示词输入框。 |
 | `editor.completion`、`editor.queue`、`editor.history`、`editor.selection` | 子上下文 → `editor` → `text` → `global` | 分别在补全弹窗打开、队列选择/编辑、浏览历史或鼠标选区激活时生效。 |
+| `input` | `input` → `text` | `mare.ui.input` 文本输入弹窗（行编辑按键回落到 `text`）。 |
 | `transcript` | `transcript` → `global` | 对话记录浮层（`Ctrl+T`）以及插件打开的视图，例如子智能体的视图。 |
 | `transcript.search` | `transcript.search` → `transcript` → `global` | 在记录视图中输入 `/` 搜索词时生效（可打印字符先追加进搜索词，再查 `transcript` 和 `global`）。 |
 
 可打印字符规则：当查找链包含 `text` 且按键是不带 `Ctrl`/`Alt` 的可打印字符时，查找在 `text` 之后停止，这样 `global` 里的绑定不会抢走打字输入。
 
-`context` 也可以是列表：`mare.keymap.set({ "editor", "transcript" }, "<F2>", "redraw")`。插件可以用 `mare.keymap.context(name, { parent })` 声明子上下文（`name` 为 `parent .. "." .. seg`，其中 `seg` 匹配 `^[a-z][a-z0-9_-]*$`）；`handle:remove()` 会连同后代子上下文及其绑定一起删除。任何未知的上下文名都是错误。模态对话框上下文（`select`、`select.search`、`confirm`、`input`、`help`、`info`）暂未开放绑定。安装画面和启动错误画面不走 keymap。
+`context` 也可以是列表：`mare.keymap.set({ "editor", "transcript" }, "<F2>", "redraw")`。插件可以用 `mare.keymap.context(name, { parent })` 声明子上下文（`name` 为 `parent .. "." .. seg`，其中 `seg` 匹配 `^[a-z][a-z0-9_-]*$`）；`handle:remove()` 会连同后代子上下文及其绑定一起删除。任何未知的上下文名都是错误。其他模态对话框上下文（`select`、`select.search`、`confirm`、`help`、`info`）暂未开放绑定。安装画面和启动错误画面不走 keymap。
 
 ## 保留键
 
@@ -120,6 +121,11 @@ mare.keymap.set("editor", "?", "keymap-help", { when = { "editor_empty", "!compl
 | `select-mode` | 用鼠标选择动态区域中的文本。 |
 | `keymap-help` | 打开所有绑定的可搜索列表。 |
 | `background` | 把正在运行的命令移到后台。 |
+| `editor.submit` | 发送输入（前有 `\` 时插入换行）。 |
+
+在 `text` 上下文下（由 `editor` 和 `input` 共用），行编辑动作有 `text.newline`、`text.left`、`text.right`、`text.word_left`、`text.word_right`、`text.line_start`、`text.line_end`、`text.up`、`text.down`、`text.delete_back`、`text.delete_word_back`、`text.delete_forward`、`text.delete_word_forward`、`text.kill_line_start`、`text.kill_line_end`、`text.yank`、`text.yank_pop` 和 `text.undo`。
+
+在 `input` 上下文下，对话框动作有 `input.accept`（确认输入文本）和 `input.cancel`（以 `cancelled` 取消）。
 
 在 `transcript` 上下文下，动作有 `view.close`、`view.back`、`view.up`、`view.down`、`view.page_up`、`view.page_down`、`view.top`、`view.bottom`、`view.search`、`view.copy`、`view.next_match` 和 `view.prev_match`。
 
@@ -169,15 +175,15 @@ mare.setup {
 | `mare.keymap.remove(handle)` | 移除某次 `set` 调用返回的绑定。 |
 | `mare.keymap.list()` | 每个上下文中未被屏蔽的按键的最上层绑定，形如 `{ key, context, desc, action, when }`。 |
 | `mare.keymap.hint(action, context)` | 当焦点在 `context` 时能触发 `action` 的按键（项目 > 用户 > 运行时，层内按登记先后）。 |
-| `mare.keymap.actions()` | 已登记的核心与 Lua 动作列表（`{ name, desc, contexts, core }`）。 |
+| `mare.keymap.actions()` | 已登记的核心与 Lua 动作列表（`{ name, desc, contexts, core, essential }`）。 |
 
 ```lua
 mare.keymap.set("editor", "<C-z>", false) -- disable suspend
 ```
 
-`/hotkeys` 在 TUI 中显示同样的列表，同时列出编辑器固定的 readline 按键。在空输入上按 `?` 可以得到可搜索的列表。在 `init.lua` 中创建的绑定会在 `/reload config` 时被丢弃并重新创建。
+`/hotkeys` 在 TUI 中显示同样的列表。在空输入上按 `?` 可以得到可搜索的列表。在 `init.lua` 中创建的绑定会在 `/reload config` 时被丢弃并重新创建。
 
-有些按键属于输入编辑器本身（光标移动、`Ctrl+W`、`Ctrl+U`、`Enter`）。同一按键上的绑定优先于它们。
+如果必要动作（`editor.submit`、`input.accept`、`input.cancel`）没有绑定任何按键（例如关闭了 `keymap-default` 或显式解绑），`/hotkeys` 会在 `No key` 分组下列出它，`mare doctor` 也会输出一条警告，而不会静默恢复默认键。
 
 ## 默认键位
 
@@ -187,6 +193,7 @@ mare.keymap.set("editor", "<C-z>", false) -- disable suspend
 
 | 按键 | 动作 |
 |---|---|
+| `Enter` | `editor.submit` |
 | `Esc` | `interrupt` |
 | `Ctrl+D` | `quit-if-empty` |
 | `Ctrl+O` | `toggle-expand` |
@@ -206,6 +213,28 @@ mare.keymap.set("editor", "<C-z>", false) -- disable suspend
 | `Alt+P` | 模型选择器（`commands` 插件选项 `model_picker_key`） |
 | `Alt+M` | 下一个收藏的模型（`model_cycle_key`） |
 | `Alt+,` 和 `Alt+.` | 降低和提高推理强度（`effort_down_key`、`effort_up_key`） |
+
+`text` 上下文（`editor` 和 `input` 共用）：
+
+| 按键 | 动作 |
+|---|---|
+| `Shift+Enter`、`Alt+Enter`、`Ctrl+J` | `text.newline` |
+| `Left`、`Ctrl+B` / `Right`、`Ctrl+F` | `text.left` / `text.right` |
+| `Ctrl+Left`、`Alt+Left`、`Alt+B` / `Ctrl+Right`、`Alt+Right`、`Alt+F` | `text.word_left` / `text.word_right` |
+| `Home`、`Ctrl+A` / `End`、`Ctrl+E` | `text.line_start` / `text.line_end` |
+| `Up`、`Ctrl+P` / `Down`、`Ctrl+N` | `text.up` / `text.down` |
+| `Backspace`、`Ctrl+H` / `Ctrl+Backspace`、`Alt+Backspace`、`Ctrl+W` | `text.delete_back` / `text.delete_word_back` |
+| `Delete`、`Ctrl+D` / `Ctrl+Delete`、`Alt+Delete`、`Alt+D` | `text.delete_forward` / `text.delete_word_forward` |
+| `Ctrl+U` / `Ctrl+K` | `text.kill_line_start` / `text.kill_line_end` |
+| `Ctrl+Y` / `Alt+Y` | `text.yank` / `text.yank_pop` |
+| `Ctrl+Z`、`Ctrl+_` | `text.undo` |
+
+`input` 对话框上下文：
+
+| 按键 | 动作 |
+|---|---|
+| `Enter` | `input.accept` |
+| `Esc` | `input.cancel` |
 
 其中几个按键是插件选项。用 `mare.plugin` 修改它们。把 `model_picker_key`、`model_cycle_key` 或 review 的 `key` 设为 `""`，该按键就不绑定：
 

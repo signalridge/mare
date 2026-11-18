@@ -145,3 +145,26 @@ fn doctor_scans_and_fixes_nested_session_file_permissions() {
     let after = doctor(false);
     assert!(after.contains("credentials and sessions are private"), "{after}");
 }
+
+/// SPEC §6.6: essential actions left with no key are reported as warnings by `mare doctor`.
+#[test]
+fn doctor_warns_when_essential_key_has_no_binding() {
+    let home = tempfile::tempdir().unwrap();
+    let config = home.path().join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(config.join("init.lua"), r#"mare.plugin("keymap-default", { enabled = false })"#).unwrap();
+    let out = mare_cmd()
+        .args(["doctor", "--json"])
+        .env("MARE_HOME", home.path())
+        .current_dir(home.path())
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    let report: Value = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{e}: {text}"));
+    let checks = report["checks"].as_array().unwrap_or_else(|| panic!("{text}"));
+    assert!(
+        checks.iter().any(|c| c["warn"] == true && c["detail"].as_str().is_some_and(|d| d.contains("editor.submit"))),
+        "doctor must warn about unbound editor.submit: {text}"
+    );
+}

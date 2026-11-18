@@ -1,26 +1,6 @@
 -- The key list shared by /hotkeys and /help: the keymap's bindings (mare.keymap.list, each with
--- its description) plus the keys the input editor handles itself (crates/mare-tui editor.rs) and
--- the input-line prefixes. Those editor keys are fixed in the editor, so they're listed here
--- rather than in the keymap; a keymap binding on the same key wins and hides the entry.
+-- its description), any unbound essential actions, and the input-line prefixes.
 local M = {}
-
--- crates/mare-tui/src/editor.rs `handle_key` (readline-style, like pi and Codex)
-M.EDITOR = {
-	{ "Enter", "send the input" },
-	{ "Shift+Enter", "new line (also Ctrl+J, Alt+Enter where the terminal sends it, \\ then Enter)" },
-	{ "Ctrl+A / Home", "start of line" },
-	{ "Ctrl+E / End", "end of line" },
-	{ "Ctrl+B / Ctrl+F", "one character left / right" },
-	{ "Alt+B / Alt+F", "one word left / right (also Ctrl+← / Ctrl+→)" },
-	{ "Ctrl+P / Ctrl+N", "line up / down (↑ / ↓ browse the input history at the edges)" },
-	{ "Ctrl+W", "delete the word before the cursor (also Alt+Backspace)" },
-	{ "Alt+D", "delete the word after the cursor (also Ctrl+Delete)" },
-	{ "Ctrl+H", "delete the character before the cursor" },
-	{ "Ctrl+U", "delete to the start of the line" },
-	{ "Ctrl+K", "delete to the end of the line" },
-	{ "Ctrl+Y / Alt+Y", "paste the last deletion / cycle older ones" },
-	{ "Ctrl+Z / Ctrl+_", "undo the last edit" },
-}
 
 M.PREFIXES = {
 	{ "/", "command (/help lists them)" },
@@ -37,6 +17,10 @@ local NAMES = {
 	tab = "Tab",
 	bs = "Backspace",
 	backspace = "Backspace",
+	del = "Delete",
+	delete = "Delete",
+	home = "Home",
+	["end"] = "End",
 	space = "Space",
 	up = "↑",
 	down = "↓",
@@ -80,39 +64,61 @@ end
 
 --- groups: { {title, entries = { {key, desc} }} }
 function M.groups()
+	local missing = {}
+	for _, a in ipairs(mare.keymap.actions()) do
+		if a.essential then
+			for _, ctx_name in ipairs(a.contexts or { "editor" }) do
+				if #mare.keymap.hint(a.name, ctx_name) == 0 then
+					missing[#missing + 1] = { a.name, (a.desc or "") .. " (" .. ctx_name .. ")" }
+				end
+			end
+		end
+	end
 	local bound = { { "Ctrl+C", "interrupt / clear input · twice to exit (reserved)" } }
 	local active = ui.keymap()
 	local list = mare.keymap.list()
-	for _, ctx_name in ipairs({ "editor", "text", "global" }) do
+	for _, ctx_name in ipairs({ "editor", "global" }) do
 		for _, k in ipairs(list) do
-			if k.context == ctx_name and active[k.key] == k.action then
+			if k.context == ctx_name and k.action ~= "editor.submit" and active[k.key] == k.action then
 				bound[#bound + 1] = { M.pretty(k.key), k.desc or "" }
 				active[k.key] = nil
 			end
 		end
 	end
-	local taken = {}
-	for _, b in ipairs(bound) do
-		taken[b[1]] = true
-	end
-	local editor = {}
-	for _, e in ipairs(M.EDITOR) do
-		-- "Ctrl+A / Home": hidden only when every key of the entry is rebound
-		local all = true
-		for k in string.gmatch(e[1], "[^/]+") do
-			if not taken[(string.gsub(k, "^%s*(.-)%s*$", "%1"))] then
-				all = false
+	local by_action, order = {}, {}
+	for _, k in ipairs(list) do
+		if k.context == "text" or k.action == "editor.submit" then
+			local g = by_action[k.action]
+			if not g then
+				g = { keys = {}, desc = k.desc or k.action }
+				by_action[k.action] = g
+				order[#order + 1] = k.action
 			end
-		end
-		if not all then
-			editor[#editor + 1] = e
+			g.keys[#g.keys + 1] = M.pretty(k.key)
 		end
 	end
-	return {
-		{ title = "Shortcuts", entries = bound },
-		{ title = "Input editor", entries = editor },
-		{ title = "Input prefixes", entries = M.PREFIXES },
-	}
+	table.sort(order, function(a, b)
+		if a == "editor.submit" then
+			return true
+		end
+		if b == "editor.submit" then
+			return false
+		end
+		return a < b
+	end)
+	local editor = {}
+	for _, act in ipairs(order) do
+		local g = by_action[act]
+		editor[#editor + 1] = { table.concat(g.keys, " / "), g.desc }
+	end
+	local out = {}
+	if #missing > 0 then
+		out[#out + 1] = { title = "No key", entries = missing }
+	end
+	out[#out + 1] = { title = "Shortcuts", entries = bound }
+	out[#out + 1] = { title = "Input editor", entries = editor }
+	out[#out + 1] = { title = "Input prefixes", entries = M.PREFIXES }
+	return out
 end
 
 --- the groups as overlay lines (key column `width` cells)

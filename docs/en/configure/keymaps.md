@@ -55,15 +55,16 @@ Keys are resolved along a context lookup chain determined by focus and state:
 | Context | Lookup chain | Where it applies |
 |---|---|---|
 | `global` | `global` | Shared non-modal fallback for `editor` and `transcript`. |
-| `text` | `text` | Line-editing context shared by text inputs (`editor`). |
+| `text` | `text` | Line-editing context shared by text inputs (`editor`, `input`). |
 | `editor` | `editor` → `text` → `global` | The prompt input. |
 | `editor.completion`, `editor.queue`, `editor.history`, `editor.selection` | subcontext → `editor` → `text` → `global` | Active while completion is open, queue selection/editing is active, history is being browsed, or mouse selection is active. |
+| `input` | `input` → `text` | The `mare.ui.input` text dialog (falls back to `text` for line-editing keys). |
 | `transcript` | `transcript` → `global` | The transcript overlay (`Ctrl+T`) and views that plugins open, such as a sub-agent's view. |
 | `transcript.search` | `transcript.search` → `transcript` → `global` | Active while typing a `/` search in the transcript (printable keys append to the query before `transcript` and `global`). |
 
 Printable rule: when a chain includes `text` and the key is a printable character without `Ctrl` or `Alt`, lookup stops after `text` so `global` bindings never steal typed text.
 
-`context` may also be a list: `mare.keymap.set({ "editor", "transcript" }, "<F2>", "redraw")`. Plugins can declare subcontexts with `mare.keymap.context(name, { parent })` (where `name` is `parent .. "." .. seg` with `seg` matching `^[a-z][a-z0-9_-]*$`); `handle:remove()` removes the subcontext, its descendants, and all bindings in them. Any unknown context name is an error. Modal dialog contexts (`select`, `select.search`, `confirm`, `input`, `help`, `info`) are reserved and cannot be bound yet. The install screen and startup error screen do not use the keymap.
+`context` may also be a list: `mare.keymap.set({ "editor", "transcript" }, "<F2>", "redraw")`. Plugins can declare subcontexts with `mare.keymap.context(name, { parent })` (where `name` is `parent .. "." .. seg` with `seg` matching `^[a-z][a-z0-9_-]*$`); `handle:remove()` removes the subcontext, its descendants, and all bindings in them. Any unknown context name is an error. Modal dialog contexts (`select`, `select.search`, `confirm`, `help`, `info`) are reserved and cannot be bound yet. The install screen and startup error screen do not use the keymap.
 
 ## Reserved key
 
@@ -120,6 +121,11 @@ Core actions in the `editor` context:
 | `select-mode` | Select text in the live area with the mouse. |
 | `keymap-help` | Open the searchable list of all bindings. |
 | `background` | Move the running command to the background. |
+| `editor.submit` | Send the input (insert a newline when preceded by `\`). |
+
+In the `text` context (shared by `editor` and `input`), the line-editing actions are `text.newline`, `text.left`, `text.right`, `text.word_left`, `text.word_right`, `text.line_start`, `text.line_end`, `text.up`, `text.down`, `text.delete_back`, `text.delete_word_back`, `text.delete_forward`, `text.delete_word_forward`, `text.kill_line_start`, `text.kill_line_end`, `text.yank`, `text.yank_pop`, and `text.undo`.
+
+In the `input` context, the dialog actions are `input.accept` (confirm the dialog text) and `input.cancel` (dismiss with `cancelled`).
 
 In the `transcript` context the actions are `view.close`, `view.back`, `view.up`, `view.down`, `view.page_up`, `view.page_down`, `view.top`, `view.bottom`, `view.search`, `view.copy`, `view.next_match` and `view.prev_match`.
 
@@ -169,15 +175,15 @@ Writing one key two ways with different actions (`"<C-o>"` and `"ctrl+o"`) is an
 | `mare.keymap.remove(handle)` | Remove the binding a `set` call returned. |
 | `mare.keymap.list()` | The top binding of each unmasked key in each context, as `{ key, context, desc, action, when }`. |
 | `mare.keymap.hint(action, context)` | The keys that can trigger `action` with focus at `context` (project > user > runtime, then binding order). |
-| `mare.keymap.actions()` | Registered core and Lua actions (`{ name, desc, contexts, core }`). |
+| `mare.keymap.actions()` | Registered core and Lua actions (`{ name, desc, contexts, core, essential }`). |
 
 ```lua
 mare.keymap.set("editor", "<C-z>", false) -- disable suspend
 ```
 
-`/hotkeys` shows the same list in the TUI, together with the editor's fixed readline keys. Press `?` on an empty input for a searchable list. Bindings made in `init.lua` are dropped and made again on `/reload config`.
+`/hotkeys` shows the same list in the TUI. Press `?` on an empty input for a searchable list. Bindings made in `init.lua` are dropped and made again on `/reload config`.
 
-Some keys belong to the input editor itself (cursor movement, `Ctrl+W`, `Ctrl+U`, `Enter`). A binding on the same key takes priority over them.
+If an essential action (`editor.submit`, `input.accept`, `input.cancel`) is left without any key (for example with `keymap-default` disabled or an explicit unbind), `/hotkeys` lists it under `No key` and `mare doctor` prints a warning instead of restoring a default key silently.
 
 ## Default bindings
 
@@ -187,6 +193,7 @@ Editor context:
 
 | Key | Action |
 |---|---|
+| `Enter` | `editor.submit` |
 | `Esc` | `interrupt` |
 | `Ctrl+D` | `quit-if-empty` |
 | `Ctrl+O` | `toggle-expand` |
@@ -206,6 +213,28 @@ Editor context:
 | `Alt+P` | Model picker (`commands` plugin option `model_picker_key`) |
 | `Alt+M` | Next favourite model (`model_cycle_key`) |
 | `Alt+,` and `Alt+.` | Lower and raise the reasoning effort (`effort_down_key`, `effort_up_key`) |
+
+Text context (`editor` and `input`):
+
+| Key | Action |
+|---|---|
+| `Shift+Enter`, `Alt+Enter`, `Ctrl+J` | `text.newline` |
+| `Left`, `Ctrl+B` / `Right`, `Ctrl+F` | `text.left` / `text.right` |
+| `Ctrl+Left`, `Alt+Left`, `Alt+B` / `Ctrl+Right`, `Alt+Right`, `Alt+F` | `text.word_left` / `text.word_right` |
+| `Home`, `Ctrl+A` / `End`, `Ctrl+E` | `text.line_start` / `text.line_end` |
+| `Up`, `Ctrl+P` / `Down`, `Ctrl+N` | `text.up` / `text.down` |
+| `Backspace`, `Ctrl+H` / `Ctrl+Backspace`, `Alt+Backspace`, `Ctrl+W` | `text.delete_back` / `text.delete_word_back` |
+| `Delete`, `Ctrl+D` / `Ctrl+Delete`, `Alt+Delete`, `Alt+D` | `text.delete_forward` / `text.delete_word_forward` |
+| `Ctrl+U` / `Ctrl+K` | `text.kill_line_start` / `text.kill_line_end` |
+| `Ctrl+Y` / `Alt+Y` | `text.yank` / `text.yank_pop` |
+| `Ctrl+Z`, `Ctrl+_` | `text.undo` |
+
+Input dialog context (`input`):
+
+| Key | Action |
+|---|---|
+| `Enter` | `input.accept` |
+| `Esc` | `input.cancel` |
 
 Several of these keys are plugin options. Change them with `mare.plugin`. Setting `model_picker_key`, `model_cycle_key` or the review `key` to `""` leaves that key unbound:
 

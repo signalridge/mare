@@ -1,11 +1,11 @@
 ---@meta _
 -- LuaLS definitions: key bindings (entry: types/mare.lua)
 
----@alias mare.KeyAction "interrupt"|"transcript"|"quit-if-empty"|"quit"|"redraw"|"suspend"|"steer"|"history-search"|"external-editor"|"paste-image"|"follow-up"|"complete"|"newline"|string|fun()|false
+---@alias mare.KeyAction "interrupt"|"transcript"|"quit-if-empty"|"quit"|"redraw"|"suspend"|"steer"|"history-search"|"external-editor"|"paste-image"|"follow-up"|"complete"|"newline"|"editor.submit"|"input.accept"|"input.cancel"|string|fun()|false
 --- A keymap context: "global", "text", "editor", "editor.completion", "editor.queue",
---- "editor.history", "editor.selection", "transcript", "transcript.search", or a plugin-declared
---- subcontext (`mare.keymap.context`). Modal dialog names are reserved.
----@alias mare.KeyContext "global"|"text"|"editor"|"editor.completion"|"editor.queue"|"editor.history"|"editor.selection"|"transcript"|"transcript.search"|string
+--- "editor.history", "editor.selection", "input", "transcript", "transcript.search", or a plugin-declared
+--- subcontext (`mare.keymap.context`). Other modal dialog names remain reserved.
+---@alias mare.KeyContext "global"|"text"|"editor"|"editor.completion"|"editor.queue"|"editor.history"|"editor.selection"|"input"|"transcript"|"transcript.search"|string
 --- Predicates the core evaluates (no Lua per key); "!x" negates, a list means all of them.
 ---@alias mare.KeyWhen "editor_empty"|"completion_open"|"paste_burst"|"working"|string
 ---@class mare.keymap
@@ -42,7 +42,7 @@ function mare.keymap.list() end
 ---@return string[]
 function mare.keymap.hint(action, context) end
 --- Registered core and Lua actions (`core = true` for core actions).
----@return {name: string, desc?: string, contexts?: string[], core: boolean}[]
+---@return {name: string, desc?: string, contexts?: string[], core: boolean, essential?: boolean}[]
 function mare.keymap.actions() end
 --- Deprecated alias for `mare.keymap.hint(action, context or "editor")`.
 ---@param action string

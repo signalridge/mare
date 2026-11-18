@@ -55,15 +55,16 @@ mare.keymap.set("editor", "<C-x>t", "transcript", { desc = "transcript (chord)" 
 | コンテキスト | 検索チェーン | 適用される場所 |
 |---|---|---|
 | `global` | `global` | `editor` と `transcript` が共有する非モーダルのフォールバック。 |
-| `text` | `text` | テキスト入力欄 (`editor`) が共有する行編集コンテキスト。 |
+| `text` | `text` | テキスト入力欄 (`editor`、`input`) が共有する行編集コンテキスト。 |
 | `editor` | `editor` → `text` → `global` | プロンプトの入力欄。 |
 | `editor.completion`、`editor.queue`、`editor.history`、`editor.selection` | サブコンテキスト → `editor` → `text` → `global` | 補完メニュー表示中、キュー選択・編集中、履歴閲覧中、マウス選択中に有効。 |
+| `input` | `input` → `text` | `mare.ui.input` の入力ダイアログ (行編集キーは `text` にフォールバック)。 |
 | `transcript` | `transcript` → `global` | トランスクリプトのオーバーレイ (`Ctrl+T`) と、サブエージェントのビューのようにプラグインが開くビュー。 |
 | `transcript.search` | `transcript.search` → `transcript` → `global` | トランスクリプトで `/` 検索を入力中に有効 (印字可能文字は `transcript` や `global` より先に検索語へ追加されます)。 |
 
 印字可能文字のルール: チェーンに `text` が含まれ、`Ctrl` / `Alt` を伴わない印字可能文字が押された場合、検索は `text` の後で止まります (`global` のバインドに入力を奪われません)。
 
-`context` はリストでも構いません: `mare.keymap.set({ "editor", "transcript" }, "<F2>", "redraw")`。プラグインは `mare.keymap.context(name, { parent })` でサブコンテキストを宣言できます (`name` は `parent .. "." .. seg`、`seg` は `^[a-z][a-z0-9_-]*$` に一致)。`handle:remove()` でそのコンテキスト、子孫、バインドをすべて削除します。未知のコンテキスト名はエラーです。ダイアログの名前 (`select`、`select.search`、`confirm`、`input`、`help`、`info`) は予約されており、まだ割り当てられません。インストール画面と起動エラー画面はキーマップを経由しません。
+`context` はリストでも構いません: `mare.keymap.set({ "editor", "transcript" }, "<F2>", "redraw")`。プラグインは `mare.keymap.context(name, { parent })` でサブコンテキストを宣言できます (`name` は `parent .. "." .. seg`、`seg` は `^[a-z][a-z0-9_-]*$` に一致)。`handle:remove()` でそのコンテキスト、子孫、バインドをすべて削除します。未知のコンテキスト名はエラーです。その他のダイアログの名前 (`select`、`select.search`、`confirm`、`help`、`info`) は予約されており、まだ割り当てられません。インストール画面と起動エラー画面はキーマップを経由しません。
 
 ## 予約キー
 
@@ -120,6 +121,11 @@ mare.keymap.set("editor", "?", "keymap-help", { when = { "editor_empty", "!compl
 | `select-mode` | マウスでライブ領域のテキストを選択します。 |
 | `keymap-help` | すべてのバインドを検索できる一覧を開きます。 |
 | `background` | 実行中のコマンドをバックグラウンドに移します。 |
+| `editor.submit` | 入力を送信します (直前が `\` なら改行を挿入)。 |
+
+`text` コンテキスト (`editor` と `input` が共有) の行編集アクションは、`text.newline`、`text.left`、`text.right`、`text.word_left`、`text.word_right`、`text.line_start`、`text.line_end`、`text.up`、`text.down`、`text.delete_back`、`text.delete_word_back`、`text.delete_forward`、`text.delete_word_forward`、`text.kill_line_start`、`text.kill_line_end`、`text.yank`、`text.yank_pop`、`text.undo` です。
+
+`input` コンテキストのダイアログアクションは、`input.accept` (入力を確定) と `input.cancel` (`cancelled` で閉じる) です。
 
 `transcript` コンテキストのアクションは、`view.close`、`view.back`、`view.up`、`view.down`、`view.page_up`、`view.page_down`、`view.top`、`view.bottom`、`view.search`、`view.copy`、`view.next_match`、`view.prev_match` です。
 
@@ -169,15 +175,15 @@ mare.setup {
 | `mare.keymap.remove(handle)` | `set` の呼び出しが返したバインドを削除します。 |
 | `mare.keymap.list()` | 各コンテキストの無効化されていないキーの最上位のバインドを `{ key, context, desc, action, when }` として返します。 |
 | `mare.keymap.hint(action, context)` | `context` がフォーカスのとき `action` を起動できるキーを返します (project > user > runtime、同層内は登録順)。 |
-| `mare.keymap.actions()` | 登録済みのコアアクションと Lua アクション (`{ name, desc, contexts, core }`)。 |
+| `mare.keymap.actions()` | 登録済みのコアアクションと Lua アクション (`{ name, desc, contexts, core, essential }`)。 |
 
 ```lua
 mare.keymap.set("editor", "<C-z>", false) -- disable suspend
 ```
 
-`/hotkeys` は TUI で同じ一覧を、エディターに固定の readline キーとともに表示します。入力が空のときに `?` を押すと、検索できる一覧が開きます。`init.lua` で行ったバインドは、`/reload config` で破棄され、作り直されます。
+`/hotkeys` は TUI で同じ一覧を表示します。入力が空のときに `?` を押すと、検索できる一覧が開きます。`init.lua` で行ったバインドは、`/reload config` で破棄され、作り直されます。
 
-一部のキーは入力エディター自身のものです (カーソル移動、`Ctrl+W`、`Ctrl+U`、`Enter`)。同じキーへのバインドは、それらより優先されます。
+必須アクション (`editor.submit`、`input.accept`、`input.cancel`) にキーが割り当てられていない場合 (`keymap-default` 無効化や明示的な解除など)、暗黙に既定キーを復活させず、`/hotkeys` の `No key` と `mare doctor` の警告で報告します。
 
 ## 既定のバインド
 
@@ -187,6 +193,7 @@ mare.keymap.set("editor", "<C-z>", false) -- disable suspend
 
 | キー | アクション |
 |---|---|
+| `Enter` | `editor.submit` |
 | `Esc` | `interrupt` |
 | `Ctrl+D` | `quit-if-empty` |
 | `Ctrl+O` | `toggle-expand` |
@@ -206,6 +213,28 @@ mare.keymap.set("editor", "<C-z>", false) -- disable suspend
 | `Alt+P` | モデルピッカー (`commands` プラグインのオプション `model_picker_key`) |
 | `Alt+M` | 次のお気に入りのモデル (`model_cycle_key`) |
 | `Alt+,` と `Alt+.` | 推論の強度を下げる、上げる (`effort_down_key`、`effort_up_key`) |
+
+`text` コンテキスト (`editor` と `input` 共用):
+
+| キー | アクション |
+|---|---|
+| `Shift+Enter`、`Alt+Enter`、`Ctrl+J` | `text.newline` |
+| `Left`、`Ctrl+B` / `Right`、`Ctrl+F` | `text.left` / `text.right` |
+| `Ctrl+Left`、`Alt+Left`、`Alt+B` / `Ctrl+Right`、`Alt+Right`、`Alt+F` | `text.word_left` / `text.word_right` |
+| `Home`、`Ctrl+A` / `End`、`Ctrl+E` | `text.line_start` / `text.line_end` |
+| `Up`、`Ctrl+P` / `Down`、`Ctrl+N` | `text.up` / `text.down` |
+| `Backspace`、`Ctrl+H` / `Ctrl+Backspace`、`Alt+Backspace`、`Ctrl+W` | `text.delete_back` / `text.delete_word_back` |
+| `Delete`、`Ctrl+D` / `Ctrl+Delete`、`Alt+Delete`、`Alt+D` | `text.delete_forward` / `text.delete_word_forward` |
+| `Ctrl+U` / `Ctrl+K` | `text.kill_line_start` / `text.kill_line_end` |
+| `Ctrl+Y` / `Alt+Y` | `text.yank` / `text.yank_pop` |
+| `Ctrl+Z`、`Ctrl+_` | `text.undo` |
+
+`input` ダイアログコンテキスト:
+
+| キー | アクション |
+|---|---|
+| `Enter` | `input.accept` |
+| `Esc` | `input.cancel` |
 
 これらのキーのいくつかはプラグインのオプションです。`mare.plugin` で変更します。`model_picker_key`、`model_cycle_key`、review の `key` を `""` に設定すると、そのキーは割り当てなしになります。
 

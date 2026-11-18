@@ -434,6 +434,21 @@ impl Keymap {
         });
         items.into_iter().map(|(k, _)| k).collect()
     }
+
+    /// Essential core actions (`CoreAction::essential`) left without any key in their context.
+    pub fn missing_essential(&self) -> Vec<(&'static str, &'static str)> {
+        let mut out = Vec::new();
+        for a in CORE_ACTIONS.iter().filter(|a| a.essential) {
+            for &ctx in a.contexts {
+                if let Ok(chain) = self.chain_for(ctx)
+                    && self.hint(a.name, &chain).is_empty()
+                {
+                    out.push((a.name, ctx));
+                }
+            }
+        }
+        out
+    }
 }
 
 /// Whether a normalized key string (`"ctrl+c"`) is reserved by the core and cannot be bound.
@@ -666,5 +681,21 @@ mod tests {
         assert_eq!(removed, ["editor.vi", "editor.vi.op"]);
         assert!(km.check_bindable("editor.vi").is_err());
         assert!(km.check_bindable("editor.vi.op").is_err());
+
+        // `input` resolves through `input -> text`, allows text.* and input.*, rejects editor.* & sequences.
+        assert_eq!(km.chain_for("input").unwrap(), ["input", "text"]);
+        assert!(km.check_binding_target("input", "ctrl+l", Some("text.line_end")).is_ok());
+        assert!(km.check_binding_target("input", "enter", Some("input.accept")).is_ok());
+        assert!(km.check_binding_target("input", "ctrl+x", Some("steer")).unwrap_err().contains("not available"));
+        assert!(km.check_binding_target("input", "g g", None).is_err());
+
+        let missing = km.missing_essential();
+        assert!(missing.contains(&("editor.submit", "editor")));
+        assert!(missing.contains(&("input.accept", "input")));
+        assert!(missing.contains(&("input.cancel", "input")));
+        km.set("editor", "enter".into(), vec![e("editor.submit", 1)]);
+        km.set("input", "enter".into(), vec![e("input.accept", 1)]);
+        km.set("input", "esc".into(), vec![e("input.cancel", 1)]);
+        assert!(km.missing_essential().is_empty());
     }
 }

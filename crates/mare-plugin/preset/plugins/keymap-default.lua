@@ -8,6 +8,7 @@ return {
 	apply = function(ctx)
 		local handles = {}
 		local defaults = {
+			{ "<CR>", "editor.submit" },
 			{ "<Esc>", "interrupt" },
 			{ "<C-d>", "quit-if-empty" },
 			{ "<C-o>", "toggle-expand" },
@@ -47,6 +48,40 @@ return {
 		end
 		for _, d in ipairs(defaults) do
 			handles[#handles + 1] = mare.keymap.set("editor", d[1], d[2], d.when and { when = d.when } or nil)
+		end
+
+		local text_defaults = {
+			{ { "<S-CR>", "<M-CR>", "<C-j>" }, "text.newline" },
+			{ { "<Left>", "<C-b>" }, "text.left" },
+			{ { "<Right>", "<C-f>" }, "text.right" },
+			{ { "<C-Left>", "<M-Left>", "<M-b>" }, "text.word_left" },
+			{ { "<C-Right>", "<M-Right>", "<M-f>" }, "text.word_right" },
+			{ { "<Home>", "<C-a>" }, "text.line_start" },
+			{ { "<End>", "<C-e>" }, "text.line_end" },
+			{ { "<Up>", "<C-p>" }, "text.up" },
+			{ { "<Down>", "<C-n>" }, "text.down" },
+			{ { "<BS>", "<C-h>" }, "text.delete_back" },
+			{ { "<C-BS>", "<M-BS>", "<C-w>" }, "text.delete_word_back" },
+			{ { "<Del>", "<C-d>" }, "text.delete_forward" },
+			{ { "<C-Del>", "<M-Del>", "<M-d>" }, "text.delete_word_forward" },
+			{ { "<C-u>" }, "text.kill_line_start" },
+			{ { "<C-k>" }, "text.kill_line_end" },
+			{ { "<C-y>" }, "text.yank" },
+			{ { "<M-y>" }, "text.yank_pop" },
+			{ { "<C-z>", "<C-_>" }, "text.undo" },
+		}
+		for _, d in ipairs(text_defaults) do
+			for _, key in ipairs(d[1]) do
+				handles[#handles + 1] = mare.keymap.set("text", key, d[2])
+			end
+		end
+
+		local input_defaults = {
+			{ "<CR>", "input.accept" },
+			{ "<Esc>", "input.cancel" },
+		}
+		for _, d in ipairs(input_defaults) do
+			handles[#handles + 1] = mare.keymap.set("input", d[1], d[2])
 		end
 
 		-- the transcript overlay (Ctrl+T, a plugin's view): less / vim keys. A key bound to nothing

@@ -994,3 +994,208 @@ async fn global_keys_do_not_steal_editor_kernel_or_list_printable_in_help() {
     })
     .await
 }
+
+/// SPEC §6.6: runtime `text` rebinds and masks apply identically in the main input and `ui.input`.
+/// Reference: Kimi Code `packages/pi-tui/test/keybindings.test.ts:58`; Codex `codex-rs/tui/src/keymap.rs:4498`.
+#[tokio::test]
+async fn text_keys_follow_rebinds_in_the_input_and_the_dialog() {
+    local(async {
+        let mut t = Term::new(json!([]), 100, 30).await;
+        expose(&t.vt.host);
+        exec(
+            &t.vt.host,
+            r#"mare.keymap.set("text", "<M-l>", "text.line_end")
+               mare.keymap.set("text", "<C-l>", "text.line_end")"#,
+        )
+        .await;
+        t.step().await;
+
+        // Alt+L (unbound in `editor`) reaches `text` in the main input.
+        t.vt.type_str("abc");
+        t.key(KeyCode::Home, Modifiers::NONE);
+        t.key(KeyCode::Char('l'), Modifiers::ALT);
+        t.vt.type_str("d");
+        t.step().await;
+        assert_eq!(t.vt.editor_text(), "abcd", "Alt+L rebound to text.line_end in main input");
+
+        // In ui.input (`input -> text`, without `editor`), Ctrl+L is not shadowed by `editor`'s redraw.
+        exec(
+            &t.vt.host,
+            r#"INPUT_RES = 'pending'; mare.task.spawn(function() local v, err = mare.ui.input({ title = 'TextPrompt' }); INPUT_RES = { v = v, err = err } end)"#,
+        )
+        .await;
+        t.until("input dialog open", |s| s.contains("TextPrompt")).await;
+        t.vt.type_str("abc");
+        t.key(KeyCode::Home, Modifiers::NONE);
+        t.ctrl('l');
+        t.vt.type_str("d");
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("input dialog closed", |s| !s.contains("TextPrompt")).await;
+        assert_eq!(
+            eval::<String>(&t.vt.host, "return type(INPUT_RES) == 'table' and INPUT_RES.v or ''").await,
+            "abcd",
+            "Ctrl+L rebound to text.line_end in ui.input"
+        );
+
+        exec(&t.vt.host, r#"mare.keymap.set("text", "<C-w>", false)"#).await;
+        t.step().await;
+        t.ctrl('w');
+        t.step().await;
+        assert_eq!(t.vt.editor_text(), "abcd", "Ctrl+W masked to false deletes nothing in main input");
+
+        exec(
+            &t.vt.host,
+            r#"INPUT_RES2 = 'pending'; mare.task.spawn(function() local v, err = mare.ui.input({ title = 'MaskPrompt' }); INPUT_RES2 = { v = v, err = err } end)"#,
+        )
+        .await;
+        t.until("second input dialog open", |s| s.contains("MaskPrompt")).await;
+        t.vt.type_str("abcd");
+        t.ctrl('w');
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("second input dialog closed", |s| !s.contains("MaskPrompt")).await;
+        assert_eq!(
+            eval::<String>(&t.vt.host, "return type(INPUT_RES2) == 'table' and INPUT_RES2.v or ''").await,
+            "abcd",
+            "Ctrl+W masked to false deletes nothing in ui.input"
+        );
+    })
+    .await
+}
+
+/// SPEC §6.8.1 rows 2/11: `editor` context bindings beat `text` bindings (Ctrl+D, Ctrl+B, Alt+Enter).
+#[tokio::test]
+async fn editor_keys_beat_text_keys() {
+    local(async {
+        let mut t = Term::new(json!([{ "text": "zzzzzzzz", "delay_ms": 20 }]), 100, 30).await;
+        expose(&t.vt.host);
+
+        t.vt.type_str("ab");
+        t.key(KeyCode::Home, Modifiers::NONE);
+        t.ctrl('d');
+        t.step().await;
+        assert_eq!(t.vt.editor_text(), "b", "Ctrl+D deletes forward on a draft");
+
+        t.ctrl('b');
+        t.vt.type_str("x");
+        t.step().await;
+        assert_eq!(t.vt.editor_text(), "xb", "Ctrl+B moves left when nothing is running");
+        t.ctrl('c');
+        t.step().await;
+
+        exec(
+            &t.vt.host,
+            r#"INPUT_NL = 'pending'; mare.task.spawn(function() local v, err = mare.ui.input({ title = 'AltEnterPrompt' }); INPUT_NL = { v = v, err = err } end)"#,
+        )
+        .await;
+        t.until("input dialog open", |s| s.contains("AltEnterPrompt")).await;
+        t.vt.type_str("a");
+        t.key(KeyCode::Enter, Modifiers::ALT);
+        t.vt.type_str("b");
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("input dialog closed", |s| !s.contains("AltEnterPrompt")).await;
+        assert_eq!(
+            eval::<String>(&t.vt.host, "return type(INPUT_NL) == 'table' and INPUT_NL.v or ''").await,
+            "a\nb",
+            "Alt+Enter in ui.input inserts a newline"
+        );
+
+        t.submit("go slowly").await;
+        t.until("streaming", |s| s.contains("zzzzzzzz")).await;
+        t.vt.type_str("follow up item");
+        t.key(KeyCode::Enter, Modifiers::ALT);
+        t.until("follow-up queued", |s| s.contains("↳ follow up item")).await;
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until_vt("turn settled", |t| !t.vt.busy()).await;
+        t.ctrl('c');
+        t.step().await;
+
+        assert!(t.vt.editor_text().is_empty());
+        t.ctrl('d');
+        t.step().await;
+        assert!(t.vt.quit_requested(), "Ctrl+D on empty idle input triggers quit-if-empty");
+    })
+    .await
+}
+
+/// SPEC §6.6: with keymap-default off, typing still works, Enter does not submit, and /keys reports
+/// `editor.submit` under "No key".
+#[tokio::test]
+async fn without_keymap_default_text_still_types_and_doctor_reports_submit() {
+    local(async {
+        let config = json!({"plugins": {"keymap-default": {"enabled": false}}});
+        let mut t = Term::with(json!([{ "text": "should not run" }]), config, 100, 40).await;
+        expose(&t.vt.host);
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.type_str("hello");
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.step().await;
+        assert_eq!(t.vt.editor_text(), "hello", "Enter must not submit when keymap-default is off");
+        assert_eq!(t.vt.turns_ended(), 0, "no turn started");
+
+        t.ctrl('c');
+        t.step().await;
+        exec(
+            &t.vt.host,
+            r#"C.cordis:get("commands"):get("hotkeys").run("")"#,
+        )
+        .await;
+        t.until("hotkeys overlay", |s| s.contains("No key") && s.contains("editor.submit")).await;
+        assert!(
+            eval::<bool>(
+                &t.vt.host,
+                r#"for _, a in ipairs(mare.keymap.actions()) do
+                    if a.name == "editor.submit" and a.essential == true and #mare.keymap.hint(a.name, "editor") == 0 then
+                        return true
+                    end
+                end
+                return false"#
+            )
+            .await,
+            "editor.submit must be essential with no hint key"
+        );
+    })
+    .await
+}
+
+#[allow(non_snake_case)]
+#[tokio::test]
+async fn keymap_default_text_bindings_equal_DEFAULT_TEXT_KEYS() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().user_config(false).no_session().build().await;
+        let mut actual: Vec<[String; 2]> = eval(
+            &h,
+            r#"local out = {}
+            for _, b in ipairs(mare.keymap.list()) do
+                if b.context == "text" then
+                    out[#out + 1] = { b.key, b.action }
+                end
+            end
+            return out"#,
+        )
+        .await;
+        actual.sort();
+        let mut expected: Vec<[String; 2]> = mare_tui::editor::DEFAULT_TEXT_KEYS
+            .iter()
+            .map(|&(k, op)| [mare_tui::keys::normalize_key(k), op.name().to_string()])
+            .collect();
+        expected.sort();
+        assert_eq!(actual, expected);
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Kimi Code parity (`packages/pi-tui/test/keybindings.test.ts:6`): Ctrl+J inserts a newline.
+#[tokio::test]
+async fn ctrl_j_inserts_newline_in_main_input() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        t.vt.type_str("a");
+        t.ctrl('j');
+        t.vt.type_str("b");
+        t.step().await;
+        assert_eq!(t.vt.editor_text(), "a\nb");
+    })
+    .await
+}

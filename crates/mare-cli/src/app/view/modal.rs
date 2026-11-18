@@ -95,29 +95,41 @@ impl App {
     }
 
     /// Key hints for the status bar while an overlay is open (lazygit options bar).
-    pub(super) fn modal_hints(&self) -> Vec<(&'static str, &'static str)> {
+    pub(super) fn modal_hints(&self) -> Vec<(String, &'static str)> {
+        let statics = |rows: &[(&'static str, &'static str)]| -> Vec<(String, &'static str)> {
+            rows.iter().map(|&(k, d)| (k.to_string(), d)).collect()
+        };
         match &self.modal {
             Some(Modal::Select { kind, .. }) if kind == "confirm" => {
-                vec![("y", "yes"), ("n", "no"), ("←→", "choose"), ("Enter", "confirm"), ("Esc", "cancel")]
+                statics(&[("y", "yes"), ("n", "no"), ("←→", "choose"), ("Enter", "confirm"), ("Esc", "cancel")])
             }
             Some(Modal::Select { tabs, searching, .. }) => {
-                let mut h = vec![("Enter", "select"), ("↑↓", "move")];
+                let mut h = statics(&[("Enter", "select"), ("↑↓", "move")]);
                 if *searching {
-                    h.push(("Esc", "clear search"));
+                    h.push(("Esc".into(), "clear search"));
                 } else {
-                    h.push(("/", "search"));
+                    h.push(("/".into(), "search"));
                 }
                 if tabs.len() > 1 {
-                    h.push(("Tab", "switch tab"));
+                    h.push(("Tab".into(), "switch tab"));
                 }
-                h.push(("Esc", "cancel"));
-                h.push(("?", "all keys"));
+                h.push(("Esc".into(), "cancel"));
+                h.push(("?".into(), "all keys"));
                 h
             }
-            Some(Modal::Help { .. }) => vec![("Enter", "run"), ("type", "search"), ("Esc", "back")],
-            Some(Modal::Input { .. }) => vec![("Enter", "confirm"), ("Esc", "cancel")],
-            Some(Modal::Info { .. }) => vec![("↑↓", "scroll"), ("any key", "close")],
-            None if self.select.active() => vec![("drag", "select text"), ("release", "copy"), ("Esc", "cancel")],
+            Some(Modal::Help { .. }) => statics(&[("Enter", "run"), ("type", "search"), ("Esc", "back")]),
+            Some(Modal::Input { .. }) => {
+                let chain = self.keymap.chain_for("input").unwrap_or_else(|_| vec!["input", "text"]);
+                let mut h = Vec::new();
+                for (act, label) in [("input.accept", "confirm"), ("input.cancel", "cancel")] {
+                    if let Some(k) = self.keymap.hint(act, &chain).first() {
+                        h.push((mare_shared::bindings::key_label(k), label));
+                    }
+                }
+                h
+            }
+            Some(Modal::Info { .. }) => statics(&[("↑↓", "scroll"), ("any key", "close")]),
+            None if self.select.active() => statics(&[("drag", "select text"), ("release", "copy"), ("Esc", "cancel")]),
             None => vec![],
         }
     }

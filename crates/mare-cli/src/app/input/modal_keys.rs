@@ -56,6 +56,10 @@ impl App {
     }
 
     fn handle_modal_key_inner(&mut self, key: KeyEvent) {
+        if matches!(self.modal, Some(Modal::Input { .. })) {
+            self.handle_input_modal_key(key);
+            return;
+        }
         let info_max = self.info_scroll_max;
         let body_max = self.modal_body_scroll_max;
         let preview_max = self.modal_preview_scroll_max;
@@ -108,9 +112,7 @@ impl App {
             Modal::Help { items, filter, selected, .. } => {
                 help_choice = handle_help_modal_key(key, items, filter, selected);
             }
-            Modal::Input { editor, reply, .. } => {
-                close = handle_input_modal_key(key, editor, reply);
-            }
+            Modal::Input { .. } => unreachable!(),
             Modal::Info { scroll, .. } => {
                 close = handle_info_modal_key(key, scroll, info_max);
             }
@@ -465,27 +467,17 @@ fn handle_help_modal_key(
     None
 }
 
-fn handle_input_modal_key(
-    key: KeyEvent,
-    editor: &mut Editor,
-    reply: &mut Option<oneshot::Sender<Result<String, Dismissed>>>,
-) -> bool {
-    match key.code {
-        KeyCode::Escape => {
-            if let Some(r) = reply.take() {
-                let _ = r.send(Err(Dismissed::Cancelled));
-            }
-            true
+impl App {
+    fn handle_input_modal_key(&mut self, key: KeyEvent) {
+        let ks = key_to_string(&key);
+        let printable = mare_shared::bindings::is_printable_key_name(&ks);
+        if self.dispatch_bindings_stops(&["input", "text"], &ks, printable) {
+            return;
         }
-        _ => {
-            if let EditorAction::Submit(t) = editor.handle_key(key) {
-                if let Some(r) = reply.take() {
-                    let _ = r.send(Ok(t));
-                }
-                true
-            } else {
-                false
-            }
+        if let Some(c) = mare_tui::keys::printable_char(&key)
+            && let Some(Modal::Input { editor, .. }) = self.modal.as_mut()
+        {
+            editor.insert_char(c);
         }
     }
 }
