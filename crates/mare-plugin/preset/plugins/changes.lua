@@ -13,8 +13,9 @@
 
 return {
 	name = "changes",
+	cordis = true,
 	provide = { "changes" },
-	inject = { "ui", "bus" },
+	inject = { "ui", "bus", "task" },
 	config_schema = {
 		cap_bytes = {
 			type = "integer",
@@ -93,7 +94,7 @@ return {
 			end
 			mare.snapshot.begin_turn(id)
 		end)
-		ctx:on_local("pipeline/tool-dispatching", function(ev)
+		ctx:on("pipeline/tool-dispatching", function(ev)
 			local name = ev and ev.call and ev.call.name
 			if current and (name == "bash" or name == "powershell" or name == "shell") then
 				turns_meta[current].shell = true
