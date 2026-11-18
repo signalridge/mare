@@ -686,7 +686,6 @@ async fn config_lists_every_declared_option_with_its_default() {
         let (_env, h) = probe_host("").await;
         global(&h, "CM", h.service_table("commands").unwrap());
         global(&h, "C", mare_kernel::test_ctx(&h.kernel).unwrap());
-        exec(&h, "RC = C.cordis").await;
         let (described, view): (String, String) = eval(
             &h,
             r#"
@@ -699,7 +698,7 @@ async fn config_lists_every_declared_option_with_its_default() {
             local overlay, connected = ui.overlay, ui.connected
             ui.connected = function() return false end
             ui.overlay = function(_, node) mare._captured_overlay = mare.json.encode(node) end
-            CM:run(RC, '/config probe')
+            CM:run('/config probe')
             ui.overlay, ui.connected = overlay, connected
             return mare.json.encode(pick), mare._captured_overlay
             "#,

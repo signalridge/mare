@@ -147,7 +147,6 @@ async fn prompt_remove_hides_global_and_agent_scoped_sections() {
         global(&h, "C", mare_kernel::test_ctx(&h.kernel).unwrap());
         exec(&h, "CX = C.cordis:get('context')").await;
         global(&h, "C", mare_kernel::test_ctx(&h.kernel).unwrap());
-        exec(&h, "RC = C.cordis").await;
         let leaked: bool = eval(
             &h,
             r#"CX:section({ name = "probe-sec", text = "GLOBAL-PROBE" })
@@ -171,7 +170,6 @@ async fn config_views_redact_sensitive_values_without_changing_config() {
         let h = setup(&mut env).await;
         global(&h, "CM", h.service_table("commands").unwrap());
         global(&h, "C", mare_kernel::test_ctx(&h.kernel).unwrap());
-        exec(&h, "RC = C.cordis").await;
         let views: (String, String, String) = eval(
             &h,
             r#"
@@ -187,11 +185,11 @@ async fn config_views_redact_sensitive_values_without_changing_config() {
             ui.connected = function() return true end
             ui.select = function(opts) mare._captured_config = mare.json.encode(opts); return nil end
             ui.overlay = function(_, node) mare._captured_overlay = mare.json.encode(node) end
-            CM:run(RC, '/config')
+            CM:run('/config')
             local full = mare._captured_config
-            CM:run(RC, '/config providers')
+            CM:run('/config providers')
             local filtered = mare._captured_overlay
-            CM:run(RC, '/config plugins.probe.private_value')
+            CM:run('/config plugins.probe.private_value')
             local plugin = mare._captured_overlay
             ui.select, ui.overlay, ui.connected = select, overlay, connected
             return full, filtered, plugin
@@ -404,7 +402,6 @@ async fn config_describe_and_redact_share_slash_config_rules() {
         let h = setup(&mut env).await;
         global(&h, "CM", h.service_table("commands").unwrap());
         global(&h, "C", mare_kernel::test_ctx(&h.kernel).unwrap());
-        exec(&h, "RC = C.cordis").await;
         let (slash_view, described_json, still_raw): (String, String, bool) = eval(
             &h,
             r#"
@@ -429,7 +426,7 @@ async fn config_describe_and_redact_share_slash_config_rules() {
             local overlay, connected = ui.overlay, ui.connected
             ui.connected = function() return false end
             ui.overlay = function(_, node) mare._captured_overlay = mare.json.encode(node) end
-            CM:run(RC, '/config providers')
+            CM:run('/config providers')
             local slash_view = mare._captured_overlay
             ui.overlay, ui.connected = overlay, connected
             local desc = mare.config_describe({ 'providers', 'plugins.probe.private_value', 'plugins.probe.nested', 'border' })
