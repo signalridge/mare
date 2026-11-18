@@ -437,7 +437,7 @@ async fn picker_archive_and_unarchive_cascade_to_child_sessions() {
                 return nil
             end
             local pre = mare.store.index_read({ scope = "all", kind = "agent", parent = "p-pick", archived = "any" })
-            local ok_cmd, cmd_err = pcall(function() return C:inject("commands"):run("/resume") end)
+            local ok_cmd, cmd_err = pcall(function() return C.cordis:get("commands"):run("/resume") end)
             local dl = mare.task.clock() + 5000
             while not done and mare.task.clock() < dl do mare.task.sleep(10) end
             local arch_rows = mare.store.index_read({ scope = "all", kind = "agent", parent = "p-pick", archived = true })
@@ -460,7 +460,7 @@ async fn picker_archive_and_unarchive_cascade_to_child_sessions() {
                 done = true
                 return nil
             end
-            C:inject("commands"):run("/resume")
+            C.cordis:get("commands"):run("/resume")
             dl = mare.task.clock() + 5000
             while not done and mare.task.clock() < dl do mare.task.sleep(10) end
             local unarch_rows = mare.store.index_read({ scope = "all", kind = "agent", parent = "p-pick", archived = false })
@@ -539,7 +539,7 @@ async fn picker_archive_and_unarchive_display_child_failure_details() {
                 done = true
                 return nil
             end
-            C:inject("commands"):run("/resume")
+            C.cordis:get("commands"):run("/resume")
             local dl = mare.task.clock() + 5000
             while not done and mare.task.clock() < dl do mare.task.sleep(10) end
             local arch_notify = table.concat(notifications, " | ")
@@ -563,7 +563,7 @@ async fn picker_archive_and_unarchive_display_child_failure_details() {
                 done = true
                 return nil
             end
-            C:inject("commands"):run("/resume")
+            C.cordis:get("commands"):run("/resume")
             dl = mare.task.clock() + 5000
             while not done and mare.task.clock() < dl do mare.task.sleep(10) end
             local unarch_notify = table.concat(notifications, " | ")

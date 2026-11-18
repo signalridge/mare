@@ -51,7 +51,7 @@ async fn third_party_persistence_listeners_can_acknowledge_agent_records() {
         std::fs::create_dir_all(&plugin).unwrap();
         std::fs::write(
             plugin.join("init.lua"),
-            r#"return { name = 'persistence-probe', apply = function(ctx)
+            r#"return { name = 'persistence-probe', cordis = true, apply = function(ctx)
                  mare._probe_records = {}
                  for _, event in ipairs({ 'agent/persist', 'agent/tool-state', 'agent/request',
                                            'agent/request-end', 'agent/request-aborted' }) do
@@ -116,12 +116,12 @@ async fn the_host_refuses_a_tool_whose_start_was_never_made_durable() {
                local other_ok, other_err = pcall(f.append, f,
                  { type = "tool_state", call_id = "raw-1", state = "started" }, { ack = "raw-1" })
                local _, still = pcall(mare.exec.run, { tool = "probe", call_id = "raw-1" }, body)
-               assert(C:bail("agent/tool-state", { call_id = "raw-1", name = "probe", state = "started" }) == true)
+               assert(C.cordis:get("bus"):bail("agent/tool-state", { call_id = "raw-1", name = "probe", state = "started" }) == true)
                mare.exec.run({ tool = "probe", call_id = "raw-1" }, body)
                local _, again = pcall(mare.exec.run, { tool = "probe", call_id = "raw-1" }, body)
                -- many calls of one response, every start acked before any runs: none is lost
                for i = 1, 300 do
-                 assert(C:bail("agent/tool-state", { call_id = "p" .. i, name = "probe", state = "started" }) == true)
+                 assert(C.cordis:get("bus"):bail("agent/tool-state", { call_id = "p" .. i, name = "probe", state = "started" }) == true)
                end
                for i = 1, 300 do mare.exec.run({ tool = "probe", call_id = "p" .. i }, body) end
                f:close()
@@ -156,7 +156,7 @@ async fn an_ephemeral_read_only_run_needs_no_durable_start() {
             r#"local ro = { level = "read-only" }
                local function read() return true end
                local top = mare.exec.run({ tool = "inspect", lifetime = "ephemeral-read-only", sandbox = ro }, read)
-               assert(C:bail("agent/tool-state", { call_id = "outer-1", name = "probe", state = "started" }) == true)
+               assert(C.cordis:get("bus"):bail("agent/tool-state", { call_id = "outer-1", name = "probe", state = "started" }) == true)
                local nested = mare.exec.run({ tool = "probe", call_id = "outer-1" }, function()
                  return mare.exec.run({ tool = "inspect", lifetime = "ephemeral-read-only", sandbox = ro }, read)
                end)
@@ -345,8 +345,8 @@ async fn a_persistence_fault_never_switches_to_a_fallback_model() {
         exec(
             &h,
             r#"FAIL, FALLBACKS = true, 0
-               C:on("agent/persist", function() if FAIL then return { error = "disk full" } end end, { priority = 1000 })
-               C:on("llm/fallback", function() FALLBACKS = FALLBACKS + 1 end)"#,
+               C.cordis:on("agent/persist", function() if FAIL then return { error = "disk full" } end end, { prepend = true })
+               C.cordis:on("llm/fallback", function() FALLBACKS = FALLBACKS + 1 end)"#,
         )
         .await;
         let res = h.prompt("first", json!({})).await.unwrap();
@@ -379,10 +379,10 @@ async fn persistence_fault_stops_all_tools_until_missing_records_are_rewritten()
             &h,
             r#"FAIL = true
             local function fail() if FAIL then return { error = "disk full" } end end
-            C:on("agent/persist", fail, { priority = 1000 })
-            C:on("agent/tool-state", fail, { priority = 1000 })
+            C.cordis:on("agent/persist", fail, { prepend = true })
+            C.cordis:on("agent/tool-state", fail, { prepend = true })
             RESULTS = {}
-            C:on("agent/tool-result", function(e) RESULTS[#RESULTS + 1] = e end)"#,
+            C.cordis:on("agent/tool-result", function(e) RESULTS[#RESULTS + 1] = e end)"#,
         )
         .await;
         let res = h.prompt("first", json!({})).await.unwrap();
@@ -488,7 +488,7 @@ async fn non_utf8_object_key_is_rejected_and_lossy_value_persists_with_warning()
 
         let ok_clean: bool = eval(
             &h,
-            r#"local sess = C:inject("session")
+            r#"local sess = C.cordis:get("session")
                local ok = sess:record("test/clean", { raw = "valid-utf8" }, { sync = true })
                return ok == true"#,
         )
@@ -514,7 +514,7 @@ async fn non_utf8_object_key_is_rejected_and_lossy_value_persists_with_warning()
             String,
         ) = eval(
             &h,
-            r#"local sess = C:inject("session")
+            r#"local sess = C.cordis:get("session")
                local ok1, err1 = sess:record("test/bytes", { raw = "ab\228\184" }, { sync = true })
                local ok2, err2 = sess:record("test/bad_key", { ["k\228\184"] = "v" }, { sync = true })
                local ok3, err3 = sess:record("test/nan", { n = 0/0 }, { sync = true })
@@ -565,7 +565,7 @@ async fn valid_complete_session_records_roundtrip_entry_by_entry() {
         expose(&h);
         let (ok1, err1, ok2, err2, path): (bool, Option<String>, bool, Option<String>, String) = eval(
             &h,
-            r#"local sess = C:inject("session")
+            r#"local sess = C.cordis:get("session")
                local payload1 = {
                    text = "hello 世界 🚀",
                    [""] = "empty-key",
@@ -662,7 +662,7 @@ async fn tool_result_with_non_utf8_bytes_saves_resumes_and_emits_warning() {
         expose(&h);
         eval::<()>(
             &h,
-            r#"local tools = C:inject("tools")
+            r#"local tools = C.cordis:get("tools")
                tools:register("raw_bytes_tool", {
                    description = "test tool returning non-UTF-8 bytes",
                    parameters = { type = "object", properties = {} },
@@ -671,11 +671,11 @@ async fn tool_result_with_non_utf8_bytes_saves_resumes_and_emits_warning() {
                        return { content = "ok" }
                    end,
                })
-               C:on("tool/after", function(res, call)
+               C.cordis:on("tool/after", function(res, call, next)
                    if call.name == "raw_bytes_tool" then
                        res.details = { raw = "prefix\228\184suffix" }
                    end
-                   return res
+                   return next(res)
                end)"#,
         )
         .await;
@@ -729,7 +729,7 @@ async fn oversized_session_record_exceeding_node_budget_is_rejected_without_pers
         expose(&h);
         let (ok, err, path): (bool, Option<String>, Option<String>) = eval(
             &h,
-            r#"local sess = C:inject("session")
+            r#"local sess = C.cordis:get("session")
                local big = mare.json.array()
                for i = 1, 1000005 do
                    big[i] = 1
@@ -765,7 +765,7 @@ async fn oversized_session_record_stops_copying_before_tail_non_utf8_key() {
         expose(&h);
         let (ok, err): (bool, Option<String>) = eval(
             &h,
-            r#"local sess = C:inject("session")
+            r#"local sess = C.cordis:get("session")
                local big = mare.json.array()
                for i = 1, 1000005 do
                    big[i] = 1

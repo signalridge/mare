@@ -95,7 +95,7 @@ async fn branch_summary_entry_is_part_of_the_resumed_context() {
         );
         let h = env.host().faux(json!([{ "text": "fine" }])).resume().build().await;
         expose(&h);
-        exec(&h, r#"C:on("request/build", function(req) LAST = mare.json.encode(req.messages) end)"#).await;
+        exec(&h, r#"C.cordis:on("request/build", function(req, next) LAST = mare.json.encode(req.messages); return next() end)"#).await;
         h.continue_turn().await.unwrap();
         let last: String = eval(&h, "return LAST").await;
         assert!(last.contains("BRANCH-MARKER"), "{last}");
@@ -634,7 +634,7 @@ async fn cancelled_leaf_navigation_finishes_settings_before_admitting_another_re
         let finished: bool = eval(
             &h,
             r#"
-            C:on('llm/model-changed', function()
+            C.cordis:on('llm/model-changed', function()
                 if not PAUSED then PAUSED = true; mare.task.sleep(200) end
             end)
             return mare.task.timeout(30, function() S:set_leaf(TARGET) end)

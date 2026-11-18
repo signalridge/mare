@@ -98,9 +98,9 @@ async fn failed_image_staging_cannot_remove_a_concurrent_committed_message() {
             end
             local a={role='user',content={{type='text',text='failed A'},{type='image',mime='image/png',data=mare.crypto.base64_encode('FAIL-A')}}}
             local b={role='user',content={{type='text',text='committed B'}}}
-            local preparing=mare.task.spawn(function() done_tx:send(C:bail('agent/persist',{message=a,durable=true})) end)
+            local preparing=mare.task.spawn(function() done_tx:send(C.cordis:get("bus"):bail('agent/persist',{message=a,durable=true})) end)
             entered_rx:recv()
-            local accepted=C:bail('agent/persist',{message=b,durable=true})
+            local accepted=C.cordis:get("bus"):bail('agent/persist',{message=b,durable=true})
             assert(accepted==true,'concurrent B must really commit')
             local b_id=S:entry_id(b)
             release_tx:send(true)

@@ -246,9 +246,10 @@ async fn cli_print_cd_spaced_file_ref_and_policy_matrix() {
         home.join("config/plugins/inspect.lua"),
         r#"return {
             name = "inspect",
-            inject = { "llm" },
+            cordis = true,
+            inject = { "llm", "policy" },
             apply = function(ctx)
-                ctx:on("tool/before", function(ev)
+                ctx.policy:voter("tool/before", function(ev)
                     if ev and ev.arguments and type(ev.arguments.path) == "string" and ev.arguments.path:find("secret.txt", 1, true) then
                         return { decision = "deny", reason = "secret.txt is not readable" }
                     end

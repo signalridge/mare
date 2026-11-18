@@ -17,12 +17,12 @@ async fn switching_rejects_an_inflight_agent_persistence_write() {
             &h,
             r#"
             PERSIST_WAITING, RELEASE_PERSIST = false, false
-            C:on('agent/persist', function(e)
+            C.cordis:on('agent/persist', function(e)
                 if e.message.content[1].text == 'OLD-LATE' then
                     PERSIST_WAITING = true
                     while not RELEASE_PERSIST do mare.task.sleep(10) end
                 end
-            end, {priority=1000})
+            end, {prepend=true})
         "#,
         )
         .await;
@@ -61,12 +61,12 @@ async fn session_reload_during_persistence_never_moves_an_old_message() {
             &h,
             r#"
             PERSIST_WAITING, RELEASE_PERSIST = false, false
-            C:on('agent/persist', function(e)
+            C.cordis:on('agent/persist', function(e)
                 if e.message.content[1].text == 'OLD-LATE' then
                     PERSIST_WAITING = true
                     while not RELEASE_PERSIST do mare.task.sleep(10) end
                 end
-            end, {priority=1000})
+            end, {prepend=true})
         "#,
         )
         .await;
@@ -114,8 +114,9 @@ async fn session_recorder_refuses_records_from_another_generation() {
             local owner = {id=info.id, generation='other-generation'}
             local errors = {}
             for _, event in ipairs({'agent/persist','agent/tool-state','agent/request','agent/request-end','agent/request-aborted'}) do
-                C:on(event, function(e) e._session_owner = nil end, {priority=1000, once=true})
-                local r = C:bail(event, {_session_owner=owner, message={role='user',content={}}, call_id='x', state='started', request_id='r'})
+                local off_owner
+                off_owner = C.cordis:on(event, function(e) off_owner(); e._session_owner = nil end, {prepend=true})
+                local r = C.cordis:get("bus"):bail(event, {_session_owner=owner, message={role='user',content={}}, call_id='x', state='started', request_id='r'})
                 errors[#errors + 1] = tostring(r and r.error)
             end
             return table.concat(errors, '\n')
@@ -139,9 +140,9 @@ async fn cancelled_persistence_releases_the_switch_barrier() {
             &h,
             r#"
             local waiting = false
-            C:on('agent/persist', function(e)
+            C.cordis:on('agent/persist', function(e)
                 if e.message.content[1].text == 'CANCEL' then waiting = true; mare.task.sleep(1000) end
-            end, {priority=1000})
+            end, {prepend=true})
             local finished = mare.task.timeout(40, function()
                 A:append({role='user', content={{type='text',text='CANCEL'}}})
             end)
@@ -169,7 +170,7 @@ async fn a_failed_old_session_record_cannot_be_replayed_into_a_new_session() {
         global(&h, "TARGET", target.to_string_lossy().to_string());
         exec(&h, r#"
             FAIL_OLD = true
-            C:on('agent/persist', function() if FAIL_OLD then return {error='old disk failure'} end end, {priority=1000})
+            C.cordis:on('agent/persist', function() if FAIL_OLD then return {error='old disk failure'} end end, {prepend=true})
         "#).await;
         h.prompt("OLD-QUEUED", json!({})).await.unwrap();
         let (ok, err): (bool, String) = eval(&h, "local ok, err = pcall(S.load, S, TARGET); return ok, tostring(err)").await;
@@ -236,7 +237,7 @@ async fn tool_record_cannot_cross_a_reload_of_the_same_session() {
           local ready_tx, ready_rx = mare.task.channel()
           local release_tx, release_rx = mare.task.channel()
           local done_tx, done_rx = mare.task.channel()
-          assert(C:bail('agent/tool-state', {call_id='probe', name='probe', state='started', durable=true}) == true)
+          assert(C.cordis:get("bus"):bail('agent/tool-state', {call_id='probe', name='probe', state='started', durable=true}) == true)
           local channel = mare.task.channel
           mare.task.channel = function(...)
             if mare.exec.current() then

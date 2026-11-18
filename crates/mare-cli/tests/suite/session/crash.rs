@@ -26,7 +26,8 @@ async fn interrupted_turn_continues_without_a_new_prompt() {
 const FAULT_PLUGIN: &str = r#"
 return {
   name = "fault",
-  inject = { "tools" },
+  cordis = true,
+  inject = { "tools", "policy" },
   apply = function(ctx)
     local window, dir, park_url = mare.env("FAULT_WINDOW"), mare.env("FAULT_DIR"), mare.env("FAULT_URL")
     local function park(tag)
@@ -45,7 +46,7 @@ return {
       end })
     ctx.tools:register("peek", { description = "read", parameters = obj(), side_effect = "read",
       readonly = true, execute = function() return "peeked" end })
-    ctx:on("tool/before", function(call) if call.name == "effect" then park("prepared") end end)
+    ctx.policy:voter("tool/before", function(call) if call.name == "effect" then park("prepared") end end)
     ctx:on("agent/tool-start", function(ev) if ev.call.name == "effect" then park("started") end end)
     ctx:on("agent/message", function(ev)
       local m = ev.message

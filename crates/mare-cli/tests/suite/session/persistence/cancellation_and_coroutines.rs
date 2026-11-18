@@ -20,7 +20,7 @@ async fn probe_cancelled_tool_writer_requests(nested: bool) {
               return open(path, opts)
             end
             local function launch(id, fn)
-              assert(C:bail('agent/tool-state', {call_id=id, name='probe', state='started', durable=true}) == true)
+              assert(C.cordis:get("bus"):bail('agent/tool-state', {call_id=id, name='probe', state='started', durable=true}) == true)
               return mare.task.spawn(function()
                 return mare.exec.run({tool='probe', call_id=id}, function()
                   if not NESTED then return fn() end
@@ -124,7 +124,7 @@ async fn cancelled_host_record_during_attachment_write_stops_before_record_commi
               end
               return result
             end
-            assert(C:bail('agent/tool-state', {call_id='image', name='probe', state='started', durable=true}) == true)
+            assert(C.cordis:get("bus"):bail('agent/tool-state', {call_id='image', name='probe', state='started', durable=true}) == true)
             local task = mare.task.spawn(function()
               mare.exec.run({tool='probe', call_id='image'}, function()
                 return store.run_host(function(valid)
@@ -216,7 +216,7 @@ async fn cancelled_or_replaced_host_request_never_starts_the_next_attachment() {
                 return result
               end
               local call_id = 'image-' .. mode
-              assert(C:bail('agent/tool-state', {call_id=call_id, name='probe', state='started', durable=true}) == true)
+              assert(C.cordis:get("bus"):bail('agent/tool-state', {call_id=call_id, name='probe', state='started', durable=true}) == true)
               local task = mare.task.spawn(function()
                 pcall(mare.exec.run, {tool='probe', call_id=call_id}, function()
                   return store.run_host(function(valid)

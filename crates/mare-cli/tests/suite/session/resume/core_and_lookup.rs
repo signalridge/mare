@@ -114,7 +114,7 @@ async fn a_read_only_view_runs_turns_in_memory_and_refuses_side_effects() {
         let h = env.host().faux(script).build().await;
         expose(&h);
         fake_ui(&h).await;
-        exec(&h, r#"NOTICES = {} C:on("agent/notice", function(ev) NOTICES[#NOTICES + 1] = ev.text end)"#).await;
+        exec(&h, r#"NOTICES = {} C.cordis:on("agent/notice", function(ev) NOTICES[#NOTICES + 1] = ev.text end)"#).await;
         global(&h, "PATH", path.to_string_lossy().to_string());
         let (ok, err): (bool, String) = eval(
             &h,

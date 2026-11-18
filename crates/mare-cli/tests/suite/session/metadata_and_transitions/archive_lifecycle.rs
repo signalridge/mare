@@ -14,7 +14,7 @@ async fn rejected_archive_switch_leaves_zero_archive_records() {
             local before = C.session:info()
 
             local block = true
-            C:on('session/before-switch', function()
+            C.cordis:get("policy"):voter('session/before-switch', function()
                 if block then
                     return { decision = 'deny', reason = 'blocked archive switch' }
                 end
@@ -67,7 +67,7 @@ async fn archive_and_delete_rollback_bypass_before_switch_policy() {
             -- Deny resume switches (which a naive session.load rollback would hit),
             -- and allow toggling denial of new switches to verify archive rejection.
             local block_new = true
-            C:on('session/before-switch', function(ev)
+            C.cordis:get("policy"):voter('session/before-switch', function(ev)
                 if ev and ev.reason == 'resume' then
                     return { decision = 'deny', reason = 'policy blocks resume' }
                 end
@@ -139,7 +139,7 @@ async fn archive_rejects_concurrent_switch_during_before_switch_policy() {
             assert(C.session:info().id == info_a.id)
 
             local switched_concurrently = false
-            C:on('session/before-switch', function()
+            C.cordis:get("policy"):voter('session/before-switch', function()
                 if not switched_concurrently then
                     switched_concurrently = true
                     local ok, serr = C.session:load(info_b.path)

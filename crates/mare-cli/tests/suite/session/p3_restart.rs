@@ -19,6 +19,7 @@ fn queue_edit_during_failed_switch_prep_survives_process_restart() {
             r#"
 return {{
     name = "switch-prep-queue-edit",
+    cordis = true,
     inject = {{ "agent" }},
     apply = function(ctx)
         if mare.env("MARE_SWITCH_PREP_EDIT") ~= "1" then

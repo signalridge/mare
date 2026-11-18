@@ -45,7 +45,7 @@ async fn recorded_table_is_detached_from_the_callers_later_mutation() {
         expose(&h);
         let (memory, path): (String, String) = eval(
             &h,
-            r#"local sess = C:inject("session")
+            r#"local sess = C.cordis:get("session")
                local data = { nested = { value = "before" }, list = { "a" } }
                assert(sess:record("test/detached", data, { sync = true }))
                data.nested.value = "after"
@@ -79,7 +79,7 @@ async fn buffered_non_utf8_value_keeps_bytes_in_memory_until_the_file_is_written
         let (h, mut rx) = tui_host(&env, None).await;
         let (buffered_ok, raw_hex, path_before): (bool, String, Option<String>) = eval(
             &h,
-            r#"local sess = C:inject("session")
+            r#"local sess = C.cordis:get("session")
                local ok = sess:record("test/buffered", { raw = "ab\228\184" })
                local raw = sess:records("test/buffered")[1].raw
                return ok == true, (raw:gsub(".", function(c) return ("%02x"):format(c:byte()) end)), S:info().path"#,
@@ -95,7 +95,7 @@ async fn buffered_non_utf8_value_keeps_bytes_in_memory_until_the_file_is_written
 
         let (raw_hex_after, path): (String, String) = eval(
             &h,
-            r#"local sess = C:inject("session")
+            r#"local sess = C.cordis:get("session")
                assert(sess:record("test/materialize", { x = 1 }, { sync = true }))
                local raw = sess:records("test/buffered")[1].raw
                return (raw:gsub(".", function(c) return ("%02x"):format(c:byte()) end)), S:info().path"#,
@@ -131,7 +131,7 @@ async fn nested_tool_returning_non_utf8_bytes_is_recorded_before_the_next_nested
         let (h, _rx) = tui_host(&env, Some(script)).await;
         eval::<()>(
             &h,
-            r#"local tools = C:inject("tools")
+            r#"local tools = C.cordis:get("tools")
                local function plain(name, execute)
                    tools:register(name, {
                        description = name,

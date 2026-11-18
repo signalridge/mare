@@ -252,7 +252,7 @@ async fn cancellation_after_publication_finishes_events_and_keeps_new_session() 
             CHANGED_COUNT, LOADED_COUNT, CHANGED_WAITING = 0, 0, false
             CHANGED_TX, CHANGED_RX = mare.task.channel()
             RELEASE_TX, RELEASE_RX = mare.task.channel()
-            C:on("session/changed", function(e)
+            C.cordis:on("session/changed", function(e)
                 if e.reason == "resume" then
                     CHANGED_COUNT = CHANGED_COUNT + 1
                     CHANGED_WAITING = true
@@ -260,7 +260,7 @@ async fn cancellation_after_publication_finishes_events_and_keeps_new_session() 
                     RELEASE_RX:recv()
                 end
             end)
-            C:on("session/loaded", function() LOADED_COUNT = LOADED_COUNT + 1 end)
+            C.cordis:on("session/loaded", function() LOADED_COUNT = LOADED_COUNT + 1 end)
         "#,
         )
         .await;
@@ -352,7 +352,7 @@ async fn locked_sources_offer_fork_and_damaged_sources_hide_it() {
                 &h,
                 r#"
                 DAMAGED_PATH = ''
-                C:on('session/damaged', function(e) DAMAGED_PATH = e.path or '' end)
+                C.cordis:on('session/damaged', function(e) DAMAGED_PATH = e.path or '' end)
                 mare.ui.select = function(opts)
                     MENU_ITEMS = {}
                     for _, item in ipairs(opts.items) do MENU_ITEMS[#MENU_ITEMS + 1] = item.label end
@@ -438,8 +438,8 @@ async fn request_recovery_failure_still_delivers_commit_events() {
             &h,
             r#"
             CHANGED, LOADED = 0, 0
-            C:on("session/changed", function(e) if e.reason == "resume" then CHANGED = CHANGED + 1 end end)
-            C:on("session/loaded", function() LOADED = LOADED + 1 end)
+            C.cordis:on("session/changed", function(e) if e.reason == "resume" then CHANGED = CHANGED + 1 end end)
+            C.cordis:on("session/loaded", function() LOADED = LOADED + 1 end)
             local original = A.set_pending_request
             A.set_pending_request = function() error("injected recovery failure") end
             local ok, err = pcall(S.load, S, TARGET)
@@ -487,9 +487,10 @@ async fn failed_request_recovery_journal_write_poison_barrier_blocks_turns() {
                 &h,
                 r#"
                 local changed, loaded = 0, 0
-                C:on('session/changed', function(e) if e.reason == 'resume' then changed = changed + 1 end end)
-                C:on('session/loaded', function() loaded = loaded + 1 end)
-                C:on(FAIL_EVENT, function() FAIL_NEXT_APPEND() end, {priority=1000, once=true})
+                C.cordis:on('session/changed', function(e) if e.reason == 'resume' then changed = changed + 1 end end)
+                C.cordis:on('session/loaded', function() loaded = loaded + 1 end)
+                local off_fail
+                off_fail = C.cordis:on(FAIL_EVENT, function() off_fail(); FAIL_NEXT_APPEND() end, {prepend=true})
                 local ok, err = pcall(S.load, S, TARGET)
                 return ok, tostring(err), S:switching(), changed, loaded
             "#,
@@ -748,7 +749,7 @@ async fn locked_fork_keeps_the_selected_working_directory() {
             &h,
             r#"
             LOADED_CWD = ''
-            C:on('session/loaded', function(e) LOADED_CWD = e.shell_cwd or '' end)
+            C.cordis:on('session/loaded', function(e) LOADED_CWD = e.shell_cwd or '' end)
             mare.ui.select = function() return 1 end
             local ok, err = pcall(S.load, S, TARGET)
             return ok, tostring(err), S:info().path or '', LOADED_CWD
@@ -783,13 +784,13 @@ async fn resume_rejected_during_active_session_switch_emits_ui_notice() {
             CHANGED_TX, CHANGED_RX = mare.task.channel()
             RELEASE_TX, RELEASE_RX = mare.task.channel()
             LOADED_COUNT = 0
-            C:on("session/changed", function(e)
+            C.cordis:on("session/changed", function(e)
                 if e.reason == "resume" then
                     CHANGED_TX:send(true)
                     RELEASE_RX:recv()
                 end
             end)
-            C:on("session/loaded", function()
+            C.cordis:on("session/loaded", function()
                 LOADED_COUNT = LOADED_COUNT + 1
             end)
             LOAD_TASK = mare.task.spawn(function()
@@ -858,6 +859,8 @@ async fn startup_picker_load_failure_aborts_startup_without_naming_wrong_session
                 r#"
 return {{
     name = "startup-picker-fail-probe",
+    cordis = true,
+    cordis = true,
     apply = function(ctx)
         mare.g.STARTUP_NOTICES = {{}}
         mare.g.SESSION_START_EVENTS = {{}}
@@ -953,6 +956,8 @@ async fn startup_picker_post_publish_failure_aborts_without_resumed_start() {
             r#"
 return {
     name = "startup-post-publish-fail-probe",
+    cordis = true,
+    cordis = true,
     apply = function(ctx)
         mare.g.STARTUP_NOTICES = {}
         mare.g.SESSION_START_EVENTS = {}
@@ -1055,7 +1060,7 @@ async fn resume_late_switch_race_after_entry_check_emits_ui_notice() {
             B_GATE_TX, B_GATE_RX = mare.task.channel()
             B_RELEASE_TX, B_RELEASE_RX = mare.task.channel()
             HOLD_B_GATE = false
-            C:on("session/before-switch", function(e)
+            C.cordis:get("policy"):voter("session/before-switch", function(e)
                 if HOLD_B_GATE and e and type(e.target_path) == "string" and e.target_path:find("race%-b%.jsonl$") then
                     HOLD_B_GATE = false
                     B_GATE_TX:send(true)
@@ -1063,7 +1068,7 @@ async fn resume_late_switch_race_after_entry_check_emits_ui_notice() {
                 end
                 return { decision = "allow" }
             end)
-            C:on("session/changed", function(e)
+            C.cordis:on("session/changed", function(e)
                 local p = S:info().path or ""
                 if e.reason == "resume" and p:find("race%-a%.jsonl$") then
                     A_CHANGED_TX:send(true)

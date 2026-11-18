@@ -403,6 +403,7 @@ fn query_service_and_agent_activity_contracts_work_across_tools_and_rpc() {
         r#"
 return {
 	name = "query-activity-probe",
+	cordis = true,
 	inject = { "query", "agent", "tools" },
 	apply = function(ctx)
 		ctx.agent:register_activity("probe", function()

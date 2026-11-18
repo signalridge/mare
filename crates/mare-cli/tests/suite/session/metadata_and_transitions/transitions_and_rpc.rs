@@ -15,13 +15,13 @@ async fn before_switch_before_fork_and_before_tree_policy_hooks_can_cancel() {
             &h,
             r#"
             DENY_SWITCH, DENY_FORK, DENY_TREE = true, true, true
-            C:on('session/before-switch', function()
+            C.cordis:get("policy"):voter('session/before-switch', function()
                 return { decision = DENY_SWITCH and 'deny' or 'allow', reason = 'switch blocked' }
             end)
-            C:on('session/before-fork', function()
+            C.cordis:get("policy"):voter('session/before-fork', function()
                 return { decision = DENY_FORK and 'deny' or 'allow', reason = 'fork blocked' }
             end)
-            C:on('session/before-tree', function()
+            C.cordis:get("policy"):voter('session/before-tree', function()
                 return { decision = DENY_TREE and 'deny' or 'allow', reason = 'tree blocked' }
             end)
 
@@ -144,12 +144,12 @@ async fn clean_context_new_transition_commits_records_and_runs_initial_input() {
             TRANSITION_EVENT = nil
             FAILED_TRANSITION_EVENT = nil
             CLEAN_SETTLED = false
-            C:on('session/transition-finished', function(ev)
+            C.cordis:on('session/transition-finished', function(ev)
                 TRANSITION_EVENT = ev
                 CLEAN_SETTLED = true
                 SIGNAL_SETTLED()
             end)
-            C:on('session/transition-failed', function(ev)
+            C.cordis:on('session/transition-failed', function(ev)
                 FAILED_TRANSITION_EVENT = ev
                 CLEAN_SETTLED = true
                 SIGNAL_SETTLED()
@@ -250,8 +250,8 @@ async fn deferred_transition_is_cancelled_when_turn_aborts_even_without_explicit
             r#"
             FAILED_EV = nil
             FINISHED_EV = nil
-            C:on('session/transition-finished', function(ev) FINISHED_EV = ev end)
-            C:on('session/transition-failed', function(ev)
+            C.cordis:on('session/transition-finished', function(ev) FINISHED_EV = ev end)
+            C.cordis:on('session/transition-failed', function(ev)
                 FAILED_EV = ev
                 SIGNAL_FAILED()
             end)
@@ -312,9 +312,9 @@ async fn initial_handoff_failure_surfaces_as_rejected_and_does_not_emit_finished
             FINISHED_EV = nil
             FAILED_EV = nil
             COMMITTED_EV = nil
-            C:on('session/transition-committed', function(ev) COMMITTED_EV = ev end)
-            C:on('session/transition-finished', function(ev) FINISHED_EV = ev end)
-            C:on('session/transition-failed', function(ev) FAILED_EV = ev end)
+            C.cordis:on('session/transition-committed', function(ev) COMMITTED_EV = ev end)
+            C.cordis:on('session/transition-finished', function(ev) FINISHED_EV = ev end)
+            C.cordis:on('session/transition-failed', function(ev) FAILED_EV = ev end)
 
             local orig_prompt = C.agent.prompt
             C.agent.prompt = function()

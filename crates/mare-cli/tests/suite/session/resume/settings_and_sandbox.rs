@@ -40,9 +40,9 @@ async fn model_setter_failures_warn_and_keep_the_session_usable() {
             global(&h, "FAIL_MODE", mode);
             let (ok, err, switching, events): (bool, String, bool, String) = eval(&h, r#"
                 EVENTS = {}
-                C:on('agent/messages-replaced', function() EVENTS[#EVENTS + 1] = 'messages' end)
-                C:on('session/changed', function(e) if e.reason == 'resume' then EVENTS[#EVENTS + 1] = 'changed' end end)
-                C:on('session/loaded', function() EVENTS[#EVENTS + 1] = 'loaded' end)
+                C.cordis:on('agent/messages-replaced', function() EVENTS[#EVENTS + 1] = 'messages' end)
+                C.cordis:on('session/changed', function(e) if e.reason == 'resume' then EVENTS[#EVENTS + 1] = 'changed' end end)
+                C.cordis:on('session/loaded', function() EVENTS[#EVENTS + 1] = 'loaded' end)
                 -- resume restores through the provider plumbing (spi), not the public setter
                 local original = L.select_model
                 L.select_model = function()
@@ -670,7 +670,7 @@ async fn resume_model_listener_failure_poison_barrier() {
             let (ok, err, switching): (bool, String, bool) = eval(
                 &h,
                 r#"
-                C:on('llm/model-changed', function() error('listener failure') end, {priority=math.maxinteger})
+                C.cordis:on('llm/model-changed', function() error('listener failure') end)
                 local ok, e = pcall(S.load, S, TARGET)
                 return ok, tostring(e), S:switching()
             "#,

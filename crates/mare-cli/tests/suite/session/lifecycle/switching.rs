@@ -17,7 +17,7 @@ async fn new_during_stream_keeps_the_aborted_turn_in_the_old_session() {
         exec(
             &h,
             r#"STREAM_STARTED = false
-            C:on("agent/stream", function(e) if e.type == "text_delta" then STREAM_STARTED = true end end)"#,
+            C.cordis:on("agent/stream", function(e) if e.type == "text_delta" then STREAM_STARTED = true end end)"#,
         )
         .await;
         let old = h.clone();
@@ -74,7 +74,7 @@ async fn direct_session_switches_refuse_a_running_turn_without_cross_session_wri
             exec(
                 &h,
                 r#"STREAM_STARTED = false
-                C:on("agent/stream", function(e) if e.type == "text_delta" then STREAM_STARTED = true end end)"#,
+                C.cordis:on("agent/stream", function(e) if e.type == "text_delta" then STREAM_STARTED = true end end)"#,
             )
             .await;
             let running = h.clone();
@@ -119,7 +119,7 @@ async fn session_switch_waits_for_agent_end_listeners_to_finish() {
         exec(
             &h,
             r#"ENDING = false
-            C:on("agent/end", function() ENDING = true; mare.task.sleep(300) end)"#,
+            C.cordis:on("agent/end", function() ENDING = true; mare.task.sleep(300) end)"#,
         )
         .await;
         let running = h.clone();
@@ -242,7 +242,7 @@ async fn new_does_not_reset_a_different_session_while_waiting() {
             CM:run("/new")
             S:new()
             CHANGED_ID = S:info().id
-            C:emit("agent/end", {})"#,
+            C.cordis:get("bus"):emit("agent/end", {})"#,
         )
         .await;
         wait_until(5, "the session-change warning", || {

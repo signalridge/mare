@@ -772,7 +772,7 @@ async fn partial_fork_does_not_carry_shell_directory_from_the_incomplete_tail() 
             &h,
             r#"
             local last = ''
-            C:on('session/loaded', function(e) last = e.shell_cwd or '' end)
+            C.cordis:on('session/loaded', function(e) last = e.shell_cwd or '' end)
             S:load(TARGET)
             local loaded = last
             S:fork(nil, true)
