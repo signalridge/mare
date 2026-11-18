@@ -40,6 +40,31 @@
 
 结果: `AgentListResult`
 
+#### `agent.queue_clear`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `session_id` | `string` | 是 |  |
+
+结果: `object`
+
+#### `agent.queue_list`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `session_id` | `string` | 是 |  |
+
+结果: `object`
+
+#### `agent.queue_remove`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `id` | `string` | 是 |  |
+| `session_id` | `string` | 是 |  |
+
+结果: `object`
+
 #### `agent.spawn`
 
 | 字段 | 类型 | 必填 | 说明 |

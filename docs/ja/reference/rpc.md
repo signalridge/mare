@@ -40,6 +40,31 @@
 
 結果: `AgentListResult`
 
+#### `agent.queue_clear`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `session_id` | `string` | はい |  |
+
+結果: `object`
+
+#### `agent.queue_list`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `session_id` | `string` | はい |  |
+
+結果: `object`
+
+#### `agent.queue_remove`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `id` | `string` | はい |  |
+| `session_id` | `string` | はい |  |
+
+結果: `object`
+
 #### `agent.spawn`
 
 | フィールド | 型 | 必須 | 説明 |

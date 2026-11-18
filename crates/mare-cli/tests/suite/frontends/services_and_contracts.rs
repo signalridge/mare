@@ -1072,3 +1072,102 @@ fn rpc_rate_limits_are_pushed_with_usage_changed() {
     assert_eq!(usage["rate_limits"]["openai"], *pushed, "{usage}");
     client.shutdown_and_wait();
 }
+
+#[test]
+fn rpc_queue_list_remove_and_clear_follow_the_inbox() {
+    use std::cell::RefCell;
+    use std::collections::BTreeMap;
+    use std::rc::Rc;
+
+    // Codex: app-server/tests/suite/v2/thread_queue.rs:120 (identity, order, notifications).
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    std::fs::create_dir_all(home.join("config")).unwrap();
+    std::fs::write(home.join("config/init.lua"), "mare.setup { peer = { allow = { \"agent.*\" } } }\n").unwrap();
+    let script = root.path().join("faux.json");
+    std::fs::write(&script, r#"[{"text":"busy done"}]"#).unwrap();
+    let env = BTreeMap::from([
+        ("MARE_HOME".to_string(), home.display().to_string()),
+        ("MARE_FAUX_SCRIPT".to_string(), script.display().to_string()),
+    ]);
+    let mut client =
+        crate::common::rpc::RpcClient::spawn(&["--rpc", "--peer", "--yolo", "--model", "faux/echo"], &env, root.path());
+    let held_hook: Rc<RefCell<Option<Value>>> = Rc::new(RefCell::new(None));
+    let held_slot = Rc::clone(&held_hook);
+    client.on_method = Some(Box::new(move |_c, msg| {
+        if msg["method"] == "hook.call" && msg["params"]["event"] == "request/ready" && held_slot.borrow().is_none() {
+            *held_slot.borrow_mut() = Some(msg["id"].clone());
+            return true;
+        }
+        false
+    }));
+    let initialized = client.call("initialize", json!({ "capabilities": { "hooks": true } }));
+    let session = initialized["session_id"].as_str().expect("session_id").to_string();
+    client.call("hooks.subscribe", json!({ "hooks": [{ "event": "request/ready", "mode": "policy" }] }));
+    client.call("events.subscribe", json!({ "include": ["agent/*"] }));
+
+    let prompt = client.call("prompt", json!({ "text": "busy turn", "wait": false }));
+    assert_eq!(prompt["started"], true, "{prompt}");
+    while held_hook.borrow().is_none() {
+        let msg = client.read();
+        client.dispatch(msg);
+    }
+
+    let queued = client.call(
+        "prompt",
+        json!({ "text": "queued follow-up", "attachments": [{ "mime": "image/png", "data": "AQID" }] }),
+    );
+    assert_eq!(queued["queued"], true, "{queued}");
+    client.wait_event("agent/queue");
+    client.call("steer", json!({ "text": "queued steer" }));
+    client.wait_event("agent/queue");
+
+    let listed = client.call("agent.queue_list", json!({ "session_id": session }));
+    assert!(!listed.to_string().contains("AQID"), "queue_list must not include image bytes: {listed}");
+    let items = listed["data"].as_array().expect("data array");
+    assert_eq!(items.len(), 2, "{listed}");
+    assert_eq!(items[0]["delivery"], "steer", "{listed}");
+    assert_eq!(items[0]["text"], "queued steer", "{listed}");
+    assert_eq!(items[1]["delivery"], "follow_up", "{listed}");
+    assert_eq!(items[1]["text"], "queued follow-up", "{listed}");
+    assert_eq!(items[1]["images"][0]["mime"], "image/png", "{listed}");
+    let steer_id = items[0]["id"].as_str().unwrap().to_string();
+    let follow_id = items[1]["id"].as_str().unwrap().to_string();
+
+    let mut peer = crate::common::rpc::PeerClient::connect(&home, client.pid());
+    peer.call("initialize", json!({ "protocolVersion": initialized["protocolVersion"] }));
+    let peer_list = peer.call("agent.queue_list", json!({ "session_id": session }));
+    assert_eq!(peer_list["result"]["data"].as_array().map(Vec::len), Some(2), "{peer_list}");
+    let denied_remove = peer.call("agent.queue_remove", json!({ "session_id": session, "id": follow_id }));
+    assert_eq!(denied_remove["error"]["data"]["code"], "denied", "{denied_remove}");
+    let denied_clear = peer.call("agent.queue_clear", json!({ "session_id": session }));
+    assert_eq!(denied_clear["error"]["data"]["code"], "denied", "{denied_clear}");
+
+    let removed = client.call("agent.queue_remove", json!({ "session_id": session, "id": follow_id }));
+    assert_eq!(removed["id"], follow_id, "{removed}");
+    assert_eq!(removed["delivery"], "follow_up", "{removed}");
+    assert_eq!(removed["images"][0]["mime"], "image/png", "{removed}");
+    assert!(!removed.to_string().contains("AQID"), "{removed}");
+    let queue_ev = client.wait_event("agent/queue");
+    assert_eq!(queue_ev["data"]["follow"].as_array().map(Vec::len), Some(0), "{queue_ev}");
+
+    let after_remove = client.call("agent.queue_list", json!({ "session_id": session }));
+    assert_eq!(after_remove["data"].as_array().map(Vec::len), Some(1), "{after_remove}");
+    assert_eq!(after_remove["data"][0]["id"], steer_id, "{after_remove}");
+
+    let unknown = client.call_err("agent.queue_remove", json!({ "session_id": session, "id": "missing-id" }));
+    assert!(unknown.to_string().contains("queue_item_not_found"), "{unknown}");
+
+    let cleared = client.call("agent.queue_clear", json!({ "session_id": session }));
+    assert_eq!(cleared["cancelled"].as_array().map(Vec::len), Some(1), "{cleared}");
+    assert_eq!(cleared["cancelled"][0]["id"], steer_id, "{cleared}");
+    let clear_ev = client.wait_event("agent/queue");
+    assert_eq!(clear_ev["data"]["steer"].as_array().map(Vec::len), Some(0), "{clear_ev}");
+    assert_eq!(client.call("agent.queue_list", json!({ "session_id": session }))["data"], json!([]));
+
+    let held_id = held_hook.borrow_mut().take().unwrap();
+    client.send(json!({ "id": held_id, "result": { "value": { "decision": "allow" } } }));
+    client.wait_event("agent/end");
+    drop(peer);
+    client.shutdown_and_wait();
+}

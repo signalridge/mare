@@ -472,13 +472,7 @@ local function agent_abort(s, _, _, opts)
 		return {}
 	end
 	local queued = s.D.inputs.mutate(function(q)
-		local all = {}
-		for _, kind in ipairs({ "steer", "follow" }) do
-			for _, item in ipairs(q[kind]) do
-				all[#all + 1] = item
-			end
-			q[kind] = {}
-		end
+		local all = s.D.inputs.drain_entries(q)
 		local operation
 		if claim and identity then
 			operation = {

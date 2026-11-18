@@ -1,11 +1,22 @@
 ---@meta _
 -- The `agent` service contract. Part of the built-in contracts (see contracts/schema.lua).
-local _ = ...
+local S = ...
+local object, string, integer, list_of = S.object, S.string, S.integer, S.list_of
+local queue_image = object({ mime = string, path = string, size = integer }, { "mime" })
+local queue_item = object({
+	id = string,
+	delivery = { type = "string", enum = { "steer", "follow_up" } },
+	text = string,
+	content = { type = "array", items = { type = "object" } },
+	images = { type = "array", items = queue_image },
+}, { "id", "delivery", "text", "images" })
 return {
 	["agent"] = {
 		essential = true,
 		doc = "Agent turns, queues, activity, and session state.",
-		errors = {},
+		errors = {
+			queue_item_not_found = { doc = "no queued input with that id in this session" },
+		},
 		methods = {
 			prompt = { access = "peer" },
 			try_prompt = { access = "peer" },
@@ -16,6 +27,30 @@ return {
 			queued = { access = "peer", poisoned = "allow" },
 			edit_queued = { access = "peer" },
 			move_queued = { access = "peer" },
+			queue_list = {
+				doc = "Queued inputs in delivery order (steer items first, then follow-ups; image metadata only, unpaged as queues are small).",
+				expose = "both",
+				access = "peer",
+				scope = "session",
+				params = object({}),
+				result = list_of(queue_item),
+			},
+			queue_remove = {
+				doc = "Remove one queued input by id and return its item metadata.",
+				expose = "both",
+				scope = "session",
+				params = object({ id = string }, { "id" }),
+				order = { "id" },
+				result = queue_item,
+				errors = { "queue_item_not_found" },
+			},
+			queue_clear = {
+				doc = "Clear both steer and follow-up queues without cancelling the running turn.",
+				expose = "both",
+				scope = "session",
+				params = object({}),
+				result = object({ cancelled = { type = "array", items = queue_item } }, { "cancelled" }),
+			},
 			prepare_commit = { access = "peer" },
 			halt = { access = "peer", poisoned = "allow" },
 			busy = { access = "peer", poisoned = "allow" },

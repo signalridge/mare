@@ -185,6 +185,35 @@ return function(D)
 		return out
 	end
 
+	local QUEUE_KINDS = {
+		{ key = "steer", delivery = "steer" },
+		{ key = "follow", delivery = "follow_up" },
+	}
+
+	local function drain_entries(q)
+		local entries, deliveries = {}, {}
+		for _, kind in ipairs(QUEUE_KINDS) do
+			for _, item in ipairs(q[kind.key]) do
+				entries[#entries + 1] = item
+				deliveries[#deliveries + 1] = kind.delivery
+			end
+			q[kind.key] = mare.json.array()
+		end
+		return entries, deliveries
+	end
+
+	local function remove_entry(q, id)
+		for _, kind in ipairs(QUEUE_KINDS) do
+			for i, item in ipairs(q[kind.key]) do
+				if item.id == id then
+					table.remove(q[kind.key], i)
+					return item, kind.delivery
+				end
+			end
+		end
+		return nil
+	end
+
 	local function build_user(text, images, content, source, peer_message)
 		local msg
 		if type(content) == "table" and #content > 0 then
@@ -311,6 +340,8 @@ return function(D)
 		prepare = prepare,
 		consume = consume,
 		drain = drain,
+		drain_entries = drain_entries,
+		remove_entry = remove_entry,
 		build_user = build_user,
 		build_queued = build_queued,
 		note_message = note_message,

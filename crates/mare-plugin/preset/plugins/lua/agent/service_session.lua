@@ -172,26 +172,106 @@ return function(S)
 		D.inputs.restore(q)
 	end
 
+	local function queue_image_meta(img)
+		local mime = (type(img.mime) == "string" and img.mime ~= "" and img.mime)
+			or (type(img.mime_type) == "string" and img.mime_type ~= "" and img.mime_type)
+			or "image/png"
+		return {
+			mime = mime,
+			path = type(img.path) == "string" and img.path or nil,
+			size = type(img.size) == "number" and math.floor(img.size) or nil,
+		}
+	end
+
+	local function queue_view_content(blocks)
+		if type(blocks) ~= "table" or #blocks == 0 then
+			return nil
+		end
+		local out = {}
+		for _, block in ipairs(blocks) do
+			if type(block) == "table" then
+				if block.type == "image" then
+					local meta = queue_image_meta(block)
+					meta.type = "image"
+					out[#out + 1] = meta
+				else
+					out[#out + 1] = mare.projection.project(block)
+				end
+			end
+		end
+		return mare.json.array(out)
+	end
+
+	local function queue_view_item(delivery, item)
+		local images = {}
+		for _, img in ipairs(item.images or {}) do
+			if type(img) == "table" then
+				images[#images + 1] = queue_image_meta(img)
+			end
+		end
+		return {
+			id = tostring(item.id or ""),
+			delivery = delivery,
+			text = type(item.text) == "string" and item.text or "",
+			content = queue_view_content(item.content),
+			images = mare.json.array(images),
+		}
+	end
+
 	function agent.queued(_, _)
 		return D.inputs.snapshot()
+	end
+	function agent.queue_list(_, _)
+		local q = D.inputs.snapshot()
+		local items = {}
+		for _, kind in ipairs({ { key = "steer", delivery = "steer" }, { key = "follow", delivery = "follow_up" } }) do
+			for _, item in ipairs(q[kind.key] or {}) do
+				items[#items + 1] = queue_view_item(kind.delivery, item)
+			end
+		end
+		return { data = mare.json.array(items) }
+	end
+	function agent.queue_remove(_, _, id)
+		local removed = D.inputs.mutate(function(q)
+			local item, delivery = D.inputs.remove_entry(q, id)
+			if item then
+				return queue_view_item(delivery, item), true
+			end
+			return nil, false
+		end)
+		if not removed then
+			require("mare_lib").fail("agent.queue_item_not_found", "queue item not found: " .. tostring(id))
+		end
+		return removed
+	end
+	function agent.queue_clear(_, _)
+		local cancelled = D.inputs.mutate(function(q)
+			local entries, deliveries = D.inputs.drain_entries(q)
+			local items = {}
+			for i, item in ipairs(entries) do
+				items[#items + 1] = queue_view_item(deliveries[i], item)
+			end
+			return items, #items > 0
+		end)
+		return { cancelled = mare.json.array(cancelled) }
 	end
 	function agent.prepare_commit(_, _, q, messages, turn_id)
 		return D.inputs.prepare(q, messages, turn_id)
 	end
 	function agent.edit_queued(_, _, id, text, images, image_markers)
 		return D.inputs.mutate(function(q)
+			if text == nil then
+				local removed = D.inputs.remove_entry(q, id) ~= nil
+				return removed, removed
+			end
 			for _, kind in ipairs({ "steer", "follow" }) do
-				for i, item in ipairs(q[kind]) do
+				for _, item in ipairs(q[kind]) do
 					if item.id == id then
-						if text == nil then
-							table.remove(q[kind], i)
-						else
-							-- Project edited fields along the same path as `entry` before `session/commit-ready`
-							-- or `queued()` observes them, and drop stale prebuilt `content`.
-							item.text, item.images, item.image_markers =
-								D.inputs.project_entry_fields(text, images, image_markers)
-							item.content = nil
-						end
+						-- Project edited fields along the same path as `entry` before `session/commit-ready`
+						-- or `queued()` observes them, and drop stale prebuilt `content`.
+						item.text, item.images, item.image_markers =
+							D.inputs.project_entry_fields(text, images, image_markers)
+						item.content = nil
 						return true
 					end
 				end

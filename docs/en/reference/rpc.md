@@ -40,6 +40,31 @@ No parameters.
 
 Result: `AgentListResult`
 
+#### `agent.queue_clear`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `session_id` | `string` | yes |  |
+
+Result: `object`
+
+#### `agent.queue_list`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `session_id` | `string` | yes |  |
+
+Result: `object`
+
+#### `agent.queue_remove`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `id` | `string` | yes |  |
+| `session_id` | `string` | yes |  |
+
+Result: `object`
+
 #### `agent.spawn`
 
 | Field | Type | Required | Description |

@@ -798,3 +798,34 @@ async fn concurrent_queue_observer_notifications_arrive_in_commit_order() {
     })
     .await
 }
+
+#[tokio::test]
+async fn queue_remove_is_persisted_before_it_returns() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().build().await;
+        expose(&h);
+        let removed_ok: bool = eval(
+            &h,
+            r#"
+            assert(A:follow_up('persist remove', { images = { { type = 'image', data = 'AQID', mime = 'image/png' } } }))
+            local listed = A:queue_list()
+            assert(#listed.data == 1 and listed.data[1].delivery == 'follow_up')
+            assert(listed.data[1].images[1].mime == 'image/png' and listed.data[1].images[1].data == nil)
+            local removed = A:queue_remove(listed.data[1].id)
+            assert(removed.id == listed.data[1].id and removed.images[1].data == nil)
+            assert(#A:queue_list().data == 0)
+            return true
+            "#,
+        )
+        .await;
+        assert!(removed_ok);
+        h.shutdown().await;
+        let h = env.host().resume().build().await;
+        expose(&h);
+        let count: i64 = eval(&h, "return #A:queue_list().data").await;
+        assert_eq!(count, 0, "removed queue item must stay gone after restart");
+        h.shutdown().await;
+    })
+    .await
+}

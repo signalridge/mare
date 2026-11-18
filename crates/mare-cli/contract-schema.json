@@ -1,4 +1,236 @@
 {
+  "agent.queue_clear": {
+    "description": "Clear both steer and follow-up queues without cancelling the running turn.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "type": "object",
+      "required": [
+        "session_id"
+      ]
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "cancelled": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "content": {
+                "items": {
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "delivery": {
+                "enum": [
+                  "steer",
+                  "follow_up"
+                ],
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              },
+              "images": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "mime": {
+                      "type": "string"
+                    },
+                    "path": {
+                      "type": "string"
+                    },
+                    "size": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "mime"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "delivery",
+              "text",
+              "images"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "cancelled"
+      ],
+      "type": "object"
+    }
+  },
+  "agent.queue_list": {
+    "description": "Queued inputs in delivery order (steer items first, then follow-ups; image metadata only, unpaged as queues are small).",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "type": "object",
+      "required": [
+        "session_id"
+      ]
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "data": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "content": {
+                "items": {
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "delivery": {
+                "enum": [
+                  "steer",
+                  "follow_up"
+                ],
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              },
+              "images": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "mime": {
+                      "type": "string"
+                    },
+                    "path": {
+                      "type": "string"
+                    },
+                    "size": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "mime"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "delivery",
+              "text",
+              "images"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "next_cursor": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "data"
+      ],
+      "type": "object"
+    }
+  },
+  "agent.queue_remove": {
+    "description": "Remove one queued input by id and return its item metadata.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "content": {
+          "items": {
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "delivery": {
+          "enum": [
+            "steer",
+            "follow_up"
+          ],
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "images": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "mime": {
+                "type": "string"
+              },
+              "path": {
+                "type": "string"
+              },
+              "size": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "mime"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "delivery",
+        "text",
+        "images"
+      ],
+      "type": "object"
+    }
+  },
   "llm.get_model": {
     "description": "The session's current model, or with ref any model the providers resolve (hidden ones and ids a provider serves without listing them included); never changes the selection.",
     "params": {

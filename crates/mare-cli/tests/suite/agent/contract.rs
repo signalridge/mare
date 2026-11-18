@@ -8,9 +8,16 @@ fn agent_contract_is_full_and_lists_every_provider_method() {
     let contract = contracts.get("agent").expect("agent contract exists");
     assert!(contract.full, "agent contract must be full");
     for (name, method) in &contract.methods {
-        assert!(!method.remote(), "agent.{name} must not be RPC-exposed");
-        assert_eq!(method.access_name(), "peer", "agent.{name} must stay accessible to peers");
-        assert!(!method.typed, "agent.{name} must stay untyped");
+        if matches!(name.as_str(), "queue_list" | "queue_remove" | "queue_clear") {
+            assert!(method.remote(), "agent.{name} must be RPC-exposed");
+            assert!(method.typed, "agent.{name} must be typed");
+            let expected_access = if name == "queue_list" { "peer" } else { "primary" };
+            assert_eq!(method.access_name(), expected_access, "agent.{name} access mismatch");
+        } else {
+            assert!(!method.remote(), "agent.{name} must not be RPC-exposed");
+            assert_eq!(method.access_name(), "peer", "agent.{name} must stay accessible to peers");
+            assert!(!method.typed, "agent.{name} must stay untyped");
+        }
     }
 
     // Capture the real provider table before the kernel admits it, so an undeclared method is
