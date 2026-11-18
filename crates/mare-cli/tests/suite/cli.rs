@@ -4,7 +4,7 @@
 
 use std::io::Read;
 use std::io::{BufRead, BufReader, Write};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use crate::common::*;
 use serde_json::{Value, json};
@@ -577,8 +577,7 @@ fn version_is_long_and_completion_scripts_are_generated() {
     let out = mare_cmd().arg("--version").output().unwrap();
     let v = String::from_utf8_lossy(&out.stdout);
     assert!(v.contains("commit:") && v.contains("target:"), "{v}");
-    let head = Command::new("git")
-        .current_dir(env!("CARGO_MANIFEST_DIR"))
+    let head = fixture_git(std::path::Path::new(env!("CARGO_MANIFEST_DIR")))
         .args(["rev-parse", "--short=12", "HEAD"])
         .output()
         .unwrap();

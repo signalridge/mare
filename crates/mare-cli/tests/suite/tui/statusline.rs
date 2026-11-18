@@ -233,9 +233,7 @@ async fn a_narrow_status_bar_keeps_the_mode_badge() {
 async fn the_status_bar_shows_changed_files_from_git() {
     local(async {
         let prepare = |env: &TestEnv| {
-            let git = |args: &[&str]| {
-                std::process::Command::new("git").args(args).current_dir(&env.cwd).output().map(|o| o.status.success())
-            };
+            let git = |args: &[&str]| fixture_git(&env.cwd).args(args).output().map(|o| o.status.success());
             if !git(&["init", "-q", "-b", "trunk"]).unwrap_or(false) {
                 return;
             }

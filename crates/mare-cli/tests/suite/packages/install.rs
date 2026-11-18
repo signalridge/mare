@@ -22,7 +22,7 @@ async fn missing_packages_install_at_startup_at_the_matching_tag_lock_and_load()
         let lock: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(env.config_dir().join("mare-lock.json")).unwrap()).unwrap();
         let tag_commit = String::from_utf8(
-            Command::new("git").args(["rev-parse", "v1.2.0^{commit}"]).current_dir(repo.path()).output().unwrap().stdout,
+            fixture_git(repo.path()).args(["rev-parse", "v1.2.0^{commit}"]).output().unwrap().stdout,
         )
         .unwrap();
         assert_eq!(lock["packages"]["me/hello"]["commit"], tag_commit.trim(), "{lock}");
@@ -506,7 +506,7 @@ fn concurrent_pkg_processes_serialize_and_merge_lockfile() {
     git(r2.path(), &["commit", "-q", "-m", "v2"]);
 
     let rev_head = |p: &Path| {
-        String::from_utf8(Command::new("git").args(["rev-parse", "HEAD"]).current_dir(p).output().unwrap().stdout)
+        String::from_utf8(fixture_git(p).args(["rev-parse", "HEAD"]).output().unwrap().stdout)
             .unwrap()
             .trim()
             .to_string()

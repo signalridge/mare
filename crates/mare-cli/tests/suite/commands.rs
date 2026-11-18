@@ -419,10 +419,9 @@ async fn status_works_before_and_after_a_provider_reports_quota() {
 }
 
 fn git(dir: &std::path::Path, args: &[&str]) {
-    let out = std::process::Command::new("git")
+    let out = fixture_git(dir)
         .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
         .args(args)
-        .current_dir(dir)
         .output()
         .unwrap();
     assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
@@ -452,8 +451,7 @@ async fn review_runs_a_read_only_session_over_uncommitted_changes_or_a_commit() 
         );
         let msgs: usize = eval(&h, "return #A:messages(nil)").await;
         assert_eq!(msgs, 0, "the review isn't added to the conversation");
-        let head =
-            std::process::Command::new("git").args(["rev-parse", "HEAD"]).current_dir(&env.cwd).output().unwrap();
+        let head = fixture_git(&env.cwd).args(["rev-parse", "HEAD"]).output().unwrap();
         let sha = String::from_utf8_lossy(&head.stdout).trim().to_string();
         global(&h, "SHA", sha[..10].to_string());
         let text: String = eval(&h, r#"return R:run(nil, { kind = "commit", sha = SHA })"#).await;

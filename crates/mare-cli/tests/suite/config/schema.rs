@@ -228,7 +228,7 @@ async fn custom_source_host(cli_url_format: bool) -> (TestEnv, std::sync::Arc<ma
     std::fs::create_dir_all(dir.join("plugins")).unwrap();
     std::fs::write(dir.join("plugins/probe.lua"), PROBE).unwrap();
     // an installed checkout (startup installs only what has no `.git`), never fetched
-    let init = std::process::Command::new("git").args(["init", "-q"]).current_dir(&dir).status().unwrap();
+    let init = fixture_git(&dir).args(["init", "-q"]).status().unwrap();
     assert!(init.success());
     std::fs::create_dir_all(env.config_dir()).unwrap();
     let set_source = if cli_url_format { String::new() } else { format!("mare.o.pkg.url_format = {format:?}\n") };
@@ -263,6 +263,29 @@ async fn package_opts_from_a_custom_source_are_checked() {
             h.shutdown().await;
             drop(env);
         }
+    })
+    .await
+}
+
+/// The fixture `git` (`fixture_git`) ignores a `GIT_DIR` the test process inherited: initializing
+/// the fixture checkout above must not write into the repository `GIT_DIR` names (a fixture
+/// `git init` once set `core.bare = true` on the developer's checkout that way).
+#[tokio::test]
+async fn a_fixture_git_ignores_an_inherited_git_dir() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let outer = env.cwd.join("outer");
+        std::fs::create_dir_all(&outer).unwrap();
+        assert!(fixture_git(&outer).args(["init", "-q"]).status().unwrap().success());
+        let config = outer.join(".git/config");
+        let before = std::fs::read_to_string(&config).unwrap();
+        env.set_var("GIT_DIR", outer.join(".git").to_string_lossy().as_ref());
+        env.set_var("GIT_WORK_TREE", outer.to_string_lossy().as_ref());
+        let fixture = env.cwd.join("fixture");
+        std::fs::create_dir_all(&fixture).unwrap();
+        assert!(fixture_git(&fixture).args(["init", "-q"]).status().unwrap().success());
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), before, "the inherited GIT_DIR was written");
+        assert!(fixture.join(".git").is_dir(), "the fixture got its own repository");
     })
     .await
 }
