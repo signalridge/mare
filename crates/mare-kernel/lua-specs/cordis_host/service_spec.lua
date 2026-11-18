@@ -10,11 +10,22 @@ local booted = require("mare_kernel.test").boot()
 local cordis, host = booted.cordis, booted.host
 local makeService = require("mare_kernel.service")
 
--- stub prims: a contract per name ({ methods = {...}, required = {...}, typed = {...} }), the owner
--- primitive as a plain variable, and a log of what the guards and exports saw
+-- stub prims: a contract per name ({ methods = {...}, required = {...}, typed = {...}, full? }:
+-- full unless `full = false`, a name-only one), the owner primitive as a plain variable, the
+-- session barrier (`barrier(service, method)` raises the poison reason once `poison(reason)` was
+-- called, as the kernel's check does for a guarded method; passes otherwise), and a log of what
+-- the guards and exports saw
 local function stubPrims(contracts)
-	local log, current = {}, nil
+	local log, current, poisoned = {}, nil, nil
 	local prims = { owner = {}, contracts = {} }
+	function prims.barrier()
+		if poisoned then
+			error(poisoned, 0)
+		end
+	end
+	function prims.poison(reason)
+		poisoned = reason
+	end
 	function prims.owner.current()
 		return current
 	end
@@ -42,6 +53,9 @@ local function stubPrims(contracts)
 	end
 	function prims.contracts.methods(handle)
 		return handle.contract.methods
+	end
+	function prims.contracts.full(handle)
+		return handle.contract.full ~= false
 	end
 	function prims.contracts.method_guard(handle, method)
 		return {
@@ -141,6 +155,51 @@ describe("mare.Service", function()
 		expect.eq(ok, false)
 		expect.eq(err.code, "denied")
 		expect.eq(log[2], "enter op x")
+	end)
+
+	it("refuses a method of a poisoned session before its implementation runs", function()
+		local prims = stubPrims({
+			ms_full = { methods = { "op" } },
+			ms_names = { methods = { "op" }, full = false },
+		})
+		local ran = {}
+		local function define(name)
+			local C = cordis.class(name, makeService(prims))
+			function C:constructor(ctx)
+				C.super.constructor(self, ctx, name)
+			end
+			function C:op()
+				ran[name] = prims.owner.current()
+				return "ok"
+			end
+			return C
+		end
+		local Full, Names = define("ms_full"), define("ms_names")
+		local root = cordis.Context.new({ host = host })
+		cordis.await(root:use({
+			name = "provider",
+			apply = function(ctx)
+				prims.owner.enter(42, function()
+					Full.new(ctx)
+					Names.new(ctx)
+				end)
+			end,
+		}))
+		local full, names = root:get("ms_full"), root:get("ms_names")
+		-- unpoisoned: both run; a full contract's method as the provider, a name-only one's in its
+		-- caller's context (no owner switch)
+		expect.eq(full:op(), "ok")
+		expect.eq(names:op(), "ok")
+		expect.eq(ran.ms_full, 42)
+		expect.eq(ran.ms_names, nil)
+		ran = {}
+		prims.poison("session transaction failed: disk full")
+		for _, svc in ipairs({ full, names }) do
+			local ok, err = pcall(svc.op, svc)
+			expect.eq(ok, false)
+			expect.eq(tostring(err), "session transaction failed: disk full")
+		end
+		expect.eq(next(ran), nil) -- neither implementation ran
 	end)
 
 	it("refuses before publishing and ties the export to the provider's fiber", function()
