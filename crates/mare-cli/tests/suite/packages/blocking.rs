@@ -505,6 +505,45 @@ async fn readiness_reports_the_host_before_the_model() {
     .await
 }
 
+/// A replacement `llm` service owns its readiness: a user plugin named `llm` with `override = true`
+/// replaces the built-in one (single slot, SPEC §3.5.1), so the built-in's readiness voter does not
+/// run (it would refuse with its own model, providers and credentials); the replacement's voter
+/// decides.
+#[tokio::test]
+async fn a_replaced_llm_service_is_judged_by_the_replacement_only() {
+    local(async {
+        let env = TestEnv::new().await;
+        // the replacement implements the built-in contract's methods (stubs; read from the contract)
+        let probe = env.host().no_session().build().await;
+        let methods: Vec<String> = probe.kernel.declared_contract("llm").unwrap().methods.into_keys().collect();
+        probe.shutdown().await;
+        let dir = env.home.path().join("config/plugins");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("llm.lua"),
+            format!(
+                r#"return {{ name = "llm", override = true, cordis = true, provide = {{ "llm" }}, inject = {{ "policy" }},
+  apply = function(ctx)
+    local impl = {{}}
+    for _, m in ipairs({{ "{}" }}) do impl[m] = function() end end
+    ctx.policy:voter("request/ready", function()
+      return {{ decision = "deny", reason = "the replacement llm refuses" }}
+    end, {{ prepend = true }})
+    require("mare_lib").service(ctx, "llm", impl)
+  end }}"#,
+                methods.join(r#"", ""#)
+            ),
+        )
+        .unwrap();
+        let h = env.host().user_plugins().no_session().build().await;
+        let problems = h.kernel.problems();
+        let reason = blocked_reason(&h).await;
+        h.shutdown().await;
+        assert_eq!(reason.as_deref(), Some("the replacement llm refuses"), "{problems:?}");
+    })
+    .await
+}
+
 /// A system prompt that can't be built (a section raising) is "not sent" with the reason, not a
 /// failed turn after the prompt was taken; once it builds, the prompt goes out.
 #[tokio::test]
