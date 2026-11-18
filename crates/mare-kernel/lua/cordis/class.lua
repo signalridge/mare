@@ -108,6 +108,12 @@ local function new(cls, ...)
   return self
 end
 
+---Construct an instance of `cls` (upstream `new Class(...)`). The library constructs components
+---through this, never through `cls.new`: `new` is an ordinary field, so a class may define a
+---method named `new` (a service contract may require one), which then shadows the convenience
+---`Class.new` but not construction (deviation D4).
+M.construct = new
+
 local function is(cls, x)
   if M.unwrap and type(x) == "table" and not isClass(getmetatable(x)) then
     x = M.unwrap(x)

@@ -1134,8 +1134,9 @@ function M.service(ctx, name, impl)
 	function Class:constructor(owner)
 		Class.super.constructor(self, owner, name)
 	end
-	-- the class's own constructor: a service method may be called `new` (session.new) and
-	-- takes that name on the class below
+	-- the class's own constructor, taken before the methods are copied on: a service method may be
+	-- called `new` (session.new) and then shadows `Class.new` (cordis deviation D4; cordis itself
+	-- constructs components through class.construct)
 	local construct = Class.new
 	for k, v in pairs(impl) do
 		if type(v) == "function" then

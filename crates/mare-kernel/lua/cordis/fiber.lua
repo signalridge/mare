@@ -5,6 +5,7 @@
 -- Future reactions, and the method returns a Future (deviation D1).
 local proto = require("cordis.proto")
 local class = require("cordis.class").class
+local construct = require("cordis.class").construct
 local symbols = require("cordis.symbols")
 local S = symbols.symbols
 local errors = require("cordis.error")
@@ -263,7 +264,8 @@ function Fiber:_executeComponent()
   local cfg = self:_resolve(self.config)
   local host = self.ctx.host
   if trace.isConstructor(callback) then
-    local instance = callback.new(self.ctx, cfg)
+    -- not `callback.new`: a class may define a method named `new` (D4)
+    local instance = construct(callback, self.ctx, cfg)
     local hooks = instance and require("cordis.registry").initHooks(instance)
     for _, hook in ipairs(hooks or {}) do
       hook()

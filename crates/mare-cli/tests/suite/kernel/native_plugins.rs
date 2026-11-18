@@ -217,3 +217,37 @@ async fn a_native_effect_disposer_is_held_and_released_once_for_a_json_caller() 
     })
     .await
 }
+
+/// CK-3 kernel contracts item 5: a mare.Service class whose contract requires a method named `new`
+/// (session's does) is still constructed as a component. cordis builds components through
+/// class.construct, not `Class.new`, which the method shadows (cordis-lua v0.2.9, deviation D4).
+const NEW_METHOD: &str = r#"return { name = "newsvc", cordis = true, provide = { "newsvc" },
+  contracts = { newsvc = { methods = {
+    new = { doc = "start a new one", expose = "lua", params = { type = "object", properties = {}, additionalProperties = false }, order = {} },
+  } } },
+  apply = function(ctx)
+    local Svc = require("cordis").class("NewSvc", mare.Service)
+    function Svc:constructor(c)
+      Svc.super.constructor(self, c, "newsvc")
+      mare._newsvc_built = (mare._newsvc_built or 0) + 1
+    end
+    function Svc:new() return "fresh" end
+    ctx:plugin(Svc)
+  end }"#;
+
+#[tokio::test]
+async fn a_service_with_a_method_named_new_is_still_constructed() {
+    local(async {
+        let env = TestEnv::new().await;
+        write_plugin(&env, "newsvc", NEW_METHOD);
+        let h = host(&env).await;
+        let svc = h
+            .service_table("newsvc")
+            .unwrap_or_else(|| panic!("the provider is not up: {}", h.kernel.problems().join("\n")));
+        global(&h, "NEWSVC", svc);
+        let (built, answer): (i64, String) = eval(&h, "return mare._newsvc_built, NEWSVC:new()").await;
+        h.shutdown().await;
+        assert_eq!((built, answer.as_str()), (1, "fresh"));
+    })
+    .await
+}
