@@ -781,7 +781,7 @@ pub fn install(lua: &Lua, http: &Table) -> mlua::Result<()> {
 }
 
 #[cfg(test)]
-#[path = "http_serve_sec_tests.rs"]
+#[path = "http_serve_sec_tests/mod.rs"]
 mod sec_tests;
 #[cfg(test)]
 #[path = "http_serve_tests.rs"]
