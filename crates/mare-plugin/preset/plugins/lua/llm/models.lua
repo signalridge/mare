@@ -17,25 +17,21 @@ return function(D)
 		local caller_plugin = validate.plugin_caller(caller, ctx, lib.caller_name(caller))
 		local ok, err_key, reason, unknown = validate.provider(p, providers)
 		if not ok then
-			if caller_plugin and mare.plugins and mare.plugins.report_problem then
-				mare.plugins.report_problem(caller_plugin, err_key, reason)
-			end
+			validate.report_problem(caller_plugin, err_key, reason)
 			mare.log("warn", reason)
 			return nil, reason
 		end
-		if caller_plugin and mare.plugins then
-			if mare.plugins.clear_problem then
-				mare.plugins.clear_problem(caller_plugin, "provider:" .. p.name)
-			end
+		if caller_plugin then
+			validate.clear_problem(caller_plugin, "provider:" .. p.name)
 			for _, field in ipairs(unknown or {}) do
-				mare.plugins.report_problem(
+				validate.report_problem(
 					caller_plugin,
 					"provider-field:" .. p.name .. ":" .. field,
 					("provider %q: unknown field `%s`"):format(p.name, field)
 				)
 			end
 			if not validate.is_declared_provider(caller_plugin, p.name) then
-				mare.plugins.report_problem(
+				validate.report_problem(
 					caller_plugin,
 					"undeclared-provider:" .. p.name,
 					("provider %q registered by plugin `%s` is not declared in `providers = { ... }`"):format(
@@ -43,8 +39,8 @@ return function(D)
 						caller_plugin
 					)
 				)
-			elseif mare.plugins.clear_problem then
-				mare.plugins.clear_problem(caller_plugin, "undeclared-provider:" .. p.name)
+			else
+				validate.clear_problem(caller_plugin, "undeclared-provider:" .. p.name)
 			end
 		end
 		providers[p.name] = p

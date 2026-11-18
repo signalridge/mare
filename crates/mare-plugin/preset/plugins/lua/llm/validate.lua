@@ -228,6 +228,25 @@ function M.plugin_caller(caller, service_ctx, name)
 	return name
 end
 
+--- Report a declaration problem on `plugin` when `mare.plugins.report_problem` is installed.
+---@param plugin string|nil
+---@param key string
+---@param message string
+function M.report_problem(plugin, key, message)
+	if plugin and mare.plugins and mare.plugins.report_problem then
+		mare.plugins.report_problem(plugin, key, message)
+	end
+end
+
+--- Clear a declaration problem on `plugin` when `mare.plugins.clear_problem` is installed.
+---@param plugin string|nil
+---@param key string
+function M.clear_problem(plugin, key)
+	if plugin and mare.plugins and mare.plugins.clear_problem then
+		mare.plugins.clear_problem(plugin, key)
+	end
+end
+
 --- Whether `caller_plugin` declared provider `pname` in its definition `providers = { ... }`
 --- or via user config (`mare.config.providers` / `endpoints`).
 function M.is_declared_provider(caller_plugin, pname)
@@ -322,9 +341,18 @@ function M.provider_from_config(id, pc, opts)
 		models_copy = {}
 	end
 
+	local default_reasoning
+	if pc.default_reasoning ~= nil then
+		default_reasoning = pc.default_reasoning
+	elseif pc.reasoning ~= nil then
+		default_reasoning = pc.reasoning ~= false
+	else
+		default_reasoning = opts.default_reasoning
+	end
+
 	local decl = {
 		name = id,
-		label = pc.label or id,
+		label = pc.label or opts.label or id,
 		route = route,
 		wire = wire,
 		routes = pc.routes or opts.routes,
@@ -333,9 +361,7 @@ function M.provider_from_config(id, pc, opts)
 		default_model = pc.default_model or opts.default_model,
 		default_context = pc.default_context or opts.default_context or 128000,
 		default_max_output = pc.default_max_output or opts.default_max_output or 16384,
-		default_reasoning = (pc.default_reasoning ~= nil and pc.default_reasoning)
-			or (pc.reasoning ~= nil and pc.reasoning ~= false)
-			or opts.default_reasoning,
+		default_reasoning = default_reasoning,
 		no_key = pc.no_key ~= nil and pc.no_key or opts.no_key,
 		login_label = pc.login_label or opts.login_label,
 		models_dev = pc.models_dev ~= nil and pc.models_dev or opts.models_dev,

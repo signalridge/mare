@@ -164,17 +164,13 @@ return function(D)
 		local ok, key, reason = validate.wire(name, spec)
 		if not ok then
 			if caller_plugin then
-				if mare.plugins and mare.plugins.report_problem then
-					mare.plugins.report_problem(caller_plugin, key, reason)
-				end
+				validate.report_problem(caller_plugin, key, reason)
 				mare.log("warn", reason)
 				return nil, reason
 			end
 			error(reason, 2)
 		end
-		if caller_plugin and mare.plugins and mare.plugins.clear_problem then
-			mare.plugins.clear_problem(caller_plugin, key)
-		end
+		validate.clear_problem(caller_plugin, key)
 		local wire_stream = spec.legacy_stream
 			or function(endpoint, req, sink)
 				return D.send(spec, endpoint, req, sink)

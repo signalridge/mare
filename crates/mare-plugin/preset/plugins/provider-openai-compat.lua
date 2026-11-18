@@ -826,25 +826,7 @@ return {
 				and type(pc.base_url) == "string"
 				and (pc.wire_api == nil or pc.wire_api == "chat")
 			then
-				endpoints[name] = {
-					base_url = pc.base_url,
-					api_key_env = pc.api_key_env,
-					default_model = pc.default_model,
-					default_context = pc.default_context,
-					default_max_output = pc.default_max_output,
-					effort_param = pc.effort_param,
-					thinking_format = pc.thinking_format,
-					thinking_budget_field = pc.thinking_budget_field,
-					thinking_budgets = pc.thinking_budgets,
-					supports_reasoning_effort = pc.supports_reasoning_effort,
-					list_models = pc.list_models,
-					no_key = pc.no_key,
-					cache_retention = pc.cache_retention,
-					supports_long_cache_retention = pc.supports_long_cache_retention,
-					supports_prompt_cache_key = pc.supports_prompt_cache_key,
-					cache_control_format = pc.cache_control_format,
-					models = pc.models or {},
-				}
+				endpoints[name] = pc
 			end
 		end
 
@@ -1194,8 +1176,7 @@ return {
 					},
 				})
 			end
-			llm:register_provider({
-				name = name,
+			local decl, err = llm:provider_from_config(name, ep, {
 				route = "chat",
 				-- a keyless endpoint (ollama) is no reason to skip the first-run guide
 				no_key = ep.no_key or nil,
@@ -1203,9 +1184,6 @@ return {
 					llm:login_api_key(name, nil, lio)
 				end or nil,
 				login_label = "API key",
-				default_model = ep.default_model,
-				default_context = ep.default_context or 128000,
-				default_max_output = ep.default_max_output or 16384,
 				-- Chat Completions ids: [A-Za-z0-9_-], at most 40 characters (OpenAI's limit)
 				tool_id_policy = { max = 40 },
 				is_configured = function()
@@ -1248,14 +1226,12 @@ return {
 					end
 					return out
 				end or nil,
-				models = (function()
-					local t = {}
-					for i, m in ipairs(ep.models or {}) do
-						t[i] = m
-					end
-					return t
-				end)(),
 			})
+			if decl then
+				llm:register_provider(decl)
+			else
+				mare.log("warn", tostring(err))
+			end
 		end
 	end,
 }

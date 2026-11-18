@@ -104,7 +104,7 @@ setmetatable(M, {
 	__call = function(_, name)
 		local list = {}
 		for _, f in ipairs(mare.plugins.failures()) do
-			if (f.plugin:sub(1, 9) == "provider-" or M.declares(f.plugin, name)) and M.declares(f.plugin, name) then
+			if M.declares(f.plugin, name) then
 				list[#list + 1] = f
 			end
 		end

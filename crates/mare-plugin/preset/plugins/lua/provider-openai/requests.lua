@@ -933,16 +933,11 @@ return function(D)
 					return llm:base_url(name, pc.base_url) .. "/responses", h, false
 				end,
 			}
-			llm:register_provider({
-				name = name,
-				label = pc.label or name,
+			local decl, err = llm:provider_from_config(name, pc, {
 				login = function(lio)
 					llm:login_api_key(name, nil, lio)
 				end,
 				login_label = "API key",
-				default_model = pc.default_model,
-				default_context = pc.default_context or 128000,
-				default_max_output = pc.default_max_output or 16384,
 				tool_id_policy = { max = 64 },
 				default_reasoning = pc.reasoning ~= false,
 				is_configured = function()
@@ -957,6 +952,11 @@ return function(D)
 				end or nil,
 				models = {},
 			})
+			if decl then
+				llm:register_provider(decl)
+			else
+				mare.log("warn", tostring(err))
+			end
 		end
 	end
 end
