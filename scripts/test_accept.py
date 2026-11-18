@@ -66,6 +66,7 @@ class AcceptanceTempTests(unittest.TestCase):
                         scripts / "check_new_sleeps.py",
                     )
                     (scripts / "check_test_flags.sh").write_text("exit 0\n")
+                    (scripts / "check_no_js_in_tests.sh").write_text("exit 0\n")
                     (scripts / "check_python.py").write_text("import sys; sys.exit(0)\n")
                     for py_stub in (
                         "check_seams.py",
@@ -292,6 +293,7 @@ class AcceptanceTempTests(unittest.TestCase):
                 scripts / "check_commit_evidence.py",
             )
             (scripts / "check_test_flags.sh").write_text("exit 0\n")
+            (scripts / "check_no_js_in_tests.sh").write_text("exit 0\n")
             (scripts / "check_python.py").write_text("import sys; sys.exit(0)\n")
             (root / "README.md").write_text("init\n")
             subprocess.run(["git", "add", "."], cwd=root, check=True)
@@ -447,6 +449,7 @@ class AcceptanceTempTests(unittest.TestCase):
             scripts / "check_commit_evidence.py",
         )
         (scripts / "check_test_flags.sh").write_text("exit 0\n")
+        (scripts / "check_no_js_in_tests.sh").write_text("exit 0\n")
         (scripts / "check_python.py").write_text("import sys; sys.exit(0)\n")
         (root / "README.md").write_text("init\n")
         subprocess.run(["git", "add", "."], cwd=root, check=True)
@@ -814,6 +817,7 @@ class AcceptanceCounterProofTests(unittest.TestCase):
                 Path(__file__).with_name("accept.sh"), scripts / "accept.sh"
             )
             (scripts / "check_test_flags.sh").write_text("exit 0\n")
+            (scripts / "check_no_js_in_tests.sh").write_text("exit 0\n")
             (scripts / "check_python.py").write_text("import sys; sys.exit(0)\n")
             commands = root / "bin"
             commands.mkdir()
@@ -884,6 +888,7 @@ class AcceptanceCounterProofTests(unittest.TestCase):
                 Path(__file__).with_name("accept.sh"), scripts / "accept.sh"
             )
             (scripts / "check_test_flags.sh").write_text("exit 0\n")
+            (scripts / "check_no_js_in_tests.sh").write_text("exit 0\n")
             (scripts / "check_python.py").write_text("import sys; sys.exit(0)\n")
             commands = root / "bin"
             commands.mkdir()
@@ -968,6 +973,7 @@ class AcceptanceCounterProofTests(unittest.TestCase):
             scripts / "check_new_sleeps.py",
         )
         (scripts / "check_test_flags.sh").write_text("exit 0\n")
+        (scripts / "check_no_js_in_tests.sh").write_text("exit 0\n")
         (scripts / "check_python.py").write_text("import sys; sys.exit(0)\n")
         for py_name in (
             "check_lua_public_api.py",
@@ -1372,6 +1378,7 @@ class AcceptanceCounterProofTests(unittest.TestCase):
                     scripts / "check_new_sleeps.py",
                 )
                 (scripts / "check_test_flags.sh").write_text("exit 0\n")
+                (scripts / "check_no_js_in_tests.sh").write_text("exit 0\n")
                 (scripts / "check_python.py").write_text("import sys; sys.exit(0)\n")
                 (scripts / "check_lua_public_api.py").write_text("import sys; sys.exit(0)\n")
                 (scripts / "test_accept.py").write_text("import sys; sys.exit(0)\n")
@@ -1482,6 +1489,7 @@ class AcceptanceCounterProofTests(unittest.TestCase):
         ):
             shutil.copyfile(Path(__file__).with_name(name), scripts / name)
         (scripts / "check_test_flags.sh").write_text("exit 0\n")
+        (scripts / "check_no_js_in_tests.sh").write_text("exit 0\n")
         (scripts / "check_python.py").write_text("import sys; sys.exit(0)\n")
         # the new-sleeps diff gate (M11-R9) needs a repository; it is not under test here
         (scripts / "check_new_sleeps.py").write_text("import sys; sys.exit(0)\n")
