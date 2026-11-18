@@ -8,7 +8,8 @@
 -- recorded as custom entries in the originating session, so a resume recounts them too.
 return {
 	name = "usage",
-	inject = { "llm" },
+	cordis = true,
+	inject = { "llm", "bus" },
 	provide = { "usage" },
 	apply = function(ctx)
 		-- the optional session service, read on each call (ck2-interface §14.4)
@@ -86,7 +87,7 @@ return {
 		-- provider-only helpers stay local: the contract is the service's whole surface
 		local function reset()
 			zero()
-			ctx:emit("usage/changed", U)
+			ctx.bus:emit("usage/changed", U)
 		end
 
 		local usage = {}
@@ -100,7 +101,7 @@ return {
 		function usage.set_context(_, _, n, opts)
 			U.last_context = n
 			if not (opts and opts.notify == false) then
-				ctx:emit("usage/changed", U)
+				ctx.bus:emit("usage/changed", U)
 			end
 		end
 		--- rate_limits() -> { [provider] = {primary?, secondary?, credits?, limit_name?, reached?, at} }
@@ -144,7 +145,7 @@ return {
 			add(u, model_of(m), m.subscription)
 			U.last_context = context_of(u)
 			U.last_cache_read = u.cache_read or 0
-			ctx:emit("usage/changed", U)
+			ctx.bus:emit("usage/changed", U)
 		end)
 		-- requests outside the conversation (llm reports them; compaction summaries, /btw)
 		ctx:on("llm/usage", function(ev)
@@ -191,7 +192,7 @@ return {
 					warn_unsaved(err)
 				end
 			end
-			ctx:emit("usage/changed", U)
+			ctx.bus:emit("usage/changed", U)
 		end)
 		ctx:on("llm/rate-limits", function(ev)
 			if type(ev) == "table" and type(ev.limits) == "table" then
@@ -254,7 +255,7 @@ return {
 					end
 				end
 			end
-			ctx:emit("usage/changed", U)
+			ctx.bus:emit("usage/changed", U)
 		end)
 		ctx:on("session/new", function()
 			reset()
