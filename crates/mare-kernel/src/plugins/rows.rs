@@ -392,6 +392,11 @@ impl Kernel {
         mare_shared::profile::mark("deferred plugins");
         let result = self.loader_call("start_deferred").await;
         self.lua().set_named_registry_value(DEFERRED_STARTED, true)?;
+        // the sticky replay of app/ready / ui/ready served the deferred rows; it ends here, so a
+        // plugin a later /reload restarts doesn't run its startup again (Fable batch 11)
+        if let Ok(booted) = self.cordis_boot() {
+            booted.get::<Function>("end_sticky")?.call::<()>(())?;
+        }
         if let Err(e) = self.report_pending().await {
             tracing::warn!("reporting pending plugins: {e}");
         }

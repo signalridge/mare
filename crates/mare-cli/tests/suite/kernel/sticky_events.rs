@@ -1,6 +1,7 @@
-//! Sticky one-shot lifecycle events on the cordis tree (CK-2 §13, dsh appReady): a listener
-//! registered after `app/ready` / `ui/ready` fired runs once at once with the same arguments; an
-//! event that has not fired, or any other event, is not replayed.
+//! Sticky one-shot lifecycle events on the cordis tree (CK-2 §13, dsh appReady): until the deferred
+//! rows have started, a listener registered after `app/ready` / `ui/ready` fired runs once at once
+//! with the same arguments; after that (a plugin a /reload restarts or adds) nothing is replayed,
+//! as on the old path (Fable batch 11).
 
 use crate::common::*;
 
@@ -11,21 +12,32 @@ const LATE: &str = r#"return { name = "late", apply = function(ctx)
   ctx:on("probe/plain", function() table.insert(mare._late, "probe/plain") end)
 end }"#;
 
+/// The deferred start gets the replay: a deferred plugin's late listener runs once with the
+/// arguments app/ready had. After the deferred rows started, the replay is over: a plugin added
+/// later and started by a reload gets nothing (as on the old path; Fable batch 11).
 #[tokio::test]
-async fn a_listener_added_after_app_ready_runs_once_with_its_arguments() {
+async fn the_deferred_start_gets_the_replay_and_a_later_plugin_does_not() {
     local(async {
         let env = TestEnv::new().await;
-        let b = env.host().user_plugins().no_session();
-        let h = mare_host::Host::new(b.opts).await.unwrap();
-        h.emit_json("app/ready", serde_json::json!({ "marker": 7 })).await;
-        h.emit_json("probe/plain", serde_json::json!({})).await;
         let dir = env.home.path().join("config/plugins");
         std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("deferred.lua"),
+            r#"return { name = "deferred", startup = "deferred", apply = function(ctx)
+  mare._deferred = {}
+  ctx:on("app/ready", function() table.insert(mare._deferred, "app/ready") end)
+end }"#,
+        )
+        .unwrap();
+        let h = env.host().user_plugins().no_session().build().await;
+        expose(&h);
+        let deferred: Vec<String> = eval(&h, "return mare._deferred").await;
+        assert_eq!(deferred, ["app/ready"], "the deferred plugin got app/ready once");
         std::fs::write(dir.join("late.lua"), LATE).unwrap();
         h.reload_all().await.unwrap();
         let seen: Vec<String> = eval(&h, "return mare._late").await;
         h.shutdown().await;
-        assert_eq!(seen, ["app/ready:7"], "only the fired sticky event is replayed, once");
+        assert!(seen.is_empty(), "no replay after the deferred start: {seen:?}");
     })
     .await
 }
@@ -128,6 +140,54 @@ async fn a_legacy_plugin_calls_cordis_built_in_services_without_a_caller() {
         let problems = h.kernel.problems().join("\n");
         h.shutdown().await;
         assert!(logged, "the plugin's apply went through: {problems}");
+    })
+    .await
+}
+
+/// The `-r <id>` session, then a new one, then a full reload: what the reload does to the session
+/// plugin's startup (Fable batch 11).
+async fn resume_new_then_reload() -> (String, String, i64) {
+    let env = TestEnv::new().await;
+    let script = serde_json::json!([{ "text": "one" }, { "text": "two" }, { "text": "three" }]);
+    let first = env.host().faux(script.clone()).build().await;
+    expose(&first);
+    first.prompt("first", serde_json::json!({})).await.unwrap();
+    let resumed_id: String = eval(&first, "return C.session:info().id").await;
+    first.shutdown().await;
+
+    let h = env.host().faux(script).args(serde_json::json!({ "resume": resumed_id })).build().await;
+    expose(&h);
+    assert_eq!(eval::<String>(&h, "return C.session:info().id").await, resumed_id, "-r opened the session");
+    exec(&h, "C.session:new()").await;
+    h.prompt("second", serde_json::json!({})).await.unwrap();
+    let new_id: String = eval(&h, "return C.session:info().id").await;
+    assert_ne!(new_id, resumed_id);
+    exec(&h, r#"mare._starts = 0 C:on("session/start", function() mare._starts = mare._starts + 1 end)"#).await;
+    h.reload_all().await.unwrap();
+    let (after, starts): (String, i64) = eval(&h, "return C.session:info().id, mare._starts").await;
+    h.shutdown().await;
+    (new_id, after, starts)
+}
+
+/// Fable batch 11: the sticky replay of app/ready serves the deferred start only. A full
+/// `/reload` restarts every plugin; replayed to them, the session plugin would run its startup
+/// again and fire `session/start`.
+#[tokio::test]
+async fn a_full_reload_does_not_replay_startup_to_the_restarted_plugins() {
+    local(async {
+        let (_, _, starts) = resume_new_then_reload().await;
+        assert_eq!(starts, 0, "the reload fired session/start again");
+    })
+    .await
+}
+
+/// After `-r <id>` and a new session, a full reload must keep the new session.
+#[tokio::test]
+#[ignore = "BUG: a full /reload switches the conversation back to the -r session (also on main 2dcf6049, old path, so not the sticky replay; Fable batch 11) — session domain"]
+async fn a_full_reload_keeps_the_session_the_user_moved_to() {
+    local(async {
+        let (new_id, after, _) = resume_new_then_reload().await;
+        assert_eq!(after, new_id, "the reload switched the conversation back to the -r session");
     })
     .await
 }

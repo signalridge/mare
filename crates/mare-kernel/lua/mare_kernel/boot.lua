@@ -150,16 +150,23 @@ return function(prims)
 
 	-- Sticky one-shot lifecycle events (CK-2 §13, dsh appReady): once `app/ready` or `ui/ready`
 	-- fired, a listener registered later through the transition layer runs once at once with the
-	-- same arguments (a deferred plugin, or one loaded after startup). Recorded by a listener of
-	-- the boot fragment's own; the emitters stay where they are.
+	-- same arguments — for the deferred start only: `booted.end_sticky()` (Kernel::start_deferred,
+	-- once the deferred rows started) ends it, as on the old path, so a plugin restarted by
+	-- `/reload` never runs its startup again (Fable batch 11: `-r <id>` reopened <id>). Recorded by
+	-- a listener of the boot fragment's own; the emitters stay where they are.
 	hooks.sticky = {}
+	function booted.end_sticky()
+		hooks.sticky = nil
+	end
 	for _, event in ipairs({ "app/ready", "ui/ready" }) do
 		-- the latest firing: a replay carries the arguments the event last had. On the bus
 		-- directly (Kernel::listen would boot the tree, which is booting now), as an effect of the
 		-- root, so closing the tree (shutdown) removes the listener too.
 		root:effect(function()
 			return booted.bus.on(event, function(...)
-				hooks.sticky[event] = table.pack(...)
+				if hooks.sticky then
+					hooks.sticky[event] = table.pack(...)
+				end
 			end, { owner = "boot" })
 		end, "sticky " .. event)
 	end
