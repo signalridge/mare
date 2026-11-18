@@ -453,3 +453,100 @@ mare.plugin("mcp", {{
     rpc.call("shutdown", json!({}), |_| json!(null));
     assert!(child.wait().unwrap().success());
 }
+
+#[cfg(target_os = "linux")]
+fn retained_worker_pids(parent_pid: u32) -> Vec<u32> {
+    let path = format!("/proc/{parent_pid}/task/{parent_pid}/children");
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    text.split_whitespace()
+        .filter_map(|tok| tok.parse::<u32>().ok())
+        .filter(|pid| {
+            std::fs::read(format!("/proc/{pid}/cmdline"))
+                .map(|bytes| bytes.windows(b"__lua-vm-worker".len()).any(|w| w == b"__lua-vm-worker"))
+                .unwrap_or(false)
+        })
+        .collect()
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn persistent_sandbox_worker_is_closed_on_worker_limit_and_timeout() {
+    let home = tempfile::tempdir().unwrap();
+    let config = home.path().join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(
+        config.join("init.lua"),
+        "mare.setup { model = \"faux/echo\" }\n\
+         mare.plugin(\"sandbox\", { execution_mode = \"persistent-in-memory\", max_instructions = 50000 })\n",
+    )
+    .unwrap();
+    let (mut child, mut rpc) = spawn_rpc_with_args(home.path(), &["--yolo"]);
+    let mare_pid = child.id();
+
+    let init = rpc.call("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    assert!(init.get("error").is_none(), "{init}");
+
+    let seed = rpc.call(
+        "sandbox.run",
+        json!({
+            "id": "seed",
+            "code": "counter = 7; function inc() counter = counter + 1; return counter end; return counter"
+        }),
+        |_| json!(null),
+    );
+    assert_eq!(seed["result"]["isError"], false, "{seed}");
+    assert_eq!(seed["result"]["result"], 7, "{seed}");
+
+    let initial_pids = retained_worker_pids(mare_pid);
+    assert_eq!(initial_pids.len(), 1, "expected 1 retained worker pid: {initial_pids:?}");
+
+    // Normal Lua script error must retain the persistent worker and state.
+    let script_err =
+        rpc.call("sandbox.run", json!({ "id": "err", "code": "counter = 9; error('expected')" }), |_| json!(null));
+    assert_eq!(script_err["result"]["isError"], true, "{script_err}");
+    let after_err = rpc.call("sandbox.run", json!({ "id": "after-err", "code": "return inc()" }), |_| json!(null));
+    assert_eq!(after_err["result"]["result"], 10, "{after_err}");
+    assert_eq!(retained_worker_pids(mare_pid), initial_pids, "normal Lua error should keep the same worker");
+
+    // Worker hits instruction limit long before host's 60s timeout and sends Done{error}:
+    // host must close/reap the persistent worker rather than leaving it alive.
+    let limit_abort = rpc.call("sandbox.run", json!({ "id": "limit", "code": "while true do end" }), |_| json!(null));
+    assert_eq!(limit_abort["result"]["isError"], true, "{limit_abort}");
+    for pid in &initial_pids {
+        assert!(
+            !std::path::Path::new(&format!("/proc/{pid}")).exists(),
+            "aborted persistent worker pid {pid} survived limit abort"
+        );
+    }
+
+    let after_limit = rpc.call(
+        "sandbox.run",
+        json!({ "id": "after-limit", "code": "assert(counter == nil); return 'cleared'" }),
+        |_| json!(null),
+    );
+    assert_eq!(after_limit["result"]["result"], "cleared", "{after_limit}");
+    assert!(
+        after_limit["result"]["output"].as_str().unwrap_or("").contains("environment was lost"),
+        "expected state_lost notice after worker close: {after_limit}"
+    );
+
+    // Timeout race (50ms) must also reap the worker process.
+    let timeout_pids = retained_worker_pids(mare_pid);
+    assert_eq!(timeout_pids.len(), 1, "expected 1 worker pid before timeout: {timeout_pids:?}");
+    let timed_out =
+        rpc.call("sandbox.run", json!({ "id": "timeout", "code": "while true do end", "timeoutMs": 50 }), |_| {
+            json!(null)
+        });
+    assert_eq!(timed_out["result"]["isError"], true, "{timed_out}");
+    for pid in &timeout_pids {
+        assert!(
+            !std::path::Path::new(&format!("/proc/{pid}")).exists(),
+            "timed-out persistent worker pid {pid} survived"
+        );
+    }
+
+    rpc.call("shutdown", json!({}), |_| json!(null));
+    assert!(child.wait().unwrap().success());
+}

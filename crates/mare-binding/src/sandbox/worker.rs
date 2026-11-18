@@ -146,10 +146,11 @@ pub(super) async fn run() -> anyhow::Result<()> {
         }
         let (value, error): (Option<Table>, Option<String>) =
             vm.as_ref().unwrap().call_async_method("run", request.code).await?;
+        let terminated: bool = vm.as_ref().unwrap().call_method("terminated", ())?;
         let value = value.map(|value| strict_lua_to_json(&lua, Value::Table(value))).transpose()?;
         channel.pending.borrow_mut().clear();
-        wire::write(&mut *channel.output.lock().await, &Response::Done { value, error }, max).await?;
-        if !request.persistent {
+        wire::write(&mut *channel.output.lock().await, &Response::Done { value, error, terminated }, max).await?;
+        if !request.persistent || terminated {
             break;
         }
         match starts.recv().await {

@@ -20,6 +20,7 @@ pub(super) struct Sandbox {
     exposed: Mutex<Vec<String>>,
     epoch: Arc<std::sync::atomic::AtomicU64>,
     used: AtomicBool,
+    terminated: AtomicBool,
 }
 impl Sandbox {
     fn new(parent: &Lua, opts: Option<Table>) -> mlua::Result<Self> {
@@ -148,6 +149,7 @@ impl Sandbox {
             exposed: Mutex::new(exposed_names),
             epoch: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             used: AtomicBool::new(false),
+            terminated: AtomicBool::new(false),
         })
     }
 }
@@ -177,10 +179,13 @@ impl UserData for Sandbox {
             Ok(())
         });
         m.add_method("stop", |_, this, ()| {
+            this.terminated.store(true, Ordering::SeqCst);
             this.limits.lock().unwrap().stop("cancelled");
             Ok(())
         });
+        m.add_method("terminated", |_, this, ()| Ok(this.terminated.load(Ordering::SeqCst)));
         m.add_async_method("run", |lua, this, code: String| async move {
+            this.terminated.store(false, Ordering::SeqCst);
             if !this.persistent && this.used.swap(true, Ordering::SeqCst) {
                 return nil_err(&lua, "sandbox: VM is single-use");
             }
@@ -198,6 +203,9 @@ impl UserData for Sandbox {
             }
             let _timers = TimerScope(timers);
             if let Err(e) = limits.size(code.len()) {
+                if limits.stopped.is_cancelled() || limits.cancel.is_cancelled() {
+                    this.terminated.store(true, Ordering::SeqCst);
+                }
                 return nil_err(&lua, e);
             }
             let deadline = Instant::now() + limits.timeout;
@@ -248,7 +256,11 @@ impl UserData for Sandbox {
             this.vm.remove_global_hook();
             let output = this.output.lock().unwrap().clone();
             if let Err(e) = limits.check() {
+                this.terminated.store(true, Ordering::SeqCst);
                 return nil_err(&lua, e);
+            }
+            if matches!(result, Err(mlua::Error::MemoryError(_))) {
+                this.terminated.store(true, Ordering::SeqCst);
             }
             match result {
                 Ok(vals) => {

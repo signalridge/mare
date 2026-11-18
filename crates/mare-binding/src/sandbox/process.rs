@@ -271,6 +271,10 @@ impl UserData for Sandbox {
             let ledger = Arc::new(Mutex::new(super::output::Ledger::new(settings.limits.output_bytes)));
             let (mut result, completed) =
                 state.as_mut().unwrap().run(&lua, &settings, code, &this.output, &ledger).await;
+            let aborted = settings.limits.cancel.is_cancelled()
+                || settings.owner_cancel.is_cancelled()
+                || settings.limits.stopped.is_cancelled();
+            let completed = completed && !aborted;
             let mut confirmed = true;
             if !this.persistent || !completed {
                 let (stopped, drained) =

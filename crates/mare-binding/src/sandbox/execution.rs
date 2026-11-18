@@ -164,8 +164,23 @@ impl Session {
                                 {if !ledger.lock().unwrap().admit(serde_json::Value::String(text.clone())){return Err(mlua::Error::runtime("sandbox output byte limit exceeded"));}let mut output=output.lock().unwrap();output.push_str(&text);}
                                 if let Some(callback)=&settings.on_output{mare_shared::exec_ctx::call_in::<()>(lua,settings.context.clone(),callback.clone(),text).await?;}
                             }
-                            Response::Done{value,error}=>{
-                                completed.set(true);
+                            Response::Done{value,error,terminated}=>{
+                                let aborted = terminated
+                                    || settings.owner_cancel.is_cancelled()
+                                    || settings.limits.cancel.is_cancelled()
+                                    || settings.limits.stopped.is_cancelled();
+                                if !aborted
+                                    && (value.is_some()
+                                        || error.as_deref().is_some_and(|e| !e.starts_with("sandbox: ")))
+                                {
+                                    completed.set(true);
+                                }
+                                if settings.owner_cancel.is_cancelled() || settings.limits.cancel.is_cancelled() {
+                                    return Err(mlua::Error::runtime("sandbox: cancelled"));
+                                }
+                                if settings.limits.stopped.is_cancelled() {
+                                    return Err(mlua::Error::runtime(settings.limits.message()));
+                                }
                                 return match(error,value){(Some(error),_)=>Err(mlua::Error::runtime(error)),(_,Some(value))=>json_to_lua_lossless(lua,&value),_=>Err(mlua::Error::runtime("sandbox worker returned no result"))};
                             }
                             Response::Call{generation,call_id,id,args}=>{
@@ -211,5 +226,84 @@ impl Session {
             result=work=>result,
         };
         (result, completed.get())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sandbox::{limits::Limits, output::Ledger, wire::Capability};
+
+    #[tokio::test]
+    async fn worker_timeout_done_frame_does_not_mark_completed() {
+        let lua = Lua::new();
+        let mut child = tokio::process::Command::new("sh")
+            .args(["-c", "cat >/dev/null"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let input = child.stdin.take().unwrap();
+        let (tx, frames) = mpsc::channel(1);
+        let reader = tokio::spawn(async { std::future::pending::<()>().await });
+        let stderr_reader = tokio::spawn(async { std::future::pending::<()>().await });
+        let mut session = Session {
+            worker: Worker(child),
+            input,
+            frames,
+            _reader: Reader(reader.abort_handle()),
+            diagnostics: Arc::new(Mutex::new(String::new())),
+            diagnostic_limit: Arc::new(std::sync::atomic::AtomicUsize::new(1024)),
+            stderr_task: None,
+            _stderr_reader: Reader(stderr_reader.abort_handle()),
+        };
+        tx.send(Ok(Response::Done {
+            value: None,
+            error: Some("sandbox: time limit exceeded".into()),
+            terminated: true,
+        }))
+        .await
+        .unwrap();
+        let settings = Settings {
+            limits: Limits::new(&None).unwrap(),
+            owner_cancel: tokio_util::sync::CancellationToken::new(),
+            expose: Capability::Table { entries: vec![] },
+            callbacks: vec![],
+            on_output: None,
+            context: None,
+            generation: 1,
+            persistent: true,
+        };
+        let output = Arc::new(Mutex::new(String::new()));
+        let ledger = Arc::new(Mutex::new(Ledger::new(1024)));
+        let (result, completed) = session.run(&lua, &settings, "while true do end".into(), &output, &ledger).await;
+        assert!(result.is_err(), "expected worker timeout error");
+        assert!(!completed, "worker-reported timeout Done{{error}} must leave completed=false so close() runs");
+
+        // Even when a mock/legacy Done{error} lacks terminated=true, a sandbox limit/timeout error
+        // or host cancellation must never set completed=true.
+        tx.send(Ok(Response::Done {
+            value: None,
+            error: Some("sandbox: time limit exceeded".into()),
+            terminated: false,
+        }))
+        .await
+        .unwrap();
+        let (_, completed_unflagged) = session.run(&lua, &settings, "while true do end".into(), &output, &ledger).await;
+        assert!(!completed_unflagged);
+
+        // Normal Lua script error without abort leaves persistent VM reusable.
+        tx.send(Ok(Response::Done {
+            value: None,
+            error: Some("[string \"=sandbox\"]:1: expected".into()),
+            terminated: false,
+        }))
+        .await
+        .unwrap();
+        let (script_res, completed_script_err) =
+            session.run(&lua, &settings, "error('expected')".into(), &output, &ledger).await;
+        assert!(script_res.is_err());
+        assert!(completed_script_err, "recoverable Lua error should keep persistent worker alive");
     }
 }

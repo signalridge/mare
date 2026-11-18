@@ -28,9 +28,21 @@ pub(super) struct Start {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(super) enum Response {
-    Output { text: String },
-    Call { generation: u64, call_id: u64, id: usize, args: Vec<Value> },
-    Done { value: Option<Value>, error: Option<String> },
+    Output {
+        text: String,
+    },
+    Call {
+        generation: u64,
+        call_id: u64,
+        id: usize,
+        args: Vec<Value>,
+    },
+    Done {
+        value: Option<Value>,
+        error: Option<String>,
+        #[serde(default)]
+        terminated: bool,
+    },
 }
 #[derive(Serialize, Deserialize)]
 pub(super) struct Reply {
