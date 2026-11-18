@@ -142,10 +142,22 @@ pub fn set_memory_limit_mb(lua: &Lua, mb: usize) -> mlua::Result<usize> {
     lua.set_memory_limit(mb.saturating_mul(1024 * 1024))
 }
 
+/// The generational GC's minor multiplier (`collectgarbage("param", "minormul")`, Lua default 20):
+/// a minor collection runs once the heap has grown this many percent since the last major one.
+/// A full `/reload` restarts every plugin, building fibers that survive the young generation, and
+/// at 20 it spent ~10% of its time in minor steps. Measured A/B on one binary (RELOAD-TIME,
+/// 2026-11-18, debug, load 25-30): reload ~300 -> ~270 ms with peak heap 19.6 -> 29.6 MB; a long
+/// streaming turn, the first frame and `-p` to its first request unchanged; no visible pause; a
+/// 20-reload session flat. 200 made reload faster still but streaming turns 3-13% slower. The
+/// root fix is fewer allocations per plugin fiber; this only stops collecting too eagerly.
+pub const GC_MINOR_MULTIPLIER: i32 = 100;
+
 pub fn new_lua() -> mlua::Result<Lua> {
     let lua = Lua::new();
     // Lua 5.5 generational GC: short-lived tables (events, stream chunks) die young (SPEC §6.7)
-    lua.gc_set_mode(mlua::state::GcMode::Generational(Default::default()));
+    lua.gc_set_mode(mlua::state::GcMode::Generational(
+        mlua::state::GcGenParams::default().minor_multiplier(GC_MINOR_MULTIPLIER),
+    ));
     set_memory_limit_mb(&lua, DEFAULT_LUA_MEMORY_MB)?;
     lua_cov::maybe_attach(&lua)?;
     Ok(lua)
@@ -551,6 +563,18 @@ mod tests {
         for (rel, text) in &listed {
             assert_eq!(text.as_ref(), std::fs::read_to_string(root.join(rel)).unwrap(), "{rel}");
         }
+    }
+
+    #[test]
+    fn new_lua_runs_the_generational_gc_with_its_minor_multiplier() {
+        let lua = super::new_lua().unwrap();
+        // `param` returns the previous value: read it, then put it back
+        let (minor, mode): (i64, String) = lua
+            .load("local v = collectgarbage('param', 'minormul', 0) collectgarbage('param', 'minormul', v) return v, collectgarbage('generational')")
+            .eval()
+            .unwrap();
+        assert_eq!(minor, i64::from(super::GC_MINOR_MULTIPLIER));
+        assert_eq!(mode, "generational", "the VM runs the generational collector (SPEC §6.7)");
     }
 
     #[test]
