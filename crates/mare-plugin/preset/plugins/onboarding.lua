@@ -120,12 +120,22 @@ return {
 				-- pkg decides whether the offer is due (state key, extras.json): nil when it is not
 				local result = pkg:choose_extras()
 				if result and #result.enabled > 0 then
-					-- the last step, the same entry as a bare `/reload` (commands/reload.lua): the full
-					-- reload installs and loads the new packages (a kernel reload does not rescan them)
-					-- and restarts this plugin too; the state key is written already
-					local ok, err = pcall(mare.reload)
-					if not ok then
-						mare.ui.notify("Reload failed: " .. tostring(err), "error")
+					if result.synced then
+						-- the last step, the same entry as a bare `/reload` (commands/reload.lua): the
+						-- full reload loads the newly installed packages (a kernel reload does not
+						-- rescan them) and restarts this plugin too; the state key is written already
+						local ok, err = pcall(mare.reload)
+						if not ok then
+							mare.ui.notify(
+								"New plugins not loaded yet (" .. tostring(err) .. ") — run /reload when ready",
+								"warning"
+							)
+						end
+					else
+						mare.ui.notify(
+							"Extras selection saved — new plugins not loaded yet; run /pkg sync or /reload later",
+							"warning"
+						)
 					end
 				end
 			end)

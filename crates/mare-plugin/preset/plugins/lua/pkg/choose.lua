@@ -57,17 +57,6 @@ local function fetch_error(r)
 	return line:match(" failed: (.+)$") or line
 end
 
-local function describe(e)
-	local detail = e.description or ""
-	if #(e.required or {}) > 0 then
-		detail = detail .. " · installs " .. table.concat(e.required, ", ")
-	end
-	if #(e.conflicts or {}) > 0 then
-		detail = detail .. " · conflicts " .. table.concat(e.conflicts, ", ")
-	end
-	return detail
-end
-
 local function questions(list)
 	local enabled = {}
 	for _, e in ipairs(list) do
@@ -82,7 +71,7 @@ local function questions(list)
 			if e.managed ~= false and e.category == category then
 				local rec = e.recommended or extras_list.lua_recommends(e, enabled, list)
 				local options = rec and recommended or other
-				options[#options + 1] = { label = e.name, description = describe(e), recommended = rec }
+				options[#options + 1] = { label = e.name, description = extras_list.detail(e), recommended = rec }
 			end
 		end
 		for _, option in ipairs(other) do
@@ -121,12 +110,38 @@ local function print_summary(summary, installed, log)
 	mare.ui.print(ui.Lines(lines))
 end
 
---- The packages the enabled extras need (only these are reported as installed or failed: other
---- packages init.lua declares are not this selection's).
+--- Expand `names` over each extra's `extras` dependencies (matching mare-pkg's effective_extras).
+local function expand_extras(names, by_name)
+	local out, seen, queue = {}, {}, {}
+	for _, name in ipairs(names) do
+		queue[#queue + 1] = name
+	end
+	local i = 1
+	while i <= #queue do
+		local name = queue[i]
+		i = i + 1
+		if not seen[name] then
+			seen[name] = true
+			local e = by_name[name]
+			if e then
+				out[#out + 1] = e
+				for _, dep in ipairs(e.extras or {}) do
+					if not seen[dep] then
+						queue[#queue + 1] = dep
+					end
+				end
+			end
+		end
+	end
+	return out
+end
+
+--- The packages the enabled extras (and their extra dependencies) need (only these are reported
+--- as installed or failed: other packages init.lua declares are not this selection's).
 local function wanted_packages(enabled, by_name)
 	local wanted = {}
-	for _, name in ipairs(enabled) do
-		for _, pkg_name in ipairs((by_name[name] or {}).required or {}) do
+	for _, e in ipairs(expand_extras(enabled, by_name)) do
+		for _, pkg_name in ipairs(e.required or {}) do
 			wanted[pkg_name] = true
 		end
 	end
@@ -168,7 +183,7 @@ function M.create(ctx, panel, run)
 		elseif status ~= "due" then
 			return nil
 		end
-		local summary = { result = "skipped", enabled = {}, refused = {}, failed = {} }
+		local summary = { result = "skipped", enabled = {}, refused = {}, failed = {}, synced = false }
 		local tries = previous and previous.tries or 0
 		local answer = mare.ui.select({
 			title = "Choose optional extras",
@@ -183,12 +198,7 @@ function M.create(ctx, panel, run)
 			return summary
 		end
 
-		mare.ui.working("Fetching the extras catalog")
-		local ok, r = pcall(mare.pkg.fetch_catalog)
-		mare.ui.working(nil)
-		if not ok then
-			r = { ok = false, error = tostring(r), log = {} }
-		end
+		local r = run("fetch_catalog", "Fetching the extras catalog")
 		if not r.ok then
 			summary.result = "unavailable"
 			record(summary.result, tries + 1)
@@ -205,6 +215,7 @@ function M.create(ctx, panel, run)
 			if enabled then
 				summary.enabled[1] = enabled
 			end
+			summary.synced = sync and sync.ok == true or false
 			local installed, log = sync_summary(summary, sync, wanted_packages(summary.enabled, by_name))
 			print_summary(summary, installed, log)
 			return summary
@@ -225,8 +236,12 @@ function M.create(ctx, panel, run)
 			print_summary(summary, {}, "")
 			return summary
 		end
-		local body = { "Plugins run with your permissions and can read your files and run commands." }
+		local selected_names = {}
 		for _, e in ipairs(selected) do
+			selected_names[#selected_names + 1] = e.name
+		end
+		local body = { "Plugins run with your permissions and can read your files and run commands." }
+		for _, e in ipairs(expand_extras(selected_names, by_name)) do
 			body[#body + 1] = e.name .. " — " .. e.source
 			for _, pkg_name in ipairs(e.required or {}) do
 				body[#body + 1] = "  " .. pkg_name
@@ -253,6 +268,7 @@ function M.create(ctx, panel, run)
 		if #summary.enabled > 0 then
 			sync = run("sync", nil, true)
 		end
+		summary.synced = sync and sync.ok == true or false
 		local installed, log = sync_summary(summary, sync, wanted_packages(summary.enabled, by_name))
 		print_summary(summary, installed, log)
 		return summary

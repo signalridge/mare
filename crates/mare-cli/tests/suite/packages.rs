@@ -88,6 +88,14 @@ pub(super) fn catalog(env: &mut TestEnv) -> tempfile::TempDir {
     repo
 }
 
+/// Point `https://github.com/someone/rust-tools.git` at a local path via git `insteadOf`,
+/// extending the `GIT_CONFIG_*` entry set by [`catalog`].
+pub(super) fn package_mirror(env: &mut TestEnv, target: &str) {
+    env.set_var("GIT_CONFIG_COUNT", "2");
+    env.set_var("GIT_CONFIG_KEY_1", format!("url.file://{target}.insteadOf"));
+    env.set_var("GIT_CONFIG_VALUE_1", "https://github.com/someone/rust-tools.git");
+}
+
 /// The `request/ready` deny reason (startup or reload incomplete), or None when requests may run.
 async fn blocked_reason(h: &mare_host::Host) -> Option<String> {
     let verdict = h.kernel.policy("request/ready", mlua::MultiValue::new()).await.unwrap();

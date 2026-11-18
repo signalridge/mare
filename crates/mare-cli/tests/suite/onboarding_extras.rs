@@ -29,7 +29,7 @@ fn state(t: &Term) -> Value {
 }
 
 async fn choose_now(t: &mut Term) {
-    offer(t).await;
+    t.until(OFFER, |s| s.contains(OFFER)).await;
     t.key(KeyCode::Enter, Modifiers::NONE);
     t.until("lang extras", |s| s.contains("lang.rust") && s.contains("lang.alt")).await;
 }
@@ -39,42 +39,6 @@ fn down(t: &mut Term, count: usize) {
         t.key(KeyCode::Down, Modifiers::NONE);
     }
     t.key(KeyCode::Enter, Modifiers::NONE);
-}
-
-async fn offer(t: &mut Term) {
-    let deadline = Instant::now() + Duration::from_secs(8);
-    loop {
-        t.step().await;
-        if t.screen().contains(OFFER) {
-            return;
-        }
-        assert!(Instant::now() < deadline, "extras offer not shown; screen:\n{}", t.screen());
-        tokio::time::sleep(Duration::from_millis(15)).await;
-    }
-}
-
-async fn wait_text(t: &mut Term, expected: &str) {
-    let deadline = Instant::now() + Duration::from_secs(8);
-    loop {
-        t.step().await;
-        if t.screen().contains(expected) {
-            return;
-        }
-        assert!(Instant::now() < deadline, "missing {expected}; screen:\n{}", t.screen());
-        tokio::time::sleep(Duration::from_millis(15)).await;
-    }
-}
-
-async fn wait_state(t: &mut Term, expected: &str) {
-    let deadline = Instant::now() + Duration::from_secs(8);
-    loop {
-        t.step().await;
-        if std::fs::read_to_string(t._env.home.path().join("state/state.json")).is_ok_and(|s| s.contains(expected)) {
-            return;
-        }
-        assert!(Instant::now() < deadline, "onboarding state was not {expected}; screen:\n{}", t.screen());
-        tokio::time::sleep(Duration::from_millis(15)).await;
-    }
 }
 
 async fn settled(t: &mut Term) {
@@ -91,7 +55,7 @@ async fn credentials_do_not_suppress_the_first_extras_offer() {
         let mut env = TestEnv::new().await;
         env.set_var("OPENAI_API_KEY", "onboarding-test-key");
         let mut t = start(env, false).await;
-        offer(&mut t).await;
+        t.until(OFFER, |s| s.contains(OFFER)).await;
         assert!(!t.screen().contains("pick a provider to log in"));
     })
     .await
@@ -176,7 +140,10 @@ async fn existing_extras_or_answer_suppress_offer_and_existing_file_is_recorded(
         std::fs::create_dir_all(env.config_dir()).unwrap();
         std::fs::write(env.config_dir().join("extras.json"), r#"{"version":1,"extras":[]}"#).unwrap();
         let mut t = start(env, false).await;
-        wait_state(&mut t, "chosen").await;
+        t.until_vt("chosen state", |t| {
+            std::fs::read_to_string(t._env.home.path().join("state/state.json")).is_ok_and(|s| s.contains("chosen"))
+        })
+        .await;
         assert_eq!(state(&t)["onboarding"]["extras"]["result"], "chosen");
         assert!(!t.screen().contains(OFFER));
         let env = stop(t).await;
@@ -188,9 +155,12 @@ async fn existing_extras_or_answer_suppress_offer_and_existing_file_is_recorded(
         let env = stop(t).await;
         std::fs::remove_file(env.home.path().join("state/state.json")).unwrap();
         let mut t = start(env, false).await;
-        offer(&mut t).await;
+        t.until(OFFER, |s| s.contains(OFFER)).await;
         down(&mut t, 1); // explicit Skip
-        wait_state(&mut t, "skipped").await;
+        t.until_vt("skipped state", |t| {
+            std::fs::read_to_string(t._env.home.path().join("state/state.json")).is_ok_and(|s| s.contains("skipped"))
+        })
+        .await;
         let env = stop(t).await;
         let mut t = start(env, false).await;
         settled(&mut t).await;
@@ -215,7 +185,7 @@ async fn first_answer_is_saved_before_install_and_escape_counts_as_skip() {
         let env = stop(t).await;
         std::fs::remove_file(env.home.path().join("state/state.json")).unwrap();
         let mut t = start(env, false).await;
-        offer(&mut t).await;
+        t.until(OFFER, |s| s.contains(OFFER)).await;
         t.key(KeyCode::Escape, Modifiers::NONE);
         t.until_vt("skip saved", |t| {
             std::fs::read_to_string(t._env.home.path().join("state/state.json")).is_ok_and(|s| s.contains("skipped"))
@@ -245,7 +215,8 @@ async fn recommended_is_first_unchecked_and_empty_selection_does_not_sync() {
         down(&mut t, 2); // Done in lang
         t.until("tools extras", |s| s.contains("[ ] tools.docs")).await;
         down(&mut t, 1); // Done in tools
-        t.until("questions closed", |s| !s.contains("[ ] tools.docs")).await;
+        t.until("empty summary", |s| s.contains("Enabled: none")).await;
+        assert!(!t.history().contains("Install selected extras"), "{}", t.screen());
         assert!(!t._env.config_dir().join("extras.json").exists());
         assert!(!t._env.config_dir().join("mare-lock.json").exists());
     })
@@ -271,20 +242,18 @@ async fn large_catalog_opens_the_extras_panel() {
             assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         }
         let package = super::super::packages::package_repo("rust_tools", None, "v1.0.0");
-        env.set_var("GIT_CONFIG_COUNT", "2");
-        env.set_var("GIT_CONFIG_KEY_1", format!("url.file://{}.insteadOf", package.path().display()));
-        env.set_var("GIT_CONFIG_VALUE_1", "https://github.com/someone/rust-tools.git");
+        super::super::packages::package_mirror(&mut env, &package.path().display().to_string());
         let mut t = start(env, false).await;
-        offer(&mut t).await;
+        t.until(OFFER, |s| s.contains(OFFER)).await;
         t.key(KeyCode::Enter, Modifiers::NONE);
-        wait_text(&mut t, "Packages (type to filter)").await;
+        t.until("packages panel", |s| s.contains("Packages (type to filter)")).await;
         assert!(t.screen().contains("Extras"), "{}", t.screen());
         t.vt.type_str("lang.rust");
-        wait_text(&mut t, "/ lang.rust").await;
+        t.until("filtered lang.rust", |s| s.contains("/ lang.rust")).await;
         t.key(KeyCode::Enter, Modifiers::NONE);
-        wait_text(&mut t, "pkg sync — done").await;
+        t.until("sync done", |s| s.contains("pkg sync — done")).await;
         t.key(KeyCode::Escape, Modifiers::NONE);
-        wait_text(&mut t, "Installed:").await;
+        t.until("installed summary", |s| s.contains("Installed:")).await;
         let screen = t.screen();
         let installed = screen.lines().find(|line| line.contains("Installed:")).unwrap();
         assert!(installed.contains("someone/rust-tools"), "{screen}");
@@ -299,9 +268,7 @@ async fn selected_extras_are_installed_and_loaded_after_reload() {
         let mut env = TestEnv::new().await;
         let _catalog = super::super::packages::catalog(&mut env);
         let package = super::super::packages::package_repo("rust_tools", None, "v1.0.0");
-        env.set_var("GIT_CONFIG_COUNT", "2");
-        env.set_var("GIT_CONFIG_KEY_1", format!("url.file://{}.insteadOf", package.path().display()));
-        env.set_var("GIT_CONFIG_VALUE_1", "https://github.com/someone/rust-tools.git");
+        super::super::packages::package_mirror(&mut env, &package.path().display().to_string());
         std::fs::write(env.cwd.join("Cargo.toml"), "[package]\n").unwrap();
         let mut t = start(env, false).await;
         choose_now(&mut t).await;
@@ -345,9 +312,7 @@ async fn failed_package_is_reported_without_rolling_back_the_selection() {
     local(async {
         let mut env = TestEnv::new().await;
         let _catalog = super::super::packages::catalog(&mut env);
-        env.set_var("GIT_CONFIG_COUNT", "2");
-        env.set_var("GIT_CONFIG_KEY_1", "url.file:///missing-rust-tools-repository.insteadOf");
-        env.set_var("GIT_CONFIG_VALUE_1", "https://github.com/someone/rust-tools.git");
+        super::super::packages::package_mirror(&mut env, "/missing-rust-tools-repository");
         std::fs::write(env.cwd.join("Cargo.toml"), "[package]\n").unwrap();
         let mut t = start(env, false).await;
         choose_now(&mut t).await;
@@ -358,7 +323,7 @@ async fn failed_package_is_reported_without_rolling_back_the_selection() {
         down(&mut t, 1);
         t.until("installation confirmation", |s| s.contains("Install selected extras")).await;
         t.key(KeyCode::Enter, Modifiers::NONE);
-        wait_text(&mut t, "Failed:").await;
+        t.until("failed summary", |s| s.contains("Failed:")).await;
         let screen = t.screen();
         let failed = screen.lines().find(|line| line.contains("Failed:")).unwrap();
         assert!(failed.contains("someone/rust-tools"), "{screen}");
@@ -378,7 +343,7 @@ async fn offline_retry_stops_after_three_attempts() {
         env.set_var("GIT_CONFIG_VALUE_0", "https://github.com/signalridge/mare-plugins.git");
         for attempt in 1..=3 {
             let mut t = start(env, false).await;
-            offer(&mut t).await;
+            t.until(OFFER, |s| s.contains(OFFER)).await;
             t.key(KeyCode::Enter, Modifiers::NONE);
             t.until_vt("unavailable saved", |t| {
                 std::fs::read_to_string(t._env.home.path().join("state/state.json"))
@@ -386,7 +351,7 @@ async fn offline_retry_stops_after_three_attempts() {
             })
             .await;
             assert_eq!(state(&t)["onboarding"]["extras"]["tries"], attempt);
-            wait_text(&mut t, "Extras catalog unavailable:").await;
+            t.until("unavailable notice", |s| s.contains("Extras catalog unavailable:")).await;
             assert_eq!(t.screen().matches("Extras catalog unavailable:").count(), 1, "{}", t.screen());
             assert!(!t._env.config_dir().join("extras.json").exists());
             env = stop(t).await;
@@ -405,9 +370,9 @@ async fn missing_git_is_reported_as_the_unavailable_cause() {
         let mut env = TestEnv::new().await;
         env.set_var("PATH", env.cwd.clone());
         let mut t = start(env, false).await;
-        offer(&mut t).await;
+        t.until(OFFER, |s| s.contains(OFFER)).await;
         t.key(KeyCode::Enter, Modifiers::NONE);
-        wait_text(&mut t, "Extras catalog unavailable:").await;
+        t.until("unavailable notice", |s| s.contains("Extras catalog unavailable:")).await;
         let screen = t.screen();
         assert!(screen.contains("git is") && screen.contains("required"), "{screen}");
         assert_eq!(state(&t)["onboarding"]["extras"]["result"], "unavailable");
@@ -433,9 +398,9 @@ async fn an_old_git_reports_the_actual_fetch_error() {
         std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
         env.set_var("PATH", &bin);
         let mut t = start(env, false).await;
-        offer(&mut t).await;
+        t.until(OFFER, |s| s.contains(OFFER)).await;
         t.key(KeyCode::Enter, Modifiers::NONE);
-        wait_text(&mut t, "Extras catalog unavailable:").await;
+        t.until("unavailable notice", |s| s.contains("Extras catalog unavailable:")).await;
         let screen = t.screen();
         assert!(screen.contains("old-git-fetch-error"), "{screen}");
     })
@@ -475,9 +440,7 @@ async fn conflicting_selection_enables_only_the_first_and_explains_refusal() {
         let mut env = TestEnv::new().await;
         let _catalog = super::super::packages::catalog(&mut env);
         let package = super::super::packages::package_repo("rust_tools", None, "v1.0.0");
-        env.set_var("GIT_CONFIG_COUNT", "2");
-        env.set_var("GIT_CONFIG_KEY_1", format!("url.file://{}.insteadOf", package.path().display()));
-        env.set_var("GIT_CONFIG_VALUE_1", "https://github.com/someone/rust-tools.git");
+        super::super::packages::package_mirror(&mut env, &package.path().display().to_string());
         std::fs::write(env.cwd.join("Cargo.toml"), "[package]\n").unwrap();
         let mut t = start(env, false).await;
         choose_now(&mut t).await;
@@ -490,7 +453,7 @@ async fn conflicting_selection_enables_only_the_first_and_explains_refusal() {
         down(&mut t, 1);
         t.until("installation confirmation", |s| s.contains("Install selected extras")).await;
         t.key(KeyCode::Enter, Modifiers::NONE);
-        wait_text(&mut t, "conflicts").await;
+        t.until("conflicts notice", |s| s.contains("conflicts")).await;
         assert!(t.screen().contains("lang.alt"));
         let extras: Value =
             serde_json::from_slice(&std::fs::read(t._env.config_dir().join("extras.json")).unwrap()).unwrap();
@@ -545,8 +508,179 @@ async fn hand_declared_extra_is_not_offered() {
         let mut t = start(env, true).await;
         choose_now(&mut t).await;
         down(&mut t, 2);
-        t.until("questions closed", |s| !s.contains("lang.rust")).await;
-        assert!(!t.screen().contains("tools.docs"), "{}", t.screen());
+        t.until("empty summary", |s| s.contains("Enabled: none")).await;
+        assert!(!t.history().contains("tools.docs"), "{}", t.screen());
+    })
+    .await
+}
+
+#[cfg(unix)]
+fn install_git_wrapper(env: &mut TestEnv, body: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let orig_path = std::env::var("PATH").unwrap_or_default();
+    let real_git =
+        std::env::split_paths(&orig_path).map(|d| d.join("git")).find(|p| p.is_file()).expect("git must exist on PATH");
+    let bin = env.cwd.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let git = bin.join("git");
+    std::fs::write(&git, format!("#!/bin/sh\nREAL_GIT={:?}\n{body}", real_git.display())).unwrap();
+    std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
+    env.set_var("PATH", format!("{}:{orig_path}", bin.display()));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn ctrl_c_cancels_catalog_fetch() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let started = env.cwd.join("catalog.started");
+        install_git_wrapper(
+            &mut env,
+            &format!(
+                "for a in \"$@\"; do\n  case \"$a\" in\n    *mare-plugins*) touch {:?}; exec sleep 60;;\n  esac\ndone\nexec \"$REAL_GIT\" \"$@\"\n",
+                started.display()
+            ),
+        );
+        let mut t = start(env, false).await;
+        t.until(OFFER, |s| s.contains(OFFER)).await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until_vt("catalog fetch started", |_| started.exists()).await;
+        t.ctrl('c');
+        t.until("catalog cancelled", |s| s.contains("Extras catalog unavailable:")).await;
+        assert_eq!(state(&t)["onboarding"]["extras"]["result"], "unavailable");
+        assert!(!t._env.config_dir().join("extras.json").exists());
+    })
+    .await
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn failed_sync_does_not_reload() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let _catalog = super::super::packages::catalog(&mut env);
+        let package = super::super::packages::package_repo("rust_tools", None, "v1.0.0");
+        super::super::packages::package_mirror(&mut env, &package.path().display().to_string());
+        std::fs::write(env.cwd.join("Cargo.toml"), "[package]\n").unwrap();
+        let clones = env.cwd.join("rust_tools.clones");
+        install_git_wrapper(
+            &mut env,
+            &format!(
+                "is_clone=0; is_pkg=0\nfor a in \"$@\"; do\n  case \"$a\" in clone) is_clone=1;; *rust-tools*) is_pkg=1;; esac\ndone\nif [ \"$is_clone\" = 1 ] && [ \"$is_pkg\" = 1 ]; then\n  echo clone >> {:?}\n  if [ \"$(wc -l < {:?})\" -eq 1 ]; then\n    echo 'first-clone-failed' >&2\n    exit 1\n  fi\nfi\nexec \"$REAL_GIT\" \"$@\"\n",
+                clones.display(),
+                clones.display()
+            ),
+        );
+        let mut t = start(env, true).await;
+        choose_now(&mut t).await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("rust selected", |s| s.contains("[x] lang.rust")).await;
+        down(&mut t, 2);
+        t.until("tools extras", |s| s.contains("[ ] tools.docs")).await;
+        down(&mut t, 1);
+        t.until("installation confirmation", |s| s.contains("Install selected extras")).await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("failed summary", |s| s.contains("Failed:")).await;
+        settled(&mut t).await;
+        assert_eq!(std::fs::read_to_string(&clones).unwrap_or_default().lines().count(), 1);
+        let lock = std::fs::read_to_string(t._env.config_dir().join("mare-lock.json")).unwrap_or_default();
+        assert!(!lock.contains("someone/rust-tools"), "{lock}");
+        assert!(eval::<bool>(&t.vt.host, "local s = mare.plugins.status('rust'); return not s.defined and not s.active").await);
+    })
+    .await
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn ctrl_c_cancels_sync_without_reloading() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let _catalog = super::super::packages::catalog(&mut env);
+        let package = super::super::packages::package_repo("rust_tools", None, "v1.0.0");
+        super::super::packages::package_mirror(&mut env, &package.path().display().to_string());
+        std::fs::write(env.cwd.join("Cargo.toml"), "[package]\n").unwrap();
+        let clones = env.cwd.join("rust_tools.clones");
+        let started = env.cwd.join("sync.started");
+        install_git_wrapper(
+            &mut env,
+            &format!(
+                "is_clone=0; is_pkg=0\nfor a in \"$@\"; do\n  case \"$a\" in clone) is_clone=1;; *rust-tools*) is_pkg=1;; esac\ndone\nif [ \"$is_clone\" = 1 ] && [ \"$is_pkg\" = 1 ]; then\n  echo clone >> {:?}\n  if [ \"$(wc -l < {:?})\" -eq 1 ]; then\n    touch {:?}\n    exec sleep 60\n  fi\nfi\nexec \"$REAL_GIT\" \"$@\"\n",
+                clones.display(),
+                clones.display(),
+                started.display()
+            ),
+        );
+        let mut t = start(env, true).await;
+        choose_now(&mut t).await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("rust selected", |s| s.contains("[x] lang.rust")).await;
+        down(&mut t, 2);
+        t.until("tools extras", |s| s.contains("[ ] tools.docs")).await;
+        down(&mut t, 1);
+        t.until("installation confirmation", |s| s.contains("Install selected extras")).await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until_vt("sync clone started", |_| started.exists()).await;
+        t.ctrl('c');
+        t.until("failed summary", |s| s.contains("Failed:")).await;
+        settled(&mut t).await;
+        assert_eq!(std::fs::read_to_string(&clones).unwrap_or_default().lines().count(), 1);
+        let lock = std::fs::read_to_string(t._env.config_dir().join("mare-lock.json")).unwrap_or_default();
+        assert!(!lock.contains("someone/rust-tools"), "{lock}");
+        assert!(eval::<bool>(&t.vt.host, "local s = mare.plugins.status('rust'); return not s.defined and not s.active").await);
+    })
+    .await
+}
+
+#[tokio::test]
+async fn dependency_extra_is_confirmed_and_reported_when_failed() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let catalog = super::super::packages::catalog(&mut env);
+        let dep_dir = catalog.path().join("plugins/dep");
+        std::fs::create_dir_all(&dep_dir).unwrap();
+        std::fs::write(
+            dep_dir.join("mare-pkg.toml"),
+            "category = \"tools\"\ndescription = \"dep\"\n[packages]\nrequired = [\"someone/dep-tools\"]\n",
+        )
+        .unwrap();
+        std::fs::write(dep_dir.join("init.lua"), "return { name = \"dep\" }\n").unwrap();
+        std::fs::write(
+            catalog.path().join("plugins/rust/mare-pkg.toml"),
+            "category = \"lang\"\ndescription = \"Rust\"\nextras = [\"tools.dep\"]\nconflicts = [\"lang.alt\"]\n[packages]\nrequired = [\"someone/rust-tools\"]\n[recommended]\nroot = [\"Cargo.toml\"]\n",
+        )
+        .unwrap();
+        for args in [
+            vec!["add", "-A"],
+            vec!["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-qm", "dep"],
+        ] {
+            let out = fixture_git(catalog.path()).args(args).output().unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        }
+        let package = super::super::packages::package_repo("rust_tools", None, "v1.0.0");
+        super::super::packages::package_mirror(&mut env, &package.path().display().to_string());
+        env.set_var("GIT_CONFIG_COUNT", "3");
+        env.set_var("GIT_CONFIG_KEY_2", "url.file:///missing-dep-tools-repository.insteadOf");
+        env.set_var("GIT_CONFIG_VALUE_2", "https://github.com/someone/dep-tools.git");
+        std::fs::write(env.cwd.join("Cargo.toml"), "[package]\n").unwrap();
+        let mut t = start(env, false).await;
+        choose_now(&mut t).await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("rust selected", |s| s.contains("[x] lang.rust")).await;
+        down(&mut t, 2);
+        t.until("tools extras", |s| s.contains("[ ] tools.dep") || s.contains("[ ] tools.docs")).await;
+        down(&mut t, 2);
+        t.until("installation confirmation", |s| s.contains("Install selected extras")).await;
+        let confirm = t.screen();
+        assert!(
+            confirm.contains("tools.dep") && confirm.contains("someone/dep-tools"),
+            "confirmation must list dependency extra and its package:\n{confirm}"
+        );
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("failed summary", |s| s.contains("Failed:")).await;
+        let screen = t.screen();
+        let failed = screen.lines().find(|line| line.contains("Failed:")).unwrap();
+        assert!(failed.contains("someone/dep-tools"), "{screen}");
+        assert!(!failed.contains("someone/rust-tools"), "{screen}");
     })
     .await
 }

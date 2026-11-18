@@ -48,22 +48,51 @@ function M.lua_recommends(e, enabled, list)
 	return ok2 and v == true
 end
 
+--- Format an extra's description and metadata for the panel and first-open chooser.
+function M.detail(e)
+	local detail = e.description or ""
+	if #(e.required or {}) > 0 then
+		detail = detail .. " · installs " .. table.concat(e.required, ", ")
+	end
+	if #(e.optional or {}) > 0 then
+		detail = detail .. " · optional " .. table.concat(e.optional, ", ")
+	end
+	if #(e.extras or {}) > 0 then
+		detail = detail .. " · needs " .. table.concat(e.extras, ", ")
+	end
+	if #(e.needed_by or {}) > 0 then
+		detail = detail .. " · needed by " .. table.concat(e.needed_by, ", ")
+	end
+	if #(e.conflicts or {}) > 0 then
+		detail = detail .. " · conflicts " .. table.concat(e.conflicts, ", ")
+	end
+	if e.source and e.source ~= mare.pkg.extras_repo then
+		detail = detail .. " · from " .. e.source
+	end
+	return detail
+end
+
 -- A single runner is shared by the panel and onboarding, including cancellation.
 function M.runner(ctx)
 	local running
-	ctx:on("frontend/abort", function()
+	local function cancel()
 		if running then
 			running:cancel()
+			return true
 		end
+		return false
+	end
+	ctx:on("frontend/abort", cancel)
+	ctx:inject({ "ui" }, function(sub)
+		sub.ui:handler("interrupt", "pkg", { order = 10 }, cancel)
 	end)
-	return function(action, name, quiet)
-		local what = action .. (name and (" " .. name) or "")
+	local function call(label, fn)
 		running = mare.task.token()
-		mare.ui.working("pkg " .. what)
-		local ok, r = pcall(mare.pkg.run, action, name, {
+		mare.ui.working(label)
+		local ok, r = pcall(fn, {
 			cancel = running,
 			on_line = function(line)
-				mare.ui.working("pkg " .. what, line)
+				mare.ui.working(label, line)
 			end,
 		})
 		running = nil
@@ -71,6 +100,16 @@ function M.runner(ctx)
 		if not ok then
 			r = { ok = false, log = {}, error = tostring(r) }
 		end
+		return r
+	end
+	return function(action, name, quiet)
+		if action == "fetch_catalog" then
+			return call(name or "Fetching the extras catalog", mare.pkg.fetch_catalog)
+		end
+		local what = action .. (name and (" " .. name) or "")
+		local r = call("pkg " .. what, function(opts)
+			return mare.pkg.run(action, name, opts)
+		end)
 		ctx.bus:emit("pkg/done", { action = action, name = name, ok = r.ok })
 		if not quiet then
 			M.show_log(("pkg %s — %s"):format(what, r.ok and "done" or "failed"), r)

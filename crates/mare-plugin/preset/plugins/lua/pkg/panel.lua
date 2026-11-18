@@ -55,25 +55,7 @@ local function extras_items()
 		local rec = e.recommended or extras_list.lua_recommends(e, enabled, list)
 		local g = e.enabled and 1 or (rec and 2 or 3)
 		local mark = ({ "✓ ", "★ ", "· " })[g]
-		local detail = e.description or ""
-		if #(e.required or {}) > 0 then
-			detail = detail .. " · installs " .. table.concat(e.required, ", ")
-		end
-		if #(e.optional or {}) > 0 then
-			detail = detail .. " · optional " .. table.concat(e.optional, ", ")
-		end
-		if #(e.extras or {}) > 0 then
-			detail = detail .. " · needs " .. table.concat(e.extras, ", ")
-		end
-		if #(e.needed_by or {}) > 0 then
-			detail = detail .. " · needed by " .. table.concat(e.needed_by, ", ")
-		end
-		if #(e.conflicts or {}) > 0 then
-			detail = detail .. " · conflicts " .. table.concat(e.conflicts, ", ")
-		end
-		if e.source and e.source ~= mare.pkg.extras_repo then
-			detail = detail .. " · from " .. e.source
-		end
+		local detail = extras_list.detail(e)
 		local suffix = g == 2 and "  (recommended here)" or ""
 		if e.enabled and e.managed == false then
 			suffix = "  (init.lua — not managed by the panel)"
@@ -172,9 +154,7 @@ function M.create(ctx, run)
 		if not it or it.action == "none" then
 			return
 		elseif it.action == "fetch" then
-			mare.ui.working("pkg: fetching the extras catalog")
-			local r = mare.pkg.fetch_catalog()
-			mare.ui.working(nil)
+			local r = run("fetch_catalog", "pkg: fetching the extras catalog")
 			if not r.ok then
 				extras_list.show_log("extras catalog — failed", r)
 				return

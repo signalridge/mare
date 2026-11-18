@@ -74,7 +74,7 @@ function PkgService:news() end
 --- Offer the optional extras, install selected packages, and return the outcome; nil when the offer
 --- is not due (answered already, or an extras.json shows extras were chosen: recorded as chosen).
 ---@async
----@return {result: "chosen"|"skipped"|"unavailable", enabled: string[], refused: {name: string, reason: string}[], failed: string[]}|nil
+---@return {result: "chosen"|"skipped"|"unavailable", enabled: string[], refused: {name: string, reason: string}[], failed: string[], synced: boolean}|nil
 function PkgService:choose_extras() end
 
 ---@class ImagesService
