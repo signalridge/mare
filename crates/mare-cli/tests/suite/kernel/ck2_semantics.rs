@@ -230,8 +230,8 @@ end }"#;
 
 /// M7-1 A1–A4 (checklist A; feat/m7-1-registration-owner registrations.rs; rutis
 /// tests/generation_registration.rs:140, Cordis TS INACTIVE_EFFECT): the release a caller gets is
-/// idempotent; what it still holds is released when it goes away even though the provider never
-/// tied it to the caller; an explicit release is not released again; a proxy kept past its
+/// idempotent; what it still holds is released when it goes away (the provider ties it to the
+/// caller with `self.ctx:effect`; the guard wraps nothing); an explicit release is not released again; a proxy kept past its
 /// owner's end is refused (`inactive_ctx`) before the provider runs.
 #[tokio::test]
 async fn a_callers_registrations_are_its_own_and_end_with_it() {
