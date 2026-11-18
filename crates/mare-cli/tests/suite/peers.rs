@@ -1229,15 +1229,18 @@ fn a_withdrawn_grant_stops_an_already_registered_peer_notification() {
     let _ = notified_until_barrier(&mut peer);
     assert_eq!(turn(&mut s, &mut peer), 0, "a notification after hooks.subscribe was withdrawn");
     s.shutdown();
-    // and none later, up to the connection's end
+    // and none later, up to the connection's end: only Ok(0) is the end; a read or parse error fails
     use std::io::BufRead;
     let mut late = 0;
     let mut line = String::new();
-    while {
+    loop {
         line.clear();
-        peer.r.read_line(&mut line).map(|n| n > 0).unwrap_or(false)
-    } {
-        if serde_json::from_str::<Value>(&line).is_ok_and(|m| m["method"] == "hook.notify") {
+        let n = peer.r.read_line(&mut line).expect("reading the peer connection");
+        if n == 0 {
+            break;
+        }
+        let m: Value = serde_json::from_str(&line).unwrap_or_else(|e| panic!("not JSON ({e}): {line}"));
+        if m["method"] == "hook.notify" {
             late += 1;
         }
     }
