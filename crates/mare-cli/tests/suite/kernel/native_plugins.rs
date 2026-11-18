@@ -206,10 +206,14 @@ async fn a_native_effect_disposer_is_held_and_released_once_for_a_json_caller() 
         let env = TestEnv::new().await;
         write_plugin(&env, "registrar", REGISTRAR);
         let h = host(&env).await;
-        let caller = mare_kernel::root_ctx(&h.kernel).unwrap();
-        global(&h, "RC", caller.clone());
-        let caller_id = caller.borrow::<mare_kernel::Ctx>().unwrap().id;
-        let id: String = eval(&h, "return RC:call_service('registrar', 'add', {}).registration_id").await;
+        // the JSON caller is an owner record (CK-3 step 8: no Ctx userdata), calling through the one
+        // Lua-side entry to the export surface
+        let caller_id = h.kernel.open_owner("<root>", "root").unwrap();
+        let args = h.lua().create_table().unwrap();
+        let (ok, value) =
+            h.kernel.call_export_from_lua(caller_id, "registrar", "add", mlua::Value::Table(args), None).await.unwrap();
+        assert!(ok, "the call failed: {value:?}");
+        let id: String = value.as_table().unwrap().get("registration_id").unwrap();
         assert!(h.kernel.release_registration(caller_id, &id).await.unwrap(), "released");
         assert!(!h.kernel.release_registration(caller_id, &id).await.unwrap(), "not released twice");
         let cleanups: i64 = eval(&h, "return mare._cleanups").await;
