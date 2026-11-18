@@ -829,3 +829,64 @@ async fn queue_remove_is_persisted_before_it_returns() {
     })
     .await
 }
+
+#[tokio::test]
+async fn queue_list_remove_and_clear_project_registered_secrets() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().build().await;
+        expose(&h);
+        let raw: String = eval(
+            &h,
+            r#"
+            local secret = "QUEUE_VIEW_SECRET_91"
+            assert(A:follow_up("pre-queued " .. secret, {
+                images = { { type = "image", mime = "image/png", data = "AQID", path = "/tmp/" .. secret .. "/a.png" } },
+                content = {
+                    { type = "text", text = "block " .. secret },
+                    { type = "image", mime = "image/png", path = "/tmp/" .. secret .. "/b.png" },
+                },
+            }))
+            local kept = mare.projection.register(secret)
+            local listed = A:queue_list()
+            assert(#listed.data == 1)
+            local item_id = listed.data[1].id
+
+            local secret2 = "QUEUE_VIEW_SECRET_92"
+            local kept2 = mare.projection.register(secret2)
+            assert(A:steer("[m " .. secret2 .. "] " .. secret2, {
+                images = { { type = "image", mime = "image/png", data = "AQID", path = "/tmp/" .. secret2 .. "/c.png" } },
+                image_markers = { { text = "[m " .. secret2 .. "]", offset = 0 } },
+                content = { { type = "text", text = "content " .. secret2 } },
+            }))
+            local listed2 = A:queue_list()
+            local removed = A:queue_remove(item_id)
+            local cleared = A:queue_clear()
+            return mare.json.encode({
+                ref1 = kept.reference,
+                ref2 = kept2.reference,
+                listed = listed,
+                listed2 = listed2,
+                removed = removed,
+                cleared = cleared,
+            })
+        "#,
+        )
+        .await;
+        let report: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        let ref1 = report["ref1"].as_str().unwrap();
+        let ref2 = report["ref2"].as_str().unwrap();
+        for field in ["listed", "listed2", "removed"] {
+            let body = report[field].to_string();
+            assert!(!body.contains("QUEUE_VIEW_SECRET_91"), "raw secret 91 leaked in {field}: {body}");
+            assert!(body.contains(ref1), "projected reference missing in {field}: {body}");
+        }
+        for field in ["listed2", "cleared"] {
+            let body = report[field].to_string();
+            assert!(!body.contains("QUEUE_VIEW_SECRET_92"), "raw secret 92 leaked in {field}: {body}");
+            assert!(body.contains(ref2), "projected reference missing in {field}: {body}");
+        }
+        h.shutdown().await;
+    })
+    .await
+}

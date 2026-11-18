@@ -173,13 +173,14 @@ return function(S)
 	end
 
 	local function queue_image_meta(img)
-		local mime = (type(img.mime) == "string" and img.mime ~= "" and img.mime)
-			or (type(img.mime_type) == "string" and img.mime_type ~= "" and img.mime_type)
+		local safe = mare.projection.project(img)
+		local mime = (type(safe.mime) == "string" and safe.mime ~= "" and safe.mime)
+			or (type(safe.mime_type) == "string" and safe.mime_type ~= "" and safe.mime_type)
 			or "image/png"
 		return {
 			mime = mime,
-			path = type(img.path) == "string" and img.path or nil,
-			size = type(img.size) == "number" and math.floor(img.size) or nil,
+			path = type(safe.path) == "string" and safe.path or nil,
+			size = type(safe.size) == "number" and math.floor(safe.size) or nil,
 		}
 	end
 
@@ -203,8 +204,10 @@ return function(S)
 	end
 
 	local function queue_view_item(delivery, item)
+		local safe_text, safe_images =
+			D.inputs.project_entry_fields(type(item.text) == "string" and item.text or "", item.images, nil)
 		local images = {}
-		for _, img in ipairs(item.images or {}) do
+		for _, img in ipairs(safe_images or {}) do
 			if type(img) == "table" then
 				images[#images + 1] = queue_image_meta(img)
 			end
@@ -212,7 +215,7 @@ return function(S)
 		return {
 			id = tostring(item.id or ""),
 			delivery = delivery,
-			text = type(item.text) == "string" and item.text or "",
+			text = type(safe_text) == "string" and safe_text or "",
 			content = queue_view_content(item.content),
 			images = mare.json.array(images),
 		}
@@ -267,8 +270,7 @@ return function(S)
 			if item then
 				-- Project edited fields along the same path as `entry` before `session/commit-ready`
 				-- or `queued()` observes them, and drop stale prebuilt `content`.
-				item.text, item.images, item.image_markers =
-					D.inputs.project_entry_fields(text, images, image_markers)
+				item.text, item.images, item.image_markers = D.inputs.project_entry_fields(text, images, image_markers)
 				item.content = nil
 				return true
 			end
