@@ -280,8 +280,8 @@ function M.save_state(ctx, key, value, notify)
 end
 
 --- Register a system prompt section owned by a plugin that applies before `context` or doesn't
---- depend on it (tools, permissions): a thin wrapper over `ctx:with_service("context", ...)` —
---- registered now if the `context` service is up and again for each new provider of it;
+--- depend on it (tools, permissions): a follower of the `context` service (`ctx:inject({ "context" }, fn)`)
+--- — registered now if the `context` service is up and again for each new provider of it;
 --- withdrawn with that provider and when the calling plugin is disposed.
 function M.prompt_section(ctx, def)
 	-- registered while the context service is up, from a follower fiber (ck2-interface §14.4):
@@ -1279,16 +1279,15 @@ end
 
 --- Tie `cleanup` to the caller's fiber (batch-10 CK-3): a mare.Service method receives the caller's
 --- cordis ctx; a plugin's own calls pass its legacy ctx, whose fiber ctx is `cordis`. Returns the
---- disposer to call for an early withdrawal (it ends the effect too). Without a fiber (the legacy
---- engine) the old `on_dispose` is used.
+--- disposer to call for an early withdrawal (it ends the effect too). Without a caller (a JSON
+--- caller through the bridge) `cleanup` is returned as it is.
 ---@param caller table|userdata|nil
 ---@param cleanup fun()
 ---@param label? string
 ---@return fun()
 function M.owned(caller, cleanup, label)
-	-- MIGRATION SCAFFOLDING (CK-3): the `rawget(caller, "cordis")` lookup and the `on_dispose`
-	-- fallback below serve legacy compat ctxs only; both go with legacy.lua at the end of CK-3,
-	-- leaving `caller:effect(...)`.
+	-- MIGRATION SCAFFOLDING (CK-3): the `rawget(caller, "cordis")` lookup serves legacy compat ctxs
+	-- only; it goes with legacy.lua at the end of CK-3, leaving `caller:effect(...)`.
 	local fiber = type(caller) == "table" and (rawget(caller, "cordis") or caller) or caller
 	if fiber ~= nil and fiber.effect then
 		local dispose = fiber:effect(function()
@@ -1297,9 +1296,6 @@ function M.owned(caller, cleanup, label)
 		return function()
 			dispose()
 		end
-	end
-	if caller ~= nil and caller.on_dispose then
-		caller:on_dispose(cleanup)
 	end
 	return cleanup
 end
