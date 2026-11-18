@@ -67,6 +67,12 @@ function KernelService:problems() end
 ---@return boolean
 function KernelService:is_builtin(name) end
 
+--- Plugin `name`'s row (its position in `plugins()`), 0 if it has none. Allowed while working for
+--- a peer (the position only, not the rows' origin / active / overrides).
+---@param name string
+---@return integer
+function KernelService:plugin_row(name) end
+
 --- Whether the caller's fiber provides `name`.
 ---@param name string
 ---@return boolean
