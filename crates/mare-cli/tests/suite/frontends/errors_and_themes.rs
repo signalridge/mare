@@ -7,7 +7,7 @@ fn structured_errors_reach_lua_and_rpc_callers_as_one_value() {
     let probe_lua = r#"
 local LONG = string.rep("x", 5000)
 local KIND = {type="object",properties={kind={type="string"}},required={"kind"},additionalProperties=false}
-return {name="err-probe",provide={"err-probe"},contracts={["err-probe"]={
+return {name="err-probe",cordis=true,provide={"err-probe"},contracts={["err-probe"]={
   errors={
     too_large={doc="the input is over the limit",data={type="object",properties={max_chars={type="integer"},
       actual_chars={type="integer"}},required={"max_chars","actual_chars"},additionalProperties=false}},
@@ -18,7 +18,7 @@ return {name="err-probe",provide={"err-probe"},contracts={["err-probe"]={
     quiet={doc="declares no errors of its own",expose="both",errors={},params=KIND,order={"kind"},
       result={type="string"}}}}},
   apply=function(ctx)
-    local function raise(_,_,kind)
+    local function raise(_,kind)
       if kind=="declared" then error({code="err-probe.too_large",message="input is too large",data={max_chars=4,actual_chars=9}})
       elseif kind=="returned" then return nil,{code="err-probe.too_large",message="returned, not raised",data={max_chars=1,actual_chars=2}}
       elseif kind=="core" then error({code="unavailable",message="backend is down"})
@@ -35,13 +35,17 @@ return {name="err-probe",provide={"err-probe"},contracts={["err-probe"]={
       end
       return "ok"
     end
-    ctx:provide("err-probe",{raise=raise,quiet=raise})
+    local Probe=require("cordis").class("Probe",mare.Service)
+    function Probe:constructor(c) Probe.super.constructor(self,c,"err-probe") end
+    function Probe:raise(kind) return raise(self,kind) end
+    function Probe:quiet(kind) return raise(self,kind) end
+    ctx:plugin(Probe)
   end}
 "#;
 
     let caller_lua = r#"
 local KIND = {type="object",properties={kind={type="string"},method={type="string"},how={type="string"}},required={"kind","method","how"},additionalProperties=false}
-return {name="err-caller",provide={"err-caller","err-outer"},contracts={
+return {name="err-caller",cordis=true,inject={"err-probe"},provide={"err-caller","err-outer"},contracts={
   ["err-caller"]={methods={catch={doc="call err-probe and report the error",expose="both",params=KIND,
     order={"kind","method","how"},result={type="object"}}}},
   ["err-outer"]={methods={wrap={doc="call err-probe.raise and let its error propagate",expose="both",
@@ -49,26 +53,32 @@ return {name="err-caller",provide={"err-caller","err-outer"},contracts={
     order={"kind"},result={type="string"}}}}},
   apply=function(ctx)
     local function attempt(kind,method,how)
-      if how=="call_service" then return pcall(ctx.call_service,ctx,"err-probe",method,{kind=kind}) end
-      local p=ctx:inject("err-probe")
+      local p=ctx["err-probe"]
+      if how=="get" then p=ctx:get("err-probe") end
       if how=="exec_run" then
         return pcall(mare.exec.run,{tool="err-caller",call_id="c1",sandbox="danger-full-access"},function() return p[method](p,kind) end)
       end
       return pcall(function() return p[method](p,kind) end)
     end
-    ctx:provide("err-caller",{catch=function(_,_,kind,method,how)
+    local Caller=require("cordis").class("Caller",mare.Service)
+    function Caller:constructor(c) Caller.super.constructor(self,c,"err-caller") end
+    function Caller:catch(kind,method,how)
       local ok,e=attempt(kind,method,how)
       assert(not ok,"err-probe did not fail")
       assert(type(e)=="table","a Lua caller catches a table through "..how..", got "..type(e))
       return {code=e.code,message=e.message,data=e.data,text=tostring(e)}
-    end})
-    ctx:provide("err-outer",{wrap=function(_,_,kind) return ctx:inject("err-probe"):raise(kind) end})
+    end
+    ctx:plugin(Caller)
+    local Outer=require("cordis").class("Outer",mare.Service)
+    function Outer:constructor(c) Outer.super.constructor(self,c,"err-outer") end
+    function Outer:wrap(kind) return ctx["err-probe"]:raise(kind) end
+    ctx:plugin(Outer)
   end}
 "#;
 
     let llm_lua = r#"
 local MODE = "off"
-return {name="err-llm",provide={"err-llm"},contracts={["err-llm"]={methods={mode={doc="set the mode",expose="both",
+return {name="err-llm",cordis=true,inject={"llm"},provide={"err-llm"},contracts={["err-llm"]={methods={mode={doc="set the mode",expose="both",
     params={type="object",properties={mode={type="string"}},required={"mode"},additionalProperties=false},
     order={"mode"},result={type="string"}}}}},
   apply=function(ctx)
@@ -85,7 +95,10 @@ return {name="err-llm",provide={"err-llm"},contracts={["err-llm"]={methods={mode
         if MODE=="decline" then lib.fail("llm.login_failed","the user declined") end
         error("login crashed s3cret")
       end})
-    ctx:provide("err-llm",{mode=function(_,_,mode) MODE=mode return mode end})
+    local Mode=require("cordis").class("Mode",mare.Service)
+    function Mode:constructor(c) Mode.super.constructor(self,c,"err-llm") end
+    function Mode:mode(mode) MODE=mode return mode end
+    ctx:plugin(Mode)
   end}
 "#;
 
@@ -174,13 +187,13 @@ return {name="err-llm",provide={"err-llm"},contracts={["err-llm"]={methods={mode
         "{error}"
     );
 
-    for how in ["proxy", "call_service", "exec_run"] {
+    for how in ["proxy", "get", "exec_run"] {
         let caught = lua(&mut client, "declared", "raise", how);
         assert_eq!(caught["code"], "err-probe.too_large", "{how}: {caught}");
         assert_eq!(caught["data"], json!({ "max_chars": 4, "actual_chars": 9 }), "{how}: {caught}");
         assert_eq!(caught["text"], "err-probe.too_large: input is too large", "{how}: {caught}");
     }
-    for how in ["proxy", "call_service", "exec_run"] {
+    for how in ["proxy", "get", "exec_run"] {
         let caught = lua(&mut client, "multiline", "raise", how);
         assert_eq!(caught["code"], "err-probe.too_large", "{how}: {caught}");
         assert_eq!(caught["message"], "line one\nline two", "{how}: {caught}");
@@ -206,7 +219,7 @@ return {name="err-llm",provide={"err-llm"},contracts={["err-llm"]={methods={mode
 
     for kind in internal {
         hidden(&call_error(&mut client, "err-probe", "raise", json!({ "kind": kind })), "err-probe.raise");
-        for how in ["proxy", "call_service", "exec_run"] {
+        for how in ["proxy", "get", "exec_run"] {
             let caught = lua(&mut client, kind, "raise", how);
             assert!(
                 caught["code"] == "internal" && caught.get("data").is_none_or(Value::is_null),
