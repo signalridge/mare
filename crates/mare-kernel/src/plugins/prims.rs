@@ -193,29 +193,15 @@ fn events_table(lua: &Lua, weak: &std::sync::Weak<crate::KernelInner>) -> mlua::
     let w = weak.clone();
     t.set(
         "timed",
-        lua.create_async_function(
-            move |lua, (event, plugin, f, timeout_ms): (String, String, Function, Option<f64>)| {
-                let w = w.clone();
-                async move {
-                    // a checked dispatch bounds each listener (its timeout_ms; 0 / nil = none)
-                    let call = mare_shared::lua::call_async::<MultiValue>(&lua, &f, ());
-                    let bounded = async {
-                        match timeout_ms.filter(|ms| *ms > 0.0) {
-                            Some(ms) => {
-                                let d = std::time::Duration::from_millis(ms as u64);
-                                tokio::time::timeout(d, call).await.unwrap_or_else(|_| {
-                                    Err(mlua::Error::runtime(format!("timed out after {}ms", d.as_millis())))
-                                })
-                            }
-                            None => call.await,
-                        }
-                    };
-                    let (r, busy) = crate::dispatch::timing::timed(bounded).await;
-                    kernel(&w)?.record_slow_callback(&event, &plugin, busy);
-                    r
-                }
-            },
-        )?,
+        lua.create_async_function(move |lua, (event, plugin, f): (String, String, Function)| {
+            let w = w.clone();
+            async move {
+                let call = mare_shared::lua::call_async::<MultiValue>(&lua, &f, ());
+                let (r, busy) = crate::dispatch::timing::timed(call).await;
+                kernel(&w)?.record_slow_callback(&event, &plugin, busy);
+                r
+            }
+        })?,
     )?;
     // the bus (one bus): whether a listener of `event` takes part in a security decision, and a
     // listener of it came or went (the policy epoch moves)
@@ -230,18 +216,18 @@ fn events_table(lua: &Lua, weak: &std::sync::Weak<crate::KernelInner>) -> mlua::
         })?,
     )?;
     let w = weak.clone();
-    // dispatch(mode, event, ...): the kernel's dispatch modes (emit, emit_checked, bail, policy,
-    // policy_with (opts first), rewrite, waterfall, waterfall_checked; the waterfall forms take the
-    // value first). The emitter is the running scope's owner (`emitter()`), never an
-    // argument; a closed owner cannot emit.
+    // dispatch(mode, event, ...): the bus host plugin's modes (emit, emit_checked, bail, waterfall,
+    // waterfall_checked; the waterfall forms take the value first). A decision is the policy
+    // service's (policy:voter, Kernel::policy*), never a dispatch. The emitter is the running
+    // scope's owner (`emitter()`), never an argument; a closed owner cannot emit.
     t.set(
         "dispatch",
-        lua.create_async_function(move |lua, (mode, event, rest): (String, String, MultiValue)| {
+        lua.create_async_function(move |_, (mode, event, rest): (String, String, MultiValue)| {
             let w = w.clone();
             async move {
                 let k = kernel(&w)?;
                 k.emitter_live()?;
-                dispatch(&lua, &k, &mode, &event, rest).await
+                dispatch(&k, &mode, &event, rest).await
             }
         })?,
     )?;
@@ -256,7 +242,7 @@ fn events_table(lua: &Lua, weak: &std::sync::Weak<crate::KernelInner>) -> mlua::
     Ok(t)
 }
 
-async fn dispatch(lua: &Lua, k: &Kernel, mode: &str, event: &str, rest: MultiValue) -> mlua::Result<MultiValue> {
+async fn dispatch(k: &Kernel, mode: &str, event: &str, rest: MultiValue) -> mlua::Result<MultiValue> {
     let mut rest = rest;
     let none = || Ok(MultiValue::new());
     let one = |v: Value| Ok(MultiValue::from_vec(vec![v]));
@@ -268,28 +254,6 @@ async fn dispatch(lua: &Lua, k: &Kernel, mode: &str, event: &str, rest: MultiVal
         }
         "emit_checked" => k.emit_checked(event, rest).await.and_then(|()| none()),
         "bail" => one(k.bail(event, rest).await),
-        "policy" => one(Value::Table(k.policy(event, rest).await?)),
-        "policy_with" => {
-            let opts = match first() {
-                Value::Table(t) => Some(t),
-                Value::Nil => None,
-                other => {
-                    return Err(mlua::Error::runtime(format!(
-                        "policy_with options must be a table, got {}",
-                        other.type_name()
-                    )));
-                }
-            };
-            let options = parse_policy_options(opts.as_ref())?;
-            one(Value::Table(k.policy_with(event, rest, options).await?))
-        }
-        "rewrite" => {
-            let Value::Table(call) = first() else { return Err(mlua::Error::runtime("rewrite needs a call table")) };
-            Ok(match k.rewrite(event, call).await? {
-                Ok(v) => MultiValue::from_vec(vec![v]),
-                Err(e) => MultiValue::from_vec(vec![Value::Nil, Value::String(lua.create_string(&e)?)]),
-            })
-        }
         "waterfall" => {
             let value = first();
             one(k.waterfall(event, value, rest).await)
@@ -398,6 +362,33 @@ mod tests {
         assert!(on.is_nil(), "prims.events.on is back: {on:?}");
         let callers = lua_lines_with(&["lua", "lua-specs", "../mare-plugin/preset"], "prims.events.on");
         assert!(callers.is_empty(), "callers of the removed prims.events.on: {callers:?}");
+    }
+
+    /// The dispatch prim takes the bus host plugin's five modes only (step 6): a decision is the
+    /// policy service's, so the old engine's policy / policy_with / rewrite dispatch is gone.
+    #[tokio::test]
+    async fn the_dispatch_prim_takes_the_bus_modes_only() {
+        let k = kernel_with_prims();
+        for mode in ["policy", "policy_with", "rewrite"] {
+            let err: String = k
+                .lua()
+                .load(format!(r#"local ok, e = pcall(prims.events.dispatch, "{mode}", "probe/x") assert(not ok) return tostring(e)"#))
+                .eval_async()
+                .await
+                .unwrap();
+            assert!(err.contains("unknown dispatch mode"), "{mode}: {err}");
+        }
+    }
+
+    /// The bus's legacy registration is gone (step 6): every listener is a cordis `ctx:on`, run in
+    /// the context it registered in, in registration order; no numeric order, no emitter-context
+    /// branch, no per-listener answer time, no policy entries made through the bus.
+    #[test]
+    fn no_legacy_bus_registration_is_left() {
+        for needle in ["bus.on(", "bus.position", "attach_policy", "emitter_context", "hook.timeout_ms"] {
+            let users = lua_lines_with(&["lua", "lua-specs", "../mare-plugin/preset"], needle);
+            assert!(users.is_empty(), "`{needle}` of the removed legacy bus registration: {users:?}");
+        }
     }
 
     /// An owner record names a known origin: an unknown one is refused.

@@ -159,16 +159,14 @@ return function(prims)
 		hooks.sticky = nil
 	end
 	for _, event in ipairs({ "app/ready", "ui/ready" }) do
-		-- the latest firing: a replay carries the arguments the event last had. On the bus
-		-- directly (the tree is booting now), as an effect of the
-		-- root, so closing the tree (shutdown) removes the listener too.
-		root:effect(function()
-			return booted.bus.on(event, function(...)
-				if hooks.sticky then
-					hooks.sticky[event] = table.pack(...)
-				end
-			end, { owner = "boot" })
-		end, "sticky " .. event)
+		-- the latest firing: a replay carries the arguments the event last had. A listener of the
+		-- root's, so closing the tree (shutdown) removes it too; registered before the replay
+		-- below, so it is not replayed itself.
+		root:on(event, function(...)
+			if hooks.sticky then
+				hooks.sticky[event] = table.pack(...)
+			end
+		end)
 	end
 	-- the same for a native listener (`ctx:on` on a cordis ctx, ck2-interface §14.10): one
 	-- registered after the event fired runs once, now, with its latest arguments; a failure is

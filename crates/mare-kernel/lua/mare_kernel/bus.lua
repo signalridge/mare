@@ -19,11 +19,8 @@
 local cordis = require("cordis")
 local future = require("cordis.future")
 
--- the plugin a hook belongs to: the owner a Rust-side registration named, else its registrant's fiber
+-- the plugin a hook belongs to: its registrant's fiber
 local function owner(hook)
-	if hook and hook.owner then
-		return hook.owner
-	end
 	local ctx = hook and hook.ctx
 	local fiber = ctx and ctx.fiber
 	return fiber and fiber.name or "?"
@@ -33,24 +30,15 @@ local function message(err)
 	return tostring(err)
 end
 
--- one listener. A native one (ctx:on from a cordis ctx) runs in the context it was registered in
--- (cordis-lua X1: a listener registered under a restricted grant or a tool's sandbox stays
--- restricted, whoever emits; fidelity B2-1). One registered through bus.on (the boot fragment's
--- sticky recorder) runs in the emitter's context, as on the old engine: one dispatched on behalf of a
--- tool call runs under the call's frozen sandbox (a result waterfall must not read what the call
--- may not). Transitional with legacy.
+-- one listener: it runs in the context it was registered in (cordis-lua X1: a listener registered
+-- under a restricted grant or a tool's sandbox stays restricted, whoever emits; fidelity B2-1)
 local function invoke(host, hook, args, ...)
 	local all = table.pack(table.unpack(args, 1, args.n))
 	for i = 1, select("#", ...) do
 		all.n = all.n + 1
 		all[all.n] = (select(i, ...))
 	end
-	return future.runSync(
-		host,
-		not hook.emitter_context and hook.scope or nil,
-		hook.callback,
-		table.unpack(all, 1, all.n)
-	)
+	return future.runSync(host, hook.scope, hook.callback, table.unpack(all, 1, all.n))
 end
 
 return function(root, prims)
@@ -64,9 +52,8 @@ return function(root, prims)
 	local timed = prims and prims.events and prims.events.timed
 
 	-- one listener call on `event`, awaited and timed like the engine's
-	-- (mare.profile callback timings under the event's own name); `limit` = its answer time in a
-	-- checked dispatch (the hook's timeout_ms)
-	local function bounded_call(event, hook, limit, args, ...)
+	-- (mare.profile callback timings under the event's own name)
+	local function call(event, hook, args, ...)
 		local extra = table.pack(...)
 		local function run()
 			return cordis.await(invoke(host, hook, args, table.unpack(extra, 1, extra.n)))
@@ -74,11 +61,7 @@ return function(root, prims)
 		if not timed then
 			return run()
 		end
-		return timed(event, owner(hook), run, limit)
-	end
-
-	local function call(event, hook, args, ...)
-		return bounded_call(event, hook, nil, args, ...)
+		return timed(event, owner(hook), run)
 	end
 	if policy then
 		events:on("internal/listener", function(ctx, name, listener, options)
@@ -99,124 +82,18 @@ return function(root, prims)
 
 	-- every listener in order, each awaited, its result ignored (a notification, never a bail).
 	-- A failure goes to `onError(err, hook)`: true goes on with the rest, false stops and raises.
-	-- `checked`: each listener within its answer time (hook.timeout_ms), as the old emit_checked
-	local function sequence(onError, checked, event, ...)
+	local function sequence(onError, event, ...)
 		local _, hooks, _, args = events:_resolve("serial", event, ...)
 		for _, hook in ipairs(hooks) do
 			if not hook.removed then
 				local ok, err = pcall(function()
-					bounded_call(event, hook, checked and hook.timeout_ms or nil, args)
+					call(event, hook, args)
 				end)
 				if not ok and not onError(err, hook) then
 					error(err, 0)
 				end
 			end
 		end
-	end
-
-	-- the decision points: a listener there is a voter (rewriter) of the policy service
-	local points, rewrite_points = {}, {}
-	for _, p in ipairs(prims and prims.policy and prims.policy.points or {}) do
-		points[p] = true
-	end
-	for _, p in ipairs(prims and prims.policy and prims.policy.rewrite_points or {}) do
-		rewrite_points[p] = true
-	end
-	-- the `next` functions the bus's waterfall hands its listeners
-	local nexts = setmetatable({}, { __mode = "k" })
-
-	local policyRegister
-	-- the policy service hands its registration in when it starts (and nil when it stops)
-	function bus.attach_policy(register)
-		policyRegister = register
-	end
-
-	-- The registration of what is left of the old engine's registrants (the boot fragment's sticky
-	-- recorder): `opts` = { prepend, priority, once, slot, timeout_ms, owner }
-	-- (`prepend`: before the ones registered earlier, §14; `priority`: legacy registrations only,
-	-- the old engine's numeric order, it goes with legacy). `priority`
-	-- keeps the old engine's order for these registrants only (higher first, equal in registration
-	-- order, a native listener counting as 0) until CK-3 moves the ordered sites to their owners'
-	-- ordered registrations (cke-interface.md "Ordered chains"); it goes with legacy. On a decision
-	-- point it is a voter / rewriter of the policy service; otherwise a listener of the event's
-	-- channel. Returns the function that withdraws it.
-	function bus.on(event, fn, opts)
-		opts = opts or {}
-		local kind = points[event] and "voters" or rewrite_points[event] and "rewriters"
-		if kind then
-			if not policyRegister then
-				error(("the policy service is not running: no voter for `%s`"):format(event), 2)
-			end
-			return policyRegister(kind, event, fn, {
-				slot = opts.slot,
-				timeout_ms = opts.timeout_ms,
-				priority = opts.priority,
-				prepend = opts.prepend,
-				host = opts.host == true,
-			}, opts.owner)
-		end
-		local name = event
-		local dispose
-		-- a bus.on registrant passes values (the old engine's waterfall: `fn(value, ...) -> value`,
-		-- nil keeps it); in the bus's waterfall (around form) it is adapted here, once for all of
-		-- them, so it never cuts the chain short
-		local listener = function(...)
-			local n = select("#", ...)
-			local last = n > 0 and select(n, ...) or nil
-			if type(last) == "function" and nexts[last] then
-				local args = table.pack(...)
-				local value = args[1]
-				local r = fn(table.unpack(args, 1, n - 1))
-				if r == nil then
-					r = value -- nil keeps the value, a false one included
-				end
-				return last(r, table.unpack(args, 2, n - 1))
-			end
-			return fn(...)
-		end
-		if opts.once then
-			-- removed before its first call, so it never runs twice even when the call re-enters
-			local adapted = listener
-			listener = function(...)
-				dispose()
-				return adapted(...)
-			end
-		end
-		local withdraw = events:register(("bus.on(%q)"):format(name), name, listener, {})
-		local list = events._hooks[name]
-		local hook = table.remove(list)
-		hook.owner = opts.owner
-		hook.emitter_context = true
-		-- a prepended registration stays ahead of the legacy numeric order too
-		hook.priority = opts.prepend and math.huge or opts.priority or 0
-		table.insert(list, opts.prepend and 1 or bus.position(list, hook.priority), hook)
-		hook.timeout_ms = opts.timeout_ms
-		local gone = false
-		dispose = function()
-			if gone then
-				return
-			end
-			gone = true
-			withdraw()
-			if policy then
-				policy.policy_changed(name)
-			end
-		end
-		if policy then
-			policy.policy_changed(name)
-		end
-		return dispose
-	end
-
-	-- where an entry of `priority` goes in `list`: after every entry of the same or a higher one
-	-- (an entry without one counts as 0)
-	function bus.position(list, priority)
-		for i, entry in ipairs(list) do
-			if (entry.priority or 0) < priority then
-				return i
-			end
-		end
-		return #list + 1
 	end
 
 	-- the plugins listening to `event`, in dispatch order (diagnostics, order tests)
@@ -298,7 +175,7 @@ return function(root, prims)
 		sequence(function(err, hook)
 			failures[#failures + 1] = { owner(hook), message(err) }
 			return true
-		end, false, event, ...)
+		end, event, ...)
 		return failures
 	end
 
@@ -307,7 +184,7 @@ return function(root, prims)
 		local ok, err = pcall(sequence, function(_, hook)
 			plugin = owner(hook)
 			return false
-		end, true, event, ...)
+		end, event, ...)
 		if ok then
 			return nil
 		end
@@ -344,8 +221,6 @@ return function(root, prims)
 	-- around form: `function(value, ..., next)`; the first registered is outermost; `next(...)`
 	-- with arguments passes them on in place of the current ones, `next()` keeps them; past the
 	-- last listener the value is the result
-	-- the `next` functions this bus hands to waterfall listeners, so a listener can tell a waterfall
-	-- call from an emit (bus.on adapts its value-passing registrants on that)
 
 	-- Checked: a failure stops the chain and raises; `failed.owner` is the plugin of the listener
 	-- that raised (the innermost one, as the error passes out through the outer listeners' `next`
@@ -383,7 +258,6 @@ return function(root, prims)
 				end
 				return rest
 			end
-			nexts[nextFn] = true
 			local ok, result = pcall(call, event, hook, current, nextFn)
 			if not ok then
 				if checked then

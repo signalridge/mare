@@ -116,46 +116,37 @@ return function(prims, Service, bus)
 		self.rewriters = {}
 		self.seq = 0
 		prims.owner.enter(owner, Policy.super.constructor, self, ctx, "policy", { contract = contract(prims) })
-		self:_attach(ctx, bus)
+		self:_attach(ctx)
 	end
 
-	-- an entry in a point's list, as an effect of the caller's fiber (`self.ctx` is the caller,
-	-- ck2-interface §11): it goes with the registrant. `by` = { ctx, owner } for a registration
-	-- the bus makes for a Rust-side registrant (an effect of this service, disposed by its owner)
 	-- Whether a registration is the host's own: its voters form the front segment, ahead of every
 	-- plugin's. The one place this is decided (not an option a plugin can pass): the registrant's
-	-- fiber is the host's (`<root>`, mare_kernel/host_fiber.lua: Kernel::host_voter). A registration
-	-- the bus makes (bus.on) carries its own `host`; that clause goes with bus.on.
-	local function from_host(caller, by, opts)
-		if by ~= nil then
-			return opts.host == true
-		end
+	-- fiber is the host's (`<root>`, mare_kernel/host_fiber.lua: Kernel::host_voter).
+	local function from_host(caller)
 		return bus ~= nil and bus.is_host_fiber ~= nil and bus.is_host_fiber(caller.fiber)
 	end
 
-	local function register(self, lists, point, fn, opts, by)
+	-- an entry in a point's list, as an effect of the caller's fiber (`self.ctx` is the caller,
+	-- ck2-interface §11): it goes with the registrant
+	local function register(self, lists, point, fn, opts)
 		-- every voter / rewriter registration passes here (policy:voter / rewriter, the rpc
-		-- service's remote voters and rewrite hooks, a legacy registration through the bus): only
-		-- unconfined work registers one (prims.policy.unconfined)
+		-- service's remote voters and rewrite hooks): only unconfined work registers one
+		-- (prims.policy.unconfined)
 		prims.policy.unconfined(("a %s on `%s`"):format(lists == self.voters and "voter" or "rewriter", point))
 		opts = opts or {}
-		local caller = by and by.ctx or self.ctx
+		local caller = self.ctx
 		local owner = prims.owner.current()
-		-- A native voter runs in the context it was registered in (cordis-lua X1: registered under a
-		-- restricted grant, it stays restricted). A legacy / Rust-side one (`by`, through the bus)
-		-- runs in the decider's context inside the decider's future, as on the old engine: it has
-		-- the tool call's sandbox, and cancelling the decision closes what it is waiting on.
-		local scope = not by and caller.host.capture and caller.host.capture() or nil
+		-- a voter runs in the context it was registered in (cordis-lua X1: registered under a
+		-- restricted grant, it stays restricted)
+		local scope = caller.host.capture and caller.host.capture() or nil
 		self.seq = self.seq + 1
 		local entry = {
 			seq = self.seq,
 			fn = scope and function(...)
 				return scope.run(fn, ...)
 			end or fn,
-			-- the bus's transitional order for legacy / Rust-side registrants (bus.position)
-			priority = by and (opts.prepend and math.huge or opts.priority or 0) or nil,
-			host = from_host(caller, by, opts) or nil,
-			owner = by and by.owner or caller.fiber and caller.fiber.name or "?",
+			host = from_host(caller) or nil,
+			owner = caller.fiber and caller.fiber.name or "?",
 			owner_id = owner,
 			timeout_ms = opts.timeout_ms == false and 0 or opts.timeout_ms,
 			slot = opts.slot,
@@ -167,10 +158,7 @@ return function(prims, Service, bus)
 				lists[point] = list
 			end
 			-- the host's voters first (in registration order; a host prepend at the very front),
-			-- then the plugins': `prepend` puts a plugin's voter first among the plugins'. Until
-			-- legacy goes, its numeric bands keep their order among the plugins' and a native
-			-- registration counts as 0 (bus.position): a native prepend is first among the voters
-			-- without a band
+			-- then the plugins': `prepend` puts a plugin's voter first among the plugins'
 			local function after_host()
 				for i, e in ipairs(list) do
 					if not e.host then
@@ -181,19 +169,8 @@ return function(prims, Service, bus)
 			end
 			if entry.host then
 				table.insert(list, opts.prepend and 1 or after_host(), entry)
-			elseif opts.prepend and entry.priority then
-				table.insert(list, after_host(), entry)
-			elseif entry.priority then
-				table.insert(list, math.max(after_host(), bus.position(list, entry.priority)), entry)
 			elseif opts.prepend then
-				local at = #list + 1
-				for i = after_host(), #list do
-					if (list[i].priority or 0) <= 0 then
-						at = i
-						break
-					end
-				end
-				table.insert(list, at, entry)
+				table.insert(list, after_host(), entry)
 			else
 				list[#list + 1] = entry
 			end
@@ -241,24 +218,15 @@ return function(prims, Service, bus)
 		return out
 	end
 
-	-- Rust's view of the service (one bus): the live lists for Kernel::policy_with / rewrite, and
-	-- the bus's way in for a bus.on registrant on a decision point
-	function Policy:_attach(ctx, bus)
+	-- Rust's view of the service: the live lists for Kernel::policy_with / rewrite
+	function Policy:_attach(ctx)
 		local this = self
 		prims.policy.attach(function(kind, point)
 			return snapshot(this[kind] and this[kind][point])
 		end)
-		if bus then
-			bus.attach_policy(function(kind, point, fn, opts, owner)
-				return register(this, this[kind], point, fn, opts, { ctx = ctx, owner = owner })
-			end)
-		end
 		ctx:effect(function()
 			return function()
 				prims.policy.attach(nil)
-				if bus then
-					bus.attach_policy(nil)
-				end
 			end
 		end, "policy lists")
 	end
