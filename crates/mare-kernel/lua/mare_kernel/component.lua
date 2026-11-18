@@ -16,20 +16,19 @@ local function isIter(v)
 	return name == "cordis.Iter" or name == "cordis.AsyncIter"
 end
 
-local function loadingChildren(parentFiber, rootFiber)
+local function loadingChildren(parentFiber, rootCtx)
+	local rootFiber = rootCtx.fiber
 	local out = {}
-	for _, rt in rootFiber.ctx.registry._internal:pairs() do
-		for _, fiber in ipairs(rt.fibers:values()) do
-			if fiber ~= parentFiber and fiber.inertia then
-				for ancestor in calls.fibers_up(fiber, rootFiber) do
-					if ancestor == parentFiber then
-						out[#out + 1] = fiber
-						break
-					end
+	calls.each_fiber(rootCtx, function(fiber)
+		if fiber ~= parentFiber and fiber.inertia and calls.is_child_component(fiber) then
+			for ancestor in calls.fibers_up(fiber, rootFiber) do
+				if ancestor == parentFiber then
+					out[#out + 1] = fiber
+					break
 				end
 			end
 		end
-	end
+	end)
 	return out
 end
 
@@ -63,15 +62,18 @@ return function(prims)
 					end
 				end, "owner")
 				local function activate()
+					if calls.inactive(ctx.fiber) then
+						return
+					end
 					applies[def.name] = (applies[def.name] or 0) + 1
 					-- the kernel's active set follows the fiber
 					if prims.mark_active then
-						prims.mark_active(def.name, owner, config)
 						ctx:effect(function()
 							return function()
 								prims.mark_active(def.name, nil)
 							end
 						end, "active")
+						prims.mark_active(def.name, owner, config)
 					end
 				end
 				local result
@@ -79,13 +81,13 @@ return function(prims)
 					errors[def.name] = nil
 					local ok, value = pcall(prims.owner.enter, owner, apply, ctx, config)
 					if not ok then
-						errors[def.name] = tostring(type(value) == "table" and value.message or value)
+						errors[def.name] = calls.error_message(value)
 						error(value, 0)
 					end
 					result = value
 				end
-				local rootFiber = ctx[cordis.Context.root].fiber
-				local children = loadingChildren(ctx.fiber, rootFiber)
+				local rootCtx = ctx[cordis.Context.root]
+				local children = loadingChildren(ctx.fiber, rootCtx)
 				if (#children == 0 and not cordis.future.isThenable(result)) or isIter(result) then
 					activate()
 					return result
@@ -100,7 +102,7 @@ return function(prims)
 								value = cordis.await(value)
 							end
 							while true do
-								local pending = loadingChildren(ctx.fiber, rootFiber)
+								local pending = loadingChildren(ctx.fiber, rootCtx)
 								if #pending == 0 then
 									break
 								end
@@ -114,7 +116,7 @@ return function(prims)
 						ctx.host
 					)
 					:_catch(function(err)
-						errors[def.name] = tostring(type(err) == "table" and err.message or err)
+						errors[def.name] = calls.error_message(err)
 						error(err, 0)
 					end)
 			end,

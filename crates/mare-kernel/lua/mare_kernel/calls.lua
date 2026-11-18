@@ -76,4 +76,25 @@ function M.inactive(fiber)
 	return fiber.uid == nil or fiber.state == UNLOADING or fiber.state == DISPOSED
 end
 
+---Format a cordis/Lua error value into a message string.
+function M.error_message(err)
+	return tostring(type(err) == "table" and err.message or err)
+end
+
+---Visit every fiber currently in `root`'s registry (`root` is any cordis Context).
+function M.each_fiber(root, fn)
+	for _, rt in root.registry._internal:pairs() do
+		for _, fiber in ipairs(rt.fibers:values()) do
+			fn(fiber)
+		end
+	end
+end
+
+---Whether `fiber` is a child component (`ctx:plugin(Service)` or named component) rather than an
+---anonymous `ctx:inject` follower.
+function M.is_child_component(fiber)
+	local rt = fiber.runtime
+	return rt ~= nil and (rt.name ~= nil or cordis.class.is(rt.callback) or fiber.provisions:size() > 0)
+end
+
 return M

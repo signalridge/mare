@@ -13,6 +13,7 @@
 --   loader:dump() -> rows               state per row for `/plugins`, `mare doctor`, --dump
 local cordis = require("cordis")
 local L = require("cordis.loader")
+local calls = require("mare_kernel.calls")
 
 local Entry = L.Entry
 local Future = cordis.Future
@@ -123,15 +124,19 @@ local function settle(self)
 	local host = self.ctx.host
 	while true do
 		self:await():await()
+		local ownEntries = {}
+		for _, entry in ipairs(self:entries()) do
+			ownEntries[entry] = true
+		end
 		local pending = {}
-		for _, rt in self.ctx.registry._internal:pairs() do
-			for _, fiber in ipairs(rt.fibers:values()) do
+		calls.each_fiber(self.ctx, function(fiber)
+			if fiber.inertia then
 				local entry = fiber.ctx[Entry.key]
-				if entry and entry.loader == self and fiber.inertia then
+				if entry and ownEntries[entry] then
 					pending[#pending + 1] = fiber.inertia
 				end
 			end
-		end
+		end)
 		if #pending == 0 then
 			return
 		end
@@ -139,17 +144,28 @@ local function settle(self)
 	end
 end
 
--- Descendant fibers belonging to `entry` (other than its outerFiber).
+-- Descendant fibers belonging to `entry` (other than its outerFiber and innerFiber).
 local function entryDescendants(self, entry)
 	local out = {}
-	for _, rt in self.ctx.registry._internal:pairs() do
-		for _, f in ipairs(rt.fibers:values()) do
-			if f.ctx[Entry.key] == entry and f ~= entry.outerFiber and f ~= entry.innerFiber then
-				out[#out + 1] = f
-			end
+	calls.each_fiber(self.ctx, function(f)
+		if f.ctx[Entry.key] == entry and f ~= entry.outerFiber and f ~= entry.innerFiber then
+			out[#out + 1] = f
+		end
+	end)
+	return out
+end
+
+-- First FAILED child component (`ctx:plugin` / named component) in `list`; anonymous
+-- `ctx:inject` followers are excluded so an auxiliary hook failure does not fail the row.
+local function firstFailedChild(list)
+	if not list then
+		return nil
+	end
+	for _, desc in ipairs(list) do
+		if calls.is_child_component(desc) and desc.state == FiberState.FAILED then
+			return desc
 		end
 	end
-	return out
 end
 
 -- The whole tree follows `rows`. Review A6 (dsh V25): the tree's own `await` only sees entries
@@ -209,15 +225,15 @@ function MareLoader:remove_rows(ids)
 	end)
 end
 
--- the fiber the row `name` runs as (the entry's inner fiber), if any
+-- the inner fiber and entry for row `name`, if any
 local function fiberOf(self, name)
 	local entry = self.store[name]
-	return entry and entry.innerFiber
+	return entry and entry.innerFiber, entry
 end
 
 function MareLoader:replace(name, component)
 	return async(self, function()
-		local fiber = fiberOf(self, name)
+		local fiber, entry = fiberOf(self, name)
 		if not fiber or not fiber.runtime then
 			error(cordis.Error.new("loader: plugin " .. tostring(name) .. " is not running"), 0)
 		end
@@ -248,15 +264,10 @@ function MareLoader:replace(name, component)
 			end
 		end
 		settle(self)
-		if failure == nil then
-			local entry = self.store[name]
-			if entry then
-				for _, desc in ipairs(entryDescendants(self, entry)) do
-					if desc.state == FiberState.FAILED then
-						failure = desc._error or cordis.Error.new("child component failed")
-						break
-					end
-				end
+		if failure == nil and entry then
+			local failed = firstFailedChild(entryDescendants(self, entry))
+			if failed then
+				failure = failed._error or cordis.Error.new("child component failed")
 			end
 		end
 		if failure ~= nil then
@@ -285,6 +296,30 @@ local function missing(fiber)
 end
 
 function MareLoader:dump()
+	-- Collect descendant fibers once per dump rather than rescanning the registry for every row.
+	local ownEntries, ownFibers, descendants = {}, {}, {}
+	for _, entry in ipairs(self:entries()) do
+		ownEntries[entry] = true
+		if entry.outerFiber then
+			ownFibers[entry.outerFiber] = true
+		end
+		if entry.innerFiber then
+			ownFibers[entry.innerFiber] = true
+		end
+	end
+	calls.each_fiber(self.ctx, function(f)
+		if not ownFibers[f] then
+			local entry = f.ctx[Entry.key]
+			if entry and ownEntries[entry] then
+				local list = descendants[entry]
+				if not list then
+					list = {}
+					descendants[entry] = list
+				end
+				list[#list + 1] = f
+			end
+		end
+	end)
 	local out = {}
 	for _, row in ipairs(self.root.data) do
 		local item = {
@@ -295,8 +330,7 @@ function MareLoader:dump()
 			refused = row.refused,
 			disabled = row.disabled == true,
 		}
-		local entry = self.store[row.id]
-		local fiber = entry and entry.innerFiber
+		local fiber, entry = fiberOf(self, row.id)
 		if row.config_error then
 			item.state = "FAILED"
 			item.error = row.config_error
@@ -316,11 +350,17 @@ function MareLoader:dump()
 				end
 			end
 			addProvisions(fiber)
-			for _, desc in ipairs(entryDescendants(self, entry)) do
-				addProvisions(desc)
-				if desc.state == FiberState.FAILED and item.state ~= "FAILED" then
-					item.state = "FAILED"
-					item.error = tostring(type(desc._error) == "table" and desc._error.message or desc._error)
+			local descs = descendants[entry]
+			if descs then
+				for _, desc in ipairs(descs) do
+					addProvisions(desc)
+				end
+				if item.state ~= "FAILED" then
+					local failed = firstFailedChild(descs)
+					if failed then
+						item.state = "FAILED"
+						item.error = calls.error_message(failed._error)
+					end
 				end
 			end
 			item.provides = provides

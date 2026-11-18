@@ -780,12 +780,22 @@ async fn a_plugin_providing_through_ctx_plugin_serves_immediately_at_startup() {
         let extra_row = tree.into_iter().find(|r| r.id == "my-extra").unwrap();
         let agent_active = plugin_active(&h.kernel, "agent");
         let p = problems(&h);
-        h.shutdown().await;
         assert!(has_extra, "extra service must be registered before Host::new returns: {p}");
         assert!(extra_row.provides.iter().any(|s| s == "extra"), "tree row reports provided service: {:?}", extra_row.provides);
         assert!(has_llm, "llm replacement must be registered before Host::new returns: {p}");
         assert!(agent_active, "dependents of llm must start once llm is provided: {p}");
         assert!(!p.contains("required service `llm` is not available"), "no false pending warning: {p}");
+
+        h.reload_all().await.unwrap();
+        let has_extra_after = h.service_table("extra").is_some();
+        let has_llm_after = h.service_table("llm").is_some();
+        let agent_after = plugin_active(&h.kernel, "agent");
+        let p_after = problems(&h);
+        h.shutdown().await;
+        assert!(has_extra_after, "extra service stays registered after reload: {p_after}");
+        assert!(has_llm_after, "llm service must still be provided after reload: {p_after}");
+        assert!(agent_after, "dependents of llm stay active after reload: {p_after}");
+        assert!(!p_after.contains("required service `llm` is not available"), "no false pending warning after reload: {p_after}");
     })
     .await
 }
@@ -795,25 +805,59 @@ async fn a_failing_ctx_plugin_service_fails_its_owning_plugin_and_rolls_back_on_
     local(async {
         {
             let env = TestEnv::new().await;
-            // 1. Undeclared service via ctx:plugin(S) fails the owning row and records the reason.
+            // 1. Failing ctx:plugin(S) (both undeclared sync S and async S:start) rolls back
+            // parent effects/listeners and fails the owning row.
             write_plugin(
                 &env,
                 "undecl",
                 r#"return {
   name = "undecl",
   apply = function(ctx)
+    ctx:effect(function()
+      return function() mare.g.undecl_cleaned = true end
+    end)
+    ctx:on("probe/undecl", function() return "alive" end)
     local S = require("cordis").class("S", mare.Service)
     function S:constructor(c) S.super.constructor(self, c, "extra") end
     ctx:plugin(S)
   end,
 }"#,
             );
+            write_plugin(
+                &env,
+                "async-child",
+                r#"return {
+  name = "async-child",
+  apply = function(ctx)
+    ctx:effect(function()
+      return function() mare.g.async_cleaned = true end
+    end)
+    local cordis = require("cordis")
+    ctx:plugin({
+      name = "async-child-svc",
+      apply = cordis.async(function()
+        cordis.tick(ctx.host)
+        error("ASYNC-CHILD-BOOM")
+      end),
+    })
+  end,
+}"#,
+            );
             let h = host(&env).await;
             let active = plugin_active(&h.kernel, "undecl");
+            let async_active = plugin_active(&h.kernel, "async-child");
+            let undecl_cleaned: bool = eval(&h, "return mare.g.undecl_cleaned == true").await;
+            let async_cleaned: bool = eval(&h, "return mare.g.async_cleaned == true").await;
+            let emitted: Option<String> = eval(&h, r#"return C.cordis:emit("probe/undecl")"#).await;
             let p = problems(&h);
             h.shutdown().await;
             assert!(!active, "undeclared ctx:plugin(S) must fail its owning plugin row: {p}");
+            assert!(!async_active, "async-failing ctx:plugin(S) must fail its owning plugin row: {p}");
+            assert!(undecl_cleaned, "effect before failing ctx:plugin(S) must roll back immediately: {p}");
+            assert!(async_cleaned, "effect before async-failing ctx:plugin(S) must be awaited and rolled back: {p}");
+            assert_eq!(emitted, None, "listener before failing ctx:plugin(S) must be disposed on rollback: {p}");
             assert!(p.contains("undecl") && p.contains("does not declare it"), "{p}");
+            assert!(p.contains("ASYNC-CHILD-BOOM"), "{p}");
         }
 
         // 2. Valid ctx:plugin(S) edited to fail in S:constructor rolls back on reload.
@@ -938,6 +982,94 @@ async fn a_delayed_ctx_plugin_service_settles_at_startup_and_propagates_failure(
         h.shutdown().await;
         assert!(!active, "a delayed child failure must mark owning plugin inactive: {p}");
         assert!(p.contains("a-late") && p.contains("DELAYED-BOOM"), "{p}");
+    })
+    .await
+}
+
+#[tokio::test]
+async fn an_essential_plugins_failing_inject_follower_does_not_block_requests() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.config_dir()).unwrap();
+        std::fs::write(env.config_dir().join("init.lua"), "mare.setup { model = 'faux/echo' }\n").unwrap();
+        write_plugin(
+            &env,
+            "ess-follow",
+            r#"return {
+  name = "ess-follow",
+  required = true,
+  apply = function(ctx)
+    mare.g.ess_ran = true
+    -- immediate follower (session is already up) and delayed follower (late-dep comes later)
+    ctx:inject({ "session" }, function()
+      error("IMMEDIATE-FOLLOWER-BOOM")
+    end)
+    ctx:inject({ "late-dep" }, function()
+      error("DELAYED-FOLLOWER-BOOM")
+    end)
+  end,
+}"#,
+        );
+        write_plugin(
+            &env,
+            "z-late-dep",
+            r#"return {
+  name = "z-late-dep",
+  provide = { "late-dep" },
+  contracts = { ["late-dep"] = { methods = {} } },
+  apply = function(ctx)
+    require("mare_lib").service(ctx, "late-dep", {})
+  end,
+}"#,
+        );
+        let opts = env.host().user_config(false).no_session().opts;
+        let h = mare_host::Host::new(opts).await.unwrap();
+        let active = plugin_active(&h.kernel, "ess-follow");
+        let ran: bool = eval(&h, "return mare.g.ess_ran == true").await;
+        let warnings = h.plugin_warnings();
+        let prompt = h.prompt("hello", serde_json::json!({})).await.unwrap();
+        h.shutdown().await;
+        assert!(ran, "essential plugin apply must have executed");
+        assert!(active, "essential plugin with failing inject followers must stay ACTIVE; warnings={warnings:?}");
+        assert!(warnings.is_empty(), "failing inject follower must not raise plugin setup failure: {warnings:?}");
+        assert!(prompt["error"].is_null(), "requests must not be blocked: {prompt}");
+    })
+    .await
+}
+
+#[tokio::test]
+async fn failed_plugin_reload_and_repeated_failures_inspection_stay_bounded_in_time() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.config_dir()).unwrap();
+        std::fs::write(env.config_dir().join("init.lua"), "mare.setup { model = 'faux/echo' }\n").unwrap();
+        let path = write_plugin(
+            &env,
+            "opt-flaky",
+            "-- rev 0\nreturn { name = 'opt-flaky', apply = function() if mare.g.break_opt then error('opt-boom') end end }",
+        );
+        let opts = env.host().user_config(false).no_session().opts;
+        let h = mare_host::Host::new(opts).await.unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(15), async {
+            exec(&h, "mare.g.break_opt = true").await;
+            std::fs::write(
+                &path,
+                "-- rev 1\nreturn { name = 'opt-flaky', apply = function() if mare.g.break_opt then error('opt-boom') end end }",
+            )
+            .unwrap();
+            h.reload_all().await.unwrap();
+            let count: usize = eval(
+                &h,
+                "local n = 0; for _ = 1, 25 do n = #mare.plugins.failures() end; return n",
+            )
+            .await;
+            assert_eq!(count, 1);
+            let prompt = h.prompt("hello", serde_json::json!({})).await.unwrap();
+            assert!(prompt["error"].is_null(), "prompt should succeed with optional plugin failure: {prompt}");
+        })
+        .await
+        .expect("reload + repeated failures()/dump() + prompt must complete within timeout");
+        h.shutdown().await;
     })
     .await
 }

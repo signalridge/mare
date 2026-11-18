@@ -284,16 +284,15 @@ return function(prims)
 	-- `booted.unsettled()` lists, by plugin name, what has not finished unloading, for Rust to
 	-- report as unconfirmed when its deadline passes. A fiber leaves its runtime's list when its
 	-- disposal starts, so `close()` takes a snapshot of every fiber first.
+	local calls = require("mare_kernel.calls")
 	local function nameOf(fiber)
-		return require("mare_kernel.calls").plugin_of(fiber, root.fiber)
+		return calls.plugin_of(fiber, root.fiber)
 	end
 	local function snapshot()
 		local out = {}
-		for _, rt in root.registry._internal:pairs() do
-			for _, fiber in ipairs(rt.fibers:values()) do
-				out[#out + 1] = fiber
-			end
-		end
+		calls.each_fiber(root, function(fiber)
+			out[#out + 1] = fiber
+		end)
 		return out
 	end
 	-- what waits now: every enabled row left PENDING, with the services it waits for (a reload's
